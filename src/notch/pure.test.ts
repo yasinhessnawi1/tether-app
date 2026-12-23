@@ -29,6 +29,14 @@ describe("notch", () => {
     expect(folder("C:\\w\\x")).toBe("x");
   });
 
+  it("shows everything a yes would allow", () => {
+    expect(details(ask("Bash", { command: "make", description: "Builds it" }))).toBe("make");
+    expect(details(ask("Bash", { command: "make", dangerouslyDisableSandbox: true, run_in_background: true }))).toBe("make\n\ndangerouslyDisableSandbox: true\nrun_in_background: true");
+    expect(details(ask("Write", { file_path: "/a", content: "x", mode: "777" }))).toBe('/a\n\nx\n\nmode: "777"');
+    expect(details(ask("Edit", { file_path: "/a", old_string: "x", new_string: "y", other: 1 }))).toBe("/a\n\n- x\n+ y\n\nother: 1");
+    expect(details(ask("Bash", { command: "a\n\tb \u202Ec\u200B\u00A0d\x1b\r\u3164é日本" }))).toBe("a\n\tb <U+202E>c<U+200B><U+00A0>d<U+001B><U+000D><U+3164>é日本");
+  });
+
   it("answers only when every question has a choice, in the order shown", () => {
     const qs = questionsOf(ask("AskUserQuestion", { questions: [q("One?", ["a", "b"]), q("Many?", ["x", "y", "z"], true)] }))!;
     expect(answers(qs, new Map([["One?", ["a"]]]))).toBeNull();
