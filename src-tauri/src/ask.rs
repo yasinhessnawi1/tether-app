@@ -94,7 +94,7 @@ fn leave_with_claude() {
 }
 
 /// Hands a question to the Tether that runs and waits for the answer. None: nobody answers here.
-fn put(dir: &Path, tab: Option<String>, hook: &str) -> Option<String> {
+pub(crate) fn put(dir: &Path, tab: Option<String>, hook: &str) -> Option<String> {
     let at: Address = serde_json::from_str(&std::fs::read_to_string(address_file(dir)).ok()?).ok()?;
     let to = SocketAddr::from((Ipv4Addr::LOCALHOST, at.port));
     let mut line = TcpStream::connect_timeout(&to, HELLO_WITHIN).ok()?;
