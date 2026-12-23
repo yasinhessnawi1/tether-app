@@ -57,6 +57,7 @@
     "allow-fs-download",
     "allow-export-pdf",
     "allow-session-switch-account",
+    "allow-session-move",
     "allow-bridge-map",
     "allow-set-remote-control",
     "allow-remote-view-show",

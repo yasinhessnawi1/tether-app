@@ -218,6 +218,9 @@ export const api = {
   /** URL usable in <img>/<iframe> for a LOCAL path. */
   fileUrl: (localPath: string) => convertFileSrc(localPath),
   /** Make a session resumable under another account (shares its transcript with that account's config dir). */
+  /** Carries a session, and its project, to a paired machine. */
+  sessionMove: (request: { from: MachineId; to: MachineId; session: string; transcript: string; dir: string; toDir: string; toConfig: string; project: boolean }) =>
+    invoke<{ transcript: string; left: string[] }>("session_move", { request }),
   switchAccount: (machine: MachineId, transcriptPath: string, toConfigDir: string) =>
     invoke<string>("session_switch_account", { machine, transcriptPath, toConfigDir }),
   log: (level: "info" | "warn" | "error", message: string) => invoke<void>("frontend_log", { level, message }),

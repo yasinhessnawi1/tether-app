@@ -9,7 +9,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
-use crate::{ask, fsops, idea, keeper, machines, memory, notch, pdf, peer, profiles, pty, remote, mind, remote_view, room, sessions, switch, telegram, update, util};
+use crate::{ask, fsops, idea, keeper, machines, memory, moving, notch, pdf, peer, profiles, pty, remote, mind, remote_view, room, sessions, switch, telegram, update, util};
 
 pub const MAIN_WINDOW: &str = "main";
 const EVENT_CLOSE_TAB: &str = "tether://close-tab";
@@ -768,6 +768,7 @@ pub fn run() {
             fsops::fs_download,
             pdf::export_pdf,
             switch::session_switch_account,
+            moving::session_move,
             remote::bridge_map,
             remote::set_remote_control,
             remote_view::remote_view_show,

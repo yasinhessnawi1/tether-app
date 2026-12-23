@@ -13,6 +13,7 @@ import { mountRemotePane } from "../remote/index";
 import { claudeCodeUrl } from "../remote/pure";
 import { mountDevicesPane } from "../devices/index";
 import { openPairDialog } from "../devices/pair";
+import { openMove } from "../move/index";
 import { machineName } from "../names";
 import {
   ARCHIVE_DAYS,
@@ -455,6 +456,13 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       { label: "Open folder in Files", action: () => ctx.setWorkspace({ machine: s.machine, root: s.cwd }), disabled: !s.cwd || !!s.cwdMissing },
       { label: "Terminal in folder", action: () => ctx.openShell(s.machine, s.cwd), disabled: !s.cwd || !!s.cwdMissing },
       { label: "Move to another folder...", action: () => void moveTo(s), disabled: s.machine !== "local" || !s.transcriptPath },
+      ...machines
+        .filter((m) => m.id !== s.machine && m.kind !== "ssh" && machines.find((x) => x.id === s.machine)?.kind !== "ssh")
+        .map((m) => ({
+          label: "Move to " + (m.label || m.id) + "..." + (s.live ? " (close it first)" : ""),
+          action: () => void openMove(ctx, s, m, () => mark([s], "archive")).catch((e: unknown) => ctx.toast("Could not start: " + errText(e), "error")),
+          disabled: !!s.live || !s.transcriptPath || !s.cwd,
+        })),
       {
         label: "New session in this folder",
         action: () => openNewSessionDialog(ctx, dialogData, { machine: s.machine, configDir: s.configDir, cwd: s.cwd }),
