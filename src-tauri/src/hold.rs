@@ -589,6 +589,10 @@ impl Reader {
 
     fn next(&mut self, buf: &mut [u8]) -> Io<usize> {
         while self.left == 0 {
+            // It had ended when this Tether came: the holder has nothing more to say.
+            if lock(&self.ended).is_some() {
+                return Ok(0);
+            }
             match head(&mut self.from)? {
                 (DATA, len) => self.left = len,
                 (kind, len) => {
@@ -775,6 +779,16 @@ pub mod tests {
         std::thread::sleep(Duration::from_millis(200));
         let (next, about) = Held::attach(held.address.clone()).ok().unwrap();
         assert_eq!(about.ended.and_then(|e| e.code), Some(7));
+        // It ended before this one came, so no word about it follows: reading must not wait for one.
+        let mut r = next.reader().unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while r.read(&mut buf) > 0 {}
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(Duration::from_secs(5)).expect("reading waits for an end that was already told");
+        assert_eq!(next.program().ended().and_then(|e| e.code), Some(7));
         next.end();
         let gone = (0..100).any(|_| {
             std::thread::sleep(Duration::from_millis(50));
