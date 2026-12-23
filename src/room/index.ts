@@ -70,7 +70,7 @@ async function openRoom(ctx: AppCtx): Promise<void> {
       ),
     );
     if (end) said.scrollTop = said.scrollHeight;
-    how.textContent = state(room);
+    how.textContent = [state(room), room.problem].filter(Boolean).join(" ");
     on.style.display = room.waits ? "" : "none";
     const chosen = to.value;
     to.replaceChildren(h("option", { value: "" }, "To all"), ...room.members.map((x) => h("option", { value: x.name }, "To " + x.name)));
@@ -92,13 +92,18 @@ async function openRoom(ctx: AppCtx): Promise<void> {
     return !why;
   };
   on.addEventListener("click", () => void attempt(api.roomGoOn));
+  let sending = false;
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     const words = text.value;
     if (!words.trim()) return;
-    void attempt(() => api.roomSay(to.value || null, words)).then((ok) => {
-      if (ok && text.value === words) text.value = "";
-    });
+    if (sending) return;
+    sending = true;
+    void attempt(() => api.roomSay(to.value || null, words))
+      .then((ok) => {
+        if (ok && text.value === words) text.value = "";
+      })
+      .finally(() => (sending = false));
   });
   text.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {

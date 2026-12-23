@@ -116,6 +116,43 @@ pub struct Ended {
     pub signal: Option<String>,
 }
 
+/// What a person typed, without what a terminal says by itself: where the mouse is, whether it
+/// has the focus, and its answers to a program's questions.
+fn keys(mut b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    while !b.is_empty() {
+        let n = report(b);
+        if n == 0 {
+            out.push(b[0]);
+        }
+        b = &b[n.max(1)..];
+    }
+    out
+}
+
+/// The length of the terminal's own report at the start of `b`; 0 when there is none.
+fn report(b: &[u8]) -> usize {
+    match b {
+        // A colour, a name: up to BEL or ESC \\.
+        [0x1b, b']' | b'P', rest @ ..] => rest.iter().position(|c| *c == 7).into_iter().chain(rest.windows(2).position(|w| w == b"\x1b\\").map(|n| n + 1)).min().map_or(0, |n| n + 3),
+        // The mouse as old programs know it: three bytes follow.
+        [0x1b, b'[', b'M', _, _, _, ..] => 6,
+        [0x1b, b'[', rest @ ..] => {
+            let Some(n) = rest.iter().position(|c| (0x40..=0x7e).contains(c)) else { return 0 };
+            let (args, last) = (&rest[..n], rest[n]);
+            let own = match last {
+                b'I' | b'O' => args.is_empty(),
+                b'M' | b'm' => args.first() == Some(&b'<'),
+                b'u' => args.first() == Some(&b'?'),
+                b'R' | b'c' | b'n' | b'y' | b't' => !args.is_empty(),
+                _ => false,
+            };
+            if own { n + 3 } else { 0 }
+        }
+        _ => 0,
+    }
+}
+
 /// The output side of a terminal: what it has shown, and the page it goes to now.
 #[derive(Default)]
 struct Line {
@@ -127,8 +164,11 @@ struct Line {
     waits: bool,
     /// What it said last about itself, seen by the person or not. None: nothing yet.
     state: Option<State>,
-    /// Somebody typed since it last worked: a draft may stand there, or a menu may be open.
+    /// Something was typed or put there that no Enter has sent: a draft may stand there, or a
+    /// menu may be open.
     touched: bool,
+    /// The last thing typed was Enter at a prompt. What stood there is gone once it works.
+    sent: bool,
 }
 
 /// The program a terminal runs: one started from here, or one taken over from another Tether.
@@ -167,6 +207,10 @@ pub struct Handed {
     rows: u16,
     note: String,
     waits: bool,
+    #[serde(default)]
+    state: Option<State>,
+    #[serde(default)]
+    touched: bool,
     ended: Option<Ended>,
     #[serde(skip)]
     pub history: Vec<u8>,
@@ -558,6 +602,8 @@ impl PtyManager {
             rows: size.rows,
             note,
             waits: false,
+            state: None,
+            touched: false,
             ended: None,
             history: Vec::new(),
             master: Some(master),
@@ -569,11 +615,11 @@ impl PtyManager {
     /// Puts a terminal in the table and starts reading it. With a page, output goes there
     /// from the first byte on; without one it is kept until a page attaches.
     fn install(&self, h: Handed, leader: Option<Leader>, page: Option<OnEvent>, epoch: Option<u64>) -> Result<Option<Page>, String> {
-        let Handed { id, pid, cols, rows, note, waits, ended, history, master, .. } = h;
+        let Handed { id, pid, cols, rows, note, waits, state, touched, ended, history, master, .. } = h;
         let master = master.ok_or("the terminal came without its descriptor")?;
         let (writer, (reader, stop)) = (master.writer()?, master.reader()?);
 
-        let mut line = Line { waits, ended, ..Line::default() };
+        let mut line = Line { waits, state, touched, ended, ..Line::default() };
         line.history.push(&history);
         let line = Arc::new(Mutex::new(line));
         let reaped = Arc::new(Mutex::new(leader.is_none()));
@@ -657,8 +703,11 @@ impl PtyManager {
                                 let mut l = lock(&line);
                                 l.history.push(&buf[..n]);
                                 l.waits = waits.unwrap_or(l.waits);
-                                l.state = scanner.state();
-                                l.touched &= !scanner.worked();
+                                // Nothing said yet: what it said before the last update holds.
+                                l.state = scanner.state().or(l.state);
+                                if scanner.worked() && std::mem::take(&mut l.sent) {
+                                    l.touched = false;
+                                }
                                 l.out.as_ref().and_then(|(tx, _)| tx.clone())
                             };
                             if let Some(waits) = waits {
@@ -820,6 +869,14 @@ impl PtyManager {
     }
 
     /// Those whose program is on this machine, whoever shows them.
+    /// As `list_here`; None while the terminals are on their way to another Tether, and the
+    /// list says nothing.
+    pub fn list_settled(&self) -> Option<Vec<PtyInfo>> {
+        let all = self.list_here();
+        // After the list: the flag goes up before the first one leaves.
+        (!self.inner.moving.load(Ordering::SeqCst)).then_some(all)
+    }
+
     pub fn list_here(&self) -> Vec<PtyInfo> {
         let mut all: Vec<PtyInfo> = lock(&self.inner.entries)
             .iter()
@@ -894,6 +951,8 @@ impl PtyManager {
                     rows: e.rows,
                     note: e.note,
                     waits: l.waits,
+                    state: l.state,
+                    touched: l.touched,
                     ended: l.ended.clone(),
                     history: l.history.replay(),
                     master: Some(e.master),
@@ -956,6 +1015,8 @@ impl PtyManager {
                 rows: about.rows,
                 note: about.note,
                 waits: about.waits,
+                state: None,
+                touched: false,
                 ended: about.ended,
                 history,
                 master: Some(master),
@@ -1077,13 +1138,17 @@ impl PtyManager {
         free && self.say(id, words) == Ok(true)
     }
 
-    /// The person typed this.
-    fn typed(&self, id: &str, bytes: &[u8]) {
-        // The rest that starts with ESC is the terminal's own: the mouse, the focus, its answers.
-        if bytes.first() != Some(&0x1b) || bytes.starts_with(b"\x1b[200~") {
-            if let Some(e) = lock(&self.inner.entries).get(id) {
-                lock(&e.line).touched = true;
-            }
+    /// The person typed this, here or on a paired machine.
+    pub fn typed(&self, id: &str, bytes: &[u8]) {
+        let keys = keys(bytes);
+        if keys.is_empty() {
+            return;
+        }
+        if let Some(e) = lock(&self.inner.entries).get(id) {
+            let mut l = lock(&e.line);
+            // Enter while it works or asks something does not send what stands at the prompt.
+            l.sent = l.state == Some(State::Idle) && keys.ends_with(b"\r") && !keys.ends_with(b"\x1b\r");
+            l.touched = true;
         }
     }
 
@@ -1106,6 +1171,11 @@ impl PtyManager {
         // A session that works may open a dialog any moment, and Enter would say yes to it.
         // And a draft that stands there would go along.
         if !free() {
+            // The words stand there now, and Enter is the person's.
+            if let Some(l) = line() {
+                let mut l = lock(&l);
+                (l.touched, l.sent) = (true, false);
+            }
             return Ok(false);
         }
         self.write(id, b"\r")?;
@@ -1544,12 +1614,30 @@ mod tests {
     }
 
     #[test]
+    fn only_what_a_person_types_counts() {
+        for own in ["\x1b[I", "\x1b[O", "\x1b[<35;10;20M", "\x1b[<0;1;1m", "\x1b[M #!", "\x1b[12;40R", "\x1b[?62;4c", "\x1b[?0u", "\x1b[?2026;2$y", "\x1b]11;rgb:1e/1f/22\x07", "\x1b]11;rgb:1e/1f/22\x1b\\", "\x1b[I\x1b[<35;1;1M"] {
+            assert!(keys(own.as_bytes()).is_empty(), "{own:?}");
+        }
+        for typed in ["a", "\r", "\x1b", "\x1b[A", "\x1bOA", "\x1b\r", "\x1bb", "\x1b[1;5C", "\x1b[13;2u", "\x1b[200~x\x1b[201~", "\x1b[", "\x1b]x"] {
+            assert_eq!(keys(typed.as_bytes()), typed.as_bytes(), "{typed:?}");
+        }
+        assert_eq!(keys(b"\x1b[Ihi\x1b[O"), b"hi");
+    }
+
+    #[test]
     fn spoken_words_are_sent_only_where_a_prompt_is_taken() {
         let says = |state: &str| format!("printf '\\033]7501;state={state}\\007'");
         let mut r = Run::start(&format!("stty -echo; echo up; read a; {}; echo idle; read b; echo \"got-$b.\"; {}; echo asks; read c; echo \"bad-$c\"", says("idle"), says("blocked")));
         r.pump(Duration::from_secs(5), true, |r| r.text().contains("up"));
         assert_eq!(r.mgr.say(&r.id, "one"), Ok(false), "it has not said what it does");
         assert!(!r.text().contains("idle"), "no Enter yet");
+        assert_eq!(lock(&lock(&r.mgr.inner.entries)[&r.id].line).touched, true, "they stand there, and Enter is the person's");
+        r.mgr.write(&r.id, b"\r").unwrap();
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("idle"));
+        assert!(!r.mgr.nudge(&r.id, "news"));
+
+        let mut r = Run::start(&format!("stty -echo; echo up; read a; {}; echo idle; read b; echo \"got-$b.\"; {}; echo asks; read c; echo \"bad-$c\"", says("idle"), says("blocked")));
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("up"));
         r.mgr.write(&r.id, b"\r").unwrap();
         r.pump(Duration::from_secs(5), true, |r| r.text().contains("idle"));
         assert_eq!(r.mgr.say(&r.id, " two\n\x1b[201~words "), Ok(true));
@@ -1568,11 +1656,21 @@ mod tests {
         r.mgr.typed(&r.id, b"h");
         assert!(!r.mgr.nudge(&r.id, "news"));
         assert_eq!(r.mgr.say(&r.id, "x"), Ok(false));
+        r.mgr.typed(&r.id, b"\r");
         r.mgr.write(&r.id, b"\r").unwrap();
         r.pump(Duration::from_secs(5), true, |r| r.text().contains("again"));
-        assert!(r.mgr.nudge(&r.id, "news"), "it has worked since");
+        assert!(r.mgr.nudge(&r.id, "news"), "it was sent, and it has worked since");
         r.pump(Duration::from_secs(5), true, |r| r.text().contains("got-"));
         assert!(r.text().contains("news"));
+
+        // Typed while it worked, and not sent: it still stands there when it is idle again.
+        let mut r = Run::start(&format!("stty -echo; {1}; echo works; read a; {0}; {1}; {0}; echo idle; read b; echo \"bad-$b\"", says("idle"), says("working")));
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("works"));
+        r.mgr.typed(&r.id, b"draft");
+        r.mgr.write(&r.id, b"\r").unwrap();
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("idle"));
+        assert!(!r.mgr.nudge(&r.id, "news"));
+        assert!(!r.text().contains("bad-"));
 
         let mut r = Run::start(&format!("stty -echo; {}; echo works; read a; echo \"bad-$a\"", says("working")));
         r.pump(Duration::from_secs(5), true, |r| r.text().contains("works"));

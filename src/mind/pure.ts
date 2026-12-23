@@ -86,7 +86,8 @@ function settle(dots: Dot[], lines: Line[]): void {
     const far = 12 * Math.sqrt(i + 0.5);
     [d.x, d.y] = [far * Math.cos(i * GOLDEN), far * Math.sin(i * GOLDEN)];
   });
-  const rounds = 160;
+  // fewer for very many: the window waits for this
+  const rounds = Math.max(20, Math.min(160, Math.round(16_000_000 / dots.length ** 2)));
   for (let n = 0; n < rounds; n++) {
     const heat = 6 * (1 - n / rounds);
     const move = new Map(dots.map((d) => [d, { x: -d.x * 0.06, y: -d.y * 0.06 }]));

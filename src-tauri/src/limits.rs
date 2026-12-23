@@ -95,16 +95,15 @@ fn nearly(account: &str, windows: &[Window]) -> Option<String> {
     Some(format!("The account \"{account}\" has used {NEAR}% or more of its {what} limit."))
 }
 
-/// One of these accounts is close to its limit: which one, in words that stay the same while it
-/// is. `envs` are config folders as sessions are started with them; None is the usual one.
-pub fn near(envs: &[Option<String>]) -> Option<String> {
+/// Which of these accounts are close to a limit, in words that stay the same while they are. `envs` are config folders as sessions are started with them; None is the usual one.
+pub fn near(envs: &[Option<String>]) -> Vec<String> {
     let now = seconds(SystemTime::now());
     let home = crate::util::home();
     let same = |a: &Option<String>, b: &Option<String>| a.as_deref().map(|d| d.trim_end_matches(['/', '\\'])) == b.as_deref().map(|d| d.trim_end_matches(['/', '\\']));
-    crate::profiles::profile_dirs("local").unwrap_or_default().into_iter().filter(|p| envs.iter().any(|e| same(e, &p.env))).find_map(|p| {
+    crate::profiles::profile_dirs("local").unwrap_or_default().into_iter().filter(|p| envs.iter().any(|e| same(e, &p.env))).filter_map(|p| {
         let outside = p.env.is_none().then(|| Path::new(&home));
         nearly(&p.name, &of(Path::new(&p.dir), outside, now)?.1)
-    })
+    }).collect()
 }
 
 #[cfg(test)]

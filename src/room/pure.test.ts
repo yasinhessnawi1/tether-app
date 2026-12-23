@@ -8,7 +8,7 @@ const pty = (id: string, title: string, spec: object = {}): PtyInfo => ({
   shown: true,
   note: writeNote({ pane: "claude", key: id, title, spec: { machine: "local", kind: "claude", cwd: "/w", ...spec } }),
 });
-const room = (r: Partial<RoomShown> = {}): RoomShown => ({ members: [], said: [], waits: false, left: 20, stop: null, ...r });
+const room = (r: Partial<RoomShown> = {}): RoomShown => ({ members: [], said: [], waits: false, left: 20, stop: null, problem: null, ...r });
 
 describe("seats", () => {
   it("lists the Claude sessions of this computer, members first", () => {

@@ -25,7 +25,7 @@ enum At {
 pub struct Scanner(At, Option<State>, bool);
 
 /// What a program said last about itself.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum State {
     /// It takes a prompt.
     Idle,

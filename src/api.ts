@@ -104,7 +104,7 @@ export interface MindNote { name: string; path: string; about: string; kind: str
 export interface Mind { account: string; projects: { name: string; notes: MindNote[] }[] }
 
 export interface RoomSaid { /** null: the person */ from: string | null; /** null: everybody */ to: string | null; text: string; at: number }
-export interface RoomShown { members: { tab: string; name: string; unread: number }[]; said: RoomSaid[]; /** the agents have used up their messages */ waits: boolean; left: number; /** an account in the room is close to its limit */ stop: string | null }
+export interface RoomShown { members: { tab: string; name: string; unread: number }[]; said: RoomSaid[]; /** the agents have used up their messages */ waits: boolean; left: number; /** an account in the room is close to its limit */ stop: string | null; /** the room could not be read or saved */ problem: string | null }
 
 export interface PtySpec {
   machine: MachineId;

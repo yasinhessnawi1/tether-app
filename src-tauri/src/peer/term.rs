@@ -110,7 +110,10 @@ pub async fn serve(mgr: PtyManager, start: Start, mut tx: SendStream, mut rx: Re
         async move {
             while let Some(bytes) = typed.recv().await {
                 let (mgr, id) = (mgr.clone(), id.clone());
-                let _ = tokio::task::spawn_blocking(move || mgr.write(&id, &bytes)).await;
+                let _ = tokio::task::spawn_blocking(move || {
+                    mgr.typed(&id, &bytes);
+                    mgr.write(&id, &bytes)
+                }).await;
             }
         }
     });
