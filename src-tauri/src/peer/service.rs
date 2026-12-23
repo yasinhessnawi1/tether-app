@@ -63,6 +63,7 @@ impl Service for Local {
                 let (stamp, bytes) = fsops::read_part(&p.text("path")?, p.get("offset")?, p.get("len")?)?;
                 reply(Ok((stamp, STANDARD.encode(bytes))))
             }
+            "move_step" => crate::moving::serve(p.0),
             "about" => reply(Ok(super::About::here())),
             "pty_list" => reply(Ok(self.ptys.list_here())),
             "pty_kill" => reply(self.ptys.kill(&p.text("id")?)),
