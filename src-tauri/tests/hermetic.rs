@@ -24,7 +24,7 @@ use std::time::{Duration, Instant, SystemTime};
 use base64::Engine;
 use tether_lib::types::{PtyEvent, PtySpec, SessionInfo};
 use tether_lib::peer::{self, code::Code, net::{Me, Net, Reach}, service::Local, store::{identity, Store}};
-use tether_lib::{fsops, keeper, machines, pdf, profiles, pty, remote, sessions, ssh, switch, util};
+use tether_lib::{fsops, keeper, machines, moving, pdf, profiles, pty, remote, sessions, ssh, switch, util};
 
 // ---------------------------------------------------------------- fixture
 
@@ -1581,6 +1581,52 @@ fn paired_machine(fx: &Fx) {
     assert!(fs::read(at("copy.bin")).unwrap() == big);
     assert!(fsops::fs_download_impl(machine, &at("none"), &at("no.bin")).is_err());
     assert!(!dir.join("no.bin").exists());
+
+    // A session moves there with its project, goes on there, and comes back.
+    let id = "abcdef01-2345-6789-abcd-ef0123456789";
+    let (from, to) = (dir.canonicalize().unwrap().join("shop"), dir.canonicalize().unwrap().join("over there/shop"));
+    let git = |at: &Path, args: &[&str]| {
+        let out = Command::new("git").arg("-C").arg(at).args(["-c", "user.name=T", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    fs::create_dir_all(&from).unwrap();
+    git(&from, &["init", "-q", "-b", "main"]);
+    // Larger than one part.
+    write(s(&from.join("big.bin")), &big);
+    write(s(&from.join("note")), b"one\n");
+    write(s(&from.join(".gitignore")), b".env\n");
+    git(&from, &["add", "-A"]);
+    git(&from, &["commit", "-qm", "x"]);
+    write(s(&from.join("note")), b"not committed\n");
+    write(s(&from.join(".env")), b"key\n");
+    let folder = |d: &Path| s(d).chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>();
+    let said = |config: &str, d: &Path| Path::new(config).join("projects").join(folder(d)).join(format!("{id}.jsonl"));
+    let line = |text: &str, d: &Path| format!("{}\n", serde_json::json!({ "type": "user", "cwd": s(d), "sessionId": id, "message": { "role": "user", "content": text } }));
+    let first = said(&fx.main, &from);
+    fs::create_dir_all(first.parent().unwrap()).unwrap();
+    fs::write(&first, line("Move me", &from)).unwrap();
+    let there_too = moving::Move { from: "local".into(), to: machine.into(), session: id.into(), transcript: s(&first), dir: s(&from), to_dir: s(&to), to_config: fx.personal.clone(), project: true };
+    let moved = moving::move_impl(&there_too).unwrap();
+    assert_eq!((moved.transcript.as_str(), moved.left.as_slice()), (s(&said(&fx.personal, &to)).as_str(), &[".env".to_string()][..]));
+    assert!(fs::read(to.join("big.bin")).unwrap() == big && !to.join(".env").exists());
+    assert_eq!(git(&to, &["status", "--porcelain"]), git(&from, &["status", "--porcelain"]));
+    // Nothing was said there yet, and still the list knows its folder.
+    let row = sessions::list_sessions_impl(machine).unwrap().into_iter().find(|r| r.session_id == id && r.transcript_path == moved.transcript).unwrap();
+    assert_eq!((row.cwd.as_str(), row.cwd_missing), (s(&to).as_str(), false));
+    git(&to, &["commit", "-qam", "there"]);
+    let mut all = fs::read_to_string(&moved.transcript).unwrap();
+    all += &line("Said there", &to);
+    fs::write(&moved.transcript, &all).unwrap();
+    let back = moving::Move { from: machine.into(), to: "local".into(), transcript: moved.transcript.clone(), dir: s(&to), to_dir: s(&from), to_config: fx.main.clone(), ..there_too };
+    assert_eq!(moving::move_impl(&back).unwrap().transcript, s(&first));
+    assert_eq!(fs::read_to_string(&first).unwrap(), all);
+    assert_eq!((git(&from, &["status", "--porcelain"]).as_str(), git(&from, &["log", "-1", "--format=%s"]).trim()), ("", "there"));
+    assert_eq!(fs::read(from.join(".env")).unwrap(), b"key\n");
+    assert_eq!(fs::read_dir(tether_lib::machines::config_dir().join("moving")).unwrap().count(), 0);
+    for t in [first.as_path(), Path::new(&moved.transcript)] {
+        fs::remove_dir_all(t.parent().unwrap()).unwrap();
+    }
 
     // A terminal over there, that outlives the connection it is shown through.
     let mut sh = Term::open(&mgr, spec(machine, "shell", &fx.alpha, None, &[])).unwrap();
