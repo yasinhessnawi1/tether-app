@@ -624,7 +624,9 @@ mod tests {
         assert_eq!(t.read(&t.said("b")), "one\ntwo\nthree\nthere\n");
     }
 
+    /// 80 moves, each with hundreds of git processes: beside it no speed can be measured.
     #[test]
+    #[ignore = "scripts/check.sh runs it on its own"]
     fn a_move_that_breaks_off_changes_nothing_and_can_be_repeated() {
         // More steps than a move has: the last ones go through.
         let (next, whole) = (AtomicUsize::new(0), AtomicUsize::new(0));

@@ -1697,20 +1697,16 @@ mod tests {
             t.put(&format!("file-{i:04}.txt"), b"x");
         }
         let dir = t.0.text();
-        // The old script needed 16 to 17 s on a free machine. Other tests run beside this one,
-        // so a slow round is measured again; a script that is slow is slow every time.
-        let quick = (1..=3).any(|round| {
-            let started = Instant::now();
-            let (code, out, err) = run("/bin/sh", &remote_list_script(&dir, 5001), b"");
-            let took = started.elapsed();
-            assert_eq!(code, 0, "{err}");
-            let entries = parse_remote_list(&out, &dir).unwrap();
-            assert_eq!(entries.len(), 2000);
-            assert!(entries.iter().all(|e| e.size == 1));
-            println!("round {round}: 2000 files listed in {took:?}");
-            took < Duration::from_secs(12)
-        });
-        assert!(quick, "too slow three times");
+        let started = Instant::now();
+        let (code, out, err) = run("/bin/sh", &remote_list_script(&dir, 5001), b"");
+        let took = started.elapsed();
+        assert_eq!(code, 0, "{err}");
+        let entries = parse_remote_list(&out, &dir).unwrap();
+        assert_eq!(entries.len(), 2000);
+        assert!(entries.iter().all(|e| e.size == 1));
+        // The old script needed 16 to 17 s here; a loaded machine gets some room.
+        println!("2000 files listed in {took:?}");
+        assert!(took < Duration::from_secs(12), "took {took:?}");
     }
 
     #[cfg(unix)]
