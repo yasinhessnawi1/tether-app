@@ -844,20 +844,19 @@ mod tests {
     fn every_command_is_declared_and_granted() {
         let mut handler = listed(include_str!("app.rs"), concat!("generate_", "handler!["), "]");
         let mut declared = listed(include_str!("../build.rs"), "const COMMANDS: &[&str] = &[", "]");
-        let capability: serde_json::Value = serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
-        let mut granted: Vec<String> = capability["permissions"]
-            .as_array()
-            .unwrap()
+        // Each window has a list of its own; the mark at the top is the only one that sends speech.
+        let mut granted: Vec<String> = [include_str!("../capabilities/default.json"), include_str!("../capabilities/notch.json")]
             .iter()
-            .filter_map(|p| p.as_str()?.strip_prefix("allow-"))
-            .map(|name| name.replace('-', "_"))
+            .flat_map(|c| serde_json::from_str::<serde_json::Value>(c).unwrap()["permissions"].as_array().unwrap().clone())
+            .filter_map(|p| Some(p.as_str()?.strip_prefix("allow-")?.replace('-', "_")))
             .collect();
         handler.sort();
         declared.sort();
         granted.sort();
+        granted.dedup();
         assert!(handler.len() > 20, "the handler list was not found: {handler:?}");
         assert_eq!(handler, declared, "generate_handler! (left) and build.rs (right) differ");
-        assert_eq!(handler, granted, "generate_handler! (left) and capabilities/default.json (right) differ");
+        assert_eq!(handler, granted, "generate_handler! (left) and capabilities/ (right) differ");
     }
 
     #[test]
