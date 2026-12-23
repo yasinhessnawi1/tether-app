@@ -1,0 +1,17 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "notch",
+  "description": "The card at the top of the screen: its own five commands and the news that something changed.",
+  "webviews": [
+    "notch"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-notch-state",
+    "allow-notch-answer",
+    "allow-notch-height",
+    "allow-notch-later",
+    "allow-notch-open"
+  ]
+}

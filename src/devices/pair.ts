@@ -1,0 +1,123 @@
+import "./devices.css";
+import { api, type Machine } from "../api";
+import type { AppCtx } from "../ctx";
+import { h } from "../dom";
+import { errText, openModal } from "../sessions/modal";
+import { openAccountsDialog } from "./accounts";
+import { codeReady } from "./pure";
+import { Here, HERE } from "../platform";
+
+/** Pair with another machine: type the code it shows, or show one here. */
+export function openPairDialog(ctx: AppCtx, done: (machines: Machine[] | null) => void): void {
+  let found = false;
+  let showing = 0;
+  const modal = openModal({
+    title: "Add a machine",
+    width: 480,
+    onClose: () => {
+      if (found) void api.peerAnswer(false, false).catch(() => {});
+      void api.peerWithdraw().catch(() => {});
+    },
+  });
+  const status = h("div", { class: "ses-hint", role: "status" });
+  const fail = (what: string, e: unknown) => {
+    status.textContent = what + ": " + errText(e);
+  };
+
+  function start(): void {
+    const code = h("input", { class: "ses-input ses-mono", type: "text", placeholder: "XXXX-XXXX-XXXX" });
+    for (const a of ["autocomplete", "autocorrect", "autocapitalize"]) code.setAttribute(a, "off");
+    code.spellcheck = false;
+    code.setAttribute("aria-label", "Code from the other machine");
+    const next = h("button", { class: "ses-btn ses-primary", type: "submit" }, "Connect");
+    const form = h("form", { class: "ses-inline" }, code, next);
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!codeReady(code.value)) {
+        status.textContent = "The code has 12 letters and digits.";
+        return code.focus();
+      }
+      next.disabled = true;
+      status.textContent = "Looking for the machine…";
+      try {
+        const m = await api.peerFind(code.value);
+        if (!modal.isOpen()) return void api.peerAnswer(false, false).catch(() => {});
+        found = true;
+        confirm(m.name, m.server);
+      } catch (err) {
+        fail("Could not connect", err);
+        next.disabled = false;
+      }
+    });
+    const show = h("button", { class: "ses-btn", type: "button" }, "Show a code here instead");
+    show.addEventListener("click", () => void showCode());
+    status.textContent = "";
+    modal.body.replaceChildren(
+      h("p", null, "On the other machine, run ", h("code", null, "tether pair"), " (or open this dialog there and show a code). Then type its code here."),
+      form,
+      status,
+    );
+    modal.footer.replaceChildren(show);
+    code.focus();
+  }
+
+  function confirm(name: string, server: boolean): void {
+    const both = h("input", { type: "checkbox" });
+    both.checked = !server;
+    const yes = h("button", { class: "ses-btn ses-primary", type: "button" }, "Add " + name);
+    const no = h("button", { class: "ses-btn", type: "button" }, "Cancel");
+    no.addEventListener("click", () => modal.close());
+    yes.addEventListener("click", async () => {
+      yes.disabled = true;
+      found = false;
+      try {
+        const had = new Set((await api.listMachines()).map((m) => m.id));
+        const ms = await api.peerAnswer(true, both.checked);
+        modal.close();
+        ctx.toast(name + " is added.");
+        done(ms);
+        const added = ms.find((m) => !had.has(m.id)) ?? ms.find((m) => m.kind === "peer" && m.label === name);
+        if (added) openAccountsDialog(ctx, added);
+      } catch (e) {
+        start();
+        fail("Could not add it", e);
+      }
+    });
+    status.textContent = server ? "Leave this off for a server, above all one that others can use." : "";
+    modal.body.replaceChildren(
+      h("p", null, `Found ${name}. ${Here} will be able to open terminals, read and change files and run Claude there.`),
+      h("label", { class: "ses-inline" }, both, h("span", null, `Let ${name} do the same on ${HERE}`)),
+      status,
+    );
+    modal.footer.replaceChildren(no, yes);
+    yes.focus();
+  }
+
+  async function showCode(): Promise<void> {
+    const back = h("button", { class: "ses-btn", type: "button" }, "Back");
+    back.addEventListener("click", () => {
+      showing++;
+      void api.peerWithdraw().catch(() => {});
+      start();
+    });
+    const mine = ++showing;
+    status.textContent = "Waiting for the other machine. The code works once, for 10 minutes.";
+    try {
+      const code = await api.peerNewCode();
+      modal.body.replaceChildren(
+        h("p", null, "Type this code in Tether on the other machine. Whoever types it gets full control of " + HERE + ": terminals, files and Claude."),
+        h("div", { class: "dev-code" }, code),
+        status,
+      );
+      modal.footer.replaceChildren(back);
+      const name = await api.peerWait(code);
+      ctx.toast(name + " is paired with " + HERE + ".");
+      done(null);
+      if (modal.isOpen()) modal.close();
+    } catch (e) {
+      if (modal.isOpen() && mine === showing) fail("Pairing stopped", e);
+    }
+  }
+
+  start();
+}

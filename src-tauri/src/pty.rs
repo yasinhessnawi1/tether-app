@@ -1,0 +1,1950 @@
+//! Embedded terminals: the real `claude` TUI or a login shell, locally or over `ssh -tt`.
+
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use base64::Engine;
+use portable_pty::{CommandBuilder, PtySize};
+use serde::{Deserialize, Serialize};
+
+use crate::peer::term::{is_far, FarTerms};
+use crate::replay::History;
+use crate::tty::{self, Reader, Stop, Tty, Writer};
+use crate::types::{PtyEvent, PtyInfo, PtySpec};
+use crate::status::{Scanner, Waiting};
+use crate::{machines, os, peer, remote, ssh, util};
+
+/// One read from the PTY master. macOS hands out 1,024 bytes at a time.
+const READ_CHUNK: usize = 32 * 1024;
+/// Chunks waiting between the reader and the sender. When the page falls
+/// behind, this fills, the reader stops and the kernel stops the program.
+const QUEUE_CHUNKS: usize = 32;
+/// Output is gathered for this long, or up to this size, into one event.
+const BATCH_WAIT: Duration = Duration::from_millis(2);
+const BATCH_BYTES: usize = 64 * 1024;
+/// No more is sent while this many bytes are unacknowledged by the page.
+const HIGH_WATER: u64 = 512 * 1024;
+/// How long a closed tab's process gets to leave after SIGHUP.
+const KILL_GRACE: Duration = Duration::from_secs(3);
+
+type SharedWriter = Arc<Mutex<Writer>>;
+pub type OnEvent = Box<dyn Fn(PtyEvent) + Send + 'static>;
+
+/// Bytes sent to the page against bytes the page has written to its terminal.
+#[derive(Default)]
+struct Flow {
+    state: Mutex<FlowState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct FlowState {
+    sent: u64,
+    acked: u64,
+    /// The tab is gone: nothing waits for it and nothing more is sent.
+    closed: bool,
+    /// Closed because another page took over, not because the program ended.
+    replaced: bool,
+    /// That page belongs to somebody else, so this one has to say so.
+    taken: bool,
+}
+
+impl Flow {
+    /// Waits until the page has caught up, then counts `bytes` as sent.
+    /// False when the tab was closed meanwhile.
+    fn admit(&self, bytes: u64) -> bool {
+        let mut s = lock(&self.state);
+        while !s.closed && s.sent - s.acked >= HIGH_WATER {
+            s = self.changed.wait(s).unwrap_or_else(|p| p.into_inner());
+        }
+        if s.closed {
+            return false;
+        }
+        s.sent += bytes;
+        true
+    }
+
+    fn ack(&self, bytes: u64) {
+        let mut s = lock(&self.state);
+        s.acked = s.acked.saturating_add(bytes).min(s.sent);
+        self.changed.notify_all();
+    }
+
+    fn close(&self) {
+        lock(&self.state).closed = true;
+        self.changed.notify_all();
+    }
+
+    /// The page this fed is gone; whatever comes next goes to another one.
+    fn replace(&self) {
+        lock(&self.state).replaced = true;
+        self.close();
+    }
+
+    fn take_over(&self) {
+        lock(&self.state).taken = true;
+        self.replace();
+    }
+
+    fn taken(&self) -> bool {
+        lock(&self.state).taken
+    }
+
+    fn replaced(&self) -> bool {
+        lock(&self.state).replaced
+    }
+
+    fn unacked(&self) -> u64 {
+        let s = lock(&self.state);
+        s.sent - s.acked
+    }
+}
+
+/// Names one page of a terminal, for `leave`.
+pub struct Page(Arc<Flow>);
+
+/// How a tab's program ended.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Ended {
+    pub code: Option<i32>,
+    pub signal: Option<String>,
+}
+
+/// The output side of a terminal: what it has shown, and the page it goes to now.
+#[derive(Default)]
+struct Line {
+    history: History,
+    /// None while no page shows the terminal; its program runs on. The queue goes when the
+    /// program ends; the flow stays, because the page still acknowledges what is under way.
+    out: Option<(Option<SyncSender<Vec<u8>>>, Arc<Flow>)>,
+    ended: Option<Ended>,
+    waits: bool,
+}
+
+/// The program a terminal runs: one started from here, or one taken over from another Tether.
+enum Leader {
+    Child(tty::Program),
+    #[cfg(unix)]
+    Adopted { pid: u32, born: Option<u64> },
+}
+
+struct Entry {
+    master: Tty,
+    writer: SharedWriter,
+    pid: Option<u32>,
+    line: Arc<Mutex<Line>>,
+    /// True once the child has been waited for. Held while reaping and while
+    /// signalling the pid, so a signal never reaches a reused pid.
+    reaped: Arc<Mutex<bool>>,
+    cols: u16,
+    rows: u16,
+    /// What the page wants to know when it shows this terminal again. Not read here.
+    note: String,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    stop: Stop,
+    reader: Option<JoinHandle<()>>,
+}
+
+/// A terminal on its way to another process. The descriptor is the terminal itself: the
+/// program does not notice who holds it, as long as somebody does.
+#[derive(Serialize, Deserialize)]
+pub struct Handed {
+    id: String,
+    pid: Option<u32>,
+    /// When the program started, so that a reused pid is not taken for it.
+    born: Option<u64>,
+    cols: u16,
+    rows: u16,
+    note: String,
+    waits: bool,
+    ended: Option<Ended>,
+    #[serde(skip)]
+    pub history: Vec<u8>,
+    #[serde(skip)]
+    pub master: Option<Tty>,
+}
+
+type Entries = Arc<Mutex<HashMap<String, Entry>>>;
+
+#[derive(Default)]
+struct Inner {
+    entries: Entries,
+    counter: AtomicU64,
+    /// Raised by every `kill_all`. A tab whose open began before the raise
+    /// belongs to a page that is gone and is not kept.
+    epoch: AtomicU64,
+    /// Pid of every program a tab started, for the life of the app: a session
+    /// whose registry names one of these (or a child of one) is Tether's own,
+    /// also while it is still on its way out after its tab was closed.
+    started: Mutex<HashSet<u32>>,
+    /// Tabs whose program waits for the person; the Dock badge counts them.
+    waiting: Arc<Waiting>,
+    /// Terminals that run on a paired machine and are shown here.
+    far: OnceLock<FarTerms>,
+    /// The program that carries Claude's questions here, once somebody shows them.
+    asks: OnceLock<String>,
+    /// The terminals were handed over: they are elsewhere for a moment, not gone.
+    moving: AtomicBool,
+}
+
+/// Cheap to clone; the PTYs end when the last clone is dropped.
+#[derive(Default, Clone)]
+pub struct PtyManager {
+    inner: Arc<Inner>,
+}
+
+/// "pty-12" is 12.
+fn number(id: &str) -> u64 {
+    id.rsplit('-').next().and_then(|n| n.parse().ok()).unwrap_or(0)
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn size(cols: u16, rows: u16) -> PtySize {
+    PtySize {
+        rows: rows.max(1),
+        cols: cols.max(1),
+        pixel_width: 0,
+        pixel_height: 0,
+    }
+}
+
+fn missing_folder(cwd: &str) -> String {
+    format!("the session's folder no longer exists: {cwd}")
+}
+
+/// Where a local tab starts. A shell tab falls back to home; a Claude tab does
+/// not, because claude would start in, or resume into, the wrong project.
+fn local_cwd(cwd: &str, is_claude: bool) -> Result<String, String> {
+    let expanded = util::expand_tilde(cwd);
+    if expanded.is_empty() {
+        Ok(util::home())
+    } else if Path::new(&expanded).is_dir() {
+        Ok(expanded)
+    } else if is_claude {
+        Err(missing_folder(cwd))
+    } else {
+        Ok(util::home())
+    }
+}
+
+/// `cd` target for a remote sh: quoted, except a leading `~` which must stay expandable.
+fn remote_cd_target(cwd: &str) -> String {
+    if cwd.is_empty() || cwd == "~" {
+        "\"$HOME\"".to_string()
+    } else if let Some(rest) = cwd.strip_prefix("~/") {
+        format!("\"$HOME\"/{}", ssh::sh_quote(rest))
+    } else {
+        ssh::sh_quote(cwd)
+    }
+}
+
+fn say(text: &str) -> String {
+    format!("printf '%s\\n' {}", ssh::sh_quote(text))
+}
+
+/// The sh script a remote tab runs. One line, without `!`, so that the login
+/// shell that receives it inside `sh -c '...'` has nothing to interpret.
+fn remote_script(
+    host: &str,
+    is_claude: bool,
+    cwd: &str,
+    config_dir: Option<&str>,
+    args: &[String],
+) -> String {
+    // ssh forwards TERM only.
+    let colour = "COLORTERM=truecolor TERM_PROGRAM=Tether FORCE_HYPERLINK=1; export COLORTERM TERM_PROGRAM FORCE_HYPERLINK; ";
+    if !is_claude {
+        return format!(
+            "cd {} 2>/dev/null || cd; {colour}exec \"${{SHELL:-sh}}\" -l",
+            remote_cd_target(cwd)
+        );
+    }
+
+    let mut s = if cwd.is_empty() || cwd == "~" {
+        "cd; ".to_string()
+    } else {
+        format!(
+            "cd {} 2>/dev/null || {{ {}; exit 1; }}; ",
+            remote_cd_target(cwd),
+            say(&missing_folder(cwd))
+        )
+    };
+    s.push_str(colour);
+    s.push_str(ssh::REMOTE_PATH_PREFIX);
+    let profile = match config_dir {
+        Some(dir) => format!(
+            "CLAUDE_CONFIG_DIR={}; export CLAUDE_CONFIG_DIR; ",
+            remote_cd_target(dir)
+        ),
+        None => "unset CLAUDE_CONFIG_DIR; ".to_string(),
+    };
+    s.push_str(&profile);
+    let quoted_args: String = args.iter().map(|a| format!(" {}", ssh::sh_quote(a))).collect();
+    let not_found = say(&format!("claude not found on {host}"));
+
+    s.push_str(&format!(
+        "command -v claude >/dev/null 2>&1 && exec claude{quoted_args}; "
+    ));
+    // Not on the usual folders: ask the login shell, which knows nvm, volta
+    // and the like. Its start-up files may export another account, so the
+    // profile is set again inside. Not `exec claude`: it may be an alias.
+    let inner = format!(
+        "{profile}command -v claude >/dev/null 2>&1 || {{ {not_found}; exit 127; }}; claude \"$@\""
+    );
+    // fish and csh do not take `"$@"`.
+    s.push_str(&format!(
+        "case \"${{SHELL:-}}\" in \"\"|*fish|*csh) ;; *) exec \"$SHELL\" -lic {} claude{quoted_args} ;; esac; ",
+        ssh::sh_quote(&inner)
+    ));
+    s.push_str(&format!("{not_found}; exit 127"));
+    s
+}
+
+fn build_command(spec: &PtySpec) -> Result<CommandBuilder, String> {
+    let is_claude = match spec.kind.as_str() {
+        "claude" => true,
+        "shell" => false,
+        other => return Err(format!("unknown pty kind: {other}")),
+    };
+    let args: Vec<String> = spec.args.clone().unwrap_or_default();
+    let config_dir = spec
+        .env_config_dir
+        .as_deref()
+        .filter(|d| !d.trim().is_empty());
+
+    if ssh::is_local(&spec.machine) {
+        let cwd = local_cwd(&spec.cwd, is_claude)?;
+        let mut cmd;
+        let env;
+        if is_claude {
+            cmd = CommandBuilder::new(os::native(&util::claude_bin()));
+            for a in &args {
+                cmd.arg(a);
+            }
+            env = util::claude_env(config_dir);
+        } else {
+            env = util::base_env();
+            let (shell, arg) = util::shell(&env);
+            cmd = CommandBuilder::new(shell);
+            cmd.arg(arg);
+        }
+        cmd.env_clear();
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        cmd.cwd(os::native(&cwd));
+        return Ok(cmd);
+    }
+
+    let host = ssh::valid_host(&spec.machine)?;
+    let mut cmd = CommandBuilder::new("ssh");
+    cmd.arg("-tt");
+    for a in ssh::ssh_args(host, true) {
+        cmd.arg(a);
+    }
+    // Through sh, as run_remote does: the account's login shell may be fish.
+    // No second `--`: ssh_args already ends with one before the host.
+    cmd.arg("sh");
+    cmd.arg("-c");
+    cmd.arg(ssh::sh_quote(&remote_script(
+        host, is_claude, &spec.cwd, config_dir, &args,
+    )));
+    cmd.env_clear();
+    for (k, v) in util::base_env() {
+        cmd.env(k, v);
+    }
+    cmd.cwd(util::home());
+    Ok(cmd)
+}
+
+fn write_all(writer: &SharedWriter, data: &[u8]) -> Result<(), String> {
+    lock(writer).write_all(data).map_err(|e| e.to_string())
+}
+
+/// Bytes for the PTY. A binary string carries one byte per character (legacy
+/// mouse reports), which UTF-8 encoding would turn into two above 0x7F.
+#[cfg(any(test, feature = "gui"))]
+fn input_bytes(data: String, binary: bool) -> Vec<u8> {
+    if binary {
+        data.chars().map(|c| c as u8).collect()
+    } else {
+        data.into_bytes()
+    }
+}
+
+/// When this pid's program started; None when there is no such program (a zombie included).
+#[cfg(target_os = "macos")]
+fn started_at(pid: u32) -> Option<u64> {
+    // SAFETY: plain data, filled in by the kernel up to the size it is given.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    // SAFETY: as above.
+    let n = unsafe { libc::proc_pidinfo(pid as i32, libc::PROC_PIDTBSDINFO, 0, (&mut info as *mut libc::proc_bsdinfo).cast(), size) };
+    (n == size).then_some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
+}
+
+/// Field 22 of /proc/<pid>/stat, counted after the name, which may hold spaces.
+#[cfg(target_os = "linux")]
+fn started_at(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let mut rest = stat.rsplit_once(')')?.1.split_whitespace();
+    (rest.next()? != "Z").then_some(())?;
+    rest.nth(18)?.parse().ok()
+}
+
+impl Leader {
+    /// Some once the program is gone.
+    fn try_wait(&mut self) -> Option<Ended> {
+        match self {
+            Leader::Child(child) => tty::ended(child),
+            #[cfg(unix)]
+            Leader::Adopted { pid, born } => {
+                let now = started_at(*pid);
+                if now.is_some() && (born.is_none() || now == *born) {
+                    return None;
+                }
+                // After a handover that was taken back it is this process's own child, and has
+                // to be collected. 0 says that it is one and is still on its way out, which the
+                // system stops describing a moment before it can be collected.
+                // SAFETY: only takes numbers, and no status is asked for.
+                if unsafe { libc::waitpid(*pid as i32, std::ptr::null_mut(), libc::WNOHANG) } == 0 {
+                    return None;
+                }
+                // Its parent was another process: how it ended is not known.
+                Some(Ended::default())
+            }
+        }
+    }
+}
+
+/// Waits for the program once the PTY has closed and records that it is gone.
+fn reap(leader: &mut Leader, reaped: &Mutex<bool>) -> Ended {
+    let mut pause = Duration::from_millis(2);
+    loop {
+        {
+            // try_wait under the lock: reaping and the flag change together.
+            let mut done = lock(reaped);
+            if let Some(ended) = leader.try_wait() {
+                *done = true;
+                return ended;
+            }
+        }
+        // The PTY can close before its leader has exited.
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(50));
+    }
+}
+
+/// Ends a tab's processes: SIGHUP now, as a closing terminal gives, SIGKILL
+/// after the grace period for what ignored it.
+fn end(entry: Entry) {
+    if let Some((_, flow)) = &lock(&entry.line).out {
+        flow.close();
+    }
+    {
+        let done = lock(&entry.reaped);
+        if *done {
+            // Already gone; its pid may belong to something else by now.
+            entry.master.over();
+            return;
+        }
+        entry.master.hang_up(entry.pid);
+    }
+    let _ = std::thread::Builder::new()
+        .name("tether-pty-kill".into())
+        .spawn(move || {
+            let deadline = Instant::now() + KILL_GRACE;
+            while Instant::now() < deadline {
+                if *lock(&entry.reaped) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let done = lock(&entry.reaped);
+            if !*done {
+                entry.master.kill(entry.pid);
+            }
+        });
+}
+
+impl PtyManager {
+    pub fn open(
+        &self,
+        spec: PtySpec,
+        note: String,
+        on_event: OnEvent,
+    ) -> Result<String, String> {
+        if let Some(id) = peer::id_of(&spec.machine) {
+            return self.far()?.open(id?, spec, note, on_event);
+        }
+        self.open_page(spec, note, on_event).map(|(id, _)| id)
+    }
+
+    /// Terminals on paired machines are shown through `far` from now on.
+    pub fn set_far(&self, far: FarTerms) {
+        let _ = self.inner.far.set(far);
+    }
+
+    fn far(&self) -> Result<&FarTerms, String> {
+        self.inner.far.get().ok_or_else(|| peer::OFFLINE.to_string())
+    }
+
+    /// `open` for a program on this machine.
+    pub fn open_page(&self, spec: PtySpec, note: String, on_event: OnEvent) -> Result<(String, Page), String> {
+        // Read before build_command, which can wait seconds for the login environment.
+        let epoch = self.inner.epoch.load(Ordering::SeqCst);
+        let spec = self.claude_spec(spec)?;
+        let cmd = build_command(&spec)?;
+        self.spawn(cmd, size(spec.cols, spec.rows), note, on_event, epoch)
+    }
+
+    /// A Claude tab's final arguments. One host per conversation: a resume of a
+    /// session that a process Tether did not start runs on this Mac is refused,
+    /// whatever the page asked for. Then Remote Control, unless the account has
+    /// it switched off in Tether's settings.
+    fn claude_spec(&self, mut spec: PtySpec) -> Result<PtySpec, String> {
+        if spec.kind != "claude" {
+            return Ok(spec);
+        }
+        let args = spec.args.clone().unwrap_or_default();
+        if let Some(pid) = remote::live_elsewhere(&spec.machine, &args, |p| self.is_ours(p)) {
+            return Err(remote::live_elsewhere_error(pid));
+        }
+        let cfg = machines::load_config_or_default();
+        let rc = remote::rc_enabled(&cfg, &spec.machine, spec.env_config_dir.as_deref());
+        // On another machine the helper would look for a Tether there.
+        let asks = self.inner.asks.get().filter(|_| ssh::is_local(&spec.machine));
+        spec.args = Some(remote::claude_argv(&args, rc, asks.map(String::as_str)));
+        Ok(spec)
+    }
+
+    /// The pid is a program a tab of this app started, or runs under one.
+    pub fn is_ours(&self, pid: u32) -> bool {
+        let started = lock(&self.inner.started).clone();
+        remote::descends_from(pid, &started)
+    }
+
+    fn spawn(
+        &self,
+        mut cmd: CommandBuilder,
+        size: PtySize,
+        note: String,
+        on_event: OnEvent,
+        epoch: u64,
+    ) -> Result<(String, Page), String> {
+        let id = format!("pty-{}", self.inner.counter.fetch_add(1, Ordering::SeqCst) + 1);
+        cmd.env(crate::ask::TAB, &id);
+        let (master, pid, child) = tty::start(cmd, size, &id, &note)?;
+        let handed = Handed {
+            id: id.clone(),
+            pid,
+            born: None,
+            cols: size.cols,
+            rows: size.rows,
+            note,
+            waits: false,
+            ended: None,
+            history: Vec::new(),
+            master: Some(master),
+        };
+        let page = self.install(handed, Some(Leader::Child(child)), Some(on_event), Some(epoch))?;
+        Ok((id, page.ok_or("the terminal has no page")?))
+    }
+
+    /// Puts a terminal in the table and starts reading it. With a page, output goes there
+    /// from the first byte on; without one it is kept until a page attaches.
+    fn install(&self, h: Handed, leader: Option<Leader>, page: Option<OnEvent>, epoch: Option<u64>) -> Result<Option<Page>, String> {
+        let Handed { id, pid, cols, rows, note, waits, ended, history, master, .. } = h;
+        let master = master.ok_or("the terminal came without its descriptor")?;
+        let (writer, (reader, stop)) = (master.writer()?, master.reader()?);
+
+        let mut line = Line { waits, ended, ..Line::default() };
+        line.history.push(&history);
+        let line = Arc::new(Mutex::new(line));
+        let reaped = Arc::new(Mutex::new(leader.is_none()));
+        if let (Some(p), Some(_)) = (pid, &leader) {
+            lock(&self.inner.started).insert(p);
+        }
+        let entry = Entry {
+            master,
+            writer: Arc::new(Mutex::new(writer)),
+            pid,
+            line: Arc::clone(&line),
+            reaped: Arc::clone(&reaped),
+            cols,
+            rows,
+            note,
+            stop,
+            reader: None,
+        };
+        {
+            // Checked under the lock kill_all drains with: either it sees this
+            // entry, or this sees its raised epoch.
+            let mut entries = lock(&self.inner.entries);
+            if epoch.is_some_and(|e| self.inner.epoch.load(Ordering::SeqCst) != e) {
+                drop(entries);
+                end(entry);
+                // No reader thread reaps this child: do it here, so the leader
+                // does not linger as a zombie and `end` sees it go.
+                if let Some(mut leader) = leader {
+                    std::thread::spawn(move || reap(&mut leader, &reaped));
+                }
+                return Err("the page was reloaded".into());
+            }
+            entries.insert(id.clone(), entry);
+        }
+        if waits {
+            self.inner.waiting.set(&id, true);
+        }
+        let started = match page {
+            Some(on_event) => self.feed_page(&id, &line, on_event, None).map(Some),
+            None => Ok(None),
+        };
+        let started = started.and_then(|page| {
+            if let Some(leader) = leader {
+                self.read(&id, reader, leader, line, reaped)?;
+            }
+            Ok(page)
+        });
+        if started.is_err() {
+            if let Some(entry) = lock(&self.inner.entries).remove(&id) {
+                end(entry);
+            }
+        }
+        started
+    }
+
+    /// Reader: PTY to history, and to the page's queue. Blocks on the queue when the sender
+    /// waits for the page, which is what stops a flooding program. Without a page it reads on:
+    /// a program nobody looks at must not stop.
+    fn read(
+        &self,
+        id: &str,
+        mut reader: Reader,
+        mut leader: Leader,
+        line: Arc<Mutex<Line>>,
+        reaped: Arc<Mutex<bool>>,
+    ) -> Result<(), String> {
+        let waiting = Arc::clone(&self.inner.waiting);
+        let reader_id = id.to_string();
+        let handle = std::thread::Builder::new()
+            .name(format!("tether-{id}-read"))
+            .spawn(move || {
+                let mut buf = vec![0u8; READ_CHUNK];
+                let mut scanner = Scanner::default();
+                loop {
+                    match reader.read(&mut buf) {
+                        None => return,
+                        Some(0) => break,
+                        Some(n) => {
+                            let waits = scanner.feed(&buf[..n]);
+                            let page = {
+                                let mut l = lock(&line);
+                                l.history.push(&buf[..n]);
+                                l.waits = waits.unwrap_or(l.waits);
+                                l.out.as_ref().and_then(|(tx, _)| tx.clone())
+                            };
+                            if let Some(waits) = waits {
+                                waiting.set(&reader_id, waits);
+                            }
+                            // Outside the lock: this may wait. It fails when the page is gone,
+                            // and the next page finds these bytes in the history.
+                            if let Some(tx) = page {
+                                let _ = tx.send(buf[..n].to_vec());
+                            }
+                        }
+                    }
+                }
+                waiting.set(&reader_id, false);
+                let ended = reap(&mut leader, &reaped);
+                let mut l = lock(&line);
+                l.waits = false;
+                l.ended = Some(ended);
+                // The queue closes, which tells the sender to look at `ended`.
+                if let Some((tx, _)) = &mut l.out {
+                    *tx = None;
+                }
+            })
+            .map_err(|e| format!("reader thread failed: {e}"))?;
+        if let Some(entry) = lock(&self.inner.entries).get_mut(id) {
+            entry.reader = Some(handle);
+        }
+        Ok(())
+    }
+
+    /// Sender: queue to page, in batches, never more than the page has room for. `size` asks
+    /// for everything shown so far first, for a terminal of that size.
+    fn feed_page(&self, id: &str, line: &Arc<Mutex<Line>>, on_event: OnEvent, size: Option<(u16, u16)>) -> Result<Page, String> {
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(QUEUE_CHUNKS);
+        let flow = Arc::new(Flow::default());
+        let first = {
+            // One lock for both: no byte is in the replay and in the queue, or in neither.
+            let mut l = lock(line);
+            let first = size.map(|(cols, rows)| (l.history.replay(), cols, rows));
+            let out = (l.ended.is_none().then_some(tx), Arc::clone(&flow));
+            if let Some((_, old)) = l.out.replace(out) {
+                old.take_over();
+            }
+            first
+        };
+
+        let page = Page(Arc::clone(&flow));
+        let entries = Arc::clone(&self.inner.entries);
+        let thread_id = id.to_string();
+        let line = Arc::clone(line);
+        std::thread::Builder::new()
+            .name(format!("tether-{id}-send"))
+            .spawn(move || {
+                let engine = base64::engine::general_purpose::STANDARD;
+                let send = |bytes: &[u8]| {
+                    if flow.admit(bytes.len() as u64) {
+                        on_event(PtyEvent::Data {
+                            data: engine.encode(bytes),
+                        });
+                    }
+                };
+                if let Some((bytes, cols, rows)) = first {
+                    if flow.admit(bytes.len() as u64) {
+                        on_event(PtyEvent::Replay { data: engine.encode(&bytes), cols, rows });
+                    }
+                }
+                let mut open = true;
+                while open && !flow.replaced() {
+                    let Ok(mut batch) = rx.recv() else { break };
+                    let deadline = Instant::now() + BATCH_WAIT;
+                    while batch.len() < BATCH_BYTES {
+                        let left = deadline.saturating_duration_since(Instant::now());
+                        match rx.recv_timeout(left) {
+                            Ok(more) => batch.extend_from_slice(&more),
+                            Err(RecvTimeoutError::Timeout) => break,
+                            Err(RecvTimeoutError::Disconnected) => {
+                                open = false;
+                                break;
+                            }
+                        }
+                    }
+                    send(&batch);
+                }
+                // The program did not end; another page or another Tether has it now.
+                if flow.replaced() {
+                    if flow.taken() {
+                        on_event(PtyEvent::Taken);
+                    }
+                    return;
+                }
+                let ended = lock(&line).ended.clone().unwrap_or_default();
+                // An exit code alone cannot tell a crash from an error exit.
+                if let Some(sig) = &ended.signal {
+                    send(format!("\r\n\x1b[2mkilled by signal: {sig}\x1b[0m\r\n").as_bytes());
+                }
+                // Drop the entry outside the lock so closing the master never blocks others.
+                let removed = lock(&entries).remove(&thread_id);
+                if let Some(e) = removed {
+                    e.master.over();
+                }
+                on_event(PtyEvent::Exit { code: ended.code });
+            })
+            .map(|_| page)
+            .map_err(|e| format!("sender thread failed: {e}"))
+    }
+
+    /// Shows a running terminal in a page: everything it has shown, then what comes next.
+    /// A page that had it before gets nothing more.
+    pub fn attach(&self, id: &str, on_event: OnEvent) -> Result<(), String> {
+        if is_far(id) {
+            return self.far()?.attach(id, on_event);
+        }
+        self.attach_page(id, on_event).map(drop)
+    }
+
+    pub fn attach_page(&self, id: &str, on_event: OnEvent) -> Result<Page, String> {
+        let (line, size) = {
+            let map = lock(&self.inner.entries);
+            let Some(e) = map.get(id) else {
+                // Whoever shows it from another machine asks again, instead of giving it up.
+                let moving = self.inner.moving.load(Ordering::SeqCst);
+                return Err(if moving { "Tether is starting again there.".into() } else { format!("no such pty: {id}") });
+            };
+            (Arc::clone(&e.line), (e.cols, e.rows))
+        };
+        self.feed_page(id, &line, on_event, Some(size))
+    }
+
+    /// One page is gone, unless another took its place already. The program runs on.
+    pub fn leave(&self, id: &str, page: &Page) {
+        let Some(line) = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line)) else { return };
+        let mut l = lock(&line);
+        if l.out.as_ref().is_some_and(|(_, flow)| Arc::ptr_eq(flow, &page.0)) {
+            l.out = None;
+        }
+        page.0.replace();
+    }
+
+    /// The page is gone. Its programs run on, and the next page can attach to them. An open
+    /// that is still under way belongs to nobody and is not kept.
+    pub fn detach_all(&self) {
+        if let Some(far) = self.inner.far.get() {
+            far.detach_all();
+        }
+        let entries = lock(&self.inner.entries);
+        self.inner.epoch.fetch_add(1, Ordering::SeqCst);
+        for e in entries.values() {
+            if let Some((_, flow)) = lock(&e.line).out.take() {
+                flow.replace();
+            }
+        }
+    }
+
+    /// Every terminal, oldest first, also one whose program ended while no page was there.
+    pub fn list(&self) -> Vec<PtyInfo> {
+        let mut all = self.list_here();
+        all.extend(self.inner.far.get().map(FarTerms::list).unwrap_or_default());
+        all
+    }
+
+    /// Those whose program is on this machine, whoever shows them.
+    pub fn list_here(&self) -> Vec<PtyInfo> {
+        let mut all: Vec<PtyInfo> = lock(&self.inner.entries)
+            .iter()
+            .map(|(id, e)| PtyInfo { id: id.clone(), note: e.note.clone(), shown: lock(&e.line).out.is_some(), pid: e.pid })
+            .collect();
+        all.sort_by_key(|i| number(&i.id));
+        all
+    }
+
+    /// What runs on `machine` under Tether.
+    pub fn running_on(&self, machine: &str) -> Result<Vec<PtyInfo>, String> {
+        peer::ask(machine, "pty_list", serde_json::json!({})).unwrap_or_else(|| Ok(self.list_here()))
+    }
+
+    /// Ends a program on `machine`, by its id there.
+    pub fn kill_on(&self, machine: &str, id: &str) -> Result<(), String> {
+        peer::ask(machine, "pty_kill", serde_json::json!({ "id": id })).unwrap_or_else(|| self.kill(id))
+    }
+
+    /// An id here for a terminal that runs on a paired machine; `attach` then shows it.
+    pub fn adopt_far(&self, machine: &str, id: &str, note: String) -> Result<String, String> {
+        let peer = peer::id_of(machine).ok_or("not a paired machine")??;
+        Ok(self.far()?.adopt(peer, id, note))
+    }
+
+    /// The tab is closed and the program is not: another device shows it.
+    pub fn let_go(&self, id: &str) {
+        if let (true, Ok(far)) = (is_far(id), self.far()) {
+            far.let_go(id);
+        }
+    }
+
+    /// Forgets the terminals on a machine that is no longer paired.
+    pub fn forget_machine(&self, peer: iroh::EndpointId) {
+        if let Some(far) = self.inner.far.get() {
+            far.forget_peer(peer);
+        }
+    }
+
+    pub fn set_note(&self, id: &str, note: String) {
+        if let (true, Ok(far)) = (is_far(id), self.far()) {
+            return far.set_note(id, note);
+        }
+        if let Some(e) = lock(&self.inner.entries).get_mut(id) {
+            e.master.note(&note);
+            e.note = note;
+        }
+    }
+
+    #[cfg(unix)]
+    /// Lets go of every terminal without ending its program, for another process to take.
+    /// The programs live as long as somebody holds the descriptors in the result.
+    pub fn hand_over(&self) -> Vec<Handed> {
+        // First: a page that is let go asks for its terminal again at once.
+        self.inner.moving.store(true, Ordering::SeqCst);
+        self.detach_all();
+        let drained: Vec<(String, Entry)> = lock(&self.inner.entries).drain().collect();
+        let mut all: Vec<Handed> = drained
+            .into_iter()
+            .map(|(id, mut e)| {
+                e.stop.now();
+                if let Some(reader) = e.reader.take() {
+                    let _ = reader.join();
+                }
+                self.inner.waiting.set(&id, false);
+                let l = lock(&e.line);
+                Handed {
+                    id,
+                    pid: e.pid,
+                    born: e.pid.filter(|_| l.ended.is_none()).and_then(started_at),
+                    cols: e.cols,
+                    rows: e.rows,
+                    note: e.note,
+                    waits: l.waits,
+                    ended: l.ended.clone(),
+                    history: l.history.replay(),
+                    master: Some(e.master),
+                }
+            })
+            .collect();
+        all.sort_by_key(|h| number(&h.id));
+        all
+    }
+
+    #[cfg(unix)]
+    /// Takes over terminals from `hand_over`, here or in another process, under their old ids.
+    pub fn adopt(&self, all: Vec<Handed>) {
+        for h in all {
+            self.inner.counter.fetch_max(number(&h.id), Ordering::SeqCst);
+            let leader = match (&h.ended, h.pid) {
+                (None, Some(pid)) => Some(Leader::Adopted { pid, born: h.born }),
+                _ => None,
+            };
+            let id = h.id.clone();
+            if let Err(e) = self.install(h, leader, None, None) {
+                eprintln!("terminal {id} could not be taken over: {e}");
+            }
+        }
+        self.inner.moving.store(false, Ordering::SeqCst);
+    }
+
+    /// Lets go of every terminal. The programs run on in their holders.
+    #[cfg(windows)]
+    pub fn leave_all(&self) {
+        // First: a page that is let go asks for its terminal again at once.
+        self.inner.moving.store(true, Ordering::SeqCst);
+        self.detach_all();
+        let drained: Vec<(String, Entry)> = lock(&self.inner.entries).drain().collect();
+        for (_, mut e) in drained {
+            e.master.leave();
+            if let Some(reader) = e.reader.take() {
+                let _ = reader.join();
+            }
+        }
+    }
+
+    /// Takes terminals in from their holders, under their old ids.
+    #[cfg(windows)]
+    pub fn adopt_held(&self, all: Vec<(crate::hold::Held, crate::hold::About)>) {
+        for (held, about) in all {
+            let (master, program, history) = Tty::back(held, &about);
+            let mut id = about.id;
+            if lock(&self.inner.entries).contains_key(&id) {
+                // Two Tethers counted on their own.
+                id = format!("pty-{}", self.inner.counter.fetch_add(1, Ordering::SeqCst) + 1);
+            }
+            self.inner.counter.fetch_max(number(&id), Ordering::SeqCst);
+            let leader = about.ended.is_none().then_some(Leader::Child(program));
+            let h = Handed {
+                id: id.clone(),
+                pid: about.pid,
+                born: None,
+                cols: about.cols,
+                rows: about.rows,
+                note: about.note,
+                waits: about.waits,
+                ended: about.ended,
+                history,
+                master: Some(master),
+            };
+            if let Err(e) = self.install(h, leader, None, None) {
+                eprintln!("terminal {id} could not be taken over: {e}");
+            }
+        }
+        self.inner.moving.store(false, Ordering::SeqCst);
+    }
+
+    fn writer(&self, id: &str) -> Result<SharedWriter, String> {
+        lock(&self.inner.entries)
+            .get(id)
+            .map(|e| Arc::clone(&e.writer))
+            .ok_or_else(|| format!("no such pty: {id}"))
+    }
+
+    /// Blocks while the program does not read its input.
+    pub fn write(&self, id: &str, data: &[u8]) -> Result<(), String> {
+        if is_far(id) {
+            return self.far()?.write(id, data);
+        }
+        write_all(&self.writer(id)?, data)
+    }
+
+    pub fn resize(&self, id: &str, cols: u16, rows: u16) -> Result<(), String> {
+        if is_far(id) {
+            return self.far()?.resize(id, cols, rows);
+        }
+        let mut map = lock(&self.inner.entries);
+        let entry = map.get_mut(id).ok_or_else(|| format!("no such pty: {id}"))?;
+        let s = size(cols, rows);
+        entry.master.resize(s)?;
+        (entry.cols, entry.rows) = (s.cols, s.rows);
+        Ok(())
+    }
+
+    pub fn kill(&self, id: &str) -> Result<(), String> {
+        if is_far(id) {
+            self.far()?.kill(id);
+            return Ok(());
+        }
+        let removed = lock(&self.inner.entries).remove(id);
+        if let Some(entry) = removed {
+            end(entry);
+        }
+        Ok(())
+    }
+
+    /// The page has written `bytes` of this PTY's output to its terminal, or
+    /// dropped them. A PTY that is already gone needs no acknowledgement.
+    pub fn ack(&self, id: &str, bytes: u64) {
+        if let (true, Ok(far)) = (is_far(id), self.far()) {
+            return far.ack(id, bytes);
+        }
+        if let Some(flow) = self.flow(id) {
+            flow.ack(bytes);
+        }
+    }
+
+    /// Bytes sent to the page and not yet acknowledged.
+    pub fn unacked(&self, id: &str) -> Option<u64> {
+        self.flow(id).map(|f| f.unacked())
+    }
+
+    fn flow(&self, id: &str) -> Option<Arc<Flow>> {
+        let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line))?;
+        let l = lock(&line);
+        l.out.as_ref().map(|(_, flow)| Arc::clone(flow))
+    }
+
+    /// The pid of the program the tab started (for a remote tab, of ssh).
+    pub fn pid(&self, id: &str) -> Option<u32> {
+        lock(&self.inner.entries).get(id).and_then(|e| e.pid)
+    }
+
+    /// The person looks at this tab: it no longer counts as waiting for them.
+    pub fn seen(&self, id: &str) {
+        if let (true, Ok(far)) = (is_far(id), self.far()) {
+            return far.seen(id);
+        }
+        if let Some(e) = lock(&self.inner.entries).get(id) {
+            lock(&e.line).waits = false;
+            e.master.seen();
+        }
+        self.inner.waiting.set(id, false);
+    }
+
+    /// `f` gets the number of tabs that wait for the person each time it changes.
+    pub fn on_waiting(&self, f: impl Fn(usize) + Send + Sync + 'static) {
+        self.inner.waiting.on_count(f);
+    }
+
+    /// The terminals that wait for the person.
+    pub fn waiting(&self) -> std::collections::HashSet<String> {
+        self.inner.waiting.ids()
+    }
+
+    /// Sessions started from now on also ask through `exe --ask`.
+    pub fn ask_through(&self, exe: String) {
+        let _ = self.inner.asks.set(exe);
+    }
+
+    /// Tabs whose program is still running.
+    pub fn live_count(&self) -> usize {
+        lock(&self.inner.entries)
+            .values()
+            .filter(|e| !*lock(&e.reaped))
+            .count()
+            + self.inner.far.get().map_or(0, |f| f.list().len())
+    }
+
+    /// This Tether quits and the programs on paired machines run on.
+    pub fn keep_far(&self) {
+        if let Some(far) = self.inner.far.get() {
+            far.keep();
+        }
+    }
+
+    /// Ends every tab's program, for a page that can no longer show them.
+    pub fn kill_all(&self) {
+        self.inner.kill_all();
+        if let Some(far) = self.inner.far.get() {
+            far.kill_all();
+        }
+    }
+}
+
+impl Inner {
+    fn kill_all(&self) {
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        let drained: Vec<Entry> = lock(&self.entries).drain().map(|(_, e)| e).collect();
+        for entry in drained {
+            end(entry);
+        }
+    }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        self.kill_all();
+    }
+}
+
+#[cfg(feature = "gui")]
+pub use commands::*;
+
+/// What the page calls.
+#[cfg(feature = "gui")]
+mod commands {
+    use super::*;
+
+    #[tauri::command]
+    pub async fn pty_open(
+        state: tauri::State<'_, PtyManager>,
+        spec: PtySpec,
+        note: String,
+        on_event: tauri::ipc::Channel<PtyEvent>,
+    ) -> Result<String, String> {
+        let mgr = state.inner().clone();
+        // The first open may wait for the login shell's environment.
+        tokio::task::spawn_blocking(move || {
+            mgr.open(
+                spec,
+                note,
+                Box::new(move |e| {
+                    let _ = on_event.send(e);
+                }),
+            )
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    /// The terminals that run without a page: after a reload, or from the Tether before this one.
+    #[tauri::command]
+    pub async fn pty_list(state: tauri::State<'_, PtyManager>) -> Result<Vec<PtyInfo>, String> {
+        Ok(state.list())
+    }
+
+    #[tauri::command]
+    pub async fn pty_attach(
+        state: tauri::State<'_, PtyManager>,
+        id: String,
+        on_event: tauri::ipc::Channel<PtyEvent>,
+    ) -> Result<(), String> {
+        state.attach(
+            &id,
+            Box::new(move |e| {
+                let _ = on_event.send(e);
+            }),
+        )
+    }
+
+    #[tauri::command]
+    pub async fn pty_running(state: tauri::State<'_, PtyManager>, machine: String) -> Result<Vec<PtyInfo>, String> {
+        let mgr = state.inner().clone();
+        tokio::task::spawn_blocking(move || mgr.running_on(&machine)).await.map_err(|e| e.to_string())?
+    }
+
+    #[tauri::command]
+    pub async fn pty_kill_on(state: tauri::State<'_, PtyManager>, machine: String, id: String) -> Result<(), String> {
+        let mgr = state.inner().clone();
+        tokio::task::spawn_blocking(move || mgr.kill_on(&machine, &id)).await.map_err(|e| e.to_string())?
+    }
+
+    #[tauri::command]
+    pub async fn pty_adopt(state: tauri::State<'_, PtyManager>, machine: String, id: String, note: String) -> Result<String, String> {
+        state.adopt_far(&machine, &id, note)
+    }
+
+    #[tauri::command]
+    pub async fn pty_let_go(state: tauri::State<'_, PtyManager>, id: String) -> Result<(), String> {
+        state.let_go(&id);
+        Ok(())
+    }
+
+    #[tauri::command]
+    pub async fn pty_note(state: tauri::State<'_, PtyManager>, id: String, note: String) -> Result<(), String> {
+        state.set_note(&id, note);
+        Ok(())
+    }
+
+    #[tauri::command]
+    pub async fn pty_write(
+        state: tauri::State<'_, PtyManager>,
+        id: String,
+        data: String,
+        binary: Option<bool>,
+    ) -> Result<(), String> {
+        let bytes = input_bytes(data, binary.unwrap_or(false));
+        if is_far(&id) {
+            return state.write(&id, &bytes);
+        }
+        let writer = state.writer(&id)?;
+        // A program that does not read its input blocks the write; that must not
+        // hold one of the few async workers every other command needs.
+        tokio::task::spawn_blocking(move || write_all(&writer, &bytes))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+
+    #[tauri::command]
+    pub async fn pty_resize(
+        state: tauri::State<'_, PtyManager>,
+        id: String,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(), String> {
+        state.resize(&id, cols, rows)
+    }
+
+    #[tauri::command]
+    pub async fn pty_kill(state: tauri::State<'_, PtyManager>, id: String) -> Result<(), String> {
+        state.kill(&id)
+    }
+
+    #[tauri::command]
+    pub async fn pty_ack(
+        state: tauri::State<'_, PtyManager>,
+        id: String,
+        bytes: u64,
+    ) -> Result<(), String> {
+        state.ack(&id, bytes);
+        Ok(())
+    }
+
+    #[tauri::command]
+    pub async fn pty_seen(state: tauri::State<'_, PtyManager>, id: String) -> Result<(), String> {
+        state.seen(&id);
+        Ok(())
+    }
+
+    /// Puts text a program sent (OSC 52) on the clipboard. WebKit only lets a page
+    /// write it during a click or key press, which is not when a program copies.
+    #[tauri::command]
+    pub async fn clipboard_write(text: String) -> Result<(), String> {
+        const MAX: usize = 1024 * 1024;
+        if text.len() > MAX {
+            return Err("the text is too large".into());
+        }
+        tokio::task::spawn_blocking(move || {
+            let mut cmd = std::process::Command::new(if cfg!(windows) { "clip" } else { "pbcopy" });
+            os::quiet(&mut cmd);
+            let mut child = cmd
+                .env("LC_CTYPE", "UTF-8")
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("clipboard: {e}"))?;
+            // `clip` knows UTF-16 by its mark, and takes anything else for an old code page.
+            let bytes = if cfg!(windows) { "\u{feff}".encode_utf16().chain(text.encode_utf16()).flat_map(u16::to_le_bytes).collect() } else { text.into_bytes() };
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin.write_all(&bytes).map_err(|e| format!("clipboard: {e}"))?;
+            }
+            let status = child.wait().map_err(|e| format!("clipboard: {e}"))?;
+            status.success().then_some(()).ok_or_else(|| format!("clipboard: {status}"))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    #[tauri::command]
+    pub async fn pty_pid(
+        state: tauri::State<'_, PtyManager>,
+        id: String,
+    ) -> Result<Option<u32>, String> {
+        Ok(state.pid(&id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(kind: &str, cwd: &str) -> PtySpec {
+        PtySpec {
+            machine: "local".into(),
+            kind: kind.into(),
+            cwd: cwd.into(),
+            env_config_dir: None,
+            args: None,
+            cols: 80,
+            rows: 24,
+        }
+    }
+
+    #[test]
+    fn a_missing_folder_stops_claude_but_not_a_shell() {
+        let gone = "/nonexistent/tether-test/worktree";
+        assert_eq!(
+            local_cwd(gone, true),
+            Err("the session's folder no longer exists: /nonexistent/tether-test/worktree".to_string())
+        );
+        assert_eq!(local_cwd(gone, false), Ok(util::home()));
+        assert_eq!(local_cwd("", true), Ok(util::home()));
+        assert_eq!(local_cwd("/", true), Ok("/".to_string()));
+        // A file is not a folder.
+        assert!(local_cwd("/etc/hosts", true).is_err());
+        // Refused before anything is looked up or started.
+        let err = build_command(&spec("claude", gone)).err();
+        assert_eq!(err, Some(missing_folder(gone)));
+    }
+
+    #[test]
+    fn unknown_kind_and_bad_host_are_refused() {
+        assert!(build_command(&spec("python", "/")).is_err());
+        let mut s = spec("shell", "/");
+        s.machine = "-oProxyCommand=touch /tmp/x".into();
+        let err = build_command(&s).err().expect("refused");
+        assert!(err.starts_with("invalid ssh host"), "{err}");
+    }
+
+    #[test]
+    fn binary_input_is_one_byte_per_character() {
+        // A legacy mouse report at column 200: 32 + 200 = 0xE8.
+        let report = "\u{1b}[M \u{e8}!".to_string();
+        assert_eq!(input_bytes(report.clone(), true), [0x1b, b'[', b'M', b' ', 0xe8, b'!']);
+        assert_eq!(input_bytes(report, false), [0x1b, b'[', b'M', b' ', 0xc3, 0xa8, b'!']);
+        assert_eq!(input_bytes("blå".into(), false), "blå".as_bytes());
+    }
+
+    #[test]
+    fn remote_shell_script() {
+        let s = remote_script("devvm", false, "/srv/app", None, &[]);
+        assert_eq!(
+            s,
+            "cd '/srv/app' 2>/dev/null || cd; COLORTERM=truecolor TERM_PROGRAM=Tether FORCE_HYPERLINK=1; export COLORTERM TERM_PROGRAM FORCE_HYPERLINK; exec \"${SHELL:-sh}\" -l"
+        );
+    }
+
+    #[test]
+    fn remote_claude_script() {
+        let args = vec!["--resume".to_string(), "it's".to_string()];
+        let s = remote_script("devvm", true, "~/work/my app", Some("~/.claude-b"), &args);
+        // The folder must exist; no fallback to home.
+        assert!(s.starts_with(
+            "cd \"$HOME\"/'work/my app' 2>/dev/null || { printf '%s\\n' 'the session'\\''s folder no longer exists: ~/work/my app'; exit 1; }; "
+        ), "{s}");
+        assert!(s.contains("COLORTERM=truecolor TERM_PROGRAM=Tether "));
+        assert!(s.contains("$HOME/.claude/local"));
+        assert!(s.contains("CLAUDE_CONFIG_DIR=\"$HOME\"/'.claude-b'; export CLAUDE_CONFIG_DIR; command -v claude >/dev/null 2>&1 && exec claude '--resume' 'it'\\''s'; "));
+        // The login-shell fallback sets the profile again and is skipped for fish and csh.
+        assert!(s.contains("case \"${SHELL:-}\" in \"\"|*fish|*csh) ;; *) exec \"$SHELL\" -lic "));
+        assert!(s.contains(" claude '--resume' 'it'\\''s' ;; esac; "));
+        assert!(s.ends_with("printf '%s\\n' 'claude not found on devvm'; exit 127"));
+        // Nothing for csh or a history-expanding shell to trip over.
+        assert!(!s.contains('\n') && !s.contains('!'));
+
+        let s = remote_script("devvm", true, "", None, &[]);
+        assert!(s.starts_with("cd; "));
+        assert!(s.contains("unset CLAUDE_CONFIG_DIR; command -v claude"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_claude_script_runs_in_sh() {
+        // A missing folder: the message, exit 1, and claude is never looked for.
+        let s = remote_script("devvm", true, "/nonexistent/tether-test", None, &[]);
+        let out = std::process::Command::new("/bin/sh").args(["-c", &s]).output().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "the session's folder no longer exists: /nonexistent/tether-test\n"
+        );
+
+        // No claude anywhere and no usable login shell: exit 127 with the host named.
+        // The script looks in two system folders; never start a real claude from a test.
+        if ["/opt/homebrew/bin/claude", "/usr/local/bin/claude"].iter().any(|p| Path::new(p).exists()) {
+            return;
+        }
+        let s = remote_script("devvm", true, "/", None, &[]);
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &s])
+            .env_clear()
+            .env("HOME", "/nonexistent/tether-test-home")
+            .env("PATH", "/nonexistent/bin")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(127));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "claude not found on devvm\n");
+    }
+
+    #[cfg(unix)]
+    mod programs {
+    use super::*;
+
+    /// A PTY running `sh -c script` with a small fixed environment, and what it sends.
+    struct Run {
+        mgr: PtyManager,
+        id: String,
+        rx: mpsc::Receiver<PtyEvent>,
+        out: Vec<u8>,
+        exit: Option<Option<i32>>,
+    }
+
+    impl Run {
+        fn start(script: &str) -> Run {
+            let mut cmd = CommandBuilder::new("/bin/sh");
+            cmd.arg("-c");
+            cmd.arg(script);
+            cmd.env_clear();
+            cmd.env("PATH", "/usr/bin:/bin");
+            cmd.env("TERM", "xterm-256color");
+            cmd.cwd("/");
+            let mgr = PtyManager::default();
+            let (tx, rx) = mpsc::channel();
+            let (id, _) = mgr
+                .spawn(cmd, size(80, 24), String::new(), Box::new(move |e| drop(tx.send(e))), 0)
+                .expect("spawn");
+            Run { mgr, id, rx, out: Vec::new(), exit: None }
+        }
+
+        /// Takes events for up to `wait`, acknowledging data when `ack` is set.
+        /// Returns early on Exit or when `until` holds.
+        fn pump(&mut self, wait: Duration, ack: bool, until: impl Fn(&Run) -> bool) {
+            let engine = base64::engine::general_purpose::STANDARD;
+            let deadline = Instant::now() + wait;
+            while self.exit.is_none() && !until(self) {
+                let left = deadline.saturating_duration_since(Instant::now());
+                match self.rx.recv_timeout(left) {
+                    Ok(PtyEvent::Data { data }) => {
+                        let bytes = engine.decode(data).expect("base64");
+                        if ack {
+                            self.mgr.ack(&self.id, bytes.len() as u64);
+                        }
+                        self.out.extend_from_slice(&bytes);
+                    }
+                    Ok(PtyEvent::Replay { .. }) => panic!("a replay nobody asked for"),
+                    Ok(PtyEvent::Exit { code }) => self.exit = Some(code),
+                    Ok(PtyEvent::Taken) => panic!("taken by nobody"),
+                    Err(_) => break,
+                }
+            }
+        }
+
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.out).to_string()
+        }
+    }
+
+    fn alive(pid: u32) -> bool {
+        // SAFETY: signal 0 only asks whether the pid exists.
+        unsafe { libc::kill(pid as i32, 0) == 0 }
+    }
+
+    fn wait_gone(pid: u32, within: Duration) -> bool {
+        let deadline = Instant::now() + within;
+        while Instant::now() < deadline {
+            if !alive(pid) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        !alive(pid)
+    }
+
+    #[test]
+    fn exit_code_and_output_arrive() {
+        let mut run = Run::start("printf 'one\\ntwo\\n'; exit 7");
+        run.pump(Duration::from_secs(10), true, |_| false);
+        assert_eq!(run.exit, Some(Some(7)));
+        assert!(run.text().contains("one\r\ntwo\r\n"), "{:?}", run.text());
+        // The entry is gone once Exit was sent.
+        assert_eq!(run.mgr.pid(&run.id), None);
+        assert_eq!(run.mgr.live_count(), 0);
+        assert!(run.mgr.write(&run.id, b"x").is_err());
+    }
+
+    #[test]
+    fn a_program_that_waits_is_counted_until_seen_or_gone() {
+        let counts = Arc::new(Mutex::new(Vec::new()));
+        let blocked = "printf '\\033]7501;state=blocked:app=x\\007'; echo up; read x; printf '\\033]7501;state=blocked\\007'; echo again; read x";
+        let mut r = Run::start(&format!("read x; {blocked}"));
+        let c = Arc::clone(&counts);
+        r.mgr.on_waiting(move |n| c.lock().unwrap().push(n));
+        r.mgr.write(&r.id, b"\n").unwrap();
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("up"));
+        assert_eq!(*counts.lock().unwrap(), [1]);
+        r.mgr.seen(&r.id);
+        r.mgr.write(&r.id, b"\n").unwrap();
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("again"));
+        assert_eq!(*counts.lock().unwrap(), [1, 0, 1]);
+        r.mgr.write(&r.id, b"\n").unwrap();
+        r.pump(Duration::from_secs(5), true, |_| false);
+        assert!(r.exit.is_some());
+        assert_eq!(*counts.lock().unwrap(), [1, 0, 1, 0]);
+    }
+
+    /// Tests that measure or produce a lot of output take turns: side by side they slow each
+    /// other down, and what they check is how output is paced.
+    fn much_output() -> MutexGuard<'static, ()> {
+        static L: Mutex<()> = Mutex::new(());
+        lock(&L)
+    }
+
+    /// Lets a page attach to a terminal of `run`'s manager, which then feeds `run`.
+    fn attach(run: &mut Run) -> (u16, u16) {
+        let (tx, rx) = mpsc::channel();
+        run.mgr.attach(&run.id, Box::new(move |e| drop(tx.send(e)))).expect("attach");
+        run.rx = rx;
+        run.exit = None;
+        match run.rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(PtyEvent::Replay { data, cols, rows }) => {
+                run.out = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
+                run.mgr.ack(&run.id, run.out.len() as u64);
+                (cols, rows)
+            }
+            other => panic!("no replay first: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_new_page_gets_everything_once_and_in_order() {
+        let mut run = Run::start("i=0; while [ $i -lt 4000 ]; do echo line-$i; i=$((i+1)); done; read x; echo got-$x");
+        let old = {
+            run.pump(Duration::from_secs(5), true, |r| r.text().contains("line-50\r"));
+            std::mem::replace(&mut run.rx, mpsc::channel().1)
+        };
+        run.mgr.resize(&run.id, 91, 33).unwrap();
+        // In the middle of the output, several times.
+        for _ in 0..5 {
+            assert_eq!(attach(&mut run), (91, 33));
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        run.pump(Duration::from_secs(10), true, |r| r.text().contains("line-3999\r"));
+        run.mgr.write(&run.id, b"hei\n").unwrap();
+        run.pump(Duration::from_secs(5), true, |_| false);
+        assert_eq!(run.exit, Some(Some(0)));
+        let text = run.text();
+        let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("line-")).collect();
+        assert_eq!(lines.len(), 4000);
+        assert!(lines.iter().enumerate().all(|(i, l)| *l == format!("line-{i}")));
+        assert!(text.ends_with("got-hei\r\n"), "{:?}", &text[text.len() - 40..]);
+        // The page that lost it is not told that the program ended.
+        assert!(!old.try_iter().any(|e| matches!(e, PtyEvent::Exit { .. })));
+    }
+
+    #[test]
+    fn a_program_without_a_page_runs_on_and_its_end_is_told_later() {
+        let _turn = much_output();
+        // Far more than the page would be sent without acknowledging it.
+        let mut run = Run::start("seq 1 300000; exit 3");
+        run.mgr.detach_all();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while run.mgr.live_count() > 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(run.mgr.live_count(), 0, "it stopped although nobody was looking");
+        assert_eq!(run.mgr.list().len(), 1);
+        attach(&mut run);
+        run.pump(Duration::from_secs(5), true, |_| false);
+        assert!(run.text().ends_with("300000\r\n"));
+        assert_eq!(run.exit, Some(Some(3)));
+        assert!(run.mgr.list().is_empty());
+    }
+
+    #[test]
+    fn much_output_right_before_the_end_all_arrives() {
+        let _turn = much_output();
+        let mut run = Run::start("seq 1 200000");
+        // The program is done long before the page has taken it all.
+        run.pump(Duration::from_millis(300), false, |_| false);
+        let got = run.out.len() as u64;
+        run.mgr.ack(&run.id, got);
+        run.pump(Duration::from_secs(20), true, |_| false);
+        assert_eq!(run.exit, Some(Some(0)));
+        assert!(run.text().ends_with("200000\r\n"));
+    }
+
+    #[test]
+    fn a_handover_keeps_the_program_its_history_and_its_note() {
+        let mut run = Run::start("trap 'echo hup' HUP; v=secret; echo ready; while read x; do echo $v-$x; stty size; done; exit 4");
+        run.pump(Duration::from_secs(5), true, |r| r.text().contains("ready"));
+        let pid = run.mgr.pid(&run.id).unwrap();
+        run.mgr.resize(&run.id, 77, 22).unwrap();
+        run.mgr.set_note(&run.id, "the note".into());
+        // Twice: as to the keeper, and back.
+        for round in 0..2 {
+            let all = run.mgr.hand_over();
+            assert_eq!((all.len(), run.mgr.list().len(), run.mgr.live_count()), (1, 0, 0));
+            assert!(alive(pid));
+            run.mgr = PtyManager::default();
+            run.mgr.adopt(all);
+            assert_eq!(run.mgr.list()[0].note, "the note");
+            assert_eq!((run.mgr.pid(&run.id), run.mgr.live_count()), (Some(pid), 1));
+            assert!(run.mgr.is_ours(pid));
+            assert_eq!(attach(&mut run), (77, 22));
+            run.mgr.write(&run.id, format!("{round}\n").as_bytes()).unwrap();
+            run.pump(Duration::from_secs(5), true, |r| r.text().matches("22 77").count() > round);
+            assert!(run.text().contains(&format!("secret-{round}")), "{:?}", run.text());
+        }
+        assert!(run.text().contains("ready") && !run.text().contains("hup"));
+        // A new tab does not get the id of one that came back.
+        let mut cmd = CommandBuilder::new("/usr/bin/true");
+        cmd.cwd("/");
+        let epoch = run.mgr.inner.epoch.load(Ordering::SeqCst);
+        assert_ne!(run.mgr.spawn(cmd, size(80, 24), String::new(), Box::new(|_| {}), epoch).unwrap().0, run.id);
+        // Its end is noticed, and closing works, although it is not a child of this manager.
+        run.mgr.write(&run.id, b"\x04").unwrap();
+        run.pump(Duration::from_secs(5), true, |_| false);
+        assert!(run.exit.is_some());
+        assert!(wait_gone(pid, Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn a_waiting_program_still_counts_after_a_handover() {
+        let mut run = Run::start("printf '\\033]7501;state=blocked\\007up'; read x");
+        run.pump(Duration::from_secs(5), true, |r| r.text().contains("up"));
+        let all = run.mgr.hand_over();
+        run.mgr = PtyManager::default();
+        run.mgr.adopt(all);
+        let counts = Arc::new(Mutex::new(Vec::new()));
+        let c = Arc::clone(&counts);
+        run.mgr.on_waiting(move |n| c.lock().unwrap().push(n));
+        run.mgr.seen(&run.id);
+        assert_eq!(*counts.lock().unwrap(), [1, 0]);
+        // Closing a tab that was taken over ends its program.
+        let pid = run.mgr.pid(&run.id).unwrap();
+        run.mgr.kill(&run.id).unwrap();
+        assert!(wait_gone(pid, Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn a_signal_death_is_named() {
+        let mut run = Run::start("kill -SEGV $$");
+        run.pump(Duration::from_secs(10), true, |_| false);
+        assert!(run.exit.is_some());
+        assert!(run.text().contains("killed by signal: "), "{:?}", run.text());
+    }
+
+    #[test]
+    fn a_flood_stops_at_the_limit_and_resumes_on_acknowledgement() {
+        let _turn = much_output();
+        let mut run = Run::start("exec yes 0123456789012345678901234567890123456789");
+        let pid = run.mgr.pid(&run.id).expect("pid");
+        assert_eq!(run.mgr.live_count(), 1);
+        // Nothing is acknowledged: the sender must park.
+        let limit = HIGH_WATER + (BATCH_BYTES + READ_CHUNK) as u64;
+        run.pump(Duration::from_millis(1500), false, |_| false);
+        let got = run.out.len() as u64;
+        assert!(got >= HIGH_WATER && got <= limit, "{got} bytes sent without acknowledgement");
+        assert_eq!(run.mgr.unacked(&run.id), Some(got));
+        // Parked means parked: no more arrives.
+        run.pump(Duration::from_millis(300), false, |_| false);
+        assert_eq!(run.out.len() as u64, got);
+        // Acknowledging lets it run again, and the count never passes the limit.
+        run.mgr.ack(&run.id, got);
+        let until = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < until {
+            run.pump(Duration::from_millis(50), true, |_| false);
+            assert!(run.mgr.unacked(&run.id).unwrap_or(0) <= limit);
+        }
+        assert!(run.out.len() as u64 > got + HIGH_WATER, "did not resume");
+        // Closing the tab ends the program although the page stopped listening.
+        run.mgr.kill(&run.id).unwrap();
+        assert!(wait_gone(pid, Duration::from_secs(5)));
+        assert_eq!(run.mgr.live_count(), 0);
+    }
+
+    #[test]
+    fn bulk_output_is_batched_and_complete() {
+        let _turn = much_output();
+        // About 2 MB in 300,000 lines; the last line must arrive.
+        let mut run = Run::start("seq 1 300000");
+        let engine = base64::engine::general_purpose::STANDARD;
+        let mut events = 0usize;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while run.exit.is_none() && Instant::now() < deadline {
+            match run.rx.recv_timeout(Duration::from_secs(5)) {
+                Ok(PtyEvent::Data { data }) => {
+                    let bytes = engine.decode(data).unwrap();
+                    run.mgr.ack(&run.id, bytes.len() as u64);
+                    run.out.extend_from_slice(&bytes);
+                    events += 1;
+                }
+                Ok(PtyEvent::Replay { .. }) => panic!("a replay nobody asked for"),
+                Ok(PtyEvent::Exit { code }) => run.exit = Some(code),
+                Ok(PtyEvent::Taken) => panic!("taken by nobody"),
+                Err(_) => break,
+            }
+        }
+        assert_eq!(run.exit, Some(Some(0)));
+        let text = run.text();
+        assert!(text.ends_with("299999\r\n300000\r\n"), "tail {:?}", &text[text.len().saturating_sub(40)..]);
+        assert_eq!(text.lines().count(), 300_000);
+        // One event per 1,024-byte read would be about 2,300.
+        assert!(events < 600, "{events} events for {} bytes", run.out.len());
+    }
+
+    #[test]
+    fn closing_a_tab_kills_what_ignores_hangup_and_types_nothing() {
+        let file = std::env::temp_dir().join(format!("tether-pty-close-{}", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        // A raw-mode program that ignores SIGHUP and records every byte it is sent.
+        let script = format!(
+            "trap '' HUP; stty raw -echo; echo ready; exec dd bs=1 of={} 2>/dev/null",
+            ssh::sh_quote(&file.to_string_lossy())
+        );
+        let mut run = Run::start(&script);
+        let pid = run.mgr.pid(&run.id).expect("pid");
+        run.pump(Duration::from_secs(10), true, |r| r.text().contains("ready"));
+        assert!(run.text().contains("ready"), "{:?}", run.text());
+        run.mgr.write(&run.id, b"a").unwrap();
+        let wrote = Instant::now();
+        while std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0) < 1 {
+            assert!(wrote.elapsed() < Duration::from_secs(5), "input never arrived");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let closed = Instant::now();
+        run.mgr.kill(&run.id).unwrap();
+        // Still there right after SIGHUP, gone after the grace period.
+        assert!(alive(pid));
+        assert!(wait_gone(pid, KILL_GRACE + Duration::from_secs(3)), "still running");
+        assert!(closed.elapsed() >= KILL_GRACE - Duration::from_millis(200));
+        // portable-pty's own writer would have added "\n\x04" on close.
+        assert_eq!(std::fs::read(&file).unwrap(), b"a");
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn kill_all_ends_every_tab() {
+        let mgr = PtyManager::default();
+        let mut pids = Vec::new();
+        for _ in 0..3 {
+            let mut cmd = CommandBuilder::new("/bin/sh");
+            cmd.args(["-c", "sleep 1000"]);
+            cmd.env_clear();
+            cmd.env("PATH", "/usr/bin:/bin");
+            cmd.cwd("/");
+            let (id, _) = mgr.spawn(cmd, size(80, 24), String::new(), Box::new(|_| {}), mgr.inner.epoch.load(Ordering::SeqCst)).unwrap();
+            pids.push(mgr.pid(&id).expect("pid"));
+        }
+        assert_eq!(mgr.live_count(), 3);
+        mgr.kill_all();
+        assert_eq!(mgr.live_count(), 0);
+        for pid in pids {
+            assert!(wait_gone(pid, Duration::from_secs(5)), "{pid} survived kill_all");
+        }
+    }
+
+    #[test]
+    fn an_open_that_began_before_kill_all_is_not_kept() {
+        let mgr = PtyManager::default();
+        let before = mgr.inner.epoch.load(Ordering::SeqCst);
+        // The page reloads while this open is still building its command.
+        mgr.kill_all();
+        let pid_file = std::env::temp_dir().join(format!("tether-epoch-{}", std::process::id()));
+        let _ = std::fs::remove_file(&pid_file);
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.args(["-c", &format!("echo $$ > '{}'; exec sleep 1000", pid_file.display())]);
+        cmd.env_clear();
+        cmd.env("PATH", "/usr/bin:/bin");
+        cmd.cwd("/");
+        let got = mgr.spawn(cmd, size(80, 24), String::new(), Box::new(|_| {}), before);
+        assert_eq!(got.err().as_deref(), Some("the page was reloaded"));
+        assert_eq!(mgr.live_count(), 0);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let pid = loop {
+            if let Some(p) = std::fs::read_to_string(&pid_file).ok().and_then(|t| t.trim().parse::<u32>().ok()) {
+                break Some(p);
+            }
+            if Instant::now() > deadline {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let _ = std::fs::remove_file(&pid_file);
+        // The child may be ended before it got to write its pid; then nothing is left to check.
+        if let Some(pid) = pid {
+            assert!(wait_gone(pid, Duration::from_secs(5)), "{pid} survived");
+        }
+    }
+    }
+
+    #[test]
+    fn flow_parks_the_sender_until_the_page_acknowledges() {
+        let flow = Arc::new(Flow::default());
+        assert!(flow.admit(HIGH_WATER));
+        assert_eq!(flow.unacked(), HIGH_WATER);
+
+        let (tx, rx) = mpsc::channel();
+        let f = Arc::clone(&flow);
+        let t = std::thread::spawn(move || {
+            tx.send(f.admit(10)).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err(), "sent past the limit");
+        flow.ack(1);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(true));
+        t.join().unwrap();
+        assert_eq!(flow.unacked(), HIGH_WATER + 9);
+
+        // More acknowledged than sent does not go negative.
+        flow.ack(u64::MAX);
+        assert_eq!(flow.unacked(), 0);
+    }
+
+    #[test]
+    fn closing_releases_a_parked_sender() {
+        let flow = Arc::new(Flow::default());
+        assert!(flow.admit(HIGH_WATER));
+        let f = Arc::clone(&flow);
+        let t = std::thread::spawn(move || f.admit(10));
+        std::thread::sleep(Duration::from_millis(50));
+        flow.close();
+        assert!(!t.join().unwrap());
+        assert!(!flow.admit(1));
+    }
+}
+
+/// Real programs in a pseudoconsole.
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    struct Run {
+        mgr: PtyManager,
+        id: String,
+        rx: mpsc::Receiver<PtyEvent>,
+        out: Vec<u8>,
+        exit: Option<Option<i32>>,
+    }
+
+    impl Run {
+        fn start(line: &str) -> Run {
+            let mut cmd = CommandBuilder::new("cmd.exe");
+            cmd.args(["/d", "/q", "/c", line]);
+            cmd.env_clear();
+            for (k, v) in util::base_env() {
+                cmd.env(k, v);
+            }
+            cmd.cwd(util::home());
+            let mgr = PtyManager::default();
+            let (tx, rx) = mpsc::channel();
+            let (id, _) = mgr.spawn(cmd, size(80, 24), String::new(), Box::new(move |e| drop(tx.send(e))), 0).unwrap();
+            Run { mgr, id, rx, out: Vec::new(), exit: None }
+        }
+
+        fn pump(&mut self, secs: u64, until: impl Fn(&Run) -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(secs);
+            while self.exit.is_none() && !until(self) {
+                match self.rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                    Ok(PtyEvent::Data { data }) => {
+                        let bytes = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
+                        self.mgr.ack(&self.id, bytes.len() as u64);
+                        self.out.extend(bytes);
+                        // The console asks where the cursor is and waits for the page's answer.
+                        if self.out.ends_with(b"\x1b[6n") {
+                            self.mgr.write(&self.id, b"\x1b[1;1R").unwrap();
+                        }
+                    }
+                    Ok(PtyEvent::Exit { code }) => self.exit = Some(code),
+                    Ok(_) => panic!("not asked for"),
+                    Err(_) => break,
+                }
+            }
+        }
+
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.out).into_owned()
+        }
+    }
+
+    fn gone(pid: u32) -> bool {
+        (0..160).any(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            !crate::os::alive(pid)
+        })
+    }
+
+    #[test]
+    fn output_and_exit_code_arrive() {
+        let mut run = Run::start("echo one-%OS%& exit 7");
+        run.pump(20, |_| false);
+        assert!(run.text().contains("one-Windows_NT"), "{:?}", run.text());
+        assert_eq!(run.exit, Some(Some(7)));
+        assert_eq!(run.mgr.live_count(), 0);
+    }
+
+    #[test]
+    fn typing_reaches_the_program_and_its_children_are_ours() {
+        let mut run = Run::start("set /p x=ready& call echo got-%^x%& ping -n 60 127.0.0.1 >nul");
+        run.pump(20, |r| r.text().contains("ready"));
+        run.mgr.resize(&run.id, 100, 30).unwrap();
+        run.mgr.write(&run.id, b"abc\r").unwrap();
+        run.pump(20, |r| r.text().contains("got-abc"));
+        assert!(run.text().contains("got-abc"), "{:?}", run.text());
+        let pid = run.mgr.pid(&run.id).unwrap();
+        assert!(run.mgr.is_ours(pid) && !run.mgr.is_ours(std::process::id()));
+        assert_eq!(remote::parent_pid(pid), Some(std::process::id()));
+        // Closing the tab ends what runs in it.
+        run.mgr.kill(&run.id).unwrap();
+        assert!(gone(pid));
+    }
+
+    #[test]
+    fn everything_shown_right_before_the_end_arrives() {
+        let mut run = Run::start("(for /l %i in (1,1,3000) do @echo line-%i)");
+        run.pump(60, |_| false);
+        assert_eq!(run.exit, Some(Some(0)));
+        assert!(run.text().contains("line-3000"));
+    }
+
+    #[test]
+    fn a_new_page_sees_what_was_shown() {
+        let mut run = Run::start("echo before& set /p x=");
+        run.pump(20, |r| r.text().contains("before"));
+        run.mgr.detach_all();
+        let (tx, rx) = mpsc::channel();
+        run.mgr.attach(&run.id, Box::new(move |e| drop(tx.send(e)))).unwrap();
+        let Ok(PtyEvent::Replay { data, .. }) = rx.recv_timeout(Duration::from_secs(10)) else { panic!("no replay") };
+        let shown = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
+        assert!(String::from_utf8_lossy(&shown).contains("before"));
+        run.mgr.kill(&run.id).unwrap();
+    }
+
+    #[test]
+    fn terminals_outlive_the_tether_that_started_them() {
+        let mut run = Run::start("echo before& set /p x=& call echo got-%^x%& set /p y=");
+        run.pump(20, |r| r.text().contains("before"));
+        run.mgr.set_note(&run.id, "the note".into());
+        let pid = run.mgr.pid(&run.id).unwrap();
+        run.mgr.leave_all();
+        assert_eq!(run.mgr.live_count(), 0);
+
+        let next = PtyManager::default();
+        let until = Instant::now() + Duration::from_secs(5);
+        while next.live_count() == 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+            // The other tests' terminals are busy.
+            let found = crate::hold::all(&crate::hold::tests::dir()).into_iter().filter_map(|a| crate::hold::Held::attach(a).ok());
+            let (mine, others): (Vec<_>, Vec<_>) = found.partition(|(_, about)| about.pid == Some(pid));
+            others.iter().for_each(|(h, _)| h.leave());
+            next.adopt_held(mine);
+        }
+        let all = next.list_here();
+        assert_eq!((all.len(), all[0].note.as_str(), all[0].pid), (1, "the note", Some(pid)));
+        assert!(next.is_ours(pid));
+        let (tx, rx) = mpsc::channel();
+        next.attach(&all[0].id, Box::new(move |e| drop(tx.send(e)))).unwrap();
+        let mut again = Run { mgr: next, id: all[0].id.clone(), rx, out: Vec::new(), exit: None };
+        let Ok(PtyEvent::Replay { data, .. }) = again.rx.recv_timeout(Duration::from_secs(10)) else { panic!("no replay") };
+        let shown = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
+        assert!(String::from_utf8_lossy(&shown).contains("before"));
+        again.mgr.write(&again.id, b"abc\r").unwrap();
+        again.pump(20, |r| r.text().contains("got-abc"));
+        assert!(again.text().contains("got-abc"), "{:?}", again.text());
+        again.mgr.kill(&again.id).unwrap();
+        assert!(gone(pid));
+    }
+
+    #[test]
+    fn the_usual_shell_starts() {
+        let (shell, arg) = util::shell(&util::base_env());
+        assert!(Path::new(&shell).is_file(), "{shell}");
+        assert_eq!(arg, "-NoLogo");
+        assert!(crate::util::login_env_captured());
+    }
+}

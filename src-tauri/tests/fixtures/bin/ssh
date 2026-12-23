@@ -1,0 +1,94 @@
+#!/bin/sh
+# Stand-in for ssh in the hermetic tests: it runs the remote command on this
+# Mac, with HOME set to a folder that plays the remote machine. No network.
+#
+# The fixture root is the folder above this script:
+#   <root>/remote/<name>   home of the remote machine <name>
+#   <root>/log/ssh.log     one line per call: host, tty or batch, the options
+#
+# Host names are <name> or <name>.<mode>:
+#   down     the connection is refused
+#   hang     connects and never answers
+#   win      the remote shell is cmd.exe
+#   banner   the remote start-up files print before the command's output
+#   cutN     the connection drops after N bytes of the command's input
+#   failN    the Nth call to this host name fails, the others work
+#   dash     the remote sh is dash
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+mkdir -p "$root/log"
+
+tty=batch
+opts=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --) shift; break ;;
+    -o) opts="$opts $2"; shift 2 ;;
+    -tt|-t) tty=tty; opts="$opts $1"; shift ;;
+    -T) opts="$opts -T"; shift ;;
+    -*) echo "fake ssh: unknown option $1" >&2; exit 255 ;;
+    *) break ;;
+  esac
+done
+if [ $# -lt 1 ]; then
+  echo "usage: ssh [options] host [command]" >&2
+  exit 255
+fi
+host=$1
+shift
+# Like the real client: the words of the command joined by single spaces.
+cmd="$*"
+printf '%s\t%s\t%s\n' "$host" "$tty" "$opts" >> "$root/log/ssh.log"
+
+name=${host%%.*}
+mode=
+[ "$name" != "$host" ] && mode=${host#*.}
+home="$root/remote/$name"
+
+case "$mode" in
+  down)
+    echo "ssh: connect to host $host port 22: Connection refused" >&2
+    exit 255
+    ;;
+  hang)
+    echo $$ > "$root/log/hang.pid"
+    exec sleep 600
+    ;;
+  win)
+    echo "'sh' is not recognized as an internal or external command," >&2
+    echo "operable program or batch file." >&2
+    exit 1
+    ;;
+  fail*)
+    n=0
+    [ -f "$root/log/count.$host" ] && n=$(cat "$root/log/count.$host")
+    n=$((n + 1))
+    echo "$n" > "$root/log/count.$host"
+    if [ "$n" -eq "${mode#fail}" ]; then
+      echo "Connection to $host closed by remote host." >&2
+      exit 255
+    fi
+    ;;
+esac
+
+if [ ! -d "$home" ]; then
+  echo "ssh: Could not resolve hostname $host: nodename nor servname provided, or not known" >&2
+  exit 255
+fi
+
+path=/usr/bin:/bin:/usr/sbin:/sbin
+shell=/bin/sh
+if [ "$mode" = dash ]; then
+  path="$root/dashbin:$path"
+  shell=/bin/dash
+fi
+[ "$mode" = banner ] && printf 'Last login: Mon Jan  1 00:00:00 2026\nWelcome to %s\n' "$name"
+
+cd "$home" || exit 255
+# The remote side sees its own environment and TERM, nothing else of the client's.
+set -- env -i HOME="$home" USER=remote LOGNAME=remote SHELL="$shell" PATH="$path" \
+  LANG=en_US.UTF-8 TERM="${TERM:-dumb}" "$shell" -c "$cmd"
+case "$mode" in
+  cut*) head -c "${mode#cut}" | "$@" ;;
+  # exec: ending this process ends the remote command, as with the real client.
+  *) exec "$@" ;;
+esac

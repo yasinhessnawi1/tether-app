@@ -1,0 +1,789 @@
+import { api } from "../api";
+import type { AppCtx, PageInfo } from "../ctx";
+import { PageView } from "../remote/pages";
+import { pageFor } from "../remote/pure";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { h } from "../dom";
+import { openMenu } from "../sessions/modal";
+import { isNews, pageLabel, programLabel } from "./label";
+import { TermView, type TermSpec } from "./term";
+import { Usage, inOrder } from "./usage";
+import { cleanTitle, sameSpec, writeNote, type Pane, type ProgramStatus } from "./util";
+
+export interface TabMeta {
+  key: string;
+  title: string;
+  subtitle?: string;
+}
+
+/** A terminal that already runs, to be shown in a tab again. */
+export interface KeptTab {
+  id: string;
+  spec: TermSpec;
+  meta: TabMeta;
+}
+
+export interface TermTabsOptions {
+  /** Which strip this is, so that a kept terminal finds its way back. */
+  pane: Pane;
+  /** What else the next page should get back with a tab. */
+  extra?(key: string): unknown;
+  emptyText: string;
+  confirmText: string;
+  plusTitle: string;
+  onPlus(): void;
+  /** The active tab changed, or was activated again (with what it was opened with); null when the last tab closed. */
+  onActivate?(key: string | null, tab: { spec: TermSpec; meta: TabMeta } | null): void;
+  /** A page tab came to the front; null when a terminal did, or the last tab closed. */
+  onPage?(page: PageInfo | null): void;
+  onPageUrl?(page: PageInfo, url: string): void;
+  onPageClosed?(page: PageInfo): void;
+  /** Pages were opened, closed, or moved on. */
+  onPages?(all: PageInfo[]): void;
+  /** The tab's process ended: by itself (with its code), or because a running tab was closed (null). */
+  onExit?(key: string, code: number | null): void;
+  /** The pid of the tab's process once known; null when that process is gone. */
+  onPid?(key: string, pid: number | null, spec: TermSpec): void;
+  /** The tab shows a new title taken from the terminal. */
+  onTitle?(key: string): void;
+  /** The tab is gone. */
+  onClosed?(key: string): void;
+  /** The spec to use for 'press Enter to restart'. */
+  restartSpec?(key: string, spec: TermSpec): TermSpec;
+}
+
+interface Tab {
+  key: string;
+  /** what the tab was opened with (a restart may run something else) */
+  spec: TermSpec;
+  meta: TabMeta;
+  view: TermView | PageView;
+  tabEl: HTMLElement;
+  titleEl: HTMLElement;
+  subEl: HTMLElement;
+  badgeEl: HTMLElement;
+  paneEl: HTMLElement;
+  termTitle: string;
+  titleTimer: number | null;
+  status: ProgramStatus | null;
+}
+
+/** A program may animate its title; the tab strip follows at most this often. */
+const TITLE_THROTTLE_MS = 300;
+const USE_TICK_S = 15;
+/** Nobody touched the computer for this long: the tab in front is not being used. */
+const IDLE_S = 120;
+/** A press that moves less than this is a click. */
+const DRAG_FROM = 5;
+
+const slide = (el: HTMLElement, by: number) => el.animate?.([{ transform: `translateX(${by}px)` }, { transform: "none" }], { duration: 160, easing: "ease-out" });
+
+/** Tab strip + stacked terminals. Used for both Claude tabs and shell tabs. */
+export class TermTabs {
+  private readonly ctx: AppCtx;
+  private readonly opts: TermTabsOptions;
+  private readonly tabs: Tab[] = [];
+  private active: Tab | null = null;
+
+  private readonly stripTabs: HTMLElement;
+  private readonly body: HTMLElement;
+  private readonly empty: HTMLElement;
+  /** How many other tabs wait for the person; a click goes to the next one, also when it is scrolled away. */
+  private readonly waiting: HTMLElement;
+  /** tabs with a question on screen, so a second Cmd+W does not stack another */
+  private readonly asking = new Set<Tab>();
+  private readonly usage: Usage;
+  private readonly store: string;
+  private bySelf: boolean;
+  private dragged = false;
+
+  constructor(el: HTMLElement, ctx: AppCtx, opts: TermTabsOptions) {
+    this.ctx = ctx;
+    this.opts = opts;
+    this.store = "tether.tabs." + opts.pane;
+    this.usage = new Usage(localStorage.getItem(this.store + ".use"));
+    this.bySelf = localStorage.getItem(this.store + ".sorted") === "1";
+    window.setInterval(() => void this.used().catch(() => undefined), USE_TICK_S * 1000);
+
+    this.stripTabs = h("div", { class: "term-tabs", role: "tablist" });
+    this.stripTabs.addEventListener(
+      "wheel",
+      (ev) => {
+        if (ev.deltaY && !ev.deltaX) this.stripTabs.scrollLeft += ev.deltaY;
+      },
+      { passive: true },
+    );
+    const plus = h(
+      "button",
+      {
+        class: "term-plus",
+        type: "button",
+        title: opts.plusTitle,
+        "aria-label": opts.plusTitle,
+        onClick: () => {
+          try {
+            this.opts.onPlus();
+          } catch (e) {
+            this.toast(String(e));
+          }
+        },
+      },
+      "+",
+    );
+    this.waiting = h("button", { class: "term-waiting", type: "button", title: "Go to the next tab that waits for you", onClick: () => this.nextWaiting() });
+    this.waiting.style.display = "none";
+    const strip = h("div", { class: "term-strip" }, this.stripTabs, this.waiting, plus);
+    this.empty = h("div", { class: "term-empty" }, opts.emptyText);
+    this.body = h("div", { class: "term-body" }, this.empty);
+    el.appendChild(h("div", { class: "term-root" }, strip, this.body));
+    window.addEventListener("focus", () => {
+      if (this.active) this.seen(this.active);
+    });
+  }
+
+  count(): number {
+    return this.tabs.length;
+  }
+
+  /** Tabs whose process is running (or starting). */
+  runningCount(): number {
+    return this.tabs.filter((t) => t.view.running).length;
+  }
+
+  activeView(): TermView | null {
+    const v = this.active?.view;
+    return v instanceof TermView ? v : null;
+  }
+
+  has(key: string): boolean {
+    return this.tabs.some((t) => t.key === key);
+  }
+
+  /** Show and focus the tab with this key. */
+  activateKey(key: string): boolean {
+    const tab = this.tabs.find((t) => t.key === key);
+    if (!tab) return false;
+    this.activate(tab);
+    return true;
+  }
+
+  open(spec: TermSpec, meta: TabMeta): void {
+    const existing = this.tabs.find((t) => t.key === meta.key);
+    if (!existing) {
+      this.create(spec, meta);
+      return;
+    }
+    if (sameSpec(existing.spec, spec)) {
+      this.activate(existing);
+      return;
+    }
+    // Same key, another account or other arguments: showing the old tab would run nothing
+    // of what was asked for. A dead tab is replaced; a running one only with consent.
+    if (!existing.view.running) {
+      this.close(existing);
+      this.create(spec, meta);
+      return;
+    }
+    void this.ask(
+      existing,
+      "This session is running in a tab under another account or with other options. Close that tab and open the session again as requested? The running process stops.",
+      "Close and reopen",
+      () => {
+        this.close(existing);
+        this.create(spec, meta);
+      },
+    );
+  }
+
+  /** Open a page, or bring the one that is there to the front. `quiet` adds the tab without loading it. */
+  openPage(want: { configDir: string; name: string; url?: string; fresh?: boolean; site?: string }, quiet?: PageInfo): void {
+    const pages = this.pages();
+    const had = quiet ? null : pageFor(pages, want);
+    if (had) {
+      this.activateKey("page:" + had.id);
+      return;
+    }
+    const info: PageInfo = quiet ?? { id: crypto.randomUUID(), configDir: want.configDir, name: want.name, url: want.url ?? "https://claude.ai/code", title: want.site ? want.name : "Claude" };
+    if (!quiet && want.site) {
+      info.site = want.site;
+      if (!want.fresh) info.home = want.url;
+    }
+    const host = h("div", { class: "term-page" });
+    const paneEl = h("div", { class: "term-pane term-pane-page" }, host);
+    paneEl.style.display = "none";
+    this.body.appendChild(paneEl);
+    const meta: TabMeta = { key: "page:" + info.id, title: info.title };
+    const { closeBtn, ...els } = this.tabButton(meta);
+    const { tabEl } = els;
+    tabEl.classList.add("term-tab-page");
+    const tab: Tab = {
+      key: meta.key,
+      spec: { machine: "local", kind: "claude", cwd: "" } as TermSpec,
+      meta,
+      view: new PageView(host, info, {
+        onTitle: (t) => {
+          info.title = tab.meta.title = t;
+          const was = tab.badgeEl.textContent ?? "";
+          if (this.showTitle(tab)) this.pagesChanged();
+          if (this.active !== tab && isNews(was, tab.badgeEl.textContent ?? "")) tabEl.classList.add("term-tab-bell");
+          this.countWaiting();
+        },
+        onUrl: (url) => {
+          if (info.url !== url) {
+            info.url = url;
+            this.showTitle(tab);
+            this.pagesChanged();
+          }
+          this.call(() => this.opts.onPageUrl?.(info, url));
+        },
+      }),
+      ...els,
+      paneEl,
+      termTitle: "",
+      titleTimer: null,
+      status: null,
+    };
+    this.tabs.push(tab);
+    this.showTitle(tab);
+    this.wire(tab, closeBtn);
+    if (!quiet) {
+      this.save(".order", JSON.stringify(this.keys()));
+      this.activate(tab);
+      this.pagesChanged();
+    }
+  }
+
+  pages(): PageInfo[] {
+    return this.tabs.flatMap((t) => (t.view instanceof PageView ? [t.view.info] : []));
+  }
+
+  private pagesChanged(): void {
+    this.call(() => this.opts.onPages?.(this.pages()));
+  }
+
+  /** Show terminals that already run, in their old order; `activeKey` (else the last) comes to the front. */
+  restore(kept: KeptTab[], activeKey: string | null): void {
+    for (const k of kept) if (!this.has(k.meta.key)) this.create(k.spec, k.meta, k.id);
+    this.remembered();
+    const front = this.tabs.find((t) => t.key === activeKey) ?? this.tabs[this.tabs.length - 1];
+    if (front) this.activate(front);
+  }
+
+  /** Show a running terminal: in the tab that already has it, or in a new one. */
+  show(k: KeptTab): void {
+    const tab = this.tabs.find((t) => t.view.ptyId === k.id);
+    if (!tab) {
+      this.create(k.spec, k.meta, k.id);
+      this.activateKey(k.meta.key);
+      return;
+    }
+    if (tab.view.taken) tab.view.reattach();
+    this.activate(tab);
+  }
+
+  /** Puts the tabs in the order they were left in. */
+  remembered(): void {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem(this.store + ".order") ?? "[]");
+      if (Array.isArray(saved)) this.arrange(inOrder(this.keys(), saved.filter((k): k is string => typeof k === "string")), false);
+    } catch {
+      /* the order they are in */
+    }
+    this.weigh();
+  }
+
+  hasPty(id: string): boolean {
+    return this.tabs.some((t) => t.view.ptyId === id);
+  }
+
+  /** A quit that would have kept the terminals running failed: show them here again. */
+  reattach(): void {
+    for (const t of this.tabs) t.view.reattach();
+  }
+
+  /** What `extra` says about this tab has changed. */
+  renote(key: string): void {
+    this.tabs.find((t) => t.key === key)?.view.renote();
+  }
+
+  /** "sent", or why not: no tab ("none"), or the active tab's process has ended ("exited"). */
+  sendText(text: string): "sent" | "none" | "exited" {
+    const t = this.active;
+    if (!t || t.view instanceof PageView) return "none";
+    if (!t.view.running) return "exited";
+    t.view.sendText(text);
+    t.view.focus();
+    return "sent";
+  }
+
+  /** Keyboard focus to the active terminal. */
+  focus(): void {
+    this.active?.view.focus();
+  }
+
+  /** Close the active tab; a running one asks first. Resolves true once it is closed, false when declined or there is no tab. */
+  requestCloseActive(): Promise<boolean> {
+    if (!this.active) return Promise.resolve(false);
+    return this.requestClose(this.active);
+  }
+
+  /** The visible screen of the active terminal as plain text (used by the in-app checks). */
+  screenText(): string {
+    const view = this.activeView();
+    if (!view) return "";
+    const buf = view.term.buffer.active;
+    const lines: string[] = [];
+    for (let i = 0; i < view.term.rows; i++) {
+      lines.push(buf.getLine(buf.viewportY + i)?.translateToString(true) ?? "");
+    }
+    return lines.join("\n");
+  }
+
+  isRunning(key: string): boolean {
+    return this.tabs.some((t) => t.key === key && t.view.running);
+  }
+
+  /** Close one tab without asking; its process stops. */
+  closeKey(key: string): void {
+    const tab = this.tabs.find((t) => t.key === key);
+    if (tab) this.close(tab);
+  }
+
+  /** Close every tab without asking; their processes stop. */
+  closeAll(): void {
+    for (const t of [...this.tabs]) this.close(t);
+  }
+
+  // --------------------------------------------------------------- private
+
+  private keys(): string[] {
+    return this.tabs.map((t) => t.key);
+  }
+
+  private save(name: string, text: string): void {
+    try {
+      localStorage.setItem(this.store + name, text);
+    } catch {
+      /* not remembered */
+    }
+  }
+
+  private arrange(keys: string[], keep = true): void {
+    if (keys.join("\n") !== this.keys().join("\n")) {
+      const was = new Map(this.tabs.map((t) => [t, t.tabEl.offsetLeft]));
+      this.tabs.sort((a, b) => keys.indexOf(a.key) - keys.indexOf(b.key));
+      for (const t of this.tabs) this.stripTabs.appendChild(t.tabEl);
+      for (const [t, left] of was) if (left !== t.tabEl.offsetLeft) slide(t.tabEl, left - t.tabEl.offsetLeft);
+      if (keep) this.pagesChanged();
+    }
+    if (keep) this.save(".order", JSON.stringify(this.keys()));
+  }
+
+  private sortByUse(): void {
+    this.arrange(this.usage.sorted(this.keys()));
+  }
+
+  /** The tab in front was used for one more tick, when somebody is there. */
+  private async used(): Promise<void> {
+    const tab = this.active;
+    if (!tab) return;
+    const s = await api.updateState();
+    if (!s.focused || s.idleS > IDLE_S || this.active !== tab) return;
+    this.usage.spend(tab.key, USE_TICK_S);
+    this.usage.keep(this.keys());
+    this.save(".use", this.usage.text());
+    this.weigh();
+    // never under the pointer: a click would hit another tab
+    if (this.bySelf && !this.dragged && !this.stripTabs.matches(":hover")) this.sortByUse();
+  }
+
+  private weigh(): void {
+    const keys = this.keys();
+    for (const t of this.tabs) {
+      const w = this.usage.weight(t.key, keys);
+      t.tabEl.classList.toggle("term-tab-main", w === "main");
+      t.tabEl.classList.toggle("term-tab-minor", w === "minor");
+    }
+  }
+
+  private menu(tab: Tab, x: number, y: number): void {
+    const page = tab.view instanceof PageView ? tab.view : null;
+    const info = page?.info;
+    openMenu(x, y, [
+      ...(page && info?.site
+        ? [
+            { label: "Reload", action: () => page.go(info.url) },
+            ...(info.home ? [{ label: "Back to " + info.name, action: () => page.go(info.home!) }] : []),
+            { label: "Open in browser", action: () => void openUrl(info.url).catch((e) => this.ctx.toast("Could not open the browser: " + String(e), "error")) },
+          ]
+        : []),
+      { label: "Move to the start", disabled: this.tabs[0] === tab, action: () => (this.sortSelf(false), this.arrange([tab.key, ...this.keys().filter((k) => k !== tab.key)])) },
+      { label: "Sort by use now", disabled: this.tabs.length < 2, action: () => this.sortByUse() },
+      { label: (this.bySelf ? "✓ " : "") + "Keep sorted by use", action: () => this.sortSelf(!this.bySelf) },
+      { label: "Close", action: () => void this.requestClose(tab) },
+    ]);
+  }
+
+  private sortSelf(on: boolean): void {
+    this.bySelf = on;
+    this.save(".sorted", on ? "1" : "0");
+    if (on) this.sortByUse();
+  }
+
+  /**
+   * Dragging along the strip. With pointer events, because the page gets no drop events here.
+   * The neighbours move around the dragged tab: moved itself, it would lose the pointer.
+   */
+  private drag(tab: Tab, down: PointerEvent): void {
+    const { tabEl } = tab;
+    const strip = this.stripTabs;
+    const at = (e: PointerEvent) => e.clientX + strip.scrollLeft;
+    let from = at(down);
+    let on = false;
+    const move = (e: PointerEvent) => {
+      if (!on) {
+        if (Math.abs(at(e) - from) < DRAG_FROM) return;
+        on = this.dragged = true;
+        tabEl.setPointerCapture(e.pointerId);
+        tabEl.classList.add("term-tab-drag");
+      }
+      const r = strip.getBoundingClientRect();
+      if (e.clientX < r.left + 24) strip.scrollLeft -= 12;
+      else if (e.clientX > r.right - 24) strip.scrollLeft += 12;
+      for (;;) {
+        const left = tabEl.offsetLeft + at(e) - from;
+        const prev = tabEl.previousElementSibling as HTMLElement | null;
+        const next = tabEl.nextElementSibling as HTMLElement | null;
+        if (prev && left < prev.offsetLeft + prev.offsetWidth / 2) {
+          tabEl.after(prev);
+          from -= prev.offsetWidth;
+          slide(prev, -tabEl.offsetWidth);
+        } else if (next && left + tabEl.offsetWidth > next.offsetLeft + next.offsetWidth / 2) {
+          tabEl.before(next);
+          from += next.offsetWidth;
+          slide(next, tabEl.offsetWidth);
+        } else break;
+      }
+      tabEl.style.transform = `translateX(${at(e) - from}px)`;
+    };
+    const end = (e: PointerEvent) => {
+      for (const [n, f] of [["pointermove", move], ["pointerup", end], ["pointercancel", end]] as const) tabEl.removeEventListener(n, f);
+      if (!on) return;
+      tabEl.classList.remove("term-tab-drag");
+      tabEl.style.transform = "";
+      const els = Array.from(strip.children);
+      this.sortSelf(false);
+      this.arrange([...this.tabs].sort((a, b) => els.indexOf(a.tabEl) - els.indexOf(b.tabEl)).map((t) => t.key));
+      slide(tabEl, at(e) - from);
+      // the click that ends the drag comes after this
+      window.setTimeout(() => (this.dragged = false), 0);
+    };
+    tabEl.addEventListener("pointermove", move);
+    tabEl.addEventListener("pointerup", end);
+    tabEl.addEventListener("pointercancel", end);
+  }
+
+  private toast(msg: string): void {
+    try {
+      this.ctx.toast(msg, "error");
+    } catch {
+      /* ignore */
+    }
+  }
+
+  private call(fn: () => void): void {
+    try {
+      fn();
+    } catch (e) {
+      try {
+        console.warn("[terminal]", e);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  private tabButton(meta: TabMeta): Pick<Tab, "tabEl" | "titleEl" | "subEl" | "badgeEl"> & { closeBtn: HTMLElement } {
+    const closeBtn = h("button", { class: "term-tab-close", type: "button", title: "Close", "aria-label": "Close tab" }, "×");
+    const titleEl = h("span", { class: "term-tab-title" }, meta.title);
+    const subEl = h("span", { class: "term-tab-sub" });
+    const badgeEl = h("span", { class: "term-tab-badge" });
+    const tabEl = h(
+      "div",
+      { class: "term-tab term-tab-new", role: "tab" },
+      h("span", { class: "term-tab-dot" }),
+      titleEl,
+      subEl,
+      badgeEl,
+      closeBtn,
+    );
+    this.stripTabs.appendChild(tabEl);
+    tabEl.addEventListener("animationend", (e) => e.target === tabEl && tabEl.classList.remove("term-tab-new"));
+    return { tabEl, titleEl, subEl, badgeEl, closeBtn };
+  }
+
+  private wire(tab: Tab, closeBtn: HTMLElement): void {
+    const { tabEl } = tab;
+    this.usage.opened(tab.key);
+    tabEl.addEventListener("pointerdown", (ev) => {
+      if (ev.button === 0 && !ev.ctrlKey && ev.target !== closeBtn && this.tabs.length > 1) this.drag(tab, ev);
+    });
+    tabEl.addEventListener("pointerenter", () => this.showTitle(tab));
+    tabEl.addEventListener("contextmenu", (ev) => {
+      ev.preventDefault();
+      this.menu(tab, ev.clientX, ev.clientY);
+    });
+    tabEl.addEventListener("mousedown", (ev) => {
+      if (ev.button === 1) ev.preventDefault(); // no autoscroll cursor
+    });
+    tabEl.addEventListener("click", (ev) => {
+      if (ev.target === closeBtn || this.dragged) return;
+      this.activate(tab);
+    });
+    tabEl.addEventListener("auxclick", (ev) => {
+      if (ev.button === 1) {
+        ev.preventDefault();
+        void this.requestClose(tab);
+      }
+    });
+    closeBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      void this.requestClose(tab);
+    });
+  }
+
+  private create(spec: TermSpec, meta: TabMeta, attachTo: string | null = null): void {
+    const host = h("div", { class: "term-host" });
+    const paneEl = h("div", { class: "term-pane" }, host);
+    // The pane is laid out (not display:none) while xterm opens in it, so the
+    // first cell measurement and fit are real; activate() below hides the others.
+    this.body.appendChild(paneEl);
+
+    const { closeBtn, ...els } = this.tabButton(meta);
+    const { tabEl } = els;
+
+    // the hooks only run once the process is started, after `tab` is assigned
+    let tab: Tab;
+    let view: TermView;
+    try {
+      view = new TermView(host, this.ctx, {
+        onState: (running) => {
+          tabEl.classList.toggle("term-tab-exited", !running);
+          if (!running) this.statusChanged(tab, null);
+        },
+        onStatus: (s) => this.statusChanged(tab, s),
+        onTitle: (raw) => this.titleChanged(tab, raw),
+        onBell: () => {
+          // a waiting session in a background tab would otherwise look like an idle one
+          if (this.active !== tab) tabEl.classList.add("term-tab-bell");
+          this.countWaiting();
+        },
+        onExit: (code) => this.call(() => this.opts.onExit?.(tab.key, code)),
+        onPid: (pid) => this.call(() => this.opts.onPid?.(tab.key, pid, tab.spec)),
+        restartSpec: (s) => this.opts.restartSpec?.(tab.key, s) ?? s,
+        note: (s) =>
+          writeNote({
+            pane: this.opts.pane,
+            key: tab.key,
+            title: tab.termTitle || tab.meta.title,
+            subtitle: tab.meta.subtitle,
+            spec: s,
+            extra: this.opts.extra?.(tab.key),
+          }),
+      });
+    } catch (e) {
+      paneEl.remove();
+      tabEl.remove();
+      this.toast("Could not create terminal: " + String(e));
+      return;
+    }
+    tab = { key: meta.key, spec, meta, view, ...els, paneEl, termTitle: "", titleTimer: null, status: null };
+    this.showTitle(tab);
+    this.tabs.push(tab);
+
+    this.wire(tab, closeBtn);
+
+    if (attachTo !== null) {
+      // restore() brings one of them to the front once all are there
+      paneEl.style.display = "none";
+      view.attach(spec, attachTo).catch(() => {});
+      return;
+    }
+    this.save(".order", JSON.stringify(this.keys()));
+    this.activate(tab);
+    view.start(spec).catch(() => {
+      /* start never rejects; belt and braces */
+    });
+  }
+
+  /** The tab is in front of the person: nothing about it is news any more. */
+  private seen(tab: Tab): void {
+    tab.tabEl.classList.remove("term-tab-bell", "term-tab-done");
+    tab.view.markSeen();
+    this.countWaiting();
+  }
+
+  /** Tabs other than the one in front that wait for an answer, or have news. */
+  private waitingTabs(): Tab[] {
+    return this.tabs.filter((t) => t !== this.active && (t.tabEl.classList.contains("term-tab-bell") || t.tabEl.classList.contains("term-tab-waits")));
+  }
+
+  private countWaiting(): void {
+    const n = this.waitingTabs().length;
+    this.waiting.style.display = n ? "" : "none";
+    this.waiting.textContent = n + " waiting";
+  }
+
+  private nextWaiting(): void {
+    const all = this.waitingTabs();
+    const from = this.active ? this.tabs.indexOf(this.active) : -1;
+    const next = all.find((t) => this.tabs.indexOf(t) > from) ?? all[0];
+    if (next) this.activate(next);
+  }
+
+  /**
+   * The dot shows what the program does as long as it does it; the ring around it and the
+   * "finished" mark are news, and go once the tab is looked at.
+   */
+  private statusChanged(tab: Tab, s: ProgramStatus | null): void {
+    // the first onState comes before `tab` is assigned
+    if (!tab) return;
+    tab.status = s;
+    const cls = tab.tabEl.classList;
+    const waits = s?.state === "blocked" || s?.state === "error";
+    cls.toggle("term-tab-busy", s?.state === "working");
+    cls.toggle("term-tab-waits", waits);
+    cls.toggle("term-tab-done", s?.state === "done");
+    if (waits) cls.add("term-tab-bell");
+    else if (s) cls.remove("term-tab-bell");
+    if (this.active === tab && document.hasFocus()) this.seen(tab);
+    this.showTitle(tab);
+    this.countWaiting();
+  }
+
+  private titleChanged(tab: Tab, raw: string): void {
+    tab.termTitle = cleanTitle(raw);
+    if (tab.titleTimer !== null) return;
+    tab.titleTimer = window.setTimeout(() => {
+      tab.titleTimer = null;
+      if (this.tabs.indexOf(tab) < 0 || !this.showTitle(tab)) return;
+      tab.view.renote();
+      this.call(() => this.opts.onTitle?.(tab.key));
+    }, TITLE_THROTTLE_MS);
+  }
+
+  /** The terminal's own title when it has one, else the title the tab was opened with. */
+  private showTitle(tab: Tab): boolean {
+    const st = tab.status;
+    const page = tab.view instanceof PageView ? tab.view.info : null;
+    const { title, sub, badge } = page ? pageLabel(page) : programLabel(tab.termTitle || tab.meta.title, tab.meta.subtitle, st);
+    const changed = tab.titleEl.textContent !== title;
+    if (changed) {
+      const first = !tab.titleEl.textContent || tab.tabEl.classList.contains("term-tab-new");
+      tab.titleEl.textContent = title;
+      if (!first) tab.titleEl.animate?.([{ opacity: 0.2 }, { opacity: 1 }], 180);
+    }
+    if (tab.subEl.textContent !== sub) tab.subEl.textContent = sub;
+    if (tab.badgeEl.textContent !== badge) tab.badgeEl.textContent = badge;
+    const doing =
+      st?.state === "blocked" ? "Waiting for you" : st?.state === "error" ? "Error" : st?.state === "working" ? "Working" : st?.state === "done" ? "Finished" : "";
+    tab.tabEl.title =
+      (page ? [title, sub].filter(Boolean).join(" — ") + "\n" + page.url.slice(0, 300) : tab.meta.subtitle ? title + " — " + tab.meta.subtitle : title) + (this.usage.share(tab.key, this.keys()) >= 0.01 ? "\n" + Math.round(this.usage.share(tab.key, this.keys()) * 100) + "% of your time in these tabs" : "") + (doing ? "\n" + doing + (st?.msg ? ": " + st.msg : "") : "");
+    return changed;
+  }
+
+  private activate(tab: Tab, focus = true): void {
+    this.active = tab;
+    for (const t of this.tabs) {
+      const on = t === tab;
+      t.paneEl.style.display = on ? "" : "none";
+      t.tabEl.classList.toggle("term-tab-active", on);
+      t.tabEl.setAttribute("aria-selected", on ? "true" : "false");
+      if (!on && t.view instanceof PageView) t.view.hide();
+    }
+    this.seen(tab);
+    this.empty.style.display = "none";
+    try {
+      tab.tabEl.scrollIntoView({ block: "nearest", inline: "nearest" });
+    } catch {
+      /* ignore */
+    }
+    tab.view.show(focus);
+    if (tab.view instanceof PageView) {
+      const page = tab.view.info;
+      this.call(() => this.opts.onActivate?.(null, null));
+      this.call(() => this.opts.onPage?.(page));
+      return;
+    }
+    this.call(() => this.opts.onPage?.(null));
+    this.call(() => this.opts.onActivate?.(tab.key, { spec: tab.spec, meta: tab.meta }));
+  }
+
+  private requestClose(tab: Tab): Promise<boolean> {
+    if (!tab.view.running) {
+      this.close(tab);
+      const { view } = tab;
+      if (view instanceof PageView) this.call(() => this.opts.onPageClosed?.(view.info));
+      return Promise.resolve(true);
+    }
+    return this.ask(tab, this.opts.confirmText, "Close tab", () => this.close(tab)).then(
+      () => this.tabs.indexOf(tab) < 0,
+    );
+  }
+
+  /**
+   * Show the tab and ask about it through the app's one confirm path. The terminal is not
+   * focused meanwhile: Enter and Escape answer the question and must not reach the program.
+   */
+  private ask(tab: Tab, text: string, okLabel: string, onYes: () => void): Promise<void> {
+    if (this.asking.has(tab)) return Promise.resolve();
+    this.asking.add(tab);
+    this.activate(tab, false);
+    let answer: Promise<boolean>;
+    try {
+      answer = this.ctx.confirm(text, { okLabel, kind: "warning" });
+    } catch {
+      answer = Promise.resolve(false);
+    }
+    return answer
+      .catch(() => false)
+      .then((ok) => {
+        this.asking.delete(tab);
+        if (this.tabs.indexOf(tab) < 0) return; // closed meanwhile
+        if (ok) onYes();
+        else if (this.active === tab) tab.view.focus();
+      });
+  }
+
+  private close(tab: Tab): void {
+    const idx = this.tabs.indexOf(tab);
+    if (idx < 0) return;
+    this.tabs.splice(idx, 1);
+    const wasRunning = tab.view.running;
+    if (tab.titleTimer !== null) clearTimeout(tab.titleTimer);
+    try {
+      tab.view.dispose();
+    } catch {
+      /* ignore */
+    }
+    tab.tabEl.remove();
+    tab.paneEl.remove();
+    if (wasRunning) {
+      this.call(() => this.opts.onPid?.(tab.key, null, tab.spec));
+      this.call(() => this.opts.onExit?.(tab.key, null));
+    }
+    this.call(() => this.opts.onClosed?.(tab.key));
+    this.countWaiting();
+    if (this.active === tab) {
+      this.active = null;
+      const next = this.tabs[idx] ?? this.tabs[idx - 1] ?? null;
+      if (next) this.activate(next);
+      else {
+        this.call(() => this.opts.onPage?.(null));
+        this.call(() => this.opts.onActivate?.(null, null));
+      }
+    }
+    if (tab.view instanceof PageView) this.pagesChanged();
+    if (!this.tabs.length) this.empty.style.display = "";
+  }
+}

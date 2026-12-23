@@ -1,0 +1,162 @@
+# Tether
+
+One light window for all your Claude Code sessions: every account, every computer, with their
+terminals, files and pages.
+
+- **Every session in one list**, by project, across all Claude accounts on the computer. A click opens it in a real terminal, with the right account and folder.
+- **Sessions outlive the window.** Quit or update Tether, and they run on.
+- **Your other computers and servers**: pair them with a code, and their sessions open like your own.
+- **Files beside the session**: Markdown, code, tables, images, PDF.
+- **claude.ai pages in tabs**, one sign-in for each account.
+- **At a usage limit**, continue the same session under another account of yours.
+- **On a Mac, a small mark at the top of the screen** that grows when Claude asks something. You answer with a click.
+
+Tether runs your own `claude` program. It never reads or copies a login, never answers Claude for
+you, and does not read what is on a claude.ai page. It is a personal project, not made by or connected to Anthropic.
+
+## Install
+
+Everything is under [releases](https://github.com/yasinhessnawi1/tether-releases/releases/latest). Tether updates itself from there.
+
+Windows (x86-64), in PowerShell. At the computer it installs the app; over ssh, a version without a window:
+
+    irm https://github.com/yasinhessnawi1/tether-releases/releases/latest/download/install.ps1 | iex
+
+Linux server (x86-64):
+
+    curl -fsSL https://github.com/yasinhessnawi1/tether-releases/releases/latest/download/install.sh | sh
+
+Then `tether pair` shows a code for "Add a machine" in Tether on your own computer.
+
+Mac (Apple silicon): `tether-macos-arm64.tar.gz` holds the app. It is not notarised by Apple, and the
+Windows files are not signed, so Smart App Control refuses them where it is on.
+
+## Build
+
+Node 22, pnpm, Rust 1.91 and the `claude` program.
+
+```sh
+pnpm install
+pnpm build                               # the page -> dist/
+(cd src-tauri && cargo build)            # the program; it holds dist/
+./src-tauri/target/debug/tether
+```
+
+`cargo build --no-default-features` makes the version without a window.
+
+## Checks
+
+```sh
+sh scripts/check.sh                      # everything that needs no window; two to three minutes
+pnpm test                                # the page's rules
+(cd src-tauri && cargo test --lib)       # the backend's rules
+(cd src-tauri && cargo test --test hermetic -- remote)   # one group on a made-up home
+```
+
+The full check runs on a made-up home folder with stand-ins for `claude`, `ssh` and the browser: it
+reads no Claude folder of yours, starts no real `claude` and contacts no host. A push to `main` runs it
+on GitHub, and there Windows and a Linux server are also installed, paired, updated and removed for real.
+
+### Self test
+
+```sh
+./src-tauri/target/debug/tether --selftest
+```
+
+Run by hand it works on your real home folder, as a diagnostic: it lists your
+profiles (one `claude auth status --json` per account), scans your sessions,
+opens a shell tab, runs `claude --version`, floods a tab with `yes` for ten
+seconds (`TETHER_SELFTEST_FLOOD_MS` changes that; `0` skips it), reads and
+writes a temp file and exports one PDF. It checks properties, not counts: the
+list is sorted, no title is empty, and every transcript file that records a
+working directory is listed exactly once (the census). Lines start with `ok`,
+`FAIL` or `skip`; `skip` means the machine cannot show it (no browser, no
+claude), which is not a pass. Exit status 0 when nothing failed, 1 otherwise.
+
+### In-window smoke run
+
+```sh
+TETHER_SMOKE=basic ./src-tauri/target/debug/tether   # backend round trips from the page
+TETHER_SMOKE=ui    ./src-tauri/target/debug/tether   # + session list, file tree, shell tab, editor tab
+```
+
+The window opens, the checks run, and the app exits by itself. On stderr:
+
+```
+[fe:info] ready
+[fe:info] smoke: sessions ok (632)
+[fe:info] smoke: editor tab skipped (TETHER_SMOKE_FILE is not set)
+[fe:error] smoke: shell tab FAILED: typed command produced no output; screen: ...
+[fe:info] smoke: done, 1 failed
+```
+
+Exit status: 0 when every check passed, 1 when a check failed, 2 when the run
+did not finish before its deadline (`smoke: TIMEOUT after N ms`; the deadline
+is `TETHER_SMOKE_TIMEOUT_MS`, default 180000, plus `TETHER_HOLD_MS`).
+
+`TETHER_SMOKE=keep` and then `TETHER_SMOKE=kept`, both on a fixture home with a
+stand-in claude, quit with two terminals running and find them again.
+
+`ui` does not start claude unless you ask: `TETHER_SMOKE=ui,claude` starts the
+real binary under your login in the home folder (it sends nothing and answers
+no question), and with `TETHER_CLAUDE_BIN` set to a stand-in the claude tab
+runs in plain `ui` mode. `TETHER_SMOKE=ui,hostile` adds two hostile-file
+checks (HTML under a `.pdf` name, Markdown that tries to restyle the app), and
+`TETHER_SMOKE=ui,viewer` opens fixture files in the viewer (Markdown with
+diagrams and math, an HTML page, a PDF, a save conflict, a file that is not
+UTF-8); `TETHER_SMOKE=ui,remote` opens the Remote tab signed out (it loads
+claude.ai, and only looks). The first two need an empty folder in `TETHER_SMOKE_SCRATCH`. The other
+variables are listed at the top of `src/smoke.ts`.
+
+A smoke run gets its own in-memory storage: the saved view mode, open groups
+and layout are neither read nor changed. The `saved view` check verifies that.
+An ssh machine that cannot be reached is logged, not failed: that is a fact
+about the network. A run on the fixture home:
+
+```sh
+(cd src-tauri && TETHER_KEEP_FIXTURE=1 cargo test --test hermetic -- local_sessions)   # prints the folder
+FX=/private/tmp/th<pid>
+env HOME=$FX/h SHELL=/bin/sh PATH=$FX/bin:/usr/bin:/bin:/usr/sbin:/sbin \
+  TETHER_SMOKE=ui TETHER_CLAUDE_BIN=$FX/h/.local/bin/claude \
+  TETHER_SMOKE_CLAUDE_MARK="FAKE CLAUDE ready" TETHER_SMOKE_EXPECT_SESSIONS=6 \
+  TETHER_SMOKE_CWD=$FX/h/code/alpha TETHER_SMOKE_FILE=$FX/h/code/alpha/README.md TETHER_SMOKE_FILE_TEXT=Alpha \
+  ./src-tauri/target/debug/tether
+```
+
+## How it is built
+
+A Tauri v2 app: Rust behind, plain TypeScript in front, xterm.js for the terminals.
+
+| Where | What |
+|---|---|
+| `src/api.ts` | the only way from the page to the backend |
+| `src/main.ts` | puts the parts together: sessions, files, terminal, viewer, remote, devices, notch |
+| `src-tauri/src/sessions.rs`, `profiles.rs` | finds accounts and their sessions; reads only |
+| `src-tauri/src/pty.rs`, `keeper.rs`, `hold.rs` | terminals, and how they outlive Tether |
+| `src-tauri/src/peer/` | paired computers, over [iroh](https://github.com/n0-computer/iroh) |
+| `src-tauri/src/ask.rs`, `notch.rs` | Claude's questions outside the terminal |
+| `src-tauri/src/update.rs` | signed updates |
+
+Rules without side effects live in files of their own with tests beside them. A new command is listed
+in `src-tauri/src/app.rs`, `src-tauri/build.rs` and `src-tauri/capabilities/default.json`.
+
+## Releases and updates
+
+Installed Tethers look for a new version every hour (`src-tauri/src/update.rs`): the app and
+the service on Linux and Windows. They take only a list signed with the release key, whose public half is in that
+file. The app changes when the person is away, on a click, or when they quit; the terminals go
+through the keeper and run on. On Windows each terminal has a process of its own from the start
+(`src-tauri/src/hold.rs`), so Tether only lets go of it. A version that does not start is swapped back and not tried again.
+
+1. Raise the version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`.
+2. `sh scripts/check.sh`, and a push to `main`: GitHub makes the programs for Linux and Windows.
+3. `sh scripts/build-app.sh`: the app, without the paths of this machine in it.
+4. `sh scripts/release.sh <owner/repo> <out> <tether-linux-x64> <Tether.app> <key file> <windows folder>`.
+5. Publish the files of `<out>` as release `v<version>`. Every installed Tether then takes it.
+
+The key file is made once with `cargo run --example release_key -- new <file>`. Without it no
+installed Tether takes an update again: keep a copy somewhere safe, never in the repository.
+
+## Licence
+
+[MIT](LICENSE). The licences of what Tether is built with come with each release.

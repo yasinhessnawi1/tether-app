@@ -1,0 +1,85 @@
+# The app on Windows: quits with a session running, is replaced by a newer version on the way,
+# and shows the session again. For CI only. Needs C:\t\{old,new}\app.exe and the release key.
+$ErrorActionPreference = 'Stop'
+$t = 'C:\t'; $rel = "$t\apprel"; $dir = "$env:LOCALAPPDATA\Tether"; $app = "$dir\tether.exe"; $conf = "$env:APPDATA\tether"
+New-Item -ItemType Directory -Force $rel, $dir | Out-Null
+# What a check before this one left when it failed.
+Get-Process | Where-Object { $_.Name -like 'holder-*' -or $_.Name -eq 'tether' } | Stop-Process -Force
+Start-Sleep 1
+Copy-Item "$t\old\app.exe" $app
+Copy-Item "$t\new\app.exe" "$rel\app.exe"
+$sum = (Get-FileHash "$rel\app.exe").Hash.ToLower()
+[IO.File]::WriteAllText("$rel\latest.json", '{"version":"99.0.0","files":{"windows-x86_64-app":{"name":"app.exe","sha256":"' + $sum + '"}}}')
+& "$t\release_key.exe" sign "$t\key" "$rel\latest.json"
+
+$work = "$HOME\my project"
+New-Item -ItemType Directory -Force $work | Out-Null
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public class Win {
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, IntPtr e);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w, uint m, IntPtr a, IntPtr b);
+}
+"@
+$b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+function Shot($name) {
+  $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+  [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size)
+  $i.Save("$t\app-$name.png")
+}
+function Fail($what) {
+  Shot 'failed'
+  Write-Host "FAIL: $what"
+  Get-Content "$t\app*.log", "$conf\update\swap.log" -ErrorAction SilentlyContinue | Write-Host
+  Get-ChildItem $dir, $conf, "$conf\update" -Force -ErrorAction SilentlyContinue | Out-String | Write-Host
+  Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'tether|holder' } | Select-Object ProcessId, ParentProcessId, CommandLine | Format-Table -Wrap | Out-String | Write-Host
+  exit 1
+}
+function Open($log) {
+  # Somebody is at the computer: otherwise Tether takes the new version at once.
+  [Win]::mouse_event(1, 5, 5, 0, [IntPtr]::Zero)
+  $p = Start-Process $app -WorkingDirectory $HOME -PassThru -RedirectStandardError "$t\app-$log.log" -RedirectStandardOutput "$t\app-$log-out.log"
+  Start-Sleep 20
+  if ($p.HasExited) { Fail "it ended with $($p.ExitCode)" }
+  $p.Refresh()
+  $p
+}
+$env:TETHER_UPDATE_FROM = $rel
+$env:TETHER_UPDATE_FIRST_MS = '1000'
+$p = Open 'one'
+[Win]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+# A terminal, with something in it.
+[System.Windows.Forms.SendKeys]::SendWait('^`'); Start-Sleep 10
+[System.Windows.Forms.SendKeys]::SendWait('echo kept-$PID{ENTER}'); Start-Sleep 5
+Shot 'one'
+$holders = @(Get-Process | Where-Object Name -like 'holder-*')
+if ($holders.Count -ne 1) { Fail "$($holders.Count) terminals" }
+foreach ($i in 1..60) { if (Test-Path "$conf\update\new\tether.exe") { break }; Start-Sleep 1 }
+if (-not (Test-Path "$conf\update\new\tether.exe")) { Fail 'the new version was not fetched' }
+Start-Sleep 5
+
+# A second start shows the first.
+$second = Start-Process $app -PassThru
+if (-not $second.WaitForExit(15000)) { Fail 'two windows' }
+
+[Win]::PostMessage($p.MainWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+Start-Sleep 4
+Shot 'question'
+[Win]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+[System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+if (-not $p.WaitForExit(20000)) { Fail 'it does not quit' }
+foreach ($i in 1..40) { if ((& $app version | Out-String).Trim() -eq 'tether 99.0.0') { break }; Start-Sleep -Milliseconds 500 }
+if ((& $app version | Out-String).Trim() -ne 'tether 99.0.0') { Fail 'not replaced' }
+if ($holders[0].HasExited) { Fail 'the terminal ended' }
+
+$q = Open 'two'
+Shot 'two'
+if (-not (Select-String -Path "$t\app-two.log" -Pattern '1 terminals are back' -Quiet)) { Fail 'the terminal is not back' }
+Stop-Process -Id $q.Id
+Start-Sleep 2
+if ($holders[0].HasExited) { Fail 'the terminal ended with a crash' }
+Stop-Process -Id $holders[0].Id
+Write-Host 'windows app smoke: ok'
+exit 0

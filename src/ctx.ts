@@ -1,0 +1,125 @@
+// CONTRACT FILE -- shared app context, created in main.ts and passed to every module.
+import type { PtyInfo, SessionInfo } from "./api";
+
+export interface Workspace { machine: string; root: string; }
+
+export interface NewSessionOpts {
+  machine: string;
+  envConfigDir: string | null;
+  cwd: string;
+  title?: string;
+  args?: string[];
+  /** Leave the file tree where it is (the login tab runs in the home folder). */
+  keepWorkspace?: boolean;
+  /** Account name, shown as the tab's subtitle. */
+  profileName?: string;
+  /** Its program ended, or its tab was closed. Called once. */
+  onExit?(): void;
+}
+
+export interface ConfirmOpts { title?: string; okLabel?: string; cancelLabel?: string; kind?: "info" | "warning" | "error"; }
+export interface PickPathOpts { title?: string; defaultPath?: string; filters?: { name: string; extensions: string[] }[]; }
+/** "folder" and "file" pick something that exists; "save" asks where to write. */
+export type PickPathKind = "folder" | "file" | "save";
+
+export interface Choice { id: string; label: string; primary?: boolean; }
+export interface ChooseOpts { title?: string; choices: Choice[]; }
+
+/** A message in place of the file tree, with buttons. */
+export interface FileNotice { text: string; actions: { id: string; label: string; run(): void }[]; }
+
+/** Answers for confirm, choose and pickPath in a smoke run, where nobody can click a dialog. */
+export interface DialogScript {
+  confirm?(text: string, opts: ConfirmOpts): boolean | Promise<boolean>;
+  /** The id of the choice to take, or null for cancel. */
+  choose?(text: string, opts: ChooseOpts): string | null | Promise<string | null>;
+  pickPath?(kind: PickPathKind, opts: PickPathOpts): string | null | Promise<string | null>;
+}
+
+/**
+ * A page in a tab: one of claude.ai under an account, or with `site` any web page of a project or an
+ * app, which has its own sign-ins (`configDir` is empty then). `url` is where it is, or will start;
+ * `home` is the address of the button that opened it.
+ */
+export interface PageInfo { id: string; configDir: string; name: string; url: string; title: string; site?: string; home?: string; }
+
+export interface AppEvents {
+  /** Bring an account's page to the front, or open one. `fresh`: always a new tab. Without a `url`, any page of the account will do. */
+  "page-open": { configDir: string; name: string; url?: string; fresh?: boolean; site?: string };
+  /** The page tab in front; null when a terminal is, or nothing. */
+  "page-active": PageInfo | null;
+  /** The person closed a page tab. */
+  "page-closed": PageInfo;
+  /** Where the page in front is now (told again and again). */
+  "page-url": { page: PageInfo; url: string };
+  /** Send the page in front somewhere on claude.ai. */
+  "page-go": string;
+  workspace: Workspace;            // the file tree root changed
+  /** Ask the sessions panel to refresh; `accounts` also asks claude for the login states again (costly). */
+  "sessions-changed": { accounts: boolean } | null;
+  /** What each running session on this Mac uses, by process id, in bytes. */
+  memory: Record<string, number>;
+  "active-session": SessionInfo | null;
+  "editor-tabs": number;           // number of open editor tabs (0 => main.ts collapses the editor pane)
+  theme: "dark" | "light";
+  /** Show this session's claude.ai page: in its account's Remote view when that is set up, else the browser. */
+  /** Show a Claude artifact in the Remote view of the account that can see it. */
+  "artifact-open": { url: string };
+  "remote-open": { session: SessionInfo; bridgeSessionId: string };
+}
+
+export interface AppCtx {
+  /** Open/focus a Claude terminal tab for this session and point the file tree at its cwd. */
+  openSession(s: SessionInfo): void;
+  /** Claude's own `/cd`, typed into the session's tab; the person presses Enter. */
+  moveSession(s: SessionInfo, dir: string): Promise<void>;
+  /** Types a task into the prompt of a session, opened first if need be; the person presses Enter. False when it could not be. */
+  handTask(s: SessionInfo, text: string): Promise<boolean>;
+  /** The result closes its tab without asking, which ends it. */
+  newSession(o: NewSessionOpts): () => void;
+  openFile(machine: string, path: string, opts?: { line?: number }): void;
+  /** `command` is typed into the new shell and run. */
+  openShell(machine: string, cwd: string, command?: string, key?: string): void;
+  /** Is the terminal opened under this `key` still running? */
+  hasShell(key: string): boolean;
+  /** Close it without asking; what runs in it stops. */
+  closeShell(key: string): void;
+  /** Show a terminal that already runs on a machine, whoever opened it. */
+  showTerminal(machine: string, info: PtyInfo): Promise<void>;
+  setWorkspace(ws: Workspace): void;
+  getWorkspace(): Workspace | null;
+  /** Type text into the active Claude terminal (e.g. "@src/x.ts "). */
+  sendToClaude(text: string): void;
+  toast(msg: string, kind?: "info" | "error"): void;
+  /** Ask a yes/no question. Every prompt goes through here, so a scenario test can answer it. */
+  confirm(text: string, opts?: ConfirmOpts): Promise<boolean>;
+  /** Ask to pick one of several actions; resolves with its id, or null when cancelled. */
+  choose(text: string, opts: ChooseOpts): Promise<string | null>;
+  /** Put a message in place of the file tree (null takes it away). */
+  setFileNotice(notice: FileNotice | null): void;
+  /** Ask for a path; null when cancelled. */
+  pickPath(kind: PickPathKind, opts?: PickPathOpts): Promise<string | null>;
+  /**
+   * Smoke runs only: from now on confirm and pickPath are answered by `script` and no native dialog is shown.
+   * A question the script does not answer counts as cancelled.
+   */
+  scriptDialogs(script: DialogScript): void;
+  theme(): "dark" | "light";
+  on<K extends keyof AppEvents>(ev: K, cb: (p: AppEvents[K]) => void): () => void;
+  emit<K extends keyof AppEvents>(ev: K, p: AppEvents[K]): void;
+}
+
+export function createBus(): { on(ev: string, cb: (p: any) => void): () => void; emit(ev: string, p: any): void } {
+  const subs = new Map<string, Set<(p: any) => void>>();
+  return {
+    on(ev, cb) {
+      let s = subs.get(ev);
+      if (!s) { s = new Set(); subs.set(ev, s); }
+      s.add(cb);
+      return () => { s!.delete(cb); };
+    },
+    emit(ev, p) {
+      subs.get(ev)?.forEach((cb) => { try { cb(p); } catch (e) { console.error(e); } });
+    },
+  };
+}

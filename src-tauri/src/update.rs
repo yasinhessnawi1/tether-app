@@ -1,0 +1,647 @@
+//! New versions of Tether, fetched and put in place while it runs.
+//!
+//! A release is a list (`latest.json`), its signature, and one file per kind of machine. Only
+//! the holder of the release key can make a list this program accepts, wherever it came from,
+//! and only a newer version is taken. The new version takes over the running terminals from
+//! the old one through the keeper, so nothing in them ends.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+
+use crate::machines::config_dir;
+use crate::os;
+
+/// The public half of the release key. A test build can be made with another one.
+const KEY: &str = match option_env!("TETHER_UPDATE_KEY") {
+    Some(k) => k,
+    None => "80c2b62ac6a84036fb7f8fd69d10a3c800181d449a96a182ea191d24b9beb3c7",
+};
+const RELEASES: &str = "https://github.com/yasinhessnawi1/tether-releases/releases";
+pub const HERE: &str = env!("CARGO_PKG_VERSION");
+/// After the start, so that it does not slow the first minute down; then every hour.
+pub const FIRST_LOOK: Duration = Duration::from_secs(60);
+pub const LOOK_EVERY: Duration = Duration::from_secs(3600);
+const MAX_LIST: u64 = 64 * 1024;
+const MAX_FILE: u64 = 300 * 1024 * 1024;
+
+#[derive(Debug, Deserialize)]
+struct List {
+    version: String,
+    files: BTreeMap<String, Listed>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Listed {
+    name: String,
+    sha256: String,
+}
+
+/// A checked new version on this disk.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ready {
+    pub version: String,
+    /// The app folder on a Mac, else the program.
+    pub path: PathBuf,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn dir() -> PathBuf {
+    config_dir().join("update")
+}
+
+fn numbers(version: &str) -> Option<[u64; 3]> {
+    let mut parts = version.split('.').map(|p| p.parse().ok().filter(|_| p.bytes().all(|b| b.is_ascii_digit())));
+    let v = [parts.next()??, parts.next()??, parts.next()??];
+    parts.next().is_none().then_some(v)
+}
+
+fn newer(version: &str, than: &str) -> bool {
+    matches!((numbers(version), numbers(than)), (Some(a), Some(b)) if a > b)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    let t = text.trim().as_bytes();
+    if t.len() % 2 != 0 || !t.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    t.chunks(2).map(|c| u8::from_str_radix(std::str::from_utf8(c).ok()?, 16).ok()).collect()
+}
+
+/// The list, when the holder of `key` signed exactly these bytes.
+fn signed_list(key: &str, bytes: &[u8], signature: &str) -> Result<List, String> {
+    let key: iroh::PublicKey = key.parse().map_err(|_| "the release key of this build is damaged")?;
+    let signature = unhex(signature).and_then(|b| iroh::Signature::try_from(b.as_slice()).ok()).ok_or("the signature cannot be read")?;
+    key.verify(bytes, &signature).map_err(|_| "the list of versions is not signed by Tether's release key")?;
+    serde_json::from_slice(bytes).map_err(|e| format!("the list of versions cannot be read: {e}"))
+}
+
+// ---------------------------------------------------------------------------
+// Fetching
+// ---------------------------------------------------------------------------
+
+/// Where releases are: an address, or a folder (tests).
+fn source() -> String {
+    std::env::var("TETHER_UPDATE_FROM").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| RELEASES.into())
+}
+
+fn run(cmd: &mut Command) -> Result<Vec<u8>, String> {
+    let name = cmd.get_program().to_string_lossy().into_owned();
+    os::quiet(cmd);
+    let out = cmd.stdin(Stdio::null()).output().map_err(|e| format!("{name}: {e}"))?;
+    if out.status.success() {
+        return Ok(out.stdout);
+    }
+    let said = String::from_utf8_lossy(&out.stderr);
+    Err(format!("{name}: {}", said.trim().lines().last().unwrap_or("failed")))
+}
+
+/// `version` None: of the newest release. The system's own downloader follows its proxy and
+/// certificate settings.
+fn fetch(from: &str, version: Option<&str>, name: &str, to: &Path, max: u64) -> Result<(), String> {
+    if !from.starts_with("https://") {
+        std::fs::copy(Path::new(from).join(name), to).map_err(|e| format!("{name}: {e}"))?;
+    } else {
+        let url = match version {
+            None => format!("{from}/latest/download/{name}"),
+            Some(v) => format!("{from}/download/v{v}/{name}"),
+        };
+        let mut curl = Command::new("curl");
+        curl.args(["-fsSL", "--proto", "=https", "--connect-timeout", "20", "--speed-limit", "1000", "--speed-time", "60"]);
+        curl.args(["--max-filesize", &max.to_string(), "-o"]).arg(to).arg(&url);
+        match run(&mut curl) {
+            Err(e) if cfg!(unix) && e.contains("No such file") => run(Command::new("wget").args(["-q", "--https-only", "-T", "60", "-O"]).arg(to).arg(&url))?,
+            other => other?,
+        };
+    }
+    let size = std::fs::metadata(to).map_err(|e| format!("{name}: {e}"))?.len();
+    if size > max { Err(format!("{name} is too large")) } else { Ok(()) }
+}
+
+fn sha256(path: &Path) -> Result<String, String> {
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut hash = Sha256::new();
+    std::io::copy(&mut file, &mut hash).map_err(|e| e.to_string())?;
+    Ok(hex(&hash.finalize()))
+}
+
+/// Versions that did not start here. They are not tried again.
+fn refused(dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join("refused")).unwrap_or_default().lines().map(String::from).collect()
+}
+
+/// The program inside what a release holds for this kind of machine.
+fn program(path: &Path) -> PathBuf {
+    if path.is_dir() { path.join("Contents/MacOS/tether") } else { path.to_path_buf() }
+}
+
+struct Look<'a> {
+    from: &'a str,
+    key: &'a str,
+    here: &'a str,
+    kind: &'a str,
+    dir: &'a Path,
+}
+
+impl Look<'_> {
+    /// Fetches and checks a newer version. None when there is none.
+    fn get(&self) -> Result<Option<Ready>, String> {
+        std::fs::create_dir_all(self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
+        let (list, sig) = (self.dir.join("latest.json"), self.dir.join("latest.json.sig"));
+        fetch(self.from, None, "latest.json", &list, MAX_LIST)?;
+        fetch(self.from, None, "latest.json.sig", &sig, MAX_LIST)?;
+        let read = |p: &Path| std::fs::read(p).map_err(|e| e.to_string());
+        let list = signed_list(self.key, &read(&list)?, &String::from_utf8_lossy(&read(&sig)?))?;
+        if !newer(&list.version, self.here) || refused(self.dir).contains(&list.version) {
+            return Ok(None);
+        }
+        let Some(file) = list.files.get(self.kind) else { return Ok(None) };
+        if file.name.is_empty() || file.name.starts_with(['.', '-']) || file.name.contains(['/', '\\']) {
+            return Err("the list of versions names a file that cannot be".into());
+        }
+        let got = self.dir.join("download");
+        fetch(self.from, Some(&list.version), &file.name, &got, MAX_FILE)?;
+        if !sha256(&got)?.eq_ignore_ascii_case(&file.sha256) {
+            let _ = std::fs::remove_file(&got);
+            return Err("the download is damaged; it is fetched again later".into());
+        }
+        let path = self.unpack(&got, &file.name)?;
+        // It runs on this machine, and is what the list says.
+        let said = run(Command::new(program(&path)).arg("version"))?;
+        if String::from_utf8_lossy(&said).trim() != format!("tether {}", list.version) {
+            return Err(format!("the new version says it is {:?}", String::from_utf8_lossy(&said).trim()));
+        }
+        Ok(Some(Ready { version: list.version, path }))
+    }
+
+    fn unpack(&self, got: &Path, name: &str) -> Result<PathBuf, String> {
+        let to = self.dir.join("new");
+        let _ = std::fs::remove_dir_all(&to);
+        std::fs::create_dir_all(&to).map_err(|e| e.to_string())?;
+        if !name.ends_with(".tar.gz") {
+            // Windows runs nothing without this ending.
+            let path = to.join(if cfg!(windows) { "tether.exe" } else { "tether" });
+            std::fs::rename(got, &path).map_err(|e| e.to_string())?;
+            #[cfg(unix)]
+            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).map_err(|e| e.to_string())?;
+            return Ok(path);
+        }
+        run(Command::new("tar").arg("-xzf").arg(got).arg("-C").arg(&to))?;
+        let _ = std::fs::remove_file(got);
+        let path = to.join("Tether.app");
+        if cfg!(target_os = "macos") {
+            run(Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(&path))?;
+        }
+        Ok(path)
+    }
+}
+
+static READY: Mutex<Option<Ready>> = Mutex::new(None);
+
+pub fn ready() -> Option<Ready> {
+    lock(&READY).clone()
+}
+
+/// Looks for a newer version than this one and the one that is ready. One at a time.
+pub fn look() -> Result<Option<Ready>, String> {
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = lock(&TURN);
+    let before = ready();
+    // On Windows there is a program with a window and one without; elsewhere only one of them.
+    let app = if cfg!(all(windows, feature = "gui")) { "-app" } else { "" };
+    let kind = format!("{}-{}{app}", std::env::consts::OS, std::env::consts::ARCH);
+    let here = before.as_ref().map_or(HERE, |r| r.version.as_str());
+    let found = Look { from: &source(), key: KEY, here, kind: &kind, dir: &dir() }.get()?;
+    let now = found.or(before);
+    lock(&READY).clone_from(&now);
+    Ok(now)
+}
+
+// ---------------------------------------------------------------------------
+// A server: one file, replaced under the running program
+// ---------------------------------------------------------------------------
+
+/// The running program keeps the old file until it starts again.
+pub fn replace_program(new: &Path, exe: &Path) -> Result<(), String> {
+    let fail = |e: std::io::Error| format!("{}: {e}", exe.display());
+    let beside = exe.with_file_name(".tether.new");
+    std::fs::copy(new, &beside).map_err(fail)?;
+    if !cfg!(windows) {
+        return std::fs::rename(&beside, exe).map_err(fail);
+    }
+    // Windows lets a running program be renamed, not replaced.
+    let old = exe.with_file_name(format!("{OLD}{}", std::process::id()));
+    let _ = std::fs::remove_file(&old);
+    let was = exe.exists();
+    if was {
+        std::fs::rename(exe, &old).map_err(fail)?;
+    }
+    std::fs::rename(&beside, exe).map_err(|e| {
+        if was {
+            let _ = std::fs::rename(&old, exe);
+        }
+        fail(e)
+    })
+}
+
+const OLD: &str = ".tether.old-";
+
+/// Deletes the programs that `replace_program` moved away and that have ended since.
+pub fn sweep(exe: &Path) {
+    for f in exe.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten() {
+        if f.file_name().to_string_lossy().starts_with(OLD) {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The app: swapped by a helper once the old one has quit
+// ---------------------------------------------------------------------------
+
+/// The app this program runs from, when it is an installed one: not a build folder, not a
+/// disk image, and in a folder this person may change. On Windows the app is one file.
+#[cfg(windows)]
+pub fn installed_app() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let known = dirs::data_local_dir().is_some_and(|d| exe.parent() == Some(&d.join("Tether")));
+    (known || option_env!("TETHER_UPDATE_KEY").is_some()).then_some(exe)
+}
+
+/// The app this program runs from, when it is an installed one: not a build folder, not a
+/// disk image, and in a folder this person may change.
+#[cfg(not(windows))]
+pub fn installed_app() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let app = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app"))?;
+    let home = PathBuf::from(crate::util::home()).join("Applications");
+    let known = app.parent() == Some(Path::new("/Applications")) || app.parent() == Some(&home);
+    // A build made to test updates may be anywhere.
+    (known || option_env!("TETHER_UPDATE_KEY").is_some()).then(|| app.to_path_buf())
+}
+
+/// How the new version comes up.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Open {
+    /// In front, as if the person had opened it.
+    Front,
+    /// Behind what the person is doing.
+    Back,
+    /// Not now: the person quit.
+    No,
+}
+
+impl Open {
+    fn word(self) -> &'static str {
+        match self {
+            Open::Front => "front",
+            Open::Back => "back",
+            Open::No => "no",
+        }
+    }
+}
+
+/// Told to a Tether that must not take the focus.
+pub const QUIET: &str = "--quiet";
+
+/// Starts the helper. It waits until this process has ended.
+pub fn swap_after_exit(new: &Ready, open: Open) -> Result<(), String> {
+    let app = installed_app().ok_or("this Tether is not an installed app")?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut cmd = Command::new(exe);
+    cmd.arg("--swap").arg(std::process::id().to_string()).arg(&app).arg(&new.path).arg(&new.version).arg(open.word());
+    cmd.current_dir(if cfg!(windows) { crate::util::home() } else { "/".into() }).stdin(Stdio::null()).stdout(Stdio::null());
+    let log = std::fs::File::create(dir().join("swap.log")).map_err(|e| e.to_string())?;
+    cmd.stderr(log);
+    // Out of Tether's process group, which macOS ends together with the app.
+    os::spawn_free(&mut cmd).map(drop).map_err(|e| e.to_string())
+}
+
+/// Exchanges two folders in one step: there is no moment without an app.
+#[cfg(target_os = "macos")]
+fn exchange(a: &Path, b: &Path) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|e| e.to_string());
+    let (ca, cb) = (c(a)?, c(b)?);
+    // SAFETY: two strings that outlive the call.
+    if unsafe { libc::renamex_np(ca.as_ptr(), cb.as_ptr(), libc::RENAME_SWAP) } == 0 {
+        return Ok(());
+    }
+    Err(format!("{}: {}", a.display(), std::io::Error::last_os_error()))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn exchange(_: &Path, _: &Path) -> Result<(), String> {
+    Err("only on a Mac".into())
+}
+
+/// Three renames: a program that runs, as this helper does, can be moved and not replaced.
+/// The new one is brought beside the old one first, as it may be on another disk.
+#[cfg(windows)]
+fn exchange(a: &Path, b: &Path) -> Result<(), String> {
+    let (near, away) = (b.with_extension("new"), b.with_extension("old"));
+    let fail = |e: std::io::Error| format!("{}: {e}", b.display());
+    for left in [&near, &away] {
+        let _ = std::fs::remove_file(left);
+    }
+    std::fs::copy(a, &near).map_err(fail)?;
+    // A virus scanner may hold a new program for a moment.
+    let moved = |from: &Path, to: &Path| {
+        (0..50).find_map(|_| std::fs::rename(from, to).ok().or_else(|| {
+            std::thread::sleep(Duration::from_millis(100));
+            None
+        }))
+    };
+    moved(b, &away).ok_or_else(|| format!("{} is in use", b.display()))?;
+    if moved(&near, b).is_none() {
+        let _ = moved(&away, b);
+        return Err(format!("{}: the new version cannot be put there", b.display()));
+    }
+    // For the way back.
+    let kept = std::fs::remove_file(a).and_then(|()| std::fs::copy(&away, a));
+    if kept.is_ok() {
+        let _ = std::fs::remove_file(&away);
+    }
+    kept.map(drop).map_err(fail)
+}
+
+fn alive(pid: i32) -> bool {
+    pid > 1 && os::alive(pid as u32)
+}
+
+/// The new version says that its process runs, and later that its page is there.
+pub fn note_started(step: &str) {
+    if dir().is_dir() {
+        let _ = std::fs::write(dir().join(step), format!("{HERE} {}", std::process::id()));
+    }
+}
+
+fn noted(dir: &Path, step: &str, version: &str) -> Option<i32> {
+    let text = std::fs::read_to_string(dir.join(step)).ok()?;
+    let (v, pid) = text.trim().split_once(' ')?;
+    (v == version).then(|| pid.parse().ok())?
+}
+
+/// Puts `new` in the place of `app` and opens it. When it does not come up, the old one is put
+/// back and opened, and the version is noted. `open` starts the app in the folder.
+fn swap(dir: &Path, app: &Path, new: &Path, version: &str, wait: Duration, open: Option<&dyn Fn()>) -> Result<(), String> {
+    for step in ["running", "shown"] {
+        let _ = std::fs::remove_file(dir.join(step));
+    }
+    if let Err(e) = exchange(new, app) {
+        if let Some(open) = open {
+            open();
+        }
+        return Err(e);
+    }
+    let Some(open) = open else { return Ok(()) };
+    open();
+    let until = std::time::Instant::now() + wait;
+    while std::time::Instant::now() < until {
+        if noted(dir, "shown", version).is_some() {
+            return Ok(());
+        }
+        // Started and gone again: no need to wait for the rest.
+        if noted(dir, "running", version).is_some_and(|pid| !alive(pid)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if noted(dir, "running", version).is_some_and(alive) {
+        // It runs and may hold sessions by now: never ended from here.
+        return Err(format!("{version} runs, but its page did not report"));
+    }
+    exchange(new, app)?;
+    let mut all = refused(dir);
+    all.push(version.into());
+    let _ = std::fs::write(dir.join("refused"), all.join("\n"));
+    open();
+    Err(format!("{version} did not start; the version before it is back"))
+}
+
+/// What Windows shows in its list of installed apps.
+#[cfg(windows)]
+fn name_version(version: &str) {
+    const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Tether";
+    // Only where the installer made the entry.
+    if run(Command::new("reg").args(["query", KEY])).is_ok() {
+        let _ = run(Command::new("reg").args(["add", KEY, "/v", "DisplayVersion", "/d", version, "/f"]));
+    }
+}
+
+/// The whole life of `tether --swap <pid> <app> <new> <version> <front|back|no>`.
+pub fn run_swap(args: &[String]) -> i32 {
+    let [pid, app, new, version, how] = args else { return 2 };
+    let Ok(pid) = pid.parse::<i32>() else { return 2 };
+    #[cfg(unix)]
+    // SAFETY: only changes how this process reacts to the signal.
+    unsafe {
+        libc::signal(libc::SIGHUP, libc::SIG_IGN);
+    }
+    let until = std::time::Instant::now() + Duration::from_secs(60);
+    while alive(pid) {
+        if std::time::Instant::now() > until {
+            eprintln!("Tether did not quit; nothing was changed");
+            return 1;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    #[cfg(windows)]
+    let open = || {
+        let mut cmd = Command::new(app);
+        if how == "back" {
+            cmd.arg(QUIET);
+        }
+        if let Err(e) = cmd.current_dir(crate::util::home()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+            eprintln!("{e}");
+        }
+    };
+    #[cfg(not(windows))]
+    let open = || {
+        let mut cmd = Command::new("/usr/bin/open");
+        // -n: another build with the same name may be open.
+        cmd.arg("-n");
+        if how == "back" {
+            cmd.arg("-g");
+        }
+        cmd.arg(app);
+        if how == "back" {
+            cmd.args(["--args", QUIET]);
+        }
+        if let Err(e) = run(&mut cmd) {
+            eprintln!("{e}");
+        }
+    };
+    let open: Option<&dyn Fn()> = if how == "no" { None } else { Some(&open) };
+    match swap(&dir(), Path::new(app), Path::new(new), version, Duration::from_secs(60), open) {
+        Ok(()) => {
+            #[cfg(windows)]
+            name_version(version);
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[cfg(unix)]
+    use std::cell::RefCell;
+
+    fn folder(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("tether-update-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A release with one program that says `says`.
+    fn release(at: &Path, key: &iroh::SecretKey, version: &str, says: &str) {
+        let program = format!("#!/bin/sh\necho 'tether {says}'\n");
+        std::fs::write(at.join("prog"), &program).unwrap();
+        let sum = hex(&Sha256::digest(program.as_bytes()));
+        let list = format!(r#"{{"version":"{version}","files":{{"here":{{"name":"prog","sha256":"{sum}"}}}}}}"#);
+        std::fs::write(at.join("latest.json"), &list).unwrap();
+        std::fs::write(at.join("latest.json.sig"), key.sign(list.as_bytes()).to_string()).unwrap();
+    }
+
+    #[test]
+    fn versions_are_compared_as_numbers() {
+        for (a, b, yes) in [("0.10.0", "0.9.9", true), ("0.4.0", "0.4.0", false), ("0.3.9", "0.4.0", false), ("1.0.0", "0.99.0", true)] {
+            assert_eq!(newer(a, b), yes, "{a} {b}");
+        }
+        for odd in ["", "1", "1.2", "1.2.3.4", "1.2.x", "+1.2.3", "1.2.3-beta"] {
+            assert!(!newer(odd, "0.0.1"), "{odd}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_newer_signed_whole_version_is_taken() {
+        let (rel, dir) = (folder("rel"), folder("got"));
+        let (key, other) = (iroh::SecretKey::generate(), iroh::SecretKey::generate());
+        let (from, public) = (rel.to_string_lossy().into_owned(), key.public().to_string());
+        let get = |here: &str| Look { from: &from, key: &public, here, kind: "here", dir: &dir }.get();
+
+        release(&rel, &key, "0.5.0", "0.5.0");
+        let r = get("0.4.0").unwrap().unwrap();
+        assert_eq!((r.version.as_str(), r.path.is_file()), ("0.5.0", true));
+        assert_eq!(get("0.5.0").unwrap(), None);
+        assert_eq!(get("0.6.0").unwrap(), None, "never back to an older one");
+        let elsewhere = Look { from: &from, key: &public, here: "0.4.0", kind: "plan9", dir: &dir }.get();
+        assert_eq!(elsewhere.unwrap(), None);
+
+        // One it could not start is left alone.
+        std::fs::write(dir.join("refused"), "0.5.0").unwrap();
+        assert_eq!(get("0.4.0").unwrap(), None);
+        std::fs::remove_file(dir.join("refused")).unwrap();
+
+        std::fs::write(rel.join("prog"), "#!/bin/sh\necho changed\n").unwrap();
+        assert!(get("0.4.0").unwrap_err().contains("damaged"));
+        release(&rel, &key, "0.5.0", "0.4.9");
+        assert!(get("0.4.0").unwrap_err().contains("says it is"));
+
+        release(&rel, &other, "0.5.0", "0.5.0");
+        assert!(get("0.4.0").unwrap_err().contains("not signed"));
+        release(&rel, &key, "0.5.0", "0.5.0");
+        let list = std::fs::read_to_string(rel.join("latest.json")).unwrap();
+        std::fs::write(rel.join("latest.json"), list.replace("0.5.0", "0.9.0")).unwrap();
+        assert!(get("0.4.0").unwrap_err().contains("not signed"));
+        std::fs::write(rel.join("latest.json.sig"), "zz").unwrap();
+        assert!(get("0.4.0").is_err());
+
+        let list = r#"{"version":"0.5.0","files":{"here":{"name":"../prog","sha256":""}}}"#;
+        std::fs::write(rel.join("latest.json"), list).unwrap();
+        std::fs::write(rel.join("latest.json.sig"), key.sign(list.as_bytes()).to_string()).unwrap();
+        assert!(get("0.4.0").unwrap_err().contains("cannot be"));
+        for d in [rel, dir] {
+            std::fs::remove_dir_all(d).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_program_is_replaced_while_it_may_run() {
+        let d = folder("prog");
+        for (f, t) in [("new", "2"), ("tether", "1")] {
+            std::fs::write(d.join(f), t).unwrap();
+        }
+        replace_program(&d.join("new"), &d.join("tether")).unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("tether")).unwrap(), "2");
+        assert!(replace_program(&d.join("nowhere"), &d.join("tether")).is_err());
+        assert_eq!(std::fs::read_to_string(d.join("tether")).unwrap(), "2");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_version_that_does_not_come_up_is_taken_back() {
+        let d = folder("swap");
+        let (app, new) = (d.join("Tether.app"), d.join("new.app"));
+        let fill = || {
+            for (p, v) in [(&app, "old"), (&new, "new")] {
+                std::fs::create_dir_all(p).unwrap();
+                std::fs::write(p.join("v"), v).unwrap();
+            }
+        };
+        let now = || std::fs::read_to_string(app.join("v")).unwrap();
+        let opened = RefCell::new(Vec::new());
+        let me = std::process::id();
+        let wait = Duration::from_millis(400);
+
+        fill();
+        let good = || {
+            opened.borrow_mut().push(now());
+            std::fs::write(d.join("shown"), format!("9.9.9 {me}")).unwrap();
+        };
+        swap(&d, &app, &new, "9.9.9", wait, Some(&good)).unwrap();
+        assert_eq!((now().as_str(), opened.take()), ("new", vec!["new".to_string()]));
+
+        // Never started, and started but gone at once.
+        for first in [None, Some("9.9.9 99999999")] {
+            fill();
+            let _ = std::fs::remove_file(d.join("refused"));
+            let dead = || {
+                opened.borrow_mut().push(now());
+                if let Some(text) = first {
+                    std::fs::write(d.join("running"), text).unwrap();
+                }
+            };
+            assert!(swap(&d, &app, &new, "9.9.9", wait, Some(&dead)).unwrap_err().contains("is back"));
+            assert_eq!((now().as_str(), opened.take()), ("old", vec!["new".to_string(), "old".to_string()]));
+            assert_eq!(refused(&d), ["9.9.9"]);
+        }
+
+        // It runs without a page: it may hold sessions, so it is left alone.
+        fill();
+        let slow = || std::fs::write(d.join("running"), format!("9.9.9 {me}")).unwrap();
+        assert!(swap(&d, &app, &new, "9.9.9", wait, Some(&slow)).is_err());
+        assert_eq!(now(), "new");
+
+        // Nothing to put there: the old one stays and opens again.
+        fill();
+        let count = || opened.borrow_mut().push(now());
+        assert!(swap(&d, &app, &d.join("nowhere"), "9.9.9", wait, Some(&count)).is_err());
+        assert_eq!((now().as_str(), opened.take()), ("old", vec!["old".to_string()]));
+
+        // On quitting: in place, and not opened.
+        swap(&d, &app, &new, "9.9.9", wait, None).unwrap();
+        assert_eq!(now(), "new");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}

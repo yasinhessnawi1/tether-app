@@ -1,0 +1,185 @@
+//! Program status (OSC 7501) read from a terminal's output, and who needs the person.
+//!
+//! The page draws the tab marks from the same sequence. The Dock badge is worked
+//! out here because a covered window's page is throttled, and that is exactly
+//! when a badge matters.
+
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
+
+/// The specification's cap on one report.
+const MAX_REPORT: usize = 4096;
+
+enum At {
+    Ground,
+    Esc,
+    /// Inside an OSC that may still be a status report.
+    Osc(Vec<u8>),
+    /// Inside another OSC; only its end matters.
+    Skip,
+    /// An ESC inside an OSC: the first half of its terminator. Holds what was collected.
+    End(Option<Vec<u8>>),
+}
+
+/// Finds status reports in a byte stream that is cut at arbitrary places.
+pub struct Scanner(At);
+
+impl Default for Scanner {
+    fn default() -> Self {
+        Scanner(At::Ground)
+    }
+}
+
+impl Scanner {
+    /// The last report completed within `bytes`: does the program wait for the person?
+    pub fn feed(&mut self, bytes: &[u8]) -> Option<bool> {
+        const HEAD: &[u8] = b"7501;";
+        let mut found = None;
+        let mut i = 0;
+        while i < bytes.len() {
+            if matches!(self.0, At::Ground) {
+                // nearly all output is plain: go to the next ESC at once
+                match bytes[i..].iter().position(|&b| b == 0x1b) {
+                    Some(p) => i += p + 1,
+                    None => break,
+                }
+                self.0 = At::Esc;
+                continue;
+            }
+            let b = bytes[i];
+            i += 1;
+            self.0 = match std::mem::replace(&mut self.0, At::Ground) {
+                At::Ground => At::Ground,
+                At::Esc => match b {
+                    b']' => At::Osc(Vec::new()),
+                    0x1b => At::Esc,
+                    _ => At::Ground,
+                },
+                At::Osc(buf) if b == 0x07 => {
+                    found = waits(&buf).or(found);
+                    At::Ground
+                }
+                At::Osc(buf) if b == 0x1b => At::End(Some(buf)),
+                At::Osc(mut buf) => {
+                    buf.push(b);
+                    let n = buf.len().min(HEAD.len());
+                    if buf[..n] == HEAD[..n] && buf.len() <= MAX_REPORT {
+                        At::Osc(buf)
+                    } else {
+                        At::Skip
+                    }
+                }
+                At::Skip => match b {
+                    0x07 => At::Ground,
+                    0x1b => At::End(None),
+                    _ => At::Skip,
+                },
+                At::End(buf) => match b {
+                    b'\\' => {
+                        found = buf.and_then(|b| waits(&b)).or(found);
+                        At::Ground
+                    }
+                    // not a terminator: the ESC cancelled the OSC and starts something new
+                    b']' => At::Osc(Vec::new()),
+                    0x1b => At::Esc,
+                    _ => At::Ground,
+                },
+            };
+        }
+        found
+    }
+}
+
+/// `7501;state=blocked:app=…`. None for a query or anything that names no state.
+fn waits(osc: &[u8]) -> Option<bool> {
+    let text = std::str::from_utf8(osc.strip_prefix(b"7501;")?).ok()?;
+    let state = text.split(':').find_map(|kv| kv.strip_prefix("state="))?;
+    Some(matches!(state, "blocked" | "error"))
+}
+
+type OnCount = Box<dyn Fn(usize) + Send + Sync>;
+
+/// The terminals that wait for the person and have not been looked at since.
+#[derive(Default)]
+pub struct Waiting {
+    ids: Mutex<HashSet<String>>,
+    on_count: OnceLock<OnCount>,
+}
+
+impl Waiting {
+    /// `f` gets the number of waiting terminals each time it changes.
+    pub fn on_count(&self, f: impl Fn(usize) + Send + Sync + 'static) {
+        let ids = self.ids.lock().unwrap_or_else(|p| p.into_inner());
+        // Terminals taken over at start may wait already.
+        if !ids.is_empty() {
+            f(ids.len());
+        }
+        let _ = self.on_count.set(Box::new(f));
+    }
+
+    pub fn ids(&self) -> HashSet<String> {
+        self.ids.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    pub fn set(&self, id: &str, waits: bool) {
+        let mut ids = self.ids.lock().unwrap_or_else(|p| p.into_inner());
+        let changed = if waits { ids.insert(id.to_string()) } else { ids.remove(id) };
+        // called under the lock, so that two changes cannot report in the wrong order
+        if let (true, Some(f)) = (changed, self.on_count.get()) {
+            f(ids.len());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn reports_are_found_wherever_the_stream_is_cut() {
+        let text = b"a\x1b[1mb\x1b]0;title 7501;state=blocked\x07\x1b]7501;state=blocked:app=x:msg=YQ==\x1b\\tail";
+        for cut in 0..=text.len() {
+            let mut s = Scanner::default();
+            let found = [s.feed(&text[..cut]), s.feed(&text[cut..])];
+            assert_eq!(found.iter().flatten().collect::<Vec<_>>(), [&true], "cut at {cut}");
+        }
+        let mut s = Scanner::default();
+        let bytewise: Vec<bool> = text.iter().filter_map(|b| s.feed(&[*b])).collect();
+        assert_eq!(bytewise, [true]);
+    }
+
+    #[test]
+    fn states_and_what_is_not_a_report() {
+        let of = |t: &str| Scanner::default().feed(t.as_bytes());
+        assert_eq!(of("\x1b]7501;state=blocked:kind=permission\x07"), Some(true));
+        assert_eq!(of("\x1b]7501;app=x:state=error\x07"), Some(true));
+        for s in ["working", "done", "idle", "clear", "later-invention"] {
+            assert_eq!(of(&format!("\x1b]7501;state={s}\x07")), Some(false), "{s}");
+        }
+        // The last one counts.
+        assert_eq!(of("\x1b]7501;state=blocked\x07\x1b]7501;state=working\x07"), Some(false));
+        for t in ["\x1b]7501;?\x07", "\x1b]75010;state=blocked\x07", "\x1b]7501;state=blocked", "7501;state=blocked\x07", "\x1b]52;c;7501;state=blocked\x07"] {
+            assert_eq!(of(t), None, "{t:?}");
+        }
+        // Too long is dropped, and the scanner is well again afterwards.
+        let long = format!("\x1b]7501;msg={}:state=blocked\x07\x1b]7501;state=error\x07", "A".repeat(5000));
+        assert_eq!(of(&long), Some(true));
+        assert_eq!(of(&long[..5040]), None);
+    }
+
+    #[test]
+    fn the_count_is_told_once_per_change() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let w = Waiting::default();
+        let s = Arc::clone(&seen);
+        w.on_count(move |n| s.lock().unwrap().push(n));
+        w.set("a", true);
+        w.set("a", true);
+        w.set("b", true);
+        w.set("a", false);
+        w.set("c", false);
+        w.set("b", false);
+        assert_eq!(*seen.lock().unwrap(), [1, 2, 1, 0]);
+    }
+}

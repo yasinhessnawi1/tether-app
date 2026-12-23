@@ -1,0 +1,241 @@
+.lay-root {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  width: 100%;
+  background: var(--bg);
+}
+
+.lay-top {
+  flex: none;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 8px 0 12px;
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--border);
+}
+.lay-brand {
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  color: var(--fg);
+  flex: none;
+}
+.lay-ws {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg-muted);
+  overflow: hidden;
+  white-space: nowrap;
+}
+.lay-ws-machine {
+  flex: none;
+  padding: 0 6px;
+  height: 18px;
+  line-height: 16px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+.lay-ws-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.lay-top-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.lay-top-actions .icon-btn {
+  width: 26px;
+  height: 24px;
+}
+
+.lay-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: row;
+}
+
+.lay-sidebar {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  /* a width saved on a larger window must leave room for the panes */
+  max-width: calc(100% - 420px);
+  background: var(--bg-elev);
+  overflow: hidden;
+}
+.lay-section {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.lay-apps {
+  flex: none;
+}
+.lay-section-files {
+  flex: 1 1 0;
+}
+.lay-section-head {
+  flex: none;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.6px;
+  color: var(--fg-muted);
+  text-transform: uppercase;
+}
+.lay-section-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+}
+
+.lay-mount {
+  /* Pinned to the pane instead of height: 100%, so the size never depends on
+     percentage resolution through the flex chain (xterm needs a real height). */
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.lay-main {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.lay-row {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: row;
+}
+.lay-editor {
+  flex: 1 1 0;
+  min-width: 0;
+  position: relative;
+  overflow: hidden;
+}
+.lay-claude {
+  flex: 1 1 auto;
+  min-width: 380px;
+  position: relative;
+  overflow: hidden;
+}
+.lay-shell {
+  flex: none;
+  position: relative;
+  /* same for a saved height */
+  max-height: calc(100% - 120px);
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.lay-hidden {
+  display: none !important;
+}
+
+/* splitters: 4px drag handles with a 1px visible line */
+.lay-split {
+  flex: none;
+  position: relative;
+  z-index: 5;
+  background: transparent;
+  touch-action: none;
+}
+.lay-split::after {
+  content: "";
+  position: absolute;
+  background: var(--border);
+}
+.lay-split-v {
+  width: 4px;
+  margin-right: -3px;
+  cursor: col-resize;
+}
+.lay-split-v::after {
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+}
+.lay-split-h {
+  height: 4px;
+  margin-bottom: -3px;
+  cursor: row-resize;
+}
+.lay-split-h::after {
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 1px;
+}
+.lay-split:hover,
+.lay-split.is-active {
+  background: var(--accent);
+}
+.lay-split:hover::after,
+.lay-split.is-active::after {
+  background: var(--accent);
+}
+
+body.lay-dragging,
+body.lay-dragging * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+body.lay-dragging iframe,
+body.lay-dragging webview,
+body.lay-dragging embed {
+  pointer-events: none;
+}
+
+.lay-pane-error {
+  position: absolute;
+  inset: 0;
+  padding: 12px;
+  overflow: auto;
+  color: var(--danger);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* the claude.ai link of the session the active tab hosts */
+.rc-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  font-size: 11px;
+  color: var(--fg-muted);
+  border-bottom: 1px solid var(--border);
+}
+.rc-bar-label { flex: none; }
+.rc-bar-link { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; -webkit-user-select: text; }
+.lay-mount.lay-under-bar { top: 28px; }

@@ -1,0 +1,11 @@
+#!/bin/sh
+# Stand-in for a headless Chromium in the hermetic tests: writes a small, whole
+# PDF to the path given with --print-to-pdf and exits.
+out=
+for a in "$@"; do
+  case "$a" in
+    --print-to-pdf=*) out=${a#--print-to-pdf=} ;;
+  esac
+done
+[ -n "$out" ] || exit 2
+printf '%%PDF-1.4\n%% fake browser output\n%%%%EOF\n' > "$out"

@@ -1,0 +1,97 @@
+import { describe, expect, it } from "vitest";
+import { claudeScreenVerdict, editorVerdict, gist, parseModes, previewVerdict } from "./smoke-rules";
+
+describe("parseModes", () => {
+  const none = { ui: false, claude: false, hostile: false, viewer: false, remote: false };
+  it.each([
+    ["1", false, none],
+    ["basic", true, none],
+    ["ui", false, { ...none, ui: true }],
+    // A stand-in binary is named: the claude tab is safe to start.
+    ["ui", true, { ...none, ui: true, claude: true }],
+    ["ui,claude", false, { ...none, ui: true, claude: true }],
+    ["claude", false, { ...none, ui: true, claude: true }],
+    [" UI , Hostile ", false, { ...none, ui: true, hostile: true }],
+    ["hostile", false, { ...none, ui: true, hostile: true }],
+    ["viewer", false, { ...none, ui: true, viewer: true }],
+    ["ui,viewer,hostile,claude", false, { ui: true, claude: true, hostile: true, viewer: true, remote: false }],
+    ["ui,remote", false, { ...none, ui: true, remote: true }],
+  ])("%j with a stand-in binary: %j", (value, bin, want) => {
+    expect(parseModes(value, bin)).toEqual(want);
+  });
+});
+
+describe("claudeScreenVerdict", () => {
+  it("fails on Tether's own error line, which contains the word claude", () => {
+    const v = claudeScreenVerdict("Could not start claude: spawn failed: No such file or directory", false, null);
+    expect(v).toEqual({ state: "failed", why: "Could not start claude" });
+  });
+
+  it.each([
+    "\n[process exited with code 1]\n[press Enter to restart]",
+    "claude not found on devvm",
+    "the session's folder no longer exists: /w/gone",
+    "killed by signal: Segmentation fault: 11",
+  ])("fails on %j even while the tab counts as running", (screen) => {
+    expect(claudeScreenVerdict(screen, true, null).state).toBe("failed");
+  });
+
+  it("fails when the banner is there but the process has ended", () => {
+    expect(claudeScreenVerdict("FAKE CLAUDE ready", false, "FAKE CLAUDE ready")).toEqual({
+      state: "failed",
+      why: "the tab's process is not running",
+    });
+  });
+
+  it("waits for the mark, then is up", () => {
+    expect(claudeScreenVerdict("", true, "FAKE CLAUDE ready")).toEqual({ state: "waiting" });
+    expect(claudeScreenVerdict("claude", true, "FAKE CLAUDE ready")).toEqual({ state: "waiting" });
+    expect(claudeScreenVerdict("FAKE CLAUDE ready\n", true, "FAKE CLAUDE ready")).toEqual({ state: "up" });
+  });
+
+  it("without a mark takes any output of a running tab", () => {
+    expect(claudeScreenVerdict("   \n", true, null)).toEqual({ state: "waiting" });
+    expect(claudeScreenVerdict("Welcome back", true, null)).toEqual({ state: "up" });
+  });
+});
+
+describe("editorVerdict", () => {
+  it("fails on an error card whatever else is shown", () => {
+    const v = editorVerdict("Preview failed\nTypeError: x is not a function", "long enough text to pass the old check", null);
+    expect(v.ok).toBe(false);
+  });
+
+  it("wants the expected string when one is given", () => {
+    expect(editorVerdict(null, "# Alpha\nlinje to", "Alpha")).toEqual({ ok: true, detail: 'shows "Alpha"' });
+    expect(editorVerdict(null, "Binary file, 3 kB", "Alpha").ok).toBe(false);
+  });
+
+  it("without one wants some content", () => {
+    expect(editorVerdict(null, "  \n", null)).toEqual({ ok: false, why: "the tab is empty" });
+    expect(editorVerdict(null, "abc", null)).toEqual({ ok: true, detail: "3 chars" });
+  });
+});
+
+describe("gist", () => {
+  it("joins the first non-empty lines", () => {
+    expect(gist("\n a \n\n b \n c \n d \n e", 3)).toBe("a | b | c");
+  });
+});
+
+describe("previewVerdict", () => {
+  it("passes when the script ran, the file beside the page loaded and the outside file was refused", () => {
+    expect(previewVerdict({ ran: true, inside: "loaded", outside: "blocked" })).toEqual({ ok: true });
+  });
+
+  it.each([
+    [null, "did not run"],
+    [{ ran: false, inside: "loaded", outside: "blocked" }, "did not run"],
+    [{ ran: true, inside: "blocked", outside: "blocked" }, "beside the page"],
+    [{ ran: true, inside: "loaded", outside: "loaded" }, "outside the page's folder"],
+    [{ ran: true, inside: "loaded", outside: "" }, "outside the page's folder"],
+  ])("fails on %j", (report, why) => {
+    const v = previewVerdict(report);
+    expect(v.ok).toBe(false);
+    if (!v.ok) expect(v.why).toContain(why);
+  });
+});

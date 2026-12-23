@@ -1,0 +1,413 @@
+//! The mark at the top of the screen: tiny while nothing is going on, and a card when Claude
+//! asks something and Tether is not in front.
+//!
+//! The mark itself is a bare window without a page, so that it costs next to nothing. The page
+//! is there only while there is something to show, and for a little while after.
+//!
+//! It never takes the keyboard, and a click on it does not bring Tether to the front.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
+
+use serde::Serialize;
+use serde_json::Value;
+use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, Webview, WebviewUrl};
+
+use crate::ask::{Answer, Ask, Asks};
+use crate::limits::Limits;
+use crate::pty::PtyManager;
+
+pub const LABEL: &str = "notch";
+const EVENT_CHANGED: &str = "tether://notch";
+const EVENT_SHOW_TERMINAL: &str = "tether://show-terminal";
+
+const MARK: (f64, f64) = (56.0, 5.0);
+const CARD_W: f64 = 420.0;
+const CARD_MIN_H: f64 = 36.0;
+/// The part of the screen's height a card may take.
+const CARD_MAX: f64 = 0.7;
+/// The page goes when nothing was shown for this long.
+const PAGE_STAYS: std::time::Duration = std::time::Duration::from_secs(60);
+
+#[derive(Default)]
+struct Seen {
+    /// The pointer is on it.
+    over: bool,
+    /// Tether's own window is in front: everything is said there.
+    tether: bool,
+    /// Put aside with "Later": what was there then stays small.
+    later: Vec<String>,
+    grown: bool,
+    height: f64,
+}
+
+#[derive(Default)]
+pub struct Notch {
+    seen: Mutex<Seen>,
+    /// Counts the times it grew, so that an old wish to drop the page is known as old.
+    turn: AtomicU64,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+#[derive(Serialize)]
+pub struct Waits {
+    id: String,
+    title: String,
+}
+
+#[derive(Serialize)]
+pub struct Shown {
+    asks: Vec<Ask>,
+    waiting: Vec<Waits>,
+    limits: Vec<Limits>,
+}
+
+/// Terminals that wait for the person, without those whose question is here already.
+fn waiting(app: &AppHandle, asks: &[Ask]) -> Vec<Waits> {
+    let ptys = app.state::<PtyManager>();
+    let ids = ptys.waiting();
+    let title = |note: &str| serde_json::from_str::<Value>(note).ok().and_then(|n| Some(n["title"].as_str()?.to_string()));
+    ptys.list()
+        .into_iter()
+        .filter(|p| ids.contains(&p.id) && !asks.iter().any(|a| a.tab.as_deref() == Some(&p.id)))
+        .map(|p| Waits { title: title(&p.note).unwrap_or_else(|| "A terminal".into()), id: p.id })
+        .collect()
+}
+
+/// A name for each thing that is there, to know later what is new.
+fn names(asks: &[Ask], waiting: &[Waits]) -> Vec<String> {
+    asks.iter().map(|a| format!("ask-{}", a.id)).chain(waiting.iter().map(|w| w.id.clone())).collect()
+}
+
+/// Whether it grows: for the pointer always, by itself only for something new while the
+/// person is elsewhere.
+fn grows(over: bool, tether: bool, there: &[String], later: &[String]) -> bool {
+    over || (!tether && there.iter().any(|n| !later.contains(n)))
+}
+
+/// Something changed. From any thread, and without waiting.
+pub fn refresh(app: &AppHandle) {
+    let (a, b) = (app.clone(), app.clone());
+    // Not on this thread: the caller may hold what is asked for here.
+    tauri::async_runtime::spawn_blocking(move || {
+        let asks = a.state::<Asks>().list();
+        let there = names(&asks, &waiting(&a, &asks));
+        let _ = b.run_on_main_thread(move || draw(&a, &there));
+    });
+}
+
+fn draw(app: &AppHandle, there: &[String]) {
+    let Some(window) = app.get_window(LABEL) else { return };
+    let notch = app.state::<Notch>();
+    let (grown, was, height) = {
+        let mut s = lock(&notch.seen);
+        s.later.retain(|n| there.contains(n));
+        let was = s.grown;
+        s.grown = grows(s.over, s.tether, there, &s.later);
+        (s.grown, was, s.height)
+    };
+    native::look(&window, grown, !there.is_empty() && !grown);
+    let (w, h) = if grown { (CARD_W, height.max(CARD_MIN_H)) } else { MARK };
+    place(&window, w, h);
+    let page = app.get_webview(LABEL);
+    if grown {
+        notch.turn.fetch_add(1, Ordering::SeqCst);
+        match page {
+            Some(p) => {
+                let _ = p.set_size(LogicalSize::new(w, h));
+                let _ = p.show();
+            }
+            None => {
+                let page = tauri::webview::WebviewBuilder::new(LABEL, WebviewUrl::App("notch.html".into())).accept_first_mouse(true);
+                if let Err(e) = window.add_child(page, LogicalPosition::new(0.0, 0.0), LogicalSize::new(w, h)) {
+                    eprintln!("notch: {e}");
+                }
+            }
+        }
+    } else if let Some(p) = page {
+        let _ = p.hide();
+        if was {
+            drop_page_later(app);
+        }
+    }
+    let _ = app.emit_to(LABEL, EVENT_CHANGED, ());
+}
+
+fn drop_page_later(app: &AppHandle) {
+    let app = app.clone();
+    let turn = app.state::<Notch>().turn.load(Ordering::SeqCst);
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(PAGE_STAYS).await;
+        if app.state::<Notch>().turn.load(Ordering::SeqCst) == turn {
+            if let Some(p) = app.get_webview(LABEL) {
+                let _ = p.close();
+            }
+        }
+    });
+}
+
+/// In the middle of the top edge of the main screen.
+fn place(window: &tauri::Window, w: f64, h: f64) {
+    let Ok(Some(screen)) = window.primary_monitor() else { return };
+    let k = screen.scale_factor();
+    let (at, size) = (screen.position().to_logical::<f64>(k), screen.size().to_logical::<f64>(k));
+    let h = h.min(size.height * CARD_MAX);
+    let _ = window.set_size(LogicalSize::new(w, h));
+    let _ = window.set_position(LogicalPosition::new(at.x + ((size.width - w) / 2.0).round(), at.y));
+}
+
+/// On the main thread, once.
+pub fn start(app: &AppHandle) -> tauri::Result<()> {
+    if !cfg!(target_os = "macos") {
+        return Ok(());
+    }
+    let window = tauri::window::WindowBuilder::new(app, LABEL)
+        .title("Tether")
+        .decorations(false)
+        .resizable(false)
+        .shadow(false)
+        .skip_taskbar(true)
+        .always_on_top(true)
+        .visible_on_all_workspaces(true)
+        .focused(false)
+        .focusable(false)
+        .visible(false)
+        .inner_size(MARK.0, MARK.1)
+        .build()?;
+    native::prepare(&window, app);
+    place(&window, MARK.0, MARK.1);
+    window.show()
+}
+
+/// The pointer came or went.
+fn pointer(app: &AppHandle, over: bool) {
+    lock(&app.state::<Notch>().seen).over = over;
+    refresh(app);
+}
+
+/// Tether's own window came to the front or left it.
+pub fn tether_in_front(app: &AppHandle, front: bool) {
+    lock(&app.state::<Notch>().seen).tether = front;
+    refresh(app);
+}
+
+// ---------------------------------------------------------------- the page's commands
+
+/// Only the page of the notch answers: a page in a tab has no business here.
+fn own(webview: &Webview) -> Result<(), String> {
+    if webview.label() == LABEL { Ok(()) } else { Err("not from here".into()) }
+}
+
+#[tauri::command]
+pub async fn notch_state(app: AppHandle) -> Result<Shown, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let asks = app.state::<Asks>().list();
+        Shown { waiting: waiting(&app, &asks), asks, limits: crate::limits::all() }
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn notch_answer(webview: Webview, asks: State<'_, Asks>, id: u64, answer: Answer) -> Result<(), String> {
+    own(&webview)?;
+    asks.answer(id, &answer)
+}
+
+/// The page knows how high it is.
+#[tauri::command]
+pub fn notch_height(webview: Webview, app: AppHandle, height: f64) -> Result<(), String> {
+    own(&webview)?;
+    let grown = {
+        let notch = app.state::<Notch>();
+        let mut s = lock(&notch.seen);
+        s.height = if height.is_finite() { height.clamp(CARD_MIN_H, 2000.0) } else { CARD_MIN_H };
+        s.grown.then_some(s.height)
+    };
+    if let (Some(h), Some(window)) = (grown, app.get_window(LABEL)) {
+        place(&window, CARD_W, h);
+        let inner = window.inner_size().map(|s| s.to_logical::<f64>(window.scale_factor().unwrap_or(1.0)));
+        let _ = webview.set_size(inner.unwrap_or(LogicalSize::new(CARD_W, h)));
+    }
+    Ok(())
+}
+
+/// "Later": it stays small until something new comes.
+#[tauri::command]
+pub async fn notch_later(webview: Webview, app: AppHandle) -> Result<(), String> {
+    own(&webview)?;
+    let asks = app.state::<Asks>().list();
+    let there = names(&asks, &waiting(&app, &asks));
+    {
+        let notch = app.state::<Notch>();
+        let mut s = lock(&notch.seen);
+        (s.later, s.over) = (there, false);
+    }
+    refresh(&app);
+    Ok(())
+}
+
+/// Brings Tether to the front, with this terminal.
+#[tauri::command]
+pub async fn notch_open(webview: Webview, app: AppHandle, tab: Option<String>) -> Result<(), String> {
+    own(&webview)?;
+    if let Some(w) = app.get_window(crate::app::MAIN_WINDOW) {
+        let _ = w.unminimize();
+        let _ = w.show();
+        w.set_focus().map_err(|e| e.to_string())?;
+    }
+    lock(&app.state::<Notch>().seen).over = false;
+    if let Some(info) = tab.and_then(|id| app.state::<PtyManager>().list().into_iter().find(|p| p.id == id)) {
+        let _ = app.emit_to(crate::app::MAIN_WINDOW, EVENT_SHOW_TERMINAL, info.note);
+    }
+    refresh(&app);
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+mod native {
+    use std::ptr::null_mut;
+
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, NSObject};
+    use objc2::{class, define_class, msg_send, sel, AnyThread, DefinedClass, Encode, Encoding};
+    use tauri::AppHandle;
+
+    /// Above the menu bar (NSStatusWindowLevel).
+    const LEVEL: isize = 25;
+    /// On every Space, beside full screen apps, and left alone by Mission Control and Cmd+`.
+    const BEHAVIOUR: usize = 1 | 1 << 4 | 1 << 6 | 1 << 8;
+    /// Entering and leaving, whatever app is in front, for the whole view as it is now.
+    const TRACK: usize = 0x01 | 0x80 | 0x200;
+    const ROUND: f64 = 10.0;
+    /// The lower two corners (kCALayerMinXMinYCorner, kCALayerMaxXMinYCorner).
+    const LOWER: usize = 1 | 2;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Rect([f64; 4]);
+    // SAFETY: the same four numbers in the same order as CGRect.
+    unsafe impl Encode for Rect {
+        const ENCODING: Encoding = Encoding::Struct(
+            "CGRect",
+            &[
+                Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]),
+                Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]),
+            ],
+        );
+    }
+
+    define_class!(
+        // SAFETY: NSObject has no rules for its subclasses, and this one has no Drop.
+        #[unsafe(super(NSObject))]
+        #[name = "TetherNotchPointer"]
+        #[ivars = AppHandle]
+        struct Pointer;
+
+        impl Pointer {
+            #[unsafe(method(mouseEntered:))]
+            fn entered(&self, _event: *mut AnyObject) {
+                super::pointer(self.ivars(), true);
+            }
+
+            #[unsafe(method(mouseExited:))]
+            fn exited(&self, _event: *mut AnyObject) {
+                super::pointer(self.ivars(), false);
+            }
+        }
+    );
+
+    fn ns(window: &tauri::Window) -> Option<&AnyObject> {
+        let ptr = window.ns_window().ok()?.cast::<AnyObject>();
+        // SAFETY: the window's own NSWindow, alive as long as `window`.
+        (!ptr.is_null()).then(|| unsafe { &*ptr })
+    }
+
+    pub fn prepare(window: &tauri::Window, app: &AppHandle) {
+        let Some(w) = ns(window) else { return };
+        // SAFETY: on the main thread, with an NSWindow and its content view; the signatures are
+        // AppKit's. The owner of the tracking area is kept for good: the window is never closed.
+        unsafe {
+            let _: () = msg_send![w, setLevel: LEVEL];
+            let _: () = msg_send![w, setCollectionBehavior: BEHAVIOUR];
+            let _: () = msg_send![w, setOpaque: false];
+            let clear: *mut AnyObject = msg_send![class!(NSColor), clearColor];
+            let _: () = msg_send![w, setBackgroundColor: clear];
+            // Not public: without it a click would bring all of Tether to the front.
+            let calm = sel!(_setPreventsActivation:);
+            let has: bool = msg_send![w, respondsToSelector: calm];
+            if has {
+                let _: () = msg_send![w, _setPreventsActivation: true];
+            }
+            let view: *mut AnyObject = msg_send![w, contentView];
+            if view.is_null() {
+                return;
+            }
+            let _: () = msg_send![view, setWantsLayer: true];
+            let layer: *mut AnyObject = msg_send![view, layer];
+            if !layer.is_null() {
+                let _: () = msg_send![layer, setMasksToBounds: true];
+                let _: () = msg_send![layer, setMaskedCorners: LOWER];
+            }
+            let owner = Pointer::alloc().set_ivars(app.clone());
+            let owner: Retained<Pointer> = msg_send![super(owner), init];
+            let area: *mut AnyObject = msg_send![class!(NSTrackingArea), alloc];
+            let area: *mut AnyObject = msg_send![area, initWithRect: Rect([0.0; 4]), options: TRACK, owner: &*owner, userInfo: null_mut::<AnyObject>()];
+            let _: () = msg_send![view, addTrackingArea: area];
+            std::mem::forget(owner);
+        }
+        look(window, false, false);
+    }
+
+    /// Black, or amber when something was put aside. The corners fit its size.
+    pub fn look(window: &tauri::Window, grown: bool, waits: bool) {
+        let Some(w) = ns(window) else { return };
+        // SAFETY: as above. The colour is used before this returns.
+        unsafe {
+            let view: *mut AnyObject = msg_send![w, contentView];
+            let layer: *mut AnyObject = msg_send![view, layer];
+            if layer.is_null() {
+                return;
+            }
+            let (r, g, b): (f64, f64, f64) = if waits { (0.84, 0.64, 0.27) } else { (0.0, 0.0, 0.0) };
+            let colour: *mut AnyObject = msg_send![class!(NSColor), colorWithSRGBRed: r, green: g, blue: b, alpha: 1.0f64];
+            let _: () = msg_send![layer, setCornerRadius: if grown { ROUND } else { 2.5f64 }];
+            let cg: CgColor = msg_send![colour, CGColor];
+            let _: () = msg_send![layer, setBackgroundColor: cg];
+        }
+    }
+
+    #[repr(transparent)]
+    #[derive(Clone, Copy)]
+    struct CgColor(*mut std::ffi::c_void);
+    // SAFETY: a CGColorRef is a pointer to this opaque struct.
+    unsafe impl Encode for CgColor {
+        const ENCODING: Encoding = Encoding::Pointer(&Encoding::Struct("CGColor", &[]));
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod native {
+    pub fn prepare(_: &tauri::Window, _: &tauri::AppHandle) {}
+    pub fn look(_: &tauri::Window, _: bool, _: bool) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::grows;
+
+    #[test]
+    fn it_grows_for_something_new_and_never_over_tether() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (one, two) = (v(&["ask-1"]), v(&["ask-1", "pty-2"]));
+        assert!(!grows(false, false, &[], &[]), "nothing to say");
+        assert!(grows(true, true, &[], &[]), "the pointer always shows the limits");
+        assert!(grows(false, false, &one, &[]));
+        assert!(!grows(false, true, &one, &[]), "Tether is in front");
+        assert!(!grows(false, false, &one, &one), "put aside");
+        assert!(grows(false, false, &two, &one), "something new since");
+    }
+}

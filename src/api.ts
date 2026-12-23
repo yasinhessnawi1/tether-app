@@ -1,0 +1,247 @@
+// CONTRACT FILE -- the only place the frontend talks to the Rust backend.
+import type { Memory } from "./memory/pure";
+import { learnNames } from "./names";
+import { invoke, Channel, convertFileSrc } from "@tauri-apps/api/core";
+
+export type MachineId = string; // "local", an ssh host alias, or "peer:<key>" for a paired machine
+
+export interface Machine { id: MachineId; label: string; kind: "local" | "ssh" | "peer"; }
+
+/** What a machine says about itself. `direct`: the connection to it needs no relay; null for this one. */
+export interface About { os: string; arch: string; version: string; claude: boolean; direct: boolean | null; }
+
+export interface UpdateState { version: string; ready: string | null; focused: boolean; fullscreen: boolean; here: boolean; idleS: number; }
+
+export interface Paired { machine: MachineId; name: string; controlsMe: boolean; iControl: boolean; }
+
+export interface Profile {
+  machine: MachineId;
+  name: string;                 // display name, e.g. "Main", "personal"
+  configDir: string;            // absolute path of the Claude config dir on that machine
+  envConfigDir: string | null;  // value to export as CLAUDE_CONFIG_DIR when running claude for this profile; null = leave it unset
+  loggedIn: boolean;
+  email: string | null;
+  org: string | null;
+  plan: string | null;          // "max" | "pro" | "team" | ...
+  removable: boolean;           // true only for accounts added in Tether itself
+  active: boolean;              // the account that is active in AccountDeck
+  remoteControl: boolean;       // Tether starts this account's sessions with Remote Control on (default true)
+}
+
+export interface LiveInfo {
+  pid: number;
+  status: string;
+  kind: string;                 // "interactive" | "bg" | ...
+  name: string | null;
+  jobId: string | null;         // background sessions only: the id `claude attach` takes
+  bridgeSessionId: string | null; // the Remote Control session this process hosts (registry), e.g. "session_01…"
+}
+
+export interface SessionInfo {
+  machine: MachineId;
+  profileName: string;
+  configDir: string;
+  envConfigDir: string | null;
+  sessionId: string;
+  cwd: string;
+  title: string;
+  lastPrompt: string | null;
+  gitBranch: string | null;
+  updatedAt: number;            // ms since epoch
+  sizeBytes: number;
+  transcriptPath: string;
+  live: LiveInfo | null;        // non-null while a claude process owns this session
+  reachableFrom: string[];      // config dirs of every profile whose projects folder reaches this transcript
+  cwdMissing: boolean;          // the session's folder no longer exists (ssh machines: known from the second scan on)
+  /** The live process's Remote Control id, else the transcript's last bridge-session record ("cse_…"). */
+  bridgeSessionId: string | null;
+  limit: SessionLimit | null;
+  /** A program asked Claude (`claude -p`), no person. Missing from machines that do not tell. */
+  program?: boolean;
+}
+
+/** The conversation stopped at a usage limit and nothing has been answered since. Compare `resetsAt` with the clock. */
+export interface SessionLimit {
+  label: string;                // "5-hour limit", "weekly limit", or a model's own
+  accountWide: boolean;         // false: one model only
+  resetsAt: number | null;      // ms since epoch
+  hitAt: number;
+  configDir: string | null;     // the limited account, only when that is certain
+}
+
+/** A Remote Control session and where it runs (or last ran). */
+export interface BridgeEntry {
+  bridgeSessionId: string;
+  machine: MachineId;
+  profileName: string;
+  configDir: string;
+  envConfigDir: string | null;
+  sessionId: string;
+  cwd: string;
+  pid: number | null;
+  live: boolean;
+  source: "registry" | "transcript";
+  updatedAt: number;
+}
+
+/** Pixels of the page; `viewport` is the page's innerHeight, from which the backend finds the title bar's share. */
+export interface ViewRect { x: number; y: number; width: number; height: number; viewport: number; }
+
+export interface DirEntry { name: string; path: string; isDir: boolean; size: number; mtime: number; }
+/** What a file looked like at one moment; remote stamps have one-second granularity, so compare the size too. */
+export interface FileStamp { mtimeMs: number; size: number; }
+export interface FileStat extends FileStamp { exists: boolean; }
+/** `mtimeMs` and `size` are the stamp to hand back to fsWriteText. `lossy`: not valid UTF-8, must not be saved. */
+export interface TextFile extends FileStamp { text: string; truncated: boolean; lossy: boolean; }
+
+/** fsList returns at most this many entries plus one; the extra one means "more entries not shown". */
+export const FS_LIST_LIMIT = 5000;
+
+export interface PtySpec {
+  machine: MachineId;
+  kind: "claude" | "shell";
+  cwd: string;
+  envConfigDir?: string | null; // claude only
+  args?: string[];              // claude only, e.g. ["--resume", id] | ["auth", "login"] | ["attach", id]
+  cols: number;
+  rows: number;
+}
+
+export type PtyEvent =
+  | { kind: "data"; data: string /* base64 of raw bytes */ }
+  /** everything a terminal of this size has shown so far; the first event after an attach */
+  | { kind: "replay"; data: string; cols: number; rows: number }
+  | { kind: "exit"; code: number | null }
+  /** another device shows this terminal now; its program runs on */
+  | { kind: "taken" };
+
+/** A terminal that runs without a page: after a reload, or kept from the Tether before this one. */
+export interface PtyInfo {
+  id: string;
+  /** what ptyOpen or ptyNote was given */
+  note: string;
+  /** a page has it on screen, here or on another device */
+  shown: boolean;
+  /** of the program, on the machine that runs it; null or missing when that is not told */
+  pid?: number | null;
+}
+
+const named = (ms: Machine[]): Machine[] => {
+  learnNames(ms);
+  return ms;
+};
+
+export const api = {
+  listMachines: () => invoke<Machine[]>("list_machines").then(named),
+  machineAbout: (machine: MachineId) => invoke<About>("machine_about", { machine }),
+  /** Look for the machine that shows this code; peerAnswer then agrees or not. */
+  peerFind: (code: string) => invoke<{ name: string; server: boolean }>("peer_find", { code }),
+  peerAnswer: (yes: boolean, bothWays: boolean) => invoke<Machine[]>("peer_answer", { yes, bothWays }).then(named),
+  peerNewCode: () => invoke<string>("peer_new_code"),
+  /** Resolves with the other machine's name once somebody typed the code there. */
+  peerWait: (code: string) => invoke<string>("peer_wait", { code }),
+  peerWithdraw: () => invoke<void>("peer_withdraw"),
+  peerList: () => invoke<Paired[]>("peer_list"),
+  /** Signs out what was signed in there through Tether, and ends the pairing. `signedIn`: still signed in; null: could not be asked. */
+  peerRemove: (machine: MachineId) => invoke<{ told: boolean; signedIn: string[] | null }>("peer_remove", { machine }),
+  /** An account is about to be signed in on a paired machine: it is signed out again when Tether leaves. */
+  noteSignIn: (machine: MachineId, envConfigDir: string | null) => invoke<void>("note_sign_in", { machine, envConfigDir }),
+  addMachine: (host: string) => invoke<Machine[]>("add_machine", { host }),
+  removeMachine: (id: string) => invoke<Machine[]>("remove_machine", { id }),
+  sshConfigHosts: () => invoke<string[]>("ssh_config_hosts"),
+  /** `force` skips the login cache (after a login or logout, and for the Refresh button). */
+  listProfiles: (machine: MachineId, force?: boolean) => invoke<Profile[]>("list_profiles", { machine, force }),
+  addProfile: (machine: MachineId, configDir: string, name: string) => invoke<void>("add_profile", { machine, configDir, name }),
+  removeProfile: (machine: MachineId, configDir: string) => invoke<void>("remove_profile", { machine, configDir }),
+  listSessions: (machine: MachineId) => invoke<SessionInfo[]>("list_sessions", { machine }),
+  /** What the last scan of this machine left out, e.g. "personal: 327 older sessions not listed". */
+  sessionScanNotes: (machine: MachineId) => invoke<string[]>("session_scan_notes", { machine }),
+  /** `note` comes back from ptyList, for the page that shows this terminal next. */
+  ptyOpen: (spec: PtySpec, note: string, onEvent: (e: PtyEvent) => void): Promise<string> => {
+    const ch = new Channel<PtyEvent>();
+    ch.onmessage = onEvent;
+    return invoke<string>("pty_open", { spec, note, onEvent: ch });
+  },
+  ptyList: () => invoke<PtyInfo[]>("pty_list"),
+  ptyAttach: (id: string, onEvent: (e: PtyEvent) => void): Promise<void> => {
+    const ch = new Channel<PtyEvent>();
+    ch.onmessage = onEvent;
+    return invoke<void>("pty_attach", { id, onEvent: ch });
+  },
+  /** What runs under Tether on a machine; the ids are that machine's. */
+  ptyRunning: (machine: MachineId) => invoke<PtyInfo[]>("pty_running", { machine }),
+  ptyKillOn: (machine: MachineId, id: string) => invoke<void>("pty_kill_on", { machine, id }),
+  /** An id here for a terminal of a paired machine; ptyAttach then shows it. */
+  ptyAdopt: (machine: MachineId, id: string, note: string) => invoke<string>("pty_adopt", { machine, id, note }),
+  /** The tab closes, the program runs on. */
+  ptyLetGo: (id: string) => invoke<void>("pty_let_go", { id }),
+  ptyNote: (id: string, note: string) => invoke<void>("pty_note", { id, note }),
+  /** `binary`: every char of `data` is one byte (0-255), not text to encode as UTF-8. */
+  ptyWrite: (id: string, data: string, binary?: boolean) => invoke<void>("pty_write", { id, data, binary }),
+  /** Flow control: `bytes` raw bytes of output have been parsed by the terminal. */
+  ptyAck: (id: string, bytes: number) => invoke<void>("pty_ack", { id, bytes }),
+  /** Pid of the PTY's child (for an ssh machine: of the local ssh process), or null. */
+  ptyPid: (id: string) => invoke<number | null>("pty_pid", { id }),
+  /** The person looks at this terminal: it stops counting in the Dock badge. */
+  ptySeen: (id: string) => invoke<void>("pty_seen", { id }),
+  clipboardWrite: (text: string) => invoke<void>("clipboard_write", { text }),
+  ptyResize: (id: string, cols: number, rows: number) => invoke<void>("pty_resize", { id, cols, rows }),
+  ptyKill: (id: string) => invoke<void>("pty_kill", { id }),
+  /** Does something listen on this port of this computer? */
+  localPortOpen: (port: number) => invoke<boolean>("local_port_open", { port }),
+  fsHome: (machine: MachineId) => invoke<string>("fs_home", { machine }),
+  /** Returns at most `limit + 1` entries (default limit FS_LIST_LIMIT). */
+  fsList: (machine: MachineId, path: string, limit?: number) => invoke<DirEntry[]>("fs_list", { machine, path, limit }),
+  fsStat: (machine: MachineId, path: string) => invoke<FileStat>("fs_stat", { machine, path }),
+  fsReadText: (machine: MachineId, path: string, maxBytes?: number) => invoke<TextFile>("fs_read_text", { machine, path, maxBytes }),
+  /**
+   * With a stamp, rejects with the string "CHANGED" when the file on disk differs from it or is gone.
+   * Resolves with the new stamp, which the caller must keep for its next save.
+   */
+  fsWriteText: (machine: MachineId, path: string, text: string, expectedMtimeMs?: number, expectedSize?: number) =>
+    invoke<FileStamp>("fs_write_text", { machine, path, text, expectedMtimeMs, expectedSize }),
+  /** A local file to display; remote files are downloaded into a cache first (refused above `maxBytes`). */
+  fsLocalPath: (machine: MachineId, path: string, maxBytes?: number) => invoke<string>("fs_local_path", { machine, path, maxBytes }),
+  /** Stream a remote file to `dest`, a path on this Mac. */
+  fsDownload: (machine: MachineId, path: string, dest: string) => invoke<void>("fs_download", { machine, path, dest }),
+  /** Rejects with "NO_BROWSER" when no Chromium-family browser exists. */
+  exportPdf: (html: string, outPath: string) => invoke<string>("export_pdf", { html, outPath }),
+  /** URL usable in <img>/<iframe> for a LOCAL path. */
+  fileUrl: (localPath: string) => convertFileSrc(localPath),
+  /** Make a session resumable under another account (shares its transcript with that account's config dir). */
+  switchAccount: (machine: MachineId, transcriptPath: string, toConfigDir: string) =>
+    invoke<string>("session_switch_account", { machine, transcriptPath, toConfigDir }),
+  log: (level: "info" | "warn" | "error", message: string) => invoke<void>("frontend_log", { level, message }),
+  appEnv: (name: string) => invoke<string | null>("app_env", { name }),
+  appExit: (code: number) => invoke<void>("app_exit", { code }),
+  /** Take on the newest quit request; false when the native question already handles it. */
+  appQuitClaim: () => invoke<boolean>("app_quit_claim"),
+  /** Quits and leaves the terminals running for the next Tether. Rejects when that failed; then nothing ended. */
+  appQuitKeep: () => invoke<void>("app_quit_keep"),
+  /** The memory these session processes use, with all they started, and the largest programs. */
+  memoryLook: (sessions: number[]) => invoke<Memory>("memory_look", { sessions }),
+  /** Makes the folder for something new if it is not there. `guide`: how its notes are made. */
+  ideaPlace: (folder: string) => invoke<{ fresh: boolean; guide: string }>("idea_place", { folder }),
+  /** Whether a newer version waits on this disk, and what the window and the person are doing. */
+  updateState: () => invoke<UpdateState>("update_state"),
+  /** Looks now. Resolves with the version that is ready, or null. */
+  updateCheck: () => invoke<string | null>("update_check"),
+  /** Quits, puts the new version in place and opens it; the terminals run on. Rejects when nothing changed. */
+  updateRestart: (front: boolean) => invoke<void>("update_restart", { front }),
+  /** This version's page is there: it stays. */
+  updateShown: () => invoke<void>("update_shown"),
+  /** Remote Control ids of this machine's sessions: registry files and transcript records. */
+  bridgeMap: (machine: MachineId) => invoke<BridgeEntry[]>("bridge_map", { machine }),
+  /** Remote Control for the sessions Tether starts under this account (Tether's own settings). */
+  setRemoteControl: (machine: MachineId, envConfigDir: string | null, on: boolean) =>
+    invoke<void>("set_remote_control", { machine, envConfigDir, on }),
+  /** Show a tab's claude.ai view over `rect`, creating it on `url` the first time. Resolves with its label. */
+  remoteViewShow: (account: string, tab: string, url: string, rect: ViewRect) => invoke<string>("remote_view_show", { account, tab, url, rect }),
+  remoteViewPlace: (account: string, tab: string, rect: ViewRect) => invoke<void>("remote_view_place", { account, tab, rect }),
+  /** Hides them all; they stay loaded. */
+  remoteViewHide: () => invoke<void>("remote_view_hide"),
+  remoteViewClose: (account: string, tab: string) => invoke<void>("remote_view_close", { account, tab }),
+  /** The view's current URL, or null when the tab has no view yet. */
+  remoteViewUrl: (account: string, tab: string) => invoke<string | null>("remote_view_url", { account, tab }),
+  remoteViewNavigate: (account: string, tab: string, url: string) => invoke<void>("remote_view_navigate", { account, tab, url }),
+};

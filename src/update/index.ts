@@ -1,0 +1,105 @@
+import "./update.css";
+import { api, type UpdateState } from "../api";
+import type { AppCtx } from "../ctx";
+import { h } from "../dom";
+import { errText, isModalOpen } from "../sessions/modal";
+import { mayRestart, parseReopen, type Reopen } from "./pure";
+
+const LS_REOPEN = "tether.update.reopen";
+const LOOK_MS = 15_000;
+/** After a restart that did not happen. */
+const PAUSE_MS = 60 * 60_000;
+
+export interface UpdateHost {
+  dirty(): number;
+  pages(): number;
+  files(): Reopen;
+  /** The restart failed and the terminals are here again. */
+  reattach(): void;
+}
+
+export interface Updates {
+  el: HTMLElement;
+  /** The person asked in the menu. */
+  check(): Promise<void>;
+  /** A version may have become ready. */
+  look(): Promise<void>;
+}
+
+export function mountUpdates(ctx: AppCtx, host: UpdateHost): Updates {
+  const el = h("button", { class: "upd-ready", type: "button" });
+  el.style.display = "none";
+  let used = Date.now();
+  let notBefore = 0;
+  let going = false;
+  let told = "";
+
+  const show = (s: UpdateState): void => {
+    el.style.display = s.ready ? "" : "none";
+    if (!s.ready || told === s.ready) return;
+    told = s.ready;
+    el.textContent = `Tether ${s.ready} is ready · Restart`;
+    el.title = "Restart now, or leave it: it changes by itself while you are away. Your sessions keep running.";
+  };
+
+  const restart = async (front: boolean): Promise<void> => {
+    if (going) return;
+    going = true;
+    el.disabled = true;
+    try {
+      localStorage.setItem(LS_REOPEN, JSON.stringify(host.files()));
+      await api.updateRestart(front);
+    } catch (e) {
+      localStorage.removeItem(LS_REOPEN);
+      notBefore = Date.now() + PAUSE_MS;
+      host.reattach();
+      ctx.toast("The new version could not take over; nothing was stopped: " + errText(e), "error");
+      going = false;
+      el.disabled = false;
+    }
+  };
+
+  el.addEventListener("click", () => {
+    void (async () => {
+      const dirty = host.dirty();
+      if (dirty) return ctx.toast(dirty === 1 ? "One file has unsaved edits. Save it first." : `${dirty} files have unsaved edits. Save them first.`, "error");
+      if (host.pages() && !(await ctx.confirm("Restart Tether?\n\nYour sessions keep running. Web pages in tabs load again, so send or save what you are writing there first.", { title: "Restart Tether", okLabel: "Restart", cancelLabel: "Cancel" }))) return;
+      await restart(true);
+    })();
+  });
+
+  const look = async (): Promise<void> => {
+    if (going) return;
+    const s = await api.updateState();
+    if (s.focused) used = Date.now();
+    show(s);
+    if (!s.ready || Date.now() < notBefore) return;
+    const m = { dirty: host.dirty(), asking: isModalOpen(), pages: host.pages(), ...s, awayS: (Date.now() - used) / 1000 };
+    // The person left it in front: it comes back in front.
+    if (mayRestart(m)) await restart(s.focused);
+  };
+  const quietly = () => look().catch((e: unknown) => void api.log("error", "update: " + errText(e)));
+  window.setInterval(() => void quietly(), LOOK_MS);
+
+  return {
+    el,
+    look: quietly,
+    async check() {
+      try {
+        const v = await api.updateCheck();
+        await quietly();
+        const s = await api.updateState();
+        ctx.toast(v ? `Tether ${v} is ready. It changes by itself while you are away.` : `Tether ${s.version} is the newest version.`);
+      } catch (e) {
+        ctx.toast("Could not look for a new version: " + errText(e), "error");
+      }
+    },
+  };
+}
+
+/** The files that were open when the version before this one made room. Once. */
+export function takeReopen(): Reopen {
+  const raw = localStorage.getItem(LS_REOPEN);
+  localStorage.removeItem(LS_REOPEN);
+  return parseReopen(raw);
+}

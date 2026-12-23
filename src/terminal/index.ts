@@ -1,0 +1,390 @@
+import "./terminal.css";
+import { api, type PtySpec, type SessionInfo } from "../api";
+import type { AppCtx, PageInfo } from "../ctx";
+import { startPages } from "../remote/pages";
+import { keptPage } from "../remote/pure";
+import { basename } from "../dom";
+import { machineName } from "../names";
+import { TermTabs, type KeptTab } from "./tabs";
+import { isSubcommand } from "../launch";
+import { resumeArgs } from "./util";
+
+export { TermView } from "./term";
+
+export interface ClaudeTabMeta {
+  key: string;
+  title: string;
+  subtitle?: string;
+  /** the listed session this tab was opened for; null or absent for a new session or a login tab */
+  session?: SessionInfo | null;
+}
+
+/** What the active Claude tab runs, for the file tree and the session list. */
+export interface ClaudeTabInfo {
+  machine: string;
+  cwd: string;
+  session: SessionInfo | null;
+}
+
+export interface ClaudeTabsOptions {
+  /** The active tab changed (or was activated again); null when the last tab closed. */
+  onActivate?(key: string | null, info: ClaudeTabInfo | null): void;
+  /** A tab's claude process ended: by itself (with its code), or because a running tab was closed (null). */
+  onExit?(key: string, code: number | null): void;
+  /** What the next page should get back with this tab. */
+  extra?(key: string): unknown;
+  /** The session list shows a local tab's process running this session (after /clear or /resume, another one). */
+  onSession?(key: string, s: SessionInfo): void;
+}
+
+export interface ClaudeTabs {
+  open(spec: Omit<PtySpec, "cols" | "rows">, meta: ClaudeTabMeta): void;
+  sendText(text: string): void;
+  count(): number;
+  screenText(): string;
+  closeAll(): void;
+  has(key: string): boolean;
+  /** What `extra` says about this tab has changed. */
+  renote(key: string): void;
+  /** Show and focus the tab with this key; false when there is none. */
+  activate(key: string): boolean;
+  /** Key of the tab whose claude process (on this Mac) has this pid, or null. */
+  tabForPid(pid: number): string | null;
+  /** The session id the list last showed for this local tab's process; null until known. */
+  sessionOf(key: string): string | null;
+  /** Close the active tab; a running one asks first. Resolves true once it is closed, false when declined or there is no tab. */
+  requestCloseActive(): Promise<boolean>;
+  runningCount(): number;
+  focus(): void;
+  /** Show terminals that already run (kept over a reload or a restart of Tether). */
+  restore(kept: KeptTab[], activeKey: string | null): void;
+  /** Show a terminal that already runs, whoever opened it. */
+  show(kept: KeptTab): void;
+  hasPty(id: string): boolean;
+  /** The claude.ai pages that were open last time, not loaded yet. */
+  restorePages(): void;
+  /** Close one tab without asking; its process stops. */
+  closeKey(key: string): void;
+  /** Web pages in tabs. */
+  pageCount(): number;
+  /** Take the terminals back from a quit that did not happen. */
+  reattach(): void;
+}
+
+export interface ShellTabs {
+  /** With a `key` the tab can be found again, after a restart of Tether too. */
+  open(machine: string, cwd: string, command?: string, key?: string): void;
+  isRunning(key: string): boolean;
+  closeKey(key: string): void;
+  count(): number;
+  sendText(text: string): void;
+  screenText(): string;
+  closeAll(): void;
+  requestCloseActive(): Promise<boolean>;
+  runningCount(): number;
+  focus(): void;
+  /** Show terminals that already run (kept over a reload or a restart of Tether). */
+  restore(kept: KeptTab[], activeKey: string | null): void;
+  /** Show a terminal that already runs, whoever opened it. */
+  show(kept: KeptTab): void;
+  hasPty(id: string): boolean;
+  /** Take the terminals back from a quit that did not happen. */
+  reattach(): void;
+}
+
+function reportMountError(ctx: AppCtx, what: string, e: unknown): void {
+  try {
+    console.error("[terminal] " + what, e);
+    ctx.toast(what + ": " + String(e), "error");
+  } catch {
+    /* ignore */
+  }
+}
+
+const LS_PAGES = "tether.pages";
+
+/** The page tabs of last time, as far as they can still be read. */
+function keptPages(): PageInfo[] {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(LS_PAGES) ?? "[]");
+    if (!Array.isArray(v)) return [];
+    return v.filter((p: Partial<PageInfo> | null): p is PageInfo => !!p && [p.id, p.configDir, p.name, p.url, p.title, p.site ?? "", p.home ?? ""].every((x) => typeof x === "string")).flatMap((p) => keptPage(p) ?? []).slice(0, 30);
+  } catch {
+    return [];
+  }
+}
+
+/** Not more than one session scan per this long for the restart rule below. */
+const LEARN_GAP_MS = 5000;
+
+export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOptions = {}): ClaudeTabs {
+  let tabs: TermTabs | null = null;
+
+  // A tab is its process, not the id it was opened with: a new session gets its id from
+  // claude, and /clear or /resume change it. Local pids only; over ssh the pid is ssh's own.
+  const pidOfKey = new Map<string, number>();
+  const keyOfPid = new Map<number, string>();
+  // The session the list has last shown for a tab's pid. 'Press Enter to restart' resumes
+  // that one, the conversation that just ended; without one the tab runs what it last ran
+  // (a new session starts fresh, because a resume fails when no transcript was written).
+  const sessionOfKey = new Map<string, string>();
+  // ...and its Remote Control id, which claude registers a moment after it starts.
+  const bridgeOfKey = new Map<string, string | null>();
+  // ...and its folder, which /cd changes.
+  const folderOfKey = new Map<string, string>();
+  let learning = false;
+  let learnedAt = 0;
+  let learnTimer: number | null = null;
+
+  const learn = () => {
+    learnTimer = null;
+    if (learning || !keyOfPid.size) return;
+    learning = true;
+    learnedAt = Date.now();
+    api
+      .listSessions("local")
+      .then(
+        (list) => {
+          for (const s of list) {
+            const key = s.live ? keyOfPid.get(s.live.pid) : undefined;
+            const bridge = s.live?.bridgeSessionId ?? null;
+            if (!key || (sessionOfKey.get(key) === s.sessionId && bridgeOfKey.get(key) === bridge && folderOfKey.get(key) === s.cwd)) continue;
+            sessionOfKey.set(key, s.sessionId);
+            bridgeOfKey.set(key, bridge);
+            folderOfKey.set(key, s.cwd);
+            try {
+              opts.onSession?.(key, s);
+            } catch (e) {
+              console.error("[terminal] onSession", e);
+            }
+          }
+        },
+        () => {},
+      )
+      .then(() => {
+        learning = false;
+      });
+  };
+  const learnSoon = () => {
+    if (learnTimer !== null || !keyOfPid.size) return;
+    learnTimer = window.setTimeout(learn, Math.max(1500, learnedAt + LEARN_GAP_MS - Date.now()));
+  };
+
+  const forgetPid = (key: string) => {
+    const pid = pidOfKey.get(key);
+    if (pid !== undefined && keyOfPid.get(pid) === key) keyOfPid.delete(pid);
+    pidOfKey.delete(key);
+  };
+
+  try {
+    tabs = new TermTabs(el, ctx, {
+      pane: "claude",
+      extra: (key) => opts.extra?.(key),
+      emptyText: "Pick a session on the left, or start a new one.",
+      confirmText: "Close this tab? The Claude session stops (it can be resumed later).",
+      plusTitle: "New session",
+      onPlus: () => {
+        document.querySelector("[data-action=new-session]")?.dispatchEvent(new MouseEvent("click"));
+      },
+      onActivate: (key, tab) =>
+        opts.onActivate?.(
+          key,
+          tab && { machine: tab.spec.machine, cwd: tab.spec.cwd, session: (tab.meta as ClaudeTabMeta).session ?? null },
+        ),
+      onExit: (key, code) => opts.onExit?.(key, code),
+      onPage: (page) => ctx.emit("page-active", page),
+      onPageUrl: (page, url) => ctx.emit("page-url", { page, url }),
+      onPageClosed: (page) => ctx.emit("page-closed", page),
+      onPages: (all) => {
+        try {
+          localStorage.setItem(LS_PAGES, JSON.stringify(all.flatMap((p) => keptPage(p) ?? [])));
+        } catch {
+          /* not there after a restart */
+        }
+      },
+      onPid: (key, pid, spec) => {
+        forgetPid(key);
+        if (pid === null || spec.machine !== "local") return;
+        pidOfKey.set(key, pid);
+        keyOfPid.set(pid, key);
+        // Remote Control registers its id a few seconds in: look then, for the header's link
+        window.setTimeout(learnSoon, 6000);
+      },
+      // claude names the terminal once a conversation has a topic, i.e. once it is listed,
+      // and renames it after /clear or /resume
+      onTitle: (key) => {
+        if (pidOfKey.has(key)) learnSoon();
+      },
+      onClosed: (key) => {
+        forgetPid(key);
+        sessionOfKey.delete(key);
+        bridgeOfKey.delete(key);
+      },
+      restartSpec: (key, spec) => {
+        const id = sessionOfKey.get(key);
+        return id && !isSubcommand(spec.args) ? { ...spec, args: resumeArgs(spec.args, id) } : spec;
+      },
+    });
+    ctx.on("sessions-changed", learnSoon);
+    const strip = tabs;
+    ctx.on("page-open", (want) => strip.openPage(want));
+    startPages(ctx, (from, url) => strip.openPage({ configDir: from.configDir, name: from.name, site: from.site, url, fresh: true }));
+  } catch (e) {
+    reportMountError(ctx, "Claude terminal panel failed to mount", e);
+  }
+
+  return {
+    open(spec, meta) {
+      try {
+        tabs?.open(spec, meta);
+      } catch (e) {
+        reportMountError(ctx, "Could not open Claude tab", e);
+      }
+    },
+    sendText(text) {
+      try {
+        const r = tabs ? tabs.sendText(text) : "none";
+        if (r === "none") ctx.toast("No Claude session is open.", "info");
+        else if (r === "exited") ctx.toast("The active Claude tab has exited", "info");
+      } catch (e) {
+        reportMountError(ctx, "Could not send text to Claude", e);
+      }
+    },
+    count() {
+      return tabs ? tabs.count() : 0;
+    },
+    screenText() {
+      return tabs ? tabs.screenText() : "";
+    },
+    closeAll() {
+      tabs?.closeAll();
+    },
+    renote(key) {
+      tabs?.renote(key);
+    },
+    has(key) {
+      return tabs ? tabs.has(key) : false;
+    },
+    activate(key) {
+      return tabs ? tabs.activateKey(key) : false;
+    },
+    tabForPid(pid) {
+      return keyOfPid.get(pid) ?? null;
+    },
+    sessionOf(key) {
+      return sessionOfKey.get(key) ?? null;
+    },
+    requestCloseActive() {
+      return tabs ? tabs.requestCloseActive() : Promise.resolve(false);
+    },
+    runningCount() {
+      return tabs ? tabs.runningCount() : 0;
+    },
+    focus() {
+      tabs?.focus();
+    },
+    restore(kept, activeKey) {
+      tabs?.restore(kept, activeKey);
+    },
+    pageCount: () => tabs?.pages().length ?? 0,
+    closeKey: (key) => tabs?.closeKey(key),
+    restorePages() {
+      // loaded only when one is looked at: a start never contacts claude.ai by itself
+      for (const p of keptPages()) tabs?.openPage(p, p);
+      tabs?.remembered();
+    },
+    show(kept) {
+      tabs?.show(kept);
+    },
+    hasPty: (id) => tabs?.hasPty(id) ?? false,
+    reattach() {
+      tabs?.reattach();
+    },
+  };
+}
+
+export function mountShellTabs(el: HTMLElement, ctx: AppCtx): ShellTabs {
+  let tabs: TermTabs | null = null;
+  let seq = 0;
+
+  const open = (machine: string, cwd: string, command?: string, key?: string) => {
+    try {
+      if (!tabs) return;
+      const base = basename(cwd.replace(/\/+$/, "")) || cwd || "shell";
+      tabs.open(
+        { machine, kind: "shell", cwd },
+        { key: key ?? "shell-" + ++seq, title: command ?? (base === "~" ? "Home" : base), subtitle: machine !== "local" ? machineName(machine) : undefined },
+      );
+      // Waits in the view until the shell is there, then in the shell until it reads.
+      if (command) tabs.sendText(command + "\r");
+    } catch (e) {
+      reportMountError(ctx, "Could not open shell", e);
+    }
+  };
+
+  try {
+    tabs = new TermTabs(el, ctx, {
+      pane: "shell",
+      emptyText: "No terminal open. Press + to start a shell.",
+      confirmText: "Close this tab? The shell and anything running in it stops.",
+      plusTitle: "New terminal",
+      onPlus: () => {
+        let ws: { machine: string; root: string } | null = null;
+        try {
+          ws = ctx.getWorkspace();
+        } catch {
+          ws = null;
+        }
+        if (ws && ws.root) {
+          open(ws.machine, ws.root);
+          return;
+        }
+        const machine = ws ? ws.machine : "local";
+        api.fsHome(machine).then(
+          (home) => open(machine, home || "/"),
+          () => open(machine, "/"),
+        );
+      },
+    });
+  } catch (e) {
+    reportMountError(ctx, "Shell panel failed to mount", e);
+  }
+
+  return {
+    open,
+    isRunning: (key) => tabs?.isRunning(key) ?? false,
+    closeKey: (key) => tabs?.closeKey(key),
+    count() {
+      return tabs ? tabs.count() : 0;
+    },
+    sendText(text) {
+      tabs?.sendText(text);
+    },
+    screenText() {
+      return tabs ? tabs.screenText() : "";
+    },
+    closeAll() {
+      tabs?.closeAll();
+    },
+    requestCloseActive() {
+      return tabs ? tabs.requestCloseActive() : Promise.resolve(false);
+    },
+    runningCount() {
+      return tabs ? tabs.runningCount() : 0;
+    },
+    focus() {
+      tabs?.focus();
+    },
+    restore(kept, activeKey) {
+      for (const k of kept) seq = Math.max(seq, Number(/^shell-(\d+)$/.exec(k.meta.key)?.[1] ?? 0));
+      tabs?.restore(kept, activeKey);
+    },
+    show(kept) {
+      tabs?.show(kept);
+    },
+    hasPty: (id) => tabs?.hasPty(id) ?? false,
+    reattach() {
+      tabs?.reattach();
+    },
+  };
+}

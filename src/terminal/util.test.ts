@@ -1,0 +1,145 @@
+import { describe, expect, it } from "vitest";
+import { signInUrl,  cleanTitle, resumeArgs, sameSpec, startsOwnSession, clipboardText, fileUriPath, parseStatus, readNote, writeNote, type TabNote } from "./util";
+
+describe("cleanTitle", () => {
+  it.each([
+    ["✳ Fix the login bug", "Fix the login bug"],
+    ["⠐ Fix the login bug", "Fix the login bug"],
+    ["* Fix the login bug", "Fix the login bug"],
+    ["Fix the login bug", "Fix the login bug"],
+    ["~/dev/tether", "~/dev/tether"],
+    ["user@host: ~/x", "user@host: ~/x"],
+    ["/usr/bin/vim notes.md", "/usr/bin/vim notes.md"],
+    ["  two   spaces\tand a tab ", "two spaces and a tab"],
+    ["line\nbreak", "line break"],
+    ["✳ Claude Code", ""],
+    ["claude", ""],
+    ["", ""],
+    ["✳ ", ""],
+    ["Åpne filen", "Åpne filen"],
+  ])("%j -> %j", (raw, want) => {
+    expect(cleanTitle(raw)).toBe(want);
+  });
+  it("cuts a very long title", () => {
+    expect(cleanTitle("x".repeat(500)).length).toBe(120);
+  });
+});
+
+describe("startsOwnSession", () => {
+  it.each([
+    [undefined, true],
+    [[], true],
+    [["-n", "My topic"], true],
+    [["--resume", "abc", "--fork-session"], true],
+    [["--resume", "abc"], false],
+    [["--resume=abc"], false],
+    [["-r", "abc"], false],
+    [["--continue"], false],
+    [["-c"], false],
+    [["--session-id", "abc"], false],
+    [["auth", "login"], false],
+    [["attach", "abc"], false],
+  ] as [string[] | undefined, boolean][])("%j -> %j", (args, want) => {
+    expect(startsOwnSession(args)).toBe(want);
+  });
+});
+
+describe("resumeArgs", () => {
+  it.each([
+    [undefined, ["--resume", "ID"]],
+    [[], ["--resume", "ID"]],
+    [["-n", "My topic"], ["--resume", "ID", "-n", "My topic"]],
+    [["--resume", "old", "--fork-session"], ["--resume", "ID"]],
+    [["--resume=old", "--fork-session", "--model", "opus"], ["--resume", "ID", "--model", "opus"]],
+    [["--fork-session", "-r", "old"], ["--resume", "ID"]],
+    [["--teleport", "session_01X"], ["--resume", "ID"]],
+  ] as [string[] | undefined, string[]][])("%j -> %j", (args, want) => {
+    expect(resumeArgs(args, "ID")).toEqual(want);
+  });
+});
+
+describe("sameSpec", () => {
+  it("same account and arguments", () => {
+    expect(sameSpec({ envConfigDir: "/a", args: ["--resume", "x"] }, { envConfigDir: "/a", args: ["--resume", "x"] })).toBe(true);
+    expect(sameSpec({ envConfigDir: null }, { args: [] })).toBe(true);
+  });
+  it("another account", () => {
+    expect(sameSpec({ envConfigDir: "/a", args: ["--resume", "x"] }, { envConfigDir: "/b", args: ["--resume", "x"] })).toBe(false);
+    expect(sameSpec({ envConfigDir: null, args: [] }, { envConfigDir: "/b", args: [] })).toBe(false);
+  });
+  it("other arguments", () => {
+    expect(sameSpec({ args: ["--resume", "x"] }, { args: ["--resume", "x", "--fork-session"] })).toBe(false);
+    expect(sameSpec({ args: ["--resume", "x"] }, { args: ["--resume", "y"] })).toBe(false);
+  });
+});
+
+const b64 = (t: string) => btoa(String.fromCharCode(...new TextEncoder().encode(t)));
+
+describe("parseStatus", () => {
+  it("reads the state and the message", () => {
+    expect(parseStatus("state=idle:app=x")).toEqual({ state: "idle", msg: "" });
+    expect(parseStatus("state=blocked:app=x:kind=permission:msg=" + b64("approve Bash: rør"))).toEqual({ state: "blocked", msg: "approve Bash: rør" });
+  });
+  it("does not trust the message", () => {
+    expect(parseStatus("state=working:msg=" + b64("a\x1b[31mb\nc\u202ed"))?.msg).toBe("a [31mb c d");
+    expect(parseStatus("state=working:msg=%%%")).toEqual({ state: "working", msg: "" });
+    expect(parseStatus("state=working:msg=" + b64("x".repeat(500)))?.msg).toHaveLength(201);
+  });
+  it.each(["", "?", "app=x", "state=", "state=toString", "state=idle:msg=" + "A".repeat(5000)])("is null for %j", (d) => {
+    expect(parseStatus(d)).toBeNull();
+  });
+});
+
+describe("clipboardText", () => {
+  it("reads a write to the clipboard", () => {
+    expect(clipboardText("c;" + b64("blåbær\n2"))).toBe("blåbær\n2");
+    expect(clipboardText(";" + b64("x"))).toBe("x");
+  });
+  it.each(["c;?", "c;", "p;" + "eA==", "c;%%", "eA==", "c;" + "A".repeat(1_400_001)])("ignores %#", (d) => {
+    expect(clipboardText(d)).toBeNull();
+  });
+});
+
+describe("fileUriPath", () => {
+  it("takes the path only", () => {
+    expect(fileUriPath("file:///w/a%20b.md")).toBe("/w/a b.md");
+    expect(fileUriPath("file://host/w/a.md#L3")).toBe("/w/a.md");
+  });
+  it.each(["https://x/y", "javascript:alert(1)", "file:relative", "file:///%zz"])("is null for %s", (u) => {
+    expect(fileUriPath(u)).toBeNull();
+  });
+});
+
+describe("tab notes", () => {
+  const note: TabNote = {
+    pane: "claude",
+    key: "new:1:2",
+    title: "Fiks blåbær",
+    subtitle: "Main",
+    spec: { machine: "local", kind: "claude", cwd: "/w", envConfigDir: null, args: ["--resume", "x"] },
+    extra: { machine: "local", cwd: "/w", session: null, keepWorkspace: false },
+  };
+  it("come back as they were written", () => {
+    expect(readNote(writeNote(note))).toEqual({ v: 1, ...note });
+  });
+  it.each([
+    "",
+    "null",
+    "{}",
+    JSON.stringify({ ...note, v: 2 }),
+    JSON.stringify({ v: 1, ...note, pane: "editor" }),
+    JSON.stringify({ v: 1, ...note, pane: "shell" }),
+    JSON.stringify({ v: 1, ...note, key: 3 }),
+    JSON.stringify({ v: 1, ...note, spec: { machine: "local", kind: "claude" } }),
+  ])("null for %s", (t) => expect(readNote(t)).toBeNull());
+});
+
+it("only Claude's own sign-in page opens by itself", () => {
+  const ok = "https://claude.ai/oauth/authorize?code=true&login_hint=a%40example.com";
+  expect(signInUrl(";" + ok)).toBe(ok);
+  expect(signInUrl("id=1;https://platform.claude.com/oauth/authorize?x=1")).toBe("https://platform.claude.com/oauth/authorize?x=1");
+  for (const bad of ["", "http://claude.ai/oauth/authorize", "https://claude.ai.example.com/oauth/authorize", "https://evil-claude.ai/oauth/authorize",
+    "https://a@claude.ai/oauth/authorize", "https://claude.ai:8443/oauth/authorize", "https://claude.ai/settings", "javascript:alert(1)"]) {
+    expect(signInUrl(";" + bad), bad).toBeNull();
+  }
+});

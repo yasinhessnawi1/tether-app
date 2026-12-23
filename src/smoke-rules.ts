@@ -1,0 +1,102 @@
+// The decisions of the in-window smoke run, free of imports so that they have table tests.
+
+export interface SmokeModes {
+  /** The panels: session list, file tree, shell tab, editor tab. */
+  ui: boolean;
+  /** Start claude in a tab. */
+  claude: boolean;
+  /** Files written to try the viewer's guards. */
+  hostile: boolean;
+  /** Fixture files opened in the viewer: Markdown, an HTML page, a PDF, a save conflict. */
+  viewer: boolean;
+  /** Open the Remote tab and look at it. It loads claude.ai, signed out. */
+  remote: boolean;
+}
+
+/**
+ * TETHER_SMOKE is a comma-separated list. Anything gives the backend round trips; `ui` adds
+ * the panels; `claude` adds a claude tab; `hostile` adds the hostile-file checks; `viewer`
+ * adds the viewer checks on fixture files; `remote` adds a look at the Remote tab, which
+ * loads claude.ai and is therefore never part of plain `ui`.
+ *
+ * The claude tab starts the real binary under the owner's login unless a stand-in is named,
+ * so in `ui` mode it runs only when TETHER_CLAUDE_BIN is set, or when `claude` asks for it.
+ */
+export function parseModes(value: string, claudeBinSet: boolean): SmokeModes {
+  const words = value.split(",").map((w) => w.trim().toLowerCase()).filter(Boolean);
+  const ui = words.includes("ui");
+  const claude = words.includes("claude") || (ui && claudeBinSet);
+  const hostile = words.includes("hostile");
+  const viewer = words.includes("viewer");
+  const remote = words.includes("remote");
+  return { ui: ui || claude || hostile || viewer || remote, claude, hostile, viewer, remote };
+}
+
+/** Lines Tether or the tab's wrapper script print when the program did not start or has ended. */
+const CLAUDE_FAILED = [
+  /Could not start \w+/,
+  /\[process exited[^\]]*\]/,
+  /killed by signal/,
+  /claude not found on \S+/,
+  /the session's folder no longer exists/,
+  /terminal error: /,
+];
+
+export type ClaudeVerdict = { state: "up" } | { state: "waiting" } | { state: "failed"; why: string };
+
+/**
+ * What the screen of a Claude tab says. `mark` is text that only the started program prints
+ * (the stand-in's banner); without one, any output from a tab that is still running counts.
+ * The word "claude" alone proves nothing: Tether's own error lines contain it.
+ */
+export function claudeScreenVerdict(screen: string, running: boolean, mark: string | null): ClaudeVerdict {
+  for (const re of CLAUDE_FAILED) {
+    const m = re.exec(screen);
+    if (m) return { state: "failed", why: m[0] };
+  }
+  if (!running) return { state: "failed", why: "the tab's process is not running" };
+  if (mark) return screen.includes(mark) ? { state: "up" } : { state: "waiting" };
+  return screen.trim().length > 0 ? { state: "up" } : { state: "waiting" };
+}
+
+export type EditorVerdict = { ok: true; detail: string } | { ok: false; why: string };
+
+/**
+ * What an editor tab shows. `message` is the text of an error card in the tab (null when there
+ * is none), `text` the text of its preview or editor, `expected` a string from the opened file.
+ */
+export function editorVerdict(message: string | null, text: string, expected: string | null): EditorVerdict {
+  if (message !== null) return { ok: false, why: "the tab shows an error: " + message.trim().slice(0, 200) };
+  const shown = text.trim();
+  if (expected) {
+    return shown.includes(expected)
+      ? { ok: true, detail: "shows " + JSON.stringify(expected) }
+      : { ok: false, why: "the tab does not show " + JSON.stringify(expected) + "; it shows: " + shown.slice(0, 120) };
+  }
+  return shown.length > 0 ? { ok: true, detail: shown.length + " chars" } : { ok: false, why: "the tab is empty" };
+}
+
+/** The first non-empty lines of a terminal screen, for the log. */
+export function gist(screen: string, lines = 4): string {
+  return screen
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(0, lines)
+    .join(" | ")
+    .slice(0, 300);
+}
+
+/** What the page inside an HTML preview reported about the files it tried to load. */
+export interface PreviewReport { ran: boolean; inside: string; outside: string }
+
+/**
+ * An HTML preview runs the page's scripts and loads files from the page's own folder, and
+ * nothing from anywhere else on the disk.
+ */
+export function previewVerdict(r: PreviewReport | null): { ok: true } | { ok: false; why: string } {
+  if (!r || !r.ran) return { ok: false, why: "the page's script did not run or did not report" };
+  if (r.inside !== "loaded") return { ok: false, why: "a file beside the page did not load (" + r.inside + ")" };
+  if (r.outside !== "blocked") return { ok: false, why: "a file outside the page's folder was not refused (" + r.outside + ")" };
+  return { ok: true };
+}

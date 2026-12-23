@@ -1,0 +1,77 @@
+[package]
+name = "tether"
+version = "0.7.0"
+description = "Every Claude Code session, on every account and machine, in one window"
+license = "MIT"
+edition = "2021"
+rust-version = "1.91"
+
+[lib]
+name = "tether_lib"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tether"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [], optional = true }
+
+[dependencies]
+# `unstable`: child web views in the main window (the Remote tab).
+tauri = { version = "2", features = ["protocol-asset", "unstable"], optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-opener = { version = "2", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+portable-pty = "0.9"
+base64 = "0.22"
+dirs = "6"
+libc = "0.2"
+sha2 = "0.10"
+iroh = "1.7"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "io-util", "macros", "signal"] }
+argon2 = "0.5"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
+[features]
+default = ["gui", "custom-protocol"]
+# The window. Without it (`--no-default-features`) the program is for servers.
+gui = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener", "dep:objc2"]
+# Serve the embedded frontend (../dist) instead of a dev server.
+custom-protocol = ["tauri?/custom-protocol"]
+
+# One process, one fixture HOME: the environment is set before any thread
+# starts, and the path caches of the library are filled once.
+[[test]]
+name = "hermetic"
+required-features = ["gui"]
+path = "tests/hermetic.rs"
+harness = false
+
+[profile.dev]
+debug = 0
+incremental = true
+# The debug binary is the one in daily use until the release bundle has had
+# its own smoke run: keep the transcript scanner and the PTY path fast.
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+# No panic = "abort": a panic in a worker must not end every hosted session.
+
+# A trial, not part of the app.
+[[example]]
+name = "office"
+required-features = ["gui"]

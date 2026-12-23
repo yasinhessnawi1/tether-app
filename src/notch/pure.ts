@@ -1,0 +1,85 @@
+// What the mark at the top of the screen says. Import-free, so it can be table-tested.
+
+export interface Ask { id: number; tab: string | null; session: string; cwd: string; tool: string; input: unknown }
+export interface Waiting { id: string; title: string }
+export interface LimitWindow { name: string; percent: number; resetsAt: number | null }
+export interface Limits { account: string; windows: LimitWindow[]; at: number }
+export interface NotchState { asks: Ask[]; waiting: Waiting[]; limits: Limits[] }
+export interface Option { label: string; description: string }
+export interface Question { question: string; header: string; options: Option[]; multi: boolean }
+
+const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" ? (v as Record<string, unknown>) : {});
+const str = (v: unknown): string => (typeof v === "string" ? v : "");
+
+/** The questions of an ask, or null when it is no question or has a shape this build cannot show. */
+export function questionsOf(a: Ask): Question[] | null {
+  if (a.tool !== "AskUserQuestion") return null;
+  const all = obj(a.input).questions;
+  if (!Array.isArray(all) || !all.length) return null;
+  const out = all.map((q) => {
+    const o = obj(q);
+    const options = Array.isArray(o.options) ? o.options.map((x) => ({ label: str(obj(x).label), description: str(obj(x).description) })) : [];
+    return { question: str(o.question), header: str(o.header), options, multi: o.multiSelect === true };
+  });
+  return out.every((q) => q.question && q.options.length && q.options.every((o) => o.label)) ? out : null;
+}
+
+/** Whether a yes or no here is enough. A plan is read in the terminal, and so is a question that cannot be shown. */
+export const yesOrNo = (a: Ask): boolean => a.tool !== "AskUserQuestion" && a.tool !== "ExitPlanMode";
+
+const MCP = /^mcp__(.+?)__(.+)$/;
+
+/** What Claude wants to do, in a few words. */
+export function wants(a: Ask): string {
+  const m = MCP.exec(a.tool);
+  if (m) return "Use " + m[2].replace(/_/g, " ") + " from " + m[1].replace(/_/g, " ");
+  switch (a.tool) {
+    case "Bash":
+    case "PowerShell": return "Run a command";
+    case "Write": return "Write a file";
+    case "Edit":
+    case "NotebookEdit": return "Change a file";
+    case "Read": return "Read a file";
+    case "WebFetch": return "Open a web page";
+    case "WebSearch": return "Search the web";
+    case "AskUserQuestion": return "A question for you";
+    case "ExitPlanMode": return "A plan to read";
+    default: return "Use " + a.tool;
+  }
+}
+
+/** Everything a yes would allow, unshortened: nobody should say yes to a part. */
+export function details(a: Ask): string {
+  const i = obj(a.input);
+  if (a.tool === "Bash" || a.tool === "PowerShell") return str(i.command) || JSON.stringify(i, null, 2);
+  if (a.tool === "Edit" && str(i.file_path)) return str(i.file_path) + "\n\n- " + lines(i.old_string) + "\n+ " + lines(i.new_string) + (i.replace_all === true ? "\n\n(everywhere in the file)" : "");
+  if (a.tool === "Write" && str(i.file_path)) return str(i.file_path) + "\n\n" + str(i.content);
+  if (a.tool === "ExitPlanMode") return "";
+  return JSON.stringify(i, null, 2);
+}
+
+const lines = (v: unknown): string => str(v).replace(/\n/g, "\n  ");
+
+/** The last folder of a path, for a title. */
+export const folder = (cwd: string): string => cwd.split(/[\\/]/).filter(Boolean).pop() ?? cwd;
+
+/** The answers as Claude wants them, or null while a question is open. */
+export function answers(qs: Question[], chosen: ReadonlyMap<string, readonly string[]>): Record<string, string> | null {
+  const out: Record<string, string> = {};
+  for (const q of qs) {
+    // in the order they are shown, not the order of the clicks
+    const c = q.options.map((o) => o.label).filter((l) => chosen.get(q.question)?.includes(l));
+    if (!c.length) return null;
+    out[q.question] = c.join(", ");
+  }
+  return out;
+}
+
+/** "resets in 2 h"; empty without a time. */
+export function until(at: number | null, now: number): string {
+  if (at == null || at <= now) return "";
+  const m = Math.ceil((at - now) / 60);
+  return "resets in " + (m < 60 ? m + " min" : m < 48 * 60 ? Math.round(m / 60) + " h" : Math.round(m / 1440) + " d");
+}
+
+export const level = (percent: number): "" | "warn" | "full" => (percent >= 90 ? "full" : percent >= 75 ? "warn" : "");

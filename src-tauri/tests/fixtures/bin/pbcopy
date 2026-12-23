@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stand-in: the clipboard of the person running the tests is not touched.
+cat > "$HOME/.fake-clipboard"

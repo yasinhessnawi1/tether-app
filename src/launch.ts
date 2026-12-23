@@ -1,0 +1,95 @@
+// Rules main.ts applies when it opens, closes and quits. No page or backend, so they can be table-tested.
+import { machineName } from "./names";
+
+export interface LiveLike { pid: number; kind: string }
+
+/** A session hosted by Claude Code's supervisor (`claude --bg`). The registry writes "bg". */
+export function isBackground(live: LiveLike | null | undefined): boolean {
+  return !!live && (live.kind === "bg" || live.kind === "background");
+}
+
+export type OpenPlan =
+  /** Nobody runs it: Tether hosts it, same id. Remote Control is added by the backend. */
+  | { kind: "resume"; args: string[] }
+  /** A process Tether did not start hosts it: nothing is started, nothing is resumed. */
+  | { kind: "elsewhere"; pid: number; bridgeSessionId: string | null; background: boolean };
+
+/**
+ * How to open a listed session that has no tab in Tether. Asked only after the caller
+ * has ruled out a tab of its own. Never a fork and never a new id: a session that is not
+ * running resumes as itself. A session that is live in another process (interactive or
+ * background) is not resumed beside it, which would make a second writer and take its
+ * Remote Control away; the user is offered its claude.ai page or to move it here.
+ */
+export function openPlan(s: { sessionId: string; live: (LiveLike & { bridgeSessionId?: string | null }) | null }): OpenPlan {
+  if (s.live) {
+    return { kind: "elsewhere", pid: s.live.pid, bridgeSessionId: s.live.bridgeSessionId ?? null, background: isBackground(s.live) };
+  }
+  return { kind: "resume", args: ["--resume", s.sessionId] };
+}
+
+/** The question for a session that runs elsewhere. */
+export function elsewhereText(p: { pid: number; bridgeSessionId: string | null; background: boolean }, machine: string): string {
+  const where = (p.background ? "in the background" : "in another terminal") + (machine === "local" ? "" : " on " + machineName(machine));
+  const lines = ["This session is running " + where + " (pid " + p.pid + "). Tether will not start a second copy of it."];
+  if (p.bridgeSessionId) {
+    lines.push("", "Open on claude.ai: use the same session there, as the web, desktop app and phone do.");
+  } else {
+    lines.push(
+      "",
+      "Remote Control is off in that terminal, so claude.ai cannot show it. Type /remote-control there to turn it on, then try again.",
+    );
+  }
+  lines.push(
+    "",
+    "Move it here: " +
+      (p.background ? "end the background session where you manage it" : "type /exit in the other terminal") +
+      "; Tether then resumes the same session here, with Remote Control on. It gets a new claude.ai link, because the old one is archived when the session ends.",
+  );
+  return lines.join("\n");
+}
+
+/** True when `claude <args>` runs a subcommand (`auth login`) and not a conversation. */
+export function isSubcommand(args: readonly string[] | undefined | null): boolean {
+  return !!args && args.length > 0 && !args[0].startsWith("-");
+}
+
+/** Subtitle of a tab: the account, with the machine in front when it is not this Mac. */
+export function tabSubtitle(machine: string, account: string | null | undefined, folder: string): string {
+  const what = account || folder;
+  return machine === "local" ? what : machineName(machine) + " · " + what;
+}
+
+export type Pane = "claude" | "editor" | "shell";
+
+/** Which panes Cmd+W tries, in order: the one with the keyboard focus, else whatever has a tab. */
+export function closeOrder(focused: Pane | null): Pane[] {
+  return focused ? [focused] : ["claude", "editor", "shell"];
+}
+
+const count = (n: number, one: string, many: string) => n + " " + (n === 1 ? one : many);
+
+/**
+ * The quit question, or null when nothing would be lost and the app can just exit.
+ * `running`: something runs that can also be left running.
+ */
+export function quitQuestion(c: { claude: number; shell: number; dirty: number }): { text: string; running: boolean } | null {
+  const running: string[] = [];
+  if (c.claude > 0) running.push(count(c.claude, "Claude session", "Claude sessions"));
+  if (c.shell > 0) running.push(count(c.shell, "shell", "shells"));
+  const lines: string[] = [];
+  if (running.length) {
+    const plural = c.claude + c.shell !== 1;
+    lines.push(
+      running.join(" and ") + (plural ? " are" : " is") + " running.",
+      "",
+      "Keep running: work goes on in the background, and Tether shows " + (plural ? "them" : "it") + " again when you open it.",
+      "Stop: work under way is interrupted." + (c.claude > 0 ? " Claude sessions can be resumed later." : ""),
+    );
+  }
+  if (c.dirty > 0) {
+    if (lines.length) lines.push("");
+    lines.push(count(c.dirty, "file has", "files have") + " unsaved changes that will be lost.");
+  }
+  return lines.length ? { text: lines.join("\n"), running: running.length > 0 } : null;
+}

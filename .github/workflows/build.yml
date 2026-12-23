@@ -1,0 +1,340 @@
+# Builds and tests Tether on a Mac, Linux and Windows. By hand: a part of it.
+name: build
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+    inputs:
+      windows:
+        description: Also try Windows
+        type: boolean
+        default: false
+      live:
+        description: Only Windows over ssh, and the app replacing itself
+        type: boolean
+        default: false
+      mac:
+        description: Check and build the Mac app
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+defaults:
+  run:
+    working-directory: src-tauri
+
+jobs:
+  linux-test:
+    if: ${{ !inputs.live }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.91 --profile minimal && rustup default 1.91
+      - uses: actions/cache/restore@v5
+        id: cache
+        with:
+          path: |
+            ~/.cargo/registry
+            src-tauri/target
+          key: test-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: test-
+      - run: cargo test --locked --no-default-features --lib --no-run
+      # Before the tests, so that a failure does not cost the next run its cache.
+      - uses: actions/cache/save@v5
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            src-tauri/target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - run: |
+          mkdir -p /tmp/h
+          CARGO_HOME=$HOME/.cargo RUSTUP_HOME=$HOME/.rustup HOME=/tmp/h SHELL=/bin/sh cargo test --locked --no-default-features --lib
+
+  # One file that runs on any distribution, whatever C library it has.
+  linux-server:
+    if: ${{ !inputs.windows && !inputs.live }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      T: src-tauri/target/x86_64-unknown-linux-musl/release/tether
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          rustup toolchain install 1.91 --profile minimal --target x86_64-unknown-linux-musl
+          rustup default 1.91
+          sudo apt-get update -q && sudo apt-get install -yq musl-tools
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            src-tauri/target
+          key: server-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: server-
+      - run: cargo build --locked --release --no-default-features --bin tether --target x86_64-unknown-linux-musl
+      - name: It starts, and knows no machine yet
+        working-directory: .
+        run: |
+          file $T; ls -l $T
+          mkdir -p /tmp/h
+          HOME=/tmp/h $T version
+          HOME=/tmp/h $T status | grep "Not paired"
+      - name: Installed by the script, a damaged download refused
+        working-directory: .
+        run: |
+          mkdir /tmp/rel && cp $T /tmp/rel/tether-linux-x64
+          (cd /tmp/rel && sha256sum tether-linux-x64 > SHA256SUMS)
+          TETHER_FROM=/tmp/rel TETHER_BIN=/tmp/bin sh scripts/install.sh
+          echo x >> /tmp/rel/tether-linux-x64
+          ! TETHER_FROM=/tmp/rel TETHER_BIN=/tmp/bin2 sh scripts/install.sh
+          test ! -e /tmp/bin2/tether
+      - name: Two copies pair, and one is uninstalled
+        working-directory: .
+        run: for i in 1 2 3; do sh scripts/server-smoke.sh /tmp/bin/tether || exit 1; done
+      - name: The same with systemd
+        working-directory: .
+        run: |
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR=/run/user/$(id -u)
+          for i in $(seq 1 20); do systemctl --user show-environment >/dev/null 2>&1 && break; sleep 0.5; done
+          for i in 1 2 3; do sh scripts/server-smoke.sh /tmp/bin/tether systemd || exit 1; done
+      - name: A running one updates itself
+        # Test builds with a key made here: the real one never leaves the owner's computer.
+        run: |
+          cargo build --locked --no-default-features --example release_key
+          key=$(target/debug/examples/release_key new /tmp/key)
+          export TETHER_UPDATE_KEY=$key
+          cargo build --locked --no-default-features --bin tether
+          cp target/debug/tether /tmp/old
+          sed -i '3s/".*"/"99.0.0"/' Cargo.toml
+          cargo build --no-default-features --bin tether
+          cp target/debug/tether /tmp/new
+          git checkout Cargo.toml Cargo.lock
+          sh ../scripts/update-smoke.sh /tmp/old /tmp/new target/debug/examples/release_key /tmp/key
+      - name: The first public version is updated by the script, and an open terminal lives on
+        working-directory: .
+        run: |
+          (cd src-tauri && cargo build --locked --no-default-features --example left_terminal)
+          curl -fsSLo /tmp/v011 https://github.com/${{ github.repository_owner }}/tether-releases/releases/download/v0.1.1/tether-linux-x64
+          rm -rf /tmp/rel && mkdir /tmp/rel && cp $T /tmp/rel/tether-linux-x64
+          (cd /tmp/rel && sha256sum tether-linux-x64 > SHA256SUMS)
+          export XDG_RUNTIME_DIR=/run/user/$(id -u)
+          sh scripts/install-smoke.sh /tmp/v011 /tmp/rel src-tauri/target/debug/examples/left_terminal
+          sh scripts/install-smoke.sh /tmp/v011 /tmp/rel src-tauri/target/debug/examples/left_terminal systemd
+      - uses: actions/upload-artifact@v5
+        with:
+          name: tether-linux-x64
+          path: ${{ env.T }}
+          retention-days: 7
+
+  # What the public release gives a new server, with the command from its instructions.
+  released:
+    if: ${{ !inputs.windows && !inputs.live }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - working-directory: .
+        run: |
+          curl -fsSL https://github.com/${{ github.repository_owner }}/tether-releases/releases/latest/download/install.sh | sh
+          ~/.local/bin/tether version
+          ~/.local/bin/tether uninstall --yes
+          test ! -e ~/.local/bin/tether
+
+  windows:
+    if: ${{ inputs.windows || github.event_name == 'push' }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: rustup toolchain install 1.91 --profile minimal; rustup default 1.91
+      - uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            src-tauri/target
+          key: windows-${{ github.run_id }}
+          restore-keys: windows-
+      - name: Page
+        working-directory: .
+        run: npm install -g "pnpm@10"; pnpm install --frozen-lockfile; pnpm test; pnpm build
+      - name: Tests
+        run: cargo test --locked --no-default-features --lib --no-fail-fast --message-format short
+      - name: Installer
+        if: ${{ !cancelled() }}
+        working-directory: .
+        run: |
+          $env:RUSTFLAGS = "--remap-path-prefix=$PWD=/tether --remap-path-prefix=$HOME\.cargo=/cargo --remap-path-prefix=$HOME=/home"
+          npx tauri build --bundles nsis
+          Copy-Item src-tauri/target/release/bundle/nsis/*-setup.exe tether-windows-x64-setup.exe
+          Copy-Item src-tauri/target/release/tether.exe tether-windows-x64-app.exe
+          Push-Location src-tauri
+          cargo build --locked --release --no-default-features --bin tether
+          Pop-Location
+          Copy-Item src-tauri/target/release/tether.exe tether-windows-x64.exe
+          ./tether-windows-x64.exe version
+      - uses: actions/cache/save@v5
+        if: ${{ !cancelled() }}
+        with:
+          path: |
+            ~/.cargo/registry
+            src-tauri/target
+          key: windows-${{ github.run_id }}
+      # As a person gets it: installed, started, and looked at.
+      - name: Install and open
+        if: ${{ !cancelled() }}
+        working-directory: .
+        run: |
+          Start-Process ./tether-windows-x64-setup.exe -ArgumentList /S -Wait
+          $exe = Get-ChildItem "$env:LOCALAPPDATA/Tether/*.exe" | Where-Object Name -ne uninstall.exe | Select-Object -First 1
+          $exe.FullName
+          # The real Claude, not signed in, and a session it could have left.
+          npm install -g @anthropic-ai/claude-code | Out-Null
+          $work = "$HOME\my project"
+          New-Item -ItemType Directory -Force $work | Out-Null
+          Set-Content "$work\readme.md" "# Hello from Windows"
+          $dir = "$HOME\.claude\projects\" + ($work -replace "[^a-zA-Z0-9]", "-")
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $id = "11111111-1111-4111-8111-111111111111"
+          $line = @{ type = "user"; uuid = "21111111-1111-4111-8111-111111111111"; parentUuid = $null; sessionId = $id; cwd = $work; version = "2.0.0"; timestamp = "2026-12-23T10:00:00.000Z"; message = @{ role = "user"; content = "Tidy the notes" } } | ConvertTo-Json -Compress
+          [IO.File]::WriteAllText("$dir\$id.jsonl", "$line`n")
+          $p = Start-Process $exe.FullName -PassThru
+          Start-Sleep 25
+          Add-Type @"
+          using System.Runtime.InteropServices;
+          public class Mouse {
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+            [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, int e);
+            public static void Click(int x, int y) { SetCursorPos(x, y); mouse_event(2, 0, 0, 0, 0); mouse_event(4, 0, 0, 0, 0); }
+          }
+          "@
+          function Shot($name) {
+            $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size)
+            $i.Save("$PWD/$name.png")
+          }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          Shot window
+          [Mouse]::Click(107, 195); Start-Sleep 3
+          Shot recent
+          [Mouse]::Click(120, 235); Start-Sleep 20
+          Shot session
+          [System.Windows.Forms.SendKeys]::SendWait("^``"); Start-Sleep 8
+          [System.Windows.Forms.SendKeys]::SendWait("dir; echo typed-ok{ENTER}"); Start-Sleep 5
+          Shot terminal
+          Get-Process | Where-Object MainWindowTitle | Format-Table Name, MainWindowTitle
+          if ($p.HasExited) { throw "it ended with $($p.ExitCode)" }
+      - uses: actions/upload-artifact@v5
+        if: ${{ !cancelled() }}
+        with:
+          name: tether-windows-x64
+          path: |
+            tether-windows-x64*.exe
+            *.png
+          retention-days: 7
+
+  # The program without a window, as somebody has it who only reaches the computer over ssh,
+  # and the app replacing itself. Test builds with a key made here.
+  windows-live:
+    if: ${{ inputs.windows || inputs.live || github.event_name == 'push' }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: rustup toolchain install 1.91 --profile minimal; rustup default 1.91
+      - uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            src-tauri/target
+          key: windows-live-${{ github.run_id }}
+          restore-keys: windows-live-
+      - name: Page
+        working-directory: .
+        run: npm install -g "pnpm@10"; pnpm install --frozen-lockfile; pnpm build
+      - name: Two versions
+        run: |
+          $ErrorActionPreference = "Stop"; $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory C:/t/old, C:/t/new | Out-Null
+          cargo build --locked --no-default-features --example release_key --example left_terminal
+          Copy-Item target/debug/examples/release_key.exe, target/debug/examples/left_terminal.exe C:/t
+          $env:TETHER_UPDATE_KEY = (C:/t/release_key.exe new C:/t/key).Trim()
+          foreach ($v in "old", "new") {
+            if ($v -eq "new") { (Get-Content Cargo.toml -Raw) -replace '(?m)^version = ".*"', 'version = "99.0.0"' | Set-Content Cargo.toml }
+            cargo build --no-default-features --bin tether
+            Copy-Item target/debug/tether.exe C:/t/$v/tether.exe
+            cargo build --bin tether
+            Copy-Item target/debug/tether.exe C:/t/$v/app.exe
+          }
+          git checkout Cargo.toml Cargo.lock
+      - uses: actions/cache/save@v5
+        if: ${{ !cancelled() }}
+        with:
+          path: |
+            ~/.cargo/registry
+            src-tauri/target
+          key: windows-live-${{ github.run_id }}
+      - name: Over ssh, as an administrator
+        timeout-minutes: 6
+        working-directory: .
+        run: ./scripts/windows-smoke.ps1 admin
+      - name: Over ssh, as an ordinary user
+        timeout-minutes: 6
+        if: ${{ !cancelled() }}
+        working-directory: .
+        run: ./scripts/windows-smoke.ps1 plain
+      - name: The app keeps a session and replaces itself
+        timeout-minutes: 6
+        if: ${{ !cancelled() }}
+        working-directory: .
+        run: ./scripts/windows-app-smoke.ps1
+      - uses: actions/upload-artifact@v5
+        if: ${{ !cancelled() }}
+        with:
+          name: windows-live
+          path: C:/t/*.png
+          retention-days: 7
+
+  # The full check and the app, away from the owner's Mac: a release build needs more memory
+  # than that has to spare. On request only, because these minutes count ten times.
+  mac-app:
+    if: ${{ inputs.mac || github.event_name == 'push' }}
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: rustup toolchain install 1.91 --profile minimal && rustup default 1.91
+      - run: npm install -g "pnpm@10" && pnpm install --frozen-lockfile
+      - run: cargo fetch --locked --manifest-path src-tauri/Cargo.toml
+      - run: sh scripts/check.sh
+      - run: sh scripts/build-app.sh
+      - run: |
+          app=$(find src-tauri/target/release/bundle -name Tether.app)
+          "$app/Contents/MacOS/tether" version
+          codesign --verify --deep --strict "$app"
+          tar -czf Tether.app.tar.gz -C "$(dirname "$app")" Tether.app
+      - uses: actions/upload-artifact@v5
+        with:
+          name: tether-macos-arm64
+          path: Tether.app.tar.gz
+          retention-days: 7

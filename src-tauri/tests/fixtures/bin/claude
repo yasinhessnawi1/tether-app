@@ -1,0 +1,63 @@
+#!/bin/sh
+# Stand-in for the claude binary in the hermetic tests. It never talks to a
+# network and keeps everything under $HOME, which the tests point at a fixture.
+#
+# A login is keyed on the CLAUDE_CONFIG_DIR string exactly as exported, the way
+# the real binary does it: <dir> and <dir>/ are two logins.
+log="$HOME/.fake-claude.log"
+printf '%s\t%s\t%s\n' "${CLAUDE_CONFIG_DIR-<unset>}" "$PWD" "$*" >> "$log"
+
+if [ "${CLAUDE_CONFIG_DIR+set}" = set ]; then
+  key=$(printf '%s' "$CLAUDE_CONFIG_DIR" | tr '/' '%')
+else
+  key=unset
+fi
+login="$HOME/.fake-logins/$key.json"
+
+case "$1 $2" in
+  "--version "*)
+    echo "9.9.9 (Claude Code)"
+    exit 0
+    ;;
+  "auth status")
+    # A file named .fake-auth-delay holds the seconds each check takes.
+    [ -f "$HOME/.fake-auth-delay" ] && sleep "$(cat "$HOME/.fake-auth-delay")"
+    if [ -f "$login" ]; then
+      cat "$login"
+      exit 0
+    fi
+    echo '{"loggedIn": false, "authMethod": "none"}'
+    exit 1
+    ;;
+  "auth login")
+    mkdir -p "$HOME/.fake-logins"
+    echo '{"loggedIn": true, "email": "new@example.test", "orgName": "New Org", "subscriptionType": "pro"}' > "$login"
+    echo "Login successful."
+    exit 0
+    ;;
+  "auth logout")
+    rm -f "$login"
+    echo "Successfully logged out."
+    exit 0
+    ;;
+esac
+
+# The terminal UI: a banner that only a started program prints, then an echo loop.
+echo "FAKE CLAUDE args=[$*]"
+prev=
+for a in "$@"; do
+  [ "$prev" = "--resume" ] && echo "FAKE CLAUDE resume $a"
+  prev=$a
+done
+echo "config=${CLAUDE_CONFIG_DIR-<unset>}"
+echo "cwd=$PWD"
+echo "markers=[${CLAUDECODE-}${CLAUDE_CODE_ENTRYPOINT-}${CLAUDE_CODE_SESSION_ID-}]"
+echo "colorterm=${COLORTERM-} term=${TERM-} program=${TERM_PROGRAM-}"
+echo "FAKE CLAUDE ready"
+while IFS= read -r line; do
+  case "$line" in
+    /exit) exit 0 ;;
+    *) printf 'GOT:%s\n' "$line" ;;
+  esac
+done
+exit 0

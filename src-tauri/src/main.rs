@@ -1,0 +1,30 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+fn main() {
+    #[cfg(windows)]
+    tether_lib::os::keep_handles();
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    #[cfg(feature = "gui")]
+    if args.iter().any(|a| a == "--selftest") {
+        std::process::exit(tether_lib::selftest::run());
+    }
+    if args.first().is_some_and(|a| a == "--ask") {
+        std::process::exit(tether_lib::ask::run());
+    }
+    if args.first().is_some_and(|a| a == "--keeper") {
+        let path = std::env::args_os().nth(2).unwrap_or_default();
+        std::process::exit(tether_lib::keeper::run(path.as_ref()));
+    }
+    #[cfg(windows)]
+    if args.first().is_some_and(|a| a == "--hold") {
+        std::process::exit(tether_lib::hold::run());
+    }
+    if args.first().is_some_and(|a| a == "--swap") {
+        std::process::exit(tether_lib::update::run_swap(&args[1..]));
+    }
+    if let Some(code) = tether_lib::cli::run(&args) {
+        std::process::exit(code);
+    }
+    #[cfg(feature = "gui")]
+    tether_lib::app::run()
+}

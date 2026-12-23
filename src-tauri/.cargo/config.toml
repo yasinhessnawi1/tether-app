@@ -1,0 +1,3 @@
+# Pick dependency versions that build with the installed Rust (see rust-version in Cargo.toml).
+[resolver]
+incompatible-rust-versions = "fallback"

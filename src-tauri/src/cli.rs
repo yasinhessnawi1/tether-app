@@ -1,0 +1,651 @@
+//! Tether from the command line: what a server without a screen needs.
+
+use std::fs::{File, OpenOptions};
+use std::io::{IsTerminal, Seek, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use crate::machines::{config_dir, local_label};
+use crate::peer::code::Code;
+use crate::peer::net::{Door, Me, Net, Reach, Service};
+use crate::peer::store::{identity, Peer, Store};
+use crate::pty::PtyManager;
+use crate::{autostart, fsops, keeper, machines, peer, profiles, update};
+
+const CODE_VALID: Duration = Duration::from_secs(10 * 60);
+/// Longer than a program gets to end by itself.
+const ENDING: Duration = Duration::from_secs(4);
+const START_WAIT: Duration = Duration::from_secs(20);
+
+const HELP: &str = "\
+Tether: your Claude Code sessions on every machine.
+
+  tether pair            show a code; type it into Tether on your own computer
+  tether join <code>     the other half: control the machine that shows this code
+  tether check <name>    ask a paired machine for an answer
+  tether status          this machine's name, and the machines it is paired with
+  tether remove <name>   end a pairing
+  tether serve           stay online for paired machines (pair starts this by itself)
+  tether update          get the newest version now (a running service does it by itself)
+  tether uninstall       end the pairings, stop, and delete Tether and its files
+  tether version
+";
+
+/// Runs a command, or returns None when there is none and the window should open.
+pub fn run(args: &[String]) -> Option<i32> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let done = match words.as_slice() {
+        ["pair"] => pair(),
+        ["join", code] => join(code),
+        ["check", name] => check(name),
+        ["status"] => status(),
+        ["remove", name] => remove(name),
+        ["serve"] => serve(),
+        #[cfg(windows)]
+        ["serve", "--log"] => crate::os::log_to(&config_dir().join("serve.log")).map_err(|e| e.to_string()).and_then(|()| serve()),
+        #[cfg(windows)]
+        ["place", at] => place(Path::new(at)),
+        ["update"] => update_now(),
+        ["uninstall", options @ ..] if options.iter().all(|o| ["--yes", "--keep-logins"].contains(o)) => {
+            uninstall(options.contains(&"--yes"), options.contains(&"--keep-logins"))
+        }
+        ["version" | "--version" | "-V"] => {
+            println!("tether {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        ["help" | "--help" | "-h"] => {
+            print!("{HELP}");
+            Ok(())
+        }
+        [] if cfg!(feature = "gui") => return None,
+        // Finder and the like pass arguments of their own.
+        [first, ..] if cfg!(feature = "gui") && first.starts_with('-') => return None,
+        _ => {
+            eprint!("{HELP}");
+            return Some(2);
+        }
+    };
+    Some(match done {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("tether: {e}");
+            1
+        }
+    })
+}
+
+pub fn me() -> Me {
+    Me { name: local_label(), server: cfg!(not(feature = "gui")) }
+}
+
+/// Held by the one process that is online with this machine's key; None while another has it.
+pub fn online_lock(dir: &Path) -> Result<Option<File>, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = dir.join("online.lock");
+    // Not emptied before the lock is ours: it says who holds it.
+    let open = OpenOptions::new().create(true).truncate(false).write(true).open(&path);
+    let file = open.map_err(|e| format!("{}: {e}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => {
+            file.set_len(0).map_err(|e| format!("{}: {e}", path.display()))?;
+            if cfg!(windows) {
+                let _ = std::fs::remove_file(who(dir));
+            }
+            Ok(Some(file))
+        }
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Where the service says who it is. Windows lets nobody read a file that is locked.
+fn who(dir: &Path) -> PathBuf {
+    dir.join(if cfg!(windows) { "online.txt" } else { "online.lock" })
+}
+
+/// The service that holds the lock: its pid, and whether paired machines can reach it yet.
+fn service(dir: &Path) -> Option<(i32, bool)> {
+    let text = std::fs::read_to_string(who(dir)).ok()?;
+    let mut words = text.split_whitespace();
+    let pid = words.next()?.parse().ok().filter(|p| *p > 1)?;
+    Some((pid, words.next() == Some("online")))
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())
+}
+
+/// Until it is told to stop. The programs it runs outlive it, and the next one takes them over.
+fn serve() -> Result<(), String> {
+    // Asked now: once the file is replaced, its name is not to be had any more.
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let dir = config_dir();
+    let mut lock = online_lock(&dir)?.ok_or("Tether is already running on this machine.")?;
+    let mut say = |state: &str| {
+        let line = format!("{} {state}\n", std::process::id());
+        let _ = if cfg!(windows) { std::fs::write(who(&dir), line) } else { lock.rewind().and_then(|_| lock.write_all(line.as_bytes())) };
+    };
+    #[cfg(windows)]
+    {
+        let _ = std::fs::remove_file(dir.join(ASK));
+        update::sweep(&exe);
+    }
+    say("starting");
+    let ptys = PtyManager::default();
+    let back = keeper::claim(&ptys);
+    let on = peer::start(&dir, Reach::Internet, me(), &ptys)?;
+    say("online again");
+    println!("tether {}: online as {} with {back} terminals from before", env!("CARGO_PKG_VERSION"), local_label());
+    let (tell, told) = tokio::sync::oneshot::channel();
+    if !cfg!(feature = "gui") {
+        let exe = exe.clone();
+        std::thread::spawn(move || {
+            keep_new(&exe);
+            let _ = tell.send(());
+        });
+    }
+    let again = on.rt.block_on(async {
+        tokio::select! {
+            again = stop_signal() => again,
+            Ok(()) = told => true,
+        }
+    });
+    if ptys.live_count() > 0 {
+        keeper::leave(&ptys, &exe)?;
+    }
+    on.rt.block_on(on.net.stop());
+    #[cfg(unix)]
+    if again {
+        // The same process with the new program: whoever watches over it notices nothing.
+        println!("starting again as the program that is now in {}", exe.display());
+        let e = std::os::unix::process::CommandExt::exec(Command::new(&exe).arg("serve"));
+        return Err(format!("{}: {e}", exe.display()));
+    }
+    #[cfg(windows)]
+    if again {
+        println!("starting again as the program that is now in {}", exe.display());
+        drop(lock);
+        let mut cmd = Command::new(&exe);
+        cmd.args(["serve", "--log"]).current_dir(crate::util::home()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        crate::os::spawn_free(&mut cmd).map_err(|e| format!("{}: {e}", exe.display()))?;
+    }
+    Ok(())
+}
+
+/// What another command asks of the service, on Windows, which has no signals.
+#[cfg(windows)]
+const ASK: &str = "online.ask";
+
+/// Puts this program in the place of the one in `at`, and lets a service that runs from there
+/// start again with it. For the installer.
+#[cfg(windows)]
+fn place(at: &Path) -> Result<(), String> {
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(at).map_err(|e| format!("{}: {e}", at.display()))?;
+    let to = at.join("tether.exe");
+    update::replace_program(&me, &to)?;
+    println!("Installed tether {} in {}", update::HERE, at.display());
+    let dir = config_dir();
+    if online_lock(&dir)?.is_some() {
+        return Ok(());
+    }
+    let Some((old, _)) = service(&dir) else { return Ok(()) };
+    println!("Tether is online here. It stops for a moment; its terminals run on.");
+    std::fs::write(dir.join(ASK), "again").map_err(|e| e.to_string())?;
+    let until = Instant::now() + START_WAIT * 2;
+    while Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(200));
+        if service(&dir).is_some_and(|(pid, online)| online && pid != old) {
+            println!("Online again. From now on it updates itself.");
+            return Ok(());
+        }
+    }
+    Err(format!("it is installed but not online yet. Start it with: {} serve", to.display()))
+}
+
+/// Returns once a newer version is in the place of `exe`.
+fn keep_new(exe: &Path) {
+    std::thread::sleep(update::FIRST_LOOK);
+    loop {
+        match update::look() {
+            Ok(Some(new)) => match update::replace_program(&new.path, exe) {
+                Ok(()) => return println!("updated to {}", new.version),
+                Err(e) => eprintln!("the new version could not be put in place: {e}"),
+            },
+            Ok(None) => {}
+            Err(e) => eprintln!("no look for a new version: {e}"),
+        }
+        std::thread::sleep(update::LOOK_EVERY);
+    }
+}
+
+fn update_now() -> Result<(), String> {
+    if cfg!(feature = "gui") {
+        return Err("the app updates itself; see Check for Updates in its menu.".into());
+    }
+    let Some(new) = update::look()? else {
+        println!("tether {} is the newest version.", update::HERE);
+        return Ok(());
+    };
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    update::replace_program(&new.path, &exe)?;
+    println!("Updated to {}.", new.version);
+    let dir = config_dir();
+    if online_lock(&dir)?.is_some() {
+        return Ok(());
+    }
+    match service(&dir) {
+        #[cfg(unix)]
+        Some((pid, true)) if understands_again(&dir) => {
+            // SAFETY: the pid was written by the process that holds the lock at this moment.
+            unsafe { libc::kill(pid, libc::SIGUSR1) };
+            println!("The service starts again with it. Its terminals run on.");
+        }
+        #[cfg(windows)]
+        Some(_) => {
+            std::fs::write(dir.join(ASK), "again").map_err(|e| e.to_string())?;
+            println!("The service starts again with it. Its terminals run on.");
+        }
+        _ => println!("The running service still is the old version; it changes when it starts again."),
+    }
+    Ok(())
+}
+
+/// Services before 0.4 would end on the signal instead of starting again.
+#[cfg(unix)]
+fn understands_again(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join("online.lock")).is_ok_and(|t| t.split_whitespace().nth(2) == Some("again"))
+}
+
+/// Resolves when this service has to end: true when it is to start again.
+#[cfg(unix)]
+async fn stop_signal() -> bool {
+    use tokio::signal::unix::{signal, SignalKind};
+    let on = |kind| signal(kind);
+    let (Ok(mut term), Ok(mut int), Ok(mut usr)) = (on(SignalKind::terminate()), on(SignalKind::interrupt()), on(SignalKind::user_defined1())) else {
+        return std::future::pending().await;
+    };
+    tokio::select! {
+        _ = term.recv() => false,
+        _ = int.recv() => false,
+        _ = usr.recv() => true,
+    }
+}
+
+#[cfg(windows)]
+async fn stop_signal() -> bool {
+    let ask = config_dir().join(ASK);
+    let asked = async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if let Ok(word) = std::fs::read_to_string(&ask) {
+                // Empty: it is being written.
+                if !word.is_empty() {
+                    let _ = std::fs::remove_file(&ask);
+                    return word.trim() == "again";
+                }
+            }
+        }
+    };
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => false,
+        again = asked => again,
+    }
+}
+
+/// Starts `tether serve` on its own, unless something is online already.
+fn ensure_online(dir: &Path) -> Result<(), String> {
+    if online_lock(dir)?.is_none() {
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let log_path = dir.join("serve.log");
+    let mut child = None;
+    if !autostart::start(&exe) {
+        let log = File::create(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
+        let mut cmd = Command::new(&exe);
+        cmd.arg("serve").stdin(Stdio::null()).stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log);
+        cmd.current_dir(crate::util::home());
+        // Out of this terminal's session: closing it must not end the service.
+        child = Some(crate::os::spawn_free(&mut cmd).map_err(|e| format!("tether serve: {e}"))?);
+    }
+    let until = Instant::now() + START_WAIT;
+    while Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(100));
+        if service(dir).is_some_and(|(_, online)| online) {
+            return Ok(());
+        }
+        if child.as_mut().is_some_and(|c| c.try_wait().ok().flatten().is_some()) {
+            let said = std::fs::read_to_string(&log_path).unwrap_or_default();
+            return Err(format!("the service could not start. {}", said.trim()));
+        }
+    }
+    let see = if child.is_some() || cfg!(windows) { log_path.display().to_string() } else { "journalctl --user -u tether".into() };
+    Err(format!("the service did not start in time. See {see}"))
+}
+
+fn pair() -> Result<(), String> {
+    let dir = config_dir();
+    ensure_online(&dir)?;
+    let door = Door { id: identity(&dir)?.public(), reach: Reach::Internet, me: me(), store: Arc::new(Store::open(&dir)?) };
+    let code = Code::generate();
+    println!("\n  Pairing code:  {code}\n");
+    println!("In Tether on your own computer choose \"Add a machine\" and type this code.");
+    println!("Whoever types it can open terminals on this machine. It works once, for 10 minutes.\n");
+    let peer = runtime()?.block_on(door.offer(&code, CODE_VALID))?;
+    println!("Paired with {}. This machine stays online in the background.", peer.name);
+    match autostart::when() {
+        autostart::When::Never => println!("After a restart of this machine, start it again with: tether serve"),
+        autostart::When::SignIn => println!(
+            "After a restart this machine is only online once somebody signs in to Windows. To have it \
+             start by itself, run these in a terminal of an administrator: tether uninstall, then install and pair again."
+        ),
+        autostart::When::Start => {}
+    }
+    Ok(())
+}
+
+fn status() -> Result<(), String> {
+    let dir = config_dir();
+    let online = online_lock(&dir)?.is_none();
+    println!("{}: {}", local_label(), if online { "online for paired machines" } else { "not running" });
+    let peers = Store::open(&dir)?.all();
+    if peers.is_empty() {
+        println!("Not paired with any machine. Start with: tether pair");
+    }
+    for p in peers {
+        let how = match (p.controls_me, p.i_control) {
+            (true, true) => "both ways",
+            (true, false) => "it controls this machine",
+            (false, true) => "this machine controls it",
+            (false, false) => "no control",
+        };
+        println!("  {}  ({how}, key {})", p.name, p.id.fmt_short());
+    }
+    Ok(())
+}
+
+/// Stops the service and returns the lock it held.
+fn take_offline(dir: &Path) -> Result<File, String> {
+    autostart::remove();
+    if let Some(lock) = online_lock(dir)? {
+        return Ok(lock);
+    }
+    let (pid, _) = service(dir).ok_or("Tether's window is open on this machine. Quit it first.")?;
+    #[cfg(unix)]
+    // SAFETY: the pid was written by the process that holds the lock at this moment.
+    unsafe {
+        libc::kill(pid, libc::SIGTERM);
+    }
+    #[cfg(windows)]
+    std::fs::write(dir.join(ASK), "stop").map_err(|e| e.to_string())?;
+    for _ in 0..150 {
+        std::thread::sleep(Duration::from_millis(100));
+        if let Some(lock) = online_lock(dir)? {
+            return Ok(lock);
+        }
+    }
+    Err(format!("the service (pid {pid}) does not stop"))
+}
+
+/// Everything Tether put on this machine. Claude Code, its sessions and its settings stay.
+fn uninstall(yes: bool, keep_logins: bool) -> Result<(), String> {
+    let dir = config_dir();
+    let peers = Store::open(&dir)?.all();
+    println!("This ends every terminal Tether runs here and its {} pairings, and deletes Tether and its files.", peers.len());
+    let added = if keep_logins { 0 } else { machines::load_config_or_default().signed_in.len() };
+    if added > 0 {
+        println!("Claude accounts signed in here through Tether are signed out: {added}.");
+    }
+    println!("Claude Code and its sessions stay.");
+    if !yes {
+        if !std::io::stdin().is_terminal() {
+            return Err("Nothing was changed. To confirm, run: tether uninstall --yes".into());
+        }
+        print!("Go on? [y/N] ");
+        let _ = std::io::stdout().flush();
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer).map_err(|e| e.to_string())?;
+        if !matches!(answer.trim(), "y" | "Y" | "yes") {
+            println!("Nothing was changed.");
+            return Ok(());
+        }
+    }
+    let lock = take_offline(&dir)?;
+    let ptys = PtyManager::default();
+    let ended = keeper::claim(&ptys);
+    if ended > 0 {
+        ptys.kill_all();
+        // The last word to a program that ignores the first one is said a moment later.
+        std::thread::sleep(ENDING);
+        println!("Ended {ended} terminals.");
+    }
+    if added > 0 {
+        let left = profiles::sign_out_added("local")?;
+        if left.is_empty() {
+            println!("Claude accounts signed out: {added}.");
+        } else {
+            // Without its notes Tether could not try again.
+            drop(lock);
+            return Err(format!("still signed in: {}. Nothing was deleted. Try again, or leave them signed in with: tether uninstall --keep-logins", left.join(", ")));
+        }
+    }
+    if !peers.is_empty() {
+        let told = runtime()?.block_on(async {
+            let store = Arc::new(Store::open(&dir)?);
+            let net = Net::start(identity(&dir)?, Reach::Internet, me(), store, Arc::new(Silent)).await?;
+            let mut away = Vec::new();
+            for p in &peers {
+                if !net.unpair(p.id).await.unwrap_or(false) {
+                    away.push(p.name.as_str());
+                }
+            }
+            net.stop().await;
+            Ok::<_, String>(away)
+        });
+        match told {
+            Ok(away) if away.is_empty() => println!("The paired machines know."),
+            Ok(away) => println!("Not reached: {}. Remove this machine there by hand.", away.join(", ")),
+            Err(e) => println!("The paired machines could not be told: {e}"),
+        }
+    }
+    drop(lock);
+    let mut left = delete_files(&dir);
+    if let Err(e) = std::fs::remove_dir_all(fsops::cache_dir()) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            left.push(format!("{}: {e}", fsops::cache_dir().display()));
+        }
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    if cfg!(feature = "gui") {
+        println!("Now delete the app itself: {}", exe.display());
+    } else if let Err(e) = delete_program(&exe) {
+        left.push(format!("{}: {e}", exe.display()));
+    }
+    if left.is_empty() {
+        println!("Tether is gone from this machine.");
+        return Ok(());
+    }
+    Err(format!("could not delete:\n  {}", left.join("\n  ")))
+}
+
+#[cfg(unix)]
+fn delete_program(exe: &Path) -> std::io::Result<()> {
+    std::fs::remove_file(exe)
+}
+
+/// A program cannot delete itself on Windows: a moment after its end something else does. Then
+/// the folder, when it is empty, and its place in the PATH.
+#[cfg(windows)]
+fn delete_program(exe: &Path) -> std::io::Result<()> {
+    const AFTER: &str = r#"
+$e = $env:TETHER_GONE; $d = Split-Path $e
+Wait-Process -Id $env:TETHER_PID -Timeout 30 -ErrorAction SilentlyContinue
+foreach ($i in 1..50) { Remove-Item -LiteralPath $e -Force -ErrorAction SilentlyContinue; if (-not (Test-Path -LiteralPath $e)) { break }; Start-Sleep -Milliseconds 200 }
+Get-ChildItem -LiteralPath $d -Filter '.tether.*' -Force | Remove-Item -Force -ErrorAction SilentlyContinue
+if (-not (Get-ChildItem -LiteralPath $d -Force)) {
+  Remove-Item -LiteralPath $d
+  $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+  $p = [string]$k.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+  $n = ($p -split ';' | Where-Object { $_ -and $_ -ne $d }) -join ';'
+  if ($n -ne $p) { $k.SetValue('Path', $n, 'ExpandString') }
+}"#;
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", AFTER]);
+    cmd.env_remove("PSModulePath").env("TETHER_GONE", exe).env("TETHER_PID", std::process::id().to_string()).current_dir(crate::util::home());
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    crate::os::spawn_free(&mut cmd).map(drop)
+}
+
+/// Only what Tether writes, and the folder when that was all: it may be one the person chose.
+fn delete_files(dir: &Path) -> Vec<String> {
+    let ours = |n: &str| {
+        ["config", "identity", "peers", "far-terminals", "window", "guide"].iter().any(|b| n.strip_prefix(b).is_some_and(|r| r.starts_with('.')))
+            || ["online.lock", "online.txt", "online.ask", "serve.log", "autostart.txt"].contains(&n)
+            || (n.starts_with("keep-") && (n.ends_with(".sock") || n.ends_with(".json") || n.ends_with(".part")))
+    };
+    let mut left = Vec::new();
+    let _ = std::fs::remove_dir_all(dir.join("update"));
+    if cfg!(windows) {
+        let _ = std::fs::remove_dir_all(dir.join("hold"));
+    }
+    for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if ours(&f.file_name().to_string_lossy()) {
+            if let Err(e) = std::fs::remove_file(f.path()) {
+                left.push(format!("{}: {e}", f.path().display()));
+            }
+        }
+    }
+    let _ = std::fs::remove_dir(dir);
+    left
+}
+
+fn find(store: &Store, name: &str) -> Result<Peer, String> {
+    let mut found = store.all().into_iter().filter(|p| p.name == name || p.id.fmt_short().to_string() == name);
+    match (found.next(), found.next()) {
+        (None, _) => Err(format!("no paired machine is called {name}")),
+        (Some(one), None) => Ok(one),
+        _ => Err(format!("several machines are called {name}; use the key that `tether status` shows")),
+    }
+}
+
+fn remove(name: &str) -> Result<(), String> {
+    let store = Store::open(&config_dir())?;
+    let peer = find(&store, name)?;
+    store.remove(&peer.id)?;
+    println!("{} is no longer paired.", peer.name);
+    Ok(())
+}
+
+/// Answers nobody: for a command that only asks.
+struct Silent;
+
+impl Service for Silent {
+    fn call(&self, _: &str, _: Value) -> Result<Value, String> {
+        Err("This machine is not online.".into())
+    }
+}
+
+/// One command's connection. Only one process may use this machine's key at a time.
+fn asking<T>(f: impl AsyncFnOnce(&Net) -> Result<T, String>) -> Result<T, String> {
+    let dir = config_dir();
+    let _online = online_lock(&dir)?.ok_or("Tether is running on this machine. Use it, or stop it first.")?;
+    let store = Arc::new(Store::open(&dir)?);
+    runtime()?.block_on(async {
+        let net = Net::start(identity(&dir)?, Reach::Internet, me(), store, Arc::new(Silent)).await?;
+        let result = f(&net).await;
+        net.stop().await;
+        result
+    })
+}
+
+fn join(code: &str) -> Result<(), String> {
+    let code = Code::parse(code)?;
+    asking(async |net| {
+        let joining = net.join(&code).await?;
+        println!("Found {}. Control it from this machine? [y/N]", joining.hello.name);
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer).map_err(|e| e.to_string())?;
+        if !matches!(answer.trim(), "y" | "Y" | "yes") {
+            println!("Nothing was changed.");
+            return Ok(());
+        }
+        let peer = net.finish(joining, false).await?;
+        println!("Paired with {}.", peer.name);
+        Ok(())
+    })
+}
+
+fn check(name: &str) -> Result<(), String> {
+    asking(async |net| {
+        let peer = find(net.store(), name)?;
+        let t0 = Instant::now();
+        let sessions = net.call(peer.id, "list_sessions", json!({}), START_WAIT).await?;
+        let first = t0.elapsed();
+        // It starts through a relay while the two look for a direct way.
+        for _ in 0..40 {
+            if net.is_direct(&peer.id) == Some(true) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        let t1 = Instant::now();
+        net.call(peer.id, "fs_home", json!({}), START_WAIT).await?;
+        let way = if net.is_direct(&peer.id) == Some(true) { "directly" } else { "through a relay" };
+        println!(
+            "{}: {} sessions. Connected in {} ms, {way}; an answer takes {} ms.",
+            peer.name,
+            sessions.as_array().map_or(0, Vec::len),
+            first.as_millis(),
+            t1.elapsed().as_millis()
+        );
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uninstall_deletes_only_what_tether_wrote() {
+        let dir = std::env::temp_dir().join(format!("tether-uninstall-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["config.json", "identity.key", "peers.json", "peers.tmp-7", "online.lock", "keep-1.sock", "notes.txt", "configs"] {
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        assert!(delete_files(&dir).is_empty());
+        let mut stay: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+        stay.sort();
+        assert_eq!(stay, ["configs", "notes.txt"]);
+        for f in stay {
+            std::fs::remove_file(dir.join(f)).unwrap();
+        }
+        delete_files(&dir);
+        assert!(!dir.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_lock_says_who_holds_it() {
+        let dir = std::env::temp_dir().join(format!("tether-lock-{}", std::process::id()));
+        let mut lock = online_lock(&dir).unwrap().unwrap();
+        writeln!(lock, "4242 online").unwrap();
+        assert!(online_lock(&dir).unwrap().is_none());
+        assert_eq!(service(&dir), Some((4242, true)));
+        drop(lock);
+        // The next one, a window say, does not pass for that service.
+        // A program that another test starts at this moment has the old lock too, until it runs.
+        let _next = (0..100).find_map(|_| {
+            std::thread::sleep(Duration::from_millis(20));
+            online_lock(&dir).unwrap()
+        });
+        assert!(_next.is_some());
+        assert_eq!(service(&dir), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

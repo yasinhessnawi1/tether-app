@@ -1,0 +1,888 @@
+//! The window: menu, quit question, navigation guard and the page's commands.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu, WINDOW_SUBMENU_ID};
+use tauri::webview::PageLoadEvent;
+use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WindowEvent};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
+
+use crate::{ask, fsops, idea, keeper, machines, memory, notch, pdf, peer, profiles, pty, remote, remote_view, sessions, switch, update, util};
+
+pub const MAIN_WINDOW: &str = "main";
+const EVENT_CLOSE_TAB: &str = "tether://close-tab";
+const EVENT_QUIT_REQUESTED: &str = "tether://quit-requested";
+const MENU_CLOSE_TAB: &str = "tether-close-tab";
+const MENU_QUIT: &str = "tether-quit";
+const EVENT_UPDATE_READY: &str = "tether://update-ready";
+const EVENT_UPDATE_CHECK: &str = "tether://update-check";
+const MENU_UPDATE: &str = "tether-update";
+
+/// How long the page has to claim a quit request before Rust asks natively.
+const PAGE_ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How long a quit waits for paired machines.
+const GOODBYE: Duration = Duration::from_secs(2);
+
+/// Set once the app exists, so the smoke deadline can stop the PTY children before it exits.
+static APP: OnceLock<AppHandle> = OnceLock::new();
+
+/// The frontend's console, so a run from a terminal shows UI errors.
+#[tauri::command]
+fn frontend_log(level: String, message: String) {
+    eprintln!("[fe:{level}] {message}");
+}
+
+#[tauri::command]
+fn app_env(name: String) -> Option<String> {
+    if name.starts_with("TETHER_") {
+        std::env::var(&name).ok()
+    } else {
+        None
+    }
+}
+
+#[tauri::command]
+fn app_exit(app: AppHandle, code: i32) {
+    app.exit(code);
+}
+
+/// Leaves the terminals running for the next Tether. On an error nothing ended.
+fn keep_terminals(app: &AppHandle) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    keeper::leave(&app.state::<pty::PtyManager>(), &exe)
+}
+
+/// After `keep_terminals`. The paired machines hear it now instead of noticing it later.
+fn exit_kept(app: &AppHandle) {
+    app.state::<pty::PtyManager>().keep_far();
+    if let Ok(on) = peer::online() {
+        on.rt.block_on(async { tokio::time::timeout(GOODBYE, on.net.stop()).await.ok() });
+    }
+    app.exit(0);
+}
+
+/// Quits and leaves the terminals running for the next Tether. On an error nothing ended.
+fn quit_and_keep(app: &AppHandle) -> Result<(), String> {
+    keep_terminals(app)?;
+    exit_kept(app);
+    Ok(())
+}
+
+#[tauri::command]
+async fn app_quit_keep(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || quit_and_keep(&app)).await.map_err(|e| e.to_string())?
+}
+
+// ---------------------------------------------------------------------------
+// New versions
+// ---------------------------------------------------------------------------
+
+/// The helper that swaps the app is on its way, so quitting starts no second one.
+static SWAPPING: AtomicBool = AtomicBool::new(false);
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateState {
+    version: &'static str,
+    ready: Option<String>,
+    focused: bool,
+    fullscreen: bool,
+    here: bool,
+    idle_s: f64,
+}
+
+/// Seconds since the last key or pointer event on this computer, in any app.
+#[cfg(target_os = "macos")]
+fn idle_seconds() -> f64 {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventSourceSecondsSinceLastEventType(state: i32, kind: u32) -> f64;
+    }
+    // SAFETY: takes two numbers: the hardware's own state, any kind of input.
+    unsafe { CGEventSourceSecondsSinceLastEventType(1, u32::MAX) }
+}
+
+#[cfg(windows)]
+use crate::os::idle_seconds;
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn idle_seconds() -> f64 {
+    0.0
+}
+
+/// Whether the window is on the Space in front. On the main thread only.
+#[cfg(target_os = "macos")]
+fn on_this_space(window: &tauri::Window) -> bool {
+    let Ok(ptr) = window.ns_window() else { return false };
+    let ptr = ptr.cast::<objc2::runtime::AnyObject>();
+    // SAFETY: the window's own NSWindow, alive as long as `window`; a plain getter.
+    !ptr.is_null() && unsafe { objc2::msg_send![&*ptr, isOnActiveSpace] }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn on_this_space(_: &tauri::Window) -> bool {
+    true
+}
+
+/// The mark at the top of the screen, and Claude's questions in it. Without them everything
+/// else works, and Claude asks in its terminal alone.
+fn show_questions(app: &AppHandle) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let asks = app.state::<ask::Asks>();
+    let handle = app.clone();
+    asks.on_change(move || notch::refresh(&handle));
+    let ready = std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| {
+        notch::start(app).map_err(|e| e.to_string())?;
+        asks.listen(&machines::config_dir(), ask::new_key()).map_err(|e| e.to_string())?;
+        Ok(exe)
+    });
+    match ready {
+        Ok(exe) => app.state::<pty::PtyManager>().ask_through(exe.to_string_lossy().into_owned()),
+        Err(e) => eprintln!("the mark at the top of the screen: {e}"),
+    }
+}
+
+/// Not async, so that it runs on the main thread.
+#[tauri::command]
+fn update_state(app: AppHandle) -> UpdateState {
+    let window = app.get_window(MAIN_WINDOW);
+    let w = window.as_ref();
+    UpdateState {
+        version: update::HERE,
+        ready: update::ready().map(|r| r.version),
+        focused: w.is_some_and(|w| w.is_focused().unwrap_or(true)),
+        fullscreen: w.is_some_and(|w| w.is_fullscreen().unwrap_or(true)),
+        here: w.is_some_and(on_this_space),
+        idle_s: idle_seconds(),
+    }
+}
+
+#[tauri::command]
+async fn update_check() -> Result<Option<String>, String> {
+    if update::installed_app().is_none() {
+        return Err("this Tether is not an installed app".into());
+    }
+    let found = tauri::async_runtime::spawn_blocking(update::look).await.map_err(|e| e.to_string())??;
+    Ok(found.map(|r| r.version))
+}
+
+fn restart_into(app: &AppHandle, front: bool) -> Result<(), String> {
+    let new = update::ready().ok_or("no new version is ready")?;
+    keep_terminals(app)?;
+    let how = if front { update::Open::Front } else { update::Open::Back };
+    if let Err(e) = update::swap_after_exit(&new, how) {
+        keeper::claim(&app.state::<pty::PtyManager>());
+        return Err(e);
+    }
+    SWAPPING.store(true, Ordering::SeqCst);
+    exit_kept(app);
+    Ok(())
+}
+
+#[tauri::command]
+async fn update_restart(app: AppHandle, front: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || restart_into(&app, front)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn update_shown() {
+    if !smoke_mode() {
+        update::note_started("shown");
+    }
+}
+
+/// Looks for new versions as long as the app runs.
+fn keep_looking(app: AppHandle) {
+    if smoke_mode() || update::installed_app().is_none() {
+        return;
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(env_ms("TETHER_UPDATE_FIRST_MS").map_or(update::FIRST_LOOK, Duration::from_millis));
+        loop {
+            match update::look() {
+                Ok(Some(_)) => drop(app.emit(EVENT_UPDATE_READY, ())),
+                Ok(None) => {}
+                Err(e) => eprintln!("no look for a new version: {e}"),
+            }
+            std::thread::sleep(update::LOOK_EVERY);
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// The window's place
+// ---------------------------------------------------------------------------
+
+/// In points: where the window is and how large its inside is.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Frame {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+/// The last one that was not full screen.
+static FRAME: Mutex<Option<Frame>> = Mutex::new(None);
+
+fn frame_file() -> std::path::PathBuf {
+    machines::config_dir().join("window.json")
+}
+
+fn note_frame(window: &tauri::Window) {
+    let read = || {
+        if window.label() != MAIN_WINDOW || window.is_fullscreen().ok()? || window.is_minimized().ok()? {
+            return None;
+        }
+        let scale = window.scale_factor().ok()?;
+        let at = window.outer_position().ok()?.to_logical::<f64>(scale);
+        let size = window.inner_size().ok()?.to_logical::<f64>(scale);
+        Some(Frame { x: at.x, y: at.y, width: size.width, height: size.height })
+    };
+    if let Some(f) = read() {
+        *FRAME.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+    }
+}
+
+fn save_frame() {
+    let frame = *FRAME.lock().unwrap_or_else(|e| e.into_inner());
+    if let (false, Some(f)) = (smoke_mode(), frame) {
+        let _ = std::fs::create_dir_all(machines::config_dir());
+        let _ = std::fs::write(frame_file(), serde_json::to_vec(&f).unwrap_or_default());
+    }
+}
+
+fn saved_frame() -> Option<Frame> {
+    let f: Frame = serde_json::from_slice(&std::fs::read(frame_file()).ok()?).ok()?;
+    let sane = [f.x, f.y].iter().all(|v| v.abs() < 50_000.0) && (300.0..20_000.0).contains(&f.width) && (200.0..20_000.0).contains(&f.height);
+    sane.then_some(f)
+}
+
+/// A screen may be gone since the last time: the title bar has to be on one.
+fn within_reach(window: &tauri::Window) -> bool {
+    let (Ok(at), Ok(size), Ok(screens)) = (window.outer_position(), window.outer_size(), window.available_monitors()) else { return true };
+    let (x, y) = (at.x as i64 + size.width as i64 / 2, at.y as i64 + 10);
+    screens.iter().any(|m| {
+        let (l, t) = (m.position().x as i64, m.position().y as i64);
+        (l..l + m.size().width as i64).contains(&x) && (t..t + m.size().height as i64).contains(&y)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Menu
+// ---------------------------------------------------------------------------
+
+/// Tauri's default menu with two items replaced. Cmd+W must close a tab, not the only
+/// window, and the predefined Quit calls `terminate:`, which no handler can stop.
+/// The Edit items stay: they are what makes Cmd+C/V/X/A/Z work inside the webview.
+fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let close_tab = MenuItem::with_id(app, MENU_CLOSE_TAB, "Close Tab", true, cfg!(target_os = "macos").then_some("Cmd+W"))?;
+    let quit = MenuItem::with_id(app, MENU_QUIT, "Quit Tether", true, Some(if cfg!(target_os = "macos") { "Cmd+Q" } else { "Ctrl+Shift+Q" }))?;
+
+    let look = MenuItem::with_id(app, MENU_UPDATE, "Check for Updates…", true, None::<&str>)?;
+
+    // On Windows its shortcuts would come before the terminal, where Ctrl+C stops a program.
+    #[cfg(target_os = "macos")]
+    let edit = Submenu::with_items(
+        app,
+        "Edit",
+        true,
+        &[
+            &PredefinedMenuItem::undo(app, None)?,
+            &PredefinedMenuItem::redo(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::cut(app, None)?,
+            &PredefinedMenuItem::copy(app, None)?,
+            &PredefinedMenuItem::paste(app, None)?,
+            &PredefinedMenuItem::select_all(app, None)?,
+        ],
+    )?;
+    // No Close Window here either: it would take Cmd+W back.
+    let window = Submenu::with_id_and_items(
+        app,
+        WINDOW_SUBMENU_ID,
+        "Window",
+        true,
+        &[&PredefinedMenuItem::minimize(app, None)?, &PredefinedMenuItem::maximize(app, None)?],
+    )?;
+
+    #[cfg(target_os = "macos")]
+    {
+        let pkg = app.package_info();
+        let about = tauri::menu::AboutMetadata {
+            name: Some(pkg.name.clone()),
+            version: Some(pkg.version.to_string()),
+            copyright: app.config().bundle.copyright.clone(),
+            ..Default::default()
+        };
+        let app_menu = Submenu::with_items(
+            app,
+            pkg.name.clone(),
+            true,
+            &[
+                &PredefinedMenuItem::about(app, None, Some(about))?,
+                &look,
+                &PredefinedMenuItem::separator(app)?,
+                &PredefinedMenuItem::services(app, None)?,
+                &PredefinedMenuItem::separator(app)?,
+                &PredefinedMenuItem::hide(app, None)?,
+                &PredefinedMenuItem::hide_others(app, None)?,
+                &PredefinedMenuItem::show_all(app, None)?,
+                &PredefinedMenuItem::separator(app)?,
+                &quit,
+            ],
+        )?;
+        let file = Submenu::with_items(app, "File", true, &[&close_tab])?;
+        let view = Submenu::with_items(app, "View", true, &[&PredefinedMenuItem::fullscreen(app, None)?])?;
+        Menu::with_items(app, &[&app_menu, &file, &edit, &view, &window])
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let file = Submenu::with_items(app, "File", true, &[&close_tab, &look, &PredefinedMenuItem::separator(app)?, &quit])?;
+        Menu::with_items(app, &[&file, &window])
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Quit guard: Cmd+Q and the red button take one path
+// ---------------------------------------------------------------------------
+
+fn quit_question(running_ptys: usize) -> String {
+    let what = match running_ptys {
+        0 => "Unsaved edits, if any, will be lost.".to_string(),
+        1 => "1 terminal session is running. It can keep running until you open Tether again. Unsaved edits will be lost.".to_string(),
+        n => format!("{n} terminal sessions are running. They can keep running until you open Tether again. Unsaved edits will be lost."),
+    };
+    format!("{what} The window is not responding, so it could not be asked.")
+}
+
+const KEEP_LABEL: &str = "Keep Running";
+const STOP_LABEL: &str = "Quit";
+
+/// Whether to quit, and then whether to keep the sessions running. The dialog names a button
+/// by its role or by its label, depending on the platform.
+fn quit_answer(answer: &MessageDialogResult) -> Option<bool> {
+    match answer {
+        MessageDialogResult::Yes => Some(true),
+        MessageDialogResult::No | MessageDialogResult::Ok => Some(false),
+        MessageDialogResult::Custom(label) if label == KEEP_LABEL => Some(true),
+        MessageDialogResult::Custom(label) if label == STOP_LABEL => Some(false),
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+struct QuitState {
+    /// Number of the newest quit request.
+    requested: u64,
+    /// Newest request the page took on (`app_quit_claim`).
+    claimed: u64,
+    /// Newest request Rust took on because the page did not.
+    taken_over: u64,
+    /// The native question is on screen.
+    asking: bool,
+}
+
+#[derive(Default)]
+struct QuitGuard(Mutex<QuitState>);
+
+impl QuitGuard {
+    fn lock(&self) -> std::sync::MutexGuard<'_, QuitState> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// The page owns the question, because only it knows about unsaved editors: it gets
+/// `tether://quit-requested`, claims the request with `app_quit_claim`, and then exits
+/// or asks. A page that does not claim within the timeout (hung, busy, or started
+/// without its quit handler) gets the native question instead, so there is always a
+/// way to quit and a quit never skips the question.
+fn request_quit(app: &AppHandle) {
+    let request = {
+        let guard = app.state::<QuitGuard>();
+        let mut st = guard.lock();
+        if st.asking {
+            return;
+        }
+        st.requested += 1;
+        st.requested
+    };
+    if app.get_webview_window(MAIN_WINDOW).is_none() {
+        return quit_without_page(app, request);
+    }
+    let _ = app.emit(EVENT_QUIT_REQUESTED, ());
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(PAGE_ANSWER_TIMEOUT);
+        quit_without_page(&app, request);
+    });
+}
+
+/// The page asks whether it may handle the newest quit request. False when the native
+/// question already handles it, so the person is asked once.
+#[tauri::command]
+fn app_quit_claim(app: AppHandle) -> bool {
+    let guard = app.state::<QuitGuard>();
+    let mut st = guard.lock();
+    if st.asking || st.taken_over >= st.requested {
+        return false;
+    }
+    st.claimed = st.requested;
+    true
+}
+
+fn quit_without_page(app: &AppHandle, request: u64) {
+    {
+        let guard = app.state::<QuitGuard>();
+        let mut st = guard.lock();
+        if st.claimed >= request || st.taken_over >= request || st.asking {
+            return;
+        }
+        st.taken_over = request;
+        st.asking = true;
+    }
+    let running = app.state::<pty::PtyManager>().live_count() as usize;
+    eprintln!("quit: the page did not answer; {running} terminal session(s) running");
+    let window = app.get_webview_window(MAIN_WINDOW);
+    // Without a page there are no editors, so nothing unsaved can be lost.
+    if window.is_none() && running == 0 {
+        return app.exit(0);
+    }
+    let mut dialog = app
+        .dialog()
+        .message(quit_question(running))
+        .title("Quit Tether?")
+        .kind(MessageDialogKind::Warning)
+        .buttons(if running > 0 {
+            MessageDialogButtons::YesNoCancelCustom(KEEP_LABEL.into(), STOP_LABEL.into(), "Cancel".into())
+        } else {
+            MessageDialogButtons::OkCancelCustom(STOP_LABEL.into(), "Cancel".into())
+        });
+    if let Some(window) = window {
+        dialog = dialog.parent(&window);
+    }
+    // Non-blocking on purpose: a blocking dialog on the main thread deadlocks.
+    let app = app.clone();
+    dialog.show_with_result(move |answer| {
+        app.state::<QuitGuard>().lock().asking = false;
+        match quit_answer(&answer) {
+            Some(false) => app.exit(0),
+            Some(true) => drop(std::thread::spawn(move || {
+                if let Err(e) = quit_and_keep(&app) {
+                    eprintln!("quit: the sessions could not be kept running: {e}");
+                }
+            })),
+            None => {}
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Navigation guard
+// ---------------------------------------------------------------------------
+
+/// The only places a frame of the window may load. wry asks for every frame, not only
+/// the top one, so this also covers the preview frames (`about:srcdoc`, `asset:`).
+fn navigation_allowed(url: &Url, dev_url: Option<&Url>) -> bool {
+    match url.scheme() {
+        "tauri" => url.host_str() == Some("localhost"),
+        "asset" => true,
+        "about" => matches!(url.path(), "blank" | "srcdoc"),
+        "http" | "https" => {
+            // Windows serves the app and the asset protocol from these two hosts.
+            let app_host = cfg!(windows) && matches!(url.host_str(), Some("tauri.localhost" | "asset.localhost"));
+            app_host || dev_url.is_some_and(|dev| dev.origin() == url.origin())
+        }
+        _ => false,
+    }
+}
+
+/// Refused, never opened: wry asks for every frame load and says nothing about a click,
+/// so a refused load is as often an embed or a script as a link. Links the person
+/// clicks in a preview reach the browser through the page (`tetherOpen` messages).
+fn navigation_guard() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("tether-navigation-guard")
+        .on_navigation(move |webview, url| {
+            let app = webview.app_handle();
+            // The Remote tab's claude.ai views have their own allow-list.
+            if remote_view::is_remote_label(webview.label()) {
+                return remote_view::on_navigation(app, webview.label(), url);
+            }
+            let dev_url = if tauri::is_dev() { app.config().build.dev_url.as_ref() } else { None };
+            if navigation_allowed(url, dev_url) {
+                return true;
+            }
+            eprintln!("navigation guard: refused a navigation to a {}: URL", url.scheme());
+            false
+        })
+        .build()
+}
+
+// ---------------------------------------------------------------------------
+// Smoke deadline
+// ---------------------------------------------------------------------------
+
+fn env_ms(name: &str) -> Option<u64> {
+    std::env::var(name).ok()?.trim().parse().ok()
+}
+
+/// A smoke run ends through `app_exit` at the end of the page's checks. When the page
+/// never gets that far (broken bundle, an invoke that never resolves) the run must
+/// still end, with a line that says why.
+fn start_smoke_deadline() {
+    if !smoke_mode() {
+        return;
+    }
+    // The waits in smoke.ts add up to about 130 s; the hold comes on top of them.
+    let ms = env_ms("TETHER_SMOKE_TIMEOUT_MS").unwrap_or(180_000).saturating_add(env_ms("TETHER_HOLD_MS").unwrap_or(0));
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(ms));
+        eprintln!("smoke: TIMEOUT after {ms} ms");
+        if let Some(app) = APP.get() {
+            let _ = app.state::<pty::PtyManager>().kill_all();
+        }
+        std::process::exit(2);
+    });
+}
+
+/// A smoke run opens panels and tabs. The page keeps its view (theme, layout, open
+/// groups) in the web view's storage, which is the owner's: the run gets a store of
+/// its own that is gone when it ends. Installed before any script of the page runs.
+const SMOKE_STORE_SCRIPT: &str = r#"(function () {
+  var data = new Map();
+  var p = Storage.prototype;
+  p.getItem = function (k) { k = String(k); return data.has(k) ? data.get(k) : null; };
+  p.setItem = function (k, v) { data.set(String(k), String(v)); };
+  p.removeItem = function (k) { data.delete(String(k)); };
+  p.clear = function () { data.clear(); };
+  p.key = function (i) { var keys = Array.from(data.keys()); return i < keys.length ? keys[i] : null; };
+  window.__TETHER_SMOKE_STORE__ = true;
+})();"#;
+
+fn smoke_mode() -> bool {
+    std::env::var_os("TETHER_SMOKE").is_some_and(|v| !v.is_empty())
+}
+
+fn smoke_store() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    let mut plugin = tauri::plugin::Builder::new("tether-smoke-store");
+    if smoke_mode() {
+        plugin = plugin.js_init_script(SMOKE_STORE_SCRIPT.to_string());
+    }
+    plugin.build()
+}
+
+/// Work that would otherwise delay the first tab or the first remote file: the login
+/// shell's environment (one to two seconds of start-up files) and the cache clean-up.
+fn warm_up() {
+    std::thread::spawn(|| {
+        let t0 = Instant::now();
+        if util::login_env_captured() {
+            let path = util::base_env().into_iter().find(|(k, _)| k == "PATH").map(|(_, v)| v).unwrap_or_default();
+            eprintln!(
+                "environment: the login shell's, read in {} ms (PATH has {} folders)",
+                t0.elapsed().as_millis(),
+                path.split(':').filter(|p| !p.is_empty()).count()
+            );
+        }
+        fsops::prune_file_cache();
+    });
+}
+
+/// A second start on Windows shows the window that is there. A Mac does this by itself.
+#[cfg(windows)]
+fn only_one() -> Option<std::fs::File> {
+    let dir = machines::config_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("window.lock")).ok()?;
+    // After an update the old one may still be on its way out.
+    for _ in 0..20 {
+        if file.try_lock().is_ok() {
+            let _ = std::fs::write(dir.join("window.pid"), std::process::id().to_string());
+            return Some(file);
+        }
+        let there = std::fs::read_to_string(dir.join("window.pid")).ok().and_then(|p| p.trim().parse().ok());
+        if there.is_some_and(crate::os::show_window_of) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    eprintln!("Tether is open already.");
+    std::process::exit(0);
+}
+
+pub fn run() {
+    #[cfg(windows)]
+    let _only = (!smoke_mode()).then(only_one);
+    start_smoke_deadline();
+    if !smoke_mode() {
+        update::note_started("running");
+    }
+    let ptys = pty::PtyManager::default();
+    // Before the page exists, so that its first question finds them. A smoke run leaves the
+    // person's own sessions alone.
+    if !smoke_mode() || std::env::var("TETHER_SMOKE").is_ok_and(|m| m == "kept") {
+        let n = keeper::claim(&ptys);
+        if n > 0 {
+            eprintln!("keeper: {n} terminals are back");
+        }
+    }
+    // Nobody is contacted until the first pairing. Before the page, whose first question
+    // includes the terminals that run on paired machines.
+    if !smoke_mode() && !peer::machines().is_empty() {
+        if let Err(e) = peer::go_online(&ptys) {
+            eprintln!("paired machines: {e}");
+        }
+    }
+    let quiet = std::env::args().any(|a| a == update::QUIET);
+    let mut context = tauri::generate_context!();
+    if let Some(w) = context.config_mut().app.windows.first_mut() {
+        if let Some(f) = (!smoke_mode()).then(saved_frame).flatten() {
+            (w.x, w.y, w.width, w.height) = (Some(f.x), Some(f.y), f.width, f.height);
+        }
+        w.focus = !quiet;
+    }
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.activate_ignoring_other_apps(!quiet);
+    let app = builder
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(navigation_guard())
+        .plugin(smoke_store())
+        .manage(ptys)
+        .manage(ask::Asks::default())
+        .manage(notch::Notch::default())
+        .manage(QuitGuard::default())
+        .manage(peer::commands::Pending::default())
+        .manage(peer::commands::Shown::default())
+        .menu(build_menu)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            MENU_CLOSE_TAB => {
+                let _ = app.emit(EVENT_CLOSE_TAB, ());
+            }
+            MENU_UPDATE => drop(app.emit(EVENT_UPDATE_CHECK, ())),
+            MENU_QUIT => request_quit(app),
+            _ => {}
+        })
+        .on_window_event(|window, event| {
+            if window.label() != MAIN_WINDOW {
+                return;
+            }
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    request_quit(window.app_handle());
+                }
+                WindowEvent::Focused(front) => notch::tether_in_front(window.app_handle(), *front),
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) => note_frame(window),
+                _ => {}
+            }
+        })
+        // A reload or a restarted web content process starts with no tabs. The programs run
+        // on, and the new page attaches to them. The hook fires for the top frame only.
+        .on_page_load(|webview, payload| {
+            if webview.label() == MAIN_WINDOW && payload.event() == PageLoadEvent::Started {
+                webview.state::<pty::PtyManager>().detach_all();
+            }
+        })
+        .setup(|app| {
+            let _ = APP.set(app.handle().clone());
+            let handle = app.handle().clone();
+            app.state::<pty::PtyManager>().on_waiting(move |n| {
+                if let Some(w) = handle.get_window(MAIN_WINDOW) {
+                    let _ = w.set_badge_count((n > 0).then_some(n as i64));
+                }
+                notch::refresh(&handle);
+            });
+            if let Some(w) = app.get_window(MAIN_WINDOW).filter(|w| !within_reach(w)) {
+                let _ = w.center();
+            }
+            if !smoke_mode() {
+                show_questions(app.handle());
+            }
+            warm_up();
+            keep_looking(app.handle().clone());
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            frontend_log,
+            app_env,
+            app_exit,
+            app_quit_claim,
+            app_quit_keep,
+            machines::list_machines,
+            machines::add_machine,
+            machines::remove_machine,
+            machines::ssh_config_hosts,
+            profiles::list_profiles,
+            profiles::add_profile,
+            profiles::remove_profile,
+            sessions::list_sessions,
+            sessions::session_scan_notes,
+            pty::pty_open,
+            pty::pty_list,
+            pty::pty_attach,
+            pty::pty_running,
+            pty::pty_kill_on,
+            pty::pty_adopt,
+            pty::pty_let_go,
+            peer::commands::peer_find,
+            peer::commands::peer_answer,
+            peer::commands::peer_new_code,
+            peer::commands::peer_wait,
+            peer::commands::peer_withdraw,
+            peer::commands::peer_list,
+            profiles::note_sign_in,
+            peer::commands::peer_remove,
+            peer::commands::machine_about,
+            pty::pty_note,
+            pty::pty_write,
+            pty::pty_resize,
+            pty::pty_kill,
+            pty::pty_ack,
+            pty::pty_pid,
+            pty::pty_seen,
+            pty::clipboard_write,
+            fsops::fs_home,
+            fsops::fs_list,
+            fsops::fs_read_text,
+            fsops::fs_write_text,
+            fsops::fs_local_path,
+            fsops::fs_stat,
+            fsops::fs_download,
+            pdf::export_pdf,
+            switch::session_switch_account,
+            remote::bridge_map,
+            remote::set_remote_control,
+            remote_view::remote_view_show,
+            remote_view::remote_view_place,
+            remote_view::remote_view_hide,
+            remote_view::remote_view_close,
+            remote_view::remote_view_url,
+            remote_view::remote_view_navigate,
+            remote_view::local_port_open,
+            idea::idea_place,
+            memory::memory_look,
+            update_state,
+            update_check,
+            update_restart,
+            update_shown,
+            notch::notch_state,
+            notch::notch_answer,
+            notch::notch_height,
+            notch::notch_later,
+            notch::notch_open,
+        ])
+        .build(context)
+        .expect("error while running Tether");
+
+    app.run(|app, event| {
+        // Every way out that Tauri sees ends here. Stop the children directly instead of
+        // leaving it to the hangup that follows when the PTY masters close.
+        if let RunEvent::Exit = event {
+            let _ = app.state::<pty::PtyManager>().kill_all();
+            save_frame();
+            // The person quit with a new version ready: the next start is that one.
+            if let (Some(new), false) = (update::ready(), SWAPPING.load(Ordering::SeqCst)) {
+                if let Err(e) = update::swap_after_exit(&new, update::Open::No) {
+                    eprintln!("the new version is not in place yet: {e}");
+                }
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn url(s: &str) -> Url {
+        Url::parse(s).unwrap()
+    }
+
+    /// Names between `open` and the next `close` in `text`, as written in a comma-separated list.
+    fn listed(text: &str, open: &str, close: &str) -> Vec<String> {
+        let start = text.find(open).unwrap_or_else(|| panic!("{open} not found")) + open.len();
+        let end = start + text[start..].find(close).unwrap();
+        text[start..end]
+            .split(',')
+            .map(|item| item.trim().trim_matches('"').rsplit("::").next().unwrap().to_string())
+            .filter(|name| !name.is_empty())
+            .collect()
+    }
+
+    /// A command missing from the build script or from the capability is refused at run
+    /// time, and only when something calls it; this catches it at test time.
+    #[test]
+    fn every_command_is_declared_and_granted() {
+        let mut handler = listed(include_str!("app.rs"), concat!("generate_", "handler!["), "]");
+        let mut declared = listed(include_str!("../build.rs"), "const COMMANDS: &[&str] = &[", "]");
+        let capability: serde_json::Value = serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+        let mut granted: Vec<String> = capability["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p.as_str()?.strip_prefix("allow-"))
+            .map(|name| name.replace('-', "_"))
+            .collect();
+        handler.sort();
+        declared.sort();
+        granted.sort();
+        assert!(handler.len() > 20, "the handler list was not found: {handler:?}");
+        assert_eq!(handler, declared, "generate_handler! (left) and build.rs (right) differ");
+        assert_eq!(handler, granted, "generate_handler! (left) and capabilities/default.json (right) differ");
+    }
+
+    #[test]
+    fn a_quit_answer_is_read_by_role_and_by_label() {
+        use MessageDialogResult::*;
+        assert_eq!([Yes, Custom(KEEP_LABEL.into())].map(|a| quit_answer(&a)), [Some(true); 2]);
+        assert_eq!([No, Ok, Custom(STOP_LABEL.into())].map(|a| quit_answer(&a)), [Some(false); 3]);
+        assert_eq!([Cancel, Custom("Cancel".into())].map(|a| quit_answer(&a)), [None; 2]);
+    }
+
+    #[test]
+    fn quit_question_names_what_is_lost() {
+        assert!(quit_question(0).starts_with("Unsaved edits, if any, will be lost."));
+        assert!(quit_question(1).starts_with("1 terminal session is running."));
+        assert!(quit_question(3).starts_with("3 terminal sessions are running."));
+    }
+
+    #[test]
+    fn navigation_stays_inside_the_app() {
+        let dev = url("http://localhost:1420");
+        let table = [
+            ("tauri://localhost", true),
+            ("tauri://localhost/index.html", true),
+            ("tauri://localhost/assets/index-abc.js#x", true),
+            ("asset://localhost/Users/me/work/plot.png", true),
+            ("asset://localhost/Users/me/work/report.pdf?v=12", true),
+            ("about:blank", true),
+            ("about:srcdoc", true),
+            ("tauri://evil.example/", false),
+            ("about:newtab", false),
+            ("https://attacker.example/", false),
+            ("http://attacker.example/?q=1", false),
+            ("http://localhost:1420/", false),
+            ("file:///etc/passwd", false),
+            ("data:text/html,<script>alert(1)</script>", false),
+            ("blob:tauri://localhost/5e0f", false),
+            ("javascript:alert(1)", false),
+            ("mailto:someone@example.com", false),
+            ("ftp://example.com/x", false),
+        ];
+        for (input, expected) in table {
+            assert_eq!(navigation_allowed(&url(input), None), expected, "{input}");
+        }
+        // The dev server is allowed only when the build uses it, and only that origin.
+        assert!(navigation_allowed(&url("http://localhost:1420/src/main.ts"), Some(&dev)));
+        assert!(!navigation_allowed(&url("http://localhost:1421/"), Some(&dev)));
+        assert!(!navigation_allowed(&url("https://localhost:1420/"), Some(&dev)));
+        assert!(!navigation_allowed(&url("https://attacker.example/"), Some(&dev)));
+    }
+}

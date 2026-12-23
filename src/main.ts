@@ -1,0 +1,1063 @@
+import "./styles/tokens.css";
+import "./styles/base.css";
+import { listen } from "@tauri-apps/api/event";
+import { ask, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { api } from "./api";
+import type { PtySpec, SessionInfo } from "./api";
+import { createBus } from "./ctx";
+import type {
+  AppCtx,
+  AppEvents,
+  ChooseOpts,
+  ConfirmOpts,
+  DialogScript,
+  NewSessionOpts,
+  PickPathKind,
+  PickPathOpts,
+  Workspace,
+} from "./ctx";
+import { h, basename, shortPath, slashes } from "./dom";
+import { closeOrder, elsewhereText, isBackground, isSubcommand, openPlan, quitQuestion, tabSubtitle } from "./launch";
+import type { Pane } from "./launch";
+import { buildLayout } from "./layout/layout";
+import { mountSessionsPanel } from "./sessions/index";
+import { isModalOpen, openModal } from "./sessions/modal";
+import { mountMemory } from "./memory";
+import { mountUpdates, takeReopen } from "./update";
+import { claudeCodeUrl } from "./remote/pure";
+import { sessionKey } from "./sessions/pure";
+import { mountFileTree } from "./files/index";
+import { mountClaudeTabs, mountShellTabs } from "./terminal/index";
+import { mountApps } from "./apps/index";
+import type { KeptTab } from "./terminal/tabs";
+import { readNote, writeNote } from "./terminal/util";
+import { noteFrom, terminalOf } from "./devices/pure";
+import { machineName } from "./names";
+import { runSmoke, type SmokeHandles } from "./smoke";
+import { appKeys } from "./platform";
+
+type Theme = "dark" | "light";
+const THEME_KEY = "tether.theme";
+
+// The viewer stack (editor, Markdown, highlighter) is half of the bundle and unused until a file is opened.
+type EditorArea = ReturnType<typeof import("./viewer/index").mountEditorArea>;
+
+/** The Claude tab in front, for the next page that shows the same terminals. */
+const ACTIVE_TAB_KEY = "tether.tab.active";
+
+/** What main.ts knows about a Claude tab it opened. */
+interface TabRec {
+  machine: string;
+  cwd: string;
+  /** The listed session the tab runs; null for a new session, a copy or a login tab. */
+  session: SessionInfo | null;
+  /** The file tree does not follow this tab (the login tab runs in the home folder). */
+  keepWorkspace: boolean;
+}
+
+/** Cmd+W reaches the page as a key event and as a menu event; both within this time are one request. */
+const CLOSE_REQUEST_GAP_MS = 200;
+
+function errText(e: unknown): string {
+  if (e instanceof Error) return e.message + (e.stack ? "\n" + e.stack : "");
+  if (typeof e === "string") return e;
+  try {
+    return JSON.stringify(e);
+  } catch {
+    return String(e);
+  }
+}
+
+const errLine = (e: unknown): string => errText(e).split("\n")[0];
+
+function log(level: "info" | "warn" | "error", message: string): Promise<void> {
+  return api.log(level, message).catch(() => {});
+}
+
+function initialTheme(): Theme {
+  try {
+    const t = localStorage.getItem(THEME_KEY);
+    if (t === "dark" || t === "light") return t;
+  } catch {
+    /* ignore */
+  }
+  try {
+    return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  } catch {
+    return "dark";
+  }
+}
+
+function start(): void {
+  window.addEventListener("error", (e) => {
+    const stack = e.error && (e.error as Error).stack ? "\n" + (e.error as Error).stack : "";
+    void log("error", (e.message || "window error") + stack);
+  });
+  window.addEventListener("unhandledrejection", (e) => {
+    void log("error", "unhandled rejection: " + errText(e.reason));
+  });
+
+  let theme: Theme = initialTheme();
+  document.documentElement.dataset.theme = theme;
+
+  const app = document.getElementById("app") ?? document.body.appendChild(h("div", { id: "app" }));
+  const layout = buildLayout(app);
+  const bus = createBus();
+
+  let workspace: Workspace | null = null;
+  const homes = new Map<string, string | null>();
+
+  const toastStack = h("div", { class: "toast-stack" });
+  document.body.appendChild(toastStack);
+
+  const updateWorkspaceLabel = () => {
+    if (!workspace) {
+      layout.setWorkspaceLabel(null, "");
+      return;
+    }
+    const ws = workspace;
+    layout.setWorkspaceLabel(ws.machine, shortPath(ws.root, homes.get(ws.machine) ?? null));
+    if (!homes.has(ws.machine)) {
+      homes.set(ws.machine, null);
+      api.fsHome(ws.machine).then(
+        (home) => {
+          homes.set(ws.machine, home);
+          if (workspace && workspace.machine === ws.machine) {
+            layout.setWorkspaceLabel(workspace.machine, shortPath(workspace.root, home));
+          }
+        },
+        () => {
+          homes.delete(ws.machine);
+        },
+      );
+    }
+  };
+
+  // Module handles; any of them stays null when its mount failed.
+  let sessions: ReturnType<typeof mountSessionsPanel> | null = null;
+  let fileTree: ReturnType<typeof mountFileTree> | null = null;
+  let editor: EditorArea | null = null;
+  let claudeTabs: ReturnType<typeof mountClaudeTabs> | null = null;
+  let shellTabs: ReturnType<typeof mountShellTabs> | null = null;
+
+  // ---- dialogs -----------------------------------------------------------
+
+  // Set in a smoke run: nobody can click a native dialog there, so the script answers.
+  let dialogScript: DialogScript | null = null;
+
+  const confirm = async (text: string, opts: ConfirmOpts = {}): Promise<boolean> => {
+    if (dialogScript) {
+      const answer = dialogScript.confirm ? await dialogScript.confirm(text, opts) : false;
+      void log("info", "confirm (scripted " + answer + "): " + text.split("\n")[0]);
+      return answer;
+    }
+    try {
+      return await ask(text, {
+        title: opts.title ?? "Tether",
+        kind: opts.kind ?? "warning",
+        okLabel: opts.okLabel ?? "OK",
+        cancelLabel: opts.cancelLabel ?? "Cancel",
+      });
+    } catch (e) {
+      void log("error", "confirm dialog: " + errText(e));
+      // the dialog plugin is gone; the webview's own confirm is the last resort
+      return window.confirm(text);
+    }
+  };
+
+  /** A choice between a few actions, in a small dialog of the page's own. */
+  const choose = async (text: string, opts: ChooseOpts): Promise<string | null> => {
+    if (dialogScript) {
+      const answer = dialogScript.choose ? await dialogScript.choose(text, opts) : null;
+      void log("info", "choose (scripted " + answer + "): " + text.split("\n")[0]);
+      return answer && opts.choices.some((c) => c.id === answer) ? answer : null;
+    }
+    return await new Promise<string | null>((resolve) => {
+      let answer: string | null = null;
+      const modal = openModal({ title: opts.title ?? "Tether", width: 480, onClose: () => resolve(answer) });
+      modal.body.appendChild(h("div", { class: "ses-choose-text" }, text));
+      const cancel = h("button", { class: "ses-btn", type: "button" }, "Cancel");
+      cancel.addEventListener("click", () => modal.close());
+      modal.footer.appendChild(cancel);
+      let first: HTMLButtonElement | null = null;
+      for (const c of opts.choices) {
+        const b = h("button", { class: "ses-btn" + (c.primary ? " ses-primary" : ""), type: "button" }, c.label);
+        b.setAttribute("data-choice", c.id);
+        b.addEventListener("click", () => {
+          answer = c.id;
+          modal.close();
+        });
+        modal.footer.appendChild(b);
+        if (c.primary || !first) first = b;
+      }
+      first?.focus();
+    });
+  };
+
+  const pickPath = async (kind: PickPathKind, opts: PickPathOpts = {}): Promise<string | null> => {
+    if (dialogScript) {
+      const answer = dialogScript.pickPath ? await dialogScript.pickPath(kind, opts) : null;
+      void log("info", "pickPath (scripted): " + kind);
+      return answer;
+    }
+    if (kind === "save") {
+      const to = await saveDialog({ title: opts.title, defaultPath: opts.defaultPath, filters: opts.filters });
+      return to && slashes(to);
+    }
+    const picked = await openDialog({
+      title: opts.title,
+      defaultPath: opts.defaultPath,
+      filters: opts.filters,
+      directory: kind === "folder",
+      multiple: false,
+    });
+    return typeof picked === "string" ? slashes(picked) : null;
+  };
+
+  // ---- Claude tabs -------------------------------------------------------
+
+  const tabRecs = new Map<string, TabRec>();
+  let activeClaudeKey: string | null = null;
+  let tabSeq = 0;
+  const exitCalls = new Map<string, () => void>();
+  /** Bumped by every openSession, so an older one that still waits for a tab to close gives up. */
+  let openSeq = 0;
+
+  const pruneTabRecs = () => {
+    if (!claudeTabs) return;
+    for (const key of [...tabRecs.keys()]) if (!claudeTabs.has(key)) tabRecs.delete(key);
+  };
+
+  /** The file tree, the top bar, the mention path and the list highlight follow the active Claude tab. */
+  const onClaudeActivate = (
+    key: string | null,
+    info: { machine: string; cwd: string; session: SessionInfo | null } | null,
+  ): void => {
+    pruneTabRecs();
+    activeClaudeKey = key;
+    try {
+      if (key !== null) localStorage.setItem(ACTIVE_TAB_KEY, key);
+    } catch {
+      /* the last tab comes to the front then */
+    }
+    if (key === null) {
+      fileTree?.setClaudeTarget(null);
+      ctx.emit("active-session", null);
+      return;
+    }
+    const rec = tabRecs.get(key);
+    const machine = rec ? rec.machine : info?.machine;
+    const cwd = rec ? rec.cwd : info?.cwd;
+    if (machine === undefined || cwd === undefined) return;
+    fileTree?.setClaudeTarget({ machine, cwd });
+    if (!rec?.keepWorkspace && cwd) ctx.setWorkspace({ machine, root: cwd });
+    ctx.emit("active-session", rec ? rec.session : (info?.session ?? null));
+  };
+
+  const openClaudeTab = (
+    spec: Omit<PtySpec, "cols" | "rows">,
+    meta: { key: string; title: string; subtitle?: string },
+    rec: TabRec,
+  ): void => {
+    if (!claudeTabs) {
+      ctx.toast("The Claude panel is not available", "error");
+      return;
+    }
+    // before open(): it activates the tab synchronously, and the activation reads the record
+    tabRecs.set(meta.key, rec);
+    claudeTabs.open(spec, { ...meta, session: rec.session });
+    if (!claudeTabs.has(meta.key)) tabRecs.delete(meta.key);
+    else if (rec.machine !== "local" && rec.session) for (const ms of [10_000, 40_000]) window.setTimeout(() => void learnRemote(meta.key, rec), ms);
+  };
+
+  /**
+   * Over ssh a tab's pid is ssh's own, so the tab cannot be matched to a registry file. But
+   * it resumed a session nobody else ran: the live row of that id there is this tab's, and
+   * carries its claude.ai link.
+   */
+  const learnRemote = async (key: string, rec: TabRec): Promise<void> => {
+    const had = rec.session;
+    if (!had || had.live?.bridgeSessionId || tabRecs.get(key) !== rec || !claudeTabs?.has(key)) return;
+    try {
+      const row = (await api.listSessions(rec.machine)).find((r) => r.sessionId === had.sessionId && r.configDir === had.configDir);
+      if (row?.live?.bridgeSessionId && rec.session === had && tabRecs.get(key) === rec) onClaudeSession(key, row);
+    } catch {
+      /* no link in the header then */
+    }
+  };
+
+  /** Focus a tab that already runs this session. The tab may have been opened as a new session. */
+  const focusSessionTab = (key: string, s: SessionInfo): void => {
+    const rec = tabRecs.get(key);
+    if (rec) rec.session = s;
+    claudeTabs?.renote(key);
+    claudeTabs?.activate(key);
+  };
+
+  /**
+   * The tab of ours that runs this session now. A tab is its process: a session started with
+   * New session, or reached with /clear or /resume inside a tab, has another key, and the tab
+   * opened for a session may since run another one (its record follows what the list shows).
+   */
+  const tabRunning = (s: SessionInfo): string | null => {
+    if (!claudeTabs) return null;
+    const key = sessionKey(s);
+    // The list marks our own children as live. Local only; over ssh the pid is ssh's own.
+    if (s.machine === "local" && s.live) {
+      const k = claudeTabs.tabForPid(s.live.pid);
+      const r = k !== null ? tabRecs.get(k)?.session : null;
+      // not when that tab holds this session under another account: that is the rival below
+      if (k !== null && (!r || r.configDir === s.configDir)) return k;
+    }
+    const keyed = tabRecs.get(key);
+    if (claudeTabs.has(key) && (!keyed?.session || sessionKey(keyed.session) === key)) return key;
+    for (const [k, r] of tabRecs) {
+      if (claudeTabs.has(k) && r.session && sessionKey(r.session) === key) return k;
+    }
+    return null;
+  };
+
+  /** A tab of ours that runs the same session on the same machine under another account. */
+  const rivalTab = (s: SessionInfo): string | null => {
+    if (!claudeTabs) return null;
+    for (const [k, r] of tabRecs) {
+      if (!r.session || !claudeTabs.has(k)) continue;
+      if (r.machine === s.machine && r.session.sessionId === s.sessionId && r.session.configDir !== s.configDir) return k;
+    }
+    return null;
+  };
+
+  /** The list showed a local tab's process running this session: the tab's record, and the highlight, follow it. */
+  const onClaudeSession = (key: string, s: SessionInfo): void => {
+    const rec = tabRecs.get(key);
+    if (!rec || rec.machine !== s.machine) return;
+    const was = rec.session;
+    rec.session = s;
+    // Moved with /cd. Not when the folder is gone: the tab was then opened in another on purpose.
+    const moved = was?.sessionId === s.sessionId && was.cwd !== s.cwd && !!s.cwd && !s.cwdMissing;
+    if (moved) {
+      rec.cwd = s.cwd;
+      rec.keepWorkspace = false;
+    }
+    claudeTabs?.renote(key);
+    if (activeClaudeKey !== key) return;
+    if (moved) {
+      fileTree?.setClaudeTarget({ machine: rec.machine, cwd: rec.cwd });
+      ctx.setWorkspace({ machine: rec.machine, root: rec.cwd });
+    }
+    ctx.emit("active-session", s);
+  };
+
+  const moveSession = async (s: SessionInfo, dir: string): Promise<void> => {
+    if (/[\x00-\x1f\x7f]/.test(dir)) {
+      ctx.toast("The folder's name contains control characters", "error");
+      return;
+    }
+    const why = await typeInto(s, "/cd " + dir);
+    if (why === "outside") ctx.toast("This session runs outside Tether. Type /cd and the folder there.", "error");
+    else if (why === "busy") ctx.toast("Claude is not ready for a move yet. Try again when it waits for you.", "error");
+    else if (why === null) ctx.toast("Press Enter in the session to move it");
+  };
+
+  const handTask = async (s: SessionInfo, text: string): Promise<boolean> => {
+    const why = await typeInto(s, text);
+    if (why === null) {
+      ctx.toast("Read it, then press Enter to give it to this session");
+      return true;
+    }
+    if (why === "failed") return false;
+    // a session that works or asks something would take the letters as answers
+    await api.clipboardWrite(text);
+    ctx.toast(why === "outside" ? "This session runs outside Tether. The task is copied: paste it there." : "This session is busy. The task is copied: paste it when Claude waits for you.");
+    return true;
+  };
+
+  /** Types into the prompt of a session that waits, and sends nothing. Null, or why it did not. */
+  const typeInto = async (s: SessionInfo, text: string): Promise<null | "outside" | "busy" | "failed"> => {
+    const now = async () => (await api.listSessions(s.machine)).find((x) => sessionKey(x) === sessionKey(s)) ?? s;
+    try {
+      let at = await now();
+      if (tabRunning(at) === null) {
+        if (at.live) return "outside";
+        await openSession(at);
+        for (let i = 0; i < 20 && at.live?.status !== "idle"; i++) {
+          await new Promise((r) => window.setTimeout(r, 1000));
+          at = await now();
+        }
+      }
+      const key = tabRunning(at);
+      if (key === null || at.live?.status !== "idle") return "busy";
+      claudeTabs?.activate(key);
+      // not sent: something half-written may stand in the prompt
+      ctx.sendToClaude(text);
+      return null;
+    } catch (e) {
+      ctx.toast("Could not reach the session: " + errLine(e), "error");
+      return "failed";
+    }
+  };
+
+  const openSession = async (s0: SessionInfo): Promise<void> => {
+    const tabs = claudeTabs;
+    if (!tabs) {
+      ctx.toast("The Claude panel is not available", "error");
+      return;
+    }
+    const seq = ++openSeq;
+    let s = s0;
+    const key = sessionKey(s);
+
+    // 1. Already in a tab of ours: focus it and ask nothing. The list marks our own
+    //    children as live too, so this comes before any look at `live`.
+    const mine = tabRunning(s);
+    if (mine !== null) {
+      focusSessionTab(mine, s);
+      return;
+    }
+
+    // 2. Nothing to resume yet (a process that has not written its first record).
+    if (!s.transcriptPath) {
+      ctx.toast("This session has not written anything yet");
+      return;
+    }
+
+    // 3. One writer per conversation: the same session in a tab under another account goes first.
+    const rival = rivalTab(s);
+    if (rival !== null) {
+      const other = tabRecs.get(rival)?.session?.profileName ?? "another account";
+      // Only a live process that is that tab's own goes away with it; any other one stays
+      // a second writer, and step 5 asks about it.
+      const liveIsRival = !!s.live && s.machine === "local" && tabs.tabForPid(s.live.pid) === rival;
+      ctx.toast(
+        "This session is open in a tab under " + other + ". Close that tab to open it under " + s.profileName + ".",
+      );
+      tabs.activate(rival);
+      if (!(await tabs.requestCloseActive()) || seq !== openSeq) return;
+      if (liveIsRival) s = { ...s, live: null };
+    }
+
+    // 4. Never start claude somewhere else without saying so.
+    let cwd = s.cwd;
+    if (s.cwdMissing && s.machine !== "local") {
+      // no folder picker reaches into an ssh machine
+      const home = await ctx.confirm(
+        "The folder of this session no longer exists on " + machineName(s.machine) + ":\n" + s.cwd + "\n\nA session can be resumed from any folder. Open it in the home folder there?",
+        { title: "Folder not found", okLabel: "Open in home folder", cancelLabel: "Cancel", kind: "info" },
+      );
+      if (!home || seq !== openSeq) return;
+      cwd = "~";
+    } else if (s.cwdMissing) {
+      const choose = await ctx.confirm(
+        "The folder of this session no longer exists:\n" +
+          s.cwd +
+          "\n\nA session can be resumed from any folder. Choose another folder to open it in?",
+        { title: "Folder not found", okLabel: "Choose another folder…", cancelLabel: "Cancel", kind: "info" },
+      );
+      if (!choose || seq !== openSeq) return;
+      const dir = await ctx.pickPath("folder", { title: "Folder to resume the session in" });
+      if (!dir || seq !== openSeq) return;
+      cwd = dir;
+    }
+
+    // 5. One host per conversation. Live in a process Tether did not start: nothing is
+    //    started and nothing is resumed beside it. Its claude.ai page shows the same session;
+    //    or it moves here once the other process has ended.
+    let plan = openPlan(s);
+    if (plan.kind === "elsewhere") {
+      // the row may be older than the truth (the process may have ended since): look once more
+      try {
+        const now = (await api.listSessions(s.machine)).find((r) => r.sessionId === s.sessionId && r.configDir === s.configDir);
+        if (now) s = { ...s, live: now.live };
+      } catch {
+        /* the row stands */
+      }
+      if (seq !== openSeq) return;
+      const ours = tabRunning(s); // the process that runs it now may be a tab's own
+      if (ours !== null) {
+        focusSessionTab(ours, s);
+        return;
+      }
+      plan = openPlan(s);
+    }
+    if (plan.kind === "elsewhere") {
+      // it may run under Tether there and only have no tab here, as after a restart
+      const pid = plan.pid;
+      const host = terminalOf(await api.ptyRunning(s.machine).catch(() => []), { sessionId: s.sessionId, pid });
+      if (seq !== openSeq) return;
+      if (host) return ctx.showTerminal(s.machine, host);
+      const bridge = plan.bridgeSessionId;
+      const choices = [
+        ...(bridge ? [{ id: "web", label: "Open on claude.ai", primary: true }] : []),
+        { id: "move", label: "Move it here", primary: !bridge },
+      ];
+      const pick = await ctx.choose(elsewhereText(plan, s.machine), { title: "Session running elsewhere", choices });
+      if (!pick || seq !== openSeq) return;
+      if (pick === "web" && bridge) {
+        ctx.emit("remote-open", { session: s, bridgeSessionId: bridge });
+        return;
+      }
+      const freed = await waitForExit(s, plan.pid, seq);
+      if (!freed || seq !== openSeq) return;
+      s = { ...s, live: null };
+      plan = openPlan(s);
+      if (plan.kind !== "resume") return;
+    }
+    // the answers above took time: the session may have got a tab meanwhile
+    const meanwhile = tabRunning(s);
+    if (meanwhile !== null) {
+      focusSessionTab(meanwhile, s);
+      return;
+    }
+
+    // The same id, always: Remote Control is added by the backend for accounts that have it on.
+    const spec = { machine: s.machine, kind: "claude" as const, cwd, envConfigDir: s.envConfigDir, args: plan.args };
+    const subtitle = tabSubtitle(s.machine, s.profileName, basename(cwd) || cwd);
+    // the session's own key may still name a tab that has since moved on to another session
+    const openKey = tabs.has(key) ? key + "#" + ++tabSeq : key;
+    openClaudeTab(spec, { key: openKey, title: s.title, subtitle }, { machine: s.machine, cwd, session: s, keepWorkspace: false });
+  };
+
+  /**
+   * "Move it here": the person types /exit in the other terminal; Tether only watches the
+   * registry until that process is gone. Nothing is sent to it. Resolves false on cancel.
+   */
+  const waitForExit = (s: SessionInfo, pid: number, seq: number): Promise<boolean> =>
+    new Promise<boolean>((resolve) => {
+      let done = false;
+      let timer = 0;
+      const finish = (ok: boolean) => {
+        if (done) return;
+        done = true;
+        window.clearTimeout(timer);
+        if (modal.isOpen()) modal.close();
+        resolve(ok);
+      };
+      const modal = openModal({ title: "Move the session here", width: 480, onClose: () => finish(false) });
+      modal.body.appendChild(
+        h(
+          "div",
+          { class: "ses-choose-text" },
+          (isBackground(s.live) ? "End this background session where you manage it (pid " : "Type /exit in the terminal that runs this session (pid ") +
+            pid +
+            (s.machine === "local" ? "" : " on " + machineName(s.machine)) +
+            ").\n\nTether waits for it to end, then resumes the same session here with Remote Control on. " +
+            "The session gets a new claude.ai link.",
+        ),
+      );
+      const status = h("div", { class: "ses-hint" }, "Waiting for the other terminal…");
+      modal.body.appendChild(status);
+      const cancel = h("button", { class: "ses-btn", type: "button" }, "Cancel");
+      cancel.addEventListener("click", () => finish(false));
+      modal.footer.appendChild(cancel);
+      const started = Date.now();
+      const poll = async () => {
+        if (done) return;
+        if (seq !== openSeq || Date.now() - started > 30 * 60_000) {
+          finish(false);
+          return;
+        }
+        try {
+          const rows = await api.listSessions(s.machine);
+          // any live host counts, not only that pid: one conversation, one host
+          const still = rows.some((r) => r.sessionId === s.sessionId && r.live);
+          if (!still) {
+            finish(true);
+            return;
+          }
+        } catch (e) {
+          status.textContent = "Could not look at the sessions: " + errLine(e) + ". Trying again…";
+        }
+        if (!done) timer = window.setTimeout(() => void poll(), 1500);
+      };
+      timer = window.setTimeout(() => void poll(), 1000);
+    });
+
+  // ---- editor (loaded on first use) --------------------------------------
+
+  let editorLoading: Promise<EditorArea> | null = null;
+  const loadEditor = (): Promise<EditorArea> => {
+    if (editor) return Promise.resolve(editor);
+    if (!editorLoading) {
+      editorLoading = import("./viewer/index").then(
+        (m) => {
+          const mounted = guard("editor", layout.editorEl, () => m.mountEditorArea(layout.editorEl, ctx));
+          if (!mounted) throw new Error("the editor failed to load");
+          editor = mounted;
+          return mounted;
+        },
+        (e: unknown) => {
+          editorLoading = null; // a later open may try again
+          throw e;
+        },
+      );
+    }
+    return editorLoading;
+  };
+
+  const ctx: AppCtx = {
+    moveSession,
+    handTask,
+    openSession(s: SessionInfo) {
+      openSession(s).catch((e: unknown) => {
+        void log("error", "openSession: " + errText(e));
+        ctx.toast("Could not open the session: " + errLine(e), "error");
+      });
+    },
+    newSession(o: NewSessionOpts) {
+      const folder = basename(o.cwd) || o.cwd;
+      const key = "new:" + Date.now() + ":" + ++tabSeq;
+      if (o.onExit) exitCalls.set(key, o.onExit);
+      openClaudeTab(
+        { machine: o.machine, kind: "claude", cwd: o.cwd, envConfigDir: o.envConfigDir, args: o.args ?? [] },
+        {
+          key,
+          title: o.title ?? "New session",
+          subtitle: tabSubtitle(o.machine, o.profileName, folder),
+        },
+        { machine: o.machine, cwd: o.cwd, session: null, keepWorkspace: !!o.keepWorkspace },
+      );
+      // Show the new session in the list once claude has registered it. Not for a login:
+      // that is noticed when its tab exits; asking now would only cache 'not logged in'.
+      if (!isSubcommand(o.args)) window.setTimeout(() => ctx.emit("sessions-changed", null), 4000);
+      return () => claudeTabs?.closeKey(key);
+    },
+    openFile(machine, path, opts) {
+      const settle = () => {
+        if (!editor || editor.count() === 0) layout.setEditorVisible(false);
+      };
+      layout.setEditorVisible(true);
+      loadEditor()
+        .then((ed) => ed.open(machine, path, opts))
+        .then(settle, (e: unknown) => {
+          ctx.toast("Could not open " + basename(path) + ": " + errLine(e), "error");
+          settle();
+        });
+    },
+    async showTerminal(machine, info) {
+      const note = readNote(info.note);
+      if (!note) return;
+      try {
+        const n = noteFrom(note, machine, info.id);
+        const id = machine === "local" ? info.id : await api.ptyAdopt(machine, info.id, writeNote(n));
+        const kept: KeptTab = { id, spec: n.spec, meta: { key: n.key, title: n.title, subtitle: machine === "local" ? n.subtitle : machineName(machine) } };
+        if (n.pane === "shell") {
+          layout.setShellVisible(true);
+          shellTabs?.show(kept);
+          return;
+        }
+        if (!claudeTabs?.hasPty(id)) {
+          const rec = n.extra as TabRec | null | undefined;
+          tabRecs.set(n.key, rec ?? { machine, cwd: n.spec.cwd, session: null, keepWorkspace: false });
+        }
+            claudeTabs?.show(kept);
+      } catch (e) {
+        ctx.toast("Could not show the terminal: " + errLine(e), "error");
+      }
+    },
+    openShell(machine, cwd, command, key) {
+      if (!shellTabs) {
+        ctx.toast("The shell panel is not available", "error");
+        return;
+      }
+      layout.setShellVisible(true);
+      shellTabs.open(machine, cwd, command, key);
+    },
+    hasShell: (key) => shellTabs?.isRunning(key) ?? false,
+    closeShell: (key) => shellTabs?.closeKey(key),
+    setWorkspace(ws: Workspace) {
+      if (workspace && workspace.machine === ws.machine && workspace.root === ws.root) return;
+      workspace = { machine: ws.machine, root: ws.root };
+      updateWorkspaceLabel();
+      try {
+        fileTree?.setRoot(workspace);
+      } catch (e) {
+        void log("error", "file tree setRoot: " + errText(e));
+      }
+      ctx.emit("workspace", workspace);
+    },
+    getWorkspace: () => workspace,
+    sendToClaude(text: string) {
+      if (!claudeTabs || claudeTabs.count() === 0) {
+        ctx.toast("Open a Claude session first", "error");
+        return;
+      }
+      claudeTabs.sendText(text);
+    },
+    toast(msg, kind = "info") {
+      const el = h("div", { class: "toast" + (kind === "error" ? " toast-error" : "") }, msg);
+      el.addEventListener("click", () => el.remove());
+      toastStack.appendChild(el);
+      setTimeout(() => el.remove(), 4000);
+    },
+    confirm,
+    choose,
+    pickPath,
+    setFileNotice(notice) {
+      try {
+        fileTree?.setNotice(notice);
+      } catch (e) {
+        void log("error", "file notice: " + errText(e));
+      }
+    },
+    scriptDialogs(script: DialogScript) {
+      dialogScript = script;
+    },
+    theme: () => theme,
+    on<K extends keyof AppEvents>(ev: K, cb: (p: AppEvents[K]) => void) {
+      return bus.on(ev, cb);
+    },
+    emit<K extends keyof AppEvents>(ev: K, p: AppEvents[K]) {
+      try {
+        bus.emit(ev, p);
+      } catch (e) {
+        void log("error", "event " + ev + ": " + errText(e));
+      }
+    },
+  };
+
+  const guard = <T>(name: string, el: HTMLElement, fn: () => T): T | null => {
+    try {
+      return fn();
+    } catch (e) {
+      const text = errText(e);
+      void log("error", "mount " + name + " failed: " + text);
+      try {
+        el.appendChild(h("div", { class: "lay-pane-error" }, name + " failed to load\n\n" + text));
+      } catch {
+        /* nothing more to do */
+      }
+      return null;
+    }
+  };
+
+  sessions = guard("sessions", layout.sessionsEl, () => mountSessionsPanel(layout.sessionsEl, ctx));
+  fileTree = guard("files", layout.filesEl, () => mountFileTree(layout.filesEl, ctx));
+  claudeTabs = guard("claude", layout.claudeEl, () =>
+    mountClaudeTabs(layout.claudeEl, ctx, {
+      onActivate: onClaudeActivate,
+      // A claude process ended: `claude auth login` finished, or a session in which /login
+      // or /logout may have been typed. Either way the accounts are asked again, not read
+      // from the cache.
+      onExit: (key) => {
+        ctx.emit("sessions-changed", { accounts: true });
+        const call = exitCalls.get(key);
+        exitCalls.delete(key);
+        call?.();
+      },
+      onSession: onClaudeSession,
+      extra: (key) => tabRecs.get(key) ?? null,
+    }),
+  );
+  shellTabs = guard("shell", layout.shellEl, () => mountShellTabs(layout.shellEl, ctx));
+  guard("apps", layout.appsEl, () => layout.appsEl.appendChild(mountApps(ctx)));
+  guard("memory", layout.appsEl, () => layout.appsEl.appendChild(mountMemory(ctx, () => sessions?.live() ?? [])));
+  const updates = guard("updates", layout.appsEl, () => {
+    const u = mountUpdates(ctx, {
+      dirty: () => editor?.dirtyCount() ?? 0,
+      pages: () => claudeTabs?.pageCount() ?? 0,
+      files: () => editor?.files() ?? { files: [], active: -1 },
+      reattach() {
+        claudeTabs?.reattach();
+        shellTabs?.reattach();
+      },
+    });
+    layout.appsEl.prepend(u.el);
+    return u;
+  });
+  void sessions;
+
+  /** Terminals that already run: the page was reloaded, or the last Tether left them running. */
+  const restoreTabs = async (): Promise<void> => {
+    const kept = { claude: [] as KeptTab[], shell: [] as KeptTab[] };
+    for (const p of await api.ptyList()) {
+      const n = readNote(p.note);
+      if (!n) {
+        // it runs and cannot be shown: say so instead of hiding it
+        void log("error", "terminal " + p.id + " runs, but its description cannot be read");
+        ctx.toast("A terminal from an earlier Tether is running and cannot be shown", "error");
+        continue;
+      }
+      // opened by another device on this machine: listed under Devices, and left on that screen
+      if (!p.id.startsWith("far-") && n.spec.machine !== "local") continue;
+      kept[n.pane].push({ id: p.id, spec: n.spec, meta: { key: n.key, title: n.title, subtitle: n.subtitle } });
+      if (n.pane === "claude") {
+        const rec = n.extra as TabRec | null | undefined;
+        tabRecs.set(n.key, rec ?? { machine: n.spec.machine, cwd: n.spec.cwd, session: null, keepWorkspace: false });
+      }
+    }
+    if (kept.shell.length) {
+      layout.setShellVisible(true);
+      shellTabs?.restore(kept.shell, null);
+    }
+    if (kept.claude.length) claudeTabs?.restore(kept.claude, localStorage.getItem(ACTIVE_TAB_KEY));
+    claudeTabs?.restorePages();
+    const again = takeReopen();
+    for (const f of again.files) ctx.openFile(f.machine, f.path);
+    const front = again.files[again.active];
+    if (front && again.active < again.files.length - 1) ctx.openFile(front.machine, front.path);
+    const n = kept.claude.length + kept.shell.length;
+    if (n) void log("info", "restored " + n + " terminals");
+  };
+  const restored = restoreTabs().catch((e: unknown) => {
+    void log("error", "restore: " + errText(e));
+    ctx.toast("Could not show the terminals that are still running: " + errLine(e), "error");
+  });
+
+  ctx.on("editor-tabs", (n) => layout.setEditorVisible(n > 0));
+
+  // The claude.ai link of the session the active tab hosts, from its Remote Control registration.
+  const rcText = h("span", { class: "rc-bar-link" });
+  const rcCopy = h("button", { class: "ses-btn ses-small", type: "button", title: "Copy the claude.ai link" }, "Copy");
+  const rcOpen = h("button", { class: "ses-btn ses-small", type: "button", title: "Show it in a tab of its own" }, "Open");
+  const rcBar = h("div", { class: "rc-bar", role: "status" }, h("span", { class: "rc-bar-label" }, "Remote Control"), rcText, rcCopy, rcOpen);
+  rcBar.style.display = "none";
+  layout.claudeEl.parentElement?.insertBefore(rcBar, layout.claudeEl);
+  let rcSession: SessionInfo | null = null;
+  const showRcBar = (s: SessionInfo | null): void => {
+    const bridge = s?.live?.bridgeSessionId ?? null;
+    rcSession = bridge ? s : null;
+    const shown = !!bridge;
+    rcBar.style.display = shown ? "" : "none";
+    layout.claudeEl.classList.toggle("lay-under-bar", shown);
+    if (bridge) {
+      const url = claudeCodeUrl(bridge);
+      rcText.textContent = url.replace(/^https:\/\//, "");
+      rcText.title = url;
+      rcBar.setAttribute("data-bridge", bridge);
+    } else {
+      rcBar.removeAttribute("data-bridge");
+    }
+  };
+  rcCopy.addEventListener("click", () => {
+    const bridge = rcSession?.live?.bridgeSessionId;
+    if (!bridge) return;
+    navigator.clipboard.writeText(claudeCodeUrl(bridge)).then(
+      () => ctx.toast("Copied the claude.ai link"),
+      (e: unknown) => ctx.toast("Could not copy: " + errLine(e), "error"),
+    );
+  });
+  rcOpen.addEventListener("click", () => {
+    const bridge = rcSession?.live?.bridgeSessionId;
+    if (rcSession && bridge) ctx.emit("remote-open", { session: rcSession, bridgeSessionId: bridge });
+  });
+  ctx.on("active-session", (s) => showRcBar(s));
+
+  const toggleTheme = () => {
+    theme = theme === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = theme;
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch {
+      /* ignore */
+    }
+    ctx.emit("theme", theme);
+  };
+
+  const toggleShell = () => {
+    if (layout.shellVisible()) {
+      layout.setShellVisible(false);
+      // the hidden terminal must not keep the keyboard
+      if (claudeTabs && claudeTabs.count() > 0) claudeTabs.focus();
+      else (document.activeElement as HTMLElement | null)?.blur();
+      return;
+    }
+    if (!shellTabs) {
+      ctx.toast("The shell panel is not available", "error");
+      return;
+    }
+    layout.setShellVisible(true);
+    if (shellTabs.count() > 0) {
+      shellTabs.focus();
+      return;
+    }
+    if (workspace) {
+      shellTabs.open(workspace.machine, workspace.root);
+      return;
+    }
+    api.fsHome("local").then(
+      (home) => {
+        if (shellTabs && shellTabs.count() === 0) shellTabs.open("local", home);
+      },
+      (e) => ctx.toast("Could not open a shell: " + errLine(e), "error"),
+    );
+  };
+
+  layout.onToggleTheme(toggleTheme);
+  layout.onToggleShell(toggleShell);
+
+  // ---- closing a tab, quitting -------------------------------------------
+
+  const focusedPane = (): Pane | null => {
+    const a = document.activeElement;
+    if (!a || a === document.body) return null;
+    if (layout.editorEl.contains(a)) return "editor";
+    if (layout.shellEl.contains(a)) return "shell";
+    if (layout.claudeEl.contains(a)) return "claude";
+    return null;
+  };
+
+  let lastCloseAt = 0;
+  /** Cmd+W: close the focused tab. Terminal tabs ask while running, editor tabs while unsaved. */
+  const closeFocusedTab = () => {
+    if (isModalOpen()) return;
+    const now = Date.now();
+    if (now - lastCloseAt < CLOSE_REQUEST_GAP_MS) return;
+    lastCloseAt = now;
+    for (const pane of closeOrder(focusedPane())) {
+      if (pane === "claude" && claudeTabs && claudeTabs.count() > 0) {
+        claudeTabs.requestCloseActive();
+        return;
+      }
+      if (pane === "editor" && editor && editor.count() > 0) {
+        void editor.closeActive();
+        return;
+      }
+      if (pane === "shell" && shellTabs && shellTabs.count() > 0 && layout.shellVisible()) {
+        shellTabs.requestCloseActive();
+        return;
+      }
+    }
+  };
+
+  let quitAsking = false;
+  /** Every way out (Cmd+Q, the menu, the red button) ends here: ask once, naming what would be lost. */
+  const requestQuit = async (): Promise<void> => {
+    // Claiming tells the backend the page has the request; a request left unclaimed
+    // (this throws first, or the page is busy) gets the native question instead.
+    if (quitAsking) {
+      await api.appQuitClaim();
+      return;
+    }
+    const question = quitQuestion({
+      claude: claudeTabs ? claudeTabs.runningCount() : 0,
+      shell: shellTabs ? shellTabs.runningCount() : 0,
+      dirty: editor ? editor.dirtyCount() : 0,
+    });
+    quitAsking = true;
+    try {
+      if (!(await api.appQuitClaim())) return;
+      if (question?.running) {
+        const pick = await ctx.choose(question.text, {
+          title: "Quit Tether?",
+          choices: [
+            { id: "stop", label: "Stop and quit" },
+            { id: "keep", label: "Keep running and quit", primary: true },
+          ],
+        });
+        if (!pick) return;
+        if (pick === "keep") {
+          try {
+            await api.appQuitKeep();
+          } catch (e) {
+            claudeTabs?.reattach();
+            shellTabs?.reattach();
+            ctx.toast("Tether did not quit, and nothing was stopped: " + errLine(e), "error");
+          }
+          return;
+        }
+      } else if (question) {
+        if (!(await ctx.confirm("Quit Tether?\n\n" + question.text, { title: "Quit Tether", okLabel: "Quit", cancelLabel: "Cancel", kind: "warning" }))) return;
+      }
+    } finally {
+      quitAsking = false;
+    }
+    await api.appExit(0);
+  };
+
+  const onAppEvent = (name: string, fn: () => void) => {
+    listen(name, () => {
+      try {
+        fn();
+      } catch (e) {
+        void log("error", name + ": " + errText(e));
+      }
+    }).catch((e: unknown) => void log("error", "listen " + name + ": " + errText(e)));
+  };
+  // a click on the mark at the top of the screen
+  listen<string>("tether://show-terminal", (e) => {
+    const n = readNote(e.payload);
+    if (n?.pane === "claude") claudeTabs?.activate(n.key);
+    else if (n) layout.setShellVisible(true);
+  }).catch((e: unknown) => void log("error", "listen show-terminal: " + errText(e)));
+  onAppEvent("tether://close-tab", closeFocusedTab);
+  onAppEvent("tether://update-ready", () => void updates?.look());
+  onAppEvent("tether://update-check", () => void updates?.check());
+  onAppEvent("tether://quit-requested", () => {
+    requestQuit().catch((e: unknown) => void log("error", "quit: " + errText(e)));
+  });
+
+  // ---- window-level guards -----------------------------------------------
+
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      // a dialog has the keyboard
+      if (isModalOpen()) return;
+      const key = e.key.toLowerCase();
+      const take = () => {
+        e.preventDefault();
+        e.stopPropagation();
+      };
+      if (appKeys(e) && key === "b") {
+        take();
+        layout.toggleSidebar();
+      } else if (appKeys(e) && key === "w") {
+        take();
+        if (!e.repeat) closeFocusedTab();
+      } else if (e.ctrlKey && !e.metaKey && !e.altKey && (e.code === "Backquote" || e.key === "`")) {
+        take();
+        toggleShell();
+      } else if (appKeys(e, true) && key === "n") {
+        take();
+        const btn = document.querySelector<HTMLElement>("[data-action=new-session]");
+        if (btn) btn.click();
+      }
+    },
+    true,
+  );
+
+  // A file dropped outside a drop target must never be loaded into the app window in
+  // place of the app: the terminals would keep running unseen.
+  const guardFileDrop = (e: DragEvent) => {
+    if (e.dataTransfer && Array.from(e.dataTransfer.types).includes("Files")) e.preventDefault();
+  };
+  window.addEventListener("dragover", guardFileDrop);
+  window.addEventListener("drop", guardFileDrop);
+
+  // The web view's own menu offers Reload, which would lose unsaved edits. Only editable
+  // text keeps it (copy, paste, look up): not an editor's gutters or panels. xterm moves
+  // its textarea under the pointer on a right-click.
+  window.addEventListener("contextmenu", (e) => {
+    const t = e.target instanceof Element ? e.target : null;
+    if (!t?.closest("input, textarea, [contenteditable=true], .cm-content, .xterm")) e.preventDefault();
+  });
+
+  const editorForSmoke = { count: () => (editor ? editor.count() : 0) };
+  void restored.then(() => finish({ ctx, claude: claudeTabs, shell: shellTabs, editor: editorForSmoke }));
+}
+
+async function finish(handles: SmokeHandles): Promise<void> {
+  await log("info", "ready");
+  await api.updateShown().catch((e: unknown) => log("error", "update: " + errText(e)));
+  let mode: string | null = null;
+  try {
+    mode = await api.appEnv("TETHER_SMOKE");
+  } catch {
+    mode = null;
+  }
+  if (!mode) return;
+  // From here on no native dialog: an unattended run could not answer one. The checks
+  // install their own answers with ctx.scriptDialogs; until then every question is declined.
+  handles.ctx.scriptDialogs({});
+  await runSmoke(mode, handles);
+}
+
+try {
+  start();
+} catch (e) {
+  void log("error", "startup failed: " + errText(e));
+  const pre = document.createElement("pre");
+  pre.style.cssText = "padding:16px;white-space:pre-wrap;user-select:text";
+  pre.textContent = "Tether failed to start\n\n" + errText(e);
+  document.body.appendChild(pre);
+}

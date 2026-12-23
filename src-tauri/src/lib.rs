@@ -1,0 +1,44 @@
+//! Tether backend: session discovery, PTYs, files, PDF export, paired machines.
+//!
+//! Without the `gui` feature there is no window, for servers: the same program, driven from
+//! the command line and by paired machines.
+
+#[cfg(feature = "gui")]
+pub mod app;
+pub mod ask;
+pub mod autostart;
+pub mod cli;
+pub mod fsops;
+#[cfg(feature = "gui")]
+pub mod idea;
+#[cfg(any(windows, test))]
+pub mod hold;
+#[cfg_attr(not(unix), path = "keeper_windows.rs")]
+pub mod keeper;
+pub mod machines;
+#[cfg(feature = "gui")]
+pub mod limits;
+#[cfg(feature = "gui")]
+pub mod memory;
+#[cfg(feature = "gui")]
+pub mod notch;
+#[cfg(feature = "gui")]
+pub mod pdf;
+pub mod os;
+pub mod peer;
+pub mod profiles;
+pub mod pty;
+pub mod remote;
+#[cfg(feature = "gui")]
+pub mod remote_view;
+pub mod replay;
+#[cfg(feature = "gui")]
+pub mod selftest;
+pub mod sessions;
+pub mod ssh;
+pub mod status;
+pub mod switch;
+pub mod tty;
+pub mod types;
+pub mod update;
+pub mod util;

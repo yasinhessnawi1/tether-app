@@ -1,0 +1,103 @@
+import { describe, expect, it } from "vitest";
+import { closeOrder, elsewhereText, isBackground, isSubcommand, openPlan, quitQuestion, tabSubtitle } from "./launch";
+
+const id = "0b0f6c1e-7a52-4d0e-9a51-3f0a8f0e1c11";
+
+describe("openPlan", () => {
+  it("resumes a session nobody runs with the same id, never a fork", () => {
+    const p = openPlan({ sessionId: id, live: null });
+    expect(p).toEqual({ kind: "resume", args: ["--resume", id] });
+    if (p.kind === "resume") expect(p.args).not.toContain("--fork-session");
+  });
+  it("starts nothing for a session that is live in another process", () => {
+    for (const kind of ["interactive", "", "sdk", "bg", "background"]) {
+      const p = openPlan({ sessionId: id, live: { pid: 4242, kind, bridgeSessionId: "session_01X" } });
+      expect(p.kind).toBe("elsewhere");
+      expect(p).not.toHaveProperty("args");
+      if (p.kind === "elsewhere") {
+        expect(p.pid).toBe(4242);
+        expect(p.bridgeSessionId).toBe("session_01X");
+        expect(p.background).toBe(kind === "bg" || kind === "background");
+      }
+    }
+  });
+  it("says so when that terminal has no Remote Control", () => {
+    const p = openPlan({ sessionId: id, live: { pid: 7, kind: "interactive" } });
+    expect(p).toEqual({ kind: "elsewhere", pid: 7, bridgeSessionId: null, background: false });
+  });
+});
+
+describe("elsewhereText", () => {
+  it("offers claude.ai only with a Remote Control id, and always explains moving it", () => {
+    const on = elsewhereText({ pid: 7, bridgeSessionId: "session_01X", background: false }, "local");
+    expect(on).toContain("Open on claude.ai");
+    expect(on).toContain("/exit");
+    expect(on).toContain("new claude.ai link");
+    const off = elsewhereText({ pid: 7, bridgeSessionId: null, background: false }, "vm");
+    expect(off).toContain("Remote Control is off in that terminal");
+    expect(off).toContain("/remote-control");
+    expect(off).toContain("on vm");
+  });
+});
+
+describe("isBackground", () => {
+  it("knows the registry's kind and the old alias", () => {
+    expect(isBackground({ pid: 1, kind: "bg" })).toBe(true);
+    expect(isBackground({ pid: 1, kind: "background" })).toBe(true);
+    expect(isBackground({ pid: 1, kind: "interactive" })).toBe(false);
+    expect(isBackground(null)).toBe(false);
+  });
+});
+
+describe("isSubcommand", () => {
+  const table: [string[] | undefined, boolean][] = [
+    [undefined, false],
+    [[], false],
+    [["--model", "opus"], false],
+    [["--resume", id], false],
+    [["auth", "login"], true],
+    [["attach", "1a2b3c4d"], true],
+  ];
+  for (const [args, want] of table) it(JSON.stringify(args ?? null), () => expect(isSubcommand(args)).toBe(want));
+});
+
+describe("tabSubtitle", () => {
+  it("shows the account, and the folder only when no account is known", () => {
+    expect(tabSubtitle("local", "personal", "project")).toBe("personal");
+    expect(tabSubtitle("local", undefined, "project")).toBe("project");
+    expect(tabSubtitle("vm", "Main", "project")).toBe("vm · Main");
+  });
+});
+
+describe("closeOrder", () => {
+  it("closes only in the focused pane", () => {
+    expect(closeOrder("editor")).toEqual(["editor"]);
+    expect(closeOrder("shell")).toEqual(["shell"]);
+  });
+  it("tries Claude, editor, shell when no pane has the focus", () => {
+    expect(closeOrder(null)).toEqual(["claude", "editor", "shell"]);
+  });
+});
+
+describe("quitQuestion", () => {
+  it("is null when nothing runs and nothing is unsaved", () => {
+    expect(quitQuestion({ claude: 0, shell: 0, dirty: 0 })).toBeNull();
+  });
+  it("names what runs, and says what each answer does", () => {
+    expect(quitQuestion({ claude: 2, shell: 1, dirty: 0 })).toEqual({
+      running: true,
+      text:
+        "2 Claude sessions and 1 shell are running.\n\n" +
+        "Keep running: work goes on in the background, and Tether shows them again when you open it.\n" +
+        "Stop: work under way is interrupted. Claude sessions can be resumed later.",
+    });
+    const one = quitQuestion({ claude: 0, shell: 1, dirty: 0 });
+    expect(one?.text).toContain("1 shell is running.\n");
+    expect(one?.text).toContain("shows it again");
+    expect(one?.text).not.toContain("resumed");
+  });
+  it("names unsaved files", () => {
+    expect(quitQuestion({ claude: 0, shell: 0, dirty: 1 })).toEqual({ running: false, text: "1 file has unsaved changes that will be lost." });
+    expect(quitQuestion({ claude: 1, shell: 0, dirty: 3 })?.text).toMatch(/resumed later\.\n\n3 files have unsaved changes that will be lost\.$/);
+  });
+});
