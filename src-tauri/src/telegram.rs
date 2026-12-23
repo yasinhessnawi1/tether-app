@@ -930,10 +930,12 @@ mod tests {
         bot.update(turn, &tap(5, &button(&shown, 2)));
         assert!(fourth.join().unwrap().unwrap().contains(r#""Fourth?":"a""#));
         for _ in 0..200 {
-            if lock(&bot.0.state).closing.is_empty() {
+            // The sender that runs beside may have it in hand.
+            if fake.last("editMessageText")["text"] == "You said: a" {
                 break;
             }
             bot.round(turn, Duration::from_secs(600));
+            std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(fake.last("editMessageText")["text"], "You said: a");
 
