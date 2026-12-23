@@ -22,11 +22,21 @@ enum At {
 }
 
 /// Finds status reports in a byte stream that is cut at arbitrary places.
-pub struct Scanner(At);
+pub struct Scanner(At, Option<State>);
+
+/// What a program said last about itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum State {
+    /// It takes a prompt.
+    Idle,
+    /// Working, or something this Tether does not know. A dialog may come any moment.
+    Busy,
+    Asks,
+}
 
 impl Default for Scanner {
     fn default() -> Self {
-        Scanner(At::Ground)
+        Scanner(At::Ground, None)
     }
 }
 
@@ -56,7 +66,7 @@ impl Scanner {
                     _ => At::Ground,
                 },
                 At::Osc(buf) if b == 0x07 => {
-                    found = waits(&buf).or(found);
+                    found = self.report(&buf).or(found);
                     At::Ground
                 }
                 At::Osc(buf) if b == 0x1b => At::End(Some(buf)),
@@ -76,7 +86,7 @@ impl Scanner {
                 },
                 At::End(buf) => match b {
                     b'\\' => {
-                        found = buf.and_then(|b| waits(&b)).or(found);
+                        found = buf.and_then(|b| self.report(&b)).or(found);
                         At::Ground
                     }
                     // not a terminator: the ESC cancelled the OSC and starts something new
@@ -90,11 +100,23 @@ impl Scanner {
     }
 }
 
-/// `7501;state=blocked:app=…`. None for a query or anything that names no state.
-fn waits(osc: &[u8]) -> Option<bool> {
-    let text = std::str::from_utf8(osc.strip_prefix(b"7501;")?).ok()?;
-    let state = text.split(':').find_map(|kv| kv.strip_prefix("state="))?;
-    Some(matches!(state, "blocked" | "error"))
+impl Scanner {
+    /// None: it has said nothing yet.
+    pub fn state(&self) -> Option<State> {
+        self.1
+    }
+
+    /// `7501;state=blocked:app=…`. None for a query or anything that names no state.
+    fn report(&mut self, osc: &[u8]) -> Option<bool> {
+        let text = std::str::from_utf8(osc.strip_prefix(b"7501;")?).ok()?;
+        let state = text.split(':').find_map(|kv| kv.strip_prefix("state="))?;
+        self.1 = Some(match state {
+            "idle" => State::Idle,
+            "blocked" => State::Asks,
+            _ => State::Busy,
+        });
+        Some(matches!(state, "blocked" | "error"))
+    }
 }
 
 type OnCount = Box<dyn Fn(usize) + Send + Sync>;

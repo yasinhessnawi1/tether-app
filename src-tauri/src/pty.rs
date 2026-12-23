@@ -17,7 +17,7 @@ use crate::peer::term::{is_far, FarTerms};
 use crate::replay::History;
 use crate::tty::{self, Reader, Stop, Tty, Writer};
 use crate::types::{PtyEvent, PtyInfo, PtySpec};
-use crate::status::{Scanner, Waiting};
+use crate::status::{Scanner, State, Waiting};
 use crate::{machines, os, peer, remote, ssh, util};
 
 /// One read from the PTY master. macOS hands out 1,024 bytes at a time.
@@ -126,7 +126,7 @@ struct Line {
     ended: Option<Ended>,
     waits: bool,
     /// What it said last about itself, seen by the person or not. None: nothing yet.
-    blocked: Option<bool>,
+    state: Option<State>,
 }
 
 /// The program a terminal runs: one started from here, or one taken over from another Tether.
@@ -655,7 +655,7 @@ impl PtyManager {
                                 let mut l = lock(&line);
                                 l.history.push(&buf[..n]);
                                 l.waits = waits.unwrap_or(l.waits);
-                                l.blocked = waits.or(l.blocked);
+                                l.state = scanner.state();
                                 l.out.as_ref().and_then(|(tx, _)| tx.clone())
                             };
                             if let Some(waits) = waits {
@@ -1057,28 +1057,32 @@ impl PtyManager {
         lock(&self.inner.looked_at).clone()
     }
 
-    /// Puts words in front of a program as if they were pasted, and presses Enter where it is
-    /// known to take a prompt. False: Enter is the person's. An error while it asks something:
+    /// Puts words in front of a program as if they were pasted, and presses Enter where nothing
+    /// but a prompt can take it. False: Enter is the person's. An error while it asks something:
     /// the words would answer that.
     pub fn say(&self, id: &str, words: &str) -> Result<bool, String> {
+        // On its own: an Enter that comes with a paste is taken for a part of it.
+        self.say_and(id, words, || std::thread::sleep(Duration::from_millis(150)))
+    }
+
+    fn say_and(&self, id: &str, words: &str, pause: impl FnOnce()) -> Result<bool, String> {
         let words: String = words.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
         let words = words.trim();
         if words.is_empty() {
             return Err("nothing was said".into());
         }
-        let blocked = match lock(&self.inner.entries).get(id) {
-            Some(e) => lock(&e.line).blocked,
+        let state = || lock(&self.inner.entries).get(id).map(|e| lock(&e.line).state);
+        match state() {
             None => return Err("this session has ended".into()),
-        };
-        if blocked == Some(true) {
-            return Err("this session waits for an answer first".into());
+            Some(Some(State::Asks)) => return Err("this session waits for an answer first".into()),
+            Some(_) => {}
         }
         self.write(id, format!("\x1b[200~{words}\x1b[201~").as_bytes())?;
-        if blocked.is_none() {
+        pause();
+        // A session that works may open a dialog any moment, and Enter would say yes to it.
+        if state() != Some(Some(State::Idle)) {
             return Ok(false);
         }
-        // On its own: an Enter that comes with a paste is taken for a part of it.
-        std::thread::sleep(Duration::from_millis(150));
         self.write(id, b"\r")?;
         Ok(true)
     }
@@ -1526,10 +1530,23 @@ mod tests {
         r.pump(Duration::from_secs(5), true, |r| r.text().contains("asks"));
         assert!(r.text().contains("two") && r.text().contains("words"), "{:?}", r.text());
         r.mgr.seen(&r.id);
+        assert_eq!(r.mgr.looked_at().as_deref(), Some(r.id.as_str()));
         assert!(r.mgr.say(&r.id, "yes").is_err(), "it asks something, also when that was seen");
         assert!(r.mgr.say(&r.id, " \n ").is_err() && r.mgr.say("pty-none", "x").is_err());
         assert!(!r.text().contains("bad-"));
-        assert_eq!(r.mgr.looked_at().as_deref(), Some(r.id.as_str()));
+
+        let mut r = Run::start(&format!("stty -echo; {}; echo works; read a; echo \"bad-$a\"", says("working")));
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("works"));
+        assert_eq!(r.mgr.say(&r.id, "go on"), Ok(false), "a dialog may come any moment");
+        let mut r2 = Run::start(&format!("stty -echo; {}; echo idle; sleep 0.3; {}; read a; echo \"bad-$a\"", says("idle"), says("blocked")));
+        r2.pump(Duration::from_secs(5), true, |r| r.text().contains("idle"));
+        let asks = || lock(&lock(&r2.mgr.inner.entries)[&r2.id].line).state == Some(State::Asks);
+        let dialog = || while !asks() { std::thread::sleep(Duration::from_millis(5)) };
+        assert_eq!(r2.mgr.say_and(&r2.id, "go on", dialog), Ok(false), "the dialog came while the words went in");
+        for r in [&mut r, &mut r2] {
+            r.pump(Duration::from_millis(300), true, |r| r.text().contains("bad-"));
+            assert!(!r.text().contains("bad-"), "nobody pressed Enter: {:?}", r.text());
+        }
     }
 
     /// Tests that measure or produce a lot of output take turns: side by side they slow each

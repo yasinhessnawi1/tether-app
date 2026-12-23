@@ -88,9 +88,11 @@ function talking(t: Talk): HTMLElement[] {
   const away = button(t.stage === "heard" ? "Throw away" : "Close", () => void hush(), "nt-quiet");
   if (t.stage !== "heard") return [said(t), h("div", { class: "nt-buttons" }, space, away)];
   if (!state.sessions.length) return [said(t), h("div", { class: "nt-where" }, "No session on this Mac can take it now."), h("div", { class: "nt-buttons" }, space, away)];
-  const to = state.sessions.find((s) => s.id === target) ?? state.sessions[0];
+  // never on to another session by itself: the click was meant for the one that was marked
+  target ||= state.sessions[0].id;
+  const to = state.sessions.find((s) => s.id === target);
   const send = async (): Promise<void> => {
-    if (performance.now() < ready) return;
+    if (!to || performance.now() < ready) return;
     ready = performance.now() + CALM_MS;
     try {
       await invoke("notch_say", { tab: to.id, text: t.text });
@@ -100,7 +102,9 @@ function talking(t: Talk): HTMLElement[] {
     }
   };
   const list = state.sessions.slice(0, 6).map((s) => h("button", { type: "button", class: "nt-option" + (s === to ? " nt-on" : ""), "aria-pressed": String(s === to), onClick: () => { target = s.id; draw(); } }, s.title));
-  return [said(t), h("div", { class: "nt-options" }, list), h("div", { class: "nt-buttons" }, button("Send", () => void send(), "nt-main"), space, away)];
+  const main = button("Send", () => void send(), "nt-main");
+  main.disabled = !to;
+  return [said(t), h("div", { class: "nt-options" }, list), h("div", { class: "nt-buttons" }, main, space, away)];
 }
 
 /** A question with options is answered by voice too: the option is marked, and "Send" sends it. */
@@ -157,7 +161,8 @@ async function refresh(): Promise<void> {
   const s = await invoke<NotchState>("notch_state");
   // a slower, older reply must not undo a newer one
   if (mine !== asked) return;
-  if (s.talk?.stage === "heard" && state.talk?.stage !== "heard") ready = performance.now() + CALM_MS;
+  // new buttons under the pointer: words that came, or the card that was behind them
+  if ((s.talk?.stage === "heard" && state.talk?.stage !== "heard") || (state.talk && !s.talk)) ready = performance.now() + CALM_MS;
   if (s.talk?.stage !== state.talk?.stage) error = "";
   // nothing to decide there: it goes by itself
   if (s.talk && s.talk.stage !== state.talk?.stage && (s.talk.stage === "failed" || s.talk.stage === "permission")) {

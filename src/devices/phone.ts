@@ -29,6 +29,8 @@ export async function openPhoneDialog(ctx: AppCtx): Promise<void> {
       about = await what();
       draw();
     } catch (e) {
+      // back to what holds: a choice that was not saved must not look chosen
+      if (about.bot) draw();
       wrong.textContent = errText(e);
     }
   };

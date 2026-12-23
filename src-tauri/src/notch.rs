@@ -40,6 +40,8 @@ struct Seen {
     grown: bool,
     height: f64,
     talk: Option<Talk>,
+    /// Words that were not sent yet when the keys were held again.
+    before: Option<Talk>,
 }
 
 /// What the person says while they hold Control and Option, and what came of it.
@@ -243,6 +245,11 @@ mod talk {
             let a = app.clone();
             let _ = app.run_on_main_thread(move || match act {
                 Act::Start => {
+                    {
+                        let notch = a.state::<Notch>();
+                        let mut s = lock(&notch.seen);
+                        s.before = s.talk.take().filter(|t| t.stage == "heard");
+                    }
                     talked(&a, Some(Talk { stage: "listening", text: String::new() }));
                     let b = a.clone();
                     speech::start(move |news| heard(&b, news));
@@ -253,7 +260,9 @@ mod talk {
                 }
                 Act::Cancel => {
                     speech::cancel();
-                    talked(&a, None);
+                    // It was a key combination: what was there comes back.
+                    let before = lock(&a.state::<Notch>().seen).before.take();
+                    talked(&a, before);
                 }
             });
         });
@@ -367,6 +376,11 @@ pub async fn notch_later(webview: Webview, app: AppHandle) -> Result<(), String>
         let mut s = lock(&notch.seen);
         (s.later, s.over, s.talk) = (there, false, None);
     }
+    // On the main thread, where the listening is.
+    #[cfg(target_os = "macos")]
+    let _ = app.run_on_main_thread(|| {
+        crate::speech::cancel();
+    });
     refresh(&app);
     Ok(())
 }

@@ -54,9 +54,23 @@ pub struct About {
 
 // ---------------------------------------------------------------- the wire
 
+/// Why something did not go through.
+#[derive(Clone, Debug, PartialEq)]
+pub struct No {
+    why: String,
+    /// Worth another try after this long. None: Telegram has understood it and does not want it.
+    again: Option<Duration>,
+}
+
+impl No {
+    fn later(why: impl Into<String>) -> No {
+        No { why: why.into(), again: Some(AFTER_ERROR) }
+    }
+}
+
 pub trait Wire: Send + Sync {
     /// `result` of the answer, or why not.
-    fn call(&self, token: &str, method: &str, body: &Value, wait: u64) -> Result<Value, String>;
+    fn call(&self, token: &str, method: &str, body: &Value, wait: u64) -> Result<Value, No>;
 }
 
 /// Through curl, like the updates. The token goes in through its input: arguments can be read
@@ -79,34 +93,43 @@ fn quoted(name: &str, value: &str) -> String {
 }
 
 impl Wire for Curl {
-    fn call(&self, token: &str, method: &str, body: &Value, wait: u64) -> Result<Value, String> {
+    fn call(&self, token: &str, method: &str, body: &Value, wait: u64) -> Result<Value, No> {
+        let curl = |e: std::io::Error| No::later(format!("curl: {e}"));
         let mut cmd = Command::new("curl");
         // `-q` first: no settings of the person's own curl.
         cmd.args(["-q", "-sS", "--proto", "=https", "--connect-timeout", "15", "--max-filesize", "4000000", "--max-time", &(wait + 20).to_string(), "-K", "-"]);
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
-        let mut child = cmd.spawn().map_err(|e| format!("curl: {e}"))?;
+        let mut child = cmd.spawn().map_err(curl)?;
         let said = quoted("url", &format!("https://api.telegram.org/bot{token}/{method}")) + &quoted("header", "Content-Type: application/json") + &quoted("data-raw", &body.to_string());
-        child.stdin.take().ok_or("curl takes nothing")?.write_all(said.as_bytes()).map_err(|e| format!("curl: {e}"))?;
-        let out = child.wait_with_output().map_err(|e| format!("curl: {e}"))?;
+        child.stdin.take().ok_or(No::later("curl takes nothing"))?.write_all(said.as_bytes()).map_err(curl)?;
+        let out = child.wait_with_output().map_err(curl)?;
         if !out.status.success() {
-            return Err("Telegram cannot be reached.".into());
+            return Err(No::later("Telegram cannot be reached."));
         }
         result(&out.stdout)
     }
 }
 
-fn result(answer: &[u8]) -> Result<Value, String> {
-    let mut v: Value = serde_json::from_slice(answer).map_err(|_| "Telegram gave an answer that makes no sense.".to_string())?;
+fn result(answer: &[u8]) -> Result<Value, No> {
+    let mut v: Value = serde_json::from_slice(answer).map_err(|_| No::later("Telegram gave an answer that makes no sense."))?;
     if v["ok"] == true {
         return Ok(v["result"].take());
     }
-    Err(match v["error_code"].as_i64() {
+    let code = v["error_code"].as_i64();
+    let again = match code {
+        Some(429) => Some(Duration::from_secs(v["parameters"]["retry_after"].as_u64().unwrap_or(15).clamp(1, 3600))),
+        Some(400 | 403) => None,
+        _ => Some(AFTER_ERROR),
+    };
+    let why = match code {
+        Some(403) => "Telegram does not let the bot write to you. Open the bot there and press Start.".into(),
         Some(401 | 404) => "Telegram does not know this bot. Its token may have been changed.".into(),
         Some(409) => "Another program reads the news of this bot. Give Tether a bot of its own.".into(),
         _ => format!("Telegram says: {}", v["description"].as_str().unwrap_or("no")),
-    })
+    };
+    Err(No { why, again })
 }
 
 /// "123456789:AAE…", as BotFather gives it.
@@ -119,7 +142,7 @@ fn is_token(t: &str) -> bool {
 // ---------------------------------------------------------------- one question as a message
 
 /// A question on the phone, and how far its answer is.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Card {
     ask: Ask,
     message: i64,
@@ -144,6 +167,7 @@ enum Chosen {
     Choose(BTreeMap<String, String>),
 }
 
+/// Each question: its text, whether more than one choice is fine, and the choices with what is said about them.
 fn questions(ask: &Ask) -> Vec<(String, bool, Vec<(String, String)>)> {
     let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
     ask.input["questions"]
@@ -151,7 +175,7 @@ fn questions(ask: &Ask) -> Vec<(String, bool, Vec<(String, String)>)> {
         .map(|all| {
             all.iter()
                 .map(|q| {
-                    let options = q["options"].as_array().map(|o| o.iter().map(|o| (text(&o["label"]), text(&o["description"]))).collect()).unwrap_or_default();
+                    let options = q["options"].as_array().map(|o| o.iter().map(|o| (text(&o["label"]), [text(&o["description"]), text(&o["preview"])].iter().filter(|t| !t.is_empty()).cloned().collect::<Vec<_>>().join("\n"))).collect()).unwrap_or_default();
                     (text(&q["question"]), q["multiSelect"] == true, options)
                 })
                 .collect()
@@ -175,16 +199,37 @@ fn wants(tool: &str) -> String {
     }
 }
 
+/// Shows what cannot be seen, as in "<U+202E>": control characters, text that runs backwards,
+/// and what looks like nothing or like a plain space.
+fn visible(s: &str) -> String {
+    let unseen = |c: char| {
+        (c.is_control() && c != '\n' && c != '\t')
+            || (c.is_whitespace() && !matches!(c, ' ' | '\n' | '\t'))
+            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+    };
+    s.chars().map(|c| if unseen(c) { format!("<U+{:04X}>", c as u32) } else { c.to_string() }).collect()
+}
+
 /// Everything a yes would allow.
 fn details(ask: &Ask) -> String {
     let i = &ask.input;
     let s = |k: &str| i[k].as_str();
-    match (ask.tool.as_str(), s("command"), s("file_path")) {
-        // Anything beside the command matters too, such as running it in the background.
-        ("Bash" | "PowerShell", Some(c), _) if i.as_object().is_some_and(|o| o.keys().all(|k| k == "command" || k == "description")) => c.into(),
-        ("Write", _, Some(p)) => format!("{p}\n\n{}", s("content").unwrap_or_default()),
+    // What is asked for beside it: running outside the sandbox, for one.
+    let more = |shown: &[&str]| -> String {
+        let rest: Vec<String> = i.as_object().into_iter().flatten().filter(|(k, _)| !shown.contains(&k.as_str())).map(|(k, v)| format!("{k}: {v}")).collect();
+        if rest.is_empty() { String::new() } else { format!("\n\n{}", rest.join("\n")) }
+    };
+    visible(&match (ask.tool.as_str(), s("command"), s("file_path"), s("content")) {
+        ("Bash" | "PowerShell", Some(c), _, _) => c.to_string() + &more(&["command", "description"]),
+        ("Write", _, Some(p), Some(c)) => format!("{p}\n\n{c}{}", more(&["file_path", "content"])),
         _ => serde_json::to_string_pretty(i).unwrap_or_default(),
-    }
+    })
+}
+
+/// As much as a message takes, counted as Telegram does.
+fn cut(s: &str) -> String {
+    let mut left = MOST_TEXT;
+    s.chars().take_while(|c| left.checked_sub(c.len_utf16()).map(|l| left = l).is_some()).collect()
 }
 
 fn fits(s: &str) -> bool {
@@ -211,7 +256,8 @@ impl Card {
         if self.ask.tool == "AskUserQuestion" {
             let all = questions(&self.ask);
             let Some((q, multi, options)) = all.get(self.at) else { return (head + there, Vec::new()) };
-            let list: String = options.iter().filter(|(_, d)| !d.is_empty()).map(|(l, d)| format!("\n\n{l}: {d}")).collect();
+            // Every label is in the text too: a phone cuts what is long on a button.
+            let list: String = options.iter().map(|(l, d)| if d.is_empty() { format!("\n\n• {l}") } else { format!("\n\n• {l}: {d}") }).collect();
             let count = if all.len() > 1 { format!(" ({} of {})", self.at + 1, all.len()) } else { String::new() };
             let text = format!("{head}{count}\n\n{q}{}{list}", if *multi { " (more than one is fine)" } else { "" });
             if options.is_empty() || options.iter().any(|(l, _)| l.is_empty()) || !fits(&text) {
@@ -277,6 +323,8 @@ struct Inner {
     run: String,
     state: Mutex<State>,
     news: Condvar,
+    /// Held while the settings change: two changes at once could bring back a token that was forgotten.
+    change: Mutex<()>,
     changed: Mutex<Option<OnChange>>,
 }
 
@@ -287,7 +335,15 @@ struct State {
     turn: u64,
     /// The word that pairs whoever sends it.
     code: String,
+    /// Why no news come, and why the last message did not go out.
     problem: Option<String>,
+    unsent: Option<String>,
+    /// Something was asked or answered since the sender looked.
+    dirty: bool,
+    /// Not to be tried again before.
+    waits: BTreeMap<u64, Instant>,
+    /// Messages that still have to say how it ended: their number, the words, and when to try.
+    closing: Vec<(i64, String, Instant)>,
     /// When each open question was first seen, by its number.
     since: BTreeMap<u64, Instant>,
     cards: BTreeMap<u64, Card>,
@@ -305,7 +361,7 @@ impl Bot {
         let file = dir.join("telegram.json");
         let settings = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Settings>(&b).ok());
         let state = State { settings, code: secret(16), ..State::default() };
-        Bot(Arc::new(Inner { file, asks, wire, run: secret(4), state: Mutex::new(state), news: Condvar::new(), changed: Mutex::new(None) }))
+        Bot(Arc::new(Inner { file, asks, wire, run: secret(4), state: Mutex::new(state), news: Condvar::new(), change: Mutex::new(()), changed: Mutex::new(None) }))
     }
 
     pub fn on_change(&self, f: impl Fn() + Send + Sync + 'static) {
@@ -320,7 +376,7 @@ impl Bot {
             person: set.person.map(|_| set.name.clone()),
             whole: set.whole,
             link: set.person.is_none().then(|| format!("https://t.me/{}?start={}", set.bot, s.code)),
-            problem: s.problem.clone(),
+            problem: s.problem.clone().or_else(|| s.unsent.clone()),
         }
     }
 
@@ -349,14 +405,19 @@ impl Bot {
         if !is_token(token) {
             return Err("This is not the token of a bot. BotFather gives you one like 123456789:AAE…".into());
         }
-        let me = self.0.wire.call(token, "getMe", &json!({}), 0)?;
+        let me = self.0.wire.call(token, "getMe", &json!({}), 0).map_err(|no| no.why)?;
         let bot = me["username"].as_str().filter(|n| n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')).ok_or("Telegram did not say the bot's name.")?;
-        self.keep(Some(Settings { token: token.into(), bot: bot.into(), person: None, name: String::new(), whole }))?;
+        let _one = lock(&self.0.change);
+        self.fresh();
+        let kept = self.keep(Some(Settings { token: token.into(), bot: bot.into(), person: None, name: String::new(), whole }));
+        // Also when it failed: then with the bot before.
         self.start();
+        kept?;
         Ok(self.about())
     }
 
     pub fn show_whole(&self, whole: bool) -> Result<About, String> {
+        let _one = lock(&self.0.change);
         let old = lock(&self.0.state).settings.clone().ok_or("There is no bot.")?;
         self.keep(Some(Settings { whole, ..old }))?;
         Ok(self.about())
@@ -364,6 +425,7 @@ impl Bot {
 
     /// Forgets the bot and its token.
     pub fn forget(&self) -> Result<(), String> {
+        let _one = lock(&self.0.change);
         self.keep(None)?;
         self.fresh();
         Ok(())
@@ -374,14 +436,18 @@ impl Bot {
         let mut s = lock(&self.0.state);
         s.turn += 1;
         s.code = secret(16);
-        s.problem = None;
+        (s.problem, s.unsent) = (None, None);
         s.cards.clear();
+        s.waits.clear();
+        s.closing.clear();
         self.0.news.notify_all();
         s.turn
     }
 
     /// Something was asked or answered on the computer.
     pub fn look(&self) {
+        // Under the lock, or it would be missed while the sender talks to Telegram.
+        lock(&self.0.state).dirty = true;
         self.0.news.notify_all();
     }
 
@@ -406,7 +472,7 @@ impl Bot {
         while let Some(set) = self.settings(turn) {
             let body = json!({ "offset": next, "timeout": POLL, "allowed_updates": ["message", "callback_query"] });
             let got = self.0.wire.call(&set.token, "getUpdates", &body, POLL);
-            let problem = got.as_ref().err().cloned();
+            let problem = got.as_ref().err().map(|no| no.why.clone());
             {
                 let mut s = lock(&self.0.state);
                 if s.turn != turn {
@@ -419,9 +485,12 @@ impl Bot {
                     self.told();
                 }
             }
-            let Ok(got) = got else {
-                std::thread::sleep(AFTER_ERROR);
-                continue;
+            let got = match got {
+                Ok(got) => got,
+                Err(no) => {
+                    std::thread::sleep(no.again.unwrap_or(AFTER_ERROR));
+                    continue;
+                }
             };
             for u in got.as_array().into_iter().flatten() {
                 next = next.max(u["update_id"].as_i64().unwrap_or(0) + 1);
@@ -439,7 +508,12 @@ impl Bot {
             let code = lock(&self.0.state).code.clone();
             if set.person.is_none() && text.strip_prefix("/start ").is_some_and(|c| c.trim() == code) {
                 let name = from["first_name"].as_str().unwrap_or("you").chars().take(60).collect();
-                if self.keep(Some(Settings { person: Some(id), name, ..set.clone() })).is_ok() {
+                let kept = {
+                    let _one = lock(&self.0.change);
+                    // As they are now: the bot may have been changed or forgotten meanwhile.
+                    self.settings(turn).is_some_and(|now| self.keep(Some(Settings { person: Some(id), name, ..now })).is_ok())
+                };
+                if kept {
                     // It has done its work: whoever finds the link later is not let in.
                     lock(&self.0.state).code = secret(16);
                     let _ = self.0.wire.call(&set.token, "sendMessage", &json!({ "chat_id": id, "text": "This is Tether. When Claude needs you and you are not at your computer, you hear it here." }), 0);
@@ -454,46 +528,71 @@ impl Bot {
         if set.person.is_none() || tap["from"]["id"].as_i64() != set.person {
             return;
         }
-        let said = self.tapped(&set, tap["data"].as_str().unwrap_or_default());
+        let said = self.tapped(turn, &set, tap["message"]["message_id"].as_i64().unwrap_or(0), tap["data"].as_str().unwrap_or_default());
         let _ = self.0.wire.call(&set.token, "answerCallbackQuery", &json!({ "callback_query_id": tap_id, "text": said }), 0);
     }
 
     /// What the phone says to it.
-    fn tapped(&self, set: &Settings, data: &str) -> String {
-        const OLD: &str = "This is already answered.";
+    fn tapped(&self, turn: u64, set: &Settings, message: i64, data: &str) -> String {
+        const OLD: &str = "This button does nothing any more. Look at your computer.";
+        const AGAIN: &str = "That did not go through. Tap again.";
         let mut parts = data.splitn(3, ' ');
         let (run, id, what) = (parts.next(), parts.next().and_then(|i| i.parse::<u64>().ok()), parts.next());
         let (Some(id), Some(what), true) = (id, what, run == Some(self.0.run.as_str())) else { return OLD.into() };
-        let (done, message, again) = {
+        let (tapped, before, mut body) = {
             let mut s = lock(&self.0.state);
+            if s.turn != turn {
+                return OLD.into();
+            }
             let Some(card) = s.cards.get_mut(&id) else { return OLD.into() };
-            match card.tap(what, set.whole) {
-                Tapped::Nothing => return OLD.into(),
-                Tapped::Again => (None, card.message, Some(self.body(card, set))),
-                Tapped::Done(c) => (Some(c), card.message, None),
+            let before = card.clone();
+            let tapped = card.tap(what, set.whole);
+            (tapped, before, self.body(card, set))
+        };
+        let answer = match tapped {
+            Tapped::Done(answer) => answer,
+            tapped => {
+                body["message_id"] = json!(message);
+                let shown = self.0.wire.call(&set.token, "editMessageText", &body, 0);
+                if tapped == Tapped::Nothing {
+                    // The phone showed something older; now it shows what holds.
+                    return AGAIN.into();
+                }
+                if shown.is_ok() {
+                    return String::new();
+                }
+                // What is chosen is never more than what the phone shows.
+                if let Some(card) = lock(&self.0.state).cards.get_mut(&id) {
+                    (card.at, card.picked) = (before.at, before.picked);
+                }
+                return AGAIN.into();
             }
         };
-        if let Some(mut body) = again {
-            body["message_id"] = json!(message);
-            let _ = self.0.wire.call(&set.token, "editMessageText", &body, 0);
-            return String::new();
-        }
-        let (answer, words) = match done {
-            Some(Chosen::Allow) => (Answer::Allow, "Allowed once.".to_string()),
-            Some(Chosen::Choose(answers)) => (Answer::Choose { answers: answers.clone() }, format!("You said: {}", answers.into_values().collect::<Vec<_>>().join("; "))),
-            _ => (Answer::Deny, "You said no.".to_string()),
+        let (answer, words) = match answer {
+            Chosen::Allow => (Answer::Allow, "Allowed once.".to_string()),
+            Chosen::Choose(answers) => (Answer::Choose { answers: answers.clone() }, format!("You said: {}", answers.into_values().collect::<Vec<_>>().join("; "))),
+            Chosen::Deny => (Answer::Deny, "You said no.".to_string()),
         };
         // Taken out first: the question goes from the list with the answer, and the sender
         // would say that it was answered elsewhere.
         lock(&self.0.state).cards.remove(&id);
         let words = self.0.asks.answer(id, &answer).err().unwrap_or(words);
-        self.close(set, message, &words);
+        self.close(turn, set, message, &words);
         words.chars().take(190).collect()
     }
 
-    fn close(&self, set: &Settings, message: i64, words: &str) {
-        let words: String = words.chars().take(MOST_TEXT).collect();
-        let _ = self.0.wire.call(&set.token, "editMessageText", &json!({ "chat_id": set.person, "message_id": message, "text": words }), 0);
+    /// The message says how it ended, and its buttons go.
+    fn close(&self, turn: u64, set: &Settings, message: i64, words: &str) {
+        let words = cut(words);
+        let sent = self.0.wire.call(&set.token, "editMessageText", &json!({ "chat_id": set.person, "message_id": message, "text": words }), 0);
+        if let Err(No { again: Some(after), .. }) = sent {
+            let mut s = lock(&self.0.state);
+            if s.turn == turn {
+                s.closing.push((message, words, Instant::now() + after));
+                s.dirty = true;
+                self.0.news.notify_all();
+            }
+        }
     }
 
     fn body(&self, card: &Card, set: &Settings) -> Value {
@@ -504,43 +603,86 @@ impl Bot {
     }
 
     fn send(&self, turn: u64) {
-        while let Some(set) = self.settings(turn) {
-            if set.person.is_some() {
-                self.round(&set, PATIENCE);
-            }
+        while self.settings(turn).is_some() {
+            lock(&self.0.state).dirty = false;
+            self.round(turn, PATIENCE);
             let s = lock(&self.0.state);
             if s.turn != turn {
                 return;
             }
+            if s.dirty && s.closing.is_empty() {
+                continue;
+            }
             // Without a question there is nothing to look at until one comes.
-            let wait = if s.since.is_empty() { Duration::from_secs(600) } else { Duration::from_secs(2) };
+            let wait = if s.since.is_empty() && s.closing.is_empty() { Duration::from_secs(600) } else { Duration::from_secs(2) };
             drop(self.0.news.wait_timeout(s, wait));
         }
     }
 
     /// Sends what has been open for long enough, and closes what was answered elsewhere.
-    fn round(&self, set: &Settings, patience: Duration) {
+    fn round(&self, turn: u64, patience: Duration) {
+        // The settings again before each message: the person may have changed what goes out.
+        let paired = || self.settings(turn).filter(|s| s.person.is_some());
+        if paired().is_none() {
+            return;
+        }
         let open = self.0.asks.list();
         let (due, gone) = {
             let mut s = lock(&self.0.state);
+            if s.turn != turn {
+                return;
+            }
             let now = Instant::now();
-            s.since.retain(|id, _| open.iter().any(|a| a.id == *id));
+            let there = |id: &u64| open.iter().any(|a| a.id == *id);
+            s.since.retain(|id, _| there(id));
+            s.waits.retain(|id, _| there(id));
             for a in &open {
                 s.since.entry(a.id).or_insert(now);
             }
-            let due: Vec<Ask> = open.iter().filter(|a| !s.cards.contains_key(&a.id) && now.duration_since(s.since[&a.id]) >= patience).cloned().collect();
-            let old: Vec<u64> = s.cards.keys().filter(|id| !open.iter().any(|a| a.id == **id)).copied().collect();
-            (due, old.iter().filter_map(|id| s.cards.remove(id)).collect::<Vec<_>>())
+            let due: Vec<Ask> = open.iter().filter(|a| !s.cards.contains_key(&a.id) && now.duration_since(s.since[&a.id]) >= patience && s.waits.get(&a.id).is_none_or(|w| *w <= now)).cloned().collect();
+            let old: Vec<u64> = s.cards.keys().filter(|id| !there(id)).copied().collect();
+            let mut gone: Vec<(i64, String)> = old.iter().filter_map(|id| s.cards.remove(id)).map(|c| (c.message, "Answered on your computer.".into())).collect();
+            let (ready, rest) = std::mem::take(&mut s.closing).into_iter().partition(|c| c.2 <= now);
+            s.closing = rest;
+            gone.extend(ready.into_iter().map(|c| (c.0, c.1)));
+            (due, gone)
         };
-        for card in gone {
-            self.close(set, card.message, "Answered on your computer.");
+        for (message, words) in gone {
+            let Some(set) = paired() else { return };
+            self.close(turn, &set, message, &words);
         }
         for ask in due {
-            let mut card = Card::new(ask);
-            // An error shows with the news; the next round tries again.
-            let Ok(sent) = self.0.wire.call(&set.token, "sendMessage", &self.body(&card, set), 0) else { return };
-            card.message = sent["message_id"].as_i64().unwrap_or(0);
-            lock(&self.0.state).cards.insert(card.ask.id, card);
+            let Some(set) = paired() else { return };
+            let (id, card) = (ask.id, Card::new(ask));
+            let body = self.body(&card, &set);
+            // Before it is sent: a tap can come back faster than the answer to the sending.
+            lock(&self.0.state).cards.insert(id, card);
+            let sent = self.0.wire.call(&set.token, "sendMessage", &body, 0);
+            let mut s = lock(&self.0.state);
+            if s.turn != turn {
+                // This card belongs to a bot that is gone.
+                s.cards.remove(&id);
+                return;
+            }
+            let unsent = sent.as_ref().err().map(|no| no.why.clone());
+            match sent {
+                Ok(sent) => {
+                    if let Some(card) = s.cards.get_mut(&id) {
+                        card.message = sent["message_id"].as_i64().unwrap_or(0);
+                    }
+                }
+                // The next question is tried all the same.
+                Err(no) => {
+                    s.cards.remove(&id);
+                    s.waits.insert(id, Instant::now() + no.again.unwrap_or(Duration::from_secs(600)));
+                }
+            }
+            let new = s.unsent != unsent;
+            s.unsent = unsent;
+            drop(s);
+            if new {
+                self.told();
+            }
         }
     }
 }
@@ -599,7 +741,10 @@ mod tests {
         assert_eq!(means(&c, true), ["y", "n"]);
         assert_eq!(c.show(false), ("Claude waits for an answer on your computer.".into(), vec![]), "nothing of it goes out");
         let c = Card::new(ask("Bash", json!({ "command": "sleep 9", "run_in_background": true })));
-        assert!(c.show(true).0.contains("run_in_background"));
+        assert!(c.show(true).0.contains("run_in_background: true"));
+        let c = Card::new(ask("Bash", json!({ "command": "a\u{202e}b\u{a0}c\n\td" })));
+        assert!(c.show(true).0.ends_with("a<U+202E>b<U+00A0>c\n\td"));
+        assert_eq!((cut("ab"), cut(&"🙂".repeat(4000)).encode_utf16().count()), ("ab".into(), MOST_TEXT));
         let mut c = Card::new(ask("Bash", json!({ "command": "🙂".repeat(1800) })));
         assert_eq!(means(&c, true), ["n"]);
         assert_eq!(c.tap("y", true), Tapped::Nothing, "a button it does not have");
@@ -611,7 +756,7 @@ mod tests {
     #[test]
     fn several_questions_come_one_after_the_other() {
         let mut c = Card::new(ask("AskUserQuestion", json!({ "questions": [q("Which?", false, &["a", "b"]), q("What more?", true, &["x", "y", "z"])] })));
-        assert!(c.show(true).0.contains("Which?") && c.show(true).0.contains("1 of 2"));
+        assert!(["Which?", "1 of 2", "• a", "• b"].iter().all(|t| c.show(true).0.contains(t)));
         assert_eq!(c.tap("o0.1", true), Tapped::Again);
         assert_eq!(c.tap("o0.0", true), Tapped::Nothing, "that question is over");
         assert_eq!(c.tap("s1", true), Tapped::Nothing, "nothing is chosen yet");
@@ -629,7 +774,9 @@ mod tests {
         for bad in ["", "123456789", "123456789:short", "123456789:AAEabcdefghijklmnopqrstu/../getMe", "x23456789:AAEabcdefghijklmnopqrstuvwxyz"] {
             assert!(!is_token(bad), "{bad}");
         }
-        assert!(result(br#"{"ok":false,"error_code":401,"description":"Unauthorized"}"#).unwrap_err().contains("does not know"));
+        assert!(result(br#"{"ok":false,"error_code":401,"description":"Unauthorized"}"#).unwrap_err().why.contains("does not know"));
+        assert_eq!(result(br#"{"ok":false,"error_code":429,"description":"x","parameters":{"retry_after":40}}"#).unwrap_err().again, Some(Duration::from_secs(40)));
+        assert_eq!(result(br#"{"ok":false,"error_code":400,"description":"x"}"#).unwrap_err().again, None);
         assert_eq!(result(br#"{"ok":true,"result":[1]}"#).unwrap(), json!([1]));
         assert!(result(b"<html>").is_err());
     }
@@ -639,16 +786,21 @@ mod tests {
     #[ignore = "needs the network"]
     fn telegram_answers_through_curl() {
         let said = Curl.call(TOKEN, "getMe", &json!({ "text": "a \"b\" \\ \n c" }), 0);
-        assert!(said.as_ref().is_err_and(|e| e.contains("does not know this bot")), "{said:?}");
+        assert!(said.as_ref().is_err_and(|e| e.why.contains("does not know this bot")), "{said:?}");
     }
 
     /// Telegram as far as the bot sees it: what was called, and the news it gets.
     #[derive(Clone, Default)]
-    struct Fake(Arc<Mutex<Vec<(String, Value)>>>);
+    struct Fake(Arc<Mutex<Vec<(String, Value)>>>, Arc<Mutex<Option<(&'static str, No)>>>);
 
     impl Wire for Fake {
-        fn call(&self, token: &str, method: &str, body: &Value, _: u64) -> Result<Value, String> {
+        fn call(&self, token: &str, method: &str, body: &Value, _: u64) -> Result<Value, No> {
             assert_eq!(token, TOKEN);
+            // One call of this kind fails.
+            let fails = lock(&self.1).take_if(|f| f.0 == method);
+            if let Some((_, no)) = fails {
+                return Err(no);
+            }
             let n = {
                 let mut all = lock(&self.0);
                 all.push((method.into(), body.clone()));
@@ -718,18 +870,17 @@ mod tests {
             h
         };
         let first = helper(hook.clone());
-        let set = bot.settings(turn).unwrap();
         let before = fake.count("sendMessage");
-        bot.round(&set, Duration::from_secs(60));
+        bot.round(turn, Duration::from_secs(60));
         assert_eq!(fake.count("sendMessage"), before, "it is left to who sits at the computer");
-        bot.round(&set, Duration::ZERO);
-        bot.round(&set, Duration::ZERO);
+        bot.round(turn, Duration::ZERO);
+        bot.round(turn, Duration::ZERO);
         assert_eq!(fake.count("sendMessage"), before + 1, "once");
         let sent = fake.last("sendMessage");
         assert!(sent["chat_id"] == 5 && sent["text"].as_str().unwrap().contains("make"));
         let yes = sent["reply_markup"]["inline_keyboard"][0][0]["callback_data"].as_str().unwrap().to_string();
         assert!(yes.len() <= 64);
-        let tap = |from: i64, data: &str| json!({ "update_id": 2, "callback_query": { "id": "c", "from": { "id": from }, "data": data } });
+        let tap = |from: i64, data: &str| json!({ "update_id": 2, "callback_query": { "id": "c", "from": { "id": from }, "message": { "message_id": 77 }, "data": data } });
         bot.update(turn, &tap(6, &yes));
         bot.update(turn, &tap(5, &format!("00000000 {}", yes.split_once(' ').unwrap().1)));
         assert_eq!(asks.list().len(), 1, "a stranger, and a button of an earlier run");
@@ -737,16 +888,64 @@ mod tests {
         assert!(first.join().unwrap().unwrap().contains(r#""behavior":"allow""#));
         assert_eq!(fake.last("editMessageText")["text"], "Allowed once.");
         bot.update(turn, &tap(5, &yes));
-        assert_eq!(fake.last("answerCallbackQuery")["text"], "This is already answered.");
+        assert_eq!(fake.last("answerCallbackQuery")["text"], "This button does nothing any more. Look at your computer.");
 
         let second = helper(hook);
-        bot.round(&set, Duration::ZERO);
+        bot.round(turn, Duration::ZERO);
         asks.answer(asks.list()[0].id, &Answer::Deny).unwrap();
         second.join().unwrap();
-        bot.round(&set, Duration::ZERO);
+        bot.round(turn, Duration::ZERO);
         assert_eq!(fake.last("editMessageText")["text"], "Answered on your computer.");
 
+        // Two questions; the first one is refused, and the second comes all the same.
+        let ask = |q: Value| json!({ "session_id": "s", "cwd": "/w", "tool_name": "AskUserQuestion", "tool_input": { "questions": [q] } }).to_string();
+        let put = |hook: String, n: usize| {
+            let d = dir.clone();
+            let h = std::thread::spawn(move || crate::ask::put(&d, None, &hook));
+            while asks.list().len() < n {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            h
+        };
+        let third = put(ask(q("Third?", false, &["a"])), 1);
+        let fourth = put(ask(q("Fourth?", true, &["a", "b"])), 2);
+        *lock(&fake.1) = Some(("sendMessage", No { why: "Telegram says: no".into(), again: None }));
+        let n = fake.count("sendMessage");
+        bot.round(turn, Duration::ZERO);
+        assert_eq!(fake.count("sendMessage"), n + 1);
+        assert!(fake.last("sendMessage")["text"].as_str().unwrap().contains("Fourth?"));
+        bot.round(turn, Duration::ZERO);
+        assert_eq!(fake.count("sendMessage"), n + 1, "it is not tried again and again");
+
+        // A choice the phone could not show is not made.
+        let button = |body: &Value, i: usize| body["reply_markup"]["inline_keyboard"][i][0]["callback_data"].as_str().unwrap().to_string();
+        let sent = fake.last("sendMessage");
+        bot.update(turn, &tap(5, &button(&sent, 0)));
+        *lock(&fake.1) = Some(("editMessageText", No::later("x")));
+        bot.update(turn, &tap(5, &button(&sent, 1)));
+        assert!(fake.last("answerCallbackQuery")["text"].as_str().unwrap().contains("Tap again"));
+        let shown = fake.last("editMessageText");
+        // The answer goes through; that the message cannot say so yet is made up for later.
+        *lock(&fake.1) = Some(("editMessageText", No { why: String::new(), again: Some(Duration::ZERO) }));
+        bot.update(turn, &tap(5, &button(&shown, 2)));
+        assert!(fourth.join().unwrap().unwrap().contains(r#""Fourth?":"a""#));
+        for _ in 0..200 {
+            if lock(&bot.0.state).closing.is_empty() {
+                break;
+            }
+            bot.round(turn, Duration::from_secs(600));
+        }
+        assert_eq!(fake.last("editMessageText")["text"], "You said: a");
+
+        // The bot is forgotten while there is something to send.
+        lock(&bot.0.state).waits.clear();
         bot.forget().unwrap();
+        let n = fake.count("sendMessage");
+        bot.round(turn, Duration::ZERO);
+        assert_eq!(fake.count("sendMessage"), n, "nothing goes out any more");
+        assert!(bot.show_whole(false).is_err());
+        asks.answer(asks.list()[0].id, &Answer::Deny).unwrap();
+        third.join().unwrap();
         assert!(bot.about() == About::default() && !dir.join("telegram.json").exists());
         bot.update(turn, &message(5, 5, "x"));
         let _ = std::fs::remove_dir_all(&dir);

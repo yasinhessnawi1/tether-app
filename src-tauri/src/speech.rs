@@ -54,6 +54,30 @@ impl Hold {
     }
 }
 
+/// All that was said. After a pause the recogniser may begin its text again from nothing.
+#[derive(Default)]
+pub struct Script {
+    kept: String,
+    /// The last text was the end of a part.
+    ended: bool,
+    now: String,
+}
+
+impl Script {
+    pub fn heard(&mut self, text: &str, ended: bool) -> String {
+        if std::mem::take(&mut self.ended) && !text.starts_with(self.now.as_str()) {
+            let part = std::mem::take(&mut self.now);
+            self.kept = [self.kept.as_str(), part.as_str()].iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" ");
+        }
+        // An empty last word takes nothing back.
+        if !text.trim().is_empty() {
+            self.now = text.trim().to_string();
+        }
+        self.ended = ended;
+        [self.kept.as_str(), self.now.as_str()].iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" ")
+    }
+}
+
 /// What the microphone and the recogniser have to say.
 #[derive(Debug)]
 pub enum Heard {
@@ -78,7 +102,7 @@ mod mac {
     use objc2::runtime::{AnyObject, Bool};
     use objc2::{class, msg_send};
 
-    use super::{Act, Heard, Hold};
+    use super::{Act, Heard, Hold, Script};
 
     const EVERY: Duration = Duration::from_millis(100);
     const KEY_DOWN: u32 = 10;
@@ -100,6 +124,9 @@ mod mac {
     type Tell = Rc<dyn Fn(Heard)>;
 
     struct Talk {
+        /// Apple's examples keep it as long as its task.
+        _recogniser: Retained<AnyObject>,
+        script: Script,
         engine: Retained<AnyObject>,
         request: Retained<AnyObject>,
         task: Retained<AnyObject>,
@@ -257,7 +284,7 @@ mod mac {
             let tell = Rc::clone(tell);
             let news = RcBlock::new(move |result: *mut AnyObject, error: *mut AnyObject| heard(turn, &tell, result, error));
             let task: Retained<AnyObject> = msg_send![&*recogniser, recognitionTaskWithRequest: &*request, resultHandler: &*news];
-            TALK.with_borrow_mut(|t| t.1 = Some(Talk { engine: engine.clone(), request, task, listening: true }));
+            TALK.with_borrow_mut(|t| t.1 = Some(Talk { _recogniser: recogniser.clone(), script: Script::default(), engine: engine.clone(), request, task, listening: true }));
 
             let _: () = msg_send![&*engine, prepare];
             let mut error: *mut AnyObject = std::ptr::null_mut();
@@ -280,7 +307,12 @@ mod mac {
             if !result.is_null() {
                 let best: *mut AnyObject = msg_send![result, bestTranscription];
                 let words: *mut AnyObject = msg_send![best, formattedString];
-                Heard::Words { text: text(words), done: msg_send![result, isFinal] }
+                let meta = objc2::sel!(speechRecognitionMetadata);
+                let has: bool = msg_send![result, respondsToSelector: meta];
+                let meta: *mut AnyObject = if has { msg_send![result, speechRecognitionMetadata] } else { std::ptr::null_mut() };
+                let part = text(words);
+                let text = TALK.with_borrow_mut(|t| t.1.as_mut().map(|t| t.script.heard(&part, !meta.is_null()))).unwrap_or(part);
+                Heard::Words { text, done: msg_send![result, isFinal] }
             } else {
                 let why: *mut AnyObject = if error.is_null() { error } else { msg_send![error, localizedDescription] };
                 Heard::Failed(text(why))
@@ -305,13 +337,15 @@ mod mac {
         if !std::mem::take(&mut talk.listening) {
             return;
         }
-        // SAFETY: on the main thread, once, with the tap that `begin` made.
-        unsafe {
+        // SAFETY: on the main thread, once, with the tap that `begin` made. A microphone that was
+        // pulled out may make it throw; there is nothing left to stop then.
+        let _ = objc2::exception::catch(AssertUnwindSafe(|| unsafe {
             let _: () = msg_send![&*talk.engine, stop];
             let input: Retained<AnyObject> = msg_send![&*talk.engine, inputNode];
             let _: () = msg_send![&*input, removeTapOnBus: 0usize];
-            let _: () = msg_send![&*talk.request, endAudio];
-        }
+        }));
+        // SAFETY: as above.
+        let _: () = unsafe { msg_send![&*talk.request, endAudio] };
     }
 
     /// Which talk this is; it changes when one ends.
@@ -371,6 +405,18 @@ mod tests {
         assert_eq!(run(&[(BOTH, 9), (BOTH, 10), (BOTH, 10), (BOTH, 10), (BOTH, 10), (BOTH, 10), (0, 10)]), []);
         assert_eq!(run(&[(BOTH | COMMAND, 9); 9]), []);
         assert_eq!(run(&[(BOTH, 9), (BOTH, 9), (BOTH, 9), (BOTH, 9), (BOTH, 9), (BOTH, 10), (BOTH, 10), (0, 10)]), [(4, Act::Start), (5, Act::Cancel)]);
+    }
+
+    #[test]
+    fn a_pause_loses_nothing_that_was_said() {
+        let mut s = Script::default();
+        let all: Vec<String> = [("fix", false), ("Fix the login", true), ("and", false), ("and run", false), ("And run the tests", true), ("", false)].iter().map(|(t, e)| s.heard(t, *e)).collect();
+        assert_eq!(all[1..4], ["Fix the login", "Fix the login and", "Fix the login and run"]);
+        assert_eq!(all[5], "Fix the login And run the tests");
+        let mut s = Script::default();
+        s.heard("Fix the login", true);
+        assert_eq!(s.heard("Fix the login and run", true), "Fix the login and run", "it went on instead of beginning again");
+        assert_eq!(Script::default().heard("wrong word", false), "wrong word");
     }
 
     #[cfg(target_os = "macos")]
