@@ -41,6 +41,7 @@ pub mod ssh;
 pub mod status;
 pub mod switch;
 pub mod mind;
+pub mod parcel;
 pub mod room;
 pub mod telegram;
 pub mod tty;
