@@ -45,7 +45,10 @@ struct Address {
 struct Hello {
     key: String,
     tab: Option<String>,
+    /// Null when it is no question but something for the room.
     hook: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    room: Option<Value>,
 }
 
 /// A new secret, for `listen`.
@@ -95,10 +98,19 @@ fn leave_with_claude() {
 
 /// Hands a question to the Tether that runs and waits for the answer. None: nobody answers here.
 pub(crate) fn put(dir: &Path, tab: Option<String>, hook: &str) -> Option<String> {
+    hand_over(dir, tab, serde_json::from_str(hook).ok()?, None)
+}
+
+/// What a session asks of the room, and what it hears.
+pub(crate) fn room(dir: &Path, tab: Option<String>, what: Value) -> Option<String> {
+    hand_over(dir, tab, Value::Null, Some(what))
+}
+
+fn hand_over(dir: &Path, tab: Option<String>, hook: Value, room: Option<Value>) -> Option<String> {
     let at: Address = serde_json::from_str(&std::fs::read_to_string(address_file(dir)).ok()?).ok()?;
     let to = SocketAddr::from((Ipv4Addr::LOCALHOST, at.port));
     let mut line = TcpStream::connect_timeout(&to, HELLO_WITHIN).ok()?;
-    let hello = Hello { key: at.key, tab, hook: serde_json::from_str(hook).ok()? };
+    let hello = Hello { key: at.key, tab, hook, room };
     line.write_all(format!("{}\n", serde_json::to_string(&hello).ok()?).as_bytes()).ok()?;
     let mut answer = String::new();
     line.read_to_string(&mut answer).ok()?;
@@ -137,11 +149,13 @@ struct Open {
 }
 
 type OnChange = Box<dyn Fn() + Send + Sync>;
+type OnRoom = Box<dyn Fn(Option<&str>, &Value) -> (String, bool) + Send + Sync>;
 
 #[derive(Default)]
 struct Inner {
     open: Mutex<(u64, Vec<Open>)>,
     changed: Mutex<Option<OnChange>>,
+    room: Mutex<Option<OnRoom>>,
 }
 
 /// The questions that are open now, oldest first.
@@ -156,6 +170,11 @@ const PLAN: &str = "ExitPlanMode";
 impl Asks {
     pub fn on_change(&self, f: impl Fn() + Send + Sync + 'static) {
         *lock(&self.0.changed) = Some(Box::new(f));
+    }
+
+    /// `f` serves the room: the terminal that asks, and what.
+    pub fn on_room(&self, f: impl Fn(Option<&str>, &Value) -> (String, bool) + Send + Sync + 'static) {
+        *lock(&self.0.room) = Some(Box::new(f));
     }
 
     fn changed(&self) {
@@ -193,6 +212,14 @@ impl Asks {
         }
         let Ok(hello) = serde_json::from_str::<Hello>(&text) else { return };
         if hello.key != key {
+            return;
+        }
+        if let Some(what) = &hello.room {
+            let answer = lock(&self.0.room).as_ref().map(|f| f(hello.tab.as_deref(), what));
+            if let Some((text, wrong)) = answer {
+                let _ = (&line).write_all(format!("{}\n", json!({ "text": text, "wrong": wrong })).as_bytes());
+            }
+            let _ = line.shutdown(Shutdown::Both);
             return;
         }
         let said = |k: &str| hello.hook[k].as_str().unwrap_or_default().to_string();
@@ -338,7 +365,7 @@ mod tests {
         let at: Address = serde_json::from_str(&std::fs::read_to_string(address_file(&dir)).unwrap()).unwrap();
         let send = |key: &str| {
             let mut line = TcpStream::connect((Ipv4Addr::LOCALHOST, at.port)).unwrap();
-            let hello = Hello { key: key.into(), tab: None, hook: json!({ "tool_name": "Bash" }) };
+            let hello = Hello { key: key.into(), tab: None, hook: json!({ "tool_name": "Bash" }), room: None };
             line.write_all(format!("{}\n", serde_json::to_string(&hello).unwrap()).as_bytes()).unwrap();
             line
         };

@@ -95,7 +95,7 @@ fn sessions(app: &AppHandle, asks: &[Ask]) -> Vec<Waits> {
 }
 
 /// The name of a terminal that runs Claude; None for a shell or a sign-in.
-fn claude_title(note: &str) -> Option<String> {
+pub(crate) fn claude_title(note: &str) -> Option<String> {
     let n = serde_json::from_str::<Value>(note).ok()?;
     let signs_in = n["spec"]["args"][0] == "auth";
     (n["spec"]["kind"] == "claude" && !signs_in).then(|| n["title"].as_str().unwrap_or("A session").to_string())

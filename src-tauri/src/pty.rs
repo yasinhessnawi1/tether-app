@@ -127,6 +127,8 @@ struct Line {
     waits: bool,
     /// What it said last about itself, seen by the person or not. None: nothing yet.
     state: Option<State>,
+    /// Somebody typed since it last worked: a draft may stand there, or a menu may be open.
+    touched: bool,
 }
 
 /// The program a terminal runs: one started from here, or one taken over from another Tether.
@@ -656,6 +658,7 @@ impl PtyManager {
                                 l.history.push(&buf[..n]);
                                 l.waits = waits.unwrap_or(l.waits);
                                 l.state = scanner.state();
+                                l.touched &= !scanner.worked();
                                 l.out.as_ref().and_then(|(tx, _)| tx.clone())
                             };
                             if let Some(waits) = waits {
@@ -1065,13 +1068,34 @@ impl PtyManager {
         self.say_and(id, words, || std::thread::sleep(Duration::from_millis(150)))
     }
 
+    /// Tells a session something without the person: only where nothing stands in the way.
+    pub fn nudge(&self, id: &str, words: &str) -> bool {
+        let free = lock(&self.inner.entries).get(id).is_some_and(|e| {
+            let l = lock(&e.line);
+            l.state == Some(State::Idle) && !l.touched && l.ended.is_none()
+        });
+        free && self.say(id, words) == Ok(true)
+    }
+
+    /// The person typed this.
+    fn typed(&self, id: &str, bytes: &[u8]) {
+        // The rest that starts with ESC is the terminal's own: the mouse, the focus, its answers.
+        if bytes.first() != Some(&0x1b) || bytes.starts_with(b"\x1b[200~") {
+            if let Some(e) = lock(&self.inner.entries).get(id) {
+                lock(&e.line).touched = true;
+            }
+        }
+    }
+
     fn say_and(&self, id: &str, words: &str, pause: impl FnOnce()) -> Result<bool, String> {
         let words: String = words.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
         let words = words.trim();
         if words.is_empty() {
             return Err("nothing was said".into());
         }
-        let state = || lock(&self.inner.entries).get(id).map(|e| lock(&e.line).state);
+        let line = || lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line));
+        let state = || line().map(|l| lock(&l).state);
+        let free = || line().is_some_and(|l| { let l = lock(&l); l.state == Some(State::Idle) && !l.touched });
         match state() {
             None => return Err("this session has ended".into()),
             Some(Some(State::Asks)) => return Err("this session waits for an answer first".into()),
@@ -1080,7 +1104,8 @@ impl PtyManager {
         self.write(id, format!("\x1b[200~{words}\x1b[201~").as_bytes())?;
         pause();
         // A session that works may open a dialog any moment, and Enter would say yes to it.
-        if state() != Some(Some(State::Idle)) {
+        // And a draft that stands there would go along.
+        if !free() {
             return Ok(false);
         }
         self.write(id, b"\r")?;
@@ -1220,6 +1245,7 @@ mod commands {
         binary: Option<bool>,
     ) -> Result<(), String> {
         let bytes = input_bytes(data, binary.unwrap_or(false));
+        state.typed(&id, &bytes);
         if is_far(&id) {
             return state.write(&id, &bytes);
         }
@@ -1534,6 +1560,19 @@ mod tests {
         assert!(r.mgr.say(&r.id, "yes").is_err(), "it asks something, also when that was seen");
         assert!(r.mgr.say(&r.id, " \n ").is_err() && r.mgr.say("pty-none", "x").is_err());
         assert!(!r.text().contains("bad-"));
+
+        // A draft of the person's, or a menu they opened, is not sent along.
+        let mut r = Run::start(&format!("stty -echo; {0}; echo idle; read a; {1}; {0}; echo again; read b; echo \"got-$b.\"; read c", says("idle"), says("working")));
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("idle\r"));
+        r.mgr.typed(&r.id, b"\x1b[I");
+        r.mgr.typed(&r.id, b"h");
+        assert!(!r.mgr.nudge(&r.id, "news"));
+        assert_eq!(r.mgr.say(&r.id, "x"), Ok(false));
+        r.mgr.write(&r.id, b"\r").unwrap();
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("again"));
+        assert!(r.mgr.nudge(&r.id, "news"), "it has worked since");
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("got-"));
+        assert!(r.text().contains("news"));
 
         let mut r = Run::start(&format!("stty -echo; {}; echo works; read a; echo \"bad-$a\"", says("working")));
         r.pump(Duration::from_secs(5), true, |r| r.text().contains("works"));

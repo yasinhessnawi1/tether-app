@@ -9,7 +9,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
-use crate::{ask, fsops, idea, keeper, machines, memory, notch, pdf, peer, profiles, pty, remote, remote_view, sessions, switch, telegram, update, util};
+use crate::{ask, fsops, idea, keeper, machines, memory, notch, pdf, peer, profiles, pty, remote, remote_view, room, sessions, switch, telegram, update, util};
 
 pub const MAIN_WINDOW: &str = "main";
 const EVENT_CLOSE_TAB: &str = "tether://close-tab";
@@ -143,6 +143,7 @@ fn show_questions(app: &AppHandle) {
         b.look();
     });
     bot.start();
+    room::commands::open(app);
     app.manage(bot);
     let ready = std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| {
         notch::start(app).map_err(|e| e.to_string())?;
@@ -664,6 +665,7 @@ pub fn run() {
         .plugin(smoke_store())
         .manage(ptys)
         .manage(ask::Asks::default())
+        .manage(room::Room::default())
         .manage(notch::Notch::default())
         .manage(QuitGuard::default())
         .manage(peer::commands::Pending::default())
@@ -775,6 +777,11 @@ pub fn run() {
             remote_view::remote_view_navigate,
             remote_view::local_port_open,
             idea::idea_place,
+            room::commands::room_show,
+            room::commands::room_join,
+            room::commands::room_leave,
+            room::commands::room_say,
+            room::commands::room_go_on,
             telegram::commands::telegram_about,
             telegram::commands::telegram_set_up,
             telegram::commands::telegram_show_whole,

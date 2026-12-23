@@ -92,8 +92,15 @@ pub fn claude_argv(args: &[String], rc_on: bool, asks: Option<&str>) -> Vec<Stri
             all.to_string()
         }
     };
-    out.push("--settings".into());
-    out.push(settings);
+    let mut more = Vec::new();
+    if let Some(exe) = asks.filter(|_| !args.iter().any(|a| flag_name(a) == "--mcp-config" || a == "--strict-mcp-config")) {
+        // It takes every word up to the next flag, so one has to follow.
+        more.extend(["--mcp-config".to_string(), crate::room::server(exe).to_string()]);
+    }
+    more.extend(["--settings".to_string(), settings]);
+    // What comes after "--" is the prompt.
+    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    out.splice(end..end, more);
     out
 }
 
@@ -451,12 +458,17 @@ mod tests {
     fn questions_come_along_with_and_without_remote_control() {
         for rc in [true, false] {
             let args = claude_argv(&v(&["--resume", ID]), rc, Some("/t"));
-            assert_eq!(args[..3], v(&["--resume", ID, "--settings"]));
-            let j: serde_json::Value = serde_json::from_str(&args[3]).unwrap();
+            assert_eq!((&args[..3], args[4].as_str(), args.len()), (&v(&["--resume", ID, "--mcp-config"])[..], "--settings", 6));
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&args[3]).unwrap(), crate::room::server("/t"));
+            let j: serde_json::Value = serde_json::from_str(&args[5]).unwrap();
             assert_eq!(j["hooks"], crate::ask::hooks("/t"));
             assert_eq!(j["remoteControlAtStartup"].as_bool().unwrap_or(false), rc);
         }
         assert_eq!(claude_argv(&v(&["auth", "login"]), true, Some("/t")), v(&["auth", "login"]));
+        let args = claude_argv(&v(&["--name", "x", "--", "--settings are what I ask about"]), true, Some("/t"));
+        assert_eq!((args[6].as_str(), args[7].as_str(), args.len()), ("--", "--settings are what I ask about", 8), "the prompt stays last");
+        let args = claude_argv(&v(&["--strict-mcp-config", "--", "p"]), false, Some("/t"));
+        assert_eq!((args[1].as_str(), args.len()), ("--settings", 5), "it was to have no other tools");
     }
 
     #[test]

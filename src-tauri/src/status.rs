@@ -22,7 +22,7 @@ enum At {
 }
 
 /// Finds status reports in a byte stream that is cut at arbitrary places.
-pub struct Scanner(At, Option<State>);
+pub struct Scanner(At, Option<State>, bool);
 
 /// What a program said last about itself.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,7 +36,7 @@ pub enum State {
 
 impl Default for Scanner {
     fn default() -> Self {
-        Scanner(At::Ground, None)
+        Scanner(At::Ground, None, false)
     }
 }
 
@@ -106,6 +106,11 @@ impl Scanner {
         self.1
     }
 
+    /// Whether it has worked since this was asked last, however short.
+    pub fn worked(&mut self) -> bool {
+        std::mem::take(&mut self.2)
+    }
+
     /// `7501;state=blocked:app=…`. None for a query or anything that names no state.
     fn report(&mut self, osc: &[u8]) -> Option<bool> {
         let text = std::str::from_utf8(osc.strip_prefix(b"7501;")?).ok()?;
@@ -115,6 +120,7 @@ impl Scanner {
             "blocked" => State::Asks,
             _ => State::Busy,
         });
+        self.2 |= self.1 == Some(State::Busy);
         Some(matches!(state, "blocked" | "error"))
     }
 }
@@ -157,6 +163,16 @@ impl Waiting {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn work_is_seen_also_when_it_is_over_at_once() {
+        let mut s = Scanner::default();
+        assert_eq!((s.state(), s.worked()), (None, false));
+        s.feed(b"\x1b]7501;state=working\x07\x1b]7501;state=idle\x07");
+        assert_eq!((s.state(), s.worked(), s.worked()), (Some(State::Idle), true, false));
+        s.feed(b"\x1b]7501;state=blocked\x07");
+        assert_eq!((s.state(), s.worked()), (Some(State::Asks), false));
+    }
 
     #[test]
     fn reports_are_found_wherever_the_stream_is_cut() {
