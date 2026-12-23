@@ -143,6 +143,7 @@ fn show_questions(app: &AppHandle) {
         b.look();
     });
     bot.start();
+    app.state::<room::Room>().load(machines::config_dir().join("room.json"));
     room::commands::open(app);
     app.manage(bot);
     let ready = std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| {

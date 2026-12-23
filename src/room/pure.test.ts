@@ -1,0 +1,39 @@
+import { describe, expect, it } from "vitest";
+import type { PtyInfo, RoomShown } from "../api";
+import { writeNote } from "../terminal/util";
+import { heading, seats, state } from "./pure";
+
+const pty = (id: string, title: string, spec: object = {}): PtyInfo => ({
+  id,
+  shown: true,
+  note: writeNote({ pane: "claude", key: id, title, spec: { machine: "local", kind: "claude", cwd: "/w", ...spec } }),
+});
+const room = (r: Partial<RoomShown> = {}): RoomShown => ({ members: [], said: [], waits: false, left: 20, ...r });
+
+describe("seats", () => {
+  it("lists the Claude sessions of this computer, members first", () => {
+    const ptys = [
+      pty("pty-1", "One"),
+      pty("pty-2", "Two", { envConfigDir: "/home/a/.claude-work/" }),
+      pty("pty-3", "Far", { machine: "server" }),
+      pty("pty-4", "Sign in", { args: ["auth", "login"] }),
+      { id: "pty-5", shown: true, note: "?" },
+    ];
+    expect(seats(ptys, room({ members: [{ tab: "pty-2", name: "Two 2", unread: 3 }] }))).toEqual([
+      { tab: "pty-2", name: "Two 2", account: ".claude-work", inRoom: true, unread: 3 },
+      { tab: "pty-1", name: "One", account: "", inRoom: false, unread: 0 },
+    ]);
+  });
+});
+
+it("says who wrote to whom", () => {
+  expect(heading({ from: null, to: null, text: "x", at: 0 })).toBe("You");
+  expect(heading({ from: "A", to: "B", text: "x", at: 0 })).toBe("A to B");
+});
+
+it("says how it stands", () => {
+  const members = [{ tab: "pty-1", name: "A", unread: 0 }];
+  expect(state(room())).toContain("Nobody");
+  expect(state(room({ members, left: 1 }))).toContain("1 more message before");
+  expect(state(room({ members, left: 0, waits: true }))).toContain("wait for you");
+});

@@ -10,10 +10,10 @@
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 /// So many messages of agents, and then the person has to say that it goes on.
@@ -26,7 +26,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Said {
     /// None: the person.
@@ -38,6 +38,7 @@ pub struct Said {
     at: u64,
 }
 
+#[derive(Serialize, Deserialize)]
 struct Member {
     name: String,
     /// What it has not read yet.
@@ -46,8 +47,10 @@ struct Member {
     rung: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 struct Inner {
+    /// Terminals whose session has the tools, and their program: numbers of terminals come back.
+    ready: BTreeMap<String, u32>,
     /// By terminal.
     members: BTreeMap<String, Member>,
     said: Vec<Said>,
@@ -78,6 +81,8 @@ type OnChange = Box<dyn Fn() + Send + Sync>;
 pub struct Room {
     inner: Mutex<Inner>,
     changed: Mutex<Option<OnChange>>,
+    /// The room outlives an update of Tether, as its sessions do.
+    file: Mutex<Option<PathBuf>>,
 }
 
 fn now() -> u64 {
@@ -98,7 +103,25 @@ impl Room {
         *lock(&self.changed) = Some(Box::new(f));
     }
 
+    /// Goes on with the room in this file, if there is one.
+    pub fn load(&self, file: PathBuf) {
+        if let Some(old) = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+            *lock(&self.inner) = old;
+        }
+        *lock(&self.file) = Some(file);
+    }
+
     fn told(&self) {
+        {
+            // Held while it is written: the newest has to be the last.
+            let file = lock(&self.file);
+            let all = serde_json::to_vec(&*lock(&self.inner));
+            if let (Some(file), Ok(all)) = (&*file, all) {
+                if let Err(e) = crate::peer::store::write_private(file, &all) {
+                    eprintln!("tether: the room could not be saved: {e}");
+                }
+            }
+        }
         if let Some(f) = &*lock(&self.changed) {
             f();
         }
@@ -134,17 +157,35 @@ impl Room {
     }
 
     /// Sessions that have ended are not in the room any more.
-    pub fn keep(&self, there: impl Fn(&str) -> bool) {
-        let gone: Vec<String> = lock(&self.inner).members.keys().filter(|t| !there(t)).cloned().collect();
-        gone.iter().for_each(|t| self.leave(t));
+    pub fn keep(&self, there: impl Fn(&str, u32) -> bool) {
+        let gone = {
+            let mut r = lock(&self.inner);
+            let Inner { ready, members, .. } = &mut *r;
+            let n = ready.len() + members.len();
+            ready.retain(|t, pid| there(t, *pid));
+            members.retain(|t, _| ready.contains_key(t));
+            n != ready.len() + members.len()
+        };
+        if gone {
+            self.told();
+        }
+    }
+
+    /// The session in this terminal has the tools.
+    pub fn ready(&self, tab: &str, pid: u32) {
+        lock(&self.inner).ready.insert(tab.into(), pid);
+        self.told();
     }
 
     /// Only the person does this. Two with the same title get names that differ.
-    pub fn join(&self, tab: &str, title: &str) {
+    pub fn join(&self, tab: &str, title: &str) -> Result<(), String> {
         {
             let mut r = lock(&self.inner);
             if r.members.contains_key(tab) {
-                return;
+                return Ok(());
+            }
+            if !r.ready.contains_key(tab) {
+                return Err("This session cannot use the room: it began before this version of Tether. Close its tab and open the session again.".into());
             }
             let title: String = title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
             let title = if title.is_empty() { "session".to_string() } else { title };
@@ -153,6 +194,7 @@ impl Room {
             r.members.insert(tab.into(), Member { name, unread: Vec::new(), rung: false });
         }
         self.told();
+        Ok(())
     }
 
     pub fn leave(&self, tab: &str) {
@@ -334,6 +376,7 @@ fn reply(line: &str, ask: impl FnOnce(Value) -> Option<(String, bool)>) -> Optio
 pub fn run() -> i32 {
     let tab = std::env::var(crate::ask::TAB).ok();
     let dir = crate::machines::config_dir();
+    let _ = carry(&dir, tab.clone(), json!({ "op": "hello" }));
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
@@ -378,7 +421,17 @@ pub mod commands {
             let _ = tx.send(());
         });
         let a = app.clone();
-        app.state::<crate::ask::Asks>().on_room(move |tab, what| a.state::<Room>().ask(tab, what));
+        app.state::<crate::ask::Asks>().on_room(move |tab, what| {
+            let room = a.state::<Room>();
+            if what["op"] == "hello" {
+                let pid = a.state::<PtyManager>().list_here().into_iter().find(|p| Some(p.id.as_str()) == tab).and_then(|p| p.pid);
+                if let (Some(tab), Some(pid)) = (tab, pid) {
+                    room.ready(tab, pid);
+                }
+                return (String::new(), false);
+            }
+            room.ask(tab, what)
+        });
         let a = app.clone();
         std::thread::spawn(move || {
             let mut left = false;
@@ -388,23 +441,24 @@ pub mod commands {
                     return;
                 }
                 let (room, ptys) = (a.state::<Room>(), a.state::<PtyManager>());
-                let there: Vec<String> = ptys.list_here().into_iter().map(|p| p.id).collect();
-                room.keep(|t| there.iter().any(|x| x == t));
+                let there = ptys.list_here();
+                room.keep(|t, pid| there.iter().any(|p| p.id == t && p.pid == Some(pid)));
                 left = room.ring(|t| ptys.nudge(t, NEWS));
             }
         });
     }
 
     #[tauri::command]
-    pub fn room_show(room: State<'_, Room>) -> Shown {
+    pub fn room_show(room: State<'_, Room>, ptys: State<'_, PtyManager>) -> Shown {
+        let there = ptys.list_here();
+        room.keep(|t, pid| there.iter().any(|p| p.id == t && p.pid == Some(pid)));
         room.show()
     }
 
     #[tauri::command]
     pub fn room_join(room: State<'_, Room>, ptys: State<'_, PtyManager>, tab: String) -> Result<(), String> {
         let note = ptys.list_here().into_iter().find(|p| p.id == tab).ok_or("This session does not run on this computer.")?.note;
-        room.join(&tab, &crate::notch::claude_title(&note).ok_or("Only a Claude session can be in the room.")?);
-        Ok(())
+        room.join(&tab, &crate::notch::claude_title(&note).ok_or("Only a Claude session can be in the room.")?)
     }
 
     #[tauri::command]
@@ -430,9 +484,11 @@ mod tests {
 
     fn room() -> Room {
         let r = Room::default();
-        r.join("pty-1", "Shop");
-        r.join("pty-2", "shop");
-        r.join("pty-3", " Docs \n team ");
+        assert!(r.join("pty-1", "Shop").unwrap_err().contains("open the session again"));
+        for (i, (tab, title)) in [("pty-1", "Shop"), ("pty-2", "shop"), ("pty-3", " Docs \n team ")].into_iter().enumerate() {
+            r.ready(tab, i as u32);
+            r.join(tab, title).unwrap();
+        }
         r
     }
 
@@ -473,8 +529,21 @@ mod tests {
         assert!(read(&r, "pty-2").contains("x\n\n---"));
         write(&r, "pty-1", Some("shop 2"), "z");
         assert!(!r.ring(|t| t == "pty-2"));
-        r.keep(|t| t != "pty-2");
-        assert_eq!(r.show().members.len(), 2);
+        r.keep(|t, pid| t != "pty-2" && pid != 2);
+        assert_eq!(r.show().members.len(), 1, "one has ended, and the number of the other belongs to a new one");
+    }
+
+    #[test]
+    fn the_room_outlives_an_update() {
+        let file = std::env::temp_dir().join(format!("tether-room-{}.json", std::process::id()));
+        let r = room();
+        r.load(file.clone());
+        write(&r, "pty-1", None, "hello");
+        let next = Room::default();
+        next.load(file.clone());
+        assert_eq!(next.show(), r.show());
+        assert!(read(&next, "pty-2").contains("hello"));
+        let _ = std::fs::remove_file(file);
     }
 
     #[test]
@@ -488,11 +557,12 @@ mod tests {
         }
         r.leave("pty-3");
         write(&r, "pty-1", None, "secret");
-        r.join("pty-3", "Docs");
+        r.join("pty-3", "Docs").unwrap();
         assert_eq!(read(&r, "pty-3"), "There is nothing new.", "nothing from before");
         assert!(r.ask(Some("pty-1"), &json!({ "op": "say" })).1, "nobody speaks as the person");
         let alone = Room::default();
-        alone.join("pty-1", "");
+        alone.ready("pty-1", 1);
+        alone.join("pty-1", "").unwrap();
         assert!(write(&alone, "pty-1", None, "x").1 && alone.show().said.is_empty());
     }
 

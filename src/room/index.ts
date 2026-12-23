@@ -1,0 +1,113 @@
+import "./room.css";
+import { listen } from "@tauri-apps/api/event";
+import { api, type RoomShown } from "../api";
+import type { AppCtx } from "../ctx";
+import { h } from "../dom";
+import { errText, openModal } from "../sessions/modal";
+import { heading, seats, state } from "./pure";
+
+/** Opens the room. It says so itself when the agents wait for the person. */
+export function roomButton(ctx: AppCtx): HTMLElement {
+  const b = h("button", { class: "ses-btn", type: "button", title: "Your Claude sessions write to each other, also under different accounts" }, "Agents' room…");
+  b.addEventListener("click", () => void openRoom(ctx));
+  let was = false;
+  const look = async (first: boolean) => {
+    const { waits } = await api.roomShow();
+    b.classList.toggle("room-waits", waits);
+    b.textContent = waits ? "Agents' room: waits for you" : "Agents' room…";
+    if (waits && !was && !first) ctx.toast("The agents in the room have used up their messages. They go on when you write or say so.");
+    was = waits;
+  };
+  const quiet = (first: boolean) => void look(first).catch((e: unknown) => void api.log("error", "room: " + errText(e)));
+  void listen("tether://room", () => quiet(false));
+  quiet(true);
+  return b;
+}
+
+async function openRoom(ctx: AppCtx): Promise<void> {
+  let stop: (() => void) | null = null;
+  const m = openModal({ title: "Agents' room", width: 620, onClose: () => stop?.() });
+  m.footer.style.display = "none";
+  const list = h("div", { class: "room-seats", role: "group", "aria-label": "Sessions in the room" });
+  const said = h("div", { class: "room-said", role: "log", tabindex: "0", "aria-label": "Messages" });
+  const how = h("span", { class: "ses-hint" });
+  const on = h("button", { class: "ses-btn ses-small", type: "button" }, "Let them go on");
+  const to = h("select", { class: "ses-select" });
+  to.setAttribute("aria-label", "To whom");
+  const text = h("textarea", { class: "ses-input", placeholder: "Write to the room" });
+  text.setAttribute("aria-label", "Message");
+  const send = h("button", { class: "ses-btn ses-primary", type: "submit" }, "Send");
+  const wrong = h("div", { class: "ses-hint docs-wrong", role: "status" });
+  const form = h("form", { class: "room-write" }, to, text, send);
+  m.body.appendChild(
+    h(
+      "div",
+      { class: "room" },
+      h("div", { class: "ses-hint" }, "Sessions you tick can write to each other. You see every message, and what one of them writes never counts as your yes."),
+      list,
+      said,
+      h("div", { class: "room-state" }, how, on),
+      form,
+      wrong,
+    ),
+  );
+
+  const draw = (room: RoomShown, all: ReturnType<typeof seats>): void => {
+    list.replaceChildren(
+      ...all.map((s) => {
+        const c = h("input", { type: "checkbox" });
+        c.checked = s.inRoom;
+        c.addEventListener("change", () => void attempt(() => (c.checked ? api.roomJoin(s.tab) : api.roomLeave(s.tab))));
+        return h("label", null, c, s.name, h("span", { class: "ses-hint" }, [s.account, s.unread ? s.unread + " not read" : ""].filter(Boolean).join(" · ")));
+      }),
+    );
+    if (all.length === 0) list.append(h("div", { class: "ses-hint" }, "No Claude session is open on this computer."));
+    // stays where the person reads, and follows when they are at the end
+    const end = said.scrollHeight - said.scrollTop - said.clientHeight < 24;
+    said.replaceChildren(
+      ...room.said.map((s) =>
+        h("div", { class: "room-one" }, h("div", { class: "ses-hint" }, heading(s) + " · " + new Date(s.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })), s.text),
+      ),
+    );
+    if (end) said.scrollTop = said.scrollHeight;
+    how.textContent = state(room);
+    on.style.display = room.waits ? "" : "none";
+    const chosen = to.value;
+    to.replaceChildren(h("option", { value: "" }, "To all"), ...room.members.map((x) => h("option", { value: x.name }, "To " + x.name)));
+    to.value = room.members.some((x) => x.name === chosen) ? chosen : "";
+    send.disabled = room.members.length === 0;
+  };
+  let turn = 0;
+  const show = async (): Promise<void> => {
+    const mine = ++turn;
+    const [room, ptys] = await Promise.all([api.roomShow(), api.ptyList()]);
+    if (mine === turn) draw(room, seats(ptys, room));
+  };
+  /** False when it did not work; the window then shows why, and what holds. */
+  const attempt = async (what: () => Promise<void>): Promise<boolean> => {
+    let why = "";
+    await what().catch((e: unknown) => (why = errText(e)));
+    await show().catch((e: unknown) => (why ||= errText(e)));
+    wrong.textContent = why;
+    return !why;
+  };
+  on.addEventListener("click", () => void attempt(api.roomGoOn));
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const words = text.value;
+    if (!words.trim()) return;
+    void attempt(() => api.roomSay(to.value || null, words)).then((ok) => {
+      if (ok && text.value === words) text.value = "";
+    });
+  });
+  text.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      form.requestSubmit();
+    }
+  });
+  await attempt(() => Promise.resolve());
+  const off = await listen("tether://room", () => void show().catch((e: unknown) => (wrong.textContent = errText(e))));
+  if (m.isOpen()) stop = off;
+  else off();
+}

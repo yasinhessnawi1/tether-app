@@ -4,6 +4,7 @@ import type { AppCtx } from "../ctx";
 import { h, shortPath } from "../dom";
 import { errText } from "../sessions/modal";
 import { openAccountsDialog } from "./accounts";
+import { roomButton } from "../room";
 import { openPhoneDialog } from "./phone";
 import { IS_MAC } from "../platform";
 import { describe, osName, recentFolders, type Running } from "./pure";
@@ -45,7 +46,7 @@ export function mountDevicesPane(ctx: AppCtx, data: DevicesData): DevicesPane {
   add.addEventListener("click", () => data.addMachine());
   const phone = h("button", { class: "ses-btn", type: "button", title: "Claude's questions in Telegram, when you are away" }, "Your phone…");
   phone.addEventListener("click", () => void openPhoneDialog(ctx));
-  const el = h("div", { class: "dev-root" }, holder, h("div", { class: "dev-add" }, add, IS_MAC ? phone : null));
+  const el = h("div", { class: "dev-root" }, holder, h("div", { class: "dev-add" }, add, IS_MAC ? phone : null, roomButton(ctx)));
   let timer: number | null = null;
 
   function build(m: Machine): Card {

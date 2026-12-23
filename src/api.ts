@@ -99,6 +99,9 @@ export const FS_LIST_LIMIT = 5000;
 
 export interface PhoneAbout { bot: string | null; person: string | null; whole: boolean; /** pairs whoever opens it first */ link: string | null; problem: string | null }
 
+export interface RoomSaid { /** null: the person */ from: string | null; /** null: everybody */ to: string | null; text: string; at: number }
+export interface RoomShown { members: { tab: string; name: string; unread: number }[]; said: RoomSaid[]; /** the agents have used up their messages */ waits: boolean; left: number }
+
 export interface PtySpec {
   machine: MachineId;
   kind: "claude" | "shell";
@@ -238,6 +241,13 @@ export const api = {
   telegramSetUp: (token: string, whole: boolean) => invoke<PhoneAbout>("telegram_set_up", { token, whole }),
   telegramShowWhole: (whole: boolean) => invoke<PhoneAbout>("telegram_show_whole", { whole }),
   telegramForget: () => invoke<PhoneAbout>("telegram_forget"),
+  /** The room where sessions of different accounts write to each other. */
+  roomShow: () => invoke<RoomShown>("room_show"),
+  roomJoin: (tab: string) => invoke<void>("room_join", { tab }),
+  roomLeave: (tab: string) => invoke<void>("room_leave", { tab }),
+  /** Also gives the agents their messages back. `to`: a name; null for everybody. */
+  roomSay: (to: string | null, text: string) => invoke<void>("room_say", { to, text }),
+  roomGoOn: () => invoke<void>("room_go_on"),
   /** Remote Control ids of this machine's sessions: registry files and transcript records. */
   bridgeMap: (machine: MachineId) => invoke<BridgeEntry[]>("bridge_map", { machine }),
   /** Remote Control for the sessions Tether starts under this account (Tether's own settings). */
