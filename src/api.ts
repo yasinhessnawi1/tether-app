@@ -99,6 +99,10 @@ export const FS_LIST_LIMIT = 5000;
 
 export interface PhoneAbout { bot: string | null; person: string | null; whole: boolean; /** pairs whoever opens it first */ link: string | null; problem: string | null }
 
+/** One thing Claude remembers. `links`: names, also of notes that are not written yet; `indexed`: Claude reads its line at every start. */
+export interface MindNote { name: string; path: string; about: string; kind: string; links: string[]; indexed: boolean; made: number; changed: number }
+export interface Mind { account: string; projects: { name: string; notes: MindNote[] }[] }
+
 export interface RoomSaid { /** null: the person */ from: string | null; /** null: everybody */ to: string | null; text: string; at: number }
 export interface RoomShown { members: { tab: string; name: string; unread: number }[]; said: RoomSaid[]; /** the agents have used up their messages */ waits: boolean; left: number; /** an account in the room is close to its limit */ stop: string | null }
 
@@ -241,6 +245,8 @@ export const api = {
   telegramSetUp: (token: string, whole: boolean) => invoke<PhoneAbout>("telegram_set_up", { token, whole }),
   telegramShowWhole: (whole: boolean) => invoke<PhoneAbout>("telegram_show_whole", { whole }),
   telegramForget: () => invoke<PhoneAbout>("telegram_forget"),
+  /** What Claude remembers on this computer, per account. */
+  mindMap: () => invoke<Mind[]>("mind_map"),
   /** The room where sessions of different accounts write to each other. */
   roomShow: () => invoke<RoomShown>("room_show"),
   roomJoin: (tab: string) => invoke<void>("room_join", { tab }),

@@ -474,7 +474,7 @@ fn limit_account(hit: &LimitHit, reachable: &[String], live: Option<(&LiveEntry,
 
 /// Claude Code's project folder name for a working directory: every UTF-16
 /// code unit outside [A-Za-z0-9] becomes '-'.
-fn encode_cwd(cwd: &str) -> String {
+pub(crate) fn encode_cwd(cwd: &str) -> String {
     cwd.encode_utf16()
         .map(|u| match u8::try_from(u) {
             Ok(b) if b.is_ascii_alphanumeric() => b as char,

@@ -1,0 +1,26 @@
+.mind { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 12px; }
+.mind-top, .mind-time { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; }
+.mind-top .ses-input { flex: 1; }
+.mind-top .ses-select { flex: none; width: auto; max-width: 40%; }
+.mind-time input { flex: 1; }
+.mind-time .ses-hint { min-width: 210px; text-align: right; font-variant-numeric: tabular-nums; }
+.mind-map { height: 56vh; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); overflow: hidden; touch-action: none; cursor: grab; }
+.mind-map svg { display: block; width: 100%; height: 100%; }
+.mind-ring { fill: var(--bg-elev); stroke: var(--border); vector-effect: non-scaling-stroke; }
+.mind-label { fill: var(--fg-muted); text-anchor: middle; pointer-events: none; paint-order: stroke; stroke: var(--bg); stroke-width: 3px; vector-effect: non-scaling-stroke; }
+.mind-line { stroke: var(--fg-faint); opacity: 0.45; vector-effect: non-scaling-stroke; }
+.mind-dot { fill: var(--fg-muted); cursor: pointer; stroke: transparent; stroke-width: 2; vector-effect: non-scaling-stroke; }
+.mind-user { fill: var(--ok); }
+.mind-feedback { fill: var(--warn); }
+.mind-project { fill: var(--accent); }
+.mind-reference { fill: var(--danger); }
+.mind-unwritten { fill: var(--bg); stroke: var(--fg-faint); stroke-width: 1; stroke-dasharray: 2 2; }
+.mind-off { opacity: 0.12; }
+.mind-hidden { display: none; }
+.mind-dot:hover, .mind-dot:focus-visible, .mind-chosen { stroke: var(--fg); outline: none; stroke-dasharray: none; }
+.mind-line.mind-near { stroke: var(--fg); opacity: 0.9; }
+.mind-side { height: 56vh; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.mind-side h3 { margin: 0; font-size: 14px; }
+.mind-side .dev-link { text-align: left; }
+.mind-key { display: flex; align-items: center; gap: 6px; }
+.mind-key svg { width: 12px; height: 12px; flex: none; }
