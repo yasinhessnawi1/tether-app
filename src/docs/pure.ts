@@ -46,6 +46,32 @@ export function artifactUrl(text: string): string | null {
   }
 }
 
+/** The program in `.docs` that builds the dashboard from the notes, and what it leaves behind. */
+export const DOCS_TOOL = "docs.py";
+export const PAGE_FILE = "dashboard/index.html";
+export const ONLINE_FILE = "dashboard/published.txt";
+const NOTES = /^(STATE|ROADMAP|DECISIONS)\.md$/;
+/** A copy or a checkout writes the files of one moment in any order. */
+const TOGETHER_MS = 5000;
+
+export type Behind = "notes" | "online";
+
+/**
+ * How the dashboard is behind, or null. "notes": a note changed after the page was built.
+ * "online": the page was built and has not been put online since. `hash` is the page's, `online` what
+ * was noted of the one online; null when nothing was noted.
+ */
+export function behind(o: { files: readonly Entry[]; specs: readonly Entry[]; built: number; hash: string; online: string | null }): Behind | null {
+  const notes = [...o.files.filter((f) => NOTES.test(f.name)), ...o.specs.filter((f) => f.name.endsWith(".md"))];
+  if (notes.some((f) => !f.isDir && f.mtime > o.built + TOGETHER_MS)) return "notes";
+  return o.online !== null && o.online.trim() !== o.hash ? "online" : null;
+}
+
+/** Typed into a session; the person presses Enter. */
+export function updateTask(dir: string): string {
+  return `Update this project's dashboard. Run "python3 docs.py" in ${dir}, fix what it says, and update the artifact named in dashboard/artifact-url.txt with dashboard/index.html. Then run "python3 docs.py published" there.`;
+}
+
 /** Files directly in `.docs` that changed after `since` (ms), newest first. */
 export function changedSince<T extends Entry>(entries: readonly T[], since: number): T[] {
   return entries.filter((e) => !e.isDir && !e.name.startsWith(".") && e.mtime > since).sort((a, b) => b.mtime - a.mtime);

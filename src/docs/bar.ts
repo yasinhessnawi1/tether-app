@@ -8,7 +8,7 @@ import { mountDev, siteOf } from "./dev";
 import { openForm } from "./form";
 import { webAddress } from "../remote/pure";
 import { NAME_MAX, moveButton, parseButtons, putButton, type PageButton } from "./buttons";
-import { DASHBOARD_FILE, DOCS, artifactUrl, changedSince, mainCheckout, statusFile, upwards } from "./pure";
+import { DASHBOARD_FILE, DOCS, DOCS_TOOL, ONLINE_FILE, PAGE_FILE, artifactUrl, behind, changedSince, mainCheckout, statusFile, updateTask, upwards, type Behind } from "./pure";
 import { HERE } from "../platform";
 
 const LS_SEEN = "tether.docs.seen";
@@ -27,6 +27,7 @@ interface Found {
   dashboard: string | null;
   files: DirEntry[];
   github?: string | null;
+  behind?: Behind | null;
 }
 
 function seenTimes(): Record<string, number> {
@@ -59,6 +60,21 @@ async function find(ws: Workspace): Promise<Found> {
     }
   }
   return { machine, root: project ?? ws.root, dir: "", status: null, dashboard: null, files: [] };
+}
+
+/** Whether the dashboard is behind the notes. Only on this computer: elsewhere each file is a round trip. */
+async function freshness(f: Found): Promise<Behind | null> {
+  if (f.machine !== "local" || !f.dashboard || !f.files.some((x) => x.name === DOCS_TOOL)) return null;
+  const page = await api.fsReadText(f.machine, f.dir + "/" + PAGE_FILE, 4 * 1024 * 1024);
+  if (page.truncated || page.lossy) return null;
+  const sum = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(page.text));
+  return behind({
+    files: f.files,
+    specs: await api.fsList(f.machine, f.dir + "/specs").catch(() => []),
+    built: page.mtimeMs,
+    hash: [...new Uint8Array(sum)].map((b) => b.toString(16).padStart(2, "0")).join(""),
+    online: await api.fsReadText(f.machine, f.dir + "/" + ONLINE_FILE, 4096).then((t) => t.text, () => null),
+  });
 }
 
 /** One line above the file list: where the project stands, its dashboard, and what is new in `.docs`. */
@@ -131,6 +147,21 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
     showMenu(e.clientX, e.clientY, all.map((a) => ({ label: entryName(a), action: () => go(a) })));
   };
 
+  const dashboardButton = (f: Found, url: string) => {
+    const open = () => ctx.emit("artifact-open", { url });
+    if (!f.behind) return button("Dashboard", "Open this project's dashboard under the account it belongs to", open);
+    const why = f.behind === "notes" ? "The notes changed after this page was built." : "A newer page is built, and the one online is older.";
+    const b = button("Dashboard (old)", why, (e) => {
+      const at = (e.currentTarget as HTMLElement).getBoundingClientRect();
+      showMenu(at.left, at.bottom + 2, [
+        { label: "Open it as it is", action: open },
+        { label: "Ask the session in front to update it", action: () => ctx.sendToClaude(updateTask(f.dir)) },
+      ]);
+    });
+    b.classList.add("docs-old");
+    return b;
+  };
+
   let now: Found | null = null;
   const draw = (f: Found) => {
     now = f;
@@ -140,7 +171,7 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
     const { status, dashboard } = f;
     el.replaceChildren(
       ...(status ? [button("Status", "Open " + status.path, () => ctx.openFile(f.machine, status.path))] : []),
-      ...(dashboard ? [button("Dashboard", "Open this project's dashboard under the account it belongs to", () => ctx.emit("artifact-open", { url: dashboard }))] : []),
+      ...(dashboard ? [dashboardButton(f, dashboard)] : []),
       ...(news.length
         ? [
             button(news.length + " changed", "Pages in .docs that changed since you last opened this list", (e) => {
@@ -174,7 +205,7 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
       const all = async (): Promise<Found> => {
         const f = await find(ws);
         const github = await api.fsReadText(f.machine, f.root + "/.git/config", 65_536).then((t) => githubPage(t.text), () => null);
-        return { ...f, github };
+        return { ...f, github, behind: await freshness(f).catch(() => null) };
       };
       all().then(
         (f) => {

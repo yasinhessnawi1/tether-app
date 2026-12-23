@@ -1,5 +1,5 @@
-import { expect, test } from "vitest";
-import { artifactUrl, changedSince, mainCheckout, statusFile, upwards } from "./pure";
+import { describe, expect, it, test } from "vitest";
+import { artifactUrl, changedSince, mainCheckout, statusFile, upwards, behind, updateTask } from "./pure";
 
 const f = (name: string, mtime = 0, isDir = false) => ({ name, path: "/p/.docs/" + name, isDir, mtime });
 
@@ -32,4 +32,25 @@ test("only a Claude artifact is a dashboard", () => {
 test("what changed is newest first, without folders and hidden files", () => {
   const all = [f("a.md", 5), f("b.md", 9), f("old.md", 1), f("specs", 9, true), f(".DS_Store", 9)];
   expect(changedSince(all, 4).map((e) => e.name)).toEqual(["b.md", "a.md"]);
+});
+
+describe("behind", () => {
+  const file = (name: string, mtime: number, isDir = false) => ({ name, path: "/p/" + name, isDir, mtime });
+  const at = (o: Partial<Parameters<typeof behind>[0]> = {}) => behind({ files: [file("STATE.md", 1000)], specs: [], built: 2000, hash: "abc", online: "abc\n", ...o });
+
+  it("is quiet while the page holds what the notes say", () => {
+    expect(at()).toBeNull();
+    expect(at({ files: [file("STATE.md", 6000)] })).toBeNull(); // written together
+    expect(at({ files: [file("README.md", 99_000), file("docs.py", 99_000)] })).toBeNull();
+    expect(at({ online: null, hash: "x" })).toBeNull();
+  });
+
+  it("says what is older", () => {
+    expect(at({ files: [file("ROADMAP.md", 9000)] })).toBe("notes");
+    expect(at({ specs: [file("a.md", 9000)], online: "x" })).toBe("notes");
+    expect(at({ specs: [file("old.md", 9000, true)] })).toBeNull();
+    expect(at({ online: "def" })).toBe("online");
+  });
+
+  it("is one line, so that nothing is sent by it", () => expect(updateTask("/w/.docs")).not.toContain("\n"));
 });

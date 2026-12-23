@@ -11,3 +11,4 @@
 .docs-dot.is-starting { animation: docs-blink 1s ease-in-out infinite alternate; }
 @keyframes docs-blink { to { opacity: 0.25; } }
 @media (prefers-reduced-motion: reduce) { .docs-dot.is-starting { animation: none; outline: 1px solid var(--fg-muted); } }
+.docs-old { color: var(--warn); }
