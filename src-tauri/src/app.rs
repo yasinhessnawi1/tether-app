@@ -9,7 +9,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
-use crate::{ask, fsops, idea, keeper, machines, memory, notch, pdf, peer, profiles, pty, remote, remote_view, sessions, switch, update, util};
+use crate::{ask, fsops, idea, keeper, machines, memory, notch, pdf, peer, profiles, pty, remote, remote_view, sessions, switch, telegram, update, util};
 
 pub const MAIN_WINDOW: &str = "main";
 const EVENT_CLOSE_TAB: &str = "tether://close-tab";
@@ -135,7 +135,15 @@ fn show_questions(app: &AppHandle) {
     }
     let asks = app.state::<ask::Asks>();
     let handle = app.clone();
-    asks.on_change(move || notch::refresh(&handle));
+    let bot = telegram::Bot::new(&machines::config_dir(), asks.inner().clone(), Box::new(telegram::Curl));
+    let (b, h) = (bot.clone(), app.clone());
+    bot.on_change(move || drop(h.emit_to(MAIN_WINDOW, "tether://telegram", ())));
+    asks.on_change(move || {
+        notch::refresh(&handle);
+        b.look();
+    });
+    bot.start();
+    app.manage(bot);
     let ready = std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| {
         notch::start(app).map_err(|e| e.to_string())?;
         asks.listen(&machines::config_dir(), ask::new_key()).map_err(|e| e.to_string())?;
@@ -767,6 +775,10 @@ pub fn run() {
             remote_view::remote_view_navigate,
             remote_view::local_port_open,
             idea::idea_place,
+            telegram::commands::telegram_about,
+            telegram::commands::telegram_set_up,
+            telegram::commands::telegram_show_whole,
+            telegram::commands::telegram_forget,
             memory::memory_look,
             update_state,
             update_check,

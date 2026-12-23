@@ -545,6 +545,38 @@ impl Bot {
     }
 }
 
+#[cfg(feature = "gui")]
+pub mod commands {
+    use tauri::{AppHandle, Manager};
+
+    use super::{About, Bot};
+
+    /// Off the main thread: Telegram may take its time.
+    async fn with(app: AppHandle, f: impl FnOnce(&Bot) -> Result<About, String> + Send + 'static) -> Result<About, String> {
+        tauri::async_runtime::spawn_blocking(move || f(&*app.try_state::<Bot>().ok_or("This is not possible on this computer yet.")?)).await.map_err(|e| e.to_string())?
+    }
+
+    #[tauri::command]
+    pub async fn telegram_about(app: AppHandle) -> Result<About, String> {
+        with(app, |b| Ok(b.about())).await
+    }
+
+    #[tauri::command]
+    pub async fn telegram_set_up(app: AppHandle, token: String, whole: bool) -> Result<About, String> {
+        with(app, move |b| b.set_up(&token, whole)).await
+    }
+
+    #[tauri::command]
+    pub async fn telegram_show_whole(app: AppHandle, whole: bool) -> Result<About, String> {
+        with(app, move |b| b.show_whole(whole)).await
+    }
+
+    #[tauri::command]
+    pub async fn telegram_forget(app: AppHandle) -> Result<About, String> {
+        with(app, |b| b.forget().map(|()| b.about())).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -600,6 +632,14 @@ mod tests {
         assert!(result(br#"{"ok":false,"error_code":401,"description":"Unauthorized"}"#).unwrap_err().contains("does not know"));
         assert_eq!(result(br#"{"ok":true,"result":[1]}"#).unwrap(), json!([1]));
         assert!(result(b"<html>").is_err());
+    }
+
+    /// The real Telegram, with a token nobody has. By hand: `cargo test -- --ignored telegram`.
+    #[test]
+    #[ignore = "needs the network"]
+    fn telegram_answers_through_curl() {
+        let said = Curl.call(TOKEN, "getMe", &json!({ "text": "a \"b\" \\ \n c" }), 0);
+        assert!(said.as_ref().is_err_and(|e| e.contains("does not know this bot")), "{said:?}");
     }
 
     /// Telegram as far as the bot sees it: what was called, and the news it gets.

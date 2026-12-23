@@ -97,6 +97,8 @@ export interface TextFile extends FileStamp { text: string; truncated: boolean; 
 /** fsList returns at most this many entries plus one; the extra one means "more entries not shown". */
 export const FS_LIST_LIMIT = 5000;
 
+export interface PhoneAbout { bot: string | null; person: string | null; whole: boolean; /** pairs whoever opens it first */ link: string | null; problem: string | null }
+
 export interface PtySpec {
   machine: MachineId;
   kind: "claude" | "shell";
@@ -230,6 +232,12 @@ export const api = {
   updateRestart: (front: boolean) => invoke<void>("update_restart", { front }),
   /** This version's page is there: it stays. */
   updateShown: () => invoke<void>("update_shown"),
+  /** The Telegram bot that carries Claude's questions; without one everything in it is empty. */
+  telegramAbout: () => invoke<PhoneAbout>("telegram_about"),
+  /** `whole`: messages say what Claude asks, not only that it asks. */
+  telegramSetUp: (token: string, whole: boolean) => invoke<PhoneAbout>("telegram_set_up", { token, whole }),
+  telegramShowWhole: (whole: boolean) => invoke<PhoneAbout>("telegram_show_whole", { whole }),
+  telegramForget: () => invoke<PhoneAbout>("telegram_forget"),
   /** Remote Control ids of this machine's sessions: registry files and transcript records. */
   bridgeMap: (machine: MachineId) => invoke<BridgeEntry[]>("bridge_map", { machine }),
   /** Remote Control for the sessions Tether starts under this account (Tether's own settings). */
