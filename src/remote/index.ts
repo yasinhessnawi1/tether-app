@@ -7,9 +7,10 @@ import { api } from "../api";
 import type { BridgeEntry, Machine, Profile, SessionInfo } from "../api";
 import type { AppCtx, PageInfo, Workspace } from "../ctx";
 import { h } from "../dom";
-import { errText } from "../sessions/modal";
+import { errText, openMenu, type MenuItem } from "../sessions/modal";
 import {
   CLAUDE_CODE_HOME,
+  PLACES,
   SIGN_IN_HINT,
   claudeCodeUrl,
   findBridge,
@@ -146,6 +147,16 @@ export function mountRemotePane(ctx: AppCtx, data: RemoteData): RemotePane {
   const current = (): Profile | null => locals().find((p) => p.configDir === account) ?? null;
 
   const openFor = (p: Profile, to?: string, fresh = false) => ctx.emit("page-open", { configDir: p.configDir, name: p.name, url: to, fresh });
+  /** Every part of claude.ai in a tab of this account; the browser has a sign-in of its own. */
+  const placesOf = (p: Profile): MenuItem[] => [
+    ...PLACES.map(({ label, url }) => ({ label, action: () => openFor(p, url, true) })),
+    {
+      label: "Open in your browser",
+      separatorBefore: true,
+      action: () => void openUrl("https://claude.ai").catch((e: unknown) => ctx.toast("Could not open the browser: " + errText(e), "error")),
+    },
+  ];
+
   /** The page in front goes there; without one, the account gets one. */
   const go = (to: string) => {
     if (page) ctx.emit("page-go", to);
@@ -304,6 +315,10 @@ export function mountRemotePane(ctx: AppCtx, data: RemoteData): RemotePane {
           b.addEventListener("click", () => {
             openFor(p);
           });
+          b.addEventListener("contextmenu", (e) => {
+            e.preventDefault();
+            openMenu(e.clientX, e.clientY, placesOf(p));
+          });
           return b;
         }),
       );
@@ -315,7 +330,7 @@ export function mountRemotePane(ctx: AppCtx, data: RemoteData): RemotePane {
       b.classList.toggle("rem-on", on);
       b.setAttribute("aria-pressed", String(on));
       b.querySelector(".ses-dot")?.classList.toggle("ses-idle", ready.has(dir));
-      b.title = [p?.name, p?.email, ready.has(dir) ? "Signed in to claude.ai here" : "Not signed in to claude.ai here yet"].filter(Boolean).join("\n");
+      b.title = [p?.name, p?.email, ready.has(dir) ? "Signed in to claude.ai here" : "Not signed in to claude.ai here yet", "Right-click for chats, projects and artifacts"].filter(Boolean).join("\n");
     });
   }
 

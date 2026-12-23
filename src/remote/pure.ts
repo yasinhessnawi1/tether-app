@@ -3,6 +3,15 @@ import type { BridgeEntry } from "../api";
 
 export const CLAUDE_CODE_HOME = "https://claude.ai/code";
 
+/** The parts of claude.ai an account's menu leads to. */
+export const PLACES: readonly { label: string; url: string }[] = [
+  { label: "Claude Code", url: CLAUDE_CODE_HOME },
+  { label: "New chat", url: "https://claude.ai/new" },
+  { label: "Chats", url: "https://claude.ai/recents" },
+  { label: "Projects", url: "https://claude.ai/projects" },
+  { label: "Artifacts", url: "https://claude.ai/artifacts" },
+];
+
 /** The key an account's web view is made for: one data store per account on this Mac. */
 export function accountKey(machine: string, configDir: string): string {
   return machine + ":" + configDir;

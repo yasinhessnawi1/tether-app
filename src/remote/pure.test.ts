@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { BridgeEntry } from "../api";
 import { keepsUrl, keptPage, namedTitle, pageFor, pageTitle, webAddress, 
+  PLACES,
   awayHost,
   accountKey,
   bridgeSuffix,
@@ -51,6 +52,14 @@ describe("sessionIdFromUrl", () => {
     ["https://claude.ai/code/" + "a".repeat(129), null],
   ];
   for (const [url, want] of table) it(String(url), () => expect(sessionIdFromUrl(url)).toBe(want));
+});
+
+it("an account's menu leads to claude.ai alone, and to no session", () => {
+  for (const { url } of PLACES) {
+    expect(new URL(url).origin).toBe("https://claude.ai");
+    expect(sessionIdFromUrl(url)).toBeNull();
+  }
+  expect(new Set(PLACES.map((p) => p.url)).size).toBe(PLACES.length);
 });
 
 describe("bridge ids", () => {
