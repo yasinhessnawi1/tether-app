@@ -20,12 +20,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::parcel::{self, Label};
-use crate::{machines, peer, sessions, util};
+use crate::parcel::{self, Label, State};
+use crate::{machines, os, peer, profiles, sessions, switch, util};
 
 const PART: u64 = 4 * 1024 * 1024;
 /// What a move that broke off left behind is cleared by the next one after this time.
 const STALE: Duration = Duration::from_secs(24 * 3600);
+/// Packing a large project takes long, and so does a part over a slow line.
+const WAIT: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -34,18 +36,23 @@ pub enum Step {
     Rest { id: String },
     /// `parcel::ready`.
     Ready { dir: String },
-    Pack { dir: String, known: Option<String> },
+    /// What the project is now; None when it cannot be said.
+    State { dir: String },
+    Pack { key: String, dir: String, known: Option<String> },
+    /// The project has gone from here, and was this.
+    Sent { dir: String, state: State },
     /// How long a file is, and the sum over its first `upto` bytes.
     Sum { path: String, upto: Option<u64> },
-    /// Where the conversation belongs, and what of it is there.
-    Place { config: String, dir: String, id: String },
+    /// Where the conversation belongs, and what of it is there. `must`: the folder has to exist.
+    Place { config: String, dir: String, id: String, must: bool },
     /// What belongs to the conversation beside it.
     Beside { transcript: String },
     Part { path: String, at: u64 },
     Put { key: String, name: String, at: u64, data: String },
     Unpack { key: String, label: Label, dir: String },
-    /// Adds the staged end to the conversation, which has `had` bytes.
-    Join { key: String, transcript: String, had: u64 },
+    /// Adds the staged end to the conversation, which has `had` bytes, and shares it with the
+    /// account in `config`.
+    Join { key: String, transcript: String, had: Option<u64>, config: String, dir: String },
     /// Puts staged files beside the conversation.
     Lay { key: String, transcript: String, names: Vec<String> },
     Clear { key: String },
@@ -53,10 +60,10 @@ pub enum Step {
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Packed {
-    key: String,
     path: String,
     size: u64,
     label: Label,
+    state: State,
     left: Vec<String>,
 }
 
@@ -66,7 +73,7 @@ struct Sum {
     sum: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct Place {
     transcript: String,
     there: Option<Sum>,
@@ -77,7 +84,7 @@ struct Extra {
     /// Below the conversation's own folder, with `/`.
     name: String,
     path: String,
-    size: u64,
+    all: Sum,
 }
 
 fn at(p: &Path) -> impl Fn(std::io::Error) -> String + '_ {
@@ -122,17 +129,64 @@ fn files_below(dir: &Path, name: &str, out: &mut Vec<Extra>) -> Result<(), Strin
         if kind.is_dir() {
             files_below(&f.path(), &name, out)?;
         } else if kind.is_file() {
-            out.push(Extra { size: f.metadata().map_err(at(dir))?.len(), path: f.path().to_string_lossy().into_owned(), name });
+            out.push(Extra { all: sum_of(&f.path(), None)?, path: f.path().to_string_lossy().into_owned(), name });
         }
     }
     Ok(())
 }
 
-/// Does one step on this machine. `aside` is where things lie until they are complete.
-fn here(aside: &Path, step: Step) -> Result<Value, String> {
+/// The folder as Claude sees it, also when only a part of the path is there yet.
+fn real(dir: &Path) -> PathBuf {
+    let up = dir.ancestors().find_map(|a| Some((a, a.canonicalize().ok()?)));
+    match up {
+        Some((a, there)) => dir.strip_prefix(a).ok().filter(|r| !r.as_os_str().is_empty()).map_or(there.clone(), |rest| there.join(rest)),
+        None => dir.to_path_buf(),
+    }
+}
+
+fn sweep(aside: &Path) {
+    let old = |m: std::fs::Metadata| m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|e| e > STALE));
+    for f in std::fs::read_dir(aside).into_iter().flatten().flatten().filter(|f| f.metadata().is_ok_and(old)) {
+        let _ = std::fs::remove_dir_all(f.path());
+    }
+}
+
+/// Where conversations went. Until something is said there, a conversation names only the
+/// folder of the machine it comes from.
+fn places_file() -> PathBuf {
+    machines::config_dir().join("moved.json")
+}
+
+/// The folder a session came to, by the name Claude gives it.
+pub fn came_to(folder: &str) -> Option<String> {
+    let all: Vec<String> = serde_json::from_slice(&std::fs::read(places_file()).ok()?).ok()?;
+    all.into_iter().find(|d| sessions::encode_cwd(d) == folder)
+}
+
+fn remember(dir: &Path) -> Result<(), String> {
+    let dir = os::slashes(&real(dir).to_string_lossy());
+    let mut all: Vec<String> = std::fs::read(places_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    all.retain(|d| *d != dir);
+    all.insert(0, dir);
+    all.truncate(500);
+    peer::store::write_private(&places_file(), &serde_json::to_vec(&all).map_err(|e| e.to_string())?)
+}
+
+/// What of this machine a step needs beyond the files it is told of.
+struct Machine<'a> {
+    /// Where things lie until they are complete.
+    aside: &'a Path,
+    /// The folders of all accounts.
+    accounts: &'a dyn Fn() -> Result<Vec<String>, String>,
+    remember: &'a dyn Fn(&Path) -> Result<(), String>,
+}
+
+/// Does one step on this machine.
+fn here(on: &Machine, step: Step) -> Result<Value, String> {
     fn out<T: Serialize>(v: T) -> Result<Value, String> {
         serde_json::to_value(v).map_err(|e| e.to_string())
     }
+    let aside = on.aside;
     let full = |p: &str| PathBuf::from(util::expand_tilde(p));
     match step {
         Step::Rest { id } => {
@@ -143,24 +197,21 @@ fn here(aside: &Path, step: Step) -> Result<Value, String> {
             out(())
         }
         Step::Ready { dir } => out(parcel::ready(&full(&dir))?),
-        Step::Pack { dir, known } => {
-            if let Ok(old) = std::fs::read_dir(aside) {
-                for f in old.flatten().filter(|f| f.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e > STALE))) {
-                    let _ = std::fs::remove_dir_all(f.path());
-                }
-            }
-            let key = crate::ask::new_key();
-            let place = aside.join(&key);
+        Step::State { dir } => out(parcel::state(&full(&dir)).ok()),
+        Step::Sent { dir, state } => out(parcel::sent(&full(&dir), &state)?),
+        Step::Pack { key, dir, known } => {
+            sweep(aside);
+            let place = aside.join(plain_key(&key)?);
             private_dir(&place)?;
             let path = place.join("project");
-            let made = parcel::pack(&full(&dir), &path, known.as_slice()).and_then(|p| Ok((p, std::fs::metadata(&path).map_err(at(&path))?.len())));
+            let made = parcel::pack(&full(&dir), &path, known.as_deref()).and_then(|p| Ok((p, std::fs::metadata(&path).map_err(at(&path))?.len())));
             let (p, size) = made.inspect_err(|_| {
                 let _ = std::fs::remove_dir_all(&place);
             })?;
-            out(Packed { key, path: path.to_string_lossy().into_owned(), size, label: p.label, left: p.left })
+            out(Packed { path: path.to_string_lossy().into_owned(), size, label: p.label, state: p.state, left: p.left })
         }
         Step::Sum { path, upto } => out(sum_of(&full(&path), upto)?),
-        Step::Place { config, dir, id } => {
+        Step::Place { config, dir, id, must } => {
             if id.is_empty() || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
                 return Err("This session has no id that can be moved.".into());
             }
@@ -170,18 +221,27 @@ fn here(aside: &Path, step: Step) -> Result<Value, String> {
             }
             // Claude names the folder after the real path.
             let dir = full(&dir);
-            let real = match (dir.canonicalize(), dir.parent().map(Path::canonicalize), dir.file_name()) {
-                (Ok(d), ..) => d,
-                (_, Some(Ok(up)), Some(name)) => up.join(name),
-                _ => dir,
-            };
+            if !dir.is_absolute() {
+                return Err("Give the whole path of the folder there, or one that begins with ~/.".into());
+            }
+            if must && !dir.is_dir() {
+                return Err(format!("There is no folder {} on that machine.", dir.display()));
+            }
+            let real = real(&dir);
             let real = real.to_string_lossy();
             let folder = sessions::encode_cwd(real.strip_prefix(r"\\?\").unwrap_or(&real));
             // Longer ones get a name of Claude's own making.
             if folder.len() > 200 {
                 return Err("The path of this folder is too long.".into());
             }
-            let transcript = config.join("projects").join(folder).join(format!("{id}.jsonl"));
+            let below = |config: &Path| config.join("projects").join(&folder).join(format!("{id}.jsonl"));
+            let mut transcript = below(&config);
+            // From an earlier move it may lie there under another account. It stays one file.
+            if !transcript.exists() {
+                if let Some(other) = (on.accounts)()?.iter().map(|a| below(&full(a))).find(|t| t.exists()) {
+                    transcript = other;
+                }
+            }
             let there = if transcript.exists() { Some(sum_of(&transcript, None)?) } else { None };
             out(Place { transcript: transcript.to_string_lossy().into_owned(), there })
         }
@@ -204,6 +264,9 @@ fn here(aside: &Path, step: Step) -> Result<Value, String> {
         Step::Put { key, name, at: from, data } => {
             let place = aside.join(plain_key(&key)?);
             let path = place.join(plain_name(&name)?);
+            if from == 0 {
+                sweep(aside);
+            }
             private_dir(&place)?;
             if let Some(up) = path.parent() {
                 std::fs::create_dir_all(up).map_err(at(up))?;
@@ -217,7 +280,7 @@ fn here(aside: &Path, step: Step) -> Result<Value, String> {
             out(())
         }
         Step::Unpack { key, label, dir } => out(parcel::unpack(&aside.join(plain_key(&key)?).join("project"), &label, &full(&dir))?),
-        Step::Join { key, transcript, had } => {
+        Step::Join { key, transcript, had, config, dir } => {
             let new = aside.join(plain_key(&key)?).join("conversation");
             let path = full(&transcript);
             if let Some(up) = path.parent() {
@@ -226,20 +289,29 @@ fn here(aside: &Path, step: Step) -> Result<Value, String> {
             let mut from = File::open(&new).map_err(at(&new))?;
             let mut options = OpenOptions::new();
             options.append(true);
-            if had == 0 {
+            if had.is_none() {
                 options.create_new(true);
                 #[cfg(unix)]
                 std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
             }
+            // First: the lists may look at the conversation as soon as it is there.
+            (on.remember)(&full(&dir))?;
             let mut to = options.open(&path).map_err(at(&path))?;
-            if to.metadata().map_err(at(&path))?.len() != had {
+            if to.metadata().map_err(at(&path))?.len() != had.unwrap_or(0) {
                 return Err("The conversation there has just changed. Nothing was added to it.".into());
             }
             let done = std::io::copy(&mut from, &mut to).and_then(|_| to.sync_all());
             if done.is_err() {
-                let _ = if had == 0 { std::fs::remove_file(&path) } else { to.set_len(had) };
+                let _ = match had {
+                    None => std::fs::remove_file(&path),
+                    Some(n) => to.set_len(n),
+                };
             }
-            out(done.map_err(at(&path))?)
+            done.map_err(at(&path))?;
+            if path.starts_with(full(&config)) {
+                return out(transcript);
+            }
+            out(switch::switch_account_impl("local", &transcript, &config)?)
         }
         Step::Lay { key, transcript, names } => {
             let from = aside.join(plain_key(&key)?).join("beside");
@@ -269,7 +341,9 @@ fn private_dir(p: &Path) -> Result<(), String> {
 
 /// A step that a paired machine asks for.
 pub fn serve(step: Value) -> Result<Value, String> {
-    here(&machines::config_dir().join("moving"), serde_json::from_value(step).map_err(|_| "The Tether on the other machine is older or newer than this one. Update both.".to_string())?)
+    let accounts = || Ok(profiles::profile_dirs("local")?.into_iter().map(|p| p.dir).collect());
+    let on = Machine { aside: &machines::config_dir().join("moving"), accounts: &accounts, remember: &remember };
+    here(&on, serde_json::from_value(step).map_err(|_| "The Tether on the other machine is older or newer than this one. Update both.".to_string())?)
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -327,55 +401,96 @@ fn go(run: Run, m: &Move) -> Result<Moved, String> {
     if m.from == m.to {
         return Err("The session is on this machine already.".into());
     }
-    for side in [&m.from, &m.to] {
-        ask::<()>(run, side, Step::Rest { id: m.session.clone() })?;
-    }
+    let rest = || [&m.from, &m.to].into_iter().try_for_each(|side| ask::<()>(run, side, Step::Rest { id: m.session.clone() }));
+    rest()?;
     // All that can be refused is asked before anything is carried.
-    let place: Place = ask(run, &m.to, Step::Place { config: m.to_config.clone(), dir: m.to_dir.clone(), id: m.session.clone() })?;
-    let said: Sum = ask(run, &m.from, Step::Sum { path: m.transcript.clone(), upto: None })?;
-    let had = place.there.as_ref().map_or(0, |t| t.size);
-    if let Some(there) = &place.there {
-        let ours: Sum = ask(run, &m.from, Step::Sum { path: m.transcript.clone(), upto: Some(there.size) })?;
-        if there.size > said.size || ours.sum != there.sum {
+    let place = || ask::<Place>(run, &m.to, Step::Place { config: m.to_config.clone(), dir: m.to_dir.clone(), id: m.session.clone(), must: !m.project });
+    let first = place()?;
+    let sum = |upto| ask::<Sum>(run, &m.from, Step::Sum { path: m.transcript.clone(), upto });
+    let said = sum(None)?;
+    let had = first.there.as_ref().map_or(0, |t| t.size);
+    if let Some(there) = &first.there {
+        if there.size > said.size || sum(Some(there.size))?.sum != there.sum {
             return Err("The conversation went on there as well, so the two no longer fit together. Nothing was moved.".into());
         }
     }
-    let packed: Option<Packed> = if m.project {
-        let known: Option<String> = ask(run, &m.to, Step::Ready { dir: m.to_dir.clone() })?;
-        Some(ask(run, &m.from, Step::Pack { dir: m.dir.clone(), known })?)
-    } else {
-        None
-    };
-    let key = packed.as_ref().map_or_else(crate::ask::new_key, |p| p.key.clone());
-    // The same key on both sides; on one machine it would be the same folder.
-    let far = crate::ask::new_key();
+    // The keys of what lies aside, chosen here: so it can be cleared whatever happens. Two,
+    // because on one machine one key would be one folder.
+    let (near, far) = (crate::ask::new_key(), crate::ask::new_key());
+    let state = |side: &str, dir: &str| ask::<Option<State>>(run, side, Step::State { dir: dir.into() });
     let done = (|| {
+        // After a move that broke off, the project may be there already, just like this.
+        let packed: Option<Packed> = if m.project {
+            let ours = state(&m.from, &m.dir)?;
+            if ours.is_some() && ours == state(&m.to, &m.to_dir)? {
+                None
+            } else {
+                let known: Option<String> = ask(run, &m.to, Step::Ready { dir: m.to_dir.clone() })?;
+                Some(ask(run, &m.from, Step::Pack { key: near.clone(), dir: m.dir.clone(), known })?)
+            }
+        } else {
+            None
+        };
         if let Some(p) = &packed {
             carry(run, m, &p.path, 0, p.size, &far, "project")?;
         }
         carry(run, m, &m.transcript, had, said.size, &far, "conversation")?;
         let ours: Vec<Extra> = ask(run, &m.from, Step::Beside { transcript: m.transcript.clone() })?;
-        let theirs: Vec<Extra> = ask(run, &m.to, Step::Beside { transcript: place.transcript.clone() })?;
-        // These only grow too, so the longer one is the later one.
-        let new: Vec<&Extra> = ours.iter().filter(|o| !theirs.iter().any(|t| t.name == o.name && t.size >= o.size)).collect();
-        for f in &new {
+        let theirs: Vec<Extra> = ask(run, &m.to, Step::Beside { transcript: first.transcript.clone() })?;
+        let mut new = Vec::new();
+        for f in &ours {
             plain_name(&f.name)?;
-            carry(run, m, &f.path, 0, f.size, &far, &format!("beside/{}", f.name))?;
+            if let Some(t) = theirs.iter().find(|t| t.name == f.name) {
+                // These only grow too: the shorter one is how the longer one begins.
+                let (long, short, side) = if t.all.size > f.all.size { (t, f, &m.to) } else { (f, t, &m.from) };
+                let begins: Sum = ask(run, side, Step::Sum { path: long.path.clone(), upto: Some(short.all.size) })?;
+                if begins.sum != short.all.sum {
+                    return Err(format!("{} beside the conversation is different there. Nothing was moved.", f.name));
+                }
+                if t.all.size >= f.all.size {
+                    continue;
+                }
+            }
+            carry(run, m, &f.path, 0, f.all.size, &far, &format!("beside/{}", f.name))?;
+            new.push(f.name.clone());
         }
+
+        // That took a while. Nobody may have gone on meanwhile, on either side.
+        let still = || {
+            rest()?;
+            if sum(None)? != said || place()? != first {
+                return Err("The conversation went on while it was being moved. Try again.".to_string());
+            }
+            Ok(())
+        };
+        still()?;
         if let Some(p) = &packed {
+            if state(&m.from, &m.dir)?.as_ref() != Some(&p.state) {
+                return Err("The project changed while it was being moved. Try again.".into());
+            }
             ask::<()>(run, &m.to, Step::Unpack { key: far.clone(), label: p.label.clone(), dir: m.to_dir.clone() })?;
         }
-        let rest = || {
-            ask::<()>(run, &m.to, Step::Lay { key: far.clone(), transcript: place.transcript.clone(), names: new.iter().map(|f| f.name.clone()).collect() })?;
-            ask::<()>(run, &m.to, Step::Join { key: far.clone(), transcript: place.transcript.clone(), had })
+        let last = || {
+            // Its own path is only sure now that the folder is there.
+            let there = place()?;
+            rest()?;
+            if sum(None)? != said || there.there != first.there {
+                return Err("The conversation went on while it was being moved.".to_string());
+            }
+            ask::<()>(run, &m.to, Step::Lay { key: far.clone(), transcript: there.transcript.clone(), names: new })?;
+            ask::<String>(run, &m.to, Step::Join { key: far.clone(), transcript: there.transcript, had: there.there.map(|t| t.size), config: m.to_config.clone(), dir: m.to_dir.clone() })
         };
-        rest().map_err(|e| if packed.is_some() { format!("The project is there, in {}, but the conversation is not: {e}", m.to_dir) } else { e })
+        let transcript = last().map_err(|e| if packed.is_some() { format!("The project is there, in {}, but the conversation is not. Moving again brings only what is missing. ({e})", m.to_dir) } else { e })?;
+        if let Some(p) = &packed {
+            // Only a comfort for the way back.
+            let _ = run(&m.from, Step::Sent { dir: m.dir.clone(), state: p.state.clone() });
+        }
+        Ok(Moved { transcript, left: packed.map(|p| p.left).unwrap_or_default() })
     })();
-    for (side, key) in [(&m.from, &key), (&m.to, &far)] {
+    for (side, key) in [(&m.from, &near), (&m.to, &far)] {
         let _ = run(side, Step::Clear { key: key.clone() });
     }
-    done?;
-    Ok(Moved { transcript: place.transcript, left: packed.map(|p| p.left).unwrap_or_default() })
+    done
 }
 
 /// Blocks, so not for async workers.
@@ -387,7 +502,7 @@ pub fn move_impl(m: &Move) -> Result<Moved, String> {
     }
     go(&|machine, step| {
         let step = json!(step);
-        peer::ask(machine, "move_step", step.clone()).unwrap_or_else(|| serve(step))
+        peer::ask_within(machine, "move_step", step.clone(), WAIT).unwrap_or_else(|| serve(step))
     }, m)
 }
 
@@ -400,6 +515,7 @@ pub async fn session_move(request: Move) -> Result<Moved, String> {
 mod tests {
     use super::*;
     use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
     use std::process::Command;
 
     const ID: &str = "11111111-2222-3333-4444-555555555555";
@@ -446,21 +562,31 @@ mod tests {
             Move { from: from.into(), to: to.into(), session: ID.into(), transcript: self.path(&self.said(from)), dir: self.path(&format!("{from}/shop")), to_dir: self.path(&format!("{to}/shop")), to_config: self.path(&format!("{to}/claude")), project: true }
         }
         /// Breaks off at step `stop`. Returns how many there were.
-        fn go(&self, m: &Move, stop: usize) -> (Result<Moved, String>, usize) {
+        fn go(&self, m: &Move, stop: usize) -> Result<Moved, String> {
+            self.watched(m, stop, false, &|_, _| ())
+        }
+        /// `late`: step `stop` is done, and only its answer is lost. `before` sees every step.
+        fn watched(&self, m: &Move, stop: usize, late: bool, before: &dyn Fn(usize, &Step)) -> Result<Moved, String> {
             let n = Cell::new(0);
-            let r = go(&|side, step| {
+            go(&|side, step| {
                 n.set(n.get() + 1);
-                if n.get() == stop {
-                    return Err("broken off".into());
+                before(n.get(), &step);
+                let lost = || Err("broken off".into());
+                if n.get() == stop && !late {
+                    return lost();
                 }
                 if matches!(step, Step::Rest { .. }) {
                     return Ok(Value::Null);
                 }
                 // As it goes over the link.
                 let step = serde_json::from_str(&serde_json::to_string(&step).unwrap()).unwrap();
-                here(&self.0.join(side).join("aside"), step)
-            }, m);
-            (r, n.get())
+                let done = self.here(side, step);
+                if n.get() == stop { lost() } else { done }
+            }, m)
+        }
+        fn here(&self, side: &str, step: Step) -> Result<Value, String> {
+            let accounts = || Ok(["claude", "second"].map(|a| self.path(&format!("{side}/{a}"))).to_vec());
+            here(&Machine { aside: &self.0.join(side).join("aside"), accounts: &accounts, remember: &|_| Ok(()) }, step)
         }
         fn aside(&self) -> usize {
             ["a", "b"].iter().filter_map(|s| std::fs::read_dir(self.0.join(s).join("aside")).ok()).flatten().count()
@@ -476,7 +602,7 @@ mod tests {
     #[test]
     fn a_session_goes_there_and_comes_back() {
         let t = Two::new("both");
-        let r = t.go(&t.there("a", "b"), 0).0.unwrap();
+        let r = t.go(&t.there("a", "b"), 0).unwrap();
         assert_eq!(r.transcript, t.path(&t.said("b")));
         assert_eq!((t.read("b/shop/file").as_str(), t.read(&t.said("b")).as_str()), ("not committed\n", "one\ntwo\n"));
         assert_eq!(t.read(&t.said("b").replace(".jsonl", "/subagents/x.jsonl")), "sub\n");
@@ -484,45 +610,103 @@ mod tests {
         // It goes on there, and what is new comes back into the same file.
         t.write(&t.said("b"), "one\ntwo\nthree\n");
         t.git("b/shop", &["commit", "-qam", "y"]);
-        t.git("a/shop", &["checkout", "-q", "."]);
         let link = t.0.join("a/other-account");
         std::fs::hard_link(t.0.join(t.said("a")), &link).unwrap();
-        t.go(&t.there("b", "a"), 0).0.unwrap();
+        t.go(&t.there("b", "a"), 0).unwrap();
         assert_eq!((t.read("a/shop/file").as_str(), t.read("a/other-account").as_str()), ("not committed\n", "one\ntwo\nthree\n"));
         assert_eq!(t.aside(), 0);
 
         // Both went on: nothing is touched.
         t.write(&t.said("a"), "one\ntwo\nthree\nhere\n");
         t.write(&t.said("b"), "one\ntwo\nthree\nthere\n");
-        let no = t.go(&t.there("a", "b"), 0).0.unwrap_err();
+        let no = t.go(&t.there("a", "b"), 0).unwrap_err();
         assert!(no.contains("no longer fit"), "{no}");
         assert_eq!(t.read(&t.said("b")), "one\ntwo\nthree\nthere\n");
     }
 
     #[test]
     fn a_move_that_breaks_off_changes_nothing_and_can_be_repeated() {
-        let t = Two::new("broken");
-        let m = t.there("a", "b");
-        let mut stop = 1;
-        loop {
-            let (r, _) = t.go(&m, stop);
+        // More steps than a move has: the last ones go through.
+        let (next, whole) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let one = |n: usize| {
+            let (stop, late) = (n / 2 + 1, n % 2 == 1);
+            let t = Two::new(&format!("broken-{n}"));
+            let m = t.there("a", "b");
+            let r = t.watched(&m, stop, late, &|_, _| ());
             assert_eq!((t.read("a/shop/file").as_str(), t.read(&t.said("a")).as_str()), ("not committed\n", "one\ntwo\n"));
-            let Err(e) = r else { break };
-            assert_eq!(t.read(&t.said("b")), "(none)", "step {stop}");
-            // Once the project is in place it stays, and the person is told.
-            assert_eq!(t.0.join("b/shop").exists(), e.contains("The project is there"), "step {stop}: {e}");
-            let _ = std::fs::remove_dir_all(t.0.join("b/shop"));
-            stop += 1;
+            if r.is_err() {
+                // All or nothing, whatever the step was.
+                assert!(["(none)", "one\ntwo\n"].contains(&t.read(&t.said("b")).as_str()), "step {stop}");
+                assert!(["(none)", "not committed\n"].contains(&t.read("b/shop/file").as_str()), "step {stop}");
+                t.go(&m, 0).unwrap_or_else(|e| panic!("again after step {stop}, {late}: {e}"));
+            } else {
+                whole.fetch_add(1, Relaxed);
+            }
+            assert_eq!((t.read(&t.said("b")).as_str(), t.read("b/shop/file").as_str()), ("one\ntwo\n", "not committed\n"));
+        };
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    while let Some(n) = Some(next.fetch_add(1, Relaxed)).filter(|n| *n < 80) {
+                        one(n);
+                    }
+                });
+            }
+        });
+        assert!((4..40).contains(&whole.into_inner()), "every step was broken off, and some moves were whole");
+    }
+
+    #[test]
+    fn nobody_goes_on_while_it_moves() {
+        let t = Two::new("during");
+        let m = t.there("a", "b");
+        let e = t.watched(&m, 0, false, &|_, step| {
+            if matches!(step, Step::Beside { .. }) {
+                t.write(&t.said("a"), "one\ntwo\nthree\n");
+            }
+        });
+        assert!(e.unwrap_err().contains("went on while"));
+        let e = t.watched(&m, 0, false, &|_, step| {
+            if matches!(step, Step::Beside { .. }) {
+                t.write("a/shop/file", "changed meanwhile\n");
+            }
+        });
+        assert!(e.unwrap_err().contains("project changed"));
+        assert!(!t.0.join("b/shop").exists() && t.read(&t.said("b")) == "(none)");
+        assert_eq!(t.aside(), 0);
+    }
+
+    #[test]
+    fn under_another_account_it_stays_one_file() {
+        let t = Two::new("account");
+        std::fs::create_dir_all(t.0.join("a/second")).unwrap();
+        t.go(&t.there("a", "b"), 0).unwrap();
+        t.write(&t.said("b"), "one\ntwo\nthree\n");
+        let r = t.go(&Move { to_config: t.path("a/second"), ..t.there("b", "a") }, 0).unwrap();
+        assert!(r.transcript.contains("/second/"), "{}", r.transcript);
+        std::fs::OpenOptions::new().append(true).open(&r.transcript).unwrap().write_all(b"four\n").unwrap();
+        assert_eq!(t.read(&t.said("a")), "one\ntwo\nthree\nfour\n");
+    }
+
+    #[test]
+    fn a_folder_is_named_as_claude_will_see_it() {
+        let t = Two::new("real");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(t.0.join("b"), t.0.join("link")).unwrap();
+            assert_eq!(real(&t.0.join("link/new/shop")), t.0.join("b/new/shop"));
         }
-        assert!(stop > 14, "{stop}");
-        assert_eq!(t.read(&t.said("b")), "one\ntwo\n");
+        assert_eq!(real(&t.0.join("b")), t.0.join("b"));
+        let no = |dir: &str| t.go(&Move { project: false, to_dir: dir.into(), ..t.there("a", "b") }, 0).unwrap_err();
+        assert!(no(&t.path("b/nowhere")).contains("There is no folder"));
+        assert!(no("shop").contains("whole path"));
     }
 
     #[test]
     fn only_the_conversation_goes_when_that_is_asked() {
         let t = Two::new("words");
         t.write("b/shop/other", "x");
-        let r = t.go(&Move { project: false, ..t.there("a", "b") }, 0).0.unwrap();
+        let r = t.go(&Move { project: false, ..t.there("a", "b") }, 0).unwrap();
         assert_eq!((t.read(&t.said("b")).as_str(), t.0.join("b/shop/file").exists(), r.left.len()), ("one\ntwo\n", false, 0));
     }
 
@@ -534,7 +718,7 @@ mod tests {
         assert!(plain_name("subagents/agent-1.jsonl").is_ok());
         assert!(plain_key("../../x").is_err());
         let t = Two::new("names");
-        let place = |id: &str| here(&t.0, Step::Place { config: t.path("b/claude"), dir: t.path("b/shop"), id: id.into() });
+        let place = |id: &str| t.here("b", Step::Place { config: t.path("b/claude"), dir: t.path("b/shop"), id: id.into(), must: false });
         assert!(place("../x").is_err() && place("").is_err() && place(ID).is_ok());
     }
 }

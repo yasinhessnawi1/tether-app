@@ -27,11 +27,14 @@ pub struct Label {
     work: String,
     /// Where the project comes from, without a name or password in it.
     pub origin: Option<String>,
+    /// Keeps two moves of one project apart.
+    mark: String,
 }
 
 #[derive(Debug)]
 pub struct Packed {
     pub label: Label,
+    pub state: State,
     /// Ignored by git, so it stays here.
     pub left: Vec<String>,
 }
@@ -44,6 +47,17 @@ fn git(dir: &Path) -> Command {
             c.env_remove(k);
         }
     }
+    // An app that was not started from a terminal has a PATH without most programs.
+    #[cfg(not(test))]
+    {
+        static PATH: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        if let Some(p) = PATH.get_or_init(|| crate::util::base_env().into_iter().find(|(k, _)| k.eq_ignore_ascii_case("PATH")).map(|(_, v)| v)) {
+            c.env("PATH", p);
+        }
+    }
+    // The tests must not depend on whose computer they run on.
+    #[cfg(test)]
+    c.env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" }).env("GIT_CONFIG_NOSYSTEM", "1");
     // No program of the project's runs while it is packed or unpacked.
     c.args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "-C"]).arg(dir);
     c.env("LC_ALL", "C").env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null());
@@ -88,32 +102,91 @@ fn beside(near: &Path, what: &str) -> Result<PathBuf, String> {
     Ok(near.with_file_name(format!(".{name}.{what}-{}", &id[..12])))
 }
 
-/// Packs the project in `dir` into the file `to`. `known`: commits the other side has already.
-pub fn pack(dir: &Path, to: &Path, known: &[String]) -> Result<Packed, String> {
-    let top = ask(dir, &["rev-parse", "--show-toplevel"]).map_err(|_| "This folder is no git project.".to_string())?;
-    if std::fs::canonicalize(&top).ok() != std::fs::canonicalize(dir).ok() {
+/// What a project looks like at a moment. Equal ones hold the same.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct State {
+    /// None: no branch is checked out.
+    pub branch: Option<String>,
+    pub head: String,
+    /// The trees of what is staged, and of what lies in the folder.
+    index: String,
+    work: String,
+}
+
+/// What a project was when it left for another machine. Coming back, it may replace just that.
+const SENT: &str = "tether-sent.json";
+/// What lay in the folder before a parcel replaced it.
+const BEFORE: &str = "refs/tether/before";
+
+fn git_dir(dir: &Path) -> Result<PathBuf, String> {
+    ask(dir, &["rev-parse", "--absolute-git-dir"]).map(PathBuf::from)
+}
+
+fn lines(text: &str) -> Vec<String> {
+    text.split('\0').filter(|n| !n.is_empty()).map(String::from).collect()
+}
+
+/// Whether `dir` is a project of its own, and one that git can tell everything about.
+fn sound(dir: &Path) -> Result<(), String> {
+    let git_dir = git_dir(dir)?;
+    for (sign, what) in [("MERGE_HEAD", "a merge"), ("rebase-merge", "a rebase"), ("rebase-apply", "a rebase"), ("CHERRY_PICK_HEAD", "a cherry-pick"), ("REVERT_HEAD", "a revert"), ("BISECT_LOG", "a bisect")] {
+        if git_dir.join(sign).exists() {
+            return Err(format!("There is {what} under way in {}. Finish it first.", dir.display()));
+        }
+    }
+    // Small letters and S: git was told not to look at these files.
+    let unseen = lines(&ask(dir, &["ls-files", "-v", "-z"])?);
+    if let Some(f) = unseen.iter().find(|l| l.starts_with(|c: char| c.is_ascii_lowercase() || c == 'S')) {
+        return Err(format!("In {} git was told not to look at {}. Tether cannot tell whether it changed.", dir.display(), &f[2..]));
+    }
+    Ok(())
+}
+
+fn is_top(dir: &Path) -> bool {
+    let top = ask(dir, &["rev-parse", "--show-toplevel"]).ok().and_then(|t| std::fs::canonicalize(t).ok());
+    top.is_some() && top == std::fs::canonicalize(dir).ok()
+}
+
+/// Files that a program of the project's own turns into something else, as git-lfs does. What
+/// git holds is not what lies in the folder, and that program would have to run.
+fn no_filters(dir: &Path) -> Result<(), String> {
+    use std::io::Write;
+    let names = git(dir).args(["ls-files", "-z", "-c", "-o", "--exclude-standard"]).output().map_err(|e| format!("git: {e}"))?.stdout;
+    let mut child = git(dir).args(["check-attr", "-z", "--stdin", "filter"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("git: {e}"))?;
+    let mut to = child.stdin.take().ok_or("git: no input")?;
+    let feed = std::thread::spawn(move || to.write_all(&names));
+    let out = child.wait_with_output().map_err(|e| format!("git: {e}"))?;
+    let _ = feed.join();
+    let all: Vec<&[u8]> = out.stdout.split(|b| *b == 0).collect();
+    match all.chunks_exact(3).find(|f| ![&b"unspecified"[..], b"unset"].contains(&f[2])) {
+        Some(f) => Err(format!("{} goes through the filter \"{}\" (as git-lfs does). Tether cannot move such a project yet.", String::from_utf8_lossy(f[0]), String::from_utf8_lossy(f[2]))),
+        None => Ok(()),
+    }
+}
+
+/// The project as it is now. It writes into git's store, and changes nothing a person sees.
+pub fn state(dir: &Path) -> Result<State, String> {
+    let top = ask(dir, &["rev-parse", "--show-toplevel"]).map_err(|e| if e.contains("not a git repository") { "This folder is no git project.".to_string() } else { e })?;
+    if !is_top(dir) {
         return Err(format!("The project begins in {top}. Move it from there."));
     }
     let head = ask(dir, &["rev-parse", "--verify", "-q", "HEAD^{commit}"]).map_err(|_| "This project has no commit yet.".to_string())?;
-    let git_dir = PathBuf::from(ask(dir, &["rev-parse", "--absolute-git-dir"])?);
-    for (sign, what) in [("MERGE_HEAD", "a merge"), ("rebase-merge", "a rebase"), ("rebase-apply", "a rebase"), ("CHERRY_PICK_HEAD", "a cherry-pick"), ("REVERT_HEAD", "a revert")] {
-        if git_dir.join(sign).exists() {
-            return Err(format!("There is {what} under way in this project. Finish it first."));
-        }
-    }
+    sound(dir)?;
     if ask(dir, &["ls-files", "-s"])?.lines().any(|l| l.starts_with("160000 ")) {
         return Err("This project has other projects inside it (submodules). Tether cannot move those yet.".into());
     }
-    if ask(dir, &["rev-parse", "--is-shallow-repository"])? == "true" {
-        return Err("Only a part of this project's history is here. Run \"git fetch --unshallow\" first.".into());
-    }
-
+    no_filters(dir)?;
     let index = ask(dir, &["write-tree"])?;
     // In an index of its own: what the person has staged stays as it is.
-    let mine = git_dir.join(format!("tether-index-{}", &crate::ask::new_key()[..12]));
+    let real = git_dir(dir)?.join("index");
+    let mine = real.with_file_name(format!("tether-index-{}", &crate::ask::new_key()[..12]));
     let work = (|| {
-        if git_dir.join("index").exists() {
-            std::fs::copy(git_dir.join("index"), &mine).map_err(|e| e.to_string())?;
+        if real.exists() {
+            let fail = |e: std::io::Error| e.to_string();
+            std::fs::copy(&real, &mine).map_err(fail)?;
+            // Git doubts a file that is as young as the index. With a new time it would not.
+            let time = std::fs::metadata(&real).and_then(|m| m.modified()).map_err(fail)?;
+            std::fs::OpenOptions::new().write(true).open(&mine).and_then(|f| f.set_modified(time)).map_err(fail)?;
         }
         run(git(dir).env("GIT_INDEX_FILE", &mine).args(["add", "-A"]))?;
         run(git(dir).env("GIT_INDEX_FILE", &mine).args(["write-tree"]))
@@ -124,38 +197,58 @@ pub fn pack(dir: &Path, to: &Path, known: &[String]) -> Result<Packed, String> {
     if ask(dir, &["ls-tree", "-r", &work])?.lines().any(|l| l.starts_with("160000 ")) {
         return Err("There is another git project inside this one. Tether cannot move that yet.".into());
     }
-    let commit = |tree: &str| ask(dir, &["commit-tree", tree, "-p", &head, "-m", "Not committed yet"]);
-    let label = Label {
-        branch: ask(dir, &["symbolic-ref", "-q", "--short", "HEAD"]).ok(),
-        index: commit(&index)?,
-        work: commit(&work)?,
-        origin: ask(dir, &["remote", "get-url", "origin"]).ok().and_then(|u| plain(&u)),
-        head,
-    };
+    // Without --short: that adds "heads/" when a tag has the same name.
+    let branch = ask(dir, &["symbolic-ref", "-q", "HEAD"]).ok().and_then(|b| b.strip_prefix("refs/heads/").map(String::from));
+    Ok(State { branch, head, index, work })
+}
 
-    let refs = [("head", &label.head), ("index", &label.index), ("work", &label.work)].map(|(n, id)| (format!("{REFS}/{n}"), id));
+/// Packs the project in `dir` into the file `to`. `known`: the commit the other side is on.
+pub fn pack(dir: &Path, to: &Path, known: Option<&str>) -> Result<Packed, String> {
+    let state = state(dir)?;
+    if ask(dir, &["rev-parse", "--is-shallow-repository"])? == "true" {
+        return Err("Only a part of this project's history is here. Run \"git fetch --unshallow\" first.".into());
+    }
+    if known.is_some_and(|k| ask(dir, &["merge-base", "--is-ancestor", k, &state.head]).is_err()) {
+        return Err("The project there has commits that are not here. Bring the two together with git first.".into());
+    }
+    let commit = |tree: &str| ask(dir, &["commit-tree", tree, "-p", &state.head, "-m", "Not committed yet"]);
+    let label = Label {
+        index: commit(&state.index)?,
+        work: commit(&state.work)?,
+        origin: ask(dir, &["remote", "get-url", "origin"]).ok().and_then(|u| plain(&u)),
+        mark: crate::ask::new_key()[..12].into(),
+        branch: state.branch.clone(),
+        head: state.head.clone(),
+    };
+    let refs = [("index", &label.index), ("work", &label.work)].map(|(n, id)| (format!("{REFS}/{}/{n}", label.mark), id));
     let made = (|| {
         for (name, id) in &refs {
             ask(dir, &["update-ref", name, id])?;
         }
         let mut c = git(dir);
-        c.args(["bundle", "create", "-q"]).arg(to).args(refs.iter().map(|(n, _)| n));
-        for id in known.iter().filter(|id| ask(dir, &["merge-base", "--is-ancestor", id, &label.head]).is_ok()) {
-            c.arg(format!("^{id}"));
-        }
+        c.args(["bundle", "create", "-q"]).arg(to).args(refs.iter().map(|(n, _)| n)).args(known.map(|k| format!("^{k}")));
         run(&mut c)
     })();
-    for (name, _) in &refs {
-        let _ = ask(dir, &["update-ref", "-d", name]);
-    }
+    drop_refs(dir, &label.mark);
     made?;
-    let left = ask(dir, &["ls-files", "-o", "-i", "--exclude-standard", "--directory", "-z"])?;
-    Ok(Packed { label, left: left.split('\0').filter(|n| !n.is_empty()).take(NAMED).map(String::from).collect() })
+    let left = lines(&ask(dir, &["ls-files", "-o", "-i", "--exclude-standard", "--directory", "-z"])?);
+    Ok(Packed { label, state, left: left.into_iter().take(NAMED).collect() })
+}
+
+/// The project went to another machine like this.
+pub fn sent(dir: &Path, state: &State) -> Result<(), String> {
+    let text = serde_json::to_vec(state).map_err(|e| e.to_string())?;
+    crate::peer::store::write_private(&git_dir(dir)?.join(SENT), &text)
 }
 
 /// The commit a folder stands on, for `pack` on the other side. None: there is nothing yet.
 /// An error when it holds something that a parcel would have to overwrite.
 pub fn ready(dir: &Path) -> Result<Option<String>, String> {
+    let version = run(git(Path::new(".")).arg("version")).map_err(|_| "Git is not installed on that machine.".to_string())?;
+    let mut n = version.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse::<u32>().ok());
+    if (n.next().unwrap_or(0), n.next().unwrap_or(0)) < (2, 29) {
+        return Err(format!("The git on that machine is too old ({version}). It has to be 2.29 or newer."));
+    }
     match std::fs::read_dir(dir) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("{}: {e}", dir.display())),
@@ -165,20 +258,25 @@ pub fn ready(dir: &Path) -> Result<Option<String>, String> {
             }
         }
     }
-    let top = ask(dir, &["rev-parse", "--show-toplevel"]).ok().and_then(|t| std::fs::canonicalize(t).ok());
-    if top.is_none() || top != std::fs::canonicalize(dir).ok() {
+    if !is_top(dir) {
         return Err(format!("There is something else in {}. Choose another folder.", dir.display()));
     }
+    let head = ask(dir, &["rev-parse", "--verify", "-q", "HEAD^{commit}"]).map_err(|_| format!("{} is a project without a commit. Choose another folder.", dir.display()))?;
+    sound(dir)?;
     if !ask(dir, &["status", "--porcelain", "-uall"])?.is_empty() {
-        return Err(format!("{} has changes that are not committed. Commit them or move them away first.", dir.display()));
+        // What was sent from here comes back changed or not, and nothing else lies here.
+        let sent: Option<State> = std::fs::read(git_dir(dir)?.join(SENT)).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        if sent.is_none() || sent != Some(state(dir)?) {
+            return Err(format!("{} has changes that are not committed. Commit them or move them away first.", dir.display()));
+        }
     }
-    ask(dir, &["rev-parse", "--verify", "-q", "HEAD^{commit}"]).map(Some).map_err(|_| format!("{} is a project without a commit. Choose another folder.", dir.display()))
+    Ok(Some(head))
 }
 
 /// Puts a parcel into `dir`.
 pub fn unpack(bundle: &Path, label: &Label, dir: &Path) -> Result<(), String> {
-    let ids = [&label.head, &label.index, &label.work];
-    if ids.iter().any(|i| i.len() < 40 || !i.bytes().all(|b| b.is_ascii_hexdigit())) {
+    let ids = [&label.head, &label.index, &label.work, &label.mark];
+    if ids.iter().any(|i| !i.bytes().all(|b| b.is_ascii_hexdigit())) || ids[..3].iter().any(|i| i.len() < 40) || label.mark.len() != 12 {
         return Err("This parcel is damaged.".into());
     }
     if let Some(b) = &label.branch {
@@ -189,13 +287,17 @@ pub fn unpack(bundle: &Path, label: &Label, dir: &Path) -> Result<(), String> {
             let new = beside(dir, "arrives")?;
             std::fs::create_dir_all(&new).map_err(|e| format!("{}: {e}", new.display()))?;
             let made = (|| {
-                ask(&new, &["init", "-q"])?;
+                let format = if label.head.len() == 64 { "--object-format=sha256" } else { "--object-format=sha1" };
+                ask(&new, &["init", "-q", format])?;
                 fetch(&new, bundle, label)?;
+                apart(&new, label)?;
                 if let Some(url) = &label.origin {
                     ask(&new, &["remote", "add", "origin", url])?;
                 }
                 stand(&new, label)?;
-                place(&new, label)?;
+                ask(&new, &["read-tree", "--reset", "-u", &label.work])?;
+                ask(&new, &["read-tree", &label.index])?;
+                drop_refs(&new, &label.mark);
                 // Only an empty folder can be there, and this fails when it is not empty any more.
                 if dir.exists() {
                     std::fs::remove_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -208,70 +310,131 @@ pub fn unpack(bundle: &Path, label: &Label, dir: &Path) -> Result<(), String> {
             made
         }
         Some(old) => {
-            let was = ask(dir, &["symbolic-ref", "-q", "HEAD"]).ok();
-            fetch(dir, bundle, label)?;
-            let result = (|| {
-                let forward = |from: &str| ask(dir, &["merge-base", "--is-ancestor", from, &label.head]).is_ok();
-                let ahead = || format!("{} has commits that did not come from here. Bring the two together with git first.", dir.display());
-                if !forward(&old) {
-                    return Err(ahead());
-                }
-                // The branch may be there without being checked out, and stand somewhere else.
-                if let Some(b) = &label.branch {
-                    if ask(dir, &["rev-parse", "--verify", "-q", &format!("refs/heads/{b}")]).is_ok_and(|at| !forward(&at)) {
-                        return Err(ahead());
-                    }
-                    // Another folder of the same project may have it checked out.
-                    let here = was.as_deref() == Some(&format!("refs/heads/{b}"));
-                    if !here && ask(dir, &["worktree", "list", "--porcelain"])?.lines().any(|l| l == format!("branch refs/heads/{b}")) {
-                        return Err(format!("The branch {b} is open in another folder of this project there."));
-                    }
-                }
-                in_the_way(dir, &old, &label.work)?;
-                // First the files.
-                ask(dir, &["read-tree", "-m", "-u", &old, &label.work])?;
-                stand(dir, label).and_then(|()| ask(dir, &["read-tree", &label.index]).map(drop)).inspect_err(|_| {
-                    // It was clean, so this is what it was.
-                    let _ = match &was {
-                        Some(b) => ask(dir, &["symbolic-ref", "HEAD", b]),
-                        None => ask(dir, &["update-ref", "--no-deref", "HEAD", &old]),
-                    };
-                    let _ = ask(dir, &["read-tree", "--reset", "-u", &old]);
-                })
-            })();
-            drop_refs(dir);
+            let result = fetch(dir, bundle, label).and_then(|()| forward(dir, label, &old));
+            drop_refs(dir, &label.mark);
             result
         }
     }
 }
 
-/// Git writes over a file that it ignores, and the folder counts as clean with one in it.
-fn in_the_way(dir: &Path, old: &str, new: &str) -> Result<(), String> {
-    let names = |args: &[&str]| ask(dir, args).map(|t| t.split('\0').filter(|n| !n.is_empty()).map(String::from).collect::<Vec<_>>());
-    let had: std::collections::BTreeSet<String> = names(&["ls-tree", "-r", "-z", "--name-only", old])?.into_iter().collect();
-    for name in names(&["diff-tree", "-r", "-z", "--no-renames", "--name-only", "--diff-filter=A", old, new])? {
-        let folders = Path::new(&name).ancestors().skip(1).filter(|p| !p.as_os_str().is_empty()).filter(|p| std::fs::symlink_metadata(dir.join(p)).is_ok_and(|m| !m.is_dir()) && !had.contains(&*p.to_string_lossy()));
-        // A folder may stand there whose files all go away with this.
-        let there = std::fs::symlink_metadata(dir.join(&name)).is_ok_and(|m| !m.is_dir() || !had.iter().any(|h| h.starts_with(&format!("{name}/"))));
-        if there || folders.count() > 0 {
-            return Err(format!("{name} is in the way in {}. Git ignores it there. Move it away first.", dir.display()));
+/// Brings a project that is there already to what came.
+fn forward(dir: &Path, label: &Label, old: &str) -> Result<(), String> {
+    let was = ask(dir, &["symbolic-ref", "-q", "HEAD"]).ok();
+    let behind = |from: &str| ask(dir, &["merge-base", "--is-ancestor", from, &label.head]).is_ok();
+    let ahead = || format!("{} has commits that did not come from here. Bring the two together with git first.", dir.display());
+    if !behind(old) {
+        return Err(ahead());
+    }
+    // The branch may be there without being checked out, and stand somewhere else.
+    let mut stood = None;
+    if let Some(b) = &label.branch {
+        let name = format!("refs/heads/{b}");
+        stood = ask(dir, &["rev-parse", "--verify", "-q", &name]).ok();
+        if stood.as_ref().is_some_and(|at| !behind(at)) {
+            return Err(ahead());
+        }
+        // Another folder of the same project may have it checked out.
+        if was.as_ref() != Some(&name) && ask(dir, &["worktree", "list", "--porcelain"])?.lines().any(|l| l == format!("branch {name}")) {
+            return Err(format!("The branch {b} is open in another folder of this project there."));
+        }
+    }
+    apart(dir, label)?;
+    let now = state(dir)?;
+    in_the_way(dir, &now.work, &label.work)?;
+    if now.work != ask(dir, &["rev-parse", &format!("{old}^{{tree}}")])? || now.index != now.work {
+        // It came from here and was not committed. It stays within reach all the same.
+        let kept = ask(dir, &["commit-tree", &now.work, "-p", old, "-m", "Before a session came back"])?;
+        ask(dir, &["update-ref", BEFORE, &kept])?;
+    }
+    let done = (|| {
+        // The index says what lies in the folder, and then both go on together.
+        ask(dir, &["read-tree", &now.work])?;
+        let _ = ask(dir, &["update-index", "-q", "--refresh"]);
+        ask(dir, &["read-tree", "-m", "-u", &now.work, &label.work])?;
+        stand(dir, label)?;
+        ask(dir, &["read-tree", &label.index])
+    })();
+    if done.is_err() {
+        if let (Some(b), Some(at)) = (&label.branch, &stood) {
+            let _ = ask(dir, &["update-ref", &format!("refs/heads/{b}"), at]);
+        }
+        let _ = match &was {
+            Some(b) => ask(dir, &["symbolic-ref", "HEAD", b]),
+            None => ask(dir, &["update-ref", "--no-deref", "HEAD", old]),
+        };
+        if let (Some(b), None) = (&label.branch, &stood) {
+            let _ = ask(dir, &["update-ref", "-d", &format!("refs/heads/{b}")]);
+        }
+        let _ = ask(dir, &["read-tree", "--reset", "-u", &now.work]);
+        let _ = ask(dir, &["read-tree", &now.index]);
+    }
+    done?;
+    let _ = std::fs::remove_file(git_dir(dir)?.join(SENT));
+    Ok(())
+}
+
+/// Two names that are one on this disk: the one file would replace the other.
+fn apart(dir: &Path, label: &Label) -> Result<(), String> {
+    if ask(dir, &["config", "--type=bool", "core.ignorecase"]).as_deref() != Ok("true") {
+        return Ok(());
+    }
+    let mut seen = std::collections::HashMap::new();
+    for name in lines(&ask(dir, &["ls-tree", "-r", "-z", "--name-only", &label.work])?) {
+        if let Some(other) = seen.insert(name.to_lowercase(), name.clone()) {
+            return Err(format!("{other} and {name} would be the same file on that machine."));
         }
     }
     Ok(())
 }
 
-fn drop_refs(dir: &Path) {
-    for n in ["head", "index", "work"] {
-        let _ = ask(dir, &["update-ref", "-d", &format!("{REFS}/{n}")]);
+/// Git writes over a file that it ignores, and the folder counts as clean with one in it.
+fn in_the_way(dir: &Path, old: &str, new: &str) -> Result<(), String> {
+    use std::collections::BTreeSet;
+    let had: BTreeSet<String> = lines(&ask(dir, &["ls-tree", "-r", "-z", "--name-only", old])?).into_iter().collect();
+    // Only another way to write a name that git knows, on a disk that takes both for one.
+    let fold: BTreeSet<String> = if ask(dir, &["config", "--type=bool", "core.ignorecase"]).as_deref() == Ok("true") { had.iter().map(|h| h.to_lowercase()).collect() } else { BTreeSet::new() };
+    let known = |name: &str| had.contains(name) || fold.contains(&name.to_lowercase());
+    /// The first file at or below `name` that git does not know.
+    fn stray(dir: &Path, name: &str, known: &dyn Fn(&str) -> bool) -> Option<String> {
+        let at = dir.join(name);
+        let m = std::fs::symlink_metadata(&at).ok()?;
+        if !m.is_dir() {
+            return (!known(name)).then(|| name.to_string());
+        }
+        let Ok(files) = std::fs::read_dir(&at) else { return Some(name.to_string()) };
+        files.map(|f| f.ok()).find_map(|f| match f.as_ref().map(|f| f.file_name().into_string()) {
+            Some(Ok(own)) => stray(dir, &format!("{name}/{own}"), known),
+            _ => Some(name.to_string()),
+        })
+    }
+    for name in lines(&ask(dir, &["diff-tree", "-r", "-z", "--no-renames", "--name-only", "--diff-filter=A", old, new])?) {
+        let above = name.match_indices('/').map(|(i, _)| &name[..i]).find(|p| std::fs::symlink_metadata(dir.join(p)).is_ok_and(|m| !m.is_dir()) && !known(p)).map(String::from);
+        if let Some(file) = above.or_else(|| stray(dir, &name, &known)) {
+            return Err(format!("{file} is in the way in {}. Git ignores it there. Move it away first.", dir.display()));
+        }
+    }
+    Ok(())
+}
+
+fn drop_refs(dir: &Path, mark: &str) {
+    for n in ["index", "work"] {
+        let _ = ask(dir, &["update-ref", "-d", &format!("{REFS}/{mark}/{n}")]);
     }
 }
 
 /// Brings in what is in the bundle, and looks that it is what the label says.
 fn fetch(dir: &Path, bundle: &Path, label: &Label) -> Result<(), String> {
-    run(git(dir).args(["-c", "fetch.fsckObjects=true", "fetch", "-q", "--no-tags", "--no-write-fetch-head"]).arg(bundle).arg(format!("+{REFS}/*:{REFS}/*")))?;
-    for (n, id) in [("head", &label.head), ("index", &label.index), ("work", &label.work)] {
-        if ask(dir, &["rev-parse", &format!("{REFS}/{n}")]).as_ref() != Ok(id) {
-            drop_refs(dir);
+    let refs = format!("{REFS}/{}", label.mark);
+    let mut c = git(dir);
+    // Old projects have commits with a badly written name or date. That does no harm.
+    for id in ["missingEmail", "missingSpaceBeforeEmail", "missingNameBeforeEmail", "badEmail", "badDate", "badDateOverflow", "badTimezone", "missingSpaceBeforeDate", "zeroPaddedDate", "zeroPaddedFilemode"] {
+        c.args(["-c", &format!("fetch.fsck.{id}=ignore")]);
+    }
+    run(c.args(["-c", "fetch.fsckObjects=true", "fetch", "-q", "--no-tags", "--no-write-fetch-head"]).arg(bundle).arg(format!("+{refs}/*:{refs}/*")))?;
+    for (n, id) in [("index", &label.index), ("work", &label.work)] {
+        let is = |what: String, id: &String| ask(dir, &["rev-parse", &what]).as_ref() == Ok(id);
+        if !is(format!("{refs}/{n}"), id) || !is(format!("{refs}/{n}^"), &label.head) {
+            drop_refs(dir, &label.mark);
             return Err("This parcel is damaged.".into());
         }
     }
@@ -289,14 +452,6 @@ fn stand(dir: &Path, label: &Label) -> Result<(), String> {
         None => ask(dir, &["update-ref", "--no-deref", "HEAD", &label.head]),
     }
     .map(drop)
-}
-
-/// The files as they lay in the folder, and staged what was staged.
-fn place(dir: &Path, label: &Label) -> Result<(), String> {
-    ask(dir, &["read-tree", "--reset", "-u", &label.work])?;
-    ask(dir, &["read-tree", &label.index])?;
-    drop_refs(dir);
-    Ok(())
 }
 
 #[cfg(test)]
@@ -337,16 +492,19 @@ mod tests {
         }
         fn state(&self, d: &str) -> (String, String, Vec<String>) {
             let g = |a: &[&str]| ask(&self.at(d), a).unwrap();
-            let stray = std::fs::read_dir(self.at(d).join(".git")).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).filter(|n| n.contains("tether")).collect();
-            assert_eq!(g(&["for-each-ref", "refs/tether"]), "");
+            let stray = std::fs::read_dir(self.at(d).join(".git")).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).filter(|n| n.contains("tether-index")).collect();
+            assert_eq!(g(&["for-each-ref", REFS]), "");
             (g(&["status", "--porcelain=v1", "-b", "-uall"]), g(&["rev-parse", "HEAD"]), stray)
         }
         fn go(&self, from: &str, to: &str) -> Result<Vec<String>, String> {
             let known = ready(&self.at(to))?;
             let b = self.at("bundle");
-            let p = pack(&self.at(from), &b, known.as_slice())?;
+            let p = pack(&self.at(from), &b, known.as_deref())?;
             let label: Label = serde_json::from_str(&serde_json::to_string(&p.label).unwrap()).unwrap();
-            unpack(&b, &label, &self.at(to)).map(|()| p.left)
+            unpack(&b, &label, &self.at(to))?;
+            assert_eq!(state(&self.at(to)).unwrap(), p.state);
+            sent(&self.at(from), &p.state).unwrap();
+            Ok(p.left)
         }
         /// Something of every kind that is not committed.
         fn change(&self) {
@@ -382,13 +540,15 @@ mod tests {
         // Work goes on there, and comes back when this side is clean.
         t.commit("b");
         t.write("b/two", "from b\n");
+        t.write("a/two", "went on here too\n");
         assert!(t.go("b", "a").unwrap_err().contains("not committed"));
         assert_eq!(t.state("a"), before);
-        ask(&t.at("a"), &["reset", "-q", "--hard"]).unwrap();
-        std::fs::remove_file(t.at("a/new file æ")).unwrap();
+        // What lies here is exactly what was sent: it may be replaced, and is kept.
+        t.write("a/two", "changed\n");
         t.go("b", "a").unwrap();
         assert_eq!(t.state("a"), t.state("b"));
         assert_eq!((t.read("a/two").as_str(), t.read("a/secret").as_str()), ("from b\n", "key\n"));
+        assert_eq!(ask(&t.at("a"), &["show", "refs/tether/before:two"]).unwrap(), "changed");
         assert_eq!(std::fs::read_dir(&t.root).unwrap().count(), 3, "nothing half done is left");
     }
 
@@ -404,7 +564,7 @@ mod tests {
         t.write("b/one", "b\n");
         t.commit("b");
         let b = t.state("b");
-        assert!(t.go("a", "b").unwrap_err().contains("did not come from here"));
+        assert!(t.go("a", "b").unwrap_err().contains("not here"));
         assert_eq!((t.state("b"), t.read("b/one").as_str()), (b, "b\n"));
 
         // A file that git ignores there, and that came to be a part of the project here.
@@ -428,9 +588,70 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_that_becomes_a_file_takes_no_ignored_file_with_it() {
+        let t = Trip::new("shape");
+        t.write("a/lib/known", "x\n");
+        t.commit("a");
+        t.go("a", "b").unwrap();
+        t.write("b/lib/secret", "mine\n");
+        std::fs::remove_dir_all(t.at("a/lib")).unwrap();
+        t.write("a/lib", "a file now\n");
+        assert!(t.go("a", "b").unwrap_err().contains("lib/secret is in the way"));
+        assert_eq!(t.read("b/lib/secret"), "mine\n");
+        std::fs::remove_file(t.at("b/lib/secret")).unwrap();
+        t.go("a", "b").unwrap();
+        assert_eq!(t.read("b/lib"), "a file now\n");
+    }
+
+    #[test]
+    fn it_goes_again_without_a_new_commit() {
+        let t = Trip::new("again");
+        ask(&t.at("a"), &["tag", "main"]).unwrap();
+        t.go("a", "b").unwrap();
+        t.write("a/one", "more\n");
+        t.go("a", "b").unwrap();
+        assert_eq!((t.state("b"), t.read("b/one").as_str()), (t.state("a"), "more\n"));
+        // Only the way a name is written.
+        ask(&t.at("a"), &["mv", "two", "TWO"]).unwrap();
+        ask(&t.at("b"), &["reset", "-q", "--hard"]).unwrap();
+        t.go("a", "b").unwrap();
+        assert_eq!((t.state("b"), t.read("b/TWO").as_str()), (t.state("a"), "2\n"));
+    }
+
+    #[test]
+    fn a_change_right_after_staging_is_seen() {
+        let t = Trip::new("racy");
+        for n in 0..5 {
+            t.write("a/one", &format!("a{n}\n"));
+            ask(&t.at("a"), &["add", "one"]).unwrap();
+            t.write("a/one", &format!("b{n}\n"));
+            let s = state(&t.at("a")).unwrap();
+            assert_eq!(ask(&t.at("a"), &["show", &format!("{}:one", s.work)]).unwrap(), format!("b{n}"));
+        }
+    }
+
+    #[test]
+    fn what_git_does_not_see_stops_it_on_both_sides() {
+        let t = Trip::new("unseen");
+        t.go("a", "b").unwrap();
+        for d in ["a", "b"] {
+            ask(&t.at(d), &["update-index", "--assume-unchanged", "one"]).unwrap();
+            assert!(t.go("a", "b").unwrap_err().contains("not to look at one"));
+            ask(&t.at(d), &["update-index", "--no-assume-unchanged", "one"]).unwrap();
+        }
+        std::fs::create_dir(t.at("b/.git/rebase-merge")).unwrap();
+        assert!(t.go("a", "b").unwrap_err().contains("a rebase"));
+        std::fs::remove_dir(t.at("b/.git/rebase-merge")).unwrap();
+        t.write("a/.gitattributes", "*.big filter=lfs\n");
+        t.go("a", "b").unwrap();
+        t.write("a/x.big", "x");
+        assert!(t.go("a", "c").unwrap_err().contains("x.big goes through the filter \"lfs\""));
+    }
+
+    #[test]
     fn what_cannot_go_is_said_before_anything_happens() {
         let t = Trip::new("not");
-        let no = |d: &str| pack(&t.at(d), &t.at("bundle"), &[]).unwrap_err();
+        let no = |d: &str| pack(&t.at(d), &t.at("bundle"), None).unwrap_err();
         t.write("plain/x", "x");
         assert!(no("plain").contains("no git project"));
         t.write("a/sub/x", "x\n");
@@ -446,7 +667,7 @@ mod tests {
         ask(&t.root, &["init", "-q", "young"]).unwrap();
         assert!(no("young").contains("no commit"));
         // A damaged label.
-        let p = pack(&t.at("a"), &t.at("bundle"), &[]).unwrap();
+        let p = pack(&t.at("a"), &t.at("bundle"), None).unwrap();
         let bad = Label { work: p.label.head.clone(), ..p.label.clone() };
         assert!(unpack(&t.at("bundle"), &bad, &t.at("b")).unwrap_err().contains("damaged"));
         assert!(unpack(&t.at("bundle"), &Label { branch: Some("-x".into()), ..p.label }, &t.at("b")).is_err());

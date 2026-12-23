@@ -124,10 +124,14 @@ pub fn id_of(machine: &str) -> Option<Result<EndpointId, String>> {
 /// Asks a paired machine; None when `machine` is not one, and the caller does it itself.
 /// Blocks, so not for async workers.
 pub fn ask<T: DeserializeOwned>(machine: &str, method: &str, params: Value) -> Option<Result<T, String>> {
+    ask_within(machine, method, params, ASK_WAIT)
+}
+
+pub fn ask_within<T: DeserializeOwned>(machine: &str, method: &str, params: Value, wait: Duration) -> Option<Result<T, String>> {
     let id = id_of(machine)?;
     Some((|| {
         let on = online()?;
-        let value = on.rt.block_on(on.net.call(id?, method, params, ASK_WAIT))?;
+        let value = on.rt.block_on(on.net.call(id?, method, params, wait))?;
         serde_json::from_value(value).map_err(|e| format!("unexpected answer from the other machine: {e}"))
     })())
 }

@@ -514,7 +514,7 @@ fn pick_cwd(cands: &[String], folder: &str) -> Option<String> {
                 .map(str::to_string)
         })
     };
-    above().or_else(|| cands.first().cloned())
+    above().or_else(|| crate::moving::came_to(folder)).or_else(|| cands.first().cloned())
 }
 
 fn folder_of(path: &str) -> &str {

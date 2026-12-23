@@ -29,7 +29,7 @@ export async function openMove(ctx: AppCtx, s: SessionInfo, to: Machine, moved: 
     h("div", null, s.title),
     h("label", null, "Account ", who),
     h("label", null, "Folder there ", dir),
-    h("label", null, project, " Bring the project too, with its git history and what is not committed yet"),
+    h("label", null, project, " Bring the project too: this branch with its history, and what is not committed yet"),
     h("div", { class: "ses-hint" }, "Without the project, only the conversation goes, into a folder that is there already. Your folder here stays as it is. Nothing is overwritten there."),
     state,
     h("div", { class: "docs-form-end" }, cancel, start),
