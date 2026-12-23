@@ -48,12 +48,26 @@ export function wants(a: Ask): string {
   }
 }
 
+// Control characters, text that runs backwards, and everything that looks like nothing or like
+// a plain space. A line break and a tab are what they look like.
+const UNSEEN = /[^\P{C}\n\t]|[\p{Zl}\p{Zp}\u115F\u1160\u3164\uFFA0]|[^\P{Zs} ]/gu;
+
+/** Shows what cannot be seen, as in "<U+202E>". */
+export const visible = (s: string): string => s.replace(UNSEEN, (c) => "<U+" + c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0") + ">");
+
 /** Everything a yes would allow, unshortened: nobody should say yes to a part. */
-export function details(a: Ask): string {
+export const details = (a: Ask): string => visible(whole(a));
+
+function whole(a: Ask): string {
   const i = obj(a.input);
-  if (a.tool === "Bash" || a.tool === "PowerShell") return str(i.command) || JSON.stringify(i, null, 2);
-  if (a.tool === "Edit" && str(i.file_path)) return str(i.file_path) + "\n\n- " + lines(i.old_string) + "\n+ " + lines(i.new_string) + (i.replace_all === true ? "\n\n(everywhere in the file)" : "");
-  if (a.tool === "Write" && str(i.file_path)) return str(i.file_path) + "\n\n" + str(i.content);
+  // what is asked for beside it: running outside the sandbox, for one
+  const more = (...shown: string[]): string => {
+    const rest = Object.entries(i).filter(([k]) => !shown.includes(k));
+    return rest.length ? "\n\n" + rest.map(([k, v]) => k + ": " + JSON.stringify(v)).join("\n") : "";
+  };
+  if ((a.tool === "Bash" || a.tool === "PowerShell") && str(i.command)) return str(i.command) + more("command", "description");
+  if (a.tool === "Edit" && str(i.file_path)) return str(i.file_path) + "\n\n- " + lines(i.old_string) + "\n+ " + lines(i.new_string) + (i.replace_all === true ? "\n\n(everywhere in the file)" : "") + more("file_path", "old_string", "new_string", "replace_all");
+  if (a.tool === "Write" && str(i.file_path)) return str(i.file_path) + "\n\n" + str(i.content) + more("file_path", "content");
   if (a.tool === "ExitPlanMode") return "";
   return JSON.stringify(i, null, 2);
 }
