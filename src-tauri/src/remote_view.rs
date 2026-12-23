@@ -22,7 +22,7 @@
 //! own, never an account's, and the same rules: no command of Tether, no script.
 
 use sha2::{Digest, Sha256};
-use tauri::webview::{NewWindowResponse, WebviewBuilder};
+use tauri::webview::{NewWindowResponse, PermissionResponse, WebviewBuilder};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl};
 
 pub const LABEL_PREFIX: &str = "remote-";
@@ -229,6 +229,9 @@ fn builder(app: &AppHandle, account: &str, label: &str, start: Url) -> Result<We
             }
             NewWindowResponse::Deny
         })
+        // The microphone and the camera, for calls: the person is asked, with the name of the
+        // site. Without this every page would get them unasked on a Mac.
+        .on_permission_request(|_, _| PermissionResponse::Default)
         // Nothing is saved to disk from these views.
         .on_download(|_, _| false)
         // Files dropped on the view go to the page (claude.ai's own upload), not to Tether.

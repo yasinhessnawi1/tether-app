@@ -4,5 +4,8 @@
 <dict>
 	<key>com.apple.security.device.audio-input</key>
 	<true/>
+	<!-- video calls in a web tab -->
+	<key>com.apple.security.device.camera</key>
+	<true/>
 </dict>
 </plist>
