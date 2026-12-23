@@ -4,7 +4,8 @@ export interface Ask { id: number; tab: string | null; session: string; cwd: str
 export interface Waiting { id: string; title: string }
 export interface LimitWindow { name: string; percent: number; resetsAt: number | null }
 export interface Limits { account: string; windows: LimitWindow[]; at: number }
-export interface NotchState { asks: Ask[]; waiting: Waiting[]; limits: Limits[] }
+export interface Talk { stage: "permission" | "listening" | "heard" | "failed"; text: string }
+export interface NotchState { asks: Ask[]; waiting: Waiting[]; limits: Limits[]; talk: Talk | null; sessions: Waiting[] }
 export interface Option { label: string; description: string }
 export interface Question { question: string; header: string; options: Option[]; multi: boolean }
 
@@ -73,6 +74,27 @@ export function answers(qs: Question[], chosen: ReadonlyMap<string, readonly str
     out[q.question] = c.join(", ");
   }
   return out;
+}
+
+const words = (s: string): string[] => s.toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "").match(/[\p{L}\p{N}]+/gu) ?? [];
+const NUMBERS = [["1", "one", "first"], ["2", "two", "second"], ["3", "three", "third"], ["4", "four", "fourth"]];
+const AROUND = new Set(["the", "option", "number", "answer", "please", "choose", "take", "pick", "i", "want", "go", "with"]);
+
+/** The one option somebody means by what they said, or null when it is none of them or could be two. */
+export function meant(q: Question, said: string): string | null {
+  const s = words(said);
+  // "(Recommended)" is not a part of the name
+  const names = q.options.map((o) => words(o.label.replace(/\(.*?\)/g, "")));
+  const text = " " + s.join(" ") + " ";
+  const named = names.flatMap((n, i) => (n.length && text.includes(" " + n.join(" ") + " ") ? [i] : []));
+  // "Use Postgres 16" also says "Postgres": the longest name that holds the others is meant
+  const longest = named.filter((i) => named.every((j) => i === j || (" " + names[i].join(" ") + " ").includes(" " + names[j].join(" ") + " ")));
+  if (named.length) return longest.length === 1 ? q.options[longest[0]].label : null;
+  // a number counts only when little else was said
+  // "the third one": that "one" is no number
+  const rest = s.filter((w, i) => !AROUND.has(w) && !(w === "one" && NUMBERS.some((all) => all[2] === s[i - 1])));
+  const n = rest.length === 1 ? NUMBERS.findIndex((all) => all.includes(rest[0])) : -1;
+  return q.options[n]?.label ?? null;
 }
 
 /** "resets in 2 h"; empty without a time. */

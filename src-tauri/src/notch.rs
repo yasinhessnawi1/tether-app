@@ -39,6 +39,16 @@ struct Seen {
     later: Vec<String>,
     grown: bool,
     height: f64,
+    talk: Option<Talk>,
+}
+
+/// What the person says while they hold Control and Option, and what came of it.
+#[derive(Clone, Debug, Serialize)]
+struct Talk {
+    /// "permission", "listening", "heard" or "failed"
+    stage: &'static str,
+    /// The words; when it failed, why.
+    text: String,
 }
 
 #[derive(Default)]
@@ -63,6 +73,30 @@ pub struct Shown {
     asks: Vec<Ask>,
     waiting: Vec<Waits>,
     limits: Vec<Limits>,
+    talk: Option<Talk>,
+    /// While there are words: the sessions they can go to, the one looked at last first.
+    sessions: Vec<Waits>,
+}
+
+/// Sessions on this Mac that can take a prompt now.
+fn sessions(app: &AppHandle, asks: &[Ask]) -> Vec<Waits> {
+    let ptys = app.state::<PtyManager>();
+    let last = ptys.looked_at();
+    let mut all: Vec<Waits> = ptys
+        .list_here()
+        .into_iter()
+        .filter(|p| !asks.iter().any(|a| a.tab.as_deref() == Some(&p.id)))
+        .filter_map(|p| Some(Waits { title: claude_title(&p.note)?, id: p.id }))
+        .collect();
+    all.sort_by_key(|w| last.as_deref() != Some(&w.id));
+    all
+}
+
+/// The name of a terminal that runs Claude; None for a shell or a sign-in.
+fn claude_title(note: &str) -> Option<String> {
+    let n = serde_json::from_str::<Value>(note).ok()?;
+    let signs_in = n["spec"]["args"][0] == "auth";
+    (n["spec"]["kind"] == "claude" && !signs_in).then(|| n["title"].as_str().unwrap_or("A session").to_string())
 }
 
 /// Terminals that wait for the person, without those whose question is here already.
@@ -82,10 +116,10 @@ fn names(asks: &[Ask], waiting: &[Waits]) -> Vec<String> {
     asks.iter().map(|a| format!("ask-{}", a.id)).chain(waiting.iter().map(|w| w.id.clone())).collect()
 }
 
-/// Whether it grows: for the pointer always, by itself only for something new while the
+/// Whether it grows: for the pointer and for who talks always, by itself only for something new while the
 /// person is elsewhere.
-fn grows(over: bool, tether: bool, there: &[String], later: &[String]) -> bool {
-    over || (!tether && there.iter().any(|n| !later.contains(n)))
+fn grows(over: bool, talk: bool, tether: bool, there: &[String], later: &[String]) -> bool {
+    over || talk || (!tether && there.iter().any(|n| !later.contains(n)))
 }
 
 /// Something changed. From any thread, and without waiting.
@@ -106,7 +140,7 @@ fn draw(app: &AppHandle, there: &[String]) {
         let mut s = lock(&notch.seen);
         s.later.retain(|n| there.contains(n));
         let was = s.grown;
-        s.grown = grows(s.over, s.tether, there, &s.later);
+        s.grown = grows(s.over, s.talk.is_some(), s.tether, there, &s.later);
         (s.grown, was, s.height)
     };
     native::look(&window, grown, !there.is_empty() && !grown);
@@ -179,7 +213,92 @@ pub fn start(app: &AppHandle) -> tauri::Result<()> {
         .build()?;
     native::prepare(&window, app);
     place(&window, MARK.0, MARK.1);
-    window.show()
+    window.show()?;
+    talk::listen(app);
+    Ok(())
+}
+
+/// None: the card goes back to what it showed before.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn talked(app: &AppHandle, talk: Option<Talk>) {
+    lock(&app.state::<Notch>().seen).talk = talk;
+    refresh(app);
+}
+
+#[cfg(target_os = "macos")]
+mod talk {
+    use std::time::Duration;
+
+    use tauri::{AppHandle, Manager};
+
+    use super::{lock, talked, Notch, Talk};
+    use crate::speech::{self, Act, Heard};
+
+    /// The last words come this long after the keys were let go, or not at all.
+    const LAST_WORDS: Duration = Duration::from_secs(3);
+
+    pub fn listen(app: &AppHandle) {
+        let app = app.clone();
+        speech::watch(move |act| {
+            let a = app.clone();
+            let _ = app.run_on_main_thread(move || match act {
+                Act::Start => {
+                    talked(&a, Some(Talk { stage: "listening", text: String::new() }));
+                    let b = a.clone();
+                    speech::start(move |news| heard(&b, news));
+                }
+                Act::Stop => {
+                    speech::stop();
+                    finish_later(&a);
+                }
+                Act::Cancel => {
+                    speech::cancel();
+                    talked(&a, None);
+                }
+            });
+        });
+    }
+
+    fn heard(app: &AppHandle, news: Heard) {
+        let before = lock(&app.state::<Notch>().seen).talk.as_ref().filter(|t| t.stage == "listening").map(|t| t.text.clone()).unwrap_or_default();
+        talked(app, Some(settled(before, news)));
+    }
+
+    /// A pause can end it with an error: what was understood until then counts.
+    pub fn settled(before: String, news: Heard) -> Talk {
+        match news {
+            Heard::Permission => Talk { stage: "permission", text: String::new() },
+            Heard::Words { text, done } => {
+                let text = if text.trim().is_empty() { before } else { text };
+                match (done, text.is_empty()) {
+                    (false, _) => Talk { stage: "listening", text },
+                    (true, false) => Talk { stage: "heard", text },
+                    (true, true) => Talk { stage: "failed", text: "Nothing was understood.".into() },
+                }
+            }
+            Heard::Failed(_) if !before.is_empty() => Talk { stage: "heard", text: before },
+            Heard::Failed(why) => Talk { stage: "failed", text: if why.is_empty() { "Nothing was understood.".into() } else { why } },
+        }
+    }
+
+    fn finish_later(app: &AppHandle) {
+        let app = app.clone();
+        let turn = speech::turn();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(LAST_WORDS).await;
+            let a = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if speech::turn() == turn && speech::cancel() {
+                    heard(&a, Heard::Failed(String::new()));
+                }
+            });
+        });
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod talk {
+    pub fn listen(_: &tauri::AppHandle) {}
 }
 
 /// The pointer came or went.
@@ -205,7 +324,9 @@ fn own(webview: &Webview) -> Result<(), String> {
 pub async fn notch_state(app: AppHandle) -> Result<Shown, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let asks = app.state::<Asks>().list();
-        Shown { waiting: waiting(&app, &asks), asks, limits: crate::limits::all() }
+        let talk = lock(&app.state::<Notch>().seen).talk.clone();
+        let sessions = if talk.is_some() { sessions(&app, &asks) } else { Vec::new() };
+        Shown { waiting: waiting(&app, &asks), asks, limits: crate::limits::all(), talk, sessions }
     })
     .await
     .map_err(|e| e.to_string())
@@ -244,9 +365,42 @@ pub async fn notch_later(webview: Webview, app: AppHandle) -> Result<(), String>
     {
         let notch = app.state::<Notch>();
         let mut s = lock(&notch.seen);
-        (s.later, s.over) = (there, false);
+        (s.later, s.over, s.talk) = (there, false, None);
     }
     refresh(&app);
+    Ok(())
+}
+
+/// The words go to a session, after the person has read them and said so.
+#[tauri::command]
+pub async fn notch_say(webview: Webview, app: AppHandle, tab: String, text: String) -> Result<(), String> {
+    own(&webview)?;
+    let a = app.clone();
+    let went = tauri::async_runtime::spawn_blocking(move || {
+        // The list may be older than a question that has just come.
+        let asks = a.state::<Asks>().list();
+        if !sessions(&a, &asks).iter().any(|s| s.id == tab) {
+            return Err("this session cannot take a prompt now".into());
+        }
+        a.state::<PtyManager>().say(&tab, &text).map(|sent| (tab, sent))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    talked(&app, None);
+    match went {
+        (_, true) => Ok(()),
+        // Enter is pressed by who sees what it does.
+        (tab, false) => notch_open(webview, app, Some(tab)).await,
+    }
+}
+
+/// The words are not wanted, or were an answer that has been given.
+#[tauri::command]
+pub fn notch_hush(webview: Webview, app: AppHandle) -> Result<(), String> {
+    own(&webview)?;
+    #[cfg(target_os = "macos")]
+    crate::speech::cancel();
+    talked(&app, None);
     Ok(())
 }
 
@@ -397,17 +551,43 @@ mod native {
 
 #[cfg(test)]
 mod tests {
-    use super::grows;
+    use super::{claude_title, grows};
 
     #[test]
     fn it_grows_for_something_new_and_never_over_tether() {
         let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let (one, two) = (v(&["ask-1"]), v(&["ask-1", "pty-2"]));
-        assert!(!grows(false, false, &[], &[]), "nothing to say");
-        assert!(grows(true, true, &[], &[]), "the pointer always shows the limits");
-        assert!(grows(false, false, &one, &[]));
-        assert!(!grows(false, true, &one, &[]), "Tether is in front");
-        assert!(!grows(false, false, &one, &one), "put aside");
-        assert!(grows(false, false, &two, &one), "something new since");
+        assert!(!grows(false, false, false, &[], &[]), "nothing to say");
+        assert!(grows(true, false, true, &[], &[]), "the pointer always shows the limits");
+        assert!(grows(false, false, false, &one, &[]));
+        assert!(!grows(false, false, true, &one, &[]), "Tether is in front");
+        assert!(!grows(false, false, false, &one, &one), "put aside");
+        assert!(grows(false, false, false, &two, &one), "something new since");
+        assert!(grows(false, true, true, &[], &[]), "who talks sees it");
+    }
+
+    #[test]
+    fn words_go_to_sessions_only() {
+        assert_eq!(claude_title(r#"{"title":"Fix it","spec":{"kind":"claude","args":["--resume","x"]}}"#).as_deref(), Some("Fix it"));
+        assert_eq!(claude_title(r#"{"title":"Sign in","spec":{"kind":"claude","args":["auth","login"]}}"#), None);
+        assert_eq!(claude_title(r#"{"title":"zsh","spec":{"kind":"shell"}}"#), None);
+        assert_eq!(claude_title("old"), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn what_was_understood_survives_an_error_after_it() {
+        use super::talk::settled;
+        use crate::speech::Heard;
+        let t = |before: &str, news| {
+            let t = settled(before.into(), news);
+            (t.stage, t.text)
+        };
+        assert_eq!(t("", Heard::Words { text: "fix".into(), done: false }), ("listening", "fix".into()));
+        assert_eq!(t("fix", Heard::Words { text: "fix it".into(), done: true }), ("heard", "fix it".into()));
+        assert_eq!(t("fix it", Heard::Words { text: String::new(), done: true }), ("heard", "fix it".into()));
+        assert_eq!(t("fix it", Heard::Failed("no speech".into())), ("heard", "fix it".into()));
+        assert_eq!(t("", Heard::Failed(String::new())), ("failed", "Nothing was understood.".into()));
+        assert_eq!(t("", Heard::Permission).0, "permission");
     }
 }

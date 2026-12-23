@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answers, details, folder, level, questionsOf, until, wants, yesOrNo, type Ask } from "./pure";
+import { answers, details, folder, level, meant, questionsOf, until, wants, yesOrNo, type Ask } from "./pure";
 
 const ask = (tool: string, input: unknown): Ask => ({ id: 1, tab: null, session: "s", cwd: "/a/b", tool, input });
 const q = (question: string, labels: string[], multiSelect = false) => ({ question, header: "H", multiSelect, options: labels.map((label) => ({ label, description: "" })) });
@@ -33,6 +33,25 @@ describe("notch", () => {
     const qs = questionsOf(ask("AskUserQuestion", { questions: [q("One?", ["a", "b"]), q("Many?", ["x", "y", "z"], true)] }))!;
     expect(answers(qs, new Map([["One?", ["a"]]]))).toBeNull();
     expect(answers(qs, new Map([["One?", ["b"]], ["Many?", ["z", "x"]]]))).toEqual({ "One?": "b", "Many?": "x, z" });
+  });
+
+  it("finds the option somebody means by what they said", () => {
+    const one = questionsOf(ask("AskUserQuestion", { questions: [q("Which?", ["Postgres (Recommended)", "Use Postgres 16", "SQLite", "Não"])] }))![0];
+    for (const [said, label] of [
+      ["Postgres, please.", "Postgres (Recommended)"],
+      ["use postgres 16", "Use Postgres 16"],
+      ["I think SQLite is fine", "SQLite"],
+      ["nao", "Não"],
+      ["the third one", "SQLite"],
+      ["the first one", "Postgres (Recommended)"],
+      ["one", "Postgres (Recommended)"],
+      ["The third option.", "SQLite"],
+      ["two", "Use Postgres 16"],
+      ["SQLite or Postgres", null],
+      ["one of my colleagues should decide", null],
+      ["fifth", null],
+      ["", null],
+    ] as const) expect([said, meant(one, said)]).toEqual([said, label]);
   });
 
   it("says when a limit starts again", () => {

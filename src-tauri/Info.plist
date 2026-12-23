@@ -4,7 +4,9 @@
 <dict>
 	<!-- voice mode of the Claude session in a terminal here -->
 	<key>NSMicrophoneUsageDescription</key>
-	<string>For speaking to Claude when you turn on its voice mode in a session.</string>
+	<string>For speaking to Claude: while you hold Control and Option, or in the voice mode of a session.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Turns what you say into words while you hold Control and Option. It happens on this Mac.</string>
 	<!-- a dev server on this computer answers over plain http -->
 	<key>NSAppTransportSecurity</key>
 	<dict>

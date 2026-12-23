@@ -73,6 +73,8 @@ const COMMANDS: &[&str] = &[
     "notch_height",
     "notch_later",
     "notch_open",
+    "notch_say",
+    "notch_hush",
 ];
 
 fn main() {

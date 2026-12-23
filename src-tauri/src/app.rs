@@ -777,6 +777,8 @@ pub fn run() {
             notch::notch_height,
             notch::notch_later,
             notch::notch_open,
+            notch::notch_say,
+            notch::notch_hush,
         ])
         .build(context)
         .expect("error while running Tether");

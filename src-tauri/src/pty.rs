@@ -125,6 +125,8 @@ struct Line {
     out: Option<(Option<SyncSender<Vec<u8>>>, Arc<Flow>)>,
     ended: Option<Ended>,
     waits: bool,
+    /// What it said last about itself, seen by the person or not. None: nothing yet.
+    blocked: Option<bool>,
 }
 
 /// The program a terminal runs: one started from here, or one taken over from another Tether.
@@ -185,6 +187,8 @@ struct Inner {
     started: Mutex<HashSet<u32>>,
     /// Tabs whose program waits for the person; the Dock badge counts them.
     waiting: Arc<Waiting>,
+    /// The terminal the person looked at last.
+    looked_at: Mutex<Option<String>>,
     /// Terminals that run on a paired machine and are shown here.
     far: OnceLock<FarTerms>,
     /// The program that carries Claude's questions here, once somebody shows them.
@@ -651,6 +655,7 @@ impl PtyManager {
                                 let mut l = lock(&line);
                                 l.history.push(&buf[..n]);
                                 l.waits = waits.unwrap_or(l.waits);
+                                l.blocked = waits.or(l.blocked);
                                 l.out.as_ref().and_then(|(tx, _)| tx.clone())
                             };
                             if let Some(waits) = waits {
@@ -1027,6 +1032,7 @@ impl PtyManager {
 
     /// The person looks at this tab: it no longer counts as waiting for them.
     pub fn seen(&self, id: &str) {
+        *lock(&self.inner.looked_at) = Some(id.to_string());
         if let (true, Ok(far)) = (is_far(id), self.far()) {
             return far.seen(id);
         }
@@ -1045,6 +1051,36 @@ impl PtyManager {
     /// The terminals that wait for the person.
     pub fn waiting(&self) -> std::collections::HashSet<String> {
         self.inner.waiting.ids()
+    }
+
+    pub fn looked_at(&self) -> Option<String> {
+        lock(&self.inner.looked_at).clone()
+    }
+
+    /// Puts words in front of a program as if they were pasted, and presses Enter where it is
+    /// known to take a prompt. False: Enter is the person's. An error while it asks something:
+    /// the words would answer that.
+    pub fn say(&self, id: &str, words: &str) -> Result<bool, String> {
+        let words: String = words.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        let words = words.trim();
+        if words.is_empty() {
+            return Err("nothing was said".into());
+        }
+        let blocked = match lock(&self.inner.entries).get(id) {
+            Some(e) => lock(&e.line).blocked,
+            None => return Err("this session has ended".into()),
+        };
+        if blocked == Some(true) {
+            return Err("this session waits for an answer first".into());
+        }
+        self.write(id, format!("\x1b[200~{words}\x1b[201~").as_bytes())?;
+        if blocked.is_none() {
+            return Ok(false);
+        }
+        // On its own: an Enter that comes with a paste is taken for a part of it.
+        std::thread::sleep(Duration::from_millis(150));
+        self.write(id, b"\r")?;
+        Ok(true)
     }
 
     /// Sessions started from now on also ask through `exe --ask`.
@@ -1475,6 +1511,25 @@ mod tests {
         r.pump(Duration::from_secs(5), true, |_| false);
         assert!(r.exit.is_some());
         assert_eq!(*counts.lock().unwrap(), [1, 0, 1, 0]);
+    }
+
+    #[test]
+    fn spoken_words_are_sent_only_where_a_prompt_is_taken() {
+        let says = |state: &str| format!("printf '\\033]7501;state={state}\\007'");
+        let mut r = Run::start(&format!("stty -echo; echo up; read a; {}; echo idle; read b; echo \"got-$b.\"; {}; echo asks; read c; echo \"bad-$c\"", says("idle"), says("blocked")));
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("up"));
+        assert_eq!(r.mgr.say(&r.id, "one"), Ok(false), "it has not said what it does");
+        assert!(!r.text().contains("idle"), "no Enter yet");
+        r.mgr.write(&r.id, b"\r").unwrap();
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("idle"));
+        assert_eq!(r.mgr.say(&r.id, " two\n\x1b[201~words "), Ok(true));
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("asks"));
+        assert!(r.text().contains("two") && r.text().contains("words"), "{:?}", r.text());
+        r.mgr.seen(&r.id);
+        assert!(r.mgr.say(&r.id, "yes").is_err(), "it asks something, also when that was seen");
+        assert!(r.mgr.say(&r.id, " \n ").is_err() && r.mgr.say("pty-none", "x").is_err());
+        assert!(!r.text().contains("bad-"));
+        assert_eq!(r.mgr.looked_at().as_deref(), Some(r.id.as_str()));
     }
 
     /// Tests that measure or produce a lot of output take turns: side by side they slow each

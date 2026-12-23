@@ -23,6 +23,8 @@ pub mod memory;
 #[cfg(feature = "gui")]
 pub mod notch;
 #[cfg(feature = "gui")]
+pub mod speech;
+#[cfg(feature = "gui")]
 pub mod pdf;
 pub mod os;
 pub mod peer;
