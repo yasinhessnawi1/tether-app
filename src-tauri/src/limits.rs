@@ -86,6 +86,27 @@ pub fn all() -> Vec<Limits> {
     out
 }
 
+/// From here on a window counts as nearly used up.
+const NEAR: f64 = 90.0;
+
+fn nearly(account: &str, windows: &[Window]) -> Option<String> {
+    let w = windows.iter().filter(|w| w.percent >= NEAR).max_by(|a, b| a.percent.total_cmp(&b.percent))?;
+    let what = if w.name == "week" { "weekly" } else { "5-hour" };
+    Some(format!("The account \"{account}\" has used {NEAR}% or more of its {what} limit."))
+}
+
+/// One of these accounts is close to its limit: which one, in words that stay the same while it
+/// is. `envs` are config folders as sessions are started with them; None is the usual one.
+pub fn near(envs: &[Option<String>]) -> Option<String> {
+    let now = seconds(SystemTime::now());
+    let home = crate::util::home();
+    let same = |a: &Option<String>, b: &Option<String>| a.as_deref().map(|d| d.trim_end_matches(['/', '\\'])) == b.as_deref().map(|d| d.trim_end_matches(['/', '\\']));
+    crate::profiles::profile_dirs("local").unwrap_or_default().into_iter().filter(|p| envs.iter().any(|e| same(e, &p.env))).find_map(|p| {
+        let outside = p.env.is_none().then(|| Path::new(&home));
+        nearly(&p.name, &of(Path::new(&p.dir), outside, now)?.1)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,6 +121,15 @@ mod tests {
         let l = json!({ "five_hour": { "utilization": 5, "resets_at": "2026-12-17T04:59:59Z" }, "seven_day": null });
         assert_eq!(windows(&l, "utilization", 1000, 2000).len(), 1);
         assert!(windows(&l, "utilization", 1000, 1000 + 5 * 3600).is_empty());
+    }
+
+    #[test]
+    fn a_limit_that_comes_near_is_named() {
+        let w = |name, percent| Window { name, percent, resets_at: None };
+        assert_eq!(nearly("a", &[w("5 hours", 89.9), w("week", 12.0)]), None);
+        let said = nearly("a", &[w("5 hours", 91.0), w("week", 97.0)]).unwrap();
+        assert!(said.contains("\"a\"") && said.contains("weekly"));
+        assert_eq!(nearly("a", &[w("week", 99.0)]), Some(said), "the same words while it lasts");
     }
 
     #[test]

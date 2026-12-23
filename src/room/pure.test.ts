@@ -8,7 +8,7 @@ const pty = (id: string, title: string, spec: object = {}): PtyInfo => ({
   shown: true,
   note: writeNote({ pane: "claude", key: id, title, spec: { machine: "local", kind: "claude", cwd: "/w", ...spec } }),
 });
-const room = (r: Partial<RoomShown> = {}): RoomShown => ({ members: [], said: [], waits: false, left: 20, ...r });
+const room = (r: Partial<RoomShown> = {}): RoomShown => ({ members: [], said: [], waits: false, left: 20, stop: null, ...r });
 
 describe("seats", () => {
   it("lists the Claude sessions of this computer, members first", () => {
@@ -35,5 +35,6 @@ it("says how it stands", () => {
   const members = [{ tab: "pty-1", name: "A", unread: 0 }];
   expect(state(room())).toContain("Nobody");
   expect(state(room({ members, left: 1 }))).toContain("1 more message before");
+  expect(state(room({ members, waits: true, stop: "A is nearly used up." }))).toBe("A is nearly used up. The room waits for you.");
   expect(state(room({ members, left: 0, waits: true }))).toContain("wait for you");
 });

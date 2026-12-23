@@ -19,6 +19,7 @@ export const heading = (s: RoomSaid): string => (s.from ?? "You") + (s.to ? " to
 
 export function state(r: RoomShown): string {
   if (r.members.length === 0) return "Nobody is in the room yet.";
+  if (r.stop) return r.stop + " The room waits for you.";
   if (r.waits) return "The agents have used up their messages and wait for you.";
   return `The agents can write ${r.left} more message${r.left === 1 ? "" : "s"} before they wait for you.`;
 }

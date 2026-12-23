@@ -56,6 +56,12 @@ struct Inner {
     said: Vec<Said>,
     /// Messages of agents since the person last said something.
     count: usize,
+    /// Why the room stands still: an account in it is close to its limit.
+    #[serde(default)]
+    stop: Option<String>,
+    /// The person knows this one and wants to go on all the same.
+    #[serde(default)]
+    accepted: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -66,6 +72,7 @@ pub struct Shown {
     /// The agents have used up their messages.
     waits: bool,
     left: usize,
+    stop: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -132,7 +139,8 @@ impl Room {
         Shown {
             members: r.members.iter().map(|(tab, m)| Seat { tab: tab.clone(), name: m.name.clone(), unread: m.unread.len() }).collect(),
             said: r.said.clone(),
-            waits: r.count >= CAP,
+            waits: r.count >= CAP || r.stop.is_some(),
+            stop: r.stop.clone(),
             left: CAP.saturating_sub(r.count),
         }
     }
@@ -145,6 +153,9 @@ impl Room {
     /// Tells who has something to read, once. `nudge` says whether it could be told now. True
     /// while somebody is still to be told.
     pub fn ring(&self, nudge: impl Fn(&str) -> bool) -> bool {
+        if lock(&self.inner).stop.is_some() {
+            return false;
+        }
         for tab in self.unread() {
             // Outside the lock: it takes a moment.
             if nudge(&tab) {
@@ -209,7 +220,7 @@ impl Room {
         {
             let mut r = lock(&self.inner);
             r.put(None, to, text)?;
-            r.count = 0;
+            r.go_on();
         }
         self.told();
         Ok(())
@@ -217,8 +228,28 @@ impl Room {
 
     /// The agents may go on without a word of the person's.
     pub fn go_on(&self) {
-        lock(&self.inner).count = 0;
+        lock(&self.inner).go_on();
         self.told();
+    }
+
+    /// Whether an account in the room is close to its limit, and which.
+    pub fn limit(&self, near: Option<String>) {
+        {
+            let mut r = lock(&self.inner);
+            if near.is_none() {
+                r.accepted = None;
+            }
+            let stop = near.filter(|n| r.accepted.as_ref() != Some(n));
+            if r.stop == stop {
+                return;
+            }
+            r.stop = stop;
+        }
+        self.told();
+    }
+
+    pub fn tabs(&self) -> Vec<String> {
+        lock(&self.inner).members.keys().cloned().collect()
     }
 
     /// What a tool of the session in `tab` asks for. Text for Claude, and whether it is an error.
@@ -244,6 +275,13 @@ impl Room {
 }
 
 impl Inner {
+    fn go_on(&mut self) {
+        self.count = 0;
+        if let Some(stop) = self.stop.take() {
+            self.accepted = Some(stop);
+        }
+    }
+
     fn put(&mut self, from: Option<&str>, to: Option<&str>, text: String) -> Result<usize, String> {
         let find = |name: &str| self.members.iter().find(|(_, m)| m.name.eq_ignore_ascii_case(name.trim())).map(|(t, m)| (t.clone(), m.name.clone()));
         let (tab, to) = match to {
@@ -298,6 +336,9 @@ impl Inner {
                 Ok((all.join("\n\n---\n\n"), true))
             }
             Some("write") => {
+                if let Some(stop) = &self.stop {
+                    return Err(format!("{stop} The room waits for the person, and Tether has told them. Do not try again; finish what you can do alone and stop."));
+                }
                 if left == 0 {
                     return Err("The agents have used up their messages. Tether has told the person. Do not try again; finish what you can do alone and stop.".into());
                 }
@@ -412,6 +453,19 @@ pub mod commands {
     /// How often a session that was busy is looked at again.
     const AGAIN: Duration = Duration::from_secs(3);
 
+    /// Looks at the limits of the accounts in the room.
+    fn limits(room: &Room, ptys: &PtyManager) {
+        let tabs = room.tabs();
+        let envs: Vec<Option<String>> = ptys
+            .list_here()
+            .into_iter()
+            .filter(|p| tabs.contains(&p.id))
+            .filter_map(|p| serde_json::from_str::<serde_json::Value>(&p.note).ok())
+            .map(|n| n["spec"]["envConfigDir"].as_str().map(String::from))
+            .collect();
+        room.limit(crate::limits::near(&envs));
+    }
+
     /// Serves the room for as long as Tether runs.
     pub fn open(app: &AppHandle) {
         let (tx, rx) = std::sync::mpsc::channel::<()>();
@@ -429,6 +483,9 @@ pub mod commands {
                     room.ready(tab, pid);
                 }
                 return (String::new(), false);
+            }
+            if what["op"] == "write" {
+                limits(&room, &a.state::<PtyManager>());
             }
             room.ask(tab, what)
         });
@@ -531,6 +588,25 @@ mod tests {
         assert!(!r.ring(|t| t == "pty-2"));
         r.keep(|t, pid| t != "pty-2" && pid != 2);
         assert_eq!(r.show().members.len(), 1, "one has ended, and the number of the other belongs to a new one");
+    }
+
+    #[test]
+    fn a_limit_that_comes_near_stops_the_room_until_the_person_says_so() {
+        let r = room();
+        let near = |a: &str| Some(format!("{a} is nearly used up."));
+        write(&r, "pty-1", None, "x");
+        r.limit(near("a"));
+        assert!(write(&r, "pty-2", None, "x").0.starts_with("a is nearly used up."));
+        assert!(r.show().waits && !r.ring(|_| panic!("nobody is woken")));
+        r.go_on();
+        r.limit(near("a"));
+        assert!(!r.show().waits, "the person knows that one");
+        r.limit(near("b"));
+        assert!(r.show().waits, "but not this one");
+        r.limit(None);
+        assert!(!write(&r, "pty-2", None, "x").1);
+        r.limit(near("a"));
+        assert!(r.show().waits, "it was reset, and is near again");
     }
 
     #[test]

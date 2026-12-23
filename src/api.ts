@@ -100,7 +100,7 @@ export const FS_LIST_LIMIT = 5000;
 export interface PhoneAbout { bot: string | null; person: string | null; whole: boolean; /** pairs whoever opens it first */ link: string | null; problem: string | null }
 
 export interface RoomSaid { /** null: the person */ from: string | null; /** null: everybody */ to: string | null; text: string; at: number }
-export interface RoomShown { members: { tab: string; name: string; unread: number }[]; said: RoomSaid[]; /** the agents have used up their messages */ waits: boolean; left: number }
+export interface RoomShown { members: { tab: string; name: string; unread: number }[]; said: RoomSaid[]; /** the agents have used up their messages */ waits: boolean; left: number; /** an account in the room is close to its limit */ stop: string | null }
 
 export interface PtySpec {
   machine: MachineId;

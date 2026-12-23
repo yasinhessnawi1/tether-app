@@ -12,10 +12,10 @@ export function roomButton(ctx: AppCtx): HTMLElement {
   b.addEventListener("click", () => void openRoom(ctx));
   let was = false;
   const look = async (first: boolean) => {
-    const { waits } = await api.roomShow();
+    const { waits, stop } = await api.roomShow();
     b.classList.toggle("room-waits", waits);
     b.textContent = waits ? "Agents' room: waits for you" : "Agents' room…";
-    if (waits && !was && !first) ctx.toast("The agents in the room have used up their messages. They go on when you write or say so.");
+    if (waits && !was && !first) ctx.toast((stop ?? "The agents in the room have used up their messages.") + " They go on when you write or say so.");
     was = waits;
   };
   const quiet = (first: boolean) => void look(first).catch((e: unknown) => void api.log("error", "room: " + errText(e)));
