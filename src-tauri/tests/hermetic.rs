@@ -1550,6 +1550,12 @@ fn paired_machine(fx: &Fx) {
     assert_eq!(json(&mine), json(&profiles::list_profiles_impl(machine).unwrap()));
     assert_eq!(remote::bridge_map_impl("local").unwrap().len(), remote::bridge_map_impl(machine).unwrap().len());
 
+    // A room asks for a session that has not got the tools.
+    let e = peer::ask::<serde_json::Value>(machine, "room_step", serde_json::json!({ "do": "take", "leader": "mac", "tab": "pty-1" })).unwrap().unwrap_err();
+    assert!(e.contains("no way into the room"), "{e}");
+    let v = peer::ask::<serde_json::Value>(machine, "room_step", serde_json::json!({ "do": "visit", "leader": "mac", "seats": [["pty-1", 1]], "answers": [], "waitMs": 1000 })).unwrap().unwrap();
+    assert_eq!(v["gone"], serde_json::json!(["pty-1"]));
+
     // Signing in there: only what was signed in through Tether is signed out again.
     let work_env = format!("{}/", fx.work);
     let main_in = || profiles::list_profiles_with("local", true).unwrap().iter().filter(|p| p.logged_in).count();

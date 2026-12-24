@@ -16,7 +16,7 @@ pub mod hold;
 #[cfg_attr(not(unix), path = "keeper_windows.rs")]
 pub mod keeper;
 pub mod machines;
-#[cfg(feature = "gui")]
+pub mod lent;
 pub mod limits;
 #[cfg(feature = "gui")]
 pub mod memory;

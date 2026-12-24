@@ -1,0 +1,660 @@
+//! Sessions of this machine in a room that a paired machine keeps.
+//!
+//! A pairing may only go one way: a server cannot call the Mac that controls it. So the room
+//! stays with the Tether that keeps it, and that one comes here for what the sessions ask. A
+//! question waits in `Lent` until it is fetched, and the answer comes with the next visit.
+//! Nothing of the room lies on this machine, and no session is in it that was not taken there.
+//!
+//! `Lead` is the other end: it visits each machine that has a session in the room.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::ask::Asks;
+use crate::pty::{Held, PtyManager};
+use crate::room::{Room, Said, NEWS, OUTSIDE};
+
+/// Where the tools find a Tether that keeps no room of its own.
+pub const PLACE: &str = "lent";
+/// Less than a tool waits for Tether.
+const ANSWER_WITHIN: Duration = Duration::from_secs(12);
+/// So long the keeper of a room may stay away before another one may take the session.
+const FRESH: Duration = Duration::from_secs(60);
+/// A visit ends after this time when nobody asks anything.
+const VISIT: Duration = Duration::from_secs(20);
+const CALL: Duration = Duration::from_secs(40);
+const SOON: Duration = Duration::from_secs(10);
+const AGAIN: Duration = Duration::from_secs(2);
+const AGAIN_LAST: Duration = Duration::from_secs(15);
+/// A Tether that starts again has none of its terminals for a moment.
+const SETTLE: Duration = Duration::from_secs(30);
+/// So many open questions are a mistake somewhere.
+const MOST: usize = 64;
+
+const AWAY: &str = "The Tether that keeps the room cannot be reached now. Do not try again at once; go on with what you can do alone.";
+const LOST: &str = "The connection to the room broke off, so it is not known whether this arrived. Look with room_read later, or ask the person.";
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// What the keeper of a room asks of this machine.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Step {
+    /// The person has put this session in the room. Returns its process.
+    Take { leader: String, tab: String },
+    Drop { leader: String, tab: String },
+    /// Brings answers, and waits for questions.
+    Visit { leader: String, seats: Vec<(String, u32)>, answers: Vec<Answer>, wait_ms: u64 },
+    /// Tells them that there is something to read. `empty`: the person says that nothing stands
+    /// at the prompt.
+    Nudge { leader: String, tabs: Vec<String>, empty: bool },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Answer {
+    id: u64,
+    text: String,
+    wrong: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Question {
+    id: u64,
+    tab: String,
+    what: Value,
+}
+
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Visited {
+    asks: Vec<Question>,
+    /// Sessions that are not here any more, or that another room has.
+    gone: Vec<String>,
+    /// Answers that came when nobody waited for them any more.
+    late: Vec<u64>,
+    /// Accounts of these sessions that are close to a limit.
+    near: Vec<String>,
+}
+
+struct Claim {
+    leader: String,
+    seen: Instant,
+}
+
+#[derive(Default)]
+struct State {
+    /// Terminals whose session has the tools, and their program.
+    ready: BTreeMap<String, u32>,
+    taken: BTreeMap<String, Claim>,
+    next: u64,
+    open: Vec<Question>,
+    /// Fetched, and not answered yet.
+    away: BTreeSet<u64>,
+    answers: BTreeMap<u64, (String, bool)>,
+    file: Option<PathBuf>,
+}
+
+type Own = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
+#[derive(Default)]
+struct Inner {
+    state: Mutex<State>,
+    news: Condvar,
+    /// Whether a session is in the room of this machine itself.
+    own: Mutex<Option<Own>>,
+}
+
+#[derive(Clone, Default)]
+pub struct Lent(Arc<Inner>);
+
+impl Lent {
+    /// Goes on with the sessions that had the tools before this Tether started.
+    pub fn load(&self, dir: &Path) {
+        let file = dir.join("lent.json");
+        let old: BTreeMap<String, u32> = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut s = lock(&self.0.state);
+        for (tab, pid) in old {
+            s.ready.entry(tab).or_insert(pid);
+        }
+        s.file = Some(file);
+    }
+
+    pub fn own(&self, f: impl Fn(&str) -> bool + Send + Sync + 'static) {
+        *lock(&self.0.own) = Some(Box::new(f));
+    }
+
+    /// The session in this terminal has the tools.
+    pub fn ready(&self, tab: &str, pid: u32) {
+        let mut s = lock(&self.0.state);
+        match s.ready.insert(tab.into(), pid) {
+            Some(old) if old == pid => return,
+            // The number belonged to another session, and so did its place in the room.
+            Some(_) => drop(s.taken.remove(tab)),
+            None => {}
+        }
+        if let Some(file) = &s.file {
+            if let Err(e) = serde_json::to_vec(&s.ready).map_err(|e| e.to_string()).and_then(|b| crate::peer::store::write_private(file, &b)) {
+                eprintln!("which sessions have the room's tools could not be noted: {e}");
+            }
+        }
+    }
+
+    /// Whether another machine keeps the room of this session.
+    pub fn has(&self, tab: &str) -> bool {
+        lock(&self.0.state).taken.contains_key(tab)
+    }
+
+    /// The same, and it has been here just now. When not, the session is free again.
+    pub fn holds(&self, tab: &str) -> bool {
+        let mut s = lock(&self.0.state);
+        if s.taken.get(tab).is_some_and(|c| c.seen.elapsed() >= FRESH) {
+            s.taken.remove(tab);
+        }
+        s.taken.contains_key(tab)
+    }
+
+    /// What a tool of the session in `tab` asks for. Waits for the machine that keeps the room.
+    pub fn ask(&self, tab: Option<&str>, what: &Value) -> (String, bool) {
+        self.ask_within(tab, what, ANSWER_WITHIN)
+    }
+
+    fn ask_within(&self, tab: Option<&str>, what: &Value, within: Duration) -> (String, bool) {
+        let mut s = lock(&self.0.state);
+        let Some((tab, claim)) = tab.and_then(|t| Some((t, s.taken.get(t)?))) else { return (OUTSIDE.into(), true) };
+        if claim.seen.elapsed() >= FRESH || s.open.len() >= MOST {
+            return (AWAY.into(), true);
+        }
+        s.next += 1;
+        let id = s.next;
+        s.open.push(Question { id, tab: tab.into(), what: what.clone() });
+        self.0.news.notify_all();
+        let (mut s, _) = self.0.news.wait_timeout_while(s, within, |s| !s.answers.contains_key(&id)).unwrap_or_else(|p| p.into_inner());
+        if let Some(answer) = s.answers.remove(&id) {
+            return answer;
+        }
+        if s.away.remove(&id) {
+            return (LOST.into(), true);
+        }
+        // Nobody fetched it, and nobody will.
+        s.open.retain(|q| q.id != id);
+        (AWAY.into(), true)
+    }
+
+    /// A step of the machine that keeps the room.
+    pub fn serve(&self, ptys: &PtyManager, step: Step) -> Result<Value, String> {
+        let there = |tab: &str, pid: u32| ptys.list_settled().is_none_or(|all| all.iter().any(|p| p.id == tab && p.pid == Some(pid)));
+        let out = |v: Value| Ok(v);
+        match step {
+            Step::Take { leader, tab } => {
+                if lock(&self.0.own).as_ref().is_some_and(|f| f(&tab)) {
+                    return Err("This session is in the room of its own machine. Take it out there first.".into());
+                }
+                let mut s = lock(&self.0.state);
+                let pid = s.ready.get(&tab).copied().filter(|pid| there(&tab, *pid)).ok_or("This session has no way into the room. It began before Tether on that machine could do this, or it was started with settings or tools of its own. Close its tab and open the session again.")?;
+                if s.taken.get(&tab).is_some_and(|c| c.leader != leader && c.seen.elapsed() < FRESH) {
+                    return Err("This session is in the room of another computer. Take it out there first.".into());
+                }
+                s.taken.insert(tab, Claim { leader, seen: Instant::now() });
+                out(json!(pid))
+            }
+            Step::Drop { leader, tab } => {
+                let mut s = lock(&self.0.state);
+                if s.taken.get(&tab).is_some_and(|c| c.leader == leader) {
+                    s.taken.remove(&tab);
+                    s.open.retain(|q| q.tab != tab);
+                }
+                out(Value::Null)
+            }
+            Step::Visit { leader, seats, answers, wait_ms } => {
+                let mut v = Visited::default();
+                {
+                    let mut s = lock(&self.0.state);
+                    for (tab, pid) in &seats {
+                        let theirs = s.taken.get(tab).is_some_and(|c| c.leader != leader && c.seen.elapsed() < FRESH);
+                        if theirs || s.ready.get(tab) != Some(pid) || !there(tab, *pid) {
+                            v.gone.push(tab.clone());
+                        } else {
+                            s.taken.insert(tab.clone(), Claim { leader: leader.clone(), seen: Instant::now() });
+                        }
+                    }
+                    for a in answers {
+                        if s.away.remove(&a.id) {
+                            s.answers.insert(a.id, (a.text, a.wrong));
+                        } else {
+                            v.late.push(a.id);
+                        }
+                    }
+                }
+                self.0.news.notify_all();
+                let envs = crate::room::envs(ptys, |tab| seats.iter().any(|(t, _)| t == tab));
+                v.near = crate::limits::near(&envs);
+
+                let mine = |s: &State, tab: &str| s.taken.get(tab).is_some_and(|c| c.leader == leader);
+                let s = lock(&self.0.state);
+                let wait = if v.gone.is_empty() && v.late.is_empty() { Duration::from_millis(wait_ms).min(VISIT) } else { Duration::ZERO };
+                let (mut s, _) = self.0.news.wait_timeout_while(s, wait, |s| !s.open.iter().any(|q| mine(s, &q.tab))).unwrap_or_else(|p| p.into_inner());
+                let (now, later) = std::mem::take(&mut s.open).into_iter().partition(|q| mine(&s, &q.tab));
+                s.open = later;
+                v.asks = now;
+                s.away.extend(v.asks.iter().map(|q| q.id));
+                for c in s.taken.values_mut().filter(|c| c.leader == leader) {
+                    c.seen = Instant::now();
+                }
+                serde_json::to_value(v).map_err(|e| e.to_string())
+            }
+            Step::Nudge { leader, tabs, empty } => {
+                let mine: Vec<String> = {
+                    let s = lock(&self.0.state);
+                    tabs.into_iter().filter(|t| s.taken.get(t).is_some_and(|c| c.leader == leader)).collect()
+                };
+                // Null: it was told. Otherwise why not.
+                let told: BTreeMap<String, Option<Held>> = mine
+                    .into_iter()
+                    .map(|t| {
+                        let done = if empty { ptys.nudge_empty(&t, NEWS) } else { ptys.nudge(&t, NEWS) };
+                        let held = if done { None } else { Some(ptys.held(&t).unwrap_or(Held::Works)) };
+                        (t, held)
+                    })
+                    .collect();
+                out(json!(told))
+            }
+        }
+    }
+}
+
+/// Lets sessions of a machine without a room of its own into the room of another one.
+pub fn open(ptys: &PtyManager, dir: &Path, exe: &str) -> std::io::Result<()> {
+    let lent = ptys.lent().clone();
+    lent.load(dir);
+    let asks = Asks::default();
+    let p = ptys.clone();
+    asks.on_room(move |tab, what| {
+        let pid = tab.and_then(|t| p.pid(t));
+        if let (Some(tab), Some(pid)) = (tab, pid) {
+            lent.ready(tab, pid);
+        }
+        if what["op"] == "hello" {
+            return (String::new(), pid.is_none());
+        }
+        lent.ask(tab, what)
+    });
+    asks.listen(&dir.join(PLACE), crate::ask::new_key())?;
+    ptys.room_through(crate::room::server(exe, true));
+    Ok(())
+}
+
+// ---------------------------------------------------------------- the side that keeps the room
+
+/// The name of a far session in the room. It stays the same when Tether starts again.
+pub fn key(machine: &str, tab: &str) -> String {
+    format!("{machine}/{tab}")
+}
+
+pub fn split(key: &str) -> Option<(&str, &str)> {
+    key.rsplit_once('/')
+}
+
+type Call = Box<dyn Fn(&str, Step, Duration) -> Result<Value, String> + Send + Sync>;
+
+struct Leads {
+    room: Arc<Room>,
+    /// The same after a restart, so that it finds its own sessions again.
+    me: String,
+    call: Call,
+    /// Machines that are being visited, and what is known of each.
+    visited: Mutex<BTreeMap<String, Vec<String>>>,
+    nudging: Mutex<BTreeSet<String>>,
+    held: Mutex<BTreeMap<String, Option<Held>>>,
+    /// The limits of all accounts in the room are to be looked at.
+    limits: Box<dyn Fn() + Send + Sync>,
+}
+
+#[derive(Clone)]
+pub struct Lead(Arc<Leads>);
+
+impl Lead {
+    pub fn new(room: Arc<Room>, me: String, call: impl Fn(&str, Step, Duration) -> Result<Value, String> + Send + Sync + 'static, limits: impl Fn() + Send + Sync + 'static) -> Lead {
+        Lead(Arc::new(Leads { room, me, call: Box::new(call), visited: Mutex::default(), nudging: Mutex::default(), held: Mutex::default(), limits: Box::new(limits) }))
+    }
+
+    fn call(&self, machine: &str, step: Step, wait: Duration) -> Result<Value, String> {
+        (self.0.call)(machine, step, wait)
+    }
+
+    /// Accounts on other machines that are close to a limit.
+    pub fn near(&self) -> Vec<String> {
+        lock(&self.0.visited).values().flatten().cloned().collect()
+    }
+
+    pub fn held(&self, key: &str) -> Option<Held> {
+        lock(&self.0.held).get(key).copied().flatten()
+    }
+
+    /// The person puts this session in the room. Blocks.
+    pub fn join(&self, key: &str, title: &str) -> Result<(), String> {
+        let (machine, tab) = split(key).ok_or("not a session of another machine")?;
+        let pid = self.call(machine, Step::Take { leader: self.0.me.clone(), tab: tab.into() }, SOON)?;
+        self.0.room.ready(key, serde_json::from_value(pid).map_err(|e| format!("unexpected answer: {e}"))?);
+        self.0.room.join(key, title)
+    }
+
+    /// Blocks. When the machine cannot be reached, its Tether lets go by itself.
+    pub fn leave(&self, key: &str) {
+        self.0.room.leave(key);
+        if let Some((machine, tab)) = split(key) {
+            let _ = self.call(machine, Step::Drop { leader: self.0.me.clone(), tab: tab.into() }, SOON);
+        }
+    }
+
+    /// Visits every machine that has a session in the room, for as long as it has one.
+    pub fn visit(&self) {
+        for machine in self.0.room.tabs().iter().filter_map(|k| split(k)).map(|(m, _)| m.to_string()).collect::<BTreeSet<_>>() {
+            {
+                let mut v = lock(&self.0.visited);
+                if v.contains_key(&machine) {
+                    continue;
+                }
+                v.insert(machine.clone(), Vec::new());
+            }
+            let lead = self.clone();
+            std::thread::spawn(move || lead.stay(&machine));
+        }
+    }
+
+    fn stay(&self, machine: &str) {
+        let mut answers: Vec<Answer> = Vec::new();
+        // What a session was given to read, until it is sure that it got it.
+        let mut given: BTreeMap<u64, (String, Vec<Said>)> = BTreeMap::new();
+        let mut missing: BTreeMap<String, Instant> = BTreeMap::new();
+        let mut pause = AGAIN;
+        loop {
+            let seats = {
+                let mut v = lock(&self.0.visited);
+                let seats = self.0.room.seats_on(machine);
+                if seats.is_empty() {
+                    // Under the lock: a session that joins now is seen by the next `visit`.
+                    v.remove(machine);
+                    return;
+                }
+                seats
+            };
+            // Look again soon after one that is only gone for a moment.
+            let step = Step::Visit { leader: self.0.me.clone(), seats: seats.clone(), answers: answers.clone(), wait_ms: VISIT.as_millis() as u64 };
+            let got = self.call(machine, step, CALL).and_then(|v| serde_json::from_value::<Visited>(v).map_err(|e| e.to_string()));
+            let Ok(v) = got else {
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(AGAIN_LAST);
+                continue;
+            };
+            pause = AGAIN;
+            for a in answers.drain(..) {
+                if let Some((key, said)) = given.remove(&a.id).filter(|_| v.late.contains(&a.id)) {
+                    self.0.room.unread_again(&key, said);
+                }
+            }
+            if let Some(near) = lock(&self.0.visited).get_mut(machine) {
+                *near = v.near;
+            }
+            (self.0.limits)();
+            missing.retain(|t, _| v.gone.contains(t));
+            for tab in &v.gone {
+                if missing.entry(tab.clone()).or_insert_with(Instant::now).elapsed() > SETTLE {
+                    if let Some((_, pid)) = seats.iter().find(|(t, _)| t == tab) {
+                        self.0.room.ended(&key(machine, tab), *pid);
+                    }
+                }
+            }
+            for q in v.asks {
+                let k = key(machine, &q.tab);
+                let before = if q.what["op"] == "read" { self.0.room.waiting_for(&k) } else { Vec::new() };
+                let (text, wrong) = self.0.room.ask(Some(&k), &q.what);
+                if q.what["op"] == "read" {
+                    let left = self.0.room.waiting_for(&k).len();
+                    let read = before.len().saturating_sub(left);
+                    given.insert(q.id, (k, before.into_iter().take(read).collect()));
+                }
+                answers.push(Answer { id: q.id, text, wrong });
+            }
+            if !v.gone.is_empty() && answers.is_empty() {
+                std::thread::sleep(AGAIN);
+            }
+        }
+    }
+
+    /// Tells sessions on other machines that there is something to read, and does not wait for it.
+    pub fn nudge(&self, keys: Vec<String>) {
+        let mut on: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (m, t) in keys.iter().filter_map(|k| split(k)) {
+            on.entry(m.into()).or_default().push(t.into());
+        }
+        for (machine, tabs) in on {
+            if !lock(&self.0.nudging).insert(machine.clone()) {
+                continue;
+            }
+            let lead = self.clone();
+            std::thread::spawn(move || {
+                let _ = lead.nudge_now(&machine, tabs, false);
+                lock(&lead.0.nudging).remove(&machine);
+            });
+        }
+    }
+
+    fn nudge_now(&self, machine: &str, tabs: Vec<String>, empty: bool) -> Result<bool, String> {
+        let told = self.call(machine, Step::Nudge { leader: self.0.me.clone(), tabs, empty }, SOON)?;
+        let told: BTreeMap<String, Option<Held>> = serde_json::from_value(told).map_err(|e| e.to_string())?;
+        let mut all = !told.is_empty();
+        for (tab, held) in told {
+            let k = key(machine, &tab);
+            all &= held.is_none();
+            if held.is_none() {
+                self.0.room.told_of_it(&k);
+            }
+            lock(&self.0.held).insert(k, held);
+        }
+        Ok(all)
+    }
+
+    /// The person says that nothing stands at the prompt of this one. Blocks.
+    pub fn wake(&self, key: &str) -> Result<bool, String> {
+        let (machine, tab) = split(key).ok_or("not a session of another machine")?;
+        self.nudge_now(machine, vec![tab.into()], true)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
+
+    const M: &str = "peer:box";
+
+    /// A machine with one session at its prompt, and the Mac that keeps a room.
+    struct Two {
+        far: PtyManager,
+        tab: String,
+        shown: Arc<Mutex<String>>,
+        room: Arc<Room>,
+        lead: Lead,
+        cut: Arc<AtomicBool>,
+        looked: Arc<AtomicU32>,
+    }
+
+    fn until(what: impl Fn() -> bool) {
+        for _ in 0..800 {
+            if what() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("it did not come");
+    }
+
+    fn two() -> Two {
+        let far = PtyManager::default();
+        let shown = Arc::new(Mutex::new(String::new()));
+        let s = Arc::clone(&shown);
+        let spec = serde_json::from_value(json!({ "machine": "local", "kind": "shell", "cwd": "/", "cols": 200, "rows": 20 })).unwrap();
+        let (tab, _) = far
+            .open_page(spec, String::new(), Box::new(move |e| {
+                if let crate::types::PtyEvent::Data { data } = e {
+                    use base64::Engine;
+                    let bytes = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
+                    lock(&s).push_str(&String::from_utf8_lossy(&bytes));
+                }
+            }))
+            .unwrap();
+        far.write(&tab, b"stty -echo; printf '\\033]7501;state=idle\\007'; exec cat\r").unwrap();
+        until(|| far.held(&tab).is_none());
+        far.lent().ready(&tab, far.pid(&tab).unwrap());
+
+        let room = Arc::new(Room::default());
+        room.ready("pty-1", 1);
+        room.join("pty-1", "Here").unwrap();
+        let (cut, looked) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU32::new(0)));
+        let (f, c, l) = (far.clone(), Arc::clone(&cut), Arc::clone(&looked));
+        let lead = Lead::new(Arc::clone(&room), "mac".into(), move |m, step, _| {
+            assert_eq!(m, M);
+            if c.load(SeqCst) {
+                return Err("away".into());
+            }
+            // As it goes over the link.
+            let step = serde_json::from_str(&serde_json::to_string(&step).unwrap()).unwrap();
+            f.lent().serve(&f, step)
+        }, move || { l.fetch_add(1, SeqCst); });
+        Two { far, tab, shown, room, lead, cut, looked }
+    }
+
+    fn op(what: &str, text: &str) -> Value {
+        json!({ "op": what, "text": text })
+    }
+
+    #[test]
+    fn a_session_on_another_machine_reads_and_writes() {
+        let t = two();
+        let ask = |v: &Value| t.far.lent().ask(Some(&t.tab), v);
+        assert_eq!(ask(&op("read", "")), (OUTSIDE.into(), true), "nobody put it there");
+        let k = key(M, &t.tab);
+        t.lead.join(&k, "There").unwrap();
+        t.lead.visit();
+        t.lead.visit();
+
+        let (who, wrong) = ask(&op("who", ""));
+        assert!(!wrong && who.contains("You are \"There\"") && who.contains("\"Here\""), "{who}");
+        assert!(ask(&op("write", "hello from there")).0.starts_with("Sent to 1."));
+        assert!(t.room.ask(Some("pty-1"), &op("read", "")).0.contains("hello from there"));
+        assert!(t.looked.load(SeqCst) > 0);
+
+        // It is told at its prompt, and once.
+        assert!(!t.room.ask(Some("pty-1"), &op("write", "and back")).1);
+        let ring = || {
+            let far = std::cell::RefCell::new(Vec::new());
+            let left = t.room.ring(|k| {
+                far.borrow_mut().push(k.to_string());
+                false
+            });
+            t.lead.nudge(far.into_inner());
+            left
+        };
+        assert!(ring());
+        until(|| !t.room.ring(|_| false));
+        until(|| lock(&t.shown).contains(NEWS));
+        let got = ask(&op("read", "")).0;
+        assert!(got.contains("and back") && got.contains("\"from_the_person\":false"), "{got}");
+        assert_eq!(ask(&op("read", "")).0, "There is nothing new.");
+
+        // Something is typed there: it is not told, and the page can say why.
+        t.far.typed(&t.tab, b"a draft");
+        t.room.say(Some("There"), "from me").unwrap();
+        assert!(ring());
+        until(|| t.lead.held(&k) == Some(Held::Typed));
+        assert!(t.room.ring(|_| false));
+        assert_eq!(t.lead.wake(&k), Ok(true));
+        assert!(!t.room.ring(|_| false));
+        assert!(ask(&op("read", "")).0.contains("\"from_the_person\":true"));
+
+        t.lead.leave(&k);
+        assert_eq!(ask(&op("write", "x")), (OUTSIDE.into(), true));
+        assert!(t.room.tabs() == ["pty-1"]);
+    }
+
+    #[test]
+    fn a_line_that_breaks_loses_nothing_and_says_so() {
+        let t = two();
+        let k = key(M, &t.tab);
+        t.cut.store(true, SeqCst);
+        assert_eq!(t.lead.join(&k, "There").unwrap_err(), "away");
+        assert_eq!(t.room.tabs(), ["pty-1"]);
+        t.cut.store(false, SeqCst);
+        t.lead.join(&k, "There").unwrap();
+        // Nobody comes: what was asked is taken back, and never done later.
+        let lent = t.far.lent();
+        assert_eq!(lent.ask_within(Some(&t.tab), &op("write", "never"), Duration::from_millis(50)), (AWAY.into(), true));
+        assert!(lock(&lent.0.state).open.is_empty());
+
+        // Its answer comes too late: what it was to read is still there.
+        t.room.say(None, "keep this").unwrap();
+        let (l, tab) = (lent.clone(), t.tab.clone());
+        let h = std::thread::spawn(move || l.ask_within(Some(&tab), &op("read", ""), Duration::from_millis(400)));
+        until(|| !lock(&lent.0.state).open.is_empty());
+        let (f, c) = (t.far.clone(), Arc::new(AtomicBool::new(true)));
+        let slow = Lead::new(Arc::clone(&t.room), "mac".into(), move |_, step, _| {
+            let late = matches!(&step, Step::Visit { answers, .. } if !answers.is_empty());
+            if late && c.swap(false, SeqCst) {
+                std::thread::sleep(Duration::from_millis(600));
+            }
+            f.lent().serve(&f, step)
+        }, || ());
+        slow.visit();
+        assert_eq!(h.join().unwrap(), (LOST.into(), true));
+        until(|| t.room.waiting_for(&k).len() == 1);
+        assert!(lent.ask(Some(&t.tab), &op("read", "")).0.contains("keep this"));
+    }
+
+    /// As on a server: the tools find it in a place of its own, and a new Tether goes on.
+    #[test]
+    fn the_tools_of_a_server_find_their_way() {
+        let t = two();
+        let dir = std::env::temp_dir().join(format!("tether-lent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        open(&t.far, &dir, "/t").unwrap();
+        let ask = |what: Value| serde_json::from_str::<Value>(&crate::ask::room(&dir.join(PLACE), Some(t.tab.clone()), what).unwrap()).unwrap();
+        assert_eq!(ask(json!({ "op": "hello" })), json!({ "text": "", "wrong": false }));
+        assert_eq!(ask(op("read", ""))["text"], OUTSIDE);
+        t.lead.join(&key(M, &t.tab), "There").unwrap();
+        t.lead.visit();
+        assert!(ask(op("who", ""))["text"].as_str().unwrap().contains("You are \"There\""));
+        t.far.lent().ready("pty-99", 7);
+        let next = Lent::default();
+        next.load(&dir);
+        assert_eq!(lock(&next.0.state).ready.get("pty-99"), Some(&7));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn one_session_is_in_one_room() {
+        let t = two();
+        let k = key(M, &t.tab);
+        t.lead.join(&k, "There").unwrap();
+        let take = |leader: &str| t.far.lent().serve(&t.far, Step::Take { leader: leader.into(), tab: t.tab.clone() });
+        assert!(take("other").unwrap_err().contains("another computer"));
+        assert!(take("mac").is_ok(), "the same Mac after a restart");
+        // The other one cannot tell it anything either.
+        let told = t.far.lent().serve(&t.far, Step::Nudge { leader: "other".into(), tabs: vec![t.tab.clone()], empty: true }).unwrap();
+        assert_eq!(told, json!({}));
+        t.lead.leave(&k);
+        t.far.lent().own(|_| true);
+        assert!(take("other").unwrap_err().contains("its own machine"));
+        t.far.lent().own(|_| false);
+        // Another program under the same number is somebody else.
+        t.far.lent().ready(&t.tab, 1);
+        assert!(take("other").unwrap_err().contains("no way into the room"));
+        let v = t.far.lent().serve(&t.far, Step::Visit { leader: "mac".into(), seats: vec![(t.tab.clone(), t.far.pid(&t.tab).unwrap())], answers: vec![], wait_ms: 20_000 }).unwrap();
+        assert_eq!(v["gone"], json!([t.tab]));
+    }
+}

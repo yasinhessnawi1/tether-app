@@ -12,7 +12,7 @@ fn main() {
         std::process::exit(tether_lib::ask::run());
     }
     if args.first().is_some_and(|a| a == "--room") {
-        std::process::exit(tether_lib::room::run());
+        std::process::exit(tether_lib::room::run(args.get(1).map(String::as_str)));
     }
     if args.first().is_some_and(|a| a == "--keeper") {
         let path = std::env::args_os().nth(2).unwrap_or_default();

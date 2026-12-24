@@ -1,16 +1,17 @@
 import type { Held, PtyInfo, RoomSaid, RoomShown } from "../api";
+import { machineName } from "../names";
 import { readNote } from "../terminal/util";
 
-export interface Seat { tab: string; name: string; /** the folder its account lives in, "" for the usual one */ account: string; inRoom: boolean; unread: number; held: Held | null; }
+export interface Seat { tab: string; name: string; /** the machine it runs on, "" for this one */ machine: string; /** the folder its account lives in, "" for the usual one */ account: string; inRoom: boolean; unread: number; held: Held | null; }
 
-/** The Claude sessions of this computer: those in the room first, under the name they have there. */
+/** The Claude sessions that are open here, also those on paired machines: those in the room first, under the name they have there. */
 export function seats(ptys: PtyInfo[], room: RoomShown): Seat[] {
   const all = ptys.flatMap((p): Seat[] => {
     const n = readNote(p.note);
-    if (!n || n.pane !== "claude" || n.spec.machine !== "local" || n.spec.args?.[0] === "auth") return [];
+    if (!n || n.pane !== "claude" || (n.spec.machine !== "local" && !n.spec.machine.startsWith("peer:")) || n.spec.args?.[0] === "auth") return [];
     const m = room.members.find((x) => x.tab === p.id);
     const account = (n.spec.envConfigDir ?? "").split(/[\\/]/).filter(Boolean).pop() ?? "";
-    return [{ tab: p.id, name: m?.name ?? n.title, account, inRoom: !!m, unread: m?.unread ?? 0, held: m?.held ?? null }];
+    return [{ tab: p.id, name: m?.name ?? n.title, machine: n.spec.machine === "local" ? "" : machineName(n.spec.machine), account, inRoom: !!m, unread: m?.unread ?? 0, held: m?.held ?? null }];
   });
   return [...all.filter((s) => s.inRoom), ...all.filter((s) => !s.inRoom)];
 }

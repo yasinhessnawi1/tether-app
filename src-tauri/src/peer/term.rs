@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -191,6 +192,8 @@ pub struct FarTerms {
     table: Arc<Mutex<Table>>,
     /// Which ones there are, for the Tether after this one.
     file: PathBuf,
+    /// The table was emptied for that one.
+    kept: Arc<AtomicBool>,
 }
 
 pub fn is_far(id: &str) -> bool {
@@ -211,7 +214,7 @@ enum End {
 
 impl FarTerms {
     pub fn new(net: Arc<Net>, rt: Handle, file: PathBuf) -> FarTerms {
-        let far = FarTerms { net, rt, table: Arc::default(), file };
+        let far = FarTerms { net, rt, table: Arc::default(), file, kept: Arc::default() };
         let saved: Vec<SavedFar> = std::fs::read(&far.file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         for s in saved {
             far.insert(s.peer, s.remote, s.note, None, None);
@@ -318,6 +321,12 @@ impl FarTerms {
         table.all.iter().map(|(n, f)| PtyInfo { id: format!("{ID_PREFIX}{n}"), note: f.note.clone(), shown: lock(&f.page).is_some(), pid: None }).collect()
     }
 
+    /// Id here, machine, and id there. None after `keep`.
+    pub fn places(&self) -> Option<Vec<(String, String, String)>> {
+        let all = lock(&self.table).all.iter().map(|(n, f)| (format!("{ID_PREFIX}{n}"), super::machine_id(&f.peer), f.remote.clone())).collect();
+        (!self.kept.load(Ordering::SeqCst)).then_some(all)
+    }
+
     pub fn detach_all(&self) {
         for far in lock(&self.table).all.values() {
             *lock(&far.page) = None;
@@ -354,6 +363,7 @@ impl FarTerms {
 
     /// Lets go of every terminal for the Tether after this one: the note on disk stays.
     pub fn keep(&self) {
+        self.kept.store(true, Ordering::SeqCst);
         lock(&self.table).all.clear();
     }
 

@@ -172,7 +172,7 @@ struct Line {
 }
 
 /// Why a session cannot be told something now.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Held {
     Works,
@@ -250,6 +250,10 @@ struct Inner {
     far: OnceLock<FarTerms>,
     /// The program that carries Claude's questions here, once somebody shows them.
     asks: OnceLock<String>,
+    /// The tools of the room, for `--mcp-config`.
+    room: OnceLock<String>,
+    /// Sessions here that are in the room of another machine.
+    lent: crate::lent::Lent,
     /// The terminals were handed over: they are elsewhere for a moment, not gone.
     moving: AtomicBool,
 }
@@ -583,8 +587,9 @@ impl PtyManager {
         let cfg = machines::load_config_or_default();
         let rc = remote::rc_enabled(&cfg, &spec.machine, spec.env_config_dir.as_deref());
         // On another machine the helper would look for a Tether there.
-        let asks = self.inner.asks.get().filter(|_| ssh::is_local(&spec.machine));
-        spec.args = Some(remote::claude_argv(&args, rc, asks.map(String::as_str)));
+        let here = |what: &OnceLock<String>| what.get().filter(|_| ssh::is_local(&spec.machine)).cloned();
+        let (asks, room) = (here(&self.inner.asks), here(&self.inner.room));
+        spec.args = Some(remote::claude_argv(&args, rc, asks.as_deref(), room.as_deref()));
         Ok(spec)
     }
 
@@ -1222,6 +1227,21 @@ impl PtyManager {
     /// Sessions started from now on also ask through `exe --ask`.
     pub fn ask_through(&self, exe: String) {
         let _ = self.inner.asks.set(exe);
+    }
+
+    /// Sessions started from now on have the tools of the room.
+    pub fn room_through(&self, server: serde_json::Value) {
+        let _ = self.inner.room.set(server.to_string());
+    }
+
+    pub fn lent(&self) -> &crate::lent::Lent {
+        &self.inner.lent
+    }
+
+    /// The terminals of paired machines that are shown here: their id here, the machine and
+    /// their id there. None when that cannot be said now.
+    pub fn far_places(&self) -> Option<Vec<(String, String, String)>> {
+        self.inner.far.get()?.places()
     }
 
     /// Tabs whose program is still running.

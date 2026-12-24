@@ -150,6 +150,10 @@ fn serve() -> Result<(), String> {
     say("starting");
     let ptys = PtyManager::default();
     let back = keeper::claim(&ptys);
+    // Before anybody can start a session here.
+    if let Err(e) = crate::lent::open(&ptys, &dir, &exe.to_string_lossy()) {
+        eprintln!("sessions here cannot be in a room: {e}");
+    }
     let on = peer::start(&dir, Reach::Internet, me(), &ptys)?;
     say("online again");
     println!("tether {}: online as {} with {back} terminals from before", env!("CARGO_PKG_VERSION"), local_label());

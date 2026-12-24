@@ -27,6 +27,8 @@ const MOST: usize = 8000;
 const KEPT: usize = 500;
 /// Characters in one answer to a session, and never less than one message.
 const AT_ONCE: usize = 24_000;
+pub const NEWS: &str = "A message has come for you in the room. Read it with the room_read tool of tether-room.";
+pub const OUTSIDE: &str = "This session is not in the room. Only the person can add it, in Tether.";
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -188,7 +190,7 @@ impl Room {
         !self.unread().is_empty()
     }
 
-    fn told_of_it(&self, tab: &str) {
+    pub(crate) fn told_of_it(&self, tab: &str) {
         if let Some(m) = lock(&self.inner).members.get_mut(tab) {
             m.rung = !m.unread.is_empty();
         }
@@ -208,6 +210,34 @@ impl Room {
         if gone {
             self.told();
         }
+    }
+
+    /// The sessions of another machine, by their terminals there, and their programs.
+    pub(crate) fn seats_on(&self, machine: &str) -> Vec<(String, u32)> {
+        let r = lock(&self.inner);
+        let on = |k: &String| crate::lent::split(k).filter(|(m, _)| *m == machine).map(|(_, t)| t.to_string());
+        r.members.keys().filter_map(|k| Some((on(k)?, *r.ready.get(k)?))).collect()
+    }
+
+    pub(crate) fn waiting_for(&self, tab: &str) -> Vec<Said> {
+        lock(&self.inner).members.get(tab).map(|m| m.unread.clone()).unwrap_or_default()
+    }
+
+    /// It was given these to read, and they did not reach it.
+    pub(crate) fn unread_again(&self, tab: &str, said: Vec<Said>) {
+        if said.is_empty() {
+            return;
+        }
+        if let Some(m) = lock(&self.inner).members.get_mut(tab) {
+            m.unread.splice(..0, said);
+            m.rung = false;
+        }
+        self.told();
+    }
+
+    /// This program is gone, and nobody else may take its place.
+    pub(crate) fn ended(&self, tab: &str, pid: u32) {
+        self.keep(|t, p| (t, p) != (tab, pid));
     }
 
     /// The session in this terminal has the tools.
@@ -299,7 +329,6 @@ impl Room {
 
     /// What a tool of the session in `tab` asks for. Text for Claude, and whether it is an error.
     pub fn ask(&self, tab: Option<&str>, what: &Value) -> (String, bool) {
-        const OUTSIDE: &str = "This session is not in the room. Only the person can add it, in Tether.";
         let got = {
             let mut r = lock(&self.inner);
             match tab.filter(|t| r.members.contains_key(*t)) {
@@ -413,9 +442,20 @@ impl Inner {
 
 // ---------------------------------------------------------------- the tools of a session
 
-/// For `claude --mcp-config`.
-pub fn server(exe: &str) -> Value {
-    json!({ "mcpServers": { "tether-room": { "command": exe, "args": ["--room"] } } })
+/// For `claude --mcp-config`. `lent`: the room is kept by another machine.
+pub fn server(exe: &str, lent: bool) -> Value {
+    let args = if lent { vec!["--room", crate::lent::PLACE] } else { vec!["--room"] };
+    json!({ "mcpServers": { "tether-room": { "command": exe, "args": args } } })
+}
+
+/// The account folders of the sessions that `which` names, on this machine.
+pub(crate) fn envs(ptys: &crate::pty::PtyManager, which: impl Fn(&str) -> bool) -> Vec<Option<String>> {
+    ptys.list_here()
+        .into_iter()
+        .filter(|p| which(&p.id))
+        .filter_map(|p| serde_json::from_str::<Value>(&p.note).ok())
+        .map(|n| n["spec"]["envConfigDir"].as_str().map(String::from))
+        .collect()
 }
 
 fn tools() -> Value {
@@ -473,9 +513,12 @@ fn reply(line: &str, ask: impl FnOnce(Value) -> Option<(String, bool)>) -> Optio
 }
 
 /// `tether --room`: ends when Claude closes its input.
-pub fn run() -> i32 {
+pub fn run(place: Option<&str>) -> i32 {
     let tab = std::env::var(crate::ask::TAB).ok();
-    let dir = crate::machines::config_dir();
+    let dir = match place {
+        Some(crate::lent::PLACE) => crate::machines::config_dir().join(crate::lent::PLACE),
+        _ => crate::machines::config_dir(),
+    };
     // Beside the rest, which has to answer at once. Until it is heard: Tether may be starting again.
     if tab.is_some() {
         let (dir, tab) = (dir.clone(), tab.clone());
@@ -510,63 +553,91 @@ fn carry(dir: &Path, tab: Option<String>, what: Value) -> Option<(String, bool)>
 
 #[cfg(feature = "gui")]
 pub mod commands {
+    use std::sync::Arc;
     use std::time::Duration;
 
+    use serde_json::{json, Value};
     use tauri::{AppHandle, Emitter, Manager, State};
 
-    use super::{Room, Shown};
+    use super::{envs, Room, Shown, NEWS};
     use crate::app::MAIN_WINDOW;
+    use crate::lent::{self, Lead};
     use crate::pty::PtyManager;
 
-    const NEWS: &str = "A message has come for you in the room. Read it with the room_read tool of tether-room.";
     /// How often a session that was busy is looked at again.
     const AGAIN: Duration = Duration::from_secs(3);
 
     /// Not while an update moves the terminals: the room would be empty after it.
     fn keep(room: &Room, ptys: &PtyManager) {
         if let Some(there) = ptys.list_settled() {
-            room.keep(|t, pid| there.iter().any(|p| p.id == t && p.pid == Some(pid)));
+            // One on another machine is in the room for as long as it has a tab here. Whether it
+            // still runs is asked there.
+            let far = ptys.far_places();
+            room.keep(|t, pid| match lent::split(t) {
+                Some((machine, tab)) => far.as_ref().is_none_or(|all| all.iter().any(|(_, m, r)| m == machine && r == tab)),
+                None => there.iter().any(|p| p.id == t && p.pid == Some(pid)),
+            });
         }
     }
 
     /// Looks at the limits of the accounts in the room.
-    fn limits(room: &Room, ptys: &PtyManager) {
+    fn limits(room: &Room, ptys: &PtyManager, lead: Option<&Lead>) {
         let tabs = room.tabs();
-        let envs: Vec<Option<String>> = ptys
-            .list_here()
-            .into_iter()
-            .filter(|p| tabs.contains(&p.id))
-            .filter_map(|p| serde_json::from_str::<serde_json::Value>(&p.note).ok())
-            .map(|n| n["spec"]["envConfigDir"].as_str().map(String::from))
-            .collect();
-        room.limit(crate::limits::near(&envs));
+        let mut near = crate::limits::near(&envs(ptys, |id| tabs.iter().any(|t| t == id)));
+        for n in lead.map(Lead::near).unwrap_or_default() {
+            if !near.contains(&n) {
+                near.push(n);
+            }
+        }
+        room.limit(near);
     }
 
     /// Serves the room for as long as Tether runs.
     pub fn open(app: &AppHandle) {
+        let room = Arc::clone(&app.state::<Arc<Room>>());
+        let ptys = app.state::<PtyManager>().inner().clone();
+        let me = crate::peer::store::identity(&crate::machines::config_dir()).map(|k| k.public().to_string()).unwrap_or_else(|e| {
+            eprintln!("sessions on other machines cannot be in the room: {e}");
+            crate::ask::new_key()
+        });
+        let a = app.clone();
+        let lead = Lead::new(
+            Arc::clone(&room),
+            me,
+            |machine, step, wait| crate::peer::ask_within::<Value>(machine, "room_step", json!(step), wait).unwrap_or_else(|| Err("not a paired machine".into())),
+            move || limits(&a.state::<Arc<Room>>(), &a.state::<PtyManager>(), a.try_state::<Lead>().as_deref()),
+        );
+        app.manage(lead.clone());
+        let r = Arc::clone(&room);
+        ptys.lent().load(&crate::machines::config_dir());
+        ptys.lent().own(move |tab| r.tabs().iter().any(|t| t == tab));
+
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         let a = app.clone();
-        app.state::<Room>().on_change(move || {
+        let first = tx.clone();
+        room.on_change(move || {
             let _ = a.emit_to(MAIN_WINDOW, "tether://room", ());
             let _ = tx.send(());
         });
-        let a = app.clone();
+        let (r, p, l) = (Arc::clone(&room), ptys.clone(), lead.clone());
         app.state::<crate::ask::Asks>().on_room(move |tab, what| {
-            let room = a.state::<Room>();
             // Whoever calls has the tools.
-            let pid = a.state::<PtyManager>().list_here().into_iter().find(|p| Some(p.id.as_str()) == tab).and_then(|p| p.pid);
+            let pid = tab.and_then(|t| p.pid(t));
             if let (Some(tab), Some(pid)) = (tab, pid) {
-                room.ready(tab, pid);
+                r.ready(tab, pid);
+                p.lent().ready(tab, pid);
             }
             if what["op"] == "hello" {
                 return (String::new(), pid.is_none());
             }
-            if what["op"] == "write" {
-                limits(&room, &a.state::<PtyManager>());
+            if tab.is_some_and(|t| p.lent().has(t)) {
+                return p.lent().ask(tab, what);
             }
-            room.ask(tab, what)
+            if what["op"] == "write" {
+                limits(&r, &p, Some(&l));
+            }
+            r.ask(tab, what)
         });
-        let a = app.clone();
         std::thread::spawn(move || {
             let mut left = false;
             loop {
@@ -574,51 +645,108 @@ pub mod commands {
                 if news.is_err() {
                     return;
                 }
-                let (room, ptys) = (a.state::<Room>(), a.state::<PtyManager>());
                 keep(&room, &ptys);
-                left = room.ring(|t| ptys.nudge(t, NEWS));
+                lead.visit();
+                let far = std::cell::RefCell::new(Vec::new());
+                left = room.ring(|t| {
+                    if lent::split(t).is_some() {
+                        // That takes a moment, and says so itself when it is done.
+                        far.borrow_mut().push(t.to_string());
+                        return false;
+                    }
+                    ptys.nudge(t, NEWS)
+                });
+                lead.nudge(far.into_inner());
             }
         });
+        // The room from before may have sessions on other machines in it.
+        let _ = first.send(());
+    }
+
+    /// A session as the page names it, as the room does.
+    fn key(ptys: &PtyManager, tab: &str) -> Result<String, String> {
+        if !crate::peer::term::is_far(tab) {
+            return Ok(tab.into());
+        }
+        let all = ptys.far_places().unwrap_or_default();
+        all.into_iter().find(|(id, ..)| id == tab).map(|(_, m, r)| lent::key(&m, &r)).ok_or_else(|| "This session is not open here any more.".into())
+    }
+
+    async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+        tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
     }
 
     #[tauri::command]
-    pub fn room_show(room: State<'_, Room>, ptys: State<'_, PtyManager>) -> Shown {
+    pub fn room_show(room: State<'_, Arc<Room>>, ptys: State<'_, PtyManager>, lead: State<'_, Lead>) -> Shown {
         keep(&room, &ptys);
+        let far = ptys.far_places().unwrap_or_default();
         let mut all = room.show();
-        for m in all.members.iter_mut().filter(|m| m.unread > 0) {
-            m.held = ptys.held(&m.tab);
+        for m in all.members.iter_mut() {
+            let local = lent::split(&m.tab).is_none();
+            if m.unread > 0 {
+                m.held = if local { ptys.held(&m.tab) } else { lead.held(&m.tab) };
+            }
+            if let Some((id, ..)) = far.iter().find(|(_, machine, r)| lent::key(machine, r) == m.tab) {
+                m.tab = id.clone();
+            }
         }
         all
     }
 
     /// The person says that nothing stands at the prompt of this one, so it can be told.
     #[tauri::command]
-    pub async fn room_wake(room: State<'_, Room>, ptys: State<'_, PtyManager>, tab: String) -> Result<(), String> {
-        if ptys.nudge_empty(&tab, NEWS) {
-            room.told_of_it(&tab);
+    pub async fn room_wake(room: State<'_, Arc<Room>>, ptys: State<'_, PtyManager>, lead: State<'_, Lead>, tab: String) -> Result<(), String> {
+        let tab = key(&ptys, &tab)?;
+        let done = if lent::split(&tab).is_some() {
+            let lead = lead.inner().clone();
+            blocking(move || lead.wake(&tab)).await?
+        } else {
+            let done = ptys.nudge_empty(&tab, NEWS);
+            if done {
+                room.told_of_it(&tab);
+            }
+            done
+        };
+        done.then_some(()).ok_or_else(|| "It could not be told now. Look at its tab.".into())
+    }
+
+    #[tauri::command]
+    pub async fn room_join(room: State<'_, Arc<Room>>, ptys: State<'_, PtyManager>, lead: State<'_, Lead>, tab: String) -> Result<(), String> {
+        let note = ptys.list().into_iter().find(|p| p.id == tab).ok_or("This session is not open here any more.")?.note;
+        let title = crate::notch::claude_title(&note).ok_or("Only a Claude session can be in the room.")?;
+        let tab = key(&ptys, &tab)?;
+        if lent::split(&tab).is_some() {
+            let lead = lead.inner().clone();
+            return blocking(move || lead.join(&tab, &title)).await;
+        }
+        if ptys.lent().holds(&tab) {
+            return Err("This session is in the room of another computer. Take it out there first.".into());
+        }
+        room.join(&tab, &title)
+    }
+
+    #[tauri::command]
+    pub async fn room_leave(room: State<'_, Arc<Room>>, ptys: State<'_, PtyManager>, lead: State<'_, Lead>, tab: String) -> Result<(), String> {
+        let tab = key(&ptys, &tab)?;
+        if lent::split(&tab).is_none() {
+            room.leave(&tab);
             return Ok(());
         }
-        Err("It could not be told now. Look at its tab.".into())
+        let lead = lead.inner().clone();
+        blocking(move || {
+            lead.leave(&tab);
+            Ok(())
+        })
+        .await
     }
 
     #[tauri::command]
-    pub fn room_join(room: State<'_, Room>, ptys: State<'_, PtyManager>, tab: String) -> Result<(), String> {
-        let note = ptys.list_here().into_iter().find(|p| p.id == tab).ok_or("This session does not run on this computer.")?.note;
-        room.join(&tab, &crate::notch::claude_title(&note).ok_or("Only a Claude session can be in the room.")?)
-    }
-
-    #[tauri::command]
-    pub fn room_leave(room: State<'_, Room>, tab: String) {
-        room.leave(&tab);
-    }
-
-    #[tauri::command]
-    pub fn room_say(room: State<'_, Room>, to: Option<String>, text: String) -> Result<(), String> {
+    pub fn room_say(room: State<'_, Arc<Room>>, to: Option<String>, text: String) -> Result<(), String> {
         room.say(to.as_deref(), &text)
     }
 
     #[tauri::command]
-    pub fn room_go_on(room: State<'_, Room>) {
+    pub fn room_go_on(room: State<'_, Arc<Room>>) {
         room.go_on();
     }
 }

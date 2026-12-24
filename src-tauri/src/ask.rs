@@ -152,7 +152,7 @@ struct Open {
 }
 
 type OnChange = Box<dyn Fn() + Send + Sync>;
-type OnRoom = Box<dyn Fn(Option<&str>, &Value) -> (String, bool) + Send + Sync>;
+type OnRoom = Arc<dyn Fn(Option<&str>, &Value) -> (String, bool) + Send + Sync>;
 
 #[derive(Default)]
 struct Inner {
@@ -177,7 +177,7 @@ impl Asks {
 
     /// `f` serves the room: the terminal that asks, and what.
     pub fn on_room(&self, f: impl Fn(Option<&str>, &Value) -> (String, bool) + Send + Sync + 'static) {
-        *lock(&self.0.room) = Some(Box::new(f));
+        *lock(&self.0.room) = Some(Arc::new(f));
     }
 
     fn changed(&self) {
@@ -218,8 +218,9 @@ impl Asks {
             return;
         }
         if let Some(what) = &hello.room {
-            let answer = lock(&self.0.room).as_ref().map(|f| f(hello.tab.as_deref(), what));
-            if let Some((text, wrong)) = answer {
+            // Not under the lock: a room on another machine takes a moment.
+            let serve = lock(&self.0.room).clone();
+            if let Some((text, wrong)) = serve.map(|f| f(hello.tab.as_deref(), what)) {
                 let _ = (&line).write_all(format!("{}\n", json!({ "text": text, "wrong": wrong })).as_bytes());
             }
             let _ = line.shutdown(Shutdown::Both);

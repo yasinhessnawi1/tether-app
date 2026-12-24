@@ -43,7 +43,7 @@ async function openRoom(ctx: AppCtx): Promise<void> {
     h(
       "div",
       { class: "room" },
-      h("div", { class: "ses-hint" }, "Sessions you tick can write to each other. You see every message, and what one of them writes never counts as your yes."),
+      h("div", { class: "ses-hint" }, "Sessions you tick can write to each other, also between paired machines. You see every message, and what one of them writes never counts as your yes."),
       list,
       said,
       h("div", { class: "room-state" }, how, on),
@@ -58,14 +58,14 @@ async function openRoom(ctx: AppCtx): Promise<void> {
         const c = h("input", { type: "checkbox" });
         c.checked = s.inRoom;
         c.addEventListener("change", () => void attempt(() => (c.checked ? api.roomJoin(s.tab) : api.roomLeave(s.tab))));
-        const row = h("label", null, c, s.name, h("span", { class: "ses-hint" }, [s.account, unread(s)].filter(Boolean).join(" · ")));
+        const row = h("label", null, c, s.name, h("span", { class: "ses-hint" }, [s.machine, s.account, unread(s)].filter(Boolean).join(" · ")));
         if (s.held !== "typed") return row;
         const wake = h("button", { class: "ses-btn ses-small", type: "button", title: "Only when nothing is typed at its prompt: it would be sent along" }, "Its prompt is empty, read now");
         wake.addEventListener("click", () => void attempt(() => api.roomWake(s.tab)));
         return h("div", { class: "room-held" }, row, wake);
       }),
     );
-    if (all.length === 0) list.append(h("div", { class: "ses-hint" }, "No Claude session is open on this computer."));
+    if (all.length === 0) list.append(h("div", { class: "ses-hint" }, "No Claude session is open here."));
     // stays where the person reads, and follows when they are at the end
     const end = said.scrollHeight - said.scrollTop - said.clientHeight < 24;
     said.replaceChildren(

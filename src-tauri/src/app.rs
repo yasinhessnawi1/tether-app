@@ -9,7 +9,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
-use crate::{ask, fsops, idea, keeper, machines, memory, moving, notch, pdf, peer, profiles, pty, remote, mind, remote_view, room, sessions, switch, telegram, update, util};
+use crate::{ask, fsops, idea, keeper, lent, machines, memory, moving, notch, pdf, peer, profiles, pty, remote, mind, remote_view, room, sessions, switch, telegram, update, util};
 
 pub const MAIN_WINDOW: &str = "main";
 const EVENT_CLOSE_TAB: &str = "tether://close-tab";
@@ -143,7 +143,7 @@ fn show_questions(app: &AppHandle) {
         b.look();
     });
     bot.start();
-    app.state::<room::Room>().load(machines::config_dir().join("room.json"));
+    app.state::<std::sync::Arc<room::Room>>().load(machines::config_dir().join("room.json"));
     room::commands::open(app);
     app.manage(bot);
     let ready = std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| {
@@ -152,7 +152,12 @@ fn show_questions(app: &AppHandle) {
         Ok(exe)
     });
     match ready {
-        Ok(exe) => app.state::<pty::PtyManager>().ask_through(exe.to_string_lossy().into_owned()),
+        Ok(exe) => {
+            let exe = exe.to_string_lossy().into_owned();
+            let ptys = app.state::<pty::PtyManager>();
+            ptys.room_through(room::server(&exe, false));
+            ptys.ask_through(exe);
+        }
         Err(e) => eprintln!("the mark at the top of the screen: {e}"),
     }
 }
@@ -646,6 +651,12 @@ pub fn run() {
     if !smoke_mode() && !peer::machines().is_empty() {
         if let Err(e) = peer::go_online(&ptys) {
             eprintln!("paired machines: {e}");
+        } else if !cfg!(target_os = "macos") {
+            // No room of its own there yet, but its sessions can be in the one of a Mac.
+            let exe = std::env::current_exe().and_then(|exe| lent::open(&ptys, &machines::config_dir(), &exe.to_string_lossy()));
+            if let Err(e) = exe {
+                eprintln!("sessions here cannot be in a room: {e}");
+            }
         }
     }
     let quiet = std::env::args().any(|a| a == update::QUIET);
@@ -666,7 +677,7 @@ pub fn run() {
         .plugin(smoke_store())
         .manage(ptys)
         .manage(ask::Asks::default())
-        .manage(room::Room::default())
+        .manage(std::sync::Arc::new(room::Room::default()))
         .manage(notch::Notch::default())
         .manage(QuitGuard::default())
         .manage(peer::commands::Pending::default())
