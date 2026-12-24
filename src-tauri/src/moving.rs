@@ -266,7 +266,7 @@ fn here(on: &Machine, step: Step) -> Result<Value, String> {
                 }
             }
             let there = if transcript.exists() { Some(sum_of(&transcript, None)?) } else { None };
-            out(Place { transcript: transcript.to_string_lossy().into_owned(), there })
+            out(Place { transcript: os::slashes(&transcript.to_string_lossy()), there })
         }
         Step::Beside { transcript } => {
             let dir = full(&transcript).with_extension("");
@@ -681,7 +681,7 @@ mod tests {
     fn a_session_goes_there_and_comes_back() {
         let t = Two::new("both");
         let r = t.go(&t.there("a", "b"), 0).unwrap();
-        assert_eq!(r.transcript, t.path(&t.said("b")));
+        assert_eq!(r.transcript, os::slashes(&t.path(&t.said("b"))));
         assert_eq!((t.read("b/shop/file").as_str(), t.read(&t.said("b")).as_str()), ("not committed\n", "one\ntwo\n"));
         assert_eq!(t.read(&t.said("b").replace(".jsonl", "/subagents/x.jsonl")), "sub\n");
 
