@@ -181,6 +181,13 @@ struct Line {
     sent: bool,
 }
 
+impl Line {
+    /// Words and Enter go to its prompt, and to nothing else.
+    fn at_prompt(&self) -> bool {
+        matches!(self.state, Some(State::Idle | State::Failed))
+    }
+}
+
 /// The name of a terminal that runs Claude; None for a shell or a sign-in.
 pub(crate) fn claude_title(note: &str) -> Option<String> {
     let n = serde_json::from_str::<serde_json::Value>(note).ok()?;
@@ -194,6 +201,8 @@ pub enum Doing {
     Works,
     Rests,
     Asks,
+    /// Its last answer broke off, and it waits at its prompt.
+    Failed,
     Ended,
 }
 
@@ -1204,7 +1213,7 @@ impl PtyManager {
     pub fn nudge(&self, id: &str, words: &str) -> bool {
         let free = lock(&self.inner.entries).get(id).is_some_and(|e| {
             let l = lock(&e.line);
-            l.state == Some(State::Idle) && !l.touched && l.ended.is_none()
+            l.at_prompt() && !l.touched && l.ended.is_none()
         });
         free && self.say(id, words) == Ok(true)
     }
@@ -1215,7 +1224,7 @@ impl PtyManager {
         let l = lock(&line);
         match l.state {
             Some(State::Asks) => Some(Held::Asks),
-            Some(State::Idle) => l.touched.then_some(Held::Typed),
+            Some(State::Idle | State::Failed) => l.touched.then_some(Held::Typed),
             _ => Some(Held::Works),
         }
     }
@@ -1231,6 +1240,7 @@ impl PtyManager {
             State::Busy => Doing::Works,
             State::Idle => Doing::Rests,
             State::Asks => Doing::Asks,
+            State::Failed => Doing::Failed,
         })
     }
 
@@ -1266,7 +1276,7 @@ impl PtyManager {
                 return;
             }
             // Enter while it works or asks something does not send what stands at the prompt.
-            l.sent = l.state == Some(State::Idle) && keys.ends_with(b"\r") && !keys.ends_with(b"\x1b\r");
+            l.sent = l.at_prompt() && keys.ends_with(b"\r") && !keys.ends_with(b"\x1b\r");
             l.touched = true;
         }
     }
@@ -1279,7 +1289,7 @@ impl PtyManager {
         }
         let line = || lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line));
         let state = || line().map(|l| lock(&l).state);
-        let free = || line().is_some_and(|l| { let l = lock(&l); l.state == Some(State::Idle) && !l.touched });
+        let free = || line().is_some_and(|l| { let l = lock(&l); l.at_prompt() && !l.touched });
         match state() {
             None => return Err("this session has ended".into()),
             Some(Some(State::Asks)) => return Err("this session waits for an answer first".into()),

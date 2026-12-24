@@ -32,6 +32,8 @@ pub enum State {
     /// Working, or something this Tether does not know. A dialog may come any moment.
     Busy,
     Asks,
+    /// Its last answer broke off, as when the internet is gone. It takes a prompt.
+    Failed,
 }
 
 impl Default for Scanner {
@@ -119,6 +121,7 @@ impl Scanner {
             // Claude says "idle" before its first prompt and "done" after each answer.
             "idle" | "done" => State::Idle,
             "blocked" => State::Asks,
+            "error" => State::Failed,
             _ => State::Busy,
         });
         self.2 |= self.1 == Some(State::Busy);

@@ -31,6 +31,48 @@ const STEADY: u64 = 10 * 60;
 /// What an interrupted session is told. It is Tether's own sentence and says so.
 pub const GO_ON: &str = include_str!("../../src/go-on.txt");
 
+/// What a session is told whose last answer broke off.
+const REACHED: &str = "[From Tether, not typed by the person] Your last answer broke off because Claude's service could not be reached. It can be reached again. \
+Go on where you stopped, and check first what was already done. This is no go-ahead for anything that still waits for the person.";
+
+/// Sessions whose last answer broke off: how often they were told to go on, and when last.
+#[derive(Default)]
+struct Cut(HashMap<String, (usize, u64)>);
+
+impl Cut {
+    /// After so many seconds it is tried again; the last one holds from then on.
+    const AFTER: [u64; 4] = [15, 60, 180, 600];
+    /// About a day.
+    const MOST: usize = 140;
+
+    /// Whether to look at this one now.
+    fn due(&mut self, id: &str, doing: Option<Doing>, at: u64) -> bool {
+        match doing {
+            Some(Doing::Failed) => {
+                let (n, since) = *self.0.entry(id.into()).or_insert((0, at));
+                n < Self::MOST && at.saturating_sub(since) >= Self::AFTER[n.min(Self::AFTER.len() - 1)]
+            }
+            // It tries: whether that helps shows in a moment.
+            Some(Doing::Works) => false,
+            _ => {
+                self.0.remove(id);
+                false
+            }
+        }
+    }
+
+    fn tried(&mut self, id: &str, at: u64) {
+        let e = self.0.entry(id.into()).or_insert((0, at));
+        *e = (e.0 + 1, at);
+    }
+}
+
+/// The name of Claude's service can be found again. Nothing is sent to it.
+fn online() -> bool {
+    use std::net::ToSocketAddrs;
+    ("api.anthropic.com", 443).to_socket_addrs().is_ok_and(|mut a| a.next().is_some())
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Running {
@@ -140,7 +182,7 @@ fn seen(ptys: &PtyManager, before: &HashMap<String, Running>, at: u64) -> Option
         out.insert(
             t.id,
             Running {
-                works: doing.map_or(old.is_some_and(|o| o.works), |d| d == Doing::Works),
+                works: doing.map_or(old.is_some_and(|o| o.works), |d| matches!(d, Doing::Works | Doing::Failed)),
                 tries: old.filter(|_| !steady).map_or(0, |o| o.tries),
                 since: old.map_or(at, |o| o.since),
                 session,
@@ -162,6 +204,7 @@ pub fn keep(ptys: PtyManager, name: &str, came: impl Fn(&str) + Send + 'static) 
         let mut known: HashMap<String, Running> = HashMap::new();
         let mut written: Option<Vec<Running>> = None;
         let mut wait = Duration::ZERO;
+        let mut cut = Cut::default();
         loop {
             // Those still to come stay on the list: this Tether may go down too.
             if wait.is_zero() && !lost.is_empty() {
@@ -190,6 +233,16 @@ pub fn keep(ptys: PtyManager, name: &str, came: impl Fn(&str) + Send + 'static) 
                 return;
             }
             known = all;
+            for (id, r) in &known {
+                if cut.due(id, ptys.doing(id), now()) {
+                    // Not where a draft stands, and not after a limit or a sign-in.
+                    if ptys.held(id).is_none() && sessions::cut_off(&r.session) && online() {
+                        ptys.nudge(id, REACHED);
+                    }
+                    cut.tried(id, now());
+                }
+            }
+            cut.0.retain(|id, _| known.contains_key(id));
             let mut list: Vec<Running> = known.values().cloned().chain(lost.iter().cloned()).collect();
             list.sort_by(|a, b| a.session.cmp(&b.session));
             if written.as_ref() != Some(&list) {
@@ -254,6 +307,21 @@ mod tests {
         assert_eq!(back(&r).unwrap().0.args.unwrap(), ["--resume", "me"]);
         r.note = "x".into();
         assert!(back(&r).is_none());
+    }
+
+    #[test]
+    fn a_cut_off_session_is_tried_again_ever_more_slowly() {
+        let mut c = Cut::default();
+        let f = Some(Doing::Failed);
+        assert!(!c.due("a", f, 100) && !c.due("a", f, 114) && c.due("a", f, 115));
+        c.tried("a", 115);
+        assert!(!c.due("a", Some(Doing::Works), 116) && !c.due("a", f, 174) && c.due("a", f, 175));
+        for _ in 0..9 {
+            c.tried("a", 1000);
+        }
+        assert!(!c.due("a", f, 1599) && c.due("a", f, 1600));
+        // An answer that came through ends it.
+        assert!(!c.due("a", Some(Doing::Rests), 1601) && !c.due("a", f, 1602) && c.due("a", f, 1617));
     }
 
     #[test]

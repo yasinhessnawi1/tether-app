@@ -460,6 +460,36 @@ fn limit_of(buf: &[u8]) -> Option<LimitHit> {
     None
 }
 
+/// The last answer of the main thread broke off because Claude's service could not be reached or
+/// failed. Limits and sign-ins have names of their own and are not meant.
+fn broke_off(buf: &[u8]) -> bool {
+    let mut end = buf.len();
+    while let Some(p) = rfind(&buf[..end], br#""type":"assistant""#) {
+        let ls = buf[..p].iter().rposition(|&b| b == b'\n').map_or(0, |x| x + 1);
+        let le = buf[p..].iter().position(|&b| b == b'\n').map_or(buf.len(), |x| p + x);
+        let has = |pat: &[u8]| find_from(&buf[ls..le], pat, 0).is_some();
+        if !has(br#""isSidechain":true"#) {
+            return has(br#""isApiErrorMessage":true"#) && has(br#""error":"server_error""#);
+        }
+        end = ls;
+    }
+    false
+}
+
+/// The same for a session here, from the end of its transcript.
+pub(crate) fn cut_off(session_id: &str) -> bool {
+    let newest = transcripts(session_id).into_iter().max_by_key(|p| fs::metadata(p).and_then(|m| m.modified()).ok());
+    let tail = || -> std::io::Result<Vec<u8>> {
+        let mut f = fs::File::open(newest.ok_or(std::io::ErrorKind::NotFound)?)?;
+        let len = f.metadata()?.len();
+        f.seek(SeekFrom::Start(len.saturating_sub(262_144)))?;
+        let mut b = Vec::new();
+        f.read_to_end(&mut b)?;
+        Ok(b)
+    };
+    tail().is_ok_and(|b| broke_off(&b))
+}
+
 /// The account a limit belongs to, when that is certain: the only one that
 /// reaches the transcript, or the one whose process was already running it.
 fn limit_account(hit: &LimitHit, reachable: &[String], live: Option<(&LiveEntry, &str)>) -> Option<String> {
@@ -1060,9 +1090,13 @@ pub(crate) fn running_here() -> Vec<(u32, String)> {
 
 /// Something was said in this session, so that it can be resumed.
 pub(crate) fn has_conversation(session_id: &str) -> bool {
+    transcripts(session_id).iter().any(|p| fs::metadata(p).is_ok_and(|m| m.len() > 0))
+}
+
+fn transcripts(session_id: &str) -> Vec<std::path::PathBuf> {
     let file = format!("{session_id}.jsonl");
     let projects = |d: &ProfileDir| fs::read_dir(Path::new(&d.dir).join("projects")).into_iter().flatten().flatten();
-    profiles::profile_dirs("local").unwrap_or_default().iter().flat_map(projects).any(|p| fs::metadata(p.path().join(&file)).is_ok_and(|m| m.len() > 0))
+    profiles::profile_dirs("local").unwrap_or_default().iter().flat_map(projects).map(|p| p.path().join(&file)).filter(|p| p.exists()).collect()
 }
 
 /// Bridge ids recorded in transcripts of `host` that an earlier scan parsed:
@@ -2133,6 +2167,9 @@ mod tests {
         let err = ANSWER.replacen('{', "{\"isApiErrorMessage\":true,\"error\":\"server_error\",", 1);
         assert!(of(format!("{hit}{}{SYNTHETIC}{sub}{err}", user_line("go on", "/w"))).is_some());
         assert_eq!(of(format!("{hit}{ANSWER}")), None);
+        // Broken off by the network, and not by a limit; over with the next answer.
+        assert!(broke_off(format!("{ANSWER}{err}{}{sub}", user_line("go on", "/w")).as_bytes()));
+        assert!(!broke_off(format!("{err}{ANSWER}").as_bytes()) && !broke_off(hit.as_bytes()) && !broke_off(b""));
         // A subagent's limit is not the conversation's, and a text about limits is none.
         assert_eq!(of(format!("{ANSWER}{}", hit.replace("\"isSidechain\":false", "\"isSidechain\":true"))), None);
         assert_eq!(of(ANSWER.to_string()), None);

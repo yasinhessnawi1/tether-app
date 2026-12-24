@@ -14,6 +14,7 @@ use crate::pty::{Doing, PtyManager};
 /// So long it has to rest. Between two steps of its work it rests for a moment only.
 const RESTS: Duration = Duration::from_secs(5);
 const ASKS: Duration = Duration::from_secs(2);
+const FAILS: Duration = Duration::from_secs(180);
 const LOOK: Duration = Duration::from_secs(1);
 /// A session's own calls come no closer than this.
 const APART: Duration = Duration::from_secs(60);
@@ -24,6 +25,7 @@ const SENTENCE: usize = 200;
 pub enum Why {
     Done,
     Asks,
+    Failed,
     Ended,
 }
 
@@ -54,6 +56,8 @@ impl Watch {
             }
             Doing::Rests => (Why::Done, RESTS),
             Doing::Asks => (Why::Asks, ASKS),
+            // Tether itself tells it to go on once the internet is back: a short break is no call.
+            Doing::Failed => (Why::Failed, FAILS),
             Doing::Ended => (Why::Ended, Duration::ZERO),
         };
         if self.told || at.duration_since(since) < after {
@@ -77,6 +81,7 @@ fn sentence(name: &str, why: Why) -> String {
     match why {
         Why::Done => format!("{name} is done."),
         Why::Asks => format!("{name} asks you something."),
+        Why::Failed => format!("{name} has stopped on an error."),
         Why::Ended => format!("{name} has ended."),
     }
 }
