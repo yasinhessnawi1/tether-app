@@ -89,6 +89,7 @@ step "frontend build" pnpm exec vite build || blocked=1
 cd src-tauri || exit 1
 step "backend build" cargo build --all-targets || blocked=1
 step "backend unit tests" scratch cargo test --lib
+step "speed of a long list" scratch cargo test --lib -- --ignored --exact --nocapture fsops::tests::remote_list_of_2000_files_is_quick
 step "a move broken off at every step" scratch cargo test --lib -- --ignored --exact moving::tests::a_move_that_breaks_off_changes_nothing_and_can_be_repeated moving::tests::a_plain_move_that_breaks_off_changes_nothing_and_can_be_repeated
 step "hermetic tests" scratch cargo test --test hermetic -- --skip selftest
 step "self test" scratch cargo test --test hermetic -- selftest

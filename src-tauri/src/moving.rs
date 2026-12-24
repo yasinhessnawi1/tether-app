@@ -155,7 +155,7 @@ fn files_below(dir: &Path, name: &str, out: &mut Vec<Extra>) -> Result<(), Strin
 
 /// The folder as Claude sees it, also when only a part of the path is there yet.
 fn real(dir: &Path) -> PathBuf {
-    let up = dir.ancestors().find_map(|a| Some((a, a.canonicalize().ok()?)));
+    let up = dir.ancestors().find_map(|a| Some((a, os::canonical(a).ok()?)));
     match up {
         Some((a, there)) => dir.strip_prefix(a).ok().filter(|r| !r.as_os_str().is_empty()).map_or(there.clone(), |rest| there.join(rest)),
         None => dir.to_path_buf(),
@@ -594,7 +594,7 @@ mod tests {
 
     impl Two {
         fn new(name: &str) -> Two {
-            let root = std::env::temp_dir().canonicalize().unwrap().join(format!("tether-moving-{name}-{}", std::process::id()));
+            let root = os::canonical(std::env::temp_dir()).unwrap().join(format!("tether-moving-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
             for d in ["a/claude", "b/claude", "a/shop"] {
                 std::fs::create_dir_all(root.join(d)).unwrap();
@@ -665,6 +665,15 @@ mod tests {
     impl Drop for Two {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Claude, git and the lists know no `\\?\` in front of a path.
+    #[test]
+    fn a_path_is_written_as_everybody_writes_it() {
+        let t = std::env::temp_dir();
+        for d in [t.clone(), t.join("tether-not-there/x")] {
+            assert!(!real(&d).to_string_lossy().starts_with(r"\\?\"), "{}", real(&d).display());
         }
     }
 

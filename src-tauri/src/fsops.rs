@@ -228,16 +228,19 @@ pub fn fs_home_impl(machine: &str) -> Result<String, String> {
 
 /// One line per entry: kind, size, then the name as the rest of the line, so a
 /// tab in a name survives. `max` entries at most; the stat flavour is chosen once.
+/// The sizes come as lines of their own (`s`), 200 at a time: a program for each
+/// file took seconds in a large folder.
 fn remote_list_script(path: &str, max: usize) -> String {
     format!(
         concat!(
-            "set -- {}; lim={}; ",
-            "[ -d \"$1\" ] || {{ echo \"not a directory: $1\" >&2; exit 1; }}; ",
-            "if stat -L -c %s / >/dev/null 2>&1; then sf='-c %s'; ",
-            "elif stat -L -f %z / >/dev/null 2>&1; then sf='-f %z'; else sf=; fi; ",
-            "NL=$(printf '\\nx'); NL=${{NL%x}}; i=0; ",
-            "printf '@@TETHER\\n'; printf 'p\\t%s\\n' \"$1\"; ",
-            "for f in \"$1\"/* \"$1\"/.[!.]* \"$1\"/..?*; do ",
+            "d={}; lim={}; ",
+            "[ -d \"$d\" ] || {{ echo \"not a directory: $d\" >&2; exit 1; }}; ",
+            "T=$(printf '\\t'); ",
+            "if stat -L -c %s / >/dev/null 2>&1; then so=-c; sf=\"s$T%s$T%n\"; ",
+            "elif stat -L -f %z / >/dev/null 2>&1; then so=-f; sf=\"s$T%z$T%N\"; else so=; fi; ",
+            "NL=$(printf '\\nx'); NL=${{NL%x}}; i=0; set --; ",
+            "printf '@@TETHER\\n'; printf 'p\\t%s\\n' \"$d\"; ",
+            "for f in \"$d\"/* \"$d\"/.[!.]* \"$d\"/..?*; do ",
             "[ -e \"$f\" ] || [ -L \"$f\" ] || continue; ",
             "n=${{f##*/}}; ",
             "case $n in *\"$NL\"*|.DS_Store) continue;; esac; ",
@@ -245,10 +248,12 @@ fn remote_list_script(path: &str, max: usize) -> String {
             "if [ -d \"$f\" ]; then printf 'd\\t0\\t%s\\n' \"$n\"; ",
             "else s=0; ",
             "if [ -f \"$f\" ]; then ",
-            "if [ -n \"$sf\" ]; then s=$(stat -L $sf \"$f\" 2>/dev/null); ",
+            "if [ -n \"$so\" ]; then set -- \"$@\" \"$f\"; ",
             "else s=$(( $(wc -c < \"$f\" 2>/dev/null) + 0 )); fi; fi; ",
             "printf 'f\\t%s\\t%s\\n' \"${{s:-0}}\" \"$n\"; fi; ",
-            "done"
+            "if [ $# -ge 200 ]; then stat -L \"$so\" \"$sf\" -- \"$@\" 2>/dev/null; set --; fi; ",
+            "done; ",
+            "if [ $# -gt 0 ]; then stat -L \"$so\" \"$sf\" -- \"$@\" 2>/dev/null; fi; exit 0"
         ),
         rq(path),
         max
@@ -258,7 +263,8 @@ fn remote_list_script(path: &str, max: usize) -> String {
 fn parse_remote_list(out: &[u8], path: &str) -> Result<Vec<DirEntry>, String> {
     let text = String::from_utf8_lossy(after_marker(out)?);
     let mut dir = path.to_string();
-    let mut entries = Vec::new();
+    let mut entries: Vec<DirEntry> = Vec::new();
+    let mut place: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for line in text.split('\n') {
         let mut parts = line.splitn(3, '\t');
         match parts.next().unwrap_or("") {
@@ -267,6 +273,14 @@ fn parse_remote_list(out: &[u8], path: &str) -> Result<Vec<DirEntry>, String> {
                 let rest = line.split_once('\t').map(|x| x.1).unwrap_or("");
                 if !rest.is_empty() {
                     dir = rest.to_string();
+                }
+            }
+            // The size of a file that was named before, by its whole path.
+            "s" => {
+                let size = parts.next().and_then(|s| s.trim().parse::<u64>().ok());
+                let name = parts.next().and_then(|p| p.rsplit('/').next()).unwrap_or("");
+                if let (Some(size), Some(i)) = (size, place.get(name)) {
+                    entries[*i].size = size;
                 }
             }
             kind @ ("d" | "f") => {
@@ -278,6 +292,7 @@ fn parse_remote_list(out: &[u8], path: &str) -> Result<Vec<DirEntry>, String> {
                 if name.is_empty() || name == ".DS_Store" {
                     continue;
                 }
+                place.insert(name.to_string(), entries.len());
                 entries.push(DirEntry {
                     name: name.to_string(),
                     path: join(&dir, name),
@@ -1691,6 +1706,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[ignore = "scripts/check.sh runs it on its own: beside other tests it measures them"]
     fn remote_list_of_2000_files_is_quick() {
         let t = Tmp::new("rlist2000");
         for i in 0..2000 {
@@ -1704,9 +1720,9 @@ mod tests {
         let entries = parse_remote_list(&out, &dir).unwrap();
         assert_eq!(entries.len(), 2000);
         assert!(entries.iter().all(|e| e.size == 1));
-        // The old script needed 16 to 17 s here; a loaded machine gets some room.
+        // It took 12 to 17 s with a program for each file.
         println!("2000 files listed in {took:?}");
-        assert!(took < Duration::from_secs(12), "took {took:?}");
+        assert!(took < Duration::from_secs(5), "took {took:?}");
     }
 
     #[cfg(unix)]
