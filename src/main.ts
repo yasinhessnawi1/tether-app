@@ -29,6 +29,7 @@ import { sessionKey } from "./sessions/pure";
 import { mountFileTree } from "./files/index";
 import { mountPrs } from "./prs/index";
 import { mountShelf } from "./shelf/index";
+import { startDrive } from "./drive/index";
 import { mountClaudeTabs, mountShellTabs } from "./terminal/index";
 import { mountApps } from "./apps/index";
 import type { KeptTab } from "./terminal/tabs";
@@ -177,7 +178,7 @@ function start(): void {
     }
     return await new Promise<string | null>((resolve) => {
       let answer: string | null = null;
-      const modal = openModal({ title: opts.title ?? "Tether", width: 480, onClose: () => resolve(answer) });
+      const modal = openModal({ title: opts.title ?? "Tether", width: 480, agent: "never", onClose: () => resolve(answer) });
       modal.body.appendChild(h("div", { class: "ses-choose-text" }, text));
       const cancel = h("button", { class: "ses-btn", type: "button" }, "Cancel");
       cancel.addEventListener("click", () => modal.close());
@@ -535,7 +536,7 @@ function start(): void {
         if (modal.isOpen()) modal.close();
         resolve(ok);
       };
-      const modal = openModal({ title: "Move the session here", width: 480, onClose: () => finish(false) });
+      const modal = openModal({ title: "Move the session here", width: 480, agent: "never", onClose: () => finish(false) });
       modal.body.appendChild(
         h(
           "div",
@@ -771,7 +772,12 @@ function start(): void {
     layout.appsEl.prepend(u.el);
     return u;
   });
-  void sessions;
+  guard("app steps", layout.appsEl, () =>
+    startDrive(ctx, {
+      showSide: (what) => layout.showLower(what),
+      continueWith: (s, account) => (sessions ? sessions.continueWith(s, account) : Promise.reject(new Error("The list of sessions is not there."))),
+    }),
+  );
 
   /** Terminals that already run: the page was reloaded, or the last Tether left them running. */
   const restoreTabs = async (): Promise<void> => {

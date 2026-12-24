@@ -70,7 +70,7 @@ export function mountEditorArea(el: HTMLElement, ctx: AppCtx): EditorArea {
     document.addEventListener("submit", (ev) => ev.preventDefault(), true);
   }
 
-  const strip = h("div", { class: "ed-tabs", role: "tablist" });
+  const strip = h("div", { class: "ed-tabs", role: "tablist", "data-part": "editor", "data-agent": "free" });
   const tools = h("div", { class: "ed-tools" });
   const bar = h("div", { class: "ed-bar" }, strip, tools);
   const content = h("div", { class: "ed-content" });
@@ -199,7 +199,7 @@ export function mountEditorArea(el: HTMLElement, ctx: AppCtx): EditorArea {
 
   const create = (machine: string, path: string): Tab => {
     const name = basename(path) || path;
-    const closeBtn = h("button", { class: "ed-tab-close", type: "button", title: "Close", "aria-label": "Close" }, "×");
+    const closeBtn = h("button", { class: "ed-tab-close", type: "button", title: "Close", "aria-label": "Close", "data-agent": "each" }, "×");
     const tabEl = h(
       "div",
       { class: "ed-tab", role: "tab", title: machine === "local" ? path : machineName(machine) + ":" + path },

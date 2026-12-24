@@ -19,7 +19,7 @@ export async function openPhoneDialog(ctx: AppCtx): Promise<void> {
     return ctx.toast(errText(e), "error");
   }
   let stop: (() => void) | null = null;
-  const m = openModal({ title: "Claude on your phone", width: 520, onClose: () => stop?.() });
+  const m = openModal({ title: "Claude on your phone", width: 520, agent: "never", onClose: () => stop?.() });
   m.footer.style.display = "none";
   const wrong = h("div", { class: "ses-hint docs-wrong" });
 

@@ -1,0 +1,323 @@
+import "./drive.css";
+import { api, type SessionInfo } from "../api";
+import type { AppCtx } from "../ctx";
+import { h } from "../dom";
+import { openIdea } from "../idea/index";
+import type { Lower } from "../layout/layout";
+import { machineName } from "../names";
+import { errText } from "../sessions/modal";
+import { HELP, VIEWS, findSessions, sessionLine, wrongStep, type Step, type Tier } from "./pure";
+import { about, find, isField, look, nameOf, seen, tier } from "./screen";
+
+const ASK_MS = 120_000;
+/** Letters the person types must not land somewhere else. */
+const QUIET_MS = 2500;
+const QUIET_MOST_MS = 25_000;
+const POLL_MS = 20_000;
+const MOST_LISTED = 60;
+
+interface Wanted { id: number; tab: string; pid: number; title: string; steps: unknown[] }
+interface Who { key: string; title: string; machine: string }
+
+export interface DriveParts {
+  showSide(what: Lower): void;
+  continueWith(s: SessionInfo, account: string): Promise<void>;
+}
+
+class No extends Error {}
+
+const wait = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
+const text = (s: Step, k: string): string => {
+  const v = s[k];
+  if (typeof v !== "string" || !v.trim()) throw new Error(`"${s.do}" needs "${k}".`);
+  return v;
+};
+
+/** Does what sessions want of this window. */
+export function startDrive(ctx: AppCtx, parts: DriveParts): void {
+  /** Sessions the person said "always" to, until they end. */
+  const always = new Set<string>();
+  let typed = 0;
+  window.addEventListener("keydown", (e) => e.isTrusted && (typed = Date.now()), true);
+
+  const quiet = async () => {
+    for (const end = Date.now() + QUIET_MOST_MS; Date.now() - typed < QUIET_MS && Date.now() < end; ) await wait(300);
+  };
+
+  /** Asks the person in a corner of the window; nothing they do is held up by it. */
+  const mayI = async (who: Who, t: Tier, what: string, more = ""): Promise<void> => {
+    if (t === "free" || (t === "ask" && always.has(who.key))) return;
+    if (t === "never") throw new No("This is the person's alone. Ask them in your reply, or put it on the shelf.");
+    const yes = await new Promise<boolean | null>((done) => {
+      const end = (a: boolean | null) => {
+        window.clearTimeout(timer);
+        card.remove();
+        done(a);
+      };
+      const b = (label: string, cls: string, run: () => void) => {
+        const el = h("button", { class: "ses-btn ses-small " + cls, type: "button" }, label);
+        // only a real click of the person counts
+        el.addEventListener("click", (e) => e.isTrusted && run());
+        return el;
+      };
+      const timer = window.setTimeout(() => end(null), ASK_MS);
+      const card = h(
+        "div",
+        { class: "drv-ask", role: "dialog", "aria-label": "A session asks" },
+        h("div", { class: "drv-who" }, who.title + (who.machine === "local" ? "" : " · " + machineName(who.machine))),
+        h("div", null, "May it " + what + "?"),
+        more && h("pre", null, more.slice(0, 4000)),
+        h(
+          "div",
+          { class: "drv-end" },
+          b("Yes", "ses-primary", () => end(true)),
+          b("No", "", () => end(false)),
+          t === "ask" && b("Always for this session", "", () => (always.add(who.key), end(true))),
+        ),
+      );
+      card.dataset.agent = "never";
+      asks.appendChild(card);
+    });
+    if (yes === null) throw new No("The person did not answer in time. Do not try again at once; go on with something else, or put it on the shelf.");
+    if (!yes) throw new No("The person said no.");
+  };
+  const asks = h("div", { class: "drv-asks" });
+  document.body.appendChild(asks);
+
+  const mark = (el: HTMLElement) => {
+    el.scrollIntoView({ block: "nearest" });
+    el.classList.add("drv-hit");
+    window.setTimeout(() => el.classList.remove("drv-hit"), 700);
+  };
+
+  const sessions = async (): Promise<SessionInfo[]> => {
+    const machines = (await api.listMachines()).filter((m) => m.kind !== "ssh");
+    const each = machines.map((m) => {
+      const all = api.listSessions(m.id).catch(() => [] as SessionInfo[]);
+      return m.id === "local" ? all : Promise.race([all, wait(6000).then(() => [] as SessionInfo[])]);
+    });
+    return (await Promise.all(each)).flat().sort((a, b) => b.updatedAt - a.updatedAt);
+  };
+  const home = () => api.fsHome("local").catch(() => "");
+  const line = (s: SessionInfo, dir: string) => sessionLine(s, machineName(s.machine), dir);
+
+  const one = async (what: string): Promise<SessionInfo> => {
+    const some = findSessions(await sessions(), what);
+    if (some.length === 1) return some[0];
+    if (!some.length) throw new Error(`No session is called "${what}". See {"do":"sessions"}.`);
+    const dir = await home();
+    throw new Error(`Several sessions fit "${what}". Use the beginning of an id:\n${some.slice(0, 10).map((s) => line(s, dir)).join("\n")}`);
+  };
+
+  const press = async (who: Who, el: HTMLElement) => {
+    if ((el as HTMLButtonElement).disabled) throw new Error(`"${nameOf(el)}" cannot be used now.`);
+    if (isField(el)) throw new Error('That is a field. Use "fill".');
+    const { what, more } = about(el);
+    await mayI(who, tier(el), what, more);
+    // The person's click on the card closes a menu, which was open when they were asked.
+    const entry = el.matches(".ses-menu-item, .ctxmenu-item");
+    const gone = () => !entry && (!el.isConnected || !seen(el));
+    if (gone()) throw new Error("It is not on screen any more. Look again.");
+    await quiet();
+    if (gone()) throw new Error("It is not on screen any more. Look again.");
+    mark(el);
+    el.click();
+    await wait(250);
+    return `Pressed "${nameOf(el)}".`;
+  };
+
+  const fill = async (el: HTMLElement, value: string) => {
+    if (!isField(el)) throw new Error("That is no field.");
+    if (tier(el) === "never") throw new No("This field is the person's alone.");
+    if (el instanceof HTMLSelectElement) {
+      const o = [...el.options].find((x) => x.text.trim().toLowerCase() === value.trim().toLowerCase()) ?? [...el.options].find((x) => x.text.toLowerCase().includes(value.trim().toLowerCase()));
+      if (!o || !value.trim()) throw new Error(`Choose one of: ${[...el.options].map((x) => x.text).join(", ")}`);
+      el.value = o.value;
+    } else (el as HTMLInputElement | HTMLTextAreaElement).value = value;
+    mark(el);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    await wait(150);
+    return `Filled "${nameOf(el)}".`;
+  };
+
+  /** A dialog that was open before belongs to whoever opened it. */
+  let theirs: HTMLElement | null = null;
+  const front = () => [...document.querySelectorAll<HTMLElement>(".ses-modal, .ses-menu, .ctxmenu")].pop() ?? null;
+
+  const run = async (who: Who, s: Step): Promise<string> => {
+    switch (s.do) {
+      case "help":
+        return HELP;
+      case "look":
+        return look(typeof s.part === "string" ? s.part : null);
+      case "show": {
+        const v = VIEWS[text(s, "what").trim().toLowerCase()];
+        if (!v) throw new Error(`"what" is one of: ${Object.keys(VIEWS).join(", ")}.`);
+        if (v.side) parts.showSide(v.side);
+        else {
+          const b = [...document.querySelectorAll<HTMLElement>(".ses-toggle button")].find((x) => x.textContent === v.sessions);
+          if (!b || !seen(b)) throw new Error("The list of sessions is not on screen.");
+          b.click();
+        }
+        await wait(300);
+        return "Shown.";
+      }
+      case "tab":
+        return press(who, find(s, (el) => el.matches(".term-tab, .ed-tab")));
+      case "sessions": {
+        const [all, dir] = await Promise.all([sessions(), home()]);
+        const want = typeof s.find === "string" ? s.find.toLowerCase().split(/\s+/).filter(Boolean) : [];
+        const some = all.filter((x) => want.every((w) => [x.title, x.profileName, x.cwd, x.sessionId, machineName(x.machine)].join(" ").toLowerCase().includes(w)));
+        return some.length ? some.slice(0, MOST_LISTED).map((x) => line(x, dir)).join("\n") + (some.length > MOST_LISTED ? `\n… and ${some.length - MOST_LISTED} more. Use "find".` : "") : "None fits.";
+      }
+      case "open": {
+        const machine = typeof s.machine === "string" ? await machineId(s.machine) : "local";
+        if (s.session !== undefined) {
+          const x = await one(text(s, "session"));
+          await quiet();
+          ctx.openSession(x);
+          await wait(400);
+          return `Opened "${x.title}".`;
+        }
+        if (s.file !== undefined) {
+          ctx.openFile(machine, text(s, "file"), typeof s.line === "number" ? { line: s.line } : undefined);
+          return "Opened.";
+        }
+        if (s.folder !== undefined) {
+          ctx.setWorkspace({ machine, root: text(s, "folder").replace(/(.)\/+$/, "$1") });
+          parts.showSide("files");
+          return "Opened.";
+        }
+        const url = new URL(text(s, "url"));
+        if (url.protocol !== "https:" && !(url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname))) throw new Error("Only https pages, and pages of this computer.");
+        await mayI(who, "ask", "open this page in a tab", url.href);
+        await quiet();
+        ctx.emit("page-open", { configDir: "", name: url.host, url: url.href, site: url.href });
+        return "Opened.";
+      }
+      case "account": {
+        const [x, to] = [await one(text(s, "session")), text(s, "to")];
+        await mayI(who, "ask", `continue "${x.title}" with the account "${to}"`, "The conversation becomes part of that account's history. Remote control has to be started again, and permissions of this session do not carry over.");
+        await quiet();
+        // One that runs in a tab here is closed by the move, and has to be in front for it.
+        if (x.live) {
+          ctx.openSession(x);
+          await wait(800);
+        }
+        await parts.continueWith(x, to);
+        return `"${x.title}" goes on with "${to}".`;
+      }
+      case "idea":
+        if (front()) throw new Error("A dialog is open already.");
+        await quiet();
+        await openIdea(ctx, text(s, "text"));
+        return 'The dialog is open. Press "Find its place", or "Start new".';
+      case "give": {
+        const [x, words] = [await one(text(s, "session")), text(s, "text")];
+        await mayI(who, "ask", `type this into the prompt of "${x.title}", without sending it`, words);
+        await quiet();
+        return (await ctx.handTask(x, words)) ? "It stands at the prompt, or in the clipboard when that session is busy. The person sends it." : "It could not be typed there.";
+      }
+      case "press":
+        return press(who, find(s));
+      case "menu": {
+        const el = find(s, (e) => !isField(e));
+        if (tier(el) === "never") throw new No("This is the person's alone.");
+        mark(el);
+        const r = el.getBoundingClientRect();
+        el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + Math.min(40, r.width / 2), clientY: r.top + r.height / 2 }));
+        await wait(100);
+        const m = front();
+        if (!m?.matches(".ses-menu, .ctxmenu")) throw new Error("It has no menu.");
+        return look("dialog");
+      }
+      case "fill":
+        return fill(find(s, isField), typeof s.text === "string" ? s.text : "");
+      case "close": {
+        const el = front();
+        if (!el) return "Nothing is open.";
+        if (el === theirs) await mayI(who, "each", `close "${el.getAttribute("aria-label") ?? "the menu"}"`);
+        el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        // the menu of files closes on a click beside it
+        if (el.isConnected && el.matches(".ctxmenu")) document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+        await wait(100);
+        return el.isConnected ? "It did not close." : "Closed.";
+      }
+      case "wait": {
+        const ms = Math.min(20_000, Math.max(0, Number(s.ms ?? 20_000) || 0));
+        if (typeof s.for !== "string") return await wait(ms), "Waited.";
+        for (const end = Date.now() + ms; Date.now() < end; await wait(250)) if (look(null).toLowerCase().includes(s.for.toLowerCase())) return "It is there.";
+        throw new Error(`"${s.for}" did not appear.`);
+      }
+      case "toast":
+        ctx.toast(who.title + ": " + text(s, "text").slice(0, 300));
+        return "Shown.";
+      default:
+        throw new Error(`There is no step "${s.do}". See {"do":"help"}.`);
+    }
+  };
+
+  const machineId = async (name: string): Promise<string> => {
+    const m = (await api.listMachines()).find((x) => x.id === name || x.label.toLowerCase() === name.toLowerCase());
+    if (!m) throw new Error(`No machine is called "${name}".`);
+    return m.id;
+  };
+
+  const all = async (w: Wanted, machine: string): Promise<{ text: string; wrong: boolean }> => {
+    const who = { key: `${machine}|${w.tab}|${w.pid}`, title: w.title, machine };
+    const out: string[] = [];
+    theirs = front();
+    for (const [i, s] of w.steps.entries()) {
+      const head = w.steps.length > 1 ? `${i + 1}. ` : "";
+      try {
+        const bad = wrongStep(s);
+        if (bad) throw new Error(bad);
+        out.push(head + (await run(who, s as Step)));
+      } catch (e) {
+        const left = w.steps.length - i - 1;
+        out.push(head + (e instanceof No ? e.message : "Failed: " + errText(e)) + (left ? ` The ${left === 1 ? "step" : left + " steps"} after this ${left === 1 ? "was" : "were"} not done.` : ""));
+        return { text: out.join("\n"), wrong: true };
+      }
+    }
+    return { text: out.join("\n"), wrong: false };
+  };
+
+  // One list of steps at a time: two sessions must not press into each other's dialogs.
+  let turn: Promise<unknown> = Promise.resolve();
+  const serve = async (machine: string): Promise<void> => {
+    for (;;) {
+      let got: Wanted | null | false;
+      try {
+        got = await api.driveFetch(machine, POLL_MS);
+      } catch {
+        // away, or an older Tether
+        if (machine !== "local") return;
+        await wait(5000);
+        continue;
+      }
+      if (got === false) return;
+      if (!got) continue;
+      const w = got;
+      const mine = turn.then(() => all(w, machine));
+      turn = mine.catch(() => undefined);
+      void mine
+        .catch((e: unknown) => ({ text: errText(e), wrong: true }))
+        .then((r) => api.driveDone(machine, w.id, r.text, r.wrong))
+        .catch((e: unknown) => void api.log("error", "app steps: " + errText(e)));
+    }
+  };
+
+  void serve("local");
+  // Paired machines are asked only while one of their terminals is open here.
+  const far = new Map<string, number>();
+  const round = async () => {
+    for (const m of await api.listMachines()) {
+      if (m.kind !== "peer" || (far.get(m.id) ?? 0) > Date.now()) continue;
+      far.set(m.id, Infinity);
+      void serve(m.id).finally(() => far.set(m.id, Date.now() + 5000));
+    }
+  };
+  window.setInterval(() => void round().catch(() => {}), 5000);
+  void round().catch(() => {});
+}

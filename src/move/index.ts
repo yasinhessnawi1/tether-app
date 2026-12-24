@@ -18,7 +18,7 @@ export async function openMove(ctx: AppCtx, s: SessionInfo, to: Machine, moved: 
   const accounts = profiles.filter((p) => p.loggedIn);
   if (!accounts.length) return ctx.toast("No account is signed in on " + to.label + ".", "error");
 
-  const m = openModal({ title: "Move to " + to.label, width: 520 });
+  const m = openModal({ title: "Move to " + to.label, width: 520, agent: "ask" });
   const who = h("select", { class: "ses-select" });
   who.replaceChildren(...accounts.map((p, i) => Object.assign(h("option", null, p.name), { value: String(i) })));
   const same = accounts.findIndex((p) => p.name === s.profileName);

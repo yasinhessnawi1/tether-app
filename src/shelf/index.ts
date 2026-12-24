@@ -30,9 +30,9 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
   const tabPast = h("button", { class: "prs-view", type: "button" }, "History");
   const find = h("input", { class: "prs-find shf-find", type: "search", placeholder: "Search the history" });
   find.spellcheck = false;
-  const list = h("div", { class: "shf-list" });
+  const list = h("div", { class: "shf-list", "data-agent": "never" });
   clear(el);
-  el.appendChild(h("div", { class: "shf-root" }, h("div", { class: "shf-head" }, tabNow, tabPast, summary), find, list));
+  el.appendChild(h("div", { class: "shf-root" }, h("div", { class: "shf-head", "data-agent": "free" }, tabNow, tabPast, summary), find, list));
 
   const all = (): Item[] => [...places.values()].flatMap((p) => p.all);
 

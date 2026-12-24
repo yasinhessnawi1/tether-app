@@ -12,6 +12,7 @@ export function openPairDialog(ctx: AppCtx, done: (machines: Machine[] | null) =
   let found = false;
   let showing = 0;
   const modal = openModal({
+    agent: "never",
     title: "Add a machine",
     width: 480,
     onClose: () => {

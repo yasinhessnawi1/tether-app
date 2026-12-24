@@ -118,7 +118,7 @@ async function copyText(text: string): Promise<void> {
   if (!ok) throw new Error("clipboard unavailable");
 }
 
-export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): Promise<void>; /** Those that run on this Mac. */ live(): SessionInfo[] } {
+export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): Promise<void>; /** Goes on with a session under the account of this name; the person has agreed. */ continueWith(s: SessionInfo, account: string): Promise<void>; /** Those that run on this Mac. */ live(): SessionInfo[] } {
   let memory: Record<string, number> = {};
   const memoryOf = (s: SessionInfo) => (s.live && s.machine === "local" ? (memory[s.live.pid] ?? 0) : 0);
   let machines: Machine[] = [];
@@ -177,7 +177,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
   const list = h("div", { class: "ses-list" });
   const footLabel = h("span", { class: "ses-head-label" });
   const footCount = h("span", { class: "ses-head-count" });
-  const footBtn = h("button", { class: "ses-foot", type: "button" }, footLabel, footCount);
+  const footBtn = h("button", { class: "ses-foot", type: "button", "data-agent": "free" }, footLabel, footCount);
   footBtn.setAttribute("data-action", "archive");
   const root = h(
     "div",
@@ -185,7 +185,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     ideaButton(ctx),
     h(
       "div",
-      { class: "ses-toolbar" },
+      { class: "ses-toolbar", "data-agent": "free" },
       h("div", { class: "ses-toolbar-row" }, search, newBtn, refreshBtn, manageBtn),
       h("div", { class: "ses-toolbar-row" }, h("div", { class: "ses-toggle" }, accountsBtn, byProjectBtn, recentBtn, devicesBtn, remoteBtn), countEl),
     ),
@@ -365,23 +365,24 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
    * Continue a session under another account. Two processes must never write
    * one transcript, so a session that runs outside the active tab stops here;
    * the active tab's own process is closed by openSession before the new one starts.
+   * Resolves with why it did not, or null. `agreed`: the person has said yes to it already.
    */
-  async function continueWith(s: SessionInfo, target: Profile): Promise<void> {
+  async function continueWith(s: SessionInfo, target: Profile, agreed = false): Promise<string | null> {
+    const no = (why: string, kind: "info" | "error" = "error") => {
+      ctx.toast(why, kind);
+      return why;
+    };
     try {
       if (s.live && sessionKey(s) !== activeKey) {
-        ctx.toast(
-          `This session is still running (pid ${s.live.pid}). Exit it there, or select its tab here, then choose "Continue with ${target.name}" again.`,
-          "error",
-        );
-        return;
+        return no(`This session is still running (pid ${s.live.pid}). Exit it there, or select its tab here, then choose "Continue with ${target.name}" again.`);
       }
-      const ok = await ctx.confirm(
+      const ok = agreed || (await ctx.confirm(
         `Continue this session with ${target.name}?\n\n` +
           `The whole conversation becomes part of that account's history. Remote control has to be started again, ` +
           `and per-session permissions and rewind of earlier edits do not carry over.`,
         { title: "Continue with " + target.name, okLabel: "Continue", cancelLabel: "Cancel" },
-      );
-      if (!ok) return;
+      ));
+      if (!ok) return "The person said no.";
       // the login state as it is now, not as it was cached
       const ps = await api.listProfiles(s.machine, true);
       const ms = state.get(s.machine);
@@ -391,13 +392,12 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       }
       const t = ps.find((p) => p.configDir === target.configDir);
       if (!t) {
-        ctx.toast(`The account ${target.name} is no longer listed.`, "error");
-        return;
+        return no(`The account ${target.name} is no longer listed.`);
       }
       if (!t.loggedIn) {
-        ctx.toast(`${t.name} is not logged in. Log in in the tab that opens, then choose "Continue with ${t.name}" again.`);
+        const why = no(`${t.name} is not logged in. Log in in the tab that opens, then choose "Continue with ${t.name}" again.`, "info");
         await startLogin(ctx, s.machine, t.name, t.envConfigDir);
-        return;
+        return why;
       }
       // a no-op when the account's folder already resolves to the same file
       const path = await api.switchAccount(s.machine, s.transcriptPath, t.configDir);
@@ -407,8 +407,9 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       const live = s.machine === "local" ? s.live : null;
       ctx.openSession({ ...s, configDir: t.configDir, envConfigDir: t.envConfigDir, profileName: t.name, transcriptPath: path || s.transcriptPath, live });
       void refreshAll(false);
+      return null;
     } catch (e) {
-      ctx.toast(`Could not continue with ${target.name}: ${errText(e)}`, "error");
+      return no(`Could not continue with ${target.name}: ${errText(e)}`);
     }
   }
 
@@ -427,7 +428,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     const others = othersOf(s);
     const free = others.filter((p) => p.loggedIn && !accountLimit(s.machine, p.configDir));
     if (free.length === 1) void continueWith(s, free[0]);
-    else openMenu(x, y, others.map((p) => continueItem(s, p, false)));
+    else openMenu(x, y, others.map((p) => continueItem(s, p, false)), "ask");
   }
 
   /** Open an interactive ssh tab, where ssh can ask its questions; the scans then reuse that connection. */
@@ -514,7 +515,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
         },
       });
     }
-    openMenu(x, y, items);
+    openMenu(x, y, items, "ask");
   }
 
   // ---------------------------------------------------------------- rendering
@@ -525,7 +526,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     const dot = h("span", { class: "ses-dot" + (status == null ? "" : status === "busy" ? " ses-busy" : status === "waiting" ? " ses-wait" : " ses-idle") });
     const archived = archivedWhy(s) !== null;
     const cls = "ses-row" + (under === null ? " ses-flat" : under === "account" ? " ses-under" : "") + (s.cwdMissing ? " ses-missing" : "") + (archived ? " ses-archived" : "");
-    const row = h("div", { class: cls, title: tooltip(s) }, dot, h("span", { class: "ses-title" }, titleOf(s)));
+    const row = h("div", { class: cls, title: tooltip(s), "data-agent": "free" }, dot, h("span", { class: "ses-title" }, titleOf(s)));
     if (under === "account") row.appendChild(h("span", { class: "ses-row-sub" }, placeText(s)));
     // the flat list has no account header, so the row names the account itself
     else if (under === null) {
@@ -540,6 +541,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       const title = limitText(lim, Date.now()) + (can ? "\nClick to continue with another account" : "");
       const b = h("button", { class: "ses-badge ses-badge-warn ses-limit", type: "button", title }, text);
       b.setAttribute("data-action", "limit");
+      b.dataset.agent = "ask";
       b.disabled = !can;
       b.addEventListener("click", (e) => {
         e.stopPropagation(); // the row opens the session
@@ -552,6 +554,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     if (!s.live && sessionKey(s) !== activeKey) {
       const b = iconBtn(archived ? ICON_UNARCHIVE : ICON_ARCHIVE, archived ? "Move out of the archive" : "Archive", archived ? "unarchive" : "archive-row");
       b.classList.add("ses-row-act");
+      b.dataset.agent = "ask";
       b.addEventListener("click", (e) => {
         e.stopPropagation(); // the row opens the session
         mark([s], archived ? "keep" : "archive");
@@ -592,7 +595,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
   }
 
   function header(cls: string, key: string, open: boolean, parts: (Node | string | null)[], title?: string, onToggle?: (open: boolean) => void): HTMLElement {
-    const head = h("div", { class: "ses-head " + cls }, h("span", { class: "ses-chev" }, open ? "▾" : "▸"), ...parts);
+    const head = h("div", { class: "ses-head " + cls, "data-agent": "free" }, h("span", { class: "ses-chev" }, open ? "▾" : "▸"), ...parts);
     if (title) head.title = title;
     head.addEventListener("click", () => {
       // a search forces every group open; a click then must not store a collapse that only shows later
@@ -1276,5 +1279,15 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     console.error("sessions panel failed to mount", e);
   }
 
-  return { refresh: () => refreshAll(true), live: () => (state.get("local")?.sessions ?? []).filter((s) => s.live) };
+  return {
+    async continueWith(s, account) {
+      const others = othersOf(s);
+      const p = others.find((x) => x.name.toLowerCase() === account.trim().toLowerCase());
+      if (!p) throw new Error(`No other account there is called "${account}". There is: ${others.map((x) => x.name).join(", ") || "none"}.`);
+      if (!s.transcriptPath) throw new Error("Nothing is written in this session yet.");
+      const why = await continueWith(s, p, true);
+      if (why) throw new Error(why);
+    },
+    refresh: () => refreshAll(true), live: () => (state.get("local")?.sessions ?? []).filter((s) => s.live),
+  };
 }

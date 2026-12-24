@@ -79,10 +79,10 @@ export function mountPrs(el: HTMLElement, ctx: AppCtx, onCount: (n: number | nul
   const authorSel = h("select", { class: "prs-sel", title: "Author" });
   const text = h("input", { class: "prs-find", type: "search", placeholder: "Search" });
   text.spellcheck = false;
-  const bar = h("div", { class: "prs-bar" }, views, h("div", { class: "prs-pick" }, repoSel, authorSel, text));
+  const bar = h("div", { class: "prs-bar", "data-agent": "free" }, views, h("div", { class: "prs-pick" }, repoSel, authorSel, text));
   const list = h("div", { class: "prs-list" });
   clear(el);
-  el.appendChild(h("div", { class: "prs-root" }, h("div", { class: "prs-head" }, summary, refreshBtn, reposBtn), bar, list));
+  el.appendChild(h("div", { class: "prs-root" }, h("div", { class: "prs-head", "data-agent": "free" }, summary, refreshBtn, reposBtn), bar, list));
 
   const saveFilter = () => {
     let all: Record<string, Partial<Filter>> = {};
@@ -172,7 +172,7 @@ export function mountPrs(el: HTMLElement, ctx: AppCtx, onCount: (n: number | nul
     const asked = p.asked.some((a) => me.includes(a));
     const el = h(
       "div",
-      { class: "prs-row" + (p.draft ? " is-draft" : "") + (merging.get(p.id)?.phase === "merged" ? " is-merged" : ""), tabIndex: 0, title: `${p.title}\n${p.repo}#${p.number}: ${p.branch} into ${p.base}` },
+      { class: "prs-row" + (p.draft ? " is-draft" : "") + (merging.get(p.id)?.phase === "merged" ? " is-merged" : ""), tabIndex: 0, "data-agent": "free", title: `${p.title}\n${p.repo}#${p.number}: ${p.branch} into ${p.base}` },
       h("span", { class: "prs-dot is-" + checks.kind, title: checks.text }),
       h(
         "div",
@@ -190,7 +190,7 @@ export function mountPrs(el: HTMLElement, ctx: AppCtx, onCount: (n: number | nul
           asked ? h("span", { class: "prs-asked" }, "Waits for your review") : null,
         ),
       ),
-      act(p),
+      h("div", { "data-agent": "each" }, act(p)),
     );
     el.addEventListener("click", open);
     el.addEventListener("keydown", (e) => {

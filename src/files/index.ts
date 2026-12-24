@@ -194,6 +194,7 @@ export function mountFileTree(
           (mem.selected === e.path ? " is-selected" : ""),
         style: { paddingLeft: 8 + n.depth * INDENT + "px" },
         title: displayName(e.path),
+        "data-agent": "free",
       },
       h("span", { class: "ft-twist" }, e.isDir ? (isExpanded(n) ? "▾" : "▸") : ""),
       h("span", { class: "ft-name" }, displayName(e.name)),

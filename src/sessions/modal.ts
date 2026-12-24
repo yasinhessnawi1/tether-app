@@ -12,6 +12,8 @@ export interface Modal {
 export interface ModalOpts {
   title: string;
   width?: number;
+  /** What a session may do in it, see drive/pure. Without this the person is asked each time. */
+  agent?: "ask" | "never";
   onClose?: () => void;
 }
 
@@ -44,6 +46,7 @@ export function openModal(opts: ModalOpts): Modal {
   );
   box.setAttribute("aria-modal", "true");
   box.setAttribute("aria-label", opts.title);
+  if (opts.agent) box.dataset.agent = opts.agent;
   box.tabIndex = -1;
   if (opts.width) box.style.width = opts.width + "px";
   const root = h("div", { class: "ses-modal-backdrop" }, box);
@@ -123,8 +126,8 @@ export interface MenuItem {
 }
 
 /** A context menu at a screen position; closes on outside click, Escape, blur or scroll. */
-export function openMenu(x: number, y: number, items: MenuItem[]): () => void {
-  const menu = h("div", { class: "ses-menu", role: "menu" });
+export function openMenu(x: number, y: number, items: MenuItem[], agent: "ask" | "each" = "each"): () => void {
+  const menu = h("div", { class: "ses-menu", role: "menu", "data-agent": agent });
   let open = true;
   const close = () => {
     if (!open) return;

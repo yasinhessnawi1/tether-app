@@ -155,6 +155,7 @@ export function buildLayout(app: HTMLElement): Layout {
     h("div", { class: "lay-top-actions" }, btnSidebar, btnShell, btnTheme),
   );
   top.setAttribute("data-tauri-drag-region", "");
+  Object.assign(top.dataset, { part: "top", agent: "free" });
 
   // sidebar
   const secSessions = h(
@@ -174,8 +175,11 @@ export function buildLayout(app: HTMLElement): Layout {
     h("div", { class: "lay-section-head lay-tabs", role: "tablist" }, tabFiles, tabPrs, tabShelf),
     h("div", { class: "lay-section-body" }, filesEl, prsEl, shelfEl),
   );
+  secSessions.dataset.part = "sessions";
+  secFiles.dataset.part = "side";
+  (secFiles.firstElementChild as HTMLElement).dataset.agent = "free";
   const splitSide = h("div", { class: "lay-split lay-split-h" });
-  const appsEl = h("div", { class: "lay-apps" });
+  const appsEl = h("div", { class: "lay-apps", "data-part": "apps" });
   const sidebar = h("div", { class: "lay-sidebar" }, secSessions, splitSide, secFiles, appsEl);
   const splitSidebar = h("div", { class: "lay-split lay-split-v" });
 

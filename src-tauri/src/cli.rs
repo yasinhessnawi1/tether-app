@@ -30,6 +30,7 @@ Tether: your Claude Code sessions on every machine.
   tether status          this machine's name, and the machines it is paired with
   tether remove <name>   end a pairing
   tether serve           stay online for paired machines (pair starts this by itself)
+  tether app <steps>     in a terminal of Tether: use its window, see `tether app help`
   tether update          get the newest version now (a running service does it by itself)
   tether uninstall       end the pairings, stop, and delete Tether and its files
   tether version

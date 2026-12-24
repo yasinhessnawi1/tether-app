@@ -299,6 +299,10 @@ export const api = {
   shelfUndo: (machine: MachineId, uid: number) => invoke<void>("shelf_step", { machine, what: { do: "undo", uid } }),
   /** The person says that nothing stands at the prompt of the session. */
   shelfWake: (machine: MachineId, uid: number) => invoke<void>("shelf_step", { machine, what: { do: "wake", uid } }),
+  /** What a session of this machine wants of the window; waits for one. False: no terminal of it is open here. */
+  driveFetch: (machine: MachineId, waitMs: number) =>
+    invoke<{ id: number; tab: string; pid: number; title: string; steps: unknown[] } | null | false>("drive_step", { machine, what: { do: "fetch", waitMs } }),
+  driveDone: (machine: MachineId, id: number, text: string, wrong: boolean) => invoke<void>("drive_step", { machine, what: { do: "done", id, text, wrong } }),
   /** Remote Control ids of this machine's sessions: registry files and transcript records. */
   bridgeMap: (machine: MachineId) => invoke<BridgeEntry[]>("bridge_map", { machine }),
   /** Remote Control for the sessions Tether starts under this account (Tether's own settings). */

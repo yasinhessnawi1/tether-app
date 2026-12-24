@@ -17,6 +17,9 @@ fn main() {
     if args.first().is_some_and(|a| a == "--room") {
         std::process::exit(tether_lib::room::run(args.get(1).map(String::as_str)));
     }
+    if args.first().is_some_and(|a| a == "app") {
+        std::process::exit(tether_lib::drive::run(args.get(1).cloned()));
+    }
     if args.first().is_some_and(|a| a == "--keeper") {
         let path = std::env::args_os().nth(2).unwrap_or_default();
         std::process::exit(tether_lib::keeper::run(path.as_ref()));

@@ -132,7 +132,7 @@ export class TermTabs {
     );
     this.waiting = h("button", { class: "term-waiting", type: "button", title: "Go to the next tab that waits for you", onClick: () => this.nextWaiting() });
     this.waiting.style.display = "none";
-    const strip = h("div", { class: "term-strip" }, this.stripTabs, this.waiting, plus);
+    const strip = h("div", { class: "term-strip", "data-part": opts.pane === "shell" ? "terminals" : "tabs", "data-agent": "free" }, this.stripTabs, this.waiting, plus);
     this.empty = h("div", { class: "term-empty" }, opts.emptyText);
     this.body = h("div", { class: "term-body" }, this.empty);
     el.appendChild(h("div", { class: "term-root" }, strip, this.body));
@@ -504,7 +504,7 @@ export class TermTabs {
   }
 
   private tabButton(meta: TabMeta): Pick<Tab, "tabEl" | "titleEl" | "subEl" | "badgeEl"> & { closeBtn: HTMLElement } {
-    const closeBtn = h("button", { class: "term-tab-close", type: "button", title: "Close", "aria-label": "Close tab" }, "×");
+    const closeBtn = h("button", { class: "term-tab-close", type: "button", title: "Close", "aria-label": "Close tab", "data-agent": "each" }, "×");
     const titleEl = h("span", { class: "term-tab-title" }, meta.title);
     const subEl = h("span", { class: "term-tab-sub" });
     const badgeEl = h("span", { class: "term-tab-badge" });

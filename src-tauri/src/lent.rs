@@ -278,7 +278,7 @@ pub fn open(ptys: &PtyManager, dir: &Path, place: &str, exe: &str) -> std::io::R
     let asks = Asks::default();
     let p = ptys.clone();
     asks.on_room(move |tab, what| {
-        if let Some(answer) = crate::shelf::take(&p, tab, what) {
+        if let Some(answer) = crate::shelf::take(&p, tab, what).or_else(|| crate::drive::take(&p, tab, what)) {
             return answer;
         }
         let pid = tab.and_then(|t| p.pid(t));

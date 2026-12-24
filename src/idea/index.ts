@@ -14,19 +14,19 @@ const wait = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
 
 /** The button for anything new. A small helper session says where it belongs; the person decides. */
 export function ideaButton(ctx: AppCtx): HTMLElement {
-  const b = h("button", { class: "ses-btn idea-open", type: "button", title: "A feature, a project, a tool, research, a side quest: say what you want, and it goes to the right place" }, "+ New idea or task…");
+  const b = h("button", { class: "ses-btn idea-open", type: "button", "data-agent": "free", title: "A feature, a project, a tool, research, a side quest: say what you want, and it goes to the right place" }, "+ New idea or task…");
   b.addEventListener("click", () => void openIdea(ctx).catch((e: unknown) => ctx.toast("Could not start: " + errText(e), "error")));
   return b;
 }
 
-async function openIdea(ctx: AppCtx): Promise<void> {
+export async function openIdea(ctx: AppCtx, given?: string): Promise<void> {
   const accounts = (await api.listProfiles("local")).filter((p) => p.loggedIn);
   if (!accounts.length) return ctx.toast("No account is signed in on " + HERE + ".", "error");
-  const m = openModal({ title: "New idea or task", width: 560 });
+  const m = openModal({ title: "New idea or task", width: 560, agent: "ask" });
   const text = h("textarea", { class: "ses-input idea-text", placeholder: "Say it in your own words" });
   text.setAttribute("aria-label", "What do you want?");
   // a closed dialog must not cost a long text
-  text.value = localStorage.getItem(LS_DRAFT) ?? "";
+  text.value = given ?? localStorage.getItem(LS_DRAFT) ?? "";
   text.addEventListener("input", () => localStorage.setItem(LS_DRAFT, text.value));
   const who = h("select", { class: "ses-select" });
   who.replaceChildren(...accounts.map((p, i) => Object.assign(h("option", null, p.name), { value: String(i) })));

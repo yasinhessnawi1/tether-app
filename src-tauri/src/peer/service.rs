@@ -72,6 +72,10 @@ impl Service for Local {
                 let step = serde_json::from_value(p.0).map_err(|_| "The Tether on the other machine is older or newer than this one. Update both.")?;
                 crate::shelf::step(&self.ptys, step)
             }
+            "drive_step" => {
+                let step = serde_json::from_value(p.0).map_err(|_| "The Tether on the other machine is older or newer than this one. Update both.")?;
+                crate::drive::step(&self.ptys, step)
+            }
             "about" => reply(Ok(super::About::here())),
             "pty_list" => reply(Ok(self.ptys.list_here())),
             "pty_kill" => reply(self.ptys.kill(&p.text("id")?)),

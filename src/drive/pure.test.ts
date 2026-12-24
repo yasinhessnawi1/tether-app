@@ -1,0 +1,31 @@
+import { describe, expect, it } from "vitest";
+import { byName, findSessions, sessionLine, tierOf } from "./pure";
+
+const s = (sessionId: string, title: string) => ({ sessionId, title, profileName: "Work", cwd: "/h/me/shop", machine: "local", updatedAt: 1, live: null });
+
+describe("what a session may use", () => {
+  it("asks each time for what nobody marked", () => {
+    expect(tierOf(undefined)).toBe("each");
+    expect(tierOf("freee")).toBe("each");
+    expect([tierOf("free"), tierOf("ask"), tierOf("never")]).toEqual(["free", "ask", "never"]);
+  });
+
+  it("finds things by name, the closest first", () => {
+    const all = ["Move", "Move to Server...", "Fix login · shop · 3m", "Fix login page · web"].map((name) => ({ name }));
+    expect(byName(all, "move")).toEqual([all[0]]);
+    expect(byName(all, "move to")).toEqual([all[1]]);
+    expect(byName(all, "Fix  login")).toEqual([all[2]]);
+    expect(byName(all, "fix")).toHaveLength(2);
+    expect(byName(all, " ")).toEqual([]);
+    expect(byName(all, "nothing")).toEqual([]);
+  });
+
+  it("finds sessions by id or title", () => {
+    const all = [s("abcdef12-1", "Fix login"), s("abcdef99-2", "abcdef12 is a colour"), s("00000000-3", "Fix login page")];
+    expect(findSessions(all, "abcdef12")).toEqual([all[0]]);
+    expect(findSessions(all, "fix login")).toEqual([all[0]]);
+    expect(findSessions(all, "login page")).toEqual([all[2]]);
+    expect(findSessions(all, "")).toEqual([]);
+    expect(sessionLine(all[0], "This Mac", "/h/me")).toBe('abcdef12  "Fix login"  Work  This Mac  ~/shop  closed');
+  });
+});

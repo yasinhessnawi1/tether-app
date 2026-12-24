@@ -263,6 +263,8 @@ struct Inner {
     lent: crate::lent::Lent,
     /// What the sessions here want to know from the person.
     shelf: crate::shelf::Shelf,
+    /// What they want of the window.
+    drive: crate::drive::Drive,
     /// The terminals were handed over: they are elsewhere for a moment, not gone.
     moving: AtomicBool,
 }
@@ -1246,6 +1248,10 @@ impl PtyManager {
     /// Sessions started from now on have the tools of the room.
     pub fn room_through(&self, server: serde_json::Value) {
         let _ = self.inner.room.set(server.to_string());
+    }
+
+    pub fn drive(&self) -> &crate::drive::Drive {
+        &self.inner.drive
     }
 
     pub fn shelf(&self) -> &crate::shelf::Shelf {
