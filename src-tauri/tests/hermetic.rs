@@ -1628,6 +1628,52 @@ fn paired_machine(fx: &Fx) {
         fs::remove_dir_all(t.parent().unwrap()).unwrap();
     }
 
+    // The same with a folder that has no git, whatever the person told theirs to do with files.
+    let (from, to) = (dir.canonicalize().unwrap().join("letters"), dir.canonicalize().unwrap().join("over there/letters"));
+    let settings = Path::new(&fx.home).join(".gitconfig");
+    let had = fs::read(&settings).ok();
+    let hooks = dir.join("hooks");
+    let trace = dir.join("a program ran");
+    fs::create_dir_all(&hooks).unwrap();
+    for hook in ["post-index-change", "reference-transaction", "post-checkout"] {
+        let path = hooks.join(hook);
+        fs::write(&path, format!("#!/bin/sh\necho {hook} >> '{}'\n", s(&trace))).unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    fs::write(dir.join("ignore"), "note\n").unwrap();
+    fs::write(dir.join("attributes"), "* text eol=crlf filter=loud\n").unwrap();
+    let quoted = |p: &Path| s(p).replace('\\', "/");
+    fs::write(&settings, format!("[core]\n\tautocrlf = true\n\thooksPath = \"{}\"\n\texcludesFile = \"{}\"\n\tattributesFile = \"{}\"\n[filter \"loud\"]\n\tclean = tr a-z A-Z\n\tsmudge = tr a-z A-Z\n\trequired = true\n", quoted(&hooks), quoted(&dir.join("ignore")), quoted(&dir.join("attributes")))).unwrap();
+    fs::create_dir_all(&from).unwrap();
+    write(s(&from.join("big.bin")), &big);
+    write(s(&from.join("note")), b"one\r\ntwo\n");
+    write(s(&from.join(".env")), b"key\n");
+    let first = said(&fx.main, &from);
+    fs::create_dir_all(first.parent().unwrap()).unwrap();
+    fs::write(&first, line("Move me", &from)).unwrap();
+    let there_too = moving::Move { from: "local".into(), to: machine.into(), session: id.into(), transcript: s(&first), dir: s(&from), to_dir: s(&to), to_config: fx.personal.clone(), project: true };
+    let moved = moving::move_impl(&there_too).unwrap();
+    assert_eq!((moved.left.as_slice(), moved.plain), (&[".env".to_string()][..], true));
+    assert!(fs::read(to.join("big.bin")).unwrap() == big && !to.join(".env").exists());
+    assert_eq!(fs::read(to.join("note")).unwrap(), b"one\r\ntwo\n");
+    write(s(&to.join("note")), b"there\r\n");
+    let back = moving::Move { from: machine.into(), to: "local".into(), transcript: moved.transcript.clone(), dir: s(&to), to_dir: s(&from), to_config: fx.main.clone(), ..there_too };
+    moving::move_impl(&back).unwrap();
+    assert_eq!((fs::read(from.join("note")).unwrap(), fs::read(from.join(".env")).unwrap()), (b"there\r\n".to_vec(), b"key\n".to_vec()));
+    assert!(!from.join(".git").exists() && !to.join(".git").exists() && !trace.exists());
+    // The home folder is no project.
+    let e = moving::move_impl(&moving::Move { dir: fx.home.clone(), to_dir: s(&dir.join("all of it")), to: machine.into(), from: "local".into(), transcript: s(&first), ..back }).unwrap_err();
+    assert!(e.contains("home folder"), "{e}");
+    assert!(!dir.join("all of it").exists());
+    match had {
+        Some(text) => fs::write(&settings, text).unwrap(),
+        None => fs::remove_file(&settings).unwrap(),
+    }
+    for t in [first.as_path(), Path::new(&moved.transcript)] {
+        fs::remove_dir_all(t.parent().unwrap()).unwrap();
+    }
+
     // A terminal over there, that outlives the connection it is shown through.
     let mut sh = Term::open(&mgr, spec(machine, "shell", &fx.alpha, None, &[])).unwrap();
     assert_eq!((mgr.live_count(), far_mgr.live_count()), (1, 1));

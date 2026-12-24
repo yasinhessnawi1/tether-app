@@ -30,6 +30,7 @@ export async function openMove(ctx: AppCtx, s: SessionInfo, to: Machine, moved: 
     h("label", null, "Account ", who),
     h("label", null, "Folder there ", dir),
     h("label", null, project, " Bring the project too: this branch with its history, and what is not committed yet"),
+    h("div", { class: "ses-hint" }, "A folder without git goes as it is. What looks like a key, or can be made again, stays here and is named."),
     h("div", { class: "ses-hint" }, "Without the project, only the conversation goes, into a folder that is there already. Your folder here stays as it is. Nothing is overwritten there."),
     state,
     h("div", { class: "docs-form-end" }, cancel, start),
@@ -48,7 +49,7 @@ export async function openMove(ctx: AppCtx, s: SessionInfo, to: Machine, moved: 
       .then((r) => {
         m.close();
         moved();
-        ctx.toast(["Moved to " + to.label + ".", leftLine(r.left)].filter(Boolean).join(" "));
+        ctx.toast(["Moved to " + to.label + ".", leftLine(r.left, r.plain)].filter(Boolean).join(" "));
         ctx.openSession({ ...s, machine: to.id, cwd: toDir, cwdMissing: false, configDir: p.configDir, envConfigDir: p.envConfigDir, profileName: p.name, transcriptPath: r.transcript, reachableFrom: [p.configDir], live: null });
       })
       .catch((err: unknown) => {

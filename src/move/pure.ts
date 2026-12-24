@@ -7,9 +7,11 @@ export function proposed(cwd: string, home: string, there: string): string {
   return t + "/" + (c.split("/").pop() || "project");
 }
 
-/** What stayed behind, in one line: git ignores it, and keys are often among it. */
-export function leftLine(left: string[]): string {
+/** What stayed behind, in one line: git ignores it, and keys are often among it. `plain`: the
+ * project has no git, and there the names decide. */
+export function leftLine(left: string[], plain = false): string {
   if (!left.length) return "";
   const shown = left.slice(0, 5).join(", ");
-  return "Not moved, because git ignores it: " + shown + (left.length > 5 ? ` and ${left.length - 5} more` : "") + ".";
+  const why = plain ? "Not moved, because it looks like a key, can be made again, leads out of the folder, or is in a .gitignore: " : "Not moved, because git ignores it: ";
+  return why + shown + (left.length > 5 ? ` and ${left.length - 5} more` : "") + ".";
 }

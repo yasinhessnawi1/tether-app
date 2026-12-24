@@ -16,6 +16,10 @@ const REFS: &str = "refs/tether/parcel";
 /// So many ignored names are enough to see what stays behind.
 const NAMED: usize = 200;
 
+/// A Tether that can move such a folder asks for it in another way (`plain`), so the one that
+/// reads this is too old.
+const NO_PROJECT: &str = "This folder is no git project. To move it, update Tether on both machines.";
+
 /// What comes with the bundle.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Label {
@@ -39,7 +43,7 @@ pub struct Packed {
     pub left: Vec<String>,
 }
 
-fn git(dir: &Path) -> Command {
+pub(crate) fn git(dir: &Path) -> Command {
     let mut c = Command::new("git");
     crate::os::quiet(&mut c);
     for (k, _) in std::env::vars_os() {
@@ -67,7 +71,7 @@ fn git(dir: &Path) -> Command {
     c
 }
 
-fn run(c: &mut Command) -> Result<String, String> {
+pub(crate) fn run(c: &mut Command) -> Result<String, String> {
     let out = c.output().map_err(|e| format!("git: {e}"))?;
     if !out.status.success() {
         let why = String::from_utf8_lossy(&out.stderr);
@@ -96,7 +100,7 @@ fn plain(url: &str) -> Option<String> {
 }
 
 /// A name of its own beside `near`, for what is not finished yet.
-fn beside(near: &Path, what: &str) -> Result<PathBuf, String> {
+pub(crate) fn beside(near: &Path, what: &str) -> Result<PathBuf, String> {
     let name = near.file_name().ok_or("this is no folder of a project")?.to_string_lossy();
     let id = crate::ask::new_key();
     Ok(near.with_file_name(format!(".{name}.{what}-{}", &id[..12])))
@@ -122,7 +126,7 @@ fn git_dir(dir: &Path) -> Result<PathBuf, String> {
     ask(dir, &["rev-parse", "--absolute-git-dir"]).map(PathBuf::from)
 }
 
-fn lines(text: &str) -> Vec<String> {
+pub(crate) fn lines(text: &str) -> Vec<String> {
     text.split('\0').filter(|n| !n.is_empty()).map(String::from).collect()
 }
 
@@ -166,7 +170,7 @@ fn no_filters(dir: &Path) -> Result<(), String> {
 
 /// The project as it is now. It writes into git's store, and changes nothing a person sees.
 pub fn state(dir: &Path) -> Result<State, String> {
-    let top = ask(dir, &["rev-parse", "--show-toplevel"]).map_err(|e| if e.contains("not a git repository") { "This folder is no git project.".to_string() } else { e })?;
+    let top = ask(dir, &["rev-parse", "--show-toplevel"]).map_err(|e| if e.contains("not a git repository") { NO_PROJECT.to_string() } else { e })?;
     if !is_top(dir) {
         return Err(format!("The project begins in {top}. Move it from there."));
     }
@@ -241,14 +245,20 @@ pub fn sent(dir: &Path, state: &State) -> Result<(), String> {
     crate::peer::store::write_private(&git_dir(dir)?.join(SENT), &text)
 }
 
-/// The commit a folder stands on, for `pack` on the other side. None: there is nothing yet.
-/// An error when it holds something that a parcel would have to overwrite.
-pub fn ready(dir: &Path) -> Result<Option<String>, String> {
+/// Whether the git of this machine can do what is asked of it here.
+pub(crate) fn new_enough() -> Result<(), String> {
     let version = run(git(Path::new(".")).arg("version")).map_err(|_| "Git is not installed on that machine.".to_string())?;
     let mut n = version.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse::<u32>().ok());
     if (n.next().unwrap_or(0), n.next().unwrap_or(0)) < (2, 29) {
         return Err(format!("The git on that machine is too old ({version}). It has to be 2.29 or newer."));
     }
+    Ok(())
+}
+
+/// The commit a folder stands on, for `pack` on the other side. None: there is nothing yet.
+/// An error when it holds something that a parcel would have to overwrite.
+pub fn ready(dir: &Path) -> Result<Option<String>, String> {
+    new_enough()?;
     match std::fs::read_dir(dir) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("{}: {e}", dir.display())),

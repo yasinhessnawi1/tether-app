@@ -43,6 +43,7 @@ pub mod switch;
 pub mod mind;
 pub mod moving;
 pub mod parcel;
+pub mod plain;
 pub mod room;
 pub mod telegram;
 pub mod tty;

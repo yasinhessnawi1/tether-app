@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::parcel::{self, Label, State};
-use crate::{machines, os, peer, profiles, sessions, switch, util};
+use crate::{machines, os, peer, plain, profiles, sessions, switch, util};
 
 const PART: u64 = 4 * 1024 * 1024;
 /// What a move that broke off left behind is cleared by the next one after this time.
@@ -56,6 +56,16 @@ pub enum Step {
     /// Puts staged files beside the conversation.
     Lay { key: String, transcript: String, names: Vec<String> },
     Clear { key: String },
+    // For a folder without git. Steps of their own: a Tether that does not know them says so,
+    // before anything has happened.
+    /// `plain::is_plain`.
+    IsPlain { dir: String },
+    /// `plain::ready`.
+    ReadyPlain { dir: String },
+    PackPlain { key: String, dir: String, known: Option<String> },
+    /// What a packed folder holds now.
+    StatePlain { dir: String, base: Option<String> },
+    UnpackPlain { key: String, label: plain::Label, dir: String },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -64,6 +74,14 @@ struct Packed {
     size: u64,
     label: Label,
     state: State,
+    left: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct PackedPlain {
+    /// None: the other side has all of it.
+    file: Option<(String, u64)>,
+    label: plain::Label,
     left: Vec<String>,
 }
 
@@ -97,7 +115,7 @@ fn plain_key(key: &str) -> Result<&str, String> {
 }
 
 /// `a/b.txt` below a folder, and never outside of it.
-fn plain_name(name: &str) -> Result<&str, String> {
+pub(crate) fn plain_name(name: &str) -> Result<&str, String> {
     let ok = !name.is_empty() && name.split('/').all(|p| !p.is_empty() && p != "." && p != ".." && !p.contains(['\\', ':', '\0']));
     ok.then_some(name).ok_or_else(|| format!("{name}: a file with this name cannot be moved"))
 }
@@ -176,6 +194,9 @@ fn remember(dir: &Path) -> Result<(), String> {
 struct Machine<'a> {
     /// Where things lie until they are complete.
     aside: &'a Path,
+    /// Where the stores of folders without git lie.
+    stores: &'a Path,
+    home: &'a Path,
     /// The folders of all accounts.
     accounts: &'a dyn Fn() -> Result<Vec<String>, String>,
     remember: &'a dyn Fn(&Path) -> Result<(), String>,
@@ -188,6 +209,8 @@ fn here(on: &Machine, step: Step) -> Result<Value, String> {
     }
     let aside = on.aside;
     let full = |p: &str| PathBuf::from(util::expand_tilde(p));
+    // The folders of the accounts, and of Tether itself, are no projects.
+    let closed = || -> Result<Vec<PathBuf>, String> { Ok((on.accounts)()?.iter().map(|a| full(a)).chain(on.stores.parent().map(Path::to_path_buf)).collect()) };
     match step {
         Step::Rest { id } => {
             let live = sessions::list_sessions_impl("local")?.into_iter().any(|s| s.session_id == id && s.live.is_some());
@@ -329,10 +352,31 @@ fn here(on: &Machine, step: Step) -> Result<Value, String> {
             let _ = std::fs::remove_dir_all(aside.join(plain_key(&key)?));
             out(())
         }
+        Step::IsPlain { dir } => out(plain::is_plain(&plain::Mine { stores: on.stores, home: on.home, closed: &[] }, &full(&dir))),
+        Step::ReadyPlain { dir } => out(plain::ready(&plain::Mine { stores: on.stores, home: on.home, closed: &closed()? }, &full(&dir))?),
+        Step::StatePlain { dir, base } => out(plain::state(&plain::Mine { stores: on.stores, home: on.home, closed: &closed()? }, &full(&dir), base.as_deref())?),
+        Step::PackPlain { key, dir, known } => {
+            sweep(aside);
+            let place = aside.join(plain_key(&key)?);
+            private_dir(&place)?;
+            let path = place.join("project");
+            let mine = plain::Mine { stores: on.stores, home: on.home, closed: &closed()? };
+            let made = plain::pack(&mine, &full(&dir), &path, known.as_deref()).and_then(|p| {
+                let file = if p.same { None } else { Some((path.to_string_lossy().into_owned(), std::fs::metadata(&path).map_err(at(&path))?.len())) };
+                Ok(PackedPlain { file, label: p.label, left: p.left })
+            });
+            out(made.inspect_err(|_| {
+                let _ = std::fs::remove_dir_all(&place);
+            })?)
+        }
+        Step::UnpackPlain { key, label, dir } => {
+            let mine = plain::Mine { stores: on.stores, home: on.home, closed: &closed()? };
+            out(plain::unpack(&mine, &aside.join(plain_key(&key)?).join("project"), &label, &full(&dir))?)
+        }
     }
 }
 
-fn private_dir(p: &Path) -> Result<(), String> {
+pub(crate) fn private_dir(p: &Path) -> Result<(), String> {
     std::fs::create_dir_all(p).map_err(at(p))?;
     #[cfg(unix)]
     std::fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(0o700)).map_err(at(p))?;
@@ -342,7 +386,8 @@ fn private_dir(p: &Path) -> Result<(), String> {
 /// A step that a paired machine asks for.
 pub fn serve(step: Value) -> Result<Value, String> {
     let accounts = || Ok(profiles::profile_dirs("local")?.into_iter().map(|p| p.dir).collect());
-    let on = Machine { aside: &machines::config_dir().join("moving"), accounts: &accounts, remember: &remember };
+    let (config, home) = (machines::config_dir(), util::home());
+    let on = Machine { aside: &config.join("moving"), stores: &config.join("plain"), home: Path::new(&home), accounts: &accounts, remember: &remember };
     here(&on, serde_json::from_value(step).map_err(|_| "The Tether on the other machine is older or newer than this one. Update both.".to_string())?)
 }
 
@@ -368,6 +413,8 @@ pub struct Moved {
     pub transcript: String,
     /// Files that git ignores, which stayed behind.
     pub left: Vec<String>,
+    /// The project has no git: what stayed behind did so by its name.
+    pub plain: bool,
 }
 
 type Run<'a> = &'a dyn Fn(&str, Step) -> Result<Value, String>;
@@ -419,14 +466,29 @@ fn go(run: Run, m: &Move) -> Result<Moved, String> {
     let (near, far) = (crate::ask::new_key(), crate::ask::new_key());
     let state = |side: &str, dir: &str| ask::<Option<State>>(run, side, Step::State { dir: dir.into() });
     let done = (|| {
+        let ours = if m.project { state(&m.from, &m.dir)? } else { None };
+        // Only asked when git knows no project there. An older Tether cannot answer.
+        let bare = if m.project && ours.is_none() { ask::<bool>(run, &m.from, Step::IsPlain { dir: m.dir.clone() }) } else { Ok(false) };
+        let folder: Option<PackedPlain> = if bare == Ok(true) {
+            let known: Option<String> = ask(run, &m.to, Step::ReadyPlain { dir: m.to_dir.clone() })?;
+            Some(ask(run, &m.from, Step::PackPlain { key: near.clone(), dir: m.dir.clone(), known })?)
+        } else {
+            None
+        };
+        if let Some((path, size)) = folder.as_ref().and_then(|p| p.file.as_ref()) {
+            carry(run, m, path, 0, *size, &far, "project")?;
+        }
         // After a move that broke off, the project may be there already, just like this.
-        let packed: Option<Packed> = if m.project {
-            let ours = state(&m.from, &m.dir)?;
+        let packed: Option<Packed> = if m.project && folder.is_none() {
             if ours.is_some() && ours == state(&m.to, &m.to_dir)? {
                 None
             } else {
                 let known: Option<String> = ask(run, &m.to, Step::Ready { dir: m.to_dir.clone() })?;
-                Some(ask(run, &m.from, Step::Pack { key: near.clone(), dir: m.dir.clone(), known })?)
+                Some(ask(run, &m.from, Step::Pack { key: near.clone(), dir: m.dir.clone(), known }).map_err(|e| match &bare {
+                    // That Tether knows no more than that it is no git project.
+                    Err(old) if e.contains("no git project") => old.clone(),
+                    _ => e,
+                })?)
             }
         } else {
             None
@@ -470,6 +532,12 @@ fn go(run: Run, m: &Move) -> Result<Moved, String> {
             }
             ask::<()>(run, &m.to, Step::Unpack { key: far.clone(), label: p.label.clone(), dir: m.to_dir.clone() })?;
         }
+        if let Some(p) = folder.as_ref().filter(|p| p.file.is_some()) {
+            if ask::<String>(run, &m.from, Step::StatePlain { dir: m.dir.clone(), base: p.label.base.clone() })? != p.label.tree {
+                return Err("The project changed while it was being moved. Try again.".into());
+            }
+            ask::<()>(run, &m.to, Step::UnpackPlain { key: far.clone(), label: p.label.clone(), dir: m.to_dir.clone() })?;
+        }
         let last = || {
             // Its own path is only sure now that the folder is there.
             let there = place()?;
@@ -480,12 +548,13 @@ fn go(run: Run, m: &Move) -> Result<Moved, String> {
             ask::<()>(run, &m.to, Step::Lay { key: far.clone(), transcript: there.transcript.clone(), names: new })?;
             ask::<String>(run, &m.to, Step::Join { key: far.clone(), transcript: there.transcript, had: there.there.map(|t| t.size), config: m.to_config.clone(), dir: m.to_dir.clone() })
         };
-        let transcript = last().map_err(|e| if packed.is_some() { format!("The project is there, in {}, but the conversation is not. Moving again brings only what is missing. ({e})", m.to_dir) } else { e })?;
+        let transcript = last().map_err(|e| if packed.is_some() || folder.is_some() { format!("The project is there, in {}, but the conversation is not. Moving again brings only what is missing. ({e})", m.to_dir) } else { e })?;
         if let Some(p) = &packed {
             // Only a comfort for the way back.
             let _ = run(&m.from, Step::Sent { dir: m.dir.clone(), state: p.state.clone() });
         }
-        Ok(Moved { transcript, left: packed.map(|p| p.left).unwrap_or_default() })
+        let plain = folder.is_some();
+        Ok(Moved { transcript, left: packed.map(|p| p.left).or(folder.map(|p| p.left)).unwrap_or_default(), plain })
     })();
     for (side, key) in [(&m.from, &near), (&m.to, &far)] {
         let _ = run(side, Step::Clear { key: key.clone() });
@@ -586,7 +655,7 @@ mod tests {
         }
         fn here(&self, side: &str, step: Step) -> Result<Value, String> {
             let accounts = || Ok(["claude", "second"].map(|a| self.path(&format!("{side}/{a}"))).to_vec());
-            here(&Machine { aside: &self.0.join(side).join("aside"), accounts: &accounts, remember: &|_| Ok(()) }, step)
+            here(&Machine { aside: &self.0.join(side).join("aside"), stores: &self.0.join(side).join("tether/plain"), home: &self.0.join(side).join("home"), accounts: &accounts, remember: &|_| Ok(()) }, step)
         }
         fn aside(&self) -> usize {
             ["a", "b"].iter().filter_map(|s| std::fs::read_dir(self.0.join(s).join("aside")).ok()).flatten().count()
@@ -656,6 +725,127 @@ mod tests {
             }
         });
         assert!((4..40).contains(&whole.into_inner()), "every step was broken off, and some moves were whole");
+    }
+
+    /// The project of `a`, without git.
+    fn without_git(name: &str) -> Two {
+        let t = Two::new(name);
+        std::fs::remove_dir_all(t.0.join("a/shop/.git")).unwrap();
+        t.write("a/shop/.env", "key\n");
+        t.write("a/shop/deep/other", "x\n");
+        t
+    }
+
+    #[test]
+    fn a_folder_without_git_goes_there_and_comes_back() {
+        let t = without_git("plain");
+        let r = t.go(&t.there("a", "b"), 0).unwrap();
+        assert_eq!((r.left.as_slice(), r.plain), (&[".env".to_string()][..], true));
+        assert_eq!((t.read("b/shop/file").as_str(), t.read(&t.said("b")).as_str()), ("not committed\n", "one\ntwo\n"));
+        assert!(!t.0.join("b/shop/.env").exists() && !t.0.join("b/shop/.git").exists() && !t.0.join("a/shop/.git").exists());
+        t.write("b/shop/file", "went on there\n");
+        t.write(&t.said("b"), "one\ntwo\nthree\n");
+        assert!(t.go(&t.there("b", "a"), 0).unwrap().plain);
+        assert_eq!((t.read("a/shop/file").as_str(), t.read("a/shop/.env").as_str(), t.read(&t.said("a")).as_str()), ("went on there\n", "key\n", "one\ntwo\nthree\n"));
+        assert_eq!(t.aside(), 0);
+
+        // It changes while it is carried.
+        t.write("a/shop/file", "again\n");
+        let e = t.watched(&t.there("a", "b"), 0, false, &|_, step| {
+            if matches!(step, Step::Beside { .. }) {
+                t.write("a/shop/file", "changed meanwhile\n");
+            }
+        });
+        assert!(e.unwrap_err().contains("project changed"));
+        assert_eq!((t.read("b/shop/file").as_str(), t.aside()), ("went on there\n", 0));
+
+        // The folder of an account holds sign-ins.
+        let e = t.go(&Move { dir: t.path("a/claude"), ..t.there("a", "b") }, 0).unwrap_err();
+        assert!(e.contains("There is something else") || e.contains("Tether or Claude"), "{e}");
+        let e = t.go(&Move { dir: t.path("a/claude"), to_dir: t.path("b/new"), ..t.there("a", "b") }, 0).unwrap_err();
+        assert!(e.contains("Tether or Claude") && !t.0.join("b/new").exists(), "{e}");
+    }
+
+    /// As the Tether before this one answers.
+    #[test]
+    fn an_older_tether_says_so_and_nothing_happens() {
+        let t = without_git("older");
+        let m = t.there("a", "b");
+        let try_with = |old: &'static str, m: &Move| {
+            go(&|side, step| {
+                if matches!(step, Step::Rest { .. }) {
+                    return Ok(Value::Null);
+                }
+                if side == old && format!("{step:?}").split([' ', '{']).next().unwrap().ends_with("Plain") {
+                    return Err("The Tether on the other machine is older or newer than this one. Update both.".into());
+                }
+                t.here(side, step)
+            }, m)
+        };
+        for old in ["a", "b"] {
+            let e = try_with(old, &m).unwrap_err();
+            assert!(e.contains("older or newer"), "{old}: {e}");
+            assert!(!t.0.join("b/shop").exists() && t.read(&t.said("b")) == "(none)" && t.aside() == 0);
+        }
+        // With git it goes as before, whichever is the older one.
+        for old in ["a", "b"] {
+            let t2 = Two::new(&format!("older-git-{old}"));
+            let r = go(&|side, step| {
+                assert!(!format!("{step:?}").contains("Plain"), "no new step for a git project");
+                if matches!(step, Step::Rest { .. }) { Ok(Value::Null) } else { t2.here(side, step) }
+            }, &t2.there("a", "b"));
+            assert!(!r.unwrap().plain);
+        }
+        // An older one leads, and asks for the folder as for a git project.
+        let e = t.here("a", Step::Pack { key: "a".repeat(64), dir: t.path("a/shop"), known: None }).unwrap_err();
+        assert!(e.contains("update Tether"), "{e}");
+    }
+
+    #[test]
+    #[ignore = "scripts/check.sh runs it on its own"]
+    fn a_plain_move_that_breaks_off_changes_nothing_and_can_be_repeated() {
+        // There, and the way back into a folder that is not empty: 64 moves each.
+        let (next, whole) = (AtomicUsize::new(0), [AtomicUsize::new(0), AtomicUsize::new(0)]);
+        let one = |all: usize| {
+            let (n, back) = (all / 2, all % 2 == 1);
+            let (stop, late) = (n / 2 + 1, n % 2 == 1);
+            let t = without_git(&format!("plain-broken-{all}"));
+            let (from, to, old, new) = if back { ("b", "a", "not committed\n", "there\n") } else { ("a", "b", "(none)", "not committed\n") };
+            if back {
+                t.go(&t.there("a", "b"), 0).unwrap();
+                t.write("b/shop/file", new);
+                std::fs::remove_file(t.0.join("b/shop/deep/other")).unwrap();
+            }
+            let m = t.there(from, to);
+            let r = t.watched(&m, stop, late, &|_, _| ());
+            assert_eq!(t.read(&format!("{from}/shop/file")), new);
+            if r.is_err() {
+                let has = t.read(&format!("{to}/shop/file"));
+                assert!(has == old || has == new, "step {stop}: {has}");
+                if back {
+                    assert_eq!(t.0.join("a/shop/deep/other").exists(), has == old, "step {stop}: all or nothing");
+                }
+                t.go(&m, 0).unwrap_or_else(|e| panic!("again after step {stop}, {late}: {e}"));
+            } else {
+                whole[usize::from(back)].fetch_add(1, Relaxed);
+            }
+            assert_eq!((t.read(&format!("{to}/shop/file")).as_str(), t.read(&t.said(to)).as_str()), (new, "one\ntwo\n"));
+            assert_eq!(t.read("a/shop/.env"), "key\n");
+            let half = |d: &str| std::fs::read_dir(t.0.join(d)).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().contains("arrives")).count();
+            assert_eq!((half("a"), half("b")), (0, 0));
+        };
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    while let Some(n) = Some(next.fetch_add(1, Relaxed)).filter(|n| *n < 128) {
+                        one(n);
+                    }
+                });
+            }
+        });
+        for w in whole {
+            assert!((4..40).contains(&w.into_inner()), "every step was broken off, and some moves were whole");
+        }
     }
 
     #[test]
