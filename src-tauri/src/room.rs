@@ -59,6 +59,9 @@ struct Inner {
     ready: BTreeMap<String, u32>,
     /// By terminal.
     members: BTreeMap<String, Member>,
+    /// What those who left had not read. It waits for them, and nothing is added to it.
+    #[serde(default)]
+    away: BTreeMap<String, Vec<Said>>,
     said: Vec<Said>,
     /// Messages of agents since the person last said something.
     count: usize,
@@ -195,10 +198,11 @@ impl Room {
     pub fn keep(&self, there: impl Fn(&str, u32) -> bool) {
         let gone = {
             let mut r = lock(&self.inner);
-            let Inner { ready, members, .. } = &mut *r;
+            let Inner { ready, members, away, .. } = &mut *r;
             let n = ready.len() + members.len();
             ready.retain(|t, pid| there(t, *pid));
             members.retain(|t, _| ready.contains_key(t));
+            away.retain(|t, _| ready.contains_key(t));
             n != ready.len() + members.len()
         };
         if gone {
@@ -213,7 +217,10 @@ impl Room {
             match r.ready.insert(tab.into(), pid) {
                 Some(old) if old == pid => return,
                 // The number belonged to another session, and so did its place in the room.
-                Some(_) => drop(r.members.remove(tab)),
+                Some(_) => {
+                    r.members.remove(tab);
+                    r.away.remove(tab);
+                }
                 None => {}
             }
         }
@@ -236,16 +243,22 @@ impl Room {
             let title = if title.is_empty() { "session".to_string() } else { title };
             let taken = |n: &str| r.members.values().any(|m| m.name.eq_ignore_ascii_case(n));
             let name = std::iter::once(title.clone()).chain((2..).map(|i| format!("{title} {i}"))).find(|n| !taken(n)).unwrap_or(title);
-            r.members.insert(tab.into(), Member { name, unread: Vec::new(), rung: false });
+            let unread = r.away.remove(tab).unwrap_or_default();
+            r.members.insert(tab.into(), Member { name, unread, rung: false });
         }
         self.told();
         Ok(())
     }
 
     pub fn leave(&self, tab: &str) {
-        if lock(&self.inner).members.remove(tab).is_some() {
-            self.told();
+        {
+            let mut r = lock(&self.inner);
+            let Some(m) = r.members.remove(tab) else { return };
+            if !m.unread.is_empty() {
+                r.away.insert(tab.into(), m.unread);
+            }
         }
+        self.told();
     }
 
     /// The person's own words, and the way the agents get their messages back.
@@ -758,6 +771,20 @@ mod tests {
         write(&r, "pty-1", None, "secret");
         r.join("pty-3", "Docs").unwrap();
         assert_eq!(read(&r, "pty-3"), "There is nothing new.", "nothing from before");
+        // What it had not read when it left is still there, and only that.
+        write(&r, "pty-1", None, "for you");
+        r.leave("pty-3");
+        write(&r, "pty-1", None, "secret");
+        r.join("pty-3", "Docs").unwrap();
+        assert_eq!(r.unread(), ["pty-2", "pty-3"], "it is told of it");
+        let got = read(&r, "pty-3");
+        assert!(got.contains("for you") && !got.contains("secret"), "{got}");
+        // Another session under the same number gets none of it.
+        write(&r, "pty-1", None, "for you");
+        r.leave("pty-3");
+        r.ready("pty-3", 99);
+        r.join("pty-3", "New").unwrap();
+        assert_eq!(read(&r, "pty-3"), "There is nothing new.");
         assert!(r.ask(Some("pty-1"), &json!({ "op": "say" })).1, "nobody speaks as the person");
         let alone = Room::default();
         alone.ready("pty-1", 1);
