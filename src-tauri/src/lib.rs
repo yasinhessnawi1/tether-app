@@ -7,6 +7,7 @@
 pub mod app;
 pub mod ask;
 pub mod autostart;
+pub mod call;
 pub mod cli;
 pub mod drive;
 #[cfg(feature = "gui")]

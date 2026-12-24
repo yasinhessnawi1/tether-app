@@ -9,7 +9,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
-use crate::{ask, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, pdf, peer, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, switch, telegram, update, util};
+use crate::{ask, call, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, pdf, peer, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, switch, telegram, update, util};
 
 pub const MAIN_WINDOW: &str = "main";
 const EVENT_CLOSE_TAB: &str = "tether://close-tab";
@@ -150,6 +150,12 @@ fn show_questions(app: &AppHandle) {
     ptys.shelf().open(&ptys, machines::config_dir().join(shelf::FILE));
     room::commands::open(app);
     app.manage(bot);
+    app.manage(call::Calls::default());
+    let (h, p) = (app.clone(), ptys.inner().clone());
+    call::watch(ptys.inner().clone(), move || notch::looked_at(&h), move |tab, words| {
+        p.wants_you(tab);
+        call::say(&words);
+    });
     let ready = std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| {
         notch::start(app).map_err(|e| e.to_string())?;
         asks.listen(&machines::config_dir(), ask::new_key()).map_err(|e| e.to_string())?;
@@ -829,6 +835,7 @@ pub fn run() {
             room::commands::room_go_on,
             room::commands::room_wake,
             shelf::shelf_step,
+            call::call_say,
             drive::drive_step,
             picture::drive_picture,
             telegram::commands::telegram_about,

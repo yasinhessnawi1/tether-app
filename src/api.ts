@@ -299,6 +299,8 @@ export const api = {
   shelfUndo: (machine: MachineId, uid: number) => invoke<void>("shelf_step", { machine, what: { do: "undo", uid } }),
   /** The person says that nothing stands at the prompt of the session. */
   shelfWake: (machine: MachineId, uid: number) => invoke<void>("shelf_step", { machine, what: { do: "wake", uid } }),
+  /** A session of this machine calls the person aloud. Only one with the tick; says what came of it. */
+  callSay: (tab: string, text: string) => invoke<string>("call_say", { tab, text }),
   /** What a session of this machine wants of the window; waits for one. False: no terminal of it is open here. */
   driveFetch: (machine: MachineId, waitMs: number) =>
     invoke<{ id: number; tab: string; pid: number; title: string; steps: unknown[] } | null | false>("drive_step", { machine, what: { do: "fetch", waitMs } }),

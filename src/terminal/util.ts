@@ -141,6 +141,8 @@ export interface TabNote {
   subtitle?: string;
   spec: Omit<PtySpec, "cols" | "rows">;
   extra?: unknown;
+  /** The Mac says aloud when it stops, see call.rs. */
+  calls?: boolean;
 }
 
 export function writeNote(n: TabNote): string {

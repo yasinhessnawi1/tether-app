@@ -643,7 +643,7 @@ function start(): void {
       try {
         const n = noteFrom(note, machine, info.id);
         const id = machine === "local" ? info.id : await api.ptyAdopt(machine, info.id, writeNote(n));
-        const kept: KeptTab = { id, spec: n.spec, meta: { key: n.key, title: n.title, subtitle: machine === "local" ? n.subtitle : machineName(machine) } };
+        const kept: KeptTab = { id, spec: n.spec, meta: { key: n.key, title: n.title, subtitle: machine === "local" ? n.subtitle : machineName(machine), calls: machine === "local" ? n.calls : undefined } };
         if (n.pane === "shell") {
           layout.setShellVisible(true);
           shellTabs?.show(kept);
@@ -792,7 +792,7 @@ function start(): void {
       }
       // opened by another device on this machine: listed under Devices, and left on that screen
       if (!p.id.startsWith("far-") && n.spec.machine !== "local") continue;
-      kept[n.pane].push({ id: p.id, spec: n.spec, meta: { key: n.key, title: n.title, subtitle: n.subtitle } });
+      kept[n.pane].push({ id: p.id, spec: n.spec, meta: { key: n.key, title: n.title, subtitle: n.subtitle, calls: n.calls } });
       if (n.pane === "claude") {
         const rec = n.extra as TabRec | null | undefined;
         tabRecs.set(n.key, rec ?? { machine: n.spec.machine, cwd: n.spec.cwd, session: null, keepWorkspace: false });

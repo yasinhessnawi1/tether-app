@@ -4,6 +4,7 @@ import { PageView } from "../remote/pages";
 import { pageFor } from "../remote/pure";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { h } from "../dom";
+import { IS_MAC } from "../platform";
 import { openMenu } from "../sessions/modal";
 import { isNews, pageLabel, programLabel } from "./label";
 import { TermView, type TermSpec } from "./term";
@@ -14,6 +15,8 @@ export interface TabMeta {
   key: string;
   title: string;
   subtitle?: string;
+  /** The Mac says aloud when it stops. */
+  calls?: boolean;
 }
 
 /** A terminal that already runs, to be shown in a tab again. */
@@ -420,8 +423,21 @@ export class TermTabs {
       { label: "Move to the start", disabled: this.tabs[0] === tab, action: () => (this.sortSelf(false), this.arrange([tab.key, ...this.keys().filter((k) => k !== tab.key)])) },
       { label: "Sort by use now", disabled: this.tabs.length < 2, action: () => this.sortByUse() },
       { label: (this.bySelf ? "✓ " : "") + "Keep sorted by use", action: () => this.sortSelf(!this.bySelf) },
+      ...(this.canCall(tab) ? [{ label: (tab.meta.calls ? "✓ " : "") + "Call me when it stops", action: () => this.setCalls(tab, !tab.meta.calls) }] : []),
       { label: "Close", action: () => void this.requestClose(tab) },
     ]);
+  }
+
+  /** Sessions whose program runs on this Mac. */
+  private canCall(tab: Tab): boolean {
+    return IS_MAC && this.opts.pane === "claude" && tab.view instanceof TermView && tab.spec?.machine === "local" && tab.spec.args?.[0] !== "auth";
+  }
+
+  private setCalls(tab: Tab, on: boolean): void {
+    tab.meta = { ...tab.meta, calls: on || undefined };
+    tab.tabEl.classList.toggle("term-tab-calls", on);
+    tab.view.renote();
+    if (on) this.toast(`You hear it when "${tab.termTitle || tab.meta.title}" stops or asks something.`);
   }
 
   private sortSelf(on: boolean): void {
@@ -510,7 +526,7 @@ export class TermTabs {
     const badgeEl = h("span", { class: "term-tab-badge" });
     const tabEl = h(
       "div",
-      { class: "term-tab term-tab-new", role: "tab" },
+      { class: "term-tab term-tab-new" + (meta.calls ? " term-tab-calls" : ""), role: "tab" },
       h("span", { class: "term-tab-dot" }),
       titleEl,
       subEl,
@@ -587,6 +603,7 @@ export class TermTabs {
             key: tab.key,
             title: tab.termTitle || tab.meta.title,
             subtitle: tab.meta.subtitle,
+            calls: tab.meta.calls,
             spec: s,
             extra: this.opts.extra?.(tab.key),
           }),

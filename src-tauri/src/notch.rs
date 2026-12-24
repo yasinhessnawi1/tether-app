@@ -309,6 +309,12 @@ fn pointer(app: &AppHandle, over: bool) {
     refresh(app);
 }
 
+/// The tab the person has in front of them.
+pub fn looked_at(app: &AppHandle) -> Option<String> {
+    let front = lock(&app.state::<Notch>().seen).tether;
+    if front { app.state::<PtyManager>().looked_at() } else { None }
+}
+
 /// Tether's own window came to the front or left it.
 pub fn tether_in_front(app: &AppHandle, front: bool) {
     lock(&app.state::<Notch>().seen).tether = front;

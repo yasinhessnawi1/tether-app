@@ -79,6 +79,7 @@
     "allow-room-go-on",
     "allow-room-wake",
     "allow-shelf-step",
+    "allow-call-say",
     "allow-drive-step",
     "allow-drive-picture",
     "allow-telegram-about",

@@ -20,7 +20,7 @@ const MOST_TEXT = 90_000;
 const PICTURE_WIDE = 1500;
 
 interface Wanted { id: number; tab: string; pid: number; title: string; steps: unknown[] }
-interface Who { key: string; title: string; machine: string }
+interface Who { key: string; tab: string; title: string; machine: string }
 
 export interface DriveParts {
   showSide(what: Lower): void;
@@ -273,6 +273,9 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
         for (const end = Date.now() + ms; Date.now() < end; await wait(250)) if (look(null).toLowerCase().includes(s.for.toLowerCase())) return "It is there.";
         throw new Error(`"${s.for}" did not appear.`);
       }
+      case "call":
+        if (who.machine !== "local") throw new Error("Only a session on this computer can call.");
+        return api.callSay(who.tab, text(s, "text"));
       case "toast":
         ctx.toast(who.title + ": " + text(s, "text").slice(0, 300));
         return "Shown.";
@@ -288,7 +291,7 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
   };
 
   const all = async (w: Wanted, machine: string): Promise<{ text: string; wrong: boolean }> => {
-    const who = { key: `${machine}|${w.tab}|${w.pid}`, title: w.title, machine };
+    const who = { key: `${machine}|${w.tab}|${w.pid}`, tab: w.tab, title: w.title, machine };
     const out: string[] = [];
     theirs = front();
     picture = null;

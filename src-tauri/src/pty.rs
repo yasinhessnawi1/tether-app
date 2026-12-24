@@ -178,6 +178,15 @@ pub(crate) fn claude_title(note: &str) -> Option<String> {
     (n["spec"]["kind"] == "claude" && !signs_in).then(|| n["title"].as_str().unwrap_or("A session").to_string())
 }
 
+/// What a program does now, as it says itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Doing {
+    Works,
+    Rests,
+    Asks,
+    Ended,
+}
+
 /// Why a session cannot be told something now.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1179,6 +1188,28 @@ impl PtyManager {
             Some(State::Idle) => l.touched.then_some(Held::Typed),
             _ => Some(Held::Works),
         }
+    }
+
+    /// None: it has said nothing about itself yet, or is not on this machine.
+    pub fn doing(&self, id: &str) -> Option<Doing> {
+        let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line))?;
+        let l = lock(&line);
+        if l.ended.is_some() {
+            return Some(Doing::Ended);
+        }
+        Some(match l.state? {
+            State::Busy => Doing::Works,
+            State::Idle => Doing::Rests,
+            State::Asks => Doing::Asks,
+        })
+    }
+
+    /// It counts as waiting for the person until they look at it.
+    pub fn wants_you(&self, id: &str) {
+        if let Some(e) = lock(&self.inner.entries).get(id) {
+            lock(&e.line).waits = true;
+        }
+        self.inner.waiting.set(id, true);
     }
 
     /// As `nudge`, once the person has said that nothing stands at the prompt.

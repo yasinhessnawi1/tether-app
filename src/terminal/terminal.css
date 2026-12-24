@@ -334,3 +334,9 @@
 .term-pane-page { padding: 0; }
 .term-page { position: absolute; inset: 0; padding: 12px; color: var(--fg-muted); }
 .term-tab-page .term-tab-dot { border-radius: 2px; }
+
+/* It calls when it stops. */
+.term-tab-calls .term-tab-title::after {
+  content: " ♪";
+  color: var(--accent);
+}

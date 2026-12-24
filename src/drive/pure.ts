@@ -76,6 +76,7 @@ export const HELP = `Steps, done in order until one fails:
 {"do":"close"}                             the menu or dialog in front
 {"do":"wait","for":"Moved to"}             until this text is in the window; or "ms", at most 20000
 {"do":"toast","text":"…"}                  a short note to the person
+{"do":"call","text":"…"}                   says one short sentence aloud. Only when the person ticked "Call me when it stops" on your tab, and for what matters
 Moving a session to another machine: menu on the session, press "Move to <machine>", fill what is needed, press "Move".
 The person is asked before something changes, and may say no. Do not repeat what was refused.
 Answers to questions, permissions and confirmations, and everything in a terminal or web page, are the person's alone.`;

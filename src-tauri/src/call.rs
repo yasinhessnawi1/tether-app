@@ -1,0 +1,266 @@
+//! A session with the tick "Call me when it stops" is heard: the Mac's own voice says its name and
+//! what happened. Nothing of a conversation is said, except a sentence the session chose for it.
+//!
+//! The tick stands in the note of its terminal, so it outlives a restart of Tether.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+use crate::pty::{Doing, PtyManager};
+
+/// So long it has to rest. Between two steps of its work it rests for a moment only.
+const RESTS: Duration = Duration::from_secs(5);
+const ASKS: Duration = Duration::from_secs(2);
+const LOOK: Duration = Duration::from_secs(1);
+/// A session's own calls come no closer than this.
+const APART: Duration = Duration::from_secs(60);
+const NAME: usize = 60;
+const SENTENCE: usize = 200;
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Why {
+    Done,
+    Asks,
+    Ended,
+}
+
+/// What is known about one session with the tick.
+#[derive(Default)]
+struct Watch {
+    /// Since the last call, or since it was looked at.
+    worked: bool,
+    now: Option<(Doing, Instant)>,
+    told: bool,
+}
+
+impl Watch {
+    /// `looked`: the person has this tab in front of them.
+    fn step(&mut self, doing: Doing, looked: bool, at: Instant) -> Option<Why> {
+        let since = match self.now {
+            Some((d, since)) if d == doing => since,
+            _ => {
+                self.now = Some((doing, at));
+                self.told = false;
+                at
+            }
+        };
+        let (why, after) = match doing {
+            Doing::Works => {
+                self.worked = true;
+                return None;
+            }
+            Doing::Rests => (Why::Done, RESTS),
+            Doing::Asks => (Why::Asks, ASKS),
+            Doing::Ended => (Why::Ended, Duration::ZERO),
+        };
+        if self.told || at.duration_since(since) < after {
+            return None;
+        }
+        self.told = true;
+        let worked = std::mem::take(&mut self.worked);
+        (worked && !looked).then_some(why)
+    }
+}
+
+/// Plain words: the voice of the Mac also knows commands, in double square brackets.
+fn plain(s: &str, most: usize) -> String {
+    let s: String = s.chars().map(|c| if c.is_control() || "[]".contains(c) { ' ' } else { c }).collect();
+    s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(most).collect()
+}
+
+fn sentence(name: &str, why: Why) -> String {
+    let name = plain(name, NAME);
+    let name = if name.is_empty() { "A session".into() } else { name };
+    match why {
+        Why::Done => format!("{name} is done."),
+        Why::Asks => format!("{name} asks you something."),
+        Why::Ended => format!("{name} has ended."),
+    }
+}
+
+/// The name of a session with the tick.
+fn ticked(note: &str) -> Option<String> {
+    let title = crate::pty::claude_title(note)?;
+    (serde_json::from_str::<Value>(note).ok()?["calls"] == true).then_some(title)
+}
+
+#[derive(Default)]
+pub struct Calls {
+    last: Mutex<HashMap<String, Instant>>,
+}
+
+impl Calls {
+    /// Whether this session may call by itself now, and with which words.
+    fn may(&self, tab: &str, note: Option<&str>, text: &str, at: Instant) -> Result<String, String> {
+        let name = note.and_then(ticked).ok_or("The person has not asked this session to call. They can: right-click its tab, \"Call me when it stops\". Put it on the shelf instead.")?;
+        let text = plain(text, SENTENCE);
+        if text.is_empty() {
+            return Err("Say what for, in one short sentence.".into());
+        }
+        let mut last = self.last.lock().unwrap_or_else(|p| p.into_inner());
+        if last.get(tab).is_some_and(|l| at.duration_since(*l) < APART) {
+            return Err("It called less than a minute ago.".into());
+        }
+        last.insert(tab.into(), at);
+        Ok(format!("{}: {text}", plain(&name, NAME)))
+    }
+}
+
+/// Looks at the sessions with the tick for as long as Tether runs. `looked`: the tab in front of
+/// the person, if Tether is in front. `call`: a tab, and what to say.
+pub fn watch(ptys: PtyManager, looked: impl Fn() -> Option<String> + Send + 'static, call: impl Fn(&str, String) + Send + 'static) {
+    let _ = std::thread::Builder::new().name("call".into()).spawn(move || {
+        let mut all: HashMap<String, Watch> = HashMap::new();
+        loop {
+            std::thread::sleep(LOOK);
+            // None: the terminals are on their way to the next Tether, which calls.
+            let Some(there) = ptys.list_settled() else { continue };
+            let there: Vec<(String, String)> = there.into_iter().filter_map(|p| Some((ticked(&p.note)?, p.id))).collect();
+            all.retain(|id, _| there.iter().any(|(_, i)| i == id));
+            let front = looked();
+            for (name, id) in there {
+                let Some(doing) = ptys.doing(&id) else { continue };
+                if let Some(why) = all.entry(id.clone()).or_default().step(doing, front.as_deref() == Some(&id), Instant::now()) {
+                    call(&id, sentence(&name, why));
+                }
+            }
+        }
+    });
+}
+
+/// Says it, and returns when it is said. Not while the microphone is in use: the person talks to
+/// Tether, or to somebody else.
+#[cfg(target_os = "macos")]
+pub fn say(text: &str) -> bool {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    if mic::in_use() {
+        return false;
+    }
+    // By its input: the list of programs is open to everybody.
+    let Ok(mut c) = Command::new("/usr/bin/say").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
+    let wrote = c.stdin.take().is_some_and(|mut i| i.write_all(text.as_bytes()).is_ok());
+    c.wait().is_ok_and(|s| s.success()) && wrote
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn say(_: &str) -> bool {
+    false
+}
+
+#[cfg(target_os = "macos")]
+mod mic {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    struct Address {
+        what: u32,
+        scope: u32,
+        element: u32,
+    }
+
+    #[link(name = "CoreAudio", kind = "framework")]
+    extern "C" {
+        fn AudioObjectGetPropertyData(object: u32, address: *const Address, more: u32, with: *const c_void, size: *mut u32, out: *mut c_void) -> i32;
+    }
+
+    fn number(object: u32, what: &[u8; 4]) -> Option<u32> {
+        let address = Address { what: u32::from_be_bytes(*what), scope: u32::from_be_bytes(*b"glob"), element: 0 };
+        let (mut out, mut size) = (0u32, 4u32);
+        // SAFETY: both properties are one u32, and `size` says that there is room for it.
+        let r = unsafe { AudioObjectGetPropertyData(object, &address, 0, std::ptr::null(), &mut size, (&mut out as *mut u32).cast()) };
+        (r == 0 && size == 4).then_some(out)
+    }
+
+    /// Whether any program listens to the microphone that is chosen in the settings.
+    pub fn in_use() -> bool {
+        const SYSTEM: u32 = 1;
+        number(SYSTEM, b"dIn ").filter(|d| *d != 0).and_then(|d| number(d, b"gone")) == Some(1)
+    }
+}
+
+/// A session calls by itself. Its page asks this for it.
+#[cfg(feature = "gui")]
+#[tauri::command]
+pub async fn call_say(app: tauri::AppHandle, tab: String, text: String) -> Result<String, String> {
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || {
+        let ptys = app.state::<PtyManager>();
+        let note = ptys.list_here().into_iter().find(|p| p.id == tab).map(|p| p.note);
+        let words = app.state::<Calls>().may(&tab, note.as_deref(), &text, Instant::now())?;
+        ptys.wants_you(&tab);
+        Ok(if say(&words) { "The person heard it, if they are near." } else { "Not said aloud: the microphone is in use, or this computer has no voice. The mark at the top of the screen shows it." }.into())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Steps of (seconds, what it does, looked at), and the calls that come of them.
+    fn run(steps: &[(u64, Doing, bool)]) -> Vec<(u64, Why)> {
+        let (mut w, from) = (Watch::default(), Instant::now());
+        steps.iter().filter_map(|(s, d, l)| Some((*s, w.step(*d, *l, from + Duration::from_secs(*s))?))).collect()
+    }
+
+    #[test]
+    fn it_calls_once_when_work_stops() {
+        use Doing::*;
+        assert_eq!(run(&[(0, Works, false), (1, Rests, false), (5, Rests, false), (6, Rests, false), (9, Rests, false), (99, Rests, false)]), [(6, Why::Done)]);
+        assert_eq!(run(&[(0, Works, false), (1, Rests, false), (3, Works, false), (4, Rests, false), (8, Rests, false)]), [], "a pause between two steps");
+        assert_eq!(run(&[(0, Rests, false), (60, Rests, false)]), [], "it did not work since the tick");
+        assert_eq!(run(&[(0, Works, false), (1, Asks, false), (3, Asks, false), (9, Asks, false)]), [(3, Why::Asks)]);
+        assert_eq!(run(&[(0, Works, false), (1, Ended, false), (2, Ended, false)]), [(1, Why::Ended)]);
+    }
+
+    #[test]
+    fn who_looks_at_it_is_not_called() {
+        use Doing::*;
+        assert_eq!(run(&[(0, Works, true), (1, Rests, true), (6, Rests, true), (9, Rests, false)]), []);
+        assert_eq!(run(&[(0, Works, true), (1, Rests, true), (6, Rests, true), (10, Works, false), (11, Rests, false), (16, Rests, false)]), [(16, Why::Done)]);
+    }
+
+    #[test]
+    fn only_with_the_tick_and_not_all_the_time() {
+        let note = |calls: bool| serde_json::json!({ "title": "Shop [[rate 9]]\u{7}", "calls": calls, "spec": { "kind": "claude" } }).to_string();
+        let (c, at) = (Calls::default(), Instant::now());
+        assert!(c.may("pty-1", Some(&note(false)), "x", at).is_err());
+        assert!(c.may("pty-1", None, "x", at).is_err());
+        assert!(c.may("pty-1", Some(&note(true)), " [[ ", at).is_err());
+        assert_eq!(c.may("pty-1", Some(&note(true)), "The build\nfailed", at).unwrap(), "Shop rate 9: The build failed");
+        assert!(c.may("pty-1", Some(&note(true)), "x", at + Duration::from_secs(30)).is_err());
+        assert!(c.may("pty-1", Some(&note(true)), "x", at + Duration::from_secs(61)).is_ok());
+        assert_eq!(sentence("Shop", Why::Asks), "Shop asks you something.");
+        assert_eq!(ticked(&note(false)), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_real_terminal_is_heard() {
+        let ptys = PtyManager::default();
+        let spec: crate::types::PtySpec = serde_json::from_value(serde_json::json!({ "machine": "local", "kind": "shell", "cwd": "/", "cols": 80, "rows": 24 })).unwrap();
+        let id = ptys.open(spec, serde_json::json!({ "title": "Shop", "calls": true, "spec": { "kind": "claude" } }).to_string(), Box::new(|_| {})).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        watch(ptys.clone(), || None, move |tab, words| drop(tx.send((tab.to_string(), words))));
+        ptys.write(&id, b"printf '\\033]7501;state=working\\007'; sleep 2; printf '\\033]7501;state=idle\\007'\n").unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(20)).unwrap(), (id.clone(), "Shop is done.".into()));
+        ptys.wants_you(&id);
+        assert!(ptys.waiting().contains(&id));
+        ptys.seen(&id);
+        assert!(ptys.waiting().is_empty());
+        assert!(rx.recv_timeout(Duration::from_secs(3)).is_err(), "once");
+        let _ = ptys.kill(&id);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_microphone_can_be_asked_about() {
+        // Whatever the answer: it must not crash where there is none.
+        let _ = mic::in_use();
+    }
+}
