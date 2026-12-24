@@ -7,6 +7,7 @@ terminals, files and pages.
 - **Sessions outlive the window.** Quit or update Tether, and they run on.
 - **Your other computers and servers**: pair them with a code, and their sessions open like your own.
 - **Files beside the session**: Markdown, code, tables, images, PDF.
+- **Pull requests of a whole project**, across its repositories, from everybody. A click opens one, another merges it.
 - **claude.ai pages in tabs**, one sign-in for each account.
 - **At a usage limit**, continue the same session under another account of yours.
 - **Move a session with its project** to another of your computers, and back. Nothing there is overwritten without being kept.
