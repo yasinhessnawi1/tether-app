@@ -9,7 +9,11 @@ terminals, files and pages.
 - **Files beside the session**: Markdown, code, tables, images, PDF.
 - **claude.ai pages in tabs**, one sign-in for each account.
 - **At a usage limit**, continue the same session under another account of yours.
-- **On a Mac, a small mark at the top of the screen** that grows when Claude asks something. You answer with a click.
+- **Move a session with its project** to another of your computers, and back. Nothing there is overwritten without being kept.
+- **A map of what Claude remembers**, and how the notes connect.
+- **On a Mac, a small mark at the top of the screen** that grows when Claude asks something. You answer with a click, or hold Control and Option and speak.
+- **On a Mac, Claude's questions on your phone**, through a Telegram bot of your own.
+- **On a Mac, a room for your agents**: sessions of different accounts and computers write to each other. You read everything, and what they write never counts as your yes.
 
 Tether runs your own `claude` program. It never reads or copies a login, never answers Claude for
 you, and does not read what is on a claude.ai page. It is a personal project, not made by or connected to Anthropic.

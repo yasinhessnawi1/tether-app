@@ -58,7 +58,7 @@ export function mountApps(ctx: AppCtx): HTMLElement {
           openMenu(ev.clientX, ev.clientY, [
             ...(tab
               ? [
-                  { label: e.app === "teams" ? "Open in browser (for calls)" : "Open in browser", action: () => browser(APPS[e.app].url) },
+                  { label: "Open in browser", action: () => browser(APPS[e.app].url) },
                   { label: "Add another account...", action: () => another(e) },
                 ]
               : []),
