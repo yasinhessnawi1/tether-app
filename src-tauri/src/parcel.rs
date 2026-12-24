@@ -364,7 +364,7 @@ fn forward(dir: &Path, label: &Label, old: &str) -> Result<(), String> {
         stand(dir, label)?;
         ask(dir, &["read-tree", &label.index])
     })();
-    if done.is_err() {
+    if let Err(why) = done {
         if let (Some(b), Some(at)) = (&label.branch, &stood) {
             let _ = ask(dir, &["update-ref", &format!("refs/heads/{b}"), at]);
         }
@@ -375,12 +375,59 @@ fn forward(dir: &Path, label: &Label, old: &str) -> Result<(), String> {
         if let (Some(b), None) = (&label.branch, &stood) {
             let _ = ask(dir, &["update-ref", "-d", &format!("refs/heads/{b}")]);
         }
-        let _ = ask(dir, &["read-tree", "--reset", "-u", &now.work]);
+        let back = put_back(dir, &now.work, &label.work);
         let _ = ask(dir, &["read-tree", &now.index]);
+        return Err(match back {
+            Ok(theirs) if theirs.is_empty() => why,
+            Ok(theirs) => format!("{why} Changed there meanwhile, and left as it is: {}.", theirs.join(", ")),
+            Err(e) => format!("{why} Not everything could be put back ({e}). What lay there is kept in git, under {BEFORE}."),
+        });
     }
-    done?;
     let _ = std::fs::remove_file(git_dir(dir)?.join(SENT));
     Ok(())
+}
+
+/// Makes the files again what they were in `old`, after `new` was only laid in part. A file that
+/// is neither of the two is somebody's own work of this moment: it stays, and is named.
+fn put_back(dir: &Path, old: &str, new: &str) -> Result<Vec<String>, String> {
+    use std::collections::BTreeSet;
+    // What in the folder is not as in `tree`.
+    let other = |tree: &str| -> Result<BTreeSet<String>, String> {
+        ask(dir, &["read-tree", tree])?;
+        let _ = ask(dir, &["update-index", "-q", "--refresh"]);
+        Ok(lines(&ask(dir, &["diff-files", "-z", "--name-only"])?).into_iter().collect())
+    };
+    let there = |n: &str| std::fs::symlink_metadata(dir.join(n)).is_ok_and(|m| !m.is_dir());
+    let not_new = other(new)?;
+    let came = lines(&ask(dir, &["diff-tree", "-r", "-z", "--no-renames", "--name-only", "--diff-filter=A", old, new])?);
+    let (mut theirs, mut away) = (Vec::new(), Vec::new());
+    for n in came.into_iter().filter(|n| there(n)) {
+        if not_new.contains(&n) { theirs.push(n) } else { away.push(n) }
+    }
+    let changed = lines(&ask(dir, &["diff-tree", "-r", "-z", "--no-renames", "--name-only", "--diff-filter=a", old, new])?);
+    let changed: BTreeSet<String> = changed.into_iter().collect();
+    // New ones first: one may lie where a folder was.
+    for n in &away {
+        std::fs::remove_file(dir.join(n)).map_err(|e| format!("{n}: {e}"))?;
+        for (i, _) in n.rmatch_indices('/') {
+            if std::fs::remove_dir(dir.join(&n[..i])).is_err() {
+                break;
+            }
+        }
+    }
+    for n in other(old)? {
+        // Only what the parcel would have changed can be its work.
+        if there(&n) && (!changed.contains(&n) || not_new.contains(&n)) {
+            theirs.push(n);
+        } else if changed.contains(&n) {
+            // When it was deleted in `new`, it is only missing. One name at a time: they are few.
+            if there(&n) {
+                std::fs::remove_file(dir.join(&n)).map_err(|e| format!("{n}: {e}"))?;
+            }
+            ask(dir, &["checkout-index", "-q", "--", &n])?;
+        }
+    }
+    Ok(theirs)
 }
 
 /// Two names that are one on this disk: the one file would replace the other.
@@ -595,6 +642,56 @@ mod tests {
         std::fs::remove_file(t.at("c/secret")).unwrap();
         t.go("a", "c").unwrap();
         assert_eq!((t.state("c"), t.read("c/secret/deep/file").as_str()), (t.state("a"), "theirs\n"));
+    }
+
+    #[test]
+    fn what_somebody_changes_during_a_move_is_not_undone() {
+        let t = Trip::new("undo");
+        t.write("a/dir/x", "x\n");
+        t.write("a/was", "a file\n");
+        t.write("a/still", "s\n");
+        t.commit("a");
+        t.go("a", "b").unwrap();
+        let old = state(&t.at("b")).unwrap().work;
+        t.write("a/one", "new\n");
+        t.write("a/two", "new\n");
+        t.write("a/fresh/four", "new\n");
+        t.write("a/fresh/five", "new\n");
+        std::fs::remove_file(t.at("a/gone")).unwrap();
+        std::fs::remove_dir_all(t.at("a/dir")).unwrap();
+        t.write("a/dir", "a file now\n");
+        std::fs::remove_file(t.at("a/was")).unwrap();
+        t.write("a/was/in", "a folder now\n");
+        t.commit("a");
+        let new = state(&t.at("a")).unwrap().work;
+        let b = t.at("b");
+        ask(&b, &["fetch", "-q", t.at("a").to_str().unwrap(), "main"]).unwrap();
+        let lay = || {
+            ask(&b, &["read-tree", &old]).unwrap();
+            let _ = ask(&b, &["update-index", "-q", "--refresh"]);
+            ask(&b, &["read-tree", "-m", "-u", &old, &new]).unwrap();
+        };
+        // Nothing was laid, and all of it.
+        assert_eq!(put_back(&b, &old, &new), Ok(vec![]));
+        assert_eq!(state(&b).unwrap().work, old);
+        lay();
+        assert_eq!(state(&b).unwrap().work, new);
+        assert_eq!(put_back(&b, &old, &new), Ok(vec![]));
+        assert_eq!(state(&b).unwrap().work, old);
+        assert!(!t.at("b/fresh").exists());
+        // Somebody writes meanwhile: over an old one, over new ones, and where nothing came.
+        lay();
+        for f in ["one", "fresh/five", "still"] {
+            t.write(&format!("b/{f}"), "just now\n");
+        }
+        let mut theirs = put_back(&b, &old, &new).unwrap();
+        theirs.sort();
+        assert_eq!(theirs, ["fresh/five", "one", "still"]);
+        for f in &theirs {
+            assert_eq!(t.read(&format!("b/{f}")), "just now\n");
+        }
+        assert_eq!((t.read("b/two").as_str(), t.read("b/gone").as_str(), t.read("b/dir/x").as_str(), t.read("b/was").as_str()), ("2\n", "x\n", "x\n", "a file\n"));
+        assert!(!t.at("b/fresh/four").exists());
     }
 
     #[test]
