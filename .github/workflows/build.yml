@@ -177,6 +177,8 @@ jobs:
         working-directory: .
         run: |
           $env:RUSTFLAGS = "--remap-path-prefix=$PWD=/tether --remap-path-prefix=$HOME\.cargo=/cargo --remap-path-prefix=$HOME=/home"
+          # The cache may hold installers of older versions.
+          Remove-Item src-tauri/target/release/bundle -Recurse -Force -ErrorAction SilentlyContinue
           npx tauri build --bundles nsis
           Copy-Item src-tauri/target/release/bundle/nsis/*-setup.exe tether-windows-x64-setup.exe
           Copy-Item src-tauri/target/release/tether.exe tether-windows-x64-app.exe
@@ -200,6 +202,8 @@ jobs:
           Start-Process ./tether-windows-x64-setup.exe -ArgumentList /S -Wait
           $exe = Get-ChildItem "$env:LOCALAPPDATA/Tether/*.exe" | Where-Object Name -ne uninstall.exe | Select-Object -First 1
           $exe.FullName
+          $want = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($exe.VersionInfo.ProductVersion -ne $want) { throw "installed $($exe.VersionInfo.ProductVersion), not $want" }
           # The real Claude, not signed in, and a session it could have left.
           npm install -g @anthropic-ai/claude-code | Out-Null
           $work = "$HOME\my project"

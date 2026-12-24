@@ -16,6 +16,14 @@ if [ -n "$win" ]; then
     strings - "$f" | grep -qF "$version" || { echo "release: $f is not $version" >&2; exit 1; }
   done
   [ -s "$win/tether-windows-x64-setup.exe" ] || { echo "release: no Windows installer" >&2; exit 1; }
+  python3 - "$win/tether-windows-x64-setup.exe" "$(sed -n 's/^version = "\(.*\)"/\1/p' "$(dirname "$0")/../src-tauri/Cargo.toml" | head -1)" <<'P' || exit 1
+import sys
+b, key = open(sys.argv[1], "rb").read(), "ProductVersion".encode("utf-16le")
+at = b.find(key) + len(key)
+has = b[at:at + 40].decode("utf-16le", "ignore").strip("\0").split("\0")[0]
+if has != sys.argv[2]:
+    sys.exit(f"release: the Windows installer holds {has}, not {sys.argv[2]}")
+P
 fi
 # Paths of the machine that built it have no business in a public file.
 for f in "$linux" "$app/Contents/MacOS/tether" ${win:+"$win/tether-windows-x64.exe" "$win/tether-windows-x64-app.exe"}; do
