@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 use crate::machines::{config_dir, local_label};
 use crate::peer::code::Code;
-use crate::peer::net::{Door, Me, Net, Reach, Service};
+use crate::peer::net::{Door, Me, Net, Reach, Service, CUT_OFF, SERVERS_WAIT};
 use crate::peer::store::{identity, Peer, Store};
 use crate::pty::PtyManager;
 use crate::{autostart, fsops, keeper, machines, peer, profiles, update};
@@ -115,6 +115,19 @@ fn service(dir: &Path) -> Option<(i32, bool)> {
     Some((pid, words.next() == Some("online")))
 }
 
+/// Whether other machines can find the running service; None: nobody knows.
+fn found(dir: &Path) -> Option<bool> {
+    match std::fs::read_to_string(who(dir)).ok()?.split_whitespace().nth(3)? {
+        FOUND => Some(true),
+        HIDDEN => Some(false),
+        _ => None,
+    }
+}
+
+/// Of one length: a line in the file of the lock is written over the one before it.
+const FOUND: &str = "found";
+const HIDDEN: &str = "blind";
+
 fn runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())
 }
@@ -148,8 +161,22 @@ fn serve() -> Result<(), String> {
             let _ = tell.send(());
         });
     }
+    let watch = async {
+        loop {
+            // A short break is none.
+            if tokio::time::timeout(SERVERS_WAIT, on.net.found(true)).await.is_ok() {
+                say(&format!("online again {FOUND}"));
+                on.net.found(false).await;
+            } else {
+                say(&format!("online again {HIDDEN}"));
+                eprintln!("{CUT_OFF}");
+                on.net.found(true).await;
+            }
+        }
+    };
     let again = on.rt.block_on(async {
         tokio::select! {
+            () = watch => false,
             again = stop_signal() => again,
             Ok(()) = told => true,
         }
@@ -333,10 +360,13 @@ fn pair() -> Result<(), String> {
     ensure_online(&dir)?;
     let door = Door { id: identity(&dir)?.public(), reach: Reach::Internet, me: me(), store: Arc::new(Store::open(&dir)?) };
     let code = Code::generate();
-    println!("\n  Pairing code:  {code}\n");
-    println!("In Tether on your own computer choose \"Add a machine\" and type this code.");
-    println!("Whoever types it can open terminals on this machine. It works once, for 10 minutes.\n");
-    let peer = runtime()?.block_on(door.offer(&code, CODE_VALID))?;
+    let show = || {
+        println!("\n  Pairing code:  {code}\n");
+        println!("In Tether on your own computer choose \"Add a machine\" and type this code.");
+        println!("Whoever types it can open terminals on this machine. It works once, for 10 minutes,");
+        println!("and only while this command runs.\n");
+    };
+    let peer = runtime()?.block_on(door.offer(&code, CODE_VALID, show))?;
     println!("Paired with {}. This machine stays online in the background.", peer.name);
     match autostart::when() {
         autostart::When::Never => println!("After a restart of this machine, start it again with: tether serve"),
@@ -352,7 +382,16 @@ fn pair() -> Result<(), String> {
 fn status() -> Result<(), String> {
     let dir = config_dir();
     let online = online_lock(&dir)?.is_none();
-    println!("{}: {}", local_label(), if online { "online for paired machines" } else { "not running" });
+    let state = match online.then(|| found(&dir)) {
+        None => "not running",
+        Some(None) => "running",
+        Some(Some(true)) => "online for paired machines",
+        Some(Some(false)) => "running, but other machines cannot find it",
+    };
+    println!("{}: {state}", local_label());
+    if online && found(&dir) == Some(false) {
+        println!("{CUT_OFF}");
+    }
     let peers = Store::open(&dir)?.all();
     if peers.is_empty() {
         println!("Not paired with any machine. Start with: tether pair");
@@ -637,6 +676,12 @@ mod tests {
         writeln!(lock, "4242 online").unwrap();
         assert!(online_lock(&dir).unwrap().is_none());
         assert_eq!(service(&dir), Some((4242, true)));
+        assert_eq!(found(&dir), None);
+        for (word, is) in [(FOUND, true), (HIDDEN, false), (FOUND, true)] {
+            std::fs::write(who(&dir), format!("4242 online again {word}\n")).unwrap();
+            assert_eq!((service(&dir), found(&dir)), (Some((4242, true)), Some(is)));
+        }
+        assert_eq!(FOUND.len(), HIDDEN.len());
         drop(lock);
         // The next one, a window say, does not pass for that service.
         // A program that another test starts at this moment has the old lock too, until it runs.

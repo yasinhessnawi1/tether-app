@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::{presets, Connection, ConnectionError, QuicTransportConfig, RecvStream, SendStream};
-use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, Watcher};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -27,6 +27,10 @@ const CONNECT_WAIT: Duration = Duration::from_secs(15);
 /// The longest a dead connection goes unnoticed.
 const IDLE: Duration = Duration::from_secs(20);
 const KEEP_ALIVE: Duration = Duration::from_secs(5);
+/// How long the servers that let machines find each other get to answer.
+pub const SERVERS_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 15 });
+pub const CUT_OFF: &str = "This machine cannot reach the servers through which machines find each other (iroh.link). \
+                           It may be offline, or its network may block them.";
 /// How long the other side gets for each step of a pairing that waits for no person.
 const STEP_WAIT: Duration = Duration::from_secs(20);
 /// Callers without the code, after which it is withdrawn.
@@ -48,6 +52,9 @@ pub enum Reach {
     Internet,
     /// Only endpoints in this process that share the lookup. For tests.
     Loopback(MemoryLookup),
+    /// A network that blocks the servers.
+    #[cfg(test)]
+    Blocked,
 }
 
 impl Reach {
@@ -61,6 +68,9 @@ impl Reach {
             Reach::Loopback(lookup) => {
                 Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled).address_lookup(lookup.clone())
             }
+            #[cfg(test)]
+            Reach::Blocked => Endpoint::builder(presets::Minimal)
+                .relay_mode(RelayMode::custom(["https://127.0.0.1:1".parse().map_err(|_| "bad address")?])),
         };
         let endpoint = builder
             .secret_key(key)
@@ -77,6 +87,22 @@ impl Reach {
             lookup.add_endpoint_info(addr);
         }
         Ok(endpoint)
+    }
+
+    /// Resolves once other machines can find `endpoint`, or with `false` once they cannot.
+    async fn found(&self, endpoint: &Endpoint, want: bool) {
+        if let Reach::Loopback(_) = self {
+            return if want { () } else { std::future::pending().await };
+        }
+        let mut relays = endpoint.home_relay_status();
+        let mut now = relays.get();
+        while now.iter().any(|r| r.is_connected()) != want {
+            now = match relays.updated().await {
+                Ok(now) => now,
+                // The endpoint is closed.
+                Err(_) => return std::future::pending().await,
+            };
+        }
     }
 }
 
@@ -193,6 +219,11 @@ impl Net {
 
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    /// Resolves once other machines can find this one, or with `false` once they cannot.
+    pub async fn found(&self, want: bool) {
+        self.reach.found(&self.endpoint, want).await
     }
 
     pub async fn stop(&self) {
@@ -390,14 +421,15 @@ impl Net {
     /// See `Door::offer`.
     pub async fn offer(&self, code: &Code, valid: Duration) -> Result<Peer, String> {
         let door = Door { id: self.id(), reach: self.reach.clone(), me: self.me.clone(), store: Arc::clone(&self.store) };
-        door.offer(code, valid).await
+        door.offer(code, valid, || {}).await
     }
 
     /// Finds the machine that shows `code`. Nothing is agreed until `Joining::finish`.
     pub async fn join(&self, code: &Code) -> Result<Joining, String> {
         let secrets = code.secrets()?;
-        const NOT_FOUND: &str = "No machine is showing this code. Check the code, and that it has not expired.";
-        within(CONNECT_WAIT, NOT_FOUND, async {
+        const NOT_FOUND: &str = "No machine is showing this code. A code works for 10 minutes, and only while the other \
+                                 machine waits for it: tether pair must still be running there.";
+        let joining = within(CONNECT_WAIT, NOT_FOUND, async {
             // From this machine's own endpoint: the other side learns its key from the connection.
             let conn = self.endpoint.connect(secrets.key.public(), ALPN_PAIR).await.map_err(|_| NOT_FOUND.to_string())?;
             let (mut tx, mut rx) = conn.open_bi().await.map_err(|e| e.to_string())?;
@@ -410,7 +442,12 @@ impl Net {
             }
             Ok(Joining { hello, conn, tx, rx })
         })
-        .await
+        .await;
+        match joining {
+            // Not the fault of the code when this machine finds nobody at all.
+            Err(e) if e == NOT_FOUND && tokio::time::timeout(SERVERS_WAIT, self.found(true)).await.is_err() => Err(CUT_OFF.into()),
+            joining => joining,
+        }
     }
 
     /// Agrees to the pairing. `both_ways`: the other machine may control this one too.
@@ -439,10 +476,16 @@ pub struct Door {
 
 impl Door {
     /// Waits for the machine whose person types `code`. Whoever does gets control of this one:
-    /// that is what showing the code means. Ends after one pairing or after `valid`.
-    pub async fn offer(&self, code: &Code, valid: Duration) -> Result<Peer, String> {
+    /// that is what showing the code means. Ends after one pairing or after `valid`. `ready` is
+    /// called once the code can be found; where it never can, this fails instead of waiting.
+    pub async fn offer(&self, code: &Code, valid: Duration, ready: impl FnOnce()) -> Result<Peer, String> {
         let secrets = code.secrets()?;
         let door = self.reach.bind(secrets.key.clone(), &[ALPN_PAIR]).await?;
+        if tokio::time::timeout(SERVERS_WAIT, self.reach.found(&door, true)).await.is_err() {
+            door.close().await;
+            return Err(CUT_OFF.into());
+        }
+        ready();
         let result = within(valid, "The code has expired.", async {
             let mut wrong = 0;
             while let Some(incoming) = door.accept().await {
@@ -655,6 +698,18 @@ mod tests {
         mac.finish(joining, false).await.unwrap();
         offer.await.unwrap().unwrap();
         assert!(mac.join(&code).await.is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_network_that_blocks_the_servers_is_named() {
+        let dir = temp_dir("blocked");
+        let store = Arc::new(Store::open(&dir).unwrap());
+        let me = Me { name: "Cut off".into(), server: true };
+        let net = Net::start(SecretKey::generate(), Reach::Blocked, me, store, Arc::new(Echo("cut"))).await.unwrap();
+        assert_eq!(net.join(&Code::generate()).await.err().unwrap(), CUT_OFF);
+        assert_eq!(net.offer(&Code::generate(), WAIT).await.unwrap_err(), CUT_OFF);
+        net.found(false).await;
+        net.stop().await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

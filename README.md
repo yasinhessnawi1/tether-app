@@ -27,6 +27,8 @@ Linux server (x86-64):
     curl -fsSL https://github.com/yasinhessnawi1/tether-releases/releases/latest/download/install.sh | sh
 
 Then `tether pair` shows a code for "Add a machine" in Tether on your own computer.
+The two may be on different networks. Both networks must allow HTTPS to `dns.iroh.link` and `*.relay.n0.iroh.link`;
+some company networks block these, and `tether status` says so.
 
 Mac (Apple silicon): `tether-macos-arm64.tar.gz` holds the app. It is not notarised by Apple, and the
 Windows files are not signed, so Smart App Control refuses them where it is on.
