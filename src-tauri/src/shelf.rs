@@ -650,7 +650,7 @@ pub fn tools() -> Vec<Value> {
     vec![
         json!({
             "name": "shelf_ask",
-            "description": "Puts a question or a task for the person on the shelf in Tether and returns at once with its number. For everything you can work without for now. What stops your work is asked with your own question tool instead.",
+            "description": "Puts a question or a task for the person on the shelf in Tether and returns at once with its number. For everything you can work without for now. What stops your work, and every go-ahead (release, deploy, merge, delete, send, spend, skip a check), is asked with your own question tool instead.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -690,7 +690,7 @@ pub fn tools() -> Vec<Value> {
 
 pub const RULES: &str = "You run in Tether, the person's app for all their Claude sessions. \
 There are three kinds of questions to the person. \
-1. Urgent: the work cannot go on without the answer, or it is a permission. Ask with your own question tool, which stops. \
+1. Urgent, a stopping question: the work cannot go on without the answer, or you ask for a go-ahead. Shall I release, deploy, merge, delete, send, spend or skip a check is always one. Ask it with your own question tool (AskUserQuestion), which stops; never on the shelf, and never only as text at the end of a reply. \
 2. A question: a decision with fixed answers that you can work around for now. shelf_ask, kind question, with the options and the one you recommend. \
 3. An open question: no fixed answers, or something only the person can do. shelf_ask, kind open, with steps where they help. \
 2 and 3 give you a number (Q3, O1) and you go on: with other work, or with your recommendation where it can be undone. Name the numbers that wait at the end of your reply. When you are told that the shelf has news, read it with shelf_read. Never put secrets there.";
@@ -865,5 +865,6 @@ mod tests {
     #[test]
     fn the_rules_fit_where_claude_reads_them() {
         assert!(RULES.len() < 1900, "{}", RULES.len());
+        assert!(RULES.contains("Shall I release") && RULES.contains("AskUserQuestion"), "a go-ahead stops");
     }
 }
