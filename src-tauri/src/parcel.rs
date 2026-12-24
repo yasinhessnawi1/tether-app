@@ -71,11 +71,18 @@ pub(crate) fn git(dir: &Path) -> Command {
     c
 }
 
+/// The line with git's reason. Advice may follow it, as for a folder on a disk of its own.
+fn why(said: &[u8]) -> String {
+    let said = String::from_utf8_lossy(said);
+    let said = said.trim();
+    let line = said.lines().rfind(|l| l.starts_with("fatal: ")).or(said.lines().last());
+    format!("git: {}", line.unwrap_or("it failed"))
+}
+
 pub(crate) fn run(c: &mut Command) -> Result<String, String> {
     let out = c.output().map_err(|e| format!("git: {e}"))?;
     if !out.status.success() {
-        let why = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("git: {}", why.trim().lines().last().unwrap_or("it failed")));
+        return Err(why(&out.stderr));
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim_end_matches(['\n', '\r']).to_string())
 }
@@ -116,7 +123,7 @@ pub(crate) fn feed(c: &mut Command, names: &[&str]) -> Result<String, String> {
     let out = child.wait_with_output().map_err(|e| format!("git: {e}"))?;
     let _ = feed.join();
     if !out.status.success() {
-        return Err(format!("git: {}", String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("it failed")));
+        return Err(why(&out.stderr));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -660,6 +667,17 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.root);
         }
+    }
+
+    /// Such a disk: git adds a line about it.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_without_git_on_a_disk_of_its_own_is_one_without_git() {
+        let said = run(git(Path::new("/dev")).args(["rev-parse", "--show-toplevel"])).unwrap_err();
+        assert!(said.contains("not a git repository"), "{said}");
+        assert_eq!(why(b"fatal: not a git repository (or any parent up to mount point /home)\nStopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n"), "git: fatal: not a git repository (or any parent up to mount point /home)");
+        assert_eq!(why(b"error: one\nerror: two\n"), "git: error: two");
+        assert_eq!(why(b""), "git: it failed");
     }
 
     #[test]
