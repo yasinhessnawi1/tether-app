@@ -589,7 +589,12 @@ impl PtyManager {
         // On another machine the helper would look for a Tether there.
         let here = |what: &OnceLock<String>| what.get().filter(|_| ssh::is_local(&spec.machine)).cloned();
         let (asks, room) = (here(&self.inner.asks), here(&self.inner.room));
-        spec.args = Some(remote::claude_argv(&args, rc, asks.as_deref(), room.as_deref()));
+        // Claude runs it in a shell, and on Windows that may be one of several.
+        let status = asks.as_deref().filter(|_| cfg!(unix)).map(|exe| {
+            let account = spec.env_config_dir.clone().unwrap_or_else(|| crate::util::home() + "/.claude");
+            crate::limits::status_line(exe, crate::limits::theirs(Path::new(&account), Some(Path::new(&spec.cwd))))
+        });
+        spec.args = Some(remote::claude_argv(&args, rc, asks.as_deref(), room.as_deref(), status));
         Ok(spec)
     }
 

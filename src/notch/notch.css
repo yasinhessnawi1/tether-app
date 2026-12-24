@@ -29,6 +29,7 @@ html, body { margin: 0; background: #000; color: #e8e9ec; font: 13px/1.4 var(--f
 .nt-limits .nt-dim { color: #9a9da5; }
 .nt-bar { height: 4px; border-radius: 2px; background: #35373c; overflow: hidden; }
 .nt-bar i { display: block; height: 100%; background: var(--ok); }
+.nt-bar.is-old { opacity: 0.45; }
 .nt-bar i.warn { background: var(--warn); }
 .nt-bar i.full { background: var(--danger); }
 .nt-error { margin: 0 0 8px; color: var(--danger); }

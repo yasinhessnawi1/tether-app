@@ -118,4 +118,12 @@ export function until(at: number | null, now: number): string {
   return "resets in " + (m < 60 ? m + " min" : m < 48 * 60 ? Math.round(m / 60) + " h" : Math.round(m / 1440) + " d");
 }
 
+/** What stands behind a bar. A number that is not of today says how old it is, and no more. */
+export function tail(w: LimitWindow, at: number, now: number): string {
+  const h = Math.floor((now - at) / 3600);
+  const more = h < 3 ? until(w.resetsAt, now) : h < 48 ? h + " h old" : Math.floor(h / 24) + " d old";
+  return Math.round(w.percent) + "%" + (more ? ", " + more : "");
+}
+export const isOld = (at: number, now: number): boolean => now - at >= 3 * 3600;
+
 export const level = (percent: number): "" | "warn" | "full" => (percent >= 90 ? "full" : percent >= 75 ? "warn" : "");

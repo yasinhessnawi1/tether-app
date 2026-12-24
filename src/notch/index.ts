@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import "../styles/tokens.css";
 import "./notch.css";
 import { clear, h } from "../dom";
-import { answers, details, folder, level, meant, questionsOf, until, wants, yesOrNo, type Ask, type Limits, type NotchState, type Question, type Talk } from "./pure";
+import { answers, details, folder, level, meant, questionsOf, isOld, tail, wants, yesOrNo, type Ask, type Limits, type NotchState, type Question, type Talk } from "./pure";
 
 /** A card that has just come cannot be answered yet: the click was meant for what was there before. */
 const CALM_MS = 600;
@@ -129,7 +129,7 @@ function limits(all: Limits[]): HTMLElement {
   return h("div", { class: "nt-limits" }, all.flatMap((l) => l.windows.map((w, i) => {
     const bar = h("i", { class: level(w.percent) });
     bar.style.width = w.percent + "%";
-    return [h("span", null, i ? "" : l.account), h("span", { class: "nt-dim" }, w.name), h("div", { class: "nt-bar" }, bar), h("span", { class: "nt-dim" }, [Math.round(w.percent) + "%", until(w.resetsAt, now)].filter(Boolean).join(", "))];
+    return [h("span", null, i ? "" : l.account), h("span", { class: "nt-dim" }, w.name), h("div", { class: "nt-bar" + (isOld(l.at, now) ? " is-old" : "") }, bar), h("span", { class: "nt-dim" }, tail(w, l.at, now))];
   })));
 }
 

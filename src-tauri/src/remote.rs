@@ -77,9 +77,9 @@ const ONE_SHOT: &[&str] = &["--version", "-v", "--help", "-h", "--print", "-p"];
 /// The arguments a Claude tab starts with: as given, plus settings for an interactive
 /// conversation: Remote Control when the account has it on, and the helper that shows
 /// Claude's questions outside the terminal (`asks` is the program), and the tools of the room
-/// (`room`, for `--mcp-config`). A `--settings` the
-/// person gave wins: claude would read only one of the two.
-pub fn claude_argv(args: &[String], rc_on: bool, asks: Option<&str>, room: Option<&str>) -> Vec<String> {
+/// (`room`, for `--mcp-config`), and the status line that saves the usage limits (`status`). A
+/// `--settings` the person gave wins: claude would read only one of the two.
+pub fn claude_argv(args: &[String], rc_on: bool, asks: Option<&str>, room: Option<&str>, status: Option<serde_json::Value>) -> Vec<String> {
     let mut out = args.to_vec();
     let own = is_subcommand(args)
         || args.iter().any(|a| ONE_SHOT.contains(&flag_name(a)) || flag_name(a) == "--settings");
@@ -90,6 +90,9 @@ pub fn claude_argv(args: &[String], rc_on: bool, asks: Option<&str>, room: Optio
         Some(exe) => {
             let mut all = if rc_on { json!({ "remoteControlAtStartup": true }) } else { json!({}) };
             all["hooks"] = crate::ask::hooks(exe);
+            if let Some(line) = status {
+                all["statusLine"] = line;
+            }
             all.to_string()
         }
     };
@@ -423,7 +426,7 @@ mod tests {
 
     #[test]
     fn resume_keeps_the_id_and_adds_remote_control() {
-        let args = claude_argv(&v(&["--resume", ID]), true, None, None);
+        let args = claude_argv(&v(&["--resume", ID]), true, None, None, None);
         assert_eq!(args, v(&["--resume", ID, "--settings", RC_SETTINGS]));
         assert!(!args.iter().any(|a| a == "--fork-session"));
         assert_eq!(resumed_id(&args), Some(ID));
@@ -434,9 +437,9 @@ mod tests {
 
     #[test]
     fn the_opt_out_removes_the_flag() {
-        assert_eq!(claude_argv(&v(&["--resume", ID]), false, None, None), v(&["--resume", ID]));
-        assert_eq!(claude_argv(&v(&[]), false, None, None), Vec::<String>::new());
-        assert_eq!(claude_argv(&v(&[]), true, None, None), v(&["--settings", RC_SETTINGS]));
+        assert_eq!(claude_argv(&v(&["--resume", ID]), false, None, None, None), v(&["--resume", ID]));
+        assert_eq!(claude_argv(&v(&[]), false, None, None, None), Vec::<String>::new());
+        assert_eq!(claude_argv(&v(&[]), true, None, None, None), v(&["--settings", RC_SETTINGS]));
     }
 
     #[test]
@@ -450,11 +453,11 @@ mod tests {
             v(&["--settings", "{}"]),
             v(&["--settings={\"a\":1}"]),
         ] {
-            assert_eq!(claude_argv(&args, true, None, None), args, "{args:?}");
+            assert_eq!(claude_argv(&args, true, None, None, None), args, "{args:?}");
         }
         // Other flags keep theirs, and the flag goes at the end.
         assert_eq!(
-            claude_argv(&v(&["--model", "opus", "--teleport", "session_01x"]), true, None, None),
+            claude_argv(&v(&["--model", "opus", "--teleport", "session_01x"]), true, None, None, None),
             v(&["--model", "opus", "--teleport", "session_01x", "--settings", RC_SETTINGS])
         );
     }
@@ -463,21 +466,21 @@ mod tests {
     fn questions_come_along_with_and_without_remote_control() {
         let room = crate::room::server("/t", false).to_string();
         for rc in [true, false] {
-            let args = claude_argv(&v(&["--resume", ID]), rc, Some("/t"), Some(&room));
+            let args = claude_argv(&v(&["--resume", ID]), rc, Some("/t"), Some(&room), None);
             assert_eq!((&args[..3], args[4].as_str(), args.len()), (&v(&["--resume", ID, "--mcp-config"])[..], "--settings", 6));
             assert_eq!(serde_json::from_str::<serde_json::Value>(&args[3]).unwrap(), crate::room::server("/t", false));
             let j: serde_json::Value = serde_json::from_str(&args[5]).unwrap();
             assert_eq!(j["hooks"], crate::ask::hooks("/t"));
             assert_eq!(j["remoteControlAtStartup"].as_bool().unwrap_or(false), rc);
         }
-        assert_eq!(claude_argv(&v(&["auth", "login"]), true, Some("/t"), Some(&room)), v(&["auth", "login"]));
-        let args = claude_argv(&v(&["--name", "x", "--", "--settings are what I ask about"]), true, Some("/t"), Some(&room));
+        assert_eq!(claude_argv(&v(&["auth", "login"]), true, Some("/t"), Some(&room), None), v(&["auth", "login"]));
+        let args = claude_argv(&v(&["--name", "x", "--", "--settings are what I ask about"]), true, Some("/t"), Some(&room), None);
         assert_eq!((args[6].as_str(), args[7].as_str(), args.len()), ("--", "--settings are what I ask about", 8), "the prompt stays last");
-        let args = claude_argv(&v(&["--strict-mcp-config", "--", "p"]), false, Some("/t"), Some(&room));
+        let args = claude_argv(&v(&["--strict-mcp-config", "--", "p"]), false, Some("/t"), Some(&room), None);
         assert_eq!((args[1].as_str(), args.len()), ("--settings", 5), "it was to have no other tools");
         // A server shows no questions, and its sessions can still be in the room.
-        assert_eq!(claude_argv(&v(&["--resume", ID]), false, None, Some("{r}")), v(&["--resume", ID, "--mcp-config", "{r}", "--settings", "{}"]));
-        assert_eq!(claude_argv(&v(&["--resume", ID]), true, None, Some("{r}")), v(&["--resume", ID, "--mcp-config", "{r}", "--settings", RC_SETTINGS]));
+        assert_eq!(claude_argv(&v(&["--resume", ID]), false, None, Some("{r}"), None), v(&["--resume", ID, "--mcp-config", "{r}", "--settings", "{}"]));
+        assert_eq!(claude_argv(&v(&["--resume", ID]), true, None, Some("{r}"), None), v(&["--resume", ID, "--mcp-config", "{r}", "--settings", RC_SETTINGS]));
     }
 
     #[test]

@@ -11,6 +11,9 @@ fn main() {
     if args.first().is_some_and(|a| a == "--ask") {
         std::process::exit(tether_lib::ask::run());
     }
+    if args.first().is_some_and(|a| a == "--status-line") {
+        std::process::exit(tether_lib::limits::run());
+    }
     if args.first().is_some_and(|a| a == "--room") {
         std::process::exit(tether_lib::room::run(args.get(1).map(String::as_str)));
     }

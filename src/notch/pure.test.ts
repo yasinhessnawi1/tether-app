@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answers, details, folder, level, meant, questionsOf, until, wants, yesOrNo, type Ask } from "./pure";
+import { answers, details, folder, level, meant, questionsOf, tail, until, wants, yesOrNo, type Ask } from "./pure";
 
 const ask = (tool: string, input: unknown): Ask => ({ id: 1, tab: null, session: "s", cwd: "/a/b", tool, input });
 const q = (question: string, labels: string[], multiSelect = false) => ({ question, header: "H", multiSelect, options: labels.map((label) => ({ label, description: "" })) });
@@ -62,6 +62,11 @@ describe("notch", () => {
     ] as const) expect([said, meant(one, said)]).toEqual([said, label]);
   });
 
+  it("says how old a number is instead of passing it off as today's", () => {
+    const w = { name: "week", percent: 9.4, resetsAt: 1_000_000 };
+    expect([999_000, 990_000, 989_000, 800_000].map((at) => tail(w, at, 999_800))).toEqual(["9%, resets in 4 min", "9%, resets in 4 min", "9%, 3 h old", "9%, 2 d old"]);
+    expect(tail({ ...w, resetsAt: null }, 999_000, 999_800)).toBe("9%");
+  });
   it("says when a limit starts again", () => {
     expect([null, 90, 700, 7300, 400000].map((t) => until(t, 100))).toEqual(["", "", "resets in 10 min", "resets in 2 h", "resets in 5 d"]);
     expect([10, 75, 95].map(level)).toEqual(["", "warn", "full"]);

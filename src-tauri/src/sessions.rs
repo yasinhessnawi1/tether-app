@@ -382,7 +382,7 @@ fn summary_of(buf: &[u8]) -> Option<String> {
 // ---------------------------------------------------------------- usage limits
 
 /// Ms since the epoch of "2026-12-12T09:08:07.123Z", the form of a record's timestamp.
-fn parse_iso_ms(s: &str) -> Option<u64> {
+pub(crate) fn parse_iso_ms(s: &str) -> Option<u64> {
     let b = s.as_bytes();
     if !s.is_ascii() || b.len() < 20 || b[b.len() - 1] != b'Z' || b[10] != b'T' {
         return None;

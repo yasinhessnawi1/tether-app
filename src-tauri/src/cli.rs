@@ -554,7 +554,7 @@ fn delete_files(dir: &Path) -> Vec<String> {
     let mut left = Vec::new();
     let _ = std::fs::remove_dir_all(dir.join("update"));
     // What sessions of a room asked through, what was on its way in a move, and what moves kept.
-    for d in [crate::lent::PLACE, "moving", "plain"] {
+    for d in [crate::lent::PLACE, crate::limits::PLACE, "moving", "plain"] {
         match std::fs::remove_dir_all(dir.join(d)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => left.push(format!("{}: {e}", dir.join(d).display())),
             _ => {}
@@ -668,7 +668,7 @@ mod tests {
         for f in ["config.json", "identity.key", "peers.json", "peers.tmp-7", "online.lock", "keep-1.sock", "ask.json", "room.json", "lent.json", "moved.json", "telegram.json", "notes.txt", "configs"] {
             std::fs::write(dir.join(f), "x").unwrap();
         }
-        for d in ["lent", "moving/x", "plain/y"] {
+        for d in ["lent", "limits", "moving/x", "plain/y"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
             std::fs::write(dir.join(d).join("ask.json"), "x").unwrap();
         }
