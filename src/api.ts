@@ -104,7 +104,8 @@ export interface MindNote { name: string; path: string; about: string; kind: str
 export interface Mind { account: string; projects: { name: string; notes: MindNote[] }[] }
 
 export interface RoomSaid { /** null: the person */ from: string | null; /** null: everybody */ to: string | null; text: string; at: number }
-export interface RoomShown { members: { tab: string; name: string; unread: number }[]; said: RoomSaid[]; /** the agents have used up their messages */ waits: boolean; left: number; /** an account in the room is close to its limit */ stop: string | null; /** the room could not be read or saved */ problem: string | null }
+export type Held = "works" | "asks" | "typed";
+export interface RoomShown { members: { tab: string; name: string; unread: number; /** why it cannot be told about them now */ held: Held | null }[]; said: RoomSaid[]; /** the agents have used up their messages */ waits: boolean; left: number; /** an account in the room is close to its limit */ stop: string | null; /** the room could not be read or saved */ problem: string | null }
 
 export interface PtySpec {
   machine: MachineId;
@@ -257,6 +258,8 @@ export const api = {
   /** Also gives the agents their messages back. `to`: a name; null for everybody. */
   roomSay: (to: string | null, text: string) => invoke<void>("room_say", { to, text }),
   roomGoOn: () => invoke<void>("room_go_on"),
+  /** the person says that nothing stands at the prompt of this session */
+  roomWake: (tab: string) => invoke<void>("room_wake", { tab }),
   /** Remote Control ids of this machine's sessions: registry files and transcript records. */
   bridgeMap: (machine: MachineId) => invoke<BridgeEntry[]>("bridge_map", { machine }),
   /** Remote Control for the sessions Tether starts under this account (Tether's own settings). */

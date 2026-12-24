@@ -116,7 +116,8 @@ impl Scanner {
         let text = std::str::from_utf8(osc.strip_prefix(b"7501;")?).ok()?;
         let state = text.split(':').find_map(|kv| kv.strip_prefix("state="))?;
         self.1 = Some(match state {
-            "idle" => State::Idle,
+            // Claude says "idle" before its first prompt and "done" after each answer.
+            "idle" | "done" => State::Idle,
             "blocked" => State::Asks,
             _ => State::Busy,
         });

@@ -171,6 +171,17 @@ struct Line {
     sent: bool,
 }
 
+/// Why a session cannot be told something now.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Held {
+    Works,
+    /// It waits for the person's answer.
+    Asks,
+    /// Something may stand at its prompt.
+    Typed,
+}
+
 /// The program a terminal runs: one started from here, or one taken over from another Tether.
 enum Leader {
     Child(tty::Program),
@@ -1138,6 +1149,28 @@ impl PtyManager {
         free && self.say(id, words) == Ok(true)
     }
 
+    /// What keeps `nudge` from telling this session something.
+    pub fn held(&self, id: &str) -> Option<Held> {
+        let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line))?;
+        let l = lock(&line);
+        match l.state {
+            Some(State::Asks) => Some(Held::Asks),
+            Some(State::Idle) => l.touched.then_some(Held::Typed),
+            _ => Some(Held::Works),
+        }
+    }
+
+    /// As `nudge`, once the person has said that nothing stands at the prompt.
+    pub fn nudge_empty(&self, id: &str, words: &str) -> bool {
+        if self.held(id) == Some(Held::Typed) {
+            if let Some(e) = lock(&self.inner.entries).get(id) {
+                let mut l = lock(&e.line);
+                (l.touched, l.sent) = (false, false);
+            }
+        }
+        self.nudge(id, words)
+    }
+
     /// The person typed this, here or on a paired machine.
     pub fn typed(&self, id: &str, bytes: &[u8]) {
         let keys = keys(bytes);
@@ -1146,6 +1179,10 @@ impl PtyManager {
         }
         if let Some(e) = lock(&self.inner.entries).get(id) {
             let mut l = lock(&e.line);
+            if l.state == Some(State::Asks) {
+                // An answer to what it asks: at the prompt stands what stood there before.
+                return;
+            }
             // Enter while it works or asks something does not send what stands at the prompt.
             l.sent = l.state == Some(State::Idle) && keys.ends_with(b"\r") && !keys.ends_with(b"\x1b\r");
             l.touched = true;
@@ -1662,6 +1699,25 @@ mod tests {
         assert!(r.mgr.nudge(&r.id, "news"), "it was sent, and it has worked since");
         r.pump(Duration::from_secs(5), true, |r| r.text().contains("got-"));
         assert!(r.text().contains("news"));
+
+        // The answer to a question, such as whether the folder is trusted, is no draft. And after
+        // an answer of its own Claude is "done", not "idle".
+        let mut r = Run::start(&format!("stty -echo; {0}; echo asks; read a; {1}; echo idle; read b; echo \"got-$b.\"; {2}; {3}; echo again; read c; echo \"then-$c.\"; read d", says("blocked"), says("idle"), says("working"), says("done")));
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("asks"));
+        assert_eq!(r.mgr.held(&r.id), Some(Held::Asks));
+        r.mgr.typed(&r.id, b"\x1b[B");
+        r.mgr.typed(&r.id, b"\r");
+        r.mgr.write(&r.id, b"\r").unwrap();
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("idle"));
+        assert_eq!(r.mgr.held(&r.id), None);
+        assert!(r.mgr.nudge(&r.id, "one"));
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("again"));
+        r.mgr.typed(&r.id, b"\x1b");
+        assert_eq!(r.mgr.held(&r.id), Some(Held::Typed));
+        assert!(!r.mgr.nudge(&r.id, "two"));
+        assert!(r.mgr.nudge_empty(&r.id, "two"), "the person says that nothing stands there");
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("then-"));
+        assert!(r.text().contains("one") && r.text().contains("two"), "{:?}", r.text());
 
         // Typed while it worked, and not sent: it still stands there when it is idle again.
         let mut r = Run::start(&format!("stty -echo; {1}; echo works; read a; {0}; {1}; {0}; echo idle; read b; echo \"bad-$b\"", says("idle"), says("working")));

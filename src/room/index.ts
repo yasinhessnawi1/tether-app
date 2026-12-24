@@ -4,7 +4,7 @@ import { api, type RoomShown } from "../api";
 import type { AppCtx } from "../ctx";
 import { h } from "../dom";
 import { errText, openModal } from "../sessions/modal";
-import { heading, seats, state } from "./pure";
+import { heading, seats, state, unread } from "./pure";
 
 /** Opens the room. It says so itself when the agents wait for the person. */
 export function roomButton(ctx: AppCtx): HTMLElement {
@@ -58,7 +58,11 @@ async function openRoom(ctx: AppCtx): Promise<void> {
         const c = h("input", { type: "checkbox" });
         c.checked = s.inRoom;
         c.addEventListener("change", () => void attempt(() => (c.checked ? api.roomJoin(s.tab) : api.roomLeave(s.tab))));
-        return h("label", null, c, s.name, h("span", { class: "ses-hint" }, [s.account, s.unread ? s.unread + " not read" : ""].filter(Boolean).join(" · ")));
+        const row = h("label", null, c, s.name, h("span", { class: "ses-hint" }, [s.account, unread(s)].filter(Boolean).join(" · ")));
+        if (s.held !== "typed") return row;
+        const wake = h("button", { class: "ses-btn ses-small", type: "button", title: "Only when nothing is typed at its prompt: it would be sent along" }, "Its prompt is empty, read now");
+        wake.addEventListener("click", () => void attempt(() => api.roomWake(s.tab)));
+        return h("div", { class: "room-held" }, row, wake);
       }),
     );
     if (all.length === 0) list.append(h("div", { class: "ses-hint" }, "No Claude session is open on this computer."));
@@ -78,13 +82,21 @@ async function openRoom(ctx: AppCtx): Promise<void> {
     send.disabled = room.members.length === 0;
   };
   let turn = 0;
+  let drawn = "";
   const show = async (): Promise<void> => {
     const mine = ++turn;
     const [room, ptys] = await Promise.all([api.roomShow(), api.ptyList()]);
-    if (mine === turn) draw(room, seats(ptys, room));
+    if (mine !== turn) return;
+    const all = seats(ptys, room);
+    // drawn again under a click, that click would be lost
+    const now = JSON.stringify([room, all]);
+    if (now === drawn) return;
+    draw(room, all);
+    drawn = now;
   };
   /** False when it did not work; the window then shows why, and what holds. */
   const attempt = async (what: () => Promise<void>): Promise<boolean> => {
+    drawn = ""; // a tick that did not work goes back
     let why = "";
     await what().catch((e: unknown) => (why = errText(e)));
     await show().catch((e: unknown) => (why ||= errText(e)));
@@ -113,6 +125,12 @@ async function openRoom(ctx: AppCtx): Promise<void> {
   });
   await attempt(() => Promise.resolve());
   const off = await listen("tether://room", () => void show().catch((e: unknown) => (wrong.textContent = errText(e))));
-  if (m.isOpen()) stop = off;
-  else off();
+  // whether a session is free shows only by looking
+  const look = window.setInterval(() => void show().catch(() => {}), 3000);
+  const end = (): void => {
+    window.clearInterval(look);
+    off();
+  };
+  if (m.isOpen()) stop = end;
+  else end();
 }

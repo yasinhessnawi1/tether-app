@@ -70,6 +70,7 @@ const COMMANDS: &[&str] = &[
     "room_leave",
     "room_say",
     "room_go_on",
+    "room_wake",
     "telegram_about",
     "telegram_set_up",
     "telegram_show_whole",

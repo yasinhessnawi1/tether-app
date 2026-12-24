@@ -1,7 +1,7 @@
-import type { PtyInfo, RoomSaid, RoomShown } from "../api";
+import type { Held, PtyInfo, RoomSaid, RoomShown } from "../api";
 import { readNote } from "../terminal/util";
 
-export interface Seat { tab: string; name: string; /** the folder its account lives in, "" for the usual one */ account: string; inRoom: boolean; unread: number; }
+export interface Seat { tab: string; name: string; /** the folder its account lives in, "" for the usual one */ account: string; inRoom: boolean; unread: number; held: Held | null; }
 
 /** The Claude sessions of this computer: those in the room first, under the name they have there. */
 export function seats(ptys: PtyInfo[], room: RoomShown): Seat[] {
@@ -10,9 +10,16 @@ export function seats(ptys: PtyInfo[], room: RoomShown): Seat[] {
     if (!n || n.pane !== "claude" || n.spec.machine !== "local" || n.spec.args?.[0] === "auth") return [];
     const m = room.members.find((x) => x.tab === p.id);
     const account = (n.spec.envConfigDir ?? "").split(/[\\/]/).filter(Boolean).pop() ?? "";
-    return [{ tab: p.id, name: m?.name ?? n.title, account, inRoom: !!m, unread: m?.unread ?? 0 }];
+    return [{ tab: p.id, name: m?.name ?? n.title, account, inRoom: !!m, unread: m?.unread ?? 0, held: m?.held ?? null }];
   });
   return [...all.filter((s) => s.inRoom), ...all.filter((s) => !s.inRoom)];
+}
+
+/** What a session has not read, and why not. */
+export function unread(s: Seat): string {
+  if (!s.unread) return "";
+  const why = { works: "reads it when it is done", asks: "waits for your answer in its tab", typed: "something may be typed at its prompt" };
+  return s.unread + " not read" + (s.held ? ", " + why[s.held] : "");
 }
 
 export const heading = (s: RoomSaid): string => (s.from ?? "You") + (s.to ? " to " + s.to : "");

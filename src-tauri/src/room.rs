@@ -88,6 +88,8 @@ pub struct Seat {
     tab: String,
     name: String,
     unread: usize,
+    /// Why it cannot be told about them now.
+    held: Option<crate::pty::Held>,
 }
 
 type OnChange = Box<dyn Fn() + Send + Sync>;
@@ -155,7 +157,7 @@ impl Room {
         let r = lock(&self.inner);
         Shown {
             problem,
-            members: r.members.iter().map(|(tab, m)| Seat { tab: tab.clone(), name: m.name.clone(), unread: m.unread.len() }).collect(),
+            members: r.members.iter().map(|(tab, m)| Seat { tab: tab.clone(), name: m.name.clone(), unread: m.unread.len(), held: None }).collect(),
             said: r.said.clone(),
             waits: !r.members.is_empty() && (r.count >= CAP || r.stop.is_some()),
             stop: r.stop.clone(),
@@ -177,12 +179,16 @@ impl Room {
         for tab in self.unread() {
             // Outside the lock: it takes a moment.
             if nudge(&tab) {
-                if let Some(m) = lock(&self.inner).members.get_mut(&tab) {
-                    m.rung = !m.unread.is_empty();
-                }
+                self.told_of_it(&tab);
             }
         }
         !self.unread().is_empty()
+    }
+
+    fn told_of_it(&self, tab: &str) {
+        if let Some(m) = lock(&self.inner).members.get_mut(tab) {
+            m.rung = !m.unread.is_empty();
+        }
     }
 
     /// Sessions that have ended are not in the room any more.
@@ -565,7 +571,21 @@ pub mod commands {
     #[tauri::command]
     pub fn room_show(room: State<'_, Room>, ptys: State<'_, PtyManager>) -> Shown {
         keep(&room, &ptys);
-        room.show()
+        let mut all = room.show();
+        for m in all.members.iter_mut().filter(|m| m.unread > 0) {
+            m.held = ptys.held(&m.tab);
+        }
+        all
+    }
+
+    /// The person says that nothing stands at the prompt of this one, so it can be told.
+    #[tauri::command]
+    pub async fn room_wake(room: State<'_, Room>, ptys: State<'_, PtyManager>, tab: String) -> Result<(), String> {
+        if ptys.nudge_empty(&tab, NEWS) {
+            room.told_of_it(&tab);
+            return Ok(());
+        }
+        Err("It could not be told now. Look at its tab.".into())
     }
 
     #[tauri::command]

@@ -785,6 +785,7 @@ pub fn run() {
             room::commands::room_leave,
             room::commands::room_say,
             room::commands::room_go_on,
+            room::commands::room_wake,
             telegram::commands::telegram_about,
             telegram::commands::telegram_set_up,
             telegram::commands::telegram_show_whole,

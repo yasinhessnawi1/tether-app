@@ -74,6 +74,7 @@
     "allow-room-leave",
     "allow-room-say",
     "allow-room-go-on",
+    "allow-room-wake",
     "allow-telegram-about",
     "allow-telegram-set-up",
     "allow-telegram-show-whole",
