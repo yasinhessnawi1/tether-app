@@ -33,6 +33,8 @@ t update > "$work/update.log" || fail "update"
 wait_for "tether $v2: online"
 kill -0 "$pid" || fail "the service has another process id"
 [ "$(cut -d ' ' -f 1 "$work/c/online.lock")" = "$pid" ] || fail "another process is online"
-t status | grep -q "online for paired" || fail "not online"
+# It says so once the network has answered.
+for _ in $(seq 1 80); do t status > "$work/status.log"; ! grep -q "online for paired" "$work/status.log" || break; sleep 0.25; done
+grep -q "online for paired" "$work/status.log" || fail "not online"
 t update | grep -q "newest" || fail "updates twice"
 echo "update smoke: ok ($v1 to $v2)"

@@ -750,7 +750,8 @@ pub mod tests {
         held.keys().write_all(b"abc\r").unwrap();
         assert!(until(&held, &mut r, "got-abc").contains("got-abc"));
         held.leave();
-        assert_eq!(until(&held, &mut r, "never"), "");
+        // The end of the line may come on its own.
+        assert_eq!(until(&held, &mut r, "never").trim(), "");
 
         let again = (0..100).find_map(|_| {
             std::thread::sleep(Duration::from_millis(20));

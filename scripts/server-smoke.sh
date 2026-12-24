@@ -29,7 +29,8 @@ done
 wait $pairing || fail "pair"
 grep -q "Paired with" "$work/pair.log" || fail "not paired"
 [ -z "$sd" ] || [ "$(systemctl --user is-enabled tether)" = enabled ] || fail "not started with the machine"
-a status | grep "online for paired" >/dev/null || fail "not online"
+for _ in $(seq 1 80); do a status > "$work/status.log"; ! grep -q "online for paired" "$work/status.log" || break; sleep 0.25; done
+grep -q "online for paired" "$work/status.log" || fail "not online"
 name=$(b status | sed -n 's/^  \(.*\)  (.*/\1/p')
 b check "$name" || fail "no answer"
 # Not through b: the pid must be the program's own.
