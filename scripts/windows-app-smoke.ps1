@@ -48,6 +48,11 @@ function Open($log) {
 }
 $env:TETHER_UPDATE_FROM = $rel
 $env:TETHER_UPDATE_FIRST_MS = '1000'
+# Asked in a terminal while it is closed: it changes at once.
+$said = & $app update | Out-String
+if ($said -notmatch 'Updated to 99\.0\.0' -or (& $app version | Out-String).Trim() -ne 'tether 99.0.0') { Fail "tether update, closed: $said" }
+Remove-Item "$conf\update" -Recurse -Force
+Copy-Item "$t\old\app.exe" $app -Force
 $p = Open 'one'
 [Win]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
 # A terminal, with something in it.
@@ -59,6 +64,10 @@ if ($holders.Count -ne 1) { Fail "$($holders.Count) terminals" }
 foreach ($i in 1..60) { if (Test-Path "$conf\update\new\tether.exe") { break }; Start-Sleep 1 }
 if (-not (Test-Path "$conf\update\new\tether.exe")) { Fail 'the new version was not fetched' }
 Start-Sleep 5
+
+# Asked while it is open: the open one looks, and says what it found.
+$said = & "$dir\bin\tether.cmd" update | Out-String
+if ($said -notmatch 'Tether 99\.0\.0 is ready') { Fail "tether update, open: $said" }
 
 # A second start shows the first.
 $second = Start-Process $app -PassThru

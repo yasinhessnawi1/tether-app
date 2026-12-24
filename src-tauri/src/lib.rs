@@ -52,3 +52,5 @@ pub mod tty;
 pub mod types;
 pub mod update;
 pub mod util;
+#[cfg(all(windows, feature = "gui"))]
+pub mod word;

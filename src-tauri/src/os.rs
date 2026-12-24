@@ -144,14 +144,14 @@ mod imp {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::Foundation::{SetHandleInformation, FILETIME, HANDLE_FLAG_INHERIT, HWND, INVALID_HANDLE_VALUE, LPARAM, STILL_ACTIVE};
-    use windows_sys::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
+    use windows_sys::Win32::System::Console::{AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
     use windows_sys::Win32::System::SystemInformation::GetTickCount;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, SW_RESTORE,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
+        GetFileInformationByHandle, GetFileType, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_TYPE_UNKNOWN,
     };
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -304,6 +304,25 @@ mod imp {
     pub fn spawn_free(cmd: &mut Command) -> std::io::Result<std::process::Child> {
         const ALONE: u32 = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
         cmd.creation_flags(ALONE | CREATE_BREAKAWAY_FROM_JOB).spawn().or_else(|_| cmd.creation_flags(ALONE).spawn())
+    }
+
+    /// Reads and writes in the terminal of the program that started this one. What was sent to a
+    /// file or another program stays as it is.
+    pub fn use_terminal() {
+        use std::os::windows::io::IntoRawHandle;
+        let none = |which| {
+            // SAFETY: only asks about a handle of this process; one that is none is unknown.
+            unsafe { GetFileType(GetStdHandle(which)) == FILE_TYPE_UNKNOWN }
+        };
+        let open = [(STD_INPUT_HANDLE, "CONIN$"), (STD_OUTPUT_HANDLE, "CONOUT$"), (STD_ERROR_HANDLE, "CONOUT$")].into_iter().filter(|(which, _)| none(*which)).collect::<Vec<_>>();
+        // SAFETY: only takes a number. Without a terminal, or with one, it changes nothing.
+        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+        for (which, name) in open {
+            if let Ok(f) = OpenOptions::new().read(true).write(true).open(name) {
+                // SAFETY: an open handle that is never closed again.
+                unsafe { SetStdHandle(which, f.into_raw_handle()) };
+            }
+        }
     }
 
     /// Everything this program says goes to a file from now on.

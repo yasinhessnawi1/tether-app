@@ -255,6 +255,14 @@ fn keep_new(exe: &Path) {
 }
 
 fn update_now() -> Result<(), String> {
+    #[cfg(all(windows, feature = "gui"))]
+    return crate::word::update();
+    #[cfg(not(all(windows, feature = "gui")))]
+    update_program()
+}
+
+#[cfg(not(all(windows, feature = "gui")))]
+fn update_program() -> Result<(), String> {
     if cfg!(feature = "gui") {
         return Err("the app updates itself; see Check for Updates in its menu.".into());
     }

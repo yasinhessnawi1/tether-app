@@ -237,6 +237,39 @@ jobs:
           Shot terminal
           Get-Process | Where-Object MainWindowTitle | Format-Table Name, MainWindowTitle
           if ($p.HasExited) { throw "it ended with $($p.ExitCode)" }
+      - name: The command in a terminal, and the uninstaller
+        if: ${{ !cancelled() }}
+        working-directory: .
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dir = "$env:LOCALAPPDATA\Tether"
+          function UserPath { [string][Environment]::GetEnvironmentVariable("Path", "User") }
+          if (@((UserPath) -split ";" | Where-Object { $_ -eq "$dir\bin" }).Count -ne 1) { throw "not on the PATH: $(UserPath)" }
+          $before = @((UserPath) -split ";" | Where-Object { $_ -and $_ -ne "$dir\bin" }) -join ";"
+          # In a terminal of its own, as a person types it: the answer is on its screen before the next line.
+          $script = @"
+          `$env:Path += ";$dir\bin"
+          tether version
+          'after'
+          tether nonsense
+          "code `$LASTEXITCODE"
+          `$r = New-Object System.Management.Automation.Host.Rectangle 0, 0, 100, 40
+          `$c = `$Host.UI.RawUI.GetBufferContents(`$r)
+          `$lines = foreach (`$y in 0..39) { -join (0..99 | ForEach-Object { `$c[`$y, `$_].Character }) }
+          [IO.File]::WriteAllLines("$PWD\screen.txt", `$lines)
+          "@
+          Set-Content typed.ps1 $script
+          Start-Process powershell -ArgumentList "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "$PWD\typed.ps1" -Wait
+          $screen = (Get-Content screen.txt | ForEach-Object TrimEnd | Where-Object { $_ }) -join "`n"
+          $screen
+          if ($screen -notmatch "tether \d+\.\d+\.\d+\nafter\n") { throw "no answer in the terminal" }
+          if ($screen -notmatch "tether pair" -or $screen -notmatch "code 2") { throw "no help in the terminal" }
+          Get-Process tether | Stop-Process -Force
+          Start-Process "$dir\uninstall.exe" -ArgumentList /S -Wait
+          foreach ($i in 1..60) { if (-not (Test-Path "$dir\tether.exe")) { break }; Start-Sleep 1 }
+          Get-ChildItem $dir -Recurse -ErrorAction SilentlyContinue
+          if (Test-Path $dir) { throw "something is left" }
+          if (((UserPath).Trim(";")) -ne $before) { throw "PATH: $(UserPath), before: $before" }
       - uses: actions/upload-artifact@v5
         if: ${{ !cancelled() }}
         with:

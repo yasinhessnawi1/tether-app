@@ -26,6 +26,8 @@ Windows (x86-64), in PowerShell. At the computer it installs the app; over ssh, 
 
     irm https://github.com/yasinhessnawi1/tether-releases/releases/latest/download/install.ps1 | iex
 
+Both know the command `tether` in a new terminal; `tether update` gets the newest version at once.
+
 Linux server (x86-64):
 
     curl -fsSL https://github.com/yasinhessnawi1/tether-releases/releases/latest/download/install.sh | sh

@@ -217,13 +217,35 @@ fn keep_looking(app: AppHandle) {
         return;
     }
     std::thread::spawn(move || {
-        std::thread::sleep(env_ms("TETHER_UPDATE_FIRST_MS").map_or(update::FIRST_LOOK, Duration::from_millis));
+        #[cfg(windows)]
+        if let Ok(exe) = std::env::current_exe() {
+            // `tether update` leaves the program it ran as.
+            update::sweep(&exe);
+            if let Err(e) = crate::word::add(&exe) {
+                eprintln!("no tether command for terminals: {e}");
+            }
+        }
+        let first = env_ms("TETHER_UPDATE_FIRST_MS").map_or(update::FIRST_LOOK, Duration::from_millis);
+        #[cfg(windows)]
+        let mut asked = crate::word::wait(first);
+        #[cfg(not(windows))]
+        std::thread::sleep(first);
         loop {
-            match update::look() {
+            let found = update::look();
+            #[cfg(windows)]
+            if asked {
+                crate::word::say(&found);
+            }
+            match found {
                 Ok(Some(_)) => drop(app.emit(EVENT_UPDATE_READY, ())),
                 Ok(None) => {}
                 Err(e) => eprintln!("no look for a new version: {e}"),
             }
+            #[cfg(windows)]
+            {
+                asked = crate::word::wait(update::LOOK_EVERY);
+            }
+            #[cfg(not(windows))]
             std::thread::sleep(update::LOOK_EVERY);
         }
     });

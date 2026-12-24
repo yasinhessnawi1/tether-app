@@ -28,6 +28,15 @@ fn main() {
     if args.first().is_some_and(|a| a == "--swap") {
         std::process::exit(tether_lib::update::run_swap(&args[1..]));
     }
+    #[cfg(all(windows, feature = "gui"))]
+    if args.first().is_some_and(|a| a == "--no-word") {
+        std::process::exit(tether_lib::word::remove());
+    }
+    // A program with a window has no terminal of its own: it says and asks in the one it was typed in.
+    #[cfg(all(windows, feature = "gui"))]
+    if args.first().is_some_and(|a| !a.starts_with('-')) {
+        tether_lib::os::use_terminal();
+    }
     if let Some(code) = tether_lib::cli::run(&args) {
         std::process::exit(code);
     }
