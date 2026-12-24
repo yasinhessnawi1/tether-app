@@ -9,8 +9,8 @@
 //! sign-ins stay here, and so does what a program makes again. They are named. A `.gitignore` in
 //! the folder counts as well.
 //!
-//! What was replaced stays in the store, under `refs/tether/known`, and `before` lays the last of
-//! it out again.
+//! What was replaced stays in the store, and `before` lays the last of it out again. A store keeps
+//! the newest states only, see `trim`.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
@@ -33,6 +33,9 @@ const BEFORE: &str = "refs/tether/before";
 const MOST_FILES: usize = 100_000;
 const MOST_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const NAMED: usize = 200;
+/// With more states than this in a store, only the newest ones stay.
+const MOST_KNOWN: usize = 20;
+const STAY_KNOWN: usize = 10;
 
 /// Folders that a program fills again.
 const MADE: &[&str] = &[
@@ -341,7 +344,36 @@ impl Store {
     fn note(&self, tree: &str) -> Result<(), String> {
         let id = self.commit(tree, None)?;
         self.ask(&["update-ref", &format!("{KNOWN}/{tree}"), &id])?;
-        self.ask(&["update-ref", AT, &id]).map(drop)
+        self.ask(&["update-ref", AT, &id])?;
+        // A state that is missing here counts as the oldest.
+        let mut order = self.order();
+        order.retain(|t| t != tree);
+        order.push(tree.into());
+        let _ = std::fs::write(self.git.join("order"), order.join("\n"));
+        Ok(())
+    }
+
+    /// The states the folder has had, the newest last.
+    fn order(&self) -> Vec<String> {
+        std::fs::read_to_string(self.git.join("order")).unwrap_or_default().lines().filter(|l| is_tree(l)).map(String::from).collect()
+    }
+
+    /// Lets go of old states, so that a store does not grow for ever. Of a state that is gone,
+    /// this machine says that it never had it: a move is refused then, and nothing is lost.
+    fn trim(&self) -> Result<(), String> {
+        let all = self.ask(&["for-each-ref", "--format=%(refname)", KNOWN])?;
+        let all: Vec<&str> = all.lines().filter_map(|r| r.strip_prefix(KNOWN)?.strip_prefix('/')).collect();
+        if all.len() <= MOST_KNOWN {
+            return Ok(());
+        }
+        let (order, now) = (self.order(), self.at());
+        let stay = &order[order.len().saturating_sub(STAY_KNOWN)..];
+        for t in all.iter().filter(|t| now.as_deref() != Some(**t) && !stay.iter().any(|s| s == *t)) {
+            self.ask(&["update-ref", "-d", &format!("{KNOWN}/{t}")])?;
+        }
+        let _ = std::fs::write(self.git.join("order"), stay.join("\n"));
+        // What is young may belong to a move that is still on its way.
+        self.ask(&["-c", "pack.threads=1", "-c", "pack.windowMemory=64m", "-c", "core.bigFileThreshold=16m", "gc", "-q", "--prune=1.day.ago"]).map(drop)
     }
 
     /// `base` was replaced by `tree`.
@@ -572,6 +604,9 @@ pub fn pack(mine: &Mine, dir: &Path, to: &Path, known: Option<&str>) -> Result<P
     if packed.is_err() && new {
         let _ = std::fs::remove_dir_all(&store.git);
     }
+    if packed.is_ok() {
+        let _ = store.trim();
+    }
     packed
 }
 
@@ -711,6 +746,8 @@ pub fn unpack(mine: &Mine, bundle: &Path, label: &Label, dir: &Path) -> Result<u
         if new {
             let _ = std::fs::remove_dir_all(&store.git);
         }
+    } else {
+        let _ = store.trim();
     }
     done
 }
@@ -944,6 +981,34 @@ mod tests {
         assert!(std::fs::metadata(t.at("bundle")).unwrap().len() < 5_000);
         assert_eq!(t.all("a"), t.all("far/off/b"));
         assert!(t.strays().is_empty() && std::fs::read_dir(t.at("far/off")).unwrap().count() == 1);
+    }
+
+    #[test]
+    fn a_store_lets_go_of_the_oldest_states_only() {
+        let t = Trip::new("trim");
+        t.go("a", "b").unwrap();
+        let first = t.ready("b").unwrap().unwrap();
+        for i in 0..MOST_KNOWN + 3 {
+            let (from, to) = if i % 2 == 0 { ("b", "a") } else { ("a", "b") };
+            t.write(&format!("{from}/one"), &format!("round {i}\n"));
+            t.go(from, to).unwrap();
+        }
+        assert_eq!(t.all("a"), t.all("b"));
+        for d in ["a", "b"] {
+            let store = t.mine(|m| Store::of(m, &t.at(d)));
+            let refs = store.ask(&["for-each-ref", "--format=%(refname)", KNOWN]).unwrap().lines().count();
+            assert!((STAY_KNOWN..=MOST_KNOWN).contains(&refs), "{refs}");
+            assert!(refs == store.order().len() && !store.knows(&first) && store.knows(&store.at().unwrap()));
+            // Nothing is left that git would call broken.
+            store.ask(&["fsck", "--full", "--strict"]).unwrap();
+        }
+        // Who still has the first state is refused, and nothing is overwritten.
+        t.write("a/one", "newest\n");
+        assert!(t.pack("a", Some(&first)).unwrap_err().contains("did not come from here"));
+        // The last replaced files are there as ever.
+        t.go("a", "b").unwrap();
+        let b = t.mine(|m| super::before(m, &t.at("b"))).unwrap().unwrap();
+        assert_eq!((b.files, std::fs::read_to_string(t.at("b before the move/one")).unwrap()), (1, format!("round {}\n", MOST_KNOWN + 2)));
     }
 
     #[test]
