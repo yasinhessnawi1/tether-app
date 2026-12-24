@@ -58,7 +58,7 @@ jobs:
       - run: |
           mkdir -p /tmp/h
           CARGO_HOME=$HOME/.cargo RUSTUP_HOME=$HOME/.rustup HOME=/tmp/h SHELL=/bin/sh cargo test --locked --no-default-features --lib
-          CARGO_HOME=$HOME/.cargo RUSTUP_HOME=$HOME/.rustup HOME=/tmp/h SHELL=/bin/sh cargo test --locked --no-default-features --lib -- --ignored --exact moving::tests::a_move_that_breaks_off_changes_nothing_and_can_be_repeated
+          CARGO_HOME=$HOME/.cargo RUSTUP_HOME=$HOME/.rustup HOME=/tmp/h SHELL=/bin/sh cargo test --locked --no-default-features --lib -- --ignored --exact moving::tests::a_move_that_breaks_off_changes_nothing_and_can_be_repeated moving::tests::a_plain_move_that_breaks_off_changes_nothing_and_can_be_repeated
 
   # One file that runs on any distribution, whatever C library it has.
   linux-server:

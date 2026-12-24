@@ -197,6 +197,17 @@ struct Store {
     dir: PathBuf,
 }
 
+/// What is being put into a folder. It lies in the store until that is done, so that a Tether
+/// that was stopped half way can take it back later.
+#[derive(Serialize, Deserialize)]
+struct Under {
+    /// Where the new files and the replaced ones lie, beside the folder.
+    tmp: PathBuf,
+    tree: String,
+    away: Vec<String>,
+    come: Vec<String>,
+}
+
 /// The files of a folder at a moment, and what of it does not go.
 struct Seen {
     tree: String,
@@ -273,6 +284,52 @@ impl Store {
             return Err(format!("git: {}", String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("it failed")));
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    fn under(&self) -> PathBuf {
+        self.git.join("under.json")
+    }
+
+    /// Only one at a time puts files into the folder, or takes them back.
+    fn alone(&self) -> Result<std::fs::File, String> {
+        let path = self.git.join("alone");
+        let file = std::fs::File::create(&path).map_err(at(&path))?;
+        file.lock().map_err(at(&path))?;
+        Ok(file)
+    }
+
+    /// Takes back what a Tether that was stopped has left half done. Nothing that somebody
+    /// changed since then is touched.
+    fn mend(&self) -> Result<(), String> {
+        let note = self.under();
+        if !exists(&note) {
+            return Ok(());
+        }
+        let _alone = self.alone()?;
+        let text = match std::fs::read(&note) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            text => text.map_err(at(&note))?,
+        };
+        let u: Under = serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", note.display()))?;
+        let (dir, fresh, old) = (&self.dir, u.tmp.join("new"), u.tmp.join("old"));
+        // When the store says that the folder has the new files, only the clearing was left.
+        if exists(&old) && self.at().as_deref() != Some(&u.tree) {
+            let help = |why: String| format!("A move into {} was cut off, and it could not be taken back: {why} The files from before lie in {}.", dir.display(), old.display());
+            let came: Vec<String> = u.come.iter().filter(|n| !exists(&fresh.join(n)) && exists(&dir.join(n))).cloned().collect();
+            if !came.is_empty() && !self.are(&u.tree, dir, &came).map_err(help)? {
+                return Err(help("files were changed since then.".into()));
+            }
+            let mut swap = Swap { dir, fresh: &fresh, old: &old, done: Vec::new() };
+            let back = (|| {
+                came.iter().rev().try_for_each(|n| swap.one(dir, &fresh, n))?;
+                u.away.iter().rev().filter(|n| exists(&old.join(n))).try_for_each(|n| swap.one(&old, dir, n))
+            })();
+            back.map_err(help)?;
+        }
+        if exists(&u.tmp) {
+            std::fs::remove_dir_all(&u.tmp).map_err(at(&u.tmp))?;
+        }
+        std::fs::remove_file(&note).map_err(at(&note))
     }
 
     fn at(&self) -> Option<String> {
@@ -489,6 +546,7 @@ pub fn pack(mine: &Mine, dir: &Path, to: &Path, known: Option<&str>) -> Result<P
     new_enough()?;
     let dir = own(mine, dir)?;
     let store = Store::of(mine, &dir);
+    store.mend()?;
     let new = store.make()?;
     let packed = (|| {
         // Without its files here there is nothing to compare with, but they may still be equal.
@@ -528,6 +586,8 @@ pub fn ready(mine: &Mine, dir: &Path) -> Result<Option<String>, String> {
         return Err("Give the whole path of the folder there, or one that begins with ~/.".into());
     }
     let dir = own(mine, dir)?;
+    let store = Store::of(mine, &dir);
+    store.mend()?;
     match std::fs::read_dir(&dir) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("{}: {e}", dir.display())),
@@ -540,7 +600,6 @@ pub fn ready(mine: &Mine, dir: &Path) -> Result<Option<String>, String> {
     if exists(&dir.join(".git")) {
         return Err(format!("{} is a git project, and the one here is not. Choose another folder.", dir.display()));
     }
-    let store = Store::of(mine, &dir);
     let Some(last) = store.there().then(|| store.at()).flatten() else {
         return Err(format!("There is something else in {}. Choose another folder.", dir.display()));
     };
@@ -565,12 +624,21 @@ pub fn unpack(mine: &Mine, bundle: &Path, label: &Label, dir: &Path) -> Result<(
     // Folders on the way there, to take away again.
     let above: Vec<&Path> = dir.ancestors().skip(1).take_while(|a| !a.exists()).collect();
     let tmp = beside(&dir, "arrives")?;
+    let alone = store.alone()?;
     let done = (|| {
         take(&store, bundle, label)?;
         let names = store.names(&label.tree)?;
         if let Some(n) = names.iter().find(|n| cfg!(windows) && not_on_windows(n)) {
             return Err(format!("{n}: Windows cannot have a file with this name."));
         }
+        let diff = match &label.base {
+            Some(base) => lines(&store.ask(&["diff-tree", "-r", "-z", "--no-renames", "--name-status", base, &label.tree])?),
+            None => Vec::new(),
+        };
+        let of = |not: &str| diff.chunks_exact(2).filter(|c| c[0] != not).map(|c| c[1].clone()).collect::<Vec<_>>();
+        let under = Under { tmp: tmp.clone(), tree: label.tree.clone(), away: of("A"), come: of("D") };
+        crate::peer::store::write_private(&store.under(), &serde_json::to_vec(&under).map_err(|e| e.to_string())?)?;
+        let Under { away, come, .. } = under;
         crate::moving::private_dir(&tmp)?;
         one_file_each(&names, &tmp)?;
         let (fresh, old) = (tmp.join("new"), tmp.join("old"));
@@ -585,6 +653,12 @@ pub fn unpack(mine: &Mine, bundle: &Path, label: &Label, dir: &Path) -> Result<(
                 store.note(&label.tree)?;
                 // Only an empty folder can be there, and this fails when it is not empty any more.
                 let had = dir.exists();
+                // Who may look into a new one is not known here, so only its owner may.
+                if had {
+                    std::fs::set_permissions(&fresh, std::fs::metadata(&dir).map_err(at(&dir))?.permissions()).map_err(at(&fresh))?;
+                } else {
+                    crate::moving::private_dir(&fresh)?;
+                }
                 let put = if had { std::fs::remove_dir(&dir) } else { Ok(()) }.and_then(|()| std::fs::rename(&fresh, &dir).inspect_err(|_| {
                     if had {
                         let _ = std::fs::create_dir(&dir);
@@ -599,9 +673,6 @@ pub fn unpack(mine: &Mine, bundle: &Path, label: &Label, dir: &Path) -> Result<(
                 put.map_err(at(&dir))
             }
             Some(base) => {
-                let diff = lines(&store.ask(&["diff-tree", "-r", "-z", "--no-renames", "--name-status", base, &label.tree])?);
-                let of = |not: &str| diff.chunks_exact(2).filter(|c| c[0] != not).map(|c| c[1].clone()).collect::<Vec<_>>();
-                let (away, come) = (of("A"), of("D"));
                 store.lay(&label.tree, &fresh, Some(&come))?;
                 let mut swap = Swap { dir: &dir, fresh: &fresh, old: &old, done: Vec::new() };
                 let swapped = swap.go(&away, &come, &|| store.are(base, &old, &away)).and_then(|()| store.note(&label.tree));
@@ -618,9 +689,11 @@ pub fn unpack(mine: &Mine, bundle: &Path, label: &Label, dir: &Path) -> Result<(
     })();
     // What could not be put back stays, and the message says where.
     let safe = done.is_ok() || !tmp.join("old").exists() || count(&tmp.join("old")).is_ok_and(|n| n == 0);
-    if safe {
-        let _ = std::fs::remove_dir_all(&tmp);
+    if safe && (!exists(&tmp) || std::fs::remove_dir_all(&tmp).is_ok()) {
+        let _ = std::fs::remove_file(store.under());
     }
+    // Windows deletes no file that is open.
+    drop(alone);
     if done.is_err() {
         above.iter().for_each(|a| drop(std::fs::remove_dir(a)));
         if new {
@@ -825,7 +898,7 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = |p: &str| std::fs::metadata(t.at(p)).unwrap().permissions().mode() & 0o777;
-            assert_eq!((mode("far/off/b/one") & 0o100, mode("far/off/b")), (0o100, mode("a")));
+            assert_eq!((mode("far/off/b/one") & 0o100, mode("far/off/b")), (0o100, 0o700));
             for d in std::fs::read_dir(t.at("config/plain")).unwrap().flatten() {
                 assert_eq!(d.metadata().unwrap().permissions().mode() & 0o777, 0o700);
             }
@@ -993,6 +1066,56 @@ mod tests {
         assert!(swap.go(&away, &come, &|| store.are(&base, &old, &away)).is_err());
         swap.back().unwrap();
         assert_eq!((t.all("b"), t.all("old").len()), (there, 0));
+    }
+
+    /// As when the machine loses its power: nothing is taken back until the next move.
+    #[test]
+    fn a_move_that_was_cut_off_is_taken_back_by_the_next_one() {
+        let t = Trip::new("cut");
+        t.go("a", "b").unwrap();
+        let (before, last) = (t.all("b"), t.ready("b").unwrap().unwrap());
+        t.write("a/one", "new\n");
+        t.write("a/more/four", "new\n");
+        std::fs::remove_dir_all(t.at("a/deep")).unwrap();
+        let p = t.pack("a", Some(&last)).unwrap();
+        let (dir, tmp) = (t.at("b"), t.at(".b.arrives-x"));
+        let (fresh, old) = (tmp.join("new"), tmp.join("old"));
+        let store = t.mine(|m| Store::of(m, &dir));
+        let names = |l: &[&str]| l.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let (away, come) = (names(&["deep/down/three", "one"]), names(&["more/four", "one"]));
+        // `n`: so many names were changed.
+        let cut = |n: usize| {
+            take(&store, &t.at("bundle"), &p.label).unwrap();
+            for d in [&fresh, &old] {
+                std::fs::create_dir_all(d).unwrap();
+            }
+            store.lay(&p.label.tree, &fresh, Some(&come)).unwrap();
+            let under = Under { tmp: tmp.clone(), tree: p.label.tree.clone(), away: away.clone(), come: come.clone() };
+            std::fs::write(store.under(), serde_json::to_vec(&under).unwrap()).unwrap();
+            let mut swap = Swap { dir: &dir, fresh: &fresh, old: &old, done: Vec::new() };
+            away.iter().map(|f| (&dir, &old, f)).chain(come.iter().map(|f| (&fresh, &dir, f))).take(n).for_each(|(from, to, f)| swap.one(from, to, f).unwrap());
+        };
+        for n in 0..=4 {
+            cut(n);
+            assert_eq!(t.ready("b").unwrap().as_ref(), Some(&last), "{n}");
+            assert_eq!((t.all("b"), t.strays().len(), exists(&store.under())), (before.clone(), 0, false), "{n}");
+        }
+        // Somebody went on with a file that had come. It stays, and so does what was there.
+        cut(4);
+        t.write("b/one", "went on\n");
+        for e in [t.ready("b").unwrap_err(), t.pack("b", None).unwrap_err()] {
+            assert!(e.contains("was cut off") && e.contains("changed since"), "{e}");
+        }
+        assert_eq!((std::fs::read(dir.join("one")).unwrap(), std::fs::read(old.join("one")).unwrap()), (b"went on\n".to_vec(), b"1\n".to_vec()));
+        // Back as it came, it can be taken back.
+        t.write("b/one", "new\n");
+        t.ready("b").unwrap();
+        assert_eq!(t.all("b"), before);
+        // Only the clearing was left.
+        cut(4);
+        store.note(&p.label.tree).unwrap();
+        assert_eq!(t.ready("b").unwrap(), Some(p.label.tree.clone()));
+        assert_eq!((t.all("b"), t.strays().len()), (t.all("a"), 0));
     }
 
     #[test]
