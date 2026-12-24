@@ -15,7 +15,7 @@ use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, We
 
 use crate::ask::{Answer, Ask, Asks};
 use crate::limits::Limits;
-use crate::pty::PtyManager;
+use crate::pty::{claude_title, PtyManager};
 
 pub const LABEL: &str = "notch";
 const EVENT_CHANGED: &str = "tether://notch";
@@ -92,13 +92,6 @@ fn sessions(app: &AppHandle, asks: &[Ask]) -> Vec<Waits> {
         .collect();
     all.sort_by_key(|w| last.as_deref() != Some(&w.id));
     all
-}
-
-/// The name of a terminal that runs Claude; None for a shell or a sign-in.
-pub(crate) fn claude_title(note: &str) -> Option<String> {
-    let n = serde_json::from_str::<Value>(note).ok()?;
-    let signs_in = n["spec"]["args"][0] == "auth";
-    (n["spec"]["kind"] == "claude" && !signs_in).then(|| n["title"].as_str().unwrap_or("A session").to_string())
 }
 
 /// Terminals that wait for the person, without those whose question is here already.
@@ -565,7 +558,8 @@ mod native {
 
 #[cfg(test)]
 mod tests {
-    use super::{claude_title, grows};
+    use super::grows;
+    use crate::pty::claude_title;
 
     #[test]
     fn it_grows_for_something_new_and_never_over_tether() {

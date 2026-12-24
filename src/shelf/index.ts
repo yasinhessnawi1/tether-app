@@ -1,0 +1,281 @@
+import "./shelf.css";
+import { listen } from "@tauri-apps/api/event";
+import { api, type ShelfAnswer } from "../api";
+import type { AppCtx } from "../ctx";
+import { basename, clear, h, relTime } from "../dom";
+import { machineName } from "../names";
+import { errText } from "../sessions/modal";
+import { answerText, history, isHere, keyOf, onItsWay, parts, queue, unread, type Item } from "./pure";
+
+/** As in the backend: until then an answer can be taken back. */
+const UNDO_MS = 5000;
+const FAR_MS = 20_000;
+/** For a machine that did not answer. */
+const FAR_LATER_MS = 120_000;
+
+interface Far { all: Item[]; next: number; busy: boolean }
+
+/** What sessions put aside for the person, here and on paired machines. */
+export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) => void): void {
+  const places = new Map<string, Far>();
+  let past = false;
+  let problem: string | null = null;
+  /** What was typed and not sent, by question. */
+  const drafts = new Map<string, string>();
+  const open = new Set<string>();
+  const drawn = new Map<string, { as: string; el: HTMLElement }>();
+
+  const summary = h("span", { class: "shf-sum" });
+  const tabNow = h("button", { class: "prs-view", type: "button" }, "Waiting");
+  const tabPast = h("button", { class: "prs-view", type: "button" }, "History");
+  const find = h("input", { class: "prs-find shf-find", type: "search", placeholder: "Search the history" });
+  find.spellcheck = false;
+  const list = h("div", { class: "shf-list" });
+  clear(el);
+  el.appendChild(h("div", { class: "shf-root" }, h("div", { class: "shf-head" }, tabNow, tabPast, summary), find, list));
+
+  const all = (): Item[] => [...places.values()].flatMap((p) => p.all);
+
+  const say = (e: unknown) => ctx.toast(errText(e), "error");
+
+  const send = async (q: Item, a: Partial<ShelfAnswer>) => {
+    const comment = (drafts.get(keyOf(q)) ?? "").trim();
+    try {
+      await api.shelfAnswer(q.machine, q.uid, { choice: null, done: false, dropped: false, comment, ...a });
+      drafts.delete(keyOf(q));
+      window.setTimeout(() => void look(q.machine), UNDO_MS + 500);
+    } catch (e) {
+      say(e);
+    }
+    await look(q.machine);
+  };
+
+  const goTo = async (q: Item) => {
+    try {
+      const rows = await api.listSessions(q.machine);
+      const s = rows.find((r) => q.by.session !== null && r.sessionId === q.by.session) ?? rows.find((r) => q.tab !== null && r.live?.pid === q.by.pid);
+      if (s) ctx.openSession(s);
+      else ctx.toast("This session is not in the list any more.", "error");
+    } catch (e) {
+      say(e);
+    }
+  };
+
+  const meta = (q: Item) => {
+    const who = h("button", { class: "shf-who", type: "button", title: "Go to this session" }, q.by.title);
+    who.addEventListener("click", () => void goTo(q));
+    return h(
+      "div",
+      { class: "shf-meta" },
+      h("b", { class: "shf-id is-" + q.kind, title: q.kind === "question" ? "A question" : "An open question" }, q.id),
+      h("span", { title: q.project }, basename(q.project)),
+      who,
+      q.machine !== "local" && h("span", null, machineName(q.machine)),
+      h("span", { class: "shf-when" }, relTime(q.at)),
+    );
+  };
+
+  const more = (q: Item) => {
+    const some = parts(q.more);
+    if (!some.length) return null;
+    const d = h(
+      "details",
+      { class: "shf-more" },
+      h("summary", null, "More"),
+      some.map((p) => h("div", { class: "shf-part" }, h("h4", null, p.title), p.text ? h("p", null, p.text) : h("ul", null, p.list!.map((t) => h("li", null, t))))),
+    );
+    d.open = open.has(keyOf(q));
+    d.addEventListener("toggle", () => void (d.open ? open.add(keyOf(q)) : open.delete(keyOf(q))));
+    return d;
+  };
+
+  const card = (q: Item) => {
+    const text = h("textarea", { class: "ses-input shf-text", rows: 1, placeholder: q.options.length ? "Something else, or a comment" : "Answer or comment" });
+    text.setAttribute("aria-label", "Your own words for " + q.id);
+    text.value = drafts.get(keyOf(q)) ?? "";
+    const go = h("button", { class: "ses-btn ses-small", type: "button" }, "Send");
+    const fit = () => {
+      go.disabled = !text.value.trim();
+      text.style.height = "auto";
+      if (text.scrollHeight) text.style.height = Math.min(160, text.scrollHeight + 2) + "px";
+      text.style.overflowY = text.scrollHeight > 160 ? "auto" : "";
+    };
+    text.addEventListener("input", () => {
+      drafts.set(keyOf(q), text.value);
+      fit();
+    });
+    text.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || go.disabled) return;
+      e.preventDefault();
+      void send(q, {});
+    });
+    go.addEventListener("click", () => void send(q, {}));
+    go.disabled = !text.value.trim();
+    const choices = q.options.map((o, i) => {
+      const b = h(
+        "button",
+        { class: "shf-choice" + (i === q.recommended ? " is-best" : ""), type: "button" },
+        h("span", { class: "shf-label" }, o.label, i === q.recommended && h("i", null, "Recommended")),
+        o.what && h("span", { class: "shf-what" }, o.what),
+        i === q.recommended && q.because && h("span", { class: "shf-what" }, q.because),
+      );
+      b.addEventListener("click", () => void send(q, { choice: o.label }));
+      return b;
+    });
+    const done = h("button", { class: "ses-btn ses-small ses-primary", type: "button" }, "Done");
+    done.addEventListener("click", () => void send(q, { done: true }));
+    const drop = h("button", { class: "shf-drop", type: "button", title: "The session is told to decide itself, or to leave it" }, "Don't answer");
+    drop.addEventListener("click", () => void send(q, { dropped: true }));
+    return h(
+      "section",
+      { class: "shf-card", "aria-label": q.id },
+      meta(q),
+      h("div", { class: "shf-ask" }, q.ask),
+      q.more.steps.length > 0 && h("ol", { class: "shf-steps" }, q.more.steps.map((t) => h("li", null, t))),
+      choices.length > 0 && h("div", { class: "shf-choices" }, choices),
+      h("div", { class: "shf-own" }, text, go, q.kind === "open" && done),
+      h("div", { class: "shf-foot" }, more(q), drop),
+    );
+  };
+
+  const small = (label: string, run: () => Promise<unknown>, q: Item) => {
+    const b = h("button", { class: "ses-btn ses-small", type: "button" }, label);
+    b.addEventListener("click", () => {
+      b.disabled = true;
+      void run().catch(say).then(() => look(q.machine));
+    });
+    return b;
+  };
+
+  const sent = (q: Item) =>
+    h(
+      "div",
+      { class: "shf-sent" },
+      meta(q),
+      h("div", { class: "shf-ask" }, q.ask),
+      h("div", { class: "shf-answer" }, answerText(q)),
+      h(
+        "div",
+        { class: "shf-way" },
+        h("span", null, onItsWay(q, Date.now(), UNDO_MS)),
+        q.tab !== null && q.held === "typed" && small("Nothing stands there, tell it", () => api.shelfWake(q.machine, q.uid), q),
+        q.tab === null && small("Open it", () => goTo(q), q),
+        small("Take back", () => api.shelfUndo(q.machine, q.uid), q),
+      ),
+    );
+
+  const old = (q: Item) => {
+    const d = h(
+      "details",
+      { class: "shf-old" },
+      h("summary", null, h("b", { class: "shf-id is-" + q.kind }, q.id), h("span", { class: "shf-ask" }, q.ask), h("span", { class: "shf-answer" }, answerText(q))),
+      meta(q),
+      q.options.length > 0 && h("div", { class: "shf-part" }, h("h4", null, "The choices"), h("ul", null, q.options.map((o, i) => h("li", null, o.label + (i === q.recommended ? " (recommended)" : "") + (o.what ? ": " + o.what : ""))))),
+      q.more.steps.length > 0 && h("div", { class: "shf-part" }, h("h4", null, "Steps"), h("ol", null, q.more.steps.map((t) => h("li", null, t)))),
+      parts(q.more).map((p) => h("div", { class: "shf-part" }, h("h4", null, p.title), p.text ? h("p", null, p.text) : h("ul", null, p.list!.map((t) => h("li", null, t))))),
+    );
+    d.open = open.has("old " + keyOf(q));
+    d.addEventListener("toggle", () => void (d.open ? open.add("old " + keyOf(q)) : open.delete("old " + keyOf(q))));
+    return d;
+  };
+
+  const note = (...t: string[]) => h("div", { class: "prs-note" }, t.map((x) => h("div", null, x)));
+
+  /** The same element as long as it says the same, so that nobody is interrupted while typing. */
+  const kept = (key: string, as: string, make: () => HTMLElement): HTMLElement => {
+    const had = drawn.get(key);
+    if (had?.as === as) return had.el;
+    const made = { as, el: make() };
+    drawn.set(key, made);
+    return made.el;
+  };
+
+  const timed = (e: HTMLElement, q: Item): HTMLElement => {
+    e.querySelector(".shf-when")!.textContent = relTime(q.at);
+    return e;
+  };
+
+  const head = (text: string) => kept("head " + text, text, () => h("h3", { class: "shf-title" }, text));
+
+  const draw = () => {
+    const items = all();
+    const ws = ctx.getWorkspace();
+    const now = queue(items, ws);
+    onCount(now.length);
+    tabNow.classList.toggle("is-on", !past);
+    tabPast.classList.toggle("is-on", past);
+    find.style.display = past ? "" : "none";
+    const here = now.filter((q) => isHere(q, ws)).length;
+    summary.textContent = past || !now.length ? "" : `${now.length} waiting` + (here && here < now.length ? `, ${here} in this project` : "");
+    const out: HTMLElement[] = [];
+    if (problem) out.push(kept("problem", problem, () => note(problem!)));
+    if (past) {
+      for (const g of history(items, ws, find.value)) {
+        out.push(head(basename(g.project) + (g.machine === "local" ? "" : " · " + machineName(g.machine))));
+        for (const q of g.items) out.push(kept("old " + keyOf(q), JSON.stringify(q.answer) + q.withdrawn, () => old(q)));
+      }
+      if (!out.length) out.push(kept("none", find.value, () => note(find.value ? "Nothing fits." : "Nothing has been answered yet.")));
+    } else {
+      const way = unread(items);
+      for (const [title, some] of [["This project", now.slice(0, here)], ["Other projects", now.slice(here)]] as const) {
+        if (some.length && here && here < now.length) out.push(head(title));
+        for (const q of some) out.push(timed(kept(keyOf(q), "waits", () => card(q)), q));
+      }
+      if (way.length) out.push(head("Answered, on the way"));
+      for (const q of way) out.push(timed(kept(keyOf(q), onItsWay(q, Date.now(), UNDO_MS), () => sent(q)), q));
+      if (!out.length) out.push(kept("none", "", () => note("Nothing waits for you.", "Sessions put questions here that they can work without for a while. What stops them is still asked in their tab.")));
+    }
+    for (const c of [...list.children]) if (!out.includes(c as HTMLElement)) c.remove();
+    out.forEach((c, i) => {
+      if (list.children[i] !== c) list.insertBefore(c, list.children[i] ?? null);
+    });
+    const alive = new Set(out);
+    for (const [k, d] of drawn) if (!alive.has(d.el)) drawn.delete(k);
+  };
+
+  const look = async (machine: string): Promise<void> => {
+    const p = places.get(machine) ?? { all: [], next: 0, busy: false };
+    places.set(machine, p);
+    if (p.busy) return void (p.next = 0);
+    p.busy = true;
+    p.next = Date.now() + FAR_MS;
+    try {
+      const got = await api.shelfShow(machine);
+      p.all = got.all.map((q) => ({ ...q, machine }));
+      if (machine === "local") problem = got.problem;
+      // Its session may be told, or may read it, without a word to this window.
+      if (p.all.some((q) => q.answer && !q.heard)) p.next = Date.now() + 3000;
+    } catch (e) {
+      // One that is away or older keeps what it last said.
+      if (machine === "local") problem = errText(e);
+      else p.next = Date.now() + FAR_LATER_MS;
+    }
+    p.busy = false;
+    draw();
+  };
+
+  const round = async () => {
+    if (document.hidden) return;
+    const machines = (await api.listMachines()).filter((m) => m.kind !== "ssh").map((m) => m.id);
+    for (const id of places.keys()) if (!machines.includes(id)) places.delete(id);
+    for (const id of machines) {
+      const p = places.get(id);
+      const due = !p || Date.now() >= p.next;
+      if (due && (id !== "local" || !p || p.all.some((q) => q.answer && !q.heard))) void look(id);
+    }
+  };
+
+  tabNow.addEventListener("click", () => ((past = false), draw()));
+  tabPast.addEventListener("click", () => ((past = true), draw()));
+  find.addEventListener("input", draw);
+  ctx.on("workspace", draw);
+  void listen("tether://shelf", () => void look("local"));
+  window.addEventListener("focus", () => {
+    for (const p of places.values()) p.next = 0;
+    void round().catch(() => {});
+  });
+  window.setInterval(() => void round().catch(() => {}), 3000);
+  void round().catch((e: unknown) => void api.log("error", "questions: " + errText(e)));
+  draw();
+}
+

@@ -83,29 +83,27 @@ pub fn claude_argv(args: &[String], rc_on: bool, asks: Option<&str>, room: Optio
     let mut out = args.to_vec();
     let own = is_subcommand(args)
         || args.iter().any(|a| ONE_SHOT.contains(&flag_name(a)) || flag_name(a) == "--settings");
-    let settings = match asks {
-        _ if own => return out,
-        None if rc_on => RC_SETTINGS.to_string(),
-        None => String::new(),
-        Some(exe) => {
-            let mut all = if rc_on { json!({ "remoteControlAtStartup": true }) } else { json!({}) };
-            all["hooks"] = crate::ask::hooks(exe);
-            if let Some(line) = status {
-                all["statusLine"] = line;
-            }
-            all.to_string()
+    if own {
+        return out;
+    }
+    let mut settings = if rc_on { json!({ "remoteControlAtStartup": true }) } else { json!({}) };
+    if let Some(exe) = asks {
+        settings["hooks"] = crate::ask::hooks(exe);
+        if let Some(line) = status {
+            settings["statusLine"] = line;
         }
-    };
+    }
     let mut more = Vec::new();
     if let Some(room) = room.filter(|_| !args.iter().any(|a| flag_name(a) == "--mcp-config" || a == "--strict-mcp-config")) {
         more.extend(["--mcp-config".to_string(), room.to_string()]);
+        // What is the person's alone, Tether itself keeps from these tools.
+        settings["permissions"] = json!({ "allow": [format!("mcp__{}", crate::room::NAME)] });
     }
-    match settings.as_str() {
-        "" if more.is_empty() => return out,
-        // The one before takes every word up to the next flag, so one has to follow.
-        "" => more.extend(["--settings".to_string(), "{}".to_string()]),
-        s => more.extend(["--settings".to_string(), s.to_string()]),
+    if settings == json!({}) {
+        return out;
     }
+    // Also because `--mcp-config` takes every word up to the next flag.
+    more.extend(["--settings".to_string(), settings.to_string()]);
     // What comes after "--" is the prompt.
     let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
     out.splice(end..end, more);
@@ -464,11 +462,11 @@ mod tests {
 
     #[test]
     fn questions_come_along_with_and_without_remote_control() {
-        let room = crate::room::server("/t", false).to_string();
+        let room = crate::room::server("/t", None).to_string();
         for rc in [true, false] {
             let args = claude_argv(&v(&["--resume", ID]), rc, Some("/t"), Some(&room), None);
             assert_eq!((&args[..3], args[4].as_str(), args.len()), (&v(&["--resume", ID, "--mcp-config"])[..], "--settings", 6));
-            assert_eq!(serde_json::from_str::<serde_json::Value>(&args[3]).unwrap(), crate::room::server("/t", false));
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&args[3]).unwrap(), crate::room::server("/t", None));
             let j: serde_json::Value = serde_json::from_str(&args[5]).unwrap();
             assert_eq!(j["hooks"], crate::ask::hooks("/t"));
             assert_eq!(j["remoteControlAtStartup"].as_bool().unwrap_or(false), rc);
@@ -479,8 +477,13 @@ mod tests {
         let args = claude_argv(&v(&["--strict-mcp-config", "--", "p"]), false, Some("/t"), Some(&room), None);
         assert_eq!((args[1].as_str(), args.len()), ("--settings", 5), "it was to have no other tools");
         // A server shows no questions, and its sessions can still be in the room.
-        assert_eq!(claude_argv(&v(&["--resume", ID]), false, None, Some("{r}"), None), v(&["--resume", ID, "--mcp-config", "{r}", "--settings", "{}"]));
-        assert_eq!(claude_argv(&v(&["--resume", ID]), true, None, Some("{r}"), None), v(&["--resume", ID, "--mcp-config", "{r}", "--settings", RC_SETTINGS]));
+        for rc in [true, false] {
+            let args = claude_argv(&v(&["--resume", ID]), rc, None, Some("{r}"), None);
+            assert_eq!(args[..5], v(&["--resume", ID, "--mcp-config", "{r}", "--settings"]));
+            let j: serde_json::Value = serde_json::from_str(&args[5]).unwrap();
+            assert_eq!(j["permissions"], json!({ "allow": ["mcp__tether"] }));
+            assert!(j["hooks"].is_null() && j["remoteControlAtStartup"].as_bool().unwrap_or(false) == rc);
+        }
     }
 
     #[test]

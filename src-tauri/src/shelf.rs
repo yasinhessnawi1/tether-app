@@ -1,0 +1,869 @@
+//! What sessions want to know from the person and can work without for a while.
+//!
+//! A question that stops the work is asked with Claude's own tool, and none of this is needed.
+//! Everything else goes on the shelf: the session gets a number at once and works on, the person
+//! answers when there is time, and the session is told with one line that says nothing itself.
+//!
+//! The shelf lies on the machine where the session runs, so it is there while no window is. An
+//! answer comes from a window alone: the tools of a session can ask, look and withdraw.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::SystemTime;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::pty::{Held, PtyManager};
+
+pub const FILE: &str = "shelf.json";
+pub const NEWS: &str = "Something you put on the shelf in Tether has news. Read it with the shelf_read tool of tether.";
+/// So long an answer can be taken back; until then the session does not hear it.
+pub const UNDO_MS: u64 = 5000;
+/// Closed ones that stay for the history.
+const KEPT: usize = 1000;
+/// Waiting ones of one session. More are a loop somewhere.
+const MOST: usize = 25;
+const LINE: usize = 400;
+const TEXT: usize = 6000;
+const LABEL: usize = 80;
+const OPTIONS: usize = 6;
+const LIST: usize = 12;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Kind {
+    /// A decision, with choices.
+    Question,
+    /// No fixed answers, or something that only the person can do.
+    Open,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Choice {
+    label: String,
+    /// What happens then.
+    #[serde(default)]
+    what: String,
+}
+
+/// What stands behind "More".
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct More {
+    problem: String,
+    fix: String,
+    effect: String,
+    pros: Vec<String>,
+    cons: Vec<String>,
+    alternatives: Vec<String>,
+    steps: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Answer {
+    choice: Option<String>,
+    comment: String,
+    /// The person has done what was asked.
+    done: bool,
+    /// The person does not want to answer this.
+    dropped: bool,
+    at: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Asked {
+    /// Of this shelf.
+    uid: u64,
+    /// "Q3" or "O1", counted for each project.
+    id: String,
+    kind: Kind,
+    ask: String,
+    options: Vec<Choice>,
+    /// One of `options`.
+    recommended: Option<usize>,
+    /// Why that one.
+    because: String,
+    more: More,
+    /// The folder of the project.
+    project: String,
+    pub(crate) by: By,
+    at: u64,
+    answer: Option<Answer>,
+    /// The session took it back, and why.
+    withdrawn: Option<String>,
+    /// The session has read the answer.
+    heard: bool,
+}
+
+/// The session that asked.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct By {
+    /// Its process then, and when that began: numbers of processes come back.
+    pid: u32,
+    born: Option<i64>,
+    /// Its id, for when it is opened again.
+    session: Option<String>,
+    title: String,
+    /// The folder its account lives in; null for the usual one.
+    account: Option<String>,
+    cwd: String,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Data {
+    all: Vec<Asked>,
+    uid: u64,
+    /// The last number of each kind in each project.
+    counts: BTreeMap<String, u32>,
+    /// Processes whose tools know the shelf.
+    ready: BTreeSet<u32>,
+    /// Those that were told of the news they have now.
+    rung: BTreeSet<u32>,
+}
+
+type OnChange = Box<dyn Fn() + Send + Sync>;
+
+#[derive(Default)]
+struct Inner {
+    data: Mutex<(Option<(SystemTime, u64)>, Data)>,
+    file: Mutex<Option<PathBuf>>,
+    changed: Mutex<Vec<OnChange>>,
+    problem: Mutex<Option<String>>,
+}
+
+#[derive(Clone, Default)]
+pub struct Shelf(Arc<Inner>);
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Shown {
+    pub all: Vec<Seen>,
+    pub problem: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Seen {
+    #[serde(flatten)]
+    pub asked: Asked,
+    /// Its session runs in this terminal now.
+    pub tab: Option<String>,
+    /// Why the session cannot be told of the answer now.
+    pub held: Option<Held>,
+}
+
+fn stamp(file: &Path) -> Option<(SystemTime, u64)> {
+    let m = std::fs::metadata(file).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
+/// The folder of the project that `dir` belongs to; a worktree belongs to its main checkout.
+fn project_of(dir: &str, home: &str) -> String {
+    let start = dir.replace('\\', "/");
+    let start = start.trim_end_matches('/');
+    let home = home.replace('\\', "/");
+    let mut d = start;
+    while d != home && !d.is_empty() {
+        let git = Path::new(d).join(".git");
+        if git.is_dir() {
+            return d.into();
+        }
+        if let Ok(text) = std::fs::read_to_string(&git) {
+            let text = text.replace('\\', "/");
+            let main = text.trim().strip_prefix("gitdir: ").and_then(|t| t.split_once("/.git/worktrees/"));
+            return main.map_or(d, |(m, _)| m).into();
+        }
+        let Some((up, _)) = d.rsplit_once('/') else { break };
+        d = up;
+    }
+    start.into()
+}
+
+/// One line of plain text.
+fn line(v: &Value, name: &str, most: usize) -> Result<String, String> {
+    let text = v.as_str().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
+    let text: String = text.chars().filter(|c| !c.is_control()).collect();
+    match text.chars().count() {
+        n if n > most => Err(format!("\"{name}\" has {n} characters, and {most} is the most.")),
+        _ => Ok(text),
+    }
+}
+
+fn text(v: &Value, name: &str) -> Result<String, String> {
+    let t = v.as_str().unwrap_or_default().trim();
+    match t.chars().count() {
+        n if n > TEXT => Err(format!("\"{name}\" has {n} characters, and {TEXT} is the most. Put the rest in a file and say where it is.")),
+        _ => Ok(t.into()),
+    }
+}
+
+fn list(v: &Value, name: &str) -> Result<Vec<String>, String> {
+    let all: Vec<&Value> = match v {
+        Value::Array(a) => a.iter().collect(),
+        Value::String(_) => vec![v],
+        _ => vec![],
+    };
+    if all.len() > LIST {
+        return Err(format!("\"{name}\" has {} entries, and {LIST} is the most.", all.len()));
+    }
+    all.into_iter().map(|t| text(t, name)).filter(|t| t.as_ref().map_or(true, |t| !t.is_empty())).collect()
+}
+
+/// A question as a session wrote it, without who asked and its number.
+fn read_question(what: &Value) -> Result<Asked, String> {
+    let kind = match what["kind"].as_str() {
+        Some("question") => Kind::Question,
+        Some("open") => Kind::Open,
+        _ => return Err("\"kind\" is \"question\" or \"open\". What stops your work is asked with your own question tool instead.".into()),
+    };
+    let ask = line(&what["question"], "question", LINE)?;
+    if ask.is_empty() {
+        return Err("\"question\" is missing: one straight question, or what you want the person to do.".into());
+    }
+    let mut options = Vec::new();
+    for o in what["options"].as_array().into_iter().flatten() {
+        let label = line(if o.is_string() { o } else { &o["label"] }, "label", LABEL)?;
+        if label.is_empty() || options.iter().any(|c: &Choice| c.label == label) {
+            return Err("Each option needs a label of its own.".into());
+        }
+        options.push(Choice { label, what: line(&o["what"], "what", LINE)? });
+    }
+    if options.len() > OPTIONS {
+        return Err(format!("{} options are too many; {OPTIONS} is the most. The person can always write something else.", options.len()));
+    }
+    if kind == Kind::Question && options.len() < 2 {
+        return Err("A question needs at least two options, such as Yes and No. Without fixed answers it is an open question: kind \"open\".".into());
+    }
+    let recommended = match line(&what["recommended"], "recommended", LABEL)? {
+        r if r.is_empty() => None,
+        r => Some(options.iter().position(|o| o.label == r).ok_or("\"recommended\" must be the label of one of the options.")?),
+    };
+    let more = More {
+        problem: text(&what["problem"], "problem")?,
+        fix: text(&what["fix"], "fix")?,
+        effect: text(&what["effect"], "effect")?,
+        pros: list(&what["pros"], "pros")?,
+        cons: list(&what["cons"], "cons")?,
+        alternatives: list(&what["alternatives"], "alternatives")?,
+        steps: list(&what["steps"], "steps")?,
+    };
+    Ok(Asked {
+        uid: 0,
+        id: String::new(),
+        kind,
+        ask,
+        options,
+        recommended,
+        because: line(&what["because"], "because", LINE)?,
+        more,
+        project: String::new(),
+        by: By::default(),
+        at: now(),
+        answer: None,
+        withdrawn: None,
+        heard: false,
+    })
+}
+
+impl Asked {
+    fn waits(&self) -> bool {
+        self.answer.is_none() && self.withdrawn.is_none()
+    }
+
+    /// Of the session that runs as `who` now.
+    fn of(&self, who: &By) -> bool {
+        (self.by.pid == who.pid && self.by.born == who.born) || (self.by.session.is_some() && self.by.session == who.session)
+    }
+
+    /// Answered, the person cannot take it back any more, and the session does not know.
+    fn news(&self, at: u64) -> bool {
+        !self.heard && self.answer.as_ref().is_some_and(|a| a.at + UNDO_MS <= at)
+    }
+
+    fn told(&self) -> Value {
+        let mut v = json!({ "id": self.id, "question": self.ask });
+        if let Some(a) = &self.answer {
+            v["answer"] = match (a.dropped, a.done, &a.choice) {
+                (true, ..) => json!("The person does not want to answer this. Decide yourself where you may, or leave it."),
+                (_, true, None) => json!("Done."),
+                (_, _, Some(c)) => json!(c),
+                _ => json!("See the comment."),
+            };
+            if !a.comment.is_empty() {
+                v["comment"] = json!(a.comment);
+            }
+        }
+        v
+    }
+}
+
+impl Shelf {
+    pub fn on_change(&self, f: impl Fn() + Send + Sync + 'static) {
+        lock(&self.0.changed).push(Box::new(f));
+    }
+
+    /// Goes on with the shelf in this file, if there is one.
+    pub fn load(&self, file: PathBuf) {
+        *lock(&self.0.file) = Some(file);
+    }
+
+    /// `f` says whether it changed something. A second Tether on this machine may use the same
+    /// file, so it is read again when it is not as it was left.
+    fn with<T>(&self, f: impl FnOnce(&mut Data) -> (T, bool)) -> T {
+        let file = lock(&self.0.file).clone();
+        let (out, changed) = {
+            let mut d = lock(&self.0.data);
+            if let Some(file) = &file {
+                let there = stamp(file);
+                if there.is_some() && there != d.0 {
+                    let read = std::fs::read(file).map_err(|e| e.to_string());
+                    match read.and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string())) {
+                        Ok(data) => d.1 = data,
+                        Err(e) => {
+                            // What cannot be read is kept beside it, not written over.
+                            let aside = file.with_extension("damaged");
+                            let _ = std::fs::rename(file, &aside);
+                            *lock(&self.0.problem) = Some(format!("The questions from before could not be read ({e}). They are kept in {}.", aside.display()));
+                        }
+                    }
+                    d.0 = there;
+                }
+            }
+            let (out, changed) = f(&mut d.1);
+            if let (true, Some(file)) = (changed, &file) {
+                let saved = serde_json::to_vec(&d.1).map_err(|e| e.to_string()).and_then(|b| crate::peer::store::write_private(file, &b));
+                if let Err(e) = saved {
+                    *lock(&self.0.problem) = Some(format!("The questions could not be saved, so an update of Tether would lose them ({e})."));
+                }
+                d.0 = stamp(file);
+            }
+            (out, changed)
+        };
+        if changed {
+            for f in lock(&self.0.changed).iter() {
+                f();
+            }
+        }
+        out
+    }
+
+    /// The tools of this process know the shelf.
+    fn ready(&self, pid: u32) {
+        self.with(|d| ((), d.ready.insert(pid)));
+    }
+
+    /// What a tool of a session asks for. Text for Claude, and whether it is an error.
+    fn serve(&self, who: &By, what: &Value, at: u64) -> (String, bool) {
+        let got: Result<String, String> = match what["op"].as_str() {
+            Some("shelf_ask") => read_question(what).and_then(|mut q| {
+                q.project = project_of(if who.cwd.is_empty() { "/" } else { &who.cwd }, &crate::util::home());
+                q.by = who.clone();
+                self.with(|d| match d.put(q) {
+                    Ok(t) => (Ok(t), true),
+                    Err(e) => (Err(e), false),
+                })
+            }),
+            Some("shelf_read") => Ok(self.with(|d| d.read(who, what["all"] == true, at))),
+            Some("shelf_withdraw") => self.with(|d| match d.withdraw(who, what) {
+                Ok(t) => (Ok(t), true),
+                Err(e) => (Err(e), false),
+            }),
+            _ => Err("The shelf does not know this.".into()),
+        };
+        got.map_or_else(|e| (e, true), |t| (t, false))
+    }
+
+    /// The person's own answer.
+    pub fn answer(&self, uid: u64, answer: Answer) -> Result<(), String> {
+        self.with(|d| match d.answer(uid, answer) {
+            Ok(()) => (Ok(()), true),
+            Err(e) => (Err(e), false),
+        })
+    }
+
+    /// Back on the shelf, while the session does not know the answer.
+    pub fn undo(&self, uid: u64) -> Result<(), String> {
+        self.with(|d| match d.all.iter_mut().find(|q| q.uid == uid) {
+            Some(q) if q.answer.is_some() && !q.heard => {
+                q.answer = None;
+                (Ok(()), true)
+            }
+            _ => (Err("The session has read this answer already.".into()), false),
+        })
+    }
+
+    /// Everything on this machine, newest first.
+    pub fn show(&self, ptys: &PtyManager) -> Shown {
+        let here = sessions_of(ptys);
+        let all = self.with(|d| (d.all.clone(), false));
+        let all = all.into_iter().rev().map(|asked| {
+            let tab = here.iter().find(|(_, w)| asked.of(w)).map(|(t, _)| t.clone());
+            let held = tab.as_ref().filter(|_| asked.answer.is_some() && !asked.heard).and_then(|t| ptys.held(t));
+            Seen { asked, tab, held }
+        });
+        Shown { all: all.collect(), problem: lock(&self.0.problem).clone() }
+    }
+
+    /// Processes with news they were not told of, and whether more will be news in a moment.
+    fn waiting(&self, here: &[(String, By)], at: u64) -> (Vec<(String, u32)>, bool) {
+        self.with(|d| {
+            let to_tell = |w: &By| d.ready.contains(&w.pid) && !d.rung.contains(&w.pid) && d.all.iter().any(|q| q.news(at) && q.of(w));
+            let now: Vec<_> = here.iter().filter(|(_, w)| to_tell(w)).map(|(t, w)| (t.clone(), w.pid)).collect();
+            let soon = d.all.iter().any(|q| !q.heard && q.answer.is_some() && !q.news(at));
+            ((now, soon), false)
+        })
+    }
+
+    /// Tells each session with news, once. True while somebody is still to be told.
+    fn ring(&self, ptys: &PtyManager) -> bool {
+        let unheard = self.with(|d| (d.all.iter().any(|q| q.answer.is_some() && !q.heard), false));
+        if !unheard {
+            return false;
+        }
+        let Some(there) = ptys.list_settled() else { return true };
+        let here = sessions_in(there);
+        let (now, mut left) = self.waiting(&here, crate::shelf::now());
+        for (tab, pid) in now {
+            if ptys.nudge(&tab, NEWS) {
+                self.with(|d| ((), d.rung.insert(pid)));
+            } else {
+                left = true;
+            }
+        }
+        left
+    }
+
+    /// The person says that nothing stands at the prompt of the session that asked this.
+    pub fn wake(&self, ptys: &PtyManager, uid: u64) -> Result<(), String> {
+        let asked = self.with(|d| (d.all.iter().find(|q| q.uid == uid).cloned(), false)).ok_or("This question is not here any more.")?;
+        let here = sessions_of(ptys);
+        let (tab, who) = here.iter().find(|(_, w)| asked.of(w)).ok_or("This session is not open. It reads the answer when it is opened again.")?;
+        if !ptys.nudge_empty(tab, NEWS) {
+            return Err("It could not be told now. Look at its tab.".into());
+        }
+        self.with(|d| ((), d.rung.insert(who.pid)));
+        Ok(())
+    }
+
+    /// Serves for as long as Tether runs.
+    pub fn open(&self, ptys: &PtyManager, file: PathBuf) {
+        self.load(file);
+        self.with(|d| {
+            let n = d.ready.len() + d.rung.len();
+            d.ready.retain(|p| crate::os::alive(*p));
+            d.rung.retain(|p| crate::os::alive(*p));
+            ((), n != d.ready.len() + d.rung.len())
+        });
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let first = tx.clone();
+        self.on_change(move || {
+            let _ = tx.send(());
+        });
+        let (shelf, ptys) = (self.clone(), ptys.clone());
+        std::thread::spawn(move || {
+            let mut left = false;
+            loop {
+                let news = if left { rx.recv_timeout(std::time::Duration::from_secs(2)).or(Ok(())) } else { rx.recv() };
+                if news.is_err() {
+                    return;
+                }
+                while rx.try_recv().is_ok() {}
+                left = shelf.ring(&ptys);
+            }
+        });
+        let _ = first.send(());
+    }
+}
+
+impl Data {
+    fn put(&mut self, mut q: Asked) -> Result<String, String> {
+        if self.all.iter().filter(|o| o.waits() && o.of(&q.by)).count() >= MOST {
+            return Err(format!("{MOST} of yours wait already. Withdraw what has settled, and go on without the rest."));
+        }
+        if let Some(same) = self.all.iter().find(|o| o.waits() && o.project == q.project && o.ask == q.ask) {
+            return Err(format!("This waits already, as {}.", same.id));
+        }
+        let (letter, name) = if q.kind == Kind::Question { ("Q", "question") } else { ("O", "open") };
+        let n = self.counts.entry(format!("{name} {}", q.project)).or_default();
+        *n += 1;
+        self.uid += 1;
+        (q.uid, q.id) = (self.uid, format!("{letter}{n}"));
+        let id = q.id.clone();
+        self.all.push(q);
+        let closed = self.all.iter().filter(|q| q.heard || q.withdrawn.is_some()).count();
+        let mut over = closed.saturating_sub(KEPT);
+        self.all.retain(|q| {
+            let go = over > 0 && (q.heard || q.withdrawn.is_some());
+            over -= go as usize;
+            !go
+        });
+        Ok(format!("{id} is on the shelf. Go on with what does not need it; you are told when it is answered. Do not wait for it in a loop."))
+    }
+
+    fn read(&mut self, who: &By, all: bool, at: u64) -> (String, bool) {
+        let mut new = Vec::new();
+        for q in self.all.iter_mut().filter(|q| q.of(who) && q.news(at)) {
+            q.heard = true;
+            new.push(q.told());
+        }
+        let was = self.rung.remove(&who.pid);
+        let mine = self.all.iter().filter(|q| q.of(who));
+        // An answer that can still be taken back counts as none.
+        let waiting: Vec<_> = mine.clone().filter(|q| q.withdrawn.is_none() && !q.heard).map(|q| json!({ "id": q.id, "question": q.ask })).collect();
+        let mut out = json!({ "answers_from_the_person": new, "still_waiting": waiting });
+        if all {
+            out["earlier"] = mine.filter(|q| q.heard && !new.iter().any(|n| n["id"] == q.id)).map(Asked::told).collect();
+        }
+        let changed = was || !new.is_empty();
+        (out.to_string(), changed)
+    }
+
+    fn withdraw(&mut self, who: &By, what: &Value) -> Result<String, String> {
+        let why = line(&what["why"], "why", LINE)?;
+        let id = what["id"].as_str().unwrap_or_default().trim();
+        let q = self.all.iter_mut().find(|q| q.of(who) && q.id.eq_ignore_ascii_case(id)).ok_or_else(|| format!("You have nothing on the shelf called \"{id}\"."))?;
+        if !q.waits() {
+            return Err(format!("{} is closed already. See shelf_read.", q.id));
+        }
+        q.withdrawn = Some(why);
+        Ok(format!("{} is off the shelf.", q.id))
+    }
+
+    fn answer(&mut self, uid: u64, mut a: Answer) -> Result<(), String> {
+        let q = self.all.iter_mut().find(|q| q.uid == uid).ok_or("This question is not here any more.")?;
+        if !q.waits() {
+            return Err("This question is closed already.".into());
+        }
+        a.comment = a.comment.trim().into();
+        if a.comment.chars().count() > TEXT {
+            return Err(format!("{TEXT} characters is the most."));
+        }
+        if a.choice.as_ref().is_some_and(|c| !q.options.iter().any(|o| o.label == *c)) {
+            return Err("This is not one of the choices.".into());
+        }
+        if a.choice.is_none() && a.comment.is_empty() && !a.done && !a.dropped {
+            return Err("Choose or write something first.".into());
+        }
+        a.at = now();
+        // One that was told of an earlier answer and has not read it is told again of this one.
+        q.answer = Some(a);
+        self.rung.clear();
+        Ok(())
+    }
+}
+
+/// The Claude sessions in these terminals.
+fn sessions_in(all: Vec<crate::types::PtyInfo>) -> Vec<(String, By)> {
+    all.into_iter().filter_map(|p| Some((p.id.clone(), who(&p.note, p.pid?)?))).collect()
+}
+
+fn sessions_of(ptys: &PtyManager) -> Vec<(String, By)> {
+    sessions_in(ptys.list_here())
+}
+
+/// The session a terminal runs. None for one that is no Claude session of this machine.
+fn who(note: &str, pid: u32) -> Option<By> {
+    let title = crate::pty::claude_title(note)?;
+    let n: Value = serde_json::from_str(note).ok()?;
+    let account = n["spec"]["envConfigDir"].as_str().map(String::from);
+    let dir = account.clone().unwrap_or_else(|| crate::util::home() + "/.claude");
+    // Its own record knows where it is now, and who, after a /clear.
+    let one = std::collections::HashSet::from([pid]);
+    let record = crate::sessions::local_registry(&dir).into_iter().find(|e| e.alive && (e.pid == pid || crate::remote::descends_from(e.pid, &one)));
+    let (session, cwd) = record.map_or((None, None), |r| (Some(r.session_id), Some(r.cwd)));
+    let cwd = cwd.filter(|c| !c.is_empty()).or_else(|| n["spec"]["cwd"].as_str().map(String::from)).unwrap_or_default();
+    Some(By { pid, born: crate::sessions::proc_start_secs(pid), session, title, account, cwd })
+}
+
+/// Whether a request of a session is for the shelf, and what it hears.
+pub fn take(ptys: &PtyManager, tab: Option<&str>, what: &Value) -> Option<(String, bool)> {
+    let op = what["op"].as_str()?;
+    let pid = tab.and_then(|t| ptys.pid(t));
+    if op == "hello" && what["shelf"] == true {
+        if let Some(pid) = pid {
+            ptys.shelf().ready(pid);
+        }
+        return None;
+    }
+    if !op.starts_with("shelf_") {
+        return None;
+    }
+    let me = tab.zip(pid).and_then(|(t, pid)| who(&ptys.list_here().into_iter().find(|p| p.id == t)?.note, pid));
+    Some(match me {
+        Some(me) => ptys.shelf().serve(&me, what, now()),
+        None => ("Tether does not know this session, so it has no shelf. Ask in your reply instead.".into(), true),
+    })
+}
+
+// ---------------------------------------------------------------- for windows, here and on other machines
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "camelCase")]
+pub enum Step {
+    Show,
+    Answer { uid: u64, answer: Answer },
+    Undo { uid: u64 },
+    Wake { uid: u64 },
+}
+
+pub fn step(ptys: &PtyManager, step: Step) -> Result<Value, String> {
+    let shelf = ptys.shelf();
+    match step {
+        Step::Show => serde_json::to_value(shelf.show(ptys)).map_err(|e| e.to_string()),
+        Step::Answer { uid, answer } => shelf.answer(uid, answer).map(|()| Value::Null),
+        Step::Undo { uid } => shelf.undo(uid).map(|()| Value::Null),
+        Step::Wake { uid } => shelf.wake(ptys, uid).map(|()| Value::Null),
+    }
+}
+
+/// The shelf of a machine, for the window.
+#[cfg(feature = "gui")]
+#[tauri::command]
+pub async fn shelf_step(ptys: tauri::State<'_, PtyManager>, machine: String, what: Step) -> Result<Value, String> {
+    let ptys = ptys.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::peer::ask_within(&machine, "shelf_step", json!(what), std::time::Duration::from_secs(20)).unwrap_or_else(|| step(&ptys, what))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+// ---------------------------------------------------------------- the tools of a session
+
+pub fn tools() -> Vec<Value> {
+    let s = |d: &str| json!({ "type": "string", "description": d });
+    let l = |d: &str| json!({ "type": "array", "items": { "type": "string" }, "description": d });
+    vec![
+        json!({
+            "name": "shelf_ask",
+            "description": "Puts a question or a task for the person on the shelf in Tether and returns at once with its number. For everything you can work without for now. What stops your work is asked with your own question tool instead.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "kind": { "type": "string", "enum": ["question", "open"], "description": "question: a decision with fixed answers. open: no fixed answers, or something only the person can do." },
+                    "question": s("One straight question, or what the person should do, in plain words. It is read without this conversation."),
+                    "options": {
+                        "type": "array",
+                        "description": "The answers to choose from, such as Yes and No. The person can always write something else.",
+                        "items": { "type": "object", "properties": { "label": s("Short"), "what": s("What happens then, in one line") }, "required": ["label"], "additionalProperties": false }
+                    },
+                    "recommended": s("The label of the option you would take"),
+                    "because": s("Why that one, in one line"),
+                    "problem": s("What is wrong or undecided"),
+                    "fix": s("What you would do about it"),
+                    "effect": s("What happens then, and what changes for the person"),
+                    "pros": l("What speaks for it"),
+                    "cons": l("What speaks against it"),
+                    "alternatives": l("Other ways"),
+                    "steps": l("For something the person does: step by step, each complete in itself")
+                },
+                "required": ["kind", "question"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "shelf_read",
+            "description": "The person's answers that have come since the last time, and what of yours still waits. An answer here is the person's own.",
+            "inputSchema": { "type": "object", "properties": { "all": { "type": "boolean", "description": "Also the ones you have read before" } }, "additionalProperties": false }
+        }),
+        json!({
+            "name": "shelf_withdraw",
+            "description": "Takes something of yours off the shelf that has settled itself.",
+            "inputSchema": { "type": "object", "properties": { "id": s("Its number, such as Q3"), "why": s("What settled it") }, "required": ["id"], "additionalProperties": false }
+        }),
+    ]
+}
+
+pub const RULES: &str = "You run in Tether, the person's app for all their Claude sessions. \
+There are three kinds of questions to the person. \
+1. Urgent: the work cannot go on without the answer, or it is a permission. Ask with your own question tool, which stops. \
+2. A question: a decision with fixed answers that you can work around for now. shelf_ask, kind question, with the options and the one you recommend. \
+3. An open question: no fixed answers, or something only the person can do. shelf_ask, kind open, with steps where they help. \
+2 and 3 give you a number (Q3, O1) and you go on: with other work, or with your recommendation where it can be undone. Name the numbers that wait at the end of your reply. When you are told that the shelf has news, read it with shelf_read. Never put secrets there.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn by(pid: u32, session: &str) -> By {
+        By { pid, born: Some(1), session: Some(session.into()), title: "Shop".into(), account: None, cwd: "/nowhere/shop".into() }
+    }
+
+    fn ask(s: &Shelf, who: &By, q: &str) -> (String, bool) {
+        s.serve(who, &json!({ "op": "shelf_ask", "kind": "question", "question": q, "options": [{ "label": "Yes" }, "No"], "recommended": "Yes" }), now())
+    }
+
+    fn read(s: &Shelf, who: &By, at: u64) -> Value {
+        serde_json::from_str(&s.serve(who, &json!({ "op": "shelf_read" }), at).0).unwrap()
+    }
+
+    fn yes() -> Answer {
+        Answer { choice: Some("Yes".into()), ..Answer::default() }
+    }
+
+    fn later() -> u64 {
+        now() + UNDO_MS + 1000
+    }
+
+    #[test]
+    fn a_question_waits_and_its_answer_reaches_who_asked() {
+        let (s, a, b) = (Shelf::default(), by(1, "a"), by(2, "b"));
+        assert!(ask(&s, &a, "Blue?").0.starts_with("Q1 "));
+        assert!(ask(&s, &b, "Red?").0.starts_with("Q2 "), "numbers count for the project");
+        assert_eq!(ask(&s, &b, "Blue?"), ("This waits already, as Q1.".into(), true));
+        let open = s.serve(&a, &json!({ "op": "shelf_ask", "kind": "open", "question": "Sign in there", "steps": ["Open it", " "] }), now());
+        assert!(open.0.starts_with("O1 "), "{open:?}");
+        s.answer(1, Answer { comment: " but dark ".into(), ..yes() }).unwrap();
+        assert_eq!(read(&s, &a, now())["answers_from_the_person"], json!([]), "the person can still take it back");
+        assert_eq!(read(&s, &b, later())["answers_from_the_person"], json!([]), "it is not for this one");
+        let got = read(&s, &a, later());
+        assert_eq!(got["answers_from_the_person"], json!([{ "id": "Q1", "question": "Blue?", "answer": "Yes", "comment": "but dark" }]));
+        assert_eq!(got["still_waiting"], json!([{ "id": "O1", "question": "Sign in there" }]));
+        assert_eq!(read(&s, &a, later())["answers_from_the_person"], json!([]), "told once");
+        let all: Value = serde_json::from_str(&s.serve(&a, &json!({ "op": "shelf_read", "all": true }), later()).0).unwrap();
+        assert_eq!(all["earlier"][0]["id"], "Q1");
+    }
+
+    #[test]
+    fn an_answer_finds_the_session_when_it_is_opened_again() {
+        let (s, a) = (Shelf::default(), by(1, "a"));
+        ask(&s, &a, "Blue?");
+        s.answer(1, yes()).unwrap();
+        let (again, other) = (by(9, "a"), by(8, "c"));
+        let here = [("pty-1".to_string(), other), ("pty-2".to_string(), again.clone())];
+        assert_eq!(s.waiting(&here, later()).0, [], "its tools are not there yet");
+        s.ready(9);
+        s.ready(8);
+        assert_eq!(s.waiting(&here, now()), (vec![], true), "not before it is settled");
+        assert_eq!(s.waiting(&here, later()), (vec![("pty-2".into(), 9)], false));
+        assert_eq!(read(&s, &again, later())["answers_from_the_person"][0]["answer"], "Yes");
+        assert_eq!(s.waiting(&here, later()).0, []);
+        // After /clear it has another id, and is still the one that asked.
+        ask(&s, &again, "Red?");
+        assert_eq!(read(&s, &by(9, "new"), later())["still_waiting"][0]["id"], "Q2");
+        let stranger = By { born: Some(2), ..by(9, "new") };
+        assert_eq!(read(&s, &stranger, later())["still_waiting"], json!([]), "the number of a process came back");
+    }
+
+    #[test]
+    fn an_answer_can_be_taken_back_until_it_is_read() {
+        let (s, a) = (Shelf::default(), by(1, "a"));
+        ask(&s, &a, "Blue?");
+        assert!(s.undo(1).is_err());
+        s.answer(1, yes()).unwrap();
+        assert!(s.answer(1, yes()).is_err(), "answered already");
+        s.undo(1).unwrap();
+        s.answer(1, Answer { dropped: true, ..Answer::default() }).unwrap();
+        assert!(read(&s, &a, later())["answers_from_the_person"][0]["answer"].as_str().unwrap().contains("does not want"));
+        assert!(s.undo(1).is_err());
+    }
+
+    #[test]
+    fn what_is_no_answer_is_refused() {
+        let (s, a) = (Shelf::default(), by(1, "a"));
+        ask(&s, &a, "Blue?");
+        for bad in [Answer::default(), Answer { choice: Some("Maybe".into()), ..Answer::default() }, Answer { comment: " ".into(), ..Answer::default() }] {
+            assert!(s.answer(1, bad).is_err());
+        }
+        assert!(s.answer(7, yes()).is_err());
+        assert!(s.serve(&a, &json!({ "op": "shelf_answer", "uid": 1 }), now()).1, "no session answers");
+        s.answer(1, Answer { comment: "Green".into(), ..Answer::default() }).unwrap();
+        assert_eq!(read(&s, &a, later())["answers_from_the_person"][0]["comment"], "Green");
+    }
+
+    #[test]
+    fn a_question_that_is_none_is_refused_with_what_to_do() {
+        let (s, a) = (Shelf::default(), by(1, "a"));
+        let try_it = |v: Value| {
+            let mut v = v;
+            v["op"] = json!("shelf_ask");
+            let (t, wrong) = s.serve(&a, &v, now());
+            assert!(wrong, "{t}");
+            t
+        };
+        assert!(try_it(json!({ "kind": "urgent", "question": "x" })).contains("your own question tool"));
+        assert!(try_it(json!({ "kind": "question", "question": "x", "options": ["Yes"] })).contains("at least two"));
+        assert!(try_it(json!({ "kind": "question", "question": " ", "options": ["Yes", "No"] })).contains("missing"));
+        assert!(try_it(json!({ "kind": "question", "question": "x", "options": ["Yes", "Yes"] })).contains("of its own"));
+        assert!(try_it(json!({ "kind": "question", "question": "x", "options": ["Yes", "No"], "recommended": "Maybe" })).contains("one of the options"));
+        assert!(try_it(json!({ "kind": "open", "question": "é".repeat(LINE + 1) })).contains("most"));
+        assert!(s.with(|d| (d.all.is_empty(), false)));
+    }
+
+    #[test]
+    fn a_session_withdraws_only_its_own() {
+        let (s, a, b) = (Shelf::default(), by(1, "a"), by(2, "b"));
+        ask(&s, &a, "Blue?");
+        let off = |who| s.serve(who, &json!({ "op": "shelf_withdraw", "id": "q1", "why": "found it" }), now());
+        assert!(off(&b).1);
+        assert_eq!(off(&a), ("Q1 is off the shelf.".into(), false));
+        assert!(off(&a).1 && s.answer(1, yes()).is_err());
+        assert!(ask(&s, &a, "Blue?").0.starts_with("Q2 "), "a number is used once");
+    }
+
+    #[test]
+    fn a_loop_ends_somewhere() {
+        let (s, a) = (Shelf::default(), by(1, "a"));
+        for i in 0..MOST {
+            assert!(!ask(&s, &a, &format!("{i}?")).1);
+        }
+        assert!(ask(&s, &a, "more?").1);
+        assert!(!ask(&s, &by(2, "b"), "more?").1);
+    }
+
+    #[test]
+    fn the_shelf_outlives_an_update_and_a_second_tether() {
+        let dir = std::env::temp_dir().join(format!("tether-shelf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("shelf.json");
+        let (one, two, a) = (Shelf::default(), Shelf::default(), by(1, "a"));
+        one.load(file.clone());
+        two.load(file.clone());
+        ask(&one, &a, "Blue?");
+        two.answer(1, yes()).unwrap();
+        assert_eq!(read(&one, &a, later())["answers_from_the_person"][0]["answer"], "Yes");
+        std::fs::write(&file, "{").unwrap();
+        let broken = Shelf::default();
+        broken.load(file.clone());
+        broken.with(|_| ((), false));
+        assert!(lock(&broken.0.problem).as_ref().unwrap().contains("damaged"));
+        assert_eq!(std::fs::read_to_string(dir.join("shelf.damaged")).unwrap(), "{");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_worktree_belongs_to_its_project() {
+        let home = std::env::temp_dir().join(format!("tether-shelf-p-{}", std::process::id()));
+        let at = |p: &str| home.join(p).to_string_lossy().replace('\\', "/");
+        std::fs::create_dir_all(home.join("shop/.git/worktrees/x")).unwrap();
+        std::fs::create_dir_all(home.join("shop/src/a")).unwrap();
+        std::fs::create_dir_all(home.join("shop-x")).unwrap();
+        std::fs::create_dir_all(home.join("plain/a")).unwrap();
+        std::fs::write(home.join("shop-x/.git"), format!("gitdir: {}\n", at("shop/.git/worktrees/x"))).unwrap();
+        let h = at("").trim_end_matches('/').to_string();
+        assert_eq!(project_of(&at("shop/src/a/"), &h), at("shop"));
+        assert_eq!(project_of(&at("shop-x"), &h), at("shop"));
+        assert_eq!(project_of(&at("plain/a"), &h), at("plain/a"));
+        assert_eq!(project_of(&h, &h), h);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn the_rules_fit_where_claude_reads_them() {
+        assert!(RULES.len() < 1900, "{}", RULES.len());
+    }
+}

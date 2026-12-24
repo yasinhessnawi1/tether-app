@@ -171,6 +171,13 @@ struct Line {
     sent: bool,
 }
 
+/// The name of a terminal that runs Claude; None for a shell or a sign-in.
+pub(crate) fn claude_title(note: &str) -> Option<String> {
+    let n = serde_json::from_str::<serde_json::Value>(note).ok()?;
+    let signs_in = n["spec"]["args"][0] == "auth";
+    (n["spec"]["kind"] == "claude" && !signs_in).then(|| n["title"].as_str().unwrap_or("A session").to_string())
+}
+
 /// Why a session cannot be told something now.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -254,6 +261,8 @@ struct Inner {
     room: OnceLock<String>,
     /// Sessions here that are in the room of another machine.
     lent: crate::lent::Lent,
+    /// What the sessions here want to know from the person.
+    shelf: crate::shelf::Shelf,
     /// The terminals were handed over: they are elsewhere for a moment, not gone.
     moving: AtomicBool,
 }
@@ -1237,6 +1246,10 @@ impl PtyManager {
     /// Sessions started from now on have the tools of the room.
     pub fn room_through(&self, server: serde_json::Value) {
         let _ = self.inner.room.set(server.to_string());
+    }
+
+    pub fn shelf(&self) -> &crate::shelf::Shelf {
+        &self.inner.shelf
     }
 
     pub fn lent(&self) -> &crate::lent::Lent {

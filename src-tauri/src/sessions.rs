@@ -910,7 +910,7 @@ fn same_process(recorded: Option<&str>, actual_secs: Option<i64>) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn proc_start_secs(pid: u32) -> Option<i64> {
+pub(crate) fn proc_start_secs(pid: u32) -> Option<i64> {
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
     // SAFETY: proc_bsdinfo is plain data, and the kernel writes at most `size`
     // bytes into it. This reads the process table; nothing reaches the process.
@@ -929,7 +929,7 @@ fn proc_start_secs(pid: u32) -> Option<i64> {
 
 /// Field 22 of /proc/<pid>/stat, in clock ticks since the start of the system.
 #[cfg(target_os = "linux")]
-fn proc_start_secs(pid: u32) -> Option<i64> {
+pub(crate) fn proc_start_secs(pid: u32) -> Option<i64> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // The name is in parentheses and may hold spaces: the fields follow the last ')'.
     let ticks: i64 = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()?;
@@ -941,7 +941,7 @@ fn proc_start_secs(pid: u32) -> Option<i64> {
 }
 
 #[cfg(windows)]
-use crate::os::started_secs as proc_start_secs;
+pub(crate) use crate::os::started_secs as proc_start_secs;
 
 fn pid_alive(pid: u32) -> bool {
     os::alive(pid)

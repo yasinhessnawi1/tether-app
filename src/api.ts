@@ -108,6 +108,33 @@ export interface RoomSaid { /** null: the person */ from: string | null; /** nul
 export type Held = "works" | "asks" | "typed";
 export interface RoomShown { members: { tab: string; name: string; unread: number; /** why it cannot be told about them now */ held: Held | null }[]; said: RoomSaid[]; /** the agents have used up their messages */ waits: boolean; left: number; /** an account in the room is close to its limit */ stop: string | null; /** the room could not be read or saved */ problem: string | null }
 
+export interface ShelfAnswer { choice: string | null; comment: string; /** the person did what was asked */ done: boolean; /** the person does not want to answer */ dropped: boolean; at: number }
+/** What a session asked and could work without for a while. */
+export interface Shelved {
+  uid: number;
+  /** "Q3" or "O1", counted for each project */
+  id: string;
+  kind: "question" | "open";
+  ask: string;
+  options: { label: string; what: string }[];
+  /** one of `options` */
+  recommended: number | null;
+  because: string;
+  more: { problem: string; fix: string; effect: string; pros: string[]; cons: string[]; alternatives: string[]; steps: string[] };
+  project: string;
+  by: { pid: number; session: string | null; title: string; account: string | null; cwd: string };
+  at: number;
+  answer: ShelfAnswer | null;
+  /** why the session took it back */
+  withdrawn: string | null;
+  /** the session has read the answer */
+  heard: boolean;
+  /** its session runs in this terminal now */
+  tab: string | null;
+  /** why the session cannot be told of the answer now */
+  held: Held | null;
+}
+
 export interface PtySpec {
   machine: MachineId;
   kind: "claude" | "shell";
@@ -265,6 +292,13 @@ export const api = {
   roomGoOn: () => invoke<void>("room_go_on"),
   /** the person says that nothing stands at the prompt of this session */
   roomWake: (tab: string) => invoke<void>("room_wake", { tab }),
+  /** Newest first. */
+  shelfShow: (machine: MachineId) => invoke<{ all: Shelved[]; problem: string | null }>("shelf_step", { machine, what: { do: "show" } }),
+  shelfAnswer: (machine: MachineId, uid: number, answer: Omit<ShelfAnswer, "at">) => invoke<void>("shelf_step", { machine, what: { do: "answer", uid, answer } }),
+  /** Rejects when the session has read it already. */
+  shelfUndo: (machine: MachineId, uid: number) => invoke<void>("shelf_step", { machine, what: { do: "undo", uid } }),
+  /** The person says that nothing stands at the prompt of the session. */
+  shelfWake: (machine: MachineId, uid: number) => invoke<void>("shelf_step", { machine, what: { do: "wake", uid } }),
   /** Remote Control ids of this machine's sessions: registry files and transcript records. */
   bridgeMap: (machine: MachineId) => invoke<BridgeEntry[]>("bridge_map", { machine }),
   /** Remote Control for the sessions Tether starts under this account (Tether's own settings). */

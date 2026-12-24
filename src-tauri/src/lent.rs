@@ -21,6 +21,8 @@ use crate::room::{Room, Said, NEWS, OUTSIDE};
 
 /// Where the tools find a Tether that keeps no room of its own.
 pub const PLACE: &str = "lent";
+/// The same for a Tether that is not online: another one on this machine may have `PLACE`.
+pub const ALONE: &str = "alone";
 /// Less than a tool waits for Tether.
 const ANSWER_WITHIN: Duration = Duration::from_secs(12);
 /// So long the keeper of a room may stay away before another one may take the session.
@@ -269,12 +271,16 @@ impl Lent {
 }
 
 /// Lets sessions of a machine without a room of its own into the room of another one.
-pub fn open(ptys: &PtyManager, dir: &Path, exe: &str) -> std::io::Result<()> {
+pub fn open(ptys: &PtyManager, dir: &Path, place: &str, exe: &str) -> std::io::Result<()> {
+    ptys.shelf().open(ptys, dir.join(crate::shelf::FILE));
     let lent = ptys.lent().clone();
     lent.load(dir);
     let asks = Asks::default();
     let p = ptys.clone();
     asks.on_room(move |tab, what| {
+        if let Some(answer) = crate::shelf::take(&p, tab, what) {
+            return answer;
+        }
         let pid = tab.and_then(|t| p.pid(t));
         if let (Some(tab), Some(pid)) = (tab, pid) {
             lent.ready(tab, pid);
@@ -284,8 +290,8 @@ pub fn open(ptys: &PtyManager, dir: &Path, exe: &str) -> std::io::Result<()> {
         }
         lent.ask(tab, what)
     });
-    asks.listen(&dir.join(PLACE), crate::ask::new_key())?;
-    ptys.room_through(crate::room::server(exe, true));
+    asks.listen(&dir.join(place), crate::ask::new_key())?;
+    ptys.room_through(crate::room::server(exe, Some(place)));
     Ok(())
 }
 
@@ -622,7 +628,7 @@ mod tests {
         let t = two();
         let dir = std::env::temp_dir().join(format!("tether-lent-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        open(&t.far, &dir, "/t").unwrap();
+        open(&t.far, &dir, PLACE, "/t").unwrap();
         let ask = |what: Value| serde_json::from_str::<Value>(&crate::ask::room(&dir.join(PLACE), Some(t.tab.clone()), what).unwrap()).unwrap();
         assert_eq!(ask(json!({ "op": "hello" })), json!({ "text": "", "wrong": false }));
         assert_eq!(ask(op("read", ""))["text"], OUTSIDE);

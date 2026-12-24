@@ -9,7 +9,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
-use crate::{ask, fsops, idea, keeper, lent, machines, memory, moving, notch, pdf, peer, profiles, prs, pty, remote, mind, remote_view, room, sessions, switch, telegram, update, util};
+use crate::{ask, fsops, idea, keeper, lent, machines, memory, moving, notch, pdf, peer, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, switch, telegram, update, util};
 
 pub const MAIN_WINDOW: &str = "main";
 const EVENT_CLOSE_TAB: &str = "tether://close-tab";
@@ -144,6 +144,10 @@ fn show_questions(app: &AppHandle) {
     });
     bot.start();
     app.state::<std::sync::Arc<room::Room>>().load(machines::config_dir().join("room.json"));
+    let ptys = app.state::<pty::PtyManager>();
+    let h = app.clone();
+    ptys.shelf().on_change(move || drop(h.emit_to(MAIN_WINDOW, "tether://shelf", ())));
+    ptys.shelf().open(&ptys, machines::config_dir().join(shelf::FILE));
     room::commands::open(app);
     app.manage(bot);
     let ready = std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| {
@@ -155,7 +159,7 @@ fn show_questions(app: &AppHandle) {
         Ok(exe) => {
             let exe = exe.to_string_lossy().into_owned();
             let ptys = app.state::<pty::PtyManager>();
-            ptys.room_through(room::server(&exe, false));
+            ptys.room_through(room::server(&exe, None));
             ptys.ask_through(exe);
         }
         Err(e) => eprintln!("the mark at the top of the screen: {e}"),
@@ -673,12 +677,14 @@ pub fn run() {
     if !smoke_mode() && !peer::machines().is_empty() {
         if let Err(e) = peer::go_online(&ptys) {
             eprintln!("paired machines: {e}");
-        } else if !cfg!(target_os = "macos") {
-            // No room of its own there yet, but its sessions can be in the one of a Mac.
-            let exe = std::env::current_exe().and_then(|exe| lent::open(&ptys, &machines::config_dir(), &exe.to_string_lossy()));
-            if let Err(e) = exe {
-                eprintln!("sessions here cannot be in a room: {e}");
-            }
+        }
+    }
+    if !smoke_mode() && !cfg!(target_os = "macos") {
+        // No room of its own there yet, but its sessions can be in the one of a Mac.
+        let place = if peer::online().is_ok() { lent::PLACE } else { lent::ALONE };
+        let open = std::env::current_exe().and_then(|exe| lent::open(&ptys, &machines::config_dir(), place, &exe.to_string_lossy()));
+        if let Err(e) = open {
+            eprintln!("sessions here have no tools of Tether: {e}");
         }
     }
     let quiet = std::env::args().any(|a| a == update::QUIET);
@@ -822,6 +828,7 @@ pub fn run() {
             room::commands::room_say,
             room::commands::room_go_on,
             room::commands::room_wake,
+            shelf::shelf_step,
             telegram::commands::telegram_about,
             telegram::commands::telegram_set_up,
             telegram::commands::telegram_show_whole,

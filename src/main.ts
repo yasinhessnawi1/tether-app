@@ -28,6 +28,7 @@ import { claudeCodeUrl } from "./remote/pure";
 import { sessionKey } from "./sessions/pure";
 import { mountFileTree } from "./files/index";
 import { mountPrs } from "./prs/index";
+import { mountShelf } from "./shelf/index";
 import { mountClaudeTabs, mountShellTabs } from "./terminal/index";
 import { mountApps } from "./apps/index";
 import type { KeptTab } from "./terminal/tabs";
@@ -736,7 +737,8 @@ function start(): void {
   sessions = guard("sessions", layout.sessionsEl, () => mountSessionsPanel(layout.sessionsEl, ctx));
   fileTree = guard("files", layout.filesEl, () => mountFileTree(layout.filesEl, ctx));
   prs = guard("pull requests", layout.prsEl, () => mountPrs(layout.prsEl, ctx, layout.setPrCount));
-  layout.onPrs((on) => prs?.show(on));
+  layout.onLower((what) => prs?.show(what === "prs"));
+  guard("questions", layout.shelfEl, () => mountShelf(layout.shelfEl, ctx, layout.setShelfCount));
   claudeTabs = guard("claude", layout.claudeEl, () =>
     mountClaudeTabs(layout.claudeEl, ctx, {
       onActivate: onClaudeActivate,

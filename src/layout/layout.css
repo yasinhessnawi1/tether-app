@@ -240,9 +240,11 @@ body.lay-dragging embed {
 .rc-bar-link { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; -webkit-user-select: text; }
 .lay-mount.lay-under-bar { top: 28px; }
 
-.lay-tabs { gap: 14px; }
-.lay-tab { display: flex; align-items: center; gap: 6px; height: 100%; padding: 0; background: transparent; color: var(--fg-faint); border: 0; font: inherit; letter-spacing: inherit; text-transform: inherit; cursor: pointer; }
+.lay-tabs { gap: 12px; letter-spacing: 0; overflow-x: auto; scrollbar-width: none; }
+.lay-tabs::-webkit-scrollbar { display: none; }
+.lay-tab { display: flex; align-items: center; gap: 6px; height: 100%; padding: 0; background: transparent; color: var(--fg-faint); border: 0; font: inherit; letter-spacing: inherit; text-transform: inherit; white-space: nowrap; flex: none; cursor: pointer; }
 .lay-tab:hover { color: var(--fg); }
 .lay-tab.is-on { color: var(--fg-muted); box-shadow: inset 0 -2px 0 var(--accent); }
 .lay-tab-n { min-width: 16px; padding: 0 5px; line-height: 15px; border-radius: 8px; background: var(--bg-active); color: var(--fg-muted); font-size: 10px; letter-spacing: 0; text-align: center; }
+.lay-tab-n.lay-tab-due { background: var(--accent); color: var(--accent-fg); }
 .lay-tab-n:empty { display: none; }

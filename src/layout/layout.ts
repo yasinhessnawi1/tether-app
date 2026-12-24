@@ -5,6 +5,8 @@ import { IS_MAC } from "../platform";
 
 const STORE_KEY = "tether.layout";
 
+export type Lower = "files" | "prs" | "shelf";
+
 interface LayoutState {
   sidebarW: number;
   sidebarVisible: boolean;
@@ -13,7 +15,7 @@ interface LayoutState {
   shellH: number;
   shellVisible: boolean;
   /** What the lower part of the sidebar shows. */
-  lower: "files" | "prs";
+  lower: Lower;
 }
 
 const DEFAULTS: LayoutState = {
@@ -42,7 +44,7 @@ function loadState(): LayoutState {
       claudeFrac: num(p.claudeFrac, DEFAULTS.claudeFrac, 0.1, 0.9),
       shellH: num(p.shellH, DEFAULTS.shellH, 80, 2000),
       shellVisible: typeof p.shellVisible === "boolean" ? p.shellVisible : false,
-      lower: p.lower === "prs" ? "prs" : "files",
+      lower: p.lower === "prs" || p.lower === "shelf" ? p.lower : "files",
     };
   } catch {
     return { ...DEFAULTS };
@@ -92,9 +94,13 @@ export interface Layout {
   sessionsEl: HTMLElement;
   filesEl: HTMLElement;
   prsEl: HTMLElement;
-  /** Now, and whenever the pull requests come to the front or go. */
-  onPrs(cb: (shown: boolean) => void): void;
+  shelfEl: HTMLElement;
+  /** Now, and whenever another part comes to the front. */
+  onLower(cb: (shown: Lower) => void): void;
+  showLower(what: Lower): void;
+  lower(): Lower;
   setPrCount(n: number | null): void;
+  setShelfCount(n: number): void;
   /** The foot of the sidebar. */
   appsEl: HTMLElement;
   editorEl: HTMLElement;
@@ -130,6 +136,7 @@ export function buildLayout(app: HTMLElement): Layout {
   const sessionsEl = mount();
   const filesEl = mount();
   const prsEl = mount();
+  const shelfEl = mount();
   const editorEl = mount();
   const claudeEl = mount();
   const shellEl = mount();
@@ -159,11 +166,13 @@ export function buildLayout(app: HTMLElement): Layout {
   const prCount = h("span", { class: "lay-tab-n" });
   const tabFiles = h("button", { class: "lay-tab", type: "button", role: "tab" }, "Files");
   const tabPrs = h("button", { class: "lay-tab", type: "button", role: "tab" }, "Pull requests", prCount);
+  const shelfCount = h("span", { class: "lay-tab-n lay-tab-due" });
+  const tabShelf = h("button", { class: "lay-tab", type: "button", role: "tab", title: "What your sessions want to know and can work without for a while" }, "Questions", shelfCount);
   const secFiles = h(
     "div",
     { class: "lay-section lay-section-files" },
-    h("div", { class: "lay-section-head lay-tabs", role: "tablist" }, tabFiles, tabPrs),
-    h("div", { class: "lay-section-body" }, filesEl, prsEl),
+    h("div", { class: "lay-section-head lay-tabs", role: "tablist" }, tabFiles, tabPrs, tabShelf),
+    h("div", { class: "lay-section-body" }, filesEl, prsEl, shelfEl),
   );
   const splitSide = h("div", { class: "lay-split lay-split-h" });
   const appsEl = h("div", { class: "lay-apps" });
@@ -193,10 +202,9 @@ export function buildLayout(app: HTMLElement): Layout {
     editorPane.classList.toggle("lay-hidden", !editorShown);
     splitEditor.classList.toggle("lay-hidden", !editorShown);
     claudePane.style.flex = editorShown ? "0 0 " + (st.claudeFrac * 100).toFixed(2) + "%" : "1 1 auto";
-    const prs = st.lower === "prs";
-    filesEl.classList.toggle("lay-hidden", prs);
-    prsEl.classList.toggle("lay-hidden", !prs);
-    for (const [tab, on] of [[tabFiles, !prs], [tabPrs, prs]] as const) {
+    for (const [what, tab, el] of [["files", tabFiles, filesEl], ["prs", tabPrs, prsEl], ["shelf", tabShelf, shelfEl]] as const) {
+      const on = st.lower === what;
+      el.classList.toggle("lay-hidden", !on);
       tab.classList.toggle("is-on", on);
       tab.setAttribute("aria-selected", String(on));
     }
@@ -256,16 +264,17 @@ export function buildLayout(app: HTMLElement): Layout {
     apply();
     save();
   };
-  let prsCb: (shown: boolean) => void = () => {};
-  const showLower = (what: LayoutState["lower"]) => {
+  const lowerCbs: ((shown: Lower) => void)[] = [];
+  const showLower = (what: Lower) => {
     if (st.lower === what) return;
     st.lower = what;
     apply();
     save();
-    prsCb(what === "prs");
+    for (const cb of lowerCbs) cb(what);
   };
   tabFiles.addEventListener("click", () => showLower("files"));
   tabPrs.addEventListener("click", () => showLower("prs"));
+  tabShelf.addEventListener("click", () => showLower("shelf"));
   btnSidebar.addEventListener("click", toggleSidebar);
   btnShell.addEventListener("click", () => toggleShellCb());
   btnTheme.addEventListener("click", () => toggleThemeCb());
@@ -274,12 +283,21 @@ export function buildLayout(app: HTMLElement): Layout {
     sessionsEl,
     filesEl,
     prsEl,
-    onPrs(cb) {
-      prsCb = cb;
-      cb(st.lower === "prs");
+    shelfEl,
+    onLower(cb) {
+      lowerCbs.push(cb);
+      cb(st.lower);
     },
+    showLower(what) {
+      if (!st.sidebarVisible) toggleSidebar();
+      showLower(what);
+    },
+    lower: () => st.lower,
     setPrCount(n) {
       prCount.textContent = n ? String(n) : "";
+    },
+    setShelfCount(n) {
+      shelfCount.textContent = n ? String(n) : "";
     },
     appsEl,
     editorEl,
