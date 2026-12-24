@@ -223,6 +223,7 @@ jobs:
             [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, int e);
             public struct Point { public int X, Y; }
             public struct Rect { public int Left, Top, Right, Bottom; }
+            [DllImport("user32.dll")] public static extern bool MoveWindow(System.IntPtr w, int x, int y, int wide, int high, bool draw);
             [DllImport("user32.dll")] public static extern bool GetClientRect(System.IntPtr w, out Rect r);
             [DllImport("user32.dll")] public static extern bool ClientToScreen(System.IntPtr w, ref Point p);
             public static void Click(int x, int y) { SetCursorPos(x, y); mouse_event(2, 0, 0, 0, 0); mouse_event(4, 0, 0, 0, 0); }
@@ -235,22 +236,23 @@ jobs:
           }
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          # All of it above the taskbar: a click has to reach its lower edge.
+          $p.Refresh()
+          $a = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+          [Mouse]::MoveWindow($p.MainWindowHandle, 0, 0, $a.Width, $a.Height, $true) | Out-Null
+          Start-Sleep 2
           Shot window
-          [Mouse]::Click(107, 195); Start-Sleep 3
-          Shot recent
-          [Mouse]::Click(120, 235); Start-Sleep 20
-          Shot session
           [System.Windows.Forms.SendKeys]::SendWait("^``"); Start-Sleep 8
           [System.Windows.Forms.SendKeys]::SendWait("dir; echo typed-ok{ENTER}"); Start-Sleep 5
           Shot terminal
           # What runs in a terminal uses the window. A picture of it needs the person's yes.
           Set-Content "$HOME\ui.ps1" @'
           $env:Path += ";$env:LOCALAPPDATA\Tether\bin"
-          tether app look | Set-Content "$HOME\look.txt"
+          '[{"do":"show","what":"recent"},{"do":"look"},{"do":"open","session":"Tidy the notes"},{"do":"wait","ms":12000},{"do":"look","part":"tabs"}]' | tether app | Set-Content "$HOME\look.txt"
           '[{"do":"show","what":"questions"},{"do":"look","part":"side"}]' | tether app | Set-Content "$HOME\steps.txt"
           '[{"do":"picture"}]' | tether app | Set-Content "$HOME\picture.txt"
           '@
-          [System.Windows.Forms.SendKeys]::SendWait("powershell -ExecutionPolicy Bypass -File $HOME\ui.ps1{ENTER}"); Start-Sleep 15
+          [System.Windows.Forms.SendKeys]::SendWait("powershell -ExecutionPolicy Bypass -File $HOME\ui.ps1{ENTER}"); Start-Sleep 35
           Shot asks
           $p.Refresh()
           $at = New-Object Mouse+Point
@@ -261,7 +263,7 @@ jobs:
           [Mouse]::Click($at.X + 38, $at.Y - 30); Start-Sleep 8
           Shot asked
           foreach ($f in "look", "steps", "picture") { "--- $f"; Get-Content "$HOME\$f.txt" -ErrorAction SilentlyContinue }
-          if ((Get-Content "$HOME\look.txt" -Raw) -notmatch "Tidy the notes") { throw "the window was not read" }
+          if ((Get-Content "$HOME\look.txt" -Raw) -notmatch '(?s)session "Tidy the notes.*# tabs.*tab "') { throw "the session was not found and opened" }
           if ((Get-Content "$HOME\steps.txt" -Raw) -notmatch 'tab "Questions" \(in front\)') { throw "the tab was not shown" }
           $jpg = Get-Content "$HOME\picture.txt" | Select-Object -Last 1
           if (-not (Test-Path $jpg)) { throw "no picture" }
