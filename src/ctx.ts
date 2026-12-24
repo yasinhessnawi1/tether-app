@@ -56,6 +56,9 @@ export interface AppEvents {
   "page-go": string;
   workspace: Workspace;            // the file tree root changed
   /** Ask the sessions panel to refresh; `accounts` also asks claude for the login states again (costly). */
+  /** The person wants to name the session of this Claude tab. */
+  "rename-tab": string;
+  "rename-session": SessionInfo;
   "sessions-changed": { accounts: boolean } | null;
   /** What each running session on this Mac uses, by process id, in bytes. */
   memory: Record<string, number>;
@@ -71,6 +74,13 @@ export interface AppEvents {
 export interface AppCtx {
   /** Open/focus a Claude terminal tab for this session and point the file tree at its cwd. */
   openSession(s: SessionInfo): void;
+  /**
+   * Ends a session that runs under Tether, here or on a paired machine; asks first unless `agreed`.
+   * About one that runs outside Tether it always asks. True once it runs no more.
+   */
+  endSession(s: SessionInfo, agreed?: boolean): Promise<boolean>;
+  /** The tabs of running sessions show the names the person gave them. */
+  nameTabs(all: SessionInfo[]): void;
   /** Claude's own `/cd`, typed into the session's tab; the person presses Enter. */
   moveSession(s: SessionInfo, dir: string): Promise<void>;
   /** Types a task into the prompt of a session, opened first if need be; the person presses Enter. False when it could not be. */

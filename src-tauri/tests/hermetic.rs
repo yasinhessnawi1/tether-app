@@ -779,6 +779,20 @@ fn local_sessions(fx: &Fx) {
     assert_eq!(again.len(), rows.len());
     assert_eq!(claude_log(&fx.home).len(), before);
     assert!(sessions::scan_notes("local").is_empty(), "{:?}", sessions::scan_notes("local"));
+
+    // Ended at the person's word: this process for this session, and no other.
+    let mut other = Command::new("sleep").arg("60").spawn().unwrap();
+    let pid = other.id();
+    let file = format!("{}/sessions/{pid}.json", fx.main);
+    write(&file, format!("{{\"pid\":{pid},\"sessionId\":\"{ID_FAR}\",\"cwd\":\"{}\",\"kind\":\"interactive\"}}", fx.alpha));
+    assert!(sessions::end_impl("local", ID_BG, fx.sleeper.id()).unwrap_err().contains("background"));
+    sessions::end_impl("local", ID_PLAIN, pid).unwrap(); // that process runs another session
+    sessions::end_impl("local", ID_FAR, fx.sleeper.id()).unwrap();
+    assert!(other.try_wait().unwrap().is_none() && pid_alive(fx.sleeper.id() as i32));
+    let waits = std::thread::spawn(move || other.wait().unwrap());
+    sessions::end_impl("local", ID_FAR, pid).unwrap();
+    assert!(!waits.join().unwrap().success());
+    fs::remove_file(file).unwrap();
 }
 
 fn local_pty(fx: &Fx) {

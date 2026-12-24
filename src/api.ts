@@ -46,6 +46,8 @@ export interface SessionInfo {
   sessionId: string;
   cwd: string;
   title: string;
+  /** Claude's own title, when `title` is a name the person gave in Tether. */
+  ownTitle?: string;
   lastPrompt: string | null;
   gitBranch: string | null;
   updatedAt: number;            // ms since epoch
@@ -193,6 +195,8 @@ export const api = {
   removeProfile: (machine: MachineId, configDir: string) => invoke<void>("remove_profile", { machine, configDir }),
   listSessions: (machine: MachineId) => invoke<SessionInfo[]>("list_sessions", { machine }),
   /** What the last scan of this machine left out, e.g. "personal: 327 older sessions not listed". */
+  /** Ends the process that runs a session, also one Tether did not start. Only on the person's own yes. */
+  sessionEnd: (machine: MachineId, id: string, pid: number) => invoke<void>("session_end", { machine, id, pid }),
   sessionScanNotes: (machine: MachineId) => invoke<string[]>("session_scan_notes", { machine }),
   /** `note` comes back from ptyList, for the page that shows this terminal next. */
   ptyOpen: (spec: PtySpec, note: string, onEvent: (e: PtyEvent) => void): Promise<string> => {

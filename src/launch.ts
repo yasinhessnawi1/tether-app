@@ -32,6 +32,7 @@ export function openPlan(s: { sessionId: string; live: (LiveLike & { bridgeSessi
 export function elsewhereText(p: { pid: number; bridgeSessionId: string | null; background: boolean }, machine: string): string {
   const where = (p.background ? "in the background" : "in another terminal") + (machine === "local" ? "" : " on " + machineName(machine));
   const lines = ["This session is running " + where + " (pid " + p.pid + "). Tether will not start a second copy of it."];
+  if (!p.background) lines.push("", "End it there and continue here: what it does right now stops, the conversation is kept, and Tether opens it here.");
   if (p.bridgeSessionId) {
     lines.push("", "Open on claude.ai: use the same session there, as the web, desktop app and phone do.");
   } else {
@@ -42,7 +43,7 @@ export function elsewhereText(p: { pid: number; bridgeSessionId: string | null; 
   }
   lines.push(
     "",
-    "Move it here: " +
+    "I end it myself: " +
       (p.background ? "end the background session where you manage it" : "type /exit in the other terminal") +
       "; Tether then resumes the same session here, with Remote Control on. It gets a new claude.ai link, because the old one is archived when the session ends.",
   );

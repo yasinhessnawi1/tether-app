@@ -53,6 +53,7 @@ const COMMANDS: &[&str] = &[
     "fs_download",
     "export_pdf",
     "session_switch_account",
+    "session_end",
     "session_move",
     "session_before",
     "bridge_map",

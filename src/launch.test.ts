@@ -31,6 +31,8 @@ describe("elsewhereText", () => {
   it("offers claude.ai only with a Remote Control id, and always explains moving it", () => {
     const on = elsewhereText({ pid: 7, bridgeSessionId: "session_01X", background: false }, "local");
     expect(on).toContain("Open on claude.ai");
+    expect(on).toContain("End it there and continue here");
+    expect(elsewhereText({ pid: 7, bridgeSessionId: null, background: true }, "local")).not.toContain("End it there");
     expect(on).toContain("/exit");
     expect(on).toContain("new claude.ai link");
     const off = elsewhereText({ pid: 7, bridgeSessionId: null, background: false }, "vm");

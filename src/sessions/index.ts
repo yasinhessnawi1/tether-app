@@ -3,7 +3,7 @@ import { api } from "../api";
 import type { Machine, Profile, SessionInfo } from "../api";
 import type { AppCtx } from "../ctx";
 import { h, relTime, basename, shortPath } from "../dom";
-import { openMenu, errText } from "./modal";
+import { openMenu, openModal, errText } from "./modal";
 import type { MenuItem } from "./modal";
 import { ideaButton } from "../idea";
 import { size, worthShowing } from "../memory/pure";
@@ -27,6 +27,9 @@ import {
   parseAccountLimits,
   parseArchiveDays,
   parseMarks,
+  parseNames,
+  cleanName,
+  withName,
   resumeCommand,
   sessionKey,
   sessionsSignature,
@@ -59,6 +62,7 @@ interface MachineState {
 
 const LS_VIEW = "tether.ses.view";
 const LS_OPEN = "tether.ses.open";
+const LS_NAMES = "tether.ses.names";
 const LS_MARKS = "tether.ses.archive";
 const LS_ARCHIVE_DAYS = "tether.ses.archiveDays";
 const LS_LIMITS = "tether.ses.limits";
@@ -82,6 +86,7 @@ const FRESH_MS = 3 * 24 * 3600 * 1000;
 const ICON_PLUS = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>';
 const ICON_REFRESH = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8a5 5 0 1 1-1.5-3.55"/><path d="M13 2.5v3h-3"/></svg>';
 const ICON_ARCHIVE = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="3" rx="0.6"/><path d="M3 6v7h10V6M6.5 8.7h3"/></svg>';
+const ICON_END = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
 const ICON_UNARCHIVE = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9v4h10V9M8 10V3M5.3 5.5 8 2.8l2.7 2.7"/></svg>';
 const ICON_PEOPLE = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5.5" r="2.3"/><path d="M1.8 13c.3-2.4 2-3.8 4.2-3.8s3.9 1.4 4.2 3.8"/><path d="M10.6 3.4a2.2 2.2 0 0 1 0 4.2M12.2 9.6c1.2.5 1.9 1.7 2.1 3.4"/></svg>';
 
@@ -141,6 +146,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
   }
   const showAll = new Set<string>();
   const marks = parseMarks(lsGet(LS_MARKS));
+  const names = parseNames(lsGet(LS_NAMES));
   let archiveDays = parseArchiveDays(lsGet(LS_ARCHIVE_DAYS));
   let limits = parseAccountLimits(lsGet(LS_LIMITS));
   let limitEnds = Infinity; // when the first limit the list shows is over
@@ -232,6 +238,32 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     lsSet(LS_MARKS, JSON.stringify(marks));
     scheduleRender();
   };
+  function rename(s: SessionInfo): void {
+    const input = h("input", { class: "ses-input", type: "text", maxlength: "80", spellcheck: "false", "aria-label": "Name" });
+    input.value = titleOf(s);
+    input.placeholder = s.ownTitle ?? s.title;
+    const m = openModal({ title: "Rename session", width: 420, agent: "ask" });
+    const cancel = h("button", { class: "ses-btn", type: "button" }, "Cancel");
+    cancel.addEventListener("click", () => m.close());
+    const form = h("form", { class: "idea-form" }, input, h("div", { class: "ses-hint" }, "The name is Tether's own. Empty brings Claude's name back."), h("div", { class: "ses-modal-footer" }, cancel, h("button", { class: "ses-btn ses-primary", type: "submit" }, "Rename")));
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const name = cleanName(input.value);
+      delete names[s.sessionId]; // so the newest names are last
+      if (name && name !== (s.ownTitle ?? s.title)) names[s.sessionId] = name;
+      const ids = Object.keys(names);
+      for (const id of ids.slice(0, Math.max(0, ids.length - MAX_MARKS))) delete names[id];
+      lsSet(LS_NAMES, JSON.stringify(names));
+      for (const ms of state.values()) if (ms.sessions) ms.sessions = ms.sessions.map((x) => (x.sessionId === s.sessionId ? withName(x, names[x.sessionId]) : x));
+      ctx.nameTabs(allSessions().filter((x) => x.sessionId === s.sessionId));
+      m.close();
+      scheduleRender();
+    });
+    m.body.appendChild(form);
+    m.footer.remove();
+    input.focus();
+    input.select();
+  }
   const profileOf = (machine: string, configDir: string): Profile | null =>
     state.get(machine)?.profiles?.find((p) => p.configDir === configDir) ?? null;
   const accountName = (machine: string, configDir: string): string => profileOf(machine, configDir)?.name ?? basename(configDir);
@@ -253,7 +285,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
   const matches = (s: SessionInfo, q: string): boolean => {
     if (!q) return true;
     const p = profileOf(s.machine, s.configDir);
-    const hay = [s.title, s.cwd, s.lastPrompt, s.profileName, p?.name, p?.email, p?.org, s.gitBranch, s.sessionId, s.machine]
+    const hay = [s.title, s.ownTitle, s.cwd, s.lastPrompt, s.profileName, p?.name, p?.email, p?.org, s.gitBranch, s.sessionId, s.machine]
       .filter(Boolean)
       .join("\n")
       .toLowerCase();
@@ -373,13 +405,12 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       return why;
     };
     try {
-      if (s.live && sessionKey(s) !== activeKey) {
-        return no(`This session is still running (pid ${s.live.pid}). Exit it there, or select its tab here, then choose "Continue with ${target.name}" again.`);
-      }
+      const runs = !!s.live && sessionKey(s) !== activeKey;
       const ok = agreed || (await ctx.confirm(
         `Continue this session with ${target.name}?\n\n` +
           `The whole conversation becomes part of that account's history. Remote control has to be started again, ` +
-          `and per-session permissions and rewind of earlier edits do not carry over.`,
+          `and per-session permissions and rewind of earlier edits do not carry over.` +
+          (runs ? " It is running now, and ends first." : ""),
         { title: "Continue with " + target.name, okLabel: "Continue", cancelLabel: "Cancel" },
       ));
       if (!ok) return "The person said no.";
@@ -398,6 +429,10 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
         const why = no(`${t.name} is not logged in. Log in in the tab that opens, then choose "Continue with ${t.name}" again.`, "info");
         await startLogin(ctx, s.machine, t.name, t.envConfigDir);
         return why;
+      }
+      if (runs) {
+        if (!(await ctx.endSession(s, true))) return "It is still running.";
+        s = { ...s, live: null };
       }
       // a no-op when the account's folder already resolves to the same file
       const path = await api.switchAccount(s.machine, s.transcriptPath, t.configDir);
@@ -457,9 +492,17 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     if (dir && dir !== s.cwd) await ctx.moveSession(s, dir);
   }
 
+  /** To another machine. One that runs has to end first, so that nothing is written while it travels. */
+  async function moveAway(s: SessionInfo, to: Machine): Promise<void> {
+    if (s.live && !(await ctx.endSession(s))) return;
+    await openMove(ctx, { ...s, live: null }, to, () => mark([s], "archive"));
+  }
+
   function sessionMenu(s: SessionInfo, x: number, y: number): void {
     const items: MenuItem[] = [
       { label: "Open", action: () => ctx.openSession(s) },
+      { label: "Rename...", action: () => rename(s) },
+      ...(s.live ? [{ label: "End session...", action: () => void ctx.endSession(s) }] : []),
       archivedWhy(s)
         ? { label: "Move out of the archive", action: () => mark([s], "keep") }
         : { label: s.live ? "Archive (it is running)" : "Archive", action: () => mark([s], "archive"), disabled: !!s.live },
@@ -469,9 +512,9 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       ...machines
         .filter((m) => m.id !== s.machine && m.kind !== "ssh" && machines.find((x) => x.id === s.machine)?.kind !== "ssh")
         .map((m) => ({
-          label: "Move to " + (m.label || m.id) + "..." + (s.live ? " (close it first)" : ""),
-          action: () => void openMove(ctx, s, m, () => mark([s], "archive")).catch((e: unknown) => ctx.toast("Could not start: " + errText(e), "error")),
-          disabled: !!s.live || !s.transcriptPath || !s.cwd,
+          label: "Move to " + (m.label || m.id) + "..." + (s.live ? " (ends it here first)" : ""),
+          action: () => void moveAway(s, m).catch((e: unknown) => ctx.toast("Could not start: " + errText(e), "error")),
+          disabled: !s.transcriptPath || !s.cwd,
         })),
       {
         label: "Files from before the move",
@@ -558,6 +601,16 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       b.addEventListener("click", (e) => {
         e.stopPropagation(); // the row opens the session
         mark([s], archived ? "keep" : "archive");
+      });
+      row.appendChild(b);
+    }
+    if (s.live) {
+      const b = iconBtn(ICON_END, "End session", "end-row");
+      b.classList.add("ses-row-act", "ses-row-end");
+      b.dataset.agent = "each";
+      b.addEventListener("click", (e) => {
+        e.stopPropagation(); // the row opens the session
+        void ctx.endSession(s);
       });
       row.appendChild(b);
     }
@@ -1053,7 +1106,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       let notes: string[] = [];
       try {
         const r = await api.listSessions(m.id);
-        sessions = Array.isArray(r) ? r : [];
+        sessions = (Array.isArray(r) ? r : []).map((s) => withName(s, names[s.sessionId]));
         try {
           const n = await api.sessionScanNotes(m.id);
           if (Array.isArray(n)) notes = n.filter((x) => typeof x === "string" && x !== "");
@@ -1069,6 +1122,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       ms.nextAt = ms.lastAt + pollDelay(m.kind, ms.failures);
       if (sessions) {
         ms.sessions = sessions; // after an error the last good list stays
+        ctx.nameTabs(sessions);
         const next = noteLimits(limits, sessions, Date.now());
         const raw = JSON.stringify(next);
         if (raw !== JSON.stringify(limits)) {
@@ -1244,6 +1298,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       memory = m;
       if (changed) scheduleRender();
     });
+    ctx.on("rename-session", (s) => rename(s));
     ctx.on("active-session", (s) => {
       const key = s ? sessionKey(s) : null;
       let reopened = false;

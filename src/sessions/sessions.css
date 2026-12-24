@@ -72,7 +72,7 @@
 .ses-modal-head { flex: none; display: flex; align-items: center; height: 36px; padding: 0 6px 0 14px; border-bottom: 1px solid var(--border); }
 .ses-modal-title { flex: 1; font-weight: 600; }
 .ses-modal-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px; }
-.ses-modal-footer { flex: none; display: flex; justify-content: flex-end; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border); }
+.ses-modal-footer { flex: none; display: flex; justify-content: flex-end; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border); flex-wrap: wrap; }
 .ses-modal-footer:empty { display: none; }
 
 .ses-field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
@@ -124,4 +124,5 @@
 .ses-row-act { display: none; margin-right: -4px; }
 .ses-row:hover .ses-row-act, .ses-row-act:focus-visible { display: inline-flex; }
 .ses-row:hover .ses-time:has(~ .ses-row-act) { display: none; }
+.ses-row-end:hover { color: var(--danger, #e5534b); }
 .ses-row.ses-archived .ses-title { color: var(--fg-muted); }

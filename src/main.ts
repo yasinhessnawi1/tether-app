@@ -491,8 +491,9 @@ function start(): void {
       if (host) return ctx.showTerminal(s.machine, host);
       const bridge = plan.bridgeSessionId;
       const choices = [
-        ...(bridge ? [{ id: "web", label: "Open on claude.ai", primary: true }] : []),
-        { id: "move", label: "Move it here", primary: !bridge },
+        ...(plan.background ? [] : [{ id: "end", label: "End it there and continue here", primary: true }]),
+        ...(bridge ? [{ id: "web", label: "Open on claude.ai", primary: plan.background }] : []),
+        { id: "move", label: "I end it myself", primary: plan.background && !bridge },
       ];
       const pick = await ctx.choose(elsewhereText(plan, s.machine), { title: "Session running elsewhere", choices });
       if (!pick || seq !== openSeq) return;
@@ -500,7 +501,8 @@ function start(): void {
         ctx.emit("remote-open", { session: s, bridgeSessionId: bridge });
         return;
       }
-      const freed = await waitForExit(s, plan.pid, seq);
+      if (pick === "end") await api.sessionEnd(s.machine, s.sessionId, plan.pid);
+      const freed = pick === "end" || (await waitForExit(s, plan.pid, seq));
       if (!freed || seq !== openSeq) return;
       s = { ...s, live: null };
       plan = openPlan(s);
@@ -598,7 +600,48 @@ function start(): void {
     return editorLoading;
   };
 
+  const endSession = async (s: SessionInfo, agreed = false): Promise<boolean> => {
+    if (!s.live) return true;
+    const pid = s.live.pid;
+    const ours = tabRunning(s);
+    // here a tab counts only when its own process is the one the list means
+    const tab = ours !== null && (s.machine !== "local" || claudeTabs?.tabForPid(pid) === ours) ? ours : null;
+    const host = tab === null ? terminalOf(await api.ptyRunning(s.machine).catch(() => []), { sessionId: s.sessionId, pid }) : null;
+    const outside = tab === null && !host;
+    if (outside && isBackground(s.live)) {
+      ctx.toast(`"${s.title}" is a background session. End it where you manage it.`, "error");
+      return false;
+    }
+    if (!agreed || outside) {
+      const works = s.live.status === "busy" ? "It is working right now, and that stops. " : "";
+      if (!(await ctx.confirm(`End "${s.title}"?\n\n${outside ? `Another program than Tether started it (pid ${pid}${s.machine === "local" ? "" : " on " + machineName(s.machine)}). ` : ""}${works}The conversation is kept and can be opened again.`, { title: "End session", okLabel: "End", cancelLabel: "Cancel", kind: "warning" }))) return false;
+    }
+    try {
+      if (tab !== null) claudeTabs?.closeKey(tab);
+      else if (host) await api.ptyKillOn(s.machine, host.id);
+      else await api.sessionEnd(s.machine, s.sessionId, pid);
+      for (let i = 0; i < 15; i++) {
+        await new Promise((r) => window.setTimeout(r, 600));
+        const now = await api.listSessions(s.machine);
+        if (!now.some((r) => r.sessionId === s.sessionId && r.live)) return true;
+      }
+      ctx.toast(`"${s.title}" is still ending. Try again in a moment.`, "error");
+    } catch (e) {
+      ctx.toast("Could not end the session: " + errLine(e), "error");
+    } finally {
+      ctx.emit("sessions-changed", null);
+    }
+    return false;
+  };
+
   const ctx: AppCtx = {
+    endSession,
+    nameTabs(all) {
+      for (const s of all) {
+        const key = s.live ? tabRunning(s) : null;
+        if (key !== null) claudeTabs?.setName(key, s.ownTitle === undefined ? undefined : s.title);
+      }
+    },
     moveSession,
     handTask,
     openSession(s: SessionInfo) {
@@ -854,6 +897,11 @@ function start(): void {
     if (rcSession && bridge) ctx.emit("remote-open", { session: rcSession, bridgeSessionId: bridge });
   });
   ctx.on("active-session", (s) => showRcBar(s));
+  ctx.on("rename-tab", (key) => {
+    const s = tabRecs.get(key)?.session;
+    if (s) ctx.emit("rename-session", s);
+    else ctx.toast("This session is not in the list yet. Write to it first, then name it.");
+  });
 
   const toggleTheme = () => {
     theme = theme === "dark" ? "light" : "dark";

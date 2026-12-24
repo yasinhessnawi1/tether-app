@@ -171,6 +171,26 @@ export function parseMarks(raw: string | null): Record<string, ArchiveMark> {
   return out;
 }
 
+/** Names the person gave, by session id: so they follow a session to another account or machine. */
+export function parseNames(raw: string | null): Record<string, string> {
+  try {
+    const v: unknown = JSON.parse(raw ?? "{}");
+    if (v && typeof v === "object" && !Array.isArray(v)) return Object.fromEntries(Object.entries(v).filter((e): e is [string, string] => typeof e[1] === "string" && e[1] !== ""));
+  } catch {
+    /* start empty */
+  }
+  return {};
+}
+
+export const cleanName = (s: string): string => s.replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+
+/** The session under the person's name for it, or under Claude's own again. */
+export function withName(s: SessionInfo, name: string | undefined): SessionInfo {
+  const own = s.ownTitle ?? s.title;
+  const { ownTitle: _, ...rest } = s;
+  return name ? { ...rest, title: name, ownTitle: own } : { ...rest, title: own };
+}
+
 export function parseArchiveDays(raw: string | null): number {
   const n = raw === null ? NaN : Number(raw);
   return (ARCHIVE_DAYS as readonly number[]).includes(n) ? n : ARCHIVE_DAYS_DEFAULT;

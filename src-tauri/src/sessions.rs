@@ -15,7 +15,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const HEAD_BYTES: u64 = 96 * 1024;
 const TAIL_BYTES: u64 = 256 * 1024;
@@ -1695,6 +1695,37 @@ pub async fn list_sessions(machine: String) -> Result<Vec<SessionInfo>, String> 
     tokio::task::spawn_blocking(move || list_sessions_impl(&machine))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// Ends the process that runs a session, whoever started it, because the person said so. Only while
+/// the registry still names this very process for this very session.
+pub fn end_impl(machine: &str, id: &str, pid: u32) -> Result<(), String> {
+    if let Some(r) = peer::ask_within(machine, "session_end", json!({ "id": id, "pid": pid }), Duration::from_secs(20)) {
+        return r;
+    }
+    if !ssh::is_local(machine) {
+        return Err("Tether can end it only on this computer and on paired machines.".into());
+    }
+    let runs = || local_live(&profiles::profile_dirs(machine).unwrap_or_default()).into_iter().find(|l| l.info.pid == pid && l.session_id == id);
+    let Some(it) = runs() else { return Ok(()) };
+    if matches!(it.info.kind.as_str(), "bg" | "background") {
+        return Err("It is a background session: end it where you manage it, or with `claude stop`.".into());
+    }
+    if !os::end(pid) {
+        return Err(format!("Process {pid} could not be ended."));
+    }
+    for _ in 0..100 {
+        std::thread::sleep(Duration::from_millis(100));
+        if runs().is_none() {
+            return Ok(());
+        }
+    }
+    Err("It was asked to end and still runs. End it in its own terminal.".into())
+}
+
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn session_end(machine: String, id: String, pid: u32) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || end_impl(&machine, &id, pid)).await.map_err(|e| e.to_string())?
 }
 
 /// What the last scan of `machine` left out or could not read.

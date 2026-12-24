@@ -813,6 +813,7 @@ pub fn run() {
             fsops::fs_download,
             pdf::export_pdf,
             switch::session_switch_account,
+            sessions::session_end,
             moving::session_move,
             moving::session_before,
             remote::bridge_map,

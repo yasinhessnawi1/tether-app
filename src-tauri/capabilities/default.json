@@ -57,6 +57,7 @@
     "allow-fs-download",
     "allow-export-pdf",
     "allow-session-switch-account",
+    "allow-session-end",
     "allow-session-move",
     "allow-session-before",
     "allow-bridge-map",

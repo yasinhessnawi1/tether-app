@@ -117,6 +117,12 @@ mod imp {
         pid != 0 && pid <= i32::MAX as u32 && unsafe { libc::kill(pid as i32, 0) == 0 }
     }
 
+    /// Asks a process to end, as closing its terminal does. False when it could not be asked.
+    pub fn end(pid: u32) -> bool {
+        // SAFETY: a signal to one process; 0 and what would be a group are left out.
+        pid > 1 && pid <= i32::MAX as u32 && unsafe { libc::kill(pid as i32, libc::SIGTERM) == 0 }
+    }
+
     pub fn quiet(_: &mut Command) {}
 
     /// Starts a program that lives on when this one, or the session it runs in, ends.
@@ -239,6 +245,12 @@ mod imp {
         process(pid, PROCESS_QUERY_LIMITED_INFORMATION)
             // SAFETY: an open handle and a valid out-pointer.
             .is_some_and(|h| unsafe { GetExitCodeProcess(h.as_raw_handle(), &mut code) } != 0 && code == STILL_ACTIVE as u32)
+    }
+
+    /// Ends a process. Windows has no way to ask a program in a terminal of somebody else.
+    pub fn end(pid: u32) -> bool {
+        // SAFETY: an open handle with the right to end that process.
+        process(pid, PROCESS_TERMINATE).is_some_and(|h| unsafe { TerminateProcess(h.as_raw_handle(), 1) } != 0)
     }
 
     /// When the process started, in seconds since 1970.

@@ -46,6 +46,7 @@ export interface ClaudeTabs {
   has(key: string): boolean;
   /** What `extra` says about this tab has changed. */
   renote(key: string): void;
+  setName(key: string, name: string | undefined): void;
   /** Show and focus the tab with this key; false when there is none. */
   activate(key: string): boolean;
   /** Key of the tab whose claude process (on this Mac) has this pid, or null. */
@@ -212,6 +213,7 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
       },
       // claude names the terminal once a conversation has a topic, i.e. once it is listed,
       // and renames it after /clear or /resume
+      rename: (key) => ctx.emit("rename-tab", key),
       onTitle: (key) => {
         if (pidOfKey.has(key)) learnSoon();
       },
@@ -259,6 +261,7 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
     closeAll() {
       tabs?.closeAll();
     },
+    setName: (key, name) => tabs?.setName(key, name),
     renote(key) {
       tabs?.renote(key);
     },

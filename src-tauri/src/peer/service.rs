@@ -39,6 +39,7 @@ impl Service for Local {
         let p = Params(params);
         match method {
             "list_sessions" => reply(sessions::list_sessions_impl(HERE)),
+            "session_end" => reply(sessions::end_impl(HERE, &p.text("id")?, p.get("pid")?)),
             "session_scan_notes" => reply(Ok(sessions::scan_notes(HERE))),
             "list_profiles" => reply(profiles::list_profiles_with(HERE, p.get("force")?)),
             "profile_dirs" => reply(profiles::profile_dirs(HERE)),

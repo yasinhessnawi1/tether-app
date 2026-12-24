@@ -15,6 +15,8 @@ export interface TabMeta {
   key: string;
   title: string;
   subtitle?: string;
+  /** A name the person gave; it wins over the terminal's own title. */
+  name?: string;
   /** The Mac says aloud when it stops. */
   calls?: boolean;
 }
@@ -51,6 +53,8 @@ export interface TermTabsOptions {
   onTitle?(key: string): void;
   /** The tab is gone. */
   onClosed?(key: string): void;
+  /** The person wants to name the session of this tab. */
+  rename?(key: string): void;
   /** The spec to use for 'press Enter to restart'. */
   restartSpec?(key: string, spec: TermSpec): TermSpec;
 }
@@ -309,6 +313,14 @@ export class TermTabs {
     this.tabs.find((t) => t.key === key)?.view.renote();
   }
 
+  setName(key: string, name: string | undefined): void {
+    const tab = this.tabs.find((t) => t.key === key);
+    if (!tab || tab.meta.name === name) return;
+    tab.meta = { ...tab.meta, name };
+    this.showTitle(tab);
+    tab.view.renote();
+  }
+
   /** "sent", or why not: no tab ("none"), or the active tab's process has ended ("exited"). */
   sendText(text: string): "sent" | "none" | "exited" {
     const t = this.active;
@@ -424,6 +436,7 @@ export class TermTabs {
       { label: "Sort by use now", disabled: this.tabs.length < 2, action: () => this.sortByUse() },
       { label: (this.bySelf ? "✓ " : "") + "Keep sorted by use", action: () => this.sortSelf(!this.bySelf) },
       ...(this.canCall(tab) ? [{ label: (tab.meta.calls ? "✓ " : "") + "Call me when it stops", action: () => this.setCalls(tab, !tab.meta.calls) }] : []),
+      ...(this.opts.rename && !page && tab.spec?.args?.[0] !== "auth" ? [{ label: "Rename...", action: () => this.opts.rename?.(tab.key) }] : []),
       { label: "Close", action: () => void this.requestClose(tab) },
     ]);
   }
@@ -437,7 +450,7 @@ export class TermTabs {
     tab.meta = { ...tab.meta, calls: on || undefined };
     tab.tabEl.classList.toggle("term-tab-calls", on);
     tab.view.renote();
-    if (on) this.toast(`You hear it when "${tab.termTitle || tab.meta.title}" stops or asks something.`);
+    if (on) this.toast(`You hear it when "${tab.meta.name || tab.termTitle || tab.meta.title}" stops or asks something.`);
   }
 
   private sortSelf(on: boolean): void {
@@ -601,7 +614,7 @@ export class TermTabs {
           writeNote({
             pane: this.opts.pane,
             key: tab.key,
-            title: tab.termTitle || tab.meta.title,
+            title: tab.meta.name || tab.termTitle || tab.meta.title,
             subtitle: tab.meta.subtitle,
             calls: tab.meta.calls,
             spec: s,
@@ -693,7 +706,7 @@ export class TermTabs {
   private showTitle(tab: Tab): boolean {
     const st = tab.status;
     const page = tab.view instanceof PageView ? tab.view.info : null;
-    const { title, sub, badge } = page ? pageLabel(page) : programLabel(tab.termTitle || tab.meta.title, tab.meta.subtitle, st);
+    const { title, sub, badge } = page ? pageLabel(page) : programLabel(tab.meta.name || tab.termTitle || tab.meta.title, tab.meta.subtitle, st);
     const changed = tab.titleEl.textContent !== title;
     if (changed) {
       const first = !tab.titleEl.textContent || tab.tabEl.classList.contains("term-tab-new");

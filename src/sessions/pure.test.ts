@@ -1,6 +1,24 @@
 import { describe, expect, it } from "vitest";
 import type { Profile, SessionInfo } from "../api";
-import { DAY_MS, accountGroups, accountKey, accountSlug, archiveWhy, byUse, limitNow, limitText, noteLimits, parseAccountLimits, untilText, parseArchiveDays, parseMarks, resumeCommand, sessionKey, sessionsSignature, shq, splitArgs, sshPollDelay, sshPromptHint } from "./pure";
+import { DAY_MS, accountGroups, accountKey, accountSlug, archiveWhy, byUse, limitNow, limitText, noteLimits, parseAccountLimits, untilText, parseArchiveDays, parseMarks, parseNames, cleanName, withName, resumeCommand, sessionKey, sessionsSignature, shq, splitArgs, sshPollDelay, sshPromptHint } from "./pure";
+
+describe("names the person gives", () => {
+  const s = { sessionId: "a", title: "Fix the login" } as SessionInfo;
+  it("replaces the title, and Claude's own comes back", () => {
+    const once = withName(s, "Login");
+    expect(once).toMatchObject({ title: "Login", ownTitle: "Fix the login" });
+    expect(withName(once, "Sign-in")).toMatchObject({ title: "Sign-in", ownTitle: "Fix the login" });
+    expect(withName(once, undefined)).toEqual(s);
+  });
+  it("is one short line", () => {
+    expect(cleanName("  a\n\u001b[31m\u202eb  ")).toBe("a [31m b");
+    expect(cleanName("x".repeat(200))).toHaveLength(80);
+  });
+  it("survives what is broken", () => {
+    expect(parseNames('{"a":"A","b":3,"c":""}')).toEqual({ a: "A" });
+    for (const raw of [null, "", "[1]", "null", "{"]) expect(parseNames(raw)).toEqual({});
+  });
+});
 
 describe("splitArgs", () => {
   const table: [string, string[]][] = [
