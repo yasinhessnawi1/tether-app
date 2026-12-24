@@ -547,12 +547,19 @@ if (-not (Get-ChildItem -LiteralPath $d -Force)) {
 /// Only what Tether writes, and the folder when that was all: it may be one the person chose.
 fn delete_files(dir: &Path) -> Vec<String> {
     let ours = |n: &str| {
-        ["config", "identity", "peers", "far-terminals", "window", "guide"].iter().any(|b| n.strip_prefix(b).is_some_and(|r| r.starts_with('.')))
+        ["config", "identity", "peers", "far-terminals", "window", "guide", "ask", "room", "lent", "moved", "telegram"].iter().any(|b| n.strip_prefix(b).is_some_and(|r| r.starts_with('.')))
             || ["online.lock", "online.txt", "online.ask", "serve.log", "autostart.txt"].contains(&n)
             || (n.starts_with("keep-") && (n.ends_with(".sock") || n.ends_with(".json") || n.ends_with(".part")))
     };
     let mut left = Vec::new();
     let _ = std::fs::remove_dir_all(dir.join("update"));
+    // What sessions of a room asked through, what was on its way in a move, and what moves kept.
+    for d in [crate::lent::PLACE, "moving", "plain"] {
+        match std::fs::remove_dir_all(dir.join(d)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => left.push(format!("{}: {e}", dir.join(d).display())),
+            _ => {}
+        }
+    }
     if cfg!(windows) {
         let _ = std::fs::remove_dir_all(dir.join("hold"));
     }
@@ -658,8 +665,12 @@ mod tests {
     fn uninstall_deletes_only_what_tether_wrote() {
         let dir = std::env::temp_dir().join(format!("tether-uninstall-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for f in ["config.json", "identity.key", "peers.json", "peers.tmp-7", "online.lock", "keep-1.sock", "notes.txt", "configs"] {
+        for f in ["config.json", "identity.key", "peers.json", "peers.tmp-7", "online.lock", "keep-1.sock", "ask.json", "room.json", "lent.json", "moved.json", "telegram.json", "notes.txt", "configs"] {
             std::fs::write(dir.join(f), "x").unwrap();
+        }
+        for d in ["lent", "moving/x", "plain/y"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+            std::fs::write(dir.join(d).join("ask.json"), "x").unwrap();
         }
         assert!(delete_files(&dir).is_empty());
         let mut stay: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
