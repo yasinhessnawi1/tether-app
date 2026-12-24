@@ -1556,6 +1556,39 @@ fn paired_machine(fx: &Fx) {
     let v = peer::ask::<serde_json::Value>(machine, "room_step", serde_json::json!({ "do": "visit", "leader": "mac", "seats": [["pty-1", 1]], "answers": [], "waitMs": 1000 })).unwrap().unwrap();
     assert_eq!(v["gone"], serde_json::json!(["pty-1"]));
 
+    // A session there uses this window, which shows its terminal, and asks something for the shelf.
+    let mut shell = Term::open(&mgr, spec(machine, "shell", &fx.home, None, &[])).unwrap();
+    let tab = (0..50).find_map(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        mgr.far_places().unwrap_or_default().into_iter().find(|(_, m, _)| m == machine).map(|(.., t)| t)
+    }).expect("its terminal is known by the name it has there");
+    let step = |method: &str, what: serde_json::Value| peer::ask::<serde_json::Value>(machine, method, what).unwrap().unwrap();
+    let waits = std::thread::spawn({
+        let (far, tab) = (far_mgr.clone(), tab.clone());
+        move || tether_lib::drive::take(&far, Some(&tab), &serde_json::json!({ "op": "app", "steps": [{ "do": "look" }] })).unwrap()
+    });
+    let none = step("drive_step", serde_json::json!({ "do": "fetch", "tabs": ["pty-999"], "waitMs": 50 }));
+    assert!(none.is_null(), "{none}");
+    let wanted = step("drive_step", serde_json::json!({ "do": "fetch", "tabs": [tab], "waitMs": 3000 }));
+    assert_eq!(wanted["steps"][0]["do"], "look", "{wanted}");
+    let seen = format!("# top\n\u{1}jpeg:{}", "A".repeat(600_000));
+    step("drive_step", serde_json::json!({ "do": "done", "id": wanted["id"], "text": seen, "wrong": false }));
+    assert_eq!(waits.join().unwrap(), (seen, false));
+    // The shelf is for Claude's sessions: here the shell passes for one.
+    let ask = serde_json::json!({ "op": "shelf_ask", "kind": "question", "question": "Blue?", "options": [{ "label": "Yes" }, { "label": "No" }], "recommended": "Yes" });
+    assert!(tether_lib::shelf::take(&far_mgr, Some(&tab), &ask).unwrap().1);
+    far_mgr.set_note(&tab, serde_json::json!({ "v": 1, "pane": "claude", "title": "Shop", "spec": { "kind": "claude", "cwd": fx.home } }).to_string());
+    tether_lib::shelf::take(&far_mgr, Some(&tab), &serde_json::json!({ "op": "hello", "shelf": true }));
+    let (said, wrong) = tether_lib::shelf::take(&far_mgr, Some(&tab), &ask).unwrap();
+    assert!(!wrong && said.contains("Q1"), "{said}");
+    let all = step("shelf_step", serde_json::json!({ "do": "show" }));
+    assert_eq!(all["all"][0]["ask"], "Blue?", "{all}");
+    step("shelf_step", serde_json::json!({ "do": "answer", "uid": all["all"][0]["uid"], "answer": { "choice": "Yes", "comment": "Dark blue" } }));
+    let all = step("shelf_step", serde_json::json!({ "do": "show" }));
+    assert_eq!(all["all"][0]["answer"]["comment"], "Dark blue", "{all}");
+    shell.send("exit\n");
+    shell.wait_exit(10.0);
+
     // Signing in there: only what was signed in through Tether is signed out again.
     let work_env = format!("{}/", fx.work);
     let main_in = || profiles::list_profiles_with("local", true).unwrap().iter().filter(|p| p.logged_in).count();
