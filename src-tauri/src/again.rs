@@ -1,0 +1,270 @@
+//! Sessions come back. What runs in Tether is written down while it runs. When Tether, or the
+//! whole computer, went down without the person ending a session, the next Tether resumes it, and
+//! one that was in the middle of its work is told to go on.
+//!
+//! A session leaves the list when the person closes its tab, stops it at a quit, or it ends by
+//! itself. Nothing is resumed that runs somewhere already, or that has no conversation yet.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::pty::{Doing, PtyManager};
+use crate::types::PtySpec;
+use crate::{machines, remote, sessions};
+
+/// Of the window, and of the service: both can run on one machine, each with terminals of its own.
+pub const WINDOW: &str = "running.json";
+pub const SERVICE: &str = "running-service.json";
+const LOOK: Duration = Duration::from_secs(2);
+/// Between two that come back: all at once is what a small computer went down with.
+const APART: Duration = Duration::from_secs(4);
+/// So often it is brought back without having run for `STEADY` in between.
+const TRIES: u32 = 3;
+const STEADY: u64 = 10 * 60;
+
+/// What an interrupted session is told. It is Tether's own sentence and says so.
+pub const GO_ON: &str = include_str!("../../src/go-on.txt");
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Running {
+    session: String,
+    /// The tab, as the page describes it.
+    note: String,
+    works: bool,
+    #[serde(default)]
+    tries: u32,
+    /// When it was brought back last, in seconds since 1970.
+    #[serde(default)]
+    since: u64,
+}
+
+/// Tether ends, and the terminals with it: that they go now says nothing about what the person wants.
+static CLOSING: AtomicBool = AtomicBool::new(false);
+
+static FILE: OnceLock<PathBuf> = OnceLock::new();
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn read(at: &Path) -> Vec<Running> {
+    std::fs::read(at).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// Whole or not at all: this file matters most when the power goes.
+fn write(at: &Path, all: &[Running]) -> Result<(), String> {
+    crate::peer::store::write_private(at, &serde_json::to_vec(all).map_err(|e| e.to_string())?)
+}
+
+/// The person stops everything: nothing comes back.
+pub fn forget() {
+    CLOSING.store(true, Ordering::SeqCst);
+    if let Some(at) = FILE.get() {
+        let _ = std::fs::remove_file(at);
+    }
+}
+
+/// Tether goes down for another reason: what ran comes back.
+pub fn closing() {
+    CLOSING.store(true, Ordering::SeqCst);
+}
+
+/// The arguments that bring this session back: those of its tab, without what chose or started
+/// the conversation then.
+fn resume_args(args: &[String], id: &str) -> Vec<String> {
+    let mut out = vec!["--resume".to_string(), id.to_string()];
+    let mut it = args.iter().take_while(|a| *a != "--").peekable();
+    while let Some(a) = it.next() {
+        let name = a.split_once('=').map_or(a.as_str(), |(n, _)| n);
+        match name {
+            "--fork-session" | "--continue" | "-c" => {}
+            "--resume" | "-r" | "--session-id" => {
+                if name == a && it.peek().is_some_and(|v| !v.starts_with('-')) {
+                    it.next();
+                }
+            }
+            _ => out.push(a.clone()),
+        }
+    }
+    out
+}
+
+/// What to start, and the description its tab gets. None: a description this build cannot read.
+fn back(r: &Running) -> Option<(PtySpec, String)> {
+    let mut note: Value = serde_json::from_str(&r.note).ok()?;
+    let mut spec: PtySpec = {
+        let mut s = note["spec"].clone();
+        s["cols"] = 120.into();
+        s["rows"] = 36.into();
+        serde_json::from_value(s).ok()?
+    };
+    let args = resume_args(spec.args.as_deref().unwrap_or_default(), &r.session);
+    note["spec"]["args"] = serde_json::to_value(&args).ok()?;
+    let mut all = args;
+    if r.works {
+        all.extend(["--".to_string(), GO_ON.trim_end().to_string()]);
+    }
+    spec.args = Some(all);
+    Some((spec, note.to_string()))
+}
+
+/// What runs now, from what the terminals say. `before` keeps what a look alone does not tell.
+fn seen(ptys: &PtyManager, before: &HashMap<String, Running>, at: u64) -> Option<HashMap<String, Running>> {
+    // None: the terminals are on their way to the next Tether.
+    let there = ptys.list_settled()?;
+    let live = sessions::running_here();
+    let mut out = HashMap::new();
+    for t in there {
+        if crate::pty::claude_title(&t.note).is_none() || serde_json::from_str::<Value>(&t.note).ok()?["spec"]["machine"] != "local" {
+            continue;
+        }
+        let was = before.get(&t.id);
+        let doing = ptys.doing(&t.id);
+        if doing == Some(Doing::Ended) {
+            // By itself: the person left it, or the page brings it back in its own tab.
+            continue;
+        }
+        let own = HashSet::from([t.pid.unwrap_or(0)]);
+        let session = live.iter().find(|(pid, _)| Some(*pid) == t.pid).or_else(|| live.iter().find(|(pid, _)| t.pid.is_some() && remote::descends_from(*pid, &own))).map(|(_, s)| s.clone());
+        // Not in the registry for a moment, as at the very start: what is known stays.
+        let Some(session) = session.or_else(|| was.map(|w| w.session.clone())) else { continue };
+        let old = was.filter(|w| w.session == session);
+        let steady = old.is_some_and(|o| at.saturating_sub(o.since) > STEADY);
+        out.insert(
+            t.id,
+            Running {
+                works: doing.map_or(old.is_some_and(|o| o.works), |d| d == Doing::Works),
+                tries: old.filter(|_| !steady).map_or(0, |o| o.tries),
+                since: old.map_or(at, |o| o.since),
+                session,
+                note: t.note,
+            },
+        );
+    }
+    Some(out)
+}
+
+/// Writes down what runs for as long as Tether does, and first brings back what the last one lost.
+/// `came`: a terminal is there again, for the page to show.
+pub fn keep(ptys: PtyManager, name: &str, came: impl Fn(&str) + Send + 'static) {
+    let at = FILE.get_or_init(|| machines::config_dir().join(name)).clone();
+    let _ = std::thread::Builder::new().name("again".into()).spawn(move || {
+        let mut lost = read(&at);
+        // Work under way first.
+        lost.sort_by_key(|r| !r.works);
+        let mut known: HashMap<String, Running> = HashMap::new();
+        let mut written: Option<Vec<Running>> = None;
+        let mut wait = Duration::ZERO;
+        loop {
+            // Those still to come stay on the list: this Tether may go down too.
+            if wait.is_zero() && !lost.is_empty() {
+                let mut r = lost.remove(0);
+                match bring(&ptys, &mut r, &at, &lost) {
+                    Ok(Some(id)) => {
+                        came(&id);
+                        known.insert(id, r);
+                        wait = APART;
+                    }
+                    Ok(None) => {}
+                    Err(e) => eprintln!("session {} did not come back: {e}", r.session),
+                }
+                if wait.is_zero() {
+                    continue;
+                }
+            }
+            std::thread::sleep(LOOK);
+            wait = wait.saturating_sub(LOOK);
+            if CLOSING.load(Ordering::SeqCst) {
+                return;
+            }
+            let Some(all) = seen(&ptys, &known, now()) else { continue };
+            // Again: they may have been ended while it looked.
+            if CLOSING.load(Ordering::SeqCst) {
+                return;
+            }
+            known = all;
+            let mut list: Vec<Running> = known.values().cloned().chain(lost.iter().cloned()).collect();
+            list.sort_by(|a, b| a.session.cmp(&b.session));
+            if written.as_ref() != Some(&list) {
+                match write(&at, &list) {
+                    Ok(()) => written = Some(list),
+                    Err(e) => eprintln!("what runs could not be written down: {e}"),
+                }
+            }
+        }
+    });
+}
+
+fn bring(ptys: &PtyManager, r: &mut Running, at: &Path, rest: &[Running]) -> Result<Option<String>, String> {
+    if r.tries >= TRIES {
+        return Err(format!("it went down {TRIES} times in a row. It is in the list, to be opened by hand"));
+    }
+    // Kept over an update or a quit, or opened somewhere else meanwhile.
+    if !sessions::local_live_pids(&r.session).is_empty() || !sessions::has_conversation(&r.session) {
+        return Ok(None);
+    }
+    let Some((spec, note)) = back(r) else { return Ok(None) };
+    if !Path::new(&spec.cwd).is_dir() {
+        return Err("its folder is gone".into());
+    }
+    r.tries += 1;
+    r.since = now();
+    r.note = note.clone();
+    // Before it starts, so that one which takes the computer down is counted.
+    let all: Vec<Running> = std::iter::once(r.clone()).chain(rest.iter().cloned()).collect();
+    write(at, &all)?;
+    ptys.open_unseen(spec, note).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(s: &str) -> Vec<String> {
+        s.split_whitespace().map(String::from).collect()
+    }
+
+    #[test]
+    fn a_tab_comes_back_as_its_own_session() {
+        assert_eq!(resume_args(&words("--model opus --session-id x -c -- do this"), "me"), words("--resume me --model opus"));
+        assert_eq!(resume_args(&words("--resume old --fork-session --effort high"), "me"), words("--resume me --effort high"));
+        assert_eq!(resume_args(&words("--resume=old -r"), "me"), words("--resume me"));
+        assert_eq!(resume_args(&[], "me"), words("--resume me"));
+    }
+
+    #[test]
+    fn only_one_that_worked_is_told_to_go_on() {
+        let note = r#"{"v":1,"pane":"claude","key":"k","title":"T","calls":true,"spec":{"machine":"local","kind":"claude","cwd":"/w","envConfigDir":"/a","args":["--","Build it"]}}"#;
+        let mut r = Running { session: "me".into(), note: note.into(), works: true, tries: 0, since: 0 };
+        let (spec, after) = back(&r).unwrap();
+        assert_eq!(spec.args.unwrap(), ["--resume", "me", "--", GO_ON.trim_end()]);
+        assert_eq!((spec.cwd.as_str(), spec.env_config_dir.as_deref()), ("/w", Some("/a")));
+        // The next start of the same tab does not say it again.
+        let after: Value = serde_json::from_str(&after).unwrap();
+        assert_eq!(after["spec"]["args"], serde_json::json!(["--resume", "me"]));
+        assert_eq!((&after["key"], &after["calls"]), (&Value::from("k"), &Value::from(true)));
+        r.works = false;
+        assert_eq!(back(&r).unwrap().0.args.unwrap(), ["--resume", "me"]);
+        r.note = "x".into();
+        assert!(back(&r).is_none());
+    }
+
+    #[test]
+    fn a_broken_or_missing_list_is_an_empty_one() {
+        let d = crate::machines::tests::temp_dir("again");
+        let at = d.join(WINDOW);
+        assert!(read(&at).is_empty());
+        std::fs::write(&at, "[{").unwrap();
+        assert!(read(&at).is_empty());
+        let r = Running { session: "me".into(), note: "{}".into(), works: true, tries: 2, since: 5 };
+        write(&at, std::slice::from_ref(&r)).unwrap();
+        assert_eq!(read(&at), [r]);
+    }
+}

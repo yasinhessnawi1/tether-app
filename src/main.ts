@@ -36,6 +36,7 @@ import type { KeptTab } from "./terminal/tabs";
 import { readNote, writeNote } from "./terminal/util";
 import { noteFrom, terminalOf } from "./devices/pure";
 import { machineName } from "./names";
+import goOn from "./go-on.txt?raw";
 import { runSmoke, type SmokeHandles } from "./smoke";
 import { appKeys } from "./platform";
 
@@ -260,7 +261,7 @@ function start(): void {
 
   const openClaudeTab = (
     spec: Omit<PtySpec, "cols" | "rows">,
-    meta: { key: string; title: string; subtitle?: string },
+    meta: { key: string; title: string; subtitle?: string; say?: string },
     rec: TabRec,
   ): void => {
     if (!claudeTabs) {
@@ -467,6 +468,7 @@ function start(): void {
     //    started and nothing is resumed beside it. Its claude.ai page shows the same session;
     //    or it moves here once the other process has ended.
     let plan = openPlan(s);
+    let say: string | undefined;
     if (plan.kind === "elsewhere") {
       // the row may be older than the truth (the process may have ended since): look once more
       try {
@@ -501,12 +503,14 @@ function start(): void {
         ctx.emit("remote-open", { session: s, bridgeSessionId: bridge });
         return;
       }
+      const worked = s.live?.status === "busy";
       if (pick === "end") await api.sessionEnd(s.machine, s.sessionId, plan.pid);
       const freed = pick === "end" || (await waitForExit(s, plan.pid, seq));
       if (!freed || seq !== openSeq) return;
       s = { ...s, live: null };
       plan = openPlan(s);
       if (plan.kind !== "resume") return;
+      if (pick === "end" && worked) say = goOn.trim();
     }
     // the answers above took time: the session may have got a tab meanwhile
     const meanwhile = tabRunning(s);
@@ -520,7 +524,7 @@ function start(): void {
     const subtitle = tabSubtitle(s.machine, s.profileName, basename(cwd) || cwd);
     // the session's own key may still name a tab that has since moved on to another session
     const openKey = tabs.has(key) ? key + "#" + ++tabSeq : key;
-    openClaudeTab(spec, { key: openKey, title: s.title, subtitle }, { machine: s.machine, cwd, session: s, keepWorkspace: false });
+    openClaudeTab(spec, { key: openKey, title: s.title, subtitle, say }, { machine: s.machine, cwd, session: s, keepWorkspace: false });
   };
 
   /**
@@ -854,6 +858,18 @@ function start(): void {
     const n = kept.claude.length + kept.shell.length;
     if (n) void log("info", "restored " + n + " terminals");
   };
+  /** One that the last Tether lost, resumed by this one. It gets its tab, and the front only if it had it. */
+  const frontBefore = localStorage.getItem(ACTIVE_TAB_KEY);
+  const cameBack = async (id: string): Promise<void> => {
+    const p = (await api.ptyList()).find((x) => x.id === id);
+    const n = p && readNote(p.note);
+    if (!n || !claudeTabs) return;
+    if (!claudeTabs.hasPty(id)) {
+      tabRecs.set(n.key, (n.extra as TabRec | null | undefined) ?? { machine: n.spec.machine, cwd: n.spec.cwd, session: null, keepWorkspace: false });
+      claudeTabs.restore([{ id, spec: n.spec, meta: { key: n.key, title: n.title, subtitle: n.subtitle, calls: n.calls } }], n.key === frontBefore ? n.key : (activeClaudeKey ?? n.key));
+    }
+    ctx.toast(`"${n.title}" was interrupted and is back.`);
+  };
   const restored = restoreTabs().catch((e: unknown) => {
     void log("error", "restore: " + errText(e));
     ctx.toast("Could not show the terminals that are still running: " + errLine(e), "error");
@@ -897,6 +913,40 @@ function start(): void {
     if (rcSession && bridge) ctx.emit("remote-open", { session: rcSession, bridgeSessionId: bridge });
   });
   ctx.on("active-session", (s) => showRcBar(s));
+  const brokeAt = new Map<string, number[]>();
+  /** The Claude of a tab broke down: the same session goes on, three times in ten minutes at most. */
+  const bringBack = async (key: string, worked: boolean, sure: boolean): Promise<void> => {
+    const rec = tabRecs.get(key);
+    const id = claudeTabs?.sessionOf(key) ?? rec?.session?.sessionId;
+    if (!rec || !id) return;
+    const title = rec.session?.title ?? "The session";
+    const times = (brokeAt.get(id) ?? []).filter((t) => Date.now() - t < 600_000);
+    if (times.length >= 3) return ctx.toast(`"${title}" broke down three times in ten minutes. Press Enter in its tab to try again.`, "error");
+    const here = rec.machine === "local";
+    // Another machine may have started again and is bringing its sessions back itself.
+    for (let i = 0; i < (here ? 1 : 12); i++) {
+      await new Promise((r) => window.setTimeout(r, 3000));
+      if (!claudeTabs?.has(key) || claudeTabs.isRunning(key)) return;
+      try {
+        const live = (await api.listSessions(rec.machine)).find((r) => r.sessionId === id && r.live)?.live;
+        if (!live) {
+          if (here || i >= 5) break;
+          continue;
+        }
+        const host = terminalOf(await api.ptyRunning(rec.machine), { sessionId: id, pid: live.pid });
+        if (!host) return; // it runs outside Tether now
+        claudeTabs.closeKey(key);
+        return void (await ctx.showTerminal(rec.machine, host));
+      } catch {
+        /* not reachable yet */
+      }
+    }
+    if (!sure || !claudeTabs?.has(key) || claudeTabs.isRunning(key)) return;
+    brokeAt.set(id, [...times, Date.now()]);
+    claudeTabs.revive(key, worked ? goOn.trim() : null);
+    ctx.toast(`"${title}" broke down and is back.`);
+  };
+  ctx.on("tab-broke", (b) => void bringBack(b.key, b.worked, b.sure));
   ctx.on("rename-tab", (key) => {
     const s = tabRecs.get(key)?.session;
     if (s) ctx.emit("rename-session", s);
@@ -1040,6 +1090,7 @@ function start(): void {
     if (n?.pane === "claude") claudeTabs?.activate(n.key);
     else if (n) layout.setShellVisible(true);
   }).catch((e: unknown) => void log("error", "listen show-terminal: " + errText(e)));
+  listen<string>("tether://came-back", (e) => void restored.then(() => cameBack(e.payload)).catch((x: unknown) => void log("error", "came back: " + errText(x)))).catch((e: unknown) => void log("error", "listen came-back: " + errText(e)));
   onAppEvent("tether://close-tab", closeFocusedTab);
   onAppEvent("tether://update-ready", () => void updates?.look());
   onAppEvent("tether://update-check", () => void updates?.check());

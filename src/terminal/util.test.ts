@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { signInUrl,  cleanTitle, resumeArgs, sameSpec, startsOwnSession, clipboardText, fileUriPath, parseStatus, readNote, writeNote, type TabNote } from "./util";
+import { broke, signInUrl,  cleanTitle, resumeArgs, sameSpec, startsOwnSession, clipboardText, fileUriPath, parseStatus, readNote, writeNote, type TabNote } from "./util";
 
 describe("cleanTitle", () => {
   it.each([
@@ -52,9 +52,19 @@ describe("resumeArgs", () => {
     [["--resume", "old", "--fork-session"], ["--resume", "ID"]],
     [["--resume=old", "--fork-session", "--model", "opus"], ["--resume", "ID", "--model", "opus"]],
     [["--fork-session", "-r", "old"], ["--resume", "ID"]],
+    [["--name", "x", "--", "Build it"], ["--resume", "ID", "--name", "x"]],
     [["--teleport", "session_01X"], ["--resume", "ID"]],
   ] as [string[] | undefined, string[]][])("%j -> %j", (args, want) => {
     expect(resumeArgs(args, "ID")).toEqual(want);
+  });
+});
+
+describe("broke", () => {
+  it.each([
+    [0, true, 9e5, false], [1, false, 9e5, true], [1, false, 5e3, false], [137, true, 9e5, true], [139, false, 9e5, true],
+    [143, true, 9e5, false], [129, true, 9e5, false], [130, false, 9e5, false], [null, true, 9e5, true], [null, false, 9e5, false],
+  ] as [number | null, boolean, number, boolean][])("%j worked %j after %j ms -> %j", (code, worked, ran, want) => {
+    expect(broke(code, worked, ran)).toBe(want);
   });
 });
 

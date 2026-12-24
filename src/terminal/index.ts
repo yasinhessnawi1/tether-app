@@ -47,6 +47,9 @@ export interface ClaudeTabs {
   /** What `extra` says about this tab has changed. */
   renote(key: string): void;
   setName(key: string, name: string | undefined): void;
+  isRunning(key: string): boolean;
+  /** The same session again in the tab whose program broke, told `say` first. */
+  revive(key: string, say: string | null): void;
   /** Show and focus the tab with this key; false when there is none. */
   activate(key: string): boolean;
   /** Key of the tab whose claude process (on this Mac) has this pid, or null. */
@@ -193,6 +196,7 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
           tab && { machine: tab.spec.machine, cwd: tab.spec.cwd, session: (tab.meta as ClaudeTabMeta).session ?? null },
         ),
       onExit: (key, code) => opts.onExit?.(key, code),
+      onBroke: (key, worked, sure) => ctx.emit("tab-broke", { key, worked, sure }),
       onPage: (page) => ctx.emit("page-active", page),
       onPageUrl: (page, url) => ctx.emit("page-url", { page, url }),
       onPageClosed: (page) => ctx.emit("page-closed", page),
@@ -262,6 +266,8 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
       tabs?.closeAll();
     },
     setName: (key, name) => tabs?.setName(key, name),
+    isRunning: (key) => tabs?.isRunning(key) ?? false,
+    revive: (key, say) => tabs?.revive(key, say),
     renote(key) {
       tabs?.renote(key);
     },

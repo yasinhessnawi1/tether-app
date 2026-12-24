@@ -116,6 +116,16 @@ pub struct Ended {
     pub signal: Option<String>,
 }
 
+impl Ended {
+    /// A signal as a shell names it, 128 and its number, so that a page can tell a crash from an end
+    /// somebody wanted.
+    pub fn of(code: u32, signal: Option<&str>) -> Ended {
+        const NAMES: [(&str, i32); 6] = [("Hangup", 1), ("Interrupt", 2), ("Quit", 3), ("Abort", 6), ("Killed", 9), ("Terminated", 15)];
+        let number = signal.map(|s| NAMES.iter().find(|(n, _)| s.starts_with(n)).map_or(11, |(_, n)| *n));
+        Ended { code: Some(number.map_or(code as i32, |n| 128 + n)), signal: signal.map(str::to_string) }
+    }
+}
+
 /// What a person typed, without what a terminal says by itself: where the mouse is, whether it
 /// has the focus, and its answers to a program's questions.
 fn keys(mut b: &[u8]) -> Vec<u8> {
@@ -626,12 +636,32 @@ impl PtyManager {
 
     fn spawn(
         &self,
-        mut cmd: CommandBuilder,
+        cmd: CommandBuilder,
         size: PtySize,
         note: String,
         on_event: OnEvent,
         epoch: u64,
     ) -> Result<(String, Page), String> {
+        let (id, page) = self.spawn_for(cmd, size, note, Some(on_event), epoch)?;
+        Ok((id, page.ok_or("the terminal has no page")?))
+    }
+
+    /// Starts a terminal that no page shows yet; its output is kept for the one that will.
+    pub fn open_unseen(&self, spec: PtySpec, note: String) -> Result<String, String> {
+        let epoch = self.inner.epoch.load(Ordering::SeqCst);
+        let spec = self.claude_spec(spec)?;
+        let cmd = build_command(&spec)?;
+        self.spawn_for(cmd, size(spec.cols, spec.rows), note, None, epoch).map(|(id, _)| id)
+    }
+
+    fn spawn_for(
+        &self,
+        mut cmd: CommandBuilder,
+        size: PtySize,
+        note: String,
+        on_event: Option<OnEvent>,
+        epoch: u64,
+    ) -> Result<(String, Option<Page>), String> {
         let id = format!("pty-{}", self.inner.counter.fetch_add(1, Ordering::SeqCst) + 1);
         cmd.env(crate::ask::TAB, &id);
         let (master, pid, child) = tty::start(cmd, size, &id, &note)?;
@@ -649,8 +679,8 @@ impl PtyManager {
             history: Vec::new(),
             master: Some(master),
         };
-        let page = self.install(handed, Some(Leader::Child(child)), Some(on_event), Some(epoch))?;
-        Ok((id, page.ok_or("the terminal has no page")?))
+        let page = self.install(handed, Some(Leader::Child(child)), on_event, Some(epoch))?;
+        Ok((id, page))
     }
 
     /// Puts a terminal in the table and starts reading it. With a page, output goes there

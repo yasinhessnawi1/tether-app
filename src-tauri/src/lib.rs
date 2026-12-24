@@ -5,6 +5,7 @@
 
 #[cfg(feature = "gui")]
 pub mod app;
+pub mod again;
 pub mod ask;
 pub mod autostart;
 pub mod call;

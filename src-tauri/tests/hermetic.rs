@@ -24,7 +24,7 @@ use std::time::{Duration, Instant, SystemTime};
 use base64::Engine;
 use tether_lib::types::{PtyEvent, PtySpec, SessionInfo};
 use tether_lib::peer::{self, code::Code, net::{Me, Net, Reach}, service::Local, store::{identity, Store}};
-use tether_lib::{fsops, keeper, machines, moving, pdf, profiles, pty, remote, sessions, ssh, switch, util};
+use tether_lib::{again, fsops, keeper, machines, moving, pdf, profiles, pty, remote, sessions, ssh, switch, util};
 
 // ---------------------------------------------------------------- fixture
 
@@ -793,6 +793,72 @@ fn local_sessions(fx: &Fx) {
     sessions::end_impl("local", ID_FAR, pid).unwrap();
     assert!(!waits.join().unwrap().success());
     fs::remove_file(file).unwrap();
+}
+
+/// Tether, or the computer, went down while sessions ran: the next Tether resumes them.
+fn comes_back(fx: &Fx) {
+    let note = |cwd: &str, args: &str| {
+        format!(r#"{{"v":1,"pane":"claude","key":"k","title":"Gate","spec":{{"machine":"local","kind":"claude","cwd":"{cwd}","envConfigDir":"{}","args":{args}}}}}"#, fx.personal)
+    };
+    let one = |id: &str, note: String, works: bool, tries: u32| serde_json::json!({ "session": id, "note": note, "works": works, "tries": tries });
+    let file = machines::config_dir().join(again::WINDOW);
+    let lost = [
+        one(ID_FAR, note(&fx.alpha, "[]"), false, 0),
+        one(ID_PLAIN, note(&fx.alpha, r#"["--","Build it"]"#), true, 0),
+        one(ID_LIVE, note(&fx.alpha, "[]"), true, 0), // it runs already
+        one(ID_LINK, note(&fx.gone, "[]"), true, 0),  // its folder is gone
+        one(ID_SHARED, note(&fx.alpha, "[]"), true, 3), // it took the computer down three times
+        one("0b0f6c1e-0000-4000-8000-3f0a8f0e1c11", note(&fx.alpha, "[]"), true, 0), // nothing was said yet
+    ];
+    write(&file, serde_json::to_vec(&lost).unwrap());
+    let before = claude_log(&fx.home).len();
+    let mgr = pty::PtyManager::default();
+    let (tx, came) = mpsc::channel();
+    again::keep(mgr.clone(), again::WINDOW, move |id| drop(tx.send(id.to_string())));
+
+    // The one that was working first, and it is told to go on. Never its first task again.
+    let first = came.recv_timeout(Duration::from_secs(10)).unwrap();
+    let second = came.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert!(came.recv_timeout(Duration::from_secs(5)).is_err());
+    let ran = |n: usize| {
+        let end = Instant::now() + Duration::from_secs(10);
+        while claude_log(&fx.home).len() < before + n && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        claude_log(&fx.home)[before..].iter().map(|l| l.2.clone()).collect::<Vec<_>>()
+    };
+    let log = ran(2);
+    assert_eq!(log.len(), 2, "{log:?}");
+    assert!(log[0].starts_with(&format!("--resume {ID_PLAIN} ")) && log[0].contains("-- [From Tether, not typed by the person]"), "{log:?}");
+    assert!(!log[0].contains("Build it"), "{log:?}");
+    assert!(log[1].starts_with(&format!("--resume {ID_FAR} ")) && !log[1].contains("From Tether"), "{log:?}");
+    let all = mgr.list();
+    assert_eq!(all.len(), 2);
+    assert!(all.iter().all(|t| !t.note.contains("From Tether") && t.note.contains("Gate")), "{all:?}");
+
+    // They stay written down while they run, and no longer once the person closes them.
+    let kept = || -> HashSet<String> {
+        let all: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        all.iter().map(|r| r["session"].as_str().unwrap().to_string()).collect()
+    };
+    let until = |want: &[&str]| {
+        let end = Instant::now() + Duration::from_secs(12);
+        while kept() != want.iter().map(|s| s.to_string()).collect() {
+            assert!(Instant::now() < end, "{:?}, not {want:?}", kept());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    until(&[ID_PLAIN, ID_FAR]);
+    mgr.kill(&second).unwrap();
+    until(&[ID_PLAIN]);
+    // Tether goes down with it: what ran stays written down.
+    again::closing();
+    mgr.kill(&first).unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    until(&[ID_PLAIN]);
+    // The person stops everything: nothing does.
+    again::forget();
+    assert!(!file.exists());
 }
 
 fn local_pty(fx: &Fx) {
@@ -1966,11 +2032,12 @@ fn main() {
     enter(&fx);
 
     type Group = (&'static str, fn(&Fx));
-    let groups: [Group; 19] = [
+    let groups: [Group; 20] = [
         ("local_profiles", local_profiles),
         ("login_rules", login_rules),
         ("local_sessions", local_sessions),
         ("local_pty", local_pty),
+        ("comes_back", comes_back),
         ("flow_control", flow_control),
         ("keep_running", keep_running),
         ("local_files", local_files),

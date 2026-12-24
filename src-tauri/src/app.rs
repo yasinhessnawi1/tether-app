@@ -9,7 +9,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
-use crate::{ask, call, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, pdf, peer, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, switch, telegram, update, util};
+use crate::{again, ask, call, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, pdf, peer, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, switch, telegram, update, util};
 
 pub const MAIN_WINDOW: &str = "main";
 const EVENT_CLOSE_TAB: &str = "tether://close-tab";
@@ -46,6 +46,8 @@ fn app_env(name: String) -> Option<String> {
 
 #[tauri::command]
 fn app_exit(app: AppHandle, code: i32) {
+    // The person stopped what ran, or nothing did.
+    again::forget();
     app.exit(code);
 }
 
@@ -761,6 +763,11 @@ pub fn run() {
             if !smoke_mode() {
                 show_questions(app.handle());
             }
+            if !smoke_mode() {
+                // After the above, which gives sessions the tools of Tether.
+                let h = app.handle().clone();
+                again::keep(app.state::<pty::PtyManager>().inner().clone(), again::WINDOW, move |id| drop(h.emit_to(MAIN_WINDOW, "tether://came-back", id)));
+            }
             warm_up();
             keep_looking(app.handle().clone());
             Ok(())
@@ -863,6 +870,7 @@ pub fn run() {
         // Every way out that Tauri sees ends here. Stop the children directly instead of
         // leaving it to the hangup that follows when the PTY masters close.
         if let RunEvent::Exit = event {
+            again::closing();
             let _ = app.state::<pty::PtyManager>().kill_all();
             save_frame();
             // The person quit with a new version ready: the next start is that one.

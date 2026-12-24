@@ -15,6 +15,7 @@ terminals, files and pages.
 - **Sessions can use Tether itself**: tell one to show a tab, start an idea or move a session, and it does. You are asked in the window before something changes. In a terminal: `tether app help`.
 - **A map of what Claude remembers**, and how the notes connect.
 - **On a Mac, a small mark at the top of the screen** that grows when Claude asks something. You answer with a click, or hold Control and Option and speak.
+- **Sessions come back**: after a crash or a restart of the computer the next Tether resumes what ran, and what was in the middle of its work goes on. What you closed stays closed.
 - **End, name and move sessions from the list**: the × ends one, also one that runs in another terminal, and Tether can go on with it here. The conversation is always kept.
 - **On a Mac, a session that calls you**: right-click its tab, "Call me when it stops", and the Mac says it aloud when it is done or asks something. Quiet while you look at it, and while the microphone is in use.
 - **On a Mac, Claude's questions on your phone**, through a Telegram bot of your own.

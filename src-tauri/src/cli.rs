@@ -156,6 +156,7 @@ fn serve() -> Result<(), String> {
         eprintln!("sessions here cannot be in a room: {e}");
     }
     let on = peer::start(&dir, Reach::Internet, me(), &ptys)?;
+    crate::again::keep(ptys.clone(), crate::again::SERVICE, |id| println!("a session came back in terminal {id}"));
     say("online again");
     println!("tether {}: online as {} with {back} terminals from before", env!("CARGO_PKG_VERSION"), local_label());
     let (tell, told) = tokio::sync::oneshot::channel();
@@ -186,6 +187,7 @@ fn serve() -> Result<(), String> {
             Ok(()) = told => true,
         }
     });
+    crate::again::closing();
     if ptys.live_count() > 0 {
         keeper::leave(&ptys, &exe)?;
     }

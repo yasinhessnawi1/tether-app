@@ -215,7 +215,7 @@ impl Holder {
             h.close();
             // Everything it said comes before how it ended.
             let _ = reading.join();
-            h.ended(status.map(|s| Ended { code: Some(s.exit_code() as i32), signal: s.signal().map(str::to_string) }).unwrap_or_default());
+            h.ended(status.map(|s| Ended::of(s.exit_code(), s.signal())).unwrap_or_default());
         });
         Ok(holder)
     }

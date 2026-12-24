@@ -41,6 +41,7 @@ export function resumeArgs(args: readonly string[] | undefined | null, sessionId
   const rest: string[] = [];
   const a = args ?? [];
   for (let i = 0; i < a.length; i++) {
+    if (a[i] === "--") break; // the prompt it began with was said then
     const name = flagName(a[i]);
     if (name === "--fork-session" || name === "--continue" || name === "-c") continue;
     if (TAKES_VALUE.has(name)) {
@@ -51,6 +52,16 @@ export function resumeArgs(args: readonly string[] | undefined | null, sessionId
     rest.push(a[i]);
   }
   return ["--resume", sessionId, ...rest];
+}
+
+/**
+ * Whether a Claude that ended is brought back: it ran for a while, and nobody ended it. Codes from
+ * 128 on are signals: closing, Ctrl+C and a request to end are wanted. Without a code (it was
+ * started by an earlier Tether) only one that was working is taken for broken.
+ */
+export function broke(code: number | null, worked: boolean, ranMs: number): boolean {
+  if (ranMs < 60_000) return false;
+  return code === null ? worked : code !== 0 && ![129, 130, 143].includes(code);
 }
 
 export interface SpecLike {

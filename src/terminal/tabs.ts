@@ -9,7 +9,7 @@ import { openMenu } from "../sessions/modal";
 import { isNews, pageLabel, programLabel } from "./label";
 import { TermView, type TermSpec } from "./term";
 import { Usage, inOrder } from "./usage";
-import { cleanTitle, sameSpec, writeNote, type Pane, type ProgramStatus } from "./util";
+import { broke, cleanTitle, sameSpec, writeNote, type Pane, type ProgramStatus } from "./util";
 
 export interface TabMeta {
   key: string;
@@ -17,6 +17,8 @@ export interface TabMeta {
   subtitle?: string;
   /** A name the person gave; it wins over the terminal's own title. */
   name?: string;
+  /** Told to the session as it starts, and never again. */
+  say?: string;
   /** The Mac says aloud when it stops. */
   calls?: boolean;
 }
@@ -45,6 +47,11 @@ export interface TermTabsOptions {
   onPageClosed?(page: PageInfo): void;
   /** Pages were opened, closed, or moved on. */
   onPages?(all: PageInfo[]): void;
+  /**
+   * It ended without anybody wanting that, or, on another machine, for a reason that is not known
+   * (`sure` false). `worked`: in the middle of something.
+   */
+  onBroke?(key: string, worked: boolean, sure: boolean): void;
   /** The tab's process ended: by itself (with its code), or because a running tab was closed (null). */
   onExit?(key: string, code: number | null): void;
   /** The pid of the tab's process once known; null when that process is gone. */
@@ -73,6 +80,10 @@ interface Tab {
   termTitle: string;
   titleTimer: number | null;
   status: ProgramStatus | null;
+  /** It was working when its program ended. */
+  worked: boolean;
+  /** When its program started here; 0 for one that ran before. */
+  since: number;
 }
 
 /** A program may animate its title; the tab strip follows at most this often. */
@@ -249,6 +260,8 @@ export class TermTabs {
       termTitle: "",
       titleTimer: null,
       status: null,
+      worked: false,
+      since: 0,
     };
     this.tabs.push(tab);
     this.showTitle(tab);
@@ -311,6 +324,12 @@ export class TermTabs {
   /** What `extra` says about this tab has changed. */
   renote(key: string): void {
     this.tabs.find((t) => t.key === key)?.view.renote();
+  }
+
+  /** The same session again in the tab whose program broke. */
+  revive(key: string, say: string | null): void {
+    const v = this.tabs.find((t) => t.key === key)?.view;
+    if (v instanceof TermView) v.revive(say);
   }
 
   setName(key: string, name: string | undefined): void {
@@ -598,7 +617,10 @@ export class TermTabs {
       view = new TermView(host, this.ctx, {
         onState: (running) => {
           tabEl.classList.toggle("term-tab-exited", !running);
-          if (!running) this.statusChanged(tab, null);
+          if (!running) {
+            if (tab) tab.worked = tab.status?.state === "working";
+            this.statusChanged(tab, null);
+          } else if (tab) tab.since = Date.now();
         },
         onStatus: (s) => this.statusChanged(tab, s),
         onTitle: (raw) => this.titleChanged(tab, raw),
@@ -607,7 +629,11 @@ export class TermTabs {
           if (this.active !== tab) tabEl.classList.add("term-tab-bell");
           this.countWaiting();
         },
-        onExit: (code) => this.call(() => this.opts.onExit?.(tab.key, code)),
+        onExit: (code) => {
+          this.call(() => this.opts.onExit?.(tab.key, code));
+          const sure = broke(code, tab.worked, Date.now() - tab.since);
+          if (sure || (code === null && tab.spec.machine !== "local")) this.call(() => this.opts.onBroke?.(tab.key, tab.worked, sure));
+        },
         onPid: (pid) => this.call(() => this.opts.onPid?.(tab.key, pid, tab.spec)),
         restartSpec: (s) => this.opts.restartSpec?.(tab.key, s) ?? s,
         note: (s) =>
@@ -627,7 +653,7 @@ export class TermTabs {
       this.toast("Could not create terminal: " + String(e));
       return;
     }
-    tab = { key: meta.key, spec, meta, view, ...els, paneEl, termTitle: "", titleTimer: null, status: null };
+    tab = { key: meta.key, spec, meta, view, ...els, paneEl, termTitle: "", titleTimer: null, status: null, worked: false, since: attachTo === null ? Date.now() : 0 };
     this.showTitle(tab);
     this.tabs.push(tab);
 
@@ -641,7 +667,7 @@ export class TermTabs {
     }
     this.save(".order", JSON.stringify(this.keys()));
     this.activate(tab);
-    view.start(spec).catch(() => {
+    view.start(spec, meta.say ?? null).catch(() => {
       /* start never rejects; belt and braces */
     });
   }

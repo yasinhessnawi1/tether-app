@@ -52,7 +52,7 @@ mod imp {
     pub fn ended(child: &mut Program) -> Option<Ended> {
         match child.try_wait() {
             Ok(None) => None,
-            Ok(Some(s)) => Some(Ended { code: Some(s.exit_code() as i32), signal: s.signal().map(str::to_string) }),
+            Ok(Some(s)) => Some(Ended::of(s.exit_code(), s.signal())),
             Err(_) => Some(Ended::default()),
         }
     }

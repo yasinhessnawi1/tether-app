@@ -362,8 +362,9 @@ export class TermView {
     return this.host.contains(el);
   }
 
-  start(spec: TermSpec): Promise<void> {
-    return this.connect(spec, null);
+  /** `say`: the first message, for this start only. */
+  start(spec: TermSpec, say: string | null = null): Promise<void> {
+    return this.connect(spec, null, say);
   }
 
   /** Show a terminal that already runs, with what it has shown so far. */
@@ -398,7 +399,7 @@ export class TermView {
     }
   }
 
-  private async connect(spec: TermSpec, attachTo: string | null): Promise<void> {
+  private async connect(spec: TermSpec, attachTo: string | null, say: string | null = null): Promise<void> {
     if (this.disposed) return;
     this.spec = spec;
     const gen = ++this.gen;
@@ -486,7 +487,7 @@ export class TermView {
     let id: string;
     try {
       if (attachTo === null) {
-        id = await api.ptyOpen({ ...spec, cols, rows }, this.note(spec), onEvent);
+        id = await api.ptyOpen({ ...spec, ...(say ? { args: [...(spec.args ?? []), "--", say] } : {}), cols, rows }, this.note(spec), onEvent);
       } else {
         await api.ptyAttach(attachTo, onEvent);
         id = attachTo;
@@ -760,7 +761,12 @@ export class TermView {
     this.safe(() => this.hooks.onExit?.(code));
   }
 
-  private restart(): void {
+  /** After its program broke: the same session again, with a word to it if it was working. */
+  revive(say: string | null): void {
+    if (this.exited) this.restart(say);
+  }
+
+  private restart(say: string | null = null): void {
     if (!this.spec || this.disposed || this.starting) return;
     let spec = this.spec;
     try {
@@ -769,7 +775,7 @@ export class TermView {
       /* keep the spec */
     }
     this.term.write("\r\n");
-    void this.start(spec);
+    void this.start(spec, say);
   }
 
   private input(d: string, binary = false): void {

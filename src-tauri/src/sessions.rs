@@ -1052,6 +1052,19 @@ pub(crate) fn local_live_pids(session_id: &str) -> Vec<u32> {
     out
 }
 
+/// The Claude processes that run here, under any account: the process and its session.
+pub(crate) fn running_here() -> Vec<(u32, String)> {
+    let dirs = profiles::profile_dirs("local").unwrap_or_default();
+    local_live(&dirs).into_iter().map(|l| (l.info.pid, l.session_id)).collect()
+}
+
+/// Something was said in this session, so that it can be resumed.
+pub(crate) fn has_conversation(session_id: &str) -> bool {
+    let file = format!("{session_id}.jsonl");
+    let projects = |d: &ProfileDir| fs::read_dir(Path::new(&d.dir).join("projects")).into_iter().flatten().flatten();
+    profiles::profile_dirs("local").unwrap_or_default().iter().flat_map(projects).any(|p| fs::metadata(p.path().join(&file)).is_ok_and(|m| m.len() > 0))
+}
+
 /// Bridge ids recorded in transcripts of `host` that an earlier scan parsed:
 /// (transcript path, session id, cwd, bridge id, mtime ms). No ssh call.
 pub(crate) fn cached_remote_bridges(host: &str) -> Vec<(String, String, String, String, u64)> {
