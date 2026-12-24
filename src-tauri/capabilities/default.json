@@ -80,6 +80,8 @@
     "allow-room-go-on",
     "allow-room-wake",
     "allow-shelf-step",
+    "allow-ask-show",
+    "allow-ask-answer",
     "allow-call-say",
     "allow-drive-step",
     "allow-drive-picture",

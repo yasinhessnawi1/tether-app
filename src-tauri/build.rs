@@ -76,6 +76,8 @@ const COMMANDS: &[&str] = &[
     "room_go_on",
     "room_wake",
     "shelf_step",
+    "ask_show",
+    "ask_answer",
     "call_say",
     "drive_step",
     "drive_picture",
@@ -93,6 +95,7 @@ const COMMANDS: &[&str] = &[
     "notch_height",
     "notch_later",
     "notch_open",
+    "notch_answer_put",
     "notch_say",
     "notch_hush",
 ];

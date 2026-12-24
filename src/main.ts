@@ -786,7 +786,7 @@ function start(): void {
   fileTree = guard("files", layout.filesEl, () => mountFileTree(layout.filesEl, ctx));
   prs = guard("pull requests", layout.prsEl, () => mountPrs(layout.prsEl, ctx, layout.setPrCount));
   layout.onLower((what) => prs?.show(what === "prs"));
-  guard("questions", layout.shelfEl, () => mountShelf(layout.shelfEl, ctx, layout.setShelfCount));
+  guard("questions", layout.shelfEl, () => mountShelf(layout.shelfEl, ctx, layout.setShelfCount, (tab) => claudeTabs?.showPty(tab) ?? false));
   claudeTabs = guard("claude", layout.claudeEl, () =>
     mountClaudeTabs(layout.claudeEl, ctx, {
       onActivate: onClaudeActivate,
@@ -1090,6 +1090,7 @@ function start(): void {
     if (n?.pane === "claude") claudeTabs?.activate(n.key);
     else if (n) layout.setShellVisible(true);
   }).catch((e: unknown) => void log("error", "listen show-terminal: " + errText(e)));
+  onAppEvent("tether://show-questions", () => layout.showLower("shelf"));
   listen<string>("tether://came-back", (e) => void restored.then(() => cameBack(e.payload)).catch((x: unknown) => void log("error", "came back: " + errText(x)))).catch((e: unknown) => void log("error", "listen came-back: " + errText(e)));
   onAppEvent("tether://close-tab", closeFocusedTab);
   onAppEvent("tether://update-ready", () => void updates?.look());

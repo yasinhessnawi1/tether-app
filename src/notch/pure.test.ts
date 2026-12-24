@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { answers, details, folder, level, meant, questionsOf, tail, until, wants, yesOrNo, type Ask } from "./pure";
+import { answers, details, folder, level, meant, putAnswer, questionsOf, tail, until, wants, yesOrNo, type Ask, type Put } from "./pure";
 
-const ask = (tool: string, input: unknown): Ask => ({ id: 1, tab: null, session: "s", cwd: "/a/b", tool, input });
+const ask = (tool: string, input: unknown): Ask => ({ id: 1, tab: null, session: "s", cwd: "/a/b", tool, input, at: 0 });
 const q = (question: string, labels: string[], multiSelect = false) => ({ question, header: "H", multiSelect, options: labels.map((label) => ({ label, description: "" })) });
 
 describe("notch", () => {
@@ -9,6 +9,21 @@ describe("notch", () => {
     expect(questionsOf(ask("AskUserQuestion", { questions: [q("Which?", ["Red", "Blue"])] }))?.[0].options.map((o) => o.label)).toEqual(["Red", "Blue"]);
     for (const input of [null, {}, { questions: [] }, { questions: [q("Which?", [])] }, { questions: [q("", ["a"])] }]) expect(questionsOf(ask("AskUserQuestion", input))).toBeNull();
     expect(questionsOf(ask("Bash", { questions: [q("Which?", ["Red"])] }))).toBeNull();
+  });
+
+  it("takes own words before a choice, for one question or several", () => {
+    const qs = [{ question: "A?", header: "", multi: false, options: [{ label: "x", description: "" }] }, { question: "B?", header: "", multi: false, options: [{ label: "y", description: "" }] }];
+    const chosen = new Map([["A?", ["x"]]]);
+    expect(answers(qs, chosen, new Map([["B?", "  "]]))).toBeNull();
+    expect(answers(qs, chosen, new Map([["B?", " mine "]]))).toEqual({ "A?": "x", "B?": "mine" });
+    expect(answers(qs, chosen, new Map([["A?", "no"], ["B?", "mine"]]))).toEqual({ "A?": "no", "B?": "mine" });
+  });
+
+  it("takes what was said as a choice, or as it is", () => {
+    const p = (labels: string[]) => ({ ask: "Which?", options: labels.map((label) => ({ label, what: "" })) }) as unknown as Put;
+    expect(putAnswer(p(["Postgres", "SQLite"]), "take postgres please")).toEqual({ choice: "Postgres", comment: "" });
+    expect(putAnswer(p(["Postgres", "SQLite"]), " neither of them ")).toEqual({ choice: null, comment: "neither of them" });
+    expect(putAnswer(p([]), "I did it")).toEqual({ choice: null, comment: "I did it" });
   });
 
   it("only offers yes and no where that is an answer", () => {

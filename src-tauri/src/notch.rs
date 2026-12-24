@@ -13,6 +13,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, Webview, WebviewUrl};
 
+use crate::desk::{Desk, Put};
 use crate::ask::{Answer, Ask, Asks};
 use crate::limits::Limits;
 use crate::pty::{claude_title, PtyManager};
@@ -74,6 +75,8 @@ pub struct Waits {
 pub struct Shown {
     asks: Vec<Ask>,
     waiting: Vec<Waits>,
+    /// What was put aside, here and on paired machines.
+    put: Vec<Put>,
     limits: Vec<Limits>,
     talk: Option<Talk>,
     /// While there are words: the sessions they can go to, the one looked at last first.
@@ -107,8 +110,9 @@ fn waiting(app: &AppHandle, asks: &[Ask]) -> Vec<Waits> {
 }
 
 /// A name for each thing that is there, to know later what is new.
-fn names(asks: &[Ask], waiting: &[Waits]) -> Vec<String> {
-    asks.iter().map(|a| format!("ask-{}", a.id)).chain(waiting.iter().map(|w| w.id.clone())).collect()
+fn names(asks: &[Ask], waiting: &[Waits], put: &[Put]) -> Vec<String> {
+    let put = put.iter().map(|p| format!("put-{}-{}", p.machine, p.asked.uid));
+    asks.iter().map(|a| format!("ask-{}", a.id)).chain(waiting.iter().map(|w| w.id.clone())).chain(put).collect()
 }
 
 /// Whether it grows: for the pointer and for who talks always, by itself only for something new while the
@@ -123,7 +127,7 @@ pub fn refresh(app: &AppHandle) {
     // Not on this thread: the caller may hold what is asked for here.
     tauri::async_runtime::spawn_blocking(move || {
         let asks = a.state::<Asks>().list();
-        let there = names(&asks, &waiting(&a, &asks));
+        let there = names(&asks, &waiting(&a, &asks), &a.state::<Desk>().waiting());
         let _ = b.run_on_main_thread(move || draw(&a, &there));
     });
 }
@@ -334,7 +338,7 @@ pub async fn notch_state(app: AppHandle) -> Result<Shown, String> {
         let asks = app.state::<Asks>().list();
         let talk = lock(&app.state::<Notch>().seen).talk.clone();
         let sessions = if talk.is_some() { sessions(&app, &asks) } else { Vec::new() };
-        Shown { waiting: waiting(&app, &asks), asks, limits: crate::limits::all(), talk, sessions }
+        Shown { waiting: waiting(&app, &asks), asks, put: app.state::<Desk>().waiting(), limits: crate::limits::all(), talk, sessions }
     })
     .await
     .map_err(|e| e.to_string())
@@ -344,6 +348,16 @@ pub async fn notch_state(app: AppHandle) -> Result<Shown, String> {
 pub async fn notch_answer(webview: Webview, asks: State<'_, Asks>, id: u64, answer: Answer) -> Result<(), String> {
     own(&webview)?;
     asks.answer(id, &answer)
+}
+
+/// An answer to what was put aside.
+#[tauri::command]
+pub async fn notch_answer_put(webview: Webview, app: AppHandle, machine: String, uid: u64, at: u64, answer: crate::shelf::Answer) -> Result<(), String> {
+    own(&webview)?;
+    let desk = app.state::<Desk>().inner().clone();
+    tauri::async_runtime::spawn_blocking(move || desk.answer(&machine, uid, at, answer)).await.map_err(|e| e.to_string())??;
+    talked(&app, None);
+    Ok(())
 }
 
 /// The page knows how high it is.
@@ -369,7 +383,7 @@ pub fn notch_height(webview: Webview, app: AppHandle, height: f64) -> Result<(),
 pub async fn notch_later(webview: Webview, app: AppHandle) -> Result<(), String> {
     own(&webview)?;
     let asks = app.state::<Asks>().list();
-    let there = names(&asks, &waiting(&app, &asks));
+    let there = names(&asks, &waiting(&app, &asks), &app.state::<Desk>().waiting());
     {
         let notch = app.state::<Notch>();
         let mut s = lock(&notch.seen);
@@ -403,7 +417,7 @@ pub async fn notch_say(webview: Webview, app: AppHandle, tab: String, text: Stri
     match went {
         (_, true) => Ok(()),
         // Enter is pressed by who sees what it does.
-        (tab, false) => notch_open(webview, app, Some(tab)).await,
+        (tab, false) => notch_open(webview, app, Some(tab), None).await,
     }
 }
 
@@ -419,7 +433,7 @@ pub fn notch_hush(webview: Webview, app: AppHandle) -> Result<(), String> {
 
 /// Brings Tether to the front, with this terminal.
 #[tauri::command]
-pub async fn notch_open(webview: Webview, app: AppHandle, tab: Option<String>) -> Result<(), String> {
+pub async fn notch_open(webview: Webview, app: AppHandle, tab: Option<String>, questions: Option<bool>) -> Result<(), String> {
     own(&webview)?;
     if let Some(w) = app.get_window(crate::app::MAIN_WINDOW) {
         let _ = w.unminimize();
@@ -427,6 +441,9 @@ pub async fn notch_open(webview: Webview, app: AppHandle, tab: Option<String>) -
         w.set_focus().map_err(|e| e.to_string())?;
     }
     lock(&app.state::<Notch>().seen).over = false;
+    if questions == Some(true) {
+        let _ = app.emit_to(crate::app::MAIN_WINDOW, "tether://show-questions", ());
+    }
     if let Some(info) = tab.and_then(|id| app.state::<PtyManager>().list().into_iter().find(|p| p.id == id)) {
         let _ = app.emit_to(crate::app::MAIN_WINDOW, EVENT_SHOW_TERMINAL, info.note);
     }

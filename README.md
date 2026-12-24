@@ -15,10 +15,10 @@ terminals, files and pages.
 - **Sessions can use Tether itself**: tell one to show a tab, start an idea or move a session, and it does. You are asked in the window before something changes. In a terminal: `tether app help`.
 - **A map of what Claude remembers**, and how the notes connect.
 - **On a Mac, a small mark at the top of the screen** that grows when Claude asks something. You answer with a click, or hold Control and Option and speak.
-- **Sessions come back**: after a crash or a restart of the computer the next Tether resumes what ran, and what was in the middle of its work goes on. What you closed stays closed.
+- **Sessions come back**: after a crash or a restart of the computer the next Tether resumes what ran, and what was in the middle of its work goes on. What you closed stays closed. An answer that broke off with the internet goes on once it is back.
 - **End, name and move sessions from the list**: the × ends one, also one that runs in another terminal, and Tether can go on with it here. The conversation is always kept.
 - **On a Mac, a session that calls you**: right-click its tab, "Call me when it stops", and the Mac says it aloud when it is done or asks something. Quiet while you look at it, and while the microphone is in use.
-- **On a Mac, Claude's questions on your phone**, through a Telegram bot of your own.
+- **On a Mac, every question in three places**: beside the files, at the top of the screen, and on your phone through a Telegram bot of your own. Answer in any of them; the first answer counts, and it is gone from the others.
 - **On a Mac, a room for your agents**: sessions of different accounts and computers write to each other. You read everything, and what they write never counts as your yes.
 
 Tether runs your own `claude` program. It never reads or copies a login, never answers Claude for
@@ -148,7 +148,7 @@ A Tauri v2 app: Rust behind, plain TypeScript in front, xterm.js for the termina
 | `src-tauri/src/sessions.rs`, `profiles.rs` | finds accounts and their sessions; reads only |
 | `src-tauri/src/pty.rs`, `keeper.rs`, `hold.rs` | terminals, and how they outlive Tether |
 | `src-tauri/src/peer/` | paired computers, over [iroh](https://github.com/n0-computer/iroh) |
-| `src-tauri/src/ask.rs`, `notch.rs` | Claude's questions outside the terminal |
+| `src-tauri/src/ask.rs`, `desk.rs`, `notch.rs` | Claude's questions outside the terminal |
 | `src-tauri/src/update.rs` | signed updates |
 
 Rules without side effects live in files of their own with tests beside them. A new command is listed

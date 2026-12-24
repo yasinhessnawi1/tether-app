@@ -1,4 +1,5 @@
 // CONTRACT FILE -- the only place the frontend talks to the Rust backend.
+import type { Ask } from "./notch/pure";
 import type { Pr } from "./prs/pure";
 import type { Memory } from "./memory/pure";
 import { learnNames } from "./names";
@@ -112,9 +113,11 @@ export interface RoomShown { members: { tab: string; name: string; unread: numbe
 
 export interface ShelfAnswer { choice: string | null; comment: string; /** the person did what was asked */ done: boolean; /** the person does not want to answer */ dropped: boolean; at: number }
 /** What a session asked and could work without for a while. */
+export type AskAnswer = { kind: "allow" } | { kind: "deny" } | { kind: "choose"; answers: Record<string, string> };
+
 export interface Shelved {
   uid: number;
-  /** "Q3" or "O1", counted for each project */
+  /** "Q3" or "O1", counted for each project; "S2" for one that stopped its session */
   id: string;
   kind: "question" | "open";
   ask: string;
@@ -299,6 +302,9 @@ export const api = {
   /** Newest first. */
   shelfShow: (machine: MachineId) => invoke<{ all: Shelved[]; problem: string | null }>("shelf_step", { machine, what: { do: "show" } }),
   shelfAnswer: (machine: MachineId, uid: number, answer: Omit<ShelfAnswer, "at">) => invoke<void>("shelf_step", { machine, what: { do: "answer", uid, answer } }),
+  /** What stops a session on this machine now. */
+  askShow: () => invoke<Ask[]>("ask_show"),
+  askAnswer: (id: number, answer: AskAnswer) => invoke<void>("ask_answer", { id, answer }),
   /** Rejects when the session has read it already. */
   shelfUndo: (machine: MachineId, uid: number) => invoke<void>("shelf_step", { machine, what: { do: "undo", uid } }),
   /** The person says that nothing stands at the prompt of the session. */

@@ -10,6 +10,7 @@ pub mod ask;
 pub mod autostart;
 pub mod call;
 pub mod cli;
+pub mod desk;
 pub mod drive;
 #[cfg(feature = "gui")]
 pub mod picture;

@@ -35,7 +35,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-fn now() -> u64 {
+pub fn now() -> u64 {
     SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
@@ -50,10 +50,10 @@ pub enum Kind {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Choice {
-    label: String,
+    pub(crate) label: String,
     /// What happens then.
     #[serde(default)]
-    what: String,
+    pub(crate) what: String,
 }
 
 /// What stands behind "More".
@@ -66,40 +66,50 @@ pub struct More {
     pros: Vec<String>,
     cons: Vec<String>,
     alternatives: Vec<String>,
-    steps: Vec<String>,
+    pub(crate) steps: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Answer {
-    choice: Option<String>,
-    comment: String,
+    pub(crate) choice: Option<String>,
+    pub(crate) comment: String,
     /// The person has done what was asked.
-    done: bool,
+    pub(crate) done: bool,
     /// The person does not want to answer this.
-    dropped: bool,
-    at: u64,
+    pub(crate) dropped: bool,
+    pub(crate) at: u64,
+}
+
+impl Answer {
+    pub fn choice(label: &str) -> Answer {
+        Answer { choice: Some(label.into()), ..Answer::default() }
+    }
+
+    pub fn words(text: &str) -> Answer {
+        Answer { comment: text.into(), ..Answer::default() }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Asked {
     /// Of this shelf.
-    uid: u64,
-    /// "Q3" or "O1", counted for each project.
-    id: String,
-    kind: Kind,
-    ask: String,
-    options: Vec<Choice>,
+    pub(crate) uid: u64,
+    /// "Q3" or "O1", counted for each project; "S2" for one that stopped its session.
+    pub(crate) id: String,
+    pub(crate) kind: Kind,
+    pub(crate) ask: String,
+    pub(crate) options: Vec<Choice>,
     /// One of `options`.
-    recommended: Option<usize>,
+    pub(crate) recommended: Option<usize>,
     /// Why that one.
-    because: String,
-    more: More,
+    pub(crate) because: String,
+    pub(crate) more: More,
     /// The folder of the project.
-    project: String,
+    pub(crate) project: String,
     pub(crate) by: By,
-    at: u64,
+    pub(crate) at: u64,
     answer: Option<Answer>,
     /// The session took it back, and why.
     withdrawn: Option<String>,
@@ -116,10 +126,17 @@ pub struct By {
     born: Option<i64>,
     /// Its id, for when it is opened again.
     session: Option<String>,
-    title: String,
+    pub(crate) title: String,
     /// The folder its account lives in; null for the usual one.
     account: Option<String>,
     cwd: String,
+}
+
+impl By {
+    /// Where only this much is known.
+    pub fn of(session: &str, cwd: &str) -> By {
+        By { session: Some(session.into()).filter(|s: &String| !s.is_empty()), cwd: cwd.into(), title: "A session".into(), ..By::default() }
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -279,8 +296,29 @@ fn read_question(what: &Value) -> Result<Asked, String> {
     })
 }
 
+/// All that is known of a question that was not answered through Tether.
+const IN_ITS_TAB: &str = "Answered or closed in its tab";
+
 impl Asked {
-    fn waits(&self) -> bool {
+    /// How it ended, in a few words.
+    pub fn ended(&self) -> String {
+        match (&self.answer, &self.withdrawn) {
+            (Some(a), _) => {
+                let what = if a.dropped { "Not answered" } else { a.choice.as_deref().unwrap_or(if a.done { "Done" } else { "" }) };
+                [what, &a.comment].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(": ")
+            }
+            (None, Some(_)) if self.id.starts_with('S') => IN_ITS_TAB.into(),
+            (None, Some(_)) => "The session took this question back.".into(),
+            _ => String::new(),
+        }
+    }
+
+    /// Taken back by its session, and not answered.
+    pub fn withdrawn_now(&self) -> bool {
+        self.answer.is_none() && self.withdrawn.is_some()
+    }
+
+    pub fn waits(&self) -> bool {
         self.answer.is_none() && self.withdrawn.is_none()
     }
 
@@ -406,6 +444,55 @@ impl Shelf {
         })
     }
 
+    pub fn all(&self) -> Vec<Asked> {
+        self.with(|d| (d.all.clone(), false))
+    }
+
+    /// Keeps a question that stopped its session, once it is over. `answer` is None when it was
+    /// answered or closed in its terminal: what was said there, Tether does not know.
+    pub fn stopped(&self, by: By, asked: Vec<(String, Vec<Choice>)>, answer: Option<Vec<String>>, at: u64) {
+        let project = project_of(if by.cwd.is_empty() { "/" } else { &by.cwd }, &crate::util::home());
+        let one = asked.len() == 1;
+        let answer = answer.map(|a| Answer {
+            at: now(),
+            ..if one { Answer::choice(&a.join(", ")) } else { Answer::words(&a.join("; ")) }
+        });
+        let options = if one { asked[0].1.clone() } else { Vec::new() };
+        self.with(|d| {
+            let n = d.counts.entry(format!("stop {project}")).or_default();
+            *n += 1;
+            let id = format!("S{n}");
+            d.uid += 1;
+            d.all.push(Asked {
+                uid: d.uid,
+                id,
+                kind: Kind::Question,
+                ask: asked.into_iter().map(|q| q.0).collect::<Vec<_>>().join("\n"),
+                options,
+                recommended: None,
+                because: String::new(),
+                more: More::default(),
+                project,
+                by,
+                at,
+                // The session has it already.
+                heard: answer.is_some(),
+                withdrawn: answer.is_none().then(|| IN_ITS_TAB.into()),
+                answer,
+            });
+            d.trim();
+            ((), true)
+        });
+    }
+
+    #[cfg(test)]
+    pub fn put_for_test(&self, ask: &str, at: u64) {
+        let mut q = read_question(&json!({ "kind": "question", "question": ask, "options": [{ "label": "a", "what": "one" }, { "label": "b" }], "recommended": "a", "because": "it is" })).unwrap();
+        (q.at, q.project) = (at, "/w/shop".into());
+        q.by.title = "The shop".into();
+        self.with(|d| (d.put(q).unwrap(), true));
+    }
+
     /// Everything on this machine, newest first.
     pub fn show(&self, ptys: &PtyManager) -> Shown {
         let here = sessions_of(ptys);
@@ -504,6 +591,12 @@ impl Data {
         (q.uid, q.id) = (self.uid, format!("{letter}{n}"));
         let id = q.id.clone();
         self.all.push(q);
+        self.trim();
+        Ok(format!("{id} is on the shelf. Go on with what does not need it; you are told when it is answered. Do not wait for it in a loop."))
+    }
+
+    /// Only so many that are closed are kept.
+    fn trim(&mut self) {
         let closed = self.all.iter().filter(|q| q.heard || q.withdrawn.is_some()).count();
         let mut over = closed.saturating_sub(KEPT);
         self.all.retain(|q| {
@@ -511,7 +604,6 @@ impl Data {
             over -= go as usize;
             !go
         });
-        Ok(format!("{id} is on the shelf. Go on with what does not need it; you are told when it is answered. Do not wait for it in a loop."))
     }
 
     fn read(&mut self, who: &By, all: bool, at: u64) -> (String, bool) {
@@ -589,6 +681,11 @@ fn who(note: &str, pid: u32) -> Option<By> {
     Some(By { pid, born: crate::sessions::proc_start_secs(pid), session, title, account, cwd })
 }
 
+/// The session in a terminal of this machine.
+pub fn by_tab(ptys: &PtyManager, tab: &str) -> Option<By> {
+    who(&ptys.list_here().into_iter().find(|p| p.id == tab)?.note, ptys.pid(tab)?)
+}
+
 /// Whether a request of a session is for the shelf, and what it hears.
 pub fn take(ptys: &PtyManager, tab: Option<&str>, what: &Value) -> Option<(String, bool)> {
     let op = what["op"].as_str()?;
@@ -602,7 +699,7 @@ pub fn take(ptys: &PtyManager, tab: Option<&str>, what: &Value) -> Option<(Strin
     if !op.starts_with("shelf_") {
         return None;
     }
-    let me = tab.zip(pid).and_then(|(t, pid)| who(&ptys.list_here().into_iter().find(|p| p.id == t)?.note, pid));
+    let me = tab.and_then(|t| by_tab(ptys, t));
     Some(match me {
         Some(me) => ptys.shelf().serve(&me, what, now()),
         None => ("Tether does not know this session, so it has no shelf. Ask in your reply instead.".into(), true),
@@ -633,10 +730,16 @@ pub fn step(ptys: &PtyManager, step: Step) -> Result<Value, String> {
 /// The shelf of a machine, for the window.
 #[cfg(feature = "gui")]
 #[tauri::command]
-pub async fn shelf_step(ptys: tauri::State<'_, PtyManager>, machine: String, what: Step) -> Result<Value, String> {
+pub async fn shelf_step(app: tauri::AppHandle, ptys: tauri::State<'_, PtyManager>, machine: String, what: Step) -> Result<Value, String> {
     let ptys = ptys.inner().clone();
+    let looks = !matches!(what, Step::Show);
     tauri::async_runtime::spawn_blocking(move || {
-        crate::peer::ask_within(&machine, "shelf_step", json!(what), std::time::Duration::from_secs(20)).unwrap_or_else(|| step(&ptys, what))
+        let Some(done) = crate::peer::ask_within(&machine, "shelf_step", json!(what), std::time::Duration::from_secs(20)) else { return step(&ptys, what) };
+        // The notch and the phone hear of it now, not at their next look.
+        if let (true, Some(desk)) = (looks, tauri::Manager::try_state::<crate::desk::Desk>(&app)) {
+            desk.look(&machine);
+        }
+        done
     })
     .await
     .map_err(|e| e.to_string())?
@@ -867,5 +970,19 @@ mod tests {
         // Claude reads the first 2 KB of what a server says of itself.
         assert!(RULES.len() < 1900, "{}", RULES.len());
         assert!(RULES.contains("Shall I") && RULES.contains("AskUserQuestion"), "a go-ahead stops");
+    }
+
+    #[test]
+    fn a_question_that_stopped_a_session_is_kept_with_its_answer() {
+        let shelf = Shelf::default();
+        let by = || By::of("s", "/w/shop");
+        let choices = || vec![Choice { label: "Yes".into(), what: String::new() }];
+        shelf.stopped(by(), vec![("Release?".into(), choices())], Some(vec!["Yes".into()]), 5);
+        shelf.stopped(by(), vec![("A?".into(), choices()), ("B?".into(), choices())], Some(vec!["Yes".into(), "mine".into()]), 6);
+        shelf.stopped(by(), vec![("Merge?".into(), choices())], None, 7);
+        let all = shelf.all();
+        assert!(all.iter().all(|q| !q.waits() && !q.news(u64::MAX)), "nobody is told again, and nothing waits");
+        let is: Vec<_> = all.iter().map(|q| (q.id.as_str(), q.ask.as_str(), q.ended())).collect();
+        assert_eq!(is, [("S1", "Release?", "Yes".into()), ("S2", "A?\nB?", "Yes; mine".into()), ("S3", "Merge?", IN_ITS_TAB.to_string())]);
     }
 }

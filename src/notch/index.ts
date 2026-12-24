@@ -3,18 +3,21 @@ import { listen } from "@tauri-apps/api/event";
 import "../styles/tokens.css";
 import "./notch.css";
 import { clear, h } from "../dom";
-import { answers, details, folder, level, meant, questionsOf, isOld, tail, wants, yesOrNo, type Ask, type Limits, type NotchState, type Question, type Talk } from "./pure";
+import { answers, details, folder, level, meant, putAnswer, putKey, questionsOf, isOld, tail, wants, yesOrNo, type Ask, type Limits, type NotchState, type Put, type Question, type Talk } from "./pure";
 
 /** A card that has just come cannot be answered yet: the click was meant for what was there before. */
 const CALM_MS = 600;
 
 const root = document.getElementById("notch")!;
-let state: NotchState = { asks: [], waiting: [], limits: [], talk: null, sessions: [] };
+let state: NotchState = { asks: [], waiting: [], put: [], limits: [], talk: null, sessions: [] };
 let chosen = new Map<string, string[]>();
-let shown = 0;
+let shown = "";
+/** Which of those that were put aside is shown. */
+let turn = "";
 let ready = 0;
 let error = "";
-/** The session that gets the words; empty: the first one. */
+/** The session that gets the words; empty: the first one. PUT: the question that is shown. */
+const PUT = "put";
 let target = "";
 /** What was said and is already in the choice below it. */
 let used = "";
@@ -75,6 +78,39 @@ function card(a: Ask, n: number): HTMLElement[] {
   return [top, h("pre", { class: "nt-details" }, details(a)), buttons(a, [button("Allow once", () => void answer(a, { kind: "allow" }), "nt-main"), button("No", () => void answer(a, { kind: "deny" }))])];
 }
 
+async function answerPut(p: Put, how: Record<string, unknown>): Promise<void> {
+  if (performance.now() < ready) return;
+  ready = performance.now() + CALM_MS;
+  try {
+    await invoke("notch_answer_put", { machine: p.machine, uid: p.uid, at: p.at, answer: how });
+  } catch (e) {
+    error = String(e);
+    draw();
+  }
+}
+
+const thePut = (): Put | undefined => state.put.find((p) => putKey(p) === turn) ?? state.put[0];
+
+/** One that can wait: it was put aside, and its session works on. */
+function putCard(p: Put): HTMLElement[] {
+  const n = state.put.length;
+  const where = folder(p.project) + (p.label ? " on " + p.label : "");
+  const next = (): void => {
+    turn = putKey(state.put[(state.put.indexOf(p) + 1) % n]);
+    draw();
+  };
+  const options = p.options.map((o, i) => {
+    return h("button", { type: "button", class: "nt-option" + (i === p.recommended ? " nt-best" : ""), onClick: () => void answerPut(p, { choice: o.label }) }, o.label + (i === p.recommended ? " (recommended)" : ""), o.what && h("small", null, o.what), i === p.recommended && p.because && h("small", null, p.because));
+  });
+  return [
+    h("div", { class: "nt-top" }, h("span", { class: "nt-what" }, p.id), h("span", { class: "nt-where", title: p.by.title }, where + " · it can wait"), n > 1 && h("span", { class: "nt-count" }, state.put.indexOf(p) + 1 + " of " + n)),
+    h("p", { class: "nt-question" }, p.ask),
+    p.more.steps.length ? h("ol", { class: "nt-steps" }, p.more.steps.map((s) => h("li", null, s))) : h("span"),
+    h("div", { class: "nt-options" }, options),
+    h("div", { class: "nt-buttons" }, p.kind === "open" && button("Done", () => void answerPut(p, { done: true }), "nt-main"), n > 1 && button("Next", next), h("span", { class: "nt-space" }), button("Later", () => void invoke("notch_later"), "nt-quiet"), button("Open", () => void invoke("notch_open", { tab: null, questions: true }))),
+  ];
+}
+
 const hush = (): Promise<void> => invoke<void>("notch_hush");
 
 /** The words so far, and what they are for. */
@@ -87,11 +123,13 @@ function talking(t: Talk): HTMLElement[] {
   const space = h("span", { class: "nt-space" });
   const away = button(t.stage === "heard" ? "Throw away" : "Close", () => void hush(), "nt-quiet");
   if (t.stage !== "heard") return [said(t), h("div", { class: "nt-buttons" }, space, away)];
-  if (!state.sessions.length) return [said(t), h("div", { class: "nt-where" }, "No session on this Mac can take it now."), h("div", { class: "nt-buttons" }, space, away)];
+  const p = thePut();
+  if (!state.sessions.length && !p) return [said(t), h("div", { class: "nt-where" }, "No session on this Mac can take it now."), h("div", { class: "nt-buttons" }, space, away)];
   // never on to another session by itself: the click was meant for the one that was marked
-  target ||= state.sessions[0].id;
+  target ||= state.sessions[0]?.id ?? PUT;
   const to = state.sessions.find((s) => s.id === target);
   const send = async (): Promise<void> => {
+    if (p && target === PUT) return answerPut(p, putAnswer(p, t.text));
     if (!to || performance.now() < ready) return;
     ready = performance.now() + CALM_MS;
     try {
@@ -102,8 +140,12 @@ function talking(t: Talk): HTMLElement[] {
     }
   };
   const list = state.sessions.slice(0, 6).map((s) => h("button", { type: "button", class: "nt-option" + (s === to ? " nt-on" : ""), "aria-pressed": String(s === to), onClick: () => { target = s.id; draw(); } }, s.title));
+  if (p) {
+    const as = putAnswer(p, t.text).choice;
+    list.unshift(h("button", { type: "button", class: "nt-option" + (target === PUT ? " nt-on" : ""), "aria-pressed": String(target === PUT), onClick: () => { target = PUT; draw(); } }, "Answer " + p.id + (as ? ": " + as : " in these words"), h("small", null, p.ask)));
+  }
   const main = button("Send", () => void send(), "nt-main");
-  main.disabled = !to;
+  main.disabled = !to && !(p && target === PUT);
   return [said(t), h("div", { class: "nt-options" }, list), h("div", { class: "nt-buttons" }, main, space, away)];
 }
 
@@ -135,8 +177,10 @@ function limits(all: Limits[]): HTMLElement {
 
 function draw(): void {
   const a = state.asks[0];
-  if ((a?.id ?? 0) !== shown) {
-    shown = a?.id ?? 0;
+  const p = thePut();
+  const now = a ? "ask " + a.id : p ? putKey(p) : "";
+  if (now !== shown) {
+    shown = now;
     chosen = new Map();
     error = "";
     ready = performance.now() + CALM_MS;
@@ -148,9 +192,11 @@ function draw(): void {
   if (error) root.append(h("p", { class: "nt-error" }, error));
   if (body) root.append(...body);
   else if (a) root.append(...card(a, state.asks.length));
-  else if (state.waiting.length) {
+  else if (state.waiting.length || p) {
     root.append(...state.waiting.map((w) => h("div", { class: "nt-row" }, h("span", null, w.title), h("span", { class: "nt-count" }, "waits for you"), button("Open", () => open(w.id)))));
-    root.append(h("div", { class: "nt-buttons" }, h("span", { class: "nt-space" }), button("Later", () => void invoke("notch_later"), "nt-quiet")));
+    // It may lie here for days, and what is left of the limits is looked up here too.
+    if (p) root.append(...putCard(p), ...(state.limits.length ? [limits(state.limits)] : []));
+    else root.append(h("div", { class: "nt-buttons" }, h("span", { class: "nt-space" }), button("Later", () => void invoke("notch_later"), "nt-quiet")));
   } else root.append(limits(state.limits));
   void invoke("notch_height", { height: Math.ceil(root.getBoundingClientRect().height) });
 }

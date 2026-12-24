@@ -46,6 +46,8 @@ export function history(all: readonly Item[], ws: { machine: string; root: strin
 
 export function answerText(q: Shelved): string {
   const a = q.answer;
+  // it stopped its session, and was not answered through Tether
+  if (!a && q.id.startsWith("S")) return q.withdrawn ?? "";
   if (!a) return q.withdrawn !== null ? "Withdrawn" + (q.withdrawn ? ": " + q.withdrawn : "") : "";
   const what = a.dropped ? "Not answered" : (a.choice ?? (a.done ? "Done" : ""));
   return [what, a.comment].filter(Boolean).join(": ");

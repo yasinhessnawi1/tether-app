@@ -9,7 +9,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
-use crate::{again, ask, call, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, pdf, peer, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, switch, telegram, update, util};
+use crate::{again, ask, call, desk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, pdf, peer, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, switch, telegram, update, util};
 
 pub const MAIN_WINDOW: &str = "main";
 const EVENT_CLOSE_TAB: &str = "tether://close-tab";
@@ -137,19 +137,46 @@ fn show_questions(app: &AppHandle) {
     }
     let asks = app.state::<ask::Asks>();
     let handle = app.clone();
-    let bot = telegram::Bot::new(&machines::config_dir(), asks.inner().clone(), Box::new(telegram::Curl));
+    let desk = desk::Desk::new(app.state::<pty::PtyManager>().shelf().clone());
+    app.manage(desk.clone());
+    let ptys = app.state::<pty::PtyManager>().inner().clone();
+    asks.on_over(move |(ask, answers)| {
+        // On its own: which session runs in a terminal takes a look at files.
+        let ptys = ptys.clone();
+        std::thread::spawn(move || {
+            let by = ask.tab.as_deref().and_then(|t| shelf::by_tab(&ptys, t)).unwrap_or_else(|| shelf::By::of(&ask.session, &ask.cwd));
+            let choices = |all: Vec<(String, String)>| all.into_iter().map(|(label, what)| shelf::Choice { label, what }).collect();
+            let asked = ask::questions(&ask).into_iter().map(|(q, o)| (q, choices(o))).collect();
+            ptys.shelf().stopped(by, asked, answers, ask.at);
+        });
+    });
+    let bot = telegram::Bot::new(&machines::config_dir(), asks.inner().clone(), desk.clone(), Box::new(telegram::Curl));
     let (b, h) = (bot.clone(), app.clone());
     bot.on_change(move || drop(h.emit_to(MAIN_WINDOW, "tether://telegram", ())));
     asks.on_change(move || {
         notch::refresh(&handle);
         b.look();
+        let _ = handle.emit_to(MAIN_WINDOW, "tether://asks", ());
     });
-    bot.start();
+    let (b, h) = (bot.clone(), app.clone());
+    desk.on_change(move |machine| {
+        notch::refresh(&h);
+        b.look();
+        let _ = h.emit_to(MAIN_WINDOW, "tether://shelf", machine);
+    });
+    let b = bot.clone();
     app.state::<std::sync::Arc<room::Room>>().load(machines::config_dir().join("room.json"));
     let ptys = app.state::<pty::PtyManager>();
     let h = app.clone();
-    ptys.shelf().on_change(move || drop(h.emit_to(MAIN_WINDOW, "tether://shelf", ())));
+    ptys.shelf().on_change(move || {
+        let _ = h.emit_to(MAIN_WINDOW, "tether://shelf", desk::HERE);
+        notch::refresh(&h);
+        b.look();
+    });
     ptys.shelf().open(&ptys, machines::config_dir().join(shelf::FILE));
+    // Not before the shelf is there: what it sent earlier would count as gone.
+    bot.start();
+    desk.watch();
     room::commands::open(app);
     app.manage(bot);
     app.manage(call::Calls::default());
@@ -843,6 +870,8 @@ pub fn run() {
             room::commands::room_go_on,
             room::commands::room_wake,
             shelf::shelf_step,
+            ask::commands::ask_show,
+            ask::commands::ask_answer,
             call::call_say,
             drive::drive_step,
             picture::drive_picture,
@@ -860,6 +889,7 @@ pub fn run() {
             notch::notch_height,
             notch::notch_later,
             notch::notch_open,
+            notch::notch_answer_put,
             notch::notch_say,
             notch::notch_hush,
         ])

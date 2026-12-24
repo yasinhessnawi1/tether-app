@@ -135,7 +135,12 @@ pub struct Ask {
     pub cwd: String,
     pub tool: String,
     pub input: Value,
+    /// Milliseconds since 1970.
+    pub at: u64,
 }
+
+/// The questions of an ask with their choices, and what was answered to each.
+type Over = (Ask, Option<Vec<String>>);
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
@@ -152,6 +157,7 @@ struct Open {
 }
 
 type OnChange = Box<dyn Fn() + Send + Sync>;
+type OnOver = Box<dyn Fn(Over) + Send + Sync>;
 type OnRoom = Arc<dyn Fn(Option<&str>, &Value) -> (String, bool) + Send + Sync>;
 
 #[derive(Default)]
@@ -159,6 +165,7 @@ struct Inner {
     open: Mutex<(u64, Vec<Open>)>,
     changed: Mutex<Option<OnChange>>,
     room: Mutex<Option<OnRoom>>,
+    over: Mutex<Option<OnOver>>,
 }
 
 /// The questions that are open now, oldest first.
@@ -176,6 +183,20 @@ impl Asks {
     }
 
     /// `f` serves the room: the terminal that asks, and what.
+    /// A question, not a permission, is over: with the answers that were given through here, or
+    /// None when it ended in its terminal.
+    pub fn on_over(&self, f: impl Fn(Over) + Send + Sync + 'static) {
+        *lock(&self.0.over) = Some(Box::new(f));
+    }
+
+    fn over(&self, ask: Ask, answers: Option<Vec<String>>) {
+        if ask.tool == QUESTION {
+            if let Some(f) = &*lock(&self.0.over) {
+                f((ask, answers));
+            }
+        }
+    }
+
     pub fn on_room(&self, f: impl Fn(Option<&str>, &Value) -> (String, bool) + Send + Sync + 'static) {
         *lock(&self.0.room) = Some(Arc::new(f));
     }
@@ -241,6 +262,7 @@ impl Asks {
                 cwd: said("cwd"),
                 tool: said("tool_name"),
                 input: hello.hook["tool_input"].clone(),
+                at: crate::shelf::now(),
             };
             open.1.push(Open { ask, line });
             id
@@ -249,8 +271,9 @@ impl Asks {
         // Nothing more is said on this line: reading ends when the helper does.
         let _ = reading.set_read_timeout(None);
         let _ = std::io::copy(&mut reading, &mut std::io::sink());
-        if self.remove(id).is_some() {
+        if let Some(o) = self.remove(id) {
             self.changed();
+            self.over(o.ask, None);
         }
     }
 
@@ -270,7 +293,44 @@ impl Asks {
         let out = json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision } });
         let sent = open.line.write_all(format!("{out}\n").as_bytes());
         let _ = open.line.shutdown(Shutdown::Both);
-        sent.map_err(|_| GONE.into())
+        let sent = sent.map_err(|_| GONE.to_string());
+        if let Answer::Choose { answers } = answer {
+            // In the order they were asked.
+            let said = questions(&ask).into_iter().filter_map(|(q, _)| answers.get(&q).cloned()).collect();
+            self.over(ask, sent.is_ok().then_some(said));
+        }
+        sent
+    }
+}
+
+/// Each question of an ask, with the labels of its choices and what is said about them.
+pub fn questions(ask: &Ask) -> Vec<(String, Vec<(String, String)>)> {
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    let options = |q: &Value| q["options"].as_array().into_iter().flatten().map(|o| (text(&o["label"]), text(&o["description"]))).collect();
+    ask.input["questions"].as_array().into_iter().flatten().map(|q| (text(&q["question"]), options(q))).collect()
+}
+
+/// For the questions tab of the window.
+#[cfg(feature = "gui")]
+pub mod commands {
+    use tauri::{State, Webview};
+
+    use super::{Answer, Ask, Asks};
+
+    fn own(webview: &Webview) -> Result<(), String> {
+        if webview.label() == crate::app::MAIN_WINDOW { Ok(()) } else { Err("not from here".into()) }
+    }
+
+    #[tauri::command]
+    pub async fn ask_show(webview: Webview, asks: State<'_, Asks>) -> Result<Vec<Ask>, String> {
+        own(&webview)?;
+        Ok(asks.list())
+    }
+
+    #[tauri::command]
+    pub async fn ask_answer(webview: Webview, asks: State<'_, Asks>, id: u64, answer: Answer) -> Result<(), String> {
+        own(&webview)?;
+        asks.answer(id, &answer)
     }
 }
 

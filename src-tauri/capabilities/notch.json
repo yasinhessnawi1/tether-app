@@ -13,6 +13,7 @@
     "allow-notch-height",
     "allow-notch-later",
     "allow-notch-open",
+    "allow-notch-answer-put",
     "allow-notch-say",
     "allow-notch-hush"
   ]

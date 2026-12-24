@@ -312,6 +312,13 @@ export class TermTabs {
     this.weigh();
   }
 
+  /** Brings the tab with this terminal to the front. False: there is none. */
+  showPty(id: string): boolean {
+    const t = this.tabs.find((x) => x.view.ptyId === id);
+    if (t) this.activate(t);
+    return !!t;
+  }
+
   hasPty(id: string): boolean {
     return this.tabs.some((t) => t.view.ptyId === id);
   }

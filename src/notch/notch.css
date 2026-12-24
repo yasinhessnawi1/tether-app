@@ -12,6 +12,10 @@ html, body { margin: 0; background: #000; color: #e8e9ec; font: 13px/1.4 var(--f
 .nt-question { margin: 0 0 8px; }
 .nt-options { display: grid; gap: 6px; margin-bottom: 10px; }
 .nt-option { text-align: left; }
+.nt-steps { margin: 0 0 10px; padding-left: 20px; color: #c3c5cb; -webkit-user-select: text; user-select: text; }
+#notch button.nt-best { border-color: var(--accent); }
+.nt-buttons + .nt-limits { margin-top: 12px; padding-top: 10px; border-top: 1px solid #2a2b30; }
+.nt-row + .nt-top { margin-top: 10px; }
 .nt-option small { display: block; color: #9a9da5; }
 .nt-buttons { display: flex; gap: 8px; }
 .nt-space { flex: 1; }

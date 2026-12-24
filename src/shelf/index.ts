@@ -1,23 +1,28 @@
 import "./shelf.css";
 import { listen } from "@tauri-apps/api/event";
-import { api, type ShelfAnswer } from "../api";
+import { api, type AskAnswer, type ShelfAnswer } from "../api";
 import type { AppCtx } from "../ctx";
 import { basename, clear, h, relTime } from "../dom";
 import { machineName } from "../names";
+import { answers, details, folder, questionsOf, wants, yesOrNo, type Ask } from "../notch/pure";
 import { errText } from "../sessions/modal";
 import { answerText, history, isHere, keyOf, onItsWay, parts, queue, unread, type Item } from "./pure";
 
 /** As in the backend: until then an answer can be taken back. */
 const UNDO_MS = 5000;
 const FAR_MS = 20_000;
+/** Cards that have just moved are not clicked: the click was meant for what was there before. */
+const CALM_MS = 600;
 /** For a machine that did not answer. */
 const FAR_LATER_MS = 120_000;
 
 interface Far { all: Item[]; next: number; busy: boolean }
 
 /** What sessions put aside for the person, here and on paired machines. */
-export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) => void): void {
+export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) => void, openTab: (tab: string) => boolean): void {
   const places = new Map<string, Far>();
+  let asks: Ask[] = [];
+  let calm = 0;
   let past = false;
   let problem: string | null = null;
   /** What was typed and not sent, by question. */
@@ -48,6 +53,73 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
       say(e);
     }
     await look(q.machine);
+  };
+
+  const answerAsk = async (a: Ask, how: AskAnswer) => {
+    try {
+      await api.askAnswer(a.id, how);
+    } catch (e) {
+      say(e);
+    }
+    await lookAsks();
+  };
+
+  /** One that stops its session: the same that stands in its tab, at the top of the screen and on the phone. */
+  const stopCard = (a: Ask) => {
+    const go = h("button", { class: "shf-who", type: "button", title: "Go to this session" }, folder(a.cwd));
+    const show = () => {
+      if (a.tab === null || !openTab(a.tab)) ctx.toast("Its tab is not open here.", "error");
+    };
+    go.addEventListener("click", show);
+    const top = h("div", { class: "shf-meta" }, h("b", { class: "shf-id is-stop" }, wants(a)), go, h("span", { class: "shf-when" }, relTime(a.at)));
+    const small = (label: string, run: () => void, main = false) => {
+      const b = h("button", { class: "ses-btn ses-small" + (main ? " ses-primary" : ""), type: "button" }, label);
+      b.addEventListener("click", run);
+      return b;
+    };
+    const qs = questionsOf(a);
+    if (!qs) {
+      if (!yesOrNo(a)) return h("section", { class: "shf-card is-stop" }, top, h("div", { class: "shf-own" }, small("Open its tab", show)));
+      return h("section", { class: "shf-card is-stop" }, top, h("pre", { class: "shf-what-now" }, details(a)), h("div", { class: "shf-own" }, small("Allow once", () => void answerAsk(a, { kind: "allow" }), true), small("No", () => void answerAsk(a, { kind: "deny" }))));
+    }
+    const chosen = new Map<string, string[]>();
+    const own = new Map<string, string>();
+    const direct = qs.length === 1 && !qs[0].multi;
+    const send = () => {
+      const all = answers(qs, chosen, own);
+      if (all) void answerAsk(a, { kind: "choose", answers: all });
+    };
+    const go2 = small("Send", send, true);
+    const fit = () => void (go2.disabled = !answers(qs, chosen, own));
+    const parts = qs.map((q) => {
+      const buttons = q.options.map((o) => {
+        const b = h("button", { class: "shf-choice", type: "button" }, h("span", { class: "shf-label" }, o.label), o.description && h("span", { class: "shf-what" }, o.description));
+        if (!direct) b.setAttribute("aria-pressed", "false");
+        b.addEventListener("click", () => {
+          const now = chosen.get(q.question) ?? [];
+          chosen.set(q.question, !q.multi ? [o.label] : now.includes(o.label) ? now.filter((l) => l !== o.label) : [...now, o.label]);
+          if (direct) {
+            own.clear();
+            return send();
+          }
+          buttons.forEach((x, i) => x.setAttribute("aria-pressed", String(!!chosen.get(q.question)?.includes(q.options[i].label))));
+          fit();
+        });
+        return b;
+      });
+      const text = h("input", { class: "ses-input shf-text", type: "text", placeholder: "Something else" });
+      text.setAttribute("aria-label", "Your own words for: " + q.question);
+      text.addEventListener("input", () => {
+        own.set(q.question, text.value);
+        fit();
+      });
+      text.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.isComposing) send();
+      });
+      return h("div", null, h("div", { class: "shf-ask" }, q.question + (q.multi ? " (more than one is fine)" : "")), h("div", { class: "shf-choices" }, buttons), h("div", { class: "shf-own" }, text));
+    });
+    fit();
+    return h("section", { class: "shf-card is-stop" }, top, parts, h("div", { class: "shf-own is-send" }, go2));
   };
 
   const goTo = async (q: Item) => {
@@ -190,10 +262,11 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
     return made.el;
   };
 
-  const timed = (e: HTMLElement, q: Item): HTMLElement => {
-    e.querySelector(".shf-when")!.textContent = relTime(q.at);
+  const timedAt = (e: HTMLElement, at: number): HTMLElement => {
+    e.querySelector(".shf-when")!.textContent = relTime(at);
     return e;
   };
+  const timed = (e: HTMLElement, q: Item) => timedAt(e, q.at);
 
   const head = (text: string) => kept("head " + text, text, () => h("h3", { class: "shf-title" }, text));
 
@@ -201,12 +274,14 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
     const items = all();
     const ws = ctx.getWorkspace();
     const now = queue(items, ws);
-    onCount(now.length);
+    onCount(now.length + asks.length);
     tabNow.classList.toggle("is-on", !past);
     tabPast.classList.toggle("is-on", past);
     find.style.display = past ? "" : "none";
     const here = now.filter((q) => isHere(q, ws)).length;
-    summary.textContent = past || !now.length ? "" : `${now.length} waiting` + (here && here < now.length ? `, ${here} in this project` : "");
+    const still = asks.length ? `${asks.length} stopped` : "";
+    const wait = now.length ? `${now.length} waiting` + (here && here < now.length ? `, ${here} in this project` : "") : "";
+    summary.textContent = past ? "" : [still, wait].filter(Boolean).join(", ");
     const out: HTMLElement[] = [];
     if (problem) out.push(kept("problem", problem, () => note(problem!)));
     if (past) {
@@ -217,6 +292,9 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
       if (!out.length) out.push(kept("none", find.value, () => note(find.value ? "Nothing fits." : "Nothing has been answered yet.")));
     } else {
       const way = unread(items);
+      if (asks.length) out.push(head(asks.length > 1 ? "These sessions stand still" : "This session stands still"));
+      for (const a of asks) out.push(timedAt(kept("ask " + a.id, "", () => stopCard(a)), a.at));
+      if (asks.length && now.length && !(here && here < now.length)) out.push(head("These can wait"));
       for (const [title, some] of [["This project", now.slice(0, here)], ["Other projects", now.slice(here)]] as const) {
         if (some.length && here && here < now.length) out.push(head(title));
         for (const q of some) out.push(timed(kept(keyOf(q), "waits", () => card(q)), q));
@@ -225,10 +303,14 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
       for (const q of way) out.push(timed(kept(keyOf(q), onItsWay(q, Date.now(), UNDO_MS), () => sent(q)), q));
       if (!out.length) out.push(kept("none", "", () => note("Nothing waits for you.", "Sessions put questions here that they can work without for a while. What stops them is still asked in their tab.")));
     }
-    for (const c of [...list.children]) if (!out.includes(c as HTMLElement)) c.remove();
+    const before = [...list.children];
+    for (const c of before) if (!out.includes(c as HTMLElement)) c.remove();
     out.forEach((c, i) => {
       if (list.children[i] !== c) list.insertBefore(c, list.children[i] ?? null);
     });
+    // Something came or went above what is there: buttons stand where others stood.
+    if (before.length && out.some((c, i) => before.includes(c) && before[i] !== c)) calm = performance.now() + CALM_MS;
+    if (out.some((c) => !before.includes(c) && c.classList.contains("is-stop"))) calm = performance.now() + CALM_MS;
     const alive = new Set(out);
     for (const [k, d] of drawn) if (!alive.has(d.el)) drawn.delete(k);
   };
@@ -254,6 +336,15 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
     draw();
   };
 
+  const lookAsks = async () => {
+    try {
+      asks = await api.askShow();
+    } catch {
+      asks = []; // not on this system
+    }
+    draw();
+  };
+
   const round = async () => {
     if (document.hidden) return;
     const machines = (await api.listMachines()).filter((m) => m.kind !== "ssh").map((m) => m.id);
@@ -269,7 +360,14 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
   tabPast.addEventListener("click", () => ((past = true), draw()));
   find.addEventListener("input", draw);
   ctx.on("workspace", draw);
-  void listen("tether://shelf", () => void look("local"));
+  list.addEventListener("click", (e) => {
+    if (performance.now() >= calm || (e.target as HTMLElement).closest("input, textarea, summary")) return;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+  void listen<string>("tether://shelf", (e) => void look(e.payload || "local"));
+  void listen("tether://asks", () => void lookAsks());
+  void lookAsks();
   window.addEventListener("focus", () => {
     for (const p of places.values()) p.next = 0;
     void round().catch(() => {});

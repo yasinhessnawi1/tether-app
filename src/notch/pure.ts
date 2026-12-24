@@ -1,11 +1,13 @@
 // What the mark at the top of the screen says. Import-free, so it can be table-tested.
 
-export interface Ask { id: number; tab: string | null; session: string; cwd: string; tool: string; input: unknown }
+export interface Ask { id: number; tab: string | null; session: string; cwd: string; tool: string; input: unknown; /** when it was asked */ at: number }
+/** Put aside for the person, on this machine ("local") or a paired one. */
+export interface Put { machine: string; label: string; uid: number; at: number; id: string; kind: "question" | "open"; ask: string; options: { label: string; what: string }[]; recommended: number | null; because: string; more: { steps: string[] }; project: string; by: { title: string } }
 export interface Waiting { id: string; title: string }
 export interface LimitWindow { name: string; percent: number; resetsAt: number | null }
 export interface Limits { account: string; windows: LimitWindow[]; at: number }
 export interface Talk { stage: "permission" | "listening" | "heard" | "failed"; text: string }
-export interface NotchState { asks: Ask[]; waiting: Waiting[]; limits: Limits[]; talk: Talk | null; sessions: Waiting[] }
+export interface NotchState { asks: Ask[]; waiting: Waiting[]; put: Put[]; limits: Limits[]; talk: Talk | null; sessions: Waiting[] }
 export interface Option { label: string; description: string }
 export interface Question { question: string; header: string; options: Option[]; multi: boolean }
 
@@ -78,16 +80,29 @@ const lines = (v: unknown): string => str(v).replace(/\n/g, "\n  ");
 /** The last folder of a path, for a title. */
 export const folder = (cwd: string): string => cwd.split(/[\\/]/).filter(Boolean).pop() ?? cwd;
 
-/** The answers as Claude wants them, or null while a question is open. */
-export function answers(qs: Question[], chosen: ReadonlyMap<string, readonly string[]>): Record<string, string> | null {
+/** The answers as Claude wants them, or null while a question is open. Own words go before a choice. */
+export function answers(qs: Question[], chosen: ReadonlyMap<string, readonly string[]>, own?: ReadonlyMap<string, string>): Record<string, string> | null {
   const out: Record<string, string> = {};
   for (const q of qs) {
+    const mine = own?.get(q.question)?.trim();
+    if (mine) {
+      out[q.question] = mine;
+      continue;
+    }
     // in the order they are shown, not the order of the clicks
     const c = q.options.map((o) => o.label).filter((l) => chosen.get(q.question)?.includes(l));
     if (!c.length) return null;
     out[q.question] = c.join(", ");
   }
   return out;
+}
+
+export const putKey = (p: Put): string => p.machine + "|" + p.uid + "|" + p.at;
+
+/** What was said, as an answer to what was put aside: one of its choices, or the words themselves. */
+export function putAnswer(p: Put, said: string): { choice: string | null; comment: string } {
+  const choice = p.options.length ? meant({ question: p.ask, header: "", multi: false, options: p.options.map((o) => ({ label: o.label, description: o.what })) }, said) : null;
+  return { choice, comment: choice ? "" : said.trim() };
 }
 
 const words = (s: string): string[] => s.toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "").match(/[\p{L}\p{N}]+/gu) ?? [];
