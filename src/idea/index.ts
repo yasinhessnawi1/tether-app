@@ -22,7 +22,7 @@ export function ideaButton(ctx: AppCtx): HTMLElement {
 export async function openIdea(ctx: AppCtx, given?: string): Promise<void> {
   const accounts = (await api.listProfiles("local")).filter((p) => p.loggedIn);
   if (!accounts.length) return ctx.toast("No account is signed in on " + HERE + ".", "error");
-  const m = openModal({ title: "New idea or task", width: 560, agent: "ask" });
+  const m = openModal({ title: "New idea or task", width: 560 });
   const text = h("textarea", { class: "ses-input idea-text", placeholder: "Say it in your own words" });
   text.setAttribute("aria-label", "What do you want?");
   // a closed dialog must not cost a long text
@@ -42,7 +42,7 @@ export async function openIdea(ctx: AppCtx, given?: string): Promise<void> {
     h("label", null, "Account ", who),
     h("div", { class: "ses-hint" }, "A small Claude session looks at the names of your sessions and projects, and says whether this continues one of them. You decide before anything happens."),
     wrong,
-    h("div", { class: "docs-form-end" }, direct, cancel, h("button", { class: "ses-btn ses-primary", type: "submit" }, "Find its place")),
+    h("div", { class: "docs-form-end" }, direct, cancel, h("button", { class: "ses-btn ses-primary", type: "submit", "data-agent": "ask" }, "Find its place")),
   );
   const go = (then: (idea: string, p: Profile) => Promise<void>) => {
     const idea = text.value.trim();

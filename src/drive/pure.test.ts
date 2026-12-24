@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { byName, findSessions, sessionLine, tierOf } from "./pure";
+import { byName, findSessions, plain, sessionLine, tierOf } from "./pure";
 
 const s = (sessionId: string, title: string) => ({ sessionId, title, profileName: "Work", cwd: "/h/me/shop", machine: "local", updatedAt: 1, live: null });
 
@@ -8,6 +8,10 @@ describe("what a session may use", () => {
     expect(tierOf(undefined)).toBe("each");
     expect(tierOf("freee")).toBe("each");
     expect([tierOf("free"), tierOf("ask"), tierOf("never")]).toEqual(["free", "ask", "never"]);
+  });
+
+  it("lets no key through with a text", () => {
+    expect(plain("a\tb\r\nc\rd\u001b[201~\u0003\u009b1~e")).toBe("a\tb\nc\nd[201~1~e");
   });
 
   it("finds things by name, the closest first", () => {

@@ -6,7 +6,7 @@ import { openIdea } from "../idea/index";
 import type { Lower } from "../layout/layout";
 import { machineName } from "../names";
 import { errText } from "../sessions/modal";
-import { HELP, VIEWS, findSessions, sessionLine, wrongStep, type Step, type Tier } from "./pure";
+import { HELP, VIEWS, findSessions, plain, sessionLine, wrongStep, type Step, type Tier } from "./pure";
 import { about, find, isField, look, nameOf, seen, tier } from "./screen";
 
 const ASK_MS = 120_000;
@@ -140,9 +140,10 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
     return `Pressed "${nameOf(el)}".`;
   };
 
-  const fill = async (el: HTMLElement, value: string) => {
+  const fill = async (who: Who, el: HTMLElement, value: string) => {
     if (!isField(el)) throw new Error("That is no field.");
-    if (tier(el) === "never") throw new No("This field is the person's alone.");
+    // In a dialog nothing happens before its button. Elsewhere a choice may count at once.
+    if (tier(el) === "never" || !el.closest(".ses-modal")) await mayI(who, tier(el), `set "${nameOf(el)}"`, value);
     if (el instanceof HTMLSelectElement) {
       const o = [...el.options].find((x) => x.text.trim().toLowerCase() === value.trim().toLowerCase()) ?? [...el.options].find((x) => x.text.toLowerCase().includes(value.trim().toLowerCase()));
       if (!o || !value.trim()) throw new Error(`Choose one of: ${[...el.options].map((x) => x.text).join(", ")}`);
@@ -233,10 +234,10 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
       case "idea":
         if (front()) throw new Error("A dialog is open already.");
         await quiet();
-        await openIdea(ctx, text(s, "text"));
+        await openIdea(ctx, plain(text(s, "text")));
         return 'The dialog is open. Press "Find its place", or "Start new".';
       case "give": {
-        const [x, words] = [await one(text(s, "session")), text(s, "text")];
+        const [x, words] = [await one(text(s, "session")), plain(text(s, "text"))];
         await mayI(who, "ask", `type this into the prompt of "${x.title}", without sending it`, words);
         await quiet();
         return (await ctx.handTask(x, words)) ? "It stands at the prompt, or in the clipboard when that session is busy. The person sends it." : "It could not be typed there.";
@@ -255,7 +256,7 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
         return look("dialog");
       }
       case "fill":
-        return fill(find(s, isField), typeof s.text === "string" ? s.text : "");
+        return fill(who, find(s, isField), typeof s.text === "string" ? plain(s.text) : "");
       case "close": {
         const el = front();
         if (!el) return "Nothing is open.";

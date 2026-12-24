@@ -5,6 +5,9 @@
  */
 export type Tier = "free" | "ask" | "each" | "never";
 
+/** Text for a prompt or a field. A control character in it could press Enter by itself. */
+export const plain = (s: string): string => s.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
+
 export const tierOf = (mark: string | undefined | null): Tier => (mark === "free" || mark === "ask" || mark === "never" ? mark : "each");
 
 export type Step = { do: string; [k: string]: unknown };
