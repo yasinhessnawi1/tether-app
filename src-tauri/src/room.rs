@@ -518,7 +518,10 @@ fn reply(line: &str, ask: impl FnOnce(Value) -> Option<(String, bool)>) -> Optio
                 _ => return Some(error(id, -32602, "no such tool")),
             };
             let (text, wrong) = ask(what).unwrap_or(("Tether is not running, so nobody hears this.".into(), true));
-            json!({ "content": [{ "type": "text", "text": text }], "isError": wrong })
+            let (text, picture) = crate::drive::split(&text);
+            let mut content = vec![json!({ "type": "text", "text": text })];
+            content.extend(picture.map(|p| json!({ "type": "image", "data": p, "mimeType": "image/jpeg" })));
+            json!({ "content": content, "isError": wrong })
         }
         _ => return Some(error(id, -32601, "not known here")),
     };

@@ -10,6 +10,7 @@ use std::io::Read;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -173,7 +174,7 @@ pub fn tool() -> Value {
     json!({
         "name": "tether_app",
         "description": "Uses the Tether window as the person does: show a tab or view, open a session or a file, start an idea, move a session to another account or machine, use any button or right-click menu. Takes a list of steps, done in order until one fails, so chain them in one call. \
-Start with [{\"do\":\"help\"}] for all steps, or [{\"do\":\"look\"}] to read the window as text with numbers to press. \
+Start with [{\"do\":\"help\"}] for all steps, or [{\"do\":\"look\"}] to read the window as text with numbers to press; {\"do\":\"picture\"} shows it as an image. \
 Example: [{\"do\":\"show\",\"what\":\"accounts\"},{\"do\":\"menu\",\"name\":\"Fix login\"},{\"do\":\"press\",\"name\":\"Continue with Work\"}]. \
 The person is asked in the window before anything that changes something; answers to questions and permissions are the person's alone.",
         "inputSchema": {
@@ -183,6 +184,17 @@ The person is asked in the window before anything that changes something; answer
             "additionalProperties": false
         }
     })
+}
+
+/// A picture travels at the end of the text, behind this.
+const PICTURE: &str = "\n\u{1}jpeg:";
+
+/// The text, and the picture in base64 when one came with it.
+pub fn split(text: &str) -> (&str, Option<&str>) {
+    match text.rsplit_once(PICTURE) {
+        Some((t, p)) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)) => (t, Some(p)),
+        _ => (text, None),
+    }
 }
 
 pub const RULES: &str = "tether_app uses the window of Tether for you, when the person asks for something there.";
@@ -213,7 +225,16 @@ pub fn run(given: Option<String>) -> i32 {
     let what = json!({ "op": "app", "steps": steps });
     match doors.iter().find_map(|d| crate::room::carry(d, Some(tab.clone()), what.clone())) {
         Some((text, wrong)) => {
+            let (text, picture) = split(&text);
             println!("{text}");
+            if let Some(bytes) = picture.and_then(|p| base64::engine::general_purpose::STANDARD.decode(p).ok()) {
+                let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+                let file = std::env::temp_dir().join(format!("tether-picture-{ms}.jpg"));
+                match std::fs::write(&file, bytes) {
+                    Ok(()) => println!("{}", file.display()),
+                    Err(e) => eprintln!("The picture could not be written: {e}"),
+                }
+            }
             wrong as i32
         }
         None => {
@@ -258,6 +279,13 @@ mod tests {
         let t = asked(&d, "pty-1", LONG, SHORT);
         assert!(d.fetch(None, LONG).is_some());
         assert_eq!(t.join().unwrap(), (SLOW.into(), true));
+    }
+
+    #[test]
+    fn a_picture_is_told_from_the_text() {
+        assert_eq!(split("1. Here it is.\n\u{1}jpeg:/9j/4AAQ=="), ("1. Here it is.", Some("/9j/4AAQ==")));
+        assert_eq!(split("no picture"), ("no picture", None));
+        assert_eq!(split("x\n\u{1}jpeg:not one"), ("x\n\u{1}jpeg:not one", None));
     }
 
     #[test]

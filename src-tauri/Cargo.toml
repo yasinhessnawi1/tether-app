@@ -1,6 +1,6 @@
 [package]
 name = "tether"
-version = "0.10.0"
+version = "0.11.0"
 description = "Every Claude Code session, on every account and machine, in one window"
 license = "MIT"
 edition = "2021"
@@ -40,10 +40,19 @@ objc2 = { version = "0.6", features = ["exception"], optional = true }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
+[target.'cfg(windows)'.dependencies.webview2-com]
+version = "0.39"
+optional = true
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62"
+optional = true
+features = ["Win32_System_Com", "Win32_UI_Shell"]
+
 [features]
 default = ["gui", "custom-protocol"]
 # The window. Without it (`--no-default-features`) the program is for servers.
-gui = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener", "dep:objc2", "dep:block2"]
+gui = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener", "dep:objc2", "dep:block2", "dep:webview2-com", "dep:windows"]
 # Serve the embedded frontend (../dist) instead of a dev server.
 custom-protocol = ["tauri?/custom-protocol"]
 
@@ -75,4 +84,8 @@ strip = true
 # A trial, not part of the app.
 [[example]]
 name = "office"
+required-features = ["gui"]
+
+[[example]]
+name = "picture"
 required-features = ["gui"]

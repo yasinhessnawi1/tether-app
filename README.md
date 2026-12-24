@@ -11,6 +11,8 @@ terminals, files and pages.
 - **claude.ai pages in tabs**, one sign-in for each account.
 - **At a usage limit**, continue the same session under another account of yours.
 - **Move a session with its project** to another of your computers, and back. Nothing there is overwritten without being kept.
+- **Questions on a shelf**: Claude puts what can wait beside the files, with a recommendation, and works on. You answer when you like, and it hears it. What cannot wait still stops and asks.
+- **Sessions can use Tether itself**: tell one to show a tab, start an idea or move a session, and it does. You are asked in the window before something changes. In a terminal: `tether app help`.
 - **A map of what Claude remembers**, and how the notes connect.
 - **On a Mac, a small mark at the top of the screen** that grows when Claude asks something. You answer with a click, or hold Control and Option and speak.
 - **On a Mac, Claude's questions on your phone**, through a Telegram bot of your own.

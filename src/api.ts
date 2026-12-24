@@ -302,6 +302,8 @@ export const api = {
   /** What a session of this machine wants of the window; waits for one. False: no terminal of it is open here. */
   driveFetch: (machine: MachineId, waitMs: number) =>
     invoke<{ id: number; tab: string; pid: number; title: string; steps: unknown[] } | null | false>("drive_step", { machine, what: { do: "fetch", waitMs } }),
+  /** The window's own page as a PNG in base64; web pages in tabs are not in it. */
+  drivePicture: () => invoke<string>("drive_picture"),
   driveDone: (machine: MachineId, id: number, text: string, wrong: boolean) => invoke<void>("drive_step", { machine, what: { do: "done", id, text, wrong } }),
   /** Remote Control ids of this machine's sessions: registry files and transcript records. */
   bridgeMap: (machine: MachineId) => invoke<BridgeEntry[]>("bridge_map", { machine }),

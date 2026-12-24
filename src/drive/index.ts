@@ -15,6 +15,9 @@ const QUIET_MS = 2500;
 const QUIET_MOST_MS = 25_000;
 const POLL_MS = 20_000;
 const MOST_LISTED = 60;
+const MOST_TEXT = 90_000;
+/** More than this a model does not see. */
+const PICTURE_WIDE = 1500;
 
 interface Wanted { id: number; tab: string; pid: number; title: string; steps: unknown[] }
 interface Who { key: string; title: string; machine: string }
@@ -25,6 +28,17 @@ export interface DriveParts {
 }
 
 class No extends Error {}
+
+/** A PNG in base64 as a smaller JPEG in base64. */
+async function smaller(png: string): Promise<string> {
+  const img = new Image();
+  img.src = "data:image/png;base64," + png;
+  await img.decode();
+  const by = Math.min(1, PICTURE_WIDE / Math.max(img.width, img.height));
+  const c = h("canvas", { width: Math.round(img.width * by), height: Math.round(img.height * by) });
+  c.getContext("2d")!.drawImage(img, 0, 0, c.width, c.height);
+  return c.toDataURL("image/jpeg", 0.85).split(",")[1];
+}
 
 const wait = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
 const text = (s: Step, k: string): string => {
@@ -141,6 +155,8 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
     return `Filled "${nameOf(el)}".`;
   };
 
+  /** The newest picture of the steps that run now. */
+  let picture: string | null = null;
   /** A dialog that was open before belongs to whoever opened it. */
   let theirs: HTMLElement | null = null;
   const front = () => [...document.querySelectorAll<HTMLElement>(".ses-modal, .ses-menu, .ctxmenu")].pop() ?? null;
@@ -151,6 +167,12 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
         return HELP;
       case "look":
         return look(typeof s.part === "string" ? s.part : null);
+      case "picture":
+        await mayI(who, "ask", "take a picture of this window", "Terminals and open files are in it.");
+        // the card that asked is not part of it
+        await wait(120);
+        picture = await smaller(await api.drivePicture());
+        return "The picture is below.";
       case "show": {
         const v = VIEWS[text(s, "what").trim().toLowerCase()];
         if (!v) throw new Error(`"what" is one of: ${Object.keys(VIEWS).join(", ")}.`);
@@ -268,6 +290,8 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
     const who = { key: `${machine}|${w.tab}|${w.pid}`, title: w.title, machine };
     const out: string[] = [];
     theirs = front();
+    picture = null;
+    const end = (wrong: boolean) => ({ text: out.join("\n").slice(0, MOST_TEXT) + (picture ? "\n\u0001jpeg:" + picture : ""), wrong });
     for (const [i, s] of w.steps.entries()) {
       const head = w.steps.length > 1 ? `${i + 1}. ` : "";
       try {
@@ -277,10 +301,10 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
       } catch (e) {
         const left = w.steps.length - i - 1;
         out.push(head + (e instanceof No ? e.message : "Failed: " + errText(e)) + (left ? ` The ${left === 1 ? "step" : left + " steps"} after this ${left === 1 ? "was" : "were"} not done.` : ""));
-        return { text: out.join("\n"), wrong: true };
+        return end(true);
       }
     }
-    return { text: out.join("\n"), wrong: false };
+    return end(false);
   };
 
   // One list of steps at a time: two sessions must not press into each other's dialogs.

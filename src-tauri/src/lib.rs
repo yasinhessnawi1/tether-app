@@ -9,6 +9,8 @@ pub mod ask;
 pub mod autostart;
 pub mod cli;
 pub mod drive;
+#[cfg(feature = "gui")]
+pub mod picture;
 pub mod fsops;
 #[cfg(feature = "gui")]
 pub mod idea;

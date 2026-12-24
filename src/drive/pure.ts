@@ -56,6 +56,7 @@ export const VIEWS: Record<string, { side?: "files" | "prs" | "shelf"; sessions?
 
 export const HELP = `Steps, done in order until one fails:
 {"do":"look"}                              the window as text. Numbers in [ ] can be pressed. "part" gives one of: top, sessions, side, apps, tabs, editor, terminals, dialog
+{"do":"picture"}                           the window as an image, after the person agrees. Web pages in tabs are not in it
 {"do":"show","what":"questions"}           one of: ${Object.keys(VIEWS).join(", ")}
 {"do":"tab","name":"Fix login"}            brings an open tab to the front
 {"do":"sessions","find":"login"}           all sessions of all accounts and machines; "find" is optional

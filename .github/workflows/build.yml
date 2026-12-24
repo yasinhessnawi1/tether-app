@@ -217,6 +217,10 @@ jobs:
           public class Mouse {
             [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
             [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, int e);
+            public struct Point { public int X, Y; }
+            public struct Rect { public int Left, Top, Right, Bottom; }
+            [DllImport("user32.dll")] public static extern bool GetClientRect(System.IntPtr w, out Rect r);
+            [DllImport("user32.dll")] public static extern bool ClientToScreen(System.IntPtr w, ref Point p);
             public static void Click(int x, int y) { SetCursorPos(x, y); mouse_event(2, 0, 0, 0, 0); mouse_event(4, 0, 0, 0, 0); }
           }
           "@
@@ -235,6 +239,29 @@ jobs:
           [System.Windows.Forms.SendKeys]::SendWait("^``"); Start-Sleep 8
           [System.Windows.Forms.SendKeys]::SendWait("dir; echo typed-ok{ENTER}"); Start-Sleep 5
           Shot terminal
+          # What runs in a terminal uses the window. A picture of it needs the person's yes.
+          Set-Content "$HOME\ui.ps1" @'
+          $env:Path += ";$env:LOCALAPPDATA\Tether\bin"
+          tether app look | Set-Content "$HOME\look.txt"
+          '[{"do":"show","what":"questions"},{"do":"look","part":"side"}]' | tether app | Set-Content "$HOME\steps.txt"
+          '[{"do":"picture"}]' | tether app | Set-Content "$HOME\picture.txt"
+          '@
+          [System.Windows.Forms.SendKeys]::SendWait("powershell -ExecutionPolicy Bypass -File $HOME\ui.ps1{ENTER}"); Start-Sleep 15
+          Shot asks
+          $p.Refresh()
+          $at = New-Object Mouse+Point
+          $r = New-Object Mouse+Rect
+          [Mouse]::GetClientRect($p.MainWindowHandle, [ref]$r) | Out-Null
+          $at.Y = $r.Bottom
+          [Mouse]::ClientToScreen($p.MainWindowHandle, [ref]$at) | Out-Null
+          [Mouse]::Click($at.X + 38, $at.Y - 30); Start-Sleep 8
+          Shot asked
+          foreach ($f in "look", "steps", "picture") { "--- $f"; Get-Content "$HOME\$f.txt" -ErrorAction SilentlyContinue }
+          if ((Get-Content "$HOME\look.txt" -Raw) -notmatch "Tidy the notes") { throw "the window was not read" }
+          if ((Get-Content "$HOME\steps.txt" -Raw) -notmatch 'tab "Questions" \(in front\)') { throw "the tab was not shown" }
+          $jpg = Get-Content "$HOME\picture.txt" | Select-Object -Last 1
+          if (-not (Test-Path $jpg)) { throw "no picture" }
+          Copy-Item $jpg own-picture.jpg
           Get-Process | Where-Object MainWindowTitle | Format-Table Name, MainWindowTitle
           if ($p.HasExited) { throw "it ended with $($p.ExitCode)" }
       - name: The command in a terminal, and the uninstaller
@@ -277,6 +304,7 @@ jobs:
           path: |
             tether-windows-x64*.exe
             *.png
+            *.jpg
           retention-days: 7
 
   # The program without a window, as somebody has it who only reaches the computer over ssh,

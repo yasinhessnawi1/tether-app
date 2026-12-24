@@ -5712,7 +5712,7 @@ dependencies = [
 
 [[package]]
 name = "tether"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -5730,6 +5730,8 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
  "tokio",
+ "webview2-com",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

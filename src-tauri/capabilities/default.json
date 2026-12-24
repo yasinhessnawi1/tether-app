@@ -80,6 +80,7 @@
     "allow-room-wake",
     "allow-shelf-step",
     "allow-drive-step",
+    "allow-drive-picture",
     "allow-telegram-about",
     "allow-telegram-set-up",
     "allow-telegram-show-whole",

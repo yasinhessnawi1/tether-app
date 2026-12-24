@@ -76,6 +76,7 @@ const COMMANDS: &[&str] = &[
     "room_wake",
     "shelf_step",
     "drive_step",
+    "drive_picture",
     "telegram_about",
     "telegram_set_up",
     "telegram_show_whole",
