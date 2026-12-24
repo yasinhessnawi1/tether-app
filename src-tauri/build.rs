@@ -65,6 +65,8 @@ const COMMANDS: &[&str] = &[
     "remote_view_navigate",
     "local_port_open",
     "idea_place",
+    "prs_list",
+    "prs_merge",
     "mind_map",
     "room_show",
     "room_join",

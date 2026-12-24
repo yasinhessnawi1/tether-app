@@ -34,7 +34,7 @@ export interface ClaudeTarget {
   cwd: string;
 }
 
-type MenuItem = { label: string; action: () => void } | "sep";
+export type MenuItem = { label: string; action: () => void } | "sep";
 
 const DIM_NAMES = new Set(["node_modules", "target", ".git", "dist"]);
 const INDENT = 12;
@@ -55,7 +55,7 @@ function closeMenu(): void {
   }
 }
 
-function showMenu(x: number, y: number, items: MenuItem[]): void {
+export function showMenu(x: number, y: number, items: MenuItem[]): void {
   closeMenu();
   const menu = h("div", { class: "ctxmenu" });
   for (const it of items) {

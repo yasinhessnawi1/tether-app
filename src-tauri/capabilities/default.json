@@ -69,6 +69,8 @@
     "allow-remote-view-navigate",
     "allow-local-port-open",
     "allow-idea-place",
+    "allow-prs-list",
+    "allow-prs-merge",
     "allow-mind-map",
     "allow-room-show",
     "allow-room-join",

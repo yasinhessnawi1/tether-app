@@ -12,6 +12,8 @@ interface LayoutState {
   claudeFrac: number; // share of the editor+claude row taken by Claude while the editor is visible
   shellH: number;
   shellVisible: boolean;
+  /** What the lower part of the sidebar shows. */
+  lower: "files" | "prs";
 }
 
 const DEFAULTS: LayoutState = {
@@ -21,6 +23,7 @@ const DEFAULTS: LayoutState = {
   claudeFrac: 0.46,
   shellH: 240,
   shellVisible: false,
+  lower: "files",
 };
 
 function num(v: unknown, fallback: number, min: number, max: number): number {
@@ -39,6 +42,7 @@ function loadState(): LayoutState {
       claudeFrac: num(p.claudeFrac, DEFAULTS.claudeFrac, 0.1, 0.9),
       shellH: num(p.shellH, DEFAULTS.shellH, 80, 2000),
       shellVisible: typeof p.shellVisible === "boolean" ? p.shellVisible : false,
+      lower: p.lower === "prs" ? "prs" : "files",
     };
   } catch {
     return { ...DEFAULTS };
@@ -87,6 +91,10 @@ function drag(el: HTMLElement, onMove: (e: PointerEvent) => void, onEnd: () => v
 export interface Layout {
   sessionsEl: HTMLElement;
   filesEl: HTMLElement;
+  prsEl: HTMLElement;
+  /** Now, and whenever the pull requests come to the front or go. */
+  onPrs(cb: (shown: boolean) => void): void;
+  setPrCount(n: number | null): void;
   /** The foot of the sidebar. */
   appsEl: HTMLElement;
   editorEl: HTMLElement;
@@ -121,6 +129,7 @@ export function buildLayout(app: HTMLElement): Layout {
   const mount = () => h("div", { class: "lay-mount" });
   const sessionsEl = mount();
   const filesEl = mount();
+  const prsEl = mount();
   const editorEl = mount();
   const claudeEl = mount();
   const shellEl = mount();
@@ -147,11 +156,14 @@ export function buildLayout(app: HTMLElement): Layout {
     h("div", { class: "lay-section-head" }, "Sessions"),
     h("div", { class: "lay-section-body" }, sessionsEl),
   );
+  const prCount = h("span", { class: "lay-tab-n" });
+  const tabFiles = h("button", { class: "lay-tab", type: "button", role: "tab" }, "Files");
+  const tabPrs = h("button", { class: "lay-tab", type: "button", role: "tab" }, "Pull requests", prCount);
   const secFiles = h(
     "div",
     { class: "lay-section lay-section-files" },
-    h("div", { class: "lay-section-head" }, "Files"),
-    h("div", { class: "lay-section-body" }, filesEl),
+    h("div", { class: "lay-section-head lay-tabs", role: "tablist" }, tabFiles, tabPrs),
+    h("div", { class: "lay-section-body" }, filesEl, prsEl),
   );
   const splitSide = h("div", { class: "lay-split lay-split-h" });
   const appsEl = h("div", { class: "lay-apps" });
@@ -181,6 +193,13 @@ export function buildLayout(app: HTMLElement): Layout {
     editorPane.classList.toggle("lay-hidden", !editorShown);
     splitEditor.classList.toggle("lay-hidden", !editorShown);
     claudePane.style.flex = editorShown ? "0 0 " + (st.claudeFrac * 100).toFixed(2) + "%" : "1 1 auto";
+    const prs = st.lower === "prs";
+    filesEl.classList.toggle("lay-hidden", prs);
+    prsEl.classList.toggle("lay-hidden", !prs);
+    for (const [tab, on] of [[tabFiles, !prs], [tabPrs, prs]] as const) {
+      tab.classList.toggle("is-on", on);
+      tab.setAttribute("aria-selected", String(on));
+    }
     shellPane.style.height = st.shellH + "px";
     shellPane.classList.toggle("lay-hidden", !st.shellVisible);
     splitShell.classList.toggle("lay-hidden", !st.shellVisible);
@@ -237,6 +256,16 @@ export function buildLayout(app: HTMLElement): Layout {
     apply();
     save();
   };
+  let prsCb: (shown: boolean) => void = () => {};
+  const showLower = (what: LayoutState["lower"]) => {
+    if (st.lower === what) return;
+    st.lower = what;
+    apply();
+    save();
+    prsCb(what === "prs");
+  };
+  tabFiles.addEventListener("click", () => showLower("files"));
+  tabPrs.addEventListener("click", () => showLower("prs"));
   btnSidebar.addEventListener("click", toggleSidebar);
   btnShell.addEventListener("click", () => toggleShellCb());
   btnTheme.addEventListener("click", () => toggleThemeCb());
@@ -244,6 +273,14 @@ export function buildLayout(app: HTMLElement): Layout {
   return {
     sessionsEl,
     filesEl,
+    prsEl,
+    onPrs(cb) {
+      prsCb = cb;
+      cb(st.lower === "prs");
+    },
+    setPrCount(n) {
+      prCount.textContent = n ? String(n) : "";
+    },
     appsEl,
     editorEl,
     claudeEl,

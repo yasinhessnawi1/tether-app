@@ -1,4 +1,5 @@
 // CONTRACT FILE -- the only place the frontend talks to the Rust backend.
+import type { Pr } from "./prs/pure";
 import type { Memory } from "./memory/pure";
 import { learnNames } from "./names";
 import { invoke, Channel, convertFileSrc } from "@tauri-apps/api/core";
@@ -236,6 +237,8 @@ export const api = {
   /** The memory these session processes use, with all they started, and the largest programs. */
   memoryLook: (sessions: number[]) => invoke<Memory>("memory_look", { sessions }),
   /** Makes the folder for something new if it is not there. `guide`: how its notes are made. */
+  prsList: (repos: string[]) => invoke<{ prs: Pr[]; me: string[]; orgs: string[]; more: boolean; problems: string[] }>("prs_list", { repos }),
+  prsMerge: (pr: { account: string; id: string; head: string; method: string }) => invoke<void>("prs_merge", { pr }),
   ideaPlace: (folder: string) => invoke<{ fresh: boolean; guide: string }>("idea_place", { folder }),
   /** Whether a newer version waits on this disk, and what the window and the person are doing. */
   updateState: () => invoke<UpdateState>("update_state"),

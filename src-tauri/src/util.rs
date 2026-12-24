@@ -102,6 +102,13 @@ pub fn claude_bin() -> String {
     found
 }
 
+#[cfg(feature = "gui")]
+/// GitHub's own program, where the login shell or the usual install folders have it.
+pub fn find_gh(env: &[(String, String)]) -> Option<String> {
+    let more = if cfg!(windows) { "C:/Program Files/GitHub CLI" } else { "/opt/homebrew/bin:/usr/local/bin" };
+    get(env, "PATH").and_then(|p| find_on_path("gh", p)).or_else(|| find_on_path("gh", more))
+}
+
 pub fn has_claude() -> bool {
     Path::new(&claude_bin()).is_file()
 }

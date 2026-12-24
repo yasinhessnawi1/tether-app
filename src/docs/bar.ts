@@ -40,7 +40,7 @@ function seenTimes(): Record<string, number> {
 }
 
 /** The `.docs` of the project a folder belongs to. Only ever read. A worktree leads to its main checkout, which has all of it. */
-async function find(ws: Workspace): Promise<Found> {
+export async function findProject(ws: Workspace): Promise<Found> {
   const { machine } = ws;
   // every look on another machine is a round trip: there only the folder itself is tried
   const dirs = machine === "local" ? upwards(ws.root, await api.fsHome(machine)) : [ws.root];
@@ -75,6 +75,14 @@ async function freshness(f: Found): Promise<Behind | null> {
     hash: [...new Uint8Array(sum)].map((b) => b.toString(16).padStart(2, "0")).join(""),
     online: await api.fsReadText(f.machine, f.dir + "/" + ONLINE_FILE, 4096).then((t) => t.text, () => null),
   });
+}
+
+/** A page on GitHub, signed in as one of the GitHub accounts at the sidebar's foot. */
+export function openOnGithub(ctx: AppCtx, showMenu: Menu, url: string, e: MouseEvent): void {
+  const all = parseApps(localStorage.getItem(LS_APPS)).filter((a) => a.app === "github");
+  const go = (a: (typeof all)[number]) => ctx.emit("page-open", { configDir: "", name: entryName(a), url, site: entrySite(a)! });
+  if (all.length < 2) return go(all[0] ?? { app: "github", account: "" });
+  showMenu(e.clientX, e.clientY, all.map((a) => ({ label: entryName(a), action: () => go(a) })));
 }
 
 /** One line above the file list: where the project stands, its dashboard, and what is new in `.docs`. */
@@ -139,14 +147,6 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
     return el;
   };
 
-  /** The project's page, signed in as one of the GitHub accounts at the sidebar's foot. */
-  const openGithub = (url: string, e: MouseEvent) => {
-    const all = parseApps(localStorage.getItem(LS_APPS)).filter((a) => a.app === "github");
-    const go = (a: (typeof all)[number]) => ctx.emit("page-open", { configDir: "", name: entryName(a), url, site: entrySite(a)! });
-    if (all.length < 2) return go(all[0] ?? { app: "github", account: "" });
-    showMenu(e.clientX, e.clientY, all.map((a) => ({ label: entryName(a), action: () => go(a) })));
-  };
-
   const dashboardButton = (f: Found, url: string) => {
     const open = () => ctx.emit("artifact-open", { url });
     if (!f.behind) return button("Dashboard", "Open this project's dashboard under the account it belongs to", open);
@@ -185,7 +185,7 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
             }),
           ]
         : []),
-      ...(f.github ? [button(APPS.github.name, f.github, (e) => openGithub(f.github!, e))] : []),
+      ...(f.github ? [button(APPS.github.name, f.github, (e) => openOnGithub(ctx, showMenu, f.github!, e))] : []),
       ...(f.machine === "local" ? [dev.button(f.root)] : []),
       ...(all()[f.machine + "|" + f.root] ?? []).map((b) => pageButton(f, b)),
       button("+", "Add a button for a web page of this project", () => edit(f, null)),
@@ -203,7 +203,7 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
       dev.stop();
       if (!ws) return;
       const all = async (): Promise<Found> => {
-        const f = await find(ws);
+        const f = await findProject(ws);
         const github = await api.fsReadText(f.machine, f.root + "/.git/config", 65_536).then((t) => githubPage(t.text), () => null);
         return { ...f, github, behind: await freshness(f).catch(() => null) };
       };

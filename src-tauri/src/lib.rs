@@ -11,6 +11,8 @@ pub mod cli;
 pub mod fsops;
 #[cfg(feature = "gui")]
 pub mod idea;
+#[cfg(any(feature = "gui", test))]
+pub mod prs;
 #[cfg(any(windows, test))]
 pub mod hold;
 #[cfg_attr(not(unix), path = "keeper_windows.rs")]

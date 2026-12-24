@@ -27,6 +27,7 @@ import { mountUpdates, takeReopen } from "./update";
 import { claudeCodeUrl } from "./remote/pure";
 import { sessionKey } from "./sessions/pure";
 import { mountFileTree } from "./files/index";
+import { mountPrs } from "./prs/index";
 import { mountClaudeTabs, mountShellTabs } from "./terminal/index";
 import { mountApps } from "./apps/index";
 import type { KeptTab } from "./terminal/tabs";
@@ -136,6 +137,7 @@ function start(): void {
   // Module handles; any of them stays null when its mount failed.
   let sessions: ReturnType<typeof mountSessionsPanel> | null = null;
   let fileTree: ReturnType<typeof mountFileTree> | null = null;
+  let prs: ReturnType<typeof mountPrs> | null = null;
   let editor: EditorArea | null = null;
   let claudeTabs: ReturnType<typeof mountClaudeTabs> | null = null;
   let shellTabs: ReturnType<typeof mountShellTabs> | null = null;
@@ -673,6 +675,7 @@ function start(): void {
       } catch (e) {
         void log("error", "file tree setRoot: " + errText(e));
       }
+      prs?.setRoot(workspace);
       ctx.emit("workspace", workspace);
     },
     getWorkspace: () => workspace,
@@ -732,6 +735,8 @@ function start(): void {
 
   sessions = guard("sessions", layout.sessionsEl, () => mountSessionsPanel(layout.sessionsEl, ctx));
   fileTree = guard("files", layout.filesEl, () => mountFileTree(layout.filesEl, ctx));
+  prs = guard("pull requests", layout.prsEl, () => mountPrs(layout.prsEl, ctx, layout.setPrCount));
+  layout.onPrs((on) => prs?.show(on));
   claudeTabs = guard("claude", layout.claudeEl, () =>
     mountClaudeTabs(layout.claudeEl, ctx, {
       onActivate: onClaudeActivate,

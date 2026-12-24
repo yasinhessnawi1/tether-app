@@ -1,0 +1,436 @@
+//! The open pull requests of a project's repositories, through the person's own `gh`.
+//!
+//! Every account that `gh` is signed in with is asked. Its key goes from one `gh` to the next
+//! inside a shell and is never seen here. A merge happens only on the person's own click, under
+//! the account that may do it, and only while the branch is what the person was shown.
+
+use std::collections::HashMap;
+use std::process::Command;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::{ssh, util};
+
+const WAIT: Duration = Duration::from_secs(30);
+/// Small ones, a few at once: GitHub works out for each pull request whether it can be merged.
+const PAGE: usize = 25;
+const AT_ONCE: usize = 4;
+const PAGES: usize = 12;
+const MOST_REPOS: usize = 60;
+/// For the page, that says what to do then.
+#[cfg(feature = "gui")]
+const NO_GH: &str = "NO_GH";
+const SIGNED_OUT: &str = "SIGNED_OUT";
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pr {
+    id: String,
+    repo: String,
+    number: u64,
+    title: String,
+    url: String,
+    author: String,
+    branch: String,
+    base: String,
+    head: String,
+    draft: bool,
+    created: String,
+    updated: String,
+    added: u64,
+    removed: u64,
+    comments: u64,
+    /// GitHub's words: CLEAN, UNSTABLE, BLOCKED, BEHIND, DIRTY, UNKNOWN, HAS_HOOKS, DRAFT.
+    state: String,
+    /// SUCCESS, FAILURE, ERROR, PENDING, EXPECTED; empty without checks.
+    checks: String,
+    /// APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED; empty when nobody has to.
+    review: String,
+    /// Who is asked for a review.
+    asked: Vec<String>,
+    /// MERGE, SQUASH or REBASE: what the repository does by itself.
+    method: String,
+    /// The `gh` account that may merge it; empty when none may.
+    account: String,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Found {
+    prs: Vec<Pr>,
+    /// The person's own names on GitHub.
+    me: Vec<String>,
+    /// Organisations of which every repository counts.
+    orgs: Vec<String>,
+    /// There are more than were fetched.
+    more: bool,
+    /// Accounts that could not be asked, and why.
+    problems: Vec<String>,
+}
+
+/// What starts `gh`, so that a test can put something else in its place.
+struct Gh {
+    bin: String,
+    env: Vec<(String, String)>,
+}
+
+fn is_name(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 100 && !s.starts_with('-') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) && !s.bytes().all(|b| b == b'.')
+}
+
+fn is_repo(s: &str) -> bool {
+    s.split_once('/').is_some_and(|(o, n)| is_name(o) && is_name(n))
+}
+
+impl Gh {
+    #[cfg(feature = "gui")]
+    fn here() -> Result<Gh, String> {
+        let env = util::base_env();
+        let bin = util::find_gh(&env).ok_or(NO_GH)?;
+        Ok(Gh { bin, env })
+    }
+
+    fn command(&self, program: &str) -> Command {
+        let mut c = Command::new(program);
+        c.env_clear().envs(self.env.iter().map(|(k, v)| (k, v)));
+        c.env("GH_PROMPT_DISABLED", "1").env("GH_NO_UPDATE_NOTIFIER", "1").env("NO_COLOR", "1").current_dir(util::home());
+        c
+    }
+
+    /// The accounts on github.com, the one in use first.
+    fn accounts(&self) -> Result<Vec<String>, String> {
+        let mut c = self.command(&self.bin);
+        c.args(["auth", "status", "--hostname", "github.com"]);
+        // It fails when only one of them is signed out, and older ones write to the other stream.
+        let (_, out, err) = ssh::run_with_timeout(c, None, WAIT)?;
+        let list = accounts_in(&format!("{}\n{}", String::from_utf8_lossy(&out), String::from_utf8_lossy(&err)));
+        if list.is_empty() { Err(SIGNED_OUT.into()) } else { Ok(list) }
+    }
+
+    /// One question under `account`. `None`: the account in use.
+    fn ask(&self, account: Option<&str>, query: &str, vars: Value) -> Result<Value, String> {
+        let body = json!({ "query": query, "variables": vars }).to_string();
+        let c = match account {
+            Some(a) if cfg!(unix) => {
+                let mut c = self.command("/bin/sh");
+                // Without its key `gh` would silently act as the account in use.
+                c.args(["-c", r#"t=$("$0" auth token --hostname github.com --user "$1") && [ -n "$t" ] || exit 9; GH_TOKEN=$t exec "$0" api graphql --input -"#, &self.bin, a]);
+                c
+            }
+            _ => {
+                let mut c = self.command(&self.bin);
+                c.args(["api", "graphql", "--input", "-"]);
+                c
+            }
+        };
+        let (ok, out, err) = ssh::run_with_timeout(c, Some(body.as_bytes()), WAIT)?;
+        let answer: Value = serde_json::from_slice(&out).unwrap_or(Value::Null);
+        // A repository that one account cannot see comes with the answer about the others.
+        if answer["data"].is_object() && answer["data"].as_object().is_some_and(|d| d.values().any(|v| !v.is_null())) {
+            return Ok(answer);
+        }
+        let said = answer["errors"][0]["message"].as_str().map(String::from);
+        let said = said.unwrap_or_else(|| String::from_utf8_lossy(&err).lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string());
+        Err(match (ok, said.is_empty()) {
+            (_, false) => said,
+            _ => "GitHub gave no answer.".into(),
+        })
+    }
+}
+
+/// `✓ Logged in to github.com account NAME (keyring)`, and the older `… as NAME (…)`.
+fn accounts_in(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in text.lines() {
+        if line.contains("Active account: true") && out.len() > 1 {
+            let last = out.pop().unwrap_or_default();
+            out.insert(0, last);
+        }
+        let Some((_, rest)) = line.split_once("Logged in to github.com ") else { continue };
+        let mut words = rest.split_whitespace();
+        if let (Some("account" | "as"), Some(name)) = (words.next(), words.next()) {
+            if is_name(name) && !out.iter().any(|n| n == name) {
+                out.push(name.into());
+            }
+        }
+    }
+    out
+}
+
+const FIELDS: &str = "number id title url isDraft createdAt updatedAt additions deletions baseRefName headRefName headRefOid mergeStateStatus reviewDecision \
+    author{login} comments{totalCount} reviewRequests(first:20){nodes{requestedReviewer{... on User{login}}}} \
+    repository{nameWithOwner viewerPermission viewerDefaultMergeMethod} commits(last:1){nodes{commit{statusCheckRollup{state}}}}";
+
+fn text(v: &Value) -> String {
+    v.as_str().unwrap_or("").into()
+}
+
+fn read(n: &Value, account: &str) -> Option<Pr> {
+    let may = matches!(n["repository"]["viewerPermission"].as_str(), Some("ADMIN" | "MAINTAIN" | "WRITE"));
+    Some(Pr {
+        id: n["id"].as_str()?.into(),
+        repo: n["repository"]["nameWithOwner"].as_str()?.into(),
+        number: n["number"].as_u64()?,
+        title: text(&n["title"]),
+        url: n["url"].as_str().filter(|u| u.starts_with("https://github.com/"))?.into(),
+        // An account that was deleted.
+        author: n["author"]["login"].as_str().unwrap_or("ghost").into(),
+        branch: text(&n["headRefName"]),
+        base: text(&n["baseRefName"]),
+        head: text(&n["headRefOid"]),
+        draft: n["isDraft"].as_bool().unwrap_or(false),
+        created: text(&n["createdAt"]),
+        updated: text(&n["updatedAt"]),
+        added: n["additions"].as_u64().unwrap_or(0),
+        removed: n["deletions"].as_u64().unwrap_or(0),
+        comments: n["comments"]["totalCount"].as_u64().unwrap_or(0),
+        state: text(&n["mergeStateStatus"]),
+        checks: text(&n["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"]),
+        review: text(&n["reviewDecision"]),
+        asked: n["reviewRequests"]["nodes"].as_array().into_iter().flatten().filter_map(|r| r["requestedReviewer"]["login"].as_str()).map(String::from).collect(),
+        method: text(&n["repository"]["viewerDefaultMergeMethod"]),
+        account: if may { account.into() } else { String::new() },
+    })
+}
+
+/// GitHub's mark for the place after the first `n` answers.
+fn after(n: usize) -> Value {
+    if n == 0 { Value::Null } else { json!(base64::engine::general_purpose::STANDARD.encode(format!("cursor:{n}"))) }
+}
+
+/// The account's own name, and which of the owners are organisations it is in. Asked once.
+fn who(gh: &Gh, account: Option<&str>, owners: &[&str]) -> Result<(String, Vec<String>), String> {
+    type Known = HashMap<String, (String, Vec<String>)>;
+    static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
+    let key = format!("{} {account:?} {}", gh.bin, owners.join(" "));
+    // Without a name the account in use may be another one the next time.
+    if let Some(k) = account.and_then(|_| KNOWN.lock().ok()?.as_ref()?.get(&key).cloned()) {
+        return Ok(k);
+    }
+    let parts: String = (0..owners.len()).map(|i| format!(" o{i}:repositoryOwner(login:$o{i}){{login ... on Organization{{viewerIsAMember}}}}")).collect();
+    let heads: String = (0..owners.len()).map(|i| format!("$o{i}:String!")).collect::<Vec<_>>().join(",");
+    let vars: serde_json::Map<String, Value> = owners.iter().enumerate().map(|(i, o)| (format!("o{i}"), json!(o))).collect();
+    let got = gh.ask(account, &format!("query({heads}){{viewer{{login}}{parts}}}"), Value::Object(vars))?;
+    let orgs = (0..owners.len()).map(|i| &got["data"][format!("o{i}")]).filter(|o| o["viewerIsAMember"] == json!(true)).map(|o| text(&o["login"])).collect();
+    let is = (text(&got["data"]["viewer"]["login"]), orgs);
+    if let Ok(mut k) = KNOWN.lock() {
+        k.get_or_insert_with(HashMap::new).insert(key, is.clone());
+    }
+    Ok(is)
+}
+
+/// The pull requests one account sees.
+fn under(gh: &Gh, account: Option<&str>, repos: &[String]) -> Result<(String, Vec<String>, Vec<Pr>, bool), String> {
+    let mut owners: Vec<&str> = repos.iter().filter_map(|r| r.split_once('/')).map(|(o, _)| o).collect();
+    owners.sort_by_key(|o| o.to_lowercase());
+    owners.dedup_by_key(|o| o.to_lowercase());
+    // Of an organisation the person is in, every repository counts. Of any other only those named.
+    let (me, orgs) = who(gh, account, &owners)?;
+    let mut places: Vec<String> = orgs.iter().map(|o| format!("org:{o}")).collect();
+    places.extend(repos.iter().filter(|r| !orgs.iter().any(|o| r.split('/').next().is_some_and(|w| w.eq_ignore_ascii_case(o)))).map(|r| format!("repo:{r}")));
+    let query = format!("query($q:String!,$after:String){{search(query:$q,type:ISSUE,first:{PAGE},after:$after){{pageInfo{{hasNextPage endCursor}} nodes{{... on PullRequest{{{FIELDS}}}}}}}}}");
+    let (mut prs, mut more) = (Vec::new(), false);
+    for some in places.chunks(20) {
+        let q = format!("is:pr is:open archived:false sort:updated-desc {}", some.join(" "));
+        let page = |n: usize| gh.ask(account, &query, json!({ "q": q, "after": after(n * PAGE) }));
+        for first in (0..PAGES).step_by(AT_ONCE) {
+            let got: Vec<_> = std::thread::scope(|s| {
+                let all: Vec<_> = (first..first + AT_ONCE).map(|n| s.spawn(move || page(n))).collect();
+                all.into_iter().map(|t| t.join().unwrap_or_else(|_| Err("It stopped half way.".into()))).collect::<Result<_, _>>()
+            })?;
+            let mut last = false;
+            for (n, g) in got.iter().enumerate() {
+                let s = &g["data"]["search"];
+                prs.extend(s["nodes"].as_array().into_iter().flatten().filter_map(|n| read(n, &me)));
+                last |= s["pageInfo"]["hasNextPage"] != json!(true);
+                if !last && s["pageInfo"]["endCursor"] != after((first + n + 1) * PAGE) {
+                    return Err("GitHub counts its pages in a new way. Update Tether.".into());
+                }
+            }
+            more |= !last && first + AT_ONCE >= PAGES;
+            if last {
+                break;
+            }
+        }
+    }
+    Ok((me, orgs, prs, more))
+}
+
+fn list(gh: &Gh, repos: &[String]) -> Result<Found, String> {
+    if repos.is_empty() || repos.len() > MOST_REPOS || !repos.iter().all(|r| is_repo(r)) {
+        return Err("No repository on GitHub to look in.".into());
+    }
+    let accounts = gh.accounts()?;
+    let asked: Vec<Option<&str>> = if cfg!(unix) { accounts.iter().map(|a| Some(a.as_str())).collect() } else { vec![None] };
+    let answers: Vec<_> = std::thread::scope(|s| {
+        let all: Vec<_> = asked.iter().map(|a| s.spawn(move || under(gh, *a, repos))).collect();
+        all.into_iter().map(|t| t.join().unwrap_or_else(|_| Err("It stopped half way.".into()))).collect()
+    });
+    let mut found = Found::default();
+    let mut at: HashMap<String, usize> = HashMap::new();
+    for (account, answer) in accounts.iter().zip(answers) {
+        let (me, orgs, prs, more) = match answer {
+            Ok(a) => a,
+            Err(e) => {
+                found.problems.push(format!("{account}: {e}"));
+                continue;
+            }
+        };
+        found.me.push(me);
+        found.more |= more;
+        for o in orgs {
+            if !found.orgs.contains(&o) {
+                found.orgs.push(o);
+            }
+        }
+        for p in prs {
+            match at.get(&p.id) {
+                // The account that may merge counts.
+                Some(i) if found.prs[*i].account.is_empty() => found.prs[*i] = p,
+                Some(_) => {}
+                None => {
+                    at.insert(p.id.clone(), found.prs.len());
+                    found.prs.push(p);
+                }
+            }
+        }
+    }
+    if found.me.is_empty() {
+        return Err(found.problems.join("\n"));
+    }
+    found.prs.sort_by(|a, b| b.updated.cmp(&a.updated));
+    Ok(found)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Merge {
+    account: String,
+    id: String,
+    /// The last commit the person was shown.
+    head: String,
+    method: String,
+}
+
+fn merge(gh: &Gh, m: &Merge) -> Result<(), String> {
+    let hex = m.head.len() >= 40 && m.head.bytes().all(|b| b.is_ascii_hexdigit());
+    if !is_name(&m.account) || !hex || m.id.is_empty() || !["MERGE", "SQUASH", "REBASE"].contains(&m.method.as_str()) {
+        return Err("This pull request cannot be merged from here.".into());
+    }
+    // Elsewhere only the account in use can be asked, and it may have changed since.
+    if cfg!(not(unix)) && gh.accounts()?.first() != Some(&m.account) {
+        return Err("Another GitHub account is in use now. Refresh the list.".into());
+    }
+    let query = "mutation($id:ID!,$head:GitObjectID!,$method:PullRequestMergeMethod!){mergePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head,mergeMethod:$method}){pullRequest{merged}}}";
+    let got = gh.ask(Some(&m.account), query, json!({ "id": m.id, "head": m.head, "method": m.method }))?;
+    if got["data"]["mergePullRequest"]["pullRequest"]["merged"] == json!(true) {
+        return Ok(());
+    }
+    Err(got["errors"][0]["message"].as_str().unwrap_or("GitHub did not merge it.").into())
+}
+
+#[cfg(feature = "gui")]
+#[tauri::command]
+pub async fn prs_list(repos: Vec<String>) -> Result<Found, String> {
+    tauri::async_runtime::spawn_blocking(move || list(&Gh::here()?, &repos)).await.map_err(|e| e.to_string())?
+}
+
+#[cfg(feature = "gui")]
+#[tauri::command]
+pub async fn prs_merge(pr: Merge) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || merge(&Gh::here()?, &pr)).await.map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accounts_are_read_from_what_gh_says() {
+        let new = "github.com\n  ✓ Logged in to github.com account one (keyring)\n  - Active account: false\n\n  ✓ Logged in to github.com account two-2 (/x/hosts.yml)\n  - Active account: true\n";
+        assert_eq!(accounts_in(new), ["two-2", "one"]);
+        assert_eq!(accounts_in("  ✓ Logged in to github.com as old (oauth_token)"), ["old"]);
+        assert!(accounts_in("X Failed to log in to github.com account gone (keyring)\nLogged in to github.com account $(x) (y)").is_empty());
+    }
+
+    #[test]
+    fn only_real_names_are_asked_for() {
+        assert!(is_repo("a-b/.docs") && is_repo("A/b_c.d"));
+        for bad in ["a", "a/", "/b", "a/b/c", "a/b c", "a/..", "-a/b", "a/b\" org:x", ""] {
+            assert!(!is_repo(bad), "{bad}");
+        }
+    }
+
+    #[cfg(unix)]
+    mod asked {
+        use super::*;
+        use std::os::unix::fs::PermissionsExt;
+
+        /// A `gh` that knows two accounts. `boss` may merge; `guest` sees one more and may not.
+        const FAKE: &str = r#"#!/bin/sh
+d=$(dirname "$0")
+case "$1 $2" in
+"auth status") printf '  ✓ Logged in to github.com account guest (keyring)\n  - Active account: true\n  ✓ Logged in to github.com account boss (keyring)\n  - Active account: false\n'; exit 1;;
+"auth token") shift 4; [ "$2" = none ] || [ -e "$d/out-$2" ] || echo "key-of-$2"; exit 0;;
+"api graphql")
+  who=${GH_TOKEN#key-of-}; in=$(cat); printf '%s %s\n' "$who" "$in" >> "$d/log"
+  pr() { printf '{"id":"%s","number":%s,"title":"T","url":"https://github.com/Org/%s/pull/%s","isDraft":false,"updatedAt":"%s","headRefOid":"x","mergeStateStatus":"CLEAN","author":null,"repository":{"nameWithOwner":"Org/%s","viewerPermission":"%s","viewerDefaultMergeMethod":"SQUASH"}}' "$1" "$2" "$3" "$2" "$4" "$3" "$5"; }
+  case "$in" in
+  *mergePullRequest*) [ "$who" = boss ] && [ ! -e "$d/moved" ] && echo '{"data":{"mergePullRequest":{"pullRequest":{"merged":true}}}}' || { echo '{"data":{"mergePullRequest":null},"errors":[{"message":"Head branch was modified. Review and try the merge again."}]}'; exit 1; };;
+  *viewerIsAMember*) printf '{"data":{"viewer":{"login":"%s"},"o0":{"login":"Org","viewerIsAMember":true},"o1":{"login":"solo"}}}' "$who";;
+  *Y3Vyc29yO*) echo '{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}';;
+  *) p=READ; [ "$who" = boss ] && p=WRITE
+     printf '{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":['; pr A 1 shop 2026-01-01 $p
+     [ "$who" = guest ] && { printf ,; pr B 2 blog 2026-02-01 $p; }
+     printf ',{}]}}}';;
+  esac;;
+esac
+"#;
+
+        fn fake(name: &str) -> (std::path::PathBuf, Gh) {
+            let dir = std::env::temp_dir().join(format!("tether-prs-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let bin = dir.join("gh");
+            std::fs::write(&bin, FAKE).unwrap();
+            std::fs::set_permissions(&bin, PermissionsExt::from_mode(0o755)).unwrap();
+            (dir, Gh { bin: bin.display().to_string(), env: vec![("PATH".into(), "/usr/bin:/bin".into())] })
+        }
+
+        #[test]
+        fn both_accounts_are_asked_and_the_one_that_may_merge_is_named() {
+            let (dir, gh) = fake("list");
+            let repos = ["Org/shop".to_string(), "solo/x".to_string()];
+            let f = list(&gh, &repos).unwrap();
+            assert_eq!(f.prs.iter().map(|p| (p.id.as_str(), p.account.as_str(), p.author.as_str())).collect::<Vec<_>>(), [("B", "", "ghost"), ("A", "boss", "ghost")]);
+            assert_eq!((f.me, f.orgs, f.more, f.problems.len()), (vec!["guest".into(), "boss".into()], vec!["Org".to_string()], false, 0));
+            let log = std::fs::read_to_string(dir.join("log")).unwrap();
+            assert!(log.contains("org:Org repo:solo/x") && !log.contains("repo:Org/shop"), "{log}");
+            // One whose key is gone is named, and never asked as somebody else.
+            std::fs::write(dir.join("out-boss"), "").unwrap();
+            let f = list(&gh, &repos).unwrap();
+            assert_eq!((f.me, f.problems.len()), (vec!["guest".to_string()], 1));
+            assert!(list(&gh, &["x\" org:y/z".into()]).is_err());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
+        fn a_merge_names_what_the_person_saw() {
+            let (dir, gh) = fake("merge");
+            let head = "a".repeat(40);
+            let m = |account: &str, head: &str, method: &str| merge(&gh, &Merge { account: account.into(), id: "A".into(), head: head.into(), method: method.into() });
+            m("boss", &head, "SQUASH").unwrap();
+            let log = std::fs::read_to_string(dir.join("log")).unwrap();
+            assert!(log.starts_with("boss ") && log.contains(&head) && log.contains("expectedHeadOid:$head"), "{log}");
+            std::fs::write(dir.join("moved"), "").unwrap();
+            assert!(m("boss", &head, "MERGE").unwrap_err().contains("was modified"));
+            for (a, h, how) in [("boss", "main", "MERGE"), ("boss", head.as_str(), "FORCE"), ("", head.as_str(), "MERGE")] {
+                assert!(m(a, h, how).unwrap_err().contains("cannot be merged from here"));
+            }
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}
