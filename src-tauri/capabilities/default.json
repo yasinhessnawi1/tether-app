@@ -58,6 +58,7 @@
     "allow-export-pdf",
     "allow-session-switch-account",
     "allow-session-move",
+    "allow-session-before",
     "allow-bridge-map",
     "allow-set-remote-control",
     "allow-remote-view-show",

@@ -7,6 +7,12 @@ export function proposed(cwd: string, home: string, there: string): string {
   return t + "/" + (c.split("/").pop() || "project");
 }
 
+/** What the project over there lost to the one that came. */
+export function replacedLine(n: number): string {
+  if (!n) return "";
+  return (n === 1 ? "1 file there was replaced and is kept" : `${n} files there were replaced and are kept`) + ': right-click the session, "Files from before the move".';
+}
+
 /** What stayed behind, in one line: git ignores it, and keys are often among it. `plain`: the
  * project has no git, and there the names decide. */
 export function leftLine(left: string[], plain = false): string {

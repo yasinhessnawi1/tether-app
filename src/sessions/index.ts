@@ -13,7 +13,7 @@ import { mountRemotePane } from "../remote/index";
 import { claudeCodeUrl } from "../remote/pure";
 import { mountDevicesPane } from "../devices/index";
 import { openPairDialog } from "../devices/pair";
-import { openMove } from "../move/index";
+import { openMove, showBefore } from "../move/index";
 import { machineName } from "../names";
 import {
   ARCHIVE_DAYS,
@@ -463,6 +463,11 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
           action: () => void openMove(ctx, s, m, () => mark([s], "archive")).catch((e: unknown) => ctx.toast("Could not start: " + errText(e), "error")),
           disabled: !!s.live || !s.transcriptPath || !s.cwd,
         })),
+      {
+        label: "Files from before the move",
+        action: () => void showBefore(ctx, s).catch((e: unknown) => ctx.toast("Could not get them: " + errText(e), "error")),
+        disabled: !s.cwd || !!s.cwdMissing || machines.find((m) => m.id === s.machine)?.kind === "ssh",
+      },
       {
         label: "New session in this folder",
         action: () => openNewSessionDialog(ctx, dialogData, { machine: s.machine, configDir: s.configDir, cwd: s.cwd }),

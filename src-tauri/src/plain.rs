@@ -9,23 +9,26 @@
 //! sign-ins stay here, and so does what a program makes again. They are named. A `.gitignore` in
 //! the folder counts as well.
 //!
-//! What was replaced stays in the store, under `refs/tether/known`.
+//! What was replaced stays in the store, under `refs/tether/known`, and `before` lays the last of
+//! it out again.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::os::{self, Text};
-use crate::parcel::{beside, git, lines, new_enough, run};
+use crate::parcel::{beside, git, lines, new_enough, run, set_out, Before};
 
 const PARCEL: &str = "refs/tether/parcel";
 /// The files this folder has had when it was sent or received, each as a commit without a past.
 const KNOWN: &str = "refs/tether/known";
 /// The one of them it had last.
 const AT: &str = "refs/tether/at";
+/// What lay in the folder before a parcel replaced it, on top of what came.
+const BEFORE: &str = "refs/tether/before";
 /// Without git nobody has said what belongs to the project, so a wrong folder is quickly named.
 const MOST_FILES: usize = 100_000;
 const MOST_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -271,19 +274,7 @@ impl Store {
 
     /// Git in `work` with an index of its own, and `names` as what it reads.
     fn feed(&self, work: &Path, index: &Scratch, args: &[&str], names: &[&str]) -> Result<String, String> {
-        use std::io::Write;
-        let mut c = self.git_in(work);
-        c.env("GIT_INDEX_FILE", &index.0).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = c.spawn().map_err(|e| format!("git: {e}"))?;
-        let mut to = child.stdin.take().ok_or("git: no input")?;
-        let text: Vec<u8> = names.iter().flat_map(|n| n.bytes().chain([0])).collect();
-        let feed = std::thread::spawn(move || to.write_all(&text));
-        let out = child.wait_with_output().map_err(|e| format!("git: {e}"))?;
-        let _ = feed.join();
-        if !out.status.success() {
-            return Err(format!("git: {}", String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("it failed")));
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        crate::parcel::feed(self.git_in(work).env("GIT_INDEX_FILE", &index.0).args(args), names)
     }
 
     fn under(&self) -> PathBuf {
@@ -351,6 +342,12 @@ impl Store {
         let id = self.commit(tree, None)?;
         self.ask(&["update-ref", &format!("{KNOWN}/{tree}"), &id])?;
         self.ask(&["update-ref", AT, &id]).map(drop)
+    }
+
+    /// `base` was replaced by `tree`.
+    fn keep(&self, base: &str, tree: &str) -> Result<(), String> {
+        let id = self.commit(base, Some(&self.commit(tree, None)?))?;
+        self.ask(&["update-ref", BEFORE, &id]).map(drop)
     }
 
     /// The names in a tree. An error when there is a git project in it.
@@ -609,8 +606,22 @@ pub fn ready(mine: &Mine, dir: &Path) -> Result<Option<String>, String> {
     Ok(Some(last))
 }
 
-/// Puts a parcel into `dir`.
-pub fn unpack(mine: &Mine, bundle: &Path, label: &Label, dir: &Path) -> Result<(), String> {
+/// Lays out the files that the last parcel replaced here. None: it replaced none.
+pub fn before(mine: &Mine, dir: &Path) -> Result<Option<Before>, String> {
+    let dir = own(mine, dir)?;
+    let store = Store::of(mine, &dir);
+    if !store.there() || store.ask(&["rev-parse", "--verify", "-q", BEFORE]).is_err() {
+        return Ok(None);
+    }
+    let names = lines(&store.ask(&["diff-tree", "-r", "-z", "--no-renames", "--name-only", "--diff-filter=d", &format!("{BEFORE}^"), BEFORE])?);
+    if names.is_empty() {
+        return Ok(None);
+    }
+    set_out(&dir, names.len(), |to| store.lay(BEFORE, to, Some(&names))).map(Some)
+}
+
+/// Puts a parcel into `dir`. Returns how many files it replaced or took away.
+pub fn unpack(mine: &Mine, bundle: &Path, label: &Label, dir: &Path) -> Result<usize, String> {
     let hex = |s: &str| s.bytes().all(|b| b.is_ascii_hexdigit());
     if !is_tree(&label.tree) || label.base.as_ref().is_some_and(|b| !is_tree(b)) || label.mark.len() != 12 || !hex(&label.mark) {
         return Err("This parcel is damaged.".into());
@@ -670,7 +681,7 @@ pub fn unpack(mine: &Mine, bundle: &Path, label: &Label, dir: &Path) -> Result<(
                         None => store.ask(&["update-ref", "-d", AT]).map(drop),
                     };
                 }
-                put.map_err(at(&dir))
+                put.map(|()| 0).map_err(at(&dir))
             }
             Some(base) => {
                 store.lay(&label.tree, &fresh, Some(&come))?;
@@ -683,7 +694,8 @@ pub fn unpack(mine: &Mine, bundle: &Path, label: &Label, dir: &Path) -> Result<(
                     });
                 }
                 make_empty(&dir, &label.empty);
-                Ok(())
+                // They are in the store in any case. This only makes them easy to find.
+                Ok(if !away.is_empty() && store.keep(base, &label.tree).is_ok() { away.len() } else { 0 })
             }
         }
     })();
@@ -832,7 +844,7 @@ mod tests {
         fn ready(&self, to: &str) -> Result<Option<String>, String> {
             self.mine(|m| ready(m, &self.at(to)))
         }
-        fn unpack(&self, label: &Label, to: &str) -> Result<(), String> {
+        fn unpack(&self, label: &Label, to: &str) -> Result<usize, String> {
             // As it goes over the link.
             let label: Label = serde_json::from_str(&serde_json::to_string(label).unwrap()).unwrap();
             self.mine(|m| unpack(m, &self.at("bundle"), &label, &self.at(to)))
@@ -916,6 +928,13 @@ mod tests {
         let store = t.mine(|m| Store::of(m, &t.at("a")));
         let known = store.ask(&["for-each-ref", "--format=%(refname)", KNOWN]).unwrap();
         assert!(known.lines().any(|r| store.ask(&["show", &format!("{r}:two")]).is_ok_and(|x| x == "2")), "{known}");
+        let b = t.mine(|m| super::before(m, &t.at("a"))).unwrap().unwrap();
+        assert_eq!((b.files, b.path), (3, os::slashes(&t.at("a before the move").text())));
+        let read = |p: &str| std::fs::read_to_string(t.at(&format!("a before the move/{p}"))).unwrap();
+        assert_eq!((read("one"), read("two"), read("deep/down/three")), ("1\n".into(), "2\n".into(), "3\n".into()));
+        assert_eq!(t.all("a before the move").iter().filter(|(n, _)| !n.ends_with('/')).count(), 3, "only what was replaced");
+        assert_eq!(t.all("a"), t.all("far/off/b"));
+        assert_eq!(t.mine(|m| super::before(m, &t.at("far/off/b"))), Ok(None));
         // And there again, only with what is new.
         let big: String = (0..200_000u32).map(|i| char::from(b'a' + (i.wrapping_mul(2_654_435_761) >> 24) as u8 % 26)).collect();
         t.write("a/big", &big);

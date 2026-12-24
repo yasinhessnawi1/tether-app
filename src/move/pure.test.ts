@@ -1,11 +1,17 @@
 import { expect, test } from "vitest";
-import { leftLine, proposed } from "./pure";
+import { leftLine, proposed, replacedLine } from "./pure";
 
 test("the same place below the other home folder", () => {
   expect(proposed("/Users/me/dev/shop", "/Users/me", "/home/me")).toBe("/home/me/dev/shop");
   expect(proposed("/Users/me/dev/shop", "/Users/me/", "C:\\Users\\Me")).toBe("C:/Users/Me/dev/shop");
   expect(proposed("/Users/metoo/shop", "/Users/me", "/home/me")).toBe("/home/me/shop");
   expect(proposed("/srv/shop/", "/Users/me", "/home/me")).toBe("/home/me/shop");
+});
+
+test("what was replaced is said", () => {
+  expect(replacedLine(0)).toBe("");
+  expect(replacedLine(1)).toContain("1 file there was replaced");
+  expect(replacedLine(4)).toContain("4 files there were replaced");
 });
 
 test("what stayed behind is named", () => {

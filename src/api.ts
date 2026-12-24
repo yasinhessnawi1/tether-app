@@ -221,7 +221,9 @@ export const api = {
   /** Make a session resumable under another account (shares its transcript with that account's config dir). */
   /** Carries a session, and its project, to a paired machine. */
   sessionMove: (request: { from: MachineId; to: MachineId; session: string; transcript: string; dir: string; toDir: string; toConfig: string; project: boolean }) =>
-    invoke<{ transcript: string; left: string[]; plain: boolean }>("session_move", { request }),
+    invoke<{ transcript: string; left: string[]; plain: boolean; replaced: number }>("session_move", { request }),
+  /** Lays the files that the last move replaced in a new folder beside the project. Null: there are none. */
+  sessionBefore: (machine: MachineId, dir: string) => invoke<{ path: string; files: number } | null>("session_before", { machine, dir }),
   switchAccount: (machine: MachineId, transcriptPath: string, toConfigDir: string) =>
     invoke<string>("session_switch_account", { machine, transcriptPath, toConfigDir }),
   log: (level: "info" | "warn" | "error", message: string) => invoke<void>("frontend_log", { level, message }),

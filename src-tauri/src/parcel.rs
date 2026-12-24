@@ -106,6 +106,52 @@ pub(crate) fn beside(near: &Path, what: &str) -> Result<PathBuf, String> {
     Ok(near.with_file_name(format!(".{name}.{what}-{}", &id[..12])))
 }
 
+/// Runs git with `names` as what it reads.
+pub(crate) fn feed(c: &mut Command, names: &[&str]) -> Result<String, String> {
+    use std::io::Write;
+    let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("git: {e}"))?;
+    let mut to = child.stdin.take().ok_or("git: no input")?;
+    let text: Vec<u8> = names.iter().flat_map(|n| n.bytes().chain([0])).collect();
+    let feed = std::thread::spawn(move || to.write_all(&text));
+    let out = child.wait_with_output().map_err(|e| format!("git: {e}"))?;
+    let _ = feed.join();
+    if !out.status.success() {
+        return Err(format!("git: {}", String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("it failed")));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The files that the last parcel replaced, in a new folder beside the project.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub struct Before {
+    pub path: String,
+    pub files: usize,
+}
+
+/// Makes a folder beside `dir` that nobody has yet, and has `lay` fill it.
+pub(crate) fn set_out(dir: &Path, files: usize, lay: impl FnOnce(&Path) -> Result<(), String>) -> Result<Before, String> {
+    let name = dir.file_name().ok_or("this is no folder of a project")?.to_string_lossy();
+    for n in 1..100 {
+        let to = dir.with_file_name(if n == 1 { format!("{name} before the move") } else { format!("{name} before the move {n}") });
+        match std::fs::create_dir(&to) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            made => made.map_err(|e| format!("{}: {e}", to.display()))?,
+        }
+        // Who may look into the project is not known here, so only its owner may.
+        return match crate::moving::private_dir(&to).and_then(|()| lay(&to)) {
+            Ok(()) => Ok(Before { path: crate::os::slashes(&to.to_string_lossy()), files }),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&to);
+                Err(e)
+            }
+        };
+    }
+    Err(format!("There are too many folders with files from before a move beside {}.", dir.display()))
+}
+
+/// What of `BEFORE` is not the same in the commit it stands on.
+const REPLACED: [&str; 5] = ["diff-tree", "-r", "-z", "--no-renames", "--name-only"];
+
 /// What a project looks like at a moment. Equal ones hold the same.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct State {
@@ -283,8 +329,40 @@ pub fn ready(dir: &Path) -> Result<Option<String>, String> {
     Ok(Some(head))
 }
 
-/// Puts a parcel into `dir`.
-pub fn unpack(bundle: &Path, label: &Label, dir: &Path) -> Result<(), String> {
+/// Lays out the uncommitted files that the last parcel replaced here. None: it replaced none.
+pub fn before(dir: &Path) -> Result<Option<Before>, String> {
+    if !is_top(dir) || ask(dir, &["rev-parse", "--verify", "-q", BEFORE]).is_err() {
+        return Ok(None);
+    }
+    let names = replaced(dir)?;
+    if names.is_empty() {
+        return Ok(None);
+    }
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let index = git_dir(dir)?.join(format!("tether-index-{}", &crate::ask::new_key()[..12]));
+    let done = set_out(dir, names.len(), |to| {
+        run(git(dir).env("GIT_INDEX_FILE", &index).args(["read-tree", BEFORE]))?;
+        let prefix = format!("--prefix={}/", crate::os::slashes(&to.to_string_lossy()));
+        feed(git(dir).env("GIT_INDEX_FILE", &index).args(["checkout-index", "-q", "-z", "--stdin", &prefix]), &names)?;
+        // Git does not always say so when one was not written.
+        match names.iter().find(|n| std::fs::symlink_metadata(to.join(n)).is_err()) {
+            Some(n) => Err(format!("{n} could not be written.")),
+            None => Ok(()),
+        }
+    });
+    let _ = std::fs::remove_file(&index);
+    done.map(Some)
+}
+
+fn replaced(dir: &Path) -> Result<Vec<String>, String> {
+    let (was, is) = (format!("{BEFORE}^"), BEFORE.to_string());
+    let mut args = REPLACED.to_vec();
+    args.extend(["--diff-filter=d", &was, &is]);
+    Ok(lines(&ask(dir, &args)?))
+}
+
+/// Puts a parcel into `dir`. Returns how many files that were not committed it replaced.
+pub fn unpack(bundle: &Path, label: &Label, dir: &Path) -> Result<usize, String> {
     let ids = [&label.head, &label.index, &label.work, &label.mark];
     if ids.iter().any(|i| !i.bytes().all(|b| b.is_ascii_hexdigit())) || ids[..3].iter().any(|i| i.len() < 40) || label.mark.len() != 12 {
         return Err("This parcel is damaged.".into());
@@ -317,7 +395,7 @@ pub fn unpack(bundle: &Path, label: &Label, dir: &Path) -> Result<(), String> {
             if made.is_err() {
                 let _ = std::fs::remove_dir_all(&new);
             }
-            made
+            made.map(|()| 0)
         }
         Some(old) => {
             let result = fetch(dir, bundle, label).and_then(|()| forward(dir, label, &old));
@@ -328,7 +406,7 @@ pub fn unpack(bundle: &Path, label: &Label, dir: &Path) -> Result<(), String> {
 }
 
 /// Brings a project that is there already to what came.
-fn forward(dir: &Path, label: &Label, old: &str) -> Result<(), String> {
+fn forward(dir: &Path, label: &Label, old: &str) -> Result<usize, String> {
     let was = ask(dir, &["symbolic-ref", "-q", "HEAD"]).ok();
     let behind = |from: &str| ask(dir, &["merge-base", "--is-ancestor", from, &label.head]).is_ok();
     let ahead = || format!("{} has commits that did not come from here. Bring the two together with git first.", dir.display());
@@ -351,10 +429,12 @@ fn forward(dir: &Path, label: &Label, old: &str) -> Result<(), String> {
     apart(dir, label)?;
     let now = state(dir)?;
     in_the_way(dir, &now.work, &label.work)?;
+    let mut count = 0;
     if now.work != ask(dir, &["rev-parse", &format!("{old}^{{tree}}")])? || now.index != now.work {
         // It came from here and was not committed. It stays within reach all the same.
         let kept = ask(dir, &["commit-tree", &now.work, "-p", old, "-m", "Before a session came back"])?;
         ask(dir, &["update-ref", BEFORE, &kept])?;
+        count = replaced(dir)?.len();
     }
     let done = (|| {
         // The index says what lies in the folder, and then both go on together.
@@ -384,7 +464,7 @@ fn forward(dir: &Path, label: &Label, old: &str) -> Result<(), String> {
         });
     }
     let _ = std::fs::remove_file(git_dir(dir)?.join(SENT));
-    Ok(())
+    Ok(count)
 }
 
 /// Makes the files again what they were in `old`, after `new` was only laid in part. A file that
@@ -607,6 +687,17 @@ mod tests {
         assert_eq!((t.read("a/two").as_str(), t.read("a/secret").as_str()), ("from b\n", "key\n"));
         assert_eq!(ask(&t.at("a"), &["show", "refs/tether/before:two"]).unwrap(), "changed");
         assert_eq!(std::fs::read_dir(&t.root).unwrap().count(), 3, "nothing half done is left");
+        // It can be had again as files, and the project itself stays as it is.
+        let now = t.state("a");
+        for name in ["a before the move", "a before the move 2"] {
+            let b = super::before(&t.at("a")).unwrap().unwrap();
+            assert!(b.path.ends_with(name), "{}", b.path);
+            assert_eq!((b.files, t.read(&format!("{name}/one")).as_str(), t.read(&format!("{name}/two")).as_str(), t.read(&format!("{name}/new file æ")).as_str()), (3, "staged and more\n", "changed\n", "new\n"));
+            assert_eq!(std::fs::read_dir(t.at(name)).unwrap().count(), 3, "only what was replaced");
+        }
+        assert_eq!(t.state("a"), now);
+        assert_eq!(super::before(&t.at("b")), Ok(None));
+        assert_eq!(super::before(&t.root), Ok(None));
     }
 
     #[test]

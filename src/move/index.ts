@@ -2,7 +2,15 @@ import { api, type Machine, type Profile, type SessionInfo } from "../api";
 import type { AppCtx } from "../ctx";
 import { h } from "../dom";
 import { errText, openModal } from "../sessions/modal";
-import { leftLine, proposed } from "./pure";
+import { leftLine, proposed, replacedLine } from "./pure";
+
+/** Lays out the files that the last move into this session's folder replaced, and shows them. */
+export async function showBefore(ctx: AppCtx, s: SessionInfo): Promise<void> {
+  const b = await api.sessionBefore(s.machine, s.cwd);
+  if (!b) return ctx.toast("No move has replaced files in this folder.");
+  ctx.setWorkspace({ machine: s.machine, root: b.path });
+  ctx.toast(`${b.files === 1 ? "The file" : `The ${b.files} files`} from before the last move: ${b.path}`);
+}
 
 /** Asks where a session goes, carries it there, and opens it. `moved` puts the one here away. */
 export async function openMove(ctx: AppCtx, s: SessionInfo, to: Machine, moved: () => void): Promise<void> {
@@ -49,7 +57,7 @@ export async function openMove(ctx: AppCtx, s: SessionInfo, to: Machine, moved: 
       .then((r) => {
         m.close();
         moved();
-        ctx.toast(["Moved to " + to.label + ".", leftLine(r.left, r.plain)].filter(Boolean).join(" "));
+        ctx.toast(["Moved to " + to.label + ".", replacedLine(r.replaced), leftLine(r.left, r.plain)].filter(Boolean).join(" "));
         ctx.openSession({ ...s, machine: to.id, cwd: toDir, cwdMissing: false, configDir: p.configDir, envConfigDir: p.envConfigDir, profileName: p.name, transcriptPath: r.transcript, reachableFrom: [p.configDir], live: null });
       })
       .catch((err: unknown) => {

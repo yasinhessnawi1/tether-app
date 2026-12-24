@@ -54,6 +54,7 @@ const COMMANDS: &[&str] = &[
     "export_pdf",
     "session_switch_account",
     "session_move",
+    "session_before",
     "bridge_map",
     "set_remote_control",
     "remote_view_show",

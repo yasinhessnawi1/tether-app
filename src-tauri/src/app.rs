@@ -769,6 +769,7 @@ pub fn run() {
             pdf::export_pdf,
             switch::session_switch_account,
             moving::session_move,
+            moving::session_before,
             remote::bridge_map,
             remote::set_remote_control,
             remote_view::remote_view_show,

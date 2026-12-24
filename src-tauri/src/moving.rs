@@ -66,6 +66,8 @@ pub enum Step {
     /// What a packed folder holds now.
     StatePlain { dir: String, base: Option<String> },
     UnpackPlain { key: String, label: plain::Label, dir: String },
+    /// `before` of either kind of folder.
+    Before { dir: String },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -373,6 +375,14 @@ fn here(on: &Machine, step: Step) -> Result<Value, String> {
             let mine = plain::Mine { stores: on.stores, home: on.home, closed: &closed()? };
             out(plain::unpack(&mine, &aside.join(plain_key(&key)?).join("project"), &label, &full(&dir))?)
         }
+        Step::Before { dir } => {
+            let dir = full(&dir);
+            // A folder may have become a git project since.
+            out(match parcel::before(&dir)? {
+                None => plain::before(&plain::Mine { stores: on.stores, home: on.home, closed: &closed()? }, &dir)?,
+                some => some,
+            })
+        }
     }
 }
 
@@ -415,6 +425,8 @@ pub struct Moved {
     pub left: Vec<String>,
     /// The project has no git: what stayed behind did so by its name.
     pub plain: bool,
+    /// So many files there were replaced and are in no commit. `session_before` has them.
+    pub replaced: usize,
 }
 
 type Run<'a> = &'a dyn Fn(&str, Step) -> Result<Value, String>;
@@ -526,17 +538,18 @@ fn go(run: Run, m: &Move) -> Result<Moved, String> {
             Ok(())
         };
         still()?;
+        let mut replaced = 0;
         if let Some(p) = &packed {
             if state(&m.from, &m.dir)?.as_ref() != Some(&p.state) {
                 return Err("The project changed while it was being moved. Try again.".into());
             }
-            ask::<()>(run, &m.to, Step::Unpack { key: far.clone(), label: p.label.clone(), dir: m.to_dir.clone() })?;
+            replaced = ask(run, &m.to, Step::Unpack { key: far.clone(), label: p.label.clone(), dir: m.to_dir.clone() })?;
         }
         if let Some(p) = folder.as_ref().filter(|p| p.file.is_some()) {
             if ask::<String>(run, &m.from, Step::StatePlain { dir: m.dir.clone(), base: p.label.base.clone() })? != p.label.tree {
                 return Err("The project changed while it was being moved. Try again.".into());
             }
-            ask::<()>(run, &m.to, Step::UnpackPlain { key: far.clone(), label: p.label.clone(), dir: m.to_dir.clone() })?;
+            replaced = ask(run, &m.to, Step::UnpackPlain { key: far.clone(), label: p.label.clone(), dir: m.to_dir.clone() })?;
         }
         let last = || {
             // Its own path is only sure now that the folder is there.
@@ -554,7 +567,7 @@ fn go(run: Run, m: &Move) -> Result<Moved, String> {
             let _ = run(&m.from, Step::Sent { dir: m.dir.clone(), state: p.state.clone() });
         }
         let plain = folder.is_some();
-        Ok(Moved { transcript, left: packed.map(|p| p.left).or(folder.map(|p| p.left)).unwrap_or_default(), plain })
+        Ok(Moved { transcript, left: packed.map(|p| p.left).or(folder.map(|p| p.left)).unwrap_or_default(), plain, replaced })
     })();
     for (side, key) in [(&m.from, &near), (&m.to, &far)] {
         let _ = run(side, Step::Clear { key: key.clone() });
@@ -578,6 +591,17 @@ pub fn move_impl(m: &Move) -> Result<Moved, String> {
 #[cfg_attr(feature = "gui", tauri::command)]
 pub async fn session_move(request: Move) -> Result<Moved, String> {
     tokio::task::spawn_blocking(move || move_impl(&request)).await.map_err(|e| e.to_string())?
+}
+
+/// Lays the files that the last move replaced in a new folder beside the project.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn session_before(machine: String, dir: String) -> Result<Option<parcel::Before>, String> {
+    let work = move || {
+        let step = json!(Step::Before { dir });
+        let got = peer::ask_within(&machine, "move_step", step.clone(), WAIT).unwrap_or_else(|| serve(step))?;
+        serde_json::from_value(got).map_err(|e| format!("unexpected answer: {e}"))
+    };
+    tokio::task::spawn_blocking(work).await.map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]
@@ -690,7 +714,8 @@ mod tests {
         t.git("b/shop", &["commit", "-qam", "y"]);
         let link = t.0.join("a/other-account");
         std::fs::hard_link(t.0.join(t.said("a")), &link).unwrap();
-        t.go(&t.there("b", "a"), 0).unwrap();
+        assert_eq!(t.go(&t.there("b", "a"), 0).unwrap().replaced, 1);
+        assert_eq!(t.here("a", Step::Before { dir: t.path("a/shop") }).unwrap()["files"], 1);
         assert_eq!((t.read("a/shop/file").as_str(), t.read("a/other-account").as_str()), ("not committed\n", "one\ntwo\nthree\n"));
         assert_eq!(t.aside(), 0);
 
@@ -754,7 +779,10 @@ mod tests {
         assert!(!t.0.join("b/shop/.env").exists() && !t.0.join("b/shop/.git").exists() && !t.0.join("a/shop/.git").exists());
         t.write("b/shop/file", "went on there\n");
         t.write(&t.said("b"), "one\ntwo\nthree\n");
-        assert!(t.go(&t.there("b", "a"), 0).unwrap().plain);
+        let r = t.go(&t.there("b", "a"), 0).unwrap();
+        assert_eq!((r.plain, r.replaced), (true, 1));
+        let b: parcel::Before = serde_json::from_value(t.here("a", Step::Before { dir: t.path("a/shop") }).unwrap()).unwrap();
+        assert_eq!((b.files, std::fs::read_to_string(Path::new(&b.path).join("file")).unwrap().as_str()), (1, "not committed\n"));
         assert_eq!((t.read("a/shop/file").as_str(), t.read("a/shop/.env").as_str(), t.read(&t.said("a")).as_str()), ("went on there\n", "key\n", "one\ntwo\nthree\n"));
         assert_eq!(t.aside(), 0);
 
