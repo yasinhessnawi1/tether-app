@@ -1,12 +1,13 @@
 // The Remote list: the accounts, each of whose claude.ai pages opens in a tab (see pages.ts).
 // From the session in the URL of the page in front it finds the folder for the file tree.
-import { machineName } from "../names";
+import { machineName, placeText } from "../names";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api } from "../api";
 import type { BridgeEntry, Machine, Profile, SessionInfo } from "../api";
 import type { AppCtx, PageInfo, Workspace } from "../ctx";
 import { h } from "../dom";
+import { byUse } from "../sessions/pure";
 import { errText, openMenu, type MenuItem } from "../sessions/modal";
 import {
   CLAUDE_CODE_HOME,
@@ -15,6 +16,7 @@ import {
   claudeCodeUrl,
   findBridge,
   notFoundText,
+  remoteSessions,
   sameBridge,
   sessionIdFromUrl,
   signInState,
@@ -33,6 +35,10 @@ const MAP_FRESH_MS = 20_000;
 export interface RemoteData {
   machines(): Machine[];
   profiles(machine: string): Profile[] | null;
+  /** Those of every machine. */
+  sessions(): SessionInfo[];
+  title(s: SessionInfo): string;
+  menu(s: SessionInfo, x: number, y: number): void;
   /** Open the dialog in which a machine is added. */
   addMachine(): void;
 }
@@ -267,6 +273,7 @@ export function mountRemotePane(ctx: AppCtx, data: RemoteData): RemotePane {
     const id = sessionIdFromUrl(next);
     if (id === sessionId || sameBridge(id, sessionId)) return;
     sessionId = id;
+    markSession();
     if (id) void findFiles(id, false);
     else {
       lookup++;
@@ -279,6 +286,7 @@ export function mountRemotePane(ctx: AppCtx, data: RemoteData): RemotePane {
     url = null;
     inLooks = 0;
     sessionId = null;
+    markSession();
     lookup++;
     stateEl.textContent = "";
     whereEl.textContent = "";
@@ -303,7 +311,7 @@ export function mountRemotePane(ctx: AppCtx, data: RemoteData): RemotePane {
     if (accountsEl.getAttribute("data-sig") !== sig) {
       accountsEl.setAttribute("data-sig", sig);
       accountsEl.replaceChildren(
-        ...ps.map((p) => {
+        ...ps.flatMap((p) => {
           const b = h(
             "button",
             { class: "rem-account", type: "button" },
@@ -319,7 +327,10 @@ export function mountRemotePane(ctx: AppCtx, data: RemoteData): RemotePane {
             e.preventDefault();
             openMenu(e.clientX, e.clientY, placesOf(p));
           });
-          return b;
+          const under = h("div", { class: "rem-sessions", role: "group" });
+          under.setAttribute("aria-label", "Sessions of " + p.name);
+          under.setAttribute("data-of", p.configDir);
+          return [b, under];
         }),
       );
     }
@@ -334,10 +345,52 @@ export function mountRemotePane(ctx: AppCtx, data: RemoteData): RemotePane {
     });
   }
 
+  /** The session of the page in front. */
+  function markSession(): void {
+    accountsEl.querySelectorAll<HTMLElement>(".rem-session").forEach((b) => b.classList.toggle("rem-on", sameBridge(b.getAttribute("data-bridge"), sessionId)));
+  }
+
+  /** Under each account what it runs with Remote Control on, on any machine. */
+  function drawSessions(): void {
+    const ps = locals();
+    const on = remoteSessions(data.sessions()).sort((a, b) => byUse(a.session, b.session));
+    accountsEl.querySelectorAll<HTMLElement>(".rem-sessions").forEach((el) => {
+      const dir = el.getAttribute("data-of");
+      const mine = on.filter(({ session: s }) => viewAccountFor(s, ps, data.profiles(s.machine) ?? [])?.configDir === dir);
+      const sig = JSON.stringify(mine.map(({ session: s, bridge }) => [bridge, s.machine, s.sessionId, data.title(s), s.live?.status, placeText(s)]));
+      if (el.getAttribute("data-sig") === sig) return;
+      el.setAttribute("data-sig", sig);
+      el.replaceChildren(
+        ...mine.map(({ session: s, bridge }) => {
+          const status = s.live?.status;
+          const b = h(
+            "button",
+            { class: "rem-session", type: "button", title: data.title(s) + "\n" + (status === "waiting" ? "Waiting for you" : status === "busy" ? "Working" : "Running") + " in " + s.cwd },
+            h("span", { class: "ses-dot " + (status === "busy" ? "ses-busy" : status === "waiting" ? "ses-wait" : "ses-idle") }),
+            h("span", { class: "ses-title" }, data.title(s)),
+            h("span", { class: "ses-row-sub" }, placeText(s)),
+          );
+          b.setAttribute("data-bridge", bridge);
+          b.addEventListener("click", () => {
+            const p = locals().find((x) => x.configDir === dir);
+            if (p) openFor(p, claudeCodeUrl(bridge));
+          });
+          b.addEventListener("contextmenu", (e) => {
+            e.preventDefault();
+            data.menu(s, e.clientX, e.clientY);
+          });
+          return b;
+        }),
+      );
+    });
+    markSession();
+  }
+
   const update = () => {
     const ps = locals();
     if (ps.length && !current()) select((ps.find((p) => p.active) ?? ps[0]).configDir);
     drawAccounts();
+    drawSessions();
     if (!ps.length) stateEl.textContent = data.profiles("local") ? "No accounts on " + HERE + "." : "Loading accounts…";
     if (wantPage && current()) {
       wantPage = false;

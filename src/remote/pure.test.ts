@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { BridgeEntry } from "../api";
-import { keepsUrl, keptPage, namedTitle, pageFor, pageTitle, webAddress, 
+import type { BridgeEntry, SessionInfo } from "../api";
+import { remoteSessions, keepsUrl, keptPage, namedTitle, pageFor, pageTitle, webAddress, 
   PLACES,
   awayHost,
   accountKey,
@@ -229,5 +229,13 @@ describe("web pages of a project", () => {
     expect(pageFor([claude, mine], { configDir: "", site: "project:x", url: home })).toBe(mine);
     expect(pageFor([mine], { configDir: "", site: "project:y", url: home })).toBeNull();
     expect(pageFor([mine], { configDir: "" })).toBeNull();
+  });
+});
+
+describe("remoteSessions", () => {
+  it("lists what runs with Remote Control on, and of a session that was taken over the one that has it now", () => {
+    const s = (sessionId: string, updatedAt: number, bridgeSessionId: string | null, live = true) => ({ sessionId, updatedAt, bridgeSessionId: "cse_old", live: live ? { bridgeSessionId } : null }) as SessionInfo;
+    const all = [s("a", 1, "session_1"), s("b", 5, "session_1"), s("off", 9, null), s("ended", 9, null, false), s("c", 2, "session_2")];
+    expect(remoteSessions(all).map((x) => [x.session.sessionId, x.bridge])).toEqual([["b", "session_1"], ["c", "session_2"]]);
   });
 });

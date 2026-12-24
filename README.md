@@ -3,7 +3,7 @@
 One light window for all your Claude Code sessions: every account, every computer, with their
 terminals, files and pages.
 
-- **Every session in one list**, by project, across all Claude accounts on the computer. A click opens it in a real terminal, with the right account and folder.
+- **Every session in one list**, by account or project, across all your Claude accounts and computers. A click opens it in a real terminal, with the right account and folder.
 - **Sessions outlive the window.** Quit or update Tether, and they run on.
 - **Your other computers and servers**: pair them with a code, and their sessions open like your own.
 - **Files beside the session**: Markdown, code, tables, images, PDF.

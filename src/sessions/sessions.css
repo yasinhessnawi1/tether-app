@@ -9,7 +9,7 @@
 .ses-icon-btn.ses-spin svg { animation: ses-rot 0.9s linear infinite; }
 @keyframes ses-rot { to { transform: rotate(360deg); } }
 .ses-toggle { display: inline-flex; flex: none; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
-.ses-toggle button { white-space: nowrap; height: 20px; padding: 0 8px; background: transparent; color: var(--fg-muted); border: 0; font: inherit; font-size: 11px; cursor: pointer; }
+.ses-toggle button { white-space: nowrap; height: 20px; padding: 0 7px; background: transparent; color: var(--fg-muted); border: 0; font: inherit; font-size: 11px; cursor: pointer; }
 .ses-toggle button + button { border-left: 1px solid var(--border); }
 .ses-toggle button:hover { color: var(--fg); }
 .ses-toggle button.ses-on { background: var(--bg-active); color: var(--fg); }
@@ -41,6 +41,7 @@
 
 .ses-row { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px 0 34px; cursor: pointer; white-space: nowrap; overflow: hidden; }
 .ses-row.ses-flat { padding-left: 10px; }
+.ses-row.ses-under { padding-left: 22px; }
 .ses-row:hover { background: var(--bg-hover); }
 .ses-row.ses-active { background: var(--bg-active); }
 .ses-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; border: 1px solid var(--fg-faint); box-sizing: border-box; }
@@ -54,6 +55,7 @@
 .ses-row-sub { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; color: var(--fg-faint); font-size: 11px; }
 .ses-time { flex: none; color: var(--fg-faint); font-size: 11px; font-variant-numeric: tabular-nums; }
 .ses-more { height: 22px; padding: 0 8px 0 47px; display: flex; align-items: center; color: var(--fg-faint); font-size: 11px; cursor: pointer; }
+.ses-more.ses-under { padding-left: 35px; }
 .ses-more:hover { color: var(--accent); }
 
 /* context menu */
@@ -105,6 +107,10 @@
 .rem-panel { display: flex; flex-direction: column; gap: 8px; padding: 6px 12px; }
 .rem-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
 .rem-panel .ses-error { padding: 0; }
+.rem-session { display: flex; align-items: center; gap: 6px; width: 100%; height: 26px; padding: 0 12px 0 28px; background: transparent; color: var(--fg); border: 0; border-left: 2px solid transparent; font: inherit; text-align: left; cursor: pointer; white-space: nowrap; }
+.rem-session:hover { background: var(--bg-hover); }
+.rem-session.rem-on { background: var(--bg-active); border-left-color: var(--accent); }
+.rem-session:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 .rem-blocked { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg-muted); }
 .rem-accounts { display: flex; flex-direction: column; margin: 0 -12px; }
 .rem-account { display: flex; align-items: center; gap: 7px; width: 100%; height: 30px; padding: 0 12px; background: transparent; color: var(--fg); border: 0; border-left: 2px solid transparent; font: inherit; text-align: left; cursor: pointer; white-space: nowrap; }

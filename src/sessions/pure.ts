@@ -1,6 +1,6 @@
 // Pure helpers of the sessions panel and its dialogs. No runtime imports, so
 // they can be table-tested without a DOM or the Tauri bridge.
-import type { SessionInfo, SessionLimit } from "../api";
+import type { Profile, SessionInfo, SessionLimit } from "../api";
 
 /** List key, equal to the Claude tab key: one session id may exist under two accounts. */
 export function sessionKey(s: { machine: string; configDir: string; sessionId: string }): string {
@@ -249,4 +249,58 @@ export function parseAccountLimits(raw: string | null): Record<string, AccountLi
     /* start empty */
   }
   return out;
+}
+
+/** An account as the person knows it: signed in on several machines, it is still one. */
+export interface AccountGroup {
+  key: string;
+  /** Where it is, the one on this computer first. A session of an account Tether has no name for has none. */
+  places: Profile[];
+  sessions: SessionInfo[];
+}
+
+/**
+ * The accounts of all machines, with their sessions. Each one on this computer is a group of its
+ * own, in its order there. One elsewhere belongs to the one here with the same email (and the
+ * same organisation, when an email has several); without one, those with the same email are one.
+ * An account elsewhere is only there for its sessions.
+ */
+export function accountGroups(machines: readonly { id: string; profiles: readonly Profile[] | null; sessions: readonly SessionInfo[] }[]): AccountGroup[] {
+  const groups: AccountGroup[] = [];
+  const byPlace = new Map<string, AccountGroup>();
+  const add = (key: string, places: Profile[]): AccountGroup => {
+    const g = { key, places, sessions: [] };
+    groups.push(g);
+    return g;
+  };
+  const here = machines.filter((m) => m.id === "local");
+  const away = machines.filter((m) => m.id !== "local");
+  for (const p of here.flatMap((m) => m.profiles ?? [])) byPlace.set(accountKey("local", p.configDir), add(accountKey("local", p.configDir), [p]));
+  const ours = groups.slice();
+  for (const m of away) {
+    for (const p of m.profiles ?? []) {
+      const mail = p.email?.toLowerCase();
+      const same = (g: AccountGroup) => !!mail && g.places[0].email?.toLowerCase() === mail;
+      const org = (g: AccountGroup) => g.places[0].org === p.org;
+      const mine = ours.filter(same);
+      const g = mine.find(org) ?? mine[0] ?? groups.find((x) => same(x) && org(x));
+      if (g) g.places.push(p);
+      byPlace.set(accountKey(m.id, p.configDir), g ?? add(accountKey(m.id, p.configDir), [p]));
+    }
+  }
+  for (const m of [...here, ...away]) {
+    for (const s of m.sessions) {
+      const k = accountKey(m.id, s.configDir);
+      let g = byPlace.get(k);
+      if (!g) byPlace.set(k, (g = add(k, [])));
+      g.sessions.push(s);
+    }
+  }
+  return groups.filter((g) => ours.includes(g) || g.sessions.length > 0);
+}
+
+/** What waits for the person, then what runs, then the newest. */
+export function byUse(a: SessionInfo, b: SessionInfo): number {
+  const rank = (s: SessionInfo) => (!s.live ? 0 : s.live.status === "waiting" ? 2 : 1);
+  return rank(b) - rank(a) || b.updatedAt - a.updatedAt;
 }

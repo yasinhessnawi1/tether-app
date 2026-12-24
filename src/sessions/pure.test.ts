@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { SessionInfo } from "../api";
-import { DAY_MS, accountKey, accountSlug, archiveWhy, limitNow, limitText, noteLimits, parseAccountLimits, untilText, parseArchiveDays, parseMarks, resumeCommand, sessionKey, sessionsSignature, shq, splitArgs, sshPollDelay, sshPromptHint } from "./pure";
+import type { Profile, SessionInfo } from "../api";
+import { DAY_MS, accountGroups, accountKey, accountSlug, archiveWhy, byUse, limitNow, limitText, noteLimits, parseAccountLimits, untilText, parseArchiveDays, parseMarks, resumeCommand, sessionKey, sessionsSignature, shq, splitArgs, sshPollDelay, sshPromptHint } from "./pure";
 
 describe("splitArgs", () => {
   const table: [string, string[]][] = [
@@ -275,5 +275,43 @@ describe("limits", () => {
     const known = noteLimits({}, [s], now);
     expect(parseAccountLimits(JSON.stringify(known))).toEqual(known);
     for (const bad of [null, "", "x", "null", '{"a":{"label":"x"},"b":null}']) expect(parseAccountLimits(bad)).toEqual({});
+  });
+});
+
+describe("accountGroups", () => {
+  const prof = (machine: string, name: string, email: string | null, org: string | null = null) => ({ machine, name, configDir: "/" + name, email, org }) as Profile;
+  const ses = (machine: string, dir: string, sessionId: string) => ({ machine, configDir: "/" + dir, sessionId }) as SessionInfo;
+  const look = (ms: Parameters<typeof accountGroups>[0]) => accountGroups(ms).map((g) => [g.key, g.places.length, g.sessions.map((s) => s.sessionId).join()]);
+  const here = { id: "local", profiles: [prof("local", "a", "a@x.y"), prof("local", "b", "b@x.y")], sessions: [ses("local", "b", "1")] };
+
+  it("makes one of an account that is signed in on several machines", () => {
+    const vm = { id: "vm", profiles: [prof("vm", "main", "B@x.y"), prof("vm", "idle", "c@x.y")], sessions: [ses("vm", "main", "2")] };
+    expect(look([vm, here])).toEqual([
+      ["local:/a", 1, ""],
+      ["local:/b", 2, "1,2"],
+    ]);
+  });
+  it("keeps accounts apart that only share an email, or have none", () => {
+    const two = { ...here, profiles: [prof("local", "a", "a@x.y", "home"), prof("local", "b", "a@x.y", "firm")] };
+    const vm = { id: "vm", profiles: [prof("vm", "main", "a@x.y", "firm"), prof("vm", "x", null)], sessions: [ses("vm", "main", "2"), ses("vm", "x", "3")] };
+    expect(look([two, vm])).toEqual([
+      ["local:/a", 1, ""],
+      ["local:/b", 2, "1,2"],
+      ["vm:/x", 1, "3"],
+    ]);
+    const none = { id: "local", profiles: [prof("local", "n", null)], sessions: [] };
+    expect(look([none, vm]).map((g) => g[0])).toEqual(["local:/n", "vm:/main", "vm:/x"]);
+  });
+  it("joins the machines elsewhere, and loses no session of an account without a name", () => {
+    const vm = (id: string) => ({ id, profiles: [prof(id, "m", "q@x.y")], sessions: [ses(id, "m", id), ses(id, "gone", id + "?")] });
+    expect(look([vm("v"), vm("w")])).toEqual([
+      ["v:/m", 2, "v,w"],
+      ["v:/gone", 0, "v?"],
+      ["w:/gone", 0, "w?"],
+    ]);
+  });
+  it("puts first what waits, then what runs, then the newest", () => {
+    const s = (sessionId: string, updatedAt: number, status?: string) => ({ sessionId, updatedAt, live: status ? { status } : null }) as SessionInfo;
+    expect([s("old", 1), s("new", 9), s("busy", 2, "busy"), s("idle", 5, "idle"), s("waits", 1, "waiting")].sort(byUse).map((x) => x.sessionId)).toEqual(["waits", "idle", "busy", "new", "old"]);
   });
 });

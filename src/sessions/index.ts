@@ -14,11 +14,13 @@ import { claudeCodeUrl } from "../remote/pure";
 import { mountDevicesPane } from "../devices/index";
 import { openPairDialog } from "../devices/pair";
 import { openMove, showBefore } from "../move/index";
-import { machineName } from "../names";
+import { machineName, placeText } from "../names";
 import {
   ARCHIVE_DAYS,
+  accountGroups,
   accountKey,
   archiveWhy,
+  byUse,
   limitNow,
   limitText,
   noteLimits,
@@ -35,7 +37,7 @@ import {
 import type { AccountLimit, ArchiveWhy } from "./pure";
 import { Here } from "../platform";
 
-type View = "project" | "recent" | "devices" | "remote" | "archive";
+type View = "account" | "project" | "recent" | "devices" | "remote" | "archive";
 
 interface MachineState {
   sessions: SessionInfo[] | null;
@@ -70,6 +72,7 @@ const ARCHIVE_GROUPS: [ArchiveWhy, string][] = [
 ];
 const MAX_ROWS = 400;
 const PER_PROJECT = 5;
+const PER_ACCOUNT = 8;
 const RECENT_N = 60;
 const REFRESH_MS = 15000;
 const CONNECT_RETRY_MS = [4000, 8000, 15000, 30000];
@@ -126,7 +129,9 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
   let machinesInflight: Promise<void> | null = null;
   let machinesRerun = false;
   let spinning = 0;
-  let view: View = lsGet(LS_VIEW) === "recent" ? "recent" : "project";
+  const kept = lsGet(LS_VIEW);
+  // "project" is what versions before 0.10 kept without being asked
+  let view: View = kept === "recent" ? "recent" : kept === "projects" ? "project" : "account";
   let openState: Record<string, boolean> = {};
   try {
     const raw = lsGet(LS_OPEN);
@@ -161,7 +166,8 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
   const newBtn = iconBtn(ICON_PLUS, "New session", "new-session");
   const refreshBtn = iconBtn(ICON_REFRESH, "Refresh", "refresh");
   const manageBtn = iconBtn(ICON_PEOPLE, "Accounts & machines", "manage");
-  const byProjectBtn = h("button", { type: "button" }, "By project");
+  const accountsBtn = h("button", { type: "button", title: "Each account's sessions, on all your machines" }, "Accounts");
+  const byProjectBtn = h("button", { type: "button", title: "By machine, account and project" }, "Projects");
   const recentBtn = h("button", { type: "button" }, "Recent");
   const devicesBtn = h("button", { type: "button", title: "Your machines and what runs on them" }, "Devices");
   devicesBtn.setAttribute("data-action", "devices");
@@ -181,7 +187,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       "div",
       { class: "ses-toolbar" },
       h("div", { class: "ses-toolbar-row" }, search, newBtn, refreshBtn, manageBtn),
-      h("div", { class: "ses-toolbar-row" }, h("div", { class: "ses-toggle" }, byProjectBtn, recentBtn, devicesBtn, remoteBtn), countEl),
+      h("div", { class: "ses-toolbar-row" }, h("div", { class: "ses-toggle" }, accountsBtn, byProjectBtn, recentBtn, devicesBtn, remoteBtn), countEl),
     ),
     list,
     footBtn,
@@ -285,6 +291,9 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     machines: () => machines,
     profiles: (m) => state.get(m)?.profiles ?? null,
     addMachine: () => openManageDialog(ctx, dialogData, "machines"),
+    sessions: allSessions,
+    title: titleOf,
+    menu: sessionMenu,
   });
   const devices = mountDevicesPane(ctx, {
     machines: () => machines,
@@ -300,7 +309,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     view = v;
     if (v !== "remote" && v !== "archive" && v !== "devices") {
       listView = v;
-      lsSet(LS_VIEW, v); // Remote and the archive are not remembered: a start never loads claude.ai by itself
+      lsSet(LS_VIEW, v === "project" ? "projects" : v); // Remote and the archive are not remembered: a start never loads claude.ai by itself
     }
     list.scrollTop = 0;
     render();
@@ -509,17 +518,19 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
   }
 
   // ---------------------------------------------------------------- rendering
-  function sessionRow(s: SessionInfo, flat: boolean): HTMLElement {
+
+  /** `under`: the header above it, so that the row does not say it again. */
+  function sessionRow(s: SessionInfo, under: "project" | "account" | null): HTMLElement {
     const status = s.live ? s.live.status : null;
     const dot = h("span", { class: "ses-dot" + (status == null ? "" : status === "busy" ? " ses-busy" : status === "waiting" ? " ses-wait" : " ses-idle") });
     const archived = archivedWhy(s) !== null;
-    const cls = "ses-row" + (flat ? " ses-flat" : "") + (s.cwdMissing ? " ses-missing" : "") + (archived ? " ses-archived" : "");
+    const cls = "ses-row" + (under === null ? " ses-flat" : under === "account" ? " ses-under" : "") + (s.cwdMissing ? " ses-missing" : "") + (archived ? " ses-archived" : "");
     const row = h("div", { class: cls, title: tooltip(s) }, dot, h("span", { class: "ses-title" }, titleOf(s)));
-    if (flat) {
-      // the flat list has no account header, so the row names the account itself
+    if (under === "account") row.appendChild(h("span", { class: "ses-row-sub" }, placeText(s)));
+    // the flat list has no account header, so the row names the account itself
+    else if (under === null) {
       const where = (machines.length > 1 && s.machine !== "local" ? machineName(s.machine) + ": " : "") + (basename(s.cwd) || s.cwd);
-      const account = s.profileName || accountName(s.machine, s.configDir);
-      row.appendChild(h("span", { class: "ses-row-sub" }, where + " · " + account));
+      row.appendChild(h("span", { class: "ses-row-sub" }, where + " · " + (s.profileName || accountName(s.machine, s.configDir))));
     }
     const lim = limitNow(s, Date.now());
     if (lim) {
@@ -613,6 +624,79 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     return h("span", { class: "ses-live-n" + (waitN ? " ses-wait-n" : ""), title }, withCount ? "● " + liveN : "●");
   }
 
+  const groupsOf = (listed: (s: SessionInfo) => boolean) =>
+    accountGroups(machines.map((m) => ({ id: m.id, profiles: st(m.id).profiles, sessions: (st(m.id).sessions ?? []).filter(listed) })));
+
+  /** Each account with its sessions, wherever they are. */
+  function renderAccounts(frag: DocumentFragment, listed: (s: SessionInfo) => boolean, q: string): void {
+    for (const m of machines) {
+      const ms = st(m.id);
+      if (ms.error) frag.appendChild(machineError(m, ms.error, machines.length > 1));
+    }
+    const now = Date.now();
+    const groups = groupsOf(listed).filter((g) => !q || g.sessions.length > 0);
+    for (const g of groups) {
+      const p = g.places[0];
+      const first = g.sessions[0];
+      const name = p?.name ?? first.profileName ?? basename(first.configDir);
+      const key = "acc:" + g.key;
+      const open = q !== "" || isOpen(key, true);
+      const lims = g.places.map((x) => accountLimit(x.machine, x.configDir)).filter((l): l is AccountLimit => l !== null);
+      const lim = lims.sort((a, b) => b.resetsAt - a.resetsAt)[0] ?? null;
+      const where = g.places.map((x) => (x.machine === "local" ? Here : machineName(x.machine)) + ": " + x.configDir);
+      const head = header(
+        "ses-account",
+        key,
+        open,
+        [
+          h("span", { class: "ses-head-label" }, name),
+          p?.plan ? h("span", { class: "ses-badge" }, p.plan) : null,
+          lim ? h("span", { class: "ses-badge ses-badge-warn" }, "until " + untilText(lim.resetsAt, now)) : null,
+          h("span", { class: "ses-head-sub" }, p ? (p.loggedIn ? (p.email ?? "") : "not logged in") : ""),
+          liveMark(g.sessions, true),
+          h("span", { class: "ses-head-count" }, String(g.sessions.length)),
+        ],
+        [name, p ? (p.loggedIn ? [p.email, p.org, p.plan].filter(Boolean).join(" · ") || "logged in" : "not logged in") : null, lim ? limitText(lim, now) : null, ...where]
+          .filter(Boolean)
+          .join("\n"),
+      );
+      head.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        openMenu(e.clientX, e.clientY, [
+          ...g.places.map((x) => ({
+            label: "New session" + (g.places.length > 1 || x.machine !== "local" ? " on " + (x.machine === "local" ? "this computer" : machineName(x.machine)) : " with this account"),
+            action: () => openNewSessionDialog(ctx, dialogData, { machine: x.machine, configDir: x.configDir }),
+          })),
+          ...(p ? [{ label: "Log in", action: () => void startLogin(ctx, p.machine, name, p.envConfigDir) }] : []),
+          { label: "Accounts & machines...", separatorBefore: true, action: () => openManageDialog(ctx, dialogData) },
+        ]);
+      });
+      frag.appendChild(head);
+      if (!open) continue;
+      const ss = g.sessions.slice().sort(byUse);
+      const all = q !== "" || showAll.has(key);
+      let n = Math.min(all ? MAX_ROWS : PER_ACCOUNT, ss.length);
+      // what runs, and the session that is open, are never behind "Show more"
+      if (!all) ss.forEach((s, i) => (s.live || sessionKey(s) === activeKey) && i >= n && (n = i + 1));
+      for (const s of ss.slice(0, n)) frag.appendChild(sessionRow(s, "account"));
+      const rest = ss.length - n;
+      if (all && rest > 0) frag.appendChild(h("div", { class: "ses-note" }, `${rest} older sessions not shown. Search to find them.`));
+      else if (rest > 0 || (!q && all && ss.length > PER_ACCOUNT)) {
+        const more = h("div", { class: "ses-more ses-under" }, rest > 0 ? `Show ${rest} more` : "Show fewer");
+        more.addEventListener("click", () => {
+          if (rest > 0) showAll.add(key);
+          else showAll.delete(key);
+          render();
+        });
+        frag.appendChild(more);
+      }
+    }
+    const loading = !machinesLoaded || machines.some((m) => !st(m.id).loaded);
+    if (loading && !topError) frag.appendChild(h("div", { class: "ses-note" }, "Loading sessions..."));
+    else if (!groups.length) frag.appendChild(h("div", { class: "ses-empty" }, q ? "No sessions match." : "No sessions yet."));
+    for (const m of machines) for (const n of st(m.id).notes) frag.appendChild(h("div", { class: "ses-note" }, (machines.length > 1 ? (m.label || m.id) + ": " : "") + n));
+  }
+
   /** Every archived session, grouped by why it is there. */
   function renderArchive(frag: DocumentFragment, archived: SessionInfo[], q: string): void {
     const days = h("select", { class: "ses-select" });
@@ -640,7 +724,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       frag.appendChild(header("ses-account", key, open, [h("span", { class: "ses-head-label" }, label), h("span", { class: "ses-head-count" }, String(ss.length))]));
       if (!open) continue;
       const n = showAll.has(key) ? MAX_ROWS : ARCHIVE_N;
-      for (const s of ss.slice(0, n)) frag.appendChild(sessionRow(s, true));
+      for (const s of ss.slice(0, n)) frag.appendChild(sessionRow(s, null));
       if (ss.length <= n) continue;
       if (n === MAX_ROWS) {
         frag.appendChild(h("div", { class: "ses-note" }, `${ss.length - n} older sessions not shown. Search to find them.`));
@@ -663,6 +747,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       return;
     }
     renderPending = false;
+    accountsBtn.classList.toggle("ses-on", view === "account");
     byProjectBtn.classList.toggle("ses-on", view === "project");
     recentBtn.classList.toggle("ses-on", view === "recent");
     remoteBtn.classList.toggle("ses-on", view === "remote");
@@ -710,7 +795,10 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
 
     if (topError) frag.appendChild(h("div", { class: "ses-error" }, topError));
 
-    if (view === "archive") {
+    if (view === "account") {
+      count(everything.filter((s) => !away.has(s)));
+      renderAccounts(frag, listed, q);
+    } else if (view === "archive") {
       count(everything.filter((s) => !away.has(s)));
       renderArchive(frag, archived, q);
     } else if (view === "recent") {
@@ -721,10 +809,10 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       }
       count(everything.filter((s) => !away.has(s)));
       const shown = everything.filter(listed).sort((a, b) => b.updatedAt - a.updatedAt);
-      for (const s of shown.slice(0, RECENT_N)) frag.appendChild(sessionRow(s, true));
+      for (const s of shown.slice(0, RECENT_N)) frag.appendChild(sessionRow(s, null));
       if (!shown.length && loading && !topError) frag.appendChild(h("div", { class: "ses-note" }, "Loading sessions..."));
       else if (!shown.length) frag.appendChild(h("div", { class: "ses-empty" }, q ? "No sessions match." : "No sessions yet."));
-      else if (shown.length > RECENT_N) frag.appendChild(h("div", { class: "ses-note" }, `${shown.length - RECENT_N} older sessions not shown. Search or switch to By project.`));
+      else if (shown.length > RECENT_N) frag.appendChild(h("div", { class: "ses-note" }, `${shown.length - RECENT_N} older sessions not shown. Search or switch to Accounts.`));
     } else {
       const multi = machines.length > 1;
       for (const m of machines) {
@@ -859,7 +947,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
                 hidden += n - i;
                 break;
               }
-              frag.appendChild(sessionRow(p.ss[i], false));
+              frag.appendChild(sessionRow(p.ss[i], "project"));
               rows++;
             }
             const more = p.ss.length - n;
@@ -890,6 +978,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     list.scrollTop = top;
     countEl.setAttribute("data-total", String(everything.length));
     countEl.textContent = everything.length ? (waiting ? `${waiting} waiting · ` : "") + (live ? `${live} running · ${total}` : String(total)) : "";
+    countEl.title = countEl.textContent;
   }
 
   function scheduleRender(): void {
@@ -1121,6 +1210,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     newBtn.addEventListener("click", () => openNewSessionDialog(ctx, dialogData));
     refreshBtn.addEventListener("click", () => void refreshAll(true));
     manageBtn.addEventListener("click", () => openManageDialog(ctx, dialogData));
+    accountsBtn.addEventListener("click", () => setView("account"));
     byProjectBtn.addEventListener("click", () => setView("project"));
     recentBtn.addEventListener("click", () => setView("recent"));
     devicesBtn.addEventListener("click", () => setView("devices"));
@@ -1156,7 +1246,8 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       let reopened = false;
       if (s && key !== activeKey) {
         // a group the user once collapsed would hide the row that just became active
-        for (const k of ["m:" + s.machine, `a:${s.machine}:${s.configDir}`, `p:${s.machine}:${s.configDir}:${s.cwd}`]) {
+        const group = groupsOf((x) => x.machine === s.machine && x.sessionId === s.sessionId && x.configDir === s.configDir).find((g) => g.sessions.length > 0);
+        for (const k of ["acc:" + (group?.key ?? ""), "m:" + s.machine, `a:${s.machine}:${s.configDir}`, `p:${s.machine}:${s.configDir}:${s.cwd}`]) {
           if (openState[k] === false) {
             setOpen(k, true);
             reopened = true;

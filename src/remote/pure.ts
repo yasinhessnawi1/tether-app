@@ -1,5 +1,5 @@
 // Pure rules of the Remote tab. Import-free (types only), so they can be table-tested.
-import type { BridgeEntry } from "../api";
+import type { BridgeEntry, SessionInfo } from "../api";
 
 export const CLAUDE_CODE_HOME = "https://claude.ai/code";
 
@@ -218,4 +218,19 @@ export function pageFor<T extends { configDir: string; url: string; site?: strin
   const mine = open.filter((p) => !p.site && p.configDir === want.configDir);
   const { url } = want;
   return (url === undefined ? mine[mine.length - 1] : mine.find((p) => plain(p.url) === plain(url))) ?? null;
+}
+
+/**
+ * The running sessions with Remote Control on. After a take-over the session that lost it may keep
+ * its old id: of two with one id, the newer one hosts it.
+ */
+export function remoteSessions(all: readonly SessionInfo[]): { session: SessionInfo; bridge: string }[] {
+  const hosts = new Map<string, { session: SessionInfo; bridge: string }>();
+  for (const session of all) {
+    const bridge = session.live?.bridgeSessionId;
+    if (!bridge) continue;
+    const had = hosts.get(bridgeSuffix(bridge));
+    if (!had || had.session.updatedAt < session.updatedAt) hosts.set(bridgeSuffix(bridge), { session, bridge });
+  }
+  return [...hosts.values()];
 }
