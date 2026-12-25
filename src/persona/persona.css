@@ -2,9 +2,8 @@
 .term-fixed > .term-tab { padding: 0 12px; border-width: 0 1px 0 0; border-style: solid; border-color: var(--border); background: none; font: inherit; }
 .term-fixed > .term-tab:hover { background: var(--bg-hover); }
 .term-fixed > .term-tab-active { background: var(--bg); }
-/* On a light ground the usual green and brown are too weak for small text. */
-.psn-root { --psn-ok: var(--ok); --psn-warn: var(--warn); }
-:root[data-theme="light"] .psn-root { --psn-ok: #25704a; --psn-warn: #8a5b00; }
+/* The colours of before have their own green and brown for small text. */
+.psn-root { --psn-ok: var(--ok-text, var(--ok)); --psn-warn: var(--warn-text, var(--warn)); }
 .psn-root { position: absolute; inset: 0; display: flex; flex-direction: column; outline: none; background: var(--bg); color: var(--fg); overflow-wrap: anywhere; }
 .psn-root ::placeholder { color: var(--fg-muted); }
 .psn-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 20px; border-bottom: 1px solid var(--border); }
@@ -71,7 +70,7 @@
 .psn-time { margin-top: 2px; }
 .psn-pasted > summary { cursor: pointer; }
 .psn-root pre { max-height: 240px; margin: 4px 0; padding: 6px 8px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); font-family: var(--font-mono); font-size: 12px; white-space: pre-wrap; }
-.psn-ref { padding: 0 4px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-input); color: var(--fg); font: inherit; font-size: 12px; cursor: pointer; }
+.psn-ref { padding: 0 4px; border: 1px solid var(--edge); border-radius: 4px; background: var(--bg-input); color: var(--fg); font: inherit; font-size: 12px; cursor: pointer; }
 .psn-ref:hover { background: var(--bg-hover); }
 .psn-ref > .psn-dim { font-size: inherit; }
 .psn-ref.is-gone { cursor: default; }

@@ -260,27 +260,8 @@ describe("the side", () => {
 });
 
 describe("the colours", () => {
-  const read = (file: string) => readFileSync(file, "utf8");
-  const vars = (css: string): Record<string, string> => Object.fromEntries([...css.matchAll(/--([\w-]+):\s*(#[0-9a-f]{6})/g)].map((m) => [m[1], m[2]]));
-  const block = (css: string, begin: string) => css.slice(css.indexOf(begin)).split("}")[0];
-  const css = read("src/persona/persona.css");
-  const tokens = read("src/styles/tokens.css");
-  const dark = vars(block(tokens, ":root {"));
-  const light = { ...dark, ...vars(block(tokens, ':root[data-theme="light"] {')), ...vars(block(css, ':root[data-theme="light"] .psn-root {')) };
-  const bright = (hex: string) => {
-    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  };
-  const contrast = (a: string, b: string) => {
-    const [x, y] = [bright(a), bright(b)].sort((p, q) => q - p);
-    return (x + 0.05) / (y + 0.05);
-  };
-
-  it("can be read on both grounds, in the light and in the dark", () => {
-    const grounds: [string, Record<string, string>][] = [["dark", { ...dark, "psn-ok": dark.ok, "psn-warn": dark.warn }], ["light", light]];
-    for (const [name, all] of grounds)
-      for (const text of ["fg", "fg-muted", "psn-ok", "psn-warn", "danger"]) for (const ground of ["bg", "bg-elev", ...(text === "fg-muted" ? ["bg-input"] : [])]) expect(contrast(all[text], all[ground]), `${name}: ${text} on ${ground}`).toBeGreaterThanOrEqual(4.5);
-  });
+  // What stands on what is computed for all of them in styles/contrast.test.ts.
+  const css = readFileSync("src/persona/persona.css", "utf8");
 
   it("uses no other ones for its texts", () => {
     const used = [...css.matchAll(/[{;]\s*color:\s*var\(--([\w-]+)\)/g)].map((m) => m[1]);

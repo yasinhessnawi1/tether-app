@@ -113,7 +113,7 @@ export interface Layout {
   editorVisible(): boolean;
   setWorkspaceLabel(machine: string | null, path: string): void;
   onToggleShell(cb: () => void): void;
-  onToggleTheme(cb: () => void): void;
+  onTheme(cb: (at: DOMRect) => void): void;
 }
 
 export function buildLayout(app: HTMLElement): Layout {
@@ -122,7 +122,7 @@ export function buildLayout(app: HTMLElement): Layout {
   st.shellVisible = false;
   let editorShown = false;
   let toggleShellCb: () => void = () => {};
-  let toggleThemeCb: () => void = () => {};
+  let themeCb: (at: DOMRect) => void = () => {};
 
   const save = () => {
     try {
@@ -146,7 +146,7 @@ export function buildLayout(app: HTMLElement): Layout {
   const wsPath = h("span", { class: "lay-ws-path" }, "No workspace");
   const btnSidebar = iconBtn(ICON_SIDEBAR, IS_MAC ? "Toggle sidebar (Cmd+B)" : "Toggle sidebar (Ctrl+Shift+B)");
   const btnShell = iconBtn(ICON_PANEL, "Toggle shell panel (Ctrl+`)");
-  const btnTheme = iconBtn(ICON_THEME, "Toggle theme");
+  const btnTheme = iconBtn(ICON_THEME, "Light, dark and colours");
   const top = h(
     "div",
     { class: "lay-top" },
@@ -281,7 +281,7 @@ export function buildLayout(app: HTMLElement): Layout {
   tabShelf.addEventListener("click", () => showLower("shelf"));
   btnSidebar.addEventListener("click", toggleSidebar);
   btnShell.addEventListener("click", () => toggleShellCb());
-  btnTheme.addEventListener("click", () => toggleThemeCb());
+  btnTheme.addEventListener("click", () => themeCb(btnTheme.getBoundingClientRect()));
 
   return {
     sessionsEl,
@@ -336,8 +336,8 @@ export function buildLayout(app: HTMLElement): Layout {
     onToggleShell(cb) {
       toggleShellCb = cb;
     },
-    onToggleTheme(cb) {
-      toggleThemeCb = cb;
+    onTheme(cb) {
+      themeCb = cb;
     },
   };
 }

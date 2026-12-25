@@ -1,39 +1,230 @@
-:root {
+/* Every colour of the app stands here, and nowhere else: contrast.test.ts reads this file, computes what
+   stands on what, and fails where text gets less than 4.5 or an outline or a sign less than 3.
+   A part of the window can be dark in a light window: data-theme on that part. */
+:root,
+[data-theme="dark"] {
   color-scheme: dark;
+  /* the desk (sidebar, bars), the sheet (terminal, file), what floats, fields */
+  --bg-elev: #191918;
+  --bg: #1f1f1e;
+  --bg-raised: #282826;
+  --bg-input: #242423;
+  --bg-hover: #272725;
+  --bg-active: #34332f;
+  --signal-wash: #322a18;
+  /* --border only separates; what can be pressed or filled in has --edge */
+  --border: #383733;
+  --edge: #85827b;
+  --fg: #dedcd7;
+  --fg-muted: #aba8a1;
+  --fg-faint: var(--fg-muted);
+  --accent: #8db4e2;
+  --accent-fg: #191918;
+  /* the main button, the chosen line of a menu */
+  --fill: #3a6ea5;
+  --fill-hover: #33629a;
+  --fill-fg: #ffffff;
+  --warn: #e3b463;
+  --signal: #efb254;
+  --signal-line: #efb254;
+  --danger: #ef8f86;
+  --danger-fill: #a8443c;
+  --danger-hover: #97392f;
+  --ok: #86b894;
+  --shadow: 0 8px 28px rgb(0 0 0 / 0.42);
+  --veil: rgb(0 0 0 / 0.5);
+  /* under a picture that may be drawn for paper */
+  --paper: #ffffff;
+  /* the terminal; its ground is --bg and its text --fg */
+  --t-select: #34475e;
+  --t-dim: #918e87;
+  --t-black: #4a4844;
+  --t-red: #ec8078;
+  --t-green: #7fbf8f;
+  --t-yellow: #d9b45f;
+  --t-blue: #7fabe0;
+  --t-magenta: #cb94d0;
+  --t-cyan: #6fbcc4;
+  --t-white: #d0cec8;
+  --t-bright-black: #918e87;
+  --t-bright-red: #f59d95;
+  --t-bright-green: #9ad3a8;
+  --t-bright-yellow: #ecca7c;
+  --t-bright-blue: #9fc2ee;
+  --t-bright-magenta: #deb0e2;
+  --t-bright-cyan: #8ed2d9;
+  --t-bright-white: #f3f1ec;
+  /* code; comments are --fg-muted */
+  --c-keyword: #bda7e6;
+  --c-string: #a8c789;
+  --c-number: #e9b082;
+  --c-name: #84c9e5;
+  --c-type: #88d1c7;
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, "Noto Sans", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace;
+  --radius: 6px;
+  --tab-h: 34px;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --bg-elev: #f0efec;
+  --bg: #fcfcfa;
+  --bg-raised: #ffffff;
+  --bg-input: #ffffff;
+  --bg-hover: #e7e5e1;
+  --bg-active: #dbd8d2;
+  --signal-wash: #f7e4c2;
+  --border: #dbd8d2;
+  --edge: #7a7770;
+  --fg: #23221f;
+  --fg-muted: #54524c;
+  --fg-faint: var(--fg-muted);
+  --accent: #23588f;
+  --accent-fg: #ffffff;
+  --fill: #2c659f;
+  --fill-hover: #245789;
+  --fill-fg: #ffffff;
+  --warn: #7a4d00;
+  --signal: #f0a83a;
+  --signal-line: #7a4d00;
+  --danger: #a3302a;
+  --danger-fill: #a93a32;
+  --danger-hover: #932f28;
+  --ok: #2b6540;
+  --shadow: 0 8px 28px rgb(40 36 28 / 0.18);
+  --veil: rgb(40 36 28 / 0.32);
+  --t-select: #cfdff0;
+  --t-dim: #6a6761;
+  --t-black: #23221f;
+  --t-red: #a8322b;
+  --t-green: #2a6a41;
+  --t-yellow: #765400;
+  --t-blue: #265c97;
+  --t-magenta: #86398c;
+  --t-cyan: #17656e;
+  --t-white: #605e58;
+  --t-bright-black: #6a6761;
+  --t-bright-red: #b83a32;
+  --t-bright-green: #307548;
+  --t-bright-yellow: #835e00;
+  --t-bright-blue: #2f69a8;
+  --t-bright-magenta: #95449b;
+  --t-bright-cyan: #1f717b;
+  --t-bright-white: #45433f;
+  --c-keyword: #644395;
+  --c-string: #3f602a;
+  --c-number: #8a4b24;
+  --c-name: #0f5c80;
+  --c-type: #0a625e;
+}
+
+/* The colours of before, for as long as they can still be chosen (menu of the theme button). They are as
+   they were, weak ones too, so contrast.test.ts leaves them out. */
+:root[data-colours="before"] {
   --bg: #1e1f22;
   --bg-elev: #25262a;
+  --bg-raised: #25262a;
   --bg-input: #2c2d32;
   --bg-hover: #2f3136;
   --bg-active: #383a41;
+  --signal-wash: #383a41;
   --border: #35373c;
+  --edge: #35373c;
   --fg: #d7d9dd;
   --fg-muted: #9a9da5;
   --fg-faint: #6b6e76;
   --accent: #4c8dd6;
   --accent-fg: #ffffff;
+  --fill: #4c8dd6;
+  --fill-hover: #5298e7;
   --ok: #5fb37a;
   --warn: #d6a445;
+  --signal: #d6a445;
+  --signal-line: #d6a445;
   --danger: #e06c6c;
-  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
-  --font-mono: "SF Mono", Menlo, Monaco, monospace;
-  --radius: 6px;
-  --tab-h: 34px;
+  --shadow: 0 6px 24px rgb(0 0 0 / 0.35);
+  --veil: rgb(0 0 0 / 0.45);
+  --t-select: #264f78;
+  --t-dim: color-mix(in srgb, var(--fg) 50%, transparent);
+  --t-black: #000000;
+  --t-red: #cd3131;
+  --t-green: #0dbc79;
+  --t-yellow: #e5e510;
+  --t-blue: #2472c8;
+  --t-magenta: #bc3fbc;
+  --t-cyan: #11a8cd;
+  --t-white: #e5e5e5;
+  --t-bright-black: #666666;
+  --t-bright-red: #f14c4c;
+  --t-bright-green: #23d18b;
+  --t-bright-yellow: #f5f543;
+  --t-bright-blue: #3b8eea;
+  --t-bright-magenta: #d670d6;
+  --t-bright-cyan: #29b8db;
+  --t-bright-white: #ffffff;
+  --c-keyword: #c678dd;
+  --c-string: #98c379;
+  --c-number: #d19a66;
+  --c-name: #61afef;
+  --c-type: #e5c07b;
 }
-
-:root[data-theme="light"] {
-  color-scheme: light;
+:root[data-colours="before"][data-theme="light"] {
   --bg: #ffffff;
   --bg-elev: #f4f5f7;
+  --bg-raised: #f4f5f7;
   --bg-input: #ffffff;
   --bg-hover: #e9ebef;
   --bg-active: #dde2ea;
+  --signal-wash: #dde2ea;
   --border: #d9dce2;
+  --edge: #d9dce2;
   --fg: #1f2328;
   --fg-muted: #5c626b;
   --fg-faint: #8b9099;
   --accent: #2f6fc0;
-  --accent-fg: #ffffff;
+  --fill: #2f6fc0;
+  --fill-hover: #3378cf;
   --ok: #2e8b57;
   --warn: #a8710a;
+  --signal: #a8710a;
+  --signal-line: #a8710a;
   --danger: #c0392b;
+  --ok-text: #25704a;
+  --warn-text: #8a5b00;
+  --t-select: #add6ff;
+  --t-green: #00875a;
+  --t-yellow: #949800;
+  --t-blue: #0451a5;
+  --t-magenta: #bc05bc;
+  --t-cyan: #0598bc;
+  --t-white: #555555;
+  --t-bright-red: #cd3131;
+  --t-bright-green: #14ce14;
+  --t-bright-yellow: #b5ba00;
+  --t-bright-blue: #0451a5;
+  --t-bright-magenta: #bc05bc;
+  --t-bright-cyan: #0598bc;
+  --t-bright-white: #a5a5a5;
+  --c-keyword: #770088;
+  --c-string: #aa1111;
+  --c-number: #116644;
+  --c-name: #0000ff;
+  --c-type: #008855;
+}
+
+/* More contrast: the system asks for it, or the person (look.ts sets it for both). */
+:root[data-contrast="more"] {
+  --fg: #f7f5f0;
+  --fg-muted: #d3d0c9;
+  --fg-faint: var(--fg-muted);
+  --edge: #a8a59e;
+  --border: #a8a59e;
+  --t-dim: var(--fg-muted);
+}
+:root[data-contrast="more"][data-theme="light"] {
+  --fg: #000000;
+  --fg-muted: #33312d;
+  --edge: #5c5953;
+  --border: #5c5953;
 }

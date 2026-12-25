@@ -592,11 +592,25 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   const press = (k: string) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
   const files: [string, string][] = [["file-markdown", "README.md"], ["file-code", "src/beds.js"], ["file-table", "beds.csv"]];
 
+  /** One line of the menu that the theme button opens. */
+  const wants = async (line: string) => {
+    await click(one(".lay-top-actions [title='Light, dark and colours']"));
+    await must(() => shown(".ses-menu").length === 1, "the button opened no menu");
+    await click(one(".ses-menu-item", line));
+    await must(() => !shown(".ses-menu").length, "the menu stayed");
+  };
+  /** Every colour a program can choose, and dimmed text, in the terminal panel. */
+  const paint = async () => {
+    hd.shell!.sendText("clear; for i in 0 1 2 3 4 5 6 7; do printf '\\033[3%dm colour %d \\033[9%dmbright %d \\033[0m\\033[4%dm ground \\033[0m\\n' $i $i $i $i $i; done; printf '\\033[2mdimmed text\\033[0m usual \\033[2;31mdimmed red\\033[0m \\033[38;5;255mnearly white\\033[0m \\033[38;2;255;255;150mpale\\033[0m\\n'\r");
+    await must(() => all(".lay-shell .xterm-dim").length > 0, "nothing was painted");
+    await sleep(300);
+  };
+
   for (const theme of ["light", "dark"]) {
     await check("pictures, " + theme, async () => {
       if (!env.pictures) throw new Skip("TETHER_SMOKE_PICTURES is not set");
       if (!claude.count()) await open("Draw the garden map");
-      if (hd.ctx.theme() !== theme) await click(one(".lay-top-actions [title='Toggle theme']"));
+      if (hd.ctx.theme() !== theme) await wants(theme === "light" ? "Light" : "Dark");
       await must(() => document.documentElement.dataset.theme === theme && hd.ctx.theme() === theme, "the theme did not change");
       const ground = getComputedStyle(one(".lay-claude .xterm-scrollable-element")).backgroundColor;
       const dark = Number(/\d+/.exec(ground)?.[0]) < 128;
@@ -637,6 +651,13 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       hd.ctx.openShell("local", env.cwd);
       await must(() => shown(".lay-shell").length === 1, "no terminal panel");
       await sleep(800);
+      await paint();
+      const dim = all(".lay-shell .xterm-dim").find((e) => /dimmed text/.test(e.textContent ?? ""));
+      const probe = document.body.appendChild(document.createElement("i"));
+      probe.style.color = "var(--t-dim)";
+      const [is, wanted] = [dim && getComputedStyle(dim).color, getComputedStyle(probe).color];
+      probe.remove();
+      if (is !== wanted) throw new Error("dimmed text is " + is + ", not " + wanted);
       await save("terminal-panel");
       hd.shell!.closeAll();
       if (shown(".lay-shell").length) one(".lay-top-actions [title^='Toggle shell']").click();
@@ -656,6 +677,41 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       return n + " pictures";
     });
   }
+
+  await check("the menu of colours", async () => {
+    // Two choices beside light and dark. Both are kept, and both can be taken back.
+    const root = document.documentElement.dataset;
+    const ground = () => getComputedStyle(document.body).backgroundColor;
+    hd.ctx.openShell("local", env.cwd);
+    await must(() => hd.shell!.screenText().trim().length > 0, "the shell printed nothing", 10000);
+    await paint();
+    hd.ctx.openFile("local", env.cwd + "/" + files[1][1]);
+    await must(() => hd.editor!.count() === 1 && !shown(".ed-loading").length, "no file");
+    const usual = ground();
+    for (const theme of ["dark", "light"]) {
+      if (hd.ctx.theme() !== theme) await wants("Light");
+      await wants("Colours of before");
+      if (root.colours !== "before") throw new Error("the colours of before did not come");
+      if (theme === "dark" && ground() === usual) throw new Error("the ground stayed " + usual);
+      if (env.pictures) await picture(theme + "-colours-of-before");
+      await wants("Colours of before");
+      if (root.colours) throw new Error("the colours of before stayed");
+      await wants("More contrast");
+      if (root.contrast !== "more") throw new Error("no more contrast");
+      if (env.pictures) await picture(theme + "-more-contrast");
+      await click(one(".lay-top-actions [title='Light, dark and colours']"));
+      const ticks = shown(".ses-menu-item").filter((e) => e.getAttribute("aria-checked") === "true").map((e) => e.textContent);
+      if (String(ticks) !== [theme === "dark" ? "Dark" : "Light", "More contrast"].join()) throw new Error("ticks at " + ticks);
+      if (env.pictures) await picture(theme + "-menu-of-colours");
+      await key(KEY.escape);
+      await wants("More contrast");
+      if (root.contrast) throw new Error("more contrast stayed");
+    }
+    await wants("Dark");
+    hd.shell!.closeAll();
+    await closeFiles();
+    return "there and back, in light and dark";
+  });
 
   await check("the one to talk to", async () => {
     // By keyboard there and back; set up from nothing. It is not switched on: nothing starts here.
@@ -679,12 +735,11 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await click(save);
     await must(() => shown(".psn-head h2").length === 1 && shown(".psn-project").length > 0, () => "no overview after saving; " + gist(one(".psn-root").textContent ?? ""), 15000);
     if (/tide|bread/i.test(shown(".psn-project").map((e) => e.textContent).join(" "))) throw new Error("a project without a tick is shown by name");
-    const themes = one(".lay-top-actions [title='Toggle theme']");
     if (env.pictures) {
       await picture("dark-persona");
-      await click(themes);
+      await wants("Light");
       await picture("light-persona");
-      await click(themes);
+      await wants("Dark");
       await resize(SMALL);
       await picture("dark-persona-small");
       await resize(LARGE);

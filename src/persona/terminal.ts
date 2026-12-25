@@ -4,7 +4,7 @@ import { Terminal } from "@xterm/xterm";
 import { api, type PtyEvent } from "../api";
 import type { AppCtx } from "../ctx";
 import { decodeBase64 } from "../terminal/paths";
-import { buildTheme } from "../terminal/term";
+import { buildTheme, leastContrast } from "../terminal/term";
 
 const ACK_BATCH = 256 * 1024;
 const ACK_IDLE_MS = 50;
@@ -41,7 +41,8 @@ export function mountScreen(ctx: AppCtx, id: string, say: (e: unknown) => void):
       macOptionIsMeta: false,
       // What stands here may come from a session: a link in it opens nothing.
       linkHandler: { activate: () => {} },
-      theme: buildTheme(ctx.theme()),
+      theme: buildTheme(),
+      minimumContrastRatio: leastContrast(ctx.theme()),
     });
     const fit = new FitAddon();
     t.loadAddon(fit);
@@ -109,7 +110,10 @@ export function mountScreen(ctx: AppCtx, id: string, say: (e: unknown) => void):
     t.onBinary((d) => send(d, true));
     const watch = new ResizeObserver(() => requestAnimationFrame(fitNow));
     watch.observe(el);
-    const offTheme = ctx.on("theme", (mode) => requestAnimationFrame(() => (t.options.theme = buildTheme(mode))));
+    const offTheme = ctx.on("theme", (mode) => requestAnimationFrame(() => {
+      t.options.theme = buildTheme();
+      t.options.minimumContrastRatio = leastContrast(mode);
+    }));
 
     api.personaAttach(id, onEvent).then(
       (is) => {

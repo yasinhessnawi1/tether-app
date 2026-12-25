@@ -21,7 +21,7 @@ import { asksAccounts, closeOrder, elsewhereText, isBackground, isSubcommand, op
 import type { Pane } from "./launch";
 import { buildLayout } from "./layout/layout";
 import { mountSessionsPanel } from "./sessions/index";
-import { isModalOpen, openModal } from "./sessions/modal";
+import { isModalOpen, openMenu, openModal } from "./sessions/modal";
 import { mountMemory } from "./memory";
 import { mountUpdates, takeReopen } from "./update";
 import { claudeCodeUrl } from "./remote/pure";
@@ -41,6 +41,7 @@ import goOn from "./go-on.txt?raw";
 import { runSmoke, type SmokeHandles } from "./smoke";
 import { followOwn, loadOwn, mine, onOwn, putOwn } from "./own";
 import type { Theme } from "./own/pure";
+import { type Look, keepLook, look, onContrast, putLook } from "./look";
 import { appKeys } from "./platform";
 import { PERSON, answered, as, asNow, watchHands, who } from "./ui/who";
 
@@ -1076,10 +1077,28 @@ function start(): void {
     }
     ctx.emit("theme", theme);
   };
-  const toggleTheme = () => {
-    setTheme(theme === "dark" ? "light" : "dark");
-    putOwn([{ kind: "choice", key: "theme", value: theme }]);
+  const chooseTheme = (to: Theme) => {
+    setTheme(to);
+    putOwn([{ kind: "choice", key: "theme", value: to }]);
   };
+  // Until there are settings: all that changes how the window looks is in this menu.
+  const themeMenu = (at: DOMRect) => {
+    const { contrast, before } = look();
+    const change = (to: Partial<Look>) => {
+      keepLook(to);
+      ctx.emit("theme", theme);
+    };
+    openMenu(at.right, at.bottom + 4, [
+      { label: "Light", on: theme === "light", action: () => chooseTheme("light") },
+      { label: "Dark", on: theme === "dark", action: () => chooseTheme("dark") },
+      { label: "More contrast", on: contrast, action: () => change({ contrast: !contrast }), separatorBefore: true },
+      { label: "Colours of before", on: before, action: () => change({ before: !before }) },
+    ]);
+  };
+  onContrast(() => {
+    putLook();
+    ctx.emit("theme", theme);
+  });
   followOwn((text) => ctx.toast(text, "error"));
   onOwn(() => {
     const to = mine().theme;
@@ -1116,7 +1135,7 @@ function start(): void {
     );
   };
 
-  layout.onToggleTheme(toggleTheme);
+  layout.onTheme(themeMenu);
   layout.onToggleShell(toggleShell);
 
   // ---- closing a tab, quitting -------------------------------------------
@@ -1303,6 +1322,7 @@ async function finish(handles: SmokeHandles): Promise<void> {
 }
 
 document.documentElement.dataset.theme = initialTheme();
+putLook();
 loadOwn().then(start).catch((e: unknown) => {
   void log("error", "startup failed: " + errText(e));
   const pre = document.createElement("pre");

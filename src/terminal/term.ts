@@ -77,70 +77,29 @@ function cssVar(name: string): string {
   }
 }
 
-const DARK: ITheme = {
-  background: "#1e1e1e",
-  foreground: "#cccccc",
-  cursor: "#cccccc",
-  cursorAccent: "#1e1e1e",
-  selectionBackground: "#264f78",
-  selectionInactiveBackground: "#3a3d41",
-  black: "#000000",
-  red: "#cd3131",
-  green: "#0dbc79",
-  yellow: "#e5e510",
-  blue: "#2472c8",
-  magenta: "#bc3fbc",
-  cyan: "#11a8cd",
-  white: "#e5e5e5",
-  brightBlack: "#666666",
-  brightRed: "#f14c4c",
-  brightGreen: "#23d18b",
-  brightYellow: "#f5f543",
-  brightBlue: "#3b8eea",
-  brightMagenta: "#d670d6",
-  brightCyan: "#29b8db",
-  brightWhite: "#ffffff",
-};
+const HUES = ["Black", "Red", "Green", "Yellow", "Blue", "Magenta", "Cyan", "White"];
 
-const LIGHT: ITheme = {
-  background: "#ffffff",
-  foreground: "#333333",
-  cursor: "#333333",
-  cursorAccent: "#ffffff",
-  selectionBackground: "#add6ff",
-  selectionInactiveBackground: "#e5ebf1",
-  black: "#000000",
-  red: "#cd3131",
-  green: "#00875a",
-  yellow: "#949800",
-  blue: "#0451a5",
-  magenta: "#bc05bc",
-  cyan: "#0598bc",
-  white: "#555555",
-  brightBlack: "#666666",
-  brightRed: "#cd3131",
-  brightGreen: "#14ce14",
-  brightYellow: "#b5ba00",
-  brightBlue: "#0451a5",
-  brightMagenta: "#bc05bc",
-  brightCyan: "#0598bc",
-  brightWhite: "#a5a5a5",
-};
-
-export function buildTheme(mode: "dark" | "light"): ITheme {
-  const base = mode === "light" ? LIGHT : DARK;
-  const bg = cssVar("--bg");
-  const fg = cssVar("--fg");
-  const t: ITheme = { ...base };
-  if (bg) {
-    t.background = bg;
-    t.cursorAccent = bg;
-  }
-  if (fg) {
-    t.foreground = fg;
-    t.cursor = fg;
+/** The colours of the terminal, as tokens.css has them now. */
+export function buildTheme(): ITheme {
+  const t: Record<string, string> = {};
+  const set = (name: string, token: string) => {
+    const value = cssVar(token);
+    if (value) t[name] = value;
+  };
+  for (const name of ["background", "cursorAccent"]) set(name, "--bg");
+  for (const name of ["foreground", "cursor"]) set(name, "--fg");
+  set("selectionBackground", "--t-select");
+  for (const hue of HUES) {
+    set(hue.toLowerCase(), "--t-" + hue.toLowerCase());
+    set("bright" + hue, "--t-bright-" + hue.toLowerCase());
   }
   return t;
+}
+
+/** How far the terminal lifts weak colours: Claude picks some for a dark ground. 1 is not at all. */
+export function leastContrast(mode: "dark" | "light"): number {
+  const { contrast, colours } = document.documentElement.dataset;
+  return contrast === "more" ? 7 : mode === "light" && colours !== "before" ? 4.5 : 1;
 }
 
 const homeCache = new Map<string, Promise<string | null>>();
@@ -322,7 +281,8 @@ export class TermView {
       // OSC 8 links: without a handler xterm calls confirm() and window.open()
       linkHandler: { activate: openLink, hover, leave, allowNonHttpProtocols: true },
       convertEol: false,
-      theme: buildTheme(mode),
+      theme: buildTheme(),
+      minimumContrastRatio: leastContrast(mode),
     });
 
     this.safe(() => this.term.loadAddon(this.fit));
@@ -1256,7 +1216,8 @@ export class TermView {
   private applyTheme(mode: "dark" | "light"): void {
     if (this.disposed) return;
     this.safe(() => {
-      this.term.options.theme = buildTheme(mode);
+      this.term.options.theme = buildTheme();
+      this.term.options.minimumContrastRatio = leastContrast(mode);
     });
   }
 }

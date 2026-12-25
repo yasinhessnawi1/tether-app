@@ -78,7 +78,7 @@ async function openMind(ctx: AppCtx): Promise<void> {
     svg.setAttribute("viewBox", `${box.x} ${box.y} ${box.w} ${box.h}`);
     const unit = Math.max(box.w / (map.clientWidth || 1), box.h / (map.clientHeight || 1));
     for (const [el, r] of names) {
-      el.setAttribute("font-size", String(11 * unit));
+      el.setAttribute("font-size", String(12 * unit));
       el.setAttribute("y", String(r.y - r.r + 4 * unit));
       el.textContent = short(r.name, Math.floor((2 * r.r) / (6.2 * unit)));
     }

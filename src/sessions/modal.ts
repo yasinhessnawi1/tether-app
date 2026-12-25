@@ -126,6 +126,8 @@ export interface MenuItem {
   action: () => void;
   disabled?: boolean;
   separatorBefore?: boolean;
+  /** A choice, and whether it holds: it gets a tick. */
+  on?: boolean;
   /** A session needs a yes each time for this entry, whatever holds for the menu. */
   agent?: "each";
 }
@@ -165,6 +167,10 @@ export function openMenu(x: number, y: number, items: MenuItem[], agent: "ask" |
     if (it.separatorBefore) menu.appendChild(h("div", { class: "ses-menu-sep" }));
     const row = h("button", { class: "ses-menu-item", type: "button" }, it.label);
     if (it.disabled) row.disabled = true;
+    if (it.on !== undefined) {
+      row.setAttribute("role", "menuitemcheckbox");
+      row.setAttribute("aria-checked", String(it.on));
+    }
     if (it.agent) row.dataset.agent = it.agent;
     row.addEventListener("click", () => {
       close();

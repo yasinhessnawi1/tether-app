@@ -80,7 +80,7 @@ input:not([type]),
 textarea,
 select {
   background: var(--bg-input);
-  border: 1px solid var(--border);
+  border: 1px solid var(--edge);
   border-radius: 4px;
   padding: 4px 8px;
   outline: none;
@@ -110,7 +110,7 @@ button {
   gap: 6px;
   height: 26px;
   padding: 0 10px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--edge);
   border-radius: 4px;
   background: var(--bg-input);
   color: var(--fg);
@@ -128,17 +128,13 @@ button {
 }
 
 .btn-primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-fg);
+  background: var(--fill);
+  border-color: var(--fill);
+  color: var(--fill-fg);
 }
-.btn-primary:hover {
-  background: var(--accent);
-  filter: brightness(1.08);
-}
+.btn-primary:hover,
 .btn-primary:active {
-  background: var(--accent);
-  filter: brightness(0.94);
+  background: var(--fill-hover);
 }
 
 .icon-btn {
@@ -173,8 +169,17 @@ button:focus-visible,
 .icon-btn:focus-visible,
 a:focus-visible,
 [tabindex]:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+/* in lists and strips there is no room around it */
+:is(
+  .ses-row, .ses-head, .ses-more, .ses-foot, .ses-tab, .ses-toggle button, .ses-menu-item, .ctxmenu-item,
+  .rem-session, .rem-account, .prs-row, .prs-view, .ft-list, .term-tab, .ed-tab, .ed-seg-btn, .lay-tab,
+  .ed-json-row, .psn-root, .ses-badge
+):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .muted {
@@ -231,12 +236,12 @@ a:focus-visible,
   pointer-events: auto;
   max-width: 420px;
   padding: 7px 12px;
-  background: var(--bg-elev);
+  background: var(--bg-raised);
   color: var(--fg);
   border: 1px solid var(--border);
   border-left: 3px solid var(--accent);
   border-radius: 4px;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+  box-shadow: var(--shadow);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
@@ -253,10 +258,10 @@ a:focus-visible,
   min-width: 180px;
   max-width: 320px;
   padding: 4px;
-  background: var(--bg-elev);
+  background: var(--bg-raised);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow);
 }
 .ctxmenu-item {
   display: flex;
@@ -273,8 +278,8 @@ a:focus-visible,
   cursor: pointer;
 }
 .ctxmenu-item:hover {
-  background: var(--accent);
-  color: var(--accent-fg);
+  background: var(--fill);
+  color: var(--fill-fg);
 }
 .ctxmenu-item.is-disabled,
 .ctxmenu-item:disabled {
@@ -286,4 +291,27 @@ a:focus-visible,
   height: 1px;
   margin: 4px 6px;
   background: var(--border);
+}
+
+/* Windows with its own few colours: what is chosen cannot be told by its ground there. */
+@media (forced-colors: active) {
+  .ses-row.ses-active,
+  .rem-on,
+  .ft-row.is-selected,
+  .term-tab-active,
+  .ed-tab.is-active,
+  .lay-tab.is-on,
+  .ses-on,
+  .prs-view.is-on,
+  .ed-seg-btn.is-on,
+  [aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .ses-dot,
+  .term-tab-dot,
+  .prs-dot,
+  .docs-dot {
+    forced-color-adjust: none;
+  }
 }
