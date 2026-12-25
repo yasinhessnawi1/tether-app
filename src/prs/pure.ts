@@ -114,15 +114,32 @@ export function parseRepos(raw: string | null): Record<string, string[]> {
   return out;
 }
 
-/** Merges that were still waiting when Tether closed, as "owner/name#1". */
-export function parseWaiting(raw: string | null): string[] {
+/** Merges that were not finished when Tether closed, as "owner/name#1". */
+export interface Unfinished {
+  /** Still in the seconds for Undo: GitHub was never asked. */
+  waiting: string[];
+  /** On their way to GitHub, and no answer had come. */
+  asked: string[];
+}
+
+export function parseUnfinished(raw: string | null): Unfinished {
+  const names = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && /^[\w.-]+\/[\w.-]+#\d+$/.test(x)) : []);
   try {
-    const v: unknown = JSON.parse(raw ?? "[]");
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && /^[\w.-]+\/[\w.-]+#\d+$/.test(x)) : [];
+    const v = JSON.parse(raw ?? "{}") as Partial<Record<keyof Unfinished, unknown>> | null;
+    return { waiting: names(v?.waiting), asked: names(v?.asked) };
   } catch {
-    return [];
+    return { waiting: [], asked: [] };
   }
 }
+
+/** What the next start says about them; empty when there are none. */
+export const unfinishedWords = (u: Unfinished): string =>
+  [
+    u.waiting.length ? `Not merged, because Tether closed first: ${u.waiting.join(", ")}.` : "",
+    u.asked.length ? `Whether it was merged is not known, because Tether closed meanwhile: ${u.asked.join(", ")}. Look at it on GitHub.` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
 
 /** What to say to a session about one. */
 export const reviewTask = (p: Pr): string =>

@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::process::Command;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -78,6 +78,14 @@ pub struct Found {
 struct Gh {
     bin: String,
     env: Vec<(String, String)>,
+    /// Between two looks at the same pull request.
+    pause: Duration,
+}
+
+struct Wrong {
+    said: String,
+    /// GitHub itself said no. Otherwise it may have done, or still be doing, what was asked.
+    refused: bool,
 }
 
 fn is_name(s: &str) -> bool {
@@ -93,7 +101,7 @@ impl Gh {
     fn here() -> Result<Gh, String> {
         let env = util::base_env();
         let bin = util::find_gh(&env).ok_or(NO_GH)?;
-        Ok(Gh { bin, env })
+        Ok(Gh { bin, env, pause: Duration::from_secs(2) })
     }
 
     fn command(&self, program: &str) -> Command {
@@ -115,6 +123,10 @@ impl Gh {
 
     /// One question under `account`. `None`: the account in use.
     fn ask(&self, account: Option<&str>, query: &str, vars: Value) -> Result<Value, String> {
+        self.put(account, query, vars).map_err(|w| w.said)
+    }
+
+    fn put(&self, account: Option<&str>, query: &str, vars: Value) -> Result<Value, Wrong> {
         let body = json!({ "query": query, "variables": vars }).to_string();
         let c = match account {
             Some(a) if cfg!(unix) => {
@@ -129,18 +141,18 @@ impl Gh {
                 c
             }
         };
-        let (ok, out, err) = ssh::run_with_timeout(c, Some(body.as_bytes()), WAIT)?;
+        let (_, out, err) = ssh::run_with_timeout(c, Some(body.as_bytes()), WAIT).map_err(|said| Wrong { said, refused: false })?;
         let answer: Value = serde_json::from_slice(&out).unwrap_or(Value::Null);
         // A repository that one account cannot see comes with the answer about the others.
         if answer["data"].is_object() && answer["data"].as_object().is_some_and(|d| d.values().any(|v| !v.is_null())) {
             return Ok(answer);
         }
+        let err = String::from_utf8_lossy(&err);
+        // When GitHub itself ran out of time it answers with a message too, but without a type.
+        let refused = answer["errors"][0]["type"].is_string() || err.contains("(HTTP 4");
         let said = answer["errors"][0]["message"].as_str().map(String::from);
-        let said = said.unwrap_or_else(|| String::from_utf8_lossy(&err).lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string());
-        Err(match (ok, said.is_empty()) {
-            (_, false) => said,
-            _ => "GitHub gave no answer.".into(),
-        })
+        let said = said.unwrap_or_else(|| err.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string());
+        Err(Wrong { said: if said.is_empty() { "GitHub gave no answer.".into() } else { said }, refused })
     }
 }
 
@@ -354,23 +366,32 @@ fn merge(gh: &Gh, m: &Merge) -> Result<(), String> {
         if now["merged"] == json!(true) || now["mergeStateStatus"] != json!("UNKNOWN") {
             break;
         }
-        std::thread::sleep(Duration::from_secs(2));
+        std::thread::sleep(gh.pause);
         now = see()?;
     }
     if let Some(why) = objection(&now, m) {
         return Err(why);
     }
     let query = "mutation($id:ID!,$head:GitObjectID!,$method:PullRequestMergeMethod!){mergePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head,mergeMethod:$method}){pullRequest{merged}}}";
-    let why = match gh.ask(Some(&m.account), query, json!({ "id": m.id, "head": m.head, "method": m.method })) {
+    let refused = match gh.put(Some(&m.account), query, json!({ "id": m.id, "head": m.head, "method": m.method })) {
         Ok(got) if got["data"]["mergePullRequest"]["pullRequest"]["merged"] == json!(true) => return Ok(()),
-        Ok(got) => got["errors"][0]["message"].as_str().unwrap_or("GitHub did not merge it.").to_string(),
-        Err(e) => e,
+        Err(w) if w.refused => Some(w.said),
+        _ => None,
     };
-    // The answer may be all that was lost.
-    match see().map(|n| n["merged"].as_bool()) {
-        Ok(Some(true)) => Ok(()),
-        Ok(Some(false)) => Err(why),
-        _ => Err(NOT_KNOWN.into()),
+    // The answer may be all that was lost, and a large one is merged some seconds later. That it is
+    // not merged yet says nothing then.
+    let asked = Instant::now();
+    loop {
+        if see().is_ok_and(|n| n["merged"] == json!(true)) {
+            return Ok(());
+        }
+        if let Some(why) = refused {
+            return Err(why);
+        }
+        if asked.elapsed() >= gh.pause * 10 {
+            return Err(NOT_KNOWN.into());
+        }
+        std::thread::sleep(gh.pause);
     }
 }
 
@@ -423,9 +444,10 @@ case "$1 $2" in
   case "$in" in
   *'node(id'*) [ -e "$d/down" ] && exit 1
      m=false; [ -e "$d/merged" ] && m=true
-     printf '{"data":{"node":{"merged":%s,"baseRefName":"%s","mergeStateStatus":"%s"}}}' $m "$(cat "$d/base")" "$(cat "$d/state")";;
-  *mergePullRequest*) [ -e "$d/cut" ] && { mv "$d/cut" "$d/$(cat "$d/cut")"; echo "error connecting to api.github.com" >&2; exit 1; }
-     [ "$who" = boss ] && [ ! -e "$d/moved" ] && echo '{"data":{"mergePullRequest":{"pullRequest":{"merged":true}}}}' || { echo '{"data":{"mergePullRequest":null},"errors":[{"message":"Head branch was modified. Review and try the merge again."}]}'; exit 1; };;
+     printf '{"data":{"node":{"merged":%s,"baseRefName":"%s","mergeStateStatus":"%s"}}}' $m "$(cat "$d/base")" "$(cat "$d/state")"
+     [ -e "$d/later" ] && mv "$d/later" "$d/merged"; exit 0;;
+  *mergePullRequest*) [ -e "$d/cut" ] && { mv "$d/cut" "$d/$(cat "$d/cut")"; cat "$d/lost" 2>/dev/null || echo "error connecting to api.github.com" >&2; exit 1; }
+     [ "$who" = boss ] && [ ! -e "$d/moved" ] && echo '{"data":{"mergePullRequest":{"pullRequest":{"merged":true}}}}' || { echo '{"data":{"mergePullRequest":null},"errors":[{"type":"UNPROCESSABLE","message":"Head branch was modified. Review and try the merge again."}]}'; exit 1; };;
   *viewerIsAMember*) printf '{"data":{"viewer":{"login":"%s"},"o0":{"login":"Org","viewerIsAMember":true},"o1":{"login":"solo"}}}' "$who";;
   *Y3Vyc29yO*) echo '{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}';;
   *) p=READ; [ "$who" = boss ] && p=WRITE
@@ -443,7 +465,7 @@ esac
             let bin = dir.join("gh");
             std::fs::write(&bin, FAKE).unwrap();
             std::fs::set_permissions(&bin, PermissionsExt::from_mode(0o755)).unwrap();
-            (dir, Gh { bin: bin.display().to_string(), env: vec![("PATH".into(), "/usr/bin:/bin".into())] })
+            (dir, Gh { bin: bin.display().to_string(), env: vec![("PATH".into(), "/usr/bin:/bin".into())], pause: Duration::from_millis(100) })
         }
 
         #[test]
@@ -487,15 +509,22 @@ esac
             put("state", "UNSTABLE");
             merge(&gh, &shown("UNSTABLE", "boss", &head, "MERGE")).unwrap();
             put("state", "CLEAN");
-            // The line breaks after the question arrived: merged, or nobody can say.
-            put("cut", "merged");
-            m("boss", &head, "MERGE").unwrap();
-            std::fs::remove_file(dir.join("merged")).unwrap();
+            // The line breaks after the question arrived: merged, at once or a little later, or nobody can say.
+            for when in ["merged", "later"] {
+                put("cut", when);
+                m("boss", &head, "MERGE").unwrap();
+                std::fs::remove_file(dir.join("merged")).unwrap();
+            }
             put("cut", "down");
             assert_eq!(m("boss", &head, "MERGE").unwrap_err(), NOT_KNOWN);
             std::fs::remove_file(dir.join("down")).unwrap();
             put("cut", "nothing");
-            assert!(m("boss", &head, "MERGE").unwrap_err().contains("error connecting"));
+            assert_eq!(m("boss", &head, "MERGE").unwrap_err(), NOT_KNOWN);
+            // GitHub ran out of time itself.
+            put("lost", r#"{"data":null,"errors":[{"message":"Something went wrong while executing your query."}]}"#);
+            put("cut", "later");
+            m("boss", &head, "MERGE").unwrap();
+            std::fs::remove_file(dir.join("merged")).unwrap();
             put("moved", "");
             assert!(m("boss", &head, "MERGE").unwrap_err().contains("was modified"));
             for (a, h, how) in [("boss", "main", "MERGE"), ("boss", head.as_str(), "FORCE"), ("", head.as_str(), "MERGE")] {

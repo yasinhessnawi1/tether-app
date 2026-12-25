@@ -107,7 +107,8 @@ export interface AppCtx {
   getWorkspace(): Workspace | null;
   /** Type text into the active Claude terminal (e.g. "@src/x.ts "). */
   sendToClaude(text: string): void;
-  toast(msg: string, kind?: "info" | "error"): void;
+  /** With `seen` it stays until it is clicked, and says so then. */
+  toast(msg: string, kind?: "info" | "error", seen?: () => void): void;
   /** Ask a yes/no question. Every prompt goes through here, so a scenario test can answer it. */
   confirm(text: string, opts?: ConfirmOpts): Promise<boolean>;
   /** Ask to pick one of several actions; resolves with its id, or null when cancelled. */

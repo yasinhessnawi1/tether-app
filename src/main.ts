@@ -767,11 +767,14 @@ function start(): void {
       }
       claudeTabs.sendText(text);
     },
-    toast(msg, kind = "info") {
-      const el = h("div", { class: "toast" + (kind === "error" ? " toast-error" : "") }, msg);
-      el.addEventListener("click", () => el.remove());
+    toast(msg, kind = "info", seen) {
+      const el = h("div", { class: "toast" + (kind === "error" ? " toast-error" : ""), title: seen ? "Click to close" : "" }, msg);
+      el.addEventListener("click", () => {
+        el.remove();
+        seen?.();
+      });
       toastStack.appendChild(el);
-      setTimeout(() => el.remove(), 4000);
+      if (!seen) setTimeout(() => el.remove(), 4000);
     },
     confirm,
     choose,

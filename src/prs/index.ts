@@ -9,21 +9,21 @@ import { mainCheckout } from "../docs/pure";
 import { openForm } from "../docs/form";
 import { showMenu } from "../files/index";
 import {
-  NO_FILTER, VIEWS, canMerge, checksWords, counted, isReady, methodWords, obstacle, parseRepos, parseWaiting, repoName, reviewTask, shown, withRepo, withoutRepo,
+  NO_FILTER, VIEWS, canMerge, checksWords, counted, isReady, methodWords, obstacle, parseRepos, parseUnfinished, repoName, reviewTask, shown, unfinishedWords, withRepo, withoutRepo,
   type Filter, type Pr,
 } from "./pure";
 
 const LS_REPOS = "tether.prs.repos";
 const LS_FILTER = "tether.prs.filter";
-/** Merges that wait for their moment. One that is still there at the next start did not happen. */
-const LS_WAITING = "tether.prs.waiting";
+/** Merges that are not finished. What is there at the next start is told, and stays until the person has seen it. */
+const LS_UNFINISHED = "tether.prs.unfinished";
 /** Between the click and the merge, for a click that was a mistake. */
 const UNDO_MS = 5000;
 const FRESH_MS = 60_000;
 const MOST_FOLDERS = 60;
 const NOT_LOOKED_IN = new Set(["node_modules", "target", "dist", "build", "vendor"]);
 
-type Merging = { phase: "waiting"; until: number; timer: number; what: string } | { phase: "merging" } | { phase: "merged" };
+type Merging = { phase: "waiting"; until: number; timer: number; what: string } | { phase: "merging"; what: string } | { phase: "merged" };
 
 const wrong = (e: unknown): string => (e instanceof Error ? e.message : String(e)).trim() || "unknown error";
 
@@ -112,11 +112,17 @@ export function mountPrs(el: HTMLElement, ctx: AppCtx, onCount: (n: number | nul
 
   const copy = (what: string) => navigator.clipboard.writeText(what).then(() => ctx.toast("Copied"), (e) => ctx.toast("Copy failed: " + wrong(e), "error"));
 
-  const keepWaiting = () => store(LS_WAITING, [...merging.values()].flatMap((m) => (m.phase === "waiting" ? [m.what] : [])));
+  /** From the last time, and not seen yet. */
+  let lost = parseUnfinished(localStorage.getItem(LS_UNFINISHED));
+  const nameOf = (p: Pr) => `${p.repo}#${p.number}`;
+  const keepUnfinished = () => {
+    const now = (phase: "waiting" | "merging") => [...merging.values()].flatMap((m) => (m.phase === phase ? [m.what] : []));
+    store(LS_UNFINISHED, { waiting: [...lost.waiting, ...now("waiting")], asked: [...lost.asked, ...now("merging")] });
+  };
 
   const merge = async (p: Pr) => {
-    merging.set(p.id, { phase: "merging" });
-    keepWaiting();
+    merging.set(p.id, { phase: "merging", what: nameOf(p) });
+    keepUnfinished();
     draw();
     try {
       await api.prsMerge({ account: p.account, id: p.id, head: p.head, base: p.base, state: p.state, method: p.method });
@@ -125,8 +131,11 @@ export function mountPrs(el: HTMLElement, ctx: AppCtx, onCount: (n: number | nul
     } catch (e) {
       merging.delete(p.id);
       const why = wrong(e);
-      ctx.toast(why === "NOT_KNOWN" ? `Whether ${p.repo}#${p.number} was merged is not known: GitHub's answer was lost. Look at it there.` : `${p.repo}#${p.number} was not merged: ${why}`, "error");
+      // Nothing else in Tether would tell this one.
+      if (why === "NOT_KNOWN") ctx.toast(`Whether ${nameOf(p)} was merged is not known: GitHub's answer was lost. Look at it there.`, "error", () => {});
+      else ctx.toast(`${nameOf(p)} was not merged: ${why}`, "error");
     }
+    keepUnfinished();
     draw();
     // What was merged changes what can be said of the others.
     window.setTimeout(() => void load(true), 1500);
@@ -135,8 +144,8 @@ export function mountPrs(el: HTMLElement, ctx: AppCtx, onCount: (n: number | nul
   const startMerge = (p: Pr) => {
     if (merging.has(p.id) || !canMerge(p)) return;
     const timer = window.setTimeout(() => void merge(p), UNDO_MS);
-    merging.set(p.id, { phase: "waiting", until: Date.now() + UNDO_MS, timer, what: `${p.repo}#${p.number}` });
-    keepWaiting();
+    merging.set(p.id, { phase: "waiting", until: Date.now() + UNDO_MS, timer, what: nameOf(p) });
+    keepUnfinished();
     draw();
   };
 
@@ -145,7 +154,7 @@ export function mountPrs(el: HTMLElement, ctx: AppCtx, onCount: (n: number | nul
     if (m?.phase !== "waiting") return;
     window.clearTimeout(m.timer);
     merging.delete(p.id);
-    keepWaiting();
+    keepUnfinished();
     draw();
   };
 
@@ -378,9 +387,13 @@ export function mountPrs(el: HTMLElement, ctx: AppCtx, onCount: (n: number | nul
   authorSel.addEventListener("change", () => set({ author: authorSel.value }));
   text.addEventListener("input", () => set({ text: text.value }));
   window.addEventListener("focus", () => void load(false));
-  const lost = parseWaiting(localStorage.getItem(LS_WAITING));
-  localStorage.removeItem(LS_WAITING);
-  if (lost.length) ctx.toast(`Not merged, because Tether closed first: ${lost.join(", ")}`, "error");
+  const words = unfinishedWords(lost);
+  if (words) {
+    ctx.toast(words, "error", () => {
+      lost = { waiting: [], asked: [] };
+      keepUnfinished();
+    });
+  }
   draw();
 
   return {
