@@ -90,7 +90,7 @@ mod tests {
     struct Nothing;
 
     impl Service for Nothing {
-        fn call(&self, _: &str, _: Value) -> Result<Value, String> {
+        fn call(&self, _: &iroh::EndpointId, _: &str, _: Value) -> Result<Value, String> {
             Err("nothing".into())
         }
     }

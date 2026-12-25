@@ -2408,10 +2408,12 @@ mod tests {
     #[test]
     fn terminals_of_two_tethers_come_together() {
         let (mine, mut other) = (Run::start("read x"), Run::start("printf theirs; read x"));
-        assert_eq!(mine.id, other.id);
         other.pump(Duration::from_secs(5), true, |r| r.text().contains("theirs"));
         let (pid, own) = (other.mgr.pid(&other.id).unwrap(), mine.mgr.pid(&mine.id).unwrap());
-        mine.mgr.adopt(other.mgr.hand_over());
+        // As when both counted from 1.
+        let mut theirs = other.mgr.hand_over();
+        theirs[0].id = mine.id.clone();
+        mine.mgr.adopt(theirs);
         let ids: Vec<String> = mine.mgr.list().into_iter().map(|t| t.id).collect();
         assert_eq!(ids.len(), 2, "{ids:?}");
         assert_eq!(mine.mgr.pid(&mine.id), Some(own), "the one that was here keeps its id");

@@ -909,7 +909,7 @@ mod tests {
         assert!(!leaving(&dir), "a service that is started now does not wait for it");
         std::fs::write(dir.join(STANDS_IN), LEAVING).unwrap();
         assert!(leaving(&dir) && stands_in(&dir));
-        assert!(delete_files(&dir).is_empty());
+        assert!(delete_files(&dir, &[]).is_empty());
         assert!(!stands_in(&dir) && !comes_back(&dir, false));
     }
 

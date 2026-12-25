@@ -504,7 +504,7 @@ mod tests {
     fn the_list_of_another_tether_is_taken_in_once() {
         let dir = std::env::temp_dir().join(format!("tether-inherit-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let one = |id: &str| Running { session: id.into(), note: String::new(), works: false, tries: 0, since: 0 };
+        let one = |id: &str| Running { session: id.into(), tab: String::new(), note: String::new(), works: false, tries: 0, since: 0 };
         write(&dir.join(SERVICE), &[one("a"), one("b")]).unwrap();
         let mut lost = vec![one("b"), one("c")];
         take_in(&dir.join(SERVICE), &mut lost);

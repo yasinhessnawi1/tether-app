@@ -361,7 +361,7 @@ mod tests {
     struct Tells;
 
     impl Service for Tells {
-        fn call(&self, method: &str, _: Value) -> Result<Value, String> {
+        fn call(&self, _: &iroh::EndpointId, method: &str, _: Value) -> Result<Value, String> {
             assert_eq!(method, "about");
             serde_json::to_value(About::here()).map_err(|e| e.to_string())
         }
