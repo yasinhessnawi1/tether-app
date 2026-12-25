@@ -232,33 +232,6 @@ fn resume_args(args: &[String], id: &str) -> Vec<String> {
     out
 }
 
-/// The arguments for a start that nobody clicked. The person may have taken back since what the
-/// session was allowed when it was opened, so it asks again. Only modes that allow no more than
-/// asking does are kept.
-fn unasked(args: &[String]) -> Vec<String> {
-    const KEPT: [&str; 4] = ["plan", "default", "manual", "dontAsk"];
-    let mut out = Vec::new();
-    let mut it = args.iter().peekable();
-    while let Some(a) = it.next() {
-        if a == "--dangerously-skip-permissions" {
-            continue;
-        }
-        let mode = match a.strip_prefix("--permission-mode=") {
-            Some(m) => Some((m, false)),
-            None if a == "--permission-mode" => it.peek().map(|m| (m.as_str(), true)),
-            None => None,
-        };
-        if let Some((_, apart)) = mode.filter(|(m, _)| !KEPT.contains(m)) {
-            if apart {
-                it.next();
-            }
-            continue;
-        }
-        out.push(a.clone());
-    }
-    out
-}
-
 /// A session from the description of its tab: what resumes it, and the description it has then.
 /// None: a description this build cannot read.
 pub(crate) fn resumed(note: &str, session: &str) -> Option<(PtySpec, Value)> {
@@ -273,8 +246,8 @@ pub(crate) fn resumed(note: &str, session: &str) -> Option<(PtySpec, Value)> {
     };
     let args = resume_args(spec.args.as_deref().unwrap_or_default(), session);
     note["spec"]["args"] = serde_json::to_value(&args).ok()?;
-    // The tab keeps them all: from there the person starts it.
-    spec.args = Some(unasked(&args));
+    // Also what it may do without asking: the person wants it to go on as it was opened.
+    spec.args = Some(args);
     Some((spec, note))
 }
 
@@ -525,18 +498,15 @@ mod tests {
     }
 
     #[test]
-    fn nobody_clicked_so_it_asks_again() {
-        let asks = |s: &str| unasked(&words(s));
-        for wide in ["--dangerously-skip-permissions", "--permission-mode bypassPermissions", "--permission-mode=acceptEdits", "--permission-mode auto"] {
-            assert_eq!(asks(&format!("--resume me {wide} --model opus")), words("--resume me --model opus"), "{wide}");
+    fn it_goes_on_with_the_permissions_it_was_opened_with() {
+        for mode in ["--dangerously-skip-permissions", "--permission-mode=acceptEdits", "--permission-mode auto", "--permission-mode plan"] {
+            let mode = words(mode);
+            let note = serde_json::json!({ "pane": "claude", "key": "k", "title": "T", "spec": { "machine": "local", "kind": "claude", "cwd": "/w", "args": mode } }).to_string();
+            let (spec, after) = resumed(&note, "me").unwrap();
+            let args = spec.args.unwrap();
+            assert_eq!(args, [words("--resume me"), mode].concat());
+            assert_eq!(after["spec"]["args"], serde_json::json!(args));
         }
-        for kept in ["--permission-mode plan --model opus", "--permission-mode=default", "--effort high --permission-mode"] {
-            assert_eq!(asks(kept), words(kept));
-        }
-        let note = r#"{"pane":"claude","key":"k","title":"T","spec":{"machine":"local","kind":"claude","cwd":"/w","args":["--dangerously-skip-permissions"]}}"#;
-        let (spec, after) = resumed(note, "me").unwrap();
-        assert_eq!(spec.args.unwrap(), ["--resume", "me"]);
-        assert_eq!(after["spec"]["args"][2], "--dangerously-skip-permissions", "for the person's own start");
     }
 
     #[test]

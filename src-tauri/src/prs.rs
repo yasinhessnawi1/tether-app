@@ -397,6 +397,10 @@ esac
             let bin = dir.join("gh");
             std::fs::write(&bin, FAKE).unwrap();
             std::fs::set_permissions(&bin, PermissionsExt::from_mode(0o755)).unwrap();
+            // A program that another test starts at this moment holds the file open for writing until it runs.
+            while std::process::Command::new(&bin).output().is_err_and(|e| e.kind() == std::io::ErrorKind::ExecutableFileBusy) {
+                std::thread::yield_now();
+            }
             (dir, Gh { bin: bin.display().to_string(), env: vec![("PATH".into(), "/usr/bin:/bin".into())] })
         }
 
