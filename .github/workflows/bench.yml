@@ -1,0 +1,93 @@
+# The real, unmodified Claude Code against a scripted model on the same machine: no account, no
+# real key, nothing of Anthropic's service. Called by build.yml, only when somebody asks for it.
+name: bench
+on:
+  workflow_call:
+    inputs:
+      systems:
+        description: linux, mac, windows, or all; several with a comma
+        type: string
+        required: true
+      trials:
+        description: Names from bench/trials; a comma starts a job of its own, a plus joins, mac before a colon is for that system alone; empty is all, in four jobs
+        type: string
+        default: ""
+      claude:
+        description: Version of Claude Code
+        type: string
+        default: ""
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: plan
+        env:
+          SYSTEMS: ${{ inputs.systems }}
+          TRIALS: ${{ inputs.trials }}
+        run: |
+          [ "$SYSTEMS" = all ] && SYSTEMS=linux,mac,windows
+          # All trials: every file there is, so that none is forgotten. One job would take too long.
+          [ -n "$TRIALS" ] || TRIALS=$(ls bench/trials | sed 's/\.mjs$//' | awk '{ g[NR % 4] = g[NR % 4] (NR > 4 ? "+" : "") $0 } END { print g[0] "," g[1] "," g[2] "," g[3] }')
+          jobs=$(jq -nc --arg s "$SYSTEMS" --arg t "$TRIALS" '[$t / "," | .[] | (. / ":") as $p
+            | if ($p | length) == 2 then {system: $p[0], trials: $p[1]} else {system: ($s / ",")[], trials: .} end]')
+          echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
+  play:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    runs-on: ${{ matrix.system == 'mac' && 'macos-15' || matrix.system == 'windows' && 'windows-2025' || 'ubuntu-24.04' }}
+    timeout-minutes: 50
+    env:
+      VERSION: ${{ inputs.claude || '2.1.358' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm ci --prefix bench
+      # The package comes without the right to run its own helper.
+      - if: ${{ matrix.system == 'mac' }}
+        run: chmod +x bench/node_modules/node-pty/prebuilds/darwin-*/spawn-helper
+      - name: Claude Code, by its own installer
+        if: ${{ matrix.system != 'windows' }}
+        run: curl -fsSL https://claude.ai/install.sh | bash -s "$VERSION"
+      - name: Claude Code, by its own installer (Windows)
+        if: ${{ matrix.system == 'windows' }}
+        run: "& ([scriptblock]::Create((irm https://claude.ai/install.ps1))) $env:VERSION"
+      # From here on this machine does not find Anthropic: what works, works without it.
+      - name: No way to Anthropic
+        shell: bash
+        run: |
+          hosts=/etc/hosts; put="sudo tee -a"
+          if [ "$RUNNER_OS" = Windows ]; then hosts=/c/Windows/System32/drivers/etc/hosts; put="tee -a"; fi
+          for h in api.anthropic.com claude.ai platform.claude.com console.anthropic.com statsig.anthropic.com mcp-proxy.anthropic.com downloads.claude.ai; do
+            printf '\n127.0.0.1 %s' "$h"
+          done | $put "$hosts" > /dev/null
+      - name: Play
+        shell: bash
+        env:
+          TRIALS: ${{ matrix.trials }}
+        run: node bench/run.mjs ${TRIALS//+/ }
+      # Many Windows machines have no Git Bash. GitHub's has, so it is put away for one trial.
+      - name: The hook without Git Bash
+        if: ${{ !cancelled() && matrix.system == 'windows' && contains(matrix.trials, '14-hook') }}
+        shell: pwsh
+        env:
+          BENCH_AS: 14-hook-without-git
+        run: |
+          Rename-Item "C:\Program Files\Git" Git-away
+          try { node bench/run.mjs 14-hook } finally { Rename-Item "C:\Program Files\Git-away" Git }
+      - uses: actions/upload-artifact@v5
+        if: ${{ !cancelled() }}
+        with:
+          name: bench-${{ matrix.system }}-${{ strategy.job-index }}
+          path: bench/out
+          retention-days: 14
