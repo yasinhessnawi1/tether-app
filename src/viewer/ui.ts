@@ -87,7 +87,10 @@ export function normPath(p: string): string {
   return root + out.join("/");
 }
 
-/** Resolve a (possibly URL-encoded) relative reference against a directory. */
+/**
+ * Resolve a (possibly URL-encoded) relative reference against a directory. "" for one that Windows reads
+ * as the name of a server: only looking whether such a file is there signs the person in to it.
+ */
 export function resolveRef(dir: string, ref: string): string {
   let r = ref.replace(/[?#].*$/, "");
   try {
@@ -96,8 +99,8 @@ export function resolveRef(dir: string, ref: string): string {
     /* keep as is */
   }
   if (r.startsWith("file://")) r = r.slice(7).replace(/^\/(?=[A-Za-z]:\/)/, "");
-  if (isAbsolute(r)) return normPath(r);
-  return normPath(dir.replace(/\/+$/, "") + "/" + r);
+  const to = normPath(isAbsolute(r) ? r : dir.replace(/\/+$/, "") + "/" + r);
+  return /^\/\\/.test(to) ? "" : to;
 }
 
 /**

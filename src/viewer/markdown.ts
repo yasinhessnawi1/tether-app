@@ -20,6 +20,7 @@ import {
   hasMath,
   heldBack,
   hostOf,
+  isOwnHost,
   isSvgData,
   isWebSource,
   mermaidFetches,
@@ -86,11 +87,10 @@ export function cutWeb(root: ParentNode, web = false): number {
       if (attrFetches(el.localName.toLowerCase(), a.name.toLowerCase(), a.value)) el.removeAttributeNode(a);
     }
   });
-  if (web) return 0;
   let n = 0;
   root.querySelectorAll("img").forEach((img) => {
     const src = img.getAttribute("src") || "";
-    if (!isWebSource(src)) return;
+    if (!isWebSource(src) || (web && !isOwnHost(src))) return;
     n++;
     const text = img.getAttribute("alt") || basename(src.replace(/[?#].*$/, "")) || "picture";
     const title = "Picture on " + (hostOf(src) || "the web") + ", not loaded";
@@ -98,7 +98,7 @@ export function cutWeb(root: ParentNode, web = false): number {
       img.closest("a") ? h("span", { class: "ed-web-img", title }, text) : h("a", { class: "ed-web-img", href: src.trim(), title }, text),
     );
   });
-  return n;
+  return web ? 0 : n;
 }
 
 function build(katexPlugin?: any): MD {
@@ -333,7 +333,8 @@ export function installLinks(container: HTMLElement, host: ViewerHost): void {
   container.addEventListener("click", (ev) => {
     const a = (ev.target as HTMLElement | null)?.closest?.("a");
     if (!a || !container.contains(a)) return;
-    const href = a.getAttribute("href") || "";
+    // the second in a diagram
+    const href = a.getAttribute("href") || a.getAttribute("xlink:href") || "";
     ev.preventDefault();
     if (!href) return;
     if (href.startsWith("#")) {
@@ -458,5 +459,6 @@ export function createMermaidViewer(host: ViewerHost): Viewer {
       return renderMermaidInto(el, text, host.ctx.theme(), web.asked());
     },
   });
+  installLinks(dual.previewEl, host);
   return dual;
 }

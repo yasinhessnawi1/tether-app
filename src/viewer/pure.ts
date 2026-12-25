@@ -219,7 +219,7 @@ export function hostOf(url: string): string {
 
 /** Does the address name Tether itself? Its files are served from one on Windows, and to it any path is a file. */
 export function isOwnHost(url: string): boolean {
-  return /\.localhost$/.test(hostOf(url));
+  return /\.localhost(?::80)?$/.test(hostOf(url));
 }
 
 /** A picture written out inside its own address. As <img> an SVG runs nothing and fetches nothing. */
