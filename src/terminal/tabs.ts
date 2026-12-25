@@ -30,6 +30,18 @@ export interface KeptTab {
   meta: TabMeta;
 }
 
+/**
+ * A place in the strip that is no tab: it stands before the others, cannot be closed or moved, and is
+ * never what a session, a drag or a restart is about.
+ */
+export interface Fixed {
+  button: HTMLElement;
+  pane: HTMLElement;
+  /** It came to the front, or left it. */
+  shown(on: boolean): void;
+  focus(): void;
+}
+
 export interface TermTabsOptions {
   /** Which strip this is, so that a kept terminal finds its way back. */
   pane: Pane;
@@ -102,7 +114,12 @@ export class TermTabs {
   private readonly opts: TermTabsOptions;
   private readonly tabs: Tab[] = [];
   private active: Tab | null = null;
+  private fixed: Fixed | null = null;
+  private fixedOn = false;
+  /** The tab that was in front before the fixed place. */
+  private before: Tab | null = null;
 
+  private readonly strip: HTMLElement;
   private readonly stripTabs: HTMLElement;
   private readonly body: HTMLElement;
   private readonly empty: HTMLElement;
@@ -150,10 +167,10 @@ export class TermTabs {
     );
     this.waiting = h("button", { class: "term-waiting", type: "button", title: "Go to the next tab that waits for you", onClick: () => this.nextWaiting() });
     this.waiting.style.display = "none";
-    const strip = h("div", { class: "term-strip", "data-part": opts.pane === "shell" ? "terminals" : "tabs", "data-agent": "free" }, this.stripTabs, this.waiting, plus);
+    this.strip = h("div", { class: "term-strip", "data-part": opts.pane === "shell" ? "terminals" : "tabs", "data-agent": "free" }, this.stripTabs, this.waiting, plus);
     this.empty = h("div", { class: "term-empty" }, opts.emptyText);
     this.body = h("div", { class: "term-body" }, this.empty);
-    el.appendChild(h("div", { class: "term-root" }, strip, this.body));
+    el.appendChild(h("div", { class: "term-root" }, this.strip, this.body));
     window.addEventListener("focus", () => {
       if (this.active) this.seen(this.active);
     });
@@ -161,6 +178,71 @@ export class TermTabs {
 
   count(): number {
     return this.tabs.length;
+  }
+
+  setFixed(f: Fixed): void {
+    this.fixed = f;
+    f.pane.style.display = "none";
+    f.button.setAttribute("aria-selected", "false");
+    f.button.addEventListener("click", () => this.showFixed());
+    this.strip.insertBefore(h("div", { class: "term-fixed", role: "tablist" }, f.button), this.stripTabs);
+    this.body.appendChild(f.pane);
+  }
+
+  fixedInFront(): boolean {
+    return this.fixedOn;
+  }
+
+  /** Brings the fixed place to the front. No tab is active then. */
+  showFixed(focus = true): void {
+    const f = this.fixed;
+    if (!f) return;
+    if (!this.fixedOn) {
+      this.before = this.active;
+      this.active = null;
+      this.fixedOn = true;
+      for (const t of this.tabs) {
+        this.markFront(t, false);
+        if (t.view instanceof PageView) t.view.hide();
+      }
+      this.empty.style.display = "none";
+      this.markFixed(f, true);
+      this.countWaiting();
+      this.call(() => this.opts.onPage?.(null));
+      this.call(() => this.opts.onActivate?.(null, null));
+      this.call(() => f.shown(true));
+    }
+    if (focus) this.call(() => f.focus());
+  }
+
+  /** Back to the tab that was in front before. */
+  leaveFixed(): void {
+    if (!this.fixedOn) return;
+    const back = this.before && this.tabs.includes(this.before) ? this.before : this.tabs[this.tabs.length - 1];
+    if (back) return this.activate(back);
+    this.hideFixed();
+    this.empty.style.display = "";
+  }
+
+  private hideFixed(): void {
+    const f = this.fixed;
+    if (!f || !this.fixedOn) return;
+    this.fixedOn = false;
+    this.before = null;
+    this.markFixed(f, false);
+    this.call(() => f.shown(false));
+  }
+
+  private markFixed(f: Fixed, on: boolean): void {
+    f.pane.style.display = on ? "" : "none";
+    f.button.classList.toggle("term-tab-active", on);
+    f.button.setAttribute("aria-selected", String(on));
+  }
+
+  private markFront(t: Tab, on: boolean): void {
+    t.paneEl.style.display = on ? "" : "none";
+    t.tabEl.classList.toggle("term-tab-active", on);
+    t.tabEl.setAttribute("aria-selected", String(on));
   }
 
   /** Tabs whose process is running (or starting). */
@@ -286,14 +368,22 @@ export class TermTabs {
     for (const k of kept) if (!this.has(k.meta.key)) this.create(k.spec, k.meta, k.id);
     this.remembered();
     const front = this.tabs.find((t) => t.key === activeKey) ?? this.tabs[this.tabs.length - 1];
-    if (front) this.activate(front);
+    // The person may have gone to the fixed place while the tabs were being read.
+    if (this.fixedOn) this.before ??= front ?? null;
+    else if (front) this.activate(front);
   }
 
   /** Does something with tabs without taking the person away from where they are, or from what they type. */
   aside(what: () => void, front = false): void {
     const was = this.active;
+    const fixed = this.fixedOn;
+    const before = this.before;
     const at = document.activeElement;
     what();
+    if (fixed && !this.fixedOn) {
+      this.showFixed(false);
+      if (before && this.tabs.includes(before)) this.before = before;
+    }
     if (!front && was && this.active !== was && this.tabs.includes(was)) this.activate(was);
     // after the frame in which an activated terminal takes the keyboard
     requestAnimationFrame(() => {
@@ -382,7 +472,8 @@ export class TermTabs {
 
   /** Keyboard focus to the active terminal. */
   focus(): void {
-    this.active?.view.focus();
+    if (this.fixedOn) this.fixed?.focus();
+    else this.active?.view.focus();
   }
 
   /** Close the active tab; a running one asks first. Resolves true once it is closed, false when declined or there is no tab. */
@@ -779,12 +870,11 @@ export class TermTabs {
   }
 
   private activate(tab: Tab, focus = true): void {
+    this.hideFixed();
     this.active = tab;
     for (const t of this.tabs) {
       const on = t === tab;
-      t.paneEl.style.display = on ? "" : "none";
-      t.tabEl.classList.toggle("term-tab-active", on);
-      t.tabEl.setAttribute("aria-selected", on ? "true" : "false");
+      this.markFront(t, on);
       if (!on && t.view instanceof PageView) t.view.hide();
     }
     this.seen(tab);
@@ -870,6 +960,6 @@ export class TermTabs {
       }
     }
     if (tab.view instanceof PageView) this.pagesChanged();
-    if (!this.tabs.length) this.empty.style.display = "";
+    if (!this.tabs.length && !this.fixedOn) this.empty.style.display = "";
   }
 }

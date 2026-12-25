@@ -1,0 +1,329 @@
+//! What the tab of a persona shows, and what the person sets there. No model has a part in it.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::MutexGuard;
+
+use serde::Serialize;
+use serde_json::Value;
+
+use super::bounds::{self, Bounds, STILL};
+use super::overview::{self, Sources, Still, Target};
+use super::projects::{self, Known, RECENT};
+use super::{Id, Personas, ProjectId};
+use crate::desk::HERE;
+use crate::types::Profile;
+
+/// Why none can be started, though everything is chosen.
+const NOT_YET: &str = if cfg!(windows) { "A persona cannot start on Windows yet." } else { "It cannot talk yet. This Tether has only its overview." };
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Shown {
+    pub id: Id,
+    /// The person has chosen an account, a name and a project.
+    pub set_up: bool,
+    /// None: the file cannot be read, see `problem`.
+    pub bounds: Option<Bounds>,
+    pub accounts: Vec<Account>,
+    pub projects: Vec<Row>,
+    pub overview: Value,
+    pub still: Vec<Still>,
+    /// What the short names in the two above stand for, so that the page can open it.
+    pub places: BTreeMap<String, Target>,
+    pub can_start: bool,
+    pub why_not: Option<String>,
+    pub problem: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Account {
+    pub name: String,
+    pub config_dir: String,
+    pub logged_in: bool,
+}
+
+impl From<Profile> for Account {
+    fn from(p: Profile) -> Account {
+        Account { name: p.name, config_dir: p.config_dir, logged_in: p.logged_in }
+    }
+}
+
+/// A project that can be ticked.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Row {
+    pub id: ProjectId,
+    pub name: String,
+    pub machine: String,
+    pub folder: String,
+    pub open: bool,
+    pub seen: u64,
+}
+
+fn rows(known: &Known, open: &[ProjectId], machines: impl Fn(&str) -> String, now: u64) -> Vec<Row> {
+    let row = |(id, p): (&ProjectId, &projects::Project)| {
+        let (machine, folder) = p.folders.iter().find_map(|(m, all)| Some((machines(m), all.first()?.clone()))).unwrap_or_default();
+        Row { id: id.clone(), name: p.name.clone(), machine, folder, open: open.contains(id), seen: p.seen }
+    };
+    known.iter().map(row).filter(|r| r.open || r.seen + RECENT > now).collect()
+}
+
+impl Personas {
+    fn files(&self) -> MutexGuard<'_, ()> {
+        self.0.files.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Everything the tab shows, from what `overview::gather` found. New projects are written down,
+    /// without a tick.
+    pub fn shown(&self, id: &Id, dir: &Path, mut found: Sources, accounts: Vec<Account>, home: &str, now: u64) -> Shown {
+        let mut problem = Vec::new();
+        let bounds = bounds::load(dir).map_err(|e| problem.push(e)).ok();
+        let known = {
+            let _held = self.files();
+            projects::load(dir).and_then(|mut known| {
+                let new = learn(&mut known, &found, home, now);
+                if new {
+                    projects::save(dir, &known)?;
+                }
+                Ok(known)
+            })
+        };
+        let known = known.unwrap_or_else(|e| {
+            problem.push(e);
+            Known::new()
+        });
+        // Nothing is ticked when nobody can say what is.
+        let open: Vec<ProjectId> = bounds.iter().flat_map(|b| &b.projects_open).filter(|p| known.contains_key(*p)).cloned().collect();
+        let only = match id {
+            Id::Varde => None,
+            Id::Keeper(p) => Some(p),
+        };
+        found.read_notes(&known, &open);
+
+        let mut refs = self.0.refs.lock().unwrap_or_else(|p| p.into_inner());
+        let overview = overview::overview(&found, &known, &open, &mut refs, only, now);
+        // Nothing is on a list yet that could name a project.
+        let quiet = bounds.as_ref().is_none_or(|b| b.is_quiet(STILL));
+        let still = if quiet { Vec::new() } else { overview::stands_still(&found, &known, &open, &[], &mut refs, now) };
+        let still: Vec<Still> = still.into_iter().filter(|s| only.is_none_or(|p| *p == s.project)).collect();
+        let sections = overview["projects"].as_array().into_iter().flatten().flat_map(|p| [&p["sessions"], &p["waits"]]);
+        let named = sections.filter_map(Value::as_array).flatten().filter_map(|x| x["id"].as_str()).chain(still.iter().map(|s| s.id.as_str()));
+        let places = named.filter_map(|r| Some((r.to_string(), refs.find(r).ok()?.clone()))).collect();
+
+        let ready = match &bounds {
+            Some(b) => b.ready().and_then(|()| match accounts.iter().find(|a| Some(&a.config_dir) == b.account.as_ref()) {
+                None => Err("The account you chose is not here any more. Choose another one.".into()),
+                Some(a) if !a.logged_in => Err(format!("{} is signed out.", a.name)),
+                Some(_) => Ok(()),
+            }),
+            None => Err("What you chose cannot be read, so it is off.".into()),
+        };
+        Shown {
+            id: id.clone(),
+            set_up: bounds.as_ref().is_some_and(|b| b.ready().is_ok()),
+            projects: rows(&known, &open, |m| found.machine(m), now),
+            bounds,
+            accounts,
+            overview,
+            still,
+            places,
+            can_start: false,
+            why_not: Some(ready.err().unwrap_or_else(|| NOT_YET.into())),
+            problem: Some(problem.join(" ")).filter(|p| !p.is_empty()),
+        }
+    }
+
+    /// Ticks exactly these projects.
+    pub fn tick(&self, dir: &Path, open: Vec<ProjectId>) -> Result<(), String> {
+        let _held = self.files();
+        let known = projects::load(dir)?;
+        if open.iter().any(|id| !known.contains_key(id)) {
+            return Err("One of these projects is not here any more.".into());
+        }
+        let mut each: Vec<ProjectId> = Vec::new();
+        for id in open {
+            if !each.contains(&id) {
+                each.push(id);
+            }
+        }
+        bounds::change(dir, |b| b.projects_open = each)
+    }
+
+    /// The account is one of these, as the person sees them.
+    pub fn choose(&self, dir: &Path, accounts: &[Account], account: String, name: String, model: String, effort: String) -> Result<(), String> {
+        if !accounts.iter().any(|a| a.config_dir == account) {
+            return Err("Choose one of your accounts on this computer.".into());
+        }
+        let _held = self.files();
+        bounds::change(dir, |b| (b.account, b.name, b.model, b.effort) = (Some(account), Some(name.trim().to_string()), model, effort))
+    }
+
+    /// Closes a kind of line that comes by itself, or opens it again.
+    pub fn quiet(&self, dir: &Path, kind: &str, on: bool) -> Result<(), String> {
+        let _held = self.files();
+        bounds::change(dir, |b| b.set_quiet(kind, on))?
+    }
+}
+
+/// Also what waits belongs to a project, even when its session is longer ago than a month.
+fn learn(known: &mut Known, found: &Sources, home: &str, now: u64) -> bool {
+    let mut new = projects::found(known, &found.rows, home, now);
+    for a in &found.asks {
+        new |= projects::also(known, HERE, &a.cwd, home, now);
+    }
+    for q in &found.asked {
+        let there = || found.rows.iter().filter(|r| r.machine == q.machine).find_map(|r| r.config_dir.strip_suffix("/.claude")).unwrap_or_default();
+        new |= projects::also(known, &q.machine, overview::place_of(q), if q.machine == HERE { home } else { there() }, now);
+    }
+    new
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desk::Put;
+    use crate::machines::tests::temp_dir;
+    use crate::persona::projects::tests::{row, NOW};
+
+    fn accounts() -> Vec<Account> {
+        vec![Account { name: "Main".into(), config_dir: "/a/.claude".into(), logged_in: true }, Account { name: "Work".into(), config_dir: "/a/.claude-work".into(), logged_in: false }]
+    }
+
+    fn sources() -> Sources {
+        let far = [("server".to_string(), "Server".to_string())].into();
+        Sources { rows: vec![row(HERE, "a", "/w/shop"), row("server", "b", "/srv/garden")], machines: far, ..Sources::default() }
+    }
+
+    #[test]
+    fn a_new_project_is_not_ticked() {
+        let dir = temp_dir("persona-tab");
+        let all = Personas::new();
+        let show = |found: Sources| all.shown(&Id::Varde, &dir, found, accounts(), "/home/me", NOW);
+
+        let first = show(sources());
+        assert_eq!(first.projects.iter().filter(|p| p.open).count(), 0);
+        assert_eq!((first.set_up, first.can_start, first.problem.as_deref()), (false, false, None));
+        assert_eq!(first.why_not.as_deref(), Some("Choose an account first."));
+        assert_eq!((&first.overview["projects"], &first.overview["hidden_projects"]), (&serde_json::json!([]), &serde_json::json!(2)));
+        assert!(!dir.join("bounds.json").exists(), "to look chooses nothing");
+        let id = |s: &Shown, name: &str| s.projects.iter().find(|p| p.name == name).unwrap().id.clone();
+        let garden = first.projects.iter().find(|p| p.name == "garden").unwrap();
+        assert_eq!((garden.machine.as_str(), garden.folder.as_str()), ("Server", "/srv/garden"));
+
+        // The person chooses.
+        let choose = |account: &str, name: &str| all.choose(&dir, &accounts(), account.into(), name.into(), "fable".into(), "medium".into());
+        assert!(choose("/b/.claude", "Varde").is_err(), "an account that is not here");
+        assert!(choose("/a/.claude", "  ").is_err());
+        choose("/a/.claude", " Varde ").unwrap();
+        assert!(all.tick(&dir, vec![ProjectId::new()]).is_err());
+        all.tick(&dir, vec![id(&first, "shop"), id(&first, "shop")]).unwrap();
+
+        // One that comes later stays without a tick, and those that were ticked keep theirs.
+        let mut more = sources();
+        more.rows.push(row(HERE, "c", "/w/import"));
+        let next = show(more);
+        assert_eq!(next.projects.iter().filter(|p| p.open).map(|p| p.name.as_str()).collect::<Vec<_>>(), ["shop"]);
+        assert_eq!((next.projects.len(), next.set_up, next.why_not.as_deref()), (3, true, Some(NOT_YET)));
+        assert_eq!(id(&next, "shop"), id(&first, "shop"));
+        let b = next.bounds.unwrap();
+        assert_eq!((b.name.as_deref(), b.projects_open.len()), (Some("Varde"), 1));
+        let r = next.overview["projects"][0]["sessions"][0]["id"].as_str().unwrap();
+        assert_eq!(next.places[r], Target::Session { machine: HERE.into(), account: "/home/me/.claude".into(), id: "a".into() });
+        // Its short name stays the same at the next look.
+        assert_eq!(show(sources()).overview["projects"][0]["sessions"][0]["id"], r);
+
+        choose("/a/.claude-work", "Varde").unwrap();
+        assert_eq!(show(sources()).why_not.as_deref(), Some("Work is signed out."));
+        let gone = all.shown(&Id::Varde, &dir, sources(), Vec::new(), "/home/me", NOW);
+        assert!(gone.why_not.unwrap().contains("not here any more"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_file_turns_it_off_and_is_said() {
+        let dir = temp_dir("persona-tab-broken");
+        let all = Personas::new();
+        let show = || all.shown(&Id::Varde, &dir, sources(), accounts(), "/home/me", NOW);
+        let shop = show().projects.iter().find(|p| p.name == "shop").unwrap().id.clone();
+        all.tick(&dir, vec![shop]).unwrap();
+        std::fs::write(dir.join("bounds.json"), "{").unwrap();
+        let s = show();
+        assert!(s.bounds.is_none() && !s.set_up && !s.can_start && s.still.is_empty());
+        assert!(s.problem.unwrap().contains("bounds.json is damaged"));
+        assert_eq!(s.overview["projects"], serde_json::json!([]), "nothing is ticked then");
+        assert!(all.choose(&dir, &accounts(), "/a/.claude".into(), "Varde".into(), "fable".into(), "medium".into()).is_err());
+
+        std::fs::write(dir.join("projects.json"), "{").unwrap();
+        let s = show();
+        assert!(s.projects.is_empty() && s.problem.unwrap().contains("projects.json is damaged"));
+        for f in ["bounds.json", "projects.json"] {
+            assert_eq!(std::fs::read_to_string(dir.join(f)).unwrap(), "{");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_line_about_what_stands_still_can_be_closed() {
+        let dir = temp_dir("persona-tab-still");
+        let all = Personas::new();
+        let show = |id: &Id| {
+            let mut found = sources();
+            found.rows[0].updated_at = NOW - 3 * 3_600_000;
+            found.broke.insert("a".into());
+            all.shown(id, &dir, found, accounts(), "/home/me", NOW)
+        };
+        let first = show(&Id::Varde);
+        assert!(first.still.is_empty(), "not of a project without a tick");
+        let of = |name: &str| first.projects.iter().find(|p| p.name == name).unwrap().id.clone();
+        all.tick(&dir, vec![of("shop"), of("garden")]).unwrap();
+        let s = show(&Id::Varde);
+        assert_eq!((s.still.len(), s.still[0].name.as_str()), (1, "shop"));
+        assert!(s.places.contains_key(&s.still[0].id));
+        // One for a single project sees that one.
+        let one = show(&Id::Keeper(of("garden")));
+        assert!(one.still.is_empty() && one.overview["projects"].as_array().unwrap().len() == 1);
+
+        all.quiet(&dir, STILL, true).unwrap();
+        assert!(show(&Id::Varde).still.is_empty());
+        all.quiet(&dir, STILL, false).unwrap();
+        assert_eq!(show(&Id::Varde).still.len(), 1);
+        assert!(all.quiet(&dir, "limits", true).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn what_waits_has_a_project_however_old_its_session_is() {
+        let shelf = crate::shelf::Shelf::default();
+        shelf.put_for_test("Which name?", 1000);
+        let found = Sources { asked: vec![Put { machine: HERE.into(), label: String::new(), asked: shelf.all().remove(0) }], ..Sources::default() };
+        let mut known = Known::new();
+        assert!(learn(&mut known, &found, "/home/me", NOW));
+        assert_eq!(known.values().map(|p| (p.name.as_str(), p.seen)).collect::<Vec<_>>(), [("shop", NOW)]);
+        assert!(!learn(&mut known, &found, "/home/me", NOW));
+    }
+
+    /// `app.rs` is only built with the window, so this looks at the texts.
+    #[test]
+    fn the_commands_are_in_all_three_lists() {
+        let found = |text: &str, begin: &str, dash: char| {
+            let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == dash;
+            let mut all: Vec<String> = text.split(|c: char| !word(c)).filter(|w| w.starts_with(begin)).map(|w| w.trim_start_matches("allow-").replace('-', "_")).collect();
+            all.sort();
+            all.dedup();
+            all
+        };
+        let own: Vec<String> = {
+            let text = include_str!("commands.rs");
+            assert_eq!(text.matches("#[tauri::command]").count(), text.matches("own(&webview)?").count(), "each asks first who calls");
+            let mut all: Vec<String> = text.split("pub async fn ").skip(1).map(|t| t.split('(').next().unwrap().to_string()).collect();
+            all.sort();
+            all
+        };
+        assert!(own.len() >= 4 && own.iter().all(|c| c.starts_with("persona_")), "{own:?}");
+        let app = include_str!("../app.rs").split_once("generate_handler![").unwrap().1.split_once(']').unwrap().0;
+        assert_eq!(found(app, "persona_", '_'), own, "app.rs");
+        assert_eq!(found(include_str!("../../build.rs"), "persona_", '_'), own, "build.rs");
+        assert_eq!(found(include_str!("../../capabilities/default.json"), "allow-persona-", '-'), own, "capabilities");
+    }
+}

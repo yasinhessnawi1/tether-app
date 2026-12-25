@@ -31,6 +31,7 @@ import { mountPrs } from "./prs/index";
 import { mountShelf } from "./shelf/index";
 import { startDrive } from "./drive/index";
 import { mountClaudeTabs, mountShellTabs } from "./terminal/index";
+import { mountPersona } from "./persona/index";
 import { mountApps } from "./apps/index";
 import type { KeptTab } from "./terminal/tabs";
 import { readNote, writeNote } from "./terminal/util";
@@ -834,6 +835,7 @@ function start(): void {
       extra: (key) => tabRecs.get(key) ?? null,
     }),
   );
+  const persona = guard("persona", layout.claudeEl, () => (claudeTabs ? mountPersona(ctx, claudeTabs, () => layout.showLower("shelf")) : null));
   shellTabs = guard("shell", layout.shellEl, () => mountShellTabs(layout.shellEl, ctx));
   guard("apps", layout.appsEl, () => layout.appsEl.appendChild(mountApps(ctx)));
   guard("memory", layout.appsEl, () => layout.appsEl.appendChild(mountMemory(ctx, () => sessions?.live() ?? [])));
@@ -1000,7 +1002,7 @@ function start(): void {
     if (layout.shellVisible()) {
       layout.setShellVisible(false);
       // the hidden terminal must not keep the keyboard
-      if (claudeTabs && claudeTabs.count() > 0) claudeTabs.focus();
+      if (claudeTabs && (claudeTabs.count() > 0 || claudeTabs.fixedInFront())) claudeTabs.focus();
       else (document.activeElement as HTMLElement | null)?.blur();
       return;
     }
@@ -1047,6 +1049,8 @@ function start(): void {
     if (now - lastCloseAt < CLOSE_REQUEST_GAP_MS) return;
     lastCloseAt = now;
     for (const pane of closeOrder(focusedPane())) {
+      // It cannot be closed, and nothing behind it either.
+      if (pane === "claude" && claudeTabs?.fixedInFront()) return;
       if (pane === "claude" && claudeTabs && claudeTabs.count() > 0) {
         claudeTabs.requestCloseActive();
         return;
@@ -1152,6 +1156,9 @@ function start(): void {
       } else if (appKeys(e) && key === "w") {
         take();
         if (!e.repeat) closeFocusedTab();
+      } else if (persona && appKeys(e) && key === "j") {
+        take();
+        if (!e.repeat) persona.toggle();
       } else if (e.ctrlKey && !e.metaKey && !e.altKey && (e.code === "Backquote" || e.key === "`")) {
         take();
         toggleShell();

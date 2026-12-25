@@ -6,10 +6,21 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+
 use crate::os::{self, Text};
+use crate::peer::store::write_private;
 use crate::pty::PtyManager;
 use crate::{machines, sessions, ssh, util};
 
+pub mod bounds;
+#[cfg(feature = "gui")]
+pub mod commands;
+pub mod overview;
+pub mod projects;
+pub mod said;
+pub mod tab;
 pub mod who;
 
 pub use who::{Id, ProjectId};
@@ -73,6 +84,27 @@ pub fn is_on(dir: &Path) -> bool {
     std::fs::read_to_string(dir.join("on")).is_ok_and(|t| t.trim() == "on")
 }
 
+/// What stands in one of its files. A missing one is empty. One that cannot be read is said in words
+/// and stays as it is: it may hold what the person chose.
+fn read<T: Default + DeserializeOwned>(file: &Path) -> Result<T, String> {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let bytes = match std::fs::read(file) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+        Err(e) => return Err(format!("{name} could not be read: {e}")),
+    };
+    let broken = |why: String| format!("{name} is damaged and was left as it is: {why}");
+    let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| broken(e.to_string()))?;
+    if !v.is_object() {
+        return Err(broken("it holds something else".into()));
+    }
+    serde_json::from_value(v).map_err(|e| broken(e.to_string()))
+}
+
+fn write<T: Serialize>(file: &Path, what: &T) -> Result<(), String> {
+    write_private(file, &serde_json::to_vec_pretty(what).map_err(|e| e.to_string())?)
+}
+
 /// One that runs now.
 pub struct Awake {}
 
@@ -81,6 +113,10 @@ struct Inner {
     /// device can meet them. So they also have to be ended here, at every way out.
     hidden: PtyManager,
     awake: Mutex<HashMap<Id, Awake>>,
+    /// Held from reading a file until it is written again.
+    files: Mutex<()>,
+    /// The short names on the page.
+    refs: Mutex<overview::Refs>,
 }
 
 /// Cheap to clone.
@@ -89,7 +125,7 @@ pub struct Personas(Arc<Inner>);
 
 impl Personas {
     pub fn new() -> Personas {
-        Personas(Arc::new(Inner { hidden: PtyManager::hidden(), awake: Mutex::default() }))
+        Personas(Arc::new(Inner { hidden: PtyManager::hidden(), awake: Mutex::default(), files: Mutex::default(), refs: Mutex::default() }))
     }
 
     /// Ends whoever is awake. They are never handed to the next Tether, and none comes back by itself.

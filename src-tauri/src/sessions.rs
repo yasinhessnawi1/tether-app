@@ -487,9 +487,18 @@ pub(crate) fn stopped_until(session_id: &str) -> Option<(u64, u64)> {
     Some((hit.hit_at_ms, hit.resets_at_ms?))
 }
 
-fn tail_of(session_id: &str) -> std::io::Result<Vec<u8>> {
+/// The same for a transcript that the list named.
+pub(crate) fn cut_off_at(transcript: &Path) -> bool {
+    tail_at(transcript).is_ok_and(|b| broke_off(&b))
+}
+
+pub(crate) fn tail_of(session_id: &str) -> std::io::Result<Vec<u8>> {
     let newest = transcripts(session_id).into_iter().max_by_key(|p| fs::metadata(p).and_then(|m| m.modified()).ok());
-    let mut f = fs::File::open(newest.ok_or(std::io::ErrorKind::NotFound)?)?;
+    tail_at(&newest.ok_or(std::io::ErrorKind::NotFound)?)
+}
+
+fn tail_at(transcript: &Path) -> std::io::Result<Vec<u8>> {
+    let mut f = fs::File::open(transcript)?;
     let len = f.metadata()?.len();
     f.seek(SeekFrom::Start(len.saturating_sub(262_144)))?;
     let mut b = Vec::new();

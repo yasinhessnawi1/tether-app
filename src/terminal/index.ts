@@ -5,7 +5,7 @@ import { startPages } from "../remote/pages";
 import { keptPage } from "../remote/pure";
 import { basename } from "../dom";
 import { machineName } from "../names";
-import { TermTabs, type KeptTab } from "./tabs";
+import { TermTabs, type Fixed, type KeptTab } from "./tabs";
 import { isSubcommand } from "../launch";
 import { resumeArgs } from "./util";
 
@@ -78,6 +78,12 @@ export interface ClaudeTabs {
   closeKey(key: string): void;
   /** Web pages in tabs. */
   pageCount(): number;
+  /** A place before the tabs that is none of them, see `Fixed`. */
+  setFixed(f: Fixed): void;
+  showFixed(): void;
+  /** Back to the tab that was in front before it. */
+  leaveFixed(): void;
+  fixedInFront(): boolean;
   /** Take the terminals back from a quit that did not happen. */
   reattach(): void;
 }
@@ -305,6 +311,10 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
       tabs?.restore(kept, activeKey);
     },
     pageCount: () => tabs?.pages().length ?? 0,
+    setFixed: (f) => tabs?.setFixed(f),
+    showFixed: () => tabs?.showFixed(),
+    leaveFixed: () => tabs?.leaveFixed(),
+    fixedInFront: () => tabs?.fixedInFront() ?? false,
     closeKey: (key) => tabs?.closeKey(key),
     restorePages() {
       // loaded only when one is looked at: a start never contacts claude.ai by itself

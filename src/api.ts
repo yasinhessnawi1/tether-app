@@ -174,6 +174,80 @@ const named = (ms: Machine[]): Machine[] => {
   return ms;
 };
 
+/** Which persona: the one above all projects, or later one of a project, by its id. */
+export type PersonaId = string;
+
+/** Text of a session or a note, and where it comes from. */
+export interface Reported { from: string; at: string; text: string; cut: boolean }
+
+export interface PersonaSession {
+  /** Its short name, see `PersonaShown.places`. */
+  id: string;
+  title: string;
+  account: string;
+  machine: string;
+  doing: "works" | "rests" | "asks" | "broke off" | "ended" | "not known";
+  last_worked: string;
+  limit_until?: string;
+}
+
+export interface PersonaWait {
+  id: string;
+  /** The last two stop their session. */
+  kind: "question" | "open" | "stopping" | "permission";
+  /** "Q3" on the shelf of its project. */
+  called?: string;
+  ask: string;
+  since: string;
+}
+
+export interface PersonaProject {
+  id: string;
+  name: string;
+  sessions: PersonaSession[];
+  more_sessions?: number;
+  waits: PersonaWait[];
+  more_waits?: number;
+  notes?: { id: string; file: string; changed: string; older_than_the_work: boolean; now?: Reported; needs_you?: Reported };
+}
+
+/** As a model gets it later, so its names are those of the tool. */
+export interface PersonaOverview {
+  at: string;
+  projects: PersonaProject[];
+  accounts: { name: string; five_hour?: number; week?: number; as_of: string }[];
+  hidden_projects: number;
+  quiet_left_out: number;
+  not_reached: string[];
+}
+
+export type PersonaPlace =
+  | { kind: "session"; machine: MachineId; account: string; id: string }
+  | { kind: "question"; machine: MachineId; uid: number; at: number }
+  | { kind: "stopping"; ask: number; tab: string | null }
+  | { kind: "note"; project: string; file: string };
+
+export interface PersonaTick { id: string; name: string; machine: string; folder: string; open: boolean; seen: number }
+
+export interface PersonaStill { id: string; project: string; name: string; title: string; since: number }
+
+export interface PersonaShown {
+  id: PersonaId;
+  /** An account, a name and a project are chosen. */
+  setUp: boolean;
+  /** null: its file cannot be read, see `problem`. */
+  bounds: { account: string | null; name: string | null; model: string; effort: string; projects_open: string[]; quiet: string[] } | null;
+  accounts: { name: string; configDir: string; loggedIn: boolean }[];
+  projects: PersonaTick[];
+  overview: PersonaOverview;
+  still: PersonaStill[];
+  /** What the short names stand for. */
+  places: Record<string, PersonaPlace>;
+  canStart: boolean;
+  whyNot: string | null;
+  problem: string | null;
+}
+
 export const api = {
   listMachines: () => invoke<Machine[]>("list_machines").then(named),
   machineAbout: (machine: MachineId) => invoke<About>("machine_about", { machine }),
@@ -321,6 +395,13 @@ export const api = {
   /** The window's own page as a PNG in base64; web pages in tabs are not in it. */
   drivePicture: () => invoke<string>("drive_picture"),
   driveDone: (machine: MachineId, id: number, text: string, wrong: boolean) => invoke<void>("drive_step", { machine, what: { do: "done", id, text, wrong } }),
+  /** Asks every machine in the list, so it can take some seconds. Starts nothing. */
+  personaShow: (id: PersonaId) => invoke<PersonaShown>("persona_show", { id }),
+  /** Ticks exactly these projects. */
+  personaProjects: (open: string[]) => invoke<void>("persona_projects", { open }),
+  personaBounds: (b: { account: string; name: string; model: string; effort: string }) => invoke<void>("persona_bounds", b),
+  /** Closes a kind of line that comes by itself, or opens it again. */
+  personaQuiet: (kind: "still", on: boolean) => invoke<void>("persona_quiet", { kind, on }),
   /** Remote Control ids of this machine's sessions: registry files and transcript records. */
   bridgeMap: (machine: MachineId) => invoke<BridgeEntry[]>("bridge_map", { machine }),
   /** Remote Control for the sessions Tether starts under this account (Tether's own settings). */

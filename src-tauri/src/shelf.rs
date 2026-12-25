@@ -125,11 +125,11 @@ pub struct By {
     pid: u32,
     born: Option<i64>,
     /// Its id, for when it is opened again.
-    session: Option<String>,
+    pub(crate) session: Option<String>,
     pub(crate) title: String,
     /// The folder its account lives in; null for the usual one.
     account: Option<String>,
-    cwd: String,
+    pub(crate) cwd: String,
 }
 
 impl By {
@@ -189,7 +189,7 @@ fn stamp(file: &Path) -> Option<(SystemTime, u64)> {
 }
 
 /// The folder of the project that `dir` belongs to; a worktree belongs to its main checkout.
-fn project_of(dir: &str, home: &str) -> String {
+pub(crate) fn project_of(dir: &str, home: &str) -> String {
     let start = dir.replace('\\', "/");
     let start = start.trim_end_matches('/');
     let home = home.replace('\\', "/");
@@ -663,7 +663,7 @@ fn sessions_in(all: Vec<crate::types::PtyInfo>) -> Vec<(String, By)> {
     all.into_iter().filter_map(|p| Some((p.id.clone(), who(&p.note, p.pid?)?))).collect()
 }
 
-fn sessions_of(ptys: &PtyManager) -> Vec<(String, By)> {
+pub(crate) fn sessions_of(ptys: &PtyManager) -> Vec<(String, By)> {
     sessions_in(ptys.list_here())
 }
 

@@ -1,0 +1,39 @@
+.term-fixed { flex: none; display: flex; align-items: stretch; }
+.term-fixed > .term-tab { padding: 0 12px; border-width: 0 1px 0 0; border-style: solid; border-color: var(--border); background: none; font: inherit; }
+.term-fixed > .term-tab:hover { background: var(--bg-hover); }
+.term-fixed > .term-tab-active { background: var(--bg); }
+.psn-root { position: absolute; inset: 0; display: flex; flex-direction: column; outline: none; background: var(--bg); color: var(--fg); overflow-wrap: anywhere; }
+.psn-body { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.psn-page { max-width: 760px; box-sizing: border-box; margin: 0 auto; padding: 18px 20px 28px; line-height: 1.45; user-select: text; -webkit-user-select: text; }
+.psn-page h2 { margin: 0; font-size: 17px; font-weight: 600; }
+.psn-page h3 { margin: 18px 0 6px; font-size: 13px; font-weight: 600; }
+.psn-page h5 { margin: 0 0 1px; font-size: 12px; font-weight: 600; color: var(--fg-muted); }
+.psn-page p { margin: 6px 0; white-space: pre-wrap; }
+.psn-dim { color: var(--fg-muted); font-size: 12px; }
+.psn-problem { flex: none; padding: 8px 20px; color: var(--danger); white-space: pre-wrap; }
+.psn-problem:empty { display: none; }
+.psn-page .psn-problem { padding: 8px 0 0; }
+.psn-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.psn-at { flex: 1 1 auto; }
+.psn-project { padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.psn-what { flex: 1 1 200px; min-width: 0; }
+.psn-session, .psn-wait { display: flex; align-items: flex-start; gap: 10px; padding: 5px 0; }
+.psn-wait { padding-left: 10px; border-left: 2px solid var(--warn); }
+.psn-wait.is-stopping, .psn-wait.is-permission { border-left-color: var(--danger); }
+.psn-doing { font-weight: 600; }
+.psn-doing.is-works { color: var(--ok); }
+.psn-doing.is-asks { color: var(--warn); }
+.psn-doing.is-broke-off { color: var(--danger); }
+.psn-notes { margin-top: 6px; }
+.psn-note { margin-bottom: 6px; }
+.psn-still { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin-top: 14px; padding: 9px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev); }
+.psn-still > .psn-session { flex: 1 1 100%; }
+.psn-list { display: flex; flex-direction: column; max-height: 320px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); padding: 4px 8px; }
+.psn-row { display: flex; align-items: baseline; gap: 8px; min-width: 0; padding: 4px 0; }
+.psn-row > input { flex: none; margin: 0; align-self: center; }
+.psn-cut { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.psn-end { flex: none; margin-left: auto; }
+.psn-field { display: flex; flex-direction: column; gap: 4px; flex: 1 1 160px; max-width: 320px; }
+.psn-field > .ses-input, .psn-field > .ses-select { flex: none; }
+.psn-two { display: flex; flex-wrap: wrap; gap: 10px; }
+.psn-foot { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
