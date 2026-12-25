@@ -271,13 +271,13 @@ jobs:
           '[{"do":"show","what":"questions"},{"do":"look","part":"side"}]' | tether app | Set-Content "$HOME\steps.txt"
           '[{"do":"picture"}]' | tether app | Set-Content "$HOME\picture.txt"
           '[{"do":"open","url":"http://localhost:8123/"},{"do":"wait","ms":9000},{"do":"look","part":"tabs"}]' | tether app | Set-Content "$HOME\unasked.txt"
-          '[{"do":"wait","ms":15000},{"do":"wait","for":"Page two"}]' | tether app | Set-Content "$HOME\clicked.txt"
+          '[{"do":"wait","ms":20000},{"do":"wait","ms":20000},{"do":"look","part":"tabs"}]' | tether app | Set-Content "$HOME\clicked.txt"
           '@
-          # A page that opens windows all the time by itself, and is one link.
+          # A page that opens windows all the time by itself, and is one link. What it asked for lies in a file each.
           Set-Content "$HOME\pages.js" @'
-          const page = '<a href="/two" target="_blank" style="position:fixed;inset:0">x</a><script>let n = 0; setInterval(() => { window.open("/auto"); if (++n === 9) fetch("/tried"); }, 300); onmousemove = () => fetch("/here");</script>';
+          const page = '<a href="/two" target="_blank" style="position:fixed;inset:0">x</a><script>let n = 0; setInterval(() => { window.open("/auto"); if (++n === 9) fetch("/tried"); }, 300); onmousemove = () => fetch("/here"); onmousedown = () => fetch("/pressed");</script>';
           require("http").createServer((q, r) => {
-            if (q.url === "/tried" || q.url === "/here") require("fs").writeFileSync(__dirname + q.url + ".txt", "");
+            if (/^\/[a-z]+$/.test(q.url)) require("fs").writeFileSync(__dirname + q.url + ".asked", "");
             r.setHeader("content-type", "text/html");
             r.end(q.url === "/two" ? "<title>Page two</title>" : q.url === "/auto" ? "<title>Unasked</title>" : page);
           }).listen(8123, "localhost");
@@ -307,16 +307,22 @@ jobs:
           [Mouse]::Click($at.X + 38, $at.Y - 30); Start-Sleep 14
           Shot page
           $tabs = Get-Content "$HOME\unasked.txt" -Raw; $tabs
-          if (-not (Test-Path "$HOME\tried.txt")) { throw "the page did not run" }
+          if (-not (Test-Path "$HOME\tried.asked")) { throw "the page did not run" }
           if ($tabs -notmatch "localhost:8123" -or $tabs -match "Unasked") { throw "not one page, or it opened another by itself" }
+          # Where the page is: it says when the mouse is over it.
           :find foreach ($y in 2..8) { foreach ($x in 2..9) {
-            [Mouse]::SetCursorPos($at.X + $r.Right * $x / 10, $at.Y - $r.Bottom * $y / 10) | Out-Null; Start-Sleep -Milliseconds 200
-            if (Test-Path "$HOME\here.txt") { [Mouse]::Click($at.X + $r.Right * $x / 10, $at.Y - $r.Bottom * $y / 10); break find }
+            $mx = [int]($at.X + $r.Right * $x / 10); $my = [int]($at.Y - $r.Bottom * $y / 10)
+            Remove-Item "$HOME\here.asked" -ErrorAction SilentlyContinue
+            [Mouse]::SetCursorPos($mx, $my) | Out-Null; [Mouse]::SetCursorPos($mx + 2, $my) | Out-Null; Start-Sleep -Milliseconds 350
+            if (Test-Path "$HOME\here.asked") { "the page is at $mx, $my"; [Mouse]::Click($mx, $my); break find }
           } }
-          Start-Sleep 22
+          foreach ($i in 1..45) { if (Test-Path "$HOME\clicked.txt") { break }; Start-Sleep 1 }
+          Start-Sleep 2
           Shot page-clicked
-          Get-Content "$HOME\clicked.txt"
-          if ((Get-Content "$HOME\clicked.txt" -Raw) -notmatch "It is there") { throw "a click on a link opened no tab" }
+          Get-ChildItem "$HOME\*.asked" -Name
+          $tabs = Get-Content "$HOME\clicked.txt" -Raw; $tabs
+          if (-not (Test-Path "$HOME\pressed.asked")) { throw "the click did not reach the page" }
+          if (-not (Test-Path "$HOME\two.asked") -or [regex]::Matches($tabs, ' tab "').Count -lt 3) { throw "a click on a link opened no tab" }
           Stop-Process -Id $web.Id
           Get-Process | Where-Object MainWindowTitle | Format-Table Name, MainWindowTitle
           if ($p.HasExited) { throw "it ended with $($p.ExitCode)" }
