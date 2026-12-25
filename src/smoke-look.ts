@@ -7,6 +7,8 @@
 import { api } from "./api";
 import { type Check, type SmokeHandles, Skip, sleep, until } from "./smoke";
 import { type Box, gist, leftOf } from "./smoke-rules";
+import { CAREFUL_MS } from "./terminal/gate";
+import { as } from "./ui/who";
 
 export interface LookEnv { hand: string | null; pictures: string | null; cwd: string }
 
@@ -64,6 +66,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   const keyboardIn = (part: string, when: string) => must(() => typesInto(part), () => when + " the keyboard is not in " + part + " but in " + named(document.activeElement));
   /** What is typed now reaches the session in front. */
   const reaches = async (word: string) => {
+    // Enter does not count at once in a session that has just come to the front.
+    await sleep(CAREFUL_MS + 100);
     await hand("type " + word);
     await key(KEY.enter);
     await must(() => claude.screenText().includes("GOT:" + word), () => word + " did not reach the session; screen: " + gist(claude.screenText().split("\n").slice(-6).join("\n")));
@@ -76,6 +80,14 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   const dialog = () => shown(".ses-modal").pop() ?? null;
   const dialogTitle = () => dialog()?.querySelector(".ses-modal-title")?.textContent ?? null;
   const noDialog = () => must(() => dialog() === null, () => "the dialog stayed: " + dialogTitle());
+
+  let pictures = 0;
+  const picture = async (name: string): Promise<void> => {
+    for (const t of all(".toast")) t.remove();
+    await sleep(500); // what slides or fades has arrived
+    await api.fsWriteText("local", env.pictures + "/" + name + ".b64", await api.drivePicture());
+    pictures++;
+  };
 
   const LARGE = [1440, 920], SMALL = [900, 592];
   await run("the hand", async () => {
@@ -213,6 +225,139 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     return "3 tabs, the keyboard follows the click";
   });
 
+  /** What the stand-in says of itself, as the real one does. It repeats what it is given. */
+  const says = async (state: string, mark: string | null) => {
+    claude.sendText("\x1b]7501;state=" + state + ":app=x\x07\r");
+    await must(() => mark === null || one(".lay-claude .term-tab-active").classList.contains(mark), () => "no mark for " + state + ": " + one(".lay-claude .term-tab-active").className);
+    await sleep(100);
+  };
+  const line = () => shown(".term-line")[0]?.textContent ?? "";
+  const noKeyboard = () => must(() => !document.activeElement?.closest(".lay-claude, .lay-shell"), () => "the keyboard is in " + named(document.activeElement), 1000);
+
+  await check("who has the keyboard", async () => {
+    // Three ways in which a session brings a tab to the front. Then the person types, and nothing arrives.
+    const s = (await api.listSessions("local")).find((x) => x.title === "Draw the garden map")!;
+    const ways: [string, string, () => void][] = [
+      ["a step that opens a session", 'Opened by "Tests". Click here to type.', () => as({ person: false, name: "Tests" }, () => hd.ctx.openSession(s))],
+      ["a step that presses a tab", 'Opened by "Tests". Click here to type.', () => as({ person: false, name: "Tests" }, () => one(".lay-claude .term-tab", "Draw the garden map").click())],
+      ["one that comes by itself", "Click here to type.", () => hd.ctx.openSession(s)],
+    ];
+    for (const [what, says, go] of ways) {
+      await click(one(".lay-claude .term-tab", "Name the beds"));
+      await reaches("typing");
+      go();
+      await must(() => inFront().includes("Draw the garden map"), what + ": the tab did not come to the front");
+      await sleep(CAREFUL_MS + 100);
+      await noKeyboard();
+      if (line() !== says) throw new Error(what + ": the line says " + JSON.stringify(line()));
+      await hand("type lost");
+      await key(KEY.enter);
+      await sleep(200);
+      if (claude.screenText().includes("lost")) throw new Error(what + ": what was typed arrived there");
+      if (env.pictures && go === ways[0][2]) await picture(hd.ctx.theme() + "-opened-by-a-session");
+      await click(one(".term-line"));
+      await keyboardIn(".lay-claude", what + ": after a click on the line");
+      if (line()) throw new Error(what + ": the line stayed: " + line());
+      await reaches("found");
+    }
+    return ways.length + " ways";
+  });
+
+  await check("the moment after a change", async () => {
+    // A click, and at once a letter and Enter. Tried again when the Mac was too slow for it.
+    const at: { key: string; ms: number }[] = [];
+    let from = 0;
+    const hear = (e: KeyboardEvent) => e.isTrusted && from && at.push({ key: e.key, ms: performance.now() - from });
+    const begin = (e: MouseEvent) => e.isTrusted && (from = performance.now());
+    window.addEventListener("keydown", hear, true);
+    window.addEventListener("click", begin, true);
+    try {
+      const said: string[] = [];
+      for (const [title, state, mark] of [["Name the beds", "idle", null], ["Draw the garden map", "blocked", "term-tab-waits"]] as const) {
+        for (let i = 0; ; i++) {
+          await click(one(".lay-claude .term-tab", title));
+          await sleep(CAREFUL_MS + 100);
+          await says(state, mark);
+          await click(one(".lay-claude .term-tab", "Give every plant its colour"));
+          await sleep(CAREFUL_MS + 100);
+          from = at.length = 0;
+          const lines: string[] = [];
+          const watch = window.setInterval(() => line() && !lines.includes(line()) && lines.push(line()), 20);
+          const r = one(".lay-claude .term-tab", title).getBoundingClientRect();
+          await hand(`click ${Math.round(r.left + r.width / 2)} ${Math.round(r.top + r.height / 2)} ${innerHeight}`, "type z", "key " + KEY.enter);
+          window.clearInterval(watch);
+          const enter = at.find((k) => k.key === "Enter");
+          if (!inFront().includes(title) || !enter) throw new Error("the click or the keys did not come: " + JSON.stringify(at));
+          if (enter.ms >= CAREFUL_MS - 30) {
+            if (i < 6) continue;
+            throw new Error("never typed fast enough to try it: " + JSON.stringify(at));
+          }
+          await sleep(300);
+          const last = claude.screenText().split("\n").map((l) => l.trim()).filter(Boolean).pop() ?? "";
+          if (last === "GOT:z") throw new Error(state + ": Enter counted after " + Math.round(enter.ms) + " ms");
+          if (state === "idle" ? last !== "z" : last === "z") throw new Error(state + ": the letter " + (last === "z" ? "arrived" : "was lost") + "; the last line is " + JSON.stringify(last));
+          if (state === "blocked" && !lines.includes("Listens in a moment")) throw new Error("the line said " + JSON.stringify(lines));
+          await sleep(CAREFUL_MS);
+          await reaches("later");
+          said.push(state + ", Enter after " + Math.round(enter.ms) + " ms");
+          break;
+        }
+        await says("idle", null);
+      }
+      return said.join("; ");
+    } finally {
+      window.removeEventListener("keydown", hear, true);
+      window.removeEventListener("click", begin, true);
+    }
+  });
+
+  await check("a session's request", async () => {
+    // The real way: a program in a terminal asks for the window, and the person is asked.
+    const app = await api.appEnv("TETHER_SMOKE_APP");
+    if (!app) throw new Error("TETHER_SMOKE_APP is not set");
+    await click(one("[data-action=manage]"));
+    await must(() => dialogTitle() === "Accounts & machines", "the dialog did not open");
+    hd.ctx.openShell("local", env.cwd);
+    await must(() => hd.shell!.screenText().trim().length > 0, "the shell printed nothing", 10000);
+    const steps = async (what: string) => {
+      hd.shell!.sendText("clear; '" + app + "' app '" + what + "'; echo steps-$((40+2))\r");
+    };
+    const done = () => must(() => hd.shell!.screenText().includes("steps-42"), () => "the steps did not end; screen: " + gist(hd.shell!.screenText(), 12), 20000);
+    await steps('[{"do":"look","part":"dialog"}]');
+    await done();
+    const told = hd.shell!.screenText().replace(/\s+/g, " ");
+    if (!told.includes("# dialog: Accounts & machines") || !told.includes("not opened by you") || /example\.test/.test(told)) throw new Error("look says of the person's dialog: " + gist(told));
+    await key(KEY.escape);
+    await noDialog();
+
+    const card = () => shown(".drv-ask")[0];
+    const views = () => shown(".ses-toggle .ses-on")[0]?.textContent;
+    await steps('[{"do":"fill","name":"Search sessions","text":"tide"}]');
+    await must(() => !!card(), "nobody was asked", 10000);
+    const yes = () => one(".drv-ask .ses-primary", "Yes");
+    if (!yes().classList.contains("is-moving")) throw new Error("Yes counts at once");
+    // It moves a little all the time, as when cards come and go: a click is not for it.
+    let n = 0;
+    const move = window.setInterval(() => (card() ? (card().style.marginLeft = (n++ % 2) * 3 + "px") : undefined), 100);
+    await click(yes());
+    await sleep(300);
+    window.clearInterval(move);
+    if (!card()) throw new Error("a click on a moving Yes counted");
+    await sleep(CAREFUL_MS + 200);
+    if (yes().classList.contains("is-moving")) throw new Error("Yes stands and is still dimmed");
+    if (env.pictures) await picture(hd.ctx.theme() + "-request");
+    await click(yes());
+    await must(() => !card(), "the click on Yes did not count");
+    await done();
+    const field = one(".ses-search") as HTMLInputElement;
+    if (field.value !== "tide") throw new Error("the field holds " + JSON.stringify(field.value));
+    field.value = "";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    hd.shell!.closeAll();
+    await click(one(".lay-claude .term-tab-active"));
+    return "look keeps the person's dialog to itself, and a moving Yes does not count; the list shows " + views();
+  });
+
   await check("keys of the app", async () => {
     const side = () => shown(".lay-sidebar").length === 1;
     await key(KEY.b, "command");
@@ -224,6 +369,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await must(() => shown(".lay-shell").length === 1 && hd.shell!.count() === 1, "Ctrl+` did not open the terminal panel");
     await must(() => hd.shell!.screenText().trim().length > 0, "the shell printed nothing", 10000);
     await keyboardIn(".lay-shell", "after Ctrl+`");
+    await sleep(CAREFUL_MS + 100);
     await hand("type echo panel-$((40+2))");
     await key(KEY.enter);
     await must(() => hd.shell!.screenText().includes("panel-42"), () => "what was typed did not reach the shell: " + gist(hd.shell!.screenText()));
@@ -435,13 +581,6 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   });
 
   // ---------------------------------------------------------------- pictures
-  let pictures = 0;
-  const picture = async (name: string): Promise<void> => {
-    for (const t of all(".toast")) t.remove();
-    await sleep(500); // what slides or fades has arrived
-    await api.fsWriteText("local", env.pictures + "/" + name + ".b64", await api.drivePicture());
-    pictures++;
-  };
   const view = async (name: string) => (one(".ses-toggle button", name).click(), sleep(300));
   const lower = async (name: string, sel: string) => {
     one(".lay-tab", name).click();

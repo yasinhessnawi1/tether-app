@@ -5,13 +5,14 @@
 #   sh scripts/window-smoke.sh <tether> <new folder for logs and pictures> [runs]
 #
 # Runs, all by default: `ui` the panels and the viewer, `look` real keys and clicks and the
-# pictures, `keep` a quit that leaves terminals running, and the next start that finds them.
+# pictures, `keep` a quit that leaves terminals running, and the next start that finds them, `weight`
+# five starts with 400 sessions, and what they cost in memory, load and time.
 #
 # Nothing of the person who runs it is read, no real claude starts, no host is contacted. A Tether
 # that is open already is left alone. Pictures show the app's own window; only on GitHub's Mac also
 # the whole screen, every ten seconds.
 set -eu
-app=$1 out=$2 runs=${3:-ui look keep}
+app=$1 out=$2 runs=${3:-ui look keep weight}
 case "$app" in /*) ;; *) app=$PWD/$app ;; esac
 here=$(cd "$(dirname "$0")" && pwd -P)
 bins=$(cd "$here/../src-tauri/tests/fixtures/bin" && pwd -P)
@@ -102,7 +103,7 @@ run() {
     env -i HOME="$home" USER="${USER:-tester}" LOGNAME="${USER:-tester}" SHELL=/bin/sh SHLVL=1 LANG=en_US.UTF-8 TMPDIR="$fx/tmp" \
     PATH="$fx/bin:/usr/bin:/bin:/usr/sbin:/sbin" TETHER_SMOKE="$checks" TETHER_CLAUDE_BIN="$home/.local/bin/claude" \
     TETHER_SMOKE_CLAUDE_MARK="FAKE CLAUDE ready" TETHER_SMOKE_EXPECT_SESSIONS=$n TETHER_SMOKE_CWD="$garden" \
-    TETHER_SMOKE_FILE="$garden/README.md" TETHER_SMOKE_FILE_TEXT="Garden map" TETHER_SMOKE_SCRATCH="$fx/scratch" "$@" \
+    TETHER_SMOKE_FILE="$garden/README.md" TETHER_SMOKE_FILE_TEXT="Garden map" TETHER_SMOKE_SCRATCH="$fx/scratch" TETHER_SMOKE_APP="$app" "$@" \
     "$app" > "$log" 2>&1 || code=$?
   cat "$log"
   [ "$code" -eq 0 ] || { echo "$name: ended with $code"; bad=1; }
@@ -121,6 +122,32 @@ hand() {
       mv "$f.tmp" "${f%.do}.end"
     done
     sleep 0.05
+  done
+}
+
+# Asked by the page: the memory of its process in MB, and the seconds of the processor that it and the
+# app have used. The process of a page belongs to nobody it could be asked for, so it is told by its age.
+outside() {
+  app_pid=$(cat "$fx/pid")
+  page=$(ps -axo pid=,comm= | awk '/WebKit.WebContent/ { print $1 }' | sort -n | while read -r p; do grep -qx "$p" "$fx/before" || echo "$p"; done)
+  mb=0 s=0
+  for p in $page; do
+    m=$(sudo -n footprint "$p" 2>/dev/null | sed -n 's/.*[Ff]ootprint: *\([0-9.]*\) *\([KMG]\)B.*/\1 \2/p' | head -1 | awk '{ print $1 * ($2 == "G" ? 1024 : $2 == "K" ? 1 / 1024 : 1) }')
+    [ -n "$m" ] || m=$(ps -o rss= -p "$p" | awk '{ print $1 / 1024 }')
+    mb=$(echo "$mb ${m:-0}" | awk '{ print $1 + $2 }')
+  done
+  s=$(for p in $app_pid $page; do ps -o time= -p "$p"; done | awk -F: '{ t = 0; for (i = 1; i <= NF; i++) t = t * 60 + $i; all += t } END { print all + 0 }')
+  echo "$mb $s"
+}
+watcher() {
+  while :; do
+    for f in "$fx"/hand/*.ask; do
+      [ -s "$f" ] || continue
+      outside > "$f.tmp"
+      rm "$f"
+      mv "$f.tmp" "${f%.ask}.end"
+    done
+    sleep 0.1
   done
 }
 
@@ -143,6 +170,21 @@ for r in $runs; do
       done
       grep -q "smoke: every picture ok ($made)" "$out/look.log" || { echo "look: $made pictures are here, the page made another number"; bad=1; } ;;
     keep) run keep keep "smoke: something to keep ok"; run kept kept "$passed" ;;
+    weight)
+      for i in $(seq 385); do session "$main" "$garden" $((i + 100)) "Weigh the harvest of row $i"; done
+      watcher & alive="$alive $!"
+      for i in 1 2 3 4 5; do
+        rm -f "$fx"/hand/*
+        ps -axo pid=,comm= | awk '/WebKit.WebContent/ { print $1 }' > "$fx/before"
+        run "weight-$i" weight "$passed" TETHER_SMOKE_HAND="$fx/hand"
+      done
+      {
+        echo "The middle of five starts, then all five"
+        for w in start redraw memory load lines lines-corrected; do
+          sed -n "s/.*smoke: weight $w ok (\\([0-9.]*\\) \\(.*\\))\$/\\1 \\2/p" "$out"/weight-?.log | sort -n > "$fx/w"
+          echo "$w: $(sed -n 3p "$fx/w") [$(cut -d' ' -f1 "$fx/w" | tr '\n' ' ')]"
+        done
+      } | tee "$out/weight.txt" ;;
     *) echo "unknown run: $r" >&2; exit 2 ;;
   esac
 done

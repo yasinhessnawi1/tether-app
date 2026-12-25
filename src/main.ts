@@ -1286,6 +1286,7 @@ function start(): void {
 }
 
 async function finish(handles: SmokeHandles): Promise<void> {
+  performance.mark("ready");
   await log("info", "ready");
   await api.updateShown().catch((e: unknown) => log("error", "update: " + errText(e)));
   let mode: string | null = null;

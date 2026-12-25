@@ -1,0 +1,133 @@
+// What the window costs: numbers for scripts/window-smoke.sh, which starts it five times on 400 made-up
+// sessions and takes the middle one. A new look is measured with the same numbers before and after.
+import { Terminal } from "@xterm/xterm";
+import { api } from "./api";
+import { type Check, type SmokeHandles, sleep, until } from "./smoke";
+
+export interface WeightEnv { hand: string | null; cwd: string; rows: number }
+
+const TABS = 10;
+const LINES = 10_000;
+const all = (sel: string): HTMLElement[] => Array.from(document.querySelectorAll<HTMLElement>(sel)).filter((e) => e.getClientRects().length > 0);
+const frame = () => new Promise<number>((r) => requestAnimationFrame(() => r(performance.now())));
+const middle = (some: number[]) => [...some].sort((a, b) => a - b)[Math.floor(some.length / 2)];
+
+export async function weight(hd: SmokeHandles, check: Check, env: WeightEnv): Promise<void> {
+  /** One line, so that the script finds the numbers: "smoke: weight <name> ok (<number> <unit>)". */
+  const note = (name: string, run: () => Promise<[number, string]>) =>
+    check("weight " + name, async () => {
+      const [n, unit] = await run();
+      if (!Number.isFinite(n)) throw new Error("no number");
+      return (Math.round(n * 10) / 10).toString() + " " + unit;
+    });
+  let asked = 0;
+  /** From outside the page: "<memory of the page in MB> <seconds of the processor, page and app>". */
+  const outside = async (): Promise<[number, number]> => {
+    const at = env.hand + "/" + String(++asked).padStart(4, "0");
+    await api.fsWriteText("local", at + ".ask", "weight\n");
+    let said: string | null = null;
+    for (const end = Date.now() + 30_000; said === null && Date.now() < end; ) {
+      await sleep(100);
+      said = await api.fsReadText("local", at + ".end").then((t) => t.text, () => null);
+    }
+    const [mb, s] = (said ?? "").trim().split(/\s+/).map(Number);
+    if (!(mb > 0) || !(s >= 0)) throw new Error("nobody could look from outside: " + said);
+    return [mb, s];
+  };
+
+  await note("start", async () => [performance.getEntriesByName("ready")[0]?.startTime ?? NaN, "ms from the page's begin to ready"]);
+
+  await check("weight sessions", async () => {
+    const more = () => all(".ses-more").find((e) => /Show \d+ more/.test(e.textContent ?? ""));
+    if (!(await until(() => all(".ses-row").length > 5, 20_000))) throw new Error("no list");
+    for (let i = 0; more() && i < 10; i++) {
+      more()!.click();
+      await sleep(200);
+    }
+    const n = all(".ses-row").length;
+    if (n < env.rows) throw new Error(n + " rows, not " + env.rows);
+    return n + " rows";
+  });
+
+  await note("redraw", async () => {
+    const took: number[] = [];
+    for (let i = 0; i < 20; i++) {
+      // Folds an account and opens it again: each draws the whole list anew, at once or in the next frame.
+      const head = all(".ses-account").find((e) => /Studio/.test(e.textContent ?? ""))!;
+      const a = performance.now();
+      head.click();
+      const b = performance.now();
+      const [from, to] = await Promise.all([frame(), new Promise<number>((r) => requestAnimationFrame(() => requestAnimationFrame(() => (document.querySelector<HTMLElement>(".ses-list")!.offsetHeight, r(performance.now())))))]);
+      if (i % 2) took.push(b - a + to - from);
+    }
+    return [middle(took), "ms for the list with 400 rows"];
+  });
+
+  await check("weight tabs", async () => {
+    for (let i = 0; i < TABS; i++) hd.ctx.newSession({ machine: "local", envConfigDir: null, cwd: env.cwd, title: "Session " + i });
+    if (!(await until(() => hd.claude!.count() === TABS && hd.claude!.runningCount() === TABS, 20_000))) throw new Error("the tabs did not start");
+    await sleep(6000);
+    return String(TABS);
+  });
+
+  await note("memory", async () => [(await outside())[0], "MB of the page, with 10 tabs"]);
+
+  await note("load", async () => {
+    const ids = (await api.ptyList()).map((p) => p.id);
+    if (ids.length !== TABS) throw new Error(ids.length + " terminals");
+    for (const id of ids) await api.ptyWrite(id, "\x1b]7501;state=working:app=x\x07\r");
+    if (!(await until(() => all(".term-tab-busy").length > 5, 5000))) throw new Error("they do not say that they work");
+    await sleep(1000);
+    const [, a] = await outside();
+    const from = performance.now();
+    for (let i = 0; performance.now() - from < 15_000; i++) {
+      for (const id of ids) await api.ptyWrite(id, "one more line of work " + i + "\r");
+      await sleep(250);
+    }
+    const [, b] = await outside();
+    return [((b - a) / (performance.now() - from)) * 100_000, "% of one processor while ten sessions work"];
+  });
+
+  // The choice to correct weak colours in the light: what it costs, side by side in one page.
+  const flood = async (ratio: number): Promise<number> => {
+    const el = document.createElement("div");
+    el.style.cssText = "position:fixed;left:300px;top:60px;width:900px;height:600px;z-index:99999;background:#fff";
+    document.body.append(el);
+    const t = new Terminal({ cols: 110, rows: 36, scrollback: 5000, fontSize: 13, fontFamily: "ui-monospace, Menlo, monospace", allowProposedApi: true, minimumContrastRatio: ratio, theme: { background: "#f8f9fb", foreground: "#1f2329" } });
+    t.open(el);
+    try {
+      await frame();
+      const part: string[] = [];
+      for (let i = 0; i < LINES; i++) {
+        let line = "";
+        for (let c = 0; c < 10; c++) line += `\x1b[38;5;${(i * 7 + c * 23) % 256}mword${c} \x1b[${31 + (c % 7)}mcolour `;
+        part.push(line + "\x1b[0m\r\n");
+      }
+      // Piece by piece as output comes, and each drawn: the time of reading and of drawing, without the waits for a frame.
+      let took = 0;
+      for (let i = 0; i < part.length; i += 100) {
+        const a = performance.now();
+        await new Promise<void>((r) => t.write(part.slice(i, i + 100).join(""), r));
+        took += performance.now() - a;
+        await frame();
+        const from = frame();
+        t.refresh(0, t.rows - 1);
+        const to = frame().then(() => (el.offsetHeight, performance.now()));
+        took += (await to) - (await from);
+      }
+      return took;
+    } finally {
+      t.dispose();
+      el.remove();
+    }
+  };
+  await note("lines", async () => {
+    // The first one also pays for what both need.
+    await flood(1);
+    return [await flood(1), "ms for 10,000 coloured lines"];
+  });
+  await note("lines-corrected", async () => [await flood(4.5), "ms for the same with weak colours corrected"]);
+
+  hd.claude!.closeAll();
+  await until(() => hd.claude!.count() === 0, 5000);
+}

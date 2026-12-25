@@ -189,7 +189,9 @@ and the input `window` of the workflow runs it alone; the pictures are in `tethe
 some of the whole screen. On your own Mac it takes the keyboard and the pointer for some minutes, and
 macOS asks whether it may. It types and clicks only into the app it started, so a Tether that is open
 can stay open, and it stops pressing when you bring another app to the front. No picture is taken of
-the rest of your screen:
+the rest of your screen. The last part, `weight`, starts the window five times on 400 made-up sessions
+and writes what it costs to `weight.txt`: memory, load, start and drawing, the middle of five. Compare
+it with the same run from before a change:
 
 ```sh
 (cd src-tauri && cargo build)
