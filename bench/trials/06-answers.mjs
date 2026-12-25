@@ -17,7 +17,7 @@ export async function run(t) {
       (r) => {
         // Plan mode names the file for the plan in its instructions.
         const all = JSON.stringify(r.body.messages) + JSON.stringify(r.body.system ?? "");
-        const file = all.match(/[^\s"'`\\]*(?:\\\\[^\s"'`\\]+)*[/\\]plans[/\\]+[\w-]+\.md/)?.[0]?.replace(/\\\\/g, "\\");
+        const file = all.match(/[^\s"'`\\]*(?:\\\\[^\s"'`\\]+)*[/\\]+plans[/\\]+[\w-]+\.md/)?.[0]?.replace(/\\\\/g, "\\");
         plan.file = file;
         return { text: "I write the plan.", tools: [{ name: "Write", input: { file_path: file ?? "/nowhere/plan.md", content: PLAN } }] };
       },

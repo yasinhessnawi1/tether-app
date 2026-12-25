@@ -65,9 +65,10 @@ export class Session {
    * before    (session) => {}, just before the program starts, to put files in its home or project
    * fresh     a home where Claude Code never ran
    * decide    async (ask) => what the hook prints, null for nothing
+   * terminal  more for node-pty
    */
-  constructor({ root, model, mod = true, hooks = true, decide = async () => null, args = [], env = {}, settings = {}, cols = 120, rows = 40, plugins = [], before = null, fresh = false }) {
-    Object.assign(this, { root, mod, hooks, before, fresh, args, settings, plugins, cols, rows, extra: env });
+  constructor({ root, model, mod = true, hooks = true, decide = async () => null, args = [], env = {}, settings = {}, cols = 120, rows = 40, plugins = [], before = null, fresh = false, terminal = {} }) {
+    Object.assign(this, { root, mod, hooks, before, fresh, args, settings, plugins, cols, rows, terminal, extra: env });
     this.home = path.join(root, "home");
     this.cwd = path.join(root, "work");
     for (const d of [this.home, this.cwd]) fs.mkdirSync(d, { recursive: true });
@@ -77,6 +78,7 @@ export class Session {
     this.env = world(this.home, {
       ANTHROPIC_BASE_URL: model, ANTHROPIC_API_KEY: KEY, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1", ...env,
     });
+    for (const k of Object.keys(this.env)) if (this.env[k] === undefined) delete this.env[k];
   }
 
   note(what, more = {}, at = Date.now()) {
@@ -130,7 +132,7 @@ export class Session {
     this.over = false;
     this.osc = null;
     this.started = Date.now();
-    this.pty = pty.spawn(BIN, this.argv(), { name: "xterm-256color", cols: this.cols, rows: this.rows, cwd: this.cwd, env: this.env });
+    this.pty = pty.spawn(BIN, this.argv(), { name: "xterm-256color", cols: this.cols, rows: this.rows, cwd: this.cwd, env: this.env, ...this.terminal });
     this.pty.onData((d) => {
       this.lastOutput = Date.now();
       this.onOutput?.(d);

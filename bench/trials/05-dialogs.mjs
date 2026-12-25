@@ -14,7 +14,9 @@ export async function run(t) {
   let commands = null;
   const one = async (name) => {
     const model = await t.model({ hello: [{ text: "Hello." }] });
-    const s = await t.session(model, { args: ["--permission-mode", "default"] });
+    // These two are switched off together with the traffic that Claude Code can do without.
+    const env = ["bug", "feedback"].includes(name) ? { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: undefined } : {};
+    const s = await t.session(model, { env, args: ["--permission-mode", "default"] });
     try {
       await s.ready();
       commands ??= await s.door.order("commands");

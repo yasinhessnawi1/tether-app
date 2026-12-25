@@ -8,10 +8,11 @@ export async function run(t) {
   const n = 12;
   const model = await t.model({
     rows: [{ text: "First.", tools: [bash("echo one")] }, { text: "Second.", tools: [bash("echo two")] }, { text: "Third." }],
+    long: [{ text: "Now it runs.", tools: [bash("sleep 6; echo three")] }, { text: "It ran." }],
     ask: [{ tools: [bash("touch asked.txt")] }, { text: "Well." }],
   });
   const asked = [];
-  const s = await t.session(model, { args: ["--permission-mode", "default"], decide: async () => (await pause(700), { hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } } }) });
+  const s = await t.session(model, { args: ["--permission-mode", "default", "--allowed-tools", "Bash(sleep:*)"], decide: async () => (await pause(700), { hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } } }) });
   await s.ready();
   for (let i = 0; i < n; i++) {
     const sent = s.note("sent");
@@ -26,7 +27,15 @@ export async function run(t) {
     asked.push(sent);
     await pause(1500);
   }
-  await pause(6000);
+  const long = [];
+  for (let i = 0; i < 4; i++) {
+    const sent = s.note("sent");
+    await s.type("play:long");
+    await s.after(sent, (e) => e.what === "mod.turn.complete", 30000, "the end of the turn");
+    long.push(sent);
+    await pause(1500);
+  }
+  await pause(4000);
   // Rows: the mod names a row by the id it has in the file.
   const file = new Map(s.events.filter((e) => e.what === "row" && e.uuid).map((e) => [e.uuid, e]));
   const lag = {};
@@ -46,12 +55,23 @@ export async function run(t) {
   const without = {};
   for (const e of s.events.filter((e) => e.what === "row" && !e.uuid)) without[e.type] = (without[e.type] ?? 0) + 1;
   t.found["lines without an id"] = without;
+  // Which rows of a turn are in the file while its tool waits for an answer, or runs?
+  const assistant = (from, until) => s.events.filter((e) => e.at >= from && e.at < until && e.what === "mod.session.append" && e.type === "assistant");
+  const between = (list, from, to) => list.map((sent) => {
+    const a = s.events.find((e) => e.at >= sent.at && from(e));
+    const b = a && s.events.find((e) => e.at >= a.at && to(e));
+    if (!b) return "not seen";
+    const said = assistant(sent.at, b.at);
+    return `${said.filter((e) => file.get(e.uuid)?.at < b.at).length} of ${said.length} rows of the answer in the file, ${b.at - a.at} ms after it began; row late by ${said.map((e) => (file.get(e.uuid)?.at ?? NaN) - e.made).join(", ")} ms`;
+  });
+  t.found["a tool that waits for a permission"] = between(asked, (e) => e.what === "hook", (e) => e.what === "hook.answered").slice(0, 4);
+  t.found["a tool that runs for 6 s"] = between(long, (e) => e.what === "mod.turn.start", (e) => e.what === "model.asked" && e.step === 1);
   // The end of an answer: the last row in the file against the end of the turn.
   const late = s.events.filter((e) => e.what === "mod.turn.complete").map((e) => {
-    const row = s.events.find((x) => x.what === "row" && x.type === "assistant" && x.at > e.made - 3000 && x.row.message?.stop_reason === "end_turn" && x.at < e.made + 5000);
-    return row ? row.at - e.made : null;
+    const last = s.events.filter((x) => x.what === "mod.session.append" && x.type === "assistant" && x.made <= e.made).at(-1);
+    return file.has(last?.uuid) ? file.get(last.uuid).at - e.made : null;
   }).filter((x) => x !== null);
-  t.found["ms from the end of the turn to its last row (minus: the row came first)"] = stats(late);
+  t.found["ms from the end of the turn to the last row of its answer"] = stats(late);
   // Asking and answering: which witness knows it first?
   const until = (what, fits) => asked.map((from) => {
     const hook = s.events.find((e) => e.at >= from.at && e.what === "hook");

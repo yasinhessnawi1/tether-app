@@ -1,10 +1,24 @@
 // The smallest thing: does the program start against our own model, get through its first dialogs
 // and answer one message? Without mod and hook, then with both.
-import { pause } from "../claude.mjs";
+import pty from "node-pty";
+import { WINDOWS, pause } from "../claude.mjs";
 
 export const title = "it starts, passes its first dialogs and answers one message";
 
+/** What of a program's own words comes through the terminal in between? On Windows that one draws by itself. */
+function through(more) {
+  const words = "\\x1b]7501;state=working\\x1b\\\\\\x1b]7501;?\\x1b\\\\\\x1b]9;4;1;50\\x07\\x1b]0;a title\\x07end";
+  return new Promise((r) => {
+    const p = pty.spawn(process.execPath, ["-e", `process.stdout.write("${words}"); setTimeout(() => {}, 1500)`], { name: "xterm-256color", cols: 80, rows: 24, ...more });
+    let all = "";
+    p.onData((d) => (all += d));
+    p.onExit(() => r({ "the report": all.includes("7501;state=working"), "the question": all.includes("7501;?"), "progress (OSC 9;4)": all.includes("9;4;1"), "the title": all.includes("a title"), raw: JSON.stringify(all).slice(0, 400) }));
+  });
+}
+
 export async function run(t) {
+  t.found["what comes through the terminal"] = await through({});
+  if (WINDOWS) t.found["what comes through the newer conpty.dll"] = await through({ useConptyDll: true }).catch(String);
   const model = await t.model({ hello: [{ text: "Hello from the bench.", pieces: 5, gap: 20 }] });
   for (const full of [false, true]) {
     const s = await t.session(model, { mod: full, hooks: full });
@@ -25,6 +39,16 @@ export async function run(t) {
       file: s.events.filter((e) => e.what === "file").map((e) => e.status + (e.waitingFor ? `: ${e.waitingFor}` : "")),
       mode: full ? await s.door.order("mode").catch(String) : undefined,
     };
+  }
+  if (WINDOWS) {
+    const s = await t.session(model, { terminal: { useConptyDll: true } });
+    await s.ready();
+    const sent = s.note("sent");
+    await s.type("play:hello please");
+    await s.idle(sent);
+    await pause(500);
+    t.found["OSC 7501 with the newer conpty.dll"] = s.events.filter((e) => e.what === "osc").map((e) => e.state);
+    await s.end();
   }
   // A home where it never ran: its setup looks for Anthropic, which this machine does not find.
   const s = await t.session(model, { mod: false, hooks: false, fresh: true });
