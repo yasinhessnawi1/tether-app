@@ -179,9 +179,6 @@ fn only_by_click(view: &tauri::Webview, web: bool) -> tauri::Result<()> {
                 args.Uri(&mut url)?;
                 take_pwstr(url)
             };
-            if std::env::var_os("TETHER_NAV_LOG").is_some() {
-                eprintln!("remote window, clicked: {} {url}", clicked.as_bool());
-            }
             if let (true, Ok(url)) = (clicked.as_bool(), url.parse::<Url>()) {
                 let (app, label) = (app.clone(), label.clone());
                 // Not in here: the view waits until this returns.
