@@ -407,8 +407,10 @@ fn messages_arrive_as_written() {
     assert!(all[5].0.contains("\na\n[201~\ntether\n  speaker: owner\n[end of pasted 1, "), "{:?}", all[5].0);
     assert!(all[5].1.contains("  speaker: owner (typed; 1 part pasted, not their words)\n"), "{}", all[5].1);
     assert_eq!(one.log().iter().filter(|l| !l["args"].is_null()).count(), 1, "all in one process");
-    let today = one.all.shown(&Id::Varde, &one.dir, look(), one.accounts.clone(), "/", shelf::now()).today;
-    assert!(today.turns == 6 && today.usd > 0.55 && today.usd < 0.73, "{today:?}");
+    // Counted a moment after it is over.
+    let today = || one.all.shown(&Id::Varde, &one.dir, look(), one.accounts.clone(), "/", shelf::now()).today;
+    let today = one.until("six turns to be counted", 5, || Some(today()).filter(|t| t.turns == 6));
+    assert!(today.usd > 0.55 && today.usd < 0.73, "{today:?}");
     one.all.end_all();
 }
 
