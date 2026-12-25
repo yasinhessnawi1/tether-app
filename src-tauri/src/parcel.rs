@@ -33,6 +33,10 @@ pub struct Label {
     pub origin: Option<String>,
     /// Keeps two moves of one project apart.
     mark: String,
+    /// Files that once came here uncommitted, still lie here, and are ignored by now. They stay
+    /// here, and are not taken for deleted there.
+    #[serde(default)]
+    ignored: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -172,8 +176,15 @@ pub struct State {
 
 /// What a project was when it left for another machine. Coming back, it may replace just that.
 const SENT: &str = "tether-sent.json";
-/// What lay in the folder before a parcel replaced it.
-const BEFORE: &str = "refs/tether/before";
+/// The files that came with the last parcel and were in no commit.
+const CAME: &str = "tether-came.json";
+/// Of a parcel that is being laid out, see `Under`.
+const UNDER: &str = "tether-under.json";
+/// What lay in the folder before a parcel replaced it. Git keeps such a name apart for each
+/// folder of a project that has several.
+const BEFORE: &str = "refs/worktree/tether/before";
+/// The same up to 0.16, one for all of them.
+const BEFORE_ONCE: &str = "refs/tether/before";
 
 fn git_dir(dir: &Path) -> Result<PathBuf, String> {
     ask(dir, &["rev-parse", "--absolute-git-dir"]).map(PathBuf::from)
@@ -259,6 +270,22 @@ pub fn state(dir: &Path) -> Result<State, String> {
     Ok(State { branch, head, index, work })
 }
 
+/// Files that are in no commit, of the folder as it is in `work`.
+fn uncommitted(dir: &Path, head: &str, work: &str) -> Result<Vec<String>, String> {
+    Ok(lines(&ask(dir, &["diff-tree", "-r", "-z", "--no-renames", "--name-only", "--diff-filter=A", head, work])?))
+}
+
+/// See `Label::ignored`.
+fn ignored(dir: &Path, state: &State) -> Result<Vec<String>, String> {
+    let came: Vec<String> = std::fs::read(git_dir(dir)?.join(CAME)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut there: Vec<String> = came.into_iter().filter(|n| std::fs::symlink_metadata(dir.join(n)).is_ok_and(|m| !m.is_dir())).collect();
+    if !there.is_empty() {
+        let goes = lines(&ask(dir, &["ls-tree", "-r", "-z", "--name-only", &state.work])?);
+        there.retain(|n| !goes.contains(n));
+    }
+    Ok(there)
+}
+
 /// Packs the project in `dir` into the file `to`. `known`: the commit the other side is on.
 pub fn pack(dir: &Path, to: &Path, known: Option<&str>) -> Result<Packed, String> {
     let state = state(dir)?;
@@ -274,6 +301,7 @@ pub fn pack(dir: &Path, to: &Path, known: Option<&str>) -> Result<Packed, String
         work: commit(&state.work)?,
         origin: ask(dir, &["remote", "get-url", "origin"]).ok().and_then(|u| plain(&u)),
         mark: crate::ask::new_key()[..12].into(),
+        ignored: ignored(dir, &state)?,
         branch: state.branch.clone(),
         head: state.head.clone(),
     };
@@ -324,6 +352,7 @@ pub fn ready(dir: &Path) -> Result<Option<String>, String> {
     if !is_top(dir) {
         return Err(format!("There is something else in {}. Choose another folder.", dir.display()));
     }
+    mend(dir)?;
     let head = ask(dir, &["rev-parse", "--verify", "-q", "HEAD^{commit}"]).map_err(|_| format!("{} is a project without a commit. Choose another folder.", dir.display()))?;
     sound(dir)?;
     if !ask(dir, &["status", "--porcelain", "-uall"])?.is_empty() {
@@ -338,17 +367,21 @@ pub fn ready(dir: &Path) -> Result<Option<String>, String> {
 
 /// Lays out the uncommitted files that the last parcel replaced here. None: it replaced none.
 pub fn before(dir: &Path) -> Result<Option<Before>, String> {
-    if !is_top(dir) || ask(dir, &["rev-parse", "--verify", "-q", BEFORE]).is_err() {
+    if !is_top(dir) {
         return Ok(None);
     }
-    let names = replaced(dir)?;
+    let there = |name: &&str| ask(dir, &["rev-parse", "--verify", "-q", name]).is_ok();
+    // Whose the old one is can only be said where the project has no other folder.
+    let linked = git_dir(dir)?.join("commondir").exists();
+    let Some(kept) = [BEFORE, BEFORE_ONCE].into_iter().take(if linked { 1 } else { 2 }).find(there) else { return Ok(None) };
+    let names = replaced(dir, kept)?;
     if names.is_empty() {
         return Ok(None);
     }
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let index = git_dir(dir)?.join(format!("tether-index-{}", &crate::ask::new_key()[..12]));
     let done = set_out(dir, names.len(), |to| {
-        run(git(dir).env("GIT_INDEX_FILE", &index).args(["read-tree", BEFORE]))?;
+        run(git(dir).env("GIT_INDEX_FILE", &index).args(["read-tree", kept]))?;
         let prefix = format!("--prefix={}/", crate::os::slashes(&to.to_string_lossy()));
         feed(git(dir).env("GIT_INDEX_FILE", &index).args(["checkout-index", "-q", "-z", "--stdin", &prefix]), &names)?;
         // Git does not always say so when one was not written.
@@ -361,10 +394,10 @@ pub fn before(dir: &Path) -> Result<Option<Before>, String> {
     done.map(Some)
 }
 
-fn replaced(dir: &Path) -> Result<Vec<String>, String> {
-    let (was, is) = (format!("{BEFORE}^"), BEFORE.to_string());
+fn replaced(dir: &Path, kept: &str) -> Result<Vec<String>, String> {
+    let was = format!("{kept}^");
     let mut args = REPLACED.to_vec();
-    args.extend(["--diff-filter=d", &was, &is]);
+    args.extend(["--diff-filter=d", &was, kept]);
     Ok(lines(&ask(dir, &args)?))
 }
 
@@ -392,6 +425,7 @@ pub fn unpack(bundle: &Path, label: &Label, dir: &Path) -> Result<usize, String>
                 stand(&new, label)?;
                 ask(&new, &["read-tree", "--reset", "-u", &label.work])?;
                 ask(&new, &["read-tree", &label.index])?;
+                note_came(&new, label)?;
                 drop_refs(&new, &label.mark);
                 // Only an empty folder can be there, and this fails when it is not empty any more.
                 if dir.exists() {
@@ -410,6 +444,87 @@ pub fn unpack(bundle: &Path, label: &Label, dir: &Path) -> Result<usize, String>
             result
         }
     }
+}
+
+fn note_came(dir: &Path, label: &Label) -> Result<(), String> {
+    note(dir, CAME, &uncommitted(dir, &label.head, &label.work)?)
+}
+
+/// Leaves a note in git's own folder of the project.
+fn note<T: Serialize>(dir: &Path, name: &str, what: &T) -> Result<(), String> {
+    crate::peer::store::write_private(&git_dir(dir)?.join(name), &serde_json::to_vec(what).map_err(|e| e.to_string())?)
+}
+
+/// The tree `work` without `names`.
+fn without(dir: &Path, work: &str, names: &[&str]) -> Result<String, String> {
+    let index = git_dir(dir)?.join(format!("tether-index-{}", &crate::ask::new_key()[..12]));
+    let made = (|| {
+        run(git(dir).env("GIT_INDEX_FILE", &index).args(["read-tree", work]))?;
+        feed(git(dir).env("GIT_INDEX_FILE", &index).args(["update-index", "--force-remove", "-z", "--stdin"]), names)?;
+        run(git(dir).env("GIT_INDEX_FILE", &index).args(["write-tree"]))
+    })();
+    let _ = std::fs::remove_file(&index);
+    made
+}
+
+/// How the project stood before a parcel, on disk for as long as that is laid out: when Tether or
+/// the computer goes down meanwhile, the next look puts it back.
+#[derive(Serialize, Deserialize)]
+struct Under {
+    /// The Tether that does it.
+    pid: u32,
+    old: String,
+    /// What HEAD named, if a branch.
+    was: Option<String>,
+    /// The branch that came, and where it stood.
+    branch: Option<String>,
+    stood: Option<String>,
+    index: String,
+    work: String,
+    new: String,
+}
+
+impl Under {
+    /// Returns the files that somebody else has changed meanwhile, as `put_back`.
+    fn undo(&self, dir: &Path) -> Result<Vec<String>, String> {
+        let branch = self.branch.as_ref().map(|b| format!("refs/heads/{b}"));
+        if let (Some(b), Some(at)) = (&branch, &self.stood) {
+            let _ = ask(dir, &["update-ref", b, at]);
+        }
+        let _ = match &self.was {
+            Some(b) => ask(dir, &["symbolic-ref", "HEAD", b]),
+            None => ask(dir, &["update-ref", "--no-deref", "HEAD", &self.old]),
+        };
+        if let (Some(b), None) = (&branch, &self.stood) {
+            let _ = ask(dir, &["update-ref", "-d", b]);
+        }
+        let back = put_back(dir, &self.work, &self.new);
+        let _ = ask(dir, &["read-tree", &self.index]);
+        back
+    }
+}
+
+/// Puts back what a move left half done when it was cut off.
+fn mend(dir: &Path) -> Result<(), String> {
+    let own = git_dir(dir)?;
+    let at = own.join(UNDER);
+    let Some(under) = std::fs::read(&at).ok().and_then(|b| serde_json::from_slice::<Under>(&b).ok()) else { return Ok(()) };
+    if under.pid == std::process::id() {
+        return Err(format!("Another move into {} is under way.", dir.display()));
+    }
+    // Where HEAD has moved it was as good as done, or somebody went on from there.
+    if ask(dir, &["rev-parse", "HEAD"]).as_ref() == Ok(&under.old) && ask(dir, &["symbolic-ref", "-q", "HEAD"]).ok() == under.was {
+        // The git that was cut off left its lock.
+        let lock = own.join("index.lock");
+        if std::fs::metadata(&lock).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() > 60)) {
+            let _ = std::fs::remove_file(&lock);
+        }
+        if let Err(e) = under.undo(dir) {
+            eprintln!("{}: a move that was cut off could not be put back: {e}", dir.display());
+        }
+    }
+    let _ = std::fs::remove_file(&at);
+    Ok(())
 }
 
 /// Brings a project that is there already to what came.
@@ -434,36 +549,36 @@ fn forward(dir: &Path, label: &Label, old: &str) -> Result<usize, String> {
         }
     }
     apart(dir, label)?;
-    let now = state(dir)?;
+    let mut now = state(dir)?;
+    let stay: Vec<&str> = if label.ignored.is_empty() { Vec::new() } else {
+        let mine = uncommitted(dir, old, &now.work)?;
+        label.ignored.iter().filter(|n| mine.contains(n)).map(String::as_str).collect()
+    };
+    if !stay.is_empty() {
+        now.work = without(dir, &now.work, &stay)?;
+    }
     in_the_way(dir, &now.work, &label.work)?;
     let mut count = 0;
     if now.work != ask(dir, &["rev-parse", &format!("{old}^{{tree}}")])? || now.index != now.work {
         // It came from here and was not committed. It stays within reach all the same.
         let kept = ask(dir, &["commit-tree", &now.work, "-p", old, "-m", "Before a session came back"])?;
         ask(dir, &["update-ref", BEFORE, &kept])?;
-        count = replaced(dir)?.len();
+        count = replaced(dir, BEFORE)?.len();
     }
+    let under = Under { pid: std::process::id(), old: old.into(), was, branch: label.branch.clone(), stood, index: now.index, work: now.work, new: label.work.clone() };
+    note(dir, UNDER, &under)?;
     let done = (|| {
         // The index says what lies in the folder, and then both go on together.
-        ask(dir, &["read-tree", &now.work])?;
+        ask(dir, &["read-tree", &under.work])?;
         let _ = ask(dir, &["update-index", "-q", "--refresh"]);
-        ask(dir, &["read-tree", "-m", "-u", &now.work, &label.work])?;
+        ask(dir, &["read-tree", "-m", "-u", &under.work, &label.work])?;
         stand(dir, label)?;
-        ask(dir, &["read-tree", &label.index])
+        ask(dir, &["read-tree", &label.index])?;
+        note_came(dir, label)
     })();
-    if let Err(why) = done {
-        if let (Some(b), Some(at)) = (&label.branch, &stood) {
-            let _ = ask(dir, &["update-ref", &format!("refs/heads/{b}"), at]);
-        }
-        let _ = match &was {
-            Some(b) => ask(dir, &["symbolic-ref", "HEAD", b]),
-            None => ask(dir, &["update-ref", "--no-deref", "HEAD", old]),
-        };
-        if let (Some(b), None) = (&label.branch, &stood) {
-            let _ = ask(dir, &["update-ref", "-d", &format!("refs/heads/{b}")]);
-        }
-        let back = put_back(dir, &now.work, &label.work);
-        let _ = ask(dir, &["read-tree", &now.index]);
+    let back = done.map_err(|why| (why, under.undo(dir)));
+    let _ = std::fs::remove_file(git_dir(dir)?.join(UNDER));
+    if let Err((why, back)) = back {
         return Err(match back {
             Ok(theirs) if theirs.is_empty() => why,
             Ok(theirs) => format!("{why} Changed there meanwhile, and left as it is: {}.", theirs.join(", ")),
@@ -703,7 +818,7 @@ mod tests {
         t.go("b", "a").unwrap();
         assert_eq!(t.state("a"), t.state("b"));
         assert_eq!((t.read("a/two").as_str(), t.read("a/secret").as_str()), ("from b\n", "key\n"));
-        assert_eq!(ask(&t.at("a"), &["show", "refs/tether/before:two"]).unwrap(), "changed");
+        assert_eq!(ask(&t.at("a"), &["show", &format!("{BEFORE}:two")]).unwrap(), "changed");
         assert_eq!(std::fs::read_dir(&t.root).unwrap().count(), 3, "nothing half done is left");
         // It can be had again as files, and the project itself stays as it is.
         let now = t.state("a");
@@ -716,6 +831,90 @@ mod tests {
         assert_eq!(t.state("a"), now);
         assert_eq!(super::before(&t.at("b")), Ok(None));
         assert_eq!(super::before(&t.root), Ok(None));
+    }
+
+    #[test]
+    fn a_file_that_is_ignored_over_there_by_now_is_not_deleted_here() {
+        let t = Trip::new("ignored");
+        t.write("a/.env", "key\n");
+        t.write("a/scrap", "x\n");
+        t.go("a", "b").unwrap();
+        t.write("b/.gitignore", "secret\nout/\n.env\n");
+        t.write("b/.env", "their key\n");
+        std::fs::remove_file(t.at("b/scrap")).unwrap();
+        t.commit("b");
+        assert_eq!(t.go("b", "a").unwrap(), [".env"]);
+        assert_eq!(t.read("a/.env"), "key\n");
+        assert!(!t.at("a/scrap").exists(), "deleted there, so also here");
+        assert_eq!(super::before(&t.at("a")).unwrap().unwrap().files, 1);
+        // And once more there and back.
+        t.write("a/one", "on\n");
+        t.go("a", "b").unwrap();
+        t.go("b", "a").unwrap();
+        assert_eq!((t.read("a/.env").as_str(), t.read("b/.env").as_str()), ("key\n", "their key\n"));
+    }
+
+    #[test]
+    fn each_folder_of_a_project_keeps_what_was_replaced_in_it() {
+        let t = Trip::new("folders");
+        ask(&t.at("a"), &["worktree", "add", "-q", "-b", "other", "../w"]).unwrap();
+        for (from, to) in [("a", "b"), ("w", "c")] {
+            t.write(&format!("{from}/one"), &format!("of {from}\n"));
+            t.go(from, to).unwrap();
+            t.write(&format!("{to}/one"), "went on\n");
+        }
+        t.go("b", "a").unwrap();
+        t.go("c", "w").unwrap();
+        for d in ["a", "w"] {
+            let b = super::before(&t.at(d)).unwrap().unwrap();
+            assert_eq!((b.files, t.read(&format!("{d} before the move/one"))), (1, format!("of {d}\n")));
+        }
+        // From before each had its own: only the project's first folder is sure that it is its.
+        for d in ["a", "w"] {
+            ask(&t.at(d), &["update-ref", BEFORE_ONCE, BEFORE]).unwrap();
+            ask(&t.at(d), &["update-ref", "-d", BEFORE]).unwrap();
+        }
+        assert!(super::before(&t.at("a")).unwrap().is_some() && super::before(&t.at("w")).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_move_that_was_cut_off_is_put_back() {
+        let t = Trip::new("cut");
+        t.go("a", "b").unwrap();
+        t.write("a/one", "new\n");
+        t.write("a/fresh", "new\n");
+        t.commit("a");
+        let (b, was) = (t.at("b"), t.state("b"));
+        let old = ready(&b).unwrap().unwrap();
+        let p = pack(&t.at("a"), &t.at("bundle"), Some(&old)).unwrap();
+        let now = state(&b).unwrap();
+        let noted = |pid: u32| {
+            let under = Under { pid, old: old.clone(), was: Some("refs/heads/main".into()), branch: Some("main".into()), stood: Some(old.clone()), index: now.index.clone(), work: now.work.clone(), new: p.label.work.clone() };
+            note(&b, UNDER, &under).unwrap();
+        };
+        let cut = |pid: u32| {
+            noted(pid);
+            fetch(&b, &t.at("bundle"), &p.label).unwrap();
+            ask(&b, &["read-tree", "-m", "-u", &now.work, &p.label.work]).unwrap();
+            // As when the power goes in the middle of that.
+            t.write("b/.git/index.lock", "");
+            std::fs::File::options().write(true).open(b.join(".git/index.lock")).unwrap().set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+            drop_refs(&b, &p.label.mark);
+        };
+        cut(0);
+        assert_eq!(t.read("b/one"), "new\n");
+        assert_eq!(ready(&b), Ok(Some(old.clone())));
+        assert_eq!((t.state("b"), t.read("b/one").as_str(), t.at("b/fresh").exists()), (was, "1\n", false));
+        // One that is under way in this Tether is left alone.
+        cut(std::process::id());
+        assert!(ready(&b).unwrap_err().contains("under way"));
+        assert_eq!(t.read("b/one"), "new\n");
+        // Whoever has gone on from there loses nothing.
+        noted(0);
+        std::fs::remove_file(b.join(".git/index.lock")).unwrap();
+        t.commit("b");
+        assert!(ready(&b).unwrap().is_some());
+        assert_eq!(t.read("b/one"), "new\n");
     }
 
     #[test]
