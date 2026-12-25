@@ -131,9 +131,12 @@ about the network.
 `scripts/window-smoke.sh` does all of this on a made-up home that it makes itself, with stand-ins
 for `claude`, `ssh`, `gh` and the clipboard, and adds `TETHER_SMOKE=look`: views, tabs, dialogs,
 menus and window sizes with real keys and clicks, and a picture of every main screen in light and
-dark. It is made for GitHub's Mac, where a push to `main` or the input `window` of the workflow
-runs it; the pictures are in `tether-window`. On your own Mac it takes the keyboard and the
-pointer for some minutes, and macOS asks whether it may:
+dark. It is made for GitHub's Mac, where a push to `main` runs it with the app that was just built,
+and the input `window` of the workflow runs it alone; the pictures are in `tether-window`, there also
+some of the whole screen. On your own Mac it takes the keyboard and the pointer for some minutes, and
+macOS asks whether it may. It types and clicks only into the app it started, so a Tether that is open
+can stay open, and it stops pressing when you bring another app to the front. No picture is taken of
+the rest of your screen:
 
 ```sh
 (cd src-tauri && cargo build)

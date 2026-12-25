@@ -7,7 +7,9 @@
 # Runs, all by default: `ui` the panels and the viewer, `look` real keys and clicks and the
 # pictures, `keep` a quit that leaves terminals running, and the next start that finds them.
 #
-# Nothing of the person who runs it is read, no real claude starts, no host is contacted.
+# Nothing of the person who runs it is read, no real claude starts, no host is contacted. A Tether
+# that is open already is left alone. Pictures show the app's own window; only on GitHub's Mac also
+# the whole screen, every ten seconds.
 set -eu
 app=$1 out=$2 runs=${3:-ui look keep}
 case "$app" in /*) ;; *) app=$PWD/$app ;; esac
@@ -88,20 +90,24 @@ printf -- '- [Colours](colours.md)\n- [Beds](beds.md)\n' > "$notes/MEMORY.md"
 echo "made-up home: $n sessions"
 
 # ---------------------------------------------------------------- the runs
-# run <name> <checks> [name=value...]: one start of the window
+# run <name> <checks> <last line> [name=value...]: one start of the window
 run() {
-  name=$1 checks=$2
-  shift 2
+  name=$1 checks=$2 last=$3
+  shift 3
   log=$out/$name.log
   echo "--- $name"
   code=0
-  env -i HOME="$home" USER="${USER:-tester}" LOGNAME="${USER:-tester}" SHELL=/bin/sh SHLVL=1 LANG=en_US.UTF-8 TMPDIR="$fx/tmp" \
+  # The hand has to know which app is this one: the process id stays the same through both exec.
+  sh -c 'echo $$ > "$0"; exec "$@"' "$fx/pid" \
+    env -i HOME="$home" USER="${USER:-tester}" LOGNAME="${USER:-tester}" SHELL=/bin/sh SHLVL=1 LANG=en_US.UTF-8 TMPDIR="$fx/tmp" \
     PATH="$fx/bin:/usr/bin:/bin:/usr/sbin:/sbin" TETHER_SMOKE="$checks" TETHER_CLAUDE_BIN="$home/.local/bin/claude" \
     TETHER_SMOKE_CLAUDE_MARK="FAKE CLAUDE ready" TETHER_SMOKE_EXPECT_SESSIONS=$n TETHER_SMOKE_CWD="$garden" \
     TETHER_SMOKE_FILE="$garden/README.md" TETHER_SMOKE_FILE_TEXT="Garden map" TETHER_SMOKE_SCRATCH="$fx/scratch" "$@" \
     "$app" > "$log" 2>&1 || code=$?
   cat "$log"
   [ "$code" -eq 0 ] || { echo "$name: ended with $code"; bad=1; }
+  # An app that ends early and in peace has not looked at everything.
+  grep -qF "$last" "$log" || { echo "$name: it did not get to the end, there is no \"$last\""; bad=1; }
   # A thread that dies does not end the app, and no check sees it.
   if grep 'panicked at' "$log"; then echo "$name: something broke down in the background"; bad=1; fi
 }
@@ -110,7 +116,7 @@ hand() {
   while :; do
     for f in "$fx"/hand/*.do; do
       [ -s "$f" ] || continue
-      if osascript -l JavaScript "$here/window-hand.js" "$f" > "$f.said" 2>&1; then echo "ok $(cat "$f.said")" > "$f.tmp"; else cat "$f.said" > "$f.tmp"; fi
+      if osascript -l JavaScript "$here/window-hand.js" "$f" "$(cat "$fx/pid")" > "$f.said" 2>&1; then echo "ok $(cat "$f.said")" > "$f.tmp"; else cat "$f.said" > "$f.tmp"; fi
       rm "$f"
       mv "$f.tmp" "${f%.do}.end"
     done
@@ -119,19 +125,24 @@ hand() {
 }
 
 bad=0
+passed="smoke: done, 0 failed"
 for r in $runs; do
   case "$r" in
-    ui) run ui ui,viewer,hostile ;;
+    ui) run ui ui,viewer,hostile "$passed" ;;
     look)
       hand & alive="$alive $!"
-      (i=0; while sleep 10; do i=$((i + 1)); screencapture -x "$out/screen-$i.png"; done) & alive="$alive $!"
-      run look look TETHER_SMOKE_HAND="$fx/hand" TETHER_SMOKE_PICTURES="$fx/scratch" TETHER_SMOKE_TIMEOUT_MS=420000
+      if [ -n "${GITHUB_ACTIONS:-}" ]; then
+        (i=0; while sleep 10; do i=$((i + 1)); screencapture -x "$out/screen-$i.png"; done) & alive="$alive $!"
+      fi
+      run look look "$passed" TETHER_SMOKE_HAND="$fx/hand" TETHER_SMOKE_PICTURES="$fx/scratch" TETHER_SMOKE_TIMEOUT_MS=420000
       # Everything can run here: what is skipped was not looked at.
       if grep ' skipped (' "$out/look.log"; then echo "look: something was left out"; bad=1; fi
+      made=0
       for f in "$fx"/scratch/*.b64; do
-        [ -s "$f" ] && base64 -D -i "$f" -o "$out/pictures/$(basename "$f" .b64).png"
-      done ;;
-    keep) run keep keep; run kept kept ;;
+        [ -s "$f" ] && base64 -D -i "$f" -o "$out/pictures/$(basename "$f" .b64).png" && made=$((made + 1))
+      done
+      grep -q "smoke: every picture ok ($made)" "$out/look.log" || { echo "look: $made pictures are here, the page made another number"; bad=1; } ;;
+    keep) run keep keep "smoke: something to keep ok"; run kept kept "$passed" ;;
     *) echo "unknown run: $r" >&2; exit 2 ;;
   esac
 done

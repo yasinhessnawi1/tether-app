@@ -6,7 +6,7 @@
 // sessions with the stand-in claude. The Remote view is not opened, because it loads claude.ai.
 import { api } from "./api";
 import { type Check, type SmokeHandles, Skip, sleep, until } from "./smoke";
-import { gist } from "./smoke-rules";
+import { type Box, gist, leftOf } from "./smoke-rules";
 
 export interface LookEnv { hand: string | null; pictures: string | null; cwd: string }
 
@@ -31,6 +31,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   let asked = 0;
   let clicks = false;
   let trying = false;
+  /** Presses by the page itself, which leave the keyboard where it is, as a key of the app does. */
+  let still = false;
 
   /** Real keys and clicks, done when this returns. */
   const hand = async (...what: string[]): Promise<string> => {
@@ -53,7 +55,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await sleep(60);
     const r = el.getBoundingClientRect();
     // The pictures are made also where nobody can click.
-    if (!clicks && !trying) return void (button === "left" ? el.click() : el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 })));
+    if (still || (!clicks && !trying)) return void (button === "left" ? el.click() : el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 })));
     await hand(`click ${Math.round(r.left + r.width / 2)} ${Math.round(r.top + r.height / 2)} ${innerHeight} ${button}`);
   };
 
@@ -118,7 +120,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
    *  sidebar with the accounts, no terminal panel, no file. */
   const check: Check = (name, fn) =>
     run(name, async () => {
-      trying = false;
+      trying = still = false;
       if (!clicks && !/^pictures/.test(name)) throw new Error("not tried, no click reaches the page");
       for (let i = 0; i < 3 && dialog(); i++) dialog()!.querySelector<HTMLElement>(".ses-modal-head button")?.click();
       if (!shown(".lay-sidebar").length) one(".lay-top-actions [title^='Toggle sidebar']").click();
@@ -236,10 +238,22 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await must(() => dialogTitle() === "New Claude session", "Cmd+Shift+N opened no dialog");
     const box = dialog()!;
     if (box.getAttribute("role") !== "dialog" || box.getAttribute("aria-modal") !== "true") throw new Error("it does not say that it is a dialog");
-    for (let i = 0; i < 9; i++) {
-      await key(KEY.tab, ...(i > 5 ? ["shift"] : []));
-      if (!box.contains(document.activeElement)) throw new Error("Tab left the dialog, to " + named(document.activeElement));
-    }
+    // Tab goes through everything in it, from the last back to the first, and Shift+Tab the other way.
+    const places = Array.from(box.querySelectorAll<HTMLElement>("button, input, select, textarea")).filter((e) => seen(e) && !(e as HTMLButtonElement).disabled);
+    const called = (e: Element | null) => named(e) + ' "' + gist(e?.textContent || (e as HTMLElement | null)?.title || "").slice(0, 20) + '"';
+    const tab = async (...mods: string[]) => {
+      await key(KEY.tab, ...mods);
+      const at = document.activeElement as HTMLElement;
+      if (!box.contains(at)) throw new Error("Tab left the dialog, to " + named(at));
+      return at;
+    };
+    const way: HTMLElement[] = [];
+    for (let i = 0; i <= places.length; i++) way.push(await tab());
+    const missed = places.filter((p) => !way.includes(p));
+    if (missed.length) throw new Error("Tab does not reach " + missed.map(called).join(", ") + "; it went to " + way.map(called).join(", "));
+    if (way[places.length] !== way[0]) throw new Error("Tab does not come round, it went to " + way.map(called).join(", "));
+    const back = await tab("shift");
+    if (back !== way[places.length - 1]) throw new Error("Shift+Tab went to " + called(back) + ", not to " + called(way[places.length - 1]));
     await key(KEY.b, "command");
     if (shown(".lay-sidebar").length !== 1) throw new Error("a key of the app worked behind the dialog");
     await key(KEY.escape);
@@ -247,6 +261,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     if (claude.count() !== n) throw new Error("Escape started a session");
     await keyboardIn(".lay-claude", "after the dialog");
     await reaches("after");
+    return "Tab goes through " + places.length + " places and round, Escape gives the keyboard back";
   });
 
   const menuEntry = (text: string) => one(".ses-menu-item, .ctxmenu-item", text);
@@ -269,6 +284,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     ["memory-map", "Memory map", viaDevices("Memory map")],
   ];
   await check("dialogs", async () => {
+    const afterClick = new Set<string>();
     for (const [, title, go] of dialogs) {
       try {
         await go();
@@ -279,46 +295,69 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
         if (r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight) throw new Error(title + " does not fit the window");
         await key(KEY.escape);
         await noDialog();
+        afterClick.add(named(document.activeElement));
+        // Opened while the session has the keyboard, it gives it back.
+        one(".ses-toggle button", "Accounts").click();
+        one(".lay-claude .term-pane .xterm-helper-textarea").focus();
+        await keyboardIn(".lay-claude", "before " + title);
+        still = true;
+        await go();
+        await must(() => dialogTitle() === title && dialog()!.contains(document.activeElement), () => title + " did not open again, or without the keyboard; there is " + dialogTitle());
+        await key(KEY.escape);
+        await noDialog();
+        await keyboardIn(".lay-claude", "after " + title);
       } finally {
+        still = false;
         if (dialog()) dialog()!.querySelector<HTMLElement>(".ses-modal-head button")?.click();
         one(".ses-toggle button", "Accounts").click();
       }
     }
-    return dialogs.length + " dialogs open by click and close with Escape";
+    return dialogs.length + " dialogs open by click, close with Escape and give the keyboard back to the session; after a click on their button it is in " + [...afterClick].join(", ");
   });
 
   await check("menus", async () => {
-    const places: [string, () => HTMLElement, string][] = [
-      ["a session", () => one(".ses-row", "Draw the garden map"), "Copy session id"],
-      ["an account", () => one(".ses-account", "Main"), "Log in"],
-      ["a tab", () => one(".lay-claude .term-tab-active"), "Move to the start"],
-      ["a file", () => shown(".ft-row").pop()!, "Copy path"],
+    const files = hd.editor!.count();
+    // What, where, an entry it must have, an entry to press and what that opens.
+    const places: [string, () => HTMLElement, string, string, () => boolean][] = [
+      ["a session", () => one(".ses-row", "Draw the garden map"), "Copy session id", "Rename", () => dialogTitle() === "Rename session"],
+      ["an account", () => one(".ses-account", "Main"), "Log in", "Accounts & machines", () => dialogTitle() === "Accounts & machines"],
+      ["a tab", () => one(".lay-claude .term-tab-active"), "Move to the start", "Rename", () => dialogTitle() === "Rename session"],
+      ["a file", () => one(".ft-row", "README.md"), "Copy path", "Open", () => hd.editor!.count() === files + 1],
     ];
     const menus = () => shown(".ses-menu, .ctxmenu");
-    for (const [what, el, entry] of places) {
-      await click(el(), "right");
-      await must(() => menus().length === 1, "no menu on " + what);
+    for (const [what, el, entry, press, opened] of places) {
+      const start = [inFront(), claude.count(), hd.editor!.count()].join();
+      const openMenu = async () => {
+        await click(el(), "right");
+        await must(() => menus().length === 1, "no menu on " + what);
+      };
+      const closed = async (by: string) => {
+        await must(() => menus().length === 0, by + " did not close the menu of " + what);
+        await sleep(150);
+        if (dialog()) throw new Error(by + " in the menu of " + what + " opened " + dialogTitle());
+        const now = [inFront(), claude.count(), hd.editor!.count()].join();
+        if (now !== start) throw new Error(by + " in the menu of " + what + " did something: " + start + " became " + now);
+      };
+      await openMenu();
       menuEntry(entry);
       const r = menus()[0].getBoundingClientRect();
       if (r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight) throw new Error("the menu of " + what + " leaves the window");
       await key(KEY.escape);
-      await must(() => menus().length === 0, "Escape did not close the menu of " + what);
-      if (dialog()) throw new Error("Escape in the menu of " + what + " opened " + dialogTitle());
+      await closed("Escape");
+      // On the name in the top bar, where a click does nothing of its own.
+      await openMenu();
+      await click(one(".lay-brand"));
+      await closed("a click beside it");
+      // No key leads into a menu today, so the entry is given the keyboard here.
+      await openMenu();
+      menuEntry(press).focus();
+      await key(KEY.enter);
+      await must(() => opened() && menus().length === 0, "Enter did not press " + press + " in the menu of " + what);
+      if (dialog()) await key(KEY.escape);
+      await noDialog();
+      await closeFiles();
     }
-    // An entry that has the keyboard is pressed with Enter.
-    await click(one(".ses-row", "Draw the garden map"), "right");
-    await must(() => menus().length === 1, "no menu");
-    menuEntry("Rename").focus();
-    await key(KEY.enter);
-    await must(() => dialogTitle() === "Rename session" && menus().length === 0, "Enter did not press the entry");
-    await key(KEY.escape);
-    await noDialog();
-    // A click beside it closes it and presses nothing.
-    await click(one(".ses-row", "Draw the garden map"), "right");
-    await must(() => menus().length === 1, "no menu");
-    await click(one(".lay-brand"));
-    await must(() => menus().length === 0, "a click beside the menu did not close it");
-    return "4 menus: Escape, Enter, a click beside";
+    return places.length + " menus, each: Escape, a click beside it, Enter on an entry that has the keyboard";
   });
 
   await check("closing a tab", async () => {
@@ -343,6 +382,12 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     }
   });
 
+  /** What can cut an element: the window, and everything around it that hides what sticks out. */
+  const holders = (el: Element) => {
+    const all: Box[] = [{ left: 0, top: 0, right: innerWidth, bottom: innerHeight }];
+    for (let p = el.parentElement; p; p = p.parentElement) if (getComputedStyle(p).overflow !== "visible") all.push(p.getBoundingClientRect());
+    return all;
+  };
   /** Everything that must be there in any window can be seen and is not covered. */
   const reachable = (): string => {
     const cut: string[] = [];
@@ -354,13 +399,15 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       for (const el of shown(sel)) {
         const r = el.getBoundingClientRect();
         const what = sel + ' "' + (el.textContent || el.title).trim() + '"';
+        const left = leftOf(r, holders(el));
+        const wide = left ? left.right - left.left : 0, high = left ? left.bottom - left.top : 0;
+        const whole = wide >= r.width - 2 && high >= r.height - 2;
         // A window made smaller cuts the tab in front today, and leaves enough to know it by.
-        const strip = el.closest(".term-tabs")?.getBoundingClientRect();
-        const right = strip ? Math.min(r.right, strip.right) : r.right;
-        if (strip && right < r.right - 1) cut.push(Math.round(right - r.left) + " of " + Math.round(r.width) + " points of the tab in front show");
-        if (r.left < -1 || r.top < -1 || right > innerWidth + 1 || r.bottom > innerHeight + 1 || (strip && right - r.left < 60)) throw new Error(what + " lies outside the window");
-        const top = document.elementFromPoint((r.left + right) / 2, r.top + r.height / 2);
-        if (!top || (!el.contains(top) && !top.contains(el))) throw new Error(what + " is covered by " + named(top));
+        const tab = !!el.closest(".term-tabs") && wide >= 60 && high >= r.height - 2;
+        if (!left || !(whole || tab)) throw new Error(what + " is cut: " + Math.round(wide) + " x " + Math.round(high) + " of " + Math.round(r.width) + " x " + Math.round(r.height) + " points show");
+        if (!whole) cut.push(Math.round(wide) + " of " + Math.round(r.width) + " points of the tab in front show");
+        const top = document.elementFromPoint((left.left + left.right) / 2, (left.top + left.bottom) / 2);
+        if (!el.contains(top)) throw new Error(what + " is covered by " + named(top));
       }
     }
     if (document.documentElement.scrollWidth > innerWidth) throw new Error("the page is wider than the window");
@@ -387,10 +434,12 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   });
 
   // ---------------------------------------------------------------- pictures
+  let pictures = 0;
   const picture = async (name: string): Promise<void> => {
     for (const t of all(".toast")) t.remove();
     await sleep(500); // what slides or fades has arrived
     await api.fsWriteText("local", env.pictures + "/" + name + ".b64", await api.drivePicture());
+    pictures++;
   };
   const view = async (name: string) => (one(".ses-toggle button", name).click(), sleep(300));
   const lower = async (name: string, sel: string) => {
@@ -490,4 +539,6 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     if (!/Pick a session/.test(one(".lay-claude .term-empty").textContent ?? "")) throw new Error("the empty window says nothing");
     if (env.pictures) await picture("dark-empty");
   });
+  // window-smoke.sh counts the files that arrived.
+  if (env.pictures) await run("every picture", async () => String(pictures));
 }

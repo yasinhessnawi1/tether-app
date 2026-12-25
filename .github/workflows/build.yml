@@ -19,7 +19,7 @@ on:
         type: boolean
         default: false
       window:
-        description: Only the checks inside the real window, on a Mac
+        description: Only the checks inside the real window, on a Mac. With mac, in the app built there
         type: boolean
         default: false
 permissions:
@@ -411,10 +411,26 @@ jobs:
           name: tether-macos-arm64
           path: Tether.app.tar.gz
           retention-days: 7
+      # As in mac-window, with the app as people get it. Here and not beside it: GitHub often has
+      # no second Mac to give, and nothing needs to be built again.
+      - name: Inside the real window
+        if: ${{ inputs.window || github.event_name == 'push' }}
+        timeout-minutes: 10
+        run: |
+          swift scripts/window-screen.swift
+          sh scripts/window-smoke.sh "$(find src-tauri/target/release/bundle -path '*/Tether.app/Contents/MacOS/tether')" window
+      - uses: actions/upload-artifact@v5
+        if: ${{ !cancelled() && (inputs.window || github.event_name == 'push') }}
+        with:
+          name: tether-window
+          path: window
+          if-no-files-found: ignore
+          retention-days: 7
 
   # The window as a person sees it, with a made-up home and a stand-in Claude: checks and pictures.
+  # By hand, for work on the window: about five minutes once the cache is there.
   mac-window:
-    if: ${{ inputs.window || github.event_name == 'push' }}
+    if: ${{ inputs.window && !inputs.mac }}
     runs-on: macos-15
     timeout-minutes: 45
     defaults:

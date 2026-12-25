@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { claudeScreenVerdict, editorVerdict, gist, parseModes, previewVerdict } from "./smoke-rules";
+import { claudeScreenVerdict, editorVerdict, gist, leftOf, parseModes, previewVerdict } from "./smoke-rules";
 
 describe("parseModes", () => {
   const none = { ui: false, claude: false, hostile: false, viewer: false, remote: false, look: false };
@@ -71,6 +71,17 @@ describe("editorVerdict", () => {
     expect(editorVerdict(null, "  \n", null)).toEqual({ ok: false, why: "the tab is empty" });
     expect(editorVerdict(null, "abc", null)).toEqual({ ok: true, detail: "3 chars" });
   });
+});
+
+describe("leftOf", () => {
+  const box = (left: number, top: number, right: number, bottom: number) => ({ left, top, right, bottom });
+  const button = box(180, 10, 220, 30);
+  it.each([
+    ["nothing cuts it", [box(0, 0, 900, 600)], button],
+    ["its row ends before it, the sidebar behind goes on", [box(0, 0, 170, 40), box(0, 0, 300, 600)], null],
+    ["its row ends in the middle of it", [box(0, 0, 200, 40), box(0, 0, 300, 600)], box(180, 10, 200, 30)],
+    ["it is scrolled up behind a head", [box(0, 20, 300, 600)], box(180, 20, 220, 30)],
+  ])("%s", (_, around, left) => expect(leftOf(button, around)).toEqual(left));
 });
 
 describe("gist", () => {

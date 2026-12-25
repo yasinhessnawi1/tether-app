@@ -78,6 +78,20 @@ export function editorVerdict(message: string | null, text: string, expected: st
   return shown.length > 0 ? { ok: true, detail: shown.length + " chars" } : { ok: false, why: "the tab is empty" };
 }
 
+export interface Box { left: number; top: number; right: number; bottom: number }
+
+/** The part of an element that is left when every box around it has cut it; null when nothing is. */
+export function leftOf(el: Box, around: Box[]): Box | null {
+  const b = { left: el.left, top: el.top, right: el.right, bottom: el.bottom };
+  for (const a of around) {
+    b.left = Math.max(b.left, a.left);
+    b.top = Math.max(b.top, a.top);
+    b.right = Math.min(b.right, a.right);
+    b.bottom = Math.min(b.bottom, a.bottom);
+  }
+  return b.right > b.left && b.bottom > b.top ? b : null;
+}
+
 /** The first non-empty lines of a terminal screen, for the log. */
 export function gist(screen: string, lines = 4): string {
   return screen
