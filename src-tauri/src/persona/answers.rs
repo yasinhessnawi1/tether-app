@@ -235,7 +235,7 @@ mod tests {
         all.change_bounds(&dir, |b| b.projects_open = vec![ids[0].clone()]).unwrap();
         let folder = shop.text();
         all.set_up("tether".into(), move || {
-            let ask = |id: u64, cwd: &str, input: Value| ask::Ask { id, tab: None, session: "s".into(), cwd: cwd.into(), tool: "AskUserQuestion".into(), input, at: NOW };
+            let ask = |id: u64, cwd: &str, input: Value| ask::Ask { id, tab: None, session: "s".into(), cwd: cwd.into(), tool: "AskUserQuestion".into(), input, at: NOW, machine: HERE.into(), label: String::new(), long: false, away: false };
             let input = |q: &str| json!({ "questions": [{ "question": q, "options": [{ "label": "Red", "description": "as the logo" }, { "label": "Blue" }] }] });
             let mut rows = vec![row(HERE, "a", &folder), row(HERE, "b", "/w/garden")];
             rows.iter_mut().for_each(|r| r.updated_at = shelf::now());

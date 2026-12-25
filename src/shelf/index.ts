@@ -56,22 +56,34 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
   };
 
   const answerAsk = async (a: Ask, how: AskAnswer) => {
+    // It may go to another machine: one answer at a time.
+    const card = drawn.get("ask " + a.id)?.el;
+    if (card?.inert) return;
+    if (card) card.inert = true;
     try {
       await api.askAnswer(a.id, how);
     } catch (e) {
       say(e);
     }
+    if (card) card.inert = false;
     await lookAsks();
+  };
+
+  /** Goes to the session that asks, also when it has no tab here yet. */
+  const showAsk = async (a: Ask) => {
+    // Its tab may have come or gone since it was asked.
+    await lookAsks();
+    const tab = asks.find((x) => x.id === a.id)?.tab ?? a.tab;
+    if (tab !== null && openTab(tab)) return;
+    await findSession(a.machine, (r) => r.sessionId === a.session);
   };
 
   /** One that stops its session: the same that stands in its tab, at the top of the screen and on the phone. */
   const stopCard = (a: Ask) => {
     const go = h("button", { class: "shf-who", type: "button", title: "Go to this session" }, folder(a.cwd));
-    const show = () => {
-      if (a.tab === null || !openTab(a.tab)) ctx.toast("Its tab is not open here.", "error");
-    };
+    const show = () => void showAsk(a);
     go.addEventListener("click", show);
-    const top = h("div", { class: "shf-meta" }, h("b", { class: "shf-id is-stop" }, wants(a)), go, h("span", { class: "shf-when" }, relTime(a.at)));
+    const top = h("div", { class: "shf-meta" }, h("b", { class: "shf-id is-stop" }, wants(a)), go, a.machine !== "local" && h("span", { class: "shf-far" }), h("span", { class: "shf-when" }, relTime(a.at)));
     const small = (label: string, run: () => void, main = false) => {
       const b = h("button", { class: "ses-btn ses-small" + (main ? " ses-primary" : ""), type: "button" }, label);
       b.addEventListener("click", run);
@@ -79,7 +91,7 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
     };
     const qs = questionsOf(a);
     if (!qs) {
-      if (!yesOrNo(a)) return h("section", { class: "shf-card is-stop" }, top, h("div", { class: "shf-own" }, small("Open its tab", show)));
+      if (!yesOrNo(a)) return h("section", { class: "shf-card is-stop" }, top, a.long && h("p", null, "It is too long to show here. Read it in its tab."), h("div", { class: "shf-own" }, small("Open its tab", show)));
       return h("section", { class: "shf-card is-stop" }, top, h("pre", { class: "shf-what-now" }, details(a)), h("div", { class: "shf-own" }, small("Allow once", () => void answerAsk(a, { kind: "allow" }), true), small("No", () => void answerAsk(a, { kind: "deny" }))));
     }
     const chosen = new Map<string, string[]>();
@@ -122,16 +134,19 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
     return h("section", { class: "shf-card is-stop" }, top, parts, h("div", { class: "shf-own is-send" }, go2));
   };
 
-  const goTo = async (q: Item) => {
+  type Row = Awaited<ReturnType<typeof api.listSessions>>[number];
+  /** Opens the session that fits the first of these. */
+  const findSession = async (machine: string, ...fits: ((r: Row) => boolean)[]) => {
     try {
-      const rows = await api.listSessions(q.machine);
-      const s = rows.find((r) => q.by.session !== null && r.sessionId === q.by.session) ?? rows.find((r) => q.tab !== null && r.live?.pid === q.by.pid);
+      const rows = await api.listSessions(machine);
+      const s = fits.map((f) => rows.find(f)).find((r) => r);
       if (s) ctx.openSession(s);
       else ctx.toast("This session is not in the list any more.", "error");
     } catch (e) {
       say(e);
     }
   };
+  const goTo = (q: Item) => findSession(q.machine, (r) => q.by.session !== null && r.sessionId === q.by.session, (r) => q.tab !== null && r.live?.pid === q.by.pid);
 
   const meta = (q: Item) => {
     const who = h("button", { class: "shf-who", type: "button", title: "Go to this session" }, q.by.title);
@@ -293,7 +308,12 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
     } else {
       const way = unread(items);
       if (asks.length) out.push(head(asks.length > 1 ? "These sessions stand still" : "This session stands still"));
-      for (const a of asks) out.push(timedAt(kept("ask " + a.id, "", () => stopCard(a)), a.at));
+      for (const a of asks) {
+        const c = timedAt(kept("ask " + a.id, "", () => stopCard(a)), a.at);
+        const far = c.querySelector(".shf-far");
+        if (far) far.textContent = machineName(a.machine) + (a.away ? ", does not answer now" : "");
+        out.push(c);
+      }
       if (asks.length && now.length && !(here && here < now.length)) out.push(head("These can wait"));
       for (const [title, some] of [["This project", now.slice(0, here)], ["Other projects", now.slice(here)]] as const) {
         if (some.length && here && here < now.length) out.push(head(title));
@@ -340,7 +360,7 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
     try {
       asks = await api.askShow();
     } catch {
-      asks = []; // not on this system
+      asks = [];
     }
     draw();
   };

@@ -10,7 +10,6 @@ use super::speak::{Event, Page};
 use super::tab::{Account, Shown};
 use super::talk::Part;
 use super::{Id, Personas, ProjectId};
-use crate::ask::Asks;
 use crate::desk::Desk;
 use crate::pty::{self, PtyManager};
 use crate::types::PtyEvent;
@@ -29,7 +28,7 @@ fn accounts() -> Result<Vec<Account>, String> {
 }
 
 fn look(app: &AppHandle) -> Sources {
-    overview::gather(&app.state::<PtyManager>(), &app.state::<Asks>(), app.try_state::<Desk>().as_deref())
+    overview::gather(&app.state::<PtyManager>(), Some(app.state::<Desk>().inner()))
 }
 
 /// Once, when Tether starts. `exe`: this program. Starts nobody.

@@ -15,7 +15,6 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::ask::Asks;
 use crate::pty::{Held, PtyManager};
 use crate::room::{Room, Said, NEWS, OUTSIDE};
 
@@ -270,14 +269,15 @@ impl Lent {
     }
 }
 
-/// Lets sessions of a machine without a room of its own into the room of another one.
+/// Lets sessions of a machine without a room of its own into the room of another one, and
+/// catches what stops them, for whoever controls this machine.
 pub fn open(ptys: &PtyManager, dir: &Path, place: &str, exe: &str) -> std::io::Result<()> {
     ptys.shelf().open(ptys, dir.join(crate::shelf::FILE));
     let lent = ptys.lent().clone();
     lent.load(dir);
-    let asks = Asks::default();
+    crate::shelf::keep_stopped(ptys);
     let p = ptys.clone();
-    asks.on_room(move |tab, what| {
+    ptys.asks().on_room(move |tab, what| {
         if let Some(answer) = crate::shelf::take(&p, tab, what).or_else(|| crate::drive::take(&p, tab, what)) {
             return answer;
         }
@@ -290,7 +290,11 @@ pub fn open(ptys: &PtyManager, dir: &Path, place: &str, exe: &str) -> std::io::R
         }
         lent.ask(tab, what)
     });
-    asks.listen(&dir.join(place), crate::ask::new_key())?;
+    ptys.asks().listen(&dir.join(place), crate::ask::new_key())?;
+    // Claude runs the helper in a shell, and on Windows that may be one of several.
+    if cfg!(unix) {
+        ptys.ask_through(exe.into(), Some(place));
+    }
     ptys.room_through(crate::room::server(exe, Some(place)));
     Ok(())
 }
@@ -639,6 +643,27 @@ mod tests {
         let next = Lent::default();
         next.load(&dir);
         assert_eq!(lock(&next.0.state).ready.get("pty-99"), Some(&7));
+
+        // What stops a session there is caught too, and stands in the history of that machine.
+        let hook = |q: &str| json!({ "session_id": "s", "cwd": "/w/shop", "tool_name": "AskUserQuestion", "tool_input": { "questions": [{ "question": q, "options": [{ "label": "Yes" }] }] } }).to_string();
+        let (d, first) = (dir.join(PLACE), hook("Release?"));
+        let helper = std::thread::spawn(move || crate::ask::put(&d, None, &first));
+        let asks = t.far.asks();
+        until(|| asks.list().len() == 1);
+        let yes = crate::ask::Answer::Choose { answers: BTreeMap::from([("Release?".to_string(), "Yes".to_string())]) };
+        asks.answer(asks.list()[0].id, &yes).unwrap();
+        assert!(helper.join().unwrap().unwrap().contains(r#""Release?":"Yes""#));
+        until(|| t.far.shelf().all().len() == 1);
+        // This one is answered in its terminal: Claude ends the helper.
+        let at: Value = serde_json::from_slice(&std::fs::read(dir.join(PLACE).join("ask.json")).unwrap()).unwrap();
+        let mut line = std::net::TcpStream::connect(("127.0.0.1", at["port"].as_u64().unwrap() as u16)).unwrap();
+        let hello = json!({ "key": at["key"], "tab": null, "hook": serde_json::from_str::<Value>(&hook("Merge?")).unwrap() });
+        std::io::Write::write_all(&mut line, format!("{hello}\n").as_bytes()).unwrap();
+        until(|| asks.list().len() == 1);
+        drop(line);
+        until(|| t.far.shelf().all().len() == 2);
+        let all: Vec<_> = t.far.shelf().all().iter().map(|q| (q.id.clone(), q.ask.clone(), q.ended())).collect();
+        assert_eq!(all, [("S1".into(), "Release?".into(), "Yes".into()), ("S2".into(), "Merge?".to_string(), "Answered or closed in its tab".to_string())]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use tether_lib::ask::Asks;
 use tether_lib::persona::overview::{self, Target};
 use tether_lib::persona::tab::Account;
 use tether_lib::persona::talk::Part;
@@ -127,12 +126,12 @@ fn nobody_is_awake_by_itself() {
 fn the_overview_is_made_from_what_is_there() {
     let fx = fx();
     write(&fx.root.join("shop/docs/STATE.md"), "# Shop\n## Now\nThe cart works.\n");
-    let (all, ptys, asks) = (persona::Personas::new(), PtyManager::default(), Asks::default());
+    let (all, ptys) = (persona::Personas::new(), PtyManager::default());
     let account = Account { name: "Main".into(), config_dir: fx.root.join(".claude").to_string_lossy().into_owned(), logged_in: true, env: None };
     // Beside the real folder, which another test looks into.
     let dir = fx.root.join("chosen");
     let look = || {
-        let found = overview::gather(&ptys, &asks, None);
+        let found = overview::gather(&ptys, None);
         assert!(found.not_reached.is_empty(), "{:?}", found.not_reached);
         all.shown(&persona::Id::Varde, &dir, found, vec![account.clone()], &fx.root.to_string_lossy(), shelf::now())
     };
@@ -181,7 +180,7 @@ fn one(name: &str, mode: &str, todo: &[Value]) -> One {
 }
 
 fn look() -> overview::Sources {
-    overview::gather(&PtyManager::default(), &Asks::default(), None)
+    overview::gather(&PtyManager::default(), None)
 }
 
 fn tether() -> Personas {

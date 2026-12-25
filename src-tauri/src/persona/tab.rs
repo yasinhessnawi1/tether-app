@@ -230,12 +230,15 @@ impl Personas {
 /// Also what waits belongs to a project, even when its session is longer ago than a month.
 fn learn(known: &mut Known, found: &Sources, home: &str, now: u64) -> bool {
     let mut new = projects::found(known, &found.rows, home, now);
+    let home_of = |machine: &str| {
+        let there = || found.rows.iter().filter(|r| r.machine == machine).find_map(|r| r.config_dir.strip_suffix("/.claude")).unwrap_or_default();
+        if machine == HERE { home } else { there() }
+    };
     for a in &found.asks {
-        new |= projects::also(known, HERE, &a.cwd, home, now);
+        new |= projects::also(known, &a.machine, &a.cwd, home_of(&a.machine), now);
     }
     for q in &found.asked {
-        let there = || found.rows.iter().filter(|r| r.machine == q.machine).find_map(|r| r.config_dir.strip_suffix("/.claude")).unwrap_or_default();
-        new |= projects::also(known, &q.machine, overview::place_of(q), if q.machine == HERE { home } else { there() }, now);
+        new |= projects::also(known, &q.machine, overview::place_of(q), home_of(&q.machine), now);
     }
     new
 }

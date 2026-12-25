@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::ask::{Answer, Ask, Asks};
-use crate::desk::{Desk, Put};
+use crate::ask::{Answer, Ask};
+use crate::desk::{Desk, Put, HERE};
 use crate::shelf;
 
 /// Who sits at the Mac answers there: the phone hears of what is still open after this long.
@@ -153,6 +153,8 @@ struct Card {
     /// The question that is shown, when there are several.
     at: usize,
     picked: Vec<BTreeSet<usize>>,
+    /// An answer is on its way: nothing else is said about it until that is over.
+    going: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -189,6 +191,11 @@ fn questions(ask: &Ask) -> Vec<(String, bool, Vec<(String, String)>)> {
 
 fn folder(cwd: &str) -> &str {
     cwd.rsplit(['/', '\\']).find(|p| !p.is_empty()).unwrap_or(cwd)
+}
+
+/// Behind a folder: the paired machine it is on. Empty for this one.
+fn on(label: &str) -> String {
+    if label.is_empty() { String::new() } else { format!(" on {label}") }
 }
 
 fn wants(tool: &str) -> String {
@@ -244,12 +251,12 @@ fn fits(s: &str) -> bool {
 impl Card {
     fn new(ask: Ask) -> Card {
         let picked = vec![BTreeSet::new(); questions(&ask).len()];
-        Card { ask, message: 0, at: 0, picked }
+        Card { ask, message: 0, at: 0, picked, going: false }
     }
 
     /// The text, and rows of buttons: what is on them and what they mean.
     fn show(&self, whole: bool) -> (String, Vec<Vec<(String, String)>>) {
-        let head = format!("{}\nin {}", wants(&self.ask.tool), folder(&self.ask.cwd));
+        let head = visible(&format!("{}\nin {}{}", wants(&self.ask.tool), folder(&self.ask.cwd), on(&self.ask.label)));
         let there = "\n\nAnswer it on your computer.";
         if !whole {
             return ("Claude waits for an answer on your computer.".into(), Vec::new());
@@ -275,7 +282,7 @@ impl Card {
             return (text, rows);
         }
         let text = format!("{head}\n\n{}", details(&self.ask));
-        if !fits(&text) {
+        if self.ask.long || !fits(&text) {
             // Nobody should say yes to what they cannot read. No is always safe.
             return (format!("{head}\n\nIt is too long to show here. Read it on your computer."), vec![vec![("No".into(), "n".into())]]);
         }
@@ -342,7 +349,7 @@ fn aside(p: &Put, whole: bool) -> (String, Vec<Vec<(String, String)>>) {
         return ("A session has put a question aside for you. Answer it on your computer.".into(), Vec::new());
     }
     let q = &p.asked;
-    let place = if p.label.is_empty() { String::new() } else { format!(" on {}", p.label) };
+    let place = on(&p.label);
     let mut text = format!("{} · {} in {}{place}\nIt can wait.\n\n{}", q.id, q.by.title, folder(&q.project), q.ask);
     for (i, o) in q.options.iter().enumerate() {
         let best = if q.recommended == Some(i) { " (recommended)" } else { "" };
@@ -384,7 +391,6 @@ type OnChange = Box<dyn Fn() + Send + Sync>;
 
 struct Inner {
     file: PathBuf,
-    asks: Asks,
     desk: Desk,
     wire: Box<dyn Wire>,
     /// Part of every button. A button of an earlier run would otherwise answer whatever has
@@ -435,12 +441,12 @@ fn secret(bytes: usize) -> String {
 const SENT: &str = "sent.json";
 
 impl Bot {
-    pub fn new(dir: &Path, asks: Asks, desk: Desk, wire: Box<dyn Wire>) -> Bot {
+    pub fn new(dir: &Path, desk: Desk, wire: Box<dyn Wire>) -> Bot {
         let file = dir.join("telegram.json");
         let settings = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Settings>(&b).ok());
         let aside = std::fs::read(file.with_extension(SENT)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let state = State { settings, aside, code: secret(16), ..State::default() };
-        Bot(Arc::new(Inner { file, asks, desk, wire, run: secret(4), state: Mutex::new(state), news: Condvar::new(), change: Mutex::new(()), changed: Mutex::new(None) }))
+        Bot(Arc::new(Inner { file, desk, wire, run: secret(4), state: Mutex::new(state), news: Condvar::new(), change: Mutex::new(()), changed: Mutex::new(None) }))
     }
 
     pub fn on_change(&self, f: impl Fn() + Send + Sync + 'static) {
@@ -659,16 +665,28 @@ impl Bot {
         // One that stops a session, where one answer is all it wants.
         let one = lock(&self.0.state).cards.values().find(|c| c.message == message && !c.show(true).1.is_empty()).map(|c| (c.ask.id, questions(&c.ask)));
         let Some((id, [(question, ..)])) = one.as_ref().map(|(id, all)| (*id, all.as_slice())) else { return Err(NOT.into()) };
-        let card = lock(&self.0.state).cards.remove(&id);
-        let answer = Answer::Choose { answers: BTreeMap::from([(question.clone(), text.trim().to_string())]) };
-        if let Err(why) = self.0.asks.answer(id, &answer) {
-            if let Some(card) = card.filter(|_| self.0.asks.list().iter().any(|a| a.id == id)) {
-                lock(&self.0.state).cards.insert(id, card);
-            }
-            return Err(why);
+        match lock(&self.0.state).cards.get_mut(&id) {
+            Some(card) if !card.going => card.going = true,
+            _ => return Err(NOT.into()),
         }
+        self.go(id, &Answer::Choose { answers: BTreeMap::from([(question.clone(), text.trim().to_string())]) })?;
         self.close(turn, set, message, &format!("{question}\n\nYou said: {}", text.trim()));
         Ok(())
+    }
+
+    /// Gives an answer of the person, whose card says already that it is `going`. After an error
+    /// the card stands as before; when the question is gone, the sender closes it.
+    fn go(&self, id: u64, answer: &Answer) -> Result<(), String> {
+        let done = self.0.desk.answer_ask(id, answer);
+        let mut s = lock(&self.0.state);
+        if done.is_ok() {
+            s.cards.remove(&id);
+        } else if let Some(card) = s.cards.get_mut(&id) {
+            card.going = false;
+            s.dirty = true;
+            self.0.news.notify_all();
+        }
+        done
     }
 
     /// Answers what was put aside, and the message says so.
@@ -713,8 +731,15 @@ impl Bot {
                 return OLD.into();
             }
             let Some(card) = s.cards.get_mut(&id) else { return OLD.into() };
+            if card.going {
+                return "Your answer is on its way.".into();
+            }
             let before = card.clone();
             let tapped = card.tap(what, set.whole);
+            if let Tapped::Done(_) = tapped {
+                // Until it has arrived the phone shows what it showed.
+                *card = Card { going: true, ..before.clone() };
+            }
             (tapped, before, self.body(card, set))
         };
         let answer = match tapped {
@@ -741,11 +766,13 @@ impl Bot {
             Chosen::Choose(answers) => (Answer::Choose { answers: answers.clone() }, format!("You said: {}", answers.into_values().collect::<Vec<_>>().join("; "))),
             Chosen::Deny => (Answer::Deny, "You said no.".to_string()),
         };
-        // Taken out first: the question goes from the list with the answer, and the sender
-        // would say that it was answered elsewhere.
-        lock(&self.0.state).cards.remove(&id);
-        let words = self.0.asks.answer(id, &answer).err().unwrap_or(words);
-        self.close(turn, set, message, &words);
+        let words = match self.go(id, &answer) {
+            Ok(()) => {
+                self.close(turn, set, message, &words);
+                words
+            }
+            Err(why) => why,
+        };
         words.chars().take(190).collect()
     }
 
@@ -798,7 +825,7 @@ impl Bot {
         if paired().is_none() {
             return;
         }
-        let open = self.0.asks.list();
+        let open = self.0.desk.asks();
         let (due, gone) = {
             let mut s = lock(&self.0.state);
             if s.turn != turn {
@@ -806,14 +833,18 @@ impl Bot {
             }
             let now = Instant::now();
             let there = |id: &u64| open.iter().any(|a| a.id == *id);
-            s.since.retain(|id, _| there(id));
+            // What cannot be answered now is not sent either, and its message stays as it is.
+            let near = || open.iter().filter(|a| !a.away);
+            s.since.retain(|id, _| near().any(|a| a.id == *id));
             s.waits.retain(|id, _| there(id));
-            for a in &open {
+            for a in near() {
                 s.since.entry(a.id).or_insert(now);
             }
-            let due: Vec<Ask> = open.iter().filter(|a| !s.cards.contains_key(&a.id) && now.duration_since(s.since[&a.id]) >= patience && s.waits.get(&a.id).is_none_or(|w| *w <= now)).cloned().collect();
-            let old: Vec<u64> = s.cards.keys().filter(|id| !there(id)).copied().collect();
-            let mut gone: Vec<(i64, String)> = old.iter().filter_map(|id| s.cards.remove(id)).map(|c| (c.message, "Answered on your computer.".into())).collect();
+            let due: Vec<Ask> = near().filter(|a| !s.cards.contains_key(&a.id) && now.duration_since(s.since[&a.id]) >= patience && s.waits.get(&a.id).is_none_or(|w| *w <= now)).cloned().collect();
+            let old: Vec<u64> = s.cards.iter().filter(|(id, c)| !there(id) && !c.going).map(|(id, _)| *id).collect();
+            // Of another machine it is not known here how it ended: it may be gone with its session.
+            let words = |c: &Card| if c.ask.machine == HERE { "Answered on your computer." } else { "It is answered, or over." };
+            let mut gone: Vec<(i64, String)> = old.iter().filter_map(|id| s.cards.remove(id)).map(|c| (c.message, words(&c).into())).collect();
             let (ready, rest) = std::mem::take(&mut s.closing).into_iter().partition(|c| c.2 <= now);
             s.closing = rest;
             gone.extend(ready.into_iter().map(|c| (c.0, c.1)));
@@ -944,11 +975,12 @@ pub mod commands {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pty::PtyManager;
 
     const TOKEN: &str = "123456789:AAEabcdefghijklmnopqrstuvwxyz012345";
 
     fn ask(tool: &str, input: Value) -> Ask {
-        Ask { id: 7, tab: None, session: "s".into(), cwd: "/w/shop".into(), tool: tool.into(), input, at: 0 }
+        Ask { id: 7, tab: None, session: "s".into(), cwd: "/w/shop".into(), tool: tool.into(), input, at: 0, machine: HERE.into(), label: String::new(), long: false, away: false }
     }
 
     fn q(question: &str, multi: bool, labels: &[&str]) -> Value {
@@ -1057,10 +1089,11 @@ mod tests {
     fn one_person_is_paired_and_nobody_else_is_heard() {
         let dir = std::env::temp_dir().join(format!("tether-telegram-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (asks, fake) = (Asks::default(), Fake::default());
+        let (ptys, fake) = (PtyManager::default(), Fake::default());
+        let asks = ptys.asks().clone();
         asks.listen(&dir, "k".into()).unwrap();
-        let desk = Desk::new(shelf::Shelf::default());
-        let bot = Bot::new(&dir, asks.clone(), desk.clone(), Box::new(fake.clone()));
+        let desk = Desk::new(ptys);
+        let bot = Bot::new(&dir, desk.clone(), Box::new(fake.clone()));
         assert_eq!(bot.about(), About::default());
         assert!(bot.set_up("nonsense", true).is_err());
         let about = bot.set_up(TOKEN, true).unwrap();
@@ -1075,7 +1108,7 @@ mod tests {
         assert_eq!((bot.about().person.as_deref(), bot.about().link), (Some("Kim"), None));
         bot.update(turn, &message(6, 6, &format!("/start {code}")));
         assert_eq!(lock(&bot.0.state).settings.as_ref().unwrap().person, Some(5), "the second one is too late");
-        let kept = Bot::new(&dir, asks.clone(), desk.clone(), Box::new(fake.clone()));
+        let kept = Bot::new(&dir, desk.clone(), Box::new(fake.clone()));
         assert_eq!(kept.about(), bot.about(), "it is still there after a restart");
         #[cfg(unix)]
         assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(dir.join("telegram.json")).unwrap().permissions()) & 0o777, 0o600);
@@ -1177,16 +1210,98 @@ mod tests {
     }
 
     #[test]
+    fn one_on_a_paired_machine_is_answered_there() {
+        let dir = std::env::temp_dir().join(format!("tether-telegram-far-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = Fake::default();
+        // The other machine: what is open there, what it was told, and why it cannot be reached.
+        type There = (Vec<Value>, Vec<Value>, Option<&'static str>);
+        let there = Arc::new(Mutex::new(There::default()));
+        let t = Arc::clone(&there);
+        let desk = Desk::with(PtyManager::default(), move |_, _, what, _| {
+            let mut t = lock(&t);
+            if let Some(why) = t.2 {
+                return Err(why.into());
+            }
+            if what["do"] == "answer" {
+                t.0.retain(|a| a["id"] != what["id"]);
+                t.1.push(what["answer"].clone());
+                return Ok(Value::Null);
+            }
+            Ok(json!({ "open": t.0.iter().map(|a| json!([a["id"], a["at"]])).collect::<Vec<_>>(), "new": t.0 }))
+        });
+        let set = Settings { token: TOKEN.into(), bot: "my_bot".into(), person: Some(5), name: "Kim".into(), whole: true };
+        std::fs::write(dir.join("telegram.json"), serde_json::to_vec(&set).unwrap()).unwrap();
+        let bot = Bot::new(&dir, desk.clone(), Box::new(fake.clone()));
+        let stops = |id: u64, tool: &str, input: Value, long: bool| lock(&there).0.push(json!({ "id": id, "tab": "pty-1", "session": "s", "cwd": "/w/shop", "tool": tool, "input": input, "at": 9, "machine": HERE, "label": "", "long": long }));
+        let look = || {
+            assert!(desk.listen("peer:box", "box"));
+            bot.round(0, Duration::ZERO);
+        };
+        let tap = |body: &Value, i: usize| {
+            let data = body["reply_markup"]["inline_keyboard"][0][i]["callback_data"].as_str().unwrap();
+            bot.update(0, &json!({ "update_id": 2, "callback_query": { "id": "c", "from": { "id": 5 }, "message": { "message_id": 77 }, "data": data } }));
+            fake.last("answerCallbackQuery")["text"].as_str().unwrap().to_string()
+        };
+
+        stops(1, "Bash", json!({ "command": "make" }), false);
+        look();
+        let sent = fake.last("sendMessage");
+        assert_eq!(sent["text"], "Claude wants to run a command\nin shop on box\n\nmake");
+        // It cannot be reached: the message stays as it is, and its buttons still work.
+        lock(&there).2 = Some("box is not reachable.");
+        assert_eq!(tap(&sent, 0), "box is not reachable.");
+        bot.round(0, Duration::ZERO);
+        assert_eq!((fake.count("editMessageText"), fake.count("sendMessage")), (0, 1));
+        lock(&there).2 = None;
+        assert_eq!(tap(&sent, 0), "Allowed once.");
+        assert_eq!(lock(&there).1, [json!({ "kind": "allow" })]);
+        assert_eq!(fake.last("editMessageText")["text"], "Allowed once.");
+
+        // While an answer is on its way nothing is sent twice and nothing is closed.
+        stops(2, "Bash", json!({ "command": "test" }), false);
+        look();
+        let id = desk.asks()[0].id;
+        lock(&bot.0.state).cards.get_mut(&id).unwrap().going = true;
+        let n = fake.count("sendMessage");
+        assert_eq!(tap(&fake.last("sendMessage"), 1), "Your answer is on its way.");
+        lock(&there).0.clear();
+        look();
+        assert_eq!((fake.count("sendMessage"), fake.count("editMessageText")), (n, 1));
+        lock(&bot.0.state).cards.get_mut(&id).unwrap().going = false;
+        look();
+        assert_eq!(fake.last("editMessageText")["text"], "It is answered, or over.");
+
+        // Not sent in full: only a no. And not sent at all while nobody could answer it.
+        stops(3, "Write", Value::Null, true);
+        assert!(desk.listen("peer:box", "box"));
+        lock(&there).2 = Some("box is not reachable.");
+        assert!(!desk.listen("peer:box", "box"));
+        let n = fake.count("sendMessage");
+        bot.round(0, Duration::ZERO);
+        assert_eq!((fake.count("sendMessage"), lock(&bot.0.state).since.len()), (n, 0));
+        lock(&there).2 = None;
+        look();
+        let sent = fake.last("sendMessage");
+        assert!(sent["text"].as_str().unwrap().ends_with("It is too long to show here. Read it on your computer."));
+        assert_eq!(sent["reply_markup"]["inline_keyboard"][0].as_array().unwrap().len(), 1);
+        assert_eq!(tap(&sent, 0), "You said no.");
+        assert_eq!(lock(&there).1.last(), Some(&json!({ "kind": "deny" })));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn what_was_put_aside_is_sent_once_and_answered_from_anywhere() {
         let dir = std::env::temp_dir().join(format!("tether-telegram-aside-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (asks, fake, shelf) = (Asks::default(), Fake::default(), shelf::Shelf::default());
+        let (ptys, fake) = (PtyManager::default(), Fake::default());
+        let (asks, shelf) = (ptys.asks().clone(), ptys.shelf().clone());
         asks.listen(&dir, "k".into()).unwrap();
-        let desk = Desk::new(shelf.clone());
+        let desk = Desk::new(ptys);
         // Without its threads: they would send beside the test.
         let set = Settings { token: TOKEN.into(), bot: "my_bot".into(), person: Some(5), name: "Kim".into(), whole: true };
         std::fs::write(dir.join("telegram.json"), serde_json::to_vec(&set).unwrap()).unwrap();
-        let start = || Bot::new(&dir, asks.clone(), desk.clone(), Box::new(fake.clone()));
+        let start = || Bot::new(&dir, desk.clone(), Box::new(fake.clone()));
         let bot = start();
         let sent = || fake.count("sendMessage");
         let at = shelf::now();

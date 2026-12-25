@@ -152,7 +152,8 @@ export function mountDevicesPane(ctx: AppCtx, data: DevicesData): DevicesPane {
       ? "not reachable"
       : [a ? osName(a.os) : "", a ? "Tether " + a.version : "", a?.direct === true ? "direct" : a?.direct === false ? "through a relay" : ""].filter(Boolean).join(" · ");
     c.info.title = a?.direct === false ? "Encrypted end to end, but slower than a direct connection" : "";
-    const sig = error || JSON.stringify(running.map((r) => [r.info.id, r.title, r.sub]));
+    const windows = a?.os === "windows";
+    const sig = error || JSON.stringify([windows, running.map((r) => [r.info.id, r.title, r.sub])]);
     if (sig === c.sig) return; // a row is not replaced under the pointer
     c.sig = sig;
     c.list.replaceChildren(
@@ -161,6 +162,7 @@ export function mountDevicesPane(ctx: AppCtx, data: DevicesData): DevicesPane {
         : running.length
           ? running.map((r) => row(c, r))
           : [h("div", { class: "dev-note" }, "No terminals running.")]),
+      ...(windows && !error ? [h("div", { class: "dev-note" }, "What stops a session there is asked only in its own tab, not among your questions here.")] : []),
     );
   }
 

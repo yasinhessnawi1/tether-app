@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 
 use super::projects::{self, Known, RECENT};
 use super::{said, ProjectId};
-use crate::ask::{Ask, Asks};
+use crate::ask::Ask;
 use crate::desk::{Desk, Put, HERE};
 use crate::limits::{self, Limits};
 use crate::pty::{Doing, PtyManager};
@@ -78,7 +78,8 @@ pub struct Note {
 }
 
 /// Looks at everything on this computer, and at the sessions of the machines in the session list.
-pub fn gather(ptys: &PtyManager, asks: &Asks, desk: Option<&Desk>) -> Sources {
+/// `desk` knows the questions of paired machines too.
+pub fn gather(ptys: &PtyManager, desk: Option<&Desk>) -> Sources {
     let machines: HashMap<String, String> = machines::list_machines_impl().unwrap_or_default().into_iter().map(|m| (m.id, m.label)).collect();
     let others: Vec<String> = machines.keys().filter(|id| *id != HERE).cloned().collect();
     let (here, (there, silent)) = std::thread::scope(|s| {
@@ -98,7 +99,8 @@ pub fn gather(ptys: &PtyManager, asks: &Asks, desk: Option<&Desk>) -> Sources {
         Some(d) => d.waiting(),
         None => ptys.shelf().all().into_iter().filter(|q| q.waits()).map(|asked| Put { machine: HERE.into(), label: String::new(), asked }).collect(),
     };
-    Sources { rows, doing, broke, asked, asks: asks.list(), limits: limits::all(), notes: HashMap::new(), machines, not_reached }
+    let asks = desk.map_or_else(|| ptys.asks().list(), Desk::asks);
+    Sources { rows, doing, broke, asked, asks, limits: limits::all(), notes: HashMap::new(), machines, not_reached }
 }
 
 const THIS: &str = "this computer";
@@ -320,6 +322,11 @@ pub fn place_of(q: &Put) -> &str {
     if q.machine == HERE || q.asked.by.cwd.is_empty() { &q.asked.project } else { &q.asked.by.cwd }
 }
 
+/// A tab here that shows a terminal of another machine comes and goes, and its name would change with it.
+fn stopping(a: &Ask) -> Target {
+    Target::Stopping { ask: a.id, tab: a.tab.clone().filter(|_| a.machine == HERE) }
+}
+
 /// What stops a session, in one line.
 fn words_of(a: &Ask) -> String {
     let asked = crate::ask::questions(a);
@@ -346,10 +353,10 @@ pub fn overview(s: &Sources, known: &Known, open: &[ProjectId], refs: &mut Refs,
         }
     }
     for a in &s.asks {
-        let Some((project, (_, waits))) = projects::of(known, HERE, &a.cwd).and_then(|id| Some((id, of.get_mut(id)?))) else { continue };
+        let Some((project, (_, waits))) = projects::of(known, &a.machine, &a.cwd).and_then(|id| Some((id, of.get_mut(id)?))) else { continue };
         let asked = crate::ask::questions(a);
         let (kind, ask) = (if asked.is_empty() { "permission" } else { "stopping" }, words_of(a));
-        let id = refs.called(Target::Stopping { ask: a.id, tab: a.tab.clone() }, project, &ask);
+        let id = refs.called(stopping(a), project, &ask);
         waits.push(Waiting { id, kind, called: None, ask: said::quote(&ask, QUESTION), since: a.at });
     }
     for q in &s.asked {
@@ -506,8 +513,8 @@ pub fn news(s: &Sources, known: &Known, open: &[ProjectId], refs: &mut Refs, sin
         add(refs.session(r, id), r.updated_at, format!("session {} in {} {what}", json!(said::quote(&r.title, 40)), name(id)));
     }
     for a in s.asks.iter().filter(|a| a.at > since) {
-        let Some(id) = projects::of(known, HERE, &a.cwd).filter(|id| open.contains(id)) else { continue };
-        let r = refs.called(Target::Stopping { ask: a.id, tab: a.tab.clone() }, id, &words_of(a));
+        let Some(id) = projects::of(known, &a.machine, &a.cwd).filter(|id| open.contains(id)) else { continue };
+        let r = refs.called(stopping(a), id, &words_of(a));
         add(r, a.at, format!("a session in {} stands still until the owner answers", name(id)));
     }
     for q in s.asked.iter().filter(|q| q.asked.at > since) {
@@ -569,7 +576,7 @@ mod tests {
     }
 
     fn ask(id: u64, cwd: &str, tool: &str, input: Value) -> Ask {
-        Ask { id, tab: Some(format!("pty-{id}")), session: "a".into(), cwd: cwd.into(), tool: tool.into(), input, at: AT - 60_000 }
+        Ask { id, tab: Some(format!("pty-{id}")), session: "a".into(), cwd: cwd.into(), tool: tool.into(), input, at: AT - 60_000, machine: HERE.into(), label: String::new(), long: false, away: false }
     }
 
     fn put(ask: &str, project: &str) -> Put {
@@ -678,6 +685,22 @@ mod tests {
         let at = |n: usize| refs.find(v["projects"][0]["waits"][n]["id"].as_str().unwrap()).unwrap().clone();
         assert_eq!(at(1), Target::Stopping { ask: 2, tab: Some("pty-2".into()) });
         assert_eq!(at(2), Target::Question { machine: HERE.into(), uid: 1, at: AT - HOUR });
+    }
+
+    #[test]
+    fn what_stops_a_session_elsewhere_belongs_to_the_project_there() {
+        let (mut known, open) = world(&["Shop", "Garden"]);
+        known.get_mut(&open[1]).unwrap().folders.insert("peer:box".into(), vec!["/w/Shop".into()]);
+        let far = Ask { machine: "peer:box".into(), label: "box".into(), ..ask(3, "/w/Shop", "Bash", json!({})) };
+        let mut s = Sources { asks: vec![far.clone()], ..Sources::default() };
+        let mut refs = Refs::default();
+        let v = overview(&s, &known, &open, &mut refs, None, AT);
+        let of = |name: &str| v["projects"].as_array().unwrap().iter().find(|p| p["name"] == name).unwrap()["waits"].as_array().unwrap().clone();
+        assert_eq!((of("Shop").len(), of("Garden").len()), (0, 1), "the same folder there is another project");
+        // A tab here that shows it comes and goes. Its name stays.
+        s.asks[0].tab = None;
+        assert_eq!(news(&s, &known, &open, &mut refs, AT - HOUR, AT)[0].key.0, of("Garden")[0]["id"].as_str().unwrap());
+        assert!(news(&s, &known, &open[..1], &mut refs, AT - HOUR, AT).is_empty());
     }
 
     #[test]

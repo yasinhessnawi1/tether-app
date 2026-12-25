@@ -1,4 +1,4 @@
-//! What Claude asks the person, for the mark at the top of the screen.
+//! What Claude asks the person, for everywhere they can answer it outside the terminal.
 //!
 //! Claude runs `tether --ask` as a hook when it asks for permission or has a question, and shows
 //! the same thing in its terminal. The helper hands the question to the Tether that is running
@@ -8,18 +8,22 @@
 //! Nothing here decides anything. Without a click, without Tether, or when anything goes wrong,
 //! the helper says nothing, and Claude waits in its terminal as it always did.
 //!
-//! The way in only takes questions. An answer comes from the window alone, so that no program,
-//! and no session, can answer itself through it.
+//! The way in only takes questions. An answer comes from the person's own click, here or on a
+//! paired machine that may control this one (`Step`), so that no program, and no session, can
+//! answer itself through it. A machine tells the others of its own questions alone.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+use crate::desk::HERE;
+use crate::pty::PtyManager;
 
 /// The terminal a program runs in, for the programs in it.
 pub const TAB: &str = "TETHER_TAB";
@@ -28,9 +32,19 @@ const MAX_ASK: u64 = 16 * 1024 * 1024;
 const HELLO_WITHIN: Duration = Duration::from_secs(5);
 const ROOM_WITHIN: Duration = Duration::from_secs(15);
 /// So many open questions are a mistake somewhere.
-const MOST: usize = 64;
+pub(crate) const MOST: usize = 64;
 /// As long as a hook may take, in seconds: until the person is back.
 const PATIENCE: u32 = 7 * 24 * 3600;
+/// A line that was open for this long had a question on it. A shorter one was refused.
+const HELD: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 5000 });
+/// So long a Tether may take to start again, as after an update.
+const RESTART: Duration = Duration::from_secs(30);
+/// A paired machine that asks for the questions hears of a new one within this call.
+pub const VISIT: Duration = Duration::from_secs(20);
+/// What is larger goes to a paired machine without its text. No more than this goes at once.
+const MOST_SENT: usize = 512 * 1024;
+/// The words around it: folder, tool and the like.
+const MOST_NAMES: usize = 64 * 1024;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -61,9 +75,17 @@ fn address_file(dir: &Path) -> PathBuf {
     dir.join("ask.json")
 }
 
+/// Where the helpers of a session find their Tether: `place` is for one without a room of its own.
+pub fn door(place: Option<&str>) -> PathBuf {
+    match place {
+        Some(p @ (crate::lent::PLACE | crate::lent::ALONE)) => crate::machines::config_dir().join(p),
+        _ => crate::machines::config_dir(),
+    }
+}
+
 /// The part of `claude --settings` that has Claude call the helper.
-pub fn hooks(exe: &str) -> Value {
-    let command = format!("{} --ask", crate::ssh::sh_quote(exe));
+pub fn hooks(exe: &str, place: Option<&str>) -> Value {
+    let command = format!("{} --ask{}", crate::ssh::sh_quote(exe), place.map(|p| format!(" {p}")).unwrap_or_default());
     json!({ "PermissionRequest": [{ "hooks": [{ "type": "command", "command": command, "timeout": PATIENCE }] }] })
 }
 
@@ -72,11 +94,11 @@ pub fn hooks(exe: &str) -> Value {
 // ---------------------------------------------------------------------------
 
 /// `tether --ask`. Always ends well: a failure must not reach Claude.
-pub fn run() -> i32 {
+pub fn run(place: Option<&str>) -> i32 {
     let mut hook = String::new();
     if std::io::stdin().take(MAX_ASK).read_to_string(&mut hook).is_ok() {
         leave_with_claude();
-        if let Some(answer) = put(&crate::machines::config_dir(), std::env::var(TAB).ok(), &hook) {
+        if let Some(answer) = put(&door(place), std::env::var(TAB).ok(), &hook) {
             let _ = std::io::stdout().write_all(answer.as_bytes());
         }
     }
@@ -97,17 +119,35 @@ fn leave_with_claude() {
     });
 }
 
-/// Hands a question to the Tether that runs and waits for the answer. None: nobody answers here.
+/// Hands a question to the Tether that runs and waits for the answer. When that one ends, the
+/// question still stands in the terminal, so the next one gets it. None: nobody answers here.
 pub(crate) fn put(dir: &Path, tab: Option<String>, hook: &str) -> Option<String> {
-    hand_over(dir, tab, serde_json::from_str(hook).ok()?, None)
+    let hook: Value = serde_json::from_str(hook).ok()?;
+    let mut broke: Option<Instant> = None;
+    loop {
+        if let Some(line) = hand_over(dir, tab.clone(), hook.clone(), None) {
+            let since = Instant::now();
+            if let Some(answer) = hear(line) {
+                return Some(answer);
+            }
+            if since.elapsed() >= HELD {
+                broke = Some(Instant::now());
+            }
+        }
+        if broke.is_none_or(|b| b.elapsed() > RESTART) {
+            return None;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
 }
 
 /// What a session asks of the room, and what it hears.
 pub(crate) fn room(dir: &Path, tab: Option<String>, what: Value) -> Option<String> {
-    hand_over(dir, tab, Value::Null, Some(what))
+    hear(hand_over(dir, tab, Value::Null, Some(what))?)
 }
 
-fn hand_over(dir: &Path, tab: Option<String>, hook: Value, room: Option<Value>) -> Option<String> {
+/// None: no Tether is there.
+fn hand_over(dir: &Path, tab: Option<String>, hook: Value, room: Option<Value>) -> Option<TcpStream> {
     let at: Address = serde_json::from_str(&std::fs::read_to_string(address_file(dir)).ok()?).ok()?;
     let to = SocketAddr::from((Ipv4Addr::LOCALHOST, at.port));
     let mut line = TcpStream::connect_timeout(&to, HELLO_WITHIN).ok()?;
@@ -115,6 +155,10 @@ fn hand_over(dir: &Path, tab: Option<String>, hook: Value, room: Option<Value>) 
     line.write_all(format!("{}\n", serde_json::to_string(&hello).ok()?).as_bytes()).ok()?;
     // A question waits for the person; the room answers at once or not at all.
     let _ = line.set_read_timeout(hello.room.as_ref().map(|w| if w["op"] == "app" { crate::drive::ANSWER_WITHIN } else { ROOM_WITHIN }));
+    Some(line)
+}
+
+fn hear(mut line: TcpStream) -> Option<String> {
     let mut answer = String::new();
     line.read_to_string(&mut answer).ok()?;
     // Cut off half way it is no answer.
@@ -126,10 +170,11 @@ fn hand_over(dir: &Path, tab: Option<String>, hook: Value, room: Option<Value>) 
 // ---------------------------------------------------------------------------
 
 /// A question as the window shows it.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Ask {
     pub id: u64,
+    /// The terminal its session runs in.
     pub tab: Option<String>,
     pub session: String,
     pub cwd: String,
@@ -137,12 +182,25 @@ pub struct Ask {
     pub input: Value,
     /// Milliseconds since 1970.
     pub at: u64,
+    /// `HERE`, or the paired machine it stands on. `Desk` says which: what a machine calls
+    /// itself does not count.
+    #[serde(default)]
+    pub machine: String,
+    /// The name of that machine; empty for this one.
+    #[serde(default)]
+    pub label: String,
+    /// `input` was too large to send and is missing.
+    #[serde(default)]
+    pub long: bool,
+    /// Its machine does not answer now, so nobody can say here whether it still stands.
+    #[serde(default)]
+    pub away: bool,
 }
 
 /// The questions of an ask with their choices, and what was answered to each.
 type Over = (Ask, Option<Vec<String>>);
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum Answer {
     Allow,
@@ -162,7 +220,10 @@ type OnRoom = Arc<dyn Fn(Option<&str>, &Value) -> (String, bool) + Send + Sync>;
 
 #[derive(Default)]
 struct Inner {
+    /// The last number that was given out, and what is open.
     open: Mutex<(u64, Vec<Open>)>,
+    /// Something came or went.
+    news: Condvar,
     changed: Mutex<Option<OnChange>>,
     room: Mutex<Option<OnRoom>>,
     over: Mutex<Option<OnOver>>,
@@ -176,13 +237,13 @@ pub struct Asks(Arc<Inner>);
 /// needs its choice, and a plan is read in the terminal.
 const QUESTION: &str = "AskUserQuestion";
 const PLAN: &str = "ExitPlanMode";
+const GONE: &str = "This question is already answered.";
 
 impl Asks {
     pub fn on_change(&self, f: impl Fn() + Send + Sync + 'static) {
         *lock(&self.0.changed) = Some(Box::new(f));
     }
 
-    /// `f` serves the room: the terminal that asks, and what.
     /// A question, not a permission, is over: with the answers that were given through here, or
     /// None when it ended in its terminal.
     pub fn on_over(&self, f: impl Fn(Over) + Send + Sync + 'static) {
@@ -197,11 +258,13 @@ impl Asks {
         }
     }
 
+    /// `f` serves the room: the terminal that asks, and what.
     pub fn on_room(&self, f: impl Fn(Option<&str>, &Value) -> (String, bool) + Send + Sync + 'static) {
         *lock(&self.0.room) = Some(Arc::new(f));
     }
 
     fn changed(&self) {
+        self.0.news.notify_all();
         if let Some(f) = &*lock(&self.0.changed) {
             f();
         }
@@ -209,6 +272,13 @@ impl Asks {
 
     pub fn list(&self) -> Vec<Ask> {
         lock(&self.0.open).1.iter().map(|o| o.ask.clone()).collect()
+    }
+
+    /// A number for a question that stands on another machine: no two in one list are the same.
+    pub(crate) fn number(&self) -> u64 {
+        let mut open = lock(&self.0.open);
+        open.0 += 1;
+        open.0
     }
 
     /// Lets helpers in from now on. `key` is written beside the port, readable for this user only.
@@ -263,6 +333,10 @@ impl Asks {
                 tool: said("tool_name"),
                 input: hello.hook["tool_input"].clone(),
                 at: crate::shelf::now(),
+                machine: HERE.into(),
+                label: String::new(),
+                long: false,
+                away: false,
             };
             open.1.push(Open { ask, line });
             id
@@ -285,7 +359,6 @@ impl Asks {
 
     /// The person's own answer. An error leaves the question open.
     pub fn answer(&self, id: u64, answer: &Answer) -> Result<(), String> {
-        const GONE: &str = "This question is already answered.";
         let ask = self.list().into_iter().find(|a| a.id == id).ok_or(GONE)?;
         let decision = decision(&ask, answer)?;
         let mut open = self.remove(id).ok_or(GONE)?;
@@ -303,6 +376,82 @@ impl Asks {
     }
 }
 
+// ---------------------------------------------------------------- for paired machines
+
+/// What a paired machine may do that controls this one. It could as well open the terminal and
+/// answer there.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Step {
+    /// What is open. Waits while that is exactly `known`: the number and the time of each.
+    Show { known: Vec<(u64, u64)>, wait_ms: u64 },
+    /// The person's own answer, given there. Numbers begin anew with a new Tether; the time
+    /// tells such two apart.
+    Answer { id: u64, at: u64, answer: Answer },
+}
+
+/// What it hears.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Standing {
+    /// The number and the time of all that is open, oldest first.
+    pub open: Vec<(u64, u64)>,
+    /// Those it did not know, in full. When they are too much for one answer, the rest comes
+    /// with the next one.
+    pub new: Vec<Ask>,
+}
+
+impl Asks {
+    fn show(&self, known: &[(u64, u64)], wait: Duration) -> Standing {
+        let key = |o: &Open| (o.ask.id, o.ask.at);
+        let open = lock(&self.0.open);
+        let (open, _) = self.0.news.wait_timeout_while(open, wait.min(VISIT), |o| o.1.iter().map(key).eq(known.iter().copied())).unwrap_or_else(|p| p.into_inner());
+        let all = open.1.iter().map(key).collect();
+        let unknown: Vec<Ask> = open.1.iter().filter(|o| !known.contains(&key(o))).map(|o| o.ask.clone()).collect();
+        drop(open);
+        let (mut new, mut left) = (Vec::new(), MOST_SENT);
+        for ask in unknown.into_iter().map(short) {
+            let size = size(&ask);
+            if size > left && !new.is_empty() {
+                break;
+            }
+            left = left.saturating_sub(size);
+            new.push(ask);
+        }
+        Standing { open: all, new }
+    }
+
+    fn answer_from_afar(&self, id: u64, at: u64, answer: &Answer) -> Result<(), String> {
+        let ask = self.list().into_iter().find(|a| (a.id, a.at) == (id, at)).ok_or(GONE)?;
+        // Nobody could read there what this is about. No is always safe.
+        if size(&ask) > MOST_SENT && !matches!(answer, Answer::Deny) {
+            return Err("Read it in its tab first.".into());
+        }
+        self.answer(id, answer)
+    }
+}
+
+fn size(ask: &Ask) -> usize {
+    serde_json::to_vec(&ask.input).map_or(usize::MAX, |b| b.len())
+}
+
+fn short(ask: Ask) -> Ask {
+    if size(&ask) > MOST_SENT { Ask { input: Value::Null, long: true, ..ask } } else { ask }
+}
+
+/// One that another machine hands over. It should keep to the same measure; one that does not
+/// must not fill this one. None: no session asks like that.
+pub(crate) fn from_afar(ask: Ask) -> Option<Ask> {
+    let names = [&ask.session, &ask.cwd, &ask.tool].map(String::len).iter().sum::<usize>() + ask.tab.as_ref().map_or(0, String::len);
+    (names <= MOST_NAMES).then(|| short(ask))
+}
+
+pub fn step(ptys: &PtyManager, step: Step) -> Result<Value, String> {
+    match step {
+        Step::Show { known, wait_ms } => serde_json::to_value(ptys.asks().show(&known, Duration::from_millis(wait_ms))).map_err(|e| e.to_string()),
+        Step::Answer { id, at, answer } => ptys.asks().answer_from_afar(id, at, &answer).map(|()| Value::Null),
+    }
+}
+
 /// Each question of an ask, with the labels of its choices and what is said about them.
 pub fn questions(ask: &Ask) -> Vec<(String, Vec<(String, String)>)> {
     let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
@@ -315,22 +464,25 @@ pub fn questions(ask: &Ask) -> Vec<(String, Vec<(String, String)>)> {
 pub mod commands {
     use tauri::{State, Webview};
 
-    use super::{Answer, Ask, Asks};
+    use super::{Answer, Ask};
+    use crate::desk::Desk;
 
     fn own(webview: &Webview) -> Result<(), String> {
         if webview.label() == crate::app::MAIN_WINDOW { Ok(()) } else { Err("not from here".into()) }
     }
 
     #[tauri::command]
-    pub async fn ask_show(webview: Webview, asks: State<'_, Asks>) -> Result<Vec<Ask>, String> {
+    pub async fn ask_show(webview: Webview, desk: State<'_, Desk>) -> Result<Vec<Ask>, String> {
         own(&webview)?;
-        Ok(asks.list())
+        Ok(desk.asks())
     }
 
     #[tauri::command]
-    pub async fn ask_answer(webview: Webview, asks: State<'_, Asks>, id: u64, answer: Answer) -> Result<(), String> {
+    pub async fn ask_answer(webview: Webview, desk: State<'_, Desk>, id: u64, answer: Answer) -> Result<(), String> {
         own(&webview)?;
-        asks.answer(id, &answer)
+        // Another machine takes a moment.
+        let desk = desk.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || desk.answer_ask(id, &answer)).await.map_err(|e| e.to_string())?
     }
 }
 
@@ -453,8 +605,112 @@ mod tests {
     }
 
     #[test]
+    fn the_next_tether_gets_a_question_that_still_stands() {
+        let (old, dir, rx) = asked("next", hook("Bash", json!({ "command": "ls" })));
+        std::thread::sleep(HELD * 2);
+        let next = Asks::default();
+        next.listen(&dir, "new".into()).unwrap();
+        // The first one ends in the middle of it.
+        let id = old.list()[0].id;
+        old.remove(id).unwrap().line.shutdown(Shutdown::Both).unwrap();
+        until(|| next.list().len() == 1);
+        assert_eq!(next.list()[0].tab.as_deref(), Some("pty-1"));
+        next.answer(next.list()[0].id, &Answer::Allow).unwrap();
+        assert_eq!(said(&rx), json!({ "behavior": "allow" }));
+
+        // One that lets go at once does not want it: no loop.
+        let door = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        std::fs::write(address_file(&dir), json!({ "port": door.local_addr().unwrap().port(), "key": KEY }).to_string()).unwrap();
+        let times = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let t = Arc::clone(&times);
+        // Not by looking now and then: on a busy machine that alone holds the line for long enough.
+        std::thread::spawn(move || {
+            for line in door.incoming() {
+                t.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                drop(line);
+            }
+        });
+        assert_eq!(put(&dir, None, "{}"), None);
+        assert_eq!(times.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// A step as it comes over the link.
+    fn far(ptys: &PtyManager, what: Value) -> Result<Value, String> {
+        step(ptys, serde_json::from_value(what).unwrap())
+    }
+
+    #[test]
+    fn a_paired_machine_waits_for_news_and_gives_the_answer() {
+        let (dir, ptys) = (place("far"), PtyManager::default());
+        let asks = ptys.asks().clone();
+        asks.listen(&dir, KEY.into()).unwrap();
+        let ask = |hook: String| {
+            let (tx, rx) = mpsc::channel();
+            let d = dir.clone();
+            std::thread::spawn(move || tx.send(put(&d, Some("pty-1".into()), &hook)));
+            rx
+        };
+        let show = |known: Value, wait: u64| {
+            let p = ptys.clone();
+            std::thread::spawn(move || far(&p, json!({ "do": "show", "known": known, "waitMs": wait })).unwrap())
+        };
+        assert_eq!(show(json!([]), 50).join().unwrap(), json!({ "open": [], "new": [] }), "nothing came");
+        // It hears of a question while it waits.
+        let first = show(json!([]), 20_000);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!first.is_finished());
+        let rx = ask(hook("Bash", json!({ "command": "ls" })));
+        let all = first.join().unwrap();
+        let got = &all["new"];
+        assert_eq!((&got[0]["input"]["command"], &got[0]["tab"], &got[0]["long"]), (&json!("ls"), &json!("pty-1"), &json!(false)));
+        let (id, at) = (got[0]["id"].clone(), got[0]["at"].as_u64().unwrap());
+        assert_eq!(show(json!([[id, at + 1]]), 20_000).join().unwrap(), all, "the same number of an older Tether is news");
+        assert_eq!(all["open"], json!([[id, at]]));
+        assert_eq!(show(json!([[id, at]]), 50).join().unwrap(), json!({ "open": [[id, at]], "new": [] }), "what is known is not sent again");
+
+        // And that it is gone.
+        let next = show(json!([[id, at]]), 20_000);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!next.is_finished());
+        let answer = |id: &Value, at: u64, kind: &str| far(&ptys, json!({ "do": "answer", "id": id, "at": at, "answer": { "kind": kind } }));
+        assert_eq!(answer(&id, at + 1, "allow").unwrap_err(), GONE);
+        assert_eq!(asks.list().len(), 1, "it still stands");
+        assert_eq!(answer(&id, at, "allow"), Ok(Value::Null));
+        assert_eq!(said(&rx), json!({ "behavior": "allow" }));
+        assert_eq!(next.join().unwrap(), json!({ "open": [], "new": [] }));
+        assert_eq!(answer(&id, at, "deny").unwrap_err(), GONE, "the first answer counts");
+
+        // What is too large comes without its text, and nobody says yes to that.
+        let rx = ask(hook("Write", json!({ "file_path": "/f", "content": "x".repeat(MOST_SENT) })));
+        let got = show(json!([]), 20_000).join().unwrap()["new"].clone();
+        assert_eq!((&got[0]["input"], &got[0]["long"], &got[0]["tool"]), (&Value::Null, &json!(true), &json!("Write")));
+        let (id, at) = (got[0]["id"].clone(), got[0]["at"].as_u64().unwrap());
+        assert_eq!(answer(&id, at, "allow").unwrap_err(), "Read it in its tab first.");
+        assert_eq!(asks.list().len(), 1);
+        answer(&id, at, "deny").unwrap();
+        assert_eq!(said(&rx)["behavior"], "deny");
+
+        // Two that are large come one after the other, and neither comes twice.
+        let _large = ["a", "b"].map(|name| {
+            let (n, rx) = (asks.list().len(), ask(hook("Write", json!({ "file_path": name, "content": "x".repeat(MOST_SENT * 2 / 3) }))));
+            until(|| asks.list().len() > n);
+            rx
+        });
+        let one = show(json!([]), 20_000).join().unwrap();
+        assert_eq!((one["open"].as_array().unwrap().len(), one["new"].as_array().unwrap().len()), (2, 1));
+        assert_eq!(one["new"][0]["input"]["file_path"], "a");
+        let two = show(json!([one["open"][0]]), 20_000).join().unwrap();
+        assert_eq!((two["new"].as_array().unwrap().len(), &two["new"][0]["input"]["file_path"]), (1, &json!("b")));
+    }
+
+    #[test]
     fn the_command_survives_a_folder_with_a_space() {
-        let h = hooks("/Applications/My Tether.app/tether");
+        let h = hooks("/Applications/My Tether.app/tether", None);
         assert_eq!(h["PermissionRequest"][0]["hooks"][0]["command"], "'/Applications/My Tether.app/tether' --ask");
+        // On a server it finds its Tether in another place.
+        let h = hooks("/t", Some(crate::lent::PLACE));
+        assert_eq!(h["PermissionRequest"][0]["hooks"][0]["command"], "'/t' --ask lent");
+        assert!(door(Some("lent")).ends_with("lent") && door(Some("alone")).ends_with("alone"));
+        assert_eq!(door(Some("../elsewhere")), door(None));
     }
 }
