@@ -28,6 +28,7 @@ export async function run(t) {
     const s = await t.session(model, { args: ["--permission-mode", "default"], decide: () => new Promise((yes) => (release = () => yes(no))) });
     await s.ready();
     const usual = [];
+    const unmarked = [];
     const out = { tries: 0, "the tool ran": 0, "the prompt went away in another way": 0, "no prompt came": 0, "keys at a free prompt": 0, "message sent": 0, "message still in the box": 0, "message lost": 0, first: [], second: [], examples: [] };
     for (let i = late ? 0 : -5; i < tries; i++) {
       const n = `${id}-${i}`;
@@ -78,7 +79,18 @@ export async function run(t) {
           if (late && !draft) out["keys at a free prompt"] += 1;
           if (ran) out["the tool ran"] += 1;
           else if (left(s, key)) out["the prompt went away in another way"] += 1;
-          else out[`mark then on ${mark(s)}`] = (out[`mark then on ${mark(s)}`] ?? 0) + 1;
+          else {
+            const count = (k) => (out[k] = (out[k] ?? 0) + 1);
+            const now = mark(s);
+            count(`mark then on ${now}`);
+            if (now === "none") {
+              // Is the prompt only slow to be free again, or does it stay without a mark?
+              const seen = s.screen();
+              await pause(3000);
+              count(`no mark, key ${key.at < blocked.at ? "before" : "after"} the prompt; 3 s later on ${mark(s)}`);
+              if (unmarked.length < 3) unmarked.push(`${key.at - blocked.at} ms\n${seen}\n----- 3 s later\n${s.screen()}`);
+            }
+          }
           if ((ran || left(s, key)) && out.examples.length < 3) out.examples.push(s.screen());
         }
         if (draft) {
@@ -106,6 +118,7 @@ export async function run(t) {
     if (!draft) for (const k of ["message sent", "message still in the box", "message lost"]) delete out[k];
     delete out.first;
     delete out.second;
+    if (unmarked.length) t.save(`unmarked-${id}.txt`, unmarked.join("\n\n=====\n\n"));
     t.save(`held-${id}.txt`, out.examples.join("\n\n=====\n\n"));
     out.examples = out.examples.length;
     await s.end();
