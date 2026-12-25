@@ -1409,12 +1409,13 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let fake = Fake::default();
         let sender: Arc<Mutex<Option<Bot>>> = Arc::default();
-        let s = Arc::clone(&sender);
+        let takes = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (s, t) = (Arc::clone(&sender), Arc::clone(&takes));
         let desk = Desk::with(PtyManager::default(), move |_, _, _, _| {
             // The sender looks while the machine takes its time, and then it cannot be reached.
             let bot = lock(&s).clone().unwrap();
             bot.round(0, Duration::ZERO);
-            Err("box is not reachable.".into())
+            if t.load(std::sync::atomic::Ordering::SeqCst) { Ok(Value::Null) } else { Err("box is not reachable.".into()) }
         });
         let set = Settings { token: TOKEN.into(), bot: "my_bot".into(), person: Some(5), name: "Kim".into(), whole: true };
         std::fs::write(dir.join("telegram.json"), serde_json::to_vec(&set).unwrap()).unwrap();
@@ -1441,6 +1442,13 @@ mod tests {
         bot.round(0, Duration::ZERO);
         assert_eq!((fake.count("sendMessage"), fake.count("editMessageText")), (n, 0), "not sent once more, and not closed");
         assert_eq!(lock(&bot.0.state).aside.len(), 1);
+
+        // It takes the answer, and is not heard after that: the question is not sent once more.
+        takes.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(tap(3), "You said: a");
+        bot.round(0, Duration::ZERO);
+        assert_eq!((fake.count("sendMessage"), fake.count("editMessageText")), (n, 1));
+        assert!(lock(&bot.0.state).aside.is_empty() && desk.waiting().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

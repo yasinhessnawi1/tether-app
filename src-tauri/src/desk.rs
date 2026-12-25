@@ -121,7 +121,13 @@ impl Desk {
             return self.0.shelf.answer(uid, answer);
         }
         let done = (self.0.call)(machine, "shelf_step", json!(Step::Answer { uid, answer }), LOOK);
-        self.look(machine);
+        if !self.look(machine) && done.is_ok() {
+            // It took the answer, and only what it says since then is missing: this one waits no more.
+            if let Some((_, all)) = lock(&self.0.far).get_mut(machine) {
+                all.retain(|q| (q.uid, q.at) != (uid, at));
+            }
+            self.told(machine);
+        }
         done.map(|_| ())
     }
 
