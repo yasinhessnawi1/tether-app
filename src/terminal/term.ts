@@ -9,7 +9,7 @@ import "@xterm/xterm/css/xterm.css";
 import { api, type PtyEvent, type PtySpec } from "../api";
 import type { AppCtx } from "../ctx";
 import { keyAction } from "./keys";
-import { clipboardText, fileUriPath, parseStatus, signInUrl, type ProgramStatus } from "./util";
+import { clipboardText, fileUriPath, parseStatus, signInUrl, UNSEEN, type ProgramStatus } from "./util";
 import { decodeBase64, findPaths, hasControlChars, resolvePath, shellEscape, stripControlChars } from "./paths";
 import { IS_MAC, IS_WINDOWS, mainKey } from "../platform";
 import { isAbsolute } from "../dom";
@@ -25,7 +25,8 @@ export interface TermViewHooks {
   /** the program reported what it is doing (OSC 7501) */
   onStatus?(status: ProgramStatus): void;
   /** the process ended by itself (not by dispose) */
-  onExit?(code: number | null): void;
+  /** `unseen`: on another machine, while it could not be reached. */
+  onExit?(code: number | null, unseen: boolean): void;
   /** the child's pid once known, null when it is gone */
   onPid?(pid: number | null): void;
   /** the spec for 'press Enter to restart'; defaults to the one the view was started with */
@@ -767,7 +768,9 @@ export class TermView {
     }
   }
 
-  private onExit(code: number | null): void {
+  private onExit(raw: number | null): void {
+    const unseen = raw === UNSEEN;
+    const code = unseen ? null : raw;
     this.exited = true;
     this.id = null;
     this.outQ = [];
@@ -779,7 +782,7 @@ export class TermView {
     );
     this.notify();
     this.safe(() => this.hooks.onPid?.(null));
-    this.safe(() => this.hooks.onExit?.(code));
+    this.safe(() => this.hooks.onExit?.(code, unseen));
   }
 
   /** After its program broke: the same session again, with a word to it if it was working. */

@@ -59,8 +59,8 @@ export interface AppEvents {
   /** The person wants to name the session of this Claude tab. */
   "rename-tab": string;
   "rename-session": SessionInfo;
-  /** The Claude in a tab ended and nobody wanted that; `sure` false when it may have been wanted. */
-  "tab-broke": { key: string; worked: boolean; sure: boolean };
+  /** The Claude in a tab ended and nobody wanted that; `sure` false when it may have been wanted, `unseen` when its machine could not be reached then. */
+  "tab-broke": { key: string; worked: boolean; sure: boolean; unseen: boolean };
   "sessions-changed": { accounts: boolean; /** Only those of this one. */ machine?: string } | null;
   /** What each running session on this Mac uses, by process id, in bytes. */
   memory: Record<string, number>;

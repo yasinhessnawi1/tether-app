@@ -61,9 +61,9 @@ export interface TermTabsOptions {
   onPages?(all: PageInfo[]): void;
   /**
    * It ended without anybody wanting that, or, on another machine, for a reason that is not known
-   * (`sure` false). `worked`: in the middle of something.
+   * (`sure` false). `worked`: in the middle of something. `unseen`: while that machine could not be reached.
    */
-  onBroke?(key: string, worked: boolean, sure: boolean): void;
+  onBroke?(key: string, worked: boolean, sure: boolean, unseen: boolean): void;
   /** The tab's process ended: by itself (with its code), or because a running tab was closed (null). */
   onExit?(key: string, code: number | null): void;
   /** The pid of the tab's process once known; null when that process is gone. */
@@ -425,10 +425,10 @@ export class TermTabs {
     this.weigh();
   }
 
-  /** Whether this tab calls the person when it stops; null when there is none. */
-  about(key: string): { calls: boolean } | null {
+  /** Whether this tab calls the person when it stops, and whether another device shows it now; null when there is none. */
+  about(key: string): { calls: boolean; taken: boolean } | null {
     const t = this.tabs.find((x) => x.key === key);
-    return t ? { calls: !!t.meta.calls } : null;
+    return t ? { calls: !!t.meta.calls, taken: t.view.taken } : null;
   }
 
   /** Brings the tab with this terminal to the front. False: there is none. */
@@ -482,10 +482,13 @@ export class TermTabs {
     else this.active?.view.focus();
   }
 
-  /** Close the active tab; a running one asks first. Resolves true once it is closed, false when declined or there is no tab. */
-  requestCloseActive(): Promise<boolean> {
+  /**
+   * Close the active tab; a running one asks first. Resolves true once it is closed, false when declined or there is no tab.
+   * `end`: a program that another device has taken over ends too, and asks first as well.
+   */
+  requestCloseActive(end = false): Promise<boolean> {
     if (!this.active) return Promise.resolve(false);
-    return this.requestClose(this.active);
+    return this.requestClose(this.active, end);
   }
 
   /** The visible screen of the active terminal as plain text (used by the in-app checks). */
@@ -756,10 +759,10 @@ export class TermTabs {
           if (this.active !== tab) tabEl.classList.add("term-tab-bell");
           this.countWaiting();
         },
-        onExit: (code) => {
+        onExit: (code, unseen) => {
           this.call(() => this.opts.onExit?.(tab.key, code));
-          const sure = broke(code, tab.worked, Date.now() - tab.since);
-          if (sure || (code === null && tab.spec.machine !== "local")) this.call(() => this.opts.onBroke?.(tab.key, tab.worked, sure));
+          const sure = !unseen && broke(code, tab.worked, Date.now() - tab.since);
+          if (sure || (code === null && tab.spec.machine !== "local")) this.call(() => this.opts.onBroke?.(tab.key, tab.worked, sure, unseen));
         },
         onPid: (pid) => this.call(() => this.opts.onPid?.(tab.key, pid, tab.spec)),
         restartSpec: (s) => this.opts.restartSpec?.(tab.key, s) ?? s,
@@ -914,14 +917,15 @@ export class TermTabs {
     this.call(() => this.opts.onActivate?.(tab.key, { spec: tab.spec, meta: tab.meta }));
   }
 
-  private requestClose(tab: Tab): Promise<boolean> {
-    if (!tab.view.running) {
+  private requestClose(tab: Tab, end = false): Promise<boolean> {
+    const taken = end && tab.view.taken;
+    if (!tab.view.running && !taken) {
       this.close(tab);
       const { view } = tab;
       if (view instanceof PageView) this.call(() => this.opts.onPageClosed?.(view.info));
       return Promise.resolve(true);
     }
-    return this.ask(tab, this.opts.confirmText, "Close tab", () => this.close(tab)).then(
+    return this.ask(tab, (taken ? "Another device shows this terminal now.\n\n" : "") + this.opts.confirmText, "Close tab", () => this.close(tab, end)).then(
       () => this.tabs.indexOf(tab) < 0,
     );
   }

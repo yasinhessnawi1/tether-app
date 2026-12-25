@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Profile, SessionInfo } from "../api";
-import { DAY_MS, accountGroups, accountKey, accountSlug, archiveWhy, byUse, inTurn, limitNow, limitText, noteLimits, oldCombos, parseAccountLimits, untilText, parseArchiveDays, parseMarks, parseNames, cleanName, withName, resumeCommand, sessionKey, sessionsSignature, shq, splitArgs, sshPollDelay, sshPromptHint, stepTo } from "./pure";
+import { DAY_MS, accountGroups, accountKey, accountSlug, archiveWhy, byUse, inTurn, limitNow, limitText, noteLimits, oldCombos, parseAccountLimits, untilText, parseArchiveDays, parseMarks, parseNames, cleanName, withName, resumeCommand, sessionKey, sessionsSignature, shq, splitArgs, sshPollDelay, sshPromptHint, stepTo, untilEnded, whenQuiet } from "./pure";
 
 describe("names the person gives", () => {
   const s = { sessionId: "a", title: "Fix the login" } as SessionInfo;
@@ -368,4 +368,44 @@ it("the arrow keys go through a list and stop at its ends", () => {
   expect(go(-1, "ArrowDown", "ArrowUp")).toEqual([0, 2]);
   expect(go(1, "ArrowDown", "ArrowUp", "Home", "End", "Enter")).toEqual([2, 0, 0, 2, null]);
   expect([stepTo(3, 2, "ArrowDown"), stepTo(3, 0, "ArrowUp")]).toEqual([2, 0]);
+});
+
+describe("waiting", () => {
+  afterEach(() => void vi.useRealTimers());
+  const away = () => Promise.reject(new Error("no line"));
+
+  it("for a program to end goes on when a look fails, and says once that it takes long", async () => {
+    vi.useFakeTimers();
+    const slow = vi.fn();
+    const looks = [async () => ({ pid: 1 }), away, ...Array.from({ length: 20 }, () => async () => ({ pid: 1 })), async () => null];
+    const end = untilEnded(() => looks.shift()!(), 60_000, slow);
+    await vi.runAllTimersAsync();
+    expect(await end).toBeNull();
+    expect(looks).toEqual([]);
+    expect(slow).toHaveBeenCalledTimes(1);
+  });
+
+  it("for a program to end stops at last, and tells one that runs from one nobody could look at", async () => {
+    vi.useFakeTimers();
+    const runs = untilEnded(async () => ({ pid: 7 }), 5000, () => {});
+    const unknown = untilEnded(away, 5000, () => {});
+    await vi.runAllTimersAsync();
+    expect([await runs, await unknown]).toEqual([{ pid: 7 }, "unknown"]);
+  });
+
+  it("until it is quiet makes one of many, for each machine", () => {
+    vi.useFakeTimers();
+    const did: string[] = [];
+    const ask = whenQuiet(1000, (m) => did.push(m));
+    for (const m of ["local", "local", "vm", "local"]) {
+      ask(m);
+      vi.advanceTimersByTime(300);
+    }
+    expect(did).toEqual([]);
+    vi.advanceTimersByTime(1000);
+    expect(did.sort()).toEqual(["local", "vm"]);
+    ask("vm");
+    vi.advanceTimersByTime(1000);
+    expect(did).toHaveLength(3);
+  });
 });

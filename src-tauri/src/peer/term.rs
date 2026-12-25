@@ -37,6 +37,8 @@ const KILL_TRIES: u32 = 40;
 /// Longest single piece of input: a large paste.
 const MAX_INPUT: usize = 32 * 1024 * 1024;
 const GONE: &str = "no such pty";
+/// The end of a program that ended while there was no line to it: nobody here saw how. The page knows it as `UNSEEN`.
+const UNSEEN: i32 = i32::MIN;
 
 fn lock<T: ?Sized>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -428,7 +430,7 @@ impl FarTerms {
                         // It ended, or the Tether over there was closed.
                         Err(e) if e.contains(GONE) && lost.is_none_or(|t| t.elapsed() > SETTLE) => {
                             note("the program is no longer running on the other machine");
-                            End::Exited(None)
+                            End::Exited(Some(UNSEEN))
                         }
                         Err(e) => {
                             if !std::mem::replace(&mut told, true) {

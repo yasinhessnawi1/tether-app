@@ -15,12 +15,13 @@ vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
 
 import { TermTabs } from "./tabs";
 import { TermView } from "./term";
+import { UNSEEN } from "./util";
 
 /** One tab, without a page to stand in. */
 function strip(ids: { id: string | null; takenId: string | null }) {
   const el = () => ({ remove() {}, style: {} });
   const view = Object.assign(Object.create(TermView.prototype), { gen: 0, resizeTimer: null, term: { dispose() {} }, ...ids });
-  const tab = { key: "k", view, titleTimer: null, tabEl: el(), paneEl: el(), spec: {} };
+  const tab = { key: "k", view, titleTimer: null, tabEl: el(), paneEl: el(), spec: {}, meta: {} };
   return Object.assign(Object.create(TermTabs.prototype), { tabs: [tab], opts: {}, active: null, fixedOn: false, empty: el(), waiting: el() }) as TermTabs;
 }
 
@@ -38,4 +39,34 @@ it("closing the tab of a terminal that another device shows leaves it to that on
   (s as unknown as { active: unknown }).active = (s as unknown as { tabs: unknown[] }).tabs[0];
   expect(await s.requestCloseActive()).toBe(true);
   expect(calls).toEqual(["let go pty-2"]);
+});
+
+it("a session that moves to another account ends also on the device that shows it, once the person agrees", async () => {
+  const asked: string[] = [];
+  const move = (yes: boolean) => {
+    const s = strip({ id: null, takenId: "far-3" });
+    const ctx = { confirm: async (text: string) => (asked.push(text), yes) };
+    const tab = (s as unknown as { tabs: object[] }).tabs[0];
+    Object.assign(s, { active: tab, asking: new Set(), activate() {}, ctx, opts: { confirmText: "Close this tab?" } });
+    Object.assign((tab as { view: object }).view, { focus() {} });
+    expect(s.about("k")?.taken).toBe(true);
+    return s.requestCloseActive(true);
+  };
+  expect(await move(false)).toBe(false);
+  expect(calls).toEqual([]);
+  expect(await move(true)).toBe(true);
+  expect(calls).toEqual(["kill far-3"]);
+  expect(asked[1]).toMatch(/^Another device shows this terminal now\.\n\nClose this tab\?/);
+});
+
+it("an end nobody saw is told apart from a code", () => {
+  const ends: unknown[] = [];
+  const texts: string[] = [];
+  const view = Object.assign(Object.create(TermView.prototype), {
+    term: { write: (t: string) => void texts.push(t) },
+    hooks: { onExit: (code: number | null, unseen: boolean) => void ends.push([code, unseen]) },
+  }) as { onExit(code: number | null): void };
+  for (const code of [UNSEEN, null, 1]) view.onExit(code);
+  expect(ends).toEqual([[null, true], [null, false], [1, false]]);
+  expect(texts[0]).toContain("[process exited -");
 });

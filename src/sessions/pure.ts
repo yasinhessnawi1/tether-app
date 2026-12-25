@@ -340,6 +340,40 @@ export function accountGroups(machines: readonly { id: string; profiles: readonl
   return groups.filter((g) => ours.includes(g) || g.sessions.length > 0);
 }
 
+/**
+ * Looks until nobody runs it any more, for `ms` at most. A look that fails says nothing, so it is made again.
+ * Null once it has ended; else who still runs it, or "unknown" when the last look failed. `slow`: it takes a while.
+ */
+export async function untilEnded<L extends object>(look: () => Promise<L | null>, ms: number, slow: () => void): Promise<L | null | "unknown"> {
+  const began = Date.now();
+  let told = false;
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 600));
+    const live = await look().catch(() => "unknown" as const);
+    const took = Date.now() - began;
+    if (!live || took >= ms) return live;
+    if (!told && took >= 9000) {
+      told = true;
+      slow();
+    }
+  }
+}
+
+/** Does something once for each name, when nobody has asked for it again for `ms`. */
+export function whenQuiet(ms: number, what: (name: string) => void): (name: string) => void {
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  return (name) => {
+    clearTimeout(timers.get(name));
+    timers.set(
+      name,
+      setTimeout(() => {
+        timers.delete(name);
+        what(name);
+      }, ms),
+    );
+  };
+}
+
 /** What waits for the person, then what runs, then the newest. */
 export function byUse(a: SessionInfo, b: SessionInfo): number {
   const rank = (s: SessionInfo) => (!s.live ? 0 : s.live.status === "waiting" ? 2 : 1);

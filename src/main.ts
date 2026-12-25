@@ -25,7 +25,7 @@ import { isModalOpen, openModal } from "./sessions/modal";
 import { mountMemory } from "./memory";
 import { mountUpdates, takeReopen } from "./update";
 import { claudeCodeUrl } from "./remote/pure";
-import { sessionKey, withName } from "./sessions/pure";
+import { sessionKey, untilEnded, whenQuiet, withName } from "./sessions/pure";
 import { mountFileTree } from "./files/index";
 import { mountPrs } from "./prs/index";
 import { mountShelf } from "./shelf/index";
@@ -34,7 +34,7 @@ import { mountClaudeTabs, mountShellTabs } from "./terminal/index";
 import { mountPersona } from "./persona/index";
 import { mountApps } from "./apps/index";
 import type { KeptTab } from "./terminal/tabs";
-import { keptMeta, readNote, writeNote, type TabNote } from "./terminal/util";
+import { FrontBefore, keptMeta, readNote, writeNote, type TabNote } from "./terminal/util";
 import { noteFrom, terminalOf } from "./devices/pure";
 import { machineName } from "./names";
 import goOn from "./go-on.txt?raw";
@@ -61,10 +61,16 @@ interface TabRec {
   session: SessionInfo | null;
   /** The file tree does not follow this tab (the login tab runs in the home folder). */
   keepWorkspace: boolean;
+  /** A sign-in runs in it. */
+  login?: boolean;
 }
 
 /** Cmd+W reaches the page as a key event and as a menu event; both within this time are one request. */
 const CLOSE_REQUEST_GAP_MS = 200;
+/** A session that was told to end may need this long for its last words and its hooks. */
+const END_WAIT_MS = 60_000;
+/** Sessions often end one after another, and the next one opens right then. */
+const ACCOUNTS_QUIET_MS = 30_000;
 
 function errText(e: unknown): string {
   if (e instanceof Error) return e.message + (e.stack ? "\n" + e.stack : "");
@@ -457,24 +463,31 @@ function start(): void {
 
     // 3. One writer per conversation: the same session in a tab under another account goes first.
     const rival = rivalTab(s);
+    let ran = false;
+    // The person has said to open it although nobody could look.
+    let agreed = false;
     if (rival !== null) {
       const other = tabRecs.get(rival)?.session?.profileName ?? "another account";
       // Only that tab's own process goes away with it; any other one stays a second writer,
       // and step 5 asks about it.
       const another = !!s.live && s.machine === "local" && tabs.tabForPid(s.live.pid) !== rival;
-      const ran = tabs.isRunning(rival);
+      const about = tabs.about(rival);
+      // One that another device shows now runs too, and would write on over there.
+      ran = tabs.isRunning(rival) || !!about?.taken;
       ctx.toast(
         "This session is open in a tab under " + other + ". Close that tab to open it under " + s.profileName + ".",
       );
-      calls = tabs.about(rival)?.calls || undefined; // the tick goes along to the new tab
+      calls = about?.calls || undefined; // the tick goes along to the new tab
       tabs.activate(rival);
-      if (!(await tabs.requestCloseActive())) return;
+      if (!(await tabs.requestCloseActive(true))) return;
       if (ran) {
         ended = true;
-        // it still writes the end of the conversation
+        // It still writes the end of the conversation. One that does not end is asked about in step 5.
         if (!another) {
-          if (!(await hasEnded(s))) return;
-          s = { ...s, live: null };
+          const left = await hasEnded(s, " It opens here as soon as it has.");
+          if (left === "unknown" && !(await openUnseen(s))) return;
+          agreed = left === "unknown";
+          s = { ...s, live: left === "unknown" ? null : left };
         }
       }
       if (late()) return;
@@ -508,19 +521,15 @@ function start(): void {
     //    or it moves here once the other process has ended.
     let plan = openPlan(s);
     let say: string | undefined;
-    if (plan.kind === "elsewhere" || rowIsAll(s.machine)) {
+    // Where the tab's program is gone, somebody may have started it again in another terminal: a Tether over
+    // there lets a second one through when the first is its own.
+    if (plan.kind === "elsewhere" || ((rowIsAll(s.machine) || (rival !== null && !ran)) && !agreed)) {
       // the row may be older than the truth (the process may have ended or begun since): look once more
       try {
         s = { ...s, live: runBy(await api.listSessions(s.machine), s) };
       } catch {
         // the row stands, but nobody else would stop a second copy
-        if (plan.kind === "resume") {
-          const blind = await ctx.confirm(
-            "Tether could not look whether this session runs on " + machineName(s.machine) + ". If it does, two programs would write one conversation. Open it all the same?",
-            { title: "Could not look", okLabel: "Open", cancelLabel: "Cancel" },
-          );
-          if (!blind) return;
-        }
+        if (plan.kind === "resume" && !(await openUnseen(s))) return;
       }
       if (late()) return;
       const ours = tabRunning(s); // the process that runs it now may be a tab's own
@@ -535,7 +544,10 @@ function start(): void {
       const pid = plan.pid;
       const host = terminalOf(await api.ptyRunning(s.machine).catch(() => []), { sessionId: s.sessionId, pid });
       if (late()) return;
-      if (host) return ctx.showTerminal(s.machine, host);
+      if (host) {
+        if (rival !== null) ctx.toast(`"${s.title}" still runs, so it is shown and not opened under ${s.profileName}.`);
+        return ctx.showTerminal(s.machine, host);
+      }
       const bridge = plan.bridgeSessionId;
       const choices = [
         ...(plan.background ? [] : [{ id: "end", label: "End it there and continue here", primary: true }]),
@@ -580,15 +592,16 @@ function start(): void {
     else tabs.aside(put);
   };
 
-  /** Waits until nobody runs this session. False, and said, when it takes too long. */
-  const hasEnded = async (s: SessionInfo): Promise<boolean> => {
-    for (let i = 0; i < 15; i++) {
-      await new Promise((r) => window.setTimeout(r, 600));
-      if (!runBy(await api.listSessions(s.machine), s)) return true;
-    }
-    ctx.toast(`"${s.title}" is still ending. Try again in a moment.`, "error");
-    return false;
-  };
+  /** Waits until nobody runs this session, see untilEnded. `next`: what comes then. */
+  const hasEnded = (s: SessionInfo, next = "") =>
+    untilEnded(async () => runBy(await api.listSessions(s.machine), s), END_WAIT_MS, () => ctx.toast(`"${s.title}" is still ending.${next}`));
+
+  /** Nobody could look whether it runs, and nobody else would stop a second copy: the person decides. */
+  const openUnseen = (s: SessionInfo): Promise<boolean> =>
+    ctx.confirm(
+      "Tether could not look whether this session runs" + (s.machine === "local" ? "" : " on " + machineName(s.machine)) + ". If it does, two programs would write one conversation. Open it all the same?",
+      { title: "Could not look", okLabel: "Open", cancelLabel: "Cancel" },
+    );
 
   /**
    * "Move it here": the person types /exit in the other terminal; Tether only watches the
@@ -687,7 +700,9 @@ function start(): void {
       if (tab !== null) claudeTabs?.closeKey(tab);
       else if (host) await api.ptyKillOn(s.machine, host.id);
       else await api.sessionEnd(s.machine, s.sessionId, pid);
-      return await hasEnded(s);
+      const left = await hasEnded(s);
+      if (left === null) return true;
+      ctx.toast(left === "unknown" ? `Tether could not look whether "${s.title}" has ended.` : `"${s.title}" is still ending. Try again in a moment.`, "error");
     } catch (e) {
       ctx.toast("Could not end the session: " + errLine(e), "error");
     } finally {
@@ -755,7 +770,7 @@ function start(): void {
           title: o.title ?? "New session",
           subtitle: tabSubtitle(o.machine, o.profileName, folder),
         },
-        { machine: o.machine, cwd: o.cwd, session: null, keepWorkspace: !!o.keepWorkspace },
+        { machine: o.machine, cwd: o.cwd, session: null, keepWorkspace: !!o.keepWorkspace, login: o.args?.[0] === "auth" },
       );
       // Show the new session in the list once claude has registered it. Not for a login:
       // that is noticed when its tab exits; asking now would only cache 'not logged in'.
@@ -857,13 +872,16 @@ function start(): void {
   prs = guard("pull requests", layout.prsEl, () => mountPrs(layout.prsEl, ctx, layout.setPrCount));
   layout.onLower((what) => prs?.show(what === "prs"));
   guard("questions", layout.shelfEl, () => mountShelf(layout.shelfEl, ctx, layout.setShelfCount, (tab) => claudeTabs?.showPty(tab) ?? false));
+  const askAccountsSoon = whenQuiet(ACCOUNTS_QUIET_MS, (machine) => ctx.emit("sessions-changed", { accounts: true, machine }));
   claudeTabs = guard("claude", layout.claudeEl, () =>
     mountClaudeTabs(layout.claudeEl, ctx, {
       onActivate: onClaudeActivate,
       onExit: (key, code) => {
         const rec = tabRecs.get(key);
-        const accounts = asksAccounts({ login: !!rec?.keepWorkspace, closed: !claudeTabs?.has(key), code });
-        ctx.emit("sessions-changed", { accounts, machine: rec?.machine });
+        const login = !!rec?.login;
+        const asks = asksAccounts({ login, closed: !claudeTabs?.has(key), code });
+        ctx.emit("sessions-changed", { accounts: login, machine: rec?.machine });
+        if (asks && !login && rec) askAccountsSoon(rec.machine);
         const call = exitCalls.get(key);
         exitCalls.delete(key);
         call?.();
@@ -931,27 +949,31 @@ function start(): void {
     if (n) void log("info", "restored " + n + " terminals");
   };
   /** One that the last Tether lost, resumed by this one. It gets its tab, and the front only if it had it. */
-  const frontBefore = localStorage.getItem(ACTIVE_TAB_KEY);
+  const frontBefore = new FrontBefore(localStorage.getItem(ACTIVE_TAB_KEY));
+  window.addEventListener("pointerdown", () => frontBefore.moved(), true);
+  window.addEventListener("keydown", (e) => ["Meta", "Control", "Alt", "Shift"].includes(e.key) || frontBefore.moved(), true);
   const cameBack = async (id: string): Promise<void> => {
     const p = (await api.ptyList()).find((x) => x.id === id);
     const n = p && readNote(p.note);
     if (!n || !claudeTabs) return;
     if (!claudeTabs.hasPty(id)) {
       if (n.spec.machine !== "local") return; // a paired device opened it, and shows it
-      const front = activeClaudeKey;
       const tabs = claudeTabs;
       tabs.aside(() => {
         if (tabs.has(n.key) && !tabs.isRunning(n.key)) tabs.closeKey(n.key);
         tabRecs.set(n.key, (n.extra as TabRec | null | undefined) ?? { machine: n.spec.machine, cwd: n.spec.cwd, session: null, keepWorkspace: false });
         tabs.restore([{ id, spec: n.spec, meta: keptMeta(n) }], n.key);
-      }, n.key === frontBefore || n.key === front);
+      }, frontBefore.takes(n.key, activeClaudeKey, tabs.pageInFront()));
+      frontBefore.placed(activeClaudeKey);
     }
     ctx.toast(`"${n.title}" was interrupted and is back.`);
   };
-  const restored = restoreTabs().catch((e: unknown) => {
-    void log("error", "restore: " + errText(e));
-    ctx.toast("Could not show the terminals that are still running: " + errLine(e), "error");
-  });
+  const restored = restoreTabs()
+    .catch((e: unknown) => {
+      void log("error", "restore: " + errText(e));
+      ctx.toast("Could not show the terminals that are still running: " + errLine(e), "error");
+    })
+    .then(() => frontBefore.placed(activeClaudeKey));
 
   ctx.on("editor-tabs", (n) => layout.setEditorVisible(n > 0));
 
@@ -993,7 +1015,7 @@ function start(): void {
   ctx.on("active-session", (s) => showRcBar(s));
   const brokeAt = new Map<string, number[]>();
   /** The Claude of a tab broke down: the same session goes on, three times in ten minutes at most. */
-  const bringBack = async (key: string, worked: boolean, sure: boolean): Promise<void> => {
+  const bringBack = async (key: string, worked: boolean, sure: boolean, unseen: boolean): Promise<void> => {
     const rec = tabRecs.get(key);
     const id = claudeTabs?.sessionOf(key) ?? rec?.session?.sessionId;
     if (!rec || !id) return;
@@ -1018,12 +1040,14 @@ function start(): void {
         /* not reachable yet */
       }
     }
-    if (!sure || !claudeTabs?.has(key) || claudeTabs.isRunning(key)) return;
+    if (!claudeTabs?.has(key) || claudeTabs.isRunning(key)) return;
+    if (unseen && worked) ctx.toast(`"${title}" ended on ${machineName(rec.machine)} while it could not be reached. Press Enter in its tab to go on with it.`);
+    if (!sure) return;
     brokeAt.set(id, [...times, Date.now()]);
     claudeTabs.revive(key, worked ? goOn.trim() : null);
     ctx.toast(`"${title}" broke down and is back.`);
   };
-  ctx.on("tab-broke", (b) => void bringBack(b.key, b.worked, b.sure));
+  ctx.on("tab-broke", (b) => void bringBack(b.key, b.worked, b.sure, b.unseen));
   ctx.on("rename-tab", (key) => {
     const s = tabRecs.get(key)?.session;
     if (s) ctx.emit("rename-session", s);
