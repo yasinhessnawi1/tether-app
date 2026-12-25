@@ -6,11 +6,14 @@
 //! Claude said last, and only once it rests.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::ask::{Ask, Asks};
 use crate::pty::{claude_title, Doing, Held, PtyManager};
-use crate::{goahead, sessions, shelf};
+use crate::sessions::{self, LastAnswer};
+use crate::{goahead, shelf};
 
 const LOOK: Duration = Duration::from_secs(1);
 /// So long it has to rest. Less than `call` waits, which says then that it asks.
@@ -21,6 +24,37 @@ const TRIES: u8 = 4;
 const STILL: Duration = Duration::from_secs(30);
 /// What an older answer asked is not brought up when Tether starts.
 const YOUNG: u64 = 12 * 3600 * 1000;
+/// So many that were put away are remembered. Older ones are not young any more.
+const MOST_AWAY: usize = 500;
+
+/// The answers whose question the person has put away. In a file: the sessions rest on while Tether
+/// starts anew, and would ask again.
+#[derive(Clone)]
+pub struct Away(Arc<(PathBuf, Mutex<Vec<String>>)>);
+
+impl Away {
+    pub fn open(dir: &Path) -> Away {
+        let file = dir.join("ask.away.json");
+        let all = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        Away(Arc::new((file, Mutex::new(all))))
+    }
+
+    fn has(&self, answer: &str) -> bool {
+        self.0.1.lock().unwrap_or_else(|p| p.into_inner()).iter().any(|a| a == answer)
+    }
+
+    pub fn add(&self, ask: &Ask) {
+        let Some(answer) = ask.input["answer"].as_str() else { return };
+        let mut all = self.0.1.lock().unwrap_or_else(|p| p.into_inner());
+        all.push(answer.into());
+        let over = all.len().saturating_sub(MOST_AWAY);
+        all.drain(..over);
+        // Without it the question comes once more after a restart, and no more.
+        if let Ok(b) = serde_json::to_vec(&*all) {
+            let _ = crate::peer::store::write_private(&self.0.0, &b);
+        }
+    }
+}
 
 #[derive(Debug, PartialEq)]
 enum Do {
@@ -63,17 +97,17 @@ impl Tab {
     }
 
     /// What the last answer asks, when it is a new one that asks for a go-ahead.
-    fn asks(&mut self, last: Option<sessions::LastAnswer>, now: u64) -> Option<(String, String)> {
+    fn asks(&mut self, last: Option<LastAnswer>, now: u64, away: &Away) -> Option<(String, LastAnswer)> {
         let last = last.filter(|l| self.read.as_ref() != Some(&l.id))?;
         self.tries = TRIES;
         self.read = Some(last.id.clone());
-        let question = goahead::go_ahead(&last.text).filter(|_| now.saturating_sub(last.at_ms) < YOUNG)?;
-        Some((question, last.id))
+        let question = goahead::go_ahead(&last.text).filter(|_| now.saturating_sub(last.at_ms) < YOUNG && !away.has(&last.id))?;
+        Some((question, last))
     }
 }
 
 /// Looks at the sessions in the terminals of this computer for as long as Tether runs.
-pub fn watch(ptys: PtyManager, asks: Asks) {
+pub fn watch(ptys: PtyManager, asks: Asks, away: Away) {
     let _ = std::thread::Builder::new().name("written".into()).spawn(move || {
         let mut all: HashMap<String, Tab> = HashMap::new();
         loop {
@@ -91,7 +125,7 @@ pub fn watch(ptys: PtyManager, asks: Asks) {
                     Do::Nothing => {}
                     Do::Read => {
                         let Some((session, cwd)) = shelf::by_tab(&ptys, id).and_then(|b| Some((b.session?, b.cwd))) else { continue };
-                        if let Some((question, answer)) = tab.asks(sessions::last_answer(&session), shelf::now()) {
+                        if let Some((question, answer)) = tab.asks(sessions::last_answer(&session), shelf::now(), &away) {
                             tab.ask = asks.put_written(id, &session, &cwd, &question, &answer);
                             tab.seen = None;
                         }
@@ -151,7 +185,6 @@ pub fn tell(ptys: &PtyManager, ask: &Ask, text: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sessions::LastAnswer;
 
     /// Seconds, and what the session does; what is to be done then.
     fn run(tab: &mut Tab, from: Instant, steps: &[(u64, Doing)]) -> Vec<(u64, Do)> {
@@ -181,17 +214,26 @@ mod tests {
     #[test]
     fn one_answer_asks_once() {
         let now = 100 * YOUNG;
+        let dir = crate::machines::tests::temp_dir("away");
+        let away = Away::open(&dir);
         let mut t = Tab::default();
-        assert_eq!(t.asks(None, now), None);
+        assert_eq!(t.asks(None, now, &away), None);
         assert_eq!(t.tries, 0, "it is not written yet");
-        assert_eq!(t.asks(last("a", now - 5, "Green. Shall I merge the branch into main right away?"), now), Some(("Shall I merge the branch into main right away?".into(), "a".into())));
+        let green = "Green. Shall I merge the branch into main right away?";
+        assert_eq!(t.asks(last("a", now - 5, green), now, &away), last("a", now - 5, green).map(|l| ("Shall I merge the branch into main right away?".into(), l)));
         assert_eq!(t.tries, TRIES);
-        assert_eq!(t.asks(last("a", now - 5, "Green. Shall I merge the branch into main right away?"), now), None, "it was answered or put away");
-        assert_eq!(t.asks(last("b", now, "Merged."), now), None);
-        assert!(t.asks(last("c", now, "Shall I delete the branch?"), now).is_some());
+        assert_eq!(t.asks(last("a", now - 5, green), now, &away), None, "it was answered or put away");
+        assert_eq!(t.asks(last("b", now, "Merged."), now, &away), None);
+        assert!(t.asks(last("c", now, "Shall I delete the branch?"), now, &away).is_some());
         // The first look after a start of Tether.
-        assert!(Tab::default().asks(last("d", now - YOUNG + 1, "Shall I?"), now).is_some());
-        assert_eq!(Tab::default().asks(last("d", now - YOUNG, "Shall I?"), now), None, "a session that rests since yesterday");
+        assert!(Tab::default().asks(last("d", now - YOUNG + 1, "Shall I?"), now, &away).is_some());
+        assert_eq!(Tab::default().asks(last("d", now - YOUNG, "Shall I?"), now, &away), None, "a session that rests since yesterday");
+        // Put away, and Tether starts anew while the session rests on.
+        away.add(&Ask { id: 1, tab: None, session: "s".into(), cwd: "/".into(), tool: crate::ask::WRITTEN.into(), input: serde_json::json!({ "answer": "d" }), at: 0 });
+        let away = Away::open(&dir);
+        assert_eq!(Tab::default().asks(last("d", now - 5, "Shall I?"), now, &away), None);
+        assert!(Tab::default().asks(last("e", now - 5, "Shall I?"), now, &away).is_some(), "another answer");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -4,7 +4,7 @@ import { api, type AskAnswer, type ShelfAnswer } from "../api";
 import type { AppCtx } from "../ctx";
 import { basename, clear, h, relTime } from "../dom";
 import { machineName } from "../names";
-import { answers, details, folder, questionsOf, visible, wants, writtenOf, yesOrNo, type Ask } from "../notch/pure";
+import { answers, details, folder, questionsOf, replyOf, visible, wants, writtenOf, yesOrNo, type Ask } from "../notch/pure";
 import { errText } from "../sessions/modal";
 import { answerText, history, isHere, keyOf, onItsWay, parts, queue, unread, type Item } from "./pure";
 
@@ -79,6 +79,8 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
     };
     const written = writtenOf(a);
     if (written) {
+      // All of the reply: what a yes would allow may stand above the question, or in the code below it.
+      const all = replyOf(a);
       const text = h("input", { class: "ses-input shf-text", type: "text", placeholder: "Your answer, in your own words" });
       text.setAttribute("aria-label", "Your answer to: " + written);
       const go = small("Send", () => {
@@ -94,7 +96,7 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
       });
       const away = small("Put away", () => void answerAsk(a, { kind: "deny" }));
       away.title = "Take it off this list. Nothing is said to the session.";
-      return h("section", { class: "shf-card is-stop" }, top, h("div", { class: "shf-ask" }, visible(written)), h("div", { class: "shf-own" }, text, go), h("div", { class: "shf-own is-send" }, small("Open its tab", show), away));
+      return h("section", { class: "shf-card is-stop" }, top, h("div", { class: "shf-ask" }, visible(written)), all && h("pre", { class: "shf-what-now" }, visible(all)), h("div", { class: "shf-own" }, text, go), h("div", { class: "shf-own is-send" }, small("Open its tab", show), away));
     }
     const qs = questionsOf(a);
     if (!qs) {

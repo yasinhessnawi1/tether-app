@@ -4,7 +4,8 @@
 //! as before. What stands in code or in quotes is not said by Claude, and a question that Claude
 //! answers itself is none.
 
-/// What is shown of it, in characters.
+/// The question alone, in characters. What a yes would allow may stand anywhere in the answer, so the
+/// whole of it goes along, see `Asks::put_written`.
 const MOST: usize = 600;
 /// A question shorter than this is shown with the sentence before it: "Want me to?" says too little.
 const SHORT: usize = 40;
@@ -31,6 +32,8 @@ pub fn go_ahead(text: &str) -> Option<String> {
         [.., Block::Prose(before), Block::Prose(p)] => match asks(p, "") {
             Some(q) if q.chars().count() < SHORT => format!("{} {q}", last_sentence(before)),
             Some(q) => q,
+            // "Shall I merge it?", and in a paragraph of its own "Or do you want to see it first?"
+            None if p.to_lowercase().starts_with("or ") => asks(&format!("{before} {p}"), "")?,
             None if !p.contains('?') && sentences(&mask(p)).len() == 1 && p.chars().count() <= AFTER => format!("{} {}", asks(before, p)?, plain(p)),
             None => return None,
         },
@@ -194,18 +197,20 @@ fn asks(paragraph: &str, next: &str) -> Option<String> {
     let (masked, c) = (mask(paragraph), paragraph.chars().collect::<Vec<_>>());
     let all = sentences(&masked);
     let asked = |(a, b): &(usize, usize)| masked[*a..*b].iter().rev().take_while(|c| !c.is_alphanumeric()).any(|c| *c == '?');
-    let at = all.iter().rposition(asked)?;
-    let (from, to) = all[at];
-    let after: Vec<char> = match (&all[at + 1..], next.is_empty()) {
+    let last = all.iter().rposition(asked)?;
+    // "Shall I merge it? Or do you want to see it first?": questions in a row are one.
+    let first = (0..last).rev().take_while(|i| asked(&all[*i])).last().unwrap_or(last);
+    let (from, to) = (all[first].0, all[last].1);
+    let after: Vec<char> = match (&all[last + 1..], next.is_empty()) {
         ([], _) => mask(next),
         ([(a, b)], true) if b - a <= AFTER => masked[*a..*b].to_vec(),
         _ => return None,
     };
-    if answers_itself(&after) || !is_go_ahead(&masked[from..to]) {
+    if answers_itself(&after) || !all[first..=last].iter().any(|(a, b)| is_go_ahead(&masked[*a..*b])) {
         return None;
     }
     let short = c[from..to].iter().collect::<String>().trim().chars().count() < SHORT;
-    let from = if short && at > 0 { all[at - 1].0 } else { from };
+    let from = if short && first > 0 { all[first - 1].0 } else { from };
     Some(plain(c[from..].iter().collect::<String>().trim()))
 }
 
@@ -365,6 +370,11 @@ mod tests {
             "SHALL I MERGE IT?",
             "Want me to open the link https://example.com/?a=b and check?",
             "So: want me to?",
+            "All green. Shall I merge it now? Or do you want to look at it first?",
+            "Shall I merge it? Or would you like to review it first?",
+            "Shall I merge it? What do you think?",
+            "Which name do you like? And shall I rename it everywhere?",
+            "Shall I merge it now?\n\nOr do you want to look at it first?",
         ] {
             assert!(go_ahead(text).is_some(), "missed: {text}");
         }
@@ -435,6 +445,11 @@ mod tests {
             "Why is it slow?\n\nThe index was missing.",
             "Shall we say that the retry is what makes it slow. It is.",
             "Kan jeg slette den?",
+            "Did it work? Does it still crash?",
+            "What is slow? Is it the index? Or the network?",
+            "I asked myself: should I use a map? Or a list?",
+            "Shall I merge it? I did. Any questions?",
+            "It is merged.\n\nOr do you want to look at it first?",
         ] {
             assert_eq!(go_ahead(text), None, "a false alarm: {text}");
         }
@@ -451,6 +466,8 @@ mod tests {
         is("Shall I delete the old table with its rows?\n\nThis cannot be undone.", "Shall I delete the old table with its rows? This cannot be undone.");
         is("Should I:\n- merge now, or\n- wait for review?", "Should I: merge now, or wait for review?");
         is("Would you like me to:\n1. Merge it\n2. Leave it open", "Would you like me to: Merge it; Leave it open");
+        is("All green. Shall I merge it now? Or do you want to look at it first?", "Shall I merge it now? Or do you want to look at it first?");
+        is("All green. Shall I merge it?\n\nOr wait?", "All green. Shall I merge it? Or wait?");
         is("- Shall I merge it?\n- It is green.\n- Shall I delete the branch?", "Shall I merge it? Shall I delete the branch?");
         is("Can I run `rm -r build` and `my_script`, too?", "Can I run rm -r build and my_script, too?");
         let long = go_ahead(&format!("Shall I {}?", "do this and ".repeat(200))).unwrap();

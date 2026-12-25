@@ -25,6 +25,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::sessions::LastAnswer;
+
 /// The terminal a program runs in, for the programs in it.
 pub const TAB: &str = "TETHER_TAB";
 /// More than any question; a file that Claude wants to write comes along in full.
@@ -168,6 +170,7 @@ struct Open {
 type OnChange = Box<dyn Fn() + Send + Sync>;
 type OnOver = Box<dyn Fn(Over) + Send + Sync>;
 type OnWords = Arc<dyn Fn(&Ask, &str) -> Result<(), String> + Send + Sync>;
+type OnAway = Box<dyn Fn(&Ask) + Send + Sync>;
 type OnRoom = Arc<dyn Fn(Option<&str>, &Value) -> (String, bool) + Send + Sync>;
 
 #[derive(Default)]
@@ -177,9 +180,10 @@ struct Inner {
     room: Mutex<Option<OnRoom>>,
     over: Mutex<Option<OnOver>>,
     words: Mutex<Option<OnWords>>,
+    away: Mutex<Option<OnAway>>,
 }
 
-/// The questions that are open now, oldest first.
+/// The questions that are open now.
 #[derive(Clone, Default)]
 pub struct Asks(Arc<Inner>);
 
@@ -215,6 +219,11 @@ impl Asks {
         *lock(&self.0.words) = Some(Arc::new(f));
     }
 
+    /// The person has put a question at the end of an answer away.
+    pub fn on_away(&self, f: impl Fn(&Ask) + Send + Sync + 'static) {
+        *lock(&self.0.away) = Some(Box::new(f));
+    }
+
     pub fn on_room(&self, f: impl Fn(Option<&str>, &Value) -> (String, bool) + Send + Sync + 'static) {
         *lock(&self.0.room) = Some(Arc::new(f));
     }
@@ -225,8 +234,12 @@ impl Asks {
         }
     }
 
+    /// Oldest first. A question at the end of an answer comes after those that hold a session in the
+    /// middle of its work: it may rest there for hours.
     pub fn list(&self) -> Vec<Ask> {
-        lock(&self.0.open).1.iter().map(|o| o.ask.clone()).collect()
+        let mut all: Vec<Ask> = lock(&self.0.open).1.iter().map(|o| o.ask.clone()).collect();
+        all.sort_by_key(|a| a.tool == WRITTEN);
+        all
     }
 
     /// Lets helpers in from now on. `key` is written beside the port, readable for this user only.
@@ -297,9 +310,10 @@ impl Asks {
         Some(id)
     }
 
-    /// A question at the end of an answer; `answer` is the name of that answer's record.
-    pub fn put_written(&self, tab: &str, session: &str, cwd: &str, question: &str, answer: &str) -> Option<u64> {
-        let input = json!({ "questions": [{ "question": question, "options": [] }], "answer": answer });
+    /// A question at the end of an answer. All of the answer comes along: what a yes would allow may
+    /// stand above it, or in the code below it.
+    pub(crate) fn put_written(&self, tab: &str, session: &str, cwd: &str, question: &str, answer: &LastAnswer) -> Option<u64> {
+        let input = json!({ "questions": [{ "question": question, "options": [] }], "answer": answer.id, "text": answer.text.trim() });
         self.add(Ask { id: 0, tab: Some(tab.into()), session: session.into(), cwd: cwd.into(), tool: WRITTEN.into(), input, at: crate::shelf::now() }, None)
     }
 
@@ -362,6 +376,9 @@ impl Asks {
             Answer::Words { text } => text,
             Answer::Deny => {
                 self.remove(ask.id).ok_or(GONE)?;
+                if let Some(f) = &*lock(&self.0.away) {
+                    f(&ask);
+                }
                 self.changed();
                 return Ok(());
             }
@@ -548,7 +565,8 @@ mod tests {
             Ok(())
         });
         asks.on_over(move |(_, answers)| lock(&o).push(answers));
-        let id = asks.put_written("pty-1", "s", "/w", "Shall I merge it?", "answer-1").unwrap();
+        let answer = LastAnswer { id: "answer-1".into(), at_ms: 0, text: "Shall I merge it?".into() };
+        let id = asks.put_written("pty-1", "s", "/w", "Shall I merge it?", &answer).unwrap();
         (asks, id, typed, over)
     }
 
@@ -581,7 +599,11 @@ mod tests {
         assert_eq!((asks.list().len(), lock(&over).clone()), (0, vec![None]), "answered in its tab");
 
         let (asks, id, _, over) = written();
+        let away = Arc::new(Mutex::new(Vec::new()));
+        let a = Arc::clone(&away);
+        asks.on_away(move |ask| lock(&a).push(ask.id));
         asks.answer(id, &Answer::Deny).unwrap();
+        assert_eq!(*lock(&away), [id]);
         assert!(asks.list().is_empty() && lock(&typed).is_empty() && lock(&over).is_empty(), "the session hears nothing");
 
         // The words that are being typed make it work: that does not count as answered elsewhere.
@@ -591,6 +613,19 @@ mod tests {
         asks.answer(id, &words(" yes ")).unwrap();
         assert!(asks.list().is_empty() && asks.withdraw(id));
         assert_eq!(lock(&over).clone(), [Some(vec!["yes".to_string()])]);
+    }
+
+    #[test]
+    fn what_holds_a_session_comes_before_a_question_that_rests() {
+        let (asks, _, _, _) = written();
+        let dir = place("order");
+        asks.listen(&dir, KEY.into()).unwrap();
+        for (n, tool) in ["Bash", QUESTION].into_iter().enumerate() {
+            let d = dir.clone();
+            std::thread::spawn(move || put(&d, Some("pty-2".into()), &hook(tool, json!({}))));
+            until(|| asks.list().len() == n + 2);
+        }
+        assert_eq!(asks.list().iter().map(|a| a.tool.as_str()).collect::<Vec<_>>(), ["Bash", QUESTION, WRITTEN]);
     }
 
     #[test]

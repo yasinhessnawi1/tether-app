@@ -176,7 +176,10 @@ fn show_questions(app: &AppHandle) {
     ptys.shelf().open(&ptys, machines::config_dir().join(shelf::FILE));
     let p = ptys.inner().clone();
     asks.on_words(move |ask, text| written::tell(&p, ask, text));
-    written::watch(ptys.inner().clone(), asks.inner().clone());
+    let away = written::Away::open(&machines::config_dir());
+    let a = away.clone();
+    asks.on_away(move |ask| a.add(ask));
+    written::watch(ptys.inner().clone(), asks.inner().clone(), away);
     // Not before the shelf is there: what it sent earlier would count as gone.
     bot.start();
     desk.watch();

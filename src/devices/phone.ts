@@ -6,7 +6,7 @@ import { h } from "../dom";
 import { errText, openModal } from "../sessions/modal";
 
 const WHAT: [boolean, string, string][] = [
-  [true, "What Claude asks, with buttons to answer", "Commands and questions then pass through Telegram, which can read what bots send."],
+  [true, "What Claude asks, with buttons to answer", "Commands, questions and answers that end with one then pass through Telegram, which can read what bots send."],
   [false, "Only that Claude waits", "Nothing about your work leaves this computer. You answer at the computer."],
 ];
 

@@ -259,9 +259,13 @@ impl Card {
             return (head + there, Vec::new());
         }
         if self.ask.tool == WRITTEN {
-            // Without what stands above it: only its tab has the whole answer.
             let Some((q, ..)) = questions(&self.ask).into_iter().next() else { return (head + there, Vec::new()) };
-            let text = visible(&format!("{head}\n\n{q}\n\n{REPLY} The whole answer is in its tab."));
+            // The whole answer: what a yes would allow may stand above the question, or in the code below it.
+            let text = visible(&format!("{head}\n\n{}\n\n{REPLY}", self.ask.input["text"].as_str().unwrap_or(&q)));
+            if fits(&text) {
+                return (text, Vec::new());
+            }
+            let text = visible(&format!("{head}\n\n{q}\n\nThe answer that ends with it is too long to show here. Read it on your computer."));
             return (if fits(&text) { text } else { head + there }, Vec::new());
         }
         if self.ask.tool == "AskUserQuestion" {
@@ -292,7 +296,7 @@ impl Card {
     /// Whether a reply to its message can be an answer: only where the message shows what is asked.
     fn takes_words(&self) -> bool {
         let (text, buttons) = self.show(true);
-        if self.ask.tool == WRITTEN { text.contains(REPLY) } else { !buttons.is_empty() && questions(&self.ask).len() == 1 }
+        if self.ask.tool == WRITTEN { text.ends_with(REPLY) } else { !buttons.is_empty() && questions(&self.ask).len() == 1 }
     }
 
     /// A tap counts only on a button that the message has now.
@@ -343,6 +347,19 @@ impl Sent {
     fn is(&self, p: &Put) -> bool {
         self.machine == p.machine && self.uid == p.asked.uid && self.at == p.asked.at
     }
+}
+
+/// The message that shows the question at the end of an answer. Kept in a file as well: its session
+/// rests on while Tether starts anew, and a reply to the message still counts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Written {
+    answer: String,
+    message: i64,
+}
+
+/// The name of the answer that a written question ends.
+fn answer_of(ask: &Ask) -> Option<&str> {
+    ask.input["answer"].as_str().filter(|_| ask.tool == WRITTEN)
 }
 
 /// Before each button of such a message. The message itself says which question it is.
@@ -429,8 +446,14 @@ struct State {
     /// When each open question was first seen, by its number.
     since: BTreeMap<u64, Instant>,
     cards: BTreeMap<u64, Card>,
+    /// Questions whose answer came from the phone. They may still be open for a moment, and are not sent again.
+    answered: BTreeSet<u64>,
     /// What was put aside and is on the phone.
     aside: Vec<Sent>,
+    /// Questions at the end of an answer that are on the phone.
+    written: Vec<Written>,
+    /// When the first look at the questions was.
+    began: Option<Instant>,
     /// Not to be tried again before: machine, number and time of a question.
     aside_waits: BTreeMap<(String, u64, u64), Instant>,
     /// Something was put aside that is not on the phone yet.
@@ -446,13 +469,30 @@ fn secret(bytes: usize) -> String {
 
 /// Beside the settings, as "telegram.sent.json".
 const SENT: &str = "sent.json";
+const ASKED: &str = "asked.json";
+
+/// Changes a list, and the file it is kept in.
+fn keep_list<T: Clone + PartialEq + Serialize>(all: &mut Vec<T>, file: &Path, f: impl FnOnce(&mut Vec<T>)) {
+    let before = all.clone();
+    f(all);
+    if *all == before {
+        return;
+    }
+    if all.is_empty() {
+        let _ = std::fs::remove_file(file);
+    } else if let Ok(b) = serde_json::to_vec(all) {
+        // Without it a question comes twice after a restart, and no more.
+        let _ = crate::peer::store::write_private(file, &b);
+    }
+}
 
 impl Bot {
     pub fn new(dir: &Path, asks: Asks, desk: Desk, wire: Box<dyn Wire>) -> Bot {
         let file = dir.join("telegram.json");
         let settings = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Settings>(&b).ok());
         let aside = std::fs::read(file.with_extension(SENT)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        let state = State { settings, aside, code: secret(16), ..State::default() };
+        let written = std::fs::read(file.with_extension(ASKED)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let state = State { settings, aside, written, code: secret(16), ..State::default() };
         Bot(Arc::new(Inner { file, asks, desk, wire, run: secret(4), state: Mutex::new(state), news: Condvar::new(), change: Mutex::new(()), changed: Mutex::new(None) }))
     }
 
@@ -486,19 +526,11 @@ impl Bot {
     }
 
     fn keep_aside(&self, f: impl FnOnce(&mut Vec<Sent>)) {
-        let mut s = lock(&self.0.state);
-        let before = s.aside.clone();
-        f(&mut s.aside);
-        if s.aside == before {
-            return;
-        }
-        let file = self.0.file.with_extension(SENT);
-        if s.aside.is_empty() {
-            let _ = std::fs::remove_file(file);
-        } else if let Ok(b) = serde_json::to_vec(&s.aside) {
-            // Without it a question comes twice after a restart, and no more.
-            let _ = crate::peer::store::write_private(&file, &b);
-        }
+        keep_list(&mut lock(&self.0.state).aside, &self.0.file.with_extension(SENT), f);
+    }
+
+    fn keep_written(&self, f: impl FnOnce(&mut Vec<Written>)) {
+        keep_list(&mut lock(&self.0.state).written, &self.0.file.with_extension(ASKED), f);
     }
 
     fn told(&self) {
@@ -518,6 +550,7 @@ impl Bot {
         let _one = lock(&self.0.change);
         self.fresh();
         self.keep_aside(|all| all.clear());
+        self.keep_written(|all| all.clear());
         let kept = self.keep(Some(Settings { token: token.into(), bot: bot.into(), person: None, name: String::new(), whole }));
         // Also when it failed: then with the bot before.
         self.start();
@@ -538,6 +571,7 @@ impl Bot {
         self.keep(None)?;
         self.fresh();
         self.keep_aside(|all| all.clear());
+        self.keep_written(|all| all.clear());
         Ok(())
     }
 
@@ -672,17 +706,33 @@ impl Bot {
         // One that stops a session, where one answer is all it wants.
         let one = lock(&self.0.state).cards.values().find(|c| c.message == message && c.takes_words()).map(|c| (c.ask.id, c.ask.tool == WRITTEN, questions(&c.ask)));
         let Some((id, written, [(question, ..)])) = one.as_ref().map(|(id, w, all)| (*id, *w, all.as_slice())) else { return Err(NOT.into()) };
-        let card = lock(&self.0.state).cards.remove(&id);
+        let card = self.take(id);
         let text = text.trim().to_string();
         let answer = if written { Answer::Words { text: text.clone() } } else { Answer::Choose { answers: BTreeMap::from([(question.clone(), text.clone())]) } };
         if let Err(why) = self.0.asks.answer(id, &answer) {
-            if let Some(card) = card.filter(|_| self.0.asks.list().iter().any(|a| a.id == id)) {
-                lock(&self.0.state).cards.insert(id, card);
-            }
+            self.give_back(id, card);
             return Err(why);
         }
         self.close(turn, set, message, &format!("{question}\n\nYou said: {text}"));
         Ok(())
+    }
+
+    /// Takes a question out before it is answered: it goes from the list with the answer, and the
+    /// sender would say that it was answered elsewhere. While it is still there, it is not sent again.
+    fn take(&self, id: u64) -> Option<Card> {
+        let mut s = lock(&self.0.state);
+        s.answered.insert(id);
+        s.cards.remove(&id)
+    }
+
+    /// The answer did not go through.
+    fn give_back(&self, id: u64, card: Option<Card>) {
+        let open = self.0.asks.list().iter().any(|a| a.id == id);
+        let mut s = lock(&self.0.state);
+        s.answered.remove(&id);
+        if let Some(card) = card.filter(|_| open) {
+            s.cards.insert(id, card);
+        }
     }
 
     /// Answers what was put aside, and the message says so.
@@ -755,16 +805,21 @@ impl Bot {
             Chosen::Choose(answers) => (Answer::Choose { answers: answers.clone() }, format!("You said: {}", answers.into_values().collect::<Vec<_>>().join("; "))),
             Chosen::Deny => (Answer::Deny, "You said no.".to_string()),
         };
-        // Taken out first: the question goes from the list with the answer, and the sender
-        // would say that it was answered elsewhere.
-        lock(&self.0.state).cards.remove(&id);
-        let words = self.0.asks.answer(id, &answer).err().unwrap_or(words);
+        self.take(id);
+        let words = match self.0.asks.answer(id, &answer) {
+            Ok(()) => words,
+            Err(why) => {
+                self.give_back(id, None);
+                why
+            }
+        };
         self.close(turn, set, message, &words);
         words.chars().take(190).collect()
     }
 
     /// The message says how it ended, and its buttons go.
     fn close(&self, turn: u64, set: &Settings, message: i64, words: &str) {
+        self.keep_written(|all| all.retain(|w| w.message != message));
         let words = cut(words);
         let sent = self.0.wire.call(&set.token, "editMessageText", &json!({ "chat_id": set.person, "message_id": message, "text": words }), 0);
         if let Err(No { again: Some(after), .. }) = sent {
@@ -796,7 +851,7 @@ impl Bot {
                 continue;
             }
             // Without a question there is nothing to look at until one comes.
-            let wait = match (s.since.is_empty() && s.closing.is_empty(), s.coming) {
+            let wait = match (s.since.is_empty() && s.closing.is_empty() && s.written.is_empty(), s.coming) {
                 (false, _) => Duration::from_secs(2),
                 (_, true) => Duration::from_secs(10),
                 _ => Duration::from_secs(600),
@@ -822,15 +877,28 @@ impl Bot {
             let there = |id: &u64| open.iter().any(|a| a.id == *id);
             s.since.retain(|id, _| there(id));
             s.waits.retain(|id, _| there(id));
+            s.answered.retain(there);
+            let began = *s.began.get_or_insert(now);
             for a in &open {
                 s.since.entry(a.id).or_insert(now);
+                // Sent before Tether started anew: that message is still the one.
+                let sent = s.written.iter().find(|w| answer_of(a) == Some(&w.answer)).map(|w| w.message);
+                if let Some(message) = sent.filter(|_| !s.answered.contains(&a.id)) {
+                    s.cards.entry(a.id).or_insert_with(|| Card { message, ..Card::new(a.clone()) });
+                }
             }
-            let due: Vec<Ask> = open.iter().filter(|a| !s.cards.contains_key(&a.id) && now.duration_since(s.since[&a.id]) >= patience && s.waits.get(&a.id).is_none_or(|w| *w <= now)).cloned().collect();
+            let due: Vec<Ask> = open.iter().filter(|a| !s.cards.contains_key(&a.id) && !s.answered.contains(&a.id) && now.duration_since(s.since[&a.id]) >= patience && s.waits.get(&a.id).is_none_or(|w| *w <= now)).cloned().collect();
             let old: Vec<u64> = s.cards.keys().filter(|id| !there(id)).copied().collect();
             let mut gone: Vec<(i64, String)> = old.iter().filter_map(|id| s.cards.remove(id)).map(|c| (c.message, "Answered on your computer.".into())).collect();
             let (ready, rest) = std::mem::take(&mut s.closing).into_iter().partition(|c| c.2 <= now);
             s.closing = rest;
             gone.extend(ready.into_iter().map(|c| (c.0, c.1)));
+            if now.duration_since(began) >= patience {
+                // Its session went on or ended while Tether was away.
+                let over = s.written.iter().filter(|w| !open.iter().any(|a| answer_of(a) == Some(&w.answer)) && !gone.iter().any(|g| g.0 == w.message));
+                let over: Vec<_> = over.map(|w| (w.message, "This question is over.".to_string())).collect();
+                gone.extend(over);
+            }
             (due, gone)
         };
         for (message, words) in gone {
@@ -839,6 +907,7 @@ impl Bot {
         }
         for ask in due {
             let Some(set) = paired() else { return };
+            let answer = answer_of(&ask).map(str::to_string);
             let (id, card) = (ask.id, Card::new(ask));
             let body = self.body(&card, &set);
             // Before it is sent: a tap can come back faster than the answer to the sending.
@@ -853,8 +922,12 @@ impl Bot {
             let unsent = sent.as_ref().err().map(|no| no.why.clone());
             match sent {
                 Ok(sent) => {
+                    let message = sent["message_id"].as_i64().unwrap_or(0);
                     if let Some(card) = s.cards.get_mut(&id) {
-                        card.message = sent["message_id"].as_i64().unwrap_or(0);
+                        card.message = message;
+                        if let Some(answer) = answer {
+                            keep_list(&mut s.written, &self.0.file.with_extension(ASKED), |all| all.push(Written { answer, message }));
+                        }
                     }
                 }
                 // The next question is tried all the same.
@@ -1272,16 +1345,22 @@ mod tests {
 
         // The end of an answer that asks. There is nothing to tap, and a reply is typed at its prompt.
         let typed = Arc::new(Mutex::new(Vec::new()));
-        let t = Arc::clone(&typed);
+        let (t, b) = (Arc::clone(&typed), bot.clone());
         asks.on_words(move |_, text| {
+            // The sender looks while it is typed: the question is still open.
+            b.round(0, Duration::ZERO);
             if text == "/exit" {
                 return Err("An answer cannot begin with /".into());
             }
             lock(&t).push(text.to_string());
             Ok(())
         });
+        let put_written = |q: &str, text: &str| {
+            let answer = crate::sessions::LastAnswer { id: q.into(), at_ms: 0, text: text.into() };
+            asks.put_written("pty-1", "s", "/w/shop", q, &answer).unwrap()
+        };
         let written = |q: &str| {
-            asks.put_written("pty-1", "s", "/w/shop", q, "a").unwrap();
+            put_written(q, q);
             bot.round(0, Duration::ZERO);
             lock(&bot.0.state).cards.values().next().unwrap().message
         };
@@ -1300,8 +1379,11 @@ mod tests {
         bot.update(0, &reply(5, m, "yes"));
         assert!(lock(&typed).is_empty(), "who is not shown what is asked does not answer it");
         bot.show_whole(true).unwrap();
+        let n = sent();
         bot.update(0, &reply(5, m, " yes, merge it "));
         assert_eq!(*lock(&typed), ["yes, merge it"]);
+        bot.round(0, Duration::ZERO);
+        assert_eq!(sent(), n, "it is not sent once more");
         assert_eq!(fake.last("editMessageText")["text"], "It is green. Shall I merge it?\n\nYou said: yes, merge it");
         bot.update(0, &reply(5, m, "once more"));
         assert_eq!(lock(&typed).len(), 1);
@@ -1313,6 +1395,42 @@ mod tests {
         bot.round(0, Duration::ZERO);
         let end = fake.last("editMessageText");
         assert_eq!((&end["message_id"], &end["text"]), (&json!(m), &json!("Answered on your computer.")));
+
+        // All of the answer is shown, or no reply is taken.
+        bot.show_whole(true).unwrap();
+        let id = put_written("Shall I run it?", "This cannot be undone.\n\nShall I run it?\n\n```\nrm -r data\n```");
+        bot.round(0, Duration::ZERO);
+        let text = fake.last("sendMessage")["text"].as_str().unwrap().to_string();
+        assert!(["cannot be undone", "rm -r data", REPLY].iter().all(|p| text.contains(p)), "{text}");
+        assert!(asks.withdraw(id));
+        let id = put_written("Shall I go on?", &format!("{}\n\nShall I go on?", "x".repeat(MOST_TEXT)));
+        bot.round(0, Duration::ZERO);
+        let text = fake.last("sendMessage")["text"].as_str().unwrap().to_string();
+        assert!(text.contains("Shall I go on?") && text.contains("too long") && !text.contains(REPLY), "{text}");
+        let m = lock(&bot.0.state).cards[&id].message;
+        bot.update(0, &reply(5, m, "yes"));
+        assert_eq!((lock(&typed).len(), asks.list().len()), (1, 1), "who cannot read it does not answer it");
+        assert!(asks.withdraw(id));
+        bot.round(0, Duration::ZERO);
+
+        // Tether starts anew and the session rests on: the message that is there still counts.
+        let m = written("Shall I push it?");
+        let n = sent();
+        let bot = start();
+        bot.round(0, Duration::ZERO);
+        assert_eq!(sent(), n, "not twice");
+        bot.update(0, &reply(5, m, "yes, push it"));
+        assert_eq!(lock(&typed).last().unwrap(), "yes, push it");
+        // Its session goes on meanwhile: the message says that it is over, but not at the first look.
+        let m = written("Shall I tag it?");
+        let bot = start();
+        assert!(asks.withdraw(asks.list()[0].id));
+        bot.round(0, Duration::from_secs(60));
+        assert_ne!(fake.last("editMessageText")["message_id"], json!(m));
+        bot.round(0, Duration::ZERO);
+        let end = fake.last("editMessageText");
+        assert_eq!((&end["message_id"], &end["text"]), (&json!(m), &json!("This question is over.")));
+        assert!(!dir.join("telegram.asked.json").exists());
 
         bot.forget().unwrap();
         assert!(!dir.join("telegram.sent.json").exists());

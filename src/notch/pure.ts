@@ -7,7 +7,7 @@ export interface Waiting { id: string; title: string }
 export interface LimitWindow { name: string; percent: number; resetsAt: number | null }
 export interface Limits { account: string; windows: LimitWindow[]; at: number }
 export interface Talk { stage: "permission" | "listening" | "heard" | "failed"; text: string }
-export interface NotchState { asks: Ask[]; waiting: Waiting[]; put: Put[]; limits: Limits[]; talk: Talk | null; sessions: Waiting[] }
+export interface NotchState { asks: Ask[]; waiting: Waiting[]; put: Put[]; limits: Limits[]; talk: Talk | null; sessions: Waiting[]; /** the card was there before the words */ seen: boolean }
 export interface Option { label: string; description: string }
 export interface Question { question: string; header: string; options: Option[]; multi: boolean }
 
@@ -35,8 +35,21 @@ export function writtenOf(a: Ask): string | null {
   return a.tool === WRITTEN && Array.isArray(all) ? str(obj(all[0]).question) || null : null;
 }
 
+export const isWritten = (a: Ask): boolean => a.tool === WRITTEN;
+
+/** The whole reply, where it says more than its question: what a yes would allow may stand above it, or in the code below it. */
+export function replyOf(a: Ask): string | null {
+  const text = str(obj(a.input).text).trim();
+  return isWritten(a) && text && text !== writtenOf(a) ? text : null;
+}
+
+/** Where words can go: first to the session whose question was shown when the person began, then as they came. */
+export function talkTo(all: Waiting[], asked: string | null): Waiting[] {
+  return [...all.filter((s) => s.id === asked), ...all.filter((s) => s.id !== asked)];
+}
+
 /** Whether a yes or no here is enough. A plan is read in the terminal, and so is a question that cannot be shown. */
-export const yesOrNo = (a: Ask): boolean => a.tool !== "AskUserQuestion" && a.tool !== "ExitPlanMode" && a.tool !== WRITTEN;
+export const yesOrNo = (a: Ask): boolean => a.tool !== "AskUserQuestion" && a.tool !== "ExitPlanMode" && !isWritten(a);
 
 const MCP = /^mcp__(.+?)__(.+)$/;
 
@@ -107,6 +120,11 @@ export function answers(qs: Question[], chosen: ReadonlyMap<string, readonly str
 }
 
 export const putKey = (p: Put): string => p.machine + "|" + p.uid + "|" + p.at;
+
+/** What holds no session up and may lie there for hours, shown one at a time: replies that end with a question, and what was put aside. */
+export const resting = (s: Pick<NotchState, "asks" | "put">): (Ask | Put)[] => [...s.asks.filter(isWritten), ...s.put];
+export const isAsk = (r: Ask | Put): r is Ask => "tool" in r;
+export const restKey = (r: Ask | Put): string => (isAsk(r) ? "ask " + r.id : putKey(r));
 
 /** What was said, as an answer to what was put aside: one of its choices, or the words themselves. */
 export function putAnswer(p: Put, said: string): { choice: string | null; comment: string } {

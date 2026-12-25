@@ -43,6 +43,8 @@ struct Seen {
     talk: Option<Talk>,
     /// Words that were not sent yet when the keys were held again.
     before: Option<Talk>,
+    /// The card was there when the person began to talk: they may answer what it shows.
+    seen_first: bool,
 }
 
 /// What the person says while they hold Control and Option, and what came of it.
@@ -81,6 +83,8 @@ pub struct Shown {
     talk: Option<Talk>,
     /// While there are words: the sessions they can go to, the one looked at last first.
     sessions: Vec<Waits>,
+    /// The card was there before the words.
+    seen: bool,
 }
 
 /// Sessions on this Mac that can take a prompt now.
@@ -93,9 +97,8 @@ fn sessions(app: &AppHandle, asks: &[Ask]) -> Vec<Waits> {
         .filter(|p| !asks.iter().any(|a| a.tab.as_deref() == Some(&p.id) && a.tool != WRITTEN))
         .filter_map(|p| Some(Waits { title: claude_title(&p.note)?, id: p.id }))
         .collect();
-    // One whose answer ends with a question comes first: the words are most likely meant for it.
-    let asked = |w: &Waits| asks.iter().position(|a| a.tool == WRITTEN && a.tab.as_deref() == Some(&w.id)).unwrap_or(usize::MAX);
-    all.sort_by_key(|w| (asked(w), last.as_deref() != Some(&w.id)));
+    // Not one whose answer ends with a question: it may rest since this morning.
+    all.sort_by_key(|w| last.as_deref() != Some(&w.id));
     all
 }
 
@@ -247,6 +250,9 @@ mod talk {
                     {
                         let notch = a.state::<Notch>();
                         let mut s = lock(&notch.seen);
+                        if s.talk.is_none() {
+                            s.seen_first = s.grown;
+                        }
                         s.before = s.talk.take().filter(|t| t.stage == "heard");
                     }
                     talked(&a, Some(Talk { stage: "listening", text: String::new() }));
@@ -338,9 +344,13 @@ fn own(webview: &Webview) -> Result<(), String> {
 pub async fn notch_state(app: AppHandle) -> Result<Shown, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let asks = app.state::<Asks>().list();
-        let talk = lock(&app.state::<Notch>().seen).talk.clone();
+        let (talk, seen) = {
+            let notch = app.state::<Notch>();
+            let s = lock(&notch.seen);
+            (s.talk.clone(), s.seen_first)
+        };
         let sessions = if talk.is_some() { sessions(&app, &asks) } else { Vec::new() };
-        Shown { waiting: waiting(&app, &asks), asks, put: app.state::<Desk>().waiting(), limits: crate::limits::all(), talk, sessions }
+        Shown { waiting: waiting(&app, &asks), asks, put: app.state::<Desk>().waiting(), limits: crate::limits::all(), talk, sessions, seen }
     })
     .await
     .map_err(|e| e.to_string())
