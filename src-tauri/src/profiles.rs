@@ -34,7 +34,11 @@ pub struct ProfileDir {
 // when the entry expires.
 const LOGIN_TTL_OK: Duration = Duration::from_secs(2 * 3600);
 const LOGIN_TTL_OUT: Duration = Duration::from_secs(120);
+/// After a check that failed. Twice as long each time it fails again, up to the longest.
 const LOGIN_TTL_FAIL: Duration = Duration::from_secs(30);
+const LOGIN_TTL_FAIL_MOST: Duration = Duration::from_secs(15 * 60);
+/// A sign-in that a paired machine began and that has not gone through for so long is none of its any more.
+const SIGN_IN_TAKES: u64 = 3600;
 const REMOTE_FACTS_TTL: Duration = Duration::from_secs(60);
 /// The binary is about 320 MB; more than two at once starves an 8 GB machine.
 const LOCAL_LOGIN_CHECKS_AT_ONCE: usize = 2;
@@ -57,7 +61,48 @@ struct RemoteFacts {
     state: String,
 }
 
-type LoginCache = Mutex<HashMap<String, (Instant, Duration, Login)>>;
+/// What the last check of an account said.
+#[derive(Debug, Clone, PartialEq)]
+struct Known {
+    /// When that check began.
+    at: Instant,
+    ttl: Duration,
+    login: Login,
+    /// Checks in a row that said nothing.
+    failed: u32,
+    /// When its files were last written, as the check ended. Only for this machine.
+    written: Option<std::time::SystemTime>,
+}
+
+impl Known {
+    fn new(at: Instant, fresh: Option<Login>, previous: Option<&Known>) -> Known {
+        let (ttl, failed, login) = match fresh {
+            Some(l) if l.logged_in => (LOGIN_TTL_OK, 0, l),
+            Some(l) => (LOGIN_TTL_OUT, 0, l),
+            // A check that failed or timed out says nothing about the login: keep
+            // what was known and ask again soon.
+            None => {
+                let before = previous.map_or(0, |p| p.failed);
+                ((LOGIN_TTL_FAIL * (1 << before.min(5))).min(LOGIN_TTL_FAIL_MOST), before + 1, previous.map(|p| p.login.clone()).unwrap_or_default())
+            }
+        };
+        Known { at, ttl, login, failed, written: None }
+    }
+
+    /// Still good after `age`. That an account is signed out stays true until something is written
+    /// there: Claude need not be started again and again to say so.
+    fn holds(&self, age: Duration, written: impl FnOnce() -> Option<std::time::SystemTime>) -> bool {
+        age < self.ttl || (self.written.is_some() && !self.login.logged_in && self.failed == 0 && age < LOGIN_TTL_OK && self.written == written())
+    }
+}
+
+/// When the files that a sign-in changes were last written.
+fn written(d: &ProfileDir) -> Option<std::time::SystemTime> {
+    let own = if d.env.is_some() { format!("{}/.claude.json", d.dir) } else { format!("{}/.claude.json", util::home()) };
+    mtime(&own).max(mtime(&format!("{}/.credentials.json", d.dir)))
+}
+
+type LoginCache = Mutex<HashMap<String, Known>>;
 
 fn login_cache() -> &'static LoginCache {
     static C: OnceLock<LoginCache> = OnceLock::new();
@@ -511,17 +556,6 @@ fn remote_logins(host: &str, dirs: &[ProfileDir], idxs: &[usize]) -> HashMap<usi
     logins
 }
 
-/// What goes into the cache after a check: (lifetime, login).
-fn settle(fresh: Option<Login>, previous: Option<Login>) -> (Duration, Login) {
-    match fresh {
-        Some(l) if l.logged_in => (LOGIN_TTL_OK, l),
-        Some(l) => (LOGIN_TTL_OUT, l),
-        // A check that failed or timed out says nothing about the login: keep
-        // what was known and ask again soon.
-        None => (LOGIN_TTL_FAIL, previous.unwrap_or_default()),
-    }
-}
-
 /// `force` asks claude again even when a cached answer is still fresh.
 pub fn list_profiles_with(machine: &str, force: bool) -> Result<Vec<Profile>, String> {
     if let Some(r) = peer::ask::<Vec<Profile>>(machine, "list_profiles", json!({ "force": force })) {
@@ -531,14 +565,12 @@ pub fn list_profiles_with(machine: &str, force: bool) -> Result<Vec<Profile>, St
     let called = Instant::now();
     // An entry from a check that began after this call began is as fresh as a
     // forced caller needs, so callers that overlap share one round of checks.
-    let usable = |at: &Instant, ttl: &Duration| *at >= called || (!force && at.elapsed() < *ttl);
+    let usable = |k: &Known, d: &ProfileDir| k.at >= called || (!force && k.holds(k.at.elapsed(), || written(d)));
     let read = |logins: &mut Vec<Option<Login>>| {
         if let Ok(g) = login_cache().lock() {
             for (i, d) in dirs.iter().enumerate() {
-                if let Some((at, ttl, l)) = g.get(&login_key(machine, d)) {
-                    if usable(at, ttl) {
-                        logins[i] = Some(l.clone());
-                    }
+                if let Some(k) = g.get(&login_key(machine, d)).filter(|k| usable(k, d)) {
+                    logins[i] = Some(k.login.clone());
                 }
             }
         }
@@ -555,18 +587,21 @@ pub fn list_profiles_with(machine: &str, force: bool) -> Result<Vec<Profile>, St
             // Stamp with the start of the check: `at >= called` must mean the
             // check began after a forced caller did, so it saw that caller's state.
             let started = Instant::now();
-            let mut fresh = if ssh::is_local(machine) {
-                local_logins(&dirs, &missing)
-            } else {
-                remote_logins(machine, &dirs, &missing)
-            };
+            let here = ssh::is_local(machine);
+            let mut fresh = if here { local_logins(&dirs, &missing) } else { remote_logins(machine, &dirs, &missing) };
+            if here && !machines::load_config_or_default().signing_in.is_empty() {
+                let said: HashMap<&str, bool> = fresh.iter().map(|(i, l)| (dirs[*i].env.as_deref().unwrap_or(""), l.logged_in)).collect();
+                if let Err(e) = machines::update_config(|cfg| Ok((settle_sign_ins(cfg, &said, now()), ()))) {
+                    eprintln!("a sign-in could not be written down: {e}");
+                }
+            }
             let mut g = login_cache().lock().unwrap_or_else(|e| e.into_inner());
             for &i in &missing {
                 let key = login_key(machine, &dirs[i]);
-                let previous = g.get(&key).map(|(_, _, l)| l.clone());
-                let (ttl, l) = settle(fresh.remove(&i), previous);
-                g.insert(key, (started, ttl, l.clone()));
-                logins[i] = Some(l);
+                let mut known = Known::new(started, fresh.remove(&i), g.get(&key));
+                known.written = if here { written(&dirs[i]) } else { None };
+                logins[i] = Some(known.login.clone());
+                g.insert(key, known);
             }
         }
     }
@@ -723,19 +758,110 @@ pub fn remove_profile_impl(machine: &str, config_dir: &str) -> Result<(), String
     })
 }
 
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// What Claude has just said about the accounts for which a paired machine began a sign-in. Anybody may
+/// ask that while the browser is still open there, so "not signed in" ends none before its time: that it
+/// was given up shows when its terminal ends. Returns whether anything changed.
+fn settle_sign_ins(cfg: &mut AppConfig, said: &HashMap<&str, bool>, now: u64) -> bool {
+    let before = cfg.signing_in.len();
+    for (env, s) in std::mem::take(&mut cfg.signing_in) {
+        match said.get(env.as_str()) {
+            Some(true) => went_through(cfg, env, s),
+            Some(false) if now.saturating_sub(s.at) > SIGN_IN_TAKES => {}
+            _ => {
+                cfg.signing_in.insert(env, s);
+            }
+        }
+    }
+    cfg.signing_in.len() != before
+}
+
+fn went_through(cfg: &mut AppConfig, env: String, s: machines::SigningIn) {
+    if let Some(by) = s.by {
+        cfg.signed_in_by.insert(env.clone(), by);
+    }
+    cfg.signed_in.insert(env);
+}
+
+/// The account that a terminal of this machine with this description signs in, as in `AppConfig::signed_in`.
+pub(crate) fn signs_in(note: &str) -> Option<String> {
+    let n: Value = serde_json::from_str(note).ok()?;
+    let spec = &n["spec"];
+    let here = spec["machine"].as_str().is_some_and(|m| m == "local" || peer::id_of(m).is_some());
+    let login = spec["kind"] == "claude" && spec["args"][0] == "auth" && spec["args"][1] == "login";
+    (here && login).then(|| spec["envConfigDir"].as_str().unwrap_or_default().to_string())
+}
+
+/// The terminal that signed in this account has ended. Where a paired machine had begun that, Claude is
+/// asked now how it went, also when nobody is there any more to ask. `another`: one is still open for it.
+pub(crate) fn sign_in_over(env: &str, another: impl Fn() -> bool) {
+    let Some(begun) = machines::load_config_or_default().signing_in.remove(env) else { return };
+    // No answer says nothing. The next look at the accounts may have one.
+    let Some(login) = local_login(Some(env).filter(|e| !e.is_empty())) else { return };
+    if !login.logged_in && another() {
+        return;
+    }
+    if let Err(e) = machines::update_config(|cfg| Ok((settle_one(cfg, env, &begun, login.logged_in), ()))) {
+        eprintln!("a sign-in could not be written down: {e}");
+    }
+}
+
+/// One that was given up is forgotten: a later sign-in at this machine is the person's own.
+fn settle_one(cfg: &mut AppConfig, env: &str, begun: &machines::SigningIn, went: bool) -> bool {
+    // It may have been begun again since.
+    if cfg.signing_in.get(env) != Some(begun) {
+        return false;
+    }
+    if let Some(s) = cfg.signing_in.remove(env).filter(|_| went) {
+        went_through(cfg, env.into(), s);
+    }
+    true
+}
+
+/// Asks Claude whether the sign-ins that were begun went through.
+fn look_at_begun() -> Result<(), String> {
+    if !machines::load_config_or_default().signing_in.is_empty() {
+        list_profiles_with("local", true)?;
+    }
+    Ok(())
+}
+
+/// How many accounts of this machine paired ones have signed in.
+pub fn added_here() -> Result<usize, String> {
+    look_at_begun()?;
+    Ok(machines::load_config_or_default().signed_in.len())
+}
+
+/// The accounts that `by` signed in, and those of which nobody knows who did. None: all.
+fn added_by(cfg: &AppConfig, by: Option<&str>) -> Vec<String> {
+    let theirs = |n: &String| by.is_none() || cfg.signed_in_by.get(n).is_none_or(|b| Some(b.as_str()) == by);
+    cfg.signed_in.iter().filter(|n| theirs(n)).cloned().collect()
+}
+
 /// A paired machine is about to sign in an account here. One that was signed in before
 /// is not Tether's to sign out later.
 pub fn note_sign_in_impl(machine: &str, env: Option<String>) -> Result<(), String> {
     if let Some(r) = peer::ask(machine, "note_sign_in", json!({ "envConfigDir": env })) {
         return r;
     }
+    note_sign_in_by(None, env)
+}
+
+/// `by`: the key of the machine that asks.
+pub fn note_sign_in_by(by: Option<String>, env: Option<String>) -> Result<(), String> {
     // Not guessed: a wrong note would later sign out a login that is not Tether's.
     match local_login(env.as_deref()) {
         None => return Err("Claude Code on that machine did not say whether this account is signed in.".into()),
         Some(l) if l.logged_in => return Ok(()),
         Some(_) => {}
     }
-    machines::update_config(|cfg| Ok((cfg.signed_in.insert(env.unwrap_or_default()), ())))
+    machines::update_config(|cfg| {
+        cfg.signing_in.insert(env.unwrap_or_default(), machines::SigningIn { by, at: now() });
+        Ok((true, ()))
+    })
 }
 
 /// Signs out the accounts that were signed in through Tether, with Claude's own command.
@@ -744,8 +870,14 @@ pub fn sign_out_added(machine: &str) -> Result<Vec<String>, String> {
     if let Some(r) = peer::ask(machine, "sign_out_added", json!({})) {
         return r;
     }
+    sign_out_of(None)
+}
+
+/// Those that this machine signed in; the ones of another paired machine stay. None: all.
+pub fn sign_out_of(by: Option<&str>) -> Result<Vec<String>, String> {
+    look_at_begun()?;
     let mut left = Vec::new();
-    for name in machines::load_config_or_default().signed_in {
+    for name in added_by(&machines::load_config_or_default(), by) {
         let env = Some(name.as_str()).filter(|n| !n.is_empty());
         let mut cmd = Command::new(os::native(&util::claude_bin()));
         cmd.args(["auth", "logout"]);
@@ -757,7 +889,10 @@ pub fn sign_out_added(machine: &str) -> Result<Vec<String>, String> {
             left.push(if name.is_empty() { "the default account".into() } else { name });
             continue;
         }
-        machines::update_config(|cfg| Ok((cfg.signed_in.remove(&name), ())))?;
+        machines::update_config(|cfg| {
+            cfg.signed_in_by.remove(&name);
+            Ok((cfg.signed_in.remove(&name), ()))
+        })?;
     }
     forget_logins("local");
     Ok(left)
@@ -903,11 +1038,97 @@ mod tests {
         assert!(parse_login("{\"error\":\"x\"}").is_none());
         assert!(parse_login("claude: not found").is_none());
 
-        assert_eq!(settle(Some(l.clone()), None), (LOGIN_TTL_OK, l.clone()));
-        assert_eq!(settle(Some(Login::default()), Some(l.clone())).0, LOGIN_TTL_OUT);
-        // A failed check keeps the known state.
-        assert_eq!(settle(None, Some(l.clone())), (LOGIN_TTL_FAIL, l));
-        assert_eq!(settle(None, None), (LOGIN_TTL_FAIL, Login::default()));
+        let at = Instant::now();
+        let known = Known::new(at, Some(l.clone()), None);
+        assert_eq!((known.ttl, &known.login), (LOGIN_TTL_OK, &l));
+        assert_eq!(Known::new(at, Some(Login::default()), Some(&known)).ttl, LOGIN_TTL_OUT);
+        // A failed check keeps the known state, and is made again ever more slowly.
+        let mut k = Known::new(at, None, Some(&known));
+        assert_eq!((k.ttl, &k.login), (LOGIN_TTL_FAIL, &l));
+        k = Known::new(at, None, Some(&k));
+        assert_eq!(k.ttl, LOGIN_TTL_FAIL * 2);
+        for _ in 0..40 {
+            k = Known::new(at, None, Some(&k));
+        }
+        assert_eq!((k.ttl, &k.login), (LOGIN_TTL_FAIL_MOST, &l));
+        assert_eq!(Known::new(at, Some(l.clone()), Some(&k)).failed, 0);
+        let k = Known::new(at, None, None);
+        assert_eq!((k.ttl, k.login), (LOGIN_TTL_FAIL, Login::default()));
+    }
+
+    #[test]
+    fn a_signed_out_account_is_asked_again_once_its_files_change() {
+        let dir = temp_dir("signed-out");
+        let d = ProfileDir { name: "p".into(), dir: dir.display().to_string(), env: Some(dir.display().to_string()), removable: false, active: false };
+        fs::write(dir.join(".claude.json"), "{}").unwrap();
+        let mut k = Known::new(Instant::now(), Some(Login::default()), None);
+        k.written = written(&d);
+        assert!(k.written.is_some());
+        let later = LOGIN_TTL_OUT * 5;
+        assert!(k.holds(later, || written(&d)) && !k.holds(LOGIN_TTL_OK, || written(&d)));
+        let after = std::time::SystemTime::now() + Duration::from_secs(5);
+        fs::File::options().write(true).open(dir.join(".claude.json")).unwrap().set_modified(after).unwrap();
+        assert!(!k.holds(later, || written(&d)) && k.holds(LOGIN_TTL_OUT / 2, || written(&d)));
+        // One that is signed in, a check that failed, and another machine: as long as they are meant to.
+        k.written = None;
+        assert!(!k.holds(later, || None));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_a_sign_in_that_went_through_is_the_other_machines() {
+        let mut cfg = AppConfig::default();
+        let begin = |cfg: &mut AppConfig, env: &str, by: Option<&str>| {
+            cfg.signing_in.insert(env.into(), machines::SigningIn { by: by.map(String::from), at: 1000 });
+        };
+        begin(&mut cfg, "/a", Some("one"));
+        begin(&mut cfg, "/b", Some("two"));
+        begin(&mut cfg, "/c", Some("one"));
+        assert!(cfg.signed_in.is_empty(), "nothing is signed in yet");
+        // The page of another device lists the accounts while the sign-in goes on. /c did not answer.
+        assert!(!settle_sign_ins(&mut cfg, &HashMap::from([("/a", false), ("/b", false)]), 1010));
+        assert!(settle_sign_ins(&mut cfg, &HashMap::from([("/a", true), ("/b", false)]), 1020));
+        assert_eq!((cfg.signed_in.len(), cfg.signing_in.len()), (1, 2));
+        // Given up there: its terminal has ended. That the owner signs in here later is no news about it.
+        let b = cfg.signing_in["/b"].clone();
+        assert!(settle_one(&mut cfg, "/b", &b, false) && !settle_one(&mut cfg, "/b", &b, true));
+        assert!(!settle_sign_ins(&mut cfg, &HashMap::from([("/b", true)]), 1030));
+        assert_eq!(cfg.signed_in.iter().collect::<Vec<_>>(), ["/a"]);
+        // Begun again while Claude was asked about the one before.
+        begin(&mut cfg, "/b", Some("one"));
+        assert!(!settle_one(&mut cfg, "/b", &b, false));
+        // Nobody saw how these ended. The next word of Claude about them counts, also a late one.
+        let late = 1000 + SIGN_IN_TAKES + 1;
+        assert!(!settle_sign_ins(&mut cfg, &HashMap::from([("/a", true)]), late), "it said nothing about them");
+        assert!(settle_sign_ins(&mut cfg, &HashMap::from([("/b", false), ("/c", true)]), late));
+        assert!(cfg.signing_in.is_empty());
+        assert_eq!(cfg.signed_in.iter().collect::<Vec<_>>(), ["/a", "/c"]);
+        // As its terminal ends, whether or not anybody is there to ask.
+        begin(&mut cfg, "/d", Some("two"));
+        let d = cfg.signing_in["/d"].clone();
+        assert!(settle_one(&mut cfg, "/d", &d, true) && cfg.signed_in.contains("/d"));
+        assert_eq!(cfg.signed_in_by["/d"], "two");
+        cfg.signed_in.retain(|n| n == "/a");
+
+        // Who leaves takes its own, and those written down before anybody noted whose they are.
+        cfg.signed_in.extend(["/old".to_string(), "/two".to_string()]);
+        cfg.signed_in_by.insert("/two".into(), "two".into());
+        assert_eq!(added_by(&cfg, Some("one")), ["/a", "/old"]);
+        assert_eq!(added_by(&cfg, Some("two")), ["/old", "/two"]);
+        assert_eq!(added_by(&cfg, None), ["/a", "/old", "/two"]);
+        let back: AppConfig = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!((back.signed_in, back.signed_in_by), (cfg.signed_in, cfg.signed_in_by));
+    }
+
+    #[test]
+    fn a_terminal_that_signs_in_says_which_account() {
+        let peer = peer::machine_id(&iroh::SecretKey::generate().public());
+        let note = |machine: &str, env: Value, args: &str| json!({ "spec": { "machine": machine, "kind": "claude", "envConfigDir": env, "args": args.split(' ').collect::<Vec<_>>() } }).to_string();
+        assert_eq!(signs_in(&note(&peer, json!("/w/"), "auth login --email a@b.c")).as_deref(), Some("/w/"));
+        assert_eq!(signs_in(&note("local", Value::Null, "auth login")).as_deref(), Some(""));
+        for other in [note("vm", Value::Null, "auth login"), note("local", Value::Null, "auth logout"), note("local", Value::Null, "--resume x"), "x".into()] {
+            assert_eq!(signs_in(&other), None, "{other}");
+        }
     }
 
     #[test]
@@ -947,8 +1168,8 @@ mod tests {
         assert_ne!(login_key("m1", &d), login_key("m1", &with_env));
         {
             let mut g = login_cache().lock().unwrap();
-            g.insert(login_key("forget-m1", &d), (Instant::now(), LOGIN_TTL_OK, Login::default()));
-            g.insert(login_key("forget-m2", &d), (Instant::now(), LOGIN_TTL_OK, Login::default()));
+            g.insert(login_key("forget-m1", &d), Known::new(Instant::now(), None, None));
+            g.insert(login_key("forget-m2", &d), Known::new(Instant::now(), None, None));
         }
         forget_logins("forget-m1");
         let g = login_cache().lock().unwrap();

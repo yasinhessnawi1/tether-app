@@ -683,7 +683,7 @@ fn forward_cwd(f: &mut fs::File, size: u64) -> Option<String> {
         while let Some(p) = find_from(&buf, CWD_PAT, from) {
             from = p + CWD_PAT.len();
             match decode_json_string(&buf, from, false) {
-                Some(v) if !v.is_empty() => return Some(v),
+                Some(v) if !v.is_empty() => return Some(crate::os::slashes(&v)),
                 Some(_) => {}
                 None => {
                     keep_from = p;
@@ -1970,6 +1970,10 @@ mod tests {
         assert_eq!(&text.as_bytes()[HEAD_BYTES as usize - 3..HEAD_BYTES as usize + 4], b"\"cwd\":\"");
         write(&f, &text);
         assert_eq!(parse_at(&f).cwd.as_deref(), Some("/w/proj"));
+
+        // Windows writes it its own way.
+        write(&f, &(big_line(130_000) + &user_line("hi", r"C:\w\proj") + &big_line(300_000)));
+        assert_eq!(parse_at(&f).cwd.as_deref(), Some("C:/w/proj"));
         let _ = fs::remove_dir_all(&d);
     }
 

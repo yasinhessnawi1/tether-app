@@ -47,7 +47,7 @@ fn app_env(name: String) -> Option<String> {
 #[tauri::command]
 fn app_exit(app: AppHandle, code: i32) {
     // The person stopped what ran, or nothing did.
-    again::forget();
+    again::forget(&app.state::<pty::PtyManager>());
     app.exit(code);
 }
 
@@ -99,7 +99,8 @@ struct UpdateState {
     fullscreen: bool,
     here: bool,
     idle_s: f64,
-    /// Questions and permissions a session here stands still on. A restart would take them out of every place but
+    /// What a restart by itself waits for: a session that is being moved, and
+    /// questions and permissions a session here stands still on. A restart would take them out of every place but
     /// its tab for a while, and for good where the helper is of an older Tether.
     asks: usize,
 }
@@ -223,7 +224,7 @@ fn update_state(app: AppHandle) -> UpdateState {
         here: w.is_some_and(on_this_space),
         idle_s: idle_seconds(),
         // One at the end of an answer may rest for hours, and the next Tether finds it again.
-        asks: app.state::<pty::PtyManager>().asks().list().iter().filter(|a| a.tool != ask::WRITTEN).count(),
+        asks: app.state::<pty::PtyManager>().asks().list().iter().filter(|a| a.tool != ask::WRITTEN).count() + moving::running(),
     }
 }
 
@@ -238,6 +239,9 @@ async fn update_check() -> Result<Option<String>, String> {
 
 fn restart_into(app: &AppHandle, front: bool) -> Result<(), String> {
     let new = update::ready().ok_or("no new version is ready")?;
+    if moving::running() > 0 {
+        return Err("A session is being moved between two machines. Try again when that is done.".into());
+    }
     keep_terminals(app)?;
     let how = if front { update::Open::Front } else { update::Open::Back };
     if let Err(e) = update::swap_after_exit(&new, how) {
@@ -738,34 +742,88 @@ fn warm_up() {
     });
 }
 
-/// A second start on Windows shows the window that is there. A Mac does this by itself.
+/// Brings the window of another Tether to the front.
+#[cfg(target_os = "macos")]
+fn show_window_of(pid: u32) -> bool {
+    use objc2::{class, msg_send, runtime::AnyObject};
+    // SAFETY: documented calls of AppKit; null is no app. 2 is "in front of the other apps".
+    unsafe {
+        let there: *mut AnyObject = msg_send![class!(NSRunningApplication), runningApplicationWithProcessIdentifier: pid as i32];
+        !there.is_null() && msg_send![there, activateWithOptions: 2usize]
+    }
+}
+
 #[cfg(windows)]
+use crate::os::show_window_of;
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn show_window_of(_: u32) -> bool {
+    false
+}
+
+/// A second start shows the window that is there. Two of them would take each other's questions, and
+/// write over each other's list of what runs. A Mac does this by itself only for the same app.
+/// Its lock is seen by `tether uninstall` too.
 fn only_one() -> Option<std::fs::File> {
     let dir = machines::config_dir();
     let _ = std::fs::create_dir_all(&dir);
     let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("window.lock")).ok()?;
+    let show = || std::fs::read_to_string(dir.join("window.pid")).ok().and_then(|p| p.trim().parse().ok()).is_some_and(show_window_of);
     // After an update the old one may still be on its way out.
     for _ in 0..20 {
-        if file.try_lock().is_ok() {
-            let _ = std::fs::write(dir.join("window.pid"), std::process::id().to_string());
-            return Some(file);
+        match file.try_lock() {
+            Ok(()) => {
+                let _ = std::fs::write(dir.join("window.pid"), std::process::id().to_string());
+                return Some(file);
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            // Not every file system has locks. Nobody can tell then, and that must not keep Tether shut.
+            Err(std::fs::TryLockError::Error(e)) => {
+                eprintln!("{}: cannot tell whether another Tether is open: {e}", dir.display());
+                return None;
+            }
         }
-        let there = std::fs::read_to_string(dir.join("window.pid")).ok().and_then(|p| p.trim().parse().ok());
-        if there.is_some_and(crate::os::show_window_of) {
+        // Elsewhere one that is on its way out can still be brought to the front.
+        if cfg!(windows) && show() {
             break;
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    eprintln!("Tether is open already.");
+    if !cfg!(windows) {
+        show();
+    }
+    eprintln!("Tether is open already. A second one beside it needs a folder of its own, named in TETHER_CONFIG_DIR.");
     std::process::exit(0);
 }
 
+/// It could not go online as it started: another Tether of this machine was, or the network was not
+/// there yet. Tried until it works, or until there is nothing to go online for any more.
+fn keep_trying(ptys: pty::PtyManager) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(10));
+        if peer::online().is_ok() || !(peer::paired() || cli::service_runs(&machines::config_dir())) {
+            return;
+        }
+        if peer::go_online(&ptys).is_ok() {
+            eprintln!("paired machines: online now");
+            also_at(&ptys, lent::PLACE);
+            return;
+        }
+    });
+}
+
+/// Sessions that lived through a restart look for the tools of Tether where they were told to then.
+fn also_at(ptys: &pty::PtyManager, place: &str) {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    if let Err(e) = ptys.asks().listen(&machines::config_dir().join(place), ask::new_key()) {
+        eprintln!("sessions from before have no tools of Tether: {e}");
+    }
+}
+
 pub fn run() {
-    #[cfg(windows)]
     let _only = (!smoke_mode()).then(only_one);
-    // Seen by `tether uninstall`.
-    #[cfg(not(windows))]
-    let _open = (!smoke_mode()).then(|| cli::window_lock(&machines::config_dir()));
     start_smoke_deadline();
     if !smoke_mode() {
         update::app_begins();
@@ -778,6 +836,7 @@ pub fn run() {
     if !smoke_mode() && (peer::paired() || cli::service_runs(&machines::config_dir())) {
         if let Err(e) = peer::go_online(&ptys) {
             eprintln!("paired machines: {e}");
+            keep_trying(ptys.clone());
         }
     }
     // Before the page exists, so that its first question finds them. A smoke run leaves the
@@ -796,11 +855,12 @@ pub fn run() {
         if let Err(e) = open {
             eprintln!("sessions here have no tools of Tether: {e}");
         }
-        // Sessions from before the first pairing were told that place.
-        if place != lent::ALONE {
-            if let Err(e) = ptys.asks().listen(&machines::config_dir().join(lent::ALONE), ask::new_key()) {
-                eprintln!("older sessions here have no tools of Tether: {e}");
-            }
+        // The other place as well, unless the service of this machine is there: sessions from before
+        // the first pairing were told that one.
+        if place == lent::PLACE {
+            also_at(&ptys, lent::ALONE);
+        } else if matches!(cli::online_lock(&machines::config_dir()), Ok(Some(_))) {
+            also_at(&ptys, lent::PLACE);
         }
     }
     let quiet = std::env::args().any(|a| a == update::QUIET);

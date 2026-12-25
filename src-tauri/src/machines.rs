@@ -18,6 +18,13 @@ pub struct ExtraProfile {
     pub name: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SigningIn {
+    pub by: Option<String>,
+    /// In seconds since 1970.
+    pub at: u64,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -35,6 +42,12 @@ pub struct AppConfig {
     /// are signed out when Tether leaves.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub signed_in: BTreeSet<String>,
+    /// The key of the machine that signed each of those in, where it is known.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub signed_in_by: BTreeMap<String, String>,
+    /// Sign-ins that a paired machine has begun. They count once Claude says that they went through.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub signing_in: BTreeMap<String, SigningIn>,
     /// Accounts of this machine between which a session may switch by itself at a limit, as the person
     /// has put them together: sets of config folders. Without one no session switches.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -85,13 +98,8 @@ pub fn load_config_or_default() -> AppConfig {
 }
 
 fn save_config(path: &Path, cfg: &AppConfig) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
     let text = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    crate::peer::store::write_private(path, text.as_bytes())
 }
 
 /// Load, change, save as one step. `f` returns whether it changed anything.
@@ -103,6 +111,9 @@ pub fn update_config<T>(
     static LOCK: Mutex<()> = Mutex::new(());
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = config_path();
+    // The window, the service and the command line are processes of their own. Without it, as before.
+    let others = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path.with_extension("lock"));
+    let _others = others.ok().filter(|f| f.lock().is_ok());
     let mut cfg = match read_config(&path) {
         Ok(c) => c,
         Err(ConfigError::Read(m)) => return Err(m),
@@ -480,6 +491,24 @@ pub(crate) mod tests {
         cfg.switching = vec![vec!["/a".into(), "/b".into()], vec![]];
         save_config(&path, &cfg).unwrap();
         assert_eq!(read_config(&path).ok().unwrap().switching, cfg.switching);
+    }
+
+    #[test]
+    fn a_change_waits_for_the_one_of_another_process() {
+        let _g = config_env_lock();
+        let dir = temp_dir("cfg-lock");
+        std::env::set_var("TETHER_CONFIG_DIR", &dir);
+        // Another process has read the settings and writes them in a moment.
+        let other = std::fs::File::create(dir.join("config.lock")).unwrap();
+        other.lock().unwrap();
+        let change = std::thread::spawn(|| add_machine_impl("two").map(|_| ()));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::fs::write(dir.join("config.json"), r#"{"machines":["one"]}"#).unwrap();
+        drop(other);
+        change.join().unwrap().unwrap();
+        assert_eq!(load_config().unwrap().machines, ["one", "two"]);
+        std::env::remove_var("TETHER_CONFIG_DIR");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

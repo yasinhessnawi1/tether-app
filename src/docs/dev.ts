@@ -107,7 +107,7 @@ export function mountDev(ctx: AppCtx, showMenu: Menu): { button(root: string): H
         cwd: root,
         title: "Find the dev server",
         profileName: p.name,
-        args: ["--model", "haiku", findPrompt(answer)],
+        args: ["--model", "haiku", "--", findPrompt(answer)],
         onExit: () => (ended = true),
       });
       for (const end = Date.now() + FIND_MS; Date.now() < end; ) {

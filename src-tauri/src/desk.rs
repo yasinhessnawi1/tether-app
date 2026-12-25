@@ -23,7 +23,7 @@ const CALL: Duration = Duration::from_secs(40);
 const BREATH: Duration = Duration::from_millis(100);
 const AGAIN: Duration = Duration::from_secs(2);
 const AGAIN_LAST: Duration = Duration::from_secs(30);
-/// More does not fit on a shelf.
+/// More does not fit on a shelf, and no more of a paired machine is remembered.
 const MOST_PUT: usize = 5000;
 
 /// A question, and the machine it lies on.
@@ -89,6 +89,15 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The terminal here that shows this one of a paired machine.
 fn shown_here(places: &[(String, String, String)], machine: &str, tab: Option<&str>) -> Option<String> {
     places.iter().find(|(_, m, t)| m == machine && Some(t.as_str()) == tab).map(|(here, ..)| here.clone())
+}
+
+/// What waits stays, where not all of it can.
+fn fitting(mut all: Vec<(u64, Seen)>) -> Vec<(u64, Seen)> {
+    if all.len() > MOST_PUT {
+        all.sort_by_key(|(_, s)| !s.asked.waits());
+        all.truncate(MOST_PUT);
+    }
+    all
 }
 
 impl Desk {
@@ -181,9 +190,12 @@ impl Desk {
         let m = crate::peer::machines().into_iter().find(|m| m.id == machine).ok_or("not a paired machine")?;
         let turns = self.turns(machine);
         let said = (self.0.call)(machine, "shelf_step", json!(Step::Show), LOOK)?;
-        let shown: Shown = serde_json::from_value(said).map_err(|e| e.to_string())?;
+        let shown: Shown = serde_json::from_value(said).map_err(|e| format!("unexpected answer from the other machine: {e}"))?;
         // Without a print: it says them all again when it can be waited at.
-        self.heard_shelf(machine, &m.label, turns, shown.all.into_iter().map(|s| (0, s)).collect(), false, shown.problem);
+        let count = shown.all.len();
+        let all = fitting(shown.all.into_iter().map(|s| (0, s)).collect());
+        let part = all.len() < count;
+        self.heard_shelf(machine, &m.label, turns, all, part, shown.problem);
         Ok(())
     }
 
@@ -221,12 +233,12 @@ impl Desk {
         let known: Vec<(u64, u64)> = lock(&self.0.far).get(machine).map(|f| f.all.iter().map(|(print, s)| (s.asked.uid, *print)).collect()).unwrap_or_default();
         let step = Step::Watch { known, wait_ms: ask::VISIT.as_millis() as u64 };
         let said = (self.0.call)(machine, "shelf_step", json!(step), CALL)?;
-        let now: Watched = serde_json::from_value(said).map_err(|e| e.to_string())?;
+        let now: Watched = serde_json::from_value(said).map_err(|e| format!("unexpected answer from the other machine: {e}"))?;
         let mut there: BTreeMap<u64, (u64, Seen)> = lock(&self.0.far).get(machine).map(|f| f.all.iter().map(|(print, s)| (s.asked.uid, (*print, s.clone()))).collect()).unwrap_or_default();
         let mut new: BTreeMap<u64, Seen> = now.new.into_iter().map(|s| (s.asked.uid, s)).collect();
         // What did not fit comes with the next one. Until then it stands as it was, under its old print.
         let count = now.all.len();
-        let all: Vec<_> = now.all.into_iter().take(MOST_PUT).filter_map(|(uid, print)| new.remove(&uid).map(|s| (print, s)).or_else(|| there.remove(&uid))).collect();
+        let all = fitting(now.all.into_iter().filter_map(|(uid, print)| new.remove(&uid).map(|s| (print, s)).or_else(|| there.remove(&uid))).collect());
         let part = all.len() < count;
         self.heard_shelf(machine, label, turns, all, part, now.problem);
         Ok(())
@@ -558,6 +570,72 @@ mod tests {
         two.far().shelf().put_for_test("Green?", 30);
         listen();
         assert_eq!(waits(), ["Green?"]);
+    }
+
+    #[test]
+    fn only_the_first_look_fetches_the_whole_shelf() {
+        let far = PtyManager::default();
+        for n in 1..=20 {
+            far.shelf().stopped(Default::default(), vec![(format!("Old {n}"), Vec::new())], Some(vec!["a".into()]), n);
+        }
+        far.shelf().put_for_test("New?", 30);
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let (f, s) = (far.clone(), Arc::clone(&sent));
+        let desk = Desk::with(PtyManager::default(), move |_, _, params, _| {
+            let said = crate::shelf::step(&f, serde_json::from_value(params).unwrap())?;
+            lock(&s).push(said["new"].as_array().map_or(0, Vec::len));
+            Ok(said)
+        });
+        let listen = || desk.listen_shelf(BOX, "box").unwrap();
+        let open = || desk.waiting().iter().map(|p| p.asked.uid).collect::<Vec<_>>();
+        listen();
+        assert_eq!((lock(&sent).clone(), open()), (vec![21], vec![21]));
+        assert_eq!(desk.find(BOX, 3, 3).unwrap().unwrap().ended(), "a", "an old one is still known");
+        // Answered there, and another one asked meanwhile.
+        far.shelf().answer(21, Answer::words("w")).unwrap();
+        far.shelf().put_for_test("And this?", 40);
+        listen();
+        assert_eq!((open(), desk.find(BOX, 21, 30).unwrap().unwrap().ended()), (vec![22], "w".into()));
+        // Taken back: it waits again.
+        far.shelf().undo(21).unwrap();
+        listen();
+        assert_eq!(open(), [21, 22]);
+        // The window has all of it, and no more comes over the line. One that came and ended between two looks is there too.
+        far.shelf().stopped(Default::default(), vec![("Between".into(), Vec::new())], None, 50);
+        listen();
+        let shown: Shown = serde_json::from_value(desk.step(BOX, Step::Show).unwrap()).unwrap();
+        assert_eq!((shown.all.len(), shown.all.iter().filter(|s| s.asked.ask == "Between").count()), (23, 1));
+        assert_eq!(*lock(&sent), [21, 2, 1, 1]);
+    }
+
+    #[test]
+    fn a_new_shelf_there_takes_the_place_of_the_old_one() {
+        let two = Two::new("anew");
+        for n in 1..=3 {
+            two.far().shelf().stopped(Default::default(), vec![("Old".into(), Vec::new())], None, n);
+        }
+        let all = || {
+            two.desk.listen_shelf(BOX, "box").unwrap();
+            let shown: Shown = serde_json::from_value(two.desk.step(BOX, Step::Show).unwrap()).unwrap();
+            shown.all.into_iter().map(|s| s.asked.ask).collect::<Vec<_>>()
+        };
+        assert_eq!(all().len(), 3);
+        two.start_far();
+        two.far().shelf().put_for_test("New?", 90);
+        assert_eq!(all(), ["New?"]);
+    }
+
+    #[test]
+    fn what_waits_is_remembered_first() {
+        let shelf = Shelf::default();
+        shelf.put_for_test("Waits?", 1);
+        let waits = shelf.all().remove(0);
+        let over = Asked { answer: Some(Answer::choice("a")), ..waits.clone() };
+        let seen = |asked: &Asked| (0, Seen { asked: asked.clone(), tab: None, held: None });
+        let mut all: Vec<_> = (0..MOST_PUT).map(|_| seen(&over)).collect();
+        all.push(seen(&waits));
+        let all = fitting(all);
+        assert_eq!((all.len(), all.iter().filter(|(_, s)| s.asked.waits()).count()), (MOST_PUT, 1));
     }
 
     #[test]

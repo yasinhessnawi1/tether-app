@@ -80,7 +80,7 @@ pub fn go_online(ptys: &PtyManager) -> Result<&'static Online, String> {
     // Before anybody can ask for them. Its own from before an update come along, all at once.
     crate::keeper::claim(ptys);
     if took_over {
-        crate::again::inherit(crate::again::SERVICE);
+        crate::again::inherit(ptys, crate::again::SERVICE);
     }
     // Also after an update of a window that took the place before: those sessions still run.
     if took_over || cli::stands_in(&dir) {
