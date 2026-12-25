@@ -105,6 +105,19 @@ fn noted(file: &Path) -> BTreeMap<String, u32> {
     std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
+/// The window and the service of one computer share the file, each with terminals of its own. What
+/// is known here of the other one's may be old, so only this one is written, and one at a time.
+fn note(file: &Path, tab: &str, pid: u32) -> Result<(), String> {
+    let turn = std::fs::File::create(file.with_extension("lock")).and_then(|f| f.lock().map(|()| f));
+    let mut all = noted(file);
+    all.insert(tab.into(), pid);
+    let done = serde_json::to_vec(&all).map_err(|e| e.to_string()).and_then(|b| crate::peer::store::write_private(file, &b));
+    if let Ok(f) = turn {
+        let _ = f.unlock();
+    }
+    done
+}
+
 /// What a visited machine says about its accounts becomes a sentence of Tether's in the room. So
 /// only the one that `limits` makes is taken, with the name of an account in it.
 fn believed(near: Vec<String>) -> Vec<String> {
@@ -153,13 +166,8 @@ impl Lent {
             Some(_) => drop(s.taken.remove(tab)),
             None => {}
         }
-        if let Some(file) = &s.file {
-            // The window and the service of one computer share the file, each with terminals of its own.
-            let mut all = noted(file);
-            all.extend(s.ready.clone());
-            if let Err(e) = serde_json::to_vec(&all).map_err(|e| e.to_string()).and_then(|b| crate::peer::store::write_private(file, &b)) {
-                eprintln!("which sessions have the room's tools could not be noted: {e}");
-            }
+        if let Some(Err(e)) = s.file.as_ref().map(|file| note(file, tab, pid)) {
+            eprintln!("which sessions have the room's tools could not be noted: {e}");
         }
     }
 
@@ -693,6 +701,10 @@ mod tests {
         t.far.lent().ready("pty-100", 8);
         next.ready("pty-101", 9);
         assert_eq!(["pty-99", "pty-100", "pty-101"].map(|t| noted(&dir.join("lent.json")).get(t).copied()), [Some(7), Some(8), Some(9)]);
+        // The program in a terminal of the one is replaced: the other one does not bring back the old.
+        t.far.lent().ready("pty-99", 17);
+        next.ready("pty-102", 10);
+        assert_eq!(["pty-99", "pty-102"].map(|t| noted(&dir.join("lent.json")).get(t).copied()), [Some(17), Some(10)]);
 
         // What stops a session there is caught too, and stands in the history of that machine.
         let hook = |q: &str| json!({ "session_id": "s", "cwd": "/w/shop", "tool_name": "AskUserQuestion", "tool_input": { "questions": [{ "question": q, "options": [{ "label": "Yes" }] }] } }).to_string();

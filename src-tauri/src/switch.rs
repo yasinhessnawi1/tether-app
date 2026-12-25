@@ -19,7 +19,7 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
 /// The session's side folder (`<id>/`: subagent transcripts, stored tool results)
 /// may exist on either side, depending on which account first needed it. When
 /// exactly one side has it, the other gets a symlink; two real folders are left alone.
-fn link_side_folder(a: &Path, b: &Path) {
+pub(crate) fn link_side_folder(a: &Path, b: &Path) {
     let absent = |p: &Path| std::fs::symlink_metadata(p).is_err();
     if a.is_dir() && absent(b) {
         let _ = os::link_dir(a, b);

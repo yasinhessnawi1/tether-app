@@ -350,7 +350,7 @@ pub fn keep(ptys: PtyManager, name: &str, tell: impl Fn(News) + Send + 'static) 
                     Err(e) => {
                         eprintln!("session {} did not come back: {e}", r.session);
                         // It was tried: again after the others, until it has been too often.
-                        if r.tries > tries {
+                        if r.tries > tries || crate::moving::on_its_way(&r.session) == Some(true) {
                             lost.push(r);
                             wait = APART;
                         } else {
@@ -438,6 +438,9 @@ fn bring<'a>(ptys: &PtyManager, r: &mut Running, at: &Path, rest: impl Iterator<
     // Kept over an update or a quit, or opened somewhere else meanwhile, or moved to another machine.
     if !sessions::local_live_pids(&r.session).is_empty() || crate::moving::went(&r.session) || !sessions::has_conversation(&r.session) {
         return Ok(None);
+    }
+    if crate::moving::on_its_way(&r.session).is_some() {
+        return Err("it was on its way to another machine, and nobody has said whether it arrived".into());
     }
     let Some((spec, note)) = back(r) else { return Ok(None) };
     if !Path::new(&spec.cwd).is_dir() {
