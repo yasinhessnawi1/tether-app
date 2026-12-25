@@ -217,9 +217,49 @@ export function hostOf(url: string): string {
   }
 }
 
-/** Does the address name Tether itself? Its files are served from one on Windows, and to it any path is a file. */
+/**
+ * Does the address name Tether itself? Its files are served from one on Windows, and to it any path is a file.
+ * There `http://asset.` is enough, whatever follows.
+ */
 export function isOwnHost(url: string): boolean {
-  return /\.localhost(?::80)?$/.test(hostOf(url));
+  const host = hostOf(url);
+  return /\.localhost(?::80)?$/.test(host) || (OWN_NAME.test(host) && !/^https:/i.test(url.trim()));
+}
+
+const OWN_NAME = /^(?:asset|pdf|ipc|tauri)\./;
+
+/**
+ * Could a text hold such an address? A diagram is asked before it is drawn: Mermaid loads what it
+ * names while it measures. `entities` reads the named ones of HTML, of which there are too many here.
+ */
+export function namesOwnHost(text: string, entities: (t: string) => string = (t) => t): boolean {
+  // Taken out by Mermaid in the middle of a line, it could hide any word.
+  if (HIDDEN_CUT.test(text)) return true;
+  const found = (t: string): boolean => {
+    // As a web view reads a host: signs that do not show are dropped, and wide letters are plain ones.
+    const shown = t.replace(/[\t\r\n]|\p{Default_Ignorable_Code_Point}/gu, "").normalize("NFKC").replace(/\u3002/g, ".").toLowerCase();
+    const plain = shown.replace(/[/\\]+/g, (m) => (m.length > 1 ? "//" : "/"));
+    for (const m of plain.matchAll(/(https:)?\/\/(?:[^/]*@)?(?:asset|pdf|ipc|tauri)\./g)) if (!m[1]) return true;
+    return /\.localhost(?!\w|:0*(?!80(?!\d))[1-9])/.test(plain);
+  };
+  const steps = [
+    (t: string) => entities(t.replace(/#(?=[a-z]\w*;)/gi, "&")),
+    (t: string) => t.replace(/%([0-7][0-9a-f])/gi, (_, x: string) => String.fromCharCode(parseInt(x, 16))),
+    readEscapes,
+  ];
+  let t = text;
+  if (found(t)) return true;
+  // One escape can be written inside another.
+  for (let round = 0; round < 4; round++) {
+    const before = t;
+    for (const step of steps) {
+      t = step(t);
+      if (found(t)) return true;
+    }
+    if (t === before) return false;
+  }
+  // Nobody hides a word this deep without a reason.
+  return true;
 }
 
 /** A picture written out inside its own address. As <img> an SVG runs nothing and fetches nothing. */
@@ -250,6 +290,8 @@ const HARMLESS_URL = /url\s*\((["']?)[\w\s#.,+-]*\1\)/gi;
 
 /** Stereotypes and generics, `<<use>>` and `List<Image>`, and tags without a value, such as `<br/>`. */
 const HARMLESS_TAG = /<<[\w -]+>>|<\/?[a-z][\w ,.-]*\/?>/gi;
+
+const HIDDEN_CUT = /[^\s%][ \t]*%%\{/;
 
 /** Would a tag in this text load something? */
 function tagFetches(text: string): boolean {
@@ -298,7 +340,7 @@ function actorFetches(text: string): boolean {
  */
 export function mermaidFetches(text: string): boolean {
   // Mermaid cuts `%%{…}%%` out wherever it stands. In the middle of a line it could hide any word.
-  if (/[^\s%][ \t]*%%\{/.test(text)) return true;
+  if (HIDDEN_CUT.test(text)) return true;
   return [text, readEscapes(text)].some(
     (t) => /url\s*\(|image-set\s*\(|@import/i.test(t.replace(HARMLESS_URL, " ")) || tagFetches(t) || shapeFetches(t) || actorFetches(t),
   );

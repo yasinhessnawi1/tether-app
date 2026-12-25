@@ -24,6 +24,7 @@ import {
   kindOf,
   leftOut,
   mermaidFetches,
+  namesOwnHost,
   networkRefs,
   pageCsp,
   parseDelimited,
@@ -543,7 +544,30 @@ describe("stamps and line endings", () => {
 it("knows the addresses that Tether itself answers", () => {
   expect(isOwnHost("http://asset.localhost/%5C%5Cserver%5Cx.png")).toBe(true);
   expect(isOwnHost("//ASSET.localhost:80/x.png")).toBe(true);
-  for (const other of ["http://localhost:3000/x.png", "https://example.com/asset.localhost", "x.png", "data:,"]) expect(isOwnHost(other), other).toBe(false);
+  // On Windows the first part of the name decides.
+  expect(isOwnHost("http://asset.example.com/x.png")).toBe(true);
+  expect(isOwnHost("http://asset.localhost./x.png")).toBe(true);
+  for (const other of ["http://localhost:3000/x.png", "https://example.com/asset.localhost", "https://asset.example.com/x.png", "http://assets.example.com/x.png", "x.png", "data:,"]) {
+    expect(isOwnHost(other), other).toBe(false);
+  }
+});
+
+it("finds such an address in a diagram, however it is written", () => {
+  const shape = (url: string) => `graph TD\n  A@{ img: "${url}" }`;
+  const named = (t: string) => t.replace(/&period;/g, ".").replace(/&lscr;/g, "\u2113");
+  for (const url of [
+    "http://asset.localhost/%5C%5Cserver%5Cx.png", "//ASSET.localhost:80/x.png", "http:\\\\asset.localhost/x", "http://asset.example.com/x", "http://me@asset.example.com/x",
+    "http://%61sset.%6cocalhost/x", "http://asset&#46;localhost/x", "http://&#97;sset.x/", "http://asset#period;&lscr;ocalhost/x", "http://\\x61sset.x/", "http://a\u00adsset.x/", "http://\uff41sset\u3002localhost/x",
+    "http://&#37;61sset.x/", "http://as\nset.x/", "http://ass%%{x}%%et.x/", "http://pdf.localhost/x",
+  ]) {
+    expect(namesOwnHost(shape(url), named), url).toBe(true);
+  }
+  for (const url of ["https://example.com/a.png", "https://asset.example.com/a.png", "http://assets.example.com/a.png", "http://app.localhost:3000/a.png", "http://app.localhost:8080/a.png", "src/asset.png"]) {
+    expect(namesOwnHost(shape(url), named), url).toBe(false);
+  }
+  const t0 = Date.now();
+  for (const piece of ["//", "//a", "%25", "\\\\", "&#38;", ".localhost:0", "@"]) namesOwnHost("//" + piece.repeat(100_000));
+  expect(Date.now() - t0).toBeLessThan(5000);
 });
 
 describe("slug (GitHub's anchors)", () => {

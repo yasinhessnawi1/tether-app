@@ -7,6 +7,7 @@ import { oneDark } from "@codemirror/theme-one-dark";
 import { api, type TextFile } from "../api";
 import { h, clear } from "../dom";
 import type { Viewer, ViewerHost } from "./types";
+import { lineEndings } from "./lines";
 import { button, errText, message, fmtSize } from "./ui";
 import { detectEol, sameStamp, toDiskText, toEditorText, type Eol, type Stamp } from "./pure";
 
@@ -241,13 +242,12 @@ export function createTextPane(host: ViewerHost, opts: TextPaneOpts = {}): TextP
       keymap.of([indentWithTab]),
       baseTheme,
       themeComp.of(themeExt(host.ctx.theme())),
+      lineEndings(text),
       langComp.of(lang),
       EditorView.updateListener.of((u) => {
         if (u.docChanged && !readOnly()) setDirty(true);
       }),
     ];
-    // A "\r" that is still in the text is none of its line endings.
-    if (text.includes("\r")) exts.push(EditorState.lineSeparator.of("\n"));
     // Read-only but focusable, so the text can be searched and copied.
     if (readOnly()) exts.push(EditorState.readOnly.of(true));
     return EditorState.create({

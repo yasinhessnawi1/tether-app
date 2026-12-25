@@ -24,6 +24,7 @@ import {
   isSvgData,
   isWebSource,
   mermaidFetches,
+  namesOwnHost,
   slug,
   stripBom,
 } from "./pure";
@@ -208,6 +209,12 @@ async function resolveImages(imgs: HTMLImageElement[], o: RenderOpts, live: () =
   await Promise.all(Array.from({ length: Math.min(IMAGE_CONCURRENCY, imgs.length) }, worker));
 }
 
+function readEntities(text: string): string {
+  const el = document.createElement("textarea");
+  el.innerHTML = text.replace(/</g, "&lt;");
+  return el.value;
+}
+
 async function renderMermaid(container: HTMLElement, theme: "dark" | "light", gen: number, web = false): Promise<void> {
   const blocks = Array.from(container.querySelectorAll<HTMLElement>("pre > code.language-mermaid"));
   if (!blocks.length) return;
@@ -233,9 +240,10 @@ async function renderMermaid(container: HTMLElement, theme: "dark" | "light", ge
     if (generation.get(container) !== gen) return;
     const pre = code.parentElement;
     if (!pre) continue;
-    if (!web && mermaidFetches(code.textContent || "")) {
+    const source = code.textContent || "";
+    if (web ? namesOwnHost(source, readEntities) : mermaidFetches(source)) {
       pre.classList.add("ed-mermaid-off");
-      pre.title = "Not drawn: it may load something from outside this file";
+      pre.title = web ? "Not drawn: it may name an address of Tether itself" : "Not drawn: it may load something from outside this file";
       continue;
     }
     const id = "ed-mmd-" + ++mermaidSeq;
@@ -246,7 +254,7 @@ async function renderMermaid(container: HTMLElement, theme: "dark" | "light", ge
       document.getElementById("d" + id)?.remove();
     };
     try {
-      const { svg } = await mermaid.render(id, code.textContent || "");
+      const { svg } = await mermaid.render(id, source);
       sweep();
       if (generation.get(container) !== gen) return;
       // In a template nothing loads yet, so an address that got through is still cut out here.
