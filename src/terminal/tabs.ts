@@ -150,6 +150,10 @@ export class TermTabs {
       },
       { passive: true },
     );
+    // Less room, by a smaller window or a file beside it: the tab in front stays in sight.
+    new ResizeObserver(() => {
+      if (!this.fixedOn) this.active?.tabEl.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }).observe(this.stripTabs);
     const plus = h(
       "button",
       {
