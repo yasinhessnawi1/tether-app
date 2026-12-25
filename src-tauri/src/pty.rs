@@ -1164,6 +1164,8 @@ impl PtyManager {
         let signs_in = lock(&self.inner.entries).get(id).and_then(|e| profiles::signs_in(&e.note));
         // Only such a one holds on to the table.
         let signs_in = signs_in.map(|env| (env, Arc::clone(&self.inner.entries)));
+        // Not held: the terminals end with the manager, and this thread with them.
+        let (inner, hidden) = (Arc::downgrade(&self.inner), self.inner.hidden);
         let handle = std::thread::Builder::new()
             .name(format!("tether-{id}-read"))
             .spawn(move || {
@@ -1197,6 +1199,13 @@ impl PtyManager {
                             };
                             if let Some(waits) = waits {
                                 waiting.set(&reader_id, waits);
+                            }
+                            // A page answers this itself. Where nobody looks nobody would, and Claude
+                            // would never say what it does.
+                            if scanner.asked() && (hidden || tx.is_none()) {
+                                if let Some(inner) = inner.upgrade() {
+                                    let _ = PtyManager { inner }.write(&reader_id, crate::status::UNDERSTOOD);
+                                }
                             }
                             // Outside the lock: this may wait. It fails when the page is gone,
                             // and the next page finds these bytes in the history.
@@ -2327,6 +2336,25 @@ mod tests {
         r.pump(Duration::from_secs(5), true, |_| false);
         assert!(r.exit.is_some());
         assert_eq!(*counts.lock().unwrap(), [1, 0, 1, 0]);
+    }
+
+    /// Claude says what it does only after somebody has answered.
+    #[test]
+    fn a_program_that_nobody_looks_at_learns_that_its_reports_are_understood() {
+        let asks = "stty raw -echo; printf '\\033]7501;?\\033\\134'; dd bs=1 count=10 2>/dev/null | od -An -c; printf '\\033]7501;state=idle\\007'; exec sleep 1000";
+        for mgr in [PtyManager::default(), PtyManager::hidden()] {
+            let id = mgr.run_sh(asks);
+            let end = Instant::now() + Duration::from_secs(10);
+            while mgr.doing(&id) != Some(Doing::Rests) {
+                assert!(Instant::now() < end, "nobody answered");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            mgr.kill_all();
+        }
+        // With a page the page answers, and nobody else does.
+        let mut r = Run::start(asks);
+        r.pump(Duration::from_secs(1), true, |_| false);
+        assert_eq!(r.mgr.doing(&r.id), None);
     }
 
     #[test]

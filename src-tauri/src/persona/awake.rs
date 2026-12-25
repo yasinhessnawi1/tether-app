@@ -30,7 +30,6 @@ const SILENT: Duration = Duration::from_secs(8);
 /// So long after its first prompt its tools may take.
 const TOOLS_WITHIN: Duration = Duration::from_secs(10);
 /// One that says nothing of itself for so long on another account stands at a question there.
-#[cfg(unix)]
 const MUTE: Duration = Duration::from_secs(30);
 /// So often it is looked whether an account has room again before anybody said so.
 #[cfg(unix)]
@@ -124,6 +123,8 @@ fn word(doing: Option<Doing>, tools: bool, age: Duration, prompt: Option<Duratio
         // Claude asks for the tools after every question of its own at the start. So it stands at one
         // that says nothing of itself, or the computer is slow.
         None if !tools && age >= SILENT => "slow",
+        // Its tools are there, and it does not say whether it can be written to.
+        None if age >= MUTE => "slow",
         None => "starts",
         Some(_) if !tools => if prompt.is_some_and(|p| p >= TOOLS_WITHIN) { "noTools" } else { "starts" },
         Some(Doing::Works) => "works",
@@ -939,7 +940,8 @@ mod tests {
         let s = Duration::from_secs;
         assert_eq!(word(None, false, s(7), None), "starts");
         assert_eq!(word(None, false, s(8), None), "slow", "it may stand at a question that says nothing of itself, or not");
-        assert_eq!(word(None, true, s(60), None), "starts");
+        assert_eq!(word(None, true, s(29), None), "starts");
+        assert_eq!(word(None, true, s(30), None), "slow", "else it starts for ever and nobody knows why");
         assert_eq!(word(Some(Doing::Asks), false, s(1), None), "asks");
         // Its tools have ten seconds from its first prompt on, however long a question took before.
         assert_eq!(word(Some(Doing::Rests), false, s(90), Some(s(9))), "starts");

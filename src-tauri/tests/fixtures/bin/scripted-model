@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""A model that says what it was told to: enough of the Messages protocol for Claude Code, on this
+machine only. It prints its port. "use the list" in a prompt makes it call that tool once."""
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+def words(content):
+    if isinstance(content, str):
+        return [content]
+    return [b["text"] for b in content if b["type"] == "text"]
+
+
+def answer(body):
+    last = body["messages"][-1]["content"]
+    text = "\n".join(t for t in words(last) if "<system-reminder>" not in t)
+    names = [t["name"] for t in body.get("tools", [])]
+    if "use the list" in text and "mcp__persona__list" in names:
+        return dict(type="tool_use", id="toolu_scripted0001", name="mcp__persona__list", input={"do": "add", "items": [{"text": "Look at the cart"}]})
+    if not isinstance(last, str) and any(b["type"] == "tool_result" for b in last):
+        return dict(type="text", text="It is on the list.")
+    return dict(type="text", text="The scripted answer.")
+
+
+class Model(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *_):
+        pass
+
+    def send(self, kind, data):
+        self.send_response(200)
+        self.send_header("content-type", kind)
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_HEAD(self):
+        self.send("application/json", b"")
+
+    def do_GET(self):
+        self.send("application/json", b"{}")
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or b"{}")
+        if "count_tokens" in self.path:
+            return self.send("application/json", b'{"input_tokens":100}')
+        if not self.path.startswith("/v1/messages"):
+            return self.send("application/json", b"{}")
+        block = answer(body)
+        stop = "tool_use" if block["type"] == "tool_use" else "end_turn"
+        usage = dict(input_tokens=100, output_tokens=20, cache_creation_input_tokens=0, cache_read_input_tokens=0)
+        whole = dict(id="msg_scripted0001", type="message", role="assistant", model=body.get("model"), content=[block], stop_reason=stop, stop_sequence=None, usage=usage)
+        if not body.get("stream"):
+            return self.send("application/json", json.dumps(whole).encode())
+        out = []
+
+        def say(kind, **more):
+            out.append("event: %s\ndata: %s\n\n" % (kind, json.dumps(dict(type=kind, **more))))
+
+        say("message_start", message=dict(whole, content=[], stop_reason=None))
+        if stop == "tool_use":
+            say("content_block_start", index=0, content_block=dict(block, input={}))
+            say("content_block_delta", index=0, delta=dict(type="input_json_delta", partial_json=json.dumps(block["input"])))
+        else:
+            say("content_block_start", index=0, content_block=dict(type="text", text=""))
+            say("content_block_delta", index=0, delta=dict(type="text_delta", text=block["text"]))
+        say("content_block_stop", index=0)
+        say("message_delta", delta=dict(stop_reason=stop, stop_sequence=None), usage=dict(output_tokens=20))
+        say("message_stop")
+        self.send("text/event-stream", "".join(out).encode())
+
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+print(server.server_address[1], flush=True)
+server.serve_forever()

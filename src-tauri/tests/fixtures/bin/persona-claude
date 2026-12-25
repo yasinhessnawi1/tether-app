@@ -47,8 +47,24 @@ def show(text):
     sys.stdout.flush()
 
 
+understood = False
+
+
 def state(name):
-    show("\x1b]7501;state=%s:app=claude\x07" % name)
+    # As Claude does it: nothing before the terminal has said that it understands.
+    if understood:
+        show("\x1b]7501;state=%s:app=claude\x07" % name)
+
+
+def ask_terminal():
+    global understood
+    show("\x1b]7501;?\x1b\\")
+    want, got, end = b"\x1b]7501;?\x1b\\", b"", time.time() + 5
+    while want not in got and time.time() < end:
+        if select.select([0], [], [], 0.1)[0]:
+            got += os.read(0, 1)
+    understood = want in got
+    log(understood=understood)
 
 
 def after(flag):
@@ -187,6 +203,7 @@ def typed():
 
 tty.setraw(0, termios.TCSANOW)
 show("\x1b[?2004hStand-in\r\n")
+ask_terminal()
 if mode == "trust":
     show("Do you trust this folder?\r\n")
     state("blocked")
