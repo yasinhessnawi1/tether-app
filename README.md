@@ -126,7 +126,21 @@ variables are listed at the top of `src/smoke.ts`.
 A smoke run gets its own in-memory storage: the saved view mode, open groups
 and layout are neither read nor changed. The `saved view` check verifies that.
 An ssh machine that cannot be reached is logged, not failed: that is a fact
-about the network. A run on the fixture home:
+about the network.
+
+`scripts/window-smoke.sh` does all of this on a made-up home that it makes itself, with stand-ins
+for `claude`, `ssh`, `gh` and the clipboard, and adds `TETHER_SMOKE=look`: views, tabs, dialogs,
+menus and window sizes with real keys and clicks, and a picture of every main screen in light and
+dark. It is made for GitHub's Mac, where a push to `main` or the input `window` of the workflow
+runs it; the pictures are in `tether-window`. On your own Mac it takes the keyboard and the
+pointer for some minutes, and macOS asks whether it may:
+
+```sh
+(cd src-tauri && cargo build)
+sh scripts/window-smoke.sh src-tauri/target/debug/tether /tmp/window
+```
+
+A run on the home of the hermetic tests:
 
 ```sh
 (cd src-tauri && TETHER_KEEP_FIXTURE=1 cargo test --test hermetic -- local_sessions)   # prints the folder
