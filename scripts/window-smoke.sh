@@ -78,6 +78,13 @@ for t in "Name the beds" "Count the rows" "Pick a font for the legend" "Print it
   session "$main" "$garden" $((n * 300)) "$t"
 done
 for t in "Knead less, wait longer" "A table of ovens"; do session "$studio" "$bread" $((n * 400)) "$t"; done
+# note <file> <kind> <what it says> <text>: something Claude remembers
+notes=$main/projects/$(printf %s "$garden" | sed 's/[^A-Za-z0-9]/-/g')/memory
+mkdir -p "$notes"
+note() { printf -- '---\nname: %s\ndescription: "%s"\nmetadata:\n  type: %s\n---\n\n%s\n' "$1" "$3" "$2" "$4" > "$notes/$1.md"; }
+note colours feedback "One colour for each plant" "Never two greens side by side. See [[beds]]."
+note beds project "The beds lie north and south" "Drawn from one table. See [[colours]] and [[legend]]."
+printf -- '- [Colours](colours.md)\n- [Beds](beds.md)\n' > "$notes/MEMORY.md"
 echo "made-up home: $n sessions"
 
 # ---------------------------------------------------------------- the runs

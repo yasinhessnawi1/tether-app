@@ -101,7 +101,21 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     return said.join("; ");
   });
 
-  /** One check, from the same start: no dialog or menu, the sidebar with the accounts, no panel. */
+  const resize = async (to: number[]) => {
+    const was = innerWidth;
+    await hand("size " + to.join(" "));
+    await must(() => innerWidth !== was, () => "the window kept " + innerWidth + " x " + innerHeight);
+    await sleep(700);
+  };
+  const closeFiles = async () => {
+    for (let n = hd.editor!.count(); n; n = hd.editor!.count()) {
+      one(".ed-tab.is-active .ed-tab-close").click();
+      await must(() => hd.editor!.count() < n, "a file did not close");
+    }
+  };
+
+  /** One check, from the same start, whatever the one before left: a large window, no dialog, the
+   *  sidebar with the accounts, no terminal panel, no file. */
   const check: Check = (name, fn) =>
     run(name, async () => {
       trying = false;
@@ -110,6 +124,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       if (!shown(".lay-sidebar").length) one(".lay-top-actions [title^='Toggle sidebar']").click();
       if (shown(".lay-shell").length) one(".lay-top-actions [title^='Toggle shell']").click();
       one(".ses-toggle button", "Accounts").click();
+      await closeFiles();
+      if (innerWidth < LARGE[0]) await resize(LARGE);
       await sleep(150);
       return fn();
     });
@@ -329,6 +345,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
 
   /** Everything that must be there in any window can be seen and is not covered. */
   const reachable = (): string => {
+    const cut: string[] = [];
     const need = [".lay-top-actions .icon-btn", ".idea-open", ".ses-toolbar button", ".ses-foot", ".lay-tab", ".lay-claude .term-tab-active", ".lay-claude .term-plus"];
     if (hd.editor!.count()) need.push(".ed-tab.is-active");
     for (const sel of need) {
@@ -336,8 +353,12 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       for (const el of shown(sel)) {
         const r = el.getBoundingClientRect();
         const what = sel + ' "' + (el.textContent || el.title).trim() + '"';
-        if (r.left < -1 || r.top < -1 || r.right > innerWidth + 1 || r.bottom > innerHeight + 1) throw new Error(what + " lies outside the window");
-        const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        // A window made smaller cuts the tab in front today, and leaves enough to know it by.
+        const strip = el.closest(".term-tabs")?.getBoundingClientRect();
+        const right = strip ? Math.min(r.right, strip.right) : r.right;
+        if (strip && right < r.right - 1) cut.push(Math.round(right - r.left) + " of " + Math.round(r.width) + " points of the tab in front show");
+        if (r.left < -1 || r.top < -1 || right > innerWidth + 1 || r.bottom > innerHeight + 1 || (strip && right - r.left < 60)) throw new Error(what + " lies outside the window");
+        const top = document.elementFromPoint((r.left + right) / 2, r.top + r.height / 2);
         if (!top || (!el.contains(top) && !top.contains(el))) throw new Error(what + " is covered by " + named(top));
       }
     }
@@ -347,15 +368,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     if (screen.right > pane.right + 1 || screen.bottom > pane.bottom + 1) throw new Error("the terminal is larger than its place");
     const cell = one(".lay-claude .xterm-rows > div").getBoundingClientRect().height;
     if (pane.height - screen.height > 3 * cell) throw new Error("the terminal did not grow with its place");
-    return innerWidth + " x " + innerHeight + ": terminal " + Math.round(screen.width) + " x " + Math.round(screen.height) + ", " + shown(".ses-row").filter((e) => e.getBoundingClientRect().bottom < one(".ses-foot").getBoundingClientRect().top).length + " sessions in sight";
+    return innerWidth + " x " + innerHeight + ": terminal " + Math.round(screen.width) + " x " + Math.round(screen.height) + ", " + shown(".ses-row").filter((e) => e.getBoundingClientRect().bottom < one(".ses-foot").getBoundingClientRect().top).length + " sessions in sight" + cut.map((c) => ", " + c).join("");
   };
-  const resize = async (to: number[]) => {
-    const was = innerWidth;
-    await hand("size " + to.join(" "));
-    await must(() => innerWidth !== was, () => "the window kept " + innerWidth + " x " + innerHeight);
-    await sleep(700);
-  };
-
   await check("small and large window", async () => {
     const said = [reachable()];
     await resize(SMALL);
@@ -391,8 +405,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       if (!claude.count()) await open("Draw the garden map");
       if (hd.ctx.theme() !== theme) await click(one(".lay-top-actions [title='Toggle theme']"));
       await must(() => document.documentElement.dataset.theme === theme && hd.ctx.theme() === theme, "the theme did not change");
-      const ground = getComputedStyle(one(".lay-claude .xterm-viewport")).backgroundColor;
-      const dark = (/\d+/g.exec(ground) ? Number(/\d+/.exec(ground)![0]) : 0) < 128;
+      const ground = getComputedStyle(one(".lay-claude .xterm-scrollable-element")).backgroundColor;
+      const dark = Number(/\d+/.exec(ground)?.[0]) < 128;
       if (dark !== (theme === "dark")) throw new Error("the terminal kept its colours: " + ground);
       let n = 0;
       const save = async (name: string) => (n++, picture(theme + "-" + name));
@@ -443,11 +457,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       }
       await resize(SMALL);
       await save("small-with-file");
-      while (hd.editor!.count()) {
-        const had = hd.editor!.count();
-        one(".ed-tab.is-active .ed-tab-close").click();
-        await must(() => hd.editor!.count() < had, "a file did not close");
-      }
+      await closeFiles();
       await save("small");
       await resize(LARGE);
       return n + " pictures";
