@@ -603,7 +603,7 @@ mod tests {
             let long = "Words of a note. ".repeat(100);
             s.notes.insert(open[n].clone(), Note { file: ".docs/STATE.md".into(), changed: AT, now: Some(long.clone()), needs_you: Some(long) });
         }
-        s.asked = (0..20).map(|_| put(&"A long question? ".repeat(25), "/w/Project 9")).collect();
+        s.asked = (0..20).map(|_| put(&"A long question? ".repeat(20), "/w/Project 9")).collect();
         let whole = see(&s, &known, &open);
         assert!(whole.to_string().chars().count() > MOST && whole["projects"].as_array().unwrap().len() == 10);
         let v = fit(whole.clone(), MOST);

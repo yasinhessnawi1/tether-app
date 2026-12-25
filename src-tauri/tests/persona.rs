@@ -9,8 +9,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
+use tether_lib::ask::Asks;
+use tether_lib::persona::overview::{self, Target};
+use tether_lib::persona::tab::Account;
 use tether_lib::types::PtySpec;
-use tether_lib::{mind, os, persona, pty::PtyManager, remote, sessions};
+use tether_lib::{mind, os, persona, pty::PtyManager, remote, sessions, shelf};
 
 const TALK: &str = "11111111-1111-4111-8111-111111111111";
 const SHOP: &str = "22222222-2222-4222-8222-222222222222";
@@ -109,4 +112,34 @@ fn nobody_is_awake_by_itself() {
     all.end_all();
     assert_eq!(std::fs::read_dir(persona::home_dir()).unwrap().count(), 0);
     assert!(!persona::dir().join("on").exists());
+}
+
+/// From the files Claude keeps to what the tab shows. The persona's own talk is not among it.
+#[test]
+fn the_overview_is_made_from_what_is_there() {
+    let fx = fx();
+    write(&fx.root.join("shop/docs/STATE.md"), "# Shop\n## Now\nThe cart works.\n");
+    let (all, ptys, asks) = (persona::Personas::new(), PtyManager::default(), Asks::default());
+    let account = Account { name: "Main".into(), config_dir: fx.root.join(".claude").to_string_lossy().into_owned(), logged_in: true };
+    // Beside the real folder, which another test looks into.
+    let dir = fx.root.join("chosen");
+    let look = || {
+        let found = overview::gather(&ptys, &asks, None);
+        assert!(found.not_reached.is_empty(), "{:?}", found.not_reached);
+        all.shown(&persona::Id::Varde, &dir, found, vec![account.clone()], &fx.root.to_string_lossy(), shelf::now())
+    };
+    let first = look();
+    assert_eq!(first.projects.iter().map(|p| (p.name.as_str(), p.folder.as_str(), p.open)).collect::<Vec<_>>(), [("shop", fx.shop.as_str(), false)]);
+    assert_eq!((first.overview["projects"].as_array().unwrap().len(), first.overview["hidden_projects"].as_u64()), (0, Some(1)));
+
+    all.tick(&dir, vec![first.projects[0].id.clone()]).unwrap();
+    all.choose(&dir, std::slice::from_ref(&account), account.config_dir.clone(), "Varde".into(), "fable".into(), "medium".into()).unwrap();
+    let next = look();
+    let shop = &next.overview["projects"][0];
+    assert_eq!((shop["name"].as_str(), shop["notes"]["now"]["text"].as_str()), (Some("shop"), Some("The cart works.")));
+    let session = shop["sessions"][0]["id"].as_str().unwrap();
+    assert_eq!((shop["sessions"].as_array().unwrap().len(), &shop["sessions"][0]["title"]), (1, &serde_json::json!("Good morning")));
+    assert_eq!(next.places[session], Target::Session { machine: "local".into(), account: account.config_dir.clone(), id: SHOP.into() });
+    assert!(next.set_up && !next.can_start && next.problem.is_none());
+    assert!(!serde_json::to_string(&next).unwrap().contains(TALK));
 }
