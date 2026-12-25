@@ -37,9 +37,10 @@ const CACHE_MAX_BYTES: u64 = 500 * 1024 * 1024;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// `st FILE` prints "mtime-seconds size links" of what FILE resolves to (GNU, then BSD stat).
+/// `st FILE` prints "mtime size links" of what FILE resolves to (GNU, then BSD stat). The time is in
+/// seconds with three decimals; busybox has none. In the C locale the decimals follow a dot.
 const ST_FN: &str = concat!(
-    "st() { stat -L -c '%Y %s %h' \"$1\" 2>/dev/null || stat -L -f '%m %z %l' \"$1\" 2>/dev/null",
+    "st() { LC_ALL=C stat -L -c '%.3Y %s %h' \"$1\" 2>/dev/null || LC_ALL=C stat -L -f '%.3Fm %z %l' \"$1\" 2>/dev/null",
     " || { [ -f \"$1\" ] && echo \"0 $(( $(wc -c < \"$1\") + 0 )) 1\"; }; }; "
 );
 
@@ -57,7 +58,7 @@ pub struct TextFile {
     pub lossy: bool,
 }
 
-/// What a file looked like at one moment. Remote stamps have one-second granularity.
+/// What a file looked like at one moment. Some hosts tell only whole seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileStamp {
@@ -150,16 +151,16 @@ fn after_marker(out: &[u8]) -> Result<&[u8], String> {
     Err(bad_reply())
 }
 
-/// Parses the "mtime-seconds size [links]" line that `st` prints.
+/// Parses the "mtime size [links]" line that `st` prints.
 fn parse_st(line: &str) -> Result<FileStamp, String> {
     let mut it = line.split_whitespace();
-    let secs = it.next().and_then(|s| s.parse::<u64>().ok());
+    let time = it.next().and_then(|s| {
+        let (secs, ms) = s.split_once('.').unwrap_or((s, "0"));
+        Some(secs.parse::<u64>().ok()? * 1000 + ms.parse::<u64>().ok()?)
+    });
     let size = it.next().and_then(|s| s.parse::<u64>().ok());
-    match (secs, size) {
-        (Some(secs), Some(size)) => Ok(FileStamp {
-            mtime_ms: secs * 1000,
-            size,
-        }),
+    match (time, size) {
+        (Some(mtime_ms), Some(size)) => Ok(FileStamp { mtime_ms, size }),
         _ => Err(bad_reply()),
     }
 }
@@ -504,13 +505,61 @@ pub fn fs_read_text_impl(
 
 // ---------------------------------------------------------------- write
 
-fn write_in_place(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut f = OpenOptions::new().write(true).truncate(true).open(target)?;
-    f.write_all(bytes)?;
-    f.sync_all()
+/// Writes into the file itself. It is never cut short before the new text is in it, and gets its
+/// old text back when `put` fails, on a full disk for example.
+fn write_in_place(target: &Path, put: impl FnOnce(&mut File) -> std::io::Result<()>) -> std::io::Result<()> {
+    let mut f = OpenOptions::new().read(true).write(true).open(target)?;
+    let mut old = Vec::new();
+    f.read_to_end(&mut old)?;
+    f.rewind()?;
+    let done = put(&mut f)
+        .and_then(|_| f.stream_position())
+        .and_then(|end| f.set_len(end))
+        .and_then(|_| f.sync_all());
+    if done.is_err() {
+        let _ = f.rewind().and_then(|_| f.write_all(&old)).and_then(|_| f.set_len(old.len() as u64));
+    }
+    done
+}
+
+/// Gives the file that takes the place of `target` its owner, group and access list. False: that
+/// is not allowed, and `target` has to stay the file it is.
+#[cfg(unix)]
+fn take_over(new: &File, target: &Path, old: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::{fchown, MetadataExt};
+    let Ok(m) = new.metadata() else { return false };
+    let same = (m.uid(), m.gid()) == (old.uid(), old.gid());
+    (same || fchown(new, Some(old.uid()), Some(old.gid())).is_ok()) && take_over_list(new, target)
+}
+
+#[cfg(not(unix))]
+fn take_over(_: &File, _: &Path, _: &std::fs::Metadata) -> bool {
+    true
+}
+
+/// With the extended attributes, where the Finder keeps its tags.
+#[cfg(target_os = "macos")]
+fn take_over_list(new: &File, target: &Path) -> bool {
+    use std::os::fd::AsRawFd;
+    let Ok(old) = File::open(target) else { return false };
+    // SAFETY: both files are open during the call, and no state is wanted back.
+    unsafe { libc::fcopyfile(old.as_raw_fd(), new.as_raw_fd(), std::ptr::null_mut(), libc::COPYFILE_ACL | libc::COPYFILE_XATTR) == 0 }
+}
+
+/// A file with a list of its own is rare: it is written in place.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn take_over_list(_: &File, target: &Path) -> bool {
+    let Ok(path) = std::ffi::CString::new(target.as_os_str().as_encoded_bytes()) else { return false };
+    // SAFETY: both texts end with a NUL, and nothing is written with a length of 0.
+    unsafe { libc::getxattr(path.as_ptr(), c"system.posix_acl_access".as_ptr(), std::ptr::null_mut(), 0) < 0 }
 }
 
 fn write_local(path: &str, bytes: &[u8], expected: Expected) -> Result<FileStamp, String> {
+    write_local_then(path, bytes, expected, || {})
+}
+
+/// `ready` runs when the new text is on the disk and only has to take its place.
+fn write_local_then(path: &str, bytes: &[u8], expected: Expected, ready: impl FnOnce()) -> Result<FileStamp, String> {
     let expanded = util::expand_tilde(path);
     // Write through a symlink instead of replacing the link itself.
     let target: PathBuf = match os::canonical(&expanded) {
@@ -526,15 +575,16 @@ fn write_local(path: &str, bytes: &[u8], expected: Expected) -> Result<FileStamp
     let io = |e: std::io::Error| format!("{shown}: {e}");
     let old = std::fs::metadata(&target).ok();
 
-    if expected.is_set() {
-        let same = old.as_ref().is_some_and(|m| {
-            expected.mtime_ms.is_none_or(|t| t == mtime_ms_of(m))
-                && expected.size.is_none_or(|s| s == m.len())
-        });
-        if !same {
-            return Err(CHANGED.to_string());
-        }
-    }
+    // Asked again right before the file is touched: writing the new text takes a while.
+    let check = || {
+        let same = !expected.is_set()
+            || std::fs::metadata(&target).is_ok_and(|m| {
+                expected.mtime_ms.is_none_or(|t| t == mtime_ms_of(&m))
+                    && expected.size.is_none_or(|s| s == m.len())
+            });
+        if same { Ok(()) } else { Err(CHANGED.to_string()) }
+    };
+    check()?;
 
     match &old {
         None => {
@@ -560,28 +610,40 @@ fn write_local(path: &str, bytes: &[u8], expected: Expected) -> Result<FileStamp
             if !os::may_write(&target) {
                 return Err(format!("{shown}: the file is read-only"));
             }
-            if os::names(&target, m) > 1 {
-                // A new inode would leave the other names with the old content.
-                write_in_place(&target, bytes).map_err(io)?;
+            // A new inode would leave the other names with the old content.
+            let fresh = if os::names(&target, m) > 1 {
+                None
             } else {
                 match create_sibling(&target, "tmp") {
-                    Ok((mut f, tmp)) => {
-                        let done = f
-                            .write_all(bytes)
-                            .and_then(|_| f.set_permissions(m.permissions()))
-                            .and_then(|_| f.sync_all())
-                            .and_then(|_| std::fs::rename(&tmp, &target));
-                        if let Err(e) = done {
-                            let _ = std::fs::remove_file(&tmp);
-                            return Err(io(e));
-                        }
+                    Ok((f, tmp)) if take_over(&f, &target, m) => Some((f, tmp)),
+                    Ok((_, tmp)) => {
+                        let _ = std::fs::remove_file(tmp);
+                        None
                     }
                     // A writable file in a folder that is not: no other way to save it.
-                    Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                        write_in_place(&target, bytes).map_err(io)?
-                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => None,
                     Err(e) => return Err(io(e)),
                 }
+            };
+            if let Some((mut f, tmp)) = fresh {
+                let done = f
+                    .write_all(bytes)
+                    .and_then(|_| f.set_permissions(m.permissions()))
+                    .and_then(|_| f.sync_all())
+                    .map_err(io)
+                    .and_then(|_| {
+                        ready();
+                        check()
+                    })
+                    .and_then(|_| std::fs::rename(&tmp, &target).map_err(io));
+                if done.is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+                done?;
+            } else {
+                ready();
+                check()?;
+                write_in_place(&target, |f| f.write_all(bytes)).map_err(io)?;
             }
         }
     }
@@ -590,13 +652,15 @@ fn write_local(path: &str, bytes: &[u8], expected: Expected) -> Result<FileStamp
 }
 
 /// Reads the new content on stdin. Order matters: resolve a link, compare the
-/// stamp, upload to a temp file, count the bytes, and only then touch the target.
+/// stamp, upload to a temp file, count the bytes, compare again, and only then touch the target.
 /// A cut-off upload ends `cat` normally, so the byte count is the only proof.
 fn remote_write_script(path: &str, len: usize, expected: Expected) -> String {
     let opt = |v: Option<u64>| v.map(|n| n.to_string()).unwrap_or_default();
     format!(
         concat!(
             "p={path}; n={len}; em='{em}'; es='{es}'; {st}",
+            "own() {{ stat -L -c %u:%g \"$1\" 2>/dev/null || stat -L -f %u:%g \"$1\"; }}; ",
+            "changed() {{ echo CHANGED >&2; exit 3; }}; ",
             "if [ -L \"$p\" ]; then ",
             "r=$(readlink -f \"$p\" 2>/dev/null || realpath \"$p\" 2>/dev/null); ",
             "[ -n \"$r\" ] || {{ echo \"cannot resolve link: $p\" >&2; exit 1; }}; p=$r; fi; ",
@@ -606,38 +670,49 @@ fn remote_write_script(path: &str, len: usize, expected: Expected) -> String {
             "cur=$(st \"$p\"); fi; ",
             "set -- $cur; ",
             "if [ -n \"$em$es\" ]; then ",
-            "[ -n \"$cur\" ] || {{ echo CHANGED >&2; exit 3; }}; ",
-            "[ -z \"$em\" ] || [ \"$1\" = \"$em\" ] || {{ echo CHANGED >&2; exit 3; }}; ",
-            "[ -z \"$es\" ] || [ \"$2\" = \"$es\" ] || {{ echo CHANGED >&2; exit 3; }}; ",
+            "[ -n \"$cur\" ] || changed; ",
+            "[ -z \"$em\" ] || [ \"${{1%.000}}\" = \"$em\" ] || changed; ",
+            "[ -z \"$es\" ] || [ \"$2\" = \"$es\" ] || changed; ",
             "fi; ",
             "if [ -e \"$p\" ] && [ ! -w \"$p\" ]; then ",
             "echo \"the file is read-only: $p\" >&2; exit 1; fi; ",
-            // In place when the file has other hard links, or its folder takes no new file.
-            "inplace=0; t=; [ \"${{3:-1}}\" -gt 1 ] 2>/dev/null && inplace=1; ",
+            // In place when the file has other hard links or an access list (the + of ls), when its
+            // folder takes no new file, or when a new one could not be given its owner and group.
+            "inplace=0; t=; o=; [ \"${{3:-1}}\" -gt 1 ] 2>/dev/null && inplace=1; ",
+            "[ -z \"$cur\" ] || case $(ls -ld \"$p\") in ??????????+*) inplace=1;; esac; ",
             "[ \"$inplace\" = 1 ] || t=$(mktemp \"$p.XXXXXX\" 2>/dev/null) || inplace=1; ",
+            "if [ -n \"$t\" ] && [ -n \"$cur\" ] && [ \"$(own \"$t\")\" != \"$(own \"$p\")\" ] ",
+            "&& ! chown \"$(own \"$p\")\" \"$t\" 2>/dev/null; then rm -f \"$t\"; inplace=1; fi; ",
             "if [ \"$inplace\" = 1 ]; then ",
             "t=$(mktemp \"${{TMPDIR:-/tmp}}/tether.XXXXXX\") ",
             "|| {{ echo 'cannot create a temporary file' >&2; exit 1; }}; fi; ",
             // dash runs no EXIT trap when a signal kills it, and a dropped
             // connection brings HUP or PIPE: turn those into a plain exit.
-            "trap 'rm -f \"$t\"' EXIT; trap 'exit 1' HUP PIPE TERM; ",
+            "trap 'rm -f \"$t\" ${{o:+\"$o\"}}' EXIT; trap 'exit 1' HUP PIPE TERM; ",
             "cat > \"$t\" || exit 1; ",
             "[ \"$(( $(wc -c < \"$t\") + 0 ))\" = \"$n\" ] ",
             "|| {{ rm -f \"$t\"; echo 'incomplete upload' >&2; exit 1; }}; ",
-            "if [ \"$inplace\" = 1 ]; then cat \"$t\" > \"$p\" || exit 1; ",
+            // The old text is kept until the new one is in, for a disk that is full.
+            "if [ \"$inplace\" = 1 ]; then if [ -e \"$p\" ]; then ",
+            "o=$(mktemp \"${{TMPDIR:-/tmp}}/tether.XXXXXX\") && cat \"$p\" > \"$o\" ",
+            "|| {{ echo 'no room to keep the old text meanwhile' >&2; exit 1; }}; fi; ",
             "else ",
             // mktemp creates 0600: carry the old mode over, or the umask's for a new file.
             "if [ -e \"$p\" ]; then ",
             // GNU and busybox stat take -c %a; BSD stat takes -f %Lp.
             "chmod \"$(stat -L -c %a \"$p\" 2>/dev/null || stat -L -f %Lp \"$p\")\" \"$t\" || exit 1; ",
             "else chmod \"$(printf '%o' $(( 0666 & ~0$(umask) )))\" \"$t\"; fi; ",
-            "mv -f \"$t\" \"$p\" || exit 1; ",
             "fi; ",
+            "[ -z \"$em$es\" ] || [ \"$(st \"$p\")\" = \"$cur\" ] || changed; ",
+            "if [ \"$inplace\" = 1 ]; then trap '' HUP PIPE TERM; ",
+            "cat \"$t\" > \"$p\" || {{ [ -z \"$o\" ] || cat \"$o\" > \"$p\" ",
+            "|| {{ echo \"the old text is in $o\" >&2; o=; }}; exit 1; }}; ",
+            "else mv -f \"$t\" \"$p\" || exit 1; fi; ",
             "printf '@@TETHER\\n'; st \"$p\""
         ),
         path = rq(path),
         len = len,
-        em = opt(expected.mtime_ms.map(|ms| ms / 1000)),
+        em = expected.mtime_ms.map(|ms| format!("{}.{:03}", ms / 1000, ms % 1000)).unwrap_or_default().trim_end_matches(".000"),
         es = opt(expected.size),
         st = ST_FN,
     )
@@ -1386,6 +1461,7 @@ mod tests {
                 size: 42
             }
         );
+        assert_eq!(parse_st("1700000000.042 42 1\n").unwrap().mtime_ms, 1_700_000_000_042);
         assert!(parse_st("").is_err());
         assert!(parse_st("x 1").is_err());
         assert!(is_changed_error("CHANGED"));
@@ -1548,6 +1624,92 @@ mod tests {
         fs_write_text_impl("local", &p, "new\n").unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"new\n");
         assert_eq!(t.names(), vec!["a.txt"]);
+    }
+
+    #[test]
+    fn a_change_while_the_new_text_is_written_is_not_replaced() {
+        let t = Tmp::new("meanwhile");
+        let p = t.put("a.txt", b"first\n");
+        std::fs::hard_link(t.put("b.txt", b"first\n"), t.path("c.txt")).unwrap();
+        for p in [p, t.s("b.txt")] {
+            let now = stamp_of(&std::fs::metadata(&p).unwrap());
+            let meanwhile = || std::fs::write(&p, b"written by claude\n").unwrap();
+            assert_eq!(write_local_then(&p, b"mine\n", expect(now), meanwhile).unwrap_err(), CHANGED);
+            assert_eq!(std::fs::read(&p).unwrap(), b"written by claude\n");
+        }
+        assert_eq!(t.names(), vec!["a.txt", "b.txt", "c.txt"]);
+    }
+
+    #[test]
+    fn a_write_in_place_that_fails_leaves_the_old_text() {
+        let t = Tmp::new("inplace");
+        for (old, new) in [("the old text\n", "new"), ("old", "a new and longer text\n")] {
+            let p = t.path("f.txt");
+            std::fs::write(&p, old).unwrap();
+            let full = |f: &mut File| -> std::io::Result<()> {
+                f.write_all(new.as_bytes())?;
+                Err(std::io::Error::other("No space left on device"))
+            };
+            assert!(write_in_place(&p, full).is_err());
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), old);
+            write_in_place(&p, |f| f.write_all(new.as_bytes())).unwrap();
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), new);
+        }
+    }
+
+    /// Gives the file a group of the user that a new file there would not have, if there is one.
+    #[cfg(unix)]
+    fn other_group(path: &str) -> Option<u32> {
+        let now = std::fs::metadata(path).unwrap().gid();
+        let out = Command::new("id").arg("-G").output().unwrap();
+        let gid = String::from_utf8_lossy(&out.stdout).split_whitespace().filter_map(|g| g.parse().ok()).find(|g| *g != now);
+        if gid.is_none() {
+            eprintln!("skip: this user is in one group only");
+        }
+        gid.filter(|g| std::os::unix::fs::chown(path, None, Some(*g)).is_ok())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_save_keeps_the_group() {
+        let t = Tmp::new("group");
+        let p = t.put("app.env", b"old\n");
+        let Some(gid) = other_group(&p) else { return };
+        set_mode(&p, 0o640);
+        fs_write_text_impl("local", &p, "new\n").unwrap();
+        assert_eq!((std::fs::metadata(&p).unwrap().gid(), mode_of(&p)), (gid, 0o640));
+        for shell in shells() {
+            for (prefix, text) in [("", "far\n"), ("chown() { return 1; }; ", "in place\n")] {
+                let before = std::fs::metadata(&p).unwrap().ino();
+                let script = remote_write_script(&p, text.len(), Expected::default());
+                let (code, _, err) = run(shell, &format!("{prefix}{script}"), text.as_bytes());
+                assert_eq!(code, 0, "{shell}: {err}");
+                assert_eq!(std::fs::read_to_string(&p).unwrap(), text, "{shell}");
+                let m = std::fs::metadata(&p).unwrap();
+                assert_eq!((m.gid(), mode_of(&p)), (gid, 0o640), "{shell}");
+                assert_eq!(m.ino() == before, !prefix.is_empty(), "{shell}");
+            }
+        }
+        assert_eq!(t.names(), vec!["app.env"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_save_keeps_the_access_list_and_the_tags() {
+        let t = Tmp::new("list-of-its-own");
+        let p = t.put("a.txt", b"old\n");
+        let ask = |bin: &str, args: &[&str]| String::from_utf8(Command::new(bin).args(args).arg(&p).output().unwrap().stdout).unwrap();
+        ask("/bin/chmod", &["+a", "everyone allow execute"]);
+        ask("/usr/bin/xattr", &["-w", "org.example.tag", "red"]);
+        let kept = |how: &str| {
+            assert!(ask("/bin/ls", &["-le"]).contains("everyone allow execute"), "{how}");
+            assert_eq!(ask("/usr/bin/xattr", &["-p", "org.example.tag"]).trim(), "red", "{how}");
+        };
+        kept("before");
+        fs_write_text_impl("local", &p, "new\n").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"new\n");
+        kept("after");
+        ask("/bin/chmod", &["-N"]);
     }
 
     #[cfg(unix)]
@@ -1929,6 +2091,45 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn remote_write_sees_a_change_during_the_upload() {
+        for shell in shells() {
+            let t = Tmp::new("rmeanwhile");
+            t.put("a.txt", b"first\n");
+            std::fs::hard_link(t.put("b.txt", b"first\n"), t.path("c.txt")).unwrap();
+            for p in [t.s("a.txt"), t.s("b.txt")] {
+                // The first `cat` is the upload.
+                let script = format!(
+                    "cat() {{ [ -n \"$c\" ] || echo claude > '{p}'; c=1; command cat \"$@\"; }}; {}",
+                    remote_write_script(&p, 5, expect(remote_stamp(shell, &p)))
+                );
+                let (code, _, err) = run(shell, &script, b"mine\n");
+                assert_eq!((code, is_changed_error(&err)), (3, true), "{shell}: {err}");
+                assert_eq!(std::fs::read(&p).unwrap(), b"claude\n", "{shell}");
+            }
+            assert_eq!(t.names(), vec!["a.txt", "b.txt", "c.txt"], "{shell}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_write_in_place_that_fails_leaves_the_old_text() {
+        for shell in shells() {
+            let t = Tmp::new("rfull");
+            let p = t.put("a.txt", b"the old text\n");
+            std::fs::hard_link(&p, t.path("b.txt")).unwrap();
+            // The upload, the copy of the old text, and then a disk that is full.
+            let script = format!(
+                "c=0; cat() {{ c=$((c+1)); [ $c = 3 ] || {{ command cat \"$@\"; return; }}; printf ne; return 1; }}; {}",
+                remote_write_script(&p, 4, Expected::default())
+            );
+            let (code, _, err) = run(shell, &script, b"new\n");
+            assert_eq!(code, 1, "{shell}: {err}");
+            assert_eq!(std::fs::read(&p).unwrap(), b"the old text\n", "{shell}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn remote_write_cleans_up_when_the_connection_is_gone() {
         // The channel is gone: writing the error raises SIGPIPE, and dash runs no
         // EXIT trap when a signal ends it. No temp file may stay beside the file.
@@ -2044,15 +2245,15 @@ mod tests {
             assert_eq!((code, is_changed_error(&err)), (3, true), "{shell}");
             assert_eq!(std::fs::read(&p).unwrap(), b"FIRST\n", "{shell}");
 
-            // The current stamp is accepted; milliseconds inside the second do not matter.
+            // Same size, a moment later in the same second.
             let now = remote_stamp(shell, &p);
-            let (code, out, err) = write(
-                b"second\n",
-                Expected {
-                    mtime_ms: Some(now.mtime_ms + 999),
-                    size: Some(now.size),
-                },
-            );
+            let f = OpenOptions::new().write(true).open(&p).unwrap();
+            f.set_modified(UNIX_EPOCH + Duration::from_millis(now.mtime_ms + 250)).unwrap();
+            let (code, _, err) = write(b"mine\n", expect(now));
+            assert_eq!((code, is_changed_error(&err)), (3, true), "{shell}");
+
+            // The current stamp is accepted.
+            let (code, out, err) = write(b"second\n", expect(remote_stamp(shell, &p)));
             assert_eq!(code, 0, "{shell}: {err}");
             let after = parse_st(&String::from_utf8_lossy(after_marker(&out).unwrap())).unwrap();
             assert_eq!(after.size, 7);
