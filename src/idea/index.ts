@@ -11,11 +11,16 @@ import { askText, candidates, commonParent, handOver, leadPrompt, parsePlan, pro
 import { HERE } from "../platform";
 
 const LS_DRAFT = "tether.idea.draft";
+/** The session that wrote the draft, where one did. */
+const LS_DRAFT_BY = "tether.idea.draft.by";
 const ANSWER_MS = 5 * 60_000;
 
 /** The person's text has reached its place, and need not be kept. */
 type Done = () => void;
-const clearDraft: Done = () => localStorage.removeItem(LS_DRAFT);
+const clearDraft: Done = () => {
+  localStorage.removeItem(LS_DRAFT);
+  localStorage.removeItem(LS_DRAFT_BY);
+};
 
 /** Ideas that are with the room: how each goes on if nobody takes it, as the helper had planned. Gone after a reload. */
 const later = new Map<number, () => void>();
@@ -36,23 +41,33 @@ export function ideaButton(ctx: AppCtx): HTMLElement {
     place(i) {
       const go = later.get(i.id);
       if (go) go();
-      else openIdea(ctx, i.text, () => forget(ctx, i.id)).catch(failed);
+      else openIdea(ctx, i, () => forget(ctx, i.id)).catch(failed);
     },
     forget: (i) => forget(ctx, i.id),
   });
   return h("div", { class: "idea-place" }, b, strip);
 }
 
-/** `done`: for a text that is kept elsewhere than in the draft. */
-export async function openIdea(ctx: AppCtx, given?: string, done: Done = clearDraft): Promise<void> {
+/** `by`: the session that wrote it, null for the person. `done`: for a text that is kept elsewhere than in the draft. */
+export async function openIdea(ctx: AppCtx, given?: { text: string; by: string | null }, done: Done = clearDraft): Promise<void> {
   const accounts = (await api.listProfiles("local")).filter((p) => p.loggedIn);
   if (!accounts.length) return ctx.toast("No account is signed in on " + HERE + ".", "error");
   const m = openModal({ title: "New idea or task", width: 560 });
   const text = h("textarea", { class: "ses-input idea-text", placeholder: "Say it in your own words" });
   text.setAttribute("aria-label", "What do you want?");
   // a closed dialog must not cost a long text
-  text.value = given ?? localStorage.getItem(LS_DRAFT) ?? "";
-  if (done === clearDraft) text.addEventListener("input", () => localStorage.setItem(LS_DRAFT, text.value));
+  text.value = given ? given.text : (localStorage.getItem(LS_DRAFT) ?? "");
+  const by = given ? given.by : localStorage.getItem(LS_DRAFT_BY);
+  // where the steps of a session note it too, when they fill a field
+  if (by) text.dataset.filledBy = by;
+  text.addEventListener("input", () => {
+    // changed by the person it is still not all theirs; begun anew it is
+    if (!text.value.trim()) delete text.dataset.filledBy;
+    if (done !== clearDraft) return;
+    localStorage.setItem(LS_DRAFT, text.value);
+    if (text.dataset.filledBy) localStorage.setItem(LS_DRAFT_BY, text.dataset.filledBy);
+    else localStorage.removeItem(LS_DRAFT_BY);
+  });
   const who = h("select", { class: "ses-select" });
   who.replaceChildren(...accounts.map((p, i) => Object.assign(h("option", null, p.name), { value: String(i) })));
   who.value = String(Math.max(0, accounts.findIndex((p) => p.active)));
@@ -78,7 +93,7 @@ export async function openIdea(ctx: AppCtx, given?: string, done: Done = clearDr
   };
   form.addEventListener("submit", (e) => {
     e.preventDefault();
-    go((idea, p) => findPlace(ctx, idea, p, done));
+    go((idea, p) => findPlace(ctx, idea, text.dataset.filledBy ?? null, p, done));
   });
   direct.addEventListener("click", () => go(async (idea, p) => startNew(ctx, idea, p, await known(), null, done)));
   m.body.appendChild(form);
@@ -105,7 +120,7 @@ async function known(): Promise<Known> {
   return { sessions, dirs: projects(all, home), home, free: room ? free(sessions, room[1], room[0]) : new Map() };
 }
 
-async function findPlace(ctx: AppCtx, idea: string, p: Profile, done: Done): Promise<void> {
+async function findPlace(ctx: AppCtx, idea: string, by: string | null, p: Profile, done: Done): Promise<void> {
   const k = await known();
   const askable = new Set(k.free.keys());
   const { path: answer, rule } = answerFile("tether-idea-" + crypto.randomUUID() + ".json", k.home);
@@ -132,7 +147,7 @@ async function findPlace(ctx: AppCtx, idea: string, p: Profile, done: Done): Pro
     return;
   }
   close();
-  if (plan.kind === "new") return plan.ask.length ? askRoom(ctx, idea, p, k, plan, done) : startNew(ctx, idea, p, k, plan, done);
+  if (plan.kind === "new") return plan.ask.length ? askRoom(ctx, idea, by, p, k, plan, done) : startNew(ctx, idea, p, k, plan, done);
   const s = k.sessions[plan.session];
   const pick = await ctx.choose(`This looks like a next step for:\n\n${s.title}\n${shortPath(s.cwd, k.home)} · ${s.profileName}\n\n${plan.why}`, {
     title: "Continue or new?",
@@ -143,17 +158,17 @@ async function findPlace(ctx: AppCtx, idea: string, p: Profile, done: Done): Pro
 }
 
 /** Sessions of the room may be responsible: only the person's own click offers it to them. */
-async function askRoom(ctx: AppCtx, idea: string, p: Profile, k: Known, plan: Plan & { kind: "new" }, done: Done): Promise<void> {
+async function askRoom(ctx: AppCtx, idea: string, by: string | null, p: Profile, k: Known, plan: Plan & { kind: "new" }, done: Done): Promise<void> {
   const lines = plan.ask.map((n) => {
     const s = k.sessions[n];
     return [k.free.get(n)!.name, shortPath(s.cwd, k.home), s.profileName, s.machine === "local" ? "" : machineName(s.machine)].filter(Boolean).join(" · ");
   });
   // Neither is the main one: the dialog comes by itself, and an Enter meant for a terminal must not offer anything.
-  const pick = await ctx.choose(askText(idea, plan.why, lines), { title: "Ask the room?", choices: [{ id: "new", label: "Start new instead" }, { id: "ask", label: "Ask" }] });
+  const pick = await ctx.choose(askText(idea, by, plan.why, lines), { title: "Ask the room?", choices: [{ id: "new", label: "Start new instead" }, { id: "ask", label: "Ask" }] });
   if (pick === "new") return startNew(ctx, idea, p, k, plan, done);
   if (pick !== "ask") return;
   try {
-    const id = await api.roomOffer(idea, plan.ask.map((n) => k.free.get(n)!.tab));
+    const id = await api.roomOffer(idea, by, plan.ask.map((n) => k.free.get(n)!.tab));
     later.set(id, () => startNew(ctx, idea, p, k, plan, () => forget(ctx, id)));
     done();
   } catch (e) {

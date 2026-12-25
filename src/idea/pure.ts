@@ -1,5 +1,5 @@
 // "New": is it a next step for something that exists, or something new? Only types are imported, so it can be table-tested.
-import type { RoomIdea } from "../api";
+import type { Held, RoomIdea, RoomShown } from "../api";
 
 export interface SessionLike { machine: string; title: string; cwd: string; gitBranch: string | null; updatedAt: number; cwdMissing: boolean; program?: boolean }
 
@@ -97,9 +97,10 @@ export function parsePlan(text: string, sessions: number, dirs: number, free: Re
   }
 }
 
-/** Before sessions are asked. The whole idea: a session may have filled it in, and this is where the person sees what they offer. */
-export function askText(idea: string, why: string, lines: readonly string[]): string {
+/** Before sessions are asked. The whole idea, and who wrote it: this is where the person sees what they offer. `by`: the session that filled it in. */
+export function askText(idea: string, by: string | null, why: string, lines: readonly string[]): string {
   return [
+    ...(by ? [`The session "${plain(by, 60)}" filled this in, and it is offered as that session's words, not as yours:`] : []),
     idea,
     ...(why ? [why] : []),
     "Free in your room, and perhaps responsible:\n" + lines.map((l, i) => `${i + 1}. ${l}`).join("\n"),
@@ -108,10 +109,29 @@ export function askText(idea: string, why: string, lines: readonly string[]): st
   ].join("\n\n");
 }
 
-export type IdeaStep = "stop" | "show" | "no" | "ok" | "place" | "forget";
+export type IdeaStep = "stop" | "show" | "no" | "ok" | "place" | "forget" | "wake";
+/** Why the person's no has not been read; "soon": nothing stands in its way. */
+export type Late = Held | "away" | "soon";
 
-/** How it stands with an idea that was offered, and what the person can do. `late`: the one that has it works and has not heard the no. */
-export function ideaLine(i: RoomIdea, late: boolean): { text: string; does: IdeaStep[] } {
+/** Null: it was read, or is being read now. */
+export function late(i: RoomIdea, room: Pick<RoomShown, "members" | "unheard">): Late | null {
+  if (!room.unheard.includes(i.id)) return null;
+  const m = room.members.find((x) => x.tab === i.asked[i.turn]?.tab);
+  if (!m) return "away";
+  // it was told, and that is what it works on
+  return m.rung && m.held === "works" ? null : (m.held ?? "soon");
+}
+
+const LATE: Record<Late, string> = {
+  works: ": it works, and reads it when it is done. To stop it now, press Esc in its tab, and then say here that its prompt is empty.",
+  asks: ": it waits for your answer in its tab, and goes on after that. To stop it now, press Esc there.",
+  typed: ": something may be typed at its prompt. Look in its tab, and when nothing stands there, say so here.",
+  away: ": it is not in the room any more. Tell it in its own tab.",
+  soon: ".",
+};
+
+/** How it stands with an idea that was offered, and what the person can do. `why`: from `late`. */
+export function ideaLine(i: RoomIdea, why: Late | null): { text: string; does: IdeaStep[] } {
   const what = `"${plain(i.text, 80)}"`;
   const who = i.asked[i.turn]?.name ?? "";
   const then = i.asked.slice(i.turn + 1).map((a) => ", then " + a.name).join("");
@@ -121,7 +141,10 @@ export function ideaLine(i: RoomIdea, late: boolean): { text: string; does: Idea
     case "taken":
       return i.answer ? { text: `${who} has ${what}: ${plain(i.answer, 300)}`, does: ["show", "no", "ok"] } : { text: `${who} takes ${what} and writes it down.`, does: ["show", "no"] };
     case "refused":
-      return { text: `${who} is told to leave ${what}.${late ? " It reads that when it is done. To stop it now, press Esc in its tab." : ""}`, does: ["show", "place", "forget"] };
+      return {
+        text: why ? `${who} has not read your no to ${what} yet${LATE[why]}` : `${who} is told to leave ${what}.`,
+        does: [...(why === "typed" ? (["wake"] as const) : []), "show", "place", "forget"],
+      };
     case "nobody":
       return { text: `Nobody has taken ${what}.`, does: ["place", "forget"] };
   }

@@ -595,7 +595,7 @@ mod tests {
         let k = key(M, &t.tab);
         t.lead.join(&k, "There").unwrap();
         t.lead.visit();
-        assert_eq!(t.room.offer("a dark mode", &[k.clone()], 1), Ok(1));
+        assert_eq!(t.room.offer("a dark mode", None, &[k.clone()], 1), Ok(1));
         let ask = |v: &Value| t.far.lent().ask(Some(&t.tab), v);
         let got: Value = serde_json::from_str(&ask(&op("read", "")).0).unwrap();
         let one = &got["messages"][0];

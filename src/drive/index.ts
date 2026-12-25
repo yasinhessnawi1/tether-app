@@ -148,7 +148,11 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
       const o = [...el.options].find((x) => x.text.trim().toLowerCase() === value.trim().toLowerCase()) ?? [...el.options].find((x) => x.text.toLowerCase().includes(value.trim().toLowerCase()));
       if (!o || !value.trim()) throw new Error(`Choose one of: ${[...el.options].map((x) => x.text).join(", ")}`);
       el.value = o.value;
-    } else (el as HTMLInputElement | HTMLTextAreaElement).value = value;
+    } else {
+      (el as HTMLInputElement | HTMLTextAreaElement).value = value;
+      // these are not the person's words
+      el.dataset.filledBy = who.title;
+    }
     mark(el);
     el.dispatchEvent(new Event("input", { bubbles: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
@@ -234,7 +238,7 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
       case "idea":
         if (front()) throw new Error("A dialog is open already.");
         await quiet();
-        await openIdea(ctx, plain(text(s, "text")));
+        await openIdea(ctx, { text: plain(text(s, "text")), by: who.title });
         return 'The dialog is open. Press "Find its place", or "Start new".';
       case "give": {
         const [x, words] = [await one(text(s, "session")), plain(text(s, "text"))];
@@ -291,7 +295,7 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
   };
 
   const all = async (w: Wanted, machine: string): Promise<{ text: string; wrong: boolean }> => {
-    const who = { key: `${machine}|${w.tab}|${w.pid}`, tab: w.tab, title: w.title, machine };
+    const who = { key: `${machine}|${w.tab}|${w.pid}`, tab: w.tab, title: w.title.trim() || "A session", machine };
     const out: string[] = [];
     theirs = front();
     picture = null;

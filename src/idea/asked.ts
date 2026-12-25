@@ -3,9 +3,10 @@ import { api, type RoomIdea, type RoomShown } from "../api";
 import type { AppCtx } from "../ctx";
 import { h } from "../dom";
 import { errText } from "../sessions/modal";
-import { ideaLine, type IdeaStep } from "./pure";
+import { ideaLine, late, type IdeaStep } from "./pure";
 
-const LABEL: Record<IdeaStep, string> = { stop: "Stop asking", show: "Show", no: "No", ok: "OK", place: "Find its place", forget: "Forget it" };
+const LABEL: Record<IdeaStep, string> = { stop: "Stop asking", show: "Show", no: "No", ok: "OK", place: "Find its place", forget: "Forget it", wake: "Its prompt is empty, read now" };
+const AGAIN_MS = 3000;
 
 /** The ideas that are with the room: who is asked, who has it, and the person's no. */
 export function askedStrip(ctx: AppCtx, does: { place(i: RoomIdea): void; forget(i: RoomIdea): void }): HTMLElement {
@@ -24,6 +25,11 @@ export function askedStrip(ctx: AppCtx, does: { place(i: RoomIdea): void; forget
       if (!tab || !ctx.showTab(tab)) ctx.toast("Its tab is not open here any more.");
       return;
     }
+    if (step === "wake") {
+      const tab = i.asked[i.turn]?.tab;
+      if (tab) api.roomWake(tab).then(quiet, (e: unknown) => ctx.toast(errText(e), "error"));
+      return;
+    }
     if (step === "stop") stopped.add(i.id);
     api.roomIdeaNo(i.id).catch((e: unknown) => {
       stopped.delete(i.id);
@@ -32,10 +38,7 @@ export function askedStrip(ctx: AppCtx, does: { place(i: RoomIdea): void; forget
   };
 
   const draw = (room: RoomShown): void => {
-    const rows = room.ideas.map((i) => {
-      const m = room.members.find((x) => x.tab === i.asked[i.turn]?.tab);
-      return { i, ...ideaLine(i, !!m && m.unread > 0 && m.held === "works") };
-    });
+    const rows = room.ideas.map((i) => ({ i, ...ideaLine(i, late(i, room)) }));
     // drawn again under a click, that click would be lost
     const now = JSON.stringify(rows);
     if (now === drawn) return;
@@ -51,6 +54,7 @@ export function askedStrip(ctx: AppCtx, does: { place(i: RoomIdea): void; forget
             { class: "idea-does" },
             ...steps.map((step) => {
               const b = h("button", { class: "ses-btn ses-small", type: "button" }, LABEL[step]);
+              if (step === "wake") b.title = "Only when nothing is typed at its prompt: it would be sent along";
               b.addEventListener("click", () => act(step, i));
               return b;
             }),
@@ -61,6 +65,7 @@ export function askedStrip(ctx: AppCtx, does: { place(i: RoomIdea): void; forget
   };
 
   let turn = 0;
+  let again = 0;
   const look = async (): Promise<void> => {
     const mine = ++turn;
     const room = await api.roomShow();
@@ -73,6 +78,9 @@ export function askedStrip(ctx: AppCtx, does: { place(i: RoomIdea): void; forget
     }
     stages = new Map(room.ideas.map((i) => [i.id, i.stage]));
     draw(room);
+    // what a session does, and what the person types there, shows only by looking
+    window.clearTimeout(again);
+    if (room.unheard.length) again = window.setTimeout(quiet, AGAIN_MS);
   };
   const quiet = () => void look().catch((e: unknown) => void api.log("error", "ideas in the room: " + errText(e)));
   void listen("tether://room", quiet);
