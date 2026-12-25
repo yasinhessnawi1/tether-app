@@ -11,6 +11,9 @@
 //   TETHER_SMOKE=ui,viewer    ui + fixture files in the viewer: Markdown with diagrams and math, an
 //                             HTML page, a project's own page, a PDF, a save conflict, a file that is not UTF-8
 //                             (needs TETHER_SMOKE_SCRATCH)
+//   TETHER_SMOKE=look         alone: views, tabs, dialogs, menus and window sizes with real keys and
+//                             clicks, and pictures of every main screen (smoke-look.ts). Made for
+//                             scripts/window-smoke.sh, which makes the home, the keys and the clicks.
 //   TETHER_SMOKE=keep         alone: opens a shell and a claude tab, then quits and keeps them running
 //   TETHER_SMOKE=kept         alone, after `keep`: finds both again as they were, and stops them.
 //                             Both need a stand-in claude and a fixture home.
@@ -25,6 +28,8 @@
 //                               that is safe only with a stand-in and a fixture home.
 //   TETHER_SMOKE_EXPECT_SESSIONS  exact number of sessions the fixture home holds
 //   TETHER_SMOKE_SCRATCH        empty folder the hostile and viewer files are written to
+//   TETHER_SMOKE_HAND           folder in which `look` asks for keys and clicks
+//   TETHER_SMOKE_PICTURES       folder for the pictures of `look`, PNG in base64
 //   TETHER_SMOKE_TERMINALS      open shell tabs until this many terminals exist (for a memory figure)
 //   TETHER_HOLD_MS              keep the window up that long before closing, for a screenshot
 //   TETHER_HOLD_VIEW            archive | remote: the session list view to hold
@@ -55,7 +60,7 @@ export interface SmokeHandles {
   editor: { count(): number } | null;
 }
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 function errText(e: unknown): string {
   if (e instanceof Error) return e.message;
@@ -67,7 +72,7 @@ function errText(e: unknown): string {
   }
 }
 
-async function until(what: () => boolean, ms: number): Promise<boolean> {
+export async function until(what: () => boolean, ms: number): Promise<boolean> {
   const t0 = Date.now();
   while (Date.now() - t0 < ms) {
     try {
@@ -81,7 +86,7 @@ async function until(what: () => boolean, ms: number): Promise<boolean> {
 }
 
 /** A check that cannot run here. Not a failure, and not a pass. */
-class Skip extends Error {}
+export class Skip extends Error {}
 
 /** The body of the editor tab that is showing. */
 function activeEditorBody(): HTMLElement | null {
@@ -104,7 +109,9 @@ const unwrapped = (screen: string) => screen.replace(/\n/g, "");
 /** Opens `path` and waits until its tab shows content or an error card. */
 async function openInEditor(hd: SmokeHandles, path: string, before: number): Promise<HTMLElement> {
   hd.ctx.openFile("local", path);
-  if (!(await until(() => (hd.editor?.count() ?? 0) > before, 8000))) throw new Error("no editor tab opened for " + path);
+  // An earlier check may have opened it: then its tab comes to the front.
+  const there = () => (hd.editor?.count() ?? 0) > before || document.querySelector<HTMLElement>(".ed-tab.is-active")?.title === path;
+  if (!(await until(there, 8000))) throw new Error("no editor tab opened for " + path);
   let body: HTMLElement | null = null;
   const settled = await until(() => {
     body = activeEditorBody();
@@ -203,7 +210,12 @@ export async function runSmoke(mode: string, hd: SmokeHandles): Promise<void> {
 
     await check("fs", async () => String((await api.fsList("local", home)).length));
 
-    if (modes.ui) {
+    if (modes.look) {
+      if (!(await env("TETHER_CLAUDE_BIN")) || !hd.claude || !hd.shell || !hd.editor) throw new Error("look needs a stand-in claude and every panel");
+      // The start of the app does not carry it.
+      const { look } = await import("./smoke-look");
+      await look(hd, check, { hand: await env("TETHER_SMOKE_HAND"), pictures: await env("TETHER_SMOKE_PICTURES"), cwd: (await env("TETHER_SMOKE_CWD")) || home });
+    } else if (modes.ui) {
       const cwd = (await env("TETHER_SMOKE_CWD")) || home;
       const file = await env("TETHER_SMOKE_FILE");
       const fileText = await env("TETHER_SMOKE_FILE_TEXT");
@@ -1172,7 +1184,7 @@ async function sessionRows(
       if (!(await until(() => offered.length > 0, 5000))) throw new Error("nothing was offered for a session that runs elsewhere");
       await sleep(800);
       if (tabs.count() !== before) throw new Error("a tab opened for a session that runs elsewhere");
-      const want = s.live?.bridgeSessionId ? "web,move" : "move";
+      const want = (s.live?.kind === "bg" ? "" : "end,") + (s.live?.bridgeSessionId ? "web," : "") + "move";
       if (offered[0].join(",") !== want) throw new Error("offered " + offered[0].join(",") + ", expected " + want);
     } finally {
       hd.ctx.scriptDialogs({ confirm: (text) => (asked.push(text), answer) });
@@ -1199,7 +1211,7 @@ async function sessionRows(
   await until(() => tabs.count() === 0, 5000);
 }
 
-type Check = (name: string, run: () => Promise<string | void>) => Promise<void>;
+export type Check = (name: string, run: () => Promise<string | void>) => Promise<void>;
 
 async function smokeKeep(hd: SmokeHandles, check: Check): Promise<void> {
   const cwd = (await api.appEnv("TETHER_SMOKE_CWD")) || (await api.fsHome("local"));

@@ -701,6 +701,11 @@ fn smoke_mode() -> bool {
     std::env::var_os("TETHER_SMOKE").is_some_and(|v| !v.is_empty())
 }
 
+/// The run that shows the whole window, with the mark, the room and the shelf. Its home is a made-up one.
+fn smoke_look() -> bool {
+    std::env::var("TETHER_SMOKE").is_ok_and(|m| m == "look") && std::env::var_os("TETHER_SMOKE_HAND").is_some()
+}
+
 fn smoke_store() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     let mut plugin = tauri::plugin::Builder::new("tether-smoke-store");
     if smoke_mode() {
@@ -856,7 +861,7 @@ pub fn run() {
             if let Some(w) = app.get_window(MAIN_WINDOW).filter(|w| !within_reach(w)) {
                 let _ = w.center();
             }
-            if !smoke_mode() {
+            if !smoke_mode() || smoke_look() {
                 show_questions(app.handle());
             }
             if !smoke_mode() {

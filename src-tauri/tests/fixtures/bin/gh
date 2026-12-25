@@ -1,0 +1,23 @@
+#!/bin/sh
+# Stand-in for `gh` in the window run: one account and three made-up pull requests. No network.
+pr() {
+  printf '{"id":"%s","number":%s,"title":"%s","url":"https://github.com/example-org/%s/pull/%s","isDraft":%s,"createdAt":"2026-12-20T09:00:00Z","updatedAt":"%s","additions":%s,"deletions":%s,"baseRefName":"main","headRefName":"b%s","headRefOid":"x","mergeStateStatus":"%s","reviewDecision":"%s","author":{"login":"%s"},"comments":{"totalCount":2},"reviewRequests":{"nodes":[%s]},"repository":{"nameWithOwner":"example-org/%s","viewerPermission":"WRITE","viewerDefaultMergeMethod":"SQUASH"},"commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"%s"}}}]}}' \
+    "PR$1" "$1" "$2" "$3" "$1" "$4" "$5" "$6" "$7" "$1" "$8" "$9" "${10}" "${11}" "$3" "${12}"
+}
+case "$1 $2" in
+  "auth status") printf '  ✓ Logged in to github.com account gardener (keyring)\n  - Active account: true\n' ;;
+  "auth token") echo made-up ;;
+  "api graphql")
+    case "$(cat)" in
+      *viewerIsAMember*) echo '{"data":{"viewer":{"login":"gardener"},"o0":{"login":"example-org","viewerIsAMember":true}}}' ;;
+      *Y3Vyc29yO*) echo '{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}' ;;
+      *mergePullRequest*) echo '{"data":{"mergePullRequest":null},"errors":[{"message":"This is a stand-in."}]}'; exit 1 ;;
+      *)
+        printf '{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":['
+        pr 14 'Beds can be turned by hand' garden-map false 2026-12-24T10:00:00Z 120 18 CLEAN APPROVED gardener '' SUCCESS; printf ,
+        pr 12 'The legend names every plant, also the ones that share a colour' garden-map false 2026-12-23T10:00:00Z 48 3 BLOCKED REVIEW_REQUIRED neighbour '{"requestedReviewer":{"login":"gardener"}}' PENDING; printf ,
+        pr 9 'Water levels as a table' tide-table true 2026-12-21T10:00:00Z 310 95 BLOCKED '' gardener '' FAILURE
+        printf ']}}}' ;;
+    esac ;;
+  *) echo "fake gh: $*" >&2; exit 1 ;;
+esac

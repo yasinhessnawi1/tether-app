@@ -11,6 +11,8 @@ export interface SmokeModes {
   viewer: boolean;
   /** Open the Remote tab and look at it. It loads claude.ai, signed out. */
   remote: boolean;
+  /** Real keys and clicks, and pictures. Alone, on a made-up home. */
+  look: boolean;
 }
 
 /**
@@ -29,7 +31,7 @@ export function parseModes(value: string, claudeBinSet: boolean): SmokeModes {
   const hostile = words.includes("hostile");
   const viewer = words.includes("viewer");
   const remote = words.includes("remote");
-  return { ui: ui || claude || hostile || viewer || remote, claude, hostile, viewer, remote };
+  return { ui: ui || claude || hostile || viewer || remote, claude, hostile, viewer, remote, look: words.includes("look") };
 }
 
 /** Lines Tether or the tab's wrapper script print when the program did not start or has ended. */
@@ -74,6 +76,20 @@ export function editorVerdict(message: string | null, text: string, expected: st
       : { ok: false, why: "the tab does not show " + JSON.stringify(expected) + "; it shows: " + shown.slice(0, 120) };
   }
   return shown.length > 0 ? { ok: true, detail: shown.length + " chars" } : { ok: false, why: "the tab is empty" };
+}
+
+export interface Box { left: number; top: number; right: number; bottom: number }
+
+/** The part of an element that is left when every box around it has cut it; null when nothing is. */
+export function leftOf(el: Box, around: Box[]): Box | null {
+  const b = { left: el.left, top: el.top, right: el.right, bottom: el.bottom };
+  for (const a of around) {
+    b.left = Math.max(b.left, a.left);
+    b.top = Math.max(b.top, a.top);
+    b.right = Math.min(b.right, a.right);
+    b.bottom = Math.min(b.bottom, a.bottom);
+  }
+  return b.right > b.left && b.bottom > b.top ? b : null;
 }
 
 /** The first non-empty lines of a terminal screen, for the log. */

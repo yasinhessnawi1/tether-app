@@ -1,0 +1,151 @@
+#!/bin/sh
+# The checks inside the real window (src/smoke.ts), on a made-up home with stand-ins for claude,
+# ssh, gh and the clipboard. It opens windows and takes the focus: made for GitHub's Mac.
+#
+#   sh scripts/window-smoke.sh <tether> <new folder for logs and pictures> [runs]
+#
+# Runs, all by default: `ui` the panels and the viewer, `look` real keys and clicks and the
+# pictures, `keep` a quit that leaves terminals running, and the next start that finds them.
+#
+# Nothing of the person who runs it is read, no real claude starts, no host is contacted. A Tether
+# that is open already is left alone. Pictures show the app's own window; only on GitHub's Mac also
+# the whole screen, every ten seconds.
+set -eu
+app=$1 out=$2 runs=${3:-ui look keep}
+case "$app" in /*) ;; *) app=$PWD/$app ;; esac
+here=$(cd "$(dirname "$0")" && pwd -P)
+bins=$(cd "$here/../src-tauri/tests/fixtures/bin" && pwd -P)
+mkdir -p "$out"
+out=$(cd "$out" && pwd -P)
+fx=$(cd "$(mktemp -d /tmp/tw.XXXXXX)" && pwd -P)
+home=$fx/h
+alive=
+trap 'for p in $alive; do kill "$p" 2>/dev/null || :; done; rm -rf "$fx"' EXIT
+trap 'exit 1' INT TERM
+
+# ---------------------------------------------------------------- the made-up home
+mkdir -p "$home/.local/bin" "$home/.fake-logins" "$fx/bin" "$fx/tmp" "$fx/scratch" "$fx/hand" "$out/pictures"
+cp "$bins/claude" "$home/.local/bin/claude"
+cp "$bins/ssh" "$bins/pbcopy" "$bins/gh" "$fx/bin/"
+main=$home/.claude studio=$home/.accountdeck/claude/claude-studio evening=$home/.accountdeck/claude/claude-evening
+for a in "$main" "$studio" "$evening"; do mkdir -p "$a/projects" "$a/sessions"; done
+cat > "$home/.accountdeck/state.json" <<END
+{"active":{"claude":"main"},"accounts":[
+{"service":"claude","id":"main","name":"Main","dir":"~/.claude"},
+{"service":"claude","id":"studio","name":"Studio","dir":"$studio"},
+{"service":"claude","id":"evening","name":"Evening","dir":"$evening"}]}
+END
+login() { echo "{\"loggedIn\": true, \"authMethod\": \"claude.ai\", \"email\": \"$2\", \"orgName\": \"\", \"subscriptionType\": \"$3\"}" > "$home/.fake-logins/$(printf %s "$1" | tr / %).json"; }
+login "$main" main@example.test max
+login "$studio" studio@example.test pro
+
+garden=$home/code/garden-map tide=$home/code/tide-table bread=$home/code/bread-book
+mkdir -p "$garden/src" "$garden/.docs" "$garden/.git" "$tide" "$bread"
+printf '[remote "origin"]\n\turl = https://github.com/example-org/garden-map.git\n' > "$garden/.git/config"
+echo 'ref: refs/heads/main' > "$garden/.git/HEAD"
+printf '# Garden map\n\nA plan of the beds, drawn from one table.\n\n| Bed | Plant | Row |\n|---|---|--:|\n| North | Beans | 3 |\n| South | Kale | 5 |\n\n```js\n// one colour for each plant\nexport const colour = (plant) => palette[plant] ?? "grey";\n```\n\n- [x] Beds\n- [ ] Legend\n' > "$garden/README.md"
+printf 'bed,plant,row\nnorth,beans,3\nsouth,kale,5\n' > "$garden/beds.csv"
+printf 'export const beds = ["north", "south"];\n' > "$garden/src/beds.js"
+printf '# Where it stands\n\nThe beds are drawn. The legend is next.\n' > "$garden/.docs/STATE.md"
+printf '# Tide table\n' > "$tide/README.md"
+printf '# Bread book\n' > "$bread/README.md"
+
+n=0
+# session <account> <folder> <minutes ago> <title>: sets $id and $file
+session() {
+  n=$((n + 1))
+  id=$(printf 'aaaaaaaa-0000-4000-8000-%012d' $n)
+  file=$1/projects/$(printf %s "$2" | sed 's/[^A-Za-z0-9]/-/g')/$id.jsonl
+  mkdir -p "$(dirname "$file")"
+  printf '{"type":"user","message":{"role":"user","content":"%s"},"cwd":"%s","gitBranch":"main"}\n{"type":"ai-title","aiTitle":"%s"}\n' "$4" "$2" "$4" > "$file"
+  age "$file" "$3"
+}
+age() { touch -t "$(date -v-"$2"M +%Y%m%d%H%M.%S)" "$1"; }
+# runs <account> <folder> <status>: the session made last is live, in a process of ours
+runs() {
+  sleep 3600 & alive="$alive $!"
+  echo "{\"pid\":$!,\"sessionId\":\"$id\",\"cwd\":\"$2\",\"kind\":\"interactive\",\"status\":\"$3\"}" > "$1/sessions/$!.json"
+}
+session "$main" "$garden" 12 "Draw the garden map"
+session "$main" "$garden" 45 "Give every plant its colour"
+session "$studio" "$tide" 2 "Read the tide table"; runs "$studio" "$tide" waiting
+session "$studio" "$tide" 1 "Check the harbour times"; runs "$studio" "$tide" busy
+session "$main" "$bread" 90 "Sort the bread book by flour"
+cat >> "$file" <<END
+{"type":"assistant","error":"rate_limit","isApiErrorMessage":true,"isSidechain":false,"timestamp":"$(date -u -v-90M +%Y-%m-%dT%H:%M:%SZ)","quotaLimits":{"status":"rejected","resetsAt":$(($(date +%s) + 7200)),"rateLimitType":"five_hour"},"message":{"model":"<synthetic>","content":[{"type":"text","text":"You've hit your 5-hour limit"}]}}
+END
+age "$file" 90
+session "$main" "$home/code/old-shed" 200 "Plan the shed"
+for t in "Name the beds" "Count the rows" "Pick a font for the legend" "Print it on one page" "A smaller map for the phone" "Move the compost" "Which beans, and when"; do
+  session "$main" "$garden" $((n * 300)) "$t"
+done
+for t in "Knead less, wait longer" "A table of ovens"; do session "$studio" "$bread" $((n * 400)) "$t"; done
+# note <file> <kind> <what it says> <text>: something Claude remembers
+notes=$main/projects/$(printf %s "$garden" | sed 's/[^A-Za-z0-9]/-/g')/memory
+mkdir -p "$notes"
+note() { printf -- '---\nname: %s\ndescription: "%s"\nmetadata:\n  type: %s\n---\n\n%s\n' "$1" "$3" "$2" "$4" > "$notes/$1.md"; }
+note colours feedback "One colour for each plant" "Never two greens side by side. See [[beds]]."
+note beds project "The beds lie north and south" "Drawn from one table. See [[colours]] and [[legend]]."
+printf -- '- [Colours](colours.md)\n- [Beds](beds.md)\n' > "$notes/MEMORY.md"
+echo "made-up home: $n sessions"
+
+# ---------------------------------------------------------------- the runs
+# run <name> <checks> <last line> [name=value...]: one start of the window
+run() {
+  name=$1 checks=$2 last=$3
+  shift 3
+  log=$out/$name.log
+  echo "--- $name"
+  code=0
+  # The hand has to know which app is this one: the process id stays the same through both exec.
+  sh -c 'echo $$ > "$0"; exec "$@"' "$fx/pid" \
+    env -i HOME="$home" USER="${USER:-tester}" LOGNAME="${USER:-tester}" SHELL=/bin/sh SHLVL=1 LANG=en_US.UTF-8 TMPDIR="$fx/tmp" \
+    PATH="$fx/bin:/usr/bin:/bin:/usr/sbin:/sbin" TETHER_SMOKE="$checks" TETHER_CLAUDE_BIN="$home/.local/bin/claude" \
+    TETHER_SMOKE_CLAUDE_MARK="FAKE CLAUDE ready" TETHER_SMOKE_EXPECT_SESSIONS=$n TETHER_SMOKE_CWD="$garden" \
+    TETHER_SMOKE_FILE="$garden/README.md" TETHER_SMOKE_FILE_TEXT="Garden map" TETHER_SMOKE_SCRATCH="$fx/scratch" "$@" \
+    "$app" > "$log" 2>&1 || code=$?
+  cat "$log"
+  [ "$code" -eq 0 ] || { echo "$name: ended with $code"; bad=1; }
+  # An app that ends early and in peace has not looked at everything.
+  grep -qF "$last" "$log" || { echo "$name: it did not get to the end, there is no \"$last\""; bad=1; }
+  # A thread that dies does not end the app, and no check sees it.
+  if grep 'panicked at' "$log"; then echo "$name: something broke down in the background"; bad=1; fi
+}
+# Keys and clicks as the page asks for them: <n>.do holds the lines, <n>.end says "ok", or what went wrong.
+hand() {
+  while :; do
+    for f in "$fx"/hand/*.do; do
+      [ -s "$f" ] || continue
+      if osascript -l JavaScript "$here/window-hand.js" "$f" "$(cat "$fx/pid")" > "$f.said" 2>&1; then echo "ok $(cat "$f.said")" > "$f.tmp"; else cat "$f.said" > "$f.tmp"; fi
+      rm "$f"
+      mv "$f.tmp" "${f%.do}.end"
+    done
+    sleep 0.05
+  done
+}
+
+bad=0
+passed="smoke: done, 0 failed"
+for r in $runs; do
+  case "$r" in
+    ui) run ui ui,viewer,hostile "$passed" ;;
+    look)
+      hand & alive="$alive $!"
+      if [ -n "${GITHUB_ACTIONS:-}" ]; then
+        (i=0; while sleep 10; do i=$((i + 1)); screencapture -x "$out/screen-$i.png"; done) & alive="$alive $!"
+      fi
+      run look look "$passed" TETHER_SMOKE_HAND="$fx/hand" TETHER_SMOKE_PICTURES="$fx/scratch" TETHER_SMOKE_TIMEOUT_MS=420000
+      # Everything can run here: what is skipped was not looked at.
+      if grep ' skipped (' "$out/look.log"; then echo "look: something was left out"; bad=1; fi
+      made=0
+      for f in "$fx"/scratch/*.b64; do
+        [ -s "$f" ] && base64 -D -i "$f" -o "$out/pictures/$(basename "$f" .b64).png" && made=$((made + 1))
+      done
+      grep -q "smoke: every picture ok ($made)" "$out/look.log" || { echo "look: $made pictures are here, the page made another number"; bad=1; } ;;
+    keep) run keep keep "smoke: something to keep ok"; run kept kept "$passed" ;;
+    *) echo "unknown run: $r" >&2; exit 2 ;;
+  esac
+done
+ls -l "$out/pictures"
+[ "$bad" -eq 0 ] && echo "window smoke: ok"
+exit $bad

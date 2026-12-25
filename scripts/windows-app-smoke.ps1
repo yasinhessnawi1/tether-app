@@ -93,6 +93,8 @@ Stop-Process -Id $left.Id
 $q = Open 'two'
 Shot 'two'
 if (-not (Select-String -Path "$t\app-two.log" -Pattern '1 terminals are back' -Quiet)) { Fail 'the terminal is not back' }
+# A thread that dies does not end the app.
+if (Select-String -Path "$t\app-one.log", "$t\app-two.log" -Pattern 'panicked at' -Quiet) { Fail 'something broke down in the background' }
 Stop-Process -Id $q.Id
 Start-Sleep 2
 if ($holders[0].HasExited) { Fail 'the terminal ended with a crash' }
