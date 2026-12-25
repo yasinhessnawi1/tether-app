@@ -804,13 +804,21 @@ fn comes_back(fx: &Fx) {
         format!(r#"{{"v":1,"pane":"claude","key":"k","title":"Gate","spec":{{"machine":"local","kind":"claude","cwd":"{cwd}","envConfigDir":"{}","args":{args}}}}}"#, fx.personal)
     };
     let one = |id: &str, note: String, works: bool, tries: u32| serde_json::json!({ "session": id, "note": note, "works": works, "tries": tries });
+    let of = |tab: &str, mut r: serde_json::Value| {
+        r["tab"] = tab.into();
+        r
+    };
+    let closed = "cccccccc-0000-4000-8000-000000000002";
+    let said = format!("{}/projects/{}/{closed}.jsonl", fx.main, encode_cwd(&fx.alpha));
+    write(&said, user_line("a task", &fx.alpha));
     let file = machines::config_dir().join(again::WINDOW);
     let lost = [
         // A paired device opened it here, and calls this machine by its key.
-        one(ID_FAR, note(&fx.alpha, "[]").replace(r#""machine":"local""#, r#""machine":"peer:x""#), false, 0),
-        one(ID_PLAIN, note(&fx.alpha, r#"["--","Build it"]"#), true, 0),
+        of("pty-1", one(ID_FAR, note(&fx.alpha, "[]").replace(r#""machine":"local""#, r#""machine":"peer:x""#), false, 0)),
+        of("pty-2", one(ID_PLAIN, note(&fx.alpha, r#"["--","Build it"]"#), true, 0)),
+        of("pty-3", one(closed, note(&fx.alpha, "[]"), false, 0)),
         one(ID_LIVE, note(&fx.alpha, "[]"), true, 0), // it runs already
-        one(ID_LINK, note(&fx.gone, "[]"), true, 0),  // its folder is gone
+        of("pty-4", one(ID_LINK, note(&fx.gone, "[]"), true, 0)), // its folder is gone
         one(ID_SHARED, note(&fx.alpha, "[]"), true, 3), // it took the computer down three times
         one("0b0f6c1e-0000-4000-8000-3f0a8f0e1c11", note(&fx.alpha, "[]"), true, 0), // nothing was said yet
     ];
@@ -824,10 +832,20 @@ fn comes_back(fx: &Fx) {
         }
     });
 
+    // Whoever shows one on another device waits for it, or closes it.
+    let shown = |tab: &str| mgr.attach_page(tab, Box::new(|_| ())).map(|_| ()).unwrap_err();
+    assert!(shown("pty-1").contains("starting again") && shown("pty-9").contains("no such pty"));
+    mgr.kill("pty-3").unwrap();
+    assert!(shown("pty-3").contains("no such pty"));
+
     // The one that was working first, and it is told to go on. Never its first task again.
     let first = came.recv_timeout(Duration::from_secs(10)).unwrap();
     let second = came.recv_timeout(Duration::from_secs(20)).unwrap();
     assert!(came.recv_timeout(Duration::from_secs(5)).is_err());
+    // Each in the terminal it had, whatever came first: the tab on the other device shows its own session.
+    assert_eq!((first.as_str(), second.as_str()), ("pty-2", "pty-1"));
+    assert!(shown("pty-4").contains("no such pty"));
+    fs::remove_file(said).unwrap();
     let ran = |n: usize| {
         let end = Instant::now() + Duration::from_secs(10);
         while claude_log(&fx.home).len() < before + n && Instant::now() < end {
@@ -867,6 +885,10 @@ fn comes_back(fx: &Fx) {
     // The person stops everything: nothing does.
     again::forget();
     assert!(!file.exists());
+    // A name is never given twice, not even by the next Tether.
+    let new = |mgr: &pty::PtyManager| mgr.open_unseen(spec("local", "shell", &fx.alpha, None, &[]), String::new()).unwrap();
+    let (a, next) = (new(&mgr), pty::PtyManager::default());
+    assert_ne!(a, new(&next));
 }
 
 /// A limit stops a session that a paired device opened here. Nobody looks, and it goes on under the
@@ -893,7 +915,7 @@ fn carries_on(fx: &Fx) {
     let mgr = pty::PtyManager::default();
     let note = serde_json::json!({
         "v": 1, "pane": "claude", "key": "k", "title": "Long",
-        "spec": { "machine": "peer:x", "kind": "claude", "cwd": fx.alpha, "envConfigDir": fx.main, "args": ["--model", "opus"] },
+        "spec": { "machine": "peer:x", "kind": "claude", "cwd": fx.alpha, "envConfigDir": fx.main, "args": ["--model", "opus", "--dangerously-skip-permissions"] },
         "extra": { "machine": "peer:x", "cwd": fx.alpha, "session": null, "keepWorkspace": false }
     });
     let tab = mgr.open_unseen(spec("local", "claude", &fx.alpha, Some(&fx.main), &["--model", "opus"]), note.to_string()).unwrap();
@@ -924,16 +946,15 @@ fn carries_on(fx: &Fx) {
     // Without a combination nothing moves, and neither does it inside one of others.
     for sets in [vec![], vec![vec![fx.personal.clone(), fx.work.clone()]], vec![vec![fx.main.clone()]]] {
         carry::set_switch_sets_impl("local", sets).unwrap();
-        assert!(round(at(10)).is_empty());
+        assert!(round(at(10)).is_none());
     }
     assert!(starts().is_empty() && mgr.pid(&tab) == first && !Path::new(&place(&fx.personal)).exists());
     carry::set_switch_sets_impl("local", vec![vec![fx.main.clone(), fx.personal.clone(), fx.main.clone()]]).unwrap();
     assert_eq!(carry::switch_sets_impl("local").unwrap(), [[fx.main.clone(), fx.personal.clone()]]);
     assert!(carry::switch_sets_impl("devvm").is_err() && carry::set_switch_sets_impl("devvm", vec![]).is_err());
 
-    let done = round(at(20));
-    assert_eq!(done.len(), 1);
-    assert!(done[0].tab == tab && done[0].failed.is_none(), "{:?}", done[0].failed);
+    let done = round(at(20)).expect("it goes on");
+    assert!(done.tab == tab && done.failed.is_none(), "{:?}", done.failed);
     let wait_starts = |n: usize| {
         let end = Instant::now() + Duration::from_secs(10);
         while starts().len() < n && Instant::now() < end {
@@ -944,6 +965,7 @@ fn carries_on(fx: &Fx) {
     let log = wait_starts(1);
     assert_eq!((log.len(), log[0].0.as_str(), log[0].1.as_str()), (1, fx.personal.as_str(), fx.alpha.as_str()), "{log:?}");
     assert!(log[0].2.contains("--model opus") && log[0].2.contains("-- [From Tether") && log[0].2.contains("another account"), "{log:?}");
+    assert!(!log[0].2.contains("skip-permissions"), "nobody clicked, so it asks again: {log:?}");
     assert!(mgr.list().len() == 1 && mgr.pid(&tab) != first && !pid_alive(first.unwrap() as i32));
     let now: serde_json::Value = serde_json::from_str(&mgr.list()[0].note).unwrap();
     assert_eq!(now["spec"]["machine"], "peer:x");
@@ -956,18 +978,18 @@ fn carries_on(fx: &Fx) {
     // The same limit again does nothing. The other account meets its own, and the first is still full.
     files.push(registered(&fx.personal, at(60)));
     rests();
-    assert!(round(at(90)).is_empty());
+    assert!(round(at(90)).is_none());
     let mut f = fs::File::options().append(true).open(place(&fx.personal)).unwrap();
     f.write_all(hit("2026-12-12T10:40:31.000Z", reset + 600).as_bytes()).unwrap();
     drop(f);
-    assert!(round(at(700)).is_empty());
+    assert!(round(at(700)).is_none());
     assert_eq!(starts().len(), 1);
     // It could not be told that the limit is over, and starts again under the account it has.
     let end = reset - MET + 600;
     assert!(round(at(end + 60)).iter().all(|c| c.failed.is_none()));
     let done = round(at(end + 200));
     let log = wait_starts(2);
-    assert!(log.len() == 2, "{log:?} {}", done.len());
+    assert!(log.len() == 2, "{log:?} {}", done.is_some());
 
     carry::set_switch_sets_impl("local", vec![]).unwrap();
     mgr.kill_all();

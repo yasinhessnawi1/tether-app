@@ -71,6 +71,12 @@ fn mates(sets: &[Vec<String>], from: &str) -> Vec<String> {
 const UNKNOWN: u64 = 5 * 3_600_000;
 /// After a reset the session is told where it stands; only one that cannot hear it is started again.
 const STUCK: u64 = 3 * 60_000;
+/// After a look that came to nothing the session is let be: this long at first, then ever longer.
+/// To look means to read all sessions, and to ask Claude who is signed in.
+const PAUSE: u64 = 60_000;
+const PAUSE_MOST: u64 = 15 * 60_000;
+/// So long it holds what Claude said last about who is signed in, for a move that is about to happen.
+const ASKED: u64 = 60_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Go {
@@ -108,6 +114,12 @@ pub struct Carry {
     done: HashSet<(String, u64, Go)>,
     /// config folder and kind of limit: until when
     full: HashMap<(String, String), u64>,
+    /// session and what it wanted: for which limit nothing came of it, until when it is let be, and how often that was
+    later: HashMap<(String, Go), (u64, u64, u32)>,
+    /// The combinations at the last look.
+    sets: Vec<Vec<String>>,
+    /// When it was asked anew who is signed in.
+    asked: Option<u64>,
 }
 
 /// It is this limit, and one of the account the session runs under. A session that has just moved
@@ -147,28 +159,51 @@ impl Carry {
         mates(sets, from).into_iter().filter(|d| !self.full.iter().any(|((dir, _), until)| dir == d && now < *until)).collect()
     }
 
-    /// Looks at every session that stands at a limit, and lets those go on that can. Waits for the
-    /// programs that end, so not on a thread that has something else to do.
-    pub fn round(&mut self, ptys: &PtyManager, all: &[At], now: u64) -> Vec<Carried> {
+    fn rests(&self, a: &At, go: Go, now: u64) -> bool {
+        self.later.get(&(a.session.into(), go)).is_some_and(|(hit, until, _)| *hit == a.stop.0 && now < *until)
+    }
+
+    /// Nothing came of it. `mates`: the accounts it waits for; it is looked at again when one of them has room.
+    fn let_be(&mut self, a: &At, go: Go, mates: &[String], now: u64) {
+        let key = (a.session.to_string(), go);
+        let n = self.later.get(&key).filter(|l| l.0 == a.stop.0).map_or(0, |l| l.2);
+        let room = self.full.iter().filter(|((dir, _), until)| now < **until && mates.contains(dir)).map(|(_, until)| *until).min();
+        let until = (now + (PAUSE << n.min(4)).min(PAUSE_MOST)).min(room.unwrap_or(u64::MAX));
+        self.later.insert(key, (a.stop.0, until, n + 1));
+    }
+
+    /// Looks at the sessions that stand at a limit, and lets one go on that can: each loads its whole
+    /// conversation and begins to work, and all at once is too much for a small computer. Waits for
+    /// the program that ends, so not on a thread that has something else to do.
+    pub fn round(&mut self, ptys: &PtyManager, all: &[At], now: u64) -> Option<Carried> {
         self.seen.retain(|id, _| all.iter().any(|a| a.session == id));
+        self.later.retain(|(id, _), _| all.iter().any(|a| a.session == id));
         let wanted: Vec<(&At, Go)> = all.iter().filter_map(|a| Some((a, self.wants(a.session, a.stop, now)?))).collect();
         let sets = machines::load_config_or_default().switching;
-        let wanted: Vec<_> = wanted.into_iter().filter(|(a, go)| (*go == Go::Again || !sets.is_empty()) && ptys.leavable(a.tab)).collect();
+        if sets != self.sets {
+            self.later.clear();
+            self.sets.clone_from(&sets);
+        }
+        let can = |(a, go): &(&At, Go)| (*go == Go::Again || !sets.is_empty()) && !self.rests(a, *go, now) && ptys.leavable(a.tab);
+        let wanted: Vec<_> = wanted.into_iter().filter(can).collect();
         // Most of the time there is nothing to do, and then nothing is read.
         if wanted.is_empty() {
-            return Vec::new();
+            return None;
         }
         let rows = match sessions::list_sessions_impl("local") {
             Ok(rows) => rows,
             Err(e) => {
                 eprintln!("sessions at a limit could not be looked at: {e}");
-                return Vec::new();
+                return None;
             }
         };
         self.note(&rows, now);
-        let mut out = Vec::new();
         for (a, go) in wanted {
-            let Some((s, to)) = self.target(ptys, a, go, &sets, &rows, now) else { continue };
+            let Some((s, to)) = self.target(ptys, a, go, &sets, &rows, now) else {
+                let from = rows.iter().find(|s| s.session_id == a.session && s.live.is_some()).map(|s| mates(&sets, &s.config_dir));
+                self.let_be(a, go, &from.unwrap_or_default(), now);
+                continue;
+            };
             let (note, failed) = match start(ptys, a, go, s, &to) {
                 // The person was quicker. It is looked at again.
                 Ok((_, false)) => continue,
@@ -177,9 +212,9 @@ impl Carry {
             };
             // Not again and again when it failed, either.
             self.done.insert((a.session.into(), a.stop.0, go));
-            out.push(Carried { tab: a.tab.into(), note, failed });
+            return Some(Carried { tab: a.tab.into(), note, failed });
         }
-        out
+        None
     }
 
     /// The session of this terminal and the account it goes on with; None when it stays as it is.
@@ -202,10 +237,13 @@ impl Carry {
         if free.is_empty() {
             return None;
         }
-        // Whether somebody is signed in is asked of Claude itself, which takes a while: anew only for a move that is about to happen.
-        let known = profiles::list_profiles_with("local", false).ok()?;
-        first_in(&free, &known)?;
-        let to = first_in(&free, &profiles::list_profiles_with("local", true).ok()?)?;
+        // Whether somebody is signed in is asked of Claude itself, which takes a while: anew only for a
+        // move that is about to happen, and once for several.
+        let mut to = first_in(&free, &profiles::list_profiles_with("local", false).ok()?)?;
+        if self.asked.is_none_or(|at| now >= at + ASKED) {
+            self.asked = Some(now);
+            to = first_in(&free, &profiles::list_profiles_with("local", true).ok()?)?;
+        }
         Some((s, to))
     }
 }
@@ -350,6 +388,28 @@ mod tests {
         // Under the new account the old limit still stands at the end of the conversation.
         assert!(!sure(&session("/b", limit(Some("/a"), 10, None, true)), 10));
         assert!(!sure(&session("/a", limit(None, 10, None, true)), 10) && !sure(&session("/a", None), 10));
+    }
+
+    #[test]
+    fn one_that_cannot_go_on_is_let_be_until_something_can_have_changed() {
+        let mut t = Carry::default();
+        let a = At { tab: "pty-1", session: "s", note: "", stop: (10, None) };
+        let c = sets(&[&["/a", "/b"]]);
+        let mut at = 1000;
+        for minutes in [1, 2, 4, 8, 15, 15] {
+            assert!(!t.rests(&a, Go::Switch, at));
+            t.let_be(&a, Go::Switch, &mates(&c, "/a"), at);
+            assert!(t.rests(&a, Go::Switch, at + minutes * 60_000 - 1));
+            at += minutes * 60_000;
+        }
+        // Another limit, or another wish: that is new.
+        t.let_be(&a, Go::Switch, &[], at);
+        assert!(!t.rests(&a, Go::Again, at) && !t.rests(&At { stop: (11, None), ..a }, Go::Switch, at));
+        // An account it waits for has room before that; its own does not count.
+        t.fill(Some("/b"), "5-hour limit", at + 5000, at);
+        t.fill(Some("/a"), "5-hour limit", at + 2000, at);
+        t.let_be(&a, Go::Switch, &mates(&c, "/a"), at);
+        assert!(t.rests(&a, Go::Switch, at + 4999) && !t.rests(&a, Go::Switch, at + 5000));
     }
 
     #[test]

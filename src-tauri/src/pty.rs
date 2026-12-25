@@ -306,7 +306,9 @@ type Entries = Arc<Mutex<HashMap<String, Entry>>>;
 #[derive(Default)]
 struct Inner {
     entries: Entries,
-    counter: AtomicU64,
+    counter: Counter,
+    /// Terminals of the Tether before this one whose sessions are still to come back.
+    coming: Mutex<HashSet<String>>,
     /// Raised by every `kill_all`. A tab whose open began before the raise
     /// belongs to a page that is gone and is not kept.
     epoch: AtomicU64,
@@ -338,6 +340,28 @@ struct Inner {
 #[derive(Default, Clone)]
 pub struct PtyManager {
     inner: Arc<Inner>,
+}
+
+/// Names for terminals. A paired device asks for one by its name, also when Tether has started anew
+/// here meanwhile. So no name is given twice: they count on from the time.
+struct Counter(AtomicU64);
+
+impl Default for Counter {
+    fn default() -> Self {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        Counter(AtomicU64::new(now.map_or(0, |d| d.as_millis() as u64)))
+    }
+}
+
+impl Counter {
+    fn next(&self) -> String {
+        format!("pty-{}", self.0.fetch_add(1, Ordering::SeqCst) + 1)
+    }
+
+    /// This name is taken.
+    fn past(&self, id: &str) {
+        self.0.fetch_max(number(id), Ordering::SeqCst);
+    }
 }
 
 /// "pty-12" is 12.
@@ -694,10 +718,48 @@ impl PtyManager {
 
     /// Starts a terminal that no page shows yet; its output is kept for the one that will.
     pub fn open_unseen(&self, spec: PtySpec, note: String) -> Result<String, String> {
+        self.open_as(self.inner.counter.next(), spec, note)
+    }
+
+    fn open_as(&self, id: String, spec: PtySpec, note: String) -> Result<String, String> {
         let epoch = self.inner.epoch.load(Ordering::SeqCst);
         let spec = self.claude_spec(spec)?;
         let cmd = build_command(&spec)?;
-        self.spawn_for(cmd, size(spec.cols, spec.rows), note, Shows::Nobody, epoch).map(|(id, _)| id)
+        self.start(&id, cmd, size(spec.cols, spec.rows), note, Shows::Nobody, Some(epoch)).map(|_| id)
+    }
+
+    /// The session of this terminal, which another Tether had, comes back in a moment. Until then
+    /// whoever shows it from another device waits for it, and may close it.
+    pub fn expect(&self, id: &str) {
+        lock(&self.inner.coming).insert(id.into());
+    }
+
+    pub fn expected(&self, id: &str) -> bool {
+        lock(&self.inner.coming).contains(id)
+    }
+
+    /// It does not come back after all.
+    pub fn give_up(&self, id: &str) {
+        lock(&self.inner.coming).remove(id);
+    }
+
+    /// Starts a terminal under the name that was expected, for the tabs that still show it.
+    /// None: it was closed meanwhile.
+    pub fn open_expected(&self, id: &str, spec: PtySpec, note: String) -> Result<Option<String>, String> {
+        if !self.expected(id) {
+            return Ok(None);
+        }
+        if lock(&self.inner.entries).contains_key(id) {
+            // Something else has the name.
+            self.give_up(id);
+            return self.open_unseen(spec, note).map(Some);
+        }
+        let id = self.open_as(id.into(), spec, note)?;
+        if lock(&self.inner.coming).remove(&id) {
+            return Ok(Some(id));
+        }
+        self.kill(&id)?;
+        Ok(None)
     }
 
     fn spawn_for(
@@ -708,7 +770,7 @@ impl PtyManager {
         shows: Shows,
         epoch: u64,
     ) -> Result<(String, Option<Page>), String> {
-        let id = format!("pty-{}", self.inner.counter.fetch_add(1, Ordering::SeqCst) + 1);
+        let id = self.inner.counter.next();
         let page = self.start(&id, cmd, size, note, shows, Some(epoch))?;
         Ok((id, page))
     }
@@ -1056,7 +1118,7 @@ impl PtyManager {
         let map = lock(&self.inner.entries);
         let Some(e) = map.get(id) else {
             // Whoever shows it from another machine asks again, instead of giving it up.
-            let moving = self.inner.moving.load(Ordering::SeqCst);
+            let moving = self.inner.moving.load(Ordering::SeqCst) || self.expected(id);
             return Err(if moving { "Tether is starting again there.".into() } else { format!("no such pty: {id}") });
         };
         self.feed_page(id, &e.line, on_event, Some((e.cols, e.rows, e.note.clone())))
@@ -1194,7 +1256,7 @@ impl PtyManager {
     /// Takes over terminals from `hand_over`, here or in another process, under their old ids.
     pub fn adopt(&self, all: Vec<Handed>) {
         for h in all {
-            self.inner.counter.fetch_max(number(&h.id), Ordering::SeqCst);
+            self.inner.counter.past(&h.id);
             let leader = match (&h.ended, h.pid) {
                 (None, Some(pid)) => Some(Leader::Adopted { pid, born: h.born }),
                 _ => None,
@@ -1215,7 +1277,7 @@ impl PtyManager {
         self.detach_all();
         let drained: Vec<(String, Entry)> = lock(&self.inner.entries).drain().collect();
         for (_, mut e) in drained {
-            e.master.leave();
+            e.master.leave(lock(&e.line).touched);
             if let Some(reader) = e.reader.take() {
                 let _ = reader.join();
             }
@@ -1227,12 +1289,13 @@ impl PtyManager {
     pub fn adopt_held(&self, all: Vec<(crate::hold::Held, crate::hold::About)>) {
         for (held, about) in all {
             let (master, program, history) = Tty::back(held, &about);
+            let state = Scanner::last(&history);
             let mut id = about.id;
             if lock(&self.inner.entries).contains_key(&id) {
                 // Two Tethers counted on their own.
-                id = format!("pty-{}", self.inner.counter.fetch_add(1, Ordering::SeqCst) + 1);
+                id = self.inner.counter.next();
             }
-            self.inner.counter.fetch_max(number(&id), Ordering::SeqCst);
+            self.inner.counter.past(&id);
             let leader = about.ended.is_none().then_some(Leader::Child(program));
             let h = Handed {
                 id: id.clone(),
@@ -1242,8 +1305,9 @@ impl PtyManager {
                 rows: about.rows,
                 note: about.note,
                 waits: about.waits,
-                state: None,
-                touched: false,
+                state,
+                // Not known after a crash, and from a holder of an older Tether: a draft may stand there.
+                touched: about.touched.unwrap_or(true),
                 ended: about.ended,
                 history,
                 master: Some(master),
@@ -1287,6 +1351,7 @@ impl PtyManager {
             self.far()?.kill(id);
             return Ok(());
         }
+        self.give_up(id);
         let removed = lock(&self.inner.entries).remove(id);
         if let Some(entry) = removed {
             end(entry);
@@ -2613,6 +2678,7 @@ mod windows_tests {
         let all = next.list_here();
         assert_eq!((all.len(), all[0].note.as_str(), all[0].pid), (1, "the note", Some(pid)));
         assert!(next.is_ours(pid));
+        assert!(!lock(&lock(&next.inner.entries)[&all[0].id].line).touched, "nothing was typed");
         let (tx, rx) = mpsc::channel();
         next.attach(&all[0].id, Box::new(move |e| drop(tx.send(e)))).unwrap();
         let mut again = Run { mgr: next, id: all[0].id.clone(), rx, out: Vec::new(), exit: None };

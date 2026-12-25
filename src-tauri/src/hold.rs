@@ -44,6 +44,7 @@ const INPUT: u8 = b'I';
 const SIZE: u8 = b'R';
 const NOTE: u8 = b'N';
 const SEEN: u8 = b'S';
+const TOUCHED: u8 = b'T';
 // Frames from the holder.
 const ABOUT: u8 = b'H';
 const PAST: u8 = b'P';
@@ -106,6 +107,9 @@ pub struct About {
     pub rows: u16,
     pub note: String,
     pub waits: bool,
+    /// Whether something may stand at its prompt, as the Tether before said when it let go. None: it
+    /// did not say.
+    pub touched: Option<bool>,
     pub ended: Option<Ended>,
 }
 
@@ -189,7 +193,7 @@ impl Holder {
                 }
             }
         });
-        let about = About { id: start.id, pid: child.process_id(), cols: size.cols, rows: size.rows, note: start.note, waits: false, ended: None };
+        let about = About { id: start.id, pid: child.process_id(), cols: size.cols, rows: size.rows, note: start.note, waits: false, touched: None, ended: None };
         let holder = Arc::new(Holder {
             line: Mutex::new(Line { about, history: History::default(), page: None, pages: 0, over: false }),
             changed: Condvar::new(),
@@ -321,6 +325,8 @@ impl Holder {
                     s.write_all(&[YES])?;
                     send(&mut s, ABOUT, &serde_json::to_vec(&l.about)?)?;
                     send(&mut s, PAST, &l.history.replay())?;
+                    // From now on the person types again.
+                    l.about.touched = None;
                     s.set_read_timeout(None)?;
                     s.set_write_timeout(None)?;
                     l.pages += 1;
@@ -351,6 +357,7 @@ impl Holder {
                 }
                 (NOTE, note) => lock(&self.line).about.note = String::from_utf8_lossy(note).into_owned(),
                 (SEEN, _) => lock(&self.line).about.waits = false,
+                (TOUCHED, &[t]) => lock(&self.line).about.touched = Some(t != 0),
                 _ => {}
             }
         }
@@ -540,6 +547,11 @@ impl Held {
 
     pub fn seen(&self) {
         let _ = send(&mut *lock(&self.link), SEEN, &[]);
+    }
+
+    /// Said just before `leave`: something may stand at its prompt, or not.
+    pub fn touched(&self, touched: bool) {
+        let _ = send(&mut *lock(&self.link), TOUCHED, &[u8::from(touched)]);
     }
 
     /// Ends the program and its holder. Returns once the holder has heard it.
@@ -745,10 +757,12 @@ pub mod tests {
         assert!(until(&held, &mut r, "ready").contains("ready"));
         let address = held.address.clone();
         assert!(matches!(Held::attach(address.clone()), Err(Refused::Busy)), "two at a time");
+        assert_eq!(about.touched, None);
         held.note("second");
         held.resize(100, 30).unwrap();
         held.keys().write_all(b"abc\r").unwrap();
         assert!(until(&held, &mut r, "got-abc").contains("got-abc"));
+        held.touched(false);
         held.leave();
         // The end of the line may come on its own.
         assert_eq!(until(&held, &mut r, "never").trim(), "");
@@ -759,7 +773,7 @@ pub mod tests {
         });
         let (next, about) = again.expect("the next one is not let in");
         assert_eq!((about.id.as_str(), about.pid, about.note.as_str(), about.cols, about.rows), ("pty-7", Some(pid), "second", 100, 30));
-        assert!(about.ended.is_none());
+        assert!(about.ended.is_none() && about.touched == Some(false));
         assert!(String::from_utf8_lossy(&next.take_past()).contains("got-abc"));
         next.end();
         let mut r = next.reader().unwrap();

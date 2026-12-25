@@ -225,6 +225,16 @@ export interface AccountLimit {
 
 export const accountKey = (machine: string, configDir: string): string => machine + ":" + configDir;
 
+/** Runs what is given for one key one after the other, in the order it was given: a later wish is never overtaken by an earlier one. */
+export function inTurn(): <T>(key: string, job: () => Promise<T>) => Promise<T> {
+  const last = new Map<string, Promise<unknown>>();
+  return (key, job) => {
+    const next = (last.get(key) ?? Promise.resolve()).then(job, job);
+    last.set(key, next);
+    return next;
+  };
+}
+
 /** The combinations of accounts for this computer, as the page kept them until 0.16.0. */
 export function oldCombos(raw: string): string[][] {
   try {

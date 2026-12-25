@@ -5,7 +5,7 @@ import { machineName } from "../names";
 import type { AppCtx } from "../ctx";
 import { h, clear, basename, isAbsolute, slashes } from "../dom";
 import { openModal, isModalOpen, errText } from "./modal";
-import { splitArgs, accountSlug } from "./pure";
+import { splitArgs, accountSlug, inTurn } from "./pure";
 import { Here, HERE } from "../platform";
 
 export { splitArgs };
@@ -16,6 +16,9 @@ export interface DialogData {
   sessions(): SessionInfo[];
   refresh(): Promise<void>; // full refresh of the panel, profiles included
 }
+
+/** What is read and saved of the accounts to switch between, for each machine in the order of the clicks. */
+const switchTurn = inTurn();
 
 let uid = 0;
 const nextId = (p: string) => `ses-${p}-${++uid}`;
@@ -314,12 +317,14 @@ export function openManageDialog(ctx: AppCtx, data: DialogData, initialTab: "acc
     const mySeq = ++seq;
     for (const m of machines) {
       if (switches(m)) {
+        const before = sets.get(m.id);
         const show = (s: string[][] | { error: string }) => {
-          if (mySeq !== seq || !modal.isOpen()) return;
+          // a click since then counts, not what was there before it
+          if (mySeq !== seq || !modal.isOpen() || sets.get(m.id) !== before) return;
           sets.set(m.id, s);
           if (tab === "accounts") render();
         };
-        api.switchSets(m.id).then(show, (e) => show({ error: errText(e) }));
+        switchTurn(m.id, () => api.switchSets(m.id)).then(show, (e) => show({ error: errText(e) }));
       }
       if (!profs.has(m.id)) profs.set(m.id, data.profiles(m.id));
       api.listProfiles(m.id, true).then(
@@ -464,11 +469,13 @@ export function openManageDialog(ctx: AppCtx, data: DialogData, initialTab: "acc
       sets.set(m.id, next);
       render();
       try {
-        await api.setSwitchSets(m.id, next);
+        await switchTurn(m.id, () => api.setSwitchSets(m.id, next));
       } catch (e) {
         ctx.toast("Could not save the combination: " + errText(e), "error");
-        // two clicks may have crossed: what counts is what the machine has
-        sets.set(m.id, await api.switchSets(m.id).catch((x: unknown) => ({ error: errText(x) })));
+        // what counts is what the machine has, unless another click has come since
+        const has = await switchTurn(m.id, () => api.switchSets(m.id)).catch((x: unknown) => ({ error: errText(x) }));
+        if (sets.get(m.id) !== next) return;
+        sets.set(m.id, has);
         if (modal.isOpen() && tab === "accounts") render();
       }
     };
@@ -492,6 +499,7 @@ export function openManageDialog(ctx: AppCtx, data: DialogData, initialTab: "acc
       { class: "ses-combos", "data-agent": "never" },
       h("div", { class: "ses-sec-title" }, "Switch at a limit"),
       h("div", { class: "ses-hint" }, "When a session in Tether on this machine meets a usage limit, it goes on by itself with another account of the same combination, also while your other devices sleep. The whole conversation then also belongs to that account. Without a combination no session switches."),
+      h("div", { class: "ses-hint" }, "Anthropic's terms do not say whether this is allowed. In the worst case an account could be closed. Without a combination, a session goes on once its limit is over."),
       all === undefined ? h("div", { class: "ses-hint" }, "Loading...") : Array.isArray(all) ? editor(all) : h("div", { class: "ses-error" }, all.error),
     );
   }

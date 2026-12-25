@@ -103,6 +103,14 @@ impl Scanner {
 }
 
 impl Scanner {
+    /// What the last report in kept output says.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn last(shown: &[u8]) -> Option<State> {
+        let mut s = Scanner::default();
+        s.feed(shown);
+        s.state()
+    }
+
     /// None: it has said nothing yet.
     pub fn state(&self) -> Option<State> {
         self.1
@@ -176,6 +184,8 @@ mod tests {
         assert_eq!((s.state(), s.worked(), s.worked()), (Some(State::Idle), true, false));
         s.feed(b"\x1b]7501;state=blocked\x07");
         assert_eq!((s.state(), s.worked()), (Some(State::Asks), false));
+        assert_eq!(Scanner::last(b"\x1b]7501;state=working\x07text\x1b]7501;state=done\x07more"), Some(State::Idle));
+        assert_eq!(Scanner::last(b"text"), None);
     }
 
     #[test]
