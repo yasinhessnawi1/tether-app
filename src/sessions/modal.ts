@@ -123,6 +123,8 @@ export interface MenuItem {
   action: () => void;
   disabled?: boolean;
   separatorBefore?: boolean;
+  /** A session needs a yes each time for this entry, whatever holds for the menu. */
+  agent?: "each";
 }
 
 /** A context menu at a screen position; closes on outside click, Escape, blur or scroll. */
@@ -152,6 +154,7 @@ export function openMenu(x: number, y: number, items: MenuItem[], agent: "ask" |
     if (it.separatorBefore) menu.appendChild(h("div", { class: "ses-menu-sep" }));
     const row = h("button", { class: "ses-menu-item", type: "button" }, it.label);
     if (it.disabled) row.disabled = true;
+    if (it.agent) row.dataset.agent = it.agent;
     row.addEventListener("click", () => {
       close();
       try {

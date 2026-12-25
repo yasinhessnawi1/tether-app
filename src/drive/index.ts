@@ -53,10 +53,12 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
   const always = new Set<string>();
   let typed = 0;
   window.addEventListener("keydown", (e) => e.isTrusted && (typed = Date.now()), true);
-  /** When the person last did something here, and when a session last pressed something. */
+  /** What came last: something the person did here, or a session's press. Counted, for a clock can show the same time for both. */
+  let count = 0;
   let hand = 0;
   let pressed = 0;
-  for (const ev of ["keydown", "pointerdown"]) window.addEventListener(ev, (e) => e.isTrusted && (hand = performance.now()), true);
+  // A button does its work when it is let go, and a session may press something until then.
+  for (const ev of ["keydown", "pointerdown", "pointerup", "click"]) window.addEventListener(ev, (e) => e.isTrusted && (hand = ++count), true);
   /** Dialogs that steps of a session opened, and which session. Every other one is the person's. */
   const opened = new WeakMap<Element, string>();
 
@@ -141,7 +143,7 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
     await quiet();
     if (gone()) throw new Error("It is not on screen any more. Look again.");
     mark(el);
-    pressed = performance.now();
+    pressed = ++count;
     el.click();
     await wait(250);
     return `Pressed "${nameOf(el)}".`;
@@ -250,7 +252,8 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
       }
       case "account": {
         const [x, to] = [await one(text(s, "session")), text(s, "to")];
-        await mayI(who, "ask", `continue "${x.title}" with the account "${to}"`, "The conversation becomes part of that account's history. Remote control has to be started again, and permissions of this session do not carry over.");
+        // A closed one is started for it.
+        await mayI(who, x.live ? "ask" : "each", `continue "${x.title}" with the account "${to}"`, "The conversation becomes part of that account's history. Remote control has to be started again, and permissions of this session do not carry over.");
         await quiet();
         // One that runs in a tab here is closed by the move, and has to be in front for it.
         if (x.live) {
@@ -263,7 +266,7 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
       case "idea":
         if (front()) throw new Error("A dialog is open already.");
         await quiet();
-        pressed = performance.now();
+        pressed = ++count;
         await openIdea(ctx, { text: plain(text(s, "text")), by: who.title });
         return 'The dialog is open. Press "Find its place", or "Start new".';
       case "give": {

@@ -496,7 +496,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
 
   function sessionMenu(s: SessionInfo, x: number, y: number): void {
     const items: MenuItem[] = [
-      { label: "Open", action: () => ctx.openSession(s) },
+      { label: "Open", action: () => ctx.openSession(s), agent: s.live ? undefined : "each" },
       { label: "Rename...", action: () => rename(s) },
       ...(s.live ? [{ label: "End session...", action: () => void ctx.endSession(s) }] : []),
       archivedWhy(s)
