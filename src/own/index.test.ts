@@ -61,6 +61,15 @@ describe("the settings in the page", () => {
     expect(store.get("tether.ses.names")).toBe(JSON.stringify({ s1: "One" }));
   });
 
+  it("never send half a character", async () => {
+    const own = await fresh();
+    await own.loadOwn();
+    own.putOwn([name("s1", "One\ud83d")]);
+    await settle();
+    expect(back.puts).toEqual([[name("s1", "One")]]);
+    expect(own.mine().names.get("s1")).toBe("One");
+  });
+
   it("take what an older Tether changed meanwhile", async () => {
     store.set("tether.ses.names", JSON.stringify({ s1: "One" }));
     await (await fresh()).loadOwn();

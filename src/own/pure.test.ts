@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { askingText, before, changed, changedBefore, read, remembered, signature, stateText, type Entries, type OwnMachine } from "./pure";
+import { askingText, before, changed, changedBefore, goingButtons, read, remembered, signature, stateText, whole, type Entries, type OwnMachine } from "./pure";
 
 const storage = (over: Record<string, string> = {}) => {
   const all: Record<string, string> = {
@@ -22,6 +22,18 @@ describe("the settings from before there was a file", () => {
     expect(old.map((o) => o.kind + " " + o.key)).toEqual(["name s1", "mark local:/c:s1", "mark box:/c:s2", "mark local:/c:s4", "button b1", "button b2", "button b3", "choice archiveDays", "choice theme"]);
     expect(old.filter((o) => o.kind === "mark").map((o) => o.at)).toEqual([1700, null, 12]);
     expect(old.find((o) => o.key === "b2")!.value).toEqual({ name: "Dev", url: "http://localhost:3000/", place: "local|/work/shop", pos: 1, repo: null });
+  });
+
+  it("arrive without half an emoji, which the backend would refuse with all the rest", () => {
+    const cut = "x".repeat(79) + "\ud83d";
+    const old = before(storage({
+      "tether.ses.names": JSON.stringify({ s1: cut, s2: "Rocket \u{1f680}" }),
+      "tether.project.pages": JSON.stringify({ "local|/w": [{ id: "b1", name: cut, url: "https://example.com/" }] }),
+    }));
+    expect(JSON.stringify(old)).not.toMatch(/\\ud[89a-f]/);
+    const m = read(old.map((o) => [o.kind, o.key, o.value]));
+    expect([m.names.get("s1"), m.names.get("s2"), m.buttons[0].name]).toEqual(["x".repeat(79), "Rocket \u{1f680}", "x".repeat(79)]);
+    expect(whole([{ kind: "name", key: "s", value: null }])).toEqual([{ kind: "name", key: "s", value: null }]);
   });
 
   it("read as they were", () => {
@@ -98,6 +110,11 @@ describe("what the dialog says", () => {
       expect(stateText(m("server"), on, at)).toContain("nothing");
       expect(stateText(m("oneWay"), on, at)).toContain("Pair them again");
     }
+  });
+  it("of buttons: each that goes, also when one that stays has its name", () => {
+    const b = (id: string, place: string) => ({ id, name: "Logs", url: "https://example.com/" + id, place, pos: 0, repo: null });
+    const all = [b("1", "local|/a"), b("2", "local|/b"), b("3", "peer:x|/c"), b("4", "box|/d")];
+    expect(goingButtons(all, ["1"]).map((x) => x.id)).toEqual(["2", "3"]);
   });
   it("of those that ask", () => {
     expect(askingText(["studio"])).toBe("studio shares its settings.");

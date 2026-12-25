@@ -53,8 +53,10 @@ export function mountDevicesPane(ctx: AppCtx, data: DevicesData): DevicesPane {
   same.addEventListener("click", () => openOwnDialog(ctx));
   const join = h("button", { class: "ses-btn ses-small", type: "button" }, "Join…");
   join.addEventListener("click", () => openOwnDialog(ctx));
+  const not = h("button", { class: "ses-btn ses-small", type: "button", title: "It is not offered again. Same settings… below stays." }, "Not here");
+  not.addEventListener("click", () => void api.ownShare(false).then(lookForOffer, (e: unknown) => ctx.toast("This could not be saved: " + errText(e), "error")));
   const who = h("span", null);
-  const offer = h("div", { class: "own-offer" }, who, join);
+  const offer = h("div", { class: "own-offer" }, who, join, not);
   offer.style.display = "none";
   const el = h("div", { class: "dev-root" }, holder, offer, h("div", { class: "dev-add" }, add, same, IS_MAC ? phone : null, IS_MAC ? roomButton(ctx) : null, mindButton(ctx)));
   let timer: number | null = null;
@@ -193,9 +195,9 @@ export function mountDevicesPane(ctx: AppCtx, data: DevicesData): DevicesPane {
     }
   }
 
-  /** Another computer shares its settings: said here, never done here by itself. */
+  /** Another computer shares its settings: said here until the person says no, never done here by itself. */
   async function lookForOffer(): Promise<void> {
-    const asking = await api.ownAbout().then((a) => a.asking, () => []);
+    const asking = await api.ownAbout().then((a) => (a.declined ? [] : a.asking), () => []);
     offer.style.display = asking.length ? "" : "none";
     if (asking.length) who.textContent = askingText(asking);
   }

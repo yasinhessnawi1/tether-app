@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../api";
-import { before, changed, changedBefore, read, remembered, signature, type Change, type Entries, type Mine } from "./pure";
+import { before, changed, changedBefore, read, remembered, signature, whole, type Change, type Entries, type Mine } from "./pure";
 
 /** What the old keys held when they were last looked at. */
 const LS_BEFORE = "tether.own.before";
@@ -91,8 +91,9 @@ export function followOwn(trouble: (text: string) => void): void {
 export const mine = (): Mine => now;
 
 /** Counts at once here; the file follows. */
-export function putOwn(changes: Change[]): void {
-  if (!changes.length) return;
+export function putOwn(some: Change[]): void {
+  if (!some.length) return;
+  const changes = whole(some);
   set(changed(all, changes));
   writing++;
   void inTurn(() => api.ownPut(changes))

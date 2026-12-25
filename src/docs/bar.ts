@@ -8,7 +8,7 @@ import { mountDev, siteOf } from "./dev";
 import { openForm } from "./form";
 import { webAddress } from "../remote/pure";
 import { mine, onOwn, putOwn } from "../own";
-import { NAME_MAX, moved, shownFor, twins, type Button } from "./buttons";
+import { NAME_MAX, edited, shifted, shownFor, twins, type Button } from "./buttons";
 import { DASHBOARD_FILE, DOCS, DOCS_TOOL, ONLINE_FILE, PAGE_FILE, artifactUrl, behind, changedSince, mainCheckout, statusFile, updateTask, upwards, type Behind } from "./pure";
 import { HERE } from "../platform";
 
@@ -108,6 +108,8 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
     if (now === f) draw(f);
   };
 
+  const move = (f: Found, b: Button, by: -1 | 1) => save(f, shifted(mine().buttons, place(f), f.github ?? null, b.id, by));
+
   const edit = (f: Found, had: Button | null) =>
     openForm({
       title: had ? "Edit button" : "New button for " + basename(f.root),
@@ -121,7 +123,7 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
         const url = webAddress(address);
         if (!name) return "Give the button a name.";
         if (!url) return "Use an https address, or a page on " + HERE + " such as localhost:3000.";
-        if (had) save(f, behindIt(f, had).map((b) => ({ ...b, name, url })));
+        if (had) save(f, edited(mine().buttons, place(f), f.github ?? null, had, { name, url }));
         else save(f, [{ id: crypto.randomUUID(), name, url, place: place(f), pos: Math.max(-1, ...row(f).map((b) => b.pos)) + 1, repo: f.github ?? null }]);
         return null;
       },
@@ -136,8 +138,8 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
       const at = list.findIndex((x) => x.id === b.id);
       showMenu(e.clientX, e.clientY, [
         { label: "Edit...", action: () => edit(f, b) },
-        { label: "Move left", disabled: at <= 0, action: () => save(f, moved(row(f), b.id, -1)) },
-        { label: "Move right", disabled: at >= list.length - 1, action: () => save(f, moved(row(f), b.id, 1)) },
+        { label: "Move left", disabled: at <= 0, action: () => move(f, b, -1) },
+        { label: "Move right", disabled: at >= list.length - 1, action: () => move(f, b, 1) },
         {
           label: "Remove",
           action: () => {

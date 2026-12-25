@@ -51,16 +51,27 @@ function belonging(all: readonly Button[], place: string, repo: string | null): 
 
 const alike = (a: Button, b: Button) => a.name === b.name && a.url === b.url;
 
-/** What a project's row shows, in order. Two computers that have the same button make one. */
+/** What a project's row shows, in order. The same button made twice, as on two computers, is one. */
 export function shownFor(all: readonly Button[], place: string, repo: string | null): Button[] {
   const out: Button[] = [];
-  for (const b of belonging(all, place, repo)) if (b.place === place || !out.some((x) => alike(x, b))) out.push(b);
+  for (const b of belonging(all, place, repo)) if (!out.some((x) => alike(x, b))) out.push(b);
   return out.sort(inOrder);
 }
 
 /** A shown button and those hidden behind it: they are changed together, or one would take the other's place. */
 export function twins(all: readonly Button[], place: string, repo: string | null, b: Button): Button[] {
-  return belonging(all, place, repo).filter((x) => x.id === b.id || (x.place !== place && alike(x, b)));
+  return belonging(all, place, repo).filter((x) => x.id === b.id || alike(x, b));
+}
+
+/** The buttons an edit changes. One that was removed elsewhere meanwhile comes back: what the person saves now is newer. */
+export function edited(all: readonly Button[], place: string, repo: string | null, had: Button, to: { name: string; url: string }): Button[] {
+  const some = twins(all, place, repo, had);
+  return (some.length ? some : [had]).map((b) => ({ ...b, ...to }));
+}
+
+/** The buttons that change when one of the row moves, with those hidden behind them. */
+export function shifted(all: readonly Button[], place: string, repo: string | null, id: string, by: -1 | 1): Button[] {
+  return moved(shownFor(all, place, repo), id, by).flatMap((b) => twins(all, place, repo, b).map((x) => ({ ...x, pos: b.pos })));
 }
 
 /** A button of the row moved a place to the left (-1) or right (1): the buttons that change by it, none at the edge. */

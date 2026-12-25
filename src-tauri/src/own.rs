@@ -52,6 +52,9 @@ struct Data {
     /// The person said yes on this computer.
     #[serde(default)]
     share: bool,
+    /// They said no to it, or stopped it: what other computers offer is not brought up again.
+    #[serde(default)]
+    declined: bool,
     #[serde(default)]
     all: All,
     /// From a newer Tether: kept, not used.
@@ -61,7 +64,7 @@ struct Data {
 
 impl Default for Data {
     fn default() -> Data {
-        Data { v: 1, share: false, all: All::new(), rest: Map::new() }
+        Data { v: 1, share: false, declined: false, all: All::new(), rest: Map::new() }
     }
 }
 
@@ -136,9 +139,11 @@ pub struct About {
     machines: Vec<There>,
     /// Computers that share, while this one does not.
     asking: Vec<String>,
+    /// The person does not want to hear of those.
+    declined: bool,
     /// How many of each kind leave this computer.
     counts: BTreeMap<&'static str, usize>,
-    /// Buttons that stay here because their address seems to hold a key.
+    /// The keys of buttons that stay here because their address seems to hold a key.
     held: Vec<String>,
 }
 
@@ -217,14 +222,19 @@ fn is_address(url: &str) -> bool {
     !name.is_empty() && !host.contains('@') && !url.chars().any(|c| c.is_whitespace() || c.is_control()) && (scheme == "https" || (scheme == "http" && here))
 }
 
-/// Seems to hold a key: `?token=…`, `#access_token=…`. Rather one too many than one too few.
+/// Seems to hold a key: `?token=…`, or anywhere after the host a long run of letters and digits
+/// that nobody typed, as in `/embed/eyJ…`. Rather one too many than one too few.
 fn holds_key(url: &str) -> bool {
-    const WORDS: [&str; 8] = ["token", "key", "secret", "passw", "pwd", "sig", "auth", "code"];
-    let Some((_, query)) = url.split_once(['?', '#']) else { return false };
-    query.split(['?', '&', '#', ';', '/']).filter_map(|p| p.split_once('=')).any(|(name, value)| {
+    const WORDS: [&str; 15] = ["token", "key", "secret", "pass", "pwd", "sig", "auth", "code", "jwt", "sess", "cred", "access", "share", "invite", "otp"];
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let Some(host) = rest.find(['/', '?', '#']) else { return false };
+    let rest = &rest[host..];
+    let named = rest.split(['/', '?', '&', '#', ';']).filter_map(|p| p.split_once('=')).any(|(name, value)| {
         let name = name.to_lowercase();
-        !value.is_empty() && WORDS.iter().any(|w| name.contains(w))
-    })
+        !value.is_empty() && (name.ends_with("sid") || WORDS.iter().any(|w| name.contains(w)))
+    });
+    let random = |run: &str| run.len() >= 16 && run.contains(|c: char| c.is_ascii_digit()) && run.contains(|c: char| c.is_ascii_alphabetic());
+    named || rest.split(|c: char| !c.is_ascii_alphanumeric()).any(random)
 }
 
 /// What may travel, checked when it leaves and when it arrives.
@@ -254,8 +264,14 @@ fn fit(kind: &str, key: &str, e: &Entry) -> bool {
     }
 }
 
+/// The entry as it goes to other computers. A button that may not travel is taken away there: an
+/// older address of it would live on, and a change made to that would come back over this one.
 fn leaves(me: &str, kind: &str, key: &str, e: &Entry) -> Option<(String, Entry)> {
-    outward(me, kind, key, e).filter(|(key, e)| fit(kind, key, e))
+    let (key, mut e) = outward(me, kind, key, e)?;
+    if kind == "button" && !fit(kind, &key, &e) {
+        e.value = Value::Null;
+    }
+    fit(kind, &key, &e).then_some((key, e))
 }
 
 /// The entries of a kind that go to other computers, as they go there.
@@ -274,10 +290,16 @@ fn merge(data: &mut Data, me: &str, theirs: &All) {
             let Some((key, new)) = inward(me, kind, key, e) else { continue };
             let all = data.all.entry(kind.into()).or_default();
             // Compared as both sides see it: "local" is another word on each.
-            let had = all.get(&key).map(|h| outward(me, kind, &key, h).map_or_else(|| h.clone(), |(_, h)| h));
-            if had.is_none_or(|had| newer(e, &had)) {
-                all.insert(key, new);
+            let had = all.get(&key).cloned();
+            let seen = had.clone().map(|h| leaves(me, kind, &key, &h).map_or(h, |(_, e)| e));
+            if seen.as_ref().is_some_and(|seen| !newer(e, seen)) {
+                continue;
             }
+            // Changed there before they heard that it stays here: this one goes on by itself.
+            if let Some(h) = had.filter(|h| !h.value.is_null() && seen.is_some_and(|s| s.value.is_null())) {
+                all.insert(format!("{key}+{}", h.at), h);
+            }
+            all.insert(key, new);
         }
     }
 }
@@ -447,8 +469,19 @@ impl Own {
 
     /// The person's yes or no, for this computer. What is here stays here either way.
     pub fn share(&self, on: bool) -> Result<(), String> {
+        // What was there before entries had a time: of two computers, the one with the earlier yes
+        // counts. In seconds, so that it stays older than any real change.
+        let first = (LAST.saturating_sub((self.clock)()) / 1000).max(OLD);
         self.change(|data| {
+            if on && !data.share {
+                for kind in KINDS {
+                    for e in data.all.get_mut(kind).into_iter().flat_map(|all| all.values_mut()).filter(|e| e.at == OLD) {
+                        e.at = first;
+                    }
+                }
+            }
             data.share = on;
+            data.declined = !on;
             Ok(())
         })?;
         lock(&self.met).clear();
@@ -479,13 +512,14 @@ impl Own {
         });
         let asking = lock(&self.asking);
         let asks = |p: &&Peer| !data.share && is_own(p) && asking.get(&p.id).is_some_and(|at| (self.clock)() < at + ASKS_MS);
-        let held = data.all.get("button").into_iter().flatten().filter(|(_, e)| holds_key(e.value["url"].as_str().unwrap_or_default()));
+        let held = data.all.get("button").into_iter().flatten().filter(|(key, e)| holds_key(e.value["url"].as_str().unwrap_or_default()) && outward(&me, "button", key, e).is_some());
         Ok(About {
             on: data.share,
             machines: machines.collect(),
             asking: peers.iter().filter(asks).map(|p| p.name.clone()).collect(),
             counts: KINDS.iter().map(|k| (*k, going(&data, &me, k).values().filter(|e| !e.value.is_null()).count())).collect(),
-            held: held.filter_map(|(_, e)| Some(e.value["name"].as_str()?.to_string())).collect(),
+            declined: data.declined,
+            held: held.map(|(key, _)| key.clone()).collect(),
         })
     }
 
@@ -765,10 +799,13 @@ mod tests {
         assert!(b.own.about().unwrap().asking.is_empty());
 
         // Off again: both keep what they have, and hear nothing new.
+        assert!(!b.own.about().unwrap().declined);
         b.own.share(false).unwrap();
         a.put("name", "s1", json!("Bills"));
         assert_eq!(a.swap(&b).0, Met::Waits);
         assert_eq!(b.get("name", "s1"), Some(json!("Invoices")));
+        let about = b.own.about().unwrap();
+        assert!(about.declined && about.asking == ["other"], "it still asks, and the person has said no to that");
     }
 
     #[test]
@@ -837,6 +874,57 @@ mod tests {
             if turned { b.together(&a) } else { a.together(&b) }
             assert_eq!((a.get("name", "s1"), b.get("name", "s1")), (Some(json!("Beta")), Some(json!("Beta"))));
         }
+    }
+
+    #[test]
+    fn of_what_has_no_time_the_first_yes_counts_and_a_real_change_wins_over_both() {
+        // "light" and 7 are the later ones as text, so the rule for equal times would take them.
+        for turned in [false, true] {
+            let (mut a, mut b) = (pc("first-a"), pc("first-b"));
+            pair(&a, &b);
+            a.own.open(Some(vec![old("choice", "theme", json!("dark"), None), old("choice", "archiveDays", json!(0), None), old("name", "s1", json!("Old"), None)])).unwrap();
+            b.own.open(Some(vec![old("choice", "theme", json!("light"), None), old("choice", "archiveDays", json!(7), None)])).unwrap();
+            b.put("name", "s1", json!("Changed"));
+            a.own.clock = || now() - 60_000;
+            a.own.share(true).unwrap();
+            b.own.clock = now;
+            b.own.share(true).unwrap();
+            if turned { b.together(&a) } else { a.together(&b) }
+            for pc in [&a, &b] {
+                assert_eq!((pc.get("choice", "theme"), pc.get("choice", "archiveDays")), (Some(json!("dark")), Some(json!(0))));
+                assert_eq!(pc.get("name", "s1"), Some(json!("Changed")));
+            }
+        }
+    }
+
+    #[test]
+    fn a_shared_button_that_gets_a_key_goes_from_the_others_and_is_never_lost_here() {
+        let (a, b) = two("held");
+        let on_a = format!("{}|/w", machine_id(&a.id));
+        let secret = button("local|/w", "Logs", "https://example.com/?token=abc123");
+        for id in ["b1", "b2", "b3"] {
+            a.put("button", id, button("local|/w", "Logs", "https://example.com/"));
+        }
+        a.together(&b);
+        a.put("button", "b1", secret.clone());
+        let (_, line) = a.swap(&b);
+        assert!(!line.concat().contains("abc123"), "{line:?}");
+        assert_eq!((a.get("button", "b1"), b.get("button", "b1")), (Some(secret.clone()), None));
+        assert_eq!(b.swap(&a).1.len(), 2, "nothing is left to send");
+
+        // Changed and removed there before it heard of it.
+        a.put("button", "b2", secret.clone());
+        a.put("button", "b3", secret.clone());
+        std::thread::sleep(Duration::from_millis(5));
+        let moved = |place: &str| json!({ "name": "Logs", "url": "https://example.com/", "place": place, "pos": 4, "repo": null });
+        b.put("button", "b2", moved(&on_a));
+        b.put("button", "b3", Value::Null);
+        a.together(&b);
+        assert_eq!((a.get("button", "b2"), b.get("button", "b2")), (Some(moved("local|/w")), Some(moved(&on_a))));
+        assert_eq!((a.get("button", "b3"), b.get("button", "b3")), (None, None));
+        let kept = a.own.open(None).unwrap().all.into_iter().filter(|(.., v)| *v == secret).count();
+        assert_eq!((kept, a.own.about().unwrap().held.len()), (3, 3));
+        assert_eq!(b.swap(&a).1.len(), 2);
     }
 
     #[test]
@@ -953,7 +1041,7 @@ mod tests {
         assert!(!line.concat().contains("abc123") && !line.concat().contains("xxx"), "{line:?}");
         assert_eq!((b.get("name", "s2"), b.get("button", "b1")), (Some(json!("Good")), None));
         assert_eq!(a.get("button", "b1"), Some(secret));
-        assert_eq!(a.own.about().unwrap().held, ["Logs"]);
+        assert_eq!(a.own.about().unwrap().held, ["b1"]);
 
         let on_a = machine_id(&a.id);
         let bad = [
@@ -984,16 +1072,24 @@ mod tests {
 
     #[test]
     fn addresses() {
-        for ok in ["https://example.com/", "https://example.com:8443/a?tab=2#/x", "http://localhost:3000/", "http://127.0.0.1/", "http://[::1]:80/x", "http://app.localhost/"] {
+        for ok in ["https://example.com/", "https://example.com:8443/a?tab=2#/x", "http://localhost:3000/", "http://127.0.0.1/", "http://[::1]:80/x", "http://app.localhost/", "https://example.com/p/3f2b8c1a-9d4e-4f6a-8b7c-1e2d3c4b5a69", "https://a1b2c3d4e5f6a7b8c9.example.com/"] {
             assert!(is_address(ok) && !holds_key(ok), "{ok}");
         }
         for no in ["http://example.com/", "file:///etc/hosts", "https:///x", "https://me:pw@example.com/", "https://exa mple.com/", "http://localhost.example.com/", "example.com"] {
             assert!(!is_address(no), "{no}");
         }
-        for key in ["https://e.com/?token=a", "https://e.com/#access_token=a", "https://e.com/?a=1&API_KEY=a", "https://e.com/#/x?code=a", "https://e.com/?X-Amz-Signature=a"] {
+        let named = ["token", "a=1&API_KEY", "X-Amz-Signature", "_vercel_share", "x-vercel-protection-bypass", "jwt", "session", "sid", "PHPSESSID", "user=me&pass", "credential", "access"].map(|name| format!("https://e.com/?{name}=a"));
+        for key in named.iter().map(String::as_str).chain([
+            "https://e.com/#access_token=a",
+            "https://e.com/#/x?code=a",
+            "https://e.com/a;jsessionid=a",
+            "https://e.com/embed/dashboard/eyJhbGciOiJIUzI1NiJ9.e30.x",
+            "https://e.com/#0123456789abcdef0123456789abcdef",
+            "https://e.com?Zk3vQ9sLw2Xb7TnR5yHd",
+        ]) {
             assert!(holds_key(key), "{key}");
         }
-        for no in ["https://e.com/keys/token", "https://e.com/#/settings/keys", "https://e.com/?token=", "https://e.com/?page=2"] {
+        for no in ["https://e.com/keys/token", "https://e.com/#/settings/keys", "https://e.com/?token=", "https://e.com/?page=2", "https://e.com/?side=left", "https://e.com/team-planning-2026/week-12", "https://e.com/1234567890123456789"] {
             assert!(!holds_key(no), "{no}");
         }
     }

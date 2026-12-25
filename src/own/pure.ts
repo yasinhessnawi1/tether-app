@@ -27,12 +27,15 @@ export interface Mine {
 
 const isTheme = (v: unknown): v is Theme => v === "dark" || v === "light";
 
+/** Without halves of characters. The backend refuses them, and with them all that is sent along. */
+export const whole = <T>(v: T): T => JSON.parse(JSON.stringify(v), (_, x: unknown) => (typeof x === "string" ? x.replace(/\p{Cs}/gu, "") : x)) as T;
+
 /** What the page kept in its own storage up to version 0.16. Those keys are only read, so an older Tether still finds them. */
 export function before(get: (key: string) => string | null): Old[] {
   const one = (kind: Kind, key: string, value: unknown, at: number | null = null): Old => ({ kind, key, value, at });
   const days = get("tether.ses.archiveDays");
   const theme = get("tether.theme");
-  return [
+  return whole([
     ...Object.entries(parseNames(get("tether.ses.names"))).map(([id, name]) => one("name", id, name)),
     ...Object.entries(parseMarks(get("tether.ses.archive"))).map(([key, m]) => one("mark", key, m, Number.isSafeInteger(Math.floor(m.at)) && m.at >= 1 ? Math.floor(m.at) : null)),
     ...Object.entries(parseButtons(get("tether.project.pages"))).flatMap(([place, list]) =>
@@ -40,7 +43,7 @@ export function before(get: (key: string) => string | null): Old[] {
     ),
     ...(days === null ? [] : [one("choice", "archiveDays", parseArchiveDays(days))]),
     ...(isTheme(theme) ? [one("choice", "theme", theme)] : []),
-  ];
+  ]);
 }
 
 const id = (e: { kind: string; key: string }) => e.kind + "\n" + e.key;
@@ -107,16 +110,22 @@ export interface OwnAbout {
   machines: OwnMachine[];
   /** computers that share, while this one does not */
   asking: string[];
+  /** the person does not want to hear of those */
+  declined: boolean;
   /** how many of each kind leave this computer */
   counts: Record<Kind, number>;
-  /** buttons that stay here: their address seems to hold a key */
+  /** ids of the buttons that stay here: their address seems to hold a key */
   held: string[];
 }
+
+/** The buttons that go to other computers. What an ssh machine has stays, and so do those `held`. */
+export const goingButtons = (all: readonly Button[], held: readonly string[]): Button[] =>
+  all.filter((b) => /^(local|peer:[^|]*)\|/.test(b.place) && !held.includes(b.id));
 
 /** Where sharing with a machine stands. Without a yes here nobody has been asked. */
 export function stateText(m: OwnMachine, on: boolean, now: number): string {
   if (m.state === "server") return "a server: gets nothing";
-  if (m.state === "oneWay") return "gets nothing: only one of the two may control the other. Pair them again to change that.";
+  if (m.state === "oneWay") return "gets nothing from here: only one of the two may control the other. Pair them again to change that.";
   if (!on) return "can take part";
   switch (m.state) {
     case "together": return "the same, " + untilText(m.at, now);
