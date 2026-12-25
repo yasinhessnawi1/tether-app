@@ -874,8 +874,13 @@ fn a_talk_goes_on_after_a_restart() {
     let args = |one: &One| -> Vec<String> { serde_json::from_value(one.logged("args")["args"].clone()).unwrap() };
     let after = |args: &[String], flag: &str| args.iter().position(|a| a == flag).map(|i| args[i + 1].clone());
     let session = after(&args(&one), "--session-id").unwrap();
-    // The cost comes a little later.
+    // The cost comes a little later, and it and the turn are counted for the day a moment after that.
     one.until("the cost", 10, || (one.all.state(&Id::Varde).usd == Some(0.12)).then_some(()));
+    let counted = |one: &One, turns, usd: f64| {
+        let today = || one.all.shown(&Id::Varde, &one.dir, look(), one.accounts.clone(), "/", shelf::now()).today;
+        one.until(&format!("{turns} turns for {usd} to be counted"), 5, || Some(today()).filter(|t| t.turns == turns && (t.usd - usd).abs() < 1e-6))
+    };
+    counted(&one, 1, 0.12);
     one.again();
 
     // A new Tether reads the file and goes on in the same conversation.
@@ -888,8 +893,7 @@ fn a_talk_goes_on_after_a_restart() {
     let start = next.log().into_iter().find(|l| l["hook"] == "SessionStart").unwrap();
     assert!(!start["out"].as_str().unwrap().contains("Ada?"), "it knows this already: {start}");
     next.until("the cost", 10, || (next.all.state(&Id::Varde).usd == Some(0.24)).then_some(()));
-    let used = |one: &One| one.all.shown(&Id::Varde, &one.dir, look(), one.accounts.clone(), "/", shelf::now()).today;
-    assert!((used(&next).usd - 0.24).abs() < 1e-6 && used(&next).turns == 2, "{:?}", used(&next));
+    counted(&next, 2, 0.24);
 
     // With another name it has other instructions, so it is a new talk, which is told of the last one.
     next.again();
