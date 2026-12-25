@@ -116,7 +116,16 @@ fn it_listens_answers_and_goes_on() {
     let all = Personas::new();
     all.set_up(env!("CARGO_BIN_EXE_tether").into(), look);
     let one = Real { all, dir, accounts: vec![account], since: Instant::now() };
-    one.all.shown(&Id::Varde, &one.dir, look(), one.accounts.clone(), &root.to_string_lossy(), shelf::now());
+    // One project that it may see, from a session of the account that Tether knows by itself.
+    let shop = root.join("shop");
+    std::fs::create_dir_all(&shop).unwrap();
+    let encoded: String = shop.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let project = root.join(".claude/projects").join(encoded);
+    std::fs::create_dir_all(&project).unwrap();
+    let line = json!({ "type": "user", "message": { "role": "user", "content": "Good morning" }, "cwd": shop });
+    std::fs::write(project.join("22222222-2222-4222-8222-222222222222.jsonl"), format!("{line}\n")).unwrap();
+    let first = one.all.shown(&Id::Varde, &one.dir, look(), one.accounts.clone(), &root.to_string_lossy(), shelf::now());
+    one.all.tick(&one.dir, first.projects.iter().map(|p| p.id.clone()).collect()).unwrap();
     one.all.choose(&Id::Varde, &one.dir, &one.accounts, vec![home], "Ada".into(), "opus".into(), "low".into()).unwrap();
 
     // As the person did it: the words are there before anybody has answered for the folder.
@@ -124,21 +133,29 @@ fn it_listens_answers_and_goes_on() {
     let first = one.all.say(&Id::Varde, &one.dir, vec![Part::Typed("Hello".into())], None, move || Ok(accounts)).unwrap();
     let is = one.until("the question about the folder, or the prompt", 60, || Some(one.state()).filter(|s| ["asks", "ready", "works"].contains(s)));
     if is == "asks" {
+        // The mark stands on "No, exit". One line down is "Yes, I trust this folder".
         std::thread::sleep(Duration::from_secs(1));
-        one.all.type_in(&Id::Varde, b"1").unwrap();
-        std::thread::sleep(Duration::from_secs(1));
-        if one.state() == "asks" {
-            one.all.type_in(&Id::Varde, b"\r").unwrap();
-        }
+        one.all.type_in(&Id::Varde, b"\x1b[B").unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        one.all.type_in(&Id::Varde, b"\r").unwrap();
     }
     let t = one.until("the first answer", 60, || one.turns().into_iter().find(|t| t["n"] == first && t["state"] == "over"));
     assert_eq!((&t["end"]["end"], &t["answer"]["text"]), (&json!("answered"), &json!("The scripted answer.")), "{t}");
 
     // Its own tools work, and what it changes is there.
     let t = one.answered("Please use the list");
-    assert_eq!(t["end"]["end"], "answered", "{t}");
+    assert_eq!((&t["end"]["end"], &t["answer"]["text"]), (&json!("answered"), &json!("It is on the list.")), "{t}");
     let shown = one.all.shown(&Id::Varde, &one.dir, look(), one.accounts.clone(), &root.to_string_lossy(), shelf::now());
     assert!(serde_json::to_string(&shown).unwrap().contains("Look at the cart"), "the list has it");
+
+    // After a while Claude Code marks what is pasted, and Tether pastes everything. It stays the person's.
+    let long = "A line of a longer message, as people write them.\n".repeat(30);
+    let mut more = vec![long.trim_end().to_string()];
+    more.extend((1..=6).map(|i| format!("Message {i}")));
+    for text in &more {
+        let t = one.answered(text);
+        assert_eq!((&t["end"]["end"], &t["speaker"]), (&json!("answered"), &json!("owner")), "{t}");
+    }
 
     // Asleep and awake again, in the same talk. What nobody typed as a person is nowhere.
     one.all.end(&Id::Varde);
@@ -146,7 +163,7 @@ fn it_listens_answers_and_goes_on() {
     let t = one.answered("Are you there?");
     assert_eq!((&t["end"]["end"], &t["answer"]["text"]), (&json!("answered"), &json!("The scripted answer.")), "{t}");
     let all = one.turns();
-    assert!(all.len() == 3 && all.iter().all(|t| t["speaker"] == "owner"), "{all:#?}");
+    assert!(all.len() == 3 + more.len() && all.iter().all(|t| t["speaker"] == "owner"), "{all:#?}");
     one.all.end_all();
     let _ = model.kill();
     let _ = model.wait();

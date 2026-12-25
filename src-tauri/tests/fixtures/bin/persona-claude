@@ -48,6 +48,7 @@ def show(text):
 
 
 understood = False
+pastes = 0
 
 
 def state(name):
@@ -146,9 +147,11 @@ def stopped():
 
 def prompt(text):
     log(prompt=text)
-    # A long paste is marked on its way to the hook.
-    if len(text) > 800 or text.count("\n") > 2:
-        text = '<pasted_content id="a1">\n%s\n</pasted_content id="a1">' % text
+    # A paste is marked on its way to the hook: a long one always, and from the third on each one.
+    global pastes
+    pastes += 1
+    if len(text) > 800 or text.count("\n") > 2 or pastes > 2:
+        text = '\n\n<pasted_content id="a1">\n%s\n</pasted_content id="a1">\n' % text
     if mode == "block" or not hook("UserPromptSubmit", prompt=text):
         return state("idle")
     state("working")
