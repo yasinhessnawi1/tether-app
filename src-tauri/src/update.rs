@@ -258,15 +258,17 @@ pub fn replace_program(new: &Path, exe: &Path) -> Result<(), String> {
 
 const OLD: &str = ".tether.old-";
 
-/// Deletes the programs that were moved away and that have ended since.
-pub fn sweep(exe: &Path) {
+/// Deletes the programs that were moved away and that have ended since. True: none is left.
+pub fn sweep(exe: &Path) -> bool {
+    let mut all = true;
     for f in exe.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten() {
         let name = f.file_name().to_string_lossy().into_owned();
         // `tether.old`: from 0.16.1 and before.
         if name.starts_with(OLD) || (cfg!(windows) && name == "tether.old") {
-            let _ = std::fs::remove_file(f.path());
+            all &= std::fs::remove_file(f.path()).is_ok();
         }
     }
+    all
 }
 
 // ---------------------------------------------------------------------------
@@ -620,13 +622,14 @@ mod tests {
             assert_eq!(std::fs::read(&app).unwrap(), program(n));
             assert_eq!(std::fs::read(&new).unwrap(), program(n - 1), "for the way back");
         }
+        assert!(!sweep(&app), "they are still in use");
         assert!(held.iter_mut().all(|h| h.try_wait().unwrap().is_none()), "none was ended");
         for h in &mut held {
             h.kill().unwrap();
             h.wait().unwrap();
         }
         std::thread::sleep(Duration::from_millis(500));
-        sweep(&app);
+        assert!(sweep(&app));
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2, "nothing is left behind");
         std::fs::remove_dir_all(d).unwrap();
     }

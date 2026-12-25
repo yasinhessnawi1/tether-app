@@ -35,7 +35,7 @@ mod imp {
     pub type Program = Box<dyn Child + Send + Sync>;
 
     /// The program becomes a child of this process.
-    pub fn start(cmd: CommandBuilder, size: PtySize, _: &str, _: &str) -> Result<(Tty, Option<u32>, Program), String> {
+    pub fn start(cmd: CommandBuilder, size: PtySize, _: &str, _: &str, _: Option<u32>) -> Result<(Tty, Option<u32>, Program), String> {
         let pair = native_pty_system().openpty(size).map_err(|e| format!("openpty failed: {e}"))?;
         let mut child = pair.slave.spawn_command(cmd).map_err(|e| format!("spawn failed: {e}"))?;
         drop(pair.slave);
@@ -198,8 +198,8 @@ mod imp {
     /// Nothing takes a terminal over inside this process, so the reader reads until the end.
     pub struct Stop;
 
-    pub fn start(cmd: CommandBuilder, size: PtySize, id: &str, note: &str) -> Result<(Tty, Option<u32>, Program), String> {
-        let (held, about) = hold::start(hold::Start::new(&cmd, size, id, note))?;
+    pub fn start(cmd: CommandBuilder, size: PtySize, id: &str, note: &str, seat: Option<u32>) -> Result<(Tty, Option<u32>, Program), String> {
+        let (held, about) = hold::start(hold::Start { seat, ..hold::Start::new(&cmd, size, id, note) })?;
         let program = held.program();
         Ok((Tty(held), about.pid, program))
     }

@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{json, Value};
 
 use crate::pty::PtyManager;
-use crate::types::{Profile, PtySpec, SessionInfo};
+use crate::types::{Profile, PtySpec, SessionInfo, SessionLimit};
 use crate::{again, machines, peer, profiles, remote, sessions, ssh, switch};
 
 // ---------------------------------------------------------------- the combinations
@@ -140,9 +140,9 @@ impl Carry {
     }
 
     /// The accounts that are at a limit now, as far as the sessions of this machine tell.
-    fn note(&mut self, all: &[SessionInfo], now: u64) {
+    fn note(&mut self, all: &[SessionLimit], now: u64) {
         self.full.retain(|_, until| now < *until);
-        for l in all.iter().filter_map(|s| s.limit.as_ref()).filter(|l| l.account_wide) {
+        for l in all.iter().filter(|l| l.account_wide) {
             self.fill(l.config_dir.as_deref(), &l.label, l.resets_at.unwrap_or(l.hit_at + UNKNOWN), now);
         }
     }
@@ -190,14 +190,14 @@ impl Carry {
         if wanted.is_empty() {
             return None;
         }
-        let rows = match sessions::list_sessions_impl("local") {
-            Ok(rows) => rows,
+        let (rows, limits) = match sessions::here_with_limits() {
+            Ok(all) => all,
             Err(e) => {
                 eprintln!("sessions at a limit could not be looked at: {e}");
                 return None;
             }
         };
-        self.note(&rows, now);
+        self.note(&limits, now);
         for (a, go) in wanted {
             let Some((s, to)) = self.target(ptys, a, go, &sets, &rows, now) else {
                 let from = rows.iter().find(|s| s.session_id == a.session && s.live.is_some()).map(|s| mates(&sets, &s.config_dir));
@@ -312,7 +312,6 @@ fn start(ptys: &PtyManager, a: &At, go: Go, s: &SessionInfo, to: &Account) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::SessionLimit;
 
     fn sets(all: &[&[&str]]) -> Vec<Vec<String>> {
         all.iter().map(|s| s.iter().map(|d| d.to_string()).collect()).collect()
@@ -349,7 +348,7 @@ mod tests {
         let mut t = Carry::default();
         let next = |t: &Carry, from: &str, now: u64| first_in(&t.free(&c, from, now), &all).map(|a| a.dir);
         assert_eq!(next(&t, "/a", 10).as_deref(), Some("/b"));
-        t.note(&[session("/b", limit(Some("/b"), 5, Some(100), true))], 10);
+        t.note(limit(Some("/b"), 5, Some(100), true).as_slice(), 10);
         assert_eq!(next(&t, "/a", 10).as_deref(), Some("/d"));
         assert_eq!(next(&t, "/a", 100).as_deref(), Some("/b"), "its limit is over");
         t.fill(Some("/d"), "weekly limit", 1000, 10);
@@ -365,10 +364,10 @@ mod tests {
         let c = sets(&[&["/a", "/b"]]);
         // Nobody knows whose it is; it is one model's own; it is over.
         for l in [limit(None, 5, Some(100), true), limit(Some("/b"), 5, Some(100), false), limit(Some("/b"), 5, Some(9), true)] {
-            t.note(&[session("/b", l)], 10);
+            t.note(l.as_slice(), 10);
         }
         assert_eq!(t.free(&c, "/a", 10), ["/b"]);
-        t.note(&[session("/b", limit(Some("/b"), 5, None, true))], 10);
+        t.note(limit(Some("/b"), 5, None, true).as_slice(), 10);
         assert!(t.free(&c, "/a", 10).is_empty() && t.free(&c, "/a", 5 + UNKNOWN) == ["/b"]);
     }
 

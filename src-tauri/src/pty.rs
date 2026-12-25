@@ -200,6 +200,8 @@ struct Line {
     sent: bool,
     /// Its program is being exchanged: that it ends is no end of the terminal.
     changing: bool,
+    /// When `state` became what it is.
+    since: Option<Instant>,
 }
 
 impl Line {
@@ -272,6 +274,8 @@ struct Entry {
     master: Tty,
     writer: SharedWriter,
     pid: Option<u32>,
+    /// The first program of the conversation in it, see `PtyManager::seat`.
+    seat: Option<u32>,
     line: Arc<Mutex<Line>>,
     /// True once the child has been waited for. Held while reaping and while
     /// signalling the pid, so a signal never reaches a reused pid.
@@ -291,6 +295,8 @@ struct Entry {
 pub struct Handed {
     id: String,
     pid: Option<u32>,
+    #[serde(default)]
+    seat: Option<u32>,
     /// When the program started, so that a reused pid is not taken for it.
     born: Option<u64>,
     cols: u16,
@@ -346,6 +352,8 @@ struct Inner {
     drive: crate::drive::Drive,
     /// The terminals were handed over: they are elsewhere for a moment, not gone.
     moving: AtomicBool,
+    /// Held while a program is exchanged. In the middle of it there is nothing to hand over.
+    exchange: Mutex<()>,
     /// These are the personas' own, see `PtyManager::hidden`.
     hidden: bool,
 }
@@ -833,10 +841,12 @@ impl PtyManager {
 
     fn start(&self, id: &str, mut cmd: CommandBuilder, size: PtySize, note: String, shows: Shows, since: Option<Since>) -> Result<Option<Page>, String> {
         cmd.env(crate::ask::TAB, id);
-        let (master, pid, child) = tty::start(cmd, size, id, &note)?;
+        let seat = if matches!(shows, Shows::Same(_)) { self.seat(id) } else { None };
+        let (master, pid, child) = tty::start(cmd, size, id, &note, seat)?;
         let handed = Handed {
             id: id.into(),
             pid,
+            seat,
             born: None,
             cols: size.cols,
             rows: size.rows,
@@ -863,6 +873,10 @@ impl PtyManager {
     }
 
     fn change_to(&self, id: &str, cmd: CommandBuilder, note: String, gone: impl Fn() -> bool) -> Result<bool, String> {
+        let _whole = lock(&self.inner.exchange);
+        if self.inner.moving.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
         let (line, reaped) = {
             let entries = lock(&self.inner.entries);
             let Some(e) = entries.get(id) else { return Ok(false) };
@@ -929,11 +943,11 @@ impl PtyManager {
     /// Puts a terminal in the table and starts reading it. With a page, output goes there
     /// from the first byte on; without one it is kept until a page attaches.
     fn install(&self, h: Handed, leader: Option<Leader>, shows: Shows, since: Option<Since>) -> Result<Option<Page>, String> {
-        let Handed { id, pid, cols, rows, note, waits, state, touched, ended, history, master, .. } = h;
+        let Handed { id, pid, seat, cols, rows, note, waits, state, touched, ended, history, master, .. } = h;
         let master = master.ok_or("the terminal came without its descriptor")?;
         let (writer, (reader, stop)) = (master.writer()?, master.reader()?);
 
-        let mut line = Line { waits, state, touched, ended, ..Line::default() };
+        let mut line = Line { waits, state, touched, ended, since: Some(Instant::now()), ..Line::default() };
         line.history.push(&history);
         let line = Arc::new(Mutex::new(line));
         let reaped = Arc::new(Mutex::new(leader.is_none()));
@@ -944,6 +958,7 @@ impl PtyManager {
             master,
             writer: Arc::new(Mutex::new(writer)),
             pid,
+            seat: seat.or(pid),
             line: Arc::clone(&line),
             reaped: Arc::clone(&reaped),
             cols,
@@ -1050,7 +1065,10 @@ impl PtyManager {
                                 l.history.push(&buf[..n]);
                                 l.waits = waits.unwrap_or(l.waits);
                                 // Nothing said yet: what it said before the last update holds.
-                                l.state = scanner.state().or(l.state);
+                                let state = scanner.state().or(l.state);
+                                if state != l.state {
+                                    (l.state, l.since) = (state, Some(Instant::now()));
+                                }
                                 if scanner.worked() && std::mem::take(&mut l.sent) {
                                     l.touched = false;
                                 }
@@ -1283,6 +1301,8 @@ impl PtyManager {
     pub fn hand_over(&self) -> Vec<Handed> {
         // First: a page that is let go asks for its terminal again at once.
         self.inner.moving.store(true, Ordering::SeqCst);
+        // One whose program is being exchanged goes with the new one. No other exchange begins.
+        drop(lock(&self.inner.exchange));
         self.detach_all();
         let drained: Vec<(String, Entry)> = lock(&self.inner.entries).drain().collect();
         let mut all: Vec<Handed> = drained
@@ -1297,6 +1317,7 @@ impl PtyManager {
                 Handed {
                     id,
                     pid: e.pid,
+                    seat: e.seat,
                     born: e.pid.filter(|_| l.ended.is_none()).and_then(started_at),
                     cols: e.cols,
                     rows: e.rows,
@@ -1336,6 +1357,8 @@ impl PtyManager {
     pub fn leave_all(&self) {
         // First: a page that is let go asks for its terminal again at once.
         self.inner.moving.store(true, Ordering::SeqCst);
+        // One whose program is being exchanged goes with the new one. No other exchange begins.
+        drop(lock(&self.inner.exchange));
         self.detach_all();
         let drained: Vec<(String, Entry)> = lock(&self.inner.entries).drain().collect();
         for (_, mut e) in drained {
@@ -1362,6 +1385,7 @@ impl PtyManager {
             let h = Handed {
                 id: id.clone(),
                 pid: about.pid,
+                seat: about.seat,
                 born: None,
                 cols: about.cols,
                 rows: about.rows,
@@ -1448,6 +1472,18 @@ impl PtyManager {
         lock(&self.inner.entries).get(id).and_then(|e| e.pid)
     }
 
+    /// By this a room knows the session in a terminal. It is the pid of its first program, and stays
+    /// when that is exchanged for another one that goes on with the conversation.
+    pub fn seat(&self, id: &str) -> Option<u32> {
+        lock(&self.inner.entries).get(id).and_then(|e| e.seat)
+    }
+
+    /// Those of all terminals here. None as in `list_settled`.
+    pub fn seats(&self) -> Option<HashMap<String, u32>> {
+        let all = lock(&self.inner.entries).iter().filter_map(|(id, e)| Some((id.clone(), e.seat?))).collect();
+        (!self.inner.moving.load(Ordering::SeqCst)).then_some(all)
+    }
+
     /// The person looks at this tab: it no longer counts as waiting for them.
     pub fn seen(&self, id: &str) {
         *lock(&self.inner.looked_at) = Some(id.to_string());
@@ -1501,6 +1537,28 @@ impl PtyManager {
             Some(State::Idle | State::Failed) => l.touched.then_some(Held::Typed),
             _ => Some(Held::Works),
         }
+    }
+
+    /// What keeps news of others from this session. A question at the end of its answer does too: once
+    /// the session works again, nobody could answer that any more.
+    pub fn held_from_news(&self, id: &str) -> Option<Held> {
+        let held = self.held(id);
+        if held.is_some() {
+            return held;
+        }
+        if self.inner.asks.written_in(id).is_some() {
+            return Some(Held::Asks);
+        }
+        // It has only just come to rest, and nobody has looked yet whether it asks something.
+        let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line))?;
+        let l = lock(&line);
+        let new = l.state == Some(State::Idle) && l.since.is_some_and(|at| at.elapsed() < crate::written::LOOKED);
+        new.then_some(Held::Works)
+    }
+
+    /// As `nudge`, for what can wait until the person has answered.
+    pub fn nudge_news(&self, id: &str, words: &str) -> bool {
+        self.held_from_news(id).is_none() && self.nudge(id, words)
     }
 
     /// Its session may be ended and opened again without a loss: it does not work, and nothing was typed.
@@ -1662,6 +1720,11 @@ impl PtyManager {
         if let Some(far) = self.inner.far.get() {
             far.keep();
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rests_long(&self, id: &str) {
+        lock(&lock(&self.inner.entries)[id].line).since = None;
     }
 
     /// A small program in place of Claude.
@@ -2382,6 +2445,7 @@ mod tests {
         assert_eq!(run.runs, [("second".to_string(), true)]);
         let pid = run.mgr.pid(&run.id).unwrap();
         assert!(pid != old && run.mgr.is_ours(pid) && run.mgr.live_count() == 1);
+        assert_eq!(run.mgr.seats().unwrap()[&run.id], old, "the same conversation");
         assert_eq!((run.mgr.list().len(), run.mgr.list()[0].note.as_str(), run.mgr.list()[0].shown), (1, "second", true));
         // Another page finds the new one only, and is told what it is.
         run.runs.clear();
@@ -2443,6 +2507,47 @@ mod tests {
         assert_eq!((changed, run.mgr.live_count(), run.mgr.list().len()), (Ok(false), 0, 0));
         std::thread::sleep(Duration::from_millis(300));
         assert!(!file.exists(), "it started for nobody");
+    }
+
+    #[test]
+    fn a_handover_waits_for_an_exchange_and_takes_the_new_one_along() {
+        let mut run = Run::start(RESTS);
+        run.pump(Duration::from_secs(5), true, |r| r.text().contains("one\r"));
+        let old = run.mgr.pid(&run.id).unwrap();
+        let (mgr, id) = (run.mgr.clone(), run.id.clone());
+        let t = std::thread::spawn(move || {
+            let began = Instant::now();
+            mgr.change_to(&id, sh("read x; exit 5"), "second".into(), || began.elapsed() > Duration::from_millis(700))
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        let all = run.mgr.hand_over();
+        assert_eq!(t.join().unwrap(), Ok(true));
+        assert_eq!(run.mgr.change_to(&run.id, sh("echo bad"), String::new(), || true), Ok(false));
+        run.mgr = PtyManager::default();
+        run.mgr.adopt(all);
+        let there = run.mgr.list().remove(0);
+        assert!(there.note == "second" && there.pid.is_some_and(|p| p != old && alive(p)), "{:?}", there.pid);
+        assert_eq!(run.mgr.seat(&run.id), Some(old), "also for the next Tether");
+        run.mgr.kill(&run.id).unwrap();
+    }
+
+    #[test]
+    fn news_waits_for_a_question_at_the_end_of_an_answer() {
+        let mut run = Run::start(RESTS);
+        run.pump(Duration::from_secs(5), true, |r| r.text().contains("one\r"));
+        let (mgr, id) = (run.mgr.clone(), run.id.clone());
+        assert_eq!((mgr.held(&id), mgr.held_from_news(&id)), (None, Some(Held::Works)), "nobody has looked yet");
+        mgr.rests_long(&id);
+        assert_eq!(mgr.held_from_news(&id), None);
+        let answer = crate::sessions::LastAnswer { id: "a".into(), at_ms: 1, text: "Green. Shall I merge it?".into() };
+        let ask = mgr.asks().put_written(&id, "s", "/w", "Shall I merge it?", &answer).unwrap();
+        assert_eq!(mgr.held_from_news(&id), Some(Held::Asks));
+        assert!(!mgr.nudge_news(&id, "news"));
+        run.pump(Duration::from_millis(300), true, |r| r.text().contains("bad-"));
+        assert!(!run.text().contains("news"), "{:?}", run.text());
+        assert!(mgr.asks().withdraw(ask) && mgr.nudge_news(&id, "news"));
+        run.pump(Duration::from_secs(5), true, |r| r.text().contains("bad-"));
+        assert!(run.text().contains("news"));
     }
 
     #[test]
@@ -2899,6 +3004,7 @@ mod windows_tests {
         cmd.cwd(util::home());
         assert_eq!(run.mgr.change_to(&run.id, cmd, "second".into(), || true), Ok(true));
         assert!(!crate::os::alive(old));
+        assert_eq!(run.mgr.seat(&run.id), Some(old));
         run.pump(20, |_| false);
         assert!(run.text().contains("after"), "{:?}", run.text());
         assert_eq!(run.exit, Some(Some(7)));

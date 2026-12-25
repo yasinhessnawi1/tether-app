@@ -54,8 +54,14 @@ pub enum Step {
     /// Brings answers, and waits for questions.
     Visit { leader: String, seats: Vec<(String, u32)>, answers: Vec<Answer>, wait_ms: u64 },
     /// Tells them that there is something to read. `empty`: the person says that nothing stands
-    /// at the prompt.
-    Nudge { leader: String, tabs: Vec<String>, empty: bool },
+    /// at the prompt. `anyway`: also these, whose answer ends with a question to the person.
+    Nudge {
+        leader: String,
+        tabs: Vec<String>,
+        empty: bool,
+        #[serde(default)]
+        anyway: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -81,6 +87,9 @@ pub struct Visited {
     late: Vec<u64>,
     /// Accounts of these sessions that are close to a limit.
     near: Vec<String>,
+    /// Sessions whose program has just begun, see `Room::begins`.
+    #[serde(default)]
+    begun: Vec<String>,
 }
 
 struct Claim {
@@ -90,9 +99,10 @@ struct Claim {
 
 #[derive(Default)]
 struct State {
-    /// Terminals whose session has the tools, and their program.
+    /// Terminals whose session has the tools, and its seat (`PtyManager::seat`).
     ready: BTreeMap<String, u32>,
     taken: BTreeMap<String, Claim>,
+    begun: BTreeSet<String>,
     next: u64,
     open: Vec<Question>,
     /// Fetched, and not answered yet.
@@ -146,6 +156,15 @@ impl Lent {
         }
     }
 
+    /// The program of this session has just begun.
+    pub fn begins(&self, tab: &str) {
+        let mut s = lock(&self.0.state);
+        if s.taken.contains_key(tab) {
+            s.begun.insert(tab.into());
+            self.0.news.notify_all();
+        }
+    }
+
     /// Whether another machine keeps the room of this session.
     pub fn has(&self, tab: &str) -> bool {
         lock(&self.0.state).taken.contains_key(tab)
@@ -189,7 +208,7 @@ impl Lent {
 
     /// A step of the machine that keeps the room.
     pub fn serve(&self, ptys: &PtyManager, step: Step) -> Result<Value, String> {
-        let there = |tab: &str, pid: u32| ptys.list_settled().is_none_or(|all| all.iter().any(|p| p.id == tab && p.pid == Some(pid)));
+        let there = |tab: &str, pid: u32| ptys.seats().is_none_or(|all| all.get(tab) == Some(&pid));
         let out = |v: Value| Ok(v);
         match step {
             Step::Take { leader, tab } => {
@@ -239,17 +258,20 @@ impl Lent {
                 let mine = |s: &State, tab: &str| s.taken.get(tab).is_some_and(|c| c.leader == leader);
                 let s = lock(&self.0.state);
                 let wait = if v.gone.is_empty() && v.late.is_empty() { Duration::from_millis(wait_ms).min(VISIT) } else { Duration::ZERO };
-                let (mut s, _) = self.0.news.wait_timeout_while(s, wait, |s| !s.open.iter().any(|q| mine(s, &q.tab))).unwrap_or_else(|p| p.into_inner());
+                let (mut s, _) = self.0.news.wait_timeout_while(s, wait, |s| !s.open.iter().map(|q| &q.tab).chain(&s.begun).any(|t| mine(s, t))).unwrap_or_else(|p| p.into_inner());
                 let (now, later) = std::mem::take(&mut s.open).into_iter().partition(|q| mine(&s, &q.tab));
                 s.open = later;
                 v.asks = now;
+                let (begun, others): (Vec<_>, Vec<_>) = std::mem::take(&mut s.begun).into_iter().partition(|t| mine(&s, t));
+                s.begun = others.into_iter().collect();
+                v.begun = begun;
                 s.away.extend(v.asks.iter().map(|q| q.id));
                 for c in s.taken.values_mut().filter(|c| c.leader == leader) {
                     c.seen = Instant::now();
                 }
                 serde_json::to_value(v).map_err(|e| e.to_string())
             }
-            Step::Nudge { leader, tabs, empty } => {
+            Step::Nudge { leader, tabs, empty, anyway } => {
                 let mine: Vec<String> = {
                     let s = lock(&self.0.state);
                     tabs.into_iter().filter(|t| s.taken.get(t).is_some_and(|c| c.leader == leader)).collect()
@@ -258,8 +280,16 @@ impl Lent {
                 let told: BTreeMap<String, Option<Held>> = mine
                     .into_iter()
                     .map(|t| {
-                        let done = if empty { ptys.nudge_empty(&t, NEWS) } else { ptys.nudge(&t, NEWS) };
-                        let held = if done { None } else { Some(ptys.held(&t).unwrap_or(Held::Works)) };
+                        let through = empty || anyway.contains(&t);
+                        let done = if empty {
+                            ptys.nudge_empty(&t, NEWS)
+                        } else if through {
+                            ptys.nudge(&t, NEWS)
+                        } else {
+                            ptys.nudge_news(&t, NEWS)
+                        };
+                        let held = if through { ptys.held(&t) } else { ptys.held_from_news(&t) };
+                        let held = if done { None } else { Some(held.unwrap_or(Held::Works)) };
                         (t, held)
                     })
                     .collect();
@@ -281,12 +311,15 @@ pub fn open(ptys: &PtyManager, dir: &Path, place: &str, exe: &str) -> std::io::R
         if let Some(answer) = crate::shelf::take(&p, tab, what).or_else(|| crate::drive::take(&p, tab, what)) {
             return answer;
         }
-        let pid = tab.and_then(|t| p.pid(t));
-        if let (Some(tab), Some(pid)) = (tab, pid) {
-            lent.ready(tab, pid);
+        let seat = tab.and_then(|t| p.seat(t));
+        if let (Some(tab), Some(seat)) = (tab, seat) {
+            lent.ready(tab, seat);
         }
         if what["op"] == "hello" {
-            return (String::new(), pid.is_none());
+            if let Some(tab) = tab {
+                lent.begins(tab);
+            }
+            return (String::new(), seat.is_none());
         }
         lent.ask(tab, what)
     });
@@ -412,6 +445,7 @@ impl Lead {
                 *near = v.near;
             }
             (self.0.limits)();
+            v.begun.iter().for_each(|t| self.0.room.begins(&key(machine, t)));
             missing.retain(|t, _| v.gone.contains(t));
             for tab in &v.gone {
                 if missing.entry(tab.clone()).or_insert_with(Instant::now).elapsed() > SETTLE {
@@ -456,7 +490,8 @@ impl Lead {
     }
 
     fn nudge_now(&self, machine: &str, tabs: Vec<String>, empty: bool) -> Result<bool, String> {
-        let told = self.call(machine, Step::Nudge { leader: self.0.me.clone(), tabs, empty }, SOON)?;
+        let anyway = tabs.iter().filter(|t| self.0.room.spoken_to(&key(machine, t))).cloned().collect();
+        let told = self.call(machine, Step::Nudge { leader: self.0.me.clone(), tabs, empty, anyway }, SOON)?;
         let told: BTreeMap<String, Option<Held>> = serde_json::from_value(told).map_err(|e| e.to_string())?;
         let mut all = !told.is_empty();
         for (tab, held) in told {
@@ -521,7 +556,8 @@ mod tests {
             .unwrap();
         far.write(&tab, b"stty -echo; printf '\\033]7501;state=idle\\007'; exec cat\r").unwrap();
         until(|| far.held(&tab).is_none());
-        far.lent().ready(&tab, far.pid(&tab).unwrap());
+        far.rests_long(&tab);
+        far.lent().ready(&tab, far.seat(&tab).unwrap());
 
         let room = Arc::new(Room::default());
         room.ready("pty-1", 1);
@@ -610,6 +646,38 @@ mod tests {
         assert!(!wrong && text.contains("Begin"), "{text}");
     }
 
+    /// As after a limit: the program is another one, and the session and its place are the same.
+    #[test]
+    fn a_session_that_goes_on_there_in_another_program_is_told_again() {
+        let t = two();
+        let k = key(M, &t.tab);
+        t.lead.join(&k, "There").unwrap();
+        t.lead.visit();
+        t.room.say(Some("There"), "no").unwrap();
+        assert!(!t.room.ring(|_| true));
+        t.far.lent().begins("pty-none");
+        t.far.lent().begins(&t.tab);
+        until(|| t.room.ring(|_| false));
+        assert_eq!(t.room.waiting_for(&k).len(), 1);
+    }
+
+    #[test]
+    fn a_question_there_keeps_news_back_and_a_word_for_it_alone_does_not() {
+        let t = two();
+        let answer = crate::sessions::LastAnswer { id: "a".into(), at_ms: 1, text: "Green. Shall I merge it?".into() };
+        t.far.asks().put_written(&t.tab, "s", "/w", "Shall I merge it?", &answer).unwrap();
+        let k = key(M, &t.tab);
+        t.lead.join(&k, "There").unwrap();
+        t.room.say(None, "to all").unwrap();
+        t.lead.nudge(vec![k.clone()]);
+        until(|| t.lead.held(&k) == Some(Held::Asks));
+        assert!(!lock(&t.shown).contains(NEWS));
+        t.room.say(Some("There"), "to you").unwrap();
+        until(|| lock(&t.lead.0.nudging).is_empty());
+        t.lead.nudge(vec![k.clone()]);
+        until(|| lock(&t.shown).contains(NEWS));
+    }
+
     #[test]
     fn a_line_that_breaks_loses_nothing_and_says_so() {
         let t = two();
@@ -693,7 +761,7 @@ mod tests {
         assert!(take("other").unwrap_err().contains("another computer"));
         assert!(take("mac").is_ok(), "the same Mac after a restart");
         // The other one cannot tell it anything either.
-        let told = t.far.lent().serve(&t.far, Step::Nudge { leader: "other".into(), tabs: vec![t.tab.clone()], empty: true }).unwrap();
+        let told = t.far.lent().serve(&t.far, Step::Nudge { leader: "other".into(), tabs: vec![t.tab.clone()], empty: true, anyway: vec![] }).unwrap();
         assert_eq!(told, json!({}));
         t.lead.leave(&k);
         t.far.lent().own(|_| true);

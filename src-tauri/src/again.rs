@@ -9,8 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -144,7 +143,8 @@ pub struct Running {
 }
 
 /// Tether ends, and the terminals with it: that they go now says nothing about what the person wants.
-static CLOSING: AtomicBool = AtomicBool::new(false);
+/// Held while the list is written, so that nothing is written after it.
+static CLOSING: Mutex<bool> = Mutex::new(false);
 
 static FILE: OnceLock<PathBuf> = OnceLock::new();
 
@@ -156,6 +156,27 @@ fn read(at: &Path) -> Vec<Running> {
     std::fs::read(at).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
+fn lock(m: &Mutex<bool>) -> MutexGuard<'_, bool> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// `write`, unless Tether is closing. False: it is.
+fn note(closing: &Mutex<bool>, at: &Path, all: &[Running]) -> Result<bool, String> {
+    let closing = lock(closing);
+    if *closing {
+        return Ok(false);
+    }
+    write(at, all).map(|()| true)
+}
+
+fn close(closing: &Mutex<bool>, forget: Option<&Path>) {
+    let mut closing = lock(closing);
+    *closing = true;
+    if let Some(at) = forget {
+        let _ = std::fs::remove_file(at);
+    }
+}
+
 /// Whole or not at all: this file matters most when the power goes.
 fn write(at: &Path, all: &[Running]) -> Result<(), String> {
     crate::peer::store::write_private(at, &serde_json::to_vec(all).map_err(|e| e.to_string())?)
@@ -163,15 +184,12 @@ fn write(at: &Path, all: &[Running]) -> Result<(), String> {
 
 /// The person stops everything: nothing comes back.
 pub fn forget() {
-    CLOSING.store(true, Ordering::SeqCst);
-    if let Some(at) = FILE.get() {
-        let _ = std::fs::remove_file(at);
-    }
+    close(&CLOSING, FILE.get().map(PathBuf::as_path));
 }
 
 /// Tether goes down for another reason: what ran comes back.
 pub fn closing() {
-    CLOSING.store(true, Ordering::SeqCst);
+    close(&CLOSING, None);
 }
 
 /// The arguments that bring this session back: those of its tab, without what chose or started
@@ -343,12 +361,12 @@ pub fn keep(ptys: PtyManager, name: &str, tell: impl Fn(News) + Send + 'static) 
             }
             std::thread::sleep(LOOK);
             wait = wait.saturating_sub(LOOK);
-            if CLOSING.load(Ordering::SeqCst) {
+            if *lock(&CLOSING) {
                 return;
             }
             let Some(all) = seen(&ptys, &known, now()) else { continue };
             // Again: they may have been ended while it looked.
-            if CLOSING.load(Ordering::SeqCst) {
+            if *lock(&CLOSING) {
                 return;
             }
             known = all;
@@ -394,13 +412,21 @@ pub fn keep(ptys: PtyManager, name: &str, tell: impl Fn(News) + Send + 'static) 
             let mut list: Vec<Running> = known.values().cloned().chain(lost.iter().cloned()).collect();
             list.sort_by(|a, b| a.session.cmp(&b.session));
             if written.as_ref() != Some(&list) {
-                match write(&at, &list) {
-                    Ok(()) => written = Some(list),
+                match note(&CLOSING, &at, &list) {
+                    Ok(true) => written = Some(list),
+                    // It looked and exchanged for a while, and the person has stopped everything since.
+                    Ok(false) => return,
                     Err(e) => eprintln!("what runs could not be written down: {e}"),
                 }
             }
         }
     });
+}
+
+/// The description of a tab whose program goes on with this session.
+fn resumes(note: &str, session: &str) -> bool {
+    let args = serde_json::from_str::<Value>(note).ok().and_then(|n| n["spec"]["args"].as_array().cloned()).unwrap_or_default();
+    args.windows(2).any(|a| a[0] == "--resume" && a[1] == session)
 }
 
 fn bring<'a>(ptys: &PtyManager, r: &mut Running, at: &Path, rest: impl Iterator<Item = &'a Running>) -> Result<Option<String>, String> {
@@ -411,22 +437,29 @@ fn bring<'a>(ptys: &PtyManager, r: &mut Running, at: &Path, rest: impl Iterator<
     if !sessions::local_live_pids(&r.session).is_empty() || !sessions::has_conversation(&r.session) {
         return Ok(None);
     }
-    let Some((spec, note)) = back(r) else { return Ok(None) };
+    // Exchanged just before the Tether before this one let go of it: it runs, and has not said so yet.
+    let runs = ptys.live_here();
+    if ptys.list_here().iter().any(|t| t.id == r.tab && runs.contains(&t.id) && resumes(&t.note, &r.session)) {
+        return Ok(None);
+    }
+    let Some((spec, text)) = back(r) else { return Ok(None) };
     if !Path::new(&spec.cwd).is_dir() {
         return Err("its folder is gone".into());
     }
     r.tries += 1;
     r.since = now();
-    r.note = note.clone();
+    r.note = text.clone();
     // Before it starts, so that one which takes the computer down is counted.
     let all: Vec<Running> = std::iter::once(r.clone()).chain(rest.cloned()).collect();
-    write(at, &all)?;
+    if !note(&CLOSING, at, &all)? {
+        return Ok(None);
+    }
     if r.tab.is_empty() {
         // Written down by a Tether that did not note it.
-        r.tab = ptys.open_unseen(spec, note)?;
+        r.tab = ptys.open_unseen(spec, text)?;
         return Ok(Some(r.tab.clone()));
     }
-    let id = ptys.open_expected(&r.tab, spec, note)?;
+    let id = ptys.open_expected(&r.tab, spec, text)?;
     if let Some(id) = &id {
         r.tab.clone_from(id);
     }
@@ -529,6 +562,25 @@ mod tests {
         assert!(!l.over("a", Some((140_000, 900_000)), 150_000) && !l.over("a", None, 160_000));
         assert!(!l.over("a", Some((140_000, 900_000)), 950_000), "it was answered since");
         assert!(freed().contains("The limit is over.") && !freed().contains('{'));
+    }
+
+    #[test]
+    fn nothing_is_written_down_once_the_person_has_stopped_everything() {
+        let d = crate::machines::tests::temp_dir("again-stopped");
+        let (at, closing) = (d.join(WINDOW), Mutex::new(false));
+        let r = Running { session: "me".into(), tab: String::new(), note: "{}".into(), works: true, tries: 0, since: 5 };
+        assert_eq!(note(&closing, &at, std::slice::from_ref(&r)), Ok(true));
+        close(&closing, Some(&at));
+        assert_eq!(note(&closing, &at, &[r]), Ok(false));
+        assert!(!at.exists(), "they would come back");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn one_that_was_exchanged_is_known_by_its_tab() {
+        let note = |args: &str| format!(r#"{{"spec":{{"kind":"claude","args":{args}}}}}"#);
+        assert!(resumes(&note(r#"["--resume","me","--model","opus"]"#), "me"));
+        assert!(!resumes(&note(r#"["--resume","other"]"#), "me") && !resumes(&note(r#"["--session-id","me"]"#), "me") && !resumes("x", "me"));
     }
 
     #[test]

@@ -20,6 +20,8 @@ const LOOK: Duration = Duration::from_secs(1);
 const RESTS: Duration = Duration::from_secs(2);
 /// The transcript may be written a moment after the session has said that it rests.
 const TRIES: u8 = 4;
+/// So long after it has come to rest, its question is known if there is one.
+pub const LOOKED: Duration = Duration::from_secs(5);
 /// How often to see whether an open question is still the last thing said there.
 const STILL: Duration = Duration::from_secs(30);
 /// What an older answer asked is not brought up when Tether starts.

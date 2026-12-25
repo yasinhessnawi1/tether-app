@@ -1180,12 +1180,17 @@ pub(crate) fn cached_remote_bridges(host: &str) -> Vec<(String, String, String, 
 
 // ---------------------------------------------------------------- assembly
 
-fn assemble(
+fn assemble(machine: &str, dirs: &[ProfileDir], items: Vec<Item>, live: Vec<LiveEntry>) -> Vec<SessionInfo> {
+    assemble_with(machine, dirs, items, live).0
+}
+
+/// The list, and the limits of all: also those that a persona has met, which is in no list.
+fn assemble_with(
     machine: &str,
     dirs: &[ProfileDir],
     items: Vec<Item>,
     live: Vec<LiveEntry>,
-) -> Vec<SessionInfo> {
+) -> (Vec<SessionInfo>, Vec<SessionLimit>) {
     // A live entry belongs to the row its own profile reaches. Two accounts can
     // hold different files with one session id; only one of them is running.
     let mut item_live: Vec<Option<usize>> = items
@@ -1323,9 +1328,10 @@ fn assemble(
 
     // A persona talks in its own tab and is in no list, whichever machine it runs on.
     let persona = crate::persona::Home::now();
+    let limits = out.iter().filter_map(|r| r.limit.clone()).collect();
     out.retain(|r| !persona.has(&r.cwd));
     out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-    out
+    (out, limits)
 }
 
 /// One stat per distinct folder of this Mac; an ssh machine answers for its own
@@ -1346,11 +1352,20 @@ fn mark_missing_folders(rows: &mut [SessionInfo]) {
 }
 
 fn local_sessions(machine: &str, dirs: &[ProfileDir]) -> Vec<SessionInfo> {
+    local_with_limits(machine, dirs).0
+}
+
+fn local_with_limits(machine: &str, dirs: &[ProfileDir]) -> (Vec<SessionInfo>, Vec<SessionLimit>) {
     let items = local_items(dirs);
     let live = local_live(dirs);
-    let mut rows = assemble(machine, dirs, items, live);
+    let (mut rows, limits) = assemble_with(machine, dirs, items, live);
     mark_missing_folders(&mut rows);
-    rows
+    (rows, limits)
+}
+
+/// The sessions of this machine, and every limit that is known here.
+pub(crate) fn here_with_limits() -> Result<(Vec<SessionInfo>, Vec<SessionLimit>), String> {
+    Ok(local_with_limits("local", &profiles::profile_dirs("local")?))
 }
 
 // ---------------------------------------------------------------- remote scan
@@ -2216,11 +2231,15 @@ mod tests {
     fn its_talk_is_not_in_the_session_list() {
         let root = temp_dir("persona-list");
         let at = |cwd: &str, id: &str| root.join("a/projects").join(encode_cwd(cwd)).join(format!("{id}.jsonl"));
-        write(&at(PERSONA_HOME, ID1), &user_line("what is going on?", PERSONA_HOME));
+        let hit = limit_line("five_hour", "You've hit your 5-hour limit · resets 2pm");
+        write(&at(PERSONA_HOME, ID1), &(user_line("what is going on?", PERSONA_HOME) + &hit));
         write(&at("/w/shop", ID2), &user_line("fix the gate", "/w/shop"));
         let dirs = [dir("a", &root)];
         assert_eq!(local_items(&dirs).len(), 2);
-        assert_eq!(local_sessions("local", &dirs).iter().map(|r| r.session_id.as_str()).collect::<Vec<_>>(), [ID2]);
+        let (rows, limits) = local_with_limits("local", &dirs);
+        assert_eq!(rows.iter().map(|r| r.session_id.as_str()).collect::<Vec<_>>(), [ID2]);
+        // Its account is as used up for the others, which must not be moved there.
+        assert_eq!(limits.iter().map(|l| l.config_dir.as_deref()).collect::<Vec<_>>(), [Some(dirs[0].dir.as_str())]);
         // Just started, with nothing said yet.
         let pid = std::process::id();
         write(&root.join(format!("a/sessions/{pid}.json")), &format!("{{\"pid\":{pid},\"sessionId\":\"{ID3}\",\"cwd\":\"{PERSONA_HOME}\"}}"));
