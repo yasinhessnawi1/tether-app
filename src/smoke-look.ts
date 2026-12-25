@@ -347,7 +347,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   const reachable = (): string => {
     const cut: string[] = [];
     const need = [".lay-top-actions .icon-btn", ".idea-open", ".ses-toolbar button", ".ses-foot", ".lay-tab", ".lay-claude .term-tab-active", ".lay-claude .term-plus"];
-    if (hd.editor!.count()) need.push(".ed-tab.is-active");
+    // In a small window the buttons of a file take the place of its tab today.
+    if (hd.editor!.count() && innerWidth >= LARGE[0]) need.push(".ed-tab.is-active");
     for (const sel of need) {
       if (!shown(sel).length) throw new Error("gone: " + sel);
       for (const el of shown(sel)) {
