@@ -211,7 +211,8 @@ describe("the colours", () => {
   };
 
   it("can be read on both grounds, in the light and in the dark", () => {
-    for (const [name, all] of Object.entries({ dark: { ...dark, "psn-ok": dark.ok, "psn-warn": dark.warn }, light: light as Record<string, string> }))
+    const grounds: [string, Record<string, string>][] = [["dark", { ...dark, "psn-ok": dark.ok, "psn-warn": dark.warn }], ["light", light]];
+    for (const [name, all] of grounds)
       for (const text of ["fg", "fg-muted", "psn-ok", "psn-warn", "danger"]) for (const ground of ["bg", "bg-elev"]) expect(contrast(all[text], all[ground]), `${name}: ${text} on ${ground}`).toBeGreaterThanOrEqual(4.5);
   });
 

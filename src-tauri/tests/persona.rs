@@ -66,6 +66,8 @@ fn fx() -> &'static Fx {
             );
             write(&project.join("memory/note.md"), "A note.");
         }
+        // A second account, for the test that makes its folder.
+        write(&root.join(".accountdeck/state.json"), &json!({ "accounts": [{ "service": "claude", "id": "work", "name": "Work", "dir": root.join(".claude-work") }] }).to_string());
         Fx { root, home, shop }
     })
 }
