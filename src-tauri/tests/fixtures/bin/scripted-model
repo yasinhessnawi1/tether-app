@@ -26,7 +26,7 @@ def answer(body):
     if "use the list" in text and "mcp__persona__list" in names:
         return dict(type="tool_use", id="toolu_scripted0001", name="mcp__persona__list", input={"do": "add", "items": [{"text": "Look at the cart"}]})
     if "who speaks" in text:
-        said = [l.strip() for l in text.split("\n") if l.strip().startswith(("speaker:", "[pasted ", "[end of pasted "))]
+        said = [l.strip() for l in text.split("\n") if l.strip().startswith(("speaker:", "[pasted ", "[end of pasted ")) or "pasted_content" in l]
         return dict(type="text", text="\n".join(["marked: %s" % ("<pasted_content" in text)] + said))
     if any(b["type"] == "tool_result" for b in new):
         return dict(type="text", text="It is on the list.")
