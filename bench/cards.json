@@ -1,7 +1,7 @@
 {
   "yes": { "behavior": "allow" },
-  "always:0": { "behavior": "allow", "updatedPermissions": ["OFFER 0"] },
-  "always:1": { "behavior": "allow", "updatedPermissions": ["OFFER 1"] },
+  "always, a rule": { "behavior": "allow", "updatedPermissions": ["RULE"] },
+  "always, a folder": { "behavior": "allow", "updatedPermissions": ["FOLDER", { "type": "setMode", "mode": "acceptEdits", "destination": "session" }] },
   "edits": { "behavior": "allow", "updatedPermissions": [{ "type": "setMode", "mode": "acceptEdits", "destination": "session" }] },
   "auto": { "behavior": "allow", "updatedPermissions": [{ "type": "setMode", "mode": "auto", "destination": "session" }] },
   "no": { "behavior": "deny", "message": "The user said no." },

@@ -1156,18 +1156,19 @@ pub(crate) fn running_here() -> Vec<(u32, String)> {
 }
 
 /// Whether this session waits for its person's answer, as Claude writes it down for each process.
-/// None: it says nothing of it. An open menu is no question.
-pub(crate) fn asks_person(session_id: &str) -> Option<bool> {
+/// None: it says nothing of it. An open menu is no question. With the time since when it is so.
+pub(crate) fn asks_person(session_id: &str) -> Option<(bool, u64)> {
     let dirs = profiles::profile_dirs("local").unwrap_or_default();
     let files = dirs.iter().filter_map(|d| fs::read_dir(Path::new(&d.dir).join("sessions")).ok()).flatten().flatten();
     let texts: Vec<String> = files.filter(|f| f.path().extension().is_some_and(|e| e == "json")).filter_map(|f| fs::read_to_string(f.path()).ok()).collect();
     asks_in(&texts, session_id, pid_alive)
 }
 
-fn asks_in(files: &[String], session_id: &str, alive: impl Fn(u32) -> bool) -> Option<bool> {
+fn asks_in(files: &[String], session_id: &str, alive: impl Fn(u32) -> bool) -> Option<(bool, u64)> {
     let its = files.iter().filter_map(|t| serde_json::from_str::<Value>(t).ok()).filter(|v| v["sessionId"] == session_id);
     let running = its.filter(|v| v["pid"].as_u64().is_some_and(|p| alive(p as u32)));
-    running.map(|v| v["status"] == "waiting" && matches!(v["waitingFor"].as_str(), None | Some("permission prompt" | "input needed"))).reduce(|a, b| a || b)
+    let said = |v: Value| (v["status"] == "waiting" && matches!(v["waitingFor"].as_str(), None | Some("permission prompt" | "input needed")), v["statusUpdatedAt"].as_u64().unwrap_or(0));
+    running.map(said).max()
 }
 
 /// Something was said in this session, so that it can be resumed.
@@ -1895,7 +1896,8 @@ mod tests {
     #[test]
     fn claude_writes_down_whether_it_asks() {
         let file = |pid: u32, status: &str, more: &str| format!(r#"{{"pid":{pid},"sessionId":"s","status":"{status}"{more}}}"#);
-        let asks = |files: &[String]| asks_in(files, "s", |pid| pid != 9);
+        let asks = |files: &[String]| asks_in(files, "s", |pid| pid != 9).map(|a| a.0);
+        assert_eq!(asks_in(&[file(1, "waiting", r#","statusUpdatedAt":7"#)], "s", |_| true), Some((true, 7)));
         for (it, want) in [("permission prompt", true), ("input needed", true), ("dialog open", false)] {
             assert_eq!(asks(&[file(1, "waiting", &format!(r#","waitingFor":"{it}""#))]), Some(want), "{it}");
         }

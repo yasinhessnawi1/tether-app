@@ -1920,7 +1920,12 @@ impl PtyManager {
         };
         let asks = match state {
             Some(State::Asks) => Some(true),
-            said => crate::sessions::asks_person(&ask.session).or(said.map(|_| false)),
+            None => {
+                // Nothing counts there how often it has stopped asking, but the file has a time.
+                let its = crate::sessions::asks_person(&ask.session);
+                return crate::ask::Look { asks: its.map(|a| a.0), left: its.map_or(0, |a| a.1) };
+            }
+            Some(_) => crate::sessions::asks_person(&ask.session).map(|a| a.0).or(Some(false)),
         };
         crate::ask::Look { asks, left }
     }

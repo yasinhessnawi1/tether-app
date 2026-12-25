@@ -319,7 +319,7 @@ pub enum Answer {
 pub struct Look {
     /// It asks the person something. None: nobody can tell.
     pub asks: Option<bool>,
-    /// How often its terminal has stopped asking.
+    /// Another one once it has stopped asking, also when it asks again already.
     pub left: u64,
 }
 
@@ -593,14 +593,18 @@ impl Asks {
 
     /// Looks after an answer that was sent until Claude has stopped asking, or says that it has not.
     fn follow(&self, id: u64, before: Look) {
-        let began = Instant::now();
         let mut quiet: Option<Instant> = None;
+        // Since when nothing but this one can be what its terminal asks.
+        let mut alone = Instant::now();
         loop {
             let stirred = *lock(&self.0.stirred);
             let all = self.list();
             let Some(ask) = all.iter().find(|a| a.id == id) else { return };
             // While another card of this session is open, that one may be what its terminal asks.
             let others = all.iter().any(|a| a.id != id && a.sent.is_none() && a.tool != WRITTEN && (&a.tab, &a.session) == (&ask.tab, &ask.session));
+            if others {
+                alone = Instant::now();
+            }
             let now = self.look(ask);
             if now.asks == Some(true) {
                 quiet = None;
@@ -615,7 +619,7 @@ impl Asks {
                 return self.changed();
             }
             let calm = ask.ignored || others;
-            if !calm && quiet.is_none() && began.elapsed() >= STILL {
+            if !calm && quiet.is_none() && alone.elapsed() >= STILL {
                 self.change(id, |a| {
                     a.ignored = true;
                     true
@@ -875,7 +879,10 @@ fn kept(offer: &Value) -> Option<&'static str> {
 
 /// The button for one of Claude Code's suggestions. It says what it allows, word for word; what this
 /// Tether does not know is left to the terminal.
-fn offered(offer: &Value) -> Option<(String, String)> {
+///
+/// `edits`: Claude suggests to accept edits too. Then both go together, as in its own terminal: the
+/// folder alone lets no command through, and Claude asks the same again.
+fn offered(offer: &Value, cwd: &str, edits: bool) -> Option<(String, String)> {
     let kept = kept(offer)?;
     let (label, what) = match offer["type"].as_str()? {
         "addRules" if offer["behavior"] == "allow" => {
@@ -888,11 +895,23 @@ fn offered(offer: &Value) -> Option<(String, String)> {
             };
             ("Yes, and always allow this", offer["rules"].as_array()?.iter().map(rule).collect::<Option<Vec<_>>>()?)
         }
-        "addDirectories" => ("Yes, and let it use this folder", offer["directories"].as_array()?.iter().map(|d| d.as_str().map(String::from)).collect::<Option<Vec<_>>>()?),
+        "addDirectories" => {
+            let folders = offer["directories"].as_array()?.iter().map(|d| d.as_str().map(String::from)).collect::<Option<Vec<_>>>()?;
+            let real = |d: &str| std::fs::canonicalize(d).unwrap_or(d.into());
+            // The session's own folder: that is only to accept edits.
+            if folders.iter().all(|f| real(f) == real(cwd)) {
+                return None;
+            }
+            (if edits { "Yes, accept edits and use this folder" } else { "Yes, and let it use this folder" }, folders)
+        }
         _ => return None,
     };
     let what = crate::telegram::visible(&what.join("\n"));
     (!what.is_empty() && what.len() <= MOST_RULE).then(|| (label.into(), format!("{what}\n{kept}")))
+}
+
+fn with_edits(offers: &[Value]) -> bool {
+    offers.iter().any(|o| o["type"] == "setMode" && o["mode"] == "acceptEdits")
 }
 
 /// The answers that a card offers. `auto`: this session has auto mode.
@@ -916,7 +935,7 @@ fn ways(ask: &Ask, mode: &str, offers: &[Value], auto: bool) -> Vec<Way> {
         tool => {
             all.push(Way { main: true, ..way("yes", "Allow once", "") });
             for (i, offer) in offers.iter().enumerate().take(MOST_OFFERS) {
-                if let Some((label, what)) = offered(offer) {
+                if let Some((label, what)) = offered(offer, &ask.cwd, with_edits(offers)) {
                     all.push(way(&format!("always:{i}"), &label, &what));
                 }
             }
@@ -994,7 +1013,11 @@ fn reply(ask: &Ask, answer: &Answer, offers: &[Value]) -> Result<Option<Value>, 
         STOP => json!({ "behavior": "deny", "message": "The user said no, and wants you to stop.", "interrupt": true }),
         always => {
             let offer = always.strip_prefix("always:").and_then(|i| i.parse::<usize>().ok()).and_then(|i| offers.get(i)).ok_or(NOT_OFFERED)?;
-            json!({ "behavior": "allow", "updatedPermissions": [offer] })
+            let mut all = vec![offer.clone()];
+            if offer["type"] == "addDirectories" && with_edits(offers) {
+                all.extend(set_mode("acceptEdits").as_array().into_iter().flatten().cloned());
+            }
+            json!({ "behavior": "allow", "updatedPermissions": all })
         }
     }))
 }
@@ -1350,11 +1373,15 @@ mod tests {
         assert_eq!(ids(&a_card(PLAN, plan.clone(), "plan", true)), ["plan-auto", "plan-edits", "plan-ask", KEEP_PLANNING, TERMINAL]);
         assert_eq!(ids(&a_card(PLAN, json!({}), "plan", true)), [KEEP_PLANNING, TERMINAL], "nobody starts what cannot be read");
         assert_eq!(ids(&a_card(QUESTION, json!({ "questions": [] }), "default", true)), [TERMINAL]);
+        let folder = |d: &str, edits| offered(&json!({ "type": "addDirectories", "directories": [d], "destination": "session" }), "/w", edits).map(|o| o.0);
+        assert_eq!(folder("/w", true), None, "it works there already");
+        assert_eq!(folder("/w/other", true).as_deref(), Some("Yes, accept edits and use this folder"));
+        assert_eq!(folder("/w/other", false).as_deref(), Some("Yes, and let it use this folder"));
         let mut long = suggested();
         long[0]["rules"][0]["ruleContent"] = json!("x".repeat(MOST_RULE));
-        assert!(offered(&long[0]).is_none(), "nobody reads that on a card");
+        assert!(offered(&long[0], "/w", false).is_none(), "nobody reads that on a card");
         long[0]["rules"][0]["ruleContent"] = json!("a\u{202e}b");
-        assert!(offered(&long[0]).unwrap().1.starts_with("Bash(a<U+202E>b)"));
+        assert!(offered(&long[0], "/w", false).unwrap().1.starts_with("Bash(a<U+202E>b)"));
     }
 
     /// The bench gives the real Claude Code what stands in this file.
@@ -1376,9 +1403,14 @@ mod tests {
                         assert_eq!(w.id, TERMINAL);
                         continue;
                     };
-                    let name = if because { format!("{}, because", w.id) } else { w.id.clone() };
+                    let name = match w.id.as_str() {
+                        "always:0" => "always, a rule".into(),
+                        "always:1" => "always, a folder".into(),
+                        id if because => format!("{id}, because"),
+                        id => id.to_string(),
+                    };
                     let text = tried.get(&name).unwrap_or_else(|| panic!("the bench has not tried {name}")).to_string();
-                    let text = text.replace("\"INPUT\"", &ask.input.to_string()).replace("\"OFFER 0\"", &offers[0].to_string()).replace("\"OFFER 1\"", &offers[1].to_string()).replace("WORDS", "the heron\\nsleeps");
+                    let text = text.replace("\"INPUT\"", &ask.input.to_string()).replace("\"RULE\"", &offers[0].to_string()).replace("\"FOLDER\"", &offers[1].to_string()).replace("WORDS", "the heron\\nsleeps");
                     assert_eq!(said, serde_json::from_str::<Value>(&text).unwrap(), "{name}");
                     seen.insert(name);
                 }

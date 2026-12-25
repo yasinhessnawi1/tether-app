@@ -165,7 +165,7 @@ export class Session {
           if (now.pid && now.pid !== this.pty.pid && !WINDOWS && f !== `${this.pty.pid}.json`) continue;
           this.file = now;
           const word = `${now.sessionId} ${now.status} ${now.waitingFor ?? ""}`;
-          if (word !== last) this.note("file", { status: now.status, waitingFor: now.waitingFor, session: now.sessionId });
+          if (word !== last) this.note("file", { status: now.status, waitingFor: now.waitingFor, session: now.sessionId, since: now.statusUpdatedAt });
           last = word;
         }
       } catch { /* not there yet */ }
