@@ -36,3 +36,29 @@ export function moveButton(list: readonly PageButton[], id: string, by: -1 | 1):
   [out[at], out[to]] = [out[to], out[at]];
   return out;
 }
+
+const HERE = "local|";
+
+/** The folders on this computer that have something stored: page buttons (`machine|folder`) or a dev server (`folder`). */
+export function localRoots(pages: AllButtons, dev: Record<string, unknown>): string[] {
+  const own = Object.keys(pages).filter((k) => k.startsWith(HERE)).map((k) => k.slice(HERE.length));
+  return [...new Set([...own, ...Object.keys(dev)])].sort();
+}
+
+/** The disk a folder lies on, when that disk can be away; null on the computer's own. */
+export function mountOf(root: string): string | null {
+  const path = root.replace(/\\/g, "/");
+  const m = /^(\/(?:Volumes|mnt|media)\/[^/]+|\/run\/media\/[^/]+\/[^/]+|\/\/[^/]+\/[^/]+)(?:\/|$)/.exec(path);
+  if (m) return m[1];
+  return /^[A-Za-z]:(\/|$)/.test(path) ? path.slice(0, 2) + "/" : null;
+}
+
+/** A copy without these keys. */
+export function withoutKeys<T>(all: Record<string, T>, keys: readonly string[]): Record<string, T> {
+  return Object.fromEntries(Object.entries(all).filter(([k]) => !keys.includes(k)));
+}
+
+/** The stored buttons and dev servers without those of these folders on this computer. */
+export function withoutRoots<D>(pages: AllButtons, dev: Record<string, D>, roots: readonly string[]): { pages: AllButtons; dev: Record<string, D> } {
+  return { pages: withoutKeys(pages, roots.map((r) => HERE + r)), dev: withoutKeys(dev, roots) };
+}

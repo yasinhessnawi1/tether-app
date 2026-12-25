@@ -4,10 +4,11 @@ import type { AppCtx, Workspace } from "../ctx";
 import { basename, h } from "../dom";
 import { APPS, entryName, entrySite, githubPage, parseApps } from "../apps/pure";
 import { LS_APPS } from "../apps";
-import { mountDev, siteOf } from "./dev";
+import { LS_DEV, mountDev, siteOf } from "./dev";
+import { parseServers } from "./dev-pure";
 import { openForm } from "./form";
 import { webAddress } from "../remote/pure";
-import { NAME_MAX, moveButton, parseButtons, putButton, type PageButton } from "./buttons";
+import { NAME_MAX, localRoots, mountOf, moveButton, parseButtons, putButton, withoutRoots, type PageButton } from "./buttons";
 import { DASHBOARD_FILE, DOCS, DOCS_TOOL, ONLINE_FILE, PAGE_FILE, artifactUrl, behind, changedSince, mainCheckout, statusFile, updateTask, upwards, type Behind } from "./pure";
 import { HERE } from "../platform";
 
@@ -77,6 +78,21 @@ async function freshness(f: Found): Promise<Behind | null> {
   });
 }
 
+/** The folders with buttons on this computer that are gone. One that cannot be looked at, or whose disk is away, is not. */
+async function goneRoots(): Promise<string[]> {
+  const missing = (path: string) => api.fsStat("local", path).then((s) => !s.exists, () => false);
+  const gone = async (root: string) => {
+    if (!(await missing(root))) return false;
+    const disk = mountOf(root);
+    return disk === null || (await api.fsStat("local", disk).then((s) => s.exists, () => false));
+  };
+  const roots = localRoots(parseButtons(localStorage.getItem(LS_BUTTONS)), parseServers(localStorage.getItem(LS_DEV)));
+  const is = await Promise.all(roots.map(gone));
+  return roots.filter((_, i) => is[i]);
+}
+
+const folders = (n: number) => n + (n === 1 ? " folder that is gone" : " folders that are gone");
+
 /** A page on GitHub, signed in as one of the GitHub accounts at the sidebar's foot. */
 export function openOnGithub(ctx: AppCtx, showMenu: Menu, url: string, e: MouseEvent): void {
   const all = parseApps(localStorage.getItem(LS_APPS)).filter((a) => a.app === "github");
@@ -92,6 +108,7 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
   const dev = mountDev(ctx, showMenu);
   let turn = 0;
   let shownFor = "";
+  let lookedFor = "";
 
   const button = (label: string, title: string, run: (e: MouseEvent) => void) => {
     const b = h("button", { class: "ses-btn ses-small", type: "button", title }, label);
@@ -162,7 +179,27 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
     return b;
   };
 
+  let old: string[] = [];
+  /** Asked again at the click: a folder that came back keeps its buttons. */
+  const removeOld = async () => {
+    const gone = (await goneRoots()).filter((r) => old.includes(r));
+    old = [];
+    try {
+      const left = withoutRoots(all(), parseServers(localStorage.getItem(LS_DEV)), gone);
+      localStorage.setItem(LS_BUTTONS, JSON.stringify(left.pages));
+      localStorage.setItem(LS_DEV, JSON.stringify(left.dev));
+      ctx.toast(gone.length ? "Removed the buttons of " + folders(gone.length) + "." : "The folders are there again. Nothing was removed.");
+    } catch (e) {
+      ctx.toast("The buttons could not be removed: " + String(e), "error");
+    }
+    redraw();
+  };
+
   let now: Found | null = null;
+  /** What stands there, if anything does: between two projects it is hidden. */
+  const redraw = () => {
+    if (now && el.style.display !== "none") draw(now);
+  };
   const draw = (f: Found) => {
     now = f;
     const key = f.machine + "|" + f.dir;
@@ -189,6 +226,7 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
       ...(f.machine === "local" ? [dev.button(f.root)] : []),
       ...(all()[f.machine + "|" + f.root] ?? []).map((b) => pageButton(f, b)),
       button("+", "Add a button for a web page of this project", () => edit(f, null)),
+      ...(old.length && f.machine === "local" ? [button("Remove " + old.length + " old", "The buttons of " + folders(old.length) + ":\n" + old.join("\n"), () => void removeOld())] : []),
     );
     el.style.display = "";
   };
@@ -208,8 +246,15 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
         return { ...f, github, behind: await freshness(f).catch(() => null) };
       };
       all().then(
-        (f) => {
-          if (mine === turn) draw(f);
+        async (f) => {
+          if (mine !== turn) return;
+          draw(f);
+          // once for each project that comes in front, not at every change of a file
+          if (key === lookedFor || f.machine !== "local") return;
+          lookedFor = key;
+          const had = old.join();
+          old = await goneRoots();
+          if (old.join() !== had) redraw();
         },
         () => undefined, // without it the file list is what it was
       );
