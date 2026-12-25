@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 use crate::ask::{self, Ask};
 use crate::pty::PtyManager;
-use crate::shelf::{Answer, Asked, Shelf, Shown, Step};
+use crate::shelf::{Answer, Asked, Seen, Shelf, Shown, Step};
 
 pub const HERE: &str = "local";
 const LOOK: Duration = Duration::from_secs(20);
@@ -133,26 +133,51 @@ impl Desk {
         self.look_at(machine, &m.label)
     }
 
-    fn look_at(&self, machine: &str, label: &str) -> bool {
-        // Everything the first time, and then only what is new: a shelf grows for as long as it is used.
-        let known: Option<Vec<(u64, u64)>> = lock(&self.0.far).get(machine).map(|(_, all)| all.iter().filter(|q| q.waits()).map(|q| (q.uid, q.at)).collect());
-        match (self.0.call)(machine, "shelf_step", json!(Step::Show { known: known.clone() }), LOOK).map(serde_json::from_value::<Shown>) {
-            Ok(Ok(shown)) => {
-                let mut now: Vec<Asked> = shown.all.into_iter().map(|s| s.asked).collect();
-                if let Some(asked_for) = known {
-                    let had = lock(&self.0.far).get(machine).map(|(_, all)| all.clone()).unwrap_or_default();
-                    // One that waited and is not named any more is gone. The others have ended, and stay as they were.
-                    let there: BTreeSet<(u64, u64)> = now.iter().map(|q| (q.uid, q.at)).collect();
-                    now.extend(had.into_iter().filter(|q| !there.contains(&(q.uid, q.at)) && !asked_for.contains(&(q.uid, q.at))));
-                }
-                now.sort_by_key(|q| std::cmp::Reverse((q.waits(), q.at, q.uid)));
-                now.truncate(KEPT);
-                self.heard(machine, label, now);
-                true
-            }
-            // One that is away keeps what it last said.
-            _ => false,
+    /// Everything on a paired machine, for the window. None: it is no paired one.
+    pub fn show(&self, machine: &str) -> Option<Result<Shown, String>> {
+        if crate::peer::id_of(machine).is_none() {
+            return None;
         }
+        let there = crate::peer::machines().into_iter().find(|m| m.id == machine);
+        Some(there.ok_or_else(|| "not a paired machine".into()).and_then(|m| self.show_at(machine, &m.label)))
+    }
+
+    fn show_at(&self, machine: &str, label: &str) -> Result<Shown, String> {
+        let said = self.fetch(machine, label, false)?;
+        let mut new: BTreeMap<(u64, u64), Seen> = said.all.into_iter().map(|s| ((s.asked.uid, s.asked.at), s)).collect();
+        let all = lock(&self.0.far).get(machine).map(|(_, all)| all.clone()).unwrap_or_default();
+        // Where its session is matters only until it is over.
+        let all = all.into_iter().map(|asked| new.remove(&(asked.uid, asked.at)).unwrap_or(Seen { asked, tab: None, held: None })).collect();
+        Ok(Shown { all, problem: said.problem })
+    }
+
+    fn look_at(&self, machine: &str, label: &str) -> bool {
+        // One that is away keeps what it last said.
+        self.fetch(machine, label, false).is_ok()
+    }
+
+    /// Everything the first time, and then only what is new: a shelf grows for as long as it is used.
+    fn fetch(&self, machine: &str, label: &str, whole: bool) -> Result<Shown, String> {
+        let had = lock(&self.0.far).get(machine).filter(|_| !whole).map(|(_, all)| all.clone());
+        let known: Option<Vec<(u64, u64)>> = had.as_ref().map(|all| all.iter().filter(|q| !q.over()).map(|q| (q.uid, q.at)).collect());
+        let after = had.and_then(|all| all.iter().map(|q| q.uid).max());
+        let said = (self.0.call)(machine, "shelf_step", json!(Step::Show { known: known.clone(), after }), LOOK)?;
+        let said: Shown = serde_json::from_value(said).map_err(|e| format!("unexpected answer from the other machine: {e}"))?;
+        let mut now: Vec<Asked> = said.all.iter().map(|s| s.asked.clone()).collect();
+        if let Some(asked_for) = known {
+            let had = lock(&self.0.far).get(machine).map(|(_, all)| all.clone()).unwrap_or_default();
+            let there: BTreeMap<u64, u64> = now.iter().map(|q| (q.uid, q.at)).collect();
+            if had.iter().any(|q| there.get(&q.uid).is_some_and(|at| *at != q.at)) {
+                // A new shelf, whose numbers begin anew.
+                return self.fetch(machine, label, true);
+            }
+            // One that was not over and is not named any more is gone. The others stay as they were.
+            now.extend(had.into_iter().filter(|q| !there.contains_key(&q.uid) && !asked_for.contains(&(q.uid, q.at))));
+        }
+        now.sort_by_key(|q| std::cmp::Reverse((q.waits(), q.at, q.uid)));
+        now.truncate(KEPT);
+        self.heard(machine, label, now);
+        Ok(said)
     }
 
     fn heard(&self, machine: &str, label: &str, all: Vec<Asked>) {
@@ -339,8 +364,7 @@ mod tests {
     fn only_the_first_look_fetches_the_whole_shelf() {
         let far = PtyManager::default();
         for n in 1..=20 {
-            far.shelf().put_for_test(&format!("Old {n}"), n);
-            far.shelf().answer(n, Answer::choice("a")).unwrap();
+            far.shelf().stopped(Default::default(), vec![(format!("Old {n}"), Vec::new())], Some(vec!["a".into()]), n);
         }
         far.shelf().put_for_test("New?", 30);
         let sent = Arc::new(Mutex::new(Vec::new()));
@@ -364,6 +388,27 @@ mod tests {
         desk.look_at(BOX, "box");
         assert_eq!(open(), [21, 22]);
         assert_eq!(*lock(&sent), [21, 1, 2, 2]);
+        // The window has all of it, and no more comes over the line. One that came and ended between two looks is there too.
+        far.shelf().stopped(Default::default(), vec![("Between".into(), Vec::new())], None, 50);
+        let shown = desk.show_at(BOX, "box").unwrap().all;
+        assert_eq!((shown.len(), shown.iter().filter(|s| s.asked.ask == "Between").count()), (23, 1));
+        assert_eq!(desk.show_at(BOX, "box").unwrap().all.len(), 23);
+        assert_eq!(lock(&sent)[4..], [3, 2]);
+    }
+
+    #[test]
+    fn a_new_shelf_there_takes_the_place_of_the_old_one() {
+        let far = Arc::new(Mutex::new(PtyManager::default()));
+        let f = Arc::clone(&far);
+        let desk = Desk::with(PtyManager::default(), move |_, _, params, _| crate::shelf::step(&lock(&f), serde_json::from_value(params).unwrap()));
+        for n in 1..=3 {
+            lock(&far).shelf().stopped(Default::default(), vec![("Old".into(), Vec::new())], None, n);
+        }
+        assert_eq!(desk.show_at(BOX, "box").unwrap().all.len(), 3);
+        *lock(&far) = PtyManager::default();
+        lock(&far).shelf().put_for_test("New?", 90);
+        let all: Vec<_> = desk.show_at(BOX, "box").unwrap().all.into_iter().map(|s| s.asked.ask).collect();
+        assert_eq!(all, ["New?"]);
     }
 
     /// This machine, and a paired one that stops for questions.

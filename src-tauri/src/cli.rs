@@ -14,7 +14,7 @@ use crate::peer::code::Code;
 use crate::peer::net::{Door, Me, Net, Reach, Service, CUT_OFF, SERVERS_WAIT};
 use crate::peer::store::{identity, Peer, Store};
 use crate::pty::PtyManager;
-use crate::{autostart, fsops, keeper, machines, peer, profiles, update};
+use crate::{autostart, fsops, keeper, peer, profiles, update};
 
 const CODE_VALID: Duration = Duration::from_secs(10 * 60);
 /// Longer than a program gets to end by itself.
@@ -178,7 +178,7 @@ fn serve() -> Result<(), String> {
     let back = keeper::claim(&ptys);
     // After a crash of the window its sessions wait for the next one, where the person sees them.
     if follows && back > 0 {
-        crate::again::inherit(crate::again::WINDOW);
+        crate::again::inherit(&ptys, crate::again::WINDOW);
     }
     // Before anybody can start a session here.
     if let Err(e) = crate::lent::open(&ptys, &dir, crate::lent::PLACE, &exe.to_string_lossy()) {
@@ -561,7 +561,7 @@ fn uninstall(yes: bool, keep_logins: bool) -> Result<(), String> {
     let dir = config_dir();
     let peers = Store::open(&dir)?.all();
     println!("This ends every terminal Tether runs here and its {} pairings, and deletes Tether and its files.", peers.len());
-    let added = if keep_logins { 0 } else { machines::load_config_or_default().signed_in.len() };
+    let added = if keep_logins { 0 } else { profiles::added_here()? };
     if added > 0 {
         println!("Claude accounts signed in here through Tether are signed out: {added}.");
     }
@@ -588,6 +588,8 @@ fn uninstall(yes: bool, keep_logins: bool) -> Result<(), String> {
         std::thread::sleep(ENDING);
         println!("Ended {ended} terminals.");
     }
+    // One may have gone through since.
+    let added = if keep_logins { 0 } else { profiles::added_here()? };
     if added > 0 {
         let left = profiles::sign_out_added("local")?;
         if left.is_empty() {

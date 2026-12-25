@@ -18,7 +18,7 @@ pub struct ExtraProfile {
     pub name: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SigningIn {
     pub by: Option<String>,
     /// In seconds since 1970.

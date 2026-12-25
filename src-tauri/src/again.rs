@@ -156,19 +156,47 @@ fn read(at: &Path) -> Vec<Running> {
     std::fs::read(at).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
-/// Lists of a Tether that this one took the place of, still to be taken in.
-static INHERITED: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+/// Lists of a Tether that this one took the place of, still to be taken in, and what stood there.
+static INHERITED: Mutex<Vec<(PathBuf, Vec<Running>)>> = Mutex::new(Vec::new());
 
 /// This Tether has the terminals of the one that wrote the list `name`, and looks after its
 /// sessions from now on. Left there, one that the person closes here would come back with it.
-pub fn inherit(name: &'static str) {
-    INHERITED.lock().unwrap_or_else(|e| e.into_inner()).push(name);
+/// Called before anybody can ask for one of them.
+pub fn inherit(ptys: &PtyManager, name: &str) {
+    let from = machines::config_dir().join(name);
+    let all = coming(ptys, &from);
+    INHERITED.lock().unwrap_or_else(|e| e.into_inner()).push((from, all));
 }
 
-/// Adds what the list in `from` has besides `lost`. Those that run are left out later, by `bring`.
-fn take_in(from: &Path, lost: &mut Vec<Running>) {
-    let more: Vec<Running> = read(from).into_iter().filter(|r| lost.iter().all(|l| l.session != r.session)).collect();
-    lost.extend(more);
+/// The list in `at`. Its terminals are expected from now on: only one that is comes back.
+fn coming(ptys: &PtyManager, at: &Path) -> Vec<Running> {
+    let all = read(at);
+    all.iter().filter(|r| !r.tab.is_empty()).for_each(|r| ptys.expect(&r.tab));
+    all
+}
+
+/// Adds what `more` has besides `lost`. Those that run are left out later, by `bring`.
+fn take_in(ptys: &PtyManager, more: Vec<Running>, lost: &mut Vec<Running>) {
+    for r in more {
+        match lost.iter().find(|l| l.session == r.session) {
+            None => lost.push(r),
+            // It comes back once, in the other terminal.
+            Some(l) if l.tab != r.tab => ptys.give_up(&r.tab),
+            Some(_) => {}
+        }
+    }
+}
+
+/// Takes out those that run by now: the person opened them, or they were kept over a quit. From
+/// here on they end like any other, and one that the person ends does not come back.
+fn leave_out(ptys: &PtyManager, known: &HashMap<String, Running>, lost: &mut Vec<Running>) {
+    lost.retain(|l| {
+        let runs = known.values().any(|k| k.session == l.session);
+        if runs {
+            ptys.give_up(&l.tab);
+        }
+        !runs
+    });
 }
 
 /// Whole or not at all: this file matters most when the power goes.
@@ -194,9 +222,11 @@ fn note(at: &Path, all: &[Running]) -> Result<(), String> {
 
 /// The person stops everything: what ran does not come back. Those that had not come back yet were not
 /// there to be stopped, and wait for the next Tether.
-pub fn forget() {
-    let left = waiting();
+pub fn forget(ptys: &PtyManager) {
+    let mut left = waiting();
     CLOSING.store(true, Ordering::SeqCst);
+    // One may run though its turn has not come: the person was quicker.
+    left.retain(|r| !ptys.has_session(&r.session) && sessions::local_live_pids(&r.session).is_empty());
     if let Some(at) = FILE.get() {
         leave(at, &left);
     }
@@ -366,9 +396,8 @@ impl Turn {
 /// Writes down what runs for as long as Tether does, and first brings back what the last one lost.
 pub fn keep(ptys: PtyManager, name: &str, tell: impl Fn(News) + Send + 'static) {
     let at = FILE.get_or_init(|| machines::config_dir().join(name)).clone();
-    let mut lost = read(&at);
     // Now, before a tab on another device asks for one.
-    lost.iter().filter(|r| !r.tab.is_empty()).for_each(|r| ptys.expect(&r.tab));
+    let mut lost = coming(&ptys, &at);
     waiting().clone_from(&lost);
     let _ = std::thread::Builder::new().name("again".into()).spawn(move || {
         // Work under way first.
@@ -384,9 +413,8 @@ pub fn keep(ptys: PtyManager, name: &str, tell: impl Fn(News) + Send + 'static) 
         let mut taken: Vec<PathBuf> = Vec::new();
         let mut turn = Turn::default();
         loop {
-            for name in std::mem::take(&mut *INHERITED.lock().unwrap_or_else(|e| e.into_inner())) {
-                let from = at.with_file_name(name);
-                take_in(&from, &mut lost);
+            for (from, more) in std::mem::take(&mut *INHERITED.lock().unwrap_or_else(|e| e.into_inner())) {
+                take_in(&ptys, more, &mut lost);
                 taken.push(from);
             }
             waiting().clone_from(&lost);
@@ -429,6 +457,7 @@ pub fn keep(ptys: PtyManager, name: &str, tell: impl Fn(News) + Send + 'static) 
                 return;
             }
             known = all;
+            leave_out(&ptys, &known, &mut lost);
             for (id, r) in &known {
                 if cut.due(id, ptys.doing(id), now()) && turn.free() {
                     // Not where a draft stands, and not after a limit or a sign-in.
@@ -565,13 +594,32 @@ mod tests {
     fn the_list_of_another_tether_is_taken_in_once() {
         let dir = std::env::temp_dir().join(format!("tether-inherit-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let one = |id: &str| Running { session: id.into(), tab: String::new(), note: String::new(), works: false, tries: 0, since: 0 };
-        write(&dir.join(SERVICE), &[one("a"), one("b")]).unwrap();
-        let mut lost = vec![one("b"), one("c")];
-        take_in(&dir.join(SERVICE), &mut lost);
-        take_in(&dir.join("none.json"), &mut lost);
-        assert_eq!(lost.iter().map(|r| r.session.as_str()).collect::<Vec<_>>(), ["b", "c", "a"]);
+        let one = |id: &str, tab: &str| Running { session: id.into(), tab: tab.into(), note: String::new(), works: false, tries: 0, since: 0 };
+        write(&dir.join(WINDOW), &[one("b", "pty-1-1"), one("c", "")]).unwrap();
+        write(&dir.join(SERVICE), &[one("a", "pty-2-1"), one("b", "pty-2-2"), one("d", "pty-2-3")]).unwrap();
+        let ptys = PtyManager::default();
+        let mut lost = coming(&ptys, &dir.join(WINDOW));
+        let more = coming(&ptys, &dir.join(SERVICE));
+        let tabs = ["pty-1-1", "pty-2-1", "pty-2-2", "pty-2-3"];
+        assert!(tabs.iter().all(|t| ptys.expected(t)), "or it would not come back");
+        // Closed from another device before its turn.
+        ptys.kill("pty-2-3").unwrap();
+        take_in(&ptys, more, &mut lost);
+        assert!(coming(&ptys, &dir.join("none.json")).is_empty());
+        assert_eq!(lost.iter().map(|r| r.session.as_str()).collect::<Vec<_>>(), ["b", "c", "a", "d"]);
+        assert_eq!(tabs.map(|t| ptys.expected(t)), [true, true, false, false]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn one_that_was_opened_by_hand_waits_no_more() {
+        let one = |id: &str, tab: &str| Running { session: id.into(), tab: tab.into(), note: String::new(), works: true, tries: 0, since: 0 };
+        let ptys = PtyManager::default();
+        let mut lost = vec![one("a", "pty-1-1"), one("b", "pty-1-2")];
+        lost.iter().for_each(|r| ptys.expect(&r.tab));
+        leave_out(&ptys, &HashMap::from([("pty-9-1".to_string(), one("b", "pty-9-1"))]), &mut lost);
+        assert_eq!(lost, [one("a", "pty-1-1")]);
+        assert!(ptys.expected("pty-1-1") && !ptys.expected("pty-1-2"));
     }
 
     #[test]

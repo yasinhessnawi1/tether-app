@@ -79,7 +79,7 @@ pub fn go_online(ptys: &PtyManager) -> Result<&'static Online, String> {
     // Before anybody can ask for them. Its own from before an update come along, all at once.
     crate::keeper::claim(ptys);
     if took_over {
-        crate::again::inherit(crate::again::SERVICE);
+        crate::again::inherit(ptys, crate::again::SERVICE);
         ptys.lent().load(&dir);
         // They were told that place when they started. What they ask then waits in this window.
         if let Err(e) = ptys.asks().listen(&dir.join(crate::lent::PLACE), crate::ask::new_key()) {

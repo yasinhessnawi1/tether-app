@@ -18,7 +18,7 @@ use crate::replay::History;
 use crate::tty::{self, Reader, Stop, Tty, Writer};
 use crate::types::{PtyEvent, PtyInfo, PtySpec};
 use crate::status::{Scanner, State, Waiting};
-use crate::{machines, os, peer, remote, ssh, util};
+use crate::{machines, os, peer, profiles, remote, ssh, util};
 
 /// One read from the PTY master. macOS hands out 1,024 bytes at a time.
 const READ_CHUNK: usize = 32 * 1024;
@@ -703,6 +703,11 @@ fn end(entry: Entry) {
         });
 }
 
+/// A terminal is open in which this account is signed in.
+fn signing_in(entries: &Entries, env: &str) -> bool {
+    lock(entries).values().any(|e| lock(&e.line).ended.is_none() && profiles::signs_in(&e.note).as_deref() == Some(env))
+}
+
 /// Holds the place of a session until its terminal stands in the table.
 struct Resuming(Arc<Inner>, String);
 
@@ -807,27 +812,45 @@ impl PtyManager {
         }
     }
 
-    /// A session that a terminal here resumes, and that Claude has not reported yet, is not resumed a
-    /// second time: a click here, one on a paired device and its own return can come together. Once
-    /// Claude has reported it, whoever asks finds it in the lists.
+    /// A session that a terminal here has is not resumed a second time: a click here, one on a paired
+    /// device and its own return can come together, and whoever clicks may look at an older list.
     fn reserve(&self, machine: &str, args: &[String]) -> Result<Option<Resuming>, String> {
         let Some(session) = remote::resumed_id(args).filter(|_| ssh::is_local(machine)) else { return Ok(None) };
-        let twice = || Err("This session is being opened already.".to_string());
         if !lock(&self.inner.resuming).insert(session.into()) {
-            return twice();
+            return Err("This session is being opened already.".into());
         }
         let place = Resuming(Arc::clone(&self.inner), session.into());
-        let mut there: HashSet<u32> = lock(&self.inner.entries)
-            .values()
-            .filter(|e| lock(&e.line).ended.is_none() && crate::again::resumes(&e.note, session))
-            .filter_map(|e| e.pid)
-            .collect();
-        if !there.is_empty() {
-            for (pid, _) in crate::sessions::running_here() {
-                there.retain(|p| !remote::descends_from(pid, &HashSet::from([*p])));
-            }
+        if self.has_session(session) {
+            return Err("This session runs in a terminal of Tether already. In a moment the list shows it, and opens it there.".into());
         }
-        if there.is_empty() { Ok(Some(place)) } else { twice() }
+        Ok(Some(place))
+    }
+
+    /// This session runs in a terminal here, or begins to.
+    pub(crate) fn has_session(&self, session: &str) -> bool {
+        self.has(session, crate::sessions::running_here)
+    }
+
+    /// `running`: what Claude says of its processes. That counts, since a terminal can go on with
+    /// another session. Until it has said something, what the terminal was opened for does.
+    fn has(&self, session: &str, running: impl FnOnce() -> Vec<(u32, String)>) -> bool {
+        let there: Vec<(u32, bool)> = lock(&self.inner.entries)
+            .values()
+            .filter(|e| lock(&e.line).ended.is_none())
+            .filter_map(|e| Some((e.pid?, crate::again::resumes(&e.note, session))))
+            .collect();
+        if there.is_empty() {
+            return false;
+        }
+        let all: HashSet<u32> = there.iter().map(|(p, _)| *p).collect();
+        let mut unsaid: HashSet<u32> = there.into_iter().filter(|(_, resumes)| *resumes).map(|(p, _)| p).collect();
+        for (pid, runs) in running() {
+            if runs == session && remote::descends_from(pid, &all) {
+                return true;
+            }
+            unsaid.retain(|p| !remote::descends_from(pid, &HashSet::from([*p])));
+        }
+        !unsaid.is_empty()
     }
 
     /// The pid is a program a tab of this app started, or runs under one.
@@ -1112,6 +1135,9 @@ impl PtyManager {
     ) -> Result<(), String> {
         let waiting = Arc::clone(&self.inner.waiting);
         let reader_id = id.to_string();
+        let signs_in = lock(&self.inner.entries).get(id).and_then(|e| profiles::signs_in(&e.note));
+        // Only such a one holds on to the table.
+        let signs_in = signs_in.map(|env| (env, Arc::clone(&self.inner.entries)));
         let handle = std::thread::Builder::new()
             .name(format!("tether-{id}-read"))
             .spawn(move || {
@@ -1158,6 +1184,11 @@ impl PtyManager {
                 l.ended = Some(ended.clone());
                 if !l.changing {
                     l.close(ended);
+                }
+                drop(l);
+                if let Some((env, entries)) = signs_in {
+                    // Not here: it takes seconds, and whoever hands the terminals over waits for this thread.
+                    std::thread::spawn(move || profiles::sign_in_over(&env, || signing_in(&entries, &env)));
                 }
             })
             .map_err(|e| format!("reader thread failed: {e}"))?;
@@ -2797,10 +2828,27 @@ mod tests {
         let note = |args: &[String]| serde_json::json!({ "v": 1, "pane": "claude", "key": "k", "title": "T", "spec": { "machine": "local", "kind": "claude", "cwd": "/", "args": args } }).to_string();
         mgr.set_note(&id, note(&resume(one)));
         assert!(mgr.reserve("local", &resume(one)).is_err());
+        // Now it has, and whoever clicks may not know yet. Also where it was opened as a new one.
+        let pid = mgr.pid(&id).unwrap();
+        let says = |s: &str| vec![(1, other.to_string()), (pid, s.to_string())];
+        assert!(mgr.has(one, || says(one)) && !mgr.has(one, || says(other)), "it can go on with another one");
+        mgr.set_note(&id, note(&args("--model opus")));
+        assert!(mgr.has(one, || says(one)) && !mgr.has(one, Vec::new));
         mgr.set_note(&id, note(&resume(other)));
         assert!(mgr.reserve("local", &resume(one)).unwrap().is_some());
         mgr.kill_all();
+        assert!(!mgr.has(one, || says(one)), "one that was closed holds nothing up");
         assert!(mgr.reserve("local", &resume(other)).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_sign_in_that_is_still_open_somewhere_is_not_given_up() {
+        let mgr = PtyManager::default();
+        let id = mgr.run_sh("exec sleep 1000");
+        mgr.set_note(&id, serde_json::json!({ "spec": { "machine": "local", "kind": "claude", "envConfigDir": "/w", "args": ["auth", "login"] } }).to_string());
+        assert!(signing_in(&mgr.inner.entries, "/w") && !signing_in(&mgr.inner.entries, ""));
+        mgr.kill(&id).unwrap();
+        assert!(!signing_in(&mgr.inner.entries, "/w"));
     }
 
     /// The terminal stays open for what the program left behind, and the tab must not.

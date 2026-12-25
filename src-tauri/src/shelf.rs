@@ -322,6 +322,11 @@ impl Asked {
         self.answer.is_none() && self.withdrawn.is_none()
     }
 
+    /// Nothing about it changes any more.
+    pub(crate) fn over(&self) -> bool {
+        self.withdrawn_now() || (self.answer.is_some() && self.heard)
+    }
+
     /// Of the session that runs as `who` now.
     fn of(&self, who: &By) -> bool {
         (self.by.pid == who.pid && self.by.born == who.born) || (self.by.session.is_some() && self.by.session == who.session)
@@ -495,21 +500,17 @@ impl Shelf {
 
     /// Everything on this machine, newest first.
     pub fn show(&self, ptys: &PtyManager) -> Shown {
+        self.show_those(ptys, |_| true)
+    }
+
+    fn show_those(&self, ptys: &PtyManager, wanted: impl Fn(&Asked) -> bool) -> Shown {
         let here = sessions_of(ptys);
-        let all = self.with(|d| (d.all.clone(), false));
-        let all = all.into_iter().rev().map(|asked| {
+        let all = self.all().into_iter().rev().filter(wanted).map(|asked| {
             let tab = here.iter().find(|(_, w)| asked.of(w)).map(|(t, _)| t.clone());
             let held = tab.as_ref().filter(|_| asked.answer.is_some() && !asked.heard).and_then(|t| ptys.held(t));
             Seen { asked, tab, held }
         });
         Shown { all: all.collect(), problem: lock(&self.0.problem).clone() }
-    }
-
-    /// What is new for one that knows these.
-    fn news(&self, known: &[(u64, u64)]) -> Shown {
-        let mut all = self.all();
-        all.retain(|q| q.waits() || known.contains(&(q.uid, q.at)));
-        Shown { all: all.into_iter().rev().map(|asked| Seen { asked, tab: None, held: None }).collect(), problem: lock(&self.0.problem).clone() }
     }
 
     /// Processes with news they were not told of, and whether more will be news in a moment.
@@ -733,11 +734,13 @@ pub fn take(ptys: &PtyManager, tab: Option<&str>, what: &Value) -> Option<(Strin
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "camelCase")]
 pub enum Step {
-    /// `known`: only what waits, and those of these (number and time) that are still there. Without
-    /// it everything, as from an older Tether.
+    /// `known`: only what waits, those of these (number and time) that are still there, and what came
+    /// after the number `after`. Without it everything, as from an older Tether.
     Show {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         known: Option<Vec<(u64, u64)>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<u64>,
     },
     Answer { uid: u64, answer: Answer },
     Undo { uid: u64 },
@@ -747,8 +750,11 @@ pub enum Step {
 pub fn step(ptys: &PtyManager, step: Step) -> Result<Value, String> {
     let shelf = ptys.shelf();
     match step {
-        Step::Show { known: None } => serde_json::to_value(shelf.show(ptys)).map_err(|e| e.to_string()),
-        Step::Show { known: Some(known) } => serde_json::to_value(shelf.news(&known)).map_err(|e| e.to_string()),
+        Step::Show { known: None, .. } => serde_json::to_value(shelf.show(ptys)).map_err(|e| e.to_string()),
+        Step::Show { known: Some(known), after } => {
+            let new = |q: &Asked| q.waits() || known.contains(&(q.uid, q.at)) || after.is_some_and(|n| q.uid > n);
+            serde_json::to_value(shelf.show_those(ptys, new)).map_err(|e| e.to_string())
+        }
         Step::Answer { uid, answer } => shelf.answer(uid, answer).map(|()| Value::Null),
         Step::Undo { uid } => shelf.undo(uid).map(|()| Value::Null),
         Step::Wake { uid } => shelf.wake(ptys, uid).map(|()| Value::Null),
@@ -762,6 +768,10 @@ pub async fn shelf_step(app: tauri::AppHandle, ptys: tauri::State<'_, PtyManager
     let ptys = ptys.inner().clone();
     let looks = !matches!(what, Step::Show { .. });
     tauri::async_runtime::spawn_blocking(move || {
+        // The desk knows what was there before: only the rest comes over the line.
+        if let Some(shown) = tauri::Manager::try_state::<crate::desk::Desk>(&app).filter(|_| !looks).and_then(|desk| desk.show(&machine)) {
+            return shown.and_then(|s| serde_json::to_value(s).map_err(|e| e.to_string()));
+        }
         let Some(done) = crate::peer::ask_within(&machine, "shelf_step", json!(what), std::time::Duration::from_secs(20)) else { return step(&ptys, what) };
         // The notch and the phone hear of it now, not at their next look.
         if let (true, Some(desk)) = (looks, tauri::Manager::try_state::<crate::desk::Desk>(&app)) {

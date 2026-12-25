@@ -47,7 +47,7 @@ fn app_env(name: String) -> Option<String> {
 #[tauri::command]
 fn app_exit(app: AppHandle, code: i32) {
     // The person stopped what ran, or nothing did.
-    again::forget();
+    again::forget(&app.state::<pty::PtyManager>());
     app.exit(code);
 }
 
@@ -758,9 +758,17 @@ fn only_one() -> Option<std::fs::File> {
     let show = || std::fs::read_to_string(dir.join("window.pid")).ok().and_then(|p| p.trim().parse().ok()).is_some_and(show_window_of);
     // After an update the old one may still be on its way out.
     for _ in 0..20 {
-        if file.try_lock().is_ok() {
-            let _ = std::fs::write(dir.join("window.pid"), std::process::id().to_string());
-            return Some(file);
+        match file.try_lock() {
+            Ok(()) => {
+                let _ = std::fs::write(dir.join("window.pid"), std::process::id().to_string());
+                return Some(file);
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            // Not every file system has locks. Nobody can tell then, and that must not keep Tether shut.
+            Err(std::fs::TryLockError::Error(e)) => {
+                eprintln!("{}: cannot tell whether another Tether is open: {e}", dir.display());
+                return None;
+            }
         }
         // Elsewhere one that is on its way out can still be brought to the front.
         if cfg!(windows) && show() {
