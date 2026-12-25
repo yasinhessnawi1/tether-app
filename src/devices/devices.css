@@ -18,6 +18,9 @@
 .phone-what .ses-hint { display: block; }
 .phone-code { padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .dev-code { margin: 6px 0; font: 600 22px var(--font-mono); letter-spacing: 0.06em; user-select: text; -webkit-user-select: text; }
+.dev-step { display: flex; gap: 10px; margin-bottom: 10px; user-select: text; -webkit-user-select: text; }
+.dev-step > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.dev-mark { flex: none; width: 24px; font-weight: 600; }
 .dev-row .ses-select, .dev-row .ses-input { height: 22px; font-size: 12px; }
 .ses-modal-body p { margin: 0 0 10px; }
 .dev-link { padding: 0; background: transparent; color: var(--accent); border: 0; font: inherit; font-size: 11px; cursor: pointer; }

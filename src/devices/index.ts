@@ -4,6 +4,7 @@ import type { AppCtx } from "../ctx";
 import { h, shortPath } from "../dom";
 import { errText } from "../sessions/modal";
 import { openAccountsDialog } from "./accounts";
+import { openCheckDialog } from "./check";
 import { mindButton } from "../mind";
 import { roomButton } from "../room";
 import { openPhoneDialog } from "./phone";
@@ -45,9 +46,11 @@ export function mountDevicesPane(ctx: AppCtx, data: DevicesData): DevicesPane {
   const holder = h("div", null);
   const add = h("button", { class: "ses-btn", type: "button" }, "Add a machine…");
   add.addEventListener("click", () => data.addMachine());
+  const check = h("button", { class: "ses-btn", type: "button", title: "What works between this computer and the others, and what does not" }, "Check the connections…");
+  check.addEventListener("click", () => openCheckDialog(ctx));
   const phone = h("button", { class: "ses-btn", type: "button", title: "Claude's questions in Telegram, when you are away" }, "Your phone…");
   phone.addEventListener("click", () => void openPhoneDialog(ctx));
-  const el = h("div", { class: "dev-root" }, holder, h("div", { class: "dev-add" }, add, IS_MAC ? phone : null, IS_MAC ? roomButton(ctx) : null, mindButton(ctx)));
+  const el = h("div", { class: "dev-root" }, holder, h("div", { class: "dev-add" }, add, check, IS_MAC ? phone : null, IS_MAC ? roomButton(ctx) : null, mindButton(ctx)));
   let timer: number | null = null;
 
   function build(m: Machine): Card {

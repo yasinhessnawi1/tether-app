@@ -147,11 +147,17 @@ pub fn local_label() -> String {
             cmd.output()
                 .ok()
                 .filter(|o| o.status.success())
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                .filter(|s| !s.is_empty())
+                .and_then(|o| label_from(o.stdout, || std::env::var("COMPUTERNAME").ok()))
                 .unwrap_or_else(|| if cfg!(target_os = "macos") { "This Mac" } else if cfg!(windows) { "This PC" } else { "This machine" }.to_string())
         })
         .clone()
+}
+
+/// Windows' `hostname` writes in the code page of its console, so a name with other letters than
+/// A to Z is no text here. The system then has it in `else_from`.
+fn label_from(said: Vec<u8>, else_from: impl FnOnce() -> Option<String>) -> Option<String> {
+    let name = String::from_utf8(said).ok().or_else(else_from)?;
+    Some(name.trim().to_string()).filter(|s| !s.is_empty())
 }
 
 /// The rule OpenSSH applies to a host name on its command line, plus "not empty":
@@ -418,6 +424,15 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_name_in_another_code_page_is_asked_for_again() {
+        assert_eq!(label_from(b"box\r\n".to_vec(), || None).as_deref(), Some("box"));
+        // "Bør" in code page 850.
+        assert_eq!(label_from(vec![b'B', 0x9b, b'r'], || Some("BØR".into())).as_deref(), Some("BØR"));
+        assert_eq!(label_from(vec![b'B', 0x9b, b'r'], || None), None);
+        assert_eq!(label_from(b" \n".to_vec(), || None), None);
     }
 
     #[test]

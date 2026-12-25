@@ -1,4 +1,4 @@
-import type { Profile, PtyInfo } from "../api";
+import type { CheckLine, Profile, PtyInfo } from "../api";
 import { readNote, type TabNote } from "../terminal/util";
 
 export interface Running {
@@ -55,9 +55,21 @@ export function recentFolders(ss: { cwd: string; updatedAt: number; cwdMissing?:
   return [...new Set(sorted.map((s) => s.cwd))].slice(0, max);
 }
 
-/** A pairing code while it is typed: "abcd efgh" and "ABCD-EFGH" are the same. */
+/** A pairing code while it is typed: only letters and digits count, as in `Code::parse`. */
 export function codeReady(text: string): boolean {
-  return text.replace(/[\s-]/g, "").length === 12;
+  return text.replace(/[^\p{L}\p{N}]/gu, "").length === 12;
+}
+
+/** What has to be said last about a check. */
+export function checkSum(lines: CheckLine[]): string {
+  const bad = lines.filter((l) => l.ok === false).length;
+  return bad === 0 ? "Everything that was checked works." : bad === 1 ? "1 thing needs attention." : bad + " things need attention.";
+}
+
+/** The check as it is copied: the same text as `tether check` in a terminal. */
+export function checkText(lines: CheckLine[]): string {
+  const mark = (ok: boolean | null) => (ok === null ? "   -  " : ok ? "  ok  " : "  NO  ");
+  return [...lines.flatMap((l) => [mark(l.ok) + l.text, ...(l.help ? ["      " + l.help] : [])]), checkSum(lines), ""].join("\n");
 }
 
 /** Where an account of this Mac goes on another machine. */

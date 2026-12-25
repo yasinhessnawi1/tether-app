@@ -295,6 +295,9 @@ struct Inner {
     drive: crate::drive::Drive,
     /// The terminals were handed over: they are elsewhere for a moment, not gone.
     moving: AtomicBool,
+    /// Terminals of other machines that no tab here has shown. Who quits here is not asked
+    /// about them.
+    others: Mutex<HashSet<String>>,
 }
 
 /// Cheap to clone; the PTYs end when the last clone is dropped.
@@ -900,7 +903,14 @@ impl PtyManager {
         if is_far(id) {
             return self.far()?.attach(id, on_event);
         }
-        self.attach_page(id, on_event).map(drop)
+        self.attach_page(id, on_event).map(drop)?;
+        lock(&self.inner.others).remove(id);
+        Ok(())
+    }
+
+    /// Another machine opened this terminal here.
+    pub fn is_of_another(&self, id: &str) {
+        lock(&self.inner.others).insert(id.to_string());
     }
 
     pub fn attach_page(&self, id: &str, on_event: OnEvent) -> Result<Page, String> {
@@ -1043,11 +1053,29 @@ impl PtyManager {
         all
     }
 
+    /// The id a terminal from another Tether has here: its own, or a new one where that is taken
+    /// because the two counted on their own.
+    fn free_id(&self, id: String) -> String {
+        self.inner.counter.fetch_max(number(&id), Ordering::SeqCst);
+        if !lock(&self.inner.entries).contains_key(&id) {
+            return id;
+        }
+        format!("pty-{}", self.inner.counter.fetch_add(1, Ordering::SeqCst) + 1)
+    }
+
+    /// The first terminal gets a number after this one. The service counts from far above a
+    /// window: when one takes the terminals of the other over, all keep their ids, by which
+    /// other machines and the programs in them know them.
+    pub fn count_from(self, n: u64) -> PtyManager {
+        self.inner.counter.fetch_max(n, Ordering::SeqCst);
+        self
+    }
+
     #[cfg(unix)]
     /// Takes over terminals from `hand_over`, here or in another process, under their old ids.
     pub fn adopt(&self, all: Vec<Handed>) {
-        for h in all {
-            self.inner.counter.fetch_max(number(&h.id), Ordering::SeqCst);
+        for mut h in all {
+            h.id = self.free_id(h.id);
             let leader = match (&h.ended, h.pid) {
                 (None, Some(pid)) => Some(Leader::Adopted { pid, born: h.born }),
                 _ => None,
@@ -1080,12 +1108,7 @@ impl PtyManager {
     pub fn adopt_held(&self, all: Vec<(crate::hold::Held, crate::hold::About)>) {
         for (held, about) in all {
             let (master, program, history) = Tty::back(held, &about);
-            let mut id = about.id;
-            if lock(&self.inner.entries).contains_key(&id) {
-                // Two Tethers counted on their own.
-                id = format!("pty-{}", self.inner.counter.fetch_add(1, Ordering::SeqCst) + 1);
-            }
-            self.inner.counter.fetch_max(number(&id), Ordering::SeqCst);
+            let id = self.free_id(about.id);
             let leader = about.ended.is_none().then_some(Leader::Child(program));
             let h = Handed {
                 id: id.clone(),
@@ -1362,9 +1385,20 @@ impl PtyManager {
         }
     }
 
+    /// Ends every tab's program and leaves the terminals that other machines opened here.
+    /// Returns whether there are any.
+    pub fn kill_own(&self) -> bool {
+        let others = lock(&self.inner.others).clone();
+        self.inner.kill(|id| !others.contains(id));
+        if let Some(far) = self.inner.far.get() {
+            far.kill_all();
+        }
+        !lock(&self.inner.entries).is_empty()
+    }
+
     /// Ends every tab's program, for a page that can no longer show them.
     pub fn kill_all(&self) {
-        self.inner.kill_all();
+        self.inner.kill(|_| true);
         if let Some(far) = self.inner.far.get() {
             far.kill_all();
         }
@@ -1372,9 +1406,9 @@ impl PtyManager {
 }
 
 impl Inner {
-    fn kill_all(&self) {
+    fn kill(&self, which: impl Fn(&str) -> bool) {
         self.epoch.fetch_add(1, Ordering::SeqCst);
-        let drained: Vec<Entry> = lock(&self.entries).drain().map(|(_, e)| e).collect();
+        let drained: Vec<Entry> = lock(&self.entries).extract_if(|id, _| which(id)).map(|(_, e)| e).collect();
         for entry in drained {
             end(entry);
         }
@@ -1383,7 +1417,7 @@ impl Inner {
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        self.kill_all();
+        self.kill(|_| true);
     }
 }
 
@@ -1984,6 +2018,49 @@ mod tests {
         run.pump(Duration::from_secs(5), true, |_| false);
         assert!(run.exit.is_some());
         assert!(wait_gone(pid, Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn who_quits_ends_only_what_a_tab_here_has_shown() {
+        let (mut run, other) = (Run::start("read x"), Run::start("read x"));
+        run.mgr.adopt(other.mgr.hand_over());
+        let theirs = run.mgr.list_here().into_iter().find(|t| t.id != run.id).unwrap();
+        let (own, pid) = (run.mgr.pid(&run.id).unwrap(), theirs.pid.unwrap());
+        run.mgr.is_of_another(&theirs.id);
+        assert!(run.mgr.kill_own());
+        assert!(wait_gone(own, Duration::from_secs(5)));
+        assert_eq!(run.mgr.list_here().into_iter().map(|t| t.id).collect::<Vec<_>>(), [theirs.id.clone()]);
+        assert!(!wait_gone(pid, Duration::from_millis(300)), "nobody was asked about this one");
+        // Once it has a tab here, the question before the end counts it.
+        run.id = theirs.id;
+        attach(&mut run);
+        assert!(!run.mgr.kill_own());
+        assert!(wait_gone(pid, Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn terminals_of_two_tethers_come_together() {
+        let (mine, mut other) = (Run::start("read x"), Run::start("printf theirs; read x"));
+        assert_eq!(mine.id, other.id);
+        other.pump(Duration::from_secs(5), true, |r| r.text().contains("theirs"));
+        let (pid, own) = (other.mgr.pid(&other.id).unwrap(), mine.mgr.pid(&mine.id).unwrap());
+        mine.mgr.adopt(other.mgr.hand_over());
+        let ids: Vec<String> = mine.mgr.list().into_iter().map(|t| t.id).collect();
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        assert_eq!(mine.mgr.pid(&mine.id), Some(own), "the one that was here keeps its id");
+        let new = ids.iter().find(|i| **i != mine.id).unwrap();
+        assert_eq!(mine.mgr.pid(new), Some(pid));
+        mine.mgr.kill(new).unwrap();
+        assert!(wait_gone(pid, Duration::from_secs(5)));
+
+        // The service counts elsewhere, so there nothing has to change.
+        let far = PtyManager::default().count_from(1_000_000);
+        let mut cmd = CommandBuilder::new("/usr/bin/true");
+        cmd.cwd("/");
+        let (id, _) = far.spawn(cmd, size(80, 24), String::new(), Box::new(|_| {}), 0).unwrap();
+        assert_eq!(id, "pty-1000001");
+        assert_eq!(mine.mgr.free_id(id.clone()), id);
+        assert_eq!(mine.mgr.free_id(mine.id.clone()), "pty-1000002");
     }
 
     #[test]

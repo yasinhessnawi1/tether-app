@@ -273,12 +273,20 @@ impl Lent {
 /// Lets sessions of a machine without a room of its own into the room of another one.
 pub fn open(ptys: &PtyManager, dir: &Path, place: &str, exe: &str) -> std::io::Result<()> {
     ptys.shelf().open(ptys, dir.join(crate::shelf::FILE));
+    ptys.lent().load(dir);
+    listen(ptys, dir, place)?;
+    ptys.room_through(crate::room::server(exe, Some(place)));
+    Ok(())
+}
+
+/// Hears the sessions whose tools go to `place`. Also for a window that took the sessions of
+/// the service over: they were told that place when they started.
+pub fn listen(ptys: &PtyManager, dir: &Path, place: &str) -> std::io::Result<()> {
     let lent = ptys.lent().clone();
-    lent.load(dir);
     let asks = Asks::default();
     let p = ptys.clone();
     asks.on_room(move |tab, what| {
-        if let Some(answer) = crate::shelf::take(&p, tab, what).or_else(|| crate::drive::take(&p, tab, what)) {
+        if let Some(answer) = crate::peer::check::take(what).or_else(|| crate::shelf::take(&p, tab, what)).or_else(|| crate::drive::take(&p, tab, what)) {
             return answer;
         }
         let pid = tab.and_then(|t| p.pid(t));
@@ -290,9 +298,7 @@ pub fn open(ptys: &PtyManager, dir: &Path, place: &str, exe: &str) -> std::io::R
         }
         lent.ask(tab, what)
     });
-    asks.listen(&dir.join(place), crate::ask::new_key())?;
-    ptys.room_through(crate::room::server(exe, Some(place)));
-    Ok(())
+    asks.listen(&dir.join(place), crate::ask::new_key())
 }
 
 // ---------------------------------------------------------------- the side that keeps the room

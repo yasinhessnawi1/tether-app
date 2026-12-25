@@ -2,7 +2,9 @@
 
 #[cfg(feature = "gui")]
 pub mod commands;
+pub mod check;
 pub mod code;
+pub mod names;
 pub mod net;
 pub mod service;
 pub mod store;
@@ -10,6 +12,7 @@ pub mod term;
 pub mod wire;
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -56,7 +59,16 @@ pub fn start(dir: &Path, reach: Reach, me: Me, ptys: &PtyManager) -> Result<&'st
     online()
 }
 
+/// This window took the place of the service.
+static TOOK_OVER: AtomicBool = AtomicBool::new(false);
+
+pub fn took_over() -> bool {
+    TOOK_OVER.load(Ordering::SeqCst)
+}
+
 /// Online with this machine's own key and pairings, for the app. Stays so until it quits.
+/// Only one Tether of a machine can be: the window takes the place of the service, which
+/// `tether pair` starts, and with it the terminals that run there.
 pub fn go_online(ptys: &PtyManager) -> Result<&'static Online, String> {
     static TURN: Mutex<()> = Mutex::new(());
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
@@ -64,11 +76,35 @@ pub fn go_online(ptys: &PtyManager) -> Result<&'static Online, String> {
         return Ok(on);
     }
     let dir = machines::config_dir();
-    let held = cli::online_lock(&dir)?.ok_or("Another Tether on this machine is already online.")?;
+    let held = match cli::online_lock(&dir)? {
+        Some(held) => held,
+        None => {
+            let held = cli::stop_service(&dir)?;
+            TOOK_OVER.store(true, Ordering::SeqCst);
+            // Before anybody can ask for them.
+            let before: Vec<String> = ptys.list_here().into_iter().map(|t| t.id).collect();
+            crate::keeper::claim(ptys);
+            for t in ptys.list_here().iter().filter(|t| !t.shown && !before.contains(&t.id)) {
+                ptys.is_of_another(&t.id);
+            }
+            crate::again::inherit(crate::again::SERVICE);
+            ptys.lent().load(&dir);
+            if let Err(e) = crate::lent::listen(ptys, &dir, crate::lent::PLACE) {
+                eprintln!("sessions of the service have no tools of Tether: {e}");
+            }
+            held
+        }
+    };
     let on = start(&dir, Reach::Internet, cli::me(), ptys)?;
     // Held until this process ends.
     std::mem::forget(held);
     Ok(on)
+}
+
+/// Whether there is any pairing. One in which only the other machine controls this one counts:
+/// it has to find it.
+pub fn paired() -> bool {
+    store::Store::open(&machines::config_dir()).is_ok_and(|s| !s.all().is_empty())
 }
 
 /// Every machine this one may control.

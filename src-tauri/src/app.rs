@@ -9,7 +9,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
-use crate::{again, ask, call, desk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, pdf, peer, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, switch, telegram, update, util};
+use crate::{again, ask, call, cli, desk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, pdf, peer, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, switch, telegram, update, util};
 
 pub const MAIN_WINDOW: &str = "main";
 const EVENT_CLOSE_TAB: &str = "tether://close-tab";
@@ -709,7 +709,7 @@ pub fn run() {
     }
     // Nobody is contacted until the first pairing. Before the page, whose first question
     // includes the terminals that run on paired machines.
-    if !smoke_mode() && !peer::machines().is_empty() {
+    if !smoke_mode() && peer::paired() {
         if let Err(e) = peer::go_online(&ptys) {
             eprintln!("paired machines: {e}");
         }
@@ -827,6 +827,7 @@ pub fn run() {
             peer::commands::peer_new_code,
             peer::commands::peer_wait,
             peer::commands::peer_withdraw,
+            peer::commands::peer_check,
             peer::commands::peer_list,
             profiles::note_sign_in,
             peer::commands::peer_remove,
@@ -902,7 +903,18 @@ pub fn run() {
         // leaving it to the hangup that follows when the PTY masters close.
         if let RunEvent::Exit = event {
             again::closing();
-            let _ = app.state::<pty::PtyManager>().kill_all();
+            let ptys = app.state::<pty::PtyManager>();
+            // The service has the sessions that other machines started here, as before.
+            if peer::online().is_ok() && !SWAPPING.load(Ordering::SeqCst) && cli::comes_back(peer::took_over()) {
+                if ptys.kill_own() {
+                    if let Err(e) = keep_terminals(app) {
+                        eprintln!("quit: sessions of other machines could not be kept running: {e}");
+                    }
+                }
+                cli::give_back();
+            } else {
+                ptys.kill_all();
+            }
             save_frame();
             // The person quit with a new version ready: the next start is that one.
             if let (Some(new), false) = (update::ready(), SWAPPING.load(Ordering::SeqCst)) {

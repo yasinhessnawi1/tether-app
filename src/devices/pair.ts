@@ -4,6 +4,7 @@ import type { AppCtx } from "../ctx";
 import { h } from "../dom";
 import { errText, openModal } from "../sessions/modal";
 import { openAccountsDialog } from "./accounts";
+import { openCheckDialog } from "./check";
 import { codeReady } from "./pure";
 import { Here, HERE } from "../platform";
 
@@ -21,8 +22,14 @@ export function openPairDialog(ctx: AppCtx, done: (machines: Machine[] | null) =
     },
   });
   const status = h("div", { class: "ses-hint", role: "status" });
-  const fail = (what: string, e: unknown) => {
-    status.textContent = what + ": " + errText(e);
+  /** The error names the step that failed. The check looks at everything around it. */
+  const fail = (e: unknown) => {
+    const check = h("button", { class: "dev-link", type: "button" }, "Check the connections");
+    check.addEventListener("click", () => {
+      modal.close();
+      openCheckDialog(ctx);
+    });
+    status.replaceChildren(h("div", { class: "dev-error" }, errText(e)), check);
   };
 
   function start(): void {
@@ -44,9 +51,9 @@ export function openPairDialog(ctx: AppCtx, done: (machines: Machine[] | null) =
         const m = await api.peerFind(code.value);
         if (!modal.isOpen()) return void api.peerAnswer(false, false).catch(() => {});
         found = true;
-        confirm(m.name, m.server);
+        confirm(m.name, m.server, m.known);
       } catch (err) {
-        fail("Could not connect", err);
+        fail(err);
         next.disabled = false;
       }
     });
@@ -54,7 +61,7 @@ export function openPairDialog(ctx: AppCtx, done: (machines: Machine[] | null) =
     show.addEventListener("click", () => void showCode());
     status.textContent = "";
     modal.body.replaceChildren(
-      h("p", null, "On the other machine, run ", h("code", null, "tether pair"), " (or open this dialog there and show a code). Then type its code here."),
+      h("p", null, "On the other machine open Tether and choose Devices, Add a machine, Show a code. Without a window, run ", h("code", null, "tether pair"), " there. Then type its code here."),
       form,
       status,
     );
@@ -62,9 +69,10 @@ export function openPairDialog(ctx: AppCtx, done: (machines: Machine[] | null) =
     code.focus();
   }
 
-  function confirm(name: string, server: boolean): void {
+  /** `known`: paired already, and whether it controls this machine. */
+  function confirm(name: string, server: boolean, known: boolean | null): void {
     const both = h("input", { type: "checkbox" });
-    both.checked = !server;
+    both.checked = known ?? !server;
     const yes = h("button", { class: "ses-btn ses-primary", type: "button" }, "Add " + name);
     const no = h("button", { class: "ses-btn", type: "button" }, "Cancel");
     no.addEventListener("click", () => modal.close());
@@ -81,10 +89,13 @@ export function openPairDialog(ctx: AppCtx, done: (machines: Machine[] | null) =
         if (added) openAccountsDialog(ctx, added);
       } catch (e) {
         start();
-        fail("Could not add it", e);
+        fail(e);
       }
     });
-    status.textContent = server ? "Leave this off for a server, above all one that others can use." : "";
+    status.textContent = [
+      known !== null ? `${name} is paired already. This replaces what was agreed before.` : "",
+      server ? "Leave this off for a server, above all one that others can use." : "",
+    ].join(" ").trim();
     modal.body.replaceChildren(
       h("p", null, `Found ${name}. ${Here} will be able to open terminals, read and change files and run Claude there.`),
       h("label", { class: "ses-inline" }, both, h("span", null, `Let ${name} do the same on ${HERE}`)),
@@ -102,21 +113,32 @@ export function openPairDialog(ctx: AppCtx, done: (machines: Machine[] | null) =
       start();
     });
     const mine = ++showing;
-    status.textContent = "Waiting for the other machine. The code works once, for 10 minutes.";
+    const current = () => modal.isOpen() && mine === showing;
+    modal.footer.replaceChildren(back);
+    modal.body.replaceChildren(status);
+    status.textContent = "Getting a code…";
     try {
       const code = await api.peerNewCode();
+      // Closed meanwhile: nobody sees this code, so it must not work.
+      if (!current()) return modal.isOpen() ? undefined : void api.peerWithdraw().catch(() => {});
+      status.textContent = "Waiting for the other machine. The code works once, for 10 minutes, and only while it is shown.";
       modal.body.replaceChildren(
         h("p", null, "Type this code in Tether on the other machine. Whoever types it gets full control of " + HERE + ": terminals, files and Claude."),
         h("div", { class: "dev-code" }, code),
         status,
       );
-      modal.footer.replaceChildren(back);
-      const name = await api.peerWait(code);
+      const name = await api.peerWait();
       ctx.toast(name + " is paired with " + HERE + ".");
       done(null);
       if (modal.isOpen()) modal.close();
     } catch (e) {
-      if (modal.isOpen() && mine === showing) fail("Pairing stopped", e);
+      if (!current()) return;
+      // A code that no longer works is not left on screen.
+      const next = h("button", { class: "ses-btn ses-primary", type: "button" }, "Show a new code");
+      next.addEventListener("click", () => void showCode());
+      modal.body.replaceChildren(status);
+      modal.footer.replaceChildren(back, next);
+      fail(e);
     }
   }
 

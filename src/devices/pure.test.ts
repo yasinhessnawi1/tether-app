@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import type { Profile } from "../api";
 import { writeNote } from "../terminal/util";
-import { codeReady, describe as list, noteFrom, osName, placeAccounts, recentFolders, terminalOf } from "./pure";
+import { checkText, codeReady, describe as list, noteFrom, osName, placeAccounts, recentFolders, terminalOf } from "./pure";
 
 const note = {
   pane: "claude" as const, key: "k", title: "Fix the build",
@@ -49,7 +49,15 @@ test("folders come newest first, once, without deleted ones", () => {
 
 test("small things", () => {
   expect([codeReady("ABCD-EFGH-JKMN"), codeReady("abcd efgh jkmn "), codeReady("ABCD")]).toEqual([true, true, false]);
+  expect([codeReady("ABCD–EFGH\r\nJKMN\u200b"), codeReady("\u00a0ABCD—EFGH-JKMN."), codeReady("ABCD-EFGH-JKM—")]).toEqual([true, true, false]);
   expect([osName("macos"), osName("freebsd")]).toEqual(["macOS", "freebsd"]);
+});
+
+test("a check is copied as the terminal shows it", () => {
+  expect(checkText([
+    { ok: true, text: "A relay answers.", help: null }, { ok: false, text: "pc is not online.", help: "Open Tether there." }, { ok: null, text: "Not checked.", help: null },
+  ])).toBe("  ok  A relay answers.\n  NO  pc is not online.\n      Open Tether there.\n   -  Not checked.\n1 thing needs attention.\n");
+  expect(checkText([])).toBe("Everything that was checked works.\n");
 });
 
 const acc = (name: string, dir: string, env: boolean, email: string | null): Profile => ({

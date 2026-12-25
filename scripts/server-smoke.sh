@@ -36,6 +36,12 @@ b check "$name" || fail "no answer"
 # Not through b: the pid must be the program's own.
 HOME="$work/b" SHELL=/bin/sh "$bin" serve > "$work/serve.log" 2>&1 & serve=$!
 for _ in $(seq 1 40); do grep -q ": online as" "$work/serve.log" && break; sleep 0.25; done
+# The check is asked of the service. It reaches the other side, and can be shown to anybody.
+for _ in 1 2 3 4 5; do if a check > "$work/check.log" 2>&1; then checked=1; break; fi; sleep 2; done
+[ "${checked:-}" ] || fail "the check finds something wrong"
+grep -q "is online in the background" "$work/check.log" || fail "the check does not come from the service"
+grep -q "can be reached. It controls this machine" "$work/check.log" || fail "the check does not reach the other side"
+if grep -Eq '[0-9a-f]{64}|[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' "$work/check.log"; then fail "a key or an address in the check"; fi
 
 # One account that was signed in through Tether, and one that was there before.
 if [ -z "$sd" ]; then

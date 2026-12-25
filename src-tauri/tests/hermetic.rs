@@ -1605,7 +1605,7 @@ fn paired_machine(fx: &Fx) {
     let code = Code::generate();
     let offer = on.rt.spawn({
         let (far, code) = (far.clone(), code.clone());
-        async move { far.offer(&code, Duration::from_secs(20)).await }
+        async move { far.offer(&code, Duration::from_secs(20), || {}).await }
     });
     let joining = (0..50)
         .find_map(|_| {
