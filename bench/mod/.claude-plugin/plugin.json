@@ -1,0 +1,6 @@
+{
+  "name": "tether-bench",
+  "version": "0.1.0",
+  "description": "Tells the test bench what Claude Code does. For the bench only.",
+  "author": { "name": "Tether" }
+}

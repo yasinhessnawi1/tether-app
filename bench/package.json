@@ -1,0 +1,10 @@
+{
+  "name": "tether-bench",
+  "private": true,
+  "type": "module",
+  "description": "The real Claude Code against a scripted model. Runs on GitHub, never ships with the app.",
+  "dependencies": {
+    "@xterm/headless": "6.0.0",
+    "node-pty": "1.1.0"
+  }
+}

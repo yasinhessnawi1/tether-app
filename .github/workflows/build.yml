@@ -18,6 +18,18 @@ on:
         description: Check and build the Mac app
         type: boolean
         default: false
+      bench:
+        description: Only the real Claude Code against a scripted model (bench/) - linux, mac, windows or all
+        type: string
+        default: ""
+      trials:
+        description: Which trials of the bench; empty is all
+        type: string
+        default: ""
+      claude:
+        description: Version of Claude Code for the bench
+        type: string
+        default: ""
 permissions:
   contents: read
 concurrency:
@@ -31,8 +43,16 @@ defaults:
     working-directory: src-tauri
 
 jobs:
+  bench:
+    if: ${{ inputs.bench }}
+    uses: ./.github/workflows/bench.yml
+    with:
+      systems: ${{ inputs.bench }}
+      trials: ${{ inputs.trials }}
+      claude: ${{ inputs.claude }}
+
   linux-test:
-    if: ${{ !inputs.live }}
+    if: ${{ !inputs.live && !inputs.bench }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -63,7 +83,7 @@ jobs:
 
   # One file that runs on any distribution, whatever C library it has.
   linux-server:
-    if: ${{ !inputs.windows && !inputs.live }}
+    if: ${{ !inputs.windows && !inputs.live && !inputs.bench }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -139,7 +159,7 @@ jobs:
 
   # What the public release gives a new server, with the command from its instructions.
   released:
-    if: ${{ !inputs.windows && !inputs.live }}
+    if: ${{ !inputs.windows && !inputs.live && !inputs.bench }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
