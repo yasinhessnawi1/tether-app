@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { claudeScreenVerdict, editorVerdict, gist, parseModes, previewVerdict } from "./smoke-rules";
+import { claudeScreenVerdict, editorVerdict, gist, parseModes, pageVerdict, previewVerdict } from "./smoke-rules";
 
 describe("parseModes", () => {
   const none = { ui: false, claude: false, hostile: false, viewer: false, remote: false };
@@ -91,6 +91,34 @@ describe("previewVerdict", () => {
     [{ ran: true, inside: "loaded", outside: "" }, "outside the page's folder"],
   ])("fails on %j", (report, why) => {
     const v = previewVerdict(report);
+    expect(v.ok).toBe(false);
+    if (!v.ok) expect(v.why).toContain(why);
+  });
+});
+
+describe("pageVerdict", () => {
+  const report = { ran: true, inside: "loaded", network: "blocked", parent: "closed" };
+  const seen = { escaped: false, opened: 0, sandbox: "allow-scripts", tab: "proj dashboard", line: "The notes changed after this page was built." };
+
+  it("passes when the page runs, stays inside, and is called old", () => {
+    expect(pageVerdict(report, seen)).toEqual({ ok: true });
+  });
+
+  it.each([
+    [null, {}, "did not run"],
+    [{ ...report, ran: false }, {}, "did not run"],
+    [{ ...report, inside: "blocked" }, {}, "beside the page"],
+    [{ ...report, network: "" }, {}, "network"],
+    [{ ...report, network: "reached" }, {}, "network"],
+    [{ ...report, parent: "open" }, {}, "window around it"],
+    [report, { sandbox: "allow-scripts allow-same-origin" }, "sandbox"],
+    [report, { sandbox: null }, "sandbox"],
+    [report, { escaped: true }, "another file"],
+    [report, { opened: 1 }, "opened 1"],
+    [report, { tab: "index.html" }, "index.html"],
+    [report, { line: "" }, "newer"],
+  ])("fails on %j with %j", (r, more, why) => {
+    const v = pageVerdict(r, { ...seen, ...more });
     expect(v.ok).toBe(false);
     if (!v.ok) expect(v.why).toContain(why);
   });
