@@ -84,6 +84,8 @@ describe("closeOrder", () => {
 describe("quitQuestion", () => {
   it("is null when nothing runs and nothing is unsaved", () => {
     expect(quitQuestion({ claude: 0, shell: 0, dirty: 0 })).toBeNull();
+    expect(quitQuestion({ claude: 0, shell: 0, dirty: 0, elsewhere: 1 })?.text).toMatch(/^1 terminal in use from another device is running\./);
+    expect(quitQuestion({ claude: 1, shell: 0, dirty: 0, elsewhere: 2 })?.text).toMatch(/^1 Claude session and 2 terminals in use from another device are running\./);
   });
   it("names what runs, and says what each answer does", () => {
     expect(quitQuestion({ claude: 2, shell: 1, dirty: 0 })).toEqual({

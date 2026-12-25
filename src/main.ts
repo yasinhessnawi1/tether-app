@@ -614,14 +614,14 @@ function start(): void {
     if (!(await endSession(s, true))) return "later";
     const open = (as: SessionInfo, say?: string) => {
       const own = sessionKey(as);
-      const front = activeClaudeKey;
-      openClaudeTab(
+      const show = () => openClaudeTab(
         { machine: "local", kind: "claude", cwd: as.cwd, envConfigDir: as.envConfigDir, args: ["--resume", as.sessionId] },
         { key: claudeTabs?.has(own) ? own + "#" + ++tabSeq : own, title: as.title, subtitle: tabSubtitle("local", as.profileName, basename(as.cwd) || as.cwd), say, calls: was.calls || undefined },
         { machine: "local", cwd: as.cwd, session: as, keepWorkspace: false },
       );
-      // the person is somewhere else, and may be typing there
-      if (front !== null && !wasFront && claudeTabs?.has(front)) claudeTabs.activate(front);
+      // the person may be somewhere else, and typing there
+      if (claudeTabs) claudeTabs.aside(show, wasFront);
+      else show();
     };
     const rest = { ...s, live: null };
     try {
@@ -869,7 +869,7 @@ function start(): void {
         continue;
       }
       // opened by another device on this machine: listed under Devices, and left on that screen
-      if (!p.id.startsWith("far-") && n.spec.machine !== "local") continue;
+      if (!p.id.startsWith("far-") && n.spec.machine.startsWith("peer:")) continue;
       kept[n.pane].push({ id: p.id, spec: n.spec, meta: { key: n.key, title: n.title, subtitle: n.subtitle, calls: n.calls } });
       if (n.pane === "claude") {
         const rec = n.extra as TabRec | null | undefined;
@@ -894,10 +894,11 @@ function start(): void {
   const cameBack = async (id: string): Promise<void> => {
     const p = (await api.ptyList()).find((x) => x.id === id);
     const n = p && readNote(p.note);
-    if (!n || !claudeTabs) return;
+    if (!n || !claudeTabs || n.spec.machine.startsWith("peer:")) return;
     if (!claudeTabs.hasPty(id)) {
       tabRecs.set(n.key, (n.extra as TabRec | null | undefined) ?? { machine: n.spec.machine, cwd: n.spec.cwd, session: null, keepWorkspace: false });
-      claudeTabs.restore([{ id, spec: n.spec, meta: { key: n.key, title: n.title, subtitle: n.subtitle, calls: n.calls } }], n.key === frontBefore ? n.key : (activeClaudeKey ?? n.key));
+      const tabs = claudeTabs;
+      tabs.aside(() => tabs.restore([{ id, spec: n.spec, meta: { key: n.key, title: n.title, subtitle: n.subtitle, calls: n.calls } }], n.key), n.key === frontBefore);
     }
     ctx.toast(`"${n.title}" was interrupted and is back.`);
   };
@@ -1070,7 +1071,10 @@ function start(): void {
       await api.appQuitClaim();
       return;
     }
+    // also what runs without a tab here, or is shown on another device now
+    const live = await api.ptyLive().catch((): string[] => []);
     const question = quitQuestion({
+      elsewhere: live.filter((id) => !claudeTabs?.runs(id) && !shellTabs?.runs(id)).length,
       claude: claudeTabs ? claudeTabs.runningCount() : 0,
       shell: shellTabs ? shellTabs.runningCount() : 0,
       dirty: editor ? editor.dirtyCount() : 0,

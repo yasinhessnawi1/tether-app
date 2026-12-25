@@ -59,12 +59,15 @@ export interface ClaudeTabs {
   /** Close the active tab; a running one asks first. Resolves true once it is closed, false when declined or there is no tab. */
   requestCloseActive(): Promise<boolean>;
   runningCount(): number;
+  runs(id: string): boolean;
   focus(): void;
   /** Show terminals that already run (kept over a reload or a restart of Tether). */
   restore(kept: KeptTab[], activeKey: string | null): void;
   /** Show a terminal that already runs, whoever opened it. */
   show(kept: KeptTab): void;
   hasPty(id: string): boolean;
+  /** Does something with tabs and leaves the person where they are; with `front` only the keyboard stays. */
+  aside(what: () => void, front?: boolean): void;
   /** The terminal of a tab, and whether it calls the person when it stops. */
   about(key: string): { pty: string | null; calls: boolean } | null;
   /** Brings the tab with this terminal to the front. False: there is none. */
@@ -90,6 +93,7 @@ export interface ShellTabs {
   closeAll(): void;
   requestCloseActive(): Promise<boolean>;
   runningCount(): number;
+  runs(id: string): boolean;
   focus(): void;
   /** Show terminals that already run (kept over a reload or a restart of Tether). */
   restore(kept: KeptTab[], activeKey: string | null): void;
@@ -290,6 +294,7 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
     requestCloseActive() {
       return tabs ? tabs.requestCloseActive() : Promise.resolve(false);
     },
+    runs: (id) => tabs?.runs(id) ?? false,
     runningCount() {
       return tabs ? tabs.runningCount() : 0;
     },
@@ -310,6 +315,7 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
       tabs?.show(kept);
     },
     hasPty: (id) => tabs?.hasPty(id) ?? false,
+    aside: (what, front) => (tabs ? tabs.aside(what, front) : what()),
     about: (key) => tabs?.about(key) ?? null,
     showPty: (id) => tabs?.showPty(id) ?? false,
     reattach() {
@@ -384,6 +390,7 @@ export function mountShellTabs(el: HTMLElement, ctx: AppCtx): ShellTabs {
     requestCloseActive() {
       return tabs ? tabs.requestCloseActive() : Promise.resolve(false);
     },
+    runs: (id) => tabs?.runs(id) ?? false,
     runningCount() {
       return tabs ? tabs.runningCount() : 0;
     },

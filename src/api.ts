@@ -12,7 +12,7 @@ export interface Machine { id: MachineId; label: string; kind: "local" | "ssh" |
 /** What a machine says about itself. `direct`: the connection to it needs no relay; null for this one. */
 export interface About { os: string; arch: string; version: string; claude: boolean; direct: boolean | null; }
 
-export interface UpdateState { version: string; ready: string | null; focused: boolean; fullscreen: boolean; here: boolean; idleS: number; }
+export interface UpdateState { version: string; ready: string | null; focused: boolean; fullscreen: boolean; here: boolean; idleS: number; /** sessions that stand still on a question */ asks: number; }
 
 export interface Paired { machine: MachineId; name: string; controlsMe: boolean; iControl: boolean; }
 
@@ -217,6 +217,8 @@ export const api = {
   ptyRunning: (machine: MachineId) => invoke<PtyInfo[]>("pty_running", { machine }),
   /** Of this Mac: it does not work, and nothing is typed at its prompt. */
   ptyLeavable: (id: string) => invoke<boolean>("pty_leavable", { id }),
+  /** Terminals of this computer whose program runs, with a tab here or without one. */
+  ptyLive: () => invoke<string[]>("pty_live"),
   ptyKillOn: (machine: MachineId, id: string) => invoke<void>("pty_kill_on", { machine, id }),
   /** An id here for a terminal of a paired machine; ptyAttach then shows it. */
   ptyAdopt: (machine: MachineId, id: string, note: string) => invoke<string>("pty_adopt", { machine, id, note }),

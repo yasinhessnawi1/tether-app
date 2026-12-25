@@ -29,6 +29,7 @@
     "allow-pty-attach",
     "allow-pty-running",
     "allow-pty-leavable",
+    "allow-pty-live",
     "allow-pty-kill-on",
     "allow-pty-adopt",
     "allow-pty-let-go",

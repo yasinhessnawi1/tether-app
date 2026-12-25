@@ -289,6 +289,23 @@ export class TermTabs {
     if (front) this.activate(front);
   }
 
+  /** Does something with tabs without taking the person away from where they are, or from what they type. */
+  aside(what: () => void, front = false): void {
+    const was = this.active;
+    const at = document.activeElement;
+    what();
+    if (!front && was && this.active !== was && this.tabs.includes(was)) this.activate(was);
+    // after the frame in which an activated terminal takes the keyboard
+    requestAnimationFrame(() => {
+      if (at instanceof HTMLElement && at !== document.body && at.isConnected) at.focus();
+    });
+  }
+
+  /** The terminals that run in a tab here. */
+  runs(id: string): boolean {
+    return this.tabs.some((t) => t.view.running && t.view.ptyId === id);
+  }
+
   /** Show a running terminal: in the tab that already has it, or in a new one. */
   show(k: KeptTab): void {
     const tab = this.tabs.find((t) => t.view.ptyId === k.id);

@@ -74,13 +74,14 @@ const count = (n: number, one: string, many: string) => n + " " + (n === 1 ? one
  * The quit question, or null when nothing would be lost and the app can just exit.
  * `running`: something runs that can also be left running.
  */
-export function quitQuestion(c: { claude: number; shell: number; dirty: number }): { text: string; running: boolean } | null {
+export function quitQuestion(c: { claude: number; shell: number; dirty: number; elsewhere?: number }): { text: string; running: boolean } | null {
   const running: string[] = [];
   if (c.claude > 0) running.push(count(c.claude, "Claude session", "Claude sessions"));
   if (c.shell > 0) running.push(count(c.shell, "shell", "shells"));
+  if (c.elsewhere) running.push(count(c.elsewhere, "terminal", "terminals") + " in use from another device");
   const lines: string[] = [];
   if (running.length) {
-    const plural = c.claude + c.shell !== 1;
+    const plural = c.claude + c.shell + (c.elsewhere ?? 0) !== 1;
     lines.push(
       running.join(" and ") + (plural ? " are" : " is") + " running.",
       "",

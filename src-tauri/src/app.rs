@@ -94,6 +94,8 @@ struct UpdateState {
     fullscreen: bool,
     here: bool,
     idle_s: f64,
+    /// Questions and permissions a session stands still on. A restart would take them out of every place but its tab.
+    asks: usize,
 }
 
 /// Seconds since the last key or pointer event on this computer, in any app.
@@ -213,6 +215,7 @@ fn update_state(app: AppHandle) -> UpdateState {
         fullscreen: w.is_some_and(|w| w.is_fullscreen().unwrap_or(true)),
         here: w.is_some_and(on_this_space),
         idle_s: idle_seconds(),
+        asks: app.try_state::<ask::Asks>().map_or(0, |a| a.list().len()),
     }
 }
 
@@ -547,7 +550,10 @@ fn quit_without_page(app: &AppHandle, request: u64) {
     dialog.show_with_result(move |answer| {
         app.state::<QuitGuard>().lock().asking = false;
         match quit_answer(&answer) {
-            Some(false) => app.exit(0),
+            Some(false) => {
+                again::forget();
+                app.exit(0)
+            }
             Some(true) => drop(std::thread::spawn(move || {
                 if let Err(e) = quit_and_keep(&app) {
                     eprintln!("quit: the sessions could not be kept running: {e}");
@@ -819,6 +825,7 @@ pub fn run() {
             pty::pty_attach,
             pty::pty_running,
             pty::pty_leavable,
+            pty::pty_live,
             pty::pty_kill_on,
             pty::pty_adopt,
             pty::pty_let_go,

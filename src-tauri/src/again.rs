@@ -178,6 +178,7 @@ fn back(r: &Running) -> Option<(PtySpec, String)> {
     let mut note: Value = serde_json::from_str(&r.note).ok()?;
     let mut spec: PtySpec = {
         let mut s = note["spec"].clone();
+        s["machine"] = "local".into();
         s["cols"] = 120.into();
         s["rows"] = 36.into();
         serde_json::from_value(s).ok()?
@@ -199,7 +200,10 @@ fn seen(ptys: &PtyManager, before: &HashMap<String, Running>, at: u64) -> Option
     let live = sessions::running_here();
     let mut out = HashMap::new();
     for t in there {
-        if crate::pty::claude_title(&t.note).is_none() || serde_json::from_str::<Value>(&t.note).ok()?["spec"]["machine"] != "local" {
+        // All of these run here. One that another device opened names this machine as that device does;
+        // one over ssh runs its Claude elsewhere.
+        let named = serde_json::from_str::<Value>(&t.note).unwrap_or_default()["spec"]["machine"].as_str().unwrap_or_default().to_string();
+        if crate::pty::claude_title(&t.note).is_none() || (named != "local" && crate::peer::id_of(&named).is_none()) {
             continue;
         }
         let was = before.get(&t.id);
@@ -246,14 +250,22 @@ pub fn keep(ptys: PtyManager, name: &str, came: impl Fn(&str) + Send + 'static) 
             // Those still to come stay on the list: this Tether may go down too.
             if wait.is_zero() && !lost.is_empty() {
                 let mut r = lost.remove(0);
-                match bring(&ptys, &mut r, &at, &lost) {
+                let tries = r.tries;
+                match bring(&ptys, &mut r, &at, known.values().chain(&lost)) {
                     Ok(Some(id)) => {
                         came(&id);
                         known.insert(id, r);
                         wait = APART;
                     }
                     Ok(None) => {}
-                    Err(e) => eprintln!("session {} did not come back: {e}", r.session),
+                    Err(e) => {
+                        eprintln!("session {} did not come back: {e}", r.session);
+                        // It was tried: again after the others, until it has been too often.
+                        if r.tries > tries {
+                            lost.push(r);
+                            wait = APART;
+                        }
+                    }
                 }
                 if wait.is_zero() {
                     continue;
@@ -302,7 +314,7 @@ pub fn keep(ptys: PtyManager, name: &str, came: impl Fn(&str) + Send + 'static) 
     });
 }
 
-fn bring(ptys: &PtyManager, r: &mut Running, at: &Path, rest: &[Running]) -> Result<Option<String>, String> {
+fn bring<'a>(ptys: &PtyManager, r: &mut Running, at: &Path, rest: impl Iterator<Item = &'a Running>) -> Result<Option<String>, String> {
     if r.tries >= TRIES {
         return Err(format!("it went down {TRIES} times in a row. It is in the list, to be opened by hand"));
     }
@@ -318,7 +330,7 @@ fn bring(ptys: &PtyManager, r: &mut Running, at: &Path, rest: &[Running]) -> Res
     r.since = now();
     r.note = note.clone();
     // Before it starts, so that one which takes the computer down is counted.
-    let all: Vec<Running> = std::iter::once(r.clone()).chain(rest.iter().cloned()).collect();
+    let all: Vec<Running> = std::iter::once(r.clone()).chain(rest.cloned()).collect();
     write(at, &all)?;
     ptys.open_unseen(spec, note).map(Some)
 }
@@ -337,6 +349,14 @@ mod tests {
         assert_eq!(resume_args(&words("--resume old --fork-session --effort high"), "me"), words("--resume me --effort high"));
         assert_eq!(resume_args(&words("--resume=old -r"), "me"), words("--resume me"));
         assert_eq!(resume_args(&[], "me"), words("--resume me"));
+    }
+
+    #[test]
+    fn one_that_another_device_opened_comes_back_here() {
+        let note = r#"{"v":1,"pane":"claude","key":"k","title":"T","spec":{"machine":"peer:abc","kind":"claude","cwd":"/w","envConfigDir":null,"args":[]}}"#;
+        let (spec, kept) = back(&Running { session: "me".into(), note: note.into(), works: false, tries: 0, since: 0 }).unwrap();
+        assert_eq!(spec.machine, "local");
+        assert!(kept.contains("peer:abc"), "the page here still knows that it is not a tab of its own");
     }
 
     #[test]

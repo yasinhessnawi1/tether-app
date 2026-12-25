@@ -16,6 +16,7 @@ export interface DialogData {
   profiles(machine: string): Profile[] | null; // cached, null when not loaded
   sessions(): SessionInfo[];
   /** between which accounts a session may switch by itself */
+  switching: boolean;
   combos(): Combos;
   setCombos(c: Combos): void;
   refresh(): Promise<void>; // full refresh of the panel, profiles included
@@ -443,7 +444,7 @@ export function openManageDialog(ctx: AppCtx, data: DialogData, initialTab: "acc
       else if (!ps.length) content.appendChild(h("div", { class: "ses-hint" }, "No accounts found."));
       else {
         for (const p of ps) content.appendChild(profileCard(m, p));
-        if (m.id === "local" && ps.length > 1) content.appendChild(switching(m, ps));
+        if (data.switching && m.id === "local" && ps.length > 1) content.appendChild(switching(m, ps));
       }
     }
   }

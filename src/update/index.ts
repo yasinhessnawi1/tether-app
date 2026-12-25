@@ -74,7 +74,7 @@ export function mountUpdates(ctx: AppCtx, host: UpdateHost): Updates {
     if (s.focused) used = Date.now();
     show(s);
     if (!s.ready || Date.now() < notBefore) return;
-    const m = { dirty: host.dirty(), asking: isModalOpen(), pages: host.pages(), ...s, awayS: (Date.now() - used) / 1000 };
+    const m = { dirty: host.dirty(), asking: isModalOpen() || s.asks > 0, pages: host.pages(), ...s, awayS: (Date.now() - used) / 1000 };
     // The person left it in front: it comes back in front.
     if (mayRestart(m)) await restart(s.focused);
   };

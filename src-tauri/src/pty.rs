@@ -273,6 +273,8 @@ struct Inner {
     /// Raised by every `kill_all`. A tab whose open began before the raise
     /// belongs to a page that is gone and is not kept.
     epoch: AtomicU64,
+    /// Raised only when everything is ended. A terminal that no page asked for looks at this one.
+    ends: AtomicU64,
     /// Pid of every program a tab started, for the life of the app: a session
     /// whose registry names one of these (or a child of one) is Tether's own,
     /// also while it is still on its way out after its tab was closed.
@@ -580,6 +582,12 @@ fn end(entry: Entry) {
         });
 }
 
+/// What an open that takes seconds began under: it is not kept when that is over.
+enum Since {
+    Page(u64),
+    End(u64),
+}
+
 impl PtyManager {
     pub fn open(
         &self,
@@ -651,16 +659,17 @@ impl PtyManager {
         on_event: OnEvent,
         epoch: u64,
     ) -> Result<(String, Page), String> {
-        let (id, page) = self.spawn_for(cmd, size, note, Some(on_event), epoch)?;
+        let (id, page) = self.spawn_for(cmd, size, note, Some(on_event), Since::Page(epoch))?;
         Ok((id, page.ok_or("the terminal has no page")?))
     }
 
     /// Starts a terminal that no page shows yet; its output is kept for the one that will.
     pub fn open_unseen(&self, spec: PtySpec, note: String) -> Result<String, String> {
-        let epoch = self.inner.epoch.load(Ordering::SeqCst);
+        // Not the page's count: the first load of a window comes while this is under way.
+        let since = Since::End(self.inner.ends.load(Ordering::SeqCst));
         let spec = self.claude_spec(spec)?;
         let cmd = build_command(&spec)?;
-        self.spawn_for(cmd, size(spec.cols, spec.rows), note, None, epoch).map(|(id, _)| id)
+        self.spawn_for(cmd, size(spec.cols, spec.rows), note, None, since).map(|(id, _)| id)
     }
 
     fn spawn_for(
@@ -669,7 +678,7 @@ impl PtyManager {
         size: PtySize,
         note: String,
         on_event: Option<OnEvent>,
-        epoch: u64,
+        since: Since,
     ) -> Result<(String, Option<Page>), String> {
         let id = format!("pty-{}", self.inner.counter.fetch_add(1, Ordering::SeqCst) + 1);
         cmd.env(crate::ask::TAB, &id);
@@ -688,13 +697,13 @@ impl PtyManager {
             history: Vec::new(),
             master: Some(master),
         };
-        let page = self.install(handed, Some(Leader::Child(child)), on_event, Some(epoch))?;
+        let page = self.install(handed, Some(Leader::Child(child)), on_event, Some(since))?;
         Ok((id, page))
     }
 
     /// Puts a terminal in the table and starts reading it. With a page, output goes there
     /// from the first byte on; without one it is kept until a page attaches.
-    fn install(&self, h: Handed, leader: Option<Leader>, page: Option<OnEvent>, epoch: Option<u64>) -> Result<Option<Page>, String> {
+    fn install(&self, h: Handed, leader: Option<Leader>, page: Option<OnEvent>, since: Option<Since>) -> Result<Option<Page>, String> {
         let Handed { id, pid, cols, rows, note, waits, state, touched, ended, history, master, .. } = h;
         let master = master.ok_or("the terminal came without its descriptor")?;
         let (writer, (reader, stop)) = (master.writer()?, master.reader()?);
@@ -722,7 +731,12 @@ impl PtyManager {
             // Checked under the lock kill_all drains with: either it sees this
             // entry, or this sees its raised epoch.
             let mut entries = lock(&self.inner.entries);
-            if epoch.is_some_and(|e| self.inner.epoch.load(Ordering::SeqCst) != e) {
+            let over = match since {
+                Some(Since::Page(e)) => self.inner.epoch.load(Ordering::SeqCst) != e,
+                Some(Since::End(e)) => self.inner.ends.load(Ordering::SeqCst) != e,
+                None => false,
+            };
+            if over {
                 drop(entries);
                 end(entry);
                 // No reader thread reaps this child: do it here, so the leader
@@ -1347,6 +1361,11 @@ impl PtyManager {
     }
 
     /// Tabs whose program is still running.
+    /// The terminals on this machine whose program runs, also those no tab here shows.
+    pub fn live_here(&self) -> Vec<String> {
+        lock(&self.inner.entries).iter().filter(|(_, e)| !*lock(&e.reaped)).map(|(id, _)| id.clone()).collect()
+    }
+
     pub fn live_count(&self) -> usize {
         lock(&self.inner.entries)
             .values()
@@ -1374,6 +1393,7 @@ impl PtyManager {
 impl Inner {
     fn kill_all(&self) {
         self.epoch.fetch_add(1, Ordering::SeqCst);
+        self.ends.fetch_add(1, Ordering::SeqCst);
         let drained: Vec<Entry> = lock(&self.entries).drain().map(|(_, e)| e).collect();
         for entry in drained {
             end(entry);
@@ -1441,6 +1461,11 @@ mod commands {
     pub async fn pty_running(state: tauri::State<'_, PtyManager>, machine: String) -> Result<Vec<PtyInfo>, String> {
         let mgr = state.inner().clone();
         tokio::task::spawn_blocking(move || mgr.running_on(&machine)).await.map_err(|e| e.to_string())?
+    }
+
+    #[tauri::command]
+    pub async fn pty_live(state: tauri::State<'_, PtyManager>) -> Result<Vec<String>, String> {
+        Ok(state.live_here())
     }
 
     #[tauri::command]
@@ -2121,6 +2146,27 @@ mod tests {
         for pid in pids {
             assert!(wait_gone(pid, Duration::from_secs(5)), "{pid} survived kill_all");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_without_a_page_outlives_a_reload_but_not_the_end() {
+        let mgr = PtyManager::default();
+        let open = |since| {
+            let mut cmd = CommandBuilder::new("/bin/sh");
+            cmd.args(["-c", "sleep 1000"]);
+            cmd.env_clear();
+            cmd.env("PATH", "/usr/bin:/bin");
+            cmd.cwd("/");
+            mgr.spawn_for(cmd, size(80, 24), String::new(), None, Since::End(since)).map(|(id, _)| id)
+        };
+        let since = mgr.inner.ends.load(Ordering::SeqCst);
+        mgr.detach_all();
+        let id = open(since).unwrap();
+        assert_eq!(mgr.live_here(), [id]);
+        mgr.kill_all();
+        assert!(open(since).is_err());
+        assert_eq!(mgr.live_count(), 0);
     }
 
     #[test]

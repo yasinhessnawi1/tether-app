@@ -25,6 +25,7 @@ const COMMANDS: &[&str] = &[
     "pty_attach",
     "pty_running",
     "pty_leavable",
+    "pty_live",
     "pty_kill_on",
     "pty_adopt",
     "pty_let_go",

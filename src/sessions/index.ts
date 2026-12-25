@@ -70,6 +70,12 @@ const LS_LIMITS = "tether.ses.limits";
 const LS_COMBOS = "tether.ses.combos";
 /** While the window is hidden the list is not looked at; a session at its limit is all the same. */
 const HIDDEN_MS = 30000;
+const CARRY_MS = 120_000;
+/**
+ * Off in this version: whether Anthropic's terms allow an account to be changed by itself at a limit is not
+ * settled. Going on once the limit is over does not need it.
+ */
+const LS_SWITCHING = "tether.ses.switching";
 const MAX_MARKS = 5000;
 const ARCHIVE_N = 40;
 const ARCHIVE_GROUPS: [ArchiveWhy, string][] = [
@@ -153,7 +159,8 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
   const names = parseNames(lsGet(LS_NAMES));
   let archiveDays = parseArchiveDays(lsGet(LS_ARCHIVE_DAYS));
   let limits = parseAccountLimits(lsGet(LS_LIMITS));
-  let combos = parseCombos(lsGet(LS_COMBOS));
+  const switching = lsGet(LS_SWITCHING) === "1";
+  let combos = switching ? parseCombos(lsGet(LS_COMBOS)) : {};
   let limitEnds = Infinity; // when the first limit the list shows is over
   let archivedShown = 0; // how many the last redraw counted
   let filter = "";
@@ -318,6 +325,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
 
   // ---------------------------------------------------------------- actions
   const dialogData: DialogData = {
+    switching,
     combos: () => combos,
     setCombos: (c) => {
       combos = c;
@@ -461,6 +469,8 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
 
   const stops = new Stops();
   let carrying = false;
+  /** Not again before: looking up a sign-in starts Claude, and a session that is typed in stays so for a while. */
+  const carryAgain = new Map<string, number>();
   /** Sessions in tabs of this Mac that a limit has stopped go on: under another account of their combination, or when it is over. */
   async function carryStopped(): Promise<void> {
     if (carrying) return;
@@ -468,15 +478,18 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     try {
       const now = Date.now();
       for (const s of state.get("local")?.sessions ?? []) {
-        if (!s.live) continue;
+        if (!s.live || now < (carryAgain.get(s.sessionId) ?? 0)) continue;
         const what = stops.look(s, now);
         if (!what) continue;
         let to: Profile | null = null;
         if (what === "again") to = profileOf("local", s.configDir);
         else if (mates(combos, "local", s.configDir).length) {
           const limited = (dir: string) => stops.isFull("local", dir, now) || accountLimit("local", dir) !== null;
+          const pick = (all: readonly Profile[]) => nextAccount(combos, s, all, limited);
+          if (!pick(state.get("local")?.profiles ?? [])) continue; // none is free, by what is known
+          carryAgain.set(s.sessionId, now + CARRY_MS);
           // the login state as it is now
-          to = nextAccount(combos, s, await api.listProfiles("local", true), limited);
+          to = pick(await api.listProfiles("local", true));
         }
         if (!to) continue; // none is free now; it is looked at again
         const from = accountName("local", s.configDir);
@@ -487,7 +500,10 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
           stops.settled(s, what); // not again and again
           throw e;
         }
-        if (end === "later") continue;
+        if (end === "later") {
+          carryAgain.set(s.sessionId, now + CARRY_MS);
+          continue;
+        }
         stops.settled(s, what);
         if (end === "done") {
           ctx.toast(what === "again" ? `The limit of ${from} is over: "${titleOf(s)}" goes on.` : `"${titleOf(s)}" met the ${s.limit?.label ?? "limit"} of ${from} and goes on with ${to.name}.`);
