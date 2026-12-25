@@ -654,7 +654,7 @@ fn what_was_begun_is_not_sent_again_by_itself() {
 
 #[test]
 fn when_all_are_full_it_waits_and_goes_on_by_itself() {
-    let one = several("full", &[("A", "limit"), ("B", "limit")]);
+    let one = several("all full", &[("A", "limit"), ("B", "limit")]);
     one.used("A", 100, 3000);
     one.used("B", 60, 8);
     let n = one.say(&typed("One"));
