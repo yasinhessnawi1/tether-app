@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """A model that says what it was told to: enough of the Messages protocol for Claude Code, on this
 machine only. It prints its port. "use the list" in a prompt makes it call that tool once."""
-import json
+import itertools, json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+# Claude takes answers with the same id for one.
+ids = itertools.count(1)
 
 
 def words(content):
@@ -53,7 +57,7 @@ class Model(BaseHTTPRequestHandler):
         block = answer(body)
         stop = "tool_use" if block["type"] == "tool_use" else "end_turn"
         usage = dict(input_tokens=100, output_tokens=20, cache_creation_input_tokens=0, cache_read_input_tokens=0)
-        whole = dict(id="msg_scripted0001", type="message", role="assistant", model=body.get("model"), content=[block], stop_reason=stop, stop_sequence=None, usage=usage)
+        whole = dict(id="msg_scripted%04d" % next(ids), type="message", role="assistant", model=body.get("model"), content=[block], stop_reason=stop, stop_sequence=None, usage=usage)
         if not body.get("stream"):
             return self.send("application/json", json.dumps(whole).encode())
         out = []
