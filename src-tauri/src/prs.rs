@@ -25,6 +25,8 @@ const MOST_REPOS: usize = 60;
 #[cfg(feature = "gui")]
 const NO_GH: &str = "NO_GH";
 const SIGNED_OUT: &str = "SIGNED_OUT";
+/// GitHub was asked to merge, and what came of it could not be seen.
+const NOT_KNOWN: &str = "NOT_KNOWN";
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -312,7 +314,28 @@ pub struct Merge {
     id: String,
     /// The last commit the person was shown.
     head: String,
+    /// The branch it goes into and GitHub's word for its state, as the person was shown them.
+    base: String,
+    state: String,
     method: String,
+}
+
+/// What speaks against the merge now. The list may be old: checks fail and branches change meanwhile.
+fn objection(now: &Value, shown: &Merge) -> Option<String> {
+    let base = text(&now["baseRefName"]);
+    if now["merged"] == json!(true) {
+        return Some("somebody had merged it already.".into());
+    }
+    if base != shown.base {
+        return Some(format!("it goes into {base} now, not into {}.", shown.base));
+    }
+    match now["mergeStateStatus"].as_str().unwrap_or("") {
+        "CLEAN" | "HAS_HOOKS" => None,
+        "UNSTABLE" if shown.state == "UNSTABLE" => None,
+        "UNSTABLE" => Some("not every check has passed any more.".into()),
+        "UNKNOWN" => Some("GitHub is still looking whether it can be. Try again in a moment.".into()),
+        _ => Some("GitHub does not allow it any more.".into()),
+    }
 }
 
 fn merge(gh: &Gh, m: &Merge) -> Result<(), String> {
@@ -324,12 +347,31 @@ fn merge(gh: &Gh, m: &Merge) -> Result<(), String> {
     if cfg!(not(unix)) && gh.accounts()?.first() != Some(&m.account) {
         return Err("Another GitHub account is in use now. Refresh the list.".into());
     }
-    let query = "mutation($id:ID!,$head:GitObjectID!,$method:PullRequestMergeMethod!){mergePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head,mergeMethod:$method}){pullRequest{merged}}}";
-    let got = gh.ask(Some(&m.account), query, json!({ "id": m.id, "head": m.head, "method": m.method }))?;
-    if got["data"]["mergePullRequest"]["pullRequest"]["merged"] == json!(true) {
-        return Ok(());
+    let see = || gh.ask(Some(&m.account), "query($id:ID!){node(id:$id){... on PullRequest{merged baseRefName mergeStateStatus}}}", json!({ "id": m.id })).map(|v| v["data"]["node"].clone());
+    let mut now = see()?;
+    // It begins to look when it is asked, and is done after some seconds.
+    for _ in 0..4 {
+        if now["merged"] == json!(true) || now["mergeStateStatus"] != json!("UNKNOWN") {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        now = see()?;
     }
-    Err(got["errors"][0]["message"].as_str().unwrap_or("GitHub did not merge it.").into())
+    if let Some(why) = objection(&now, m) {
+        return Err(why);
+    }
+    let query = "mutation($id:ID!,$head:GitObjectID!,$method:PullRequestMergeMethod!){mergePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head,mergeMethod:$method}){pullRequest{merged}}}";
+    let why = match gh.ask(Some(&m.account), query, json!({ "id": m.id, "head": m.head, "method": m.method })) {
+        Ok(got) if got["data"]["mergePullRequest"]["pullRequest"]["merged"] == json!(true) => return Ok(()),
+        Ok(got) => got["errors"][0]["message"].as_str().unwrap_or("GitHub did not merge it.").to_string(),
+        Err(e) => e,
+    };
+    // The answer may be all that was lost.
+    match see().map(|n| n["merged"].as_bool()) {
+        Ok(Some(true)) => Ok(()),
+        Ok(Some(false)) => Err(why),
+        _ => Err(NOT_KNOWN.into()),
+    }
 }
 
 #[cfg(feature = "gui")]
@@ -379,7 +421,11 @@ case "$1 $2" in
   who=${GH_TOKEN#key-of-}; in=$(cat); printf '%s %s\n' "$who" "$in" >> "$d/log"
   pr() { printf '{"id":"%s","number":%s,"title":"T","url":"https://github.com/Org/%s/pull/%s","isDraft":false,"updatedAt":"%s","headRefOid":"x","mergeStateStatus":"CLEAN","author":null,"repository":{"nameWithOwner":"Org/%s","viewerPermission":"%s","viewerDefaultMergeMethod":"SQUASH"}}' "$1" "$2" "$3" "$2" "$4" "$3" "$5"; }
   case "$in" in
-  *mergePullRequest*) [ "$who" = boss ] && [ ! -e "$d/moved" ] && echo '{"data":{"mergePullRequest":{"pullRequest":{"merged":true}}}}' || { echo '{"data":{"mergePullRequest":null},"errors":[{"message":"Head branch was modified. Review and try the merge again."}]}'; exit 1; };;
+  *'node(id'*) [ -e "$d/down" ] && exit 1
+     m=false; [ -e "$d/merged" ] && m=true
+     printf '{"data":{"node":{"merged":%s,"baseRefName":"%s","mergeStateStatus":"%s"}}}' $m "$(cat "$d/base")" "$(cat "$d/state")";;
+  *mergePullRequest*) [ -e "$d/cut" ] && { mv "$d/cut" "$d/$(cat "$d/cut")"; echo "error connecting to api.github.com" >&2; exit 1; }
+     [ "$who" = boss ] && [ ! -e "$d/moved" ] && echo '{"data":{"mergePullRequest":{"pullRequest":{"merged":true}}}}' || { echo '{"data":{"mergePullRequest":null},"errors":[{"message":"Head branch was modified. Review and try the merge again."}]}'; exit 1; };;
   *viewerIsAMember*) printf '{"data":{"viewer":{"login":"%s"},"o0":{"login":"Org","viewerIsAMember":true},"o1":{"login":"solo"}}}' "$who";;
   *Y3Vyc29yO*) echo '{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}';;
   *) p=READ; [ "$who" = boss ] && p=WRITE
@@ -421,11 +467,36 @@ esac
         fn a_merge_names_what_the_person_saw() {
             let (dir, gh) = fake("merge");
             let head = "a".repeat(40);
-            let m = |account: &str, head: &str, method: &str| merge(&gh, &Merge { account: account.into(), id: "A".into(), head: head.into(), method: method.into() });
+            let put = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+            put("base", "main");
+            put("state", "CLEAN");
+            let shown = |state: &str, account: &str, head: &str, method: &str| Merge { account: account.into(), id: "A".into(), head: head.into(), base: "main".into(), state: state.into(), method: method.into() };
+            let m = |account: &str, head: &str, method: &str| merge(&gh, &shown("CLEAN", account, head, method));
             m("boss", &head, "SQUASH").unwrap();
             let log = std::fs::read_to_string(dir.join("log")).unwrap();
-            assert!(log.starts_with("boss ") && log.contains(&head) && log.contains("expectedHeadOid:$head"), "{log}");
-            std::fs::write(dir.join("moved"), "").unwrap();
+            assert!(log.lines().all(|l| l.starts_with("boss ")) && log.contains(&head) && log.contains("expectedHeadOid:$head"), "{log}");
+            // What changed since the person was shown it: then GitHub is not asked to merge.
+            std::fs::remove_file(dir.join("log")).unwrap();
+            for (base, state, why) in [("main", "UNSTABLE", "not every check"), ("main", "BLOCKED", "does not allow"), ("live", "CLEAN", "goes into live now, not into main")] {
+                put("base", base);
+                put("state", state);
+                assert!(m("boss", &head, "MERGE").unwrap_err().contains(why), "{state}");
+            }
+            assert!(!std::fs::read_to_string(dir.join("log")).unwrap().contains("mergePullRequest"));
+            put("base", "main");
+            put("state", "UNSTABLE");
+            merge(&gh, &shown("UNSTABLE", "boss", &head, "MERGE")).unwrap();
+            put("state", "CLEAN");
+            // The line breaks after the question arrived: merged, or nobody can say.
+            put("cut", "merged");
+            m("boss", &head, "MERGE").unwrap();
+            std::fs::remove_file(dir.join("merged")).unwrap();
+            put("cut", "down");
+            assert_eq!(m("boss", &head, "MERGE").unwrap_err(), NOT_KNOWN);
+            std::fs::remove_file(dir.join("down")).unwrap();
+            put("cut", "nothing");
+            assert!(m("boss", &head, "MERGE").unwrap_err().contains("error connecting"));
+            put("moved", "");
             assert!(m("boss", &head, "MERGE").unwrap_err().contains("was modified"));
             for (a, h, how) in [("boss", "main", "MERGE"), ("boss", head.as_str(), "FORCE"), ("", head.as_str(), "MERGE")] {
                 assert!(m(a, h, how).unwrap_err().contains("cannot be merged from here"));

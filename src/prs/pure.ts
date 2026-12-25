@@ -114,6 +114,16 @@ export function parseRepos(raw: string | null): Record<string, string[]> {
   return out;
 }
 
+/** Merges that were still waiting when Tether closed, as "owner/name#1". */
+export function parseWaiting(raw: string | null): string[] {
+  try {
+    const v: unknown = JSON.parse(raw ?? "[]");
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && /^[\w.-]+\/[\w.-]+#\d+$/.test(x)) : [];
+  } catch {
+    return [];
+  }
+}
+
 /** What to say to a session about one. */
 export const reviewTask = (p: Pr): string =>
   `Review pull request ${p.url} (${p.branch} into ${p.base}). Read the whole change, and tell me what is wrong or risky, with file and line. Do not merge, comment or push anything.`;

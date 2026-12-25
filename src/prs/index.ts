@@ -9,19 +9,21 @@ import { mainCheckout } from "../docs/pure";
 import { openForm } from "../docs/form";
 import { showMenu } from "../files/index";
 import {
-  NO_FILTER, VIEWS, canMerge, checksWords, counted, isReady, methodWords, obstacle, parseRepos, repoName, reviewTask, shown, withRepo, withoutRepo,
+  NO_FILTER, VIEWS, canMerge, checksWords, counted, isReady, methodWords, obstacle, parseRepos, parseWaiting, repoName, reviewTask, shown, withRepo, withoutRepo,
   type Filter, type Pr,
 } from "./pure";
 
 const LS_REPOS = "tether.prs.repos";
 const LS_FILTER = "tether.prs.filter";
+/** Merges that wait for their moment. One that is still there at the next start did not happen. */
+const LS_WAITING = "tether.prs.waiting";
 /** Between the click and the merge, for a click that was a mistake. */
 const UNDO_MS = 5000;
 const FRESH_MS = 60_000;
 const MOST_FOLDERS = 60;
 const NOT_LOOKED_IN = new Set(["node_modules", "target", "dist", "build", "vendor"]);
 
-type Merging = { phase: "waiting"; until: number; timer: number } | { phase: "merging" } | { phase: "merged" };
+type Merging = { phase: "waiting"; until: number; timer: number; what: string } | { phase: "merging" } | { phase: "merged" };
 
 const wrong = (e: unknown): string => (e instanceof Error ? e.message : String(e)).trim() || "unknown error";
 
@@ -110,16 +112,20 @@ export function mountPrs(el: HTMLElement, ctx: AppCtx, onCount: (n: number | nul
 
   const copy = (what: string) => navigator.clipboard.writeText(what).then(() => ctx.toast("Copied"), (e) => ctx.toast("Copy failed: " + wrong(e), "error"));
 
+  const keepWaiting = () => store(LS_WAITING, [...merging.values()].flatMap((m) => (m.phase === "waiting" ? [m.what] : [])));
+
   const merge = async (p: Pr) => {
     merging.set(p.id, { phase: "merging" });
+    keepWaiting();
     draw();
     try {
-      await api.prsMerge({ account: p.account, id: p.id, head: p.head, method: p.method });
+      await api.prsMerge({ account: p.account, id: p.id, head: p.head, base: p.base, state: p.state, method: p.method });
       merging.set(p.id, { phase: "merged" });
       ctx.toast(`Merged ${p.repo}#${p.number} into ${p.base}`);
     } catch (e) {
       merging.delete(p.id);
-      ctx.toast(`${p.repo}#${p.number} was not merged: ${wrong(e)}`, "error");
+      const why = wrong(e);
+      ctx.toast(why === "NOT_KNOWN" ? `Whether ${p.repo}#${p.number} was merged is not known: GitHub's answer was lost. Look at it there.` : `${p.repo}#${p.number} was not merged: ${why}`, "error");
     }
     draw();
     // What was merged changes what can be said of the others.
@@ -129,7 +135,8 @@ export function mountPrs(el: HTMLElement, ctx: AppCtx, onCount: (n: number | nul
   const startMerge = (p: Pr) => {
     if (merging.has(p.id) || !canMerge(p)) return;
     const timer = window.setTimeout(() => void merge(p), UNDO_MS);
-    merging.set(p.id, { phase: "waiting", until: Date.now() + UNDO_MS, timer });
+    merging.set(p.id, { phase: "waiting", until: Date.now() + UNDO_MS, timer, what: `${p.repo}#${p.number}` });
+    keepWaiting();
     draw();
   };
 
@@ -138,6 +145,7 @@ export function mountPrs(el: HTMLElement, ctx: AppCtx, onCount: (n: number | nul
     if (m?.phase !== "waiting") return;
     window.clearTimeout(m.timer);
     merging.delete(p.id);
+    keepWaiting();
     draw();
   };
 
@@ -192,6 +200,7 @@ export function mountPrs(el: HTMLElement, ctx: AppCtx, onCount: (n: number | nul
       ),
       h("div", { "data-agent": "each" }, act(p)),
     );
+    el.dataset.pr = p.id;
     el.addEventListener("click", open);
     el.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && e.target === el) el.click();
@@ -263,8 +272,13 @@ export function mountPrs(el: HTMLElement, ctx: AppCtx, onCount: (n: number | nul
       options(repoSel, "All repos", counted(prs!.map((p) => p.repo)), filter.repo, basename);
       options(authorSel, "Everyone", counted(prs!.map((p) => p.author)), filter.author, (n) => n);
     }
+    // The row that had the focus, or its button, has it again: Undo stands where Merge was.
+    const at = list.contains(document.activeElement) ? document.activeElement : null;
+    const id = at?.closest<HTMLElement>(".prs-row")?.dataset.pr;
     list.replaceChildren(...body());
     list.scrollTop = top;
+    const next = id && [...list.querySelectorAll<HTMLElement>(".prs-row")].find((r) => r.dataset.pr === id);
+    if (next) ((at?.localName === "button" && next.querySelector("button")) || next).focus({ preventScroll: true });
   };
 
   const set = (f: Partial<Filter>) => {
@@ -364,6 +378,9 @@ export function mountPrs(el: HTMLElement, ctx: AppCtx, onCount: (n: number | nul
   authorSel.addEventListener("change", () => set({ author: authorSel.value }));
   text.addEventListener("input", () => set({ text: text.value }));
   window.addEventListener("focus", () => void load(false));
+  const lost = parseWaiting(localStorage.getItem(LS_WAITING));
+  localStorage.removeItem(LS_WAITING);
+  if (lost.length) ctx.toast(`Not merged, because Tether closed first: ${lost.join(", ")}`, "error");
   draw();
 
   return {

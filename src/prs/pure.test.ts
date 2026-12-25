@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { NO_FILTER, canMerge, checksWords, counted, isReady, obstacle, parseRepos, repoName, shown, withRepo, withoutRepo, type Pr } from "./pure";
+import { NO_FILTER, canMerge, checksWords, counted, isReady, obstacle, parseRepos, parseWaiting, repoName, shown, withRepo, withoutRepo, type Pr } from "./pure";
 
 const pr = (o: Partial<Pr>): Pr => ({
   id: "1", repo: "Org/shop", number: 1, title: "Add a cart", url: "https://github.com/Org/shop/pull/1", author: "ann", branch: "cart", base: "main", head: "a".repeat(40),
@@ -51,4 +51,6 @@ it("reads a repository from what a person pastes", () => {
   expect(withoutRepo(["a/b", "c/d"], "A/b")).toEqual(["c/d"]);
   expect(parseRepos('{"x":["a/b",3,"c d/e"],"y":"no","z":[]}')).toEqual({ x: ["a/b"] });
   expect(parseRepos("nonsense")).toEqual({});
+  expect(parseWaiting('["Org/.docs#12",3,"<b>"]')).toEqual(["Org/.docs#12"]);
+  for (const none of [null, "nonsense", "{}", "[]"]) expect(parseWaiting(none)).toEqual([]);
 });
