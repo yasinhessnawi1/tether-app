@@ -16,6 +16,7 @@ import {
   heldBack,
   hostOf,
   inlineFontFaces,
+  isOwnHost,
   isPdfMagic,
   isPlaylist,
   isSvgData,
@@ -23,6 +24,7 @@ import {
   kindOf,
   leftOut,
   mermaidFetches,
+  namesOwnHost,
   networkRefs,
   pageCsp,
   parseDelimited,
@@ -503,6 +505,9 @@ describe("stamps and line endings", () => {
     ["a\nb\n", "\n"],
     ["a\r\nb\r\n", "\r\n"],
     ["one\ntwo\r\nthree", "\r\n"],
+    ["one\ntwo\r\nthree\nfour\n", "\n"],
+    ["one\r\ntwo\nthree\r\n", "\r\n"],
+    ["\r50%\r100%\n", "\n"],
     ["a\rb\rc", "\r"],
     ["a\rb\nc", "\n"],
     ["", "\n"],
@@ -512,12 +517,13 @@ describe("stamps and line endings", () => {
     expect(detectEol(text)).toBe(want);
   });
 
-  it("the editor form has only \\n, whatever the file used", () => {
-    expect(toEditorText("one\ntwo\r\nthree\rfour")).toBe("one\ntwo\nthree\nfour");
+  it("the editor form has only \\n as line ending, whatever the file used", () => {
+    expect(toEditorText("one\ntwo\r\nthree")).toBe("one\ntwo\nthree");
+    expect(toEditorText("one\rtwo\r")).toBe("one\ntwo\n");
     expect(toEditorText("plain")).toBe("plain");
   });
 
-  const roundTrips = ["a\nb\n", "a\r\nb\r\n", "a\r\nb", "a\rb\r", "", "x", "\r\n\r\n", "æøå\r\nκ\r\n"];
+  const roundTrips = ["a\nb\n", "a\r\nb\r\n", "a\r\nb", "a\rb\r", "", "x", "\r50%\r100%\n", "a\rb\r\n", "\r\n\r\n", "æøå\r\nκ\r\n"];
   it.each(roundTrips)("%j survives read, edit form, write", (text) => {
     expect(toDiskText(toEditorText(text), detectEol(text))).toBe(text);
   });
@@ -527,10 +533,41 @@ describe("stamps and line endings", () => {
     expect(toDiskText(pasted, "\r\n")).toBe("a\r\nb\r\nx\r\ny\r\nz");
   });
 
-  it("mixed endings become CRLF on save", () => {
+  it("mixed endings become the more frequent one on save", () => {
+    const one = "a\n".repeat(20) + "pasted\r\n";
+    expect(toDiskText(toEditorText(one), detectEol(one))).toBe("a\n".repeat(20) + "pasted\n");
     const text = "one\ntwo\r\nthree";
     expect(toDiskText(toEditorText(text), detectEol(text))).toBe("one\r\ntwo\r\nthree");
   });
+});
+
+it("knows the addresses that Tether itself answers", () => {
+  expect(isOwnHost("http://asset.localhost/%5C%5Cserver%5Cx.png")).toBe(true);
+  expect(isOwnHost("//ASSET.localhost:80/x.png")).toBe(true);
+  // On Windows the first part of the name decides.
+  expect(isOwnHost("http://asset.example.com/x.png")).toBe(true);
+  expect(isOwnHost("http://asset.localhost./x.png")).toBe(true);
+  for (const other of ["http://localhost:3000/x.png", "https://example.com/asset.localhost", "https://asset.example.com/x.png", "http://assets.example.com/x.png", "x.png", "data:,"]) {
+    expect(isOwnHost(other), other).toBe(false);
+  }
+});
+
+it("finds such an address in a diagram, however it is written", () => {
+  const shape = (url: string) => `graph TD\n  A@{ img: "${url}" }`;
+  const named = (t: string) => t.replace(/&period;/g, ".").replace(/&lscr;/g, "\u2113");
+  for (const url of [
+    "http://asset.localhost/%5C%5Cserver%5Cx.png", "//ASSET.localhost:80/x.png", "http:\\\\asset.localhost/x", "http://asset.example.com/x", "http://me@asset.example.com/x",
+    "http://%61sset.%6cocalhost/x", "http://asset&#46;localhost/x", "http://&#97;sset.x/", "http://asset#period;&lscr;ocalhost/x", "http://\\x61sset.x/", "http://a\u00adsset.x/", "http://\uff41sset\u3002localhost/x",
+    "http://&#37;61sset.x/", "http://as\nset.x/", "http://ass%%{x}%%et.x/", "http://pdf.localhost/x",
+  ]) {
+    expect(namesOwnHost(shape(url), named), url).toBe(true);
+  }
+  for (const url of ["https://example.com/a.png", "https://asset.example.com/a.png", "http://assets.example.com/a.png", "http://app.localhost:3000/a.png", "http://app.localhost:8080/a.png", "src/asset.png"]) {
+    expect(namesOwnHost(shape(url), named), url).toBe(false);
+  }
+  const t0 = Date.now();
+  for (const piece of ["//", "//a", "%25", "\\\\", "&#38;", ".localhost:0", "@"]) namesOwnHost("//" + piece.repeat(100_000));
+  expect(Date.now() - t0).toBeLessThan(5000);
 });
 
 describe("slug (GitHub's anchors)", () => {
@@ -818,6 +855,10 @@ describe("wrapHtml", () => {
   });
 
   it("the policy allows asset files from the document's folder only", () => {
+    // On Windows the files have an http: address, so http: as a whole would be every folder.
+    const win = previewCsp("http://asset.localhost/C%3A/site/");
+    expect(win.split(" ")).not.toContain("http:");
+    expect(win).toContain("http://localhost:* http://127.0.0.1:* https: ws: wss: http://asset.localhost/C%3A/site/");
     const csp = previewCsp("asset://localhost//Users/me/site/");
     expect(csp.startsWith("default-src ")).toBe(true);
     expect(csp.endsWith(" asset://localhost//Users/me/site/")).toBe(true);

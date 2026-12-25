@@ -7,7 +7,7 @@ import type { AppCtx, FileNotice, Workspace } from "../ctx";
 import { h, clear, basename } from "../dom";
 import { mountDocsBar } from "../docs/bar";
 import { DOCS } from "../docs/pure";
-import { capEntries, displayName, hasControlChars, mentionPath, relativeTo, sortEntries, workspaceKey } from "./paths";
+import { capEntries, displayName, hasControlChars, mentionPath, relativeTo, sortEntries, unlisted, workspaceKey } from "./paths";
 import { HERE } from "../platform";
 
 interface TreeNode {
@@ -119,6 +119,9 @@ export function mountFileTree(
   let generation = 0;
   let lastLoadAt = 0;
   let claudeTarget: ClaudeTarget | null = null;
+  /** A row is held down. A row that leaves the page between the press and the release gets no click. */
+  let pressed = false;
+  let renderPending = false;
 
   const memory = new Map<string, TreeMemory>();
   let mem: TreeMemory = { expanded: new Set(), scrollTop: 0, selected: null };
@@ -224,6 +227,8 @@ export function mountFileTree(
 
   /** Rebuild the list. The scroll position is kept. */
   const render = () => {
+    renderPending = pressed;
+    if (pressed) return;
     noticeEl.style.display = notice ? "" : "none";
     docsWrap.style.display = notice || !ws ? "none" : "";
     if (notice) {
@@ -339,6 +344,7 @@ export function mountFileTree(
       rootLoading = false;
       render();
       if (!keep) list.scrollTop = mem.scrollTop;
+      loadUnlisted();
     } catch (e) {
       if (gen !== generation) return;
       rootLoading = false;
@@ -370,6 +376,12 @@ export function mountFileTree(
       n.error = errLine(e);
     }
     render();
+    loadUnlisted();
+  };
+
+  /** A folder that was opened while the tree above it was read is not in what came. */
+  const loadUnlisted = () => {
+    for (const n of unlisted(roots ?? [], mem.expanded)) void loadNode(n);
   };
 
   const toggle = (n: TreeNode) => {
@@ -487,6 +499,27 @@ export function mountFileTree(
       ev.preventDefault();
       scrollToSelected();
     });
+    // As in the list of sessions: a press on the list itself is its scrollbar, which may never report the release.
+    list.addEventListener("pointerdown", (ev) => {
+      if (ev.target !== list) pressed = true;
+    });
+    const release = () => {
+      pressed = false;
+      if (renderPending) window.setTimeout(render, 40); // after the click
+    };
+    window.addEventListener("pointerup", release, true);
+    window.addEventListener("pointercancel", release, true);
+    window.addEventListener("blur", release);
+    // A list that is not shown has no place: it says 0, and forgets where it was.
+    const isShown = () => list.offsetParent !== null;
+    list.addEventListener("scroll", () => {
+      if (roots && isShown()) mem.scrollTop = list.scrollTop;
+    });
+    let was = false;
+    new ResizeObserver(() => {
+      if (isShown() && !was) list.scrollTop = mem.scrollTop;
+      was = isShown();
+    }).observe(list);
     // Claude creates and deletes files while the user is elsewhere. Local only: over ssh
     // every expanded folder is one remote command, so a remote tree is refreshed by hand.
     window.addEventListener("focus", () => {
@@ -504,7 +537,6 @@ export function mountFileTree(
   return {
     setRoot(next: Workspace) {
       try {
-        if (ws) mem.scrollTop = list.scrollTop;
         ws = { machine: next.machine, root: next.root };
         const key = workspaceKey(ws.machine, ws.root);
         let m = memory.get(key);

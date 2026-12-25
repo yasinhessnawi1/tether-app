@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { NO_FILTER, canMerge, checksWords, counted, isReady, obstacle, parseRepos, repoName, shown, withRepo, withoutRepo, type Pr } from "./pure";
+import { NO_FILTER, canMerge, checksWords, counted, isReady, obstacle, parseRepos, parseUnfinished, repoName, shown, unfinishedWords, withRepo, withoutRepo, type Pr } from "./pure";
 
 const pr = (o: Partial<Pr>): Pr => ({
   id: "1", repo: "Org/shop", number: 1, title: "Add a cart", url: "https://github.com/Org/shop/pull/1", author: "ann", branch: "cart", base: "main", head: "a".repeat(40),
@@ -51,4 +51,14 @@ it("reads a repository from what a person pastes", () => {
   expect(withoutRepo(["a/b", "c/d"], "A/b")).toEqual(["c/d"]);
   expect(parseRepos('{"x":["a/b",3,"c d/e"],"y":"no","z":[]}')).toEqual({ x: ["a/b"] });
   expect(parseRepos("nonsense")).toEqual({});
+});
+
+it("the next start tells a merge that never went out from one whose answer did not come", () => {
+  expect(parseUnfinished('{"waiting":["Org/.docs#12",3,"<b>"],"asked":["a/b#1"]}')).toEqual({ waiting: ["Org/.docs#12"], asked: ["a/b#1"] });
+  for (const none of [null, "null", "nonsense", "{}", "[]", '{"asked":3}']) {
+    expect(parseUnfinished(none)).toEqual({ waiting: [], asked: [] });
+    expect(unfinishedWords(parseUnfinished(none))).toBe("");
+  }
+  expect(unfinishedWords({ waiting: ["a/b#1", "a/b#2"], asked: [] })).toBe("Not merged, because Tether closed first: a/b#1, a/b#2.");
+  expect(unfinishedWords({ waiting: [], asked: ["a/b#3"] })).toMatch(/^Whether it was merged is not known.* a\/b#3\. Look/);
 });

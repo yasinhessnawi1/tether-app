@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { capEntries, displayName, hasControlChars, mentionPath, pathsBelow, relativeTo, sortEntries, workspaceKey } from "./paths";
+import { capEntries, displayName, hasControlChars, mentionPath, pathsBelow, relativeTo, sortEntries, unlisted, workspaceKey } from "./paths";
 
 describe("relativeTo", () => {
   const table: [string, string, string | null][] = [
@@ -14,6 +14,21 @@ describe("relativeTo", () => {
     ["", "/etc/hosts", null],
   ];
   for (const [root, p, want] of table) it(root + " <- " + p, () => expect(relativeTo(root, p)).toBe(want));
+});
+
+it("finds the folders that were opened while the tree was read", () => {
+  type Node = Parameters<typeof unlisted>[0][number];
+  const dir = (path: string, children: Node[] | null, o: Partial<Node> = {}): Node => ({ entry: { path, isDir: true }, children, loading: false, error: null, ...o });
+  const tree = [
+    dir("/a", [dir("/a/x", null), dir("/a/closed", null)]),
+    dir("/empty", []),
+    dir("/busy", null, { loading: true }),
+    dir("/bad", null, { error: "not allowed" }),
+    dir("/closed", [dir("/closed/open", null)]),
+    { ...dir("/file", null), entry: { path: "/file", isDir: false } },
+  ];
+  const open = new Set(["/a", "/a/x", "/empty", "/busy", "/bad", "/closed/open", "/file"]);
+  expect(unlisted(tree, open).map((n) => n.entry.path)).toEqual(["/a/x"]);
 });
 
 describe("hasControlChars and displayName", () => {

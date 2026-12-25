@@ -11,7 +11,8 @@ case "$1 $2" in
     case "$(cat)" in
       *viewerIsAMember*) echo '{"data":{"viewer":{"login":"gardener"},"o0":{"login":"example-org","viewerIsAMember":true}}}' ;;
       *Y3Vyc29yO*) echo '{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}' ;;
-      *mergePullRequest*) echo '{"data":{"mergePullRequest":null},"errors":[{"message":"This is a stand-in."}]}'; exit 1 ;;
+      *'node(id'*) echo '{"data":{"node":{"merged":false,"baseRefName":"main","mergeStateStatus":"CLEAN"}}}' ;;
+      *mergePullRequest*) echo '{"data":{"mergePullRequest":null},"errors":[{"type":"UNPROCESSABLE","message":"This is a stand-in."}]}'; exit 1 ;;
       *)
         printf '{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":['
         pr 14 'Beds can be turned by hand' garden-map false 2026-12-24T10:00:00Z 120 18 CLEAN APPROVED gardener '' SUCCESS; printf ,

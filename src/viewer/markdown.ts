@@ -20,9 +20,11 @@ import {
   hasMath,
   heldBack,
   hostOf,
+  isOwnHost,
   isSvgData,
   isWebSource,
   mermaidFetches,
+  namesOwnHost,
   slug,
   stripBom,
 } from "./pure";
@@ -86,11 +88,10 @@ export function cutWeb(root: ParentNode, web = false): number {
       if (attrFetches(el.localName.toLowerCase(), a.name.toLowerCase(), a.value)) el.removeAttributeNode(a);
     }
   });
-  if (web) return 0;
   let n = 0;
   root.querySelectorAll("img").forEach((img) => {
     const src = img.getAttribute("src") || "";
-    if (!isWebSource(src)) return;
+    if (!isWebSource(src) || (web && !isOwnHost(src))) return;
     n++;
     const text = img.getAttribute("alt") || basename(src.replace(/[?#].*$/, "")) || "picture";
     const title = "Picture on " + (hostOf(src) || "the web") + ", not loaded";
@@ -98,7 +99,7 @@ export function cutWeb(root: ParentNode, web = false): number {
       img.closest("a") ? h("span", { class: "ed-web-img", title }, text) : h("a", { class: "ed-web-img", href: src.trim(), title }, text),
     );
   });
-  return n;
+  return web ? 0 : n;
 }
 
 function build(katexPlugin?: any): MD {
@@ -208,6 +209,12 @@ async function resolveImages(imgs: HTMLImageElement[], o: RenderOpts, live: () =
   await Promise.all(Array.from({ length: Math.min(IMAGE_CONCURRENCY, imgs.length) }, worker));
 }
 
+function readEntities(text: string): string {
+  const el = document.createElement("textarea");
+  el.innerHTML = text.replace(/</g, "&lt;");
+  return el.value;
+}
+
 async function renderMermaid(container: HTMLElement, theme: "dark" | "light", gen: number, web = false): Promise<void> {
   const blocks = Array.from(container.querySelectorAll<HTMLElement>("pre > code.language-mermaid"));
   if (!blocks.length) return;
@@ -233,9 +240,10 @@ async function renderMermaid(container: HTMLElement, theme: "dark" | "light", ge
     if (generation.get(container) !== gen) return;
     const pre = code.parentElement;
     if (!pre) continue;
-    if (!web && mermaidFetches(code.textContent || "")) {
+    const source = code.textContent || "";
+    if (web ? namesOwnHost(source, readEntities) : mermaidFetches(source)) {
       pre.classList.add("ed-mermaid-off");
-      pre.title = "Not drawn: it may load something from outside this file";
+      pre.title = web ? "Not drawn: it may name an address of Tether itself" : "Not drawn: it may load something from outside this file";
       continue;
     }
     const id = "ed-mmd-" + ++mermaidSeq;
@@ -246,7 +254,7 @@ async function renderMermaid(container: HTMLElement, theme: "dark" | "light", ge
       document.getElementById("d" + id)?.remove();
     };
     try {
-      const { svg } = await mermaid.render(id, code.textContent || "");
+      const { svg } = await mermaid.render(id, source);
       sweep();
       if (generation.get(container) !== gen) return;
       // In a template nothing loads yet, so an address that got through is still cut out here.
@@ -333,7 +341,8 @@ export function installLinks(container: HTMLElement, host: ViewerHost): void {
   container.addEventListener("click", (ev) => {
     const a = (ev.target as HTMLElement | null)?.closest?.("a");
     if (!a || !container.contains(a)) return;
-    const href = a.getAttribute("href") || "";
+    // the second in a diagram
+    const href = a.getAttribute("href") || a.getAttribute("xlink:href") || "";
     ev.preventDefault();
     if (!href) return;
     if (href.startsWith("#")) {
@@ -458,5 +467,6 @@ export function createMermaidViewer(host: ViewerHost): Viewer {
       return renderMermaidInto(el, text, host.ctx.theme(), web.asked());
     },
   });
+  installLinks(dual.previewEl, host);
   return dual;
 }

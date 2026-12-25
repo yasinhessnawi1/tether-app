@@ -114,6 +114,33 @@ export function parseRepos(raw: string | null): Record<string, string[]> {
   return out;
 }
 
+/** Merges that were not finished when Tether closed, as "owner/name#1". */
+export interface Unfinished {
+  /** Still in the seconds for Undo: GitHub was never asked. */
+  waiting: string[];
+  /** On their way to GitHub, and no answer had come. */
+  asked: string[];
+}
+
+export function parseUnfinished(raw: string | null): Unfinished {
+  const names = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && /^[\w.-]+\/[\w.-]+#\d+$/.test(x)) : []);
+  try {
+    const v = JSON.parse(raw ?? "{}") as Partial<Record<keyof Unfinished, unknown>> | null;
+    return { waiting: names(v?.waiting), asked: names(v?.asked) };
+  } catch {
+    return { waiting: [], asked: [] };
+  }
+}
+
+/** What the next start says about them; empty when there are none. */
+export const unfinishedWords = (u: Unfinished): string =>
+  [
+    u.waiting.length ? `Not merged, because Tether closed first: ${u.waiting.join(", ")}.` : "",
+    u.asked.length ? `Whether it was merged is not known, because Tether closed meanwhile: ${u.asked.join(", ")}. Look at it on GitHub.` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
 /** What to say to a session about one. */
 export const reviewTask = (p: Pr): string =>
   `Review pull request ${p.url} (${p.branch} into ${p.base}). Read the whole change, and tell me what is wrong or risky, with file and line. Do not merge, comment or push anything.`;

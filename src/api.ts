@@ -439,7 +439,7 @@ export const api = {
   memoryLook: (sessions: number[]) => invoke<Memory>("memory_look", { sessions }),
   /** Makes the folder for something new if it is not there. `guide`: how its notes are made. */
   prsList: (repos: string[]) => invoke<{ prs: Pr[]; me: string[]; orgs: string[]; more: boolean; problems: string[] }>("prs_list", { repos }),
-  prsMerge: (pr: { account: string; id: string; head: string; method: string }) => invoke<void>("prs_merge", { pr }),
+  prsMerge: (pr: { account: string; id: string; head: string; base: string; state: string; method: string }) => invoke<void>("prs_merge", { pr }),
   ideaPlace: (folder: string) => invoke<{ fresh: boolean; guide: string }>("idea_place", { folder }),
   /** Writes the guide for a `.docs` into Tether's own folder; says where. */
   ideaGuide: () => invoke<string>("idea_guide"),
