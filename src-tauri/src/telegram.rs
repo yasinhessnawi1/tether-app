@@ -901,7 +901,8 @@ impl Bot {
             lock(&self.0.state).dirty = false;
             // Not right after the start: what is open must have had time to be heard of.
             let settled = lock(&self.0.state).began.is_some_and(|b| b.elapsed() >= PATIENCE);
-            self.round(turn, if settled && away_from_here() { Duration::ZERO } else { PATIENCE });
+            // Of another machine nobody knows here whether somebody sits at it.
+            self.rounds(turn, if settled && away_from_here() { Duration::ZERO } else { PATIENCE }, PATIENCE);
             let s = lock(&self.0.state);
             if s.turn != turn {
                 return;
@@ -921,8 +922,15 @@ impl Bot {
         }
     }
 
-    /// Sends what has been open for long enough, and closes what was answered elsewhere.
+    #[cfg(test)]
     fn round(&self, turn: u64, patience: Duration) {
+        self.rounds(turn, patience, patience);
+    }
+
+    /// Sends what has been open for long enough, and closes what was answered elsewhere. `patience`
+    /// is for what this computer asks, `far` for the paired ones.
+    fn rounds(&self, turn: u64, patience: Duration, far: Duration) {
+        let long = |machine: &str| if machine == HERE { patience } else { far };
         // The settings again before each message: the person may have changed what goes out.
         let paired = || self.settings(turn).filter(|s| s.person.is_some());
         if paired().is_none() {
@@ -948,7 +956,7 @@ impl Bot {
                     s.cards.entry(a.id).or_insert_with(|| Card { message, ..Card::new(a.clone()) });
                 }
             }
-            let due: Vec<Ask> = near().filter(|a| !s.cards.contains_key(&a.id) && now.duration_since(s.since[&a.id]) >= patience && s.waits.get(&a.id).is_none_or(|w| *w <= now)).cloned().collect();
+            let due: Vec<Ask> = near().filter(|a| !s.cards.contains_key(&a.id) && now.duration_since(s.since[&a.id]) >= long(&a.machine) && s.waits.get(&a.id).is_none_or(|w| *w <= now)).cloned().collect();
             let old: Vec<u64> = s.cards.iter().filter(|(id, c)| !there(id) && !c.going).map(|(id, _)| *id).collect();
             // Of another machine it is not known here how it ended: it may be gone with its session.
             let words = |c: &Card| if c.ask.machine == HERE { "Answered on your computer." } else { "It is answered, or over." };
@@ -956,7 +964,7 @@ impl Bot {
             let (ready, rest) = std::mem::take(&mut s.closing).into_iter().partition(|c| c.2 <= now);
             s.closing = rest;
             gone.extend(ready.into_iter().map(|c| (c.0, c.1)));
-            if now.duration_since(began) >= patience {
+            if now.duration_since(began) >= far {
                 // Its session went on or ended while Tether was away. Of a machine that has said nothing
                 // since then nobody knows that, and a card is there while an answer is on its way.
                 let over = s.written.iter().filter(|w| !open.iter().any(|a| w.is(a)) && self.0.desk.knows(&w.machine));
@@ -1008,11 +1016,11 @@ impl Bot {
                 self.told();
             }
         }
-        self.round_aside(turn, patience * CALM);
+        self.round_aside(turn, patience * CALM, far * CALM);
     }
 
     /// The same for what was put aside.
-    fn round_aside(&self, turn: u64, patience: Duration) {
+    fn round_aside(&self, turn: u64, patience: Duration, far: Duration) {
         let paired = || self.settings(turn).filter(|s| s.person.is_some());
         // In this order: one that is answered meanwhile is not taken for one that was never sent.
         let there = lock(&self.0.state).aside.clone();
@@ -1038,7 +1046,7 @@ impl Bot {
         let mut coming = false;
         for p in waiting.iter().filter(|p| !there.iter().any(|s| s.is(p))) {
             let key = (p.machine.clone(), p.asked.uid, p.asked.at);
-            let early = shelf::now().saturating_sub(p.asked.at) < patience.as_millis() as u64;
+            let early = shelf::now().saturating_sub(p.asked.at) < (if p.machine == HERE { patience } else { far }).as_millis() as u64;
             if early || lock(&self.0.state).aside_waits.get(&key).is_some_and(|w| *w > Instant::now()) {
                 coming = true;
                 continue;

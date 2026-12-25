@@ -91,7 +91,7 @@ impl Tab {
             }
             return if due { Do::See } else { Do::Nothing };
         }
-        if self.tries < TRIES && at.duration_since(since) >= RESTS {
+        if self.tries < TRIES && at.duration_since(since) >= RESTS + LOOK * self.tries.into() {
             self.tries += 1;
             return Do::Read;
         }
@@ -207,6 +207,9 @@ mod tests {
         assert_eq!(run(&mut t, from, &[(0, Works), (1, Rests), (2, Works), (3, Rests), (4, Rests)]), [], "a pause between two steps");
         assert_eq!(run(&mut t, from, &[(5, Rests), (6, Rests), (7, Rests), (8, Rests), (9, Rests), (99, Rests)]), [5, 6, 7, 8].map(|s| (s, Do::Read)));
         assert_eq!(run(&mut t, from, &[(100, Works), (101, Rests), (103, Rests)]), [(103, Do::Read)], "after its next work again");
+        let mut t = Tab::default();
+        let often = (0..40).filter(|i| t.step(Some(Rests), from + LOOK / 4 * *i) == Do::Read).collect::<Vec<_>>();
+        assert_eq!(often, [8, 12, 16, 20], "not sooner when it is looked at more often");
         assert_eq!(t.step(None, from), Do::Nothing, "it has said nothing about itself");
         for other in [Works, Asks, Failed, Ended] {
             assert_eq!(run(&mut Tab { ask: Some(1), ..Tab::default() }, from, &[(0, Rests), (1, Rests), (2, other)]), [(2, Do::Withdraw)]);

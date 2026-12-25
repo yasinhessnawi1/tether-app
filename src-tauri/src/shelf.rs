@@ -537,8 +537,8 @@ impl Shelf {
 
     #[cfg(test)]
     pub fn put_for_test(&self, ask: &str, at: u64) {
-        let mut q = read_question(&json!({ "kind": "question", "question": ask, "options": [{ "label": "a", "what": "one" }, { "label": "b" }], "recommended": "a", "because": "it is" })).unwrap();
-        (q.at, q.project) = (at, "/w/shop".into());
+        let mut q = read_question(&json!({ "kind": "question", "question": "Which?", "options": [{ "label": "a", "what": "one" }, { "label": "b" }], "recommended": "a", "because": "it is" })).unwrap();
+        (q.at, q.project, q.ask) = (at, "/w/shop".into(), ask.into());
         q.by.title = "The shop".into();
         self.with(|d| (d.put(q).unwrap(), true));
     }
@@ -548,8 +548,7 @@ impl Shelf {
         let here = sessions_of(ptys);
         let all = self.with(|d| (d.all.clone(), false));
         let all = all.into_iter().rev().map(|asked| {
-            let tab = here.iter().find(|(_, w)| asked.of(w)).map(|(t, _)| t.clone());
-            let held = tab.as_ref().filter(|_| asked.answer.is_some() && !asked.heard).and_then(|t| ptys.held(t));
+            let (tab, held) = place(ptys, &here, &asked);
             Seen { asked, tab, held }
         });
         Shown { all: all.collect(), problem: lock(&self.0.problem).clone() }
@@ -580,9 +579,21 @@ impl Shelf {
                 return Watched { all, new, problem: shown.problem };
             }
             // Why a session cannot be told of its answer changes without a word to the shelf.
-            let held = shown.all.iter().any(|s| s.tab.is_some() && s.asked.answer.is_some() && !s.asked.heard);
-            let n = lock(&self.0.news.0);
-            drop(self.0.news.1.wait_timeout_while(n, if held { left.min(RING) } else { left }, |n| *n == before));
+            let way: Vec<&Seen> = shown.all.iter().filter(|s| s.asked.answer.is_some() && !s.asked.heard && s.asked.withdrawn.is_none()).collect();
+            let some = way.iter().any(|s| s.tab.is_some());
+            loop {
+                let left = until.saturating_duration_since(Instant::now());
+                let n = lock(&self.0.news.0);
+                let (n, _) = self.0.news.1.wait_timeout_while(n, if some { left.min(RING) } else { left }, |n| *n == before).unwrap_or_else(|p| p.into_inner());
+                if *n != before || left.is_zero() {
+                    break;
+                }
+                drop(n);
+                let here = sessions_of(ptys);
+                if way.iter().any(|s| (s.tab.clone(), s.held) != place(ptys, &here, &s.asked)) {
+                    break;
+                }
+            }
         }
     }
 
@@ -753,6 +764,13 @@ impl Data {
         self.rung.clear();
         Ok(())
     }
+}
+
+/// The terminal its session runs in, and why that cannot be told of the answer now.
+fn place(ptys: &PtyManager, here: &[(String, By)], asked: &Asked) -> (Option<String>, Option<Held>) {
+    let tab = here.iter().find(|(_, w)| asked.of(w)).map(|(t, _)| t.clone());
+    let held = tab.as_ref().filter(|_| asked.answer.is_some() && !asked.heard).and_then(|t| ptys.held(t));
+    (tab, held)
 }
 
 /// The Claude sessions in these terminals.

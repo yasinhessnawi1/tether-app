@@ -58,6 +58,8 @@ struct FarShelf {
     /// Each with the print that machine has of it.
     all: Vec<(u64, Seen)>,
     problem: Option<String>,
+    /// Some of it is still on its way: what is not here may well be there.
+    part: bool,
     /// Counts what the person did there from here: a reply from before that is old.
     turns: u64,
 }
@@ -117,9 +119,15 @@ impl Desk {
 
     /// As it is now. None: it is gone. An error: nothing is known of that machine yet.
     pub fn find(&self, machine: &str, uid: u64, at: u64) -> Result<Option<Asked>, ()> {
-        let all = if machine == HERE { self.0.shelf.all() } else { lock(&self.0.far).get(machine).ok_or(())?.all.iter().map(|(_, s)| s.asked.clone()).collect() };
         // Numbers begin anew with a new shelf; the time tells such two apart.
-        Ok(all.into_iter().find(|q| q.uid == uid && q.at == at))
+        let it = |q: &Asked| q.uid == uid && q.at == at;
+        if machine == HERE {
+            return Ok(self.0.shelf.all().into_iter().find(it));
+        }
+        let far = lock(&self.0.far);
+        let far = far.get(machine).ok_or(())?;
+        let found = far.all.iter().map(|(_, s)| &s.asked).find(|q| it(q)).cloned();
+        if found.is_none() && far.part { Err(()) } else { Ok(found) }
     }
 
     /// The person's own answer. Another machine takes a moment.
@@ -153,8 +161,10 @@ impl Desk {
         };
         if let Some(far) = lock(&self.0.far).get_mut(machine) {
             far.turns += 1;
-            if let Some((_, seen)) = far.all.iter_mut().find(|(_, s)| s.asked.uid == uid) {
+            if let Some((print, seen)) = far.all.iter_mut().find(|(_, s)| s.asked.uid == uid) {
                 seen.asked.takes(answer);
+                // That machine has the last word on it.
+                *print = 0;
             }
         }
         self.told(machine);
@@ -173,7 +183,7 @@ impl Desk {
         let said = (self.0.call)(machine, "shelf_step", json!(Step::Show), LOOK)?;
         let shown: Shown = serde_json::from_value(said).map_err(|e| e.to_string())?;
         // Without a print: it says them all again when it can be waited at.
-        self.heard_shelf(machine, &m.label, turns, shown.all.into_iter().map(|s| (0, s)).collect(), shown.problem);
+        self.heard_shelf(machine, &m.label, turns, shown.all.into_iter().map(|s| (0, s)).collect(), false, shown.problem);
         Ok(())
     }
 
@@ -181,7 +191,7 @@ impl Desk {
         lock(&self.0.far).get(machine).map_or(0, |f| f.turns)
     }
 
-    fn heard_shelf(&self, machine: &str, label: &str, turns: u64, all: Vec<(u64, Seen)>, problem: Option<String>) {
+    fn heard_shelf(&self, machine: &str, label: &str, turns: u64, all: Vec<(u64, Seen)>, part: bool, problem: Option<String>) {
         let news = {
             let mut far = lock(&self.0.far);
             let old = far.get(machine);
@@ -190,8 +200,10 @@ impl Desk {
                 return;
             }
             let same = old.is_some_and(|o| o.label == label && o.problem == problem && o.all.iter().map(|a| &a.1).eq(all.iter().map(|a| &a.1)));
-            far.insert(machine.into(), FarShelf { label: label.into(), all, problem, turns });
-            !same
+            // The rest that has come may say of one that it is over, and not only that it is not here.
+            let whole = old.is_some_and(|o| o.part) && !part;
+            far.insert(machine.into(), FarShelf { label: label.into(), all, problem, part, turns });
+            !same || whole
         };
         if news {
             self.told(machine);
@@ -200,7 +212,7 @@ impl Desk {
 
     #[cfg(test)]
     pub(crate) fn heard(&self, machine: &str, label: &str, all: Vec<Asked>) {
-        self.heard_shelf(machine, label, self.turns(machine), all.into_iter().map(|asked| (0, Seen { asked, tab: None, held: None })).collect(), None);
+        self.heard_shelf(machine, label, self.turns(machine), all.into_iter().map(|asked| (0, Seen { asked, tab: None, held: None })).collect(), false, None);
     }
 
     /// Waits until the shelf of this machine is another than is known here. An error: it did not answer.
@@ -210,11 +222,13 @@ impl Desk {
         let step = Step::Watch { known, wait_ms: ask::VISIT.as_millis() as u64 };
         let said = (self.0.call)(machine, "shelf_step", json!(step), CALL)?;
         let now: Watched = serde_json::from_value(said).map_err(|e| e.to_string())?;
-        let mut there: BTreeMap<(u64, u64), Seen> = lock(&self.0.far).get(machine).map(|f| f.all.iter().map(|(print, s)| ((s.asked.uid, *print), s.clone())).collect()).unwrap_or_default();
+        let mut there: BTreeMap<u64, (u64, Seen)> = lock(&self.0.far).get(machine).map(|f| f.all.iter().map(|(print, s)| (s.asked.uid, (*print, s.clone()))).collect()).unwrap_or_default();
         let mut new: BTreeMap<u64, Seen> = now.new.into_iter().map(|s| (s.asked.uid, s)).collect();
-        // What is neither new nor known did not fit, and comes with the next one.
-        let all = now.all.into_iter().take(MOST_PUT).filter_map(|(uid, print)| Some((print, new.remove(&uid).or_else(|| there.remove(&(uid, print)))?))).collect();
-        self.heard_shelf(machine, label, turns, all, now.problem);
+        // What did not fit comes with the next one. Until then it stands as it was, under its old print.
+        let count = now.all.len();
+        let all: Vec<_> = now.all.into_iter().take(MOST_PUT).filter_map(|(uid, print)| new.remove(&uid).map(|s| (print, s)).or_else(|| there.remove(&uid))).collect();
+        let part = all.len() < count;
+        self.heard_shelf(machine, label, turns, all, part, now.problem);
         Ok(())
     }
 
@@ -347,7 +361,12 @@ impl Desk {
     pub fn watch(&self) {
         let desk = self.clone();
         std::thread::spawn(move || loop {
-            for id in crate::peer::machines().into_iter().map(|m| m.id) {
+            let there: Vec<String> = crate::peer::machines().into_iter().map(|m| m.id).collect();
+            let known: BTreeSet<String> = lock(&desk.0.far).keys().chain(lock(&desk.0.far_asks).keys()).cloned().collect();
+            for id in known.iter().filter(|k| !there.contains(k)) {
+                desk.forget(id);
+            }
+            for id in there {
                 for shelf in [false, true] {
                     if lock(&desk.0.heard).insert((id.clone(), shelf)) {
                         let (desk, id) = (desk.clone(), id.clone());
@@ -521,7 +540,7 @@ mod tests {
         assert!(two.desk.answer(BOX, 2, 20, Answer::choice("a")).unwrap_err().contains("closed"), "the first answer counts");
         // What was said there before the answer does not bring it back.
         let old = far.shelf().show(&far).all.into_iter().map(|s| (7, s)).collect();
-        two.desk.heard_shelf(BOX, "box", 0, old, None);
+        two.desk.heard_shelf(BOX, "box", 0, old, false, None);
         assert!(waits().is_empty());
         listen();
         assert!(waits().is_empty());
@@ -539,6 +558,27 @@ mod tests {
         two.far().shelf().put_for_test("Green?", 30);
         listen();
         assert_eq!(waits(), ["Green?"]);
+    }
+
+    #[test]
+    fn a_shelf_that_comes_in_parts_loses_nothing_on_the_way() {
+        let two = Two::new("parts");
+        let far = two.far();
+        for i in 0..4 {
+            far.shelf().put_for_test(&format!("{i} {}", "x".repeat(200 * 1024)), 10 + i);
+        }
+        let listen = || two.desk.listen_shelf(BOX, "box").unwrap();
+        listen();
+        assert!(two.desk.waiting().len() < 4);
+        assert_eq!(two.desk.find(BOX, 1, 10), Err(()), "not here yet, and not over");
+        listen();
+        assert_eq!(two.desk.waiting().len(), 4);
+        assert_eq!(two.desk.find(BOX, 9, 10), Ok(None));
+        // All without a print, as after a look: it is said again in parts, and stays complete.
+        let all = far.shelf().show(&far).all.into_iter().map(|s| (0, s)).collect();
+        two.desk.heard_shelf(BOX, "box", 0, all, false, None);
+        listen();
+        assert_eq!(two.desk.waiting().len(), 4);
     }
 
     #[test]
