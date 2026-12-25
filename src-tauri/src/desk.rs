@@ -12,18 +12,19 @@ use serde_json::{json, Value};
 
 use crate::ask::{self, Ask};
 use crate::pty::PtyManager;
-use crate::shelf::{Answer, Asked, Shelf, Shown, Step};
+use crate::shelf::{Answer, Asked, Seen, Shelf, Shown, Step, Watched};
 
 pub const HERE: &str = "local";
+/// How long a machine gets for its answer, and between two looks at one that cannot be waited at.
 const LOOK: Duration = Duration::from_secs(20);
-/// For a machine that did not answer.
-const LATER: Duration = Duration::from_secs(120);
 /// For the call that waits there until there is news.
 const CALL: Duration = Duration::from_secs(40);
 /// Between two of them, so that a machine that never waits cannot make this one spin.
-const BREATH: Duration = Duration::from_millis(300);
+const BREATH: Duration = Duration::from_millis(100);
 const AGAIN: Duration = Duration::from_secs(2);
-const AGAIN_LAST: Duration = Duration::from_secs(60);
+const AGAIN_LAST: Duration = Duration::from_secs(30);
+/// More does not fit on a shelf.
+const MOST_PUT: usize = 5000;
 
 /// A question, and the machine it lies on.
 #[derive(Clone, Debug, Serialize)]
@@ -50,6 +51,17 @@ struct FarAsks {
     away: bool,
 }
 
+/// The shelf of a paired machine, as it said last.
+#[derive(Default)]
+struct FarShelf {
+    label: String,
+    /// Each with the print that machine has of it.
+    all: Vec<(u64, Seen)>,
+    problem: Option<String>,
+    /// Counts what the person did there from here: a reply from before that is old.
+    turns: u64,
+}
+
 type OnChange = Box<dyn Fn(&str) + Send + Sync>;
 /// Machine, method, parameters, and how long to wait.
 type Call = Box<dyn Fn(&str, &str, Value, Duration) -> Result<Value, String> + Send + Sync>;
@@ -58,11 +70,10 @@ struct Inner {
     ptys: PtyManager,
     shelf: Shelf,
     call: Call,
-    /// What paired machines said last, with their names.
-    far: Mutex<BTreeMap<String, (String, Vec<Asked>)>>,
+    far: Mutex<BTreeMap<String, FarShelf>>,
     far_asks: Mutex<BTreeMap<String, FarAsks>>,
-    /// Machines that are being listened to.
-    heard: Mutex<BTreeSet<String>>,
+    /// Machines that are being listened to: to what stops a session, and to the shelf.
+    heard: Mutex<BTreeSet<(String, bool)>>,
     changed: Mutex<Option<OnChange>>,
 }
 
@@ -97,8 +108,8 @@ impl Desk {
     pub fn waiting(&self) -> Vec<Put> {
         let put = |machine: &str, label: &str, all: Vec<Asked>| -> Vec<Put> { all.into_iter().filter(Asked::waits).map(|asked| Put { machine: machine.into(), label: label.into(), asked }).collect() };
         let mut all = put(HERE, "", self.0.shelf.all());
-        for (id, (label, there)) in &*lock(&self.0.far) {
-            all.extend(put(id, label, there.clone()));
+        for (id, far) in &*lock(&self.0.far) {
+            all.extend(put(id, &far.label, far.all.iter().map(|(_, s)| s.asked.clone()).collect()));
         }
         all.sort_by_key(|p| p.asked.at);
         all
@@ -106,7 +117,7 @@ impl Desk {
 
     /// As it is now. None: it is gone. An error: nothing is known of that machine yet.
     pub fn find(&self, machine: &str, uid: u64, at: u64) -> Result<Option<Asked>, ()> {
-        let all = if machine == HERE { self.0.shelf.all() } else { lock(&self.0.far).get(machine).ok_or(())?.1.clone() };
+        let all = if machine == HERE { self.0.shelf.all() } else { lock(&self.0.far).get(machine).ok_or(())?.all.iter().map(|(_, s)| s.asked.clone()).collect() };
         // Numbers begin anew with a new shelf; the time tells such two apart.
         Ok(all.into_iter().find(|q| q.uid == uid && q.at == at))
     }
@@ -120,36 +131,91 @@ impl Desk {
         if machine == HERE {
             return self.0.shelf.answer(uid, answer);
         }
-        let done = (self.0.call)(machine, "shelf_step", json!(Step::Answer { uid, answer }), LOOK);
-        if !self.look(machine) && done.is_ok() {
-            // It took the answer, and only what it says since then is missing: this one waits no more.
-            if let Some((_, all)) = lock(&self.0.far).get_mut(machine) {
-                all.retain(|q| (q.uid, q.at) != (uid, at));
+        self.step(machine, Step::Answer { uid, answer }).map(|_| ())
+    }
+
+    /// What the window wants of the shelf of a paired machine. What is known of it is there at
+    /// once, and what the person does there shows here as soon as that machine has taken it.
+    pub fn step(&self, machine: &str, what: Step) -> Result<Value, String> {
+        if let Step::Show = what {
+            if !lock(&self.0.far).contains_key(machine) {
+                self.ask_all(machine)?;
             }
-            self.told(machine);
+            let far = lock(&self.0.far);
+            let shown = far.get(machine).map(|f| Shown { all: f.all.iter().map(|(_, s)| s.clone()).collect(), problem: f.problem.clone() });
+            return serde_json::to_value(shown.unwrap_or_default()).map_err(|e| e.to_string());
         }
-        done.map(|_| ())
+        let done = (self.0.call)(machine, "shelf_step", json!(what), LOOK)?;
+        let (uid, answer) = match what {
+            Step::Answer { uid, answer } => (uid, Some(answer)),
+            Step::Undo { uid } => (uid, None),
+            _ => return Ok(done),
+        };
+        if let Some(far) = lock(&self.0.far).get_mut(machine) {
+            far.turns += 1;
+            if let Some((_, seen)) = far.all.iter_mut().find(|(_, s)| s.asked.uid == uid) {
+                seen.asked.takes(answer);
+            }
+        }
+        self.told(machine);
+        Ok(done)
     }
 
     /// Asks one paired machine again. False: it did not answer.
     pub fn look(&self, machine: &str) -> bool {
-        let Some(m) = crate::peer::machines().into_iter().find(|m| m.id == machine) else { return false };
-        match (self.0.call)(machine, "shelf_step", json!(Step::Show), LOOK).map(serde_json::from_value::<Shown>) {
-            Ok(Ok(shown)) => {
-                self.heard(machine, &m.label, shown.all.into_iter().map(|s| s.asked).collect());
-                true
+        // One that is away keeps what it last said.
+        self.ask_all(machine).is_ok()
+    }
+
+    fn ask_all(&self, machine: &str) -> Result<(), String> {
+        let m = crate::peer::machines().into_iter().find(|m| m.id == machine).ok_or("not a paired machine")?;
+        let turns = self.turns(machine);
+        let said = (self.0.call)(machine, "shelf_step", json!(Step::Show), LOOK)?;
+        let shown: Shown = serde_json::from_value(said).map_err(|e| e.to_string())?;
+        // Without a print: it says them all again when it can be waited at.
+        self.heard_shelf(machine, &m.label, turns, shown.all.into_iter().map(|s| (0, s)).collect(), shown.problem);
+        Ok(())
+    }
+
+    fn turns(&self, machine: &str) -> u64 {
+        lock(&self.0.far).get(machine).map_or(0, |f| f.turns)
+    }
+
+    fn heard_shelf(&self, machine: &str, label: &str, turns: u64, all: Vec<(u64, Seen)>, problem: Option<String>) {
+        let news = {
+            let mut far = lock(&self.0.far);
+            let old = far.get(machine);
+            if old.is_some_and(|o| o.turns != turns) {
+                // The person has answered there meanwhile. It is asked again at once.
+                return;
             }
-            // One that is away keeps what it last said.
-            _ => false,
+            let same = old.is_some_and(|o| o.label == label && o.problem == problem && o.all.iter().map(|a| &a.1).eq(all.iter().map(|a| &a.1)));
+            far.insert(machine.into(), FarShelf { label: label.into(), all, problem, turns });
+            !same
+        };
+        if news {
+            self.told(machine);
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn heard(&self, machine: &str, label: &str, all: Vec<Asked>) {
-        let new = (label.to_string(), all);
-        let old = lock(&self.0.far).insert(machine.into(), new.clone());
-        if old.as_ref() != Some(&new) {
-            self.told(machine);
-        }
+        self.heard_shelf(machine, label, self.turns(machine), all.into_iter().map(|asked| (0, Seen { asked, tab: None, held: None })).collect(), None);
+    }
+
+    /// Waits until the shelf of this machine is another than is known here. An error: it did not answer.
+    pub(crate) fn listen_shelf(&self, machine: &str, label: &str) -> Result<(), String> {
+        let turns = self.turns(machine);
+        let known: Vec<(u64, u64)> = lock(&self.0.far).get(machine).map(|f| f.all.iter().map(|(print, s)| (s.asked.uid, *print)).collect()).unwrap_or_default();
+        let step = Step::Watch { known, wait_ms: ask::VISIT.as_millis() as u64 };
+        let said = (self.0.call)(machine, "shelf_step", json!(step), CALL)?;
+        let now: Watched = serde_json::from_value(said).map_err(|e| e.to_string())?;
+        let mut there: BTreeMap<(u64, u64), Seen> = lock(&self.0.far).get(machine).map(|f| f.all.iter().map(|(print, s)| ((s.asked.uid, *print), s.clone())).collect()).unwrap_or_default();
+        let mut new: BTreeMap<u64, Seen> = now.new.into_iter().map(|s| (s.asked.uid, s)).collect();
+        // What is neither new nor known did not fit, and comes with the next one.
+        let all = now.all.into_iter().take(MOST_PUT).filter_map(|(uid, print)| Some((print, new.remove(&uid).or_else(|| there.remove(&(uid, print)))?))).collect();
+        self.heard_shelf(machine, label, turns, all, now.problem);
+        Ok(())
     }
 
     fn told(&self, machine: &str) {
@@ -250,45 +316,46 @@ impl Desk {
         }
     }
 
-    /// Hears what stops a session on this machine, for as long as it is paired.
-    fn stay(&self, machine: &str) {
+    /// Hears what stops a session on this machine, or its shelf, for as long as it is paired.
+    fn stay(&self, machine: &str, shelf: bool) {
         let mut pause = AGAIN;
         while let Some(m) = crate::peer::machines().into_iter().find(|m| m.id == machine) {
-            if self.listen(machine, &m.label) {
-                pause = AGAIN;
-                std::thread::sleep(BREATH);
-            } else {
-                std::thread::sleep(pause);
-                pause = (pause * 2).min(AGAIN_LAST);
+            let (began, before) = (Instant::now(), crate::peer::reached(machine));
+            let done = if shelf { self.listen_shelf(machine, &m.label) } else if self.listen(machine, &m.label) { Ok(()) } else { Err(String::new()) };
+            match done {
+                Ok(()) => {
+                    pause = AGAIN;
+                    if began.elapsed() < Duration::from_secs(1) {
+                        std::thread::sleep(BREATH);
+                    }
+                }
+                // An older Tether, which does not know how to wait. It says so itself, and asks for an update.
+                Err(why) if shelf && why.contains("Update") && self.look(machine) => std::thread::sleep(LOOK),
+                Err(_) => {
+                    // Not that long when somebody else reaches it before.
+                    crate::peer::until_reached(machine, before, pause);
+                    std::thread::sleep(BREATH);
+                    pause = (pause * 2).min(AGAIN_LAST);
+                }
             }
         }
         self.forget(machine);
-        lock(&self.0.heard).remove(machine);
+        lock(&self.0.heard).remove(&(machine.to_string(), shelf));
     }
 
-    /// Looks at the paired machines for as long as Tether runs.
+    /// Listens to the paired machines for as long as Tether runs.
     pub fn watch(&self) {
         let desk = self.clone();
-        std::thread::spawn(move || {
-            let mut next: BTreeMap<String, Instant> = BTreeMap::new();
-            loop {
-                let there: Vec<String> = crate::peer::machines().into_iter().map(|m| m.id).collect();
-                let known: BTreeSet<String> = lock(&desk.0.far).keys().chain(lock(&desk.0.far_asks).keys()).cloned().collect();
-                for id in known.iter().filter(|k| !there.contains(k)) {
-                    desk.forget(id);
-                }
-                for id in there {
-                    if lock(&desk.0.heard).insert(id.clone()) {
+        std::thread::spawn(move || loop {
+            for id in crate::peer::machines().into_iter().map(|m| m.id) {
+                for shelf in [false, true] {
+                    if lock(&desk.0.heard).insert((id.clone(), shelf)) {
                         let (desk, id) = (desk.clone(), id.clone());
-                        std::thread::spawn(move || desk.stay(&id));
-                    }
-                    if next.get(&id).is_none_or(|t| *t <= Instant::now()) {
-                        let wait = if desk.look(&id) { LOOK } else { LATER };
-                        next.insert(id, Instant::now() + wait);
+                        std::thread::spawn(move || desk.stay(&id, shelf));
                     }
                 }
-                std::thread::sleep(Duration::from_secs(5));
             }
+            std::thread::sleep(Duration::from_secs(5));
         });
     }
 }
@@ -423,6 +490,55 @@ mod tests {
         assert_eq!(two.desk.asks().len(), 1);
         two.desk.answer_ask(all[0].id, &ask::Answer::Deny).unwrap();
         assert!(own.join().unwrap().unwrap().contains("deny"));
+    }
+
+    #[test]
+    fn the_shelf_of_another_machine_is_here_as_soon_as_it_changes() {
+        let two = Two::new("shelf");
+        let listen = || two.desk.listen_shelf(BOX, "box").unwrap();
+        let far = two.far();
+        far.shelf().put_for_test("Blue?", 10);
+        far.shelf().put_for_test("Red?", 20);
+        listen();
+        let waits = || two.desk.waiting().into_iter().map(|p| p.asked.ask).collect::<Vec<_>>();
+        assert_eq!(waits(), ["Blue?", "Red?"]);
+
+        // It waits there, and is back when something changes, not at the next look.
+        let (desk, began) = (two.desk.clone(), Instant::now());
+        let waiting = std::thread::spawn(move || desk.listen_shelf(BOX, "box").map(|()| began.elapsed()));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!waiting.is_finished());
+        far.shelf().answer(1, Answer::choice("a")).unwrap();
+        let took = waiting.join().unwrap().unwrap();
+        assert!(took < Duration::from_secs(3), "{took:?}");
+        assert_eq!(waits(), ["Red?"]);
+
+        // Answered from here it is gone at once, also before that machine is heard again.
+        lock(&two.news).clear();
+        two.desk.answer(BOX, 2, 20, Answer::choice("b")).unwrap();
+        assert!(waits().is_empty());
+        assert_eq!(*lock(&two.news), [BOX]);
+        assert!(two.desk.answer(BOX, 2, 20, Answer::choice("a")).unwrap_err().contains("closed"), "the first answer counts");
+        // What was said there before the answer does not bring it back.
+        let old = far.shelf().show(&far).all.into_iter().map(|s| (7, s)).collect();
+        two.desk.heard_shelf(BOX, "box", 0, old, None);
+        assert!(waits().is_empty());
+        listen();
+        assert!(waits().is_empty());
+        two.desk.step(BOX, Step::Undo { uid: 2 }).unwrap();
+        assert_eq!(waits(), ["Red?"]);
+        let shown: Shown = serde_json::from_value(two.desk.step(BOX, Step::Show).unwrap()).unwrap();
+        assert_eq!(shown.all.iter().map(|s| s.asked.uid).collect::<Vec<_>>(), [2, 1], "newest first, with the history");
+
+        // A machine that is away takes nothing away, and one that begins anew says all of it.
+        *lock(&two.broken) = Some("box is not reachable.");
+        assert!(two.desk.listen_shelf(BOX, "box").is_err());
+        assert_eq!(waits(), ["Red?"]);
+        *lock(&two.broken) = None;
+        two.start_far();
+        two.far().shelf().put_for_test("Green?", 30);
+        listen();
+        assert_eq!(waits(), ["Green?"]);
     }
 
     #[test]

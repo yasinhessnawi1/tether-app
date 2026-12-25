@@ -45,6 +45,10 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
 
   const send = async (q: Item, a: Partial<ShelfAnswer>) => {
     const comment = (drafts.get(keyOf(q)) ?? "").trim();
+    // It may go to another machine: one answer at a time, and it shows that it is on its way.
+    const card = drawn.get(keyOf(q))?.el;
+    if (card?.inert) return;
+    if (card) card.inert = true;
     try {
       await api.shelfAnswer(q.machine, q.uid, { choice: null, done: false, dropped: false, comment, ...a });
       drafts.delete(keyOf(q));
@@ -52,6 +56,7 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
     } catch (e) {
       say(e);
     }
+    if (card) card.inert = false;
     await look(q.machine);
   };
 
@@ -381,8 +386,9 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
   const lookAsks = inTurn(async () => {
     try {
       asks = await api.askShow();
-    } catch {
-      asks = [];
+    } catch (e) {
+      // What stood there stays: an empty list would say that nothing waits.
+      void api.log("error", "questions that stop: " + errText(e));
     }
     draw();
   });

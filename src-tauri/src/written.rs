@@ -113,7 +113,9 @@ pub fn watch(ptys: PtyManager, asks: Asks, away: Away) {
     let _ = std::thread::Builder::new().name("written".into()).spawn(move || {
         let mut all: HashMap<String, Tab> = HashMap::new();
         loop {
-            std::thread::sleep(LOOK);
+            // One that stands there goes from every place as soon as its session goes on.
+            let open = all.values().any(|t| t.ask.is_some());
+            std::thread::sleep(if open { LOOK / 4 } else { LOOK });
             // None: the terminals are on their way to the next Tether, which asks again.
             let Some(there) = ptys.list_settled() else { continue };
             let there: Vec<String> = there.into_iter().filter(|p| claude_title(&p.note).is_some()).map(|p| p.id).collect();

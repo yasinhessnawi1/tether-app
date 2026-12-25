@@ -9,8 +9,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc::RecvTimeoutError, Arc, Mutex, MutexGuard};
-use std::time::SystemTime;
+use std::sync::{mpsc::RecvTimeoutError, Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -26,7 +26,11 @@ const KEPT: usize = 1000;
 /// An answer that no session has read for so long counts as closed too.
 const UNREAD_MS: u64 = 30 * 24 * 3600 * 1000;
 /// How often the file is looked at for what another Tether on this machine did.
-const LOOK: std::time::Duration = std::time::Duration::from_secs(5);
+const LOOK: Duration = Duration::from_millis(500);
+/// How often a session that has not read its answer yet is tried again.
+const RING: Duration = Duration::from_secs(2);
+/// The most that goes to another machine at once. The rest comes with the next answer.
+const MOST_SENT: usize = 512 * 1024;
 /// Waiting ones of one session. More are a loop somewhere.
 const MOST: usize = 25;
 const LINE: usize = 400;
@@ -164,6 +168,8 @@ struct Inner {
     file: Mutex<Option<PathBuf>>,
     changed: Mutex<Vec<OnChange>>,
     problem: Mutex<Option<String>>,
+    /// Counts the changes, for those who wait for one.
+    news: (Mutex<u64>, Condvar),
 }
 
 #[derive(Clone, Default)]
@@ -176,7 +182,18 @@ pub struct Shown {
     pub problem: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// The shelf of a machine for one that waited there until it was another than it knew.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Watched {
+    /// Number and print of all, newest first.
+    pub all: Vec<(u64, u64)>,
+    /// Those it did not know like that.
+    pub new: Vec<Seen>,
+    pub problem: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Seen {
     #[serde(flatten)]
@@ -185,6 +202,15 @@ pub struct Seen {
     pub tab: Option<String>,
     /// Why the session cannot be told of the answer now.
     pub held: Option<Held>,
+}
+
+/// The print of what is said about it now, and how long that is.
+fn print(seen: &Seen) -> (u64, usize) {
+    use std::hash::{Hash, Hasher};
+    let text = serde_json::to_string(seen).unwrap_or_default();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    (h.finish(), text.len())
 }
 
 fn stamp(file: &Path) -> Option<(SystemTime, u64)> {
@@ -326,6 +352,11 @@ impl Asked {
         self.answer.is_none() && self.withdrawn.is_none()
     }
 
+    /// What its machine has just taken, before that says so itself.
+    pub(crate) fn takes(&mut self, answer: Option<Answer>) {
+        self.answer = answer.map(|a| Answer { at: now(), ..a });
+    }
+
     /// Of the session that runs as `who` now.
     fn of(&self, who: &By) -> bool {
         (self.by.pid == who.pid && self.by.born == who.born) || (self.by.session.is_some() && self.by.session == who.session)
@@ -400,11 +431,19 @@ impl Shelf {
             (out, changed || again)
         };
         if changed {
+            *lock(&self.0.news.0) += 1;
+            self.0.news.1.notify_all();
             for f in lock(&self.0.changed).iter() {
                 f();
             }
         }
         out
+    }
+
+    /// Another Tether on this machine has written to the file.
+    fn stale(&self) -> bool {
+        let there = lock(&self.0.file).as_deref().and_then(stamp);
+        there.is_some() && there != lock(&self.0.data).0
     }
 
     /// The tools of this process know the shelf.
@@ -516,6 +555,37 @@ impl Shelf {
         Shown { all: all.collect(), problem: lock(&self.0.problem).clone() }
     }
 
+    /// Waits while all is exactly as in `known`.
+    fn watch(&self, ptys: &PtyManager, known: &[(u64, u64)], wait: Duration) -> Watched {
+        let until = Instant::now() + wait.min(crate::ask::VISIT);
+        loop {
+            let before = *lock(&self.0.news.0);
+            let shown = self.show(ptys);
+            let prints: Vec<(u64, usize)> = shown.all.iter().map(print).collect();
+            let all: Vec<(u64, u64)> = shown.all.iter().zip(&prints).map(|(s, p)| (s.asked.uid, p.0)).collect();
+            let left = until.saturating_duration_since(Instant::now());
+            if all != known || left.is_zero() {
+                let had: BTreeSet<_> = known.iter().collect();
+                let (mut new, mut room) = (Vec::new(), MOST_SENT);
+                for ((seen, (_, size)), key) in shown.all.into_iter().zip(prints).zip(&all) {
+                    if had.contains(key) {
+                        continue;
+                    }
+                    if size > room && !new.is_empty() {
+                        break;
+                    }
+                    room = room.saturating_sub(size);
+                    new.push(seen);
+                }
+                return Watched { all, new, problem: shown.problem };
+            }
+            // Why a session cannot be told of its answer changes without a word to the shelf.
+            let held = shown.all.iter().any(|s| s.tab.is_some() && s.asked.answer.is_some() && !s.asked.heard);
+            let n = lock(&self.0.news.0);
+            drop(self.0.news.1.wait_timeout_while(n, if held { left.min(RING) } else { left }, |n| *n == before));
+        }
+    }
+
     /// Processes with news they were not told of, and whether more will be news in a moment.
     fn waiting(&self, here: &[(String, By)], at: u64) -> (Vec<(String, u32)>, bool) {
         self.with(|d| {
@@ -573,19 +643,25 @@ impl Shelf {
         });
         let (shelf, ptys) = (self.clone(), ptys.clone());
         std::thread::spawn(move || {
-            let mut left = false;
+            let (mut left, mut rang) = (false, Instant::now());
             loop {
-                match rx.recv_timeout(if left { std::time::Duration::from_secs(2) } else { LOOK }) {
+                match rx.recv_timeout(LOOK) {
                     Err(RecvTimeoutError::Disconnected) => return,
-                    Err(RecvTimeoutError::Timeout) if !left => {
+                    Err(RecvTimeoutError::Timeout) => {
                         // What another Tether changed comes back here as news.
-                        shelf.with(|_| ((), false));
+                        if shelf.stale() {
+                            shelf.with(|_| ((), false));
+                        } else if left && rang.elapsed() >= RING {
+                            left = shelf.ring(&ptys);
+                            rang = Instant::now();
+                        }
                         continue;
                     }
-                    _ => {}
+                    Ok(()) => {}
                 }
                 while rx.try_recv().is_ok() {}
                 left = shelf.ring(&ptys);
+                rang = Instant::now();
             }
         });
         let _ = first.send(());
@@ -748,6 +824,8 @@ pub fn take(ptys: &PtyManager, tab: Option<&str>, what: &Value) -> Option<(Strin
 #[serde(tag = "do", rename_all = "camelCase")]
 pub enum Step {
     Show,
+    /// Waits while all is exactly as in `known`: number and print of each.
+    Watch { known: Vec<(u64, u64)>, wait_ms: u64 },
     Answer { uid: u64, answer: Answer },
     Undo { uid: u64 },
     Wake { uid: u64 },
@@ -757,6 +835,7 @@ pub fn step(ptys: &PtyManager, step: Step) -> Result<Value, String> {
     let shelf = ptys.shelf();
     match step {
         Step::Show => serde_json::to_value(shelf.show(ptys)).map_err(|e| e.to_string()),
+        Step::Watch { known, wait_ms } => serde_json::to_value(shelf.watch(ptys, &known, Duration::from_millis(wait_ms))).map_err(|e| e.to_string()),
         Step::Answer { uid, answer } => shelf.answer(uid, answer).map(|()| Value::Null),
         Step::Undo { uid } => shelf.undo(uid).map(|()| Value::Null),
         Step::Wake { uid } => shelf.wake(ptys, uid).map(|()| Value::Null),
@@ -768,14 +847,12 @@ pub fn step(ptys: &PtyManager, step: Step) -> Result<Value, String> {
 #[tauri::command]
 pub async fn shelf_step(app: tauri::AppHandle, ptys: tauri::State<'_, PtyManager>, machine: String, what: Step) -> Result<Value, String> {
     let ptys = ptys.inner().clone();
-    let looks = !matches!(what, Step::Show);
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(done) = crate::peer::ask_within(&machine, "shelf_step", json!(what), std::time::Duration::from_secs(20)) else { return step(&ptys, what) };
-        // The notch and the phone hear of it now, not at their next look.
-        if let (true, Some(desk)) = (looks, tauri::Manager::try_state::<crate::desk::Desk>(&app)) {
-            desk.look(&machine);
+        if machine == crate::desk::HERE {
+            return step(&ptys, what);
         }
-        done
+        // The same list as at the top of the screen and on the phone.
+        tauri::Manager::try_state::<crate::desk::Desk>(&app).ok_or("Tether is still starting.")?.step(&machine, what)
     })
     .await
     .map_err(|e| e.to_string())?

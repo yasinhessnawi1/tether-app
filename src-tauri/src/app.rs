@@ -106,7 +106,7 @@ struct UpdateState {
 
 /// Seconds since the last key or pointer event on this computer, in any app.
 #[cfg(target_os = "macos")]
-fn idle_seconds() -> f64 {
+pub(crate) fn idle_seconds() -> f64 {
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
         fn CGEventSourceSecondsSinceLastEventType(state: i32, kind: u32) -> f64;

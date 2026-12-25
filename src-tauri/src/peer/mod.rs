@@ -12,8 +12,9 @@ pub mod store;
 pub mod term;
 pub mod wire;
 
+use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use iroh::EndpointId;
@@ -157,11 +158,26 @@ pub fn ask<T: DeserializeOwned>(machine: &str, method: &str, params: Value) -> O
     ask_within(machine, method, params, ASK_WAIT)
 }
 
+/// How often each machine has answered.
+static REACHED: (Mutex<BTreeMap<String, u64>>, Condvar) = (Mutex::new(BTreeMap::new()), Condvar::new());
+
+pub fn reached(machine: &str) -> u64 {
+    REACHED.0.lock().unwrap_or_else(|p| p.into_inner()).get(machine).copied().unwrap_or_default()
+}
+
+/// Waits for so long, or until this machine has answered somebody after it had `before` times.
+pub fn until_reached(machine: &str, before: u64, wait: Duration) {
+    let all = REACHED.0.lock().unwrap_or_else(|p| p.into_inner());
+    drop(REACHED.1.wait_timeout_while(all, wait, |all| all.get(machine).copied().unwrap_or_default() == before));
+}
+
 pub fn ask_within<T: DeserializeOwned>(machine: &str, method: &str, params: Value, wait: Duration) -> Option<Result<T, String>> {
     let id = id_of(machine)?;
     Some((|| {
         let on = online()?;
         let value = on.rt.block_on(on.net.call(id?, method, params, wait))?;
+        *REACHED.0.lock().unwrap_or_else(|p| p.into_inner()).entry(machine.into()).or_default() += 1;
+        REACHED.1.notify_all();
         serde_json::from_value(value).map_err(|e| format!("unexpected answer from the other machine: {e}"))
     })())
 }

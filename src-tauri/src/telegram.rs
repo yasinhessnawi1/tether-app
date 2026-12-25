@@ -21,6 +21,9 @@ use crate::shelf;
 
 /// Who sits at the Mac answers there: the phone hears of what is still open after this long.
 const PATIENCE: Duration = Duration::from_secs(20);
+#[cfg(all(feature = "gui", target_os = "macos"))]
+/// Without a key or the pointer for this long, nobody sits there: the phone hears at once.
+const GONE_AFTER: f64 = 60.0;
 /// What was put aside waits so many times longer before it goes to the phone.
 const CALM: u32 = 6;
 /// How long Telegram holds a question for news.
@@ -28,6 +31,16 @@ const POLL: u64 = 50;
 /// Telegram takes 4096 characters; the rest of a message needs some.
 const MOST_TEXT: usize = 3500;
 const AFTER_ERROR: Duration = Duration::from_secs(15);
+
+#[cfg(all(feature = "gui", target_os = "macos"))]
+fn away_from_here() -> bool {
+    crate::app::idle_seconds() >= GONE_AFTER
+}
+
+#[cfg(not(all(feature = "gui", target_os = "macos")))]
+fn away_from_here() -> bool {
+    false
+}
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -886,7 +899,9 @@ impl Bot {
     fn send(&self, turn: u64) {
         while self.settings(turn).is_some() {
             lock(&self.0.state).dirty = false;
-            self.round(turn, PATIENCE);
+            // Not right after the start: what is open must have had time to be heard of.
+            let settled = lock(&self.0.state).began.is_some_and(|b| b.elapsed() >= PATIENCE);
+            self.round(turn, if settled && away_from_here() { Duration::ZERO } else { PATIENCE });
             let s = lock(&self.0.state);
             if s.turn != turn {
                 return;

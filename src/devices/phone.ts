@@ -54,7 +54,7 @@ export async function openPhoneDialog(ctx: AppCtx): Promise<void> {
     const form = h(
       "form",
       { class: "idea-form" },
-      h("div", null, "When a session on this computer has asked something for 20 seconds, you get a message in Telegram."),
+      h("div", null, "When a session on this computer asks something and you are not at it, you get a message in Telegram at once. While you use the computer, it waits 20 seconds first."),
       h("div", null, "1. In Telegram, write /newbot to ", father, ". It asks for a name and gives you a token. Use a new bot, only for this."),
       h("label", null, "2. Paste the token here", token),
       h("div", null, "3. Choose what a message says"),
