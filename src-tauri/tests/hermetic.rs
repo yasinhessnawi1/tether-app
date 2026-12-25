@@ -966,7 +966,7 @@ fn carries_on(fx: &Fx) {
     let log = wait_starts(1);
     assert_eq!((log.len(), log[0].0.as_str(), log[0].1.as_str()), (1, fx.personal.as_str(), fx.alpha.as_str()), "{log:?}");
     assert!(log[0].2.contains("--model opus") && log[0].2.contains("-- [From Tether") && log[0].2.contains("another account"), "{log:?}");
-    assert!(!log[0].2.contains("skip-permissions"), "nobody clicked, so it asks again: {log:?}");
+    assert!(log[0].2.contains("--dangerously-skip-permissions"), "it goes on as it was opened: {log:?}");
     assert!(mgr.list().len() == 1 && mgr.pid(&tab) != first && !pid_alive(first.unwrap() as i32));
     let now: serde_json::Value = serde_json::from_str(&mgr.list()[0].note).unwrap();
     assert_eq!(now["spec"]["machine"], "peer:x");
