@@ -7,13 +7,15 @@ export const minutes = 35;
 
 const TERMINAL = "background desktop btw logout remote-control rewind voice access artifacts buddy bug changelog chrome feedback hooks ide install-github-app keybindings login mobile notifications passes plugin powerup privacy-settings rate-limit-options remote-env sandbox scroll-speed setup-bedrock setup-vertex skills status stop tags teleport theme tui ultrareview workflows".split(" ");
 const PICKERS = "model effort output-style config permissions memory mcp resume tasks context usage diff export copy help agents add-dir color fast statusline doctor".split(" ");
+const WITH_WORDS = ["btw what is a heron", "rename a heron"];
 
 export async function run(t) {
-  const list = [...TERMINAL, ...PICKERS];
+  const list = [...TERMINAL, ...PICKERS, ...WITH_WORDS];
   const rows = {};
   let commands = null;
   const one = async (name) => {
     const model = await t.model({ hello: [{ text: "Hello." }] });
+    if (WITH_WORDS.includes(name)) model.side = () => "A grey bird.";
     // These two are switched off together with the traffic that Claude Code can do without.
     const env = ["bug", "feedback"].includes(name) ? { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: undefined } : {};
     const s = await t.session(model, { env, args: ["--permission-mode", "default"] });
@@ -40,7 +42,7 @@ export async function run(t) {
       const ran = seen("mod.command.run", () => true);
       const done = seen("mod.command.done", () => true);
       const row = {
-        "in the list": !!commands?.some((c) => c.name === name), ran: !!ran, "came back": !!done, printed: done?.text?.slice(0, 160),
+        "in the list": !!commands?.some((c) => c.name === name.split(" ")[0]), ran: !!ran, "came back": !!done, printed: done?.text?.slice(0, 160),
         file: file && `${file.waitingFor}, ${file.at - key.at} ms`, mod: mod && `${mod.waitingFor}, ${mod.made - key.at} ms`, osc: osc && `${osc.state} ${osc.kind ?? ""}, ${osc.at - key.at} ms`,
         "Claude ended": s.over, "session file now": `${s.file?.status} ${s.file?.waitingFor ?? ""}`.trim(), "model asked": s.events.some((e) => e.at >= key.at && e.what === "model.asked" && e.main),
         said,
