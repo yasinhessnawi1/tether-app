@@ -48,8 +48,8 @@ Windows files are not signed, so Smart App Control refuses them where it is on.
 
 ## Remove
 
-On Windows: "Installed apps", Tether, Uninstall. It ends the terminals that Tether runs, tells the paired
-machines, and deletes Tether and its files. These stay:
+On Windows: "Installed apps", Tether, Uninstall. It says first what goes, and can be cancelled there. Then it ends
+the terminals that Tether runs, tells the paired machines, and deletes Tether and its files. These stay:
 
 - Claude Code with its sessions and sign-ins, also those made through Tether.
 - What projects without git were before a move replaced them here: `%APPDATA%\tether\plain`.

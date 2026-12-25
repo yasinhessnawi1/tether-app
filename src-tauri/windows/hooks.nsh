@@ -1,6 +1,14 @@
 ; The app puts itself on the PATH; its uninstaller takes it off again. The app does it, because
 ; the texts of an installer are too short for a long PATH.
 !macro NSIS_HOOK_PREUNINSTALL
+  ; The box "Delete the application data" says nothing of this, so it is said here. Not in a silent
+  ; run, and not when a newer version is put in the place of this one (see below).
+  ${If} $UpdateMode <> 1
+  ${AndIfNot} ${FileExists} "$EXEDIR\tether.exe"
+    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "This ends every session and terminal that runs in Tether, also one that is at work. It removes the pairings with your other machines and Tether's settings, even when $\"Delete the application data$\" is not ticked.$\r$\n$\r$\nTo put a newer version in the place of this one, press Cancel and start its setup. It keeps everything." /SD IDOK IDOK tether_goes
+      Abort
+    tether_goes:
+  ${EndIf}
   nsExec::Exec '"$INSTDIR\tether.exe" --no-word'
   Pop $0
   ; What Tether runs and wrote goes last, once the person has agreed to close the app: here they can
