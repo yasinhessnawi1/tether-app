@@ -117,16 +117,18 @@ export function sameStamp(a: Stamp | null | undefined, b: Stamp | null | undefin
 
 export type Eol = "\n" | "\r\n" | "\r";
 
-/** The line ending a file is written back with. Mixed endings count as CRLF. */
+/** The line ending a file is written back with: the one that most of its lines have. */
 export function detectEol(text: string): Eol {
-  if (text.includes("\r\n")) return "\r\n";
-  if (text.includes("\r") && !text.includes("\n")) return "\r";
-  return "\n";
+  const lf = text.split("\n").length - 1;
+  if (!lf) return text.includes("\r") ? "\r" : "\n";
+  const crlf = text.split("\r\n").length - 1;
+  return crlf * 2 >= lf ? "\r\n" : "\n";
 }
 
-/** The editor's form: every line ending is "\n". */
+/** The editor's form: every line ending is "\n". A "\r" alone is one only in a file without any "\n". */
 export function toEditorText(text: string): string {
-  return text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text;
+  if (!text.includes("\r")) return text;
+  return text.includes("\n") ? text.replace(/\r\n/g, "\n") : text.replace(/\r/g, "\n");
 }
 
 /** The form written to disk: the editor's "\n" turned back into the file's line ending. */
@@ -213,6 +215,11 @@ export function hostOf(url: string): string {
   } catch {
     return "";
   }
+}
+
+/** Does the address name Tether itself? Its files are served from one on Windows, and to it any path is a file. */
+export function isOwnHost(url: string): boolean {
+  return /\.localhost$/.test(hostOf(url));
 }
 
 /** A picture written out inside its own address. As <img> an SVG runs nothing and fetches nothing. */
@@ -333,7 +340,8 @@ function folderSource(baseHref: string): string {
  * Policy of the preview document. With a nonce the page is still: only the script with that nonce
  * runs, and pictures, fonts and styles come from the document itself or the folder it belongs to.
  * Without one it runs, on the person's click: inline code and the network are allowed, but files
- * served by the app's asset protocol still only from that folder.
+ * served by the app's asset protocol still only from that folder. On Windows those have an http:
+ * address like any other, so there unencrypted ones are allowed from this computer's own servers only.
  */
 export function previewCsp(folderHref: string, nonce?: string): string {
   const dir = folderSource(folderHref);
@@ -343,7 +351,8 @@ export function previewCsp(folderHref: string, nonce?: string): string {
       "; img-src data: blob:" + dir + "; font-src data:" + dir + "; media-src data: blob:" + dir + "; form-action 'none'"
     );
   }
-  return "default-src 'unsafe-inline' 'unsafe-eval' data: blob: http: https: ws: wss:" + dir;
+  const http = /^http:/i.test(folderHref) ? "http://localhost:* http://127.0.0.1:*" : "http:";
+  return "default-src 'unsafe-inline' 'unsafe-eval' data: blob: " + http + " https: ws: wss:" + dir;
 }
 
 /** The folder a page belongs to: the one it was given, when the page lies in it, else its own. */

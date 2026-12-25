@@ -40,7 +40,7 @@ export interface TextPane {
   gotoLine(line: number): void;
   /** Resolves true when the file was written. */
   save(): Promise<boolean>;
-  /** Read the file again and replace the editor's text, discarding edits and the undo history. */
+  /** Read the file again and replace the editor's text. Edits that were not saved come back with undo. */
   reload(): Promise<void>;
   /** Compare the file on disk with what was read: a clean pane reloads, a dirty one asks. */
   checkDisk(): Promise<void>;
@@ -188,17 +188,21 @@ export function createTextPane(host: ViewerHost, opts: TextPaneOpts = {}): TextP
       return false;
     }
     // Nothing to write, unless the file is known to be gone and the user wants it back.
-    if (!dirty && !force && asking !== "gone" && acked !== "gone") return true;
+    const gone = asking === "gone" || acked === "gone";
+    if (!dirty && !force && !gone) return true;
     saving = true;
     const doc = view.state.doc;
     const text = doc.toString();
     try {
+      // It is written again, as the banner says, but not over one that came back meanwhile.
+      const anew = force || (gone && !(await api.fsStat(host.machine, host.path)).exists);
+      if (disposed) return false;
       const st = await api.fsWriteText(
         host.machine,
         host.path,
         toDiskText(text, eol),
-        force ? undefined : stamp?.mtimeMs,
-        force ? undefined : stamp?.size,
+        anew ? undefined : stamp?.mtimeMs,
+        anew ? undefined : stamp?.size,
       );
       if (disposed) return true;
       // Without the new stamp the next save would be refused as CHANGED.
@@ -242,6 +246,8 @@ export function createTextPane(host: ViewerHost, opts: TextPaneOpts = {}): TextP
         if (u.docChanged && !readOnly()) setDirty(true);
       }),
     ];
+    // A "\r" that is still in the text is none of its line endings.
+    if (text.includes("\r")) exts.push(EditorState.lineSeparator.of("\n"));
     // Read-only but focusable, so the text can be searched and copied.
     if (readOnly()) exts.push(EditorState.readOnly.of(true));
     return EditorState.create({
@@ -251,7 +257,10 @@ export function createTextPane(host: ViewerHost, opts: TextPaneOpts = {}): TextP
     });
   };
 
-  /** Put a freshly read file into the editor. A new state also drops the undo history of the old text. */
+  /**
+   * Put a freshly read file into the editor. A new state also drops the undo history of the old text,
+   * but not over unsaved edits: undo brings those back.
+   */
   const show = (file: TextFile): void => {
     info = { truncated: !!file.truncated, lossy: !!file.lossy, size: file.size };
     stamp = { mtimeMs: file.mtimeMs, size: file.size };
@@ -270,7 +279,10 @@ export function createTextPane(host: ViewerHost, opts: TextPaneOpts = {}): TextP
     } else if (view.state.doc.toString() !== text || view.state.readOnly !== readOnly()) {
       const v = view;
       const top = v.scrollDOM.scrollTop;
-      v.setState(makeState(text, v.state.selection.main.head));
+      const { head } = v.state.selection.main;
+      if (dirty && !readOnly() && !text.includes("\r")) {
+        v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: text }, selection: { anchor: Math.min(head, text.length) } });
+      } else v.setState(makeState(text, head));
       requestAnimationFrame(() => {
         if (view === v) v.scrollDOM.scrollTop = top;
       });
