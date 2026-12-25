@@ -3,7 +3,7 @@ import "./styles/base.css";
 import { listen } from "@tauri-apps/api/event";
 import { ask, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { api } from "./api";
-import type { PtySpec, SessionInfo } from "./api";
+import type { PtyInfo, PtySpec, SessionInfo } from "./api";
 import { createBus } from "./ctx";
 import type {
   AppCtx,
@@ -696,6 +696,33 @@ function start(): void {
     return false;
   };
 
+  /** `instead`: it takes the place of this tab, and nobody asked for it: the person stays where they are. */
+  const showTerminal = async (machine: string, info: PtyInfo, instead?: string): Promise<void> => {
+    const note = readNote(info.note);
+    if (!note) return;
+    try {
+      const n = noteFrom(note, machine, info.id);
+      const id = machine === "local" ? info.id : await api.ptyAdopt(machine, info.id, writeNote(n));
+      const kept: KeptTab = { id, spec: n.spec, meta: { key: n.key, title: n.title, subtitle: machine === "local" ? n.subtitle : machineName(machine), calls: machine === "local" ? n.calls : undefined } };
+      if (n.pane === "shell") {
+        layout.setShellVisible(true);
+        shellTabs?.show(kept);
+        return;
+      }
+      const tabs = claudeTabs;
+      if (!tabs) return;
+      const put = () => {
+        if (instead !== undefined) tabs.closeKey(instead);
+        if (!tabs.hasPty(id)) tabRecs.set(n.key, (n.extra as TabRec | null | undefined) ?? { machine, cwd: n.spec.cwd, session: null, keepWorkspace: false });
+        tabs.show(kept);
+      };
+      if (instead === undefined) put();
+      else tabs.aside(put, instead === activeClaudeKey);
+    } catch (e) {
+      ctx.toast("Could not show the terminal: " + errLine(e), "error");
+    }
+  };
+
   const ctx: AppCtx = {
     endSession,
     nameTabs(all) {
@@ -747,27 +774,7 @@ function start(): void {
           settle();
         });
     },
-    async showTerminal(machine, info) {
-      const note = readNote(info.note);
-      if (!note) return;
-      try {
-        const n = noteFrom(note, machine, info.id);
-        const id = machine === "local" ? info.id : await api.ptyAdopt(machine, info.id, writeNote(n));
-        const kept: KeptTab = { id, spec: n.spec, meta: { key: n.key, title: n.title, subtitle: machine === "local" ? n.subtitle : machineName(machine), calls: machine === "local" ? n.calls : undefined } };
-        if (n.pane === "shell") {
-          layout.setShellVisible(true);
-          shellTabs?.show(kept);
-          return;
-        }
-        if (!claudeTabs?.hasPty(id)) {
-          const rec = n.extra as TabRec | null | undefined;
-          tabRecs.set(n.key, rec ?? { machine, cwd: n.spec.cwd, session: null, keepWorkspace: false });
-        }
-        claudeTabs?.show(kept);
-      } catch (e) {
-        ctx.toast("Could not show the terminal: " + errLine(e), "error");
-      }
-    },
+    showTerminal: (machine, info) => showTerminal(machine, info),
     openShell(machine, cwd, command, key) {
       if (!shellTabs) {
         ctx.toast("The shell panel is not available", "error");
@@ -1007,8 +1014,7 @@ function start(): void {
         }
         const host = terminalOf(await api.ptyRunning(rec.machine), { sessionId: id, pid: live.pid });
         if (!host) return; // it runs outside Tether now
-        claudeTabs.closeKey(key);
-        return void (await ctx.showTerminal(rec.machine, host));
+        return await showTerminal(rec.machine, host, key);
       } catch {
         /* not reachable yet */
       }
@@ -1080,6 +1086,8 @@ function start(): void {
   // ---- closing a tab, quitting -------------------------------------------
 
   const focusedPane = (): Pane | null => {
+    // A web page is a view of its own: while it has the keyboard, this document still names what had it before.
+    if (!document.hasFocus() && claudeTabs?.pageInFront()) return "claude";
     const a = document.activeElement;
     if (!a || a === document.body) return null;
     if (layout.editorEl.contains(a)) return "editor";
