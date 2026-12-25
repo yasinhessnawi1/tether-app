@@ -1,3 +1,7 @@
 .idea-open { display: block; width: calc(100% - 16px); margin: 8px 8px 2px; padding: 5px 8px; text-align: left; }
 .idea-text { width: 100%; min-height: 110px; box-sizing: border-box; resize: vertical; font: inherit; line-height: 1.45; }
 .idea-form { display: flex; flex-direction: column; gap: 10px; }
+.idea-place { flex: none; }
+.idea-asked { max-height: 30vh; overflow-y: auto; }
+.idea-row { margin: 6px 8px 2px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+.idea-does { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }

@@ -678,6 +678,7 @@ function start(): void {
     },
     moveSession,
     handTask,
+    showTab: (pty) => claudeTabs?.showPty(pty) ?? false,
     carryOn,
     openSession(s: SessionInfo) {
       openSession(s).catch((e: unknown) => {

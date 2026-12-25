@@ -590,6 +590,23 @@ mod tests {
     }
 
     #[test]
+    fn a_session_on_another_machine_takes_an_idea() {
+        let t = two();
+        let k = key(M, &t.tab);
+        t.lead.join(&k, "There").unwrap();
+        t.lead.visit();
+        assert_eq!(t.room.offer("a dark mode", &[k.clone()], 1), Ok(1));
+        let ask = |v: &Value| t.far.lent().ask(Some(&t.tab), v);
+        let got: Value = serde_json::from_str(&ask(&op("read", "")).0).unwrap();
+        let one = &got["messages"][0];
+        assert_eq!((&one["from_the_person"], &one["idea"], &one["text"]), (&json!(true), &json!(1), &json!("a dark mode")));
+        let say = |to: &str| ask(&json!({ "op": "write", "to": to, "text": "mine" }));
+        assert!(!say("take idea 1").1 && !t.room.asking());
+        let (text, wrong) = say("idea 1");
+        assert!(!wrong && text.contains("Begin"), "{text}");
+    }
+
+    #[test]
     fn a_line_that_breaks_loses_nothing_and_says_so() {
         let t = two();
         let k = key(M, &t.tab);
