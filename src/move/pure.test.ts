@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { leftLine, proposed, replacedLine } from "./pure";
+import { leftLine, onShelf, proposed, replacedLine, shelfLine } from "./pure";
 
 test("the same place below the other home folder", () => {
   expect(proposed("/Users/me/dev/shop", "/Users/me", "/home/me")).toBe("/home/me/dev/shop");
@@ -12,6 +12,20 @@ test("what was replaced is said", () => {
   expect(replacedLine(0)).toBe("");
   expect(replacedLine(1)).toContain("1 file there was replaced");
   expect(replacedLine(4)).toContain("4 files there were replaced");
+});
+
+test("questions that wait on the shelf are named before a move", () => {
+  const q = (session: string | null, answered: boolean, heard: boolean, withdrawn: string | null = null) => ({
+    by: { pid: 1, session, title: "", account: null, cwd: "" },
+    answer: answered ? { choice: null, comment: "x", done: false, dropped: false, at: 1 } : null,
+    withdrawn,
+    heard,
+  });
+  const all = [q("me", false, false), q("me", true, false), q("me", true, true), q("me", false, false, "settled"), q("other", false, false), q(null, false, false)];
+  expect(onShelf(all, "me")).toBe(2);
+  expect(shelfLine(0, "this Mac")).toBe("");
+  expect(shelfLine(1, "this Mac")).toContain("1 question of this session is");
+  expect(shelfLine(2, "this Mac")).toContain("stay on this Mac");
 });
 
 test("what stayed behind is named", () => {

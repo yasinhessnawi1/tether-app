@@ -9,7 +9,7 @@ use crate::{os, peer, ssh, util};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     match (std::fs::metadata(a), std::fs::metadata(b)) {
         (Ok(x), Ok(y)) => os::file_id(a, &x) == os::file_id(b, &y),
         _ => false,

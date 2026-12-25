@@ -435,8 +435,8 @@ fn bring<'a>(ptys: &PtyManager, r: &mut Running, at: &Path, rest: impl Iterator<
     if r.tries >= TRIES {
         return Err(format!("it went down {TRIES} times in a row. It is in the list, to be opened by hand"));
     }
-    // Kept over an update or a quit, or opened somewhere else meanwhile.
-    if !sessions::local_live_pids(&r.session).is_empty() || !sessions::has_conversation(&r.session) {
+    // Kept over an update or a quit, or opened somewhere else meanwhile, or moved to another machine.
+    if !sessions::local_live_pids(&r.session).is_empty() || crate::moving::went(&r.session) || !sessions::has_conversation(&r.session) {
         return Ok(None);
     }
     let Some((spec, note)) = back(r) else { return Ok(None) };
