@@ -18,6 +18,13 @@ html, body { margin: 0; background: #000; color: #e8e9ec; font: 13px/1.4 var(--f
 .nt-row + .nt-top { margin-top: 10px; }
 .nt-option small { display: block; color: #9a9da5; }
 .nt-buttons { display: flex; gap: 8px; }
+/* Higher than its window may be: it scrolls, and its buttons stay in view. */
+html.nt-long { overflow-y: auto; overscroll-behavior: none; }
+html.nt-long body { overflow: visible; }
+html.nt-long .nt-buttons { position: sticky; bottom: 0; padding: 8px 0; background: #000; }
+/* Always there where something scrolls: nobody should say yes to a part. */
+::-webkit-scrollbar { width: 10px; }
+::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 5px; background: #5a5d65; background-clip: padding-box; }
 .nt-space { flex: 1; }
 #notch button { border: 1px solid #35373c; border-radius: 6px; padding: 5px 12px; background: #25262a; color: inherit; font: inherit; }
 #notch button:hover:enabled { background: #383a41; }

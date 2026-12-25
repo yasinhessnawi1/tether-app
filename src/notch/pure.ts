@@ -108,6 +108,10 @@ function whole(a: Ask): string {
 
 const lines = (v: unknown): string => str(v).replace(/\n/g, "\n  ");
 
+/** How many lines are hidden below what a box shows. `pad`: the empty space under its last line. */
+export const linesBelow = (b: { scrollHeight: number; clientHeight: number; scrollTop: number }, line: number, pad: number): number =>
+  Math.max(0, Math.ceil((b.scrollHeight - b.clientHeight - b.scrollTop - pad - 1) / line));
+
 /** The last folder of a path, for a title. */
 export const folder = (cwd: string): string => cwd.split(/[\\/]/).filter(Boolean).pop() ?? cwd;
 
@@ -138,7 +142,7 @@ export const resting = (s: Pick<NotchState, "asks" | "put">): (Ask | Put)[] => [
 export const isAsk = (r: Ask | Put): r is Ask => "tool" in r;
 export const restKey = (r: Ask | Put): string => (isAsk(r) ? "ask " + r.id : putKey(r));
 
-/** What was said, as an answer to what was put aside: one of its choices, or the words themselves. */
+/** What was said, as an answer to what was put aside: one of its choices when nothing else was said, or the words themselves. */
 export function putAnswer(p: Put, said: string): { choice: string | null; comment: string } {
   const choice = p.options.length ? meant({ question: p.ask, header: "", multi: false, options: p.options.map((o) => ({ label: o.label, description: o.what })) }, said) : null;
   return { choice, comment: choice ? "" : said.trim() };
@@ -146,9 +150,11 @@ export function putAnswer(p: Put, said: string): { choice: string | null; commen
 
 const words = (s: string): string[] => s.toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "").match(/[\p{L}\p{N}]+/gu) ?? [];
 const NUMBERS = [["1", "one", "first"], ["2", "two", "second"], ["3", "three", "third"], ["4", "four", "fourth"]];
-const AROUND = new Set(["the", "option", "number", "answer", "please", "choose", "take", "pick", "i", "want", "go", "with"]);
+/** Said around a name without changing what is meant. */
+const AROUND = new Set(["the", "option", "number", "answer", "please", "choose", "take", "pick", "use", "i", "want", "would", "like", "think", "go", "with", "is", "fine"]);
 
-/** The one option somebody means by what they said, or null when it is none of them or could be two. */
+/** The one option somebody means by what they said, or null when it is none of them, could be two, or
+ * when more was said: "don't delete it before Friday" is not "Delete". */
 export function meant(q: Question, said: string): string | null {
   const s = words(said);
   // "(Recommended)" is not a part of the name
@@ -157,7 +163,12 @@ export function meant(q: Question, said: string): string | null {
   const named = names.flatMap((n, i) => (n.length && text.includes(" " + n.join(" ") + " ") ? [i] : []));
   // "Use Postgres 16" also says "Postgres": the longest name that holds the others is meant
   const longest = named.filter((i) => named.every((j) => i === j || (" " + names[i].join(" ") + " ").includes(" " + names[j].join(" ") + " ")));
-  if (named.length) return longest.length === 1 ? q.options[longest[0]].label : null;
+  if (named.length) {
+    if (longest.length !== 1) return null;
+    const { label } = q.options[longest[0]];
+    const own = new Set(words(label));
+    return s.every((w) => own.has(w) || AROUND.has(w)) ? label : null;
+  }
   // a number counts only when little else was said
   // "the third one": that "one" is no number
   const rest = s.filter((w, i) => !AROUND.has(w) && !(w === "one" && NUMBERS.some((all) => all[2] === s[i - 1])));
