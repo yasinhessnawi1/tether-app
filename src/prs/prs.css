@@ -29,6 +29,7 @@
 .prs-plus, .prs-good { color: var(--ok); }
 .prs-minus { color: var(--danger); }
 .prs-asked { color: var(--accent); }
+.prs-row > :last-child { flex: none; }
 .prs-why { flex: none; max-width: 92px; margin-top: 1px; text-align: right; font-size: 12px; color: var(--fg-faint); }
 .prs-why.is-stop { color: var(--warn); }
 .ses-btn.prs-ready { color: var(--ok); border-color: var(--ok); }

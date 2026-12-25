@@ -7,6 +7,7 @@
 .dev-item { display: flex; align-items: center; gap: 6px; margin: 0 -10px; padding: 2px 10px; }
 .dev-item:hover { background: var(--bg-hover); }
 .dev-open { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 3px 0; text-align: left; background: transparent; color: var(--fg); border: 0; font: inherit; cursor: pointer; }
+.dev-open > * { max-width: 100%; }
 .dev-open:disabled { cursor: default; }
 .dev-title, .dev-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dev-sub, .dev-note { color: var(--fg-faint); font-size: 12px; }
