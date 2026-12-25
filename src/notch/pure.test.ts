@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answers, details, first, folder, level, meant, putAnswer, questionsOf, replyOf, restKey, resting, tail, talkTo, until, wants, where, writtenOf, yesOrNo, type Ask, type Put } from "./pure";
+import { answers, details, first, folder, level, linesBelow, meant, putAnswer, questionsOf, replyOf, restKey, resting, tail, talkTo, until, wants, where, writtenOf, yesOrNo, type Ask, type Put } from "./pure";
 
 const ask = (tool: string, input: unknown): Ask => ({ id: 1, tab: null, session: "s", cwd: "/a/b", tool, input, at: 0, machine: "local", label: "", long: false, away: false });
 const q = (question: string, labels: string[], multiSelect = false) => ({ question, header: "H", multiSelect, options: labels.map((label) => ({ label, description: "" })) });
@@ -24,6 +24,14 @@ describe("notch", () => {
     expect(putAnswer(p(["Postgres", "SQLite"]), "take postgres please")).toEqual({ choice: "Postgres", comment: "" });
     expect(putAnswer(p(["Postgres", "SQLite"]), " neither of them ")).toEqual({ choice: null, comment: "neither of them" });
     expect(putAnswer(p([]), "I did it")).toEqual({ choice: null, comment: "I did it" });
+    for (const said of ["don't delete it before Friday", "yes, but only on the test server"]) expect(putAnswer(p(["Delete", "Yes"]), said), "a condition is not lost").toEqual({ choice: null, comment: said });
+  });
+
+  it("counts the lines that do not fit", () => {
+    // 20 lines of 17.4 with 8 above and below, in a box of 220
+    const box = (scrollTop: number) => ({ scrollHeight: 364, clientHeight: 220, scrollTop });
+    expect([0, 60, 137, 144].map((top) => linesBelow(box(top), 17.4, 8))).toEqual([8, 5, 0, 0]);
+    expect(linesBelow({ scrollHeight: 100, clientHeight: 100, scrollTop: 0 }, 17.4, 8)).toBe(0);
   });
 
   it("only offers yes and no where that is an answer", () => {
@@ -120,10 +128,22 @@ describe("notch", () => {
       ["The third option.", "SQLite"],
       ["two", "Use Postgres 16"],
       ["SQLite or Postgres", null],
+      ["not SQLite", null],
+      ["SQLite, but only for the tests", null],
       ["one of my colleagues should decide", null],
       ["fifth", null],
       ["", null],
     ] as const) expect([said, meant(one, said)]).toEqual([said, label]);
+    const two = questionsOf(ask("AskUserQuestion", { questions: [q("What now?", ["Delete (not recommended)", "Deploy now (don't wait for review)", "Keep"])] }))![0];
+    for (const [said, label] of [
+      ["delete", "Delete (not recommended)"],
+      ["Delete, not recommended", "Delete (not recommended)"],
+      ["Please deploy now, don't wait for review", "Deploy now (don't wait for review)"],
+      ["not delete", null],
+      ["don't deploy now", null],
+      ["don't deploy now, don't wait for review", null],
+      ["deploy now, but wait for review", null],
+    ] as const) expect([said, meant(two, said)]).toEqual([said, label]);
   });
 
   it("says how old a number is instead of passing it off as today's", () => {

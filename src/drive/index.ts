@@ -53,6 +53,14 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
   const always = new Set<string>();
   let typed = 0;
   window.addEventListener("keydown", (e) => e.isTrusted && (typed = Date.now()), true);
+  /** What came last: something the person did here, or a session's press. Counted, for a clock can show the same time for both. */
+  let count = 0;
+  let hand = 0;
+  let pressed = 0;
+  // A button does its work when it is let go, and a session may press something until then.
+  for (const ev of ["keydown", "pointerdown", "pointerup", "click"]) window.addEventListener(ev, (e) => e.isTrusted && (hand = ++count), true);
+  /** Dialogs that steps of a session opened, and which session. Every other one is the person's. */
+  const opened = new WeakMap<Element, string>();
 
   const quiet = async () => {
     for (const end = Date.now() + QUIET_MOST_MS; Date.now() - typed < QUIET_MS && Date.now() < end; ) await wait(300);
@@ -80,7 +88,7 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
         { class: "drv-ask", role: "dialog", "aria-label": "A session asks" },
         h("div", { class: "drv-who" }, who.title + (who.machine === "local" ? "" : " · " + machineName(who.machine))),
         h("div", null, "May it " + what + "?"),
-        more && h("pre", null, more.slice(0, 4000)),
+        more && h("pre", null, more),
         h(
           "div",
           { class: "drv-end" },
@@ -135,6 +143,7 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
     await quiet();
     if (gone()) throw new Error("It is not on screen any more. Look again.");
     mark(el);
+    pressed = ++count;
     el.click();
     await wait(250);
     return `Pressed "${nameOf(el)}".`;
@@ -142,8 +151,15 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
 
   const fill = async (who: Who, el: HTMLElement, value: string) => {
     if (!isField(el)) throw new Error("That is no field.");
-    // In a dialog nothing happens before its button. Elsewhere a choice may count at once.
-    if (tier(el) === "never" || !el.closest(".ses-modal")) await mayI(who, tier(el), `set "${nameOf(el)}"`, value);
+    // In a dialog that this session opened nothing happens before its button. In one of the person's they
+    // press that themselves, and may not see what changed. Elsewhere a choice may count at once.
+    const box = el.closest(".ses-modal");
+    if (tier(el) === "never" || !box) await mayI(who, tier(el), `set "${nameOf(el)}"`, value);
+    else if (opened.get(box) !== who.key) {
+      await mayI(who, "each", `set "${nameOf(el)}" in "${box.getAttribute("aria-label") ?? "this dialog"}", which you have open`, value);
+      await quiet();
+      if (!el.isConnected || !seen(el)) throw new Error("It is not on screen any more. Look again.");
+    }
     if (el instanceof HTMLSelectElement) {
       const o = [...el.options].find((x) => x.text.trim().toLowerCase() === value.trim().toLowerCase()) ?? [...el.options].find((x) => x.text.toLowerCase().includes(value.trim().toLowerCase()));
       if (!o || !value.trim()) throw new Error(`Choose one of: ${[...el.options].map((x) => x.text).join(", ")}`);
@@ -211,6 +227,8 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
         const machine = typeof s.machine === "string" ? await machineId(s.machine) : "local";
         if (s.session !== undefined) {
           const x = await one(text(s, "session"));
+          // A closed one is started for it.
+          if (!x.live) await mayI(who, "each", `open the closed session "${x.title}"`, "Claude starts in a new tab and goes on with that conversation.");
           await quiet();
           ctx.openSession(x);
           await wait(400);
@@ -234,7 +252,8 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
       }
       case "account": {
         const [x, to] = [await one(text(s, "session")), text(s, "to")];
-        await mayI(who, "ask", `continue "${x.title}" with the account "${to}"`, "The conversation becomes part of that account's history. Remote control has to be started again, and permissions of this session do not carry over.");
+        // A closed one is started for it.
+        await mayI(who, x.live ? "ask" : "each", `continue "${x.title}" with the account "${to}"`, "The conversation becomes part of that account's history. Remote control has to be started again, and permissions of this session do not carry over.");
         await quiet();
         // One that runs in a tab here is closed by the move, and has to be in front for it.
         if (x.live) {
@@ -247,6 +266,7 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
       case "idea":
         if (front()) throw new Error("A dialog is open already.");
         await quiet();
+        pressed = ++count;
         await openIdea(ctx, { text: plain(text(s, "text")), by: who.title });
         return 'The dialog is open. Press "Find its place", or "Start new".';
       case "give": {
@@ -308,13 +328,18 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
     const out: string[] = [];
     theirs = front();
     picture = null;
+    pressed = 0;
     const end = (wrong: boolean) => ({ text: out.join("\n").slice(0, MOST_TEXT) + (picture ? "\n\u0001jpeg:" + picture : ""), wrong });
     for (const [i, s] of w.steps.entries()) {
       const head = w.steps.length > 1 ? `${i + 1}. ` : "";
       try {
         const bad = wrongStep(s);
         if (bad) throw new Error(bad);
+        const was = front();
         out.push(head + (await run(who, s as Step)));
+        const now = front();
+        // It came after this session pressed something, and the person has done nothing since.
+        if (now && now !== was && pressed > hand) opened.set(now, who.key);
       } catch (e) {
         const left = w.steps.length - i - 1;
         out.push(head + (e instanceof No ? e.message : "Failed: " + errText(e)) + (left ? ` The ${left === 1 ? "step" : left + " steps"} after this ${left === 1 ? "was" : "were"} not done.` : ""));

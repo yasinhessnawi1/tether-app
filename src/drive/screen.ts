@@ -115,7 +115,7 @@ export function look(part: string | null): string {
     if (el.matches(CLOSED) || !seen(el)) return;
     if (el.matches(PRESS)) {
       const mine = tier(el) === "never";
-      const secret = el instanceof HTMLInputElement && el.type === "password";
+      const secret = (mine && isField(el)) || (el instanceof HTMLInputElement && el.type === "password");
       put((mine ? "" : `[${numberOf(el)}] `) + `${kind(el)} "${name(el)}"` + (secret ? "" : state(el)) + (mine ? " (the person's alone)" : ""), deep);
       for (const b of el.querySelectorAll<HTMLElement>("button")) walk(b, deep + 1);
       return;

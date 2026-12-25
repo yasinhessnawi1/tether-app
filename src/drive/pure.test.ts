@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { byName, findSessions, onShow, plain, sessionLine, tierOf } from "./pure";
 
@@ -15,6 +16,14 @@ describe("what a session may use", () => {
     expect(onShow([])).toBe(false);
     expect(onShow([{ ...box, shown: false }, { ...box, width: 0 }, { ...box, height: 0 }])).toBe(false);
     expect(onShow([{ ...box, shown: false }, box])).toBe(true);
+  });
+
+  it("never reads a code that lets somebody in", () => {
+    for (const [file, code] of [["src/devices/pair.ts", "dev-code"], ["src/devices/phone.ts", "phone-code ses-mono"]]) expect(readFileSync(file, "utf8")).toContain(`{ class: "${code}", "data-private": "" }`);
+  });
+
+  it("asks before a closed session is started", () => {
+    expect(readFileSync("src/sessions/index.ts", "utf8")).toContain('"data-agent": s.live ? "free" : "each"');
   });
 
   it("lets no key through with a text", () => {

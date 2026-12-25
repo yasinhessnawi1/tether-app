@@ -6,7 +6,7 @@ import { basename, clear, h, relTime } from "../dom";
 import { machineName } from "../names";
 import { answers, details, folder, questionsOf, replyOf, visible, wants, writtenOf, yesOrNo, type Ask } from "../notch/pure";
 import { errText } from "../sessions/modal";
-import { answerText, history, isHere, keyOf, onItsWay, parts, queue, unread, type Item } from "./pure";
+import { answerText, history, inTurn, isHere, keyOf, onItsWay, parts, queue, soonHeard, unread, type Item } from "./pure";
 
 /** As in the backend: until then an answer can be taken back. */
 const UNDO_MS = 5000;
@@ -16,7 +16,7 @@ const CALM_MS = 600;
 /** For a machine that did not answer. */
 const FAR_LATER_MS = 120_000;
 
-interface Far { all: Item[]; next: number; busy: boolean }
+interface Far { all: Item[]; next: number; look: () => Promise<void> }
 
 /** What sessions put aside for the person, here and on paired machines. */
 export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) => void, openTab: (tab: string) => boolean): void {
@@ -356,35 +356,36 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
     for (const [k, d] of drawn) if (!alive.has(d.el)) drawn.delete(k);
   };
 
-  const look = async (machine: string): Promise<void> => {
-    const p = places.get(machine) ?? { all: [], next: 0, busy: false };
+  const look = (machine: string): Promise<void> => {
+    const p: Far = places.get(machine) ?? { all: [], next: 0, look: inTurn(() => lookNow(machine, p)) };
     places.set(machine, p);
-    if (p.busy) return void (p.next = 0);
-    p.busy = true;
+    return p.look();
+  };
+
+  const lookNow = async (machine: string, p: Far): Promise<void> => {
     p.next = Date.now() + FAR_MS;
     try {
       const got = await api.shelfShow(machine);
       p.all = got.all.map((q) => ({ ...q, machine }));
       if (machine === "local") problem = got.problem;
       // Its session may be told, or may read it, without a word to this window.
-      if (p.all.some((q) => q.answer && !q.heard)) p.next = Date.now() + 3000;
+      if (p.all.some((q) => soonHeard(q, Date.now()))) p.next = Date.now() + 3000;
     } catch (e) {
       // One that is away or older keeps what it last said.
       if (machine === "local") problem = errText(e);
       else p.next = Date.now() + FAR_LATER_MS;
     }
-    p.busy = false;
     draw();
   };
 
-  const lookAsks = async () => {
+  const lookAsks = inTurn(async () => {
     try {
       asks = await api.askShow();
     } catch {
       asks = [];
     }
     draw();
-  };
+  });
 
   const round = async () => {
     if (document.hidden) return;
@@ -393,7 +394,7 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
     for (const id of machines) {
       const p = places.get(id);
       const due = !p || Date.now() >= p.next;
-      if (due && (id !== "local" || !p || p.all.some((q) => q.answer && !q.heard))) void look(id);
+      if (due && (id !== "local" || !p || p.all.some((q) => soonHeard(q, Date.now())))) void look(id);
     }
   };
 

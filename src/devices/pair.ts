@@ -124,7 +124,7 @@ export function openPairDialog(ctx: AppCtx, done: (machines: Machine[] | null) =
       status.textContent = "Waiting for the other machine. The code works once, for 10 minutes, and only while it is shown.";
       modal.body.replaceChildren(
         h("p", null, "Type this code in Tether on the other machine. Whoever types it gets full control of " + HERE + ": terminals, files and Claude."),
-        h("div", { class: "dev-code" }, code),
+        h("div", { class: "dev-code", "data-private": "" }, code),
         status,
       );
       const name = await api.peerWait();

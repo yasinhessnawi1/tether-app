@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answerText, history, isHere, onItsWay, parts, queue, unread, type Item } from "./pure";
+import { answerText, history, inTurn, isHere, onItsWay, parts, queue, soonHeard, unread, type Item } from "./pure";
 
 const item = (o: Partial<Item>): Item => ({
   machine: "local", uid: 1, id: "Q1", kind: "question", ask: "Blue?", options: [], recommended: null, because: "",
@@ -47,6 +47,38 @@ describe("the shelf", () => {
     expect(at({ held: "typed" })).toContain("prompt");
     expect(at({ held: "works" })).toContain("stops");
     expect(at({})).toBe("It was told.");
+  });
+
+  it("looks often only where a session may hear its answer soon", () => {
+    const MIN = 60_000;
+    const at = (o: Partial<Item>) => soonHeard(item({ answer: answer(0), ...o }), 10 * MIN);
+    expect([at({}), at({ tab: null }), at({ tab: null, answer: answer(8 * MIN) }), at({ heard: true }), at({ answer: null })]).toEqual([true, false, true, false, false]);
+  });
+
+  it("looks once more when something came while it looked", async () => {
+    let there = 1;
+    let shown = 0;
+    let go = (): void => {};
+    let looks = 0;
+    const look = inTurn(async () => {
+      looks++;
+      const read = there;
+      await new Promise<void>((r) => (go = r));
+      shown = read;
+    });
+    const first = look();
+    there = 2;
+    const second = look();
+    void look();
+    go();
+    await new Promise((r) => setTimeout(r));
+    go();
+    await Promise.all([first, second]);
+    expect([shown, looks]).toEqual([2, 2]);
+    const third = look();
+    go();
+    await third;
+    expect(looks).toBe(3);
   });
 
   it("shows only the parts that say something", () => {

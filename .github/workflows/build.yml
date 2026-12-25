@@ -268,21 +268,37 @@ jobs:
           [System.Windows.Forms.SendKeys]::SendWait("^``"); Start-Sleep 8
           [System.Windows.Forms.SendKeys]::SendWait("dir; echo typed-ok{ENTER}"); Start-Sleep 5
           Shot terminal
-          # What runs in a terminal uses the window. A picture of it needs the person's yes.
+          # What runs in a terminal uses the window. To start a closed session needs the person's yes, and so does a picture.
           Set-Content "$HOME\ui.ps1" @'
           $env:Path += ";$env:LOCALAPPDATA\Tether\bin"
           '[{"do":"show","what":"recent"},{"do":"look"},{"do":"open","session":"Tidy the notes"},{"do":"wait","ms":12000},{"do":"look","part":"tabs"}]' | tether app | Set-Content "$HOME\look.txt"
           '[{"do":"show","what":"questions"},{"do":"look","part":"side"}]' | tether app | Set-Content "$HOME\steps.txt"
           '[{"do":"picture"}]' | tether app | Set-Content "$HOME\picture.txt"
+          '[{"do":"open","url":"http://localhost:8123/"},{"do":"wait","ms":9000},{"do":"look","part":"tabs"}]' | tether app | Set-Content "$HOME\unasked.txt"
+          '[{"do":"wait","ms":20000},{"do":"wait","ms":20000},{"do":"look","part":"tabs"}]' | tether app | Set-Content "$HOME\clicked.txt"
           '@
-          [System.Windows.Forms.SendKeys]::SendWait("powershell -ExecutionPolicy Bypass -File $HOME\ui.ps1{ENTER}"); Start-Sleep 35
-          Shot asks
+          # A page that opens nine windows by itself, and is one link. Not more: the next one would take the click for its own.
+          # What it asked for lies in a file each.
+          Set-Content "$HOME\pages.js" @'
+          const page = '<a href="/two" target="_blank" style="position:fixed;inset:0">x</a><script>let n = 0; const i = setInterval(() => { window.open("/auto"); if (++n === 9) { clearInterval(i); fetch("/tried"); } }, 300); onmousemove = () => fetch("/here"); onmousedown = () => fetch("/pressed");</script>';
+          require("http").createServer((q, r) => {
+            if (/^\/[a-z]+$/.test(q.url)) require("fs").writeFileSync(__dirname + q.url + ".asked", "");
+            r.setHeader("content-type", "text/html");
+            r.end(q.url === "/two" ? "<title>Page two</title>" : q.url === "/auto" ? "<title>Unasked</title>" : page);
+          }).listen(8123, "localhost");
+          '@
+          $web = Start-Process node -ArgumentList "`"$HOME\pages.js`"" -PassThru -WindowStyle Hidden
+          [System.Windows.Forms.SendKeys]::SendWait("powershell -ExecutionPolicy Bypass -File $HOME\ui.ps1{ENTER}"); Start-Sleep 20
+          Shot opens
           $p.Refresh()
           $at = New-Object Mouse+Point
           $r = New-Object Mouse+Rect
           [Mouse]::GetClientRect($p.MainWindowHandle, [ref]$r) | Out-Null
           $at.Y = $r.Bottom
           [Mouse]::ClientToScreen($p.MainWindowHandle, [ref]$at) | Out-Null
+          if (Test-Path "$HOME\look.txt") { throw "a closed session was opened without a question" }
+          [Mouse]::Click($at.X + 38, $at.Y - 30); Start-Sleep 35
+          Shot asks
           [Mouse]::Click($at.X + 38, $at.Y - 30); Start-Sleep 8
           Shot asked
           foreach ($f in "look", "steps", "picture") { "--- $f"; Get-Content "$HOME\$f.txt" -ErrorAction SilentlyContinue }
@@ -291,6 +307,28 @@ jobs:
           $jpg = Get-Content "$HOME\picture.txt" | Select-Object -Last 1
           if (-not (Test-Path $jpg)) { throw "no picture" }
           Copy-Item $jpg own-picture.jpg
+          # In a page, a window opens by a click and not without one.
+          Shot page-asks
+          [Mouse]::Click($at.X + 38, $at.Y - 30); Start-Sleep 14
+          Shot page
+          $tabs = Get-Content "$HOME\unasked.txt" -Raw; $tabs
+          if (-not (Test-Path "$HOME\tried.asked")) { throw "the page did not run" }
+          if ($tabs -notmatch "localhost:8123" -or $tabs -match "Unasked") { throw "not one page, or it opened another by itself" }
+          # Where the page is: it says when the mouse is over it.
+          :find foreach ($y in 2..8) { foreach ($x in 2..9) {
+            $mx = [int]($at.X + $r.Right * $x / 10); $my = [int]($at.Y - $r.Bottom * $y / 10)
+            Remove-Item "$HOME\here.asked" -ErrorAction SilentlyContinue
+            [Mouse]::SetCursorPos($mx, $my) | Out-Null; [Mouse]::SetCursorPos($mx + 2, $my) | Out-Null; Start-Sleep -Milliseconds 350
+            if (Test-Path "$HOME\here.asked") { "the page is at $mx, $my"; [Mouse]::Click($mx, $my); break find }
+          } }
+          foreach ($i in 1..45) { if (Test-Path "$HOME\clicked.txt") { break }; Start-Sleep 1 }
+          Start-Sleep 2
+          Shot page-clicked
+          Get-ChildItem "$HOME\*.asked" -Name
+          $tabs = Get-Content "$HOME\clicked.txt" -Raw; $tabs
+          if (-not (Test-Path "$HOME\pressed.asked")) { throw "the click did not reach the page" }
+          if (-not (Test-Path "$HOME\two.asked") -or [regex]::Matches($tabs, ' tab "').Count -lt 3) { throw "a click on a link opened no tab" }
+          Stop-Process -Id $web.Id
           Get-Process | Where-Object MainWindowTitle | Format-Table Name, MainWindowTitle
           if ($p.HasExited) { throw "it ended with $($p.ExitCode)" }
       - name: The command in a terminal, and the uninstaller

@@ -147,6 +147,80 @@ fn smoke_mode() -> bool {
     std::env::var_os("TETHER_SMOKE").is_some_and(|v| !v.is_empty())
 }
 
+/// As Safari has it: without a click a page opens no window. A web view of its own allows it.
+#[cfg(target_os = "macos")]
+fn only_by_click(view: &tauri::Webview, _web: bool) -> tauri::Result<()> {
+    use objc2::{msg_send, rc::Retained, runtime::AnyObject};
+    view.with_webview(|v| {
+        // SAFETY: on this system it is a WKWebView, and this runs on the main thread. The copy of the
+        // configuration that it gives out holds the view's own preferences.
+        unsafe {
+            let view = v.inner().cast::<AnyObject>();
+            let config: Retained<AnyObject> = msg_send![view, configuration];
+            let preferences: Retained<AnyObject> = msg_send![&*config, preferences];
+            let _: () = msg_send![&*preferences, setJavaScriptCanOpenWindowsAutomatically: false];
+        }
+    })
+}
+
+/// WebView2 lets a page ask at any time, and says whether a click was behind it. wry does not pass
+/// that on, so new windows are heard of here, and what `builder` sets up only refuses them.
+#[cfg(windows)]
+fn only_by_click(view: &tauri::Webview, web: bool) -> tauri::Result<()> {
+    use webview2_com::{take_pwstr, NewWindowRequestedEventHandler};
+    let (app, label) = (view.app_handle().clone(), view.label().to_string());
+    view.with_webview(move |v| {
+        let asked = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let (mut clicked, mut url) = (windows::core::BOOL(0), windows::core::PWSTR::null());
+            // SAFETY: both outlive the calls, and `take_pwstr` frees the text.
+            let url = unsafe {
+                args.IsUserInitiated(&mut clicked)?;
+                args.Uri(&mut url)?;
+                take_pwstr(url)
+            };
+            if let (true, Ok(url)) = (clicked.as_bool(), url.parse::<Url>()) {
+                let (app, label) = (app.clone(), label.clone());
+                // Not in here: the view waits until this returns.
+                tauri::async_runtime::spawn(async move { new_window(&app, &label, web, url) });
+            }
+            Ok(())
+        }));
+        let mut token = 0;
+        // SAFETY: called on the thread of the window; the view keeps the handler.
+        if let Err(e) = unsafe { v.controller().CoreWebView2().and_then(|page| page.add_NewWindowRequested(&asked, &mut token)) } {
+            eprintln!("remote view: {e}");
+        }
+    })
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn only_by_click(_: &tauri::Webview, _web: bool) -> tauri::Result<()> {
+    Ok(())
+}
+
+/// window.open and target=_blank, clicked by the person: claude.ai's own pages get a tab, a sign-in
+/// stays in the view, anything else goes to the system browser.
+fn new_window(app: &AppHandle, label: &str, web: bool, url: Url) {
+    if web {
+        // the page's own site gets a tab beside it, the rest is for the browser
+        let at = app.get_webview(label).and_then(|w| w.url().ok());
+        if is_web_page(&url) && at.is_some_and(|a| same_origin(&a, &url)) {
+            let _ = app.emit_to(MAIN, EVENT_NEW_TAB, (label.to_string(), url.as_str().to_string()));
+        } else if matches!(url.scheme(), "https" | "http") {
+            open_external(app, &url);
+        }
+    } else if is_site(&url) && !is_sign_in(&url) {
+        let _ = app.emit_to(MAIN, EVENT_NEW_TAB, (label.to_string(), url.as_str().to_string()));
+    } else if is_site(&url) {
+        if let Some(w) = app.get_webview(label) {
+            let _ = w.navigate(url);
+        }
+    } else if matches!(url.scheme(), "https" | "http") {
+        open_external(app, &url);
+    }
+}
+
 fn open_external(app: &AppHandle, url: &Url) {
     use tauri_plugin_opener::OpenerExt;
     if let Err(e) = app.opener().open_url(url.as_str(), None::<&str>) {
@@ -207,25 +281,10 @@ fn builder(app: &AppHandle, account: &str, label: &str, start: Url) -> Result<We
         .on_document_title_changed(|w, title| {
             let _ = w.app_handle().emit_to(MAIN, EVENT_TITLE, (w.label().to_string(), title));
         })
-        // window.open and target=_blank: claude.ai's own pages get a tab, a sign-in stays
-        // in the view, anything else goes to the system browser, because a person clicked it.
         .on_new_window(move |url, _features| {
-            if web {
-                // the page's own site gets a tab beside it, the rest is for the browser
-                let at = app_for_popups.get_webview(&label_for_popups).and_then(|w| w.url().ok());
-                if is_web_page(&url) && at.is_some_and(|a| same_origin(&a, &url)) {
-                    let _ = app_for_popups.emit_to(MAIN, EVENT_NEW_TAB, (label_for_popups.clone(), url.as_str().to_string()));
-                } else if matches!(url.scheme(), "https" | "http") {
-                    open_external(&app_for_popups, &url);
-                }
-            } else if is_site(&url) && !is_sign_in(&url) {
-                let _ = app_for_popups.emit_to(MAIN, EVENT_NEW_TAB, (label_for_popups.clone(), url.as_str().to_string()));
-            } else if is_site(&url) {
-                if let Some(w) = app_for_popups.get_webview(&label_for_popups) {
-                    let _ = w.navigate(url);
-                }
-            } else if matches!(url.scheme(), "https" | "http") {
-                open_external(&app_for_popups, &url);
+            // On Windows `only_by_click` does it, which knows whether there was a click.
+            if !cfg!(windows) {
+                new_window(&app_for_popups, &label_for_popups, web, url);
             }
             NewWindowResponse::Deny
         })
@@ -340,13 +399,16 @@ pub async fn remote_view_show(app: AppHandle, account: String, tab: String, url:
         url.parse().ok().filter(is_site).map_or_else(|| HOME_URL.parse().map_err(|e| format!("{e}")), Ok)?
     };
     let b = builder(&app, &account, &label, start)?;
-    window
+    let view = window
         .add_child(
             b,
             LogicalPosition::new(rect.x, rect.y),
             LogicalSize::new(rect.width.max(1.0), rect.height.max(1.0)),
         )
         .map_err(|e| format!("could not create the web view: {e}"))?;
+    if let Err(e) = only_by_click(&view, account.starts_with(WEB_PREFIX)) {
+        eprintln!("remote view: {e}");
+    }
     Ok(label)
 }
 

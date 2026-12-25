@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import "../styles/tokens.css";
 import "./notch.css";
 import { clear, h } from "../dom";
-import { answers, details, first, folder, level, meant, putAnswer, questionsOf, isAsk, isOld, isWritten, replyOf, resting, restKey, tail, talkTo, visible, wants, where, writtenOf, yesOrNo, type Ask, type Limits, type NotchState, type Put, type Question, type Talk } from "./pure";
+import { answers, details, first, folder, level, linesBelow, meant, putAnswer, questionsOf, isAsk, isOld, isWritten, replyOf, resting, restKey, tail, talkTo, visible, wants, where, writtenOf, yesOrNo, type Ask, type Limits, type NotchState, type Put, type Question, type Talk } from "./pure";
 
 /** A card that has just come cannot be answered yet: the click was meant for what was there before. */
 const CALM_MS = 600;
@@ -85,7 +85,7 @@ function card(a: Ask, n: number): HTMLElement[] {
   const qs = questionsOf(a);
   if (qs) return [top, ...question(a, qs)];
   if (!yesOrNo(a)) return [top, a.long && h("p", { class: "nt-question" }, "It is too long to show here. Read it in its tab."), buttons(a, [])].filter((e) => e !== false);
-  return [top, h("pre", { class: "nt-details" }, details(a)), buttons(a, [button("Allow once", () => void answer(a, { kind: "allow" }), "nt-main nt-answer"), button("No", () => void answer(a, { kind: "deny" }), "nt-answer")])];
+  return [top, h("pre", { class: "nt-details" }, details(a)), h("p", { class: "nt-question nt-dim nt-below" }), buttons(a, [button("Allow once", () => void answer(a, { kind: "allow" }), "nt-main nt-answer"), button("No", () => void answer(a, { kind: "deny" }), "nt-answer")])];
 }
 
 const theRest = (): Ask | Put | undefined => {
@@ -217,7 +217,7 @@ function spoken(a: Ask, n: number, t: Talk): HTMLElement[] | null {
     used = t.text;
     const open = qs.find((q) => !chosen.get(q.question)?.length) ?? qs[0];
     const label = meant(open, t.text);
-    error = label ? "" : "That is none of the options, or more than one of them.";
+    error = label ? "" : "That is not just one of the options. Say only its name, or choose it below.";
     if (label) chosen.set(open.question, [label]);
   }
   if (!heard) used = "";
@@ -234,10 +234,31 @@ function limits(all: Limits[]): HTMLElement {
   })));
 }
 
+/** Nobody should say yes to a part: says how much of the details stands below what is shown. */
+function below(): void {
+  const text = root.querySelector<HTMLElement>(".nt-details");
+  const note = root.querySelector<HTMLElement>(".nt-below");
+  if (!text || !note) return;
+  const style = getComputedStyle(text);
+  const count = (): number => linesBelow(text, parseFloat(style.lineHeight), parseFloat(style.paddingBottom));
+  if (!count()) return note.remove();
+  const say = (): void => {
+    const n = count();
+    note.textContent = n ? `${n} more ${n === 1 ? "line" : "lines"} below` : "This is the end of it.";
+  };
+  text.addEventListener("scroll", say);
+  say();
+}
+
+/** A card that is higher than its window scrolls. While the window still grows it does not count as one. */
+const page = document.documentElement;
+const fit = (): void => void page.classList.toggle("nt-long", root.getBoundingClientRect().height > window.innerHeight + 1);
+
 function draw(): void {
   const { ask: a, of } = first(state) ?? { ask: null, of: 0 };
   const r = theRest();
   // Its buttons come and go with its machine.
+  const was = shown;
   const now = (a ? "ask " + a.id : r ? restKey(r) : "") + ((a ?? (r && isAsk(r) ? r : null))?.away ? " away" : "");
   if (now !== shown) {
     shown = now;
@@ -247,7 +268,10 @@ function draw(): void {
   }
   const t = state.talk;
   if (!t) used = target = "";
-  const body = t && ((a && spoken(a, of, t)) ?? talking(t));
+  // The words of the person do not hide that a session stands still.
+  const body = t && ((a && spoken(a, of, t)) ?? [...talking(t), ...(a ? [h("div", { class: "nt-row" }, h("span", null, wants(a) + " · " + where(a)), h("span", { class: "nt-count" }, "waits for you"), button("Open", () => open(a.tab)))] : [])]);
+  // drawn again is not begun again: it stays where the person has scrolled to
+  const at = was === shown ? [page.scrollTop, root.querySelector(".nt-details")?.scrollTop ?? 0] : [0, 0];
   clear(root);
   if (error) root.append(h("p", { class: "nt-error" }, error));
   if (body) root.append(...body);
@@ -259,8 +283,13 @@ function draw(): void {
     else root.append(h("div", { class: "nt-buttons" }, h("span", { class: "nt-space" }), button("Later", () => void invoke("notch_later"), "nt-quiet")));
   } else root.append(limits(state.limits));
   if (going) for (const b of root.querySelectorAll<HTMLButtonElement>(".nt-option, .nt-answer")) b.disabled = true;
-  void invoke("notch_height", { height: Math.ceil(root.getBoundingClientRect().height) });
+  const text = root.querySelector(".nt-details");
+  if (text) text.scrollTop = at[1];
+  below();
+  page.scrollTop = at[0];
+  void invoke("notch_height", { height: Math.ceil(root.getBoundingClientRect().height) }).then(fit);
 }
+window.addEventListener("resize", fit);
 
 let asked = 0;
 async function refresh(): Promise<void> {

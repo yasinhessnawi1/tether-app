@@ -496,7 +496,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
 
   function sessionMenu(s: SessionInfo, x: number, y: number): void {
     const items: MenuItem[] = [
-      { label: "Open", action: () => ctx.openSession(s) },
+      { label: "Open", action: () => ctx.openSession(s), agent: s.live ? undefined : "each" },
       { label: "Rename...", action: () => rename(s) },
       ...(s.live ? [{ label: "End session...", action: () => void ctx.endSession(s) }] : []),
       archivedWhy(s)
@@ -565,7 +565,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     const dot = h("span", { class: "ses-dot" + (status == null ? "" : status === "busy" ? " ses-busy" : status === "waiting" ? " ses-wait" : " ses-idle") });
     const archived = archivedWhy(s) !== null;
     const cls = "ses-row" + (under === null ? " ses-flat" : under === "account" ? " ses-under" : "") + (s.cwdMissing ? " ses-missing" : "") + (archived ? " ses-archived" : "");
-    const row = h("div", { class: cls, title: tooltip(s), "data-agent": "free" }, dot, h("span", { class: "ses-title" }, titleOf(s)));
+    const row = h("div", { class: cls, title: tooltip(s), "data-agent": s.live ? "free" : "each" }, dot, h("span", { class: "ses-title" }, titleOf(s)));
     if (under === "account") row.appendChild(h("span", { class: "ses-row-sub" }, placeText(s)));
     // the flat list has no account header, so the row names the account itself
     else if (under === null) {
