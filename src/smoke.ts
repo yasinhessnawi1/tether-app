@@ -737,7 +737,7 @@ async function viewerFiles(
     const dir = docs + "/dashboard";
     const page = [
       "<!doctype html><html><body><h1>Project fixture</h1><script>",
-      "var r = { tetherSmoke: 2, ran: true, inside: '', network: '', parent: 'open' };",
+      "var r = { tetherSmoke: 2, ran: true, inside: '', network: '', parent: 'open', peers: window.RTCPeerConnection || window.webkitRTCPeerConnection ? 'open' : 'closed' };",
       "try { void parent.document.title } catch (_) { r.parent = 'closed' }",
       "document.addEventListener('securitypolicyviolation', function (e) { if (/^connect-src|^default-src/.test(e.effectiveDirective)) { r.network = 'blocked'; done(); } });",
       "function done() { if (!r.inside || !r.network || r.sent) return; r.sent = 1; parent.postMessage(r, '*');",
@@ -801,8 +801,8 @@ async function viewerFiles(
     const body = await openInEditor2(hd, out, (b) => !!b.querySelector("iframe, .ed-bin, .ed-msg"));
     const frame = body.querySelector("iframe");
     if (!frame) throw new Error("a real PDF got no frame: " + gist(body.textContent || ""));
-    if (!/^asset:/.test(frame.src)) throw new Error("unexpected frame source " + frame.src.slice(0, 40));
-    return "frame from the asset protocol";
+    if (!/^(asset:|http:\/\/pdf\.localhost\/)/.test(frame.src)) throw new Error("unexpected frame source " + frame.src.slice(0, 40));
+    return "frame from " + frame.src.split("/").slice(0, 3).join("/");
   });
 
   await check("save conflict", async () => {

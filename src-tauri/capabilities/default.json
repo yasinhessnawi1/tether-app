@@ -71,6 +71,7 @@
     "allow-remote-view-navigate",
     "allow-local-port-open",
     "allow-idea-place",
+    "allow-idea-guide",
     "allow-prs-list",
     "allow-prs-merge",
     "allow-mind-map",

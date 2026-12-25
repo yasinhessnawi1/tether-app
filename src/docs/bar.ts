@@ -9,7 +9,7 @@ import { openForm } from "./form";
 import { webAddress } from "../remote/pure";
 import { NAME_MAX, moveButton, parseButtons, putButton, type PageButton } from "./buttons";
 import { askInFront, pageState, type PageState } from "./page";
-import { DOCS, board, changedSince, mainCheckout, setUpTask, statusFile, updateTask, upwards } from "./pure";
+import { DOCS, board, changedSince, mainCheckout, setUpTask, setUpText, statusFile, updateTask, upwards } from "./pure";
 import { HERE } from "../platform";
 
 const LS_SEEN = "tether.docs.seen";
@@ -138,19 +138,19 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
 
   /** The session in front can make what is missing, when the person says so. */
   const offer = async (title: string, text: string, task: () => Promise<string>) => {
-    const pick = await ctx.choose(text + "\n\nThe session in front can make it. The request is typed into its prompt, and you press Enter.", {
+    const pick = await ctx.choose(text + "\n\nThe session in front can do it. The request is typed into its prompt, and you press Enter.", {
       title,
       choices: [{ id: "ask", label: "Ask the session in front", primary: true }],
     });
     if (pick !== "ask") return;
     try {
-      askInFront(ctx, await task());
+      await askInFront(ctx, await task());
     } catch (e) {
       ctx.toast("Could not ask for it: " + String(e), "error");
     }
   };
   /** As a new idea does it: the guide goes into Tether's own folder, and nothing in the project is touched. */
-  const setUp = async (f: Found) => setUpTask(f.root, (await api.ideaPlace(f.root)).guide);
+  const setUp = async (f: Found) => setUpTask(f.root, await api.ideaGuide());
 
   const missing = (label: string, title: string, run: () => void) => {
     const b = button(label, title, run);
@@ -175,16 +175,13 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
       case "unbuilt":
         return missing("Dashboard", "The page of this project is not built yet", () => {
           if (f.machine !== "local") return ctx.toast("The page of this project is not built yet.");
-          void offer("No page yet", "This project has .docs, but its page is not built yet.", () => (tool ? Promise.resolve(updateTask(f.dir, { tool, url: false })) : setUp(f)));
+          if (tool) void offer("No page yet", "This project has .docs, but its page is not built yet.", async () => updateTask(f.dir, { tool, url: false }));
+          else void offer("No page yet", setUpText(true), () => setUp(f));
         });
       case "none":
         return missing("No .docs", "This project has no notes in .docs yet, so it has no page", () => {
           if (f.machine !== "local") return ctx.toast("This project has no .docs. Tether can ask for one only on " + HERE + ".");
-          void offer(
-            "No .docs in " + basename(f.root),
-            "This project has no .docs, so there is no page to show.\n\n.docs is a folder of short notes in the project: its goal, where it stands, what comes next and what was decided. Tether shows them as one page.",
-            () => setUp(f),
-          );
+          void offer("No .docs in " + basename(f.root), setUpText(false), () => setUp(f));
         });
       default:
         return null;

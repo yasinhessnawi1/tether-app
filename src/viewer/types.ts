@@ -6,6 +6,11 @@ export interface ViewerHost {
   machine: string;
   path: string;
   name: string;
+  /**
+   * The folder a web page belongs to when a link led to it: that of the page the person opened
+   * first. Its files and links may lie anywhere in it. Without one it is the page's own folder.
+   */
+  root?: string;
   /** Content area of the tab (position: relative, fills the pane). */
   body: HTMLElement;
   /** Slim toolbar on the right of the tab strip, visible while the tab is active. */

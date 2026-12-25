@@ -1,5 +1,5 @@
 import { describe, expect, it, test } from "vitest";
-import { artifactUrl, changedSince, mainCheckout, statusFile, upwards, behind, board, projectPage, setUpTask, updateTask } from "./pure";
+import { artifactUrl, changedSince, mainCheckout, statusFile, upwards, behind, board, projectPage, setUpTask, setUpText, updateTask } from "./pure";
 
 const f = (name: string, mtime = 0, isDir = false) => ({ name, path: "/p/.docs/" + name, isDir, mtime });
 
@@ -36,21 +36,30 @@ test("what changed is newest first, without folders and hidden files", () => {
 
 describe("behind", () => {
   const file = (name: string, mtime: number, isDir = false) => ({ name, path: "/p/" + name, isDir, mtime });
-  const at = (o: Partial<Parameters<typeof behind>[0]> = {}) => behind({ files: [file("STATE.md", 1000)], specs: [], built: 2000, hash: "abc", online: "abc\n", ...o });
+  const at = (o: Partial<Parameters<typeof behind>[0]> = {}) => behind({ files: [file("STATE.md", 1000)], specs: [], tool: true, built: 2000, hash: "abc", online: "abc\n", ...o });
 
   it("is quiet while the page holds what the notes say", () => {
     expect(at()).toBeNull();
     expect(at({ files: [file("STATE.md", 6000)] })).toBeNull(); // written together
-    expect(at({ files: [file("README.md", 99_000), file("docs.py", 99_000)] })).toBeNull();
+    expect(at({ files: [file("docs.py", 99_000), file("extra.md", 99_000), file("CONTINUATION.md", 99_000)] })).toBeNull();
     expect(at({ online: null, hash: "x" })).toBeNull();
   });
 
   it("says what is older", () => {
+    expect(at({ files: [file("README.md", 9000)] })).toBe("notes"); // the title and the goal
     expect(at({ files: [file("ROADMAP.md", 9000)] })).toBe("notes");
     expect(at({ files: [file("MAINTENANCE.md", 9000)] })).toBe("notes");
     expect(at({ specs: [file("a.md", 9000)], online: "x" })).toBe("notes");
     expect(at({ specs: [file("old.md", 9000, true)] })).toBeNull();
     expect(at({ online: "def" })).toBe("online");
+  });
+
+  it("goes by the names the Status button knows where there is no docs.py", () => {
+    for (const name of ["CONTINUATION.md", "00_PROJECT_STATUS.md", "status.md", "STATE.md", "README.md"]) {
+      expect(statusFile([file(name, 1)]), name).not.toBeNull();
+      expect(at({ tool: false, online: null, files: [file(name, 9000)] }), name).toBe("notes");
+    }
+    expect(at({ tool: false, online: null, files: [file("ideas.md", 9000)] })).toBeNull();
   });
 });
 
@@ -70,6 +79,13 @@ test("the button stands for the project's own page first", () => {
   expect(at({})).toBe("unbuilt");
   expect(at({ dir: "", none: true })).toBe("none");
   expect(at({ dir: "" })).toBeNull(); // a plain folder, or a machine that is away
+});
+
+test("the person is told what happens to notes that are there", () => {
+  expect(setUpText(true)).toMatch(/written anew/);
+  expect(setUpText(true)).toMatch(/archive/);
+  expect(setUpText(false)).not.toMatch(/archive/);
+  for (const t of [setUpText(true), setUpText(false)]) expect(t).toContain("CLAUDE.md");
 });
 
 describe("what is typed into a session", () => {

@@ -678,6 +678,10 @@ function start(): void {
     },
     moveSession,
     handTask,
+    inFront() {
+      const rec = activeClaudeKey !== null && claudeTabs?.has(activeClaudeKey) ? tabRecs.get(activeClaudeKey) : undefined;
+      return rec ? { machine: rec.machine, session: rec.session } : null;
+    },
     carryOn,
     openSession(s: SessionInfo) {
       openSession(s).catch((e: unknown) => {
@@ -883,7 +887,7 @@ function start(): void {
     if (kept.claude.length) claudeTabs?.restore(kept.claude, localStorage.getItem(ACTIVE_TAB_KEY));
     claudeTabs?.restorePages();
     const again = takeReopen();
-    for (const f of again.files) ctx.openFile(f.machine, f.path);
+    for (const f of again.files) ctx.openFile(f.machine, f.path, { root: f.root });
     const front = again.files[again.active];
     if (front && again.active < again.files.length - 1) ctx.openFile(front.machine, front.path);
     const n = kept.claude.length + kept.shell.length;

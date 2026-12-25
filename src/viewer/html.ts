@@ -4,11 +4,13 @@ import { h, clear, dirname } from "../dom";
 import type { Viewer, ViewerHost } from "./types";
 import { createDual } from "./dual";
 import { button, errText, refInside } from "./ui";
-import { linkOf, wrapHtml } from "./pure";
+import { hasFrames, linkOf, pageFolder, wrapHtml } from "./pure";
 import { askInFront, pageState, type PageState } from "../docs/page";
 import { projectPage, updateTask } from "../docs/pure";
+import { IS_WINDOWS } from "../platform";
 
 const NOT_LOADED = "Linked files are not loaded here. Use Open in browser for the whole page.";
+const NO_FRAMES = "This page shows other pages in frames, which stay empty here. Use Open in browser for the whole page.";
 
 /** One click opens one thing. */
 const OPEN_INTERVAL_MS = 1000;
@@ -32,7 +34,7 @@ function projectLine(host: ViewerHost, docs: string): { el: HTMLElement; online:
   const { ctx, machine } = host;
   const old = h("div", { class: "ed-banner ed-banner-ask", "data-behind": "" });
   old.style.display = "none";
-  const el = h("div", null, machine === "local" ? null : h("div", { class: "ed-banner ed-banner-note" }, NOT_LOADED), old);
+  const el = h("div", null, old);
   let url: string | null = null;
   const online = button("Online copy", () => url && ctx.emit("artifact-open", { url }), "Open the published page, under the account it belongs to");
   online.style.display = "none";
@@ -50,8 +52,11 @@ function projectLine(host: ViewerHost, docs: string): { el: HTMLElement; online:
         ? ["The notes changed after this page was built.", "Ask the session in front to update it"]
         : ["The copy online is older than this page.", "Ask the session in front to publish it"];
     old.append(h("span", { class: "ed-banner-text" }, text));
-    // the session in front works here, and the page of another machine is not here
-    if (machine === "local") old.append(button(label, () => askInFront(ctx, updateTask(docs, { tool: s.tool, url: s.url !== null }))));
+    // a session here can do nothing about the page of another machine
+    if (machine === "local") {
+      const ask = () => askInFront(ctx, updateTask(docs, { tool: s.tool, url: s.url !== null })).catch((e) => ctx.toast("Could not ask for it: " + errText(e), "error"));
+      old.append(button(label, () => void ask()));
+    }
   };
 
   let turn = 0;
@@ -72,6 +77,11 @@ export function createHtmlViewer(host: ViewerHost): Viewer {
   // A project's own page is shown more strictly than a file somebody previews, and says when it is old.
   const project = projectPage(host.path);
   const line = project ? projectLine(host, project.docs) : null;
+  const here = host.machine === "local";
+  // Linked from another page, it may use the files and links of that one's folder, as it did in the browser.
+  const root = project ? project.docs : pageFolder(host.path, host.root);
+  const frames = h("div", { class: "ed-banner ed-banner-note" }, NO_FRAMES);
+  frames.style.display = "none";
   let localDir: Promise<string> | null = null;
   const getDir = (): Promise<string> =>
     (localDir ??= api
@@ -101,10 +111,9 @@ export function createHtmlViewer(host: ViewerHost): Viewer {
       openUrl(link.web).catch((err) => host.ctx.toast("Could not open link: " + errText(err), "error"));
       return;
     }
-    const dir = dirname(host.path);
-    const to = refInside(project ? project.docs : dir, dir, link.file);
+    const to = refInside(root, dirname(host.path), link.file);
     if (to === null) host.ctx.toast("This link leads out of the folder, so it was not opened.", "error");
-    else if (to !== host.path) host.ctx.openFile(host.machine, to);
+    else if (to !== host.path) host.ctx.openFile(host.machine, to, project ? undefined : { root });
   };
   window.addEventListener("message", onMessage);
 
@@ -113,7 +122,7 @@ export function createHtmlViewer(host: ViewerHost): Viewer {
     previewClass: "ed-html",
     // No re-render on a theme change: it would reload the page and lose its state.
     // Only the page itself is fetched from a remote machine, not the files beside it.
-    note: line?.el ?? (host.machine === "local" ? undefined : NOT_LOADED),
+    note: h("div", null, here ? null : h("div", { class: "ed-banner ed-banner-note" }, NOT_LOADED), frames, line?.el),
     onLoaded: () => line?.look(),
     actions: [
       button("Reload", () => dual.reload(), "Read the file again and render it"),
@@ -127,7 +136,9 @@ export function createHtmlViewer(host: ViewerHost): Viewer {
       f.setAttribute("sandbox", project ? "allow-scripts" : "allow-scripts allow-popups allow-forms allow-modals");
       f.setAttribute("referrerpolicy", "no-referrer");
       key = crypto.randomUUID();
-      f.srcdoc = wrapHtml(text, host.ctx.theme(), dirUrl(dir), key, project !== null);
+      // of another machine only the page itself is here
+      f.srcdoc = wrapHtml(text, host.ctx.theme(), dirUrl(dir), key, project !== null, dirUrl(here ? root : dir));
+      frames.style.display = here && hasFrames(text, IS_WINDOWS || project !== null) ? "" : "none";
       clear(el);
       el.append(f);
       frame = f;

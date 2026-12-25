@@ -562,9 +562,9 @@ fn quit_without_page(app: &AppHandle, request: u64) {
 // Navigation guard
 // ---------------------------------------------------------------------------
 
-/// The file an `asset:` address names: its path without the first `/`, percent signs decoded.
-fn asset_file(url: &Url) -> Option<String> {
-    let mut rest = url.path().strip_prefix('/')?.as_bytes();
+/// The file the path of an `asset:` address names: without the first `/`, percent signs decoded.
+fn asset_file(path: &str) -> Option<String> {
+    let mut rest = path.strip_prefix('/')?.as_bytes();
     let mut out = Vec::with_capacity(rest.len());
     let hex = |c: u8| (c as char).to_digit(16);
     while let [first, tail @ ..] = rest {
@@ -580,33 +580,42 @@ fn asset_file(url: &Url) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// A PDF by its name and by how it starts. By its name alone, HTML in it would run as a page.
-fn is_pdf_asset(url: &Url) -> bool {
+/// The PDF such a path names, by its name and by how it starts. By its name alone, HTML in it would run as a page.
+fn pdf_file(path: &str) -> Option<String> {
     use std::io::Read;
-    let Some(path) = asset_file(url).filter(|p| p.to_ascii_lowercase().ends_with(".pdf")) else { return false };
+    let path = asset_file(path).filter(|p| p.to_ascii_lowercase().ends_with(".pdf"))?;
     let mut head = [0; 5];
     // a pipe of that name would hold the window
-    std::fs::metadata(&path).is_ok_and(|m| m.is_file()) && std::fs::File::open(&path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && &head == b"%PDF-"
+    let pdf = std::fs::metadata(&path).is_ok_and(|m| m.is_file()) && std::fs::File::open(&path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && &head == b"%PDF-";
+    pdf.then_some(path)
+}
+
+/// What the `pdf:` address answers: a PDF, called one whatever it holds, or nothing. Windows shows PDFs
+/// from it, because wry asks nobody about a frame there: index.html keeps the frames to this address,
+/// and the one of the other files, which would serve HTML as a page, is closed to them.
+fn pdf_answer(path: &str, allowed: impl Fn(&str) -> bool) -> tauri::http::Response<Vec<u8>> {
+    let found = pdf_file(path).filter(|p| allowed(p)).and_then(|p| std::fs::read(p).ok());
+    let (status, kind) = if found.is_some() { (tauri::http::StatusCode::OK, "application/pdf") } else { (tauri::http::StatusCode::NOT_FOUND, "text/plain") };
+    let mut answer = tauri::http::Response::new(found.unwrap_or_default());
+    *answer.status_mut() = status;
+    answer.headers_mut().insert("content-type", tauri::http::HeaderValue::from_static(kind));
+    answer.headers_mut().insert("x-content-type-options", tauri::http::HeaderValue::from_static("nosniff"));
+    answer
 }
 
 /// The only places a frame of the window may load. wry asks for every frame, not only the top one
-/// (on Windows only for that; there index.html limits the frames), so this also covers the previews,
-/// which are `about:srcdoc`. Of the files on the disk only a PDF is ever a page of its own: HTML
-/// loaded that way would run without the policy a preview puts in front of it. Pictures and styles
-/// of a preview are no navigations.
+/// (on Windows only for that; there index.html limits the frames, see `pdf_answer`), so this also
+/// covers the previews, which are `about:srcdoc`. Of the files on the disk only a PDF is a page of
+/// its own: HTML loaded that way would run without the policy a preview puts in front of it.
+/// Pictures and styles of a preview are no navigations.
 fn navigation_allowed(url: &Url, dev_url: Option<&Url>) -> bool {
     match url.scheme() {
         "tauri" => url.host_str() == Some("localhost"),
-        "asset" => is_pdf_asset(url),
+        "asset" => pdf_file(url.path()).is_some(),
         "about" => matches!(url.path(), "blank" | "srcdoc"),
         "http" | "https" => {
-            // Windows serves the app and the asset protocol from these two hosts.
-            let own = cfg!(windows)
-                && match url.host_str() {
-                    Some("tauri.localhost") => true,
-                    Some("asset.localhost") => is_pdf_asset(url),
-                    _ => false,
-                };
+            // Windows serves the app from this host.
+            let own = cfg!(windows) && url.host_str() == Some("tauri.localhost");
             own || dev_url.is_some_and(|dev| dev.origin() == url.origin())
         }
         _ => false,
@@ -768,6 +777,14 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
     let builder = builder.activate_ignoring_other_apps(!quiet);
+    let builder = if cfg!(windows) {
+        builder.register_asynchronous_uri_scheme_protocol("pdf", |ctx, request, responder| {
+            let (app, ours) = (ctx.app_handle().clone(), ctx.webview_label() == MAIN_WINDOW);
+            std::thread::spawn(move || responder.respond(pdf_answer(request.uri().path(), |p| ours && app.asset_protocol_scope().is_allowed(p))));
+        })
+    } else {
+        builder
+    };
     let app = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -896,6 +913,7 @@ pub fn run() {
             remote_view::remote_view_navigate,
             remote_view::local_port_open,
             idea::idea_place,
+            idea::idea_guide,
             prs::prs_list,
             prs::prs_merge,
             mind::mind_map,
@@ -1037,6 +1055,18 @@ mod tests {
         assert!(!navigation_allowed(&url("https://attacker.example/"), Some(&dev)));
     }
 
+    /// wry asks nobody about a frame on Windows: there this line of the page is all that holds one.
+    #[test]
+    fn the_page_keeps_its_frames_from_the_address_that_serves_html() {
+        let page = include_str!("../../index.html");
+        let policy = page.split("content=\"").find(|p| p.starts_with("frame-src ")).and_then(|p| p.split('"').next()).unwrap();
+        assert_eq!(policy, "frame-src about: asset: http://pdf.localhost");
+        for host in ["asset.localhost", "tauri.localhost", "pdf.localhost"] {
+            let own = cfg!(windows) && host == "tauri.localhost";
+            assert_eq!(navigation_allowed(&url(&format!("http://{host}/x.pdf")), None), own, "{host}");
+        }
+    }
+
     #[test]
     fn a_frame_opens_no_file_but_a_pdf() {
         let dir = std::env::temp_dir().join(format!("tether-guard-{}", std::process::id()));
@@ -1059,6 +1089,19 @@ mod tests {
         assert!(navigation_allowed(&url(&format!("asset://localhost/{base}/a%20report%20%C3%A6%20100%25.pdf")), None));
         assert!(!navigation_allowed(&url(&format!("asset://localhost/{base}/page.html?x=.pdf")), None));
         assert!(!navigation_allowed(&url(&format!("asset://localhost/{base}/B.PDF%zz")), None));
+
+        // where Windows gets them from: a PDF or nothing, and never something that runs
+        let answer = |name: &str, allowed: bool| {
+            let a = pdf_answer(url(&format!("pdf://localhost/{base}/{name}?v=1")).path(), |_| allowed);
+            let head = |h: &str| a.headers()[h].to_str().unwrap().to_string();
+            (a.status().as_u16(), head("content-type"), head("x-content-type-options"), a.body().len())
+        };
+        let none = (404, "text/plain".to_string(), "nosniff".to_string(), 0);
+        assert_eq!(answer("B.PDF", true), (200, "application/pdf".into(), "nosniff".into(), 8));
+        assert_eq!(answer("B.PDF", false), none);
+        for no in ["page.pdf", "page.html", "short.pdf", "folder.pdf", "gone.pdf", "B.PDF%zz"] {
+            assert_eq!(answer(no, true), none, "{no}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

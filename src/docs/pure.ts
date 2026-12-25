@@ -50,7 +50,10 @@ export function artifactUrl(text: string): string | null {
 export const DOCS_TOOL = "docs.py";
 export const PAGE_FILE = "dashboard/index.html";
 export const ONLINE_FILE = "dashboard/published.txt";
-const NOTES = /^(STATE|ROADMAP|DECISIONS|MAINTENANCE)\.md$/;
+/** What docs.py builds the page from, beside the specs. */
+const NOTES = /^(README|STATE|ROADMAP|DECISIONS|MAINTENANCE)\.md$/;
+/** Without it nobody says what the page is built from: also what `statusFile` takes for the status. */
+const OTHER_NOTES = /^((README|STATE|ROADMAP|DECISIONS|MAINTENANCE|CONTINUATION)|.*STATUS)\.md$/i;
 /** A copy or a checkout writes the files of one moment in any order. */
 const TOGETHER_MS = 5000;
 
@@ -76,10 +79,11 @@ export function board(o: { dir: string; page: boolean; url: boolean; none: boole
 /**
  * How the dashboard is behind, or null. "notes": a note changed after the page was built.
  * "online": the page was built and has not been put online since. `hash` is the page's, `online` what
- * was noted of the one online; null when nothing was noted.
+ * was noted of the one online; null when nothing was noted. `tool`: the project has `docs.py`.
  */
-export function behind(o: { files: readonly Entry[]; specs: readonly Entry[]; built: number; hash: string; online: string | null }): Behind | null {
-  const notes = [...o.files.filter((f) => NOTES.test(f.name)), ...o.specs.filter((f) => f.name.endsWith(".md"))];
+export function behind(o: { files: readonly Entry[]; specs: readonly Entry[]; tool: boolean; built: number; hash: string; online: string | null }): Behind | null {
+  const names = o.tool ? NOTES : OTHER_NOTES;
+  const notes = [...o.files.filter((f) => names.test(f.name)), ...o.specs.filter((f) => f.name.endsWith(".md"))];
   if (notes.some((f) => !f.isDir && f.mtime > o.built + TOGETHER_MS)) return "notes";
   return o.online !== null && o.online.trim() !== o.hash ? "online" : null;
 }
@@ -97,6 +101,13 @@ export function updateTask(dir: string, has: { tool: boolean; url: boolean }): s
 /** Asks a session for a `.docs`, or for the page of one that has none. `guide` is the file Tether wrote. */
 export function setUpTask(root: string, guide: string): string {
   return `Set up .docs for the project in ${root}: read ${guide} and follow it. Stop and ask me where it says so. Do not publish the page: Tether shows it from the file.`;
+}
+
+/** What the person agrees to before `setUpTask` is typed. `docs`: the project has a `.docs` already, in a shape of its own. */
+export function setUpText(docs: boolean): string {
+  return docs
+    ? "This project has .docs, but neither a page nor the program that builds one from the notes.\n\nSetting that up changes the notes: they are written anew as five short files, and the old guides, logs and finished specs move to an archive folder in .docs. What was there is kept in a git history first. A project without a CLAUDE.md gets one that names the notes."
+    : "This project has no .docs, so there is no page to show.\n\n.docs is a folder of short notes in the project: its goal, where it stands, what comes next and what was decided. Tether shows them as one page. A project without a CLAUDE.md gets one that names the notes.";
 }
 
 /** Files directly in `.docs` that changed after `since` (ms), newest first. */

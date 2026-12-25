@@ -3,8 +3,9 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <!-- Frames hold previews (about:srcdoc) and PDFs. On Windows nothing else keeps one from going to a web page. -->
-    <meta http-equiv="Content-Security-Policy" content="frame-src about: asset: http://asset.localhost" />
+    <!-- Frames hold previews (about:srcdoc) and PDFs. On Windows nothing else keeps one from going elsewhere: PDFs have an
+         address of their own there (pdf_answer in app.rs), and http://asset.localhost, which serves HTML too, stays out. -->
+    <meta http-equiv="Content-Security-Policy" content="frame-src about: asset: http://pdf.localhost" />
     <title>Tether</title>
   </head>
   <body>

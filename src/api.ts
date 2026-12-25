@@ -3,6 +3,7 @@ import type { Ask } from "./notch/pure";
 import type { Pr } from "./prs/pure";
 import type { Memory } from "./memory/pure";
 import { learnNames } from "./names";
+import { IS_WINDOWS } from "./platform";
 import { invoke, Channel, convertFileSrc } from "@tauri-apps/api/core";
 
 export type MachineId = string; // "local", an ssh host alias, or "peer:<key>" for a paired machine
@@ -255,6 +256,8 @@ export const api = {
   exportPdf: (html: string, outPath: string) => invoke<string>("export_pdf", { html, outPath }),
   /** URL usable in <img>/<iframe> for a LOCAL path. */
   fileUrl: (localPath: string) => convertFileSrc(localPath),
+  /** The address of a LOCAL PDF for a frame. On Windows it is one that serves nothing else (see index.html). */
+  pdfUrl: (localPath: string) => (IS_WINDOWS ? convertFileSrc(localPath, "pdf") : convertFileSrc(localPath)),
   /** Make a session resumable under another account (shares its transcript with that account's config dir). */
   /** Carries a session, and its project, to a paired machine. */
   sessionMove: (request: { from: MachineId; to: MachineId; session: string; transcript: string; dir: string; toDir: string; toConfig: string; project: boolean }) =>
@@ -276,6 +279,8 @@ export const api = {
   prsList: (repos: string[]) => invoke<{ prs: Pr[]; me: string[]; orgs: string[]; more: boolean; problems: string[] }>("prs_list", { repos }),
   prsMerge: (pr: { account: string; id: string; head: string; method: string }) => invoke<void>("prs_merge", { pr }),
   ideaPlace: (folder: string) => invoke<{ fresh: boolean; guide: string }>("idea_place", { folder }),
+  /** Writes the guide for a `.docs` into Tether's own folder; says where. */
+  ideaGuide: () => invoke<string>("idea_guide"),
   /** Whether a newer version waits on this disk, and what the window and the person are doing. */
   updateState: () => invoke<UpdateState>("update_state"),
   /** Looks now. Resolves with the version that is ready, or null. */

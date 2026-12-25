@@ -101,8 +101,8 @@ export function previewVerdict(r: PreviewReport | null): { ok: true } | { ok: fa
   return { ok: true };
 }
 
-/** What a project's own page reported: its script, a picture beside it, the network, Tether's window. */
-export interface OwnPageReport { ran: boolean; inside: string; network: string; parent: string }
+/** What a project's own page reported: its script, a picture beside it, the network, WebRTC, Tether's window. */
+export interface OwnPageReport { ran: boolean; inside: string; network: string; peers: string; parent: string }
 
 /**
  * A project's own page runs its scripts and loads the files of its folder. It reaches neither the
@@ -112,6 +112,7 @@ export function pageVerdict(r: OwnPageReport | null, seen: { escaped: boolean; o
   if (!r || !r.ran) return { ok: false, why: "the page's script did not run or did not report" };
   if (r.inside !== "loaded") return { ok: false, why: "a file beside the page did not load (" + r.inside + ")" };
   if (r.network !== "blocked") return { ok: false, why: "the page's policy did not refuse the network (" + r.network + ")" };
+  if (r.peers !== "closed") return { ok: false, why: "the page can connect past its policy with WebRTC (" + r.peers + ")" };
   if (r.parent !== "closed") return { ok: false, why: "the page could reach the window around it (" + r.parent + ")" };
   if (seen.sandbox !== "allow-scripts") return { ok: false, why: "the frame's sandbox is " + JSON.stringify(seen.sandbox) };
   if (seen.escaped) return { ok: false, why: "the page led its frame to another file, which ran" };

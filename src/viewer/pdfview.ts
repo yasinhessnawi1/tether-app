@@ -41,7 +41,7 @@ export function createPdfViewer(host: ViewerHost): Viewer {
     }
     local = p;
     clear(el);
-    el.append(h("iframe", { class: "ed-frame", title: host.name, src: api.fileUrl(p) + versionQuery(st) }));
+    el.append(h("iframe", { class: "ed-frame", title: host.name, src: api.pdfUrl(p) + versionQuery(st) }));
     return st;
   })().catch((e) => {
     if (!disposed) {

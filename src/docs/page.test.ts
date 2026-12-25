@@ -1,9 +1,10 @@
-import { beforeEach, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, it, test, vi } from "vitest";
 
 /** A disk: files with their text and time. A folder is there when something is in it. */
 const disk = new Map<string, { text: string; mtime: number }>();
 const asked: string[] = [];
 let away: string | null = null;
+const copied: string[] = [];
 
 vi.mock("../api", () => ({
   api: {
@@ -19,6 +20,12 @@ vi.mock("../api", () => ({
       if (!names.size) throw "no such folder";
       return [...names].map(([name, x]) => ({ name, path: dir + "/" + name, size: 0, ...x }));
     },
+    fsStat: async (_machine: string, path: string) => {
+      asked.push(path);
+      const f = disk.get(path);
+      return { exists: !!f, mtimeMs: f?.mtime ?? 0, size: 0 };
+    },
+    clipboardWrite: async (t: string) => void copied.push(t),
     fsReadText: async (_machine: string, path: string) => {
       asked.push(path);
       const f = disk.get(path);
@@ -57,6 +64,12 @@ test("it is behind when a note or a spec is newer, on any machine and without do
   put("STATE.md");
   put("specs/a.md", 90_000);
   expect((await state()).behind).toBe("notes");
+  put("specs/a.md");
+  put("specs/big/notes.md", 90_000);
+  put("specs/big/spec.md");
+  expect((await state()).behind).toBeNull();
+  put("specs/big/spec.md", 90_000);
+  expect((await state()).behind).toBe("notes");
   // there each look is a round trip
   asked.length = 0;
   expect((await state("peer:x")).behind).toBeNull();
@@ -92,12 +105,38 @@ test("only a published page, none at all, and a folder that cannot be read", asy
   await expect(pageState("local", D, files)).rejects.toBe("not reachable");
 });
 
-test("a folder's name cannot press Enter", () => {
-  const sent: string[] = [];
-  const said: string[] = [];
-  const ctx = { sendToClaude: (t: string) => sent.push(t), toast: (t: string) => said.push(t) } as unknown as Parameters<typeof askInFront>[0];
-  askInFront(ctx, "Update /p/a\nb");
-  expect([sent, said.length]).toEqual([[], 1]);
-  askInFront(ctx, "Update /p/a b");
-  expect(sent).toEqual(["Update /p/a b"]);
+describe("a task for the session in front", () => {
+  type Ctx = Parameters<typeof askInFront>[0];
+  const session = { sessionId: "s" };
+  const ask = async (task: string, front: unknown) => {
+    const handed: unknown[] = [];
+    const said: string[] = [];
+    copied.length = 0;
+    const ctx = {
+      inFront: () => front,
+      handTask: async (...a: unknown[]) => handed.push(a),
+      toast: (t: string) => said.push(t),
+      // it would type whatever the session is doing
+      sendToClaude: () => expect.fail("typed without a look at the session"),
+    } as unknown as Ctx;
+    await askInFront(ctx, task);
+    return { handed, said: said.length, copied: [...copied] };
+  };
+
+  it("goes the way that looks whether the session waits", async () => {
+    expect(await ask("Update /p/a b", { machine: "local", session })).toEqual({ handed: [[session, "Update /p/a b"]], said: 0, copied: [] });
+  });
+
+  it("a folder's name cannot press Enter", async () => {
+    expect(await ask("Update /p/a\nb", { machine: "local", session })).toEqual({ handed: [], said: 1, copied: [] });
+  });
+
+  it("does not reach a session of another machine, or none", async () => {
+    expect(await ask("Update /p", { machine: "peer:x", session })).toEqual({ handed: [], said: 1, copied: [] });
+    expect(await ask("Update /p", null)).toEqual({ handed: [], said: 1, copied: [] });
+  });
+
+  it("is copied when nothing is known of the session yet", async () => {
+    expect(await ask("Update /p", { machine: "local", session: null })).toEqual({ handed: [], said: 1, copied: ["Update /p"] });
+  });
 });

@@ -16,6 +16,8 @@ import {
   networkRefs,
   pageCsp,
   parseDelimited,
+  hasFrames,
+  pageFolder,
   previewCsp,
   sameStamp,
   slug,
@@ -413,6 +415,32 @@ describe("wrapHtml", () => {
     expect(previewCsp("asset://localhost//a/file.html")).not.toContain("asset:");
   });
 
+  it("a page that a link led to keeps the folder of the first one", () => {
+    const out = wrapHtml("<p>x</p>", "light", "asset://localhost//r/lcov/src/", "k-1", false, "asset://localhost//r/lcov/");
+    expect(out).toContain('<base href="asset://localhost//r/lcov/src/">');
+    expect(out).toContain(' asset://localhost//r/lcov/">');
+    expect(pageFolder("/r/lcov/src/index.html", "/r/lcov")).toBe("/r/lcov");
+    expect(pageFolder("/r/lcov/index.html", "/r/lcov/")).toBe("/r/lcov");
+    // only a folder it lies in
+    for (const other of [undefined, "", "/r/lcov/s", "/r/other", "/r/lcov/src/deep"]) expect(pageFolder("/r/lcov/src/index.html", other), other).toBe("/r/lcov/src");
+    expect(pageFolder("/r/lcov/../../x.html", "/r/lcov")).toBe("/r/lcov/../..");
+    expect(pageFolder("C:/r/a/b.html", "C:/r")).toBe("C:/r");
+  });
+
+  it("sees the pages a page holds in frames", () => {
+    for (const yes of ['<iframe src="plot.html"></iframe>', "<IFRAME\n width=3 src=plot.html>", "<frame src='a'>", '<iframe src="https://example.com/">', '<object type="image/svg+xml" data="plot.svg?x"></object>', "<embed src=a.htm#b>"]) {
+      expect(hasFrames(yes, false), yes).toBe(true);
+    }
+    for (const no of ["<p>x</p>", "<iframe srcdoc='x'></iframe>", "<iframe src='about:blank'>", "<iframe data-src='a.html'>", '<object data="a.png">', "<!-- <iframe src=a.html> -->", "<script>var s='<iframe src=a.html>'</script>", "<iframes src=a>", '<iframe src="">']) {
+      expect(hasFrames(no, true), no).toBe(false);
+    }
+    expect([hasFrames('<iframe src="a.PDF#page=2">', true), hasFrames('<iframe src="a.PDF#page=2">', false)]).toEqual([true, false]);
+    // a hostile file cannot hold the window
+    const t0 = Date.now();
+    for (const x of ["<!--", "<iframe ", "<script", "<iframe src"]) hasFrames(x.repeat(200_000), true);
+    expect(Date.now() - t0).toBeLessThan(3000);
+  });
+
   describe("a project's own page", () => {
     const DIR = "asset://localhost//p/.docs/dashboard/";
     /** directive -> its sources */
@@ -423,7 +451,8 @@ describe("wrapHtml", () => {
       expect(p.get("default-src")).toEqual(["'none'"]);
       expect(p.get("form-action")).toEqual(["'none'"]);
       // what is not named falls under default-src: fetch and sockets, frames, workers, objects
-      expect([...p.keys()].sort()).toEqual(["default-src", "font-src", "form-action", "img-src", "media-src", "script-src", "style-src"]);
+      expect([...p.keys()].sort()).toEqual(["default-src", "font-src", "form-action", "img-src", "media-src", "script-src", "style-src", "webrtc"]);
+      expect(p.get("webrtc")).toEqual(["'block'"]);
       const all = [...p.values()].flat();
       expect(all.filter((s) => /^(https?|wss?):/.test(s)).sort()).toEqual(["https://fonts.googleapis.com", "https://fonts.gstatic.com"]);
       expect(all).not.toContain("*");
@@ -442,11 +471,23 @@ describe("wrapHtml", () => {
         expect(out.startsWith("<!DOCTYPE html>" + CSP)).toBe(true);
         expect(out).toContain("default-src &#39;none&#39;");
         expect(out).not.toContain("unsafe-eval");
+        // a policy does not cover WebRTC everywhere
+        expect(out.indexOf("RTCPeerConnection")).toBeGreaterThan(0);
+        expect(out.indexOf("RTCPeerConnection")).toBeLessThan(out.indexOf(own));
         const theme = out.indexOf("setAttribute('data-theme','light')");
         expect(theme).toBeGreaterThan(0);
         expect(theme).toBeLessThan(out.indexOf(own));
       }
       expect(wrap("<html></html>")).not.toContain("setAttribute('data-theme'");
+      expect(wrap("<html></html>")).not.toContain("RTCPeerConnection");
+    });
+
+    it("the script in front of it takes WebRTC away", () => {
+      const out = wrapHtml("<html></html>", "light", DIR, "k-1", true);
+      const own = out.split("<script>")[2].split("</script>")[0];
+      const win: Record<string, unknown> = { RTCPeerConnection: 1, webkitRTCPeerConnection: 1, fetch: 1 };
+      new Function("window", "document", own)(win, { documentElement: { setAttribute: () => undefined } });
+      expect(Object.keys(win)).toEqual(["fetch"]);
     });
   });
 });

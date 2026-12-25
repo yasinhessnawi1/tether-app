@@ -126,15 +126,60 @@ function folderSource(baseHref: string): string {
 
 /**
  * Policy of the preview document: inline code and the network stay allowed, but files served by
- * the app's asset protocol only from the document's own folder.
+ * the app's asset protocol only from the folder the document belongs to.
  */
-export function previewCsp(baseHref: string): string {
-  return "default-src 'unsafe-inline' 'unsafe-eval' data: blob: http: https: ws: wss:" + folderSource(baseHref);
+export function previewCsp(folderHref: string): string {
+  return "default-src 'unsafe-inline' 'unsafe-eval' data: blob: http: https: ws: wss:" + folderSource(folderHref);
+}
+
+/** The folder a page belongs to: the one it was given, when the page lies in it, else its own. */
+export function pageFolder(path: string, root: string | undefined): string {
+  const own = path.slice(0, path.lastIndexOf("/")) || "/";
+  const given = root?.replace(/\/+$/, "");
+  return given && (own === given || own.startsWith(given + "/")) && !path.split("/").includes("..") ? given : own;
+}
+
+/** The text without what stands between two marks, in one pass whatever the text is. */
+function without(text: string, from: string, to: string): string {
+  const low = text.toLowerCase();
+  let out = "";
+  for (let at = 0; ; ) {
+    const a = low.indexOf(from, at);
+    if (a < 0) return out + text.slice(at);
+    out += text.slice(at, a);
+    const b = low.indexOf(to, a + from.length);
+    if (b < 0) return out;
+    at = b + to.length;
+  }
 }
 
 /**
- * Policy of a project's own page: its inline code and the files of its folder, and nothing of the
- * network but the two hosts of Google's fonts, which the pages that `docs.py` builds link to.
+ * Whether a page holds other pages in frames, which stay empty in a preview: they would run without
+ * its policy. `pdf`: PDFs stay empty too, as on Windows. Frames that a script makes are not seen here.
+ */
+export function hasFrames(html: string, pdf: boolean): boolean {
+  const shown = without(without(html, "<!--", "-->"), "<script", "</script");
+  // tag by tag: one expression over the whole text can take seconds on a text made for it
+  for (const piece of shown.split("<")) {
+    const tag = /^(i?frame|embed|object)\s/i.exec(piece)?.[1];
+    const m = tag && /\s(?:src|data)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i.exec(piece.split(">", 1)[0].slice(0, 2000));
+    if (!m) continue;
+    const at = (m[1] ?? m[2] ?? m[3]).trim();
+    if (!at || /^about:/i.test(at)) continue;
+    const ext = extOf(at.replace(/[?#].*$/, ""));
+    if (ext === "pdf" ? pdf : /frame$/i.test(tag) || /^(html?|svg)$/.test(ext)) return true;
+  }
+  return false;
+}
+
+/**
+ * Policy of a project's own page: its inline code and the files of its folder, and no request to the
+ * network but to the two hosts of Google's fonts, which the pages that `docs.py` builds link to.
+ *
+ * It is no wall against a page that wants to say something: a policy covers neither looking up a
+ * host's name (`<link rel=dns-prefetch>`) nor, in most engines, WebRTC. `NO_PEERS` takes that from the
+ * page, though perhaps not from a frame it makes. What it could say is what stands in it and where it
+ * lies; it can read no other file.
  */
 export function pageCsp(baseHref: string): string {
   const dir = folderSource(baseHref);
@@ -146,8 +191,13 @@ export function pageCsp(baseHref: string): string {
     "img-src data: blob:" + dir,
     "media-src data: blob:" + dir,
     "form-action 'none'",
+    // only some engines know it
+    "webrtc 'block'",
   ].join("; ");
 }
+
+/** Runs before the page's own scripts: without these no script of it opens a connection past the policy. */
+const NO_PEERS = "['RTCPeerConnection','webkitRTCPeerConnection'].forEach(function(n){delete window[n]});";
 
 /** A URL the preview may hand to the default browser. */
 export function isWebLink(url: unknown): url is string {
@@ -202,11 +252,11 @@ const linkScript = (key: string): string =>
  * The document handed to the preview frame. The policy comes before anything of the file's own,
  * so no element of the file is parsed without it; a leading doctype stays first. `key`: new
  * for every document, letters, digits and hyphens; see linkOf. `page`: a project's own page, with the
- * tighter policy and Tether's light or dark.
+ * tighter policy and Tether's light or dark. `folderHref`: the folder it belongs to, see pageFolder.
  */
-export function wrapHtml(text: string, theme: "dark" | "light", baseHref: string, key: string, page = false): string {
-  const csp = '<meta http-equiv="Content-Security-Policy" content="' + escAttr(page ? pageCsp(baseHref) : previewCsp(baseHref)) + '">';
-  const scripts = linkScript(key) + (page ? "<script>document.documentElement.setAttribute('data-theme','" + theme + "')</" + "script>" : "");
+export function wrapHtml(text: string, theme: "dark" | "light", baseHref: string, key: string, page = false, folderHref = baseHref): string {
+  const csp = '<meta http-equiv="Content-Security-Policy" content="' + escAttr(page ? pageCsp(baseHref) : previewCsp(folderHref)) + '">';
+  const scripts = linkScript(key) + (page ? "<script>" + NO_PEERS + "document.documentElement.setAttribute('data-theme','" + theme + "')</" + "script>" : "");
   const base = '<base href="' + escAttr(baseHref) + '">';
   const doctype = /^\s*<!doctype[^>]*>/i.exec(text)?.[0] ?? "";
   const rest = text.slice(doctype.length);
