@@ -1,0 +1,154 @@
+//! A persona with the real Claude Code, against a scripted model on the same machine: no account, a
+//! made-up key, a made-up home. A stand-in repeats what we believe of Claude; this finds out.
+//! It runs only where TETHER_REAL_CLAUDE names the program, which is on GitHub's machines.
+#![cfg(unix)]
+
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use tether_lib::persona::overview;
+use tether_lib::persona::tab::Account;
+use tether_lib::persona::talk::Part;
+use tether_lib::persona::{Id, Personas};
+use tether_lib::types::PtyEvent;
+use tether_lib::{os, pty::PtyManager, shelf};
+
+const KEY: &str = "sk-ant-api03-made-up-for-a-test-0000000000000000000000000000";
+
+fn look() -> overview::Sources {
+    overview::gather(&PtyManager::default(), None)
+}
+
+struct Real {
+    all: Personas,
+    dir: PathBuf,
+    accounts: Vec<Account>,
+    since: Instant,
+}
+
+impl Real {
+    fn state(&self) -> &'static str {
+        self.all.state(&Id::Varde).state
+    }
+
+    fn turns(&self) -> Vec<Value> {
+        let page = self.all.page(&Id::Varde, &self.dir, None, 100).unwrap();
+        serde_json::to_value(page.turns).unwrap().as_array().unwrap().clone()
+    }
+
+    fn until<T>(&self, what: &str, secs: u64, f: impl Fn() -> Option<T>) -> T {
+        let end = Instant::now() + Duration::from_secs(secs);
+        loop {
+            if let Some(t) = f() {
+                eprintln!("{:6.1} s  {what}", self.since.elapsed().as_secs_f32());
+                return t;
+            }
+            assert!(Instant::now() < end, "waited for {what}. {:?}\n{:#?}\n{}", self.all.state(&Id::Varde), self.turns(), self.screen());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// What its terminal has shown, as it came.
+    fn screen(&self) -> String {
+        let (all, to) = (Arc::new(Mutex::new(String::new())), Arc::new(Mutex::new(())));
+        let (a, _keep) = (Arc::clone(&all), to);
+        let shown = self.all.attach(
+            &Id::Varde,
+            Box::new(move |e| {
+                if let PtyEvent::Replay { data, .. } | PtyEvent::Data { data } = e {
+                    a.lock().unwrap().push_str(&data);
+                }
+            }),
+        );
+        std::thread::sleep(Duration::from_millis(500));
+        let text = all.lock().unwrap().clone();
+        format!("{shown:?}, its terminal in base64: {text}")
+    }
+
+    fn answered(&self, text: &str) -> Value {
+        let accounts = self.accounts.clone();
+        let n = self.all.say(&Id::Varde, &self.dir, vec![Part::Typed(text.into())], None, move || Ok(accounts)).unwrap();
+        self.until(&format!("the answer to {text:?}"), 60, || self.turns().into_iter().find(|t| t["n"] == n && t["state"] == "over"))
+    }
+}
+
+#[test]
+fn it_listens_answers_and_goes_on() {
+    let Ok(claude) = std::env::var("TETHER_REAL_CLAUDE") else { return };
+    let root = PathBuf::from("/tmp").join(format!("tether-real-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("files")).unwrap();
+    let root = os::canonical(&root).unwrap();
+    let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bin/scripted-model");
+    let mut model = Command::new("python3").arg(bin).stdout(Stdio::piped()).spawn().unwrap();
+    let mut port = String::new();
+    BufReader::new(model.stdout.take().unwrap()).read_line(&mut port).unwrap();
+    for (name, to) in [
+        ("HOME", root.to_string_lossy().into_owned()),
+        ("TETHER_CONFIG_DIR", root.join("files").to_string_lossy().into_owned()),
+        ("TETHER_CLAUDE_BIN", claude),
+        ("SHELL", "/bin/sh".into()),
+        ("ANTHROPIC_BASE_URL", format!("http://127.0.0.1:{}", port.trim())),
+        ("ANTHROPIC_API_KEY", KEY.into()),
+        ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1".into()),
+        ("DISABLE_AUTOUPDATER", "1".into()),
+    ] {
+        std::env::set_var(name, to);
+    }
+    for (name, _) in std::env::vars().filter(|(k, _)| k == "CI" || k == "CLAUDE_CONFIG_DIR" || k.starts_with("GITHUB_") || k.starts_with("RUNNER_")) {
+        std::env::remove_var(name);
+    }
+    // Used before: the first setup asks for a way to Anthropic. The folder is still asked about.
+    let home = root.join("account");
+    std::fs::create_dir_all(&home).unwrap();
+    let state = json!({ "hasCompletedOnboarding": true, "theme": "dark", "customApiKeyResponses": { "approved": [KEY[KEY.len() - 20..]], "rejected": [] } });
+    std::fs::write(home.join(".claude.json"), state.to_string()).unwrap();
+    let home = home.to_string_lossy().into_owned();
+    let account = Account { name: "Work".into(), config_dir: home.clone(), logged_in: true, env: Some(home.clone()) };
+
+    let dir = root.join("p");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("on"), "on").unwrap();
+    let all = Personas::new();
+    all.set_up(env!("CARGO_BIN_EXE_tether").into(), look);
+    let one = Real { all, dir, accounts: vec![account], since: Instant::now() };
+    one.all.shown(&Id::Varde, &one.dir, look(), one.accounts.clone(), &root.to_string_lossy(), shelf::now());
+    one.all.choose(&Id::Varde, &one.dir, &one.accounts, vec![home], "Ada".into(), "opus".into(), "low".into()).unwrap();
+
+    // As the person did it: the words are there before anybody has answered for the folder.
+    let accounts = one.accounts.clone();
+    let first = one.all.say(&Id::Varde, &one.dir, vec![Part::Typed("Hello".into())], None, move || Ok(accounts)).unwrap();
+    let is = one.until("the question about the folder, or the prompt", 60, || Some(one.state()).filter(|s| ["asks", "ready", "works"].contains(s)));
+    if is == "asks" {
+        std::thread::sleep(Duration::from_secs(1));
+        one.all.type_in(&Id::Varde, b"1").unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+        if one.state() == "asks" {
+            one.all.type_in(&Id::Varde, b"\r").unwrap();
+        }
+    }
+    let t = one.until("the first answer", 60, || one.turns().into_iter().find(|t| t["n"] == first && t["state"] == "over"));
+    assert_eq!((&t["end"]["end"], &t["answer"]["text"]), (&json!("answered"), &json!("The scripted answer.")), "{t}");
+
+    // Its own tools work, and what it changes is there.
+    let t = one.answered("Please use the list");
+    assert_eq!(t["end"]["end"], "answered", "{t}");
+    let shown = one.all.shown(&Id::Varde, &one.dir, look(), one.accounts.clone(), &root.to_string_lossy(), shelf::now());
+    assert!(serde_json::to_string(&shown).unwrap().contains("Look at the cart"), "the list has it");
+
+    // Asleep and awake again, in the same talk. What nobody typed as a person is nowhere.
+    one.all.end(&Id::Varde);
+    one.until("its sleep", 20, || (one.state() == "asleep").then_some(()));
+    let t = one.answered("Are you there?");
+    assert_eq!((&t["end"]["end"], &t["answer"]["text"]), (&json!("answered"), &json!("The scripted answer.")), "{t}");
+    let all = one.turns();
+    assert!(all.len() == 3 && all.iter().all(|t| t["speaker"] == "owner"), "{all:#?}");
+    one.all.end_all();
+    let _ = model.kill();
+    let _ = model.wait();
+    let _ = std::fs::remove_dir_all(&root);
+}
