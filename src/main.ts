@@ -34,7 +34,7 @@ import { mountClaudeTabs, mountShellTabs } from "./terminal/index";
 import { mountPersona } from "./persona/index";
 import { mountApps } from "./apps/index";
 import type { KeptTab } from "./terminal/tabs";
-import { readNote, writeNote, type TabNote } from "./terminal/util";
+import { keptMeta, readNote, writeNote, type TabNote } from "./terminal/util";
 import { noteFrom, terminalOf } from "./devices/pure";
 import { machineName } from "./names";
 import goOn from "./go-on.txt?raw";
@@ -435,6 +435,7 @@ function start(): void {
     }
     const seq = ++openSeq;
     let s = s0;
+    let calls: boolean | undefined;
     const key = sessionKey(s);
 
     // 1. Already in a tab of ours: focus it and ask nothing. The list marks our own
@@ -461,6 +462,7 @@ function start(): void {
       ctx.toast(
         "This session is open in a tab under " + other + ". Close that tab to open it under " + s.profileName + ".",
       );
+      calls = tabs.about(rival)?.calls || undefined; // the tick goes along to the new tab
       tabs.activate(rival);
       if (!(await tabs.requestCloseActive()) || seq !== openSeq) return;
       if (liveIsRival) s = { ...s, live: null };
@@ -549,7 +551,7 @@ function start(): void {
     const subtitle = tabSubtitle(s.machine, s.profileName, basename(cwd) || cwd);
     // the session's own key may still name a tab that has since moved on to another session
     const openKey = tabs.has(key) ? key + "#" + ++tabSeq : key;
-    openClaudeTab(spec, { key: openKey, title: s.title, subtitle, say }, { machine: s.machine, cwd, session: s, keepWorkspace: false });
+    openClaudeTab(spec, { key: openKey, title: s.title, subtitle, say, calls }, { machine: s.machine, cwd, session: s, keepWorkspace: false });
   };
 
   /**
@@ -867,7 +869,7 @@ function start(): void {
       }
       // opened by another device on this machine: listed under Devices, and left on that screen
       if (!p.id.startsWith("far-") && n.spec.machine.startsWith("peer:")) continue;
-      kept[n.pane].push({ id: p.id, spec: n.spec, meta: { key: n.key, title: n.title, subtitle: n.subtitle, calls: n.calls } });
+      kept[n.pane].push({ id: p.id, spec: n.spec, meta: keptMeta(n) });
       if (n.pane === "claude") {
         const rec = n.extra as TabRec | null | undefined;
         tabRecs.set(n.key, rec ?? { machine: n.spec.machine, cwd: n.spec.cwd, session: null, keepWorkspace: false });
@@ -899,7 +901,7 @@ function start(): void {
       tabs.aside(() => {
         if (tabs.has(n.key) && !tabs.isRunning(n.key)) tabs.closeKey(n.key);
         tabRecs.set(n.key, (n.extra as TabRec | null | undefined) ?? { machine: n.spec.machine, cwd: n.spec.cwd, session: null, keepWorkspace: false });
-        tabs.restore([{ id, spec: n.spec, meta: { key: n.key, title: n.title, subtitle: n.subtitle, calls: n.calls } }], n.key);
+        tabs.restore([{ id, spec: n.spec, meta: keptMeta(n) }], n.key);
       }, n.key === frontBefore || n.key === front);
     }
     ctx.toast(`"${n.title}" was interrupted and is back.`);

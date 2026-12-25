@@ -8,6 +8,10 @@
 //! Nothing here decides anything. Without a click, without Tether, or when anything goes wrong,
 //! the helper says nothing, and Claude waits in its terminal as it always did.
 //!
+//! One kind comes without a helper: a session that ends its answer with "Shall I ...?" rests like
+//! one that is done, and `written` puts its question here. It takes the person's own words only,
+//! and they are typed at its prompt.
+//!
 //! The way in only takes questions. An answer comes from the person's own click, here or on a
 //! paired machine that may control this one (`Step`), so that no program, and no session, can
 //! answer itself through it. A machine tells the others of its own questions alone.
@@ -24,6 +28,7 @@ use serde_json::{json, Value};
 
 use crate::desk::HERE;
 use crate::pty::PtyManager;
+use crate::sessions::LastAnswer;
 
 /// The terminal a program runs in, for the programs in it.
 pub const TAB: &str = "TETHER_TAB";
@@ -197,6 +202,13 @@ pub struct Ask {
     pub away: bool,
 }
 
+impl Ask {
+    /// One of this machine that came now. It has no number yet.
+    fn here(session: String, cwd: String, tool: String) -> Ask {
+        Ask { id: 0, tab: None, session, cwd, tool, input: Value::Null, at: crate::shelf::now(), machine: HERE.into(), label: String::new(), long: false, away: false }
+    }
+}
+
 /// The questions of an ask with their choices, and what was answered to each.
 type Over = (Ask, Option<Vec<String>>);
 
@@ -207,15 +219,22 @@ pub enum Answer {
     Deny,
     /// The chosen label of each question; several joined with commas.
     Choose { answers: BTreeMap<String, String> },
+    /// The person's own words, for a question that stands at the end of an answer.
+    Words { text: String },
 }
 
 struct Open {
     ask: Ask,
-    line: TcpStream,
+    /// The helper that waits. None for a question that nobody handed in.
+    line: Option<TcpStream>,
+    /// An answer to it is on its way.
+    taken: bool,
 }
 
 type OnChange = Box<dyn Fn() + Send + Sync>;
 type OnOver = Box<dyn Fn(Over) + Send + Sync>;
+type OnWords = Arc<dyn Fn(&Ask, &str) -> Result<(), String> + Send + Sync>;
+type OnAway = Box<dyn Fn(&Ask) + Send + Sync>;
 type OnRoom = Arc<dyn Fn(Option<&str>, &Value) -> (String, bool) + Send + Sync>;
 
 #[derive(Default)]
@@ -227,9 +246,11 @@ struct Inner {
     changed: Mutex<Option<OnChange>>,
     room: Mutex<Option<OnRoom>>,
     over: Mutex<Option<OnOver>>,
+    words: Mutex<Option<OnWords>>,
+    away: Mutex<Option<OnAway>>,
 }
 
-/// The questions that are open now, oldest first.
+/// The questions that are open now.
 #[derive(Clone, Default)]
 pub struct Asks(Arc<Inner>);
 
@@ -238,6 +259,8 @@ pub struct Asks(Arc<Inner>);
 const QUESTION: &str = "AskUserQuestion";
 const PLAN: &str = "ExitPlanMode";
 const GONE: &str = "This question is already answered.";
+/// The tool of a question at the end of an answer. Only Tether itself puts one here.
+pub const WRITTEN: &str = "WrittenQuestion";
 
 impl Asks {
     pub fn on_change(&self, f: impl Fn() + Send + Sync + 'static) {
@@ -251,11 +274,21 @@ impl Asks {
     }
 
     fn over(&self, ask: Ask, answers: Option<Vec<String>>) {
-        if ask.tool == QUESTION {
+        if ask.tool == QUESTION || ask.tool == WRITTEN {
             if let Some(f) = &*lock(&self.0.over) {
                 f((ask, answers));
             }
         }
+    }
+
+    /// `f` tells a session the person's words, or says why it cannot.
+    pub fn on_words(&self, f: impl Fn(&Ask, &str) -> Result<(), String> + Send + Sync + 'static) {
+        *lock(&self.0.words) = Some(Arc::new(f));
+    }
+
+    /// The person has put a question at the end of an answer away.
+    pub fn on_away(&self, f: impl Fn(&Ask) + Send + Sync + 'static) {
+        *lock(&self.0.away) = Some(Box::new(f));
     }
 
     /// `f` serves the room: the terminal that asks, and what.
@@ -270,8 +303,12 @@ impl Asks {
         }
     }
 
+    /// Oldest first. A question at the end of an answer comes after those that hold a session in the
+    /// middle of its work: it may rest there for hours.
     pub fn list(&self) -> Vec<Ask> {
-        lock(&self.0.open).1.iter().map(|o| o.ask.clone()).collect()
+        let mut all: Vec<Ask> = lock(&self.0.open).1.iter().map(|o| o.ask.clone()).collect();
+        all.sort_by_key(|a| a.tool == WRITTEN);
+        all
     }
 
     /// A number for a question that stands on another machine: no two in one list are the same.
@@ -318,30 +355,12 @@ impl Asks {
             return;
         }
         let said = |k: &str| hello.hook[k].as_str().unwrap_or_default().to_string();
-        let id = {
-            let mut open = lock(&self.0.open);
-            if open.1.len() >= MOST {
-                return;
-            }
-            open.0 += 1;
-            let id = open.0;
-            let ask = Ask {
-                id,
-                tab: hello.tab,
-                session: said("session_id"),
-                cwd: said("cwd"),
-                tool: said("tool_name"),
-                input: hello.hook["tool_input"].clone(),
-                at: crate::shelf::now(),
-                machine: HERE.into(),
-                label: String::new(),
-                long: false,
-                away: false,
-            };
-            open.1.push(Open { ask, line });
-            id
-        };
-        self.changed();
+        // Words are typed at a prompt only for what Tether has read itself.
+        if said("tool_name") == WRITTEN {
+            return;
+        }
+        let ask = Ask { tab: hello.tab, input: hello.hook["tool_input"].clone(), ..Ask::here(said("session_id"), said("cwd"), said("tool_name")) };
+        let Some(id) = self.add(ask, Some(line)) else { return };
         // Nothing more is said on this line: reading ends when the helper does.
         let _ = reading.set_read_timeout(None);
         let _ = std::io::copy(&mut reading, &mut std::io::sink());
@@ -349,6 +368,52 @@ impl Asks {
             self.changed();
             self.over(o.ask, None);
         }
+    }
+
+    /// Its number. None: there are too many.
+    fn add(&self, ask: Ask, line: Option<TcpStream>) -> Option<u64> {
+        let id = {
+            let mut open = lock(&self.0.open);
+            if open.1.len() >= MOST {
+                return None;
+            }
+            open.0 += 1;
+            let id = open.0;
+            open.1.push(Open { ask: Ask { id, ..ask }, line, taken: false });
+            id
+        };
+        self.changed();
+        Some(id)
+    }
+
+    /// A question at the end of an answer. All of the answer comes along: what a yes would allow may
+    /// stand above it, or in the code below it.
+    pub(crate) fn put_written(&self, tab: &str, session: &str, cwd: &str, question: &str, answer: &LastAnswer) -> Option<u64> {
+        let input = json!({ "questions": [{ "question": question, "options": [] }], "answer": answer.id, "text": answer.text.trim() });
+        self.add(Ask { tab: Some(tab.into()), input, ..Ask::here(session.into(), cwd.into(), WRITTEN.into()) }, None)
+    }
+
+    /// Its session has gone on. False while an answer to it is on its way: ask again.
+    pub fn withdraw(&self, id: u64) -> bool {
+        // Looked at and taken off under one lock: an answer may begin at this moment.
+        let gone = {
+            let mut open = lock(&self.0.open);
+            match open.1.iter().position(|o| o.ask.id == id) {
+                Some(at) if open.1[at].taken => return false,
+                Some(at) => Some(open.1.remove(at)),
+                None => None,
+            }
+        };
+        if let Some(o) = gone {
+            self.changed();
+            self.over(o.ask, None);
+        }
+        true
+    }
+
+    /// The question at the end of the answer that this terminal shows.
+    pub fn written_in(&self, tab: &str) -> Option<Ask> {
+        self.list().into_iter().find(|a| a.tool == WRITTEN && a.tab.as_deref() == Some(tab))
     }
 
     fn remove(&self, id: u64) -> Option<Open> {
@@ -360,12 +425,16 @@ impl Asks {
     /// The person's own answer. An error leaves the question open.
     pub fn answer(&self, id: u64, answer: &Answer) -> Result<(), String> {
         let ask = self.list().into_iter().find(|a| a.id == id).ok_or(GONE)?;
+        if ask.tool == WRITTEN {
+            return self.answer_written(ask, answer);
+        }
         let decision = decision(&ask, answer)?;
         let mut open = self.remove(id).ok_or(GONE)?;
         self.changed();
         let out = json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision } });
-        let sent = open.line.write_all(format!("{out}\n").as_bytes());
-        let _ = open.line.shutdown(Shutdown::Both);
+        let line = open.line.as_mut().ok_or(GONE)?;
+        let sent = line.write_all(format!("{out}\n").as_bytes());
+        let _ = line.shutdown(Shutdown::Both);
         let sent = sent.map_err(|_| GONE.to_string());
         if let Answer::Choose { answers } = answer {
             // In the order they were asked.
@@ -373,6 +442,41 @@ impl Asks {
             self.over(ask, sent.is_ok().then_some(said));
         }
         sent
+    }
+
+    /// Words go to its prompt. "No" only takes it off the list, and a yes is never made up here.
+    fn answer_written(&self, ask: Ask, answer: &Answer) -> Result<(), String> {
+        let text = match answer {
+            Answer::Words { text } => text,
+            Answer::Deny => {
+                self.remove(ask.id).ok_or(GONE)?;
+                if let Some(f) = &*lock(&self.0.away) {
+                    f(&ask);
+                }
+                self.changed();
+                return Ok(());
+            }
+            _ => return Err("This question takes your own words.".into()),
+        };
+        let mark = |taken: bool| {
+            let mut open = lock(&self.0.open);
+            // Two answers at once: the first one counts.
+            let o = open.1.iter_mut().find(|o| o.ask.id == ask.id && o.taken != taken).ok_or(GONE)?;
+            o.taken = taken;
+            Ok::<_, String>(())
+        };
+        mark(true)?;
+        let tell = lock(&self.0.words).clone();
+        // Not under the lock: typing takes a moment. It stays on the list until it is told.
+        let told = tell.map_or(Err("This cannot be answered here.".into()), |f| f(&ask, text));
+        if let Err(why) = told {
+            let _ = mark(false);
+            return Err(why);
+        }
+        self.remove(ask.id);
+        self.changed();
+        self.over(ask, Some(vec![text.trim().into()]));
+        Ok(())
     }
 }
 
@@ -488,6 +592,7 @@ pub mod commands {
 
 fn decision(ask: &Ask, answer: &Answer) -> Result<Value, String> {
     match answer {
+        Answer::Words { .. } => Err("This does not take words.".into()),
         Answer::Deny => Ok(json!({ "behavior": "deny", "message": "The user said no." })),
         Answer::Allow if ask.tool == QUESTION || ask.tool == PLAN => Err("This needs an answer in the terminal.".into()),
         Answer::Allow => Ok(json!({ "behavior": "allow" })),
@@ -594,6 +699,99 @@ mod tests {
         until(|| asks.list().is_empty());
     }
 
+    fn words(text: &str) -> Answer {
+        Answer::Words { text: text.into() }
+    }
+
+    /// Tells what was typed, and what was over with which answers.
+    #[allow(clippy::type_complexity)]
+    fn written() -> (Asks, u64, Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<Option<Vec<String>>>>>) {
+        let (asks, typed, over) = (Asks::default(), Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
+        let (t, o) = (Arc::clone(&typed), Arc::clone(&over));
+        asks.on_words(move |ask, text| {
+            assert_eq!(ask.tab.as_deref(), Some("pty-1"));
+            std::thread::sleep(Duration::from_millis(50));
+            if text == "refused" {
+                return Err("not now".into());
+            }
+            lock(&t).push(text.into());
+            Ok(())
+        });
+        asks.on_over(move |(_, answers)| lock(&o).push(answers));
+        let answer = LastAnswer { id: "answer-1".into(), at_ms: 0, text: "Shall I merge it?".into() };
+        let id = asks.put_written("pty-1", "s", "/w", "Shall I merge it?", &answer).unwrap();
+        (asks, id, typed, over)
+    }
+
+    #[test]
+    fn a_written_question_takes_own_words_once() {
+        let (asks, id, typed, over) = written();
+        let ask = &asks.list()[0];
+        assert_eq!((ask.tool.as_str(), questions(ask)), (WRITTEN, vec![("Shall I merge it?".to_string(), vec![])]));
+        assert_eq!(asks.written_in("pty-1").map(|a| a.id), Some(id));
+        assert!(asks.written_in("pty-2").is_none());
+        for no in [Answer::Allow, Answer::Choose { answers: BTreeMap::from([("Shall I merge it?".into(), "yes".into())]) }] {
+            assert!(asks.answer(id, &no).is_err(), "a yes that nobody wrote: {no:?}");
+        }
+        assert_eq!(asks.answer(id, &words("refused")), Err("not now".into()));
+        assert_eq!(asks.list().iter().map(|a| a.id).collect::<Vec<_>>(), [id], "it still waits");
+        assert!(lock(&typed).is_empty() && lock(&over).is_empty());
+
+        let two: Vec<_> = ["yes, merge it", "no"].map(|t| { let asks = asks.clone(); std::thread::spawn(move || asks.answer(id, &words(t)).is_ok()) }).into_iter().map(|t| t.join().unwrap()).collect();
+        assert_eq!(two.iter().filter(|ok| **ok).count(), 1, "the first answer counts");
+        // Taken out first: one lock held twice in one line waits for itself.
+        let told = lock(&typed).clone();
+        assert_eq!((told.len(), lock(&over).clone()), (1, vec![Some(told)]));
+        assert!(asks.list().is_empty() && asks.answer(id, &words("again")).is_err());
+    }
+
+    #[test]
+    fn a_written_question_goes_with_its_session_or_is_put_away() {
+        let (asks, id, typed, over) = written();
+        assert!(asks.withdraw(id) && asks.withdraw(id));
+        assert_eq!((asks.list().len(), lock(&over).clone()), (0, vec![None]), "answered in its tab");
+
+        let (asks, id, _, over) = written();
+        let away = Arc::new(Mutex::new(Vec::new()));
+        let a = Arc::clone(&away);
+        asks.on_away(move |ask| lock(&a).push(ask.id));
+        asks.answer(id, &Answer::Deny).unwrap();
+        assert_eq!(*lock(&away), [id]);
+        assert!(asks.list().is_empty() && lock(&typed).is_empty() && lock(&over).is_empty(), "the session hears nothing");
+
+        // The words that are being typed make it work: that does not count as answered elsewhere.
+        let (asks, id, _, over) = written();
+        let a = asks.clone();
+        asks.on_words(move |ask, _| if a.withdraw(ask.id) { Err("withdrawn".into()) } else { Ok(()) });
+        asks.answer(id, &words(" yes ")).unwrap();
+        assert!(asks.list().is_empty() && asks.withdraw(id));
+        assert_eq!(lock(&over).clone(), [Some(vec!["yes".to_string()])]);
+    }
+
+    #[test]
+    fn what_holds_a_session_comes_before_a_question_that_rests() {
+        let (asks, _, _, _) = written();
+        let dir = place("order");
+        asks.listen(&dir, KEY.into()).unwrap();
+        for (n, tool) in ["Bash", QUESTION].into_iter().enumerate() {
+            let d = dir.clone();
+            std::thread::spawn(move || put(&d, Some("pty-2".into()), &hook(tool, json!({}))));
+            until(|| asks.list().len() == n + 2);
+        }
+        assert_eq!(asks.list().iter().map(|a| a.tool.as_str()).collect::<Vec<_>>(), ["Bash", QUESTION, WRITTEN]);
+    }
+
+    #[test]
+    fn a_helper_cannot_pass_for_a_written_question() {
+        let (dir, asks) = (place("written"), Asks::default());
+        asks.listen(&dir, KEY.into()).unwrap();
+        assert_eq!(put(&dir, Some("pty-1".into()), &hook(WRITTEN, json!({ "questions": [{ "question": "Shall I?" }] }))), None);
+        assert!(asks.list().is_empty());
+        let (asks, _dir, _rx) = asked("words", hook("Bash", json!({ "command": "ls" })));
+        assert!(asks.answer(asks.list()[0].id, &words("yes")).is_err(), "words are no yes to a command");
+        assert_eq!(asks.list().len(), 1);
+    }
+
     #[test]
     fn without_tether_the_helper_says_nothing() {
         let dir = place("none");
@@ -612,7 +810,7 @@ mod tests {
         next.listen(&dir, "new".into()).unwrap();
         // The first one ends in the middle of it.
         let id = old.list()[0].id;
-        old.remove(id).unwrap().line.shutdown(Shutdown::Both).unwrap();
+        old.remove(id).unwrap().line.unwrap().shutdown(Shutdown::Both).unwrap();
         until(|| next.list().len() == 1);
         assert_eq!(next.list()[0].tab.as_deref(), Some("pty-1"));
         next.answer(next.list()[0].id, &Answer::Allow).unwrap();

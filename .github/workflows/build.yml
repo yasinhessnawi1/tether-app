@@ -317,10 +317,32 @@ jobs:
           if ($screen -notmatch "tether \d+\.\d+\.\d+\nafter\n") { throw "no answer in the terminal" }
           if ($screen -notmatch "tether pair" -or $screen -notmatch "code 2") { throw "no help in the terminal" }
           Get-Process tether | Stop-Process -Force
+          # The terminal of the check before this one runs on without the window.
+          $conf = "$env:APPDATA\tether"
+          function Holders { Get-Process | Where-Object { $_.Path -like "$conf\hold\*" } }
+          function Files { (Get-ChildItem $conf -Recurse -Name | Sort-Object) -join "`n" }
+          if (@(Holders).Count -lt 1) { throw "no terminal is left to end" }
+          New-Item -ItemType Directory -Force "$conf\plain\x", "$env:TEMP\other" | Out-Null
+          Set-Content "$conf\plain\x\y" "what a move replaced"
+          # So a setup starts it that puts a newer version in the place of an older one: nothing of the person goes.
+          $had = Files
+          Start-Process "$dir\uninstall.exe" -ArgumentList "/S", "_?=$dir" -Wait
+          if (Test-Path "$dir\tether.exe") { throw "the older version is still there" }
+          if ((Files) -ne $had) { throw "before:`n$had`nafter:`n$(Files)" }
+          if (@(Holders).Count -lt 1) { throw "an upgrade ended the terminals" }
+          Start-Process ./tether-windows-x64-setup.exe -ArgumentList /S -Wait
+          # Now the person removes it. Another program that is only called like one of Tether's lives on.
+          Copy-Item "$env:WINDIR\System32\ping.exe" "$env:TEMP\other\holder-1.exe"
+          $other = Start-Process "$env:TEMP\other\holder-1.exe" -ArgumentList "-n", "600", "127.0.0.1" -PassThru -WindowStyle Hidden
           Start-Process "$dir\uninstall.exe" -ArgumentList /S -Wait
-          foreach ($i in 1..60) { if (-not (Test-Path "$dir\tether.exe")) { break }; Start-Sleep 1 }
-          Get-ChildItem $dir -Recurse -ErrorAction SilentlyContinue
+          foreach ($i in 1..60) { if (-not (Test-Path $dir)) { break }; Start-Sleep 1 }
+          Get-ChildItem $dir, $conf -Recurse -ErrorAction SilentlyContinue
           if (Test-Path $dir) { throw "something is left" }
+          if (@(Holders).Count) { throw "a terminal still runs" }
+          if ((Get-ChildItem $conf -Force -Name) -join "," -ne "plain") { throw "files are left" }
+          if (-not (Test-Path "$conf\plain\x\y")) { throw "what a move replaced is gone" }
+          if ($other.HasExited) { throw "it ended a program that is not Tether's" }
+          Stop-Process -Id $other.Id
           if (((UserPath).Trim(";")) -ne $before) { throw "PATH: $(UserPath), before: $before" }
       - uses: actions/upload-artifact@v5
         if: ${{ !cancelled() }}

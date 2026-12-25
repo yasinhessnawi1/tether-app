@@ -7,7 +7,7 @@ export interface Waiting { id: string; title: string }
 export interface LimitWindow { name: string; percent: number; resetsAt: number | null }
 export interface Limits { account: string; windows: LimitWindow[]; at: number }
 export interface Talk { stage: "permission" | "listening" | "heard" | "failed"; text: string }
-export interface NotchState { asks: Ask[]; waiting: Waiting[]; put: Put[]; limits: Limits[]; talk: Talk | null; sessions: Waiting[] }
+export interface NotchState { asks: Ask[]; waiting: Waiting[]; put: Put[]; limits: Limits[]; talk: Talk | null; sessions: Waiting[]; /** the card was there before the words */ seen: boolean }
 export interface Option { label: string; description: string }
 export interface Question { question: string; header: string; options: Option[]; multi: boolean }
 
@@ -27,16 +27,38 @@ export function questionsOf(a: Ask): Question[] | null {
   return out.every((q) => q.question && q.options.length && q.options.every((o) => o.label)) ? out : null;
 }
 
-/** The question to show, and how many there are like it. One whose machine does not answer hides
- * nothing: it is shown when nothing else is there. */
+const WRITTEN = "WrittenQuestion";
+
+/** The question a session ended its reply with. It takes own words only, which are typed at its prompt. */
+export function writtenOf(a: Ask): string | null {
+  const all = obj(a.input).questions;
+  return a.tool === WRITTEN && Array.isArray(all) ? str(obj(all[0]).question) || null : null;
+}
+
+export const isWritten = (a: Ask): boolean => a.tool === WRITTEN;
+
+/** The whole reply, where it says more than its question: what a yes would allow may stand above it, or in the code below it. */
+export function replyOf(a: Ask): string | null {
+  const text = str(obj(a.input).text).trim();
+  return isWritten(a) && text && text !== writtenOf(a) ? text : null;
+}
+
+/** Where words can go: first to the session whose question was shown when the person began, then as they came. */
+export function talkTo(all: Waiting[], asked: string | null): Waiting[] {
+  return [...all.filter((s) => s.id === asked), ...all.filter((s) => s.id !== asked)];
+}
+
+/** What holds a session in the middle of its work, to be shown before everything that rests, and how many
+ * there are like it. One whose machine does not answer hides nothing: it is shown when nothing else is there. */
 export function first(s: Pick<NotchState, "asks" | "waiting" | "put">): { ask: Ask; of: number } | null {
-  const near = s.asks.filter((a) => !a.away);
-  const some = near.length || s.waiting.length || s.put.length ? near : s.asks;
+  const held = s.asks.filter((a) => !isWritten(a));
+  const near = held.filter((a) => !a.away);
+  const some = near.length || s.waiting.length || resting(s).some((r) => !isAsk(r) || !r.away) ? near : held;
   return some.length ? { ask: some[0], of: some.length } : null;
 }
 
 /** Whether a yes or no here is enough. A plan is read in the terminal, and so is what cannot be shown. */
-export const yesOrNo = (a: Ask): boolean => !a.long && a.tool !== "AskUserQuestion" && a.tool !== "ExitPlanMode";
+export const yesOrNo = (a: Ask): boolean => !a.long && a.tool !== "AskUserQuestion" && a.tool !== "ExitPlanMode" && !isWritten(a);
 
 const MCP = /^mcp__(.+?)__(.+)$/;
 
@@ -55,6 +77,7 @@ export function wants(a: Ask): string {
     case "WebSearch": return "Search the web";
     case "AskUserQuestion": return "A question for you";
     case "ExitPlanMode": return "A plan to read";
+    case WRITTEN: return "A question in its reply";
     default: return "Use " + a.tool;
   }
 }
@@ -109,6 +132,11 @@ export function answers(qs: Question[], chosen: ReadonlyMap<string, readonly str
 }
 
 export const putKey = (p: Put): string => p.machine + "|" + p.uid + "|" + p.at;
+
+/** What holds no session up and may lie there for hours, shown one at a time: replies that end with a question, and what was put aside. */
+export const resting = (s: Pick<NotchState, "asks" | "put">): (Ask | Put)[] => [...s.asks.filter((a) => isWritten(a) && !a.away), ...s.put, ...s.asks.filter((a) => isWritten(a) && a.away)];
+export const isAsk = (r: Ask | Put): r is Ask => "tool" in r;
+export const restKey = (r: Ask | Put): string => (isAsk(r) ? "ask " + r.id : putKey(r));
 
 /** What was said, as an answer to what was put aside: one of its choices, or the words themselves. */
 export function putAnswer(p: Put, said: string): { choice: string | null; comment: string } {

@@ -2316,7 +2316,8 @@ mod tests {
         run.pump(Duration::from_secs(5), true, |r| r.text().contains("ready"));
         let pid = run.mgr.pid(&run.id).unwrap();
         run.mgr.resize(&run.id, 77, 22).unwrap();
-        run.mgr.set_note(&run.id, "the note".into());
+        let note = r#"{"title":"Shop","calls":true,"spec":{"kind":"claude"}}"#;
+        run.mgr.set_note(&run.id, note.into());
         // Twice: as to the keeper, and back.
         for round in 0..2 {
             let all = run.mgr.hand_over();
@@ -2324,7 +2325,7 @@ mod tests {
             assert!(alive(pid));
             run.mgr = PtyManager::default();
             run.mgr.adopt(all);
-            assert_eq!(run.mgr.list()[0].note, "the note");
+            assert_eq!(run.mgr.list()[0].note, note, "with the tick to call");
             assert_eq!((run.mgr.pid(&run.id), run.mgr.live_count()), (Some(pid), 1));
             assert!(run.mgr.is_ours(pid));
             assert_eq!(attach(&mut run), (77, 22));

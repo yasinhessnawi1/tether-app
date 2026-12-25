@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answers, details, first, folder, level, meant, putAnswer, questionsOf, tail, until, wants, where, yesOrNo, type Ask, type Put } from "./pure";
+import { answers, details, first, folder, level, meant, putAnswer, questionsOf, replyOf, restKey, resting, tail, talkTo, until, wants, where, writtenOf, yesOrNo, type Ask, type Put } from "./pure";
 
 const ask = (tool: string, input: unknown): Ask => ({ id: 1, tab: null, session: "s", cwd: "/a/b", tool, input, at: 0, machine: "local", label: "", long: false, away: false });
 const q = (question: string, labels: string[], multiSelect = false) => ({ question, header: "H", multiSelect, options: labels.map((label) => ({ label, description: "" })) });
@@ -39,6 +39,43 @@ describe("notch", () => {
     expect(first({ asks: [off], waiting: [{ id: "t", title: "T" }], put: [] })).toBeNull();
     expect(first({ asks: [off], waiting: [], put: [{} as Put] })).toBeNull();
     expect(first({ asks: [], ...none })).toBeNull();
+  });
+
+  it("shows the question a reply ends with, and offers no yes to it", () => {
+    expect(yesOrNo({ ...ask("WrittenQuestion", null), long: true })).toBe(false);
+    const a = ask("WrittenQuestion", { questions: [{ question: "Shall I merge it?", options: [] }], answer: "x" });
+    expect([writtenOf(a), wants(a), yesOrNo(a), questionsOf(a)]).toEqual(["Shall I merge it?", "A question in its reply", false, null]);
+    for (const input of [null, {}, { questions: [] }, { questions: "x" }, { questions: [{ question: 3 }] }]) expect(writtenOf(ask("WrittenQuestion", input))).toBeNull();
+    expect(writtenOf(ask("AskUserQuestion", { questions: [q("Which?", ["a"])] }))).toBeNull();
+  });
+
+  it("shows all of a reply that says more than its question", () => {
+    const of = (text: unknown) => replyOf(ask("WrittenQuestion", { questions: [{ question: "Shall I run it?", options: [] }], text }));
+    expect(of("Shall I run it?\n\n```\nrm -r data\n```")).toContain("rm -r data");
+    expect([of(" Shall I run it? "), of(undefined), of(3)]).toEqual([null, null, null]);
+    expect(replyOf(ask("Bash", { command: "ls", text: "x" }))).toBeNull();
+  });
+
+  it("goes through what rests, and never hides what holds a session behind it", () => {
+    const written = { ...ask("WrittenQuestion", {}), id: 3 };
+    const put = { machine: "local", uid: 1, at: 2 } as Put;
+    const all = resting({ asks: [written, ask("Bash", {}), ask("AskUserQuestion", {})], put: [put] });
+    expect(all).toEqual([written, put]);
+    expect(all.map(restKey)).toEqual(["ask 3", "local|1|2"]);
+    const [held, off] = [ask("Bash", {}), { ...ask("Bash", {}), id: 4, away: true }];
+    expect(first({ asks: [held, written], waiting: [], put: [put] })).toEqual({ ask: held, of: 1 });
+    expect(first({ asks: [written], waiting: [], put: [] })).toBeNull();
+    expect(first({ asks: [off, written], waiting: [], put: [] }), "what can be answered now").toBeNull();
+    const gone = { ...written, id: 5, away: true };
+    expect(first({ asks: [off, gone], waiting: [], put: [] })).toEqual({ ask: off, of: 1 });
+    expect(resting({ asks: [gone, written], put: [put] }).map(restKey)).toEqual(["ask 3", "local|1|2", "ask 5"]);
+  });
+
+  it("sends words to the session looked at last, unless a question was before the person", () => {
+    const all = ["b", "a", "c"].map((id) => ({ id, title: id }));
+    expect(talkTo(all, null).map((s) => s.id)).toEqual(["b", "a", "c"]);
+    expect(talkTo(all, "c").map((s) => s.id)).toEqual(["c", "b", "a"]);
+    expect(talkTo(all, "gone")).toEqual(all);
   });
 
   it("shows all of what a yes allows", () => {

@@ -108,7 +108,8 @@ impl Personas {
             ("question", Target::Stopping { ask, .. }) => {
                 let found = self.look()?;
                 let q = found.asks.iter().find(|q| q.id == ask).ok_or("This question does not wait any more.")?;
-                (format!("a session in {named} that stands still until the owner answers"), q.at, of_ask(q))
+                let does = if q.tool == ask::WRITTEN { "ended its answer with a question to the owner" } else { "stands still until the owner answers" };
+                (format!("a session in {named} that {does}"), q.at, of_ask(q))
             }
             ("note", Target::Note { file, .. }) => {
                 let folders = known.get(&project).and_then(|p| p.folders.get(HERE)).into_iter().flatten();
@@ -173,6 +174,10 @@ fn part(text: &str, n: usize) -> Result<(String, bool), String> {
 }
 
 fn of_ask(q: &ask::Ask) -> String {
+    // All of the answer: what a yes would allow may stand above its last question.
+    if let Some(text) = q.input["text"].as_str().filter(|_| q.tool == ask::WRITTEN) {
+        return text.into();
+    }
     let asked = ask::questions(q);
     if asked.is_empty() {
         return format!("May it use {}?", q.tool);

@@ -14,7 +14,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Webview, WebviewUrl};
 
 use crate::desk::{Desk, Put};
-use crate::ask::{Answer, Ask};
+use crate::ask::{Answer, Ask, WRITTEN};
 use crate::limits::Limits;
 use crate::pty::{claude_title, PtyManager};
 
@@ -43,6 +43,8 @@ struct Seen {
     talk: Option<Talk>,
     /// Words that were not sent yet when the keys were held again.
     before: Option<Talk>,
+    /// The card was there when the person began to talk: they may answer what it shows.
+    seen_first: bool,
 }
 
 /// What the person says while they hold Control and Option, and what came of it.
@@ -81,6 +83,8 @@ pub struct Shown {
     talk: Option<Talk>,
     /// While there are words: the sessions they can go to, the one looked at last first.
     sessions: Vec<Waits>,
+    /// The card was there before the words.
+    seen: bool,
 }
 
 /// Sessions on this Mac that can take a prompt now.
@@ -90,9 +94,10 @@ fn sessions(app: &AppHandle, asks: &[Ask]) -> Vec<Waits> {
     let mut all: Vec<Waits> = ptys
         .list_here()
         .into_iter()
-        .filter(|p| !asks.iter().any(|a| a.tab.as_deref() == Some(&p.id)))
+        .filter(|p| !asks.iter().any(|a| a.tab.as_deref() == Some(&p.id) && a.tool != WRITTEN))
         .filter_map(|p| Some(Waits { title: claude_title(&p.note)?, id: p.id }))
         .collect();
+    // Not one whose answer ends with a question: it may rest since this morning.
     all.sort_by_key(|w| last.as_deref() != Some(&w.id));
     all
 }
@@ -245,6 +250,9 @@ mod talk {
                     {
                         let notch = a.state::<Notch>();
                         let mut s = lock(&notch.seen);
+                        if s.talk.is_none() {
+                            s.seen_first = s.grown;
+                        }
                         s.before = s.talk.take().filter(|t| t.stage == "heard");
                     }
                     talked(&a, Some(Talk { stage: "listening", text: String::new() }));
@@ -336,9 +344,13 @@ fn own(webview: &Webview) -> Result<(), String> {
 pub async fn notch_state(app: AppHandle) -> Result<Shown, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let asks = app.state::<Desk>().asks();
-        let talk = lock(&app.state::<Notch>().seen).talk.clone();
+        let (talk, seen) = {
+            let notch = app.state::<Notch>();
+            let s = lock(&notch.seen);
+            (s.talk.clone(), s.seen_first)
+        };
         let sessions = if talk.is_some() { sessions(&app, &asks) } else { Vec::new() };
-        Shown { waiting: waiting(&app, &asks), asks, put: app.state::<Desk>().waiting(), limits: crate::limits::all(), talk, sessions }
+        Shown { waiting: waiting(&app, &asks), asks, put: app.state::<Desk>().waiting(), limits: crate::limits::all(), talk, sessions, seen }
     })
     .await
     .map_err(|e| e.to_string())
@@ -407,6 +419,11 @@ pub async fn notch_say(webview: Webview, app: AppHandle, tab: String, text: Stri
     let a = app.clone();
     let went = tauri::async_runtime::spawn_blocking(move || {
         // The list may be older than a question that has just come.
+        // Only a session of this computer takes words here, and so does only its question.
+        let open = a.state::<PtyManager>().asks().clone();
+        if let Some(q) = open.written_in(&tab) {
+            return open.answer(q.id, &Answer::Words { text }).map(|()| (tab, true));
+        }
         let asks = a.state::<Desk>().asks();
         if !sessions(&a, &asks).iter().any(|s| s.id == tab) {
             return Err("this session cannot take a prompt now".into());

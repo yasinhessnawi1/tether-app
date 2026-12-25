@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { edited, moved, parseButtons, shifted, shownFor, twins, type Button } from "./buttons";
+import { edited, inRoots, localButtons, localRoots, mountOf, mountsIn, moved, parseButtons, shifted, shownFor, twins, withoutKeys, type Button } from "./buttons";
 
 const a = { id: "a", name: "Prod", url: "https://example.com/" };
 const b = { id: "b", name: "Dev", url: "http://localhost:5173/" };
@@ -68,5 +68,49 @@ describe("project buttons", () => {
     // from two computers, with equal places
     const flat = [btn("a"), btn("b"), btn("c")];
     expect(ids(shownFor(moved(flat, "c", -1).concat(btn("a")), HERE, null))).toBe("acb");
+  });
+});
+
+describe("buttons of folders that are gone", () => {
+  const all = [btn("b", { place: "local|/w/b" }), btn("a", { place: "local|/w/a", repo: null }), btn("c", { place: "peer:1|/w/c" }), btn("d", { place: "peer:1|/w/a" })];
+  const dev = { "/w/a": 1, "/w/d": 2 };
+  it("looks only at this computer, at each folder once", () => {
+    expect(localRoots(all, dev)).toEqual(["/w/a", "/w/b", "/w/d"]);
+    expect(localRoots([], {})).toEqual([]);
+  });
+  it("leaves out what another computer may use for the same repository", () => {
+    expect(ids(localButtons(all, false))).toBe("ba");
+    expect(ids(localButtons(all, true))).toBe("a");
+  });
+  it("removes both kinds, and nothing of another machine with the same path", () => {
+    expect(ids(inRoots(all, ["/w/a"]))).toBe("a");
+    expect(ids(inRoots(all, []))).toBe("");
+    expect(withoutKeys(dev, ["/w/a"])).toEqual({ "/w/d": 2 });
+  });
+  it.each([
+    ["/Volumes/Stick/code/x", "/Volumes/Stick"],
+    ["/Volumes/Stick", "/Volumes/Stick"],
+    ["/mnt/data/x", "/mnt/data"],
+    ["/media/stick/x", "/media/stick"],
+    ["/run/media/me/stick/x", "/run/media/me/stick"],
+    ["D:/code/x", "D:/"],
+    ["D:\\code\\x", "D:/"],
+    ["//server/share/x", "//server/share"],
+    ["/home/me/mnt/x", null],
+    ["/Volumesx/a/b", null],
+    ["/w/a", null],
+  ])("%s lies on %s", (root, disk) => {
+    expect(mountOf(root)).toBe(disk);
+  });
+  it("knows the disks of a Linux computer, wherever they are put", () => {
+    const fstab = "# <file system> <mount point>\nUUID=1 / ext4 defaults 0 1\nUUID=2\t/data\text4 defaults 0 2\n  UUID=3 /home/me/my\\040nas/ nfs noauto\nUUID=4 none swap sw 0 0\n\nUUID=5 /data/in ext4\n";
+    const mounts = mountsIn(fstab);
+    expect(mounts).toEqual(["/data", "/home/me/my nas", "/data/in"]);
+    expect(mountOf("/data/shop", mounts)).toBe("/data");
+    expect(mountOf("/data/in/shop", mounts)).toBe("/data/in");
+    expect(mountOf("/home/me/my nas/shop", mounts)).toBe("/home/me/my nas");
+    expect(mountOf("/database/shop", mounts)).toBeNull();
+    expect(mountOf("/mnt/x/shop", mounts)).toBe("/mnt/x");
+    expect(mountsIn("")).toEqual([]);
   });
 });

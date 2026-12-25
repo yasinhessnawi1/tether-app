@@ -681,6 +681,17 @@ fn cache_root() -> PathBuf {
     cache_dir().join("files")
 }
 
+/// Deletes those copies, and nothing else: on Windows the app itself is installed in this folder.
+pub fn delete_copies(dir: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(dir.join("files")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    // Only when it is empty.
+    let _ = std::fs::remove_dir(dir);
+    Ok(())
+}
+
 /// Where the local copy of a remote file lives: `<root>/<machine>/<path>`.
 fn cache_dest(root: &Path, machine: &str, path: &str) -> Result<PathBuf, String> {
     let mut host: String = machine
@@ -2287,5 +2298,20 @@ mod tests {
 
         // A missing cache folder is not an error.
         prune_dir(&t.path("nowhere"), Duration::ZERO, 0);
+    }
+
+    #[test]
+    fn deleting_the_copies_leaves_the_app_beside_them() {
+        let dir = crate::machines::tests::temp_dir("copies");
+        for f in ["files/box/a.txt", "tether.exe"] {
+            std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        delete_copies(&dir).unwrap();
+        assert!(!dir.join("files").exists() && dir.join("tether.exe").exists());
+        std::fs::remove_file(dir.join("tether.exe")).unwrap();
+        delete_copies(&dir).unwrap();
+        assert!(!dir.exists());
+        delete_copies(&dir).unwrap();
     }
 }

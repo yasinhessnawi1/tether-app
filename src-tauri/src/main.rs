@@ -47,6 +47,10 @@ fn main() {
     if args.first().is_some_and(|a| a == "--no-word") {
         std::process::exit(tether_lib::word::remove());
     }
+    #[cfg(all(windows, feature = "gui"))]
+    if args.first().is_some_and(|a| a == "--gone") {
+        std::process::exit(tether_lib::cli::gone());
+    }
     // A program with a window has no terminal of its own: it says and asks in the one it was typed in.
     #[cfg(all(windows, feature = "gui"))]
     if args.first().is_some_and(|a| !a.starts_with('-')) {

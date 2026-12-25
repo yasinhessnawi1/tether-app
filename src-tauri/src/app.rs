@@ -9,7 +9,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
-use crate::{again, ask, call, carry, desk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, own, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, switch, telegram, update, util};
+use crate::{again, ask, call, carry, desk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, own, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, switch, telegram, update, util, written};
 
 pub const MAIN_WINDOW: &str = "main";
 const EVENT_CLOSE_TAB: &str = "tether://close-tab";
@@ -176,6 +176,13 @@ fn show_questions(app: &AppHandle) {
     app.state::<std::sync::Arc<room::Room>>().load(machines::config_dir().join("room.json"));
     shelf::keep_stopped(&ptys);
     ptys.shelf().open(&ptys, machines::config_dir().join(shelf::FILE));
+    let asks = ptys.asks().clone();
+    let p = ptys.inner().clone();
+    asks.on_words(move |ask, text| written::tell(&p, ask, text));
+    let away = written::Away::open(&machines::config_dir());
+    let a = away.clone();
+    asks.on_away(move |ask| a.add(ask));
+    written::watch(ptys.inner().clone(), asks.clone(), away);
     // Not before the shelf is there: what it sent earlier would count as gone.
     bot.start();
     desk.watch();
@@ -183,7 +190,7 @@ fn show_questions(app: &AppHandle) {
     app.manage(bot);
     app.manage(call::Calls::default());
     let (h, p) = (app.clone(), ptys.inner().clone());
-    call::watch(ptys.inner().clone(), move || notch::looked_at(&h), move |tab, words| {
+    call::watch(ptys.inner().clone(), move || notch::looked_at(&h), move |tab| asks.written_in(tab).is_some(), move |tab, words| {
         p.wants_you(tab);
         call::say(&words);
     });
@@ -215,7 +222,8 @@ fn update_state(app: AppHandle) -> UpdateState {
         fullscreen: w.is_some_and(|w| w.is_fullscreen().unwrap_or(true)),
         here: w.is_some_and(on_this_space),
         idle_s: idle_seconds(),
-        asks: app.state::<pty::PtyManager>().asks().list().len(),
+        // One at the end of an answer may rest for hours, and the next Tether finds it again.
+        asks: app.state::<pty::PtyManager>().asks().list().iter().filter(|a| a.tool != ask::WRITTEN).count(),
     }
 }
 

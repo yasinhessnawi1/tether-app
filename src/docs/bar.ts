@@ -4,11 +4,12 @@ import type { AppCtx, Workspace } from "../ctx";
 import { basename, h } from "../dom";
 import { APPS, entryName, entrySite, githubPage, parseApps } from "../apps/pure";
 import { LS_APPS } from "../apps";
-import { mountDev, siteOf } from "./dev";
+import { LS_DEV, mountDev, siteOf } from "./dev";
+import { parseServers } from "./dev-pure";
 import { openForm } from "./form";
 import { webAddress } from "../remote/pure";
 import { mine, onOwn, putOwn } from "../own";
-import { NAME_MAX, edited, shifted, shownFor, twins, type Button } from "./buttons";
+import { NAME_MAX, edited, inRoots, localButtons, localRoots, mountOf, mountsIn, shifted, shownFor, twins, withoutKeys, type Button } from "./buttons";
 import { DASHBOARD_FILE, DOCS, DOCS_TOOL, ONLINE_FILE, PAGE_FILE, artifactUrl, behind, changedSince, mainCheckout, statusFile, updateTask, upwards, type Behind } from "./pure";
 import { HERE } from "../platform";
 
@@ -77,6 +78,26 @@ async function freshness(f: Found): Promise<Behind | null> {
   });
 }
 
+/** The buttons that belong to folders of this computer alone. Not known whether it shares them: it does. */
+const ownButtons = async (): Promise<Button[]> => localButtons(mine().buttons, await api.ownAbout().then((a) => a.on, () => true));
+
+/** The folders with buttons on this computer that are gone. One that cannot be looked at, or whose disk is away, is not. */
+async function goneRoots(): Promise<string[]> {
+  const missing = (path: string) => api.fsStat("local", path).then((s) => !s.exists, () => false);
+  const mounts = await api.fsReadText("local", "/etc/fstab", 65_536).then((t) => mountsIn(t.text), () => []); // only Linux has it
+  const gone = async (root: string) => {
+    if (!(await missing(root))) return false;
+    const disk = mountOf(root, mounts);
+    // Without its disk the place for it is gone, or an empty folder.
+    return disk === null || (await api.fsList("local", disk, 1).then((all) => all.length > 0, () => false));
+  };
+  const roots = localRoots(await ownButtons(), parseServers(localStorage.getItem(LS_DEV)));
+  const is = await Promise.all(roots.map(gone));
+  return roots.filter((_, i) => is[i]);
+}
+
+const folders = (n: number) => n + (n === 1 ? " folder that is gone" : " folders that are gone");
+
 /** A page on GitHub, signed in as one of the GitHub accounts at the sidebar's foot. */
 export function openOnGithub(ctx: AppCtx, showMenu: Menu, url: string, e: MouseEvent): void {
   const all = parseApps(localStorage.getItem(LS_APPS)).filter((a) => a.app === "github");
@@ -92,6 +113,7 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
   const dev = mountDev(ctx, showMenu);
   let turn = 0;
   let folder = "";
+  let lookedFor = "";
 
   const button = (label: string, title: string, run: (e: MouseEvent) => void) => {
     const b = h("button", { class: "ses-btn ses-small", type: "button", title }, label);
@@ -167,8 +189,32 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
     return b;
   };
 
+  let old: string[] = [];
+  /** Asked again at the click: a folder that came back keeps its buttons. */
+  const removeOld = async () => {
+    // Taken at once, and the button with it: a second click has nothing to do.
+    const asked = old;
+    old = [];
+    if (!asked.length) return;
+    redraw();
+    const gone = (await goneRoots()).filter((r) => asked.includes(r));
+    try {
+      putOwn(inRoots(await ownButtons(), gone).map((b) => ({ kind: "button", key: b.id, value: null })));
+      localStorage.setItem(LS_DEV, JSON.stringify(withoutKeys(parseServers(localStorage.getItem(LS_DEV)), gone)));
+      ctx.toast(gone.length ? "Removed the buttons of " + folders(gone.length) + "." : "The folders are there again. Nothing was removed.");
+    } catch (e) {
+      ctx.toast("The buttons could not be removed: " + String(e), "error");
+      old = gone;
+    }
+    redraw();
+  };
+
   let now: Found | null = null;
   let drawn = "";
+  /** What stands there, if anything does: between two projects it is hidden. */
+  const redraw = () => {
+    if (now && el.style.display !== "none") draw(now);
+  };
   const draw = (f: Found) => {
     now = f;
     // Which repository these belong to: the same project on another computer then has them too.
@@ -200,6 +246,7 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
       ...(f.machine === "local" ? [dev.button(f.root)] : []),
       ...buttons.map((b) => pageButton(f, b)),
       button("+", "Add a button for a web page of this project", () => edit(f, null)),
+      ...(old.length && f.machine === "local" ? [button("Remove " + old.length + " old", "The buttons of " + folders(old.length) + ":\n" + old.join("\n"), () => void removeOld())] : []),
     );
     el.style.display = "";
   };
@@ -227,8 +274,15 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
         return { ...f, github, behind: await freshness(f).catch(() => null) };
       };
       all().then(
-        (f) => {
-          if (asked === turn) draw(f);
+        async (f) => {
+          if (asked !== turn) return;
+          draw(f);
+          // once for each project that comes in front, not at every change of a file
+          if (key === lookedFor || f.machine !== "local") return;
+          lookedFor = key;
+          const had = old.join();
+          old = await goneRoots();
+          if (old.join() !== had) redraw();
         },
         () => undefined, // without it the file list is what it was
       );

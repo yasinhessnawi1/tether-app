@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 
 use super::projects::{self, Known, RECENT};
 use super::{said, ProjectId};
-use crate::ask::Ask;
+use crate::ask::{Ask, WRITTEN};
 use crate::desk::{Desk, Put, HERE};
 use crate::limits::{self, Limits};
 use crate::pty::{Doing, PtyManager};
@@ -355,7 +355,9 @@ pub fn overview(s: &Sources, known: &Known, open: &[ProjectId], refs: &mut Refs,
     for a in &s.asks {
         let Some((project, (_, waits))) = projects::of(known, &a.machine, &a.cwd).and_then(|id| Some((id, of.get_mut(id)?))) else { continue };
         let asked = crate::ask::questions(a);
-        let (kind, ask) = (if asked.is_empty() { "permission" } else { "stopping" }, words_of(a));
+        // The end of an answer stops nothing: its session rests, and own words answer it.
+        let kind = if a.tool == WRITTEN { "open" } else if asked.is_empty() { "permission" } else { "stopping" };
+        let ask = words_of(a);
         let id = refs.called(stopping(a), project, &ask);
         waits.push(Waiting { id, kind, called: None, ask: said::quote(&ask, QUESTION), since: a.at });
     }
@@ -515,7 +517,8 @@ pub fn news(s: &Sources, known: &Known, open: &[ProjectId], refs: &mut Refs, sin
     for a in s.asks.iter().filter(|a| a.at > since) {
         let Some(id) = projects::of(known, &a.machine, &a.cwd).filter(|id| open.contains(id)) else { continue };
         let r = refs.called(stopping(a), id, &words_of(a));
-        add(r, a.at, format!("a session in {} stands still until the owner answers", name(id)));
+        let what = if a.tool == WRITTEN { "ended its answer with a question to the owner" } else { "stands still until the owner answers" };
+        add(r, a.at, format!("a session in {} {what}", name(id)));
     }
     for q in s.asked.iter().filter(|q| q.asked.at > since) {
         let Some(id) = projects::of(known, &q.machine, place_of(q)).filter(|id| open.contains(id)) else { continue };
@@ -685,6 +688,13 @@ mod tests {
         let at = |n: usize| refs.find(v["projects"][0]["waits"][n]["id"].as_str().unwrap()).unwrap().clone();
         assert_eq!(at(1), Target::Stopping { ask: 2, tab: Some("pty-2".into()) });
         assert_eq!(at(2), Target::Question { machine: HERE.into(), uid: 1, at: AT - HOUR });
+
+        // At the end of an answer it stops nothing.
+        s.asks = vec![ask(3, "/w/Garden", WRITTEN, json!({ "questions": [{ "question": "Shall I merge it?", "options": [] }], "text": "It is green. Shall I merge it?" }))];
+        let v = overview(&s, &known, &open[1..], &mut refs, None, AT);
+        let rests = &v["projects"][0]["waits"][0];
+        assert_eq!((&rests["kind"], &rests["ask"]), (&json!("open"), &json!("Shall I merge it?")));
+        assert!(news(&s, &known, &open[1..], &mut refs, 0, AT).iter().any(|n| n.line.contains("ended its answer with a question")));
     }
 
     #[test]

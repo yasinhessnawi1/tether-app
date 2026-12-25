@@ -169,6 +169,9 @@ export function runsNow<S extends TabNote["spec"]>(was: S, n: TabNote | null, an
   return anew || moved ? { spec: { ...was, cwd: n.spec.cwd, envConfigDir: n.spec.envConfigDir, args: n.spec.args }, moved } : null;
 }
 
+/** What a tab gets back from the note of its terminal. */
+export const keptMeta = (n: TabNote) => ({ key: n.key, title: n.title, subtitle: n.subtitle, calls: n.calls });
+
 export function writeNote(n: TabNote): string {
   return JSON.stringify({ v: 1, ...n });
 }

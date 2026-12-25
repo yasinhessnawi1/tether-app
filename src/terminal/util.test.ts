@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { broke, signInUrl,  cleanTitle, resumeArgs, sameSpec, startsOwnSession, clipboardText, fileUriPath, parseStatus, readNote, runsNow, writeNote, type TabNote } from "./util";
+import { broke, signInUrl,  cleanTitle, resumeArgs, sameSpec, startsOwnSession, clipboardText, fileUriPath, keptMeta, parseStatus, readNote, runsNow, writeNote, type TabNote } from "./util";
 
 describe("cleanTitle", () => {
   it.each([
@@ -131,6 +131,11 @@ describe("tab notes", () => {
   };
   it("come back as they were written", () => {
     expect(readNote(writeNote(note))).toEqual({ v: 1, ...note });
+  });
+  it("keep the tick that a session calls", () => {
+    const back = (n: TabNote) => keptMeta(readNote(writeNote(n))!);
+    expect(back({ ...note, calls: true })).toEqual({ key: note.key, title: note.title, subtitle: note.subtitle, calls: true });
+    expect(back(note).calls).toBeUndefined();
   });
   it.each([
     "",

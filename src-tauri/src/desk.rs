@@ -152,7 +152,8 @@ impl Desk {
         }
     }
 
-    /// What stops a session now, here and on paired machines, the first one heard of first. Those
+    /// What stops a session now, here and on paired machines, the first one heard of first, and
+    /// after them the questions at the end of an answer, which hold nothing up. Those
     /// whose machine does not answer come last: nobody can answer them now.
     pub fn asks(&self) -> Vec<Ask> {
         let mut all = self.0.ptys.asks().list();
@@ -160,8 +161,13 @@ impl Desk {
         for (machine, there) in &*lock(&self.0.far_asks) {
             all.extend(there.all.iter().map(|f| Ask { tab: shown_here(&places, machine, f.tab.as_deref()), away: there.away, ..f.ask.clone() }));
         }
-        all.sort_by_key(|a| (a.away, a.id));
+        all.sort_by_key(|a| (a.away, a.tool == ask::WRITTEN, a.id));
         all
+    }
+
+    /// Whether `asks` says what is open on this machine. Not before a paired one has been heard.
+    pub fn knows(&self, machine: &str) -> bool {
+        machine == HERE || lock(&self.0.far_asks).contains_key(machine)
     }
 
     /// The person's own answer to one of `asks`. Blocks: another machine takes a moment. Never
@@ -411,6 +417,30 @@ mod tests {
         assert_eq!(two.desk.asks().len(), 1);
         two.desk.answer_ask(all[0].id, &ask::Answer::Deny).unwrap();
         assert!(own.join().unwrap().unwrap().contains("deny"));
+    }
+
+    #[test]
+    fn a_question_at_the_end_of_an_answer_elsewhere_takes_words_from_here() {
+        let two = Two::new("written");
+        let typed = Arc::new(Mutex::new(Vec::new()));
+        let t = Arc::clone(&typed);
+        two.far().asks().on_words(move |ask, text| {
+            lock(&t).push((ask.tab.clone(), text.to_string()));
+            Ok(())
+        });
+        let answer = crate::sessions::LastAnswer { id: "a".into(), at_ms: 0, text: "It is green. Shall I merge it?".into() };
+        two.far().asks().put_written("pty-1", "s", "/w/shop", "Shall I merge it?", &answer).unwrap();
+        let _hears = two.stops("make");
+        assert!(!two.desk.knows(BOX));
+        two.listen();
+        assert!(two.desk.knows(BOX));
+        let all = two.desk.asks();
+        assert_eq!(all.iter().map(|a| a.tool.as_str()).collect::<Vec<_>>(), ["Bash", ask::WRITTEN], "what holds a session comes first");
+        assert_eq!(all[1].input["text"], "It is green. Shall I merge it?");
+        assert!(two.desk.answer_ask(all[1].id, &ask::Answer::Allow).is_err(), "a yes that nobody wrote");
+        two.desk.answer_ask(all[1].id, &ask::Answer::Words { text: "yes, merge it".into() }).unwrap();
+        assert_eq!(*lock(&typed), [(Some("pty-1".to_string()), "yes, merge it".to_string())]);
+        assert_eq!((two.desk.asks().len(), two.far().asks().list().len()), (1, 1));
     }
 
     #[test]

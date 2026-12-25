@@ -3,16 +3,16 @@ import { listen } from "@tauri-apps/api/event";
 import "../styles/tokens.css";
 import "./notch.css";
 import { clear, h } from "../dom";
-import { answers, details, first, folder, level, meant, putAnswer, putKey, questionsOf, isOld, tail, wants, where, yesOrNo, type Ask, type Limits, type NotchState, type Put, type Question, type Talk } from "./pure";
+import { answers, details, first, folder, level, meant, putAnswer, questionsOf, isAsk, isOld, isWritten, replyOf, resting, restKey, tail, talkTo, visible, wants, where, writtenOf, yesOrNo, type Ask, type Limits, type NotchState, type Put, type Question, type Talk } from "./pure";
 
 /** A card that has just come cannot be answered yet: the click was meant for what was there before. */
 const CALM_MS = 600;
 
 const root = document.getElementById("notch")!;
-let state: NotchState = { asks: [], waiting: [], put: [], limits: [], talk: null, sessions: [] };
+let state: NotchState = { asks: [], waiting: [], put: [], limits: [], talk: null, sessions: [], seen: false };
 let chosen = new Map<string, string[]>();
 let shown = "";
-/** Which of those that were put aside is shown. */
+/** Which of those that rest is shown. */
 let turn = "";
 let ready = 0;
 let error = "";
@@ -88,6 +88,47 @@ function card(a: Ask, n: number): HTMLElement[] {
   return [top, h("pre", { class: "nt-details" }, details(a)), buttons(a, [button("Allow once", () => void answer(a, { kind: "allow" }), "nt-main nt-answer"), button("No", () => void answer(a, { kind: "deny" }), "nt-answer")])];
 }
 
+const theRest = (): Ask | Put | undefined => {
+  const all = resting(state);
+  return all.find((r) => restKey(r) === turn) ?? all[0];
+};
+
+/** "2 of 3", and the button to the one after it. */
+function among(r: Ask | Put): { count: HTMLElement | false; next: HTMLElement | false } {
+  const all = resting(state);
+  const at = all.indexOf(r);
+  if (all.length < 2) return { count: false, next: false };
+  const next = (): void => {
+    turn = restKey(all[(at + 1) % all.length]);
+    draw();
+  };
+  return { count: h("span", { class: "nt-count" }, at + 1 + " of " + all.length), next: button("Next", next) };
+}
+
+/** All of the reply that ends with this question, below the question itself. */
+const reply = (a: Ask): HTMLElement[] => {
+  const all = replyOf(a);
+  return all ? [h("pre", { class: "nt-details" }, visible(all))] : [];
+};
+
+/** A reply that ends with a question. Its session rests. */
+function writtenCard(a: Ask): HTMLElement[] {
+  const { count, next } = among(a);
+  const top = h("div", { class: "nt-top" }, h("span", { class: "nt-what" }, wants(a)), h("span", { class: "nt-where", title: a.cwd + (a.label ? " on " + a.label : "") }, where(a)), count);
+  if (a.away) return [top, h("p", { class: "nt-question" }, a.label + " does not answer now. You can answer this once it is back."), buttons(a, next ? [next] : [])];
+  const away = button("Put away", () => void answer(a, { kind: "deny" }), "nt-answer");
+  away.title = "Take it off this list. Nothing is said to the session.";
+  // Words that are said go to sessions of this Mac.
+  const how = a.machine === "local" ? "Hold Control and Option and say your answer, or open it." : "Open it to answer.";
+  return [
+    top,
+    h("p", { class: "nt-question" }, a.long ? "It is too long to show here. Read it in its tab." : visible(writtenOf(a) ?? "")),
+    ...reply(a),
+    h("p", { class: "nt-question nt-dim" }, how),
+    buttons(a, next ? [away, next] : [away]),
+  ];
+}
+
 async function answerPut(p: Put, how: Record<string, unknown>): Promise<void> {
   if (performance.now() < ready) return;
   ready = performance.now() + CALM_MS;
@@ -99,25 +140,24 @@ async function answerPut(p: Put, how: Record<string, unknown>): Promise<void> {
   }
 }
 
-const thePut = (): Put | undefined => state.put.find((p) => putKey(p) === turn) ?? state.put[0];
+const thePut = (): Put | undefined => {
+  const r = theRest();
+  return r && !isAsk(r) ? r : state.put[0];
+};
 
 /** One that can wait: it was put aside, and its session works on. */
 function putCard(p: Put): HTMLElement[] {
-  const n = state.put.length;
+  const { count, next } = among(p);
   const where = folder(p.project) + (p.label ? " on " + p.label : "");
-  const next = (): void => {
-    turn = putKey(state.put[(state.put.indexOf(p) + 1) % n]);
-    draw();
-  };
   const options = p.options.map((o, i) => {
     return h("button", { type: "button", class: "nt-option" + (i === p.recommended ? " nt-best" : ""), onClick: () => void answerPut(p, { choice: o.label }) }, o.label + (i === p.recommended ? " (recommended)" : ""), o.what && h("small", null, o.what), i === p.recommended && p.because && h("small", null, p.because));
   });
   return [
-    h("div", { class: "nt-top" }, h("span", { class: "nt-what" }, p.id), h("span", { class: "nt-where", title: p.by.title }, where + " · it can wait"), n > 1 && h("span", { class: "nt-count" }, state.put.indexOf(p) + 1 + " of " + n)),
+    h("div", { class: "nt-top" }, h("span", { class: "nt-what" }, p.id), h("span", { class: "nt-where", title: p.by.title }, where + " · it can wait"), count),
     h("p", { class: "nt-question" }, p.ask),
     p.more.steps.length ? h("ol", { class: "nt-steps" }, p.more.steps.map((s) => h("li", null, s))) : h("span"),
     h("div", { class: "nt-options" }, options),
-    h("div", { class: "nt-buttons" }, p.kind === "open" && button("Done", () => void answerPut(p, { done: true }), "nt-main"), n > 1 && button("Next", next), h("span", { class: "nt-space" }), button("Later", () => void invoke("notch_later"), "nt-quiet"), button("Open", () => void invoke("notch_open", { tab: null, questions: true }))),
+    h("div", { class: "nt-buttons" }, p.kind === "open" && button("Done", () => void answerPut(p, { done: true }), "nt-main"), next, h("span", { class: "nt-space" }), button("Later", () => void invoke("notch_later"), "nt-quiet"), button("Open", () => void invoke("notch_open", { tab: null, questions: true }))),
   ];
 }
 
@@ -135,8 +175,11 @@ function talking(t: Talk): HTMLElement[] {
   if (t.stage !== "heard") return [said(t), h("div", { class: "nt-buttons" }, space, away)];
   const p = thePut();
   if (!state.sessions.length && !p) return [said(t), h("div", { class: "nt-where" }, "No session on this Mac can take it now."), h("div", { class: "nt-buttons" }, space, away)];
+  // A question that was not shown may be hours old: the words are not for it unless the person says so.
+  const r = theRest();
+  const sessions = talkTo(state.sessions, state.seen && r && isAsk(r) && !first(state) ? r.tab : null);
   // never on to another session by itself: the click was meant for the one that was marked
-  target ||= state.sessions[0]?.id ?? PUT;
+  target ||= sessions[0]?.id ?? PUT;
   const to = state.sessions.find((s) => s.id === target);
   const send = async (): Promise<void> => {
     if (p && target === PUT) return answerPut(p, putAnswer(p, t.text));
@@ -149,14 +192,20 @@ function talking(t: Talk): HTMLElement[] {
       draw();
     }
   };
-  const list = state.sessions.slice(0, 6).map((s) => h("button", { type: "button", class: "nt-option" + (s === to ? " nt-on" : ""), "aria-pressed": String(s === to), onClick: () => { target = s.id; draw(); } }, s.title));
+  const written = (tab: string): Ask | undefined => state.asks.find((a) => a.tab === tab && isWritten(a));
+  const asked = (tab: string): HTMLElement | null => {
+    const a = written(tab);
+    return a ? h("small", null, "Answers: " + visible(writtenOf(a) ?? "")) : null;
+  };
+  const list = sessions.slice(0, 6).map((s) => h("button", { type: "button", class: "nt-option" + (s === to ? " nt-on" : ""), "aria-pressed": String(s === to), onClick: () => { target = s.id; draw(); } }, s.title, asked(s.id)));
   if (p) {
     const as = putAnswer(p, t.text).choice;
     list.unshift(h("button", { type: "button", class: "nt-option" + (target === PUT ? " nt-on" : ""), "aria-pressed": String(target === PUT), onClick: () => { target = PUT; draw(); } }, "Answer " + p.id + (as ? ": " + as : " in these words"), h("small", null, p.ask)));
   }
   const main = button("Send", () => void send(), "nt-main");
   main.disabled = !to && !(p && target === PUT);
-  return [said(t), h("div", { class: "nt-options" }, list), h("div", { class: "nt-buttons" }, main, space, away)];
+  const a = to && written(to.id);
+  return [said(t), h("div", { class: "nt-options" }, list), ...(a ? reply(a) : []), h("div", { class: "nt-buttons" }, main, space, away)];
 }
 
 /** A question with options is answered by voice too: the option is marked, and "Send" sends it. */
@@ -187,9 +236,9 @@ function limits(all: Limits[]): HTMLElement {
 
 function draw(): void {
   const { ask: a, of } = first(state) ?? { ask: null, of: 0 };
-  const p = thePut();
+  const r = theRest();
   // Its buttons come and go with its machine.
-  const now = a ? "ask " + a.id + (a.away ? " away" : "") : p ? putKey(p) : "";
+  const now = (a ? "ask " + a.id : r ? restKey(r) : "") + ((a ?? (r && isAsk(r) ? r : null))?.away ? " away" : "");
   if (now !== shown) {
     shown = now;
     chosen = new Map();
@@ -203,10 +252,10 @@ function draw(): void {
   if (error) root.append(h("p", { class: "nt-error" }, error));
   if (body) root.append(...body);
   else if (a) root.append(...card(a, of));
-  else if (state.waiting.length || p) {
+  else if (state.waiting.length || r) {
     root.append(...state.waiting.map((w) => h("div", { class: "nt-row" }, h("span", null, w.title), h("span", { class: "nt-count" }, "waits for you"), button("Open", () => open(w.id)))));
     // It may lie here for days, and what is left of the limits is looked up here too.
-    if (p) root.append(...putCard(p), ...(state.limits.length ? [limits(state.limits)] : []));
+    if (r) root.append(...(isAsk(r) ? writtenCard(r) : putCard(r)), ...(state.limits.length ? [limits(state.limits)] : []));
     else root.append(h("div", { class: "nt-buttons" }, h("span", { class: "nt-space" }), button("Later", () => void invoke("notch_later"), "nt-quiet")));
   } else root.append(limits(state.limits));
   if (going) for (const b of root.querySelectorAll<HTMLButtonElement>(".nt-option, .nt-answer")) b.disabled = true;

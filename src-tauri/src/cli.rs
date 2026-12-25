@@ -20,6 +20,9 @@ const CODE_VALID: Duration = Duration::from_secs(10 * 60);
 /// Longer than a program gets to end by itself.
 const ENDING: Duration = Duration::from_secs(4);
 const START_WAIT: Duration = Duration::from_secs(20);
+/// For the paired machines to hear that this one is gone.
+#[cfg(any(all(windows, feature = "gui"), test))]
+const TELL_WITHIN: Duration = Duration::from_secs(10);
 
 const HELP: &str = "\
 Tether: your Claude Code sessions on every machine.
@@ -430,6 +433,10 @@ fn status() -> Result<(), String> {
 /// Stops the service and returns the lock it held.
 fn take_offline(dir: &Path) -> Result<File, String> {
     autostart::remove();
+    stop_service(dir)
+}
+
+fn stop_service(dir: &Path) -> Result<File, String> {
     if let Some(lock) = online_lock(dir)? {
         return Ok(lock);
     }
@@ -448,6 +455,58 @@ fn take_offline(dir: &Path) -> Result<File, String> {
         }
     }
     Err(format!("the service (pid {pid}) does not stop"))
+}
+
+/// Lets the paired machines know that this one is gone. Returns the names of those not reached.
+async fn tell_peers(dir: &Path, peers: &[Peer]) -> Result<Vec<String>, String> {
+    let store = Arc::new(Store::open(dir)?);
+    let net = Net::start(identity(dir)?, Reach::Internet, me(), store, Arc::new(Silent)).await?;
+    let mut away = Vec::new();
+    for p in peers {
+        if !net.unpair(p.id).await.unwrap_or(false) {
+            away.push(p.name.clone());
+        }
+    }
+    net.stop().await;
+    Ok(away)
+}
+
+/// `tether --gone`: Windows removes the app. Its uninstaller has asked and closed it. An exit code
+/// is all that is said: there is no screen for more.
+#[cfg(all(windows, feature = "gui"))]
+pub fn gone() -> i32 {
+    // The version without a window has the same settings and the same terminals. It stays.
+    if dirs::data_local_dir().is_some_and(|d| d.join("Programs").join("Tether").join("tether.exe").exists()) {
+        return 0;
+    }
+    autostart::remove();
+    clean(&config_dir(), &fsops::cache_dir())
+}
+
+/// As `uninstall`, without a question, and so with less: accounts stay signed in, and what moved
+/// projects were before stays.
+#[cfg(any(all(windows, feature = "gui"), test))]
+fn clean(dir: &Path, copies: &Path) -> i32 {
+    // Something still runs with these files.
+    let Ok(lock) = stop_service(dir) else { return 1 };
+    crate::hold::end_all(dir);
+    let peers = Store::open(dir).map(|s| s.all()).unwrap_or_default();
+    if let (false, Ok(rt)) = (peers.is_empty(), runtime()) {
+        // Who cannot be reached is not waited for: somebody looks at an uninstaller.
+        let _ = rt.block_on(async { tokio::time::timeout(TELL_WITHIN, tell_peers(dir, &peers)).await });
+        rt.shutdown_background();
+    }
+    drop(lock);
+    // The program of a terminal that has just ended cannot be deleted for a moment.
+    let holders = dir.join("hold");
+    for _ in 0..20 {
+        if std::fs::remove_dir_all(&holders).is_ok() || !holders.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let left = delete_files(dir, &["plain"]);
+    i32::from(fsops::delete_copies(copies).is_err() || !left.is_empty())
 }
 
 /// Everything Tether put on this machine. Claude Code, its sessions and its settings stay.
@@ -493,30 +552,16 @@ fn uninstall(yes: bool, keep_logins: bool) -> Result<(), String> {
         }
     }
     if !peers.is_empty() {
-        let told = runtime()?.block_on(async {
-            let store = Arc::new(Store::open(&dir)?);
-            let net = Net::start(identity(&dir)?, Reach::Internet, me(), store, Arc::new(Silent)).await?;
-            let mut away = Vec::new();
-            for p in &peers {
-                if !net.unpair(p.id).await.unwrap_or(false) {
-                    away.push(p.name.as_str());
-                }
-            }
-            net.stop().await;
-            Ok::<_, String>(away)
-        });
-        match told {
+        match runtime()?.block_on(tell_peers(&dir, &peers)) {
             Ok(away) if away.is_empty() => println!("The paired machines know."),
             Ok(away) => println!("Not reached: {}. Remove this machine there by hand.", away.join(", ")),
             Err(e) => println!("The paired machines could not be told: {e}"),
         }
     }
     drop(lock);
-    let mut left = delete_files(&dir);
-    if let Err(e) = std::fs::remove_dir_all(fsops::cache_dir()) {
-        if e.kind() != std::io::ErrorKind::NotFound {
-            left.push(format!("{}: {e}", fsops::cache_dir().display()));
-        }
+    let mut left = delete_files(&dir, &[]);
+    if let Err(e) = fsops::delete_copies(&fsops::cache_dir()) {
+        left.push(format!("{}: {e}", fsops::cache_dir().display()));
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     if cfg!(feature = "gui") {
@@ -560,7 +605,8 @@ if (-not (Get-ChildItem -LiteralPath $d -Force)) {
 }
 
 /// Only what Tether writes, and the folder when that was all: it may be one the person chose.
-fn delete_files(dir: &Path) -> Vec<String> {
+/// A folder of ours in `keep` stays when something is in it.
+fn delete_files(dir: &Path, keep: &[&str]) -> Vec<String> {
     let ours = |n: &str| {
         ["config", "identity", "peers", "far-terminals", "window", "guide", "ask", "room", "lent", "moved", "telegram", "shelf", "running", "running-service", "own-settings"].iter().any(|b| n.strip_prefix(b).is_some_and(|r| r.starts_with('.')))
             || ["online.lock", "online.txt", "online.ask", "serve.log", "autostart.txt"].contains(&n)
@@ -570,6 +616,10 @@ fn delete_files(dir: &Path) -> Vec<String> {
     let _ = std::fs::remove_dir_all(dir.join("update"));
     // What sessions of a room asked through, what was on its way in a move, and what moves kept.
     for d in [crate::lent::PLACE, crate::lent::ALONE, crate::limits::PLACE, crate::persona::PLACE, "moving", "plain"] {
+        if keep.contains(&d) {
+            let _ = std::fs::remove_dir(dir.join(d));
+            continue;
+        }
         match std::fs::remove_dir_all(dir.join(d)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => left.push(format!("{}: {e}", dir.join(d).display())),
             _ => {}
@@ -687,15 +737,44 @@ mod tests {
             std::fs::create_dir_all(dir.join(d)).unwrap();
             std::fs::write(dir.join(d).join("ask.json"), "x").unwrap();
         }
-        assert!(delete_files(&dir).is_empty());
+        assert!(delete_files(&dir, &["plain"]).is_empty());
+        assert!(dir.join("plain/y/ask.json").exists() && !dir.join("moving").exists());
+        assert!(delete_files(&dir, &[]).is_empty());
         let mut stay: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
         stay.sort();
         assert_eq!(stay, ["configs", "notes.txt", "own-notes.json"]);
         for f in stay {
             std::fs::remove_file(dir.join(f)).unwrap();
         }
-        delete_files(&dir);
-        assert!(!dir.exists());
+        std::fs::create_dir_all(dir.join("plain")).unwrap();
+        delete_files(&dir, &["plain"]);
+        assert!(!dir.exists(), "an empty one is not worth keeping");
+    }
+
+    /// What the uninstaller of Windows does, with a terminal that still runs.
+    #[test]
+    fn a_removed_app_leaves_only_what_moves_replaced() {
+        let at = crate::machines::tests::temp_dir("gone");
+        let (dir, copies) = (at.join("tether"), at.join("app"));
+        for f in ["tether/config.json", "tether/window.json", "tether/hold/holder-1.exe", "tether/plain/x/y", "app/files/box/a", "app/tether.exe"] {
+            std::fs::create_dir_all(at.join(f).parent().unwrap()).unwrap();
+            std::fs::write(at.join(f), "{}").unwrap();
+        }
+        // While a Tether has them, its files stay.
+        let lock = online_lock(&dir).unwrap().unwrap();
+        assert_eq!(clean(&dir, &copies), 1);
+        assert!(dir.join("config.json").exists() && copies.join("files").exists());
+        drop(lock);
+        let pid = crate::hold::tests::left_in(&dir);
+        assert!(crate::os::alive(pid));
+        // A program that another test starts at this moment has the lock too, until it runs.
+        let done = (0..20).any(|_| clean(&dir, &copies) == 0 || { std::thread::sleep(Duration::from_millis(100)); false });
+        assert!(done);
+        assert!((0..100).any(|_| { std::thread::sleep(Duration::from_millis(50)); !crate::os::alive(pid) }), "the terminal runs on");
+        let names = |d: &Path| std::fs::read_dir(d).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
+        assert_eq!((names(&dir), names(&copies)), (vec!["plain".to_string()], vec!["tether.exe".to_string()]));
+        assert!(dir.join("plain/x/y").exists());
+        std::fs::remove_dir_all(&at).unwrap();
     }
 
     #[cfg(unix)]

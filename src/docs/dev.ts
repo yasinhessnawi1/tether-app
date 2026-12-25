@@ -6,7 +6,7 @@ import { openForm } from "./form";
 import { answerFile } from "../idea/pure";
 import { HERE } from "../platform";
 
-const LS_DEV = "tether.project.dev";
+export const LS_DEV = "tether.project.dev";
 const LOOK_MS = 4000;
 const START_MS = 120_000;
 const FIND_MS = 15 * 60_000;
