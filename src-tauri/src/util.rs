@@ -53,7 +53,35 @@ pub fn shell(env: &[(String, String)]) -> (String, &'static str) {
         let found = |n| get(env, "PATH").and_then(|p| find_on_path(n, p));
         return (found("pwsh").or_else(|| found("powershell")).unwrap_or_else(|| "powershell.exe".into()), "-NoLogo");
     }
-    (get(env, "SHELL").filter(|s| !s.is_empty()).unwrap_or("/bin/zsh").to_string(), "-l")
+    (login_shell(get(env, "SHELL")), "-l")
+}
+
+/// `$SHELL` where it names a shell, else the one of the user's account: a service is often started
+/// without the variable. Else one that every system has.
+fn login_shell(said: Option<&str>) -> String {
+    let runs = |s: &str| s.starts_with('/') && !s.ends_with("/nologin") && !s.ends_with("/false") && os::may_run(Path::new(s));
+    #[cfg(unix)]
+    let account = account_shell();
+    #[cfg(windows)]
+    let account: Option<String> = None;
+    let usual = [if cfg!(target_os = "macos") { "/bin/zsh" } else { "/bin/bash" }, "/bin/sh"];
+    let found = [said, account.as_deref()].into_iter().flatten().chain(usual).find(|s| runs(s));
+    found.unwrap_or("/bin/sh").to_string()
+}
+
+#[cfg(unix)]
+fn account_shell() -> Option<String> {
+    let mut buf = vec![0 as libc::c_char; 16 * 1024];
+    // SAFETY: plain data, filled in by the call; the texts it points to lie in `buf`, which outlives them.
+    unsafe {
+        let mut entry: libc::passwd = std::mem::zeroed();
+        let mut found = std::ptr::null_mut();
+        let failed = libc::getpwuid_r(libc::getuid(), &mut entry, buf.as_mut_ptr(), buf.len(), &mut found);
+        if failed != 0 || found.is_null() || entry.pw_shell.is_null() {
+            return None;
+        }
+        Some(std::ffi::CStr::from_ptr(entry.pw_shell).to_string_lossy().into_owned())
+    }
 }
 
 /// Where `claude` is: the test override as given, else the usual install
@@ -76,7 +104,23 @@ pub fn resolve_claude_bin(home: &str, env_override: Option<&str>, path: Option<&
         }
     }
     path.and_then(|p| find_on_path("claude", p))
+        .map(behind_script)
         .unwrap_or_else(|| "claude".to_string())
+}
+
+/// npm puts a script before the program on Windows. Run through it, cmd would read the arguments
+/// once more and change what stands in them. An old Claude Code is no program of its own: there the
+/// script stays.
+fn behind_script(found: String) -> String {
+    let script = Path::new(&found);
+    if !script.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd")) {
+        return found;
+    }
+    let text = std::fs::read_to_string(script).unwrap_or_default();
+    let name = script.file_stem().map(|n| format!("\\{}.exe", n.text().to_lowercase())).unwrap_or_default();
+    let inside = |q: &str| q.strip_prefix("%dp0%\\").or_else(|| q.strip_prefix("%~dp0\\")).filter(|_| q.to_lowercase().ends_with(&name)).map(|p| p.replace('\\', "/"));
+    let program = text.split('"').skip(1).step_by(2).find_map(inside).map(|p| script.with_file_name(p));
+    program.filter(|p| p.is_file()).map(|p| p.text()).unwrap_or(found)
 }
 
 /// Absolute path of the local `claude` binary. `TETHER_CLAUDE_BIN` overrides it.
@@ -142,11 +186,7 @@ pub fn parse_login_env(out: &[u8]) -> Option<Env> {
 /// (nvm and similar tools are set up in the interactive start-up file).
 #[cfg(unix)]
 fn capture_login_env() -> Option<Env> {
-    let shell = std::env::var("SHELL")
-        .ok()
-        .filter(|s| s.starts_with('/'))
-        .unwrap_or_else(|| "/bin/zsh".to_string());
-    let mut cmd = Command::new(shell);
+    let mut cmd = Command::new(login_shell(std::env::var("SHELL").ok().as_deref()));
     cmd.args(["-l", "-i", "-c", "printf '\\n@@TETHER_ENV\\n'; /usr/bin/env -0"]);
     cmd.current_dir(home());
     // Without a controlling terminal the interactive shell cannot stop itself, or the app, by
@@ -518,6 +558,36 @@ mod tests {
     fn merge_path_keeps_order_and_drops_repeats() {
         assert_eq!(merge_path("/a:/b", "/b:/c:/a:/d"), "/a:/b:/c:/d");
         assert_eq!(merge_path("", "/x::/y"), "/x:/y");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_is_found_without_the_variable() {
+        assert_eq!(login_shell(Some("/bin/sh")), "/bin/sh");
+        for wrong in [None, Some(""), Some("zsh"), Some("/nonexistent/zsh"), Some("/usr/sbin/nologin"), Some("/bin")] {
+            let s = login_shell(wrong);
+            assert!(s.starts_with('/') && os::may_run(Path::new(&s)), "{wrong:?} gives {s}");
+        }
+        assert!(os::may_run(Path::new(&shell(&[]).0)));
+    }
+
+    #[test]
+    fn the_program_behind_the_script_of_npm_is_started() {
+        let npm = temp_dir("npm-script");
+        let cmd = npm.join("claude.cmd");
+        let head = "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n";
+        let native = r#""%dp0%\node_modules\@anthropic-ai\claude-code\bin\claude.exe"   %*"#;
+        std::fs::write(&cmd, format!("{head}{native}\r\n")).unwrap();
+        assert_eq!(behind_script(cmd.text()), cmd.text(), "it is not there");
+        let program = npm.join("node_modules/@anthropic-ai/claude-code/bin/claude.exe");
+        make_exe(&program);
+        assert_eq!(behind_script(cmd.text()), program.text());
+        // The older one runs node, which may lie beside the script.
+        make_exe(&npm.join("node.exe"));
+        std::fs::write(&cmd, format!("{head}IF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n)\r\n\"%_prog%\"  \"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js\" %*\r\n")).unwrap();
+        assert_eq!(behind_script(cmd.text()), cmd.text());
+        assert_eq!(behind_script("/x/claude".into()), "/x/claude");
+        std::fs::remove_dir_all(&npm).unwrap();
     }
 
     #[cfg(windows)]
