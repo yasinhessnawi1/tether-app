@@ -68,14 +68,14 @@ export const setupTexts = (on: boolean): string[] => [
     (on ? "It is switched on, so it starts when you click into the field or send something." : "When you have saved, switch it on at the top. From then on it starts when you click into the field or send something.") +
     " Until then this tab only shows an overview that Tether makes without a model.",
   "Talking to it uses the accounts you tick, one at a time. Once in a longer talk it also uses it without a click: after 50 quiet minutes Tether asks it for a note for the next talk, and then it ends. " + USED_WHAT,
-  "What you say to it, and what it reads, stands as plain text in two places on this computer: in Tether's own folder, under persona, and in Claude's transcript, under projects in the folder of each account it has been on. Tether does not show that transcript among your sessions. Both stay when you switch it off.",
+  "What you say to it, and what it reads, stands as plain text in two places on this computer: in Tether's own folder, under persona, and in Claude's transcript, under projects in the folder of each account it has been on, or was only started on. Tether does not show that transcript among your sessions. Both stay when you switch it off.",
 ];
 
 /** Above the accounts: how it goes from one to the next, and what that means for them. */
 export const ACCOUNT_TEXTS = [
   "It stays on one account until 90% of its 5-hour or weekly limit is used, or the limit is met. Then it goes on by itself, in the same conversation, on the first one in this order that has room. When all are full it waits, and goes on when the first one is free.",
   "What you say, and what it reads of your projects, then also belongs to each account with a tick, and Anthropic's terms do not say whether changing accounts this way is allowed.",
-  "When you take a tick away, the talk ends at once and the next one is a new conversation. What was said until then stays in the folder of that account.",
+  "When you take away the tick of an account that has the talk in its folder, the talk ends at once and the next one is a new conversation. What was said until then stays in that folder. An account it was never started on has nothing of it, and the talk goes on.",
 ];
 
 /** About accounts with a tick that cannot be used as they are. */
@@ -138,7 +138,7 @@ export function accountLine(a: PersonaShown["overview"]["accounts"][number]): st
 /** What it does now, in words. `on`: the switch. */
 export function stateLine(s: PersonaState, name: string, on = true): string {
   if (!on && s.state === "asleep") return `${name} is off.`;
-  if (s.waits !== null && s.state === "asleep") return `${name} waits. ${s.waits} Then it goes on by itself, while Tether runs.`;
+  if (s.waits !== null && s.state === "asleep") return `${name} waits. ${s.waits} It goes on by itself when one has room, while Tether runs.`;
   const words: Record<PersonaState["state"], string> = {
     asleep: s.tab === null ? `${name} is asleep.` : `${name} has ended by itself. Its last words stand in the terminal.`,
     starts: `${name} starts.`,

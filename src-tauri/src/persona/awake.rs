@@ -17,7 +17,7 @@ use super::tab::{self, Account};
 use super::talk::Do;
 use super::talk::{self, By, End};
 use super::speak::Event;
-use super::which::{self, Free};
+use super::which;
 #[cfg(unix)]
 use super::which::{Pick, Room};
 use super::{lock, Id, Means, Personas, ProjectId};
@@ -169,17 +169,22 @@ impl Personas {
 
     /// The accounts of this computer as they are now.
     pub(super) fn know(&self, accounts: &[Account]) {
-        *lock(&self.0.known) = accounts.to_vec();
+        let had = std::mem::replace(&mut *lock(&self.0.known), accounts.to_vec());
+        let was_out = |a: &&Account| a.logged_in && had.iter().any(|h| h.config_dir == a.config_dir && !h.logged_in);
+        // Somebody has logged in to them again.
+        for a in accounts.iter().filter(was_out) {
+            lock(&self.0.marks).out.remove(&a.config_dir);
+        }
     }
 
-    /// The person wants something of it. They may have logged in again meanwhile.
-    pub(super) fn wanted(&self) {
-        lock(&self.0.marks).out.clear();
+    /// The person wants something of it.
+    pub(super) fn wanted(&self, awake: bool) {
+        lock(&self.0.marks).anew(awake, shelf::now());
     }
 
     /// Only at a click or a word of the person. When it is awake already this does nothing.
     pub fn start(&self, id: &Id, dir: &Path, accounts: &[Account], cols: u16, rows: u16) -> Result<(), String> {
-        self.wanted();
+        self.wanted(false);
         self.start_after(self.0.ends.load(Ordering::SeqCst), id, dir, accounts, cols, rows)
     }
 
@@ -249,7 +254,7 @@ impl Personas {
         } else {
             return;
         };
-        let _ = self.talk(id, dir, |t| t.moves(text));
+        let _ = self.talk(id, dir, |t| t.moves(&rooms[to].dir, text));
     }
 
     /// False: the person has chosen something else meanwhile. Under `starting`.
@@ -277,8 +282,11 @@ impl Personas {
         let there = wanted.and_then(|w| rooms.iter().position(|r| r.dir == w && r.takes()));
         let to = match there.map_or_else(|| which::pick(&rooms, was.as_deref()), Pick::On) {
             Pick::On(i) => i,
-            Pick::Until(i) => return self.wait(ends, id, dir, &rooms, i).map(|()| true),
-            Pick::Nobody => return Err(which::nobody(rooms.iter().map(|r| r.name.as_str()))),
+            Pick::Until(i) => {
+                self.talk(id, dir, |t| t.keeps(&with.accounts, &with.sum, &with.open, shelf::now()))?;
+                return self.wait(ends, id, dir, &rooms, i).map(|()| true);
+            }
+            Pick::Nobody => return Err(which::none(&rooms)),
         };
         let account = ticked[to];
         start::claude_is_new_enough(account.env.as_deref())?;
@@ -376,6 +384,8 @@ impl Personas {
     /// with the next message: else it would go on where they do not want it any more.
     #[cfg(unix)]
     pub(super) fn fits(&self, id: &Id, dir: &Path) {
+        let ticked = self.bounds(dir).map(|b| b.accounts).ok();
+        lock(&self.0.marks).chosen(ticked.as_deref());
         // Words that wait for an account may have one now.
         if let Some(w) = lock(&self.0.waiting).get_mut(id) {
             w.at = 0;
@@ -428,7 +438,7 @@ impl Personas {
         #[cfg(unix)]
         {
             self.know(accounts);
-            self.wanted();
+            self.wanted(false);
             let here: Vec<&Account> = accounts.iter().filter(|a| a.config_dir == account).collect();
             let room = self.rooms(&here);
             match room.first() {
@@ -543,9 +553,10 @@ impl Personas {
     /// `why`: the words are held, and say this. None: they stay as they are.
     fn waits_no_more(&self, id: &Id, why: Option<&str>) {
         let Some(w) = lock(&self.0.waiting).remove(id) else { return };
-        if let Some(why) = why {
-            let _ = self.talk(id, &w.dir, |t| t.hold_all(End::Failed { why: why.into() }));
-        }
+        let _ = self.talk(id, &w.dir, |t| match why {
+            Some(why) => t.hold_all(End::Failed { why: why.into() }),
+            None => t.lets_go(),
+        });
         self.tell(id, Event::State);
     }
 
@@ -630,6 +641,10 @@ impl Personas {
                 }
                 // When it does not work any more there is nothing to stop. Its end is heard, or the time runs out.
                 Do::Escape => drop(self.0.hidden.escape(tab)),
+                Do::Late => {
+                    self.gives_up(id, &dir, tab, Some(on.as_str()).filter(|_| asks));
+                    return false;
+                }
                 Do::End => {
                     self.end_and_go_on(id, tab, false);
                     return false;
@@ -638,6 +653,21 @@ impl Personas {
             }
         }
         true
+    }
+
+    /// Words wait, and it was not ready for long. `asks`: Claude asks something on this account, and nobody
+    /// has answered. Then they go on waiting for another one, without a process, and are held only when
+    /// there is none to wait for.
+    #[cfg(unix)]
+    fn gives_up(&self, id: &Id, dir: &Path, tab: &str, asks: Option<&str>) {
+        if let Some(on) = asks {
+            let mut marks = lock(&self.0.marks);
+            marks.asks.entry(on.into()).or_insert(false);
+            marks.alone.insert(on.into());
+        } else {
+            let _ = self.talk(id, dir, |t| t.hold_all(End::Failed { why: talk::NOT_READY.into() }));
+        }
+        self.end_and_go_on(id, tab, false);
     }
 
     /// Ends the process. When words wait, or `anyway`, the talk goes on in a new one.
@@ -653,6 +683,7 @@ impl Personas {
             (awake.remove(id), ends)
         };
         let Some(a) = ended else { return };
+        lock(&self.0.marks).ended(&a.on.config_dir, a.at_prompt.is_some());
         let (dir, session) = (a.dir.clone(), a.session.clone());
         let waits = self.talk(id, &dir, |t| {
             t.ended(&session, By::Tether, shelf::now());
@@ -685,14 +716,15 @@ impl Personas {
             }
             (ended, ends)
         };
-        lock(&self.0.marks).wanted = None;
         self.waits_no_more(id, Some("It was put to sleep before this was sent.").filter(|_| by == By::Person));
         self.has_ended(id, ended, by);
+        lock(&self.0.marks).wanted = None;
         ends
     }
 
     fn has_ended(&self, id: &Id, ended: Option<Awake>, by: By) {
         if let Some(a) = ended {
+            lock(&self.0.marks).ended(&a.on.config_dir, a.at_prompt.is_some());
             let _ = self.talk(id, &a.dir, |t| t.ended(&a.session, by, shelf::now()));
             // Its door and its lock too, before the page asks.
             drop(a);
@@ -846,7 +878,7 @@ impl Personas {
                         let until = if limit { self.met(id, &dir, &on, talk, now) } else { None };
                         let out = failed && signed_out(word("error"));
                         if out {
-                            lock(&self.0.marks).out.insert(on.config_dir.clone());
+                            lock(&self.0.marks).out.insert(on.config_dir.clone(), now);
                         }
                         let why = || talk::why_failed(word("error"), word("error_details"));
                         self.talk(id, &dir, |t| match event {
@@ -872,9 +904,9 @@ impl Personas {
     fn met(&self, id: &Id, dir: &Path, on: &Account, session: &str, now: u64) -> Option<u64> {
         let since = self.talk(id, dir, |t| t.answers()).ok().and_then(|(at, _)| at).unwrap_or(now);
         // An older one may be of the account before.
-        let said = transcript(&on.config_dir, session).and_then(|f| crate::sessions::stopped_until_at(&f)).filter(|(hit, ends)| hit + 1000 >= since && *ends > now);
-        let until = said.map(|(_, ends)| ends).or_else(|| which::until(&limits::known(&on.config_dir, on.env.is_none()), now));
-        lock(&self.0.marks).met.insert(on.config_dir.clone(), Free::met(until, now));
+        let said = transcript(&on.config_dir, session).and_then(|f| crate::sessions::stopped_until_at(&f)).filter(|(hit, ends, _)| hit + 1000 >= since && *ends > now);
+        let (until, free) = which::met(said.map(|(_, ends, whole)| (ends, whole)), &limits::known(&on.config_dir, on.env.is_none()), now);
+        lock(&self.0.marks).met.insert(on.config_dir.clone(), free);
         until
     }
 }
@@ -941,6 +973,110 @@ mod tests {
             let _ = self.talk(&Id::Varde, dir, |t| t.begin(talk, "/a", "sum", false, shelf::now()));
             lock(&self.0.awake).insert(Id::Varde, one);
             tab
+        }
+    }
+
+    /// A is full for an hour, and B asks something. Gives their folders too.
+    #[cfg(unix)]
+    fn full_and_asks(name: &str) -> (PathBuf, Personas, [String; 2]) {
+        let dir = crate::machines::tests::temp_dir(name);
+        let accounts = ["A", "B"].map(|n| {
+            let at = dir.join(n).to_string_lossy().into_owned();
+            std::fs::create_dir_all(&at).unwrap();
+            Account { name: n.into(), config_dir: at.clone(), logged_in: true, env: Some(at) }
+        });
+        let used = json!({ "rate_limits": { "five_hour": { "used_percentage": 100, "resets_at": shelf::now() / 1000 + 3600 } } });
+        std::fs::write(dir.join("A/.accountdeck-status.json"), used.to_string()).unwrap();
+        std::fs::write(dir.join("on"), "on").unwrap();
+        let all = Personas::new();
+        all.set_up("tether".into(), Sources::default);
+        let dirs = accounts.clone().map(|a| a.config_dir);
+        all.choose(&Id::Varde, &dir, &accounts, dirs.to_vec(), "Ada".into(), "opus".into(), "low".into()).unwrap();
+        all.change_bounds(&dir, |b| b.projects_open = vec![ProjectId::new()]).unwrap();
+        (dir, all, dirs)
+    }
+
+    /// The person is away. The words go out by themselves when A is free, in the same conversation.
+    #[cfg(unix)]
+    #[test]
+    fn a_question_that_nobody_answers_does_not_hold_the_words() {
+        const TALK: &str = "11111111-1111-4111-8111-111111111111";
+        let (dir, all, [a, b]) = full_and_asks("persona-late");
+        let id = Id::Varde;
+        let sum = all.with(&id, &dir, &all.bounds(&dir).unwrap()).unwrap().sum;
+        let say = |t: &str| all.talk(&id, &dir, |k| k.say(vec![talk::Part::Typed(t.into())], None, shelf::now())).unwrap().0.unwrap();
+        all.talk(&id, &dir, |t| {
+            t.begin(TALK, &a, &sum, false, shelf::now());
+            t.prompt("Hello", shelf::now());
+            t.stopped("Yes.", shelf::now());
+        })
+        .unwrap();
+        let at_question = || {
+            let tab = all.awake_for_test("exec sleep 1000", TALK, &dir);
+            lock(&all.0.awake).get_mut(&id).unwrap().on.config_dir.clone_from(&b);
+            lock(&all.0.marks).wanted = Some(b.clone());
+            tab
+        };
+        let tab = at_question();
+        let n = say("One");
+        all.gives_up(&id, &dir, &tab, Some(&b));
+        let s = all.state(&id);
+        let waits = s.waits.unwrap();
+        assert!(s.state == "asleep" && waits.starts_with("A is at a limit until ") && waits.ends_with(" On B Claude asks something first, which only you can answer."), "{waits}");
+        assert_eq!(s.asks, [Asking { name: "B".into(), config_dir: b.clone() }]);
+        assert_eq!(lock(&all.0.marks).wanted, None);
+        let state = |n: u64| all.talk(&id, &dir, |t| t.see(n).unwrap().state).unwrap().0;
+        assert_eq!(state(n), "waits");
+        let on = [a.clone(), b.clone()];
+        let goes_on = |all: &Personas| all.talk(&id, &dir, |t| t.goes_on(&on, &sum, &[], shelf::now() + 10 * 3_600_000).is_some()).unwrap().0;
+        assert!(goes_on(&all), "however long that takes");
+        // Its tick is taken away, and nobody is asked about it any more.
+        let known = lock(&all.0.known).clone();
+        all.choose(&id, &dir, &known, vec![a.clone()], "Ada".into(), "opus".into(), "low".into()).unwrap();
+        assert_eq!(all.state(&id).asks, []);
+        all.end(&id);
+        assert_eq!((all.state(&id).waits, state(n)), (None, "held"));
+
+        // Without another account there is nothing to wait for. Nor without a question.
+        all.choose(&id, &dir, &known, vec![b.clone()], "Ada".into(), "opus".into(), "low".into()).unwrap();
+        for (asks, why) in [(Some(b.as_str()), "On B Claude asks something first, which only you can answer."), (None, talk::NOT_READY)] {
+            let tab = at_question();
+            let n = say("Two");
+            all.gives_up(&id, &dir, &tab, asks);
+            assert_eq!((all.state(&id).waits, state(n)), (None, "held"));
+            assert_eq!(all.talk(&id, &dir, |t| t.see(n).unwrap().end).unwrap().0, Some(End::Failed { why: why.into() }));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The person wanted to answer there, and did not. The next words go where there is room.
+    #[cfg(unix)]
+    #[test]
+    fn to_want_an_account_ends_with_its_process() {
+        let dir = crate::machines::tests::temp_dir("persona-wanted");
+        type Ends = fn(&Personas, &str);
+        let quiet: Ends = |all, tab| all.end_and_go_on(&Id::Varde, tab, false);
+        let slept: Ends = |all, _| all.end(&Id::Varde);
+        for end in [quiet, slept] {
+            let all = Personas::new();
+            let tab = all.awake_for_test("exec sleep 1000", "one", &dir);
+            lock(&all.0.marks).wanted = Some("/a".into());
+            end(&all, &tab);
+            let marks = lock(&all.0.marks);
+            assert_eq!((marks.wanted.as_deref(), marks.asks.get("/a")), (None, Some(&true)));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_account_that_somebody_logged_in_to_is_not_out() {
+        let all = Personas::new();
+        let is = |logged_in| all.know(&[Account { name: "B".into(), config_dir: "/b".into(), logged_in, env: None }]);
+        is(true);
+        lock(&all.0.marks).out.insert("/b".into(), shelf::now());
+        for (logged_in, out) in [(true, true), (false, true), (true, false)] {
+            is(logged_in);
+            assert_eq!(lock(&all.0.marks).out.contains_key("/b"), out);
         }
     }
 

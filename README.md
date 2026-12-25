@@ -40,15 +40,17 @@ that is signed in and has room, in the same conversation, and a line in the talk
 old, and an account without numbers counts as one with room. When it meets a limit in the middle of an
 answer, your message goes out again on the next account, but not when an answer or a change to your list had
 begun: then you decide. When all are full it waits, says until when, and goes on by itself while Tether runs.
-When Claude asks something first on an account, such as whether it may trust the folder, only you answer that,
-and the talk stays on the old account while that has room. What you say, and what it reads of your projects,
+A model can have a limit of its own; when you save the settings, with another model or the same, it tries
+all accounts again. When Claude asks something first on an account, such as whether it may trust the folder,
+only you answer that, and the talk stays on the old account while that has room. What you say, and what it reads of your projects,
 then also belongs to each ticked account, and Anthropic's terms do not say whether changing accounts this way
-is allowed; the choice is yours. An account whose tick you take away is left at once, and the next talk is a
-new conversation.
+is allowed; the choice is yours. When you take away the tick of an account that has the talk in its folder,
+the talk ends at once and the next one is a new conversation.
 
 What you say to it stands as plain text in two kinds of places, readable by every program that runs as you: in
 Tether's own folder, under `persona`, and in Claude's transcript, under `projects` in the folder of each
-account it has been on. Tether does not list that transcript among your sessions, and to delete `persona` does
+account it has been on, or was only started on: Claude needs the transcript there before it starts, also when
+you then say nothing there. Tether does not list that transcript among your sessions, and to delete `persona` does
 not delete it. When a program changes the settings, the projects, the list or the talk in `persona`, that
 counts only after you have seen it and clicked. A program that also forges what Tether keeps there to notice
 this (`accepted.json`, `key`) is not stopped.

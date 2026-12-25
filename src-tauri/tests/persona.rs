@@ -526,8 +526,12 @@ impl One {
 
     /// The person ticks these, in this order.
     fn tick(&self, who: &[&str]) {
+        self.saves(who, "opus");
+    }
+
+    fn saves(&self, who: &[&str], model: &str) {
         let dirs = who.iter().map(|w| self.on(w).config_dir.clone()).collect();
-        self.all.choose(&Id::Varde, &self.dir, &self.accounts, dirs, "Ada".into(), "opus".into(), "low".into()).unwrap();
+        self.all.choose(&Id::Varde, &self.dir, &self.accounts, dirs, "Ada".into(), model.into(), "low".into()).unwrap();
     }
 
     fn behaves(&self, who: &str, mode: &str) {
@@ -687,6 +691,80 @@ fn when_all_are_full_it_waits_and_goes_on_by_itself() {
     one.all.switch(&one.dir, false).unwrap();
     assert_eq!((&one.turn(off)["state"], one.all.state(&Id::Varde).waits), (&json!("held"), None));
     assert_eq!(one.went().len(), 2);
+}
+
+/// The accounts have room, only the model has none.
+#[test]
+fn another_model_goes_on_at_once() {
+    let one = several("model", &[("A", "limit-model"), ("B", "limit-model")]);
+    let n = one.say(&typed("One"));
+    let waits = one.until("the wait", 20, || one.all.state(&Id::Varde).waits);
+    assert!(waits.starts_with("All its accounts are at a limit. ") && waits.contains("limit of the model alone"), "{waits}");
+    assert_eq!(one.went(), ["A", "B"]);
+    one.saves(&["A", "B"], "sonnet");
+    one.turned(n, "over");
+    let starts = one.starts();
+    assert!(starts.len() == 3 && starts.iter().all(|(_, talk, _)| *talk == starts[0].1), "{starts:?}");
+    assert_eq!(one.all.state(&Id::Varde).waits, None);
+    one.all.end_all();
+}
+
+/// Nothing was said on B, so nothing is said about it.
+#[test]
+fn a_start_without_a_word_leaves_no_line() {
+    let one = several("no word", &[("A", "plain"), ("B", "plain")]);
+    one.answered("One");
+    one.is("ready");
+    one.all.end(&Id::Varde);
+    one.used("A", 92, 900);
+    one.start().unwrap();
+    one.is("ready");
+    one.all.end(&Id::Varde);
+    one.used("A", 3, 9000);
+    assert_eq!(one.answered("Two"), Vec::<String>::new());
+    assert_eq!(one.went(), ["A", "B", "A"]);
+    one.all.end_all();
+}
+
+/// The person says no there. The talk is as it was, on the account that still has room.
+#[test]
+fn a_no_on_the_next_account_loses_nothing() {
+    let one = several("says no", &[("A", "plain"), ("B", "trust")]);
+    one.answered("One");
+    one.is("ready");
+    one.used("A", 92, 900);
+    one.all.answer(&Id::Varde, &one.dir, &one.accounts, &one.on("B").config_dir, 100, 30).unwrap();
+    one.is("asks");
+    one.all.type_in(&Id::Varde, b"no\r").unwrap();
+    one.is("asleep");
+    assert_eq!(one.all.state(&Id::Varde).asks.len(), 1, "it can still be answered");
+    assert_eq!(one.answered("Two"), Vec::<String>::new());
+    let starts = one.starts();
+    assert_eq!(one.went(), ["A", "B", "A"]);
+    assert!(starts[2].1 == starts[0].1 && starts[2].2, "the same conversation: {starts:?}");
+    // Without its tick nobody is asked about it. It got the transcript when it was tried, so the talk ends.
+    one.is("ready");
+    one.tick(&["A"]);
+    assert_eq!((one.all.state(&Id::Varde).asks.len(), one.state()), (0, "asleep"));
+    one.all.end_all();
+}
+
+#[test]
+fn an_account_is_used_again_after_a_log_in() {
+    let one = several("logs in", &[("A", "limit"), ("B", "signed-out"), ("C", "plain")]);
+    one.answered("One");
+    assert_eq!(one.went(), ["A", "B", "C"]);
+    let look = |logged_in: bool| {
+        let mut seen = one.accounts.clone();
+        seen[1].logged_in = logged_in;
+        one.all.shown(&Id::Varde, &one.dir, look(), seen, "/", shelf::now());
+    };
+    look(false);
+    one.behaves("B", "plain");
+    look(true);
+    one.used("C", 95, 900);
+    assert_eq!(one.answered("Two"), ["Went on with B, because C has used 95% of its 5-hour limit."]);
+    one.all.end_all();
 }
 
 /// Claude asks there whether it may trust the folder. Only the person answers that.

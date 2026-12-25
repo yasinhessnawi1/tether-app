@@ -28,6 +28,9 @@ const UNUSED: u64 = 5 * MINUTE;
 /// hour; after that every word of it would be paid for again.
 const NOTE_AFTER: u64 = 50 * MINUTE;
 const SLEEPS_AFTER: u64 = 55 * MINUTE;
+/// One that has run for so long without a prompt stands at a question, or somewhere else where only the
+/// person helps. One that cannot take up a talk ends sooner.
+const STANDS: u64 = 30 * SECOND;
 /// Fewer turns are not worth a note.
 const NOTE_TURNS: usize = 4;
 /// A talk goes on after a pause when it is not older and not larger than this.
@@ -45,6 +48,8 @@ const NO_ANSWER: &str = "Tether ended before it was answered.";
 const BROKE: &str = "Its Claude ended in the middle of the answer.";
 const CHANGED: &str = "Its settings were changed before this was answered.";
 const CHANGED_BEFORE: &str = "Its settings were changed before this was sent.";
+pub const NOT_READY: &str = "Its Claude was not ready for a long time.";
+const LOST: &str = "Claude could not take up the last conversation, so this is a new one with what Tether kept of it.";
 
 /// A message is made of these. Only what was typed is the word of the person.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -182,6 +187,8 @@ pub enum Do {
     Answered,
     Hand { n: u64, text: String },
     Escape,
+    /// Words have waited here for long, and it was never ready for them.
+    Late,
     /// The process ends. The talk goes on in a new one when somebody wants something of it.
     End,
 }
@@ -219,6 +226,8 @@ struct Run {
     instructions: String,
     open: Vec<ProjectId>,
     resumed: bool,
+    /// It came as far as its prompt or a question.
+    up: bool,
     turns: usize,
     /// Its cost has changed since it was written down.
     fresh: bool,
@@ -295,8 +304,8 @@ pub struct Talk {
     ending: Option<u64>,
     /// It was cut off in the middle, so it goes on however long or old it is.
     carry: bool,
-    /// To be said before the next turn.
-    moved: Option<String>,
+    /// To be said before the next turn, when that is on this account. None: on any.
+    moved: Option<(Option<String>, String)>,
     /// The short names as they are now, for the next answer that is written down.
     names: BTreeMap<String, String>,
     todo: Vec<Do>,
@@ -571,9 +580,19 @@ impl Talk {
         self.carry = true;
     }
 
-    /// Said before the next turn. Only the last of these is.
-    pub fn moves(&mut self, text: String) {
-        self.moved = Some(text);
+    /// What waits belongs to the conversation as it is now, however long it waits.
+    pub fn keeps(&mut self, accounts: &[String], instructions: &str, open: &[ProjectId], now: u64) {
+        self.carry |= self.waits() && self.goes_on(accounts, instructions, open, now).is_some();
+    }
+
+    /// Nothing waits any more, so its age and its length count again.
+    pub fn lets_go(&mut self) {
+        self.carry = false;
+    }
+
+    /// Said before the next turn, when that is on this account. Only the last of these is.
+    pub fn moves(&mut self, account: &str, text: String) {
+        self.moved = Some((Some(account.into()), text));
     }
 
     /// When the turn under way reached Claude. None: there is none.
@@ -593,7 +612,7 @@ impl Talk {
         if let Some(old) = self.run.as_ref().map(|r| r.session.clone()) {
             self.ended(&old, By::Tether, now);
         }
-        self.run = Some(Run { session: session.into(), account: account.into(), instructions: instructions.into(), open: Vec::new(), resumed, turns: 0, fresh: false });
+        self.run = Some(Run { session: session.into(), account: account.into(), instructions: instructions.into(), open: Vec::new(), resumed, up: false, turns: 0, fresh: false });
         (self.now, self.ending, self.quiet, self.noted) = (None, None, now, false);
     }
 
@@ -652,9 +671,10 @@ impl Talk {
             By::Itself => self.hold_all(failed("Its Claude ended before this was sent.")),
         }
         let run = self.run.take();
-        // One that cannot be gone on with is not tried again and again.
-        if by == By::Itself && run.is_some_and(|r| r.resumed && r.turns == 0) {
-            self.last = None;
+        // One that cannot be gone on with is not tried again and again. One that ended at a question, such
+        // as when the person said no, is not that.
+        if by == By::Itself && run.is_some_and(|r| r.resumed && !r.up) && self.last.take().is_some() {
+            self.moved = Some((None, LOST.into()));
         }
     }
 
@@ -680,6 +700,9 @@ impl Talk {
     pub fn tick(&mut self, session: &str, now: u64, doing: Option<Doing>, tools: bool) {
         if self.run.as_ref().is_none_or(|r| r.session != session) {
             return;
+        }
+        if let Some(run) = &mut self.run {
+            run.up |= run.turns > 0 || matches!(doing, Some(Doing::Rests | Doing::Asks)) || now >= self.quiet + STANDS;
         }
         if self.ending.is_some_and(|t| now >= t) {
             self.ending = None;
@@ -731,8 +754,7 @@ impl Talk {
             return self.todo.push(Do::Hand { n, text });
         }
         if quiet >= SLEEPS_AFTER || (self.unused() && next.is_none() && quiet >= UNUSED) {
-            self.hold_all(failed("Its Claude was not ready for a long time."));
-            return self.todo.push(Do::End);
+            return self.todo.push(if next.is_some() { Do::Late } else { Do::End });
         }
         if quiet >= NOTE_AFTER && free && !self.noted && self.since_note() >= NOTE_TURNS {
             self.noted = true;
@@ -751,7 +773,9 @@ impl Talk {
     pub fn handed(&mut self, n: u64, went: Result<bool, String>, now: u64) {
         // Its hook may have come already.
         if let (Ok(true), Some(e)) = (&went, self.turns.get_mut(&n)) {
-            if let Some(text) = self.moved.take() {
+            let here = self.run.as_ref().map(|r| r.account.as_str());
+            // It may have come back before anything was said on the other account.
+            if let Some((_, text)) = self.moved.take().filter(|(on, _)| on.is_none() || on.as_deref() == here) {
                 e.moved.push(text.clone());
                 self.save(Line::Moved { n, at: now, text });
                 self.todo.push(Do::Tell(n));
@@ -1063,7 +1087,7 @@ mod tests {
         fn todo(&mut self) -> Vec<Do> {
             let all = self.t.todo();
             self.lines.extend(all.iter().filter_map(|d| if let Do::Save(l) = d { Some(l.clone()) } else { None }));
-            all.into_iter().filter(|d| matches!(d, Do::Hand { .. } | Do::Escape | Do::End)).collect()
+            all.into_iter().filter(|d| matches!(d, Do::Hand { .. } | Do::Escape | Do::Late | Do::End)).collect()
         }
 
         fn tick(&mut self, after: u64, doing: Doing) -> Vec<Do> {
@@ -1326,8 +1350,8 @@ mod tests {
         assert!(matches!(back.get(b).unwrap().state, TurnState::Held(_)) && !back.waits());
 
         // On the next account: the same conversation, the message once, and a line that says so.
-        w.t.moves("Not said.".into());
-        w.t.moves("Went on with B.".into());
+        w.t.moves("/b", "Not said.".into());
+        w.t.moves("/b", "Went on with B.".into());
         w.t.begin(ONE, "/b", "sum", true, w.now);
         assert_eq!(w.hand(), "[turn 1]\nOne");
         assert_eq!(w.t.prompt("[turn 1]\nOne", w.now).speaker, Speaker::Owner);
@@ -1479,11 +1503,65 @@ mod tests {
         t.begin(ONE, "/a", "sum", true, w.now);
         t.used(None, Some(40_000));
         assert!(t.goes_on(&a, "sum", &open, w.now).is_none());
-        // One that Claude does not take up again is left alone.
+        // One that Claude does not take up again is left alone, and the talk says so.
         let mut t = w.again();
         t.begin(ONE, "/a", "sum", true, w.now);
+        t.tick(ONE, w.now + 5000, None, false);
         t.ended(ONE, By::Itself, w.now);
         assert!(t.goes_on(&a, "sum", &open, w.now).is_none());
+        let n = t.say(typed("Three"), None, w.now).unwrap();
+        t.begin("another", "/a", "sum", false, w.now);
+        t.tick("another", w.now, Some(Rests), true);
+        t.handed(n, Ok(true), w.now);
+        assert_eq!(t.see(n).unwrap().moved, [LOST]);
+        // One that ended at a question, or after its prompt, can still be taken up.
+        for (after, doing) in [(1, Some(Doing::Asks)), (1, Some(Rests)), (STANDS, None)] {
+            let mut t = w.again();
+            t.begin(ONE, "/b", "sum", true, w.now);
+            t.tick(ONE, w.now + after, doing, false);
+            t.ended(ONE, By::Itself, w.now + after);
+            assert_eq!(t.goes_on(&a, "sum", &open, w.now).unwrap().account, "/a", "{doing:?}");
+        }
+    }
+
+    #[test]
+    fn words_that_wait_long_for_a_question_are_not_held_here() {
+        let mut w = World::new();
+        let a = w.say("One");
+        assert_eq!(w.tick(54 * MINUTE, Doing::Asks), []);
+        assert_eq!(w.tick(MINUTE, Doing::Asks), [Do::Late], "whoever drives it knows the other accounts");
+        assert_eq!(w.state(a), TurnState::Waits);
+    }
+
+    #[test]
+    fn a_line_about_an_account_is_only_said_there() {
+        let mut w = World::new();
+        w.whole("One");
+        w.t.moves("/b", "Went on with B.".into());
+        w.t.ended(ONE, By::Tether, w.now);
+        // Nothing was said on B. It is back on A.
+        for _ in 0..2 {
+            w.t.begin(ONE, "/a", "sum", true, w.now);
+            let n = w.whole("Two");
+            assert_eq!(w.t.see(n).unwrap().moved, Vec::<String>::new());
+        }
+    }
+
+    #[test]
+    fn to_wait_for_an_account_does_not_make_a_talk_too_old() {
+        let on = ["/a".to_string()];
+        let mut w = World::new();
+        w.whole("One");
+        let (soon, late) = (w.now + GOES_ON_WITHIN - 1, w.now + 2 * GOES_ON_WITHIN);
+        w.t.keeps(&on, "sum", &[], soon);
+        assert!(w.t.goes_on(&on, "sum", &[], late).is_none(), "nothing waits");
+        w.say("Two");
+        w.t.keeps(&on, "sum", &[], late);
+        assert!(w.t.goes_on(&on, "sum", &[], late).is_none(), "it was too old when that was said");
+        w.t.keeps(&on, "sum", &[], soon);
+        assert!(w.t.goes_on(&on, "sum", &[], late).is_some());
+        w.t.lets_go();
+        assert!(w.t.goes_on(&on, "sum", &[], late).is_none());
     }
 
     #[test]

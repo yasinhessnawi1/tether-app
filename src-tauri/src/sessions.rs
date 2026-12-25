@@ -487,11 +487,11 @@ pub(crate) fn stopped_until(session_id: &str) -> Option<(u64, u64)> {
     Some((hit.hit_at_ms, hit.resets_at_ms?))
 }
 
-/// The same from one transcript.
+/// The same from one transcript, and whether it is the limit of the whole account, and not of a model.
 #[cfg_attr(windows, allow(dead_code))]
-pub(crate) fn stopped_until_at(transcript: &Path) -> Option<(u64, u64)> {
+pub(crate) fn stopped_until_at(transcript: &Path) -> Option<(u64, u64, bool)> {
     let hit = limit_of(&tail_at(transcript).ok()?)?;
-    Some((hit.hit_at_ms, hit.resets_at_ms?))
+    Some((hit.hit_at_ms, hit.resets_at_ms?, hit.account_wide))
 }
 
 /// The same for a transcript that the list named.

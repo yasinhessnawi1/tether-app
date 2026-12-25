@@ -46,7 +46,7 @@ describe("setting up", () => {
 
   it("says what a tick means for an account", () => {
     const all = ACCOUNT_TEXTS.join(" ");
-    for (const t of [/also belongs to each account with a tick/, /terms do not say whether changing accounts this way is allowed/, /90%/, /stays in the folder of that account/]) expect(all).toMatch(t);
+    for (const t of [/also belongs to each account with a tick/, /terms do not say whether changing accounts this way is allowed/, /90%/, /stays in that folder/, /an account that has the talk in its folder, the talk ends at once/]) expect(all).toMatch(t);
   });
 
   it("can be saved once an account, a name and a project are there", () => {
@@ -75,7 +75,7 @@ describe("setting up", () => {
     expect(setupTexts(true)[0]).toContain("It is switched on");
     for (const on of [true, false]) {
       expect(setupTexts(on).join(" ")).toMatch(/not a bill/);
-      expect(setupTexts(on).join(" ")).toMatch(/under persona, and in Claude's transcript, under projects in the folder of each account/);
+      expect(setupTexts(on).join(" ")).toMatch(/under persona, and in Claude's transcript, under projects in the folder of each account it has been on, or was only started on/);
     }
     expect([emptyLine("Ada", false), hintLine(false)].map((t) => /\boff\b/.test(t))).toEqual([true, true]);
     expect(emptyLine("Ada", true)).toMatch(/starts when you click into the field/);
@@ -123,7 +123,7 @@ describe("the one that is awake", () => {
     expect(stateLine(at("noTools"), "Ada")).toContain("did not start");
     expect([stateLine(at("ready"), "Ada"), stateLine(at("works"), "Ada")]).toEqual(["Ada listens.", "Ada thinks."]);
     expect(stateLine(at("asleep"), "Ada", false)).toBe("Ada is off.");
-    expect(stateLine(at("asleep", { waits: "Main is at a limit until 21:40." }), "Ada")).toBe("Ada waits. Main is at a limit until 21:40. Then it goes on by itself, while Tether runs.");
+    expect(stateLine(at("asleep", { waits: "Main is at a limit until 21:40." }), "Ada")).toBe("Ada waits. Main is at a limit until 21:40. It goes on by itself when one has room, while Tether runs.");
     expect([usedLine({ usd: 0.418, turns: 9 }, "Main"), usedLine({ usd: 0, turns: 0 }, "Main")]).toEqual(["on Main, about $0.42 today, list price", "on Main"]);
     expect([usedLine({ usd: 0, turns: 0 }), usedLine({ usd: 0.418, turns: 9 })]).toEqual(["", "about $0.42 today, list price"]);
   });

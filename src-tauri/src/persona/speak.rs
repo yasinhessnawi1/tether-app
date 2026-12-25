@@ -371,10 +371,11 @@ impl Personas {
 
     /// Starts it for words that wait, in the background. When it does not start, they are held and say why.
     fn wake(&self, id: &Id, dir: &Path, accounts: impl FnOnce() -> Result<Vec<Account>, String> + Send + 'static) {
-        if lock(&self.0.awake).contains_key(id) {
+        let awake = lock(&self.0.awake).contains_key(id);
+        self.wanted(awake);
+        if awake {
             return;
         }
-        self.wanted();
         let (all, who, at) = (self.clone(), id.clone(), dir.to_path_buf());
         let ends = self.0.ends.load(Ordering::SeqCst);
         let started = std::thread::Builder::new().name("persona-start".into()).spawn(move || {

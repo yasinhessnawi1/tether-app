@@ -18,19 +18,34 @@ const LEAVE: f64 = NEAR;
 const AFTER: u64 = 10_000;
 /// A limit that does not say when it ends is tried again after this.
 const UNKNOWN: u64 = 60 * 60_000;
+/// When a limit was met and no number says 100%, it can only be one of the windows from here on.
+const CLOSE: f64 = 95.0;
+/// Claude has said that an account is signed out: while the persona is awake, words of the person try it
+/// again after this. Sooner, and each of them would go there first.
+const TRY_AGAIN: u64 = 10 * 60_000;
 
 /// When an account that is full has room again, in milliseconds. `known`: Claude has said so.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Free {
     pub at: u64,
     pub known: bool,
+    /// It may be the limit of the model alone.
+    pub model: bool,
 }
 
-impl Free {
-    /// For a limit that was just met.
-    pub fn met(until: Option<u64>, now: u64) -> Free {
-        until.map_or(Free { at: now + UNKNOWN, known: false }, |t| Free { at: t.max(now) + AFTER, known: true })
-    }
+/// A limit was met just now. `said`: when it ends as Claude wrote it down, and whether it is that of the
+/// whole account. Gives when it is over, if anybody says so.
+pub fn met(said: Option<(u64, bool)>, windows: &[Window], now: u64) -> (Option<u64>, Free) {
+    let until = said.map(|(ends, _)| ends).or_else(|| until(windows, now));
+    let free = match until {
+        Some(t) => Free { at: t.max(now) + AFTER, known: true, model: said.is_some_and(|(_, whole)| !whole) },
+        // Nobody knows which one it was. The first that ends is tried: too early costs nothing.
+        None => {
+            let first = windows.iter().filter(|w| w.percent >= CLOSE).filter_map(|w| w.resets_at).map(|s| s * 1000 + AFTER).filter(|t| *t > now).min();
+            Free { at: first.unwrap_or(u64::MAX).min(now + UNKNOWN), ..Free::default() }
+        }
+    };
+    (until, free)
 }
 
 /// An account with a tick, as far as anybody knows.
@@ -45,11 +60,13 @@ pub struct Room {
     pub full: Option<Free>,
     /// Claude asks something there first, such as whether it may trust the folder.
     pub asks: bool,
+    /// Nobody has answered that for long, so it is left alone until the person wants something.
+    pub alone: bool,
 }
 
 impl Room {
     pub fn takes(&self) -> bool {
-        !self.signed_out && self.full.is_none()
+        !self.signed_out && self.full.is_none() && !self.alone
     }
 }
 
@@ -58,26 +75,55 @@ impl Room {
 pub struct Marks {
     /// Accounts that met a limit.
     pub met: HashMap<String, Free>,
-    /// Claude has said that they are signed out.
-    pub out: HashSet<String>,
+    /// Claude has said that they are signed out, and when.
+    pub out: HashMap<String, u64>,
     /// Claude asks something there first, and whether that was said in the talk.
     pub asks: HashMap<String, bool>,
+    /// Nobody has answered it there for long.
+    pub alone: HashSet<String>,
     /// The person wants it there, to answer such a question.
     pub wanted: Option<String>,
 }
 
 impl Marks {
+    /// The person wants something of it. They may have logged in again meanwhile, and they are here to
+    /// answer. `awake`: it runs, and goes nowhere just for this.
+    pub fn anew(&mut self, awake: bool, now: u64) {
+        self.out.retain(|_, at| awake && *at + TRY_AGAIN > now);
+        self.alone.clear();
+    }
+
+    /// Its process on this account ended. `ready`: it stood at its prompt there. Else what the person
+    /// wanted to answer still stands there, and it goes there again only when they want that anew.
+    pub fn ended(&mut self, on: &str, ready: bool) {
+        if !ready && self.wanted.take_if(|w| w == on).is_some() {
+            self.asks.entry(on.into()).or_insert(true);
+        }
+    }
+
+    /// The person has chosen something, perhaps another model, which has limits of its own. `ticked`: the
+    /// accounts, when that can be read.
+    pub fn chosen(&mut self, ticked: Option<&[String]>) {
+        self.met.clear();
+        self.out.clear();
+        if let Some(on) = ticked {
+            self.asks.retain(|a, _| on.contains(a));
+            self.wanted.take_if(|a| !on.contains(a));
+        }
+    }
+
     pub fn room(&self, a: &Account, windows: &[Window], now: u64) -> Room {
         let fullest = windows.iter().max_by(|a, b| a.percent.total_cmp(&b.percent));
-        let used_up = windows.iter().filter(|w| w.percent >= 100.0).map(|w| w.resets_at.map_or(Free { at: now + UNKNOWN, known: false }, |s| Free { at: s * 1000, known: true }));
+        let used_up = windows.iter().filter(|w| w.percent >= 100.0).map(|w| w.resets_at.map_or(Free { at: now + UNKNOWN, ..Free::default() }, |s| Free { at: s * 1000, known: true, model: false }));
         let full = used_up.chain(self.met.get(&a.config_dir).copied()).filter(|f| f.at > now).max_by_key(|f| (f.known, f.at));
         Room {
             dir: a.config_dir.clone(),
             name: a.name.clone(),
-            signed_out: !a.logged_in || self.out.contains(&a.config_dir),
+            signed_out: !a.logged_in || self.out.contains_key(&a.config_dir),
             used: fullest.map(|w| (w.percent, w.name)),
             full,
             asks: self.asks.contains_key(&a.config_dir),
+            alone: self.alone.contains(&a.config_dir),
         }
     }
 }
@@ -87,7 +133,7 @@ pub enum Pick {
     On(usize),
     /// All are full. This one has room again first.
     Until(usize),
-    /// All are signed out.
+    /// All are signed out, or wait for an answer of the person.
     Nobody,
 }
 
@@ -109,13 +155,14 @@ pub fn pick(all: &[Room], here: Option<&str>) -> Pick {
     if let Some(i) = next.or(here).or_else(least).or_else(asks) {
         return Pick::On(i);
     }
-    let first = all.iter().enumerate().filter(|(_, r)| !r.signed_out).filter_map(|(i, r)| Some((r.full?.at, i))).min();
+    let first = all.iter().enumerate().filter(|(_, r)| !r.signed_out && !r.alone).filter_map(|(i, r)| Some((r.full?.at, i))).min();
     first.map_or(Pick::Nobody, |(_, i)| Pick::Until(i))
 }
 
-/// When the limit is over that an account has reached, in milliseconds: the last of its full windows.
-pub fn until(windows: &[Window], now: u64) -> Option<u64> {
-    windows.iter().filter(|w| w.percent >= 95.0).filter_map(|w| w.resets_at).map(|s| s * 1000).filter(|t| *t > now).max()
+/// When the limit is over that an account has reached, in milliseconds: the last of its full windows. One
+/// that is nearly full is no limit yet.
+fn until(windows: &[Window], now: u64) -> Option<u64> {
+    windows.iter().filter(|w| w.percent >= 100.0).filter_map(|w| w.resets_at).map(|s| s * 1000).filter(|t| *t > now).max()
 }
 
 // ---------------------------------------------------------------- in words
@@ -135,7 +182,7 @@ fn why_left(name: &str, was: Option<&Room>) -> Option<String> {
         return Some(format!("{name} is signed out"));
     }
     match (r.full, r.used) {
-        (Some(Free { at, known: true }), _) => Some(format!("{name} is at its limit until {}", said::clock(at))),
+        (Some(Free { at, known: true, .. }), _) => Some(format!("{name} is at its limit until {}", said::clock(at))),
         (Some(_), _) => Some(format!("{name} is at a usage limit")),
         (None, Some((p, window))) if p >= LEAVE => Some(format!("{name} has used {p:.0}% of its {} limit", if window == "week" { "weekly" } else { "5-hour" })),
         _ => None,
@@ -172,17 +219,40 @@ pub fn stays(on: &str, asks: &[&str]) -> String {
 /// Why nothing goes out now. `first`: the one that has room again first.
 pub fn full(all: &[Room], first: usize) -> String {
     let r = &all[first];
-    let whose = if all.len() == 1 { format!("{} is at a limit", r.name) } else { "All its accounts are at a limit".into() };
+    let of = |f: fn(&Room) -> bool| all.iter().filter(|r| f(r)).map(|r| r.name.as_str()).collect::<Vec<_>>();
+    let (at_limit, alone) = (of(|r| !r.signed_out && !r.alone && r.full.is_some()), of(|r| !r.signed_out && r.alone));
+    let whose = match at_limit[..] {
+        [one] => format!("{one} is at a limit"),
+        _ if alone.is_empty() => "All its accounts are at a limit".into(),
+        _ => format!("{} are at a limit", list(&at_limit)),
+    };
     let mut out = match r.full {
-        Some(Free { at, known: true }) if all.len() == 1 => format!("{whose} until {}.", said::clock(at)),
-        Some(Free { at, known: true }) => format!("{whose}. {} has room again first, on {}.", r.name, said::clock(at)),
+        Some(Free { at, known: true, .. }) if at_limit.len() == 1 => format!("{whose} until {}.", said::clock(at)),
+        Some(Free { at, known: true, .. }) => format!("{whose}. {} has room again first, on {}.", r.name, said::clock(at)),
         f => format!("{whose}, and Claude does not say until when. It is tried again on {}.", said::clock(f.map_or(0, |f| f.at))),
     };
-    let gone: Vec<&str> = all.iter().filter(|r| r.signed_out).map(|r| r.name.as_str()).collect();
+    if all.iter().any(|r| !r.signed_out && r.full.is_some_and(|f| f.model)) {
+        out += " It may be the limit of the model alone. Then another one, in the settings, has room.";
+    }
+    out + &left_out(&alone, &of(|r| r.signed_out))
+}
+
+fn left_out(alone: &[&str], gone: &[&str]) -> String {
+    let mut out = String::new();
+    if !alone.is_empty() {
+        out += &format!(" On {} {ONLY_YOU}.", list(alone));
+    }
     if !gone.is_empty() {
-        out += &format!(" Signed out: {}.", list(&gone));
+        out += &format!(" Signed out: {}.", list(gone));
     }
     out
+}
+
+/// Why it can go to none of them.
+pub fn none(all: &[Room]) -> String {
+    let names = |out: bool| all.iter().filter(|r| r.signed_out == out).map(|r| r.name.as_str()).collect::<Vec<_>>();
+    let (gone, asks) = (names(true), names(false));
+    if asks.is_empty() { nobody(gone.into_iter()) } else { left_out(&asks, &gone).trim_start().into() }
 }
 
 /// None of them can be used before the person logs in.
@@ -200,8 +270,8 @@ mod tests {
 
     const NOW: u64 = 1_798_231_200_000;
 
-    /// "a 92": used so much of it. "a -": nothing is known. "out", "asks" and "full 5": free in so many
-    /// minutes.
+    /// "a 92": used so much of it. "a -": nothing is known. "out", "asks", "alone" and "full 5": free in so
+    /// many minutes, "model": as far as Claude says for the model.
     fn rooms(text: &str) -> Vec<Room> {
         let one = |t: &str| {
             let w: Vec<&str> = t.split_whitespace().collect();
@@ -211,8 +281,9 @@ mod tests {
                 name: w[0].to_uppercase(),
                 signed_out: w.contains(&"out"),
                 used: w[1].parse().ok().map(|p| (p, "5 hours")),
-                full: after("full").map(|m| Free { at: NOW + m * 60_000, known: true }),
+                full: after("full").map(|m| Free { at: NOW + m * 60_000, known: true, model: w.contains(&"model") }),
                 asks: w.contains(&"asks"),
+                alone: w.contains(&"alone"),
             }
         };
         text.split(',').map(one).collect()
@@ -245,6 +316,10 @@ mod tests {
             ("a - full 9, b - full 5 out", "a", Until(0), "one that is signed out will not be"),
             ("a - full 9, b - full 5 asks", "a", Until(1), "its question can wait until then"),
             ("a - out, b - out", "a", Nobody, "nobody is signed in"),
+            ("a - full 9, b - asks alone", "a", Until(0), "nobody answers its question, so it waits for the other one"),
+            ("a - full 9, b - full 5 asks alone", "a", Until(0), "also when that one is free sooner"),
+            ("a 95, b - asks alone", "", On(0), "with room it goes on"),
+            ("a - out, b - asks alone", "a", Nobody, "there is nothing to wait for"),
         ] {
             assert_eq!(pick(&rooms(all), Some(here).filter(|h| !h.is_empty())), is, "{all} at {here:?}: {why}");
         }
@@ -279,16 +354,67 @@ mod tests {
         let s = NOW / 1000;
         let both = [w("5 hours", 100.0, Some(s + 60)), w("week", 40.0, Some(s + 900))];
         let r = m.room(&a, &both, NOW);
-        assert_eq!((r.used, r.full), (Some((100.0, "5 hours")), Some(Free { at: NOW + 60_000, known: true })));
+        assert_eq!((r.used, r.full), (Some((100.0, "5 hours")), Some(Free { at: NOW + 60_000, known: true, model: false })));
         // A limit of a model stands in no number.
-        m.met.insert("/a".into(), Free::met(None, NOW));
-        assert_eq!(m.room(&a, &both[1..], NOW).full, Some(Free { at: NOW + UNKNOWN, known: false }));
+        let guess = Free { at: NOW + UNKNOWN, ..Free::default() };
+        m.met.insert("/a".into(), guess);
+        assert_eq!(m.room(&a, &both[1..], NOW).full, Some(guess));
         assert_eq!(m.room(&a, &both, NOW).full.unwrap().at, NOW + 60_000, "what Claude has said is shown");
         assert_eq!(m.room(&a, &both[1..], NOW + UNKNOWN).full, None);
-        m.met.insert("/a".into(), Free::met(Some(NOW + 5000), NOW));
+        m.met.insert("/a".into(), met(Some((NOW + 5000, true)), &[], NOW).1);
         assert_eq!(m.room(&a, &[], NOW + 5000).full.unwrap().at, NOW + 5000 + AFTER);
-        m.out.insert("/a".into());
+        m.out.insert("/a".into(), NOW);
         assert!(m.room(&a, &[], NOW).signed_out && Marks::default().room(&Account { logged_in: false, ..a }, &[], NOW).signed_out);
+    }
+
+    /// Each of these is a click or a word of the person, or the end of a process.
+    #[test]
+    fn what_was_met_is_not_kept_for_ever() {
+        let dirs = |all: &[&str]| all.iter().map(|d| d.to_string()).collect::<Vec<_>>();
+        let made = || Marks {
+            met: [("/a".to_string(), Free { at: NOW, known: true, model: true })].into(),
+            out: [("/a".to_string(), NOW)].into(),
+            asks: [("/a".to_string(), true), ("/b".into(), true)].into(),
+            alone: ["/b".to_string()].into(),
+            wanted: Some("/b".into()),
+        };
+        // Asleep, it looks at once. Awake, not at every word.
+        for (awake, after, out) in [(false, 0, false), (true, 0, true), (true, TRY_AGAIN - 1, true), (true, TRY_AGAIN, false)] {
+            let mut m = made();
+            m.anew(awake, NOW + after);
+            assert_eq!((m.out.contains_key("/a"), m.alone.len(), m.met.len()), (out, 0, 1), "{awake} {after}");
+        }
+        // Another model has limits of its own. A tick that is gone takes its question along.
+        let mut m = made();
+        m.chosen(Some(&dirs(&["/a"])));
+        assert_eq!((m.met.len(), m.out.len(), m.asks.contains_key("/a"), m.asks.contains_key("/b"), m.wanted), (0, 0, true, false, None));
+        let mut m = made();
+        m.chosen(None);
+        assert_eq!((m.asks.len(), m.wanted.is_some()), (2, true), "nobody can say what is ticked");
+
+        // The person wanted to answer there, and nobody did.
+        for (on, ready, wanted, asks) in [("/b", false, false, true), ("/b", true, true, false), ("/a", false, true, false)] {
+            let mut m = Marks { asks: HashMap::new(), ..made() };
+            m.ended(on, ready);
+            assert_eq!((m.wanted.is_some(), m.asks.contains_key("/b")), (wanted, asks), "{on} {ready}");
+        }
+    }
+
+    #[test]
+    fn a_limit_that_says_no_end_is_tried_again_soon() {
+        let s = NOW / 1000;
+        let w = |name, percent, after| Window { name, percent, resets_at: Some(s + after) };
+        let at = |windows: &[Window]| met(None, windows, NOW);
+        let guess = |after: u64| (None, Free { at: NOW + after, ..Free::default() });
+        // The week is nearly full, and the five hours are what was met.
+        assert_eq!(at(&[w("5 hours", 100.0, 1200), w("week", 96.0, 400_000)]), (Some(NOW + 1_200_000), Free { at: NOW + 1_200_000 + AFTER, known: true, model: false }));
+        assert_eq!(at(&[w("5 hours", 97.0, 1200), w("week", 96.0, 400_000)]), guess(1_200_000 + AFTER));
+        assert_eq!(at(&[w("5 hours", 60.0, 1200), w("week", 96.0, 400_000)]), guess(UNKNOWN), "nobody waits five days for a guess");
+        assert_eq!(at(&[]), guess(UNKNOWN));
+        // What Claude wrote down comes first.
+        for whole in [true, false] {
+            assert_eq!(met(Some((NOW + 5000, whole)), &[w("5 hours", 100.0, 1200)], NOW), (Some(NOW + 5000), Free { at: NOW + 5000 + AFTER, known: true, model: !whole }));
+        }
     }
 
     #[test]
@@ -296,6 +422,7 @@ mod tests {
         let w = |name, percent, resets_at| Window { name, percent, resets_at };
         assert_eq!(until(&[w("5 hours", 100.0, Some(50)), w("week", 40.0, Some(700))], 10_000), Some(50_000));
         assert_eq!(until(&[w("5 hours", 99.0, Some(50)), w("week", 100.0, Some(700))], 10_000), Some(700_000));
+        assert_eq!(until(&[w("5 hours", 100.0, Some(50)), w("week", 96.0, Some(700))], 10_000), Some(50_000));
         // Old numbers say nothing.
         assert_eq!(until(&[w("5 hours", 100.0, Some(5))], 10_000), None);
         assert_eq!(until(&[w("5 hours", 100.0, None)], 0), None);
@@ -316,8 +443,17 @@ mod tests {
         let both = rooms("a - full 9, b - full 5, c - out");
         assert!(full(&both, 1).starts_with("All its accounts are at a limit. B has room again first, on ") && full(&both, 1).ends_with(" Signed out: C."));
         assert!(full(&rooms("a - full 9"), 0).starts_with("A is at a limit until "));
-        let unknown = [Room { name: "A".into(), full: Some(Free { at: NOW, known: false }), ..Room::default() }];
+        let unknown = [Room { name: "A".into(), full: Some(Free { at: NOW, ..Free::default() }), ..Room::default() }];
         assert!(full(&unknown, 0).contains("does not say until when. It is tried again on "));
+        // An account whose question nobody answers is not at a limit.
+        let left = |all: &str| full(&rooms(all), 0);
+        assert!(left("a - full 9, b - asks alone").starts_with("A is at a limit until ") && left("a - full 9, b - asks alone").ends_with(". On B Claude asks something first, which only you can answer."));
+        assert!(left("a - full 5, b - full 9, c - asks alone").starts_with("A and B are at a limit. A has room again first, on "));
+        // The limit of a model stands in no number, and the person can choose another one.
+        assert!(left("a 50 full 9 model, b 50 full 9 model").ends_with(" It may be the limit of the model alone. Then another one, in the settings, has room."));
+        assert!(!left("a 50 full 9, b 50 full 9 model out").contains("model"));
+        assert_eq!(none(&rooms("a - out, b - asks alone")), "On B Claude asks something first, which only you can answer. Signed out: A.");
+        assert!(none(&rooms("a - out, b - out")).starts_with("A and B are signed out."));
         assert_eq!(nobody(["A"].into_iter()), "A is signed out. In the settings you can log in to it, or choose another one.");
         assert!(nobody(["A", "B"].into_iter()).starts_with("A and B are signed out."));
     }

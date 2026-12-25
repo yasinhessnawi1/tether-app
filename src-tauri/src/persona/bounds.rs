@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{said, ProjectId};
 use crate::peer::store::write_private;
@@ -19,7 +19,9 @@ const KINDS: [&str; 1] = [STILL];
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Bounds {
-    /// The folders of the accounts with a tick, in the order of the person. Empty: none is chosen.
+    /// The folders of the accounts with a tick, in the order of the person. Empty: none is chosen. A file
+    /// from before there could be several names one as `account`.
+    #[serde(alias = "account", deserialize_with = "one_or_more")]
     pub accounts: Vec<String>,
     pub name: Option<String>,
     pub model: String,
@@ -30,6 +32,19 @@ pub struct Bounds {
     /// The same.
     pub stop_at: StopAt,
     pub quiet: Vec<String>,
+}
+
+fn one_or_more<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Which {
+        All(Vec<String>),
+        One(Option<String>),
+    }
+    Ok(match Which::deserialize(d)? {
+        Which::All(all) => all,
+        Which::One(one) => one.into_iter().collect(),
+    })
 }
 
 /// In dollars, by list price.
@@ -177,6 +192,22 @@ mod tests {
         assert!(load(&dir).is_err());
         std::fs::write(dir.join(FILE), r#"{"may_spend":true}"#).unwrap();
         assert!(load(&dir).unwrap_err().contains("may_spend"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_one_account_of_an_older_file_is_the_first_of_the_list() {
+        for (text, is) in [(r#"{"account":"/a"}"#, vec!["/a"]), (r#"{"account":null}"#, vec![]), (r#"{"accounts":["/b","/a"]}"#, vec!["/b", "/a"]), ("{}", vec![])] {
+            assert_eq!(parse(text).unwrap().accounts, is, "{text}");
+        }
+        assert!(parse(r#"{"accounts":5}"#).is_err());
+        // It can be changed, and is then written as it is now.
+        let dir = temp_dir("persona-older");
+        let older = r#"{"account":"/a","name":"Ada"}"#;
+        std::fs::write(dir.join(FILE), older).unwrap();
+        let (_, text) = change(&dir, Some(older), |b| b.accounts.push("/b".into())).unwrap();
+        assert!(text.contains(""accounts"") && !text.contains(""account""), "{text}");
+        assert_eq!(load(&dir).unwrap().accounts, ["/a", "/b"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
