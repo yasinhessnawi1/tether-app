@@ -35,6 +35,10 @@ pub struct AppConfig {
     /// are signed out when Tether leaves.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub signed_in: BTreeSet<String>,
+    /// Accounts of this machine between which a session may switch by itself at a limit, as the person
+    /// has put them together: sets of config folders. Without one no session switches.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub switching: Vec<Vec<String>>,
 }
 
 pub fn config_path() -> PathBuf {
@@ -448,6 +452,19 @@ pub(crate) mod tests {
         };
         let ids: Vec<String> = machines_of(cfg).into_iter().map(|m| m.id).collect();
         assert_eq!(ids, ["local", "vm", "user@box"]);
+    }
+
+    #[test]
+    fn combinations_are_kept_and_an_older_file_has_none() {
+        let path = temp_dir("switching").join("config.json");
+        std::fs::write(&path, r#"{"machines":["vm"]}"#).unwrap();
+        let mut cfg = read_config(&path).ok().unwrap();
+        assert!(cfg.switching.is_empty() && cfg.machines == ["vm"]);
+        save_config(&path, &cfg).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("switching"));
+        cfg.switching = vec![vec!["/a".into(), "/b".into()], vec![]];
+        save_config(&path, &cfg).unwrap();
+        assert_eq!(read_config(&path).ok().unwrap().switching, cfg.switching);
     }
 
     #[test]

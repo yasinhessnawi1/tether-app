@@ -49,6 +49,8 @@ impl Service for Local {
             "sign_out_added" => reply(profiles::sign_out_added(HERE)),
             "bridge_map" => reply(remote::bridge_map_impl(HERE)),
             "set_remote_control" => reply(remote::set_remote_control_impl(HERE, p.get("envConfigDir")?, p.get("on")?)),
+            "switch_sets" => reply(crate::carry::switch_sets_impl(HERE)),
+            "set_switch_sets" => reply(crate::carry::set_switch_sets_impl(HERE, p.get("sets")?)),
             "session_switch_account" => {
                 reply(switch::switch_account_impl(HERE, &p.text("transcriptPath")?, &p.text("toConfigDir")?))
             }

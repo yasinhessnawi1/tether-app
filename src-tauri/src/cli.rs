@@ -156,7 +156,11 @@ fn serve() -> Result<(), String> {
         eprintln!("sessions here cannot be in a room: {e}");
     }
     let on = peer::start(&dir, Reach::Internet, me(), &ptys)?;
-    crate::again::keep(ptys.clone(), crate::again::SERVICE, |id| println!("a session came back in terminal {id}"));
+    crate::again::keep(ptys.clone(), crate::again::SERVICE, |news| match news {
+        crate::again::News::Back(id) => println!("a session came back in terminal {id}"),
+        crate::again::News::Carried(id) => println!("a session at its limit goes on in terminal {id}"),
+        crate::again::News::Stuck(why) => eprintln!("a session at its limit could not go on by itself: {why}"),
+    });
     say("online again");
     println!("tether {}: online as {} with {back} terminals from before", env!("CARGO_PKG_VERSION"), local_label());
     let (tell, told) = tokio::sync::oneshot::channel();

@@ -481,10 +481,11 @@ pub(crate) fn cut_off(session_id: &str) -> bool {
     tail_of(session_id).is_ok_and(|b| broke_off(&b))
 }
 
-/// The limit a session here is stopped at: when it met it, and when it ends or ended. In milliseconds.
-pub(crate) fn stopped_until(session_id: &str) -> Option<(u64, u64)> {
+/// The limit a session here is stopped at: when it met it, and when it ends or ended if that was
+/// said. In milliseconds.
+pub fn stopped(session_id: &str) -> Option<(u64, Option<u64>)> {
     let hit = limit_of(&tail_of(session_id).ok()?)?;
-    Some((hit.hit_at_ms, hit.resets_at_ms?))
+    Some((hit.hit_at_ms, hit.resets_at_ms))
 }
 
 /// The same for a transcript that the list named.

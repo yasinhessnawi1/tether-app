@@ -156,7 +156,9 @@ export type PtyEvent =
   | { kind: "replay"; data: string; cols: number; rows: number }
   | { kind: "exit"; code: number | null }
   /** another device shows this terminal now; its program runs on */
-  | { kind: "taken" };
+  | { kind: "taken" }
+  /** the description of what runs in it, after a replay; `anew`: it has just taken the place of the program before */
+  | { kind: "runs"; note: string; anew: boolean };
 
 /** A terminal that runs without a page: after a reload, or kept from the Tether before this one. */
 export interface PtyInfo {
@@ -356,8 +358,6 @@ export const api = {
   },
   /** What runs under Tether on a machine; the ids are that machine's. */
   ptyRunning: (machine: MachineId) => invoke<PtyInfo[]>("pty_running", { machine }),
-  /** Of this Mac: it does not work, and nothing is typed at its prompt. */
-  ptyLeavable: (id: string) => invoke<boolean>("pty_leavable", { id }),
   /** Terminals of this computer whose program runs, with a tab here or without one. */
   ptyLive: () => invoke<string[]>("pty_live"),
   ptyKillOn: (machine: MachineId, id: string) => invoke<void>("pty_kill_on", { machine, id }),
@@ -514,6 +514,9 @@ export const api = {
   /** Remote Control for the sessions Tether starts under this account (Tether's own settings). */
   setRemoteControl: (machine: MachineId, envConfigDir: string | null, on: boolean) =>
     invoke<void>("set_remote_control", { machine, envConfigDir, on }),
+  /** Accounts of a machine (config folders) between which its sessions may switch by themselves at a limit. The machine acts on them itself. */
+  switchSets: (machine: MachineId) => invoke<string[][]>("switch_sets", { machine }),
+  setSwitchSets: (machine: MachineId, sets: string[][]) => invoke<void>("set_switch_sets", { machine, sets }),
   /** Show a tab's claude.ai view over `rect`, creating it on `url` the first time. Resolves with its label. */
   remoteViewShow: (account: string, tab: string, url: string, rect: ViewRect) => invoke<string>("remote_view_show", { account, tab, url, rect }),
   remoteViewPlace: (account: string, tab: string, rect: ViewRect) => invoke<void>("remote_view_place", { account, tab, rect }),

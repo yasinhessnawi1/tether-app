@@ -2,7 +2,7 @@ import "./styles/tokens.css";
 import "./styles/base.css";
 import { listen } from "@tauri-apps/api/event";
 import { ask, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { api, type Profile } from "./api";
+import { api } from "./api";
 import type { PtySpec, SessionInfo } from "./api";
 import { createBus } from "./ctx";
 import type {
@@ -34,11 +34,10 @@ import { mountClaudeTabs, mountShellTabs } from "./terminal/index";
 import { mountPersona } from "./persona/index";
 import { mountApps } from "./apps/index";
 import type { KeptTab } from "./terminal/tabs";
-import { readNote, writeNote } from "./terminal/util";
+import { readNote, writeNote, type TabNote } from "./terminal/util";
 import { noteFrom, terminalOf } from "./devices/pure";
 import { machineName } from "./names";
 import goOn from "./go-on.txt?raw";
-import movedOn from "./moved-on.txt?raw";
 import { runSmoke, type SmokeHandles } from "./smoke";
 import { appKeys } from "./platform";
 
@@ -274,7 +273,11 @@ function start(): void {
     tabRecs.set(meta.key, rec);
     claudeTabs.open(spec, { ...meta, session: rec.session });
     if (!claudeTabs.has(meta.key)) tabRecs.delete(meta.key);
-    else if (rec.machine !== "local" && rec.session) for (const ms of [10_000, 40_000]) window.setTimeout(() => void learnRemote(meta.key, rec), ms);
+    else learnRemoteSoon(meta.key, rec);
+  };
+
+  const learnRemoteSoon = (key: string, rec: TabRec): void => {
+    if (rec.machine !== "local" && rec.session) for (const ms of [10_000, 40_000]) window.setTimeout(() => void learnRemote(key, rec), ms);
   };
 
   /**
@@ -353,6 +356,23 @@ function start(): void {
       ctx.setWorkspace({ machine: rec.machine, root: rec.cwd });
     }
     ctx.emit("active-session", s);
+  };
+
+  /** The session of a tab met a limit and has gone on by itself, now or while this page did not look (carry.rs). */
+  const onCarried = (key: string, n: TabNote, moved: boolean): string | undefined => {
+    const rec = tabRecs.get(key);
+    if (!rec) return undefined;
+    const now = (n.extra as TabRec | null | undefined)?.session;
+    if (now) {
+      rec.session = { ...now, machine: rec.machine, live: null };
+      learnRemoteSoon(key, rec);
+      if (activeClaudeKey === key) ctx.emit("active-session", rec.session);
+    }
+    const title = now?.title ?? n.title;
+    const on = rec.machine === "local" ? "" : " on " + machineName(rec.machine);
+    ctx.toast(moved ? `"${title}" met a usage limit${on} and goes on with ${n.account ?? "another account"}.` : `The limit is over: "${title}" goes on.`);
+    ctx.emit("sessions-changed", null);
+    return n.account && tabSubtitle(rec.machine, n.account, "");
   };
 
   const moveSession = async (s: SessionInfo, dir: string): Promise<void> => {
@@ -606,35 +626,6 @@ function start(): void {
     return editorLoading;
   };
 
-  const carryOn = async (s: SessionInfo, to: Profile, how: string): Promise<"done" | "later" | "gone"> => {
-    const key = tabRunning(s);
-    const was = key === null ? null : claudeTabs?.about(key);
-    if (s.machine !== "local" || key === null || !was?.pty || !s.transcriptPath || s.cwdMissing) return "gone";
-    if (!(await api.ptyLeavable(was.pty))) return "later";
-    const wasFront = activeClaudeKey === key;
-    if (!(await endSession(s, true))) return "later";
-    const open = (as: SessionInfo, say?: string) => {
-      const own = sessionKey(as);
-      const show = () => openClaudeTab(
-        { machine: "local", kind: "claude", cwd: as.cwd, envConfigDir: as.envConfigDir, args: ["--resume", as.sessionId] },
-        { key: claudeTabs?.has(own) ? own + "#" + ++tabSeq : own, title: as.title, subtitle: tabSubtitle("local", as.profileName, basename(as.cwd) || as.cwd), say, calls: was.calls || undefined },
-        { machine: "local", cwd: as.cwd, session: as, keepWorkspace: false },
-      );
-      // the person may be somewhere else, and typing there
-      if (claudeTabs) claudeTabs.aside(show, wasFront);
-      else show();
-    };
-    const rest = { ...s, live: null };
-    try {
-      const path = await api.switchAccount("local", s.transcriptPath, to.configDir);
-      open({ ...rest, configDir: to.configDir, envConfigDir: to.envConfigDir, profileName: to.name, transcriptPath: path || s.transcriptPath }, movedOn.trim().replace("{how}", how));
-    } catch (e) {
-      open(rest); // where it was, rather than nowhere
-      throw e;
-    }
-    return "done";
-  };
-
   const endSession = async (s: SessionInfo, agreed = false): Promise<boolean> => {
     if (!s.live) return true;
     const pid = s.live.pid;
@@ -679,7 +670,6 @@ function start(): void {
     },
     moveSession,
     handTask,
-    carryOn,
     openSession(s: SessionInfo) {
       openSession(s).catch((e: unknown) => {
         void log("error", "openSession: " + errText(e));
@@ -832,6 +822,7 @@ function start(): void {
         call?.();
       },
       onSession: onClaudeSession,
+      onRuns: onCarried,
       extra: (key) => tabRecs.get(key) ?? null,
     }),
   );
@@ -897,11 +888,16 @@ function start(): void {
   const cameBack = async (id: string): Promise<void> => {
     const p = (await api.ptyList()).find((x) => x.id === id);
     const n = p && readNote(p.note);
-    if (!n || !claudeTabs || n.spec.machine.startsWith("peer:")) return;
+    if (!n || !claudeTabs) return;
     if (!claudeTabs.hasPty(id)) {
-      tabRecs.set(n.key, (n.extra as TabRec | null | undefined) ?? { machine: n.spec.machine, cwd: n.spec.cwd, session: null, keepWorkspace: false });
+      if (n.spec.machine !== "local") return; // a paired device opened it, and shows it
+      const front = activeClaudeKey;
       const tabs = claudeTabs;
-      tabs.aside(() => tabs.restore([{ id, spec: n.spec, meta: { key: n.key, title: n.title, subtitle: n.subtitle, calls: n.calls } }], n.key), n.key === frontBefore);
+      tabs.aside(() => {
+        if (tabs.has(n.key) && !tabs.isRunning(n.key)) tabs.closeKey(n.key);
+        tabRecs.set(n.key, (n.extra as TabRec | null | undefined) ?? { machine: n.spec.machine, cwd: n.spec.cwd, session: null, keepWorkspace: false });
+        tabs.restore([{ id, spec: n.spec, meta: { key: n.key, title: n.title, subtitle: n.subtitle, calls: n.calls } }], n.key);
+      }, n.key === frontBefore || n.key === front);
     }
     ctx.toast(`"${n.title}" was interrupted and is back.`);
   };
@@ -1133,6 +1129,7 @@ function start(): void {
   }).catch((e: unknown) => void log("error", "listen show-terminal: " + errText(e)));
   onAppEvent("tether://show-questions", () => layout.showLower("shelf"));
   listen<string>("tether://came-back", (e) => void restored.then(() => cameBack(e.payload)).catch((x: unknown) => void log("error", "came back: " + errText(x)))).catch((e: unknown) => void log("error", "listen came-back: " + errText(e)));
+  listen<string>("tether://not-carried", (e) => ctx.toast("A session at its limit could not go on by itself: " + e.payload, "error")).catch((e: unknown) => void log("error", "listen not-carried: " + errText(e)));
   onAppEvent("tether://close-tab", closeFocusedTab);
   onAppEvent("tether://update-ready", () => void updates?.look());
   onAppEvent("tether://update-check", () => void updates?.check());

@@ -54,6 +54,8 @@ echo "cwd=$PWD"
 echo "markers=[${CLAUDECODE-}${CLAUDE_CODE_ENTRYPOINT-}${CLAUDE_CODE_SESSION_ID-}]"
 echo "colorterm=${COLORTERM-} term=${TERM-} program=${TERM_PROGRAM-}"
 echo "FAKE CLAUDE ready"
+# It says of itself that it rests at its prompt, as the real one does.
+[ -f "$HOME/.fake-idle" ] && printf '\033]7501;state=idle\007'
 while IFS= read -r line; do
   case "$line" in
     /exit) exit 0 ;;

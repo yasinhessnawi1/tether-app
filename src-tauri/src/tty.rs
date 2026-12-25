@@ -235,7 +235,9 @@ mod imp {
             self.0.seen();
         }
 
-        pub fn leave(&self) {
+        /// `touched`: something may stand at its prompt.
+        pub fn leave(&self, touched: bool) {
+            self.0.touched(touched);
             self.0.leave();
         }
 

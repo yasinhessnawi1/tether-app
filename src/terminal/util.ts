@@ -154,6 +154,19 @@ export interface TabNote {
   extra?: unknown;
   /** The Mac says aloud when it stops, see call.rs. */
   calls?: boolean;
+  /** The name of the account a session has moved to by itself, see carry.rs. */
+  account?: string;
+}
+
+/**
+ * What a tab goes on with when its terminal says what runs there: another program took its place, now
+ * or while this page did not look. Null when it is what the tab knows already.
+ */
+export function runsNow<S extends TabNote["spec"]>(was: S, n: TabNote | null, anew: boolean): { spec: S; moved: boolean } | null {
+  if (!n || n.pane !== was.kind) return null;
+  const moved = (n.spec.envConfigDir ?? null) !== (was.envConfigDir ?? null);
+  // the machine stays: over there it has another name
+  return anew || moved ? { spec: { ...was, cwd: n.spec.cwd, envConfigDir: n.spec.envConfigDir, args: n.spec.args }, moved } : null;
 }
 
 export function writeNote(n: TabNote): string {

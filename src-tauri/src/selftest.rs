@@ -110,6 +110,7 @@ impl<'a> Tab<'a> {
                 PtyEvent::Replay { .. } => return Err("a replay nobody asked for".into()),
                 PtyEvent::Exit { code } => self.exit = Some(code),
                 PtyEvent::Taken => return Err("taken by nobody".into()),
+                PtyEvent::Runs { .. } => {}
             }
             next = self.rx.try_recv().ok();
         }

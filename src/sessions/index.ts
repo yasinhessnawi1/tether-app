@@ -1,4 +1,3 @@
-import { mates, nextAccount, parseCombos, Stops } from "./combos";
 import "./sessions.css";
 import { api } from "../api";
 import type { Machine, Profile, SessionInfo } from "../api";
@@ -25,6 +24,7 @@ import {
   limitNow,
   limitText,
   noteLimits,
+  oldCombos,
   parseAccountLimits,
   parseArchiveDays,
   parseMarks,
@@ -68,9 +68,6 @@ const LS_MARKS = "tether.ses.archive";
 const LS_ARCHIVE_DAYS = "tether.ses.archiveDays";
 const LS_LIMITS = "tether.ses.limits";
 const LS_COMBOS = "tether.ses.combos";
-/** While the window is hidden the list is not looked at; a session at its limit is all the same. */
-const HIDDEN_MS = 30000;
-const CARRY_MS = 120_000;
 const MAX_MARKS = 5000;
 const ARCHIVE_N = 40;
 const ARCHIVE_GROUPS: [ArchiveWhy, string][] = [
@@ -154,7 +151,6 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
   const names = parseNames(lsGet(LS_NAMES));
   let archiveDays = parseArchiveDays(lsGet(LS_ARCHIVE_DAYS));
   let limits = parseAccountLimits(lsGet(LS_LIMITS));
-  let combos = parseCombos(lsGet(LS_COMBOS));
   let limitEnds = Infinity; // when the first limit the list shows is over
   let archivedShown = 0; // how many the last redraw counted
   let filter = "";
@@ -319,12 +315,6 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
 
   // ---------------------------------------------------------------- actions
   const dialogData: DialogData = {
-    combos: () => combos,
-    setCombos: (c) => {
-      combos = c;
-      lsSet(LS_COMBOS, JSON.stringify(c));
-      void carryStopped();
-    },
     machines: () => machines,
     profiles: (m) => state.get(m)?.profiles ?? null,
     sessions: allSessions,
@@ -460,54 +450,13 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     }
   }
 
-  const stops = new Stops();
-  let carrying = false;
-  /** Not again before: looking up a sign-in starts Claude, and a session that is typed in stays so for a while. */
-  const carryAgain = new Map<string, number>();
-  /** Sessions in tabs of this Mac that a limit has stopped go on: under another account of their combination, or when it is over. */
-  async function carryStopped(): Promise<void> {
-    if (carrying) return;
-    carrying = true;
-    try {
-      const now = Date.now();
-      for (const s of state.get("local")?.sessions ?? []) {
-        if (!s.live || now < (carryAgain.get(s.sessionId) ?? 0)) continue;
-        const what = stops.look(s, now);
-        if (!what) continue;
-        let to: Profile | null = null;
-        if (what === "again") to = profileOf("local", s.configDir);
-        else if (mates(combos, "local", s.configDir).length) {
-          const limited = (dir: string) => stops.isFull("local", dir, now) || accountLimit("local", dir) !== null;
-          const pick = (all: readonly Profile[]) => nextAccount(combos, s, all, limited);
-          if (!pick(state.get("local")?.profiles ?? [])) continue; // none is free, by what is known
-          carryAgain.set(s.sessionId, now + CARRY_MS);
-          // the login state as it is now
-          to = pick(await api.listProfiles("local", true));
-        }
-        if (!to) continue; // none is free now; it is looked at again
-        const from = accountName("local", s.configDir);
-        let end: "done" | "later" | "gone";
-        try {
-          end = await ctx.carryOn(s, to, what === "again" ? "The limit is over." : "It goes on under another account of the person, who has allowed this switch.");
-        } catch (e) {
-          stops.settled(s, what); // not again and again
-          throw e;
-        }
-        if (end === "later") {
-          carryAgain.set(s.sessionId, now + CARRY_MS);
-          continue;
-        }
-        stops.settled(s, what);
-        if (end === "done") {
-          ctx.toast(what === "again" ? `The limit of ${from} is over: "${titleOf(s)}" goes on.` : `"${titleOf(s)}" met the ${s.limit?.label ?? "limit"} of ${from} and goes on with ${to.name}.`);
-          void loadSessions(machines.find((m) => m.id === "local") ?? ({ id: "local" } as Machine));
-        }
-      }
-    } catch (e) {
-      ctx.toast("A session at its limit could not go on by itself: " + errText(e), "error");
-    } finally {
-      carrying = false;
-    }
+  /** Until 0.16.0 this page kept them and acted on them. Now the machine does; they go there once. */
+  async function handOverCombos(): Promise<void> {
+    const raw = lsGet(LS_COMBOS);
+    if (raw === null) return;
+    const sets = oldCombos(raw);
+    if (sets.length && !(await api.switchSets("local")).length) await api.setSwitchSets("local", sets);
+    localStorage.removeItem(LS_COMBOS);
   }
 
   const othersOf = (s: SessionInfo): Profile[] => (state.get(s.machine)?.profiles ?? []).filter((p) => p.configDir !== s.configDir);
@@ -1193,7 +1142,6 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
           scheduleRender();
         }
       }
-      if (sessions && m.id === "local") void carryStopped();
       ms.error = error;
       if (!error) ms.notes = notes;
       const sig = (error ? "E" + error : "") + "\u0003" + ms.notes.join("\u0003") + "\u0003" + sessionsSignature(ms.sessions ?? []);
@@ -1388,15 +1336,12 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     });
 
     window.setInterval(() => autoRefresh(false), REFRESH_MS);
-    window.setInterval(() => {
-      const here = machines.find((m) => m.id === "local");
-      if (document.visibilityState !== "visible" && here && !st("local").inflight) void loadSessions(here);
-    }, HIDDEN_MS);
     window.addEventListener("focus", () => autoRefresh(true));
     document.addEventListener("visibilitychange", () => autoRefresh(true));
 
     render();
     void refreshAll(false);
+    void handOverCombos().catch((e: unknown) => ctx.toast("Could not hand over the accounts to switch between: " + errText(e), "error"));
   } catch (e) {
     console.error("sessions panel failed to mount", e);
   }

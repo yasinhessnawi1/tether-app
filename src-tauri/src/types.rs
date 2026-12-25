@@ -179,4 +179,6 @@ pub enum PtyEvent {
     Exit { code: Option<i32> },
     /// Another device shows this terminal now; its program runs on
     Taken,
+    /// The description of what runs in it. `anew`: it has just taken the place of the program before
+    Runs { note: String, anew: bool },
 }

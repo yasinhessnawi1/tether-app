@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Profile, SessionInfo } from "../api";
-import { DAY_MS, accountGroups, accountKey, accountSlug, archiveWhy, byUse, limitNow, limitText, noteLimits, parseAccountLimits, untilText, parseArchiveDays, parseMarks, parseNames, cleanName, withName, resumeCommand, sessionKey, sessionsSignature, shq, splitArgs, sshPollDelay, sshPromptHint } from "./pure";
+import { DAY_MS, accountGroups, accountKey, accountSlug, archiveWhy, byUse, inTurn, limitNow, limitText, noteLimits, oldCombos, parseAccountLimits, untilText, parseArchiveDays, parseMarks, parseNames, cleanName, withName, resumeCommand, sessionKey, sessionsSignature, shq, splitArgs, sshPollDelay, sshPromptHint } from "./pure";
 
 describe("names the person gives", () => {
   const s = { sessionId: "a", title: "Fix the login" } as SessionInfo;
@@ -332,4 +332,31 @@ describe("accountGroups", () => {
     const s = (sessionId: string, updatedAt: number, status?: string) => ({ sessionId, updatedAt, live: status ? { status } : null }) as SessionInfo;
     expect([s("old", 1), s("new", 9), s("busy", 2, "busy"), s("idle", 5, "idle"), s("waits", 1, "waiting")].sort(byUse).map((x) => x.sessionId)).toEqual(["waits", "idle", "busy", "new", "old"]);
   });
+});
+
+it("a later save is not overtaken by an earlier one", async () => {
+  const turn = inTurn();
+  const kept: Record<string, string> = {};
+  const save = (machine: string, v: string, ms: number, fails = false) =>
+    turn(machine, async () => {
+      await new Promise((r) => setTimeout(r, ms));
+      if (fails) throw new Error(v);
+      kept[machine] = v;
+    });
+  const all = [save("box", "ABC", 20), save("box", "AB", 1), save("local", "X", 1)];
+  await all[2];
+  expect(kept).toEqual({ local: "X" }); // one machine does not wait for another
+  await Promise.all(all);
+  expect(kept.box).toBe("AB");
+  // one that fails keeps nobody back
+  const bad = save("box", "bad", 5, true);
+  const good = save("box", "good", 1);
+  await expect(bad).rejects.toThrow("bad");
+  await good;
+  expect(kept.box).toBe("good");
+});
+
+it("combinations kept by an older Tether are read as far as they can be", () => {
+  expect(oldCombos('{"local":[["/a","/b","/a"],["/c",3],"x",[]],"devvm":[["/z"]]}')).toEqual([["/a", "/b"], ["/c"], []]);
+  for (const raw of ["", "null", "[]", "{", '{"local":3}']) expect(oldCombos(raw)).toEqual([]);
 });

@@ -53,6 +53,10 @@ struct FlowState {
     replaced: bool,
     /// That page belongs to somebody else, so this one has to say so.
     taken: bool,
+    /// How the program ended that fed it last.
+    ended: Option<Ended>,
+    /// The description of a program that has just taken the place of the one before.
+    anew: Option<String>,
 }
 
 impl Flow {
@@ -98,6 +102,14 @@ impl Flow {
 
     fn replaced(&self) -> bool {
         lock(&self.state).replaced
+    }
+
+    fn ended(&self) -> Option<Ended> {
+        lock(&self.state).ended.clone()
+    }
+
+    fn anew(&self) -> Option<String> {
+        lock(&self.state).anew.take()
     }
 
     fn unacked(&self) -> u64 {
@@ -186,14 +198,39 @@ struct Line {
     touched: bool,
     /// The last thing typed was Enter at a prompt. What stood there is gone once it works.
     sent: bool,
+    /// Its program is being exchanged: that it ends is no end of the terminal.
+    changing: bool,
 }
 
 impl Line {
     /// Words and Enter go to its prompt, and to nothing else.
     fn at_prompt(&self) -> bool {
-        matches!(self.state, Some(State::Idle | State::Failed))
+        !self.changing && matches!(self.state, Some(State::Idle | State::Failed))
+    }
+
+    fn leavable(&self) -> bool {
+        self.ended.is_none() && !self.changing && !self.touched && matches!(self.state, Some(State::Idle | State::Failed | State::Asks))
+    }
+
+    /// Nothing more comes. The queue closes, which tells the sender to look at how it ended.
+    fn close(&mut self, ended: Ended) {
+        if let Some((tx, flow)) = &mut self.out {
+            lock(&flow.state).ended = Some(ended);
+            *tx = None;
+        }
     }
 }
+
+/// Who sees a terminal as it is put in the table.
+enum Shows {
+    Nobody,
+    New(OnEvent),
+    /// Whoever sees the program that ran in it until now.
+    Same(Arc<Mutex<Line>>),
+}
+
+/// The terminal's place in the table was given up while its program was being started.
+const GIVEN_UP: &str = "the page was reloaded";
 
 /// The name of a terminal that runs Claude; None for a shell or a sign-in.
 pub(crate) fn claude_title(note: &str) -> Option<String> {
@@ -276,7 +313,9 @@ type Entries = Arc<Mutex<HashMap<String, Entry>>>;
 #[derive(Default)]
 struct Inner {
     entries: Entries,
-    counter: AtomicU64,
+    counter: Counter,
+    /// Terminals of the Tether before this one whose sessions are still to come back.
+    coming: Mutex<HashSet<String>>,
     /// Raised by every `kill_all`. A tab whose open began before the raise
     /// belongs to a page that is gone and is not kept.
     epoch: AtomicU64,
@@ -315,6 +354,36 @@ struct Inner {
 #[derive(Default, Clone)]
 pub struct PtyManager {
     inner: Arc<Inner>,
+}
+
+/// Names for terminals. A paired device asks for one by its name, also when Tether has started anew
+/// here meanwhile. So no name is given twice: they count on from the time.
+struct Counter(AtomicU64);
+
+impl Default for Counter {
+    fn default() -> Self {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        Counter(AtomicU64::new(now.map_or(0, |d| d.as_millis() as u64)))
+    }
+}
+
+impl Inner {
+    /// The next name. A program that copies the name of a hidden one names no tab with it.
+    fn name(&self) -> String {
+        let kind = if self.hidden { crate::persona::KIND } else { "pty" };
+        format!("{kind}-{}", self.counter.next())
+    }
+}
+
+impl Counter {
+    fn next(&self) -> u64 {
+        self.0.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// This name is taken.
+    fn past(&self, id: &str) {
+        self.0.fetch_max(number(id), Ordering::SeqCst);
+    }
 }
 
 /// "pty-12" is 12.
@@ -697,35 +766,76 @@ impl PtyManager {
         on_event: OnEvent,
         epoch: u64,
     ) -> Result<(String, Page), String> {
-        let (id, page) = self.spawn_for(cmd, size, note, Some(on_event), Since::Page(epoch))?;
+        let (id, page) = self.spawn_for(cmd, size, note, Shows::New(on_event), Since::Page(epoch))?;
         Ok((id, page.ok_or("the terminal has no page")?))
     }
 
     /// Starts a terminal that no page shows yet; its output is kept for the one that will.
     pub fn open_unseen(&self, spec: PtySpec, note: String) -> Result<String, String> {
+        self.open_as(self.inner.name(), spec, note)
+    }
+
+    fn open_as(&self, id: String, spec: PtySpec, note: String) -> Result<String, String> {
         self.may_open(&spec)?;
         // Not the page's count: the first load of a window comes while this is under way.
         let since = Since::End(self.inner.ends.load(Ordering::SeqCst));
         let spec = self.claude_spec(spec)?;
         let cmd = build_command(&spec)?;
-        self.spawn_for(cmd, size(spec.cols, spec.rows), note, None, since).map(|(id, _)| id)
+        self.start(&id, cmd, size(spec.cols, spec.rows), note, Shows::Nobody, Some(since)).map(|_| id)
+    }
+
+    /// The session of this terminal, which another Tether had, comes back in a moment. Until then
+    /// whoever shows it from another device waits for it, and may close it.
+    pub fn expect(&self, id: &str) {
+        lock(&self.inner.coming).insert(id.into());
+    }
+
+    pub fn expected(&self, id: &str) -> bool {
+        lock(&self.inner.coming).contains(id)
+    }
+
+    /// It does not come back after all.
+    pub fn give_up(&self, id: &str) {
+        lock(&self.inner.coming).remove(id);
+    }
+
+    /// Starts a terminal under the name that was expected, for the tabs that still show it.
+    /// None: it was closed meanwhile.
+    pub fn open_expected(&self, id: &str, spec: PtySpec, note: String) -> Result<Option<String>, String> {
+        if !self.expected(id) {
+            return Ok(None);
+        }
+        if lock(&self.inner.entries).contains_key(id) {
+            // Something else has the name.
+            self.give_up(id);
+            return self.open_unseen(spec, note).map(Some);
+        }
+        let id = self.open_as(id.into(), spec, note)?;
+        if lock(&self.inner.coming).remove(&id) {
+            return Ok(Some(id));
+        }
+        self.kill(&id)?;
+        Ok(None)
     }
 
     fn spawn_for(
         &self,
-        mut cmd: CommandBuilder,
+        cmd: CommandBuilder,
         size: PtySize,
         note: String,
-        on_event: Option<OnEvent>,
+        shows: Shows,
         since: Since,
     ) -> Result<(String, Option<Page>), String> {
-        // A program that copies the name of a hidden one names no tab with it.
-        let kind = if self.inner.hidden { crate::persona::KIND } else { "pty" };
-        let id = format!("{kind}-{}", self.inner.counter.fetch_add(1, Ordering::SeqCst) + 1);
-        cmd.env(crate::ask::TAB, &id);
-        let (master, pid, child) = tty::start(cmd, size, &id, &note)?;
+        let id = self.inner.name();
+        let page = self.start(&id, cmd, size, note, shows, Some(since))?;
+        Ok((id, page))
+    }
+
+    fn start(&self, id: &str, mut cmd: CommandBuilder, size: PtySize, note: String, shows: Shows, since: Option<Since>) -> Result<Option<Page>, String> {
+        cmd.env(crate::ask::TAB, id);
+        let (master, pid, child) = tty::start(cmd, size, id, &note)?;
         let handed = Handed {
-            id: id.clone(),
+            id: id.into(),
             pid,
             born: None,
             cols: size.cols,
@@ -738,13 +848,87 @@ impl PtyManager {
             history: Vec::new(),
             master: Some(master),
         };
-        let page = self.install(handed, Some(Leader::Child(child)), on_event, Some(since))?;
-        Ok((id, page))
+        self.install(handed, Some(Leader::Child(child)), shows, since)
+    }
+
+    /// Ends the program of a terminal that can be left, and starts another in its place. Whoever
+    /// shows the terminal keeps it, and sees the new one on a clear screen. False: it could not be
+    /// left after all, or the person closed it meanwhile. `gone`: nothing of the old one is left.
+    pub fn change(&self, id: &str, spec: PtySpec, note: String, gone: impl Fn() -> bool) -> Result<bool, String> {
+        self.may_open(&spec)?;
+        // First: these can wait seconds for the login environment.
+        let spec = self.claude_spec(spec)?;
+        let cmd = build_command(&spec)?;
+        self.change_to(id, cmd, note, gone)
+    }
+
+    fn change_to(&self, id: &str, cmd: CommandBuilder, note: String, gone: impl Fn() -> bool) -> Result<bool, String> {
+        let (line, reaped) = {
+            let entries = lock(&self.inner.entries);
+            let Some(e) = entries.get(id) else { return Ok(false) };
+            {
+                let mut l = lock(&e.line);
+                if !l.leavable() {
+                    return Ok(false);
+                }
+                l.changing = true;
+            }
+            let done = lock(&e.reaped);
+            if !*done {
+                e.master.hang_up(e.pid);
+            }
+            (Arc::clone(&e.line), Arc::clone(&e.reaped))
+        };
+        // Runs `f` on the terminal while it is still the one that is being changed.
+        let with = |f: &dyn Fn(&Entry)| lock(&self.inner.entries).get(id).filter(|e| Arc::ptr_eq(&e.line, &line)).map(f).is_some();
+
+        let since = Instant::now();
+        let mut killed = false;
+        // On Windows the terminal can be over before its program is.
+        let pid = self.pid(id).filter(|_| cfg!(windows));
+        while !*lock(&reaped) || pid.is_some_and(os::alive) || !gone() {
+            if !with(&|_| ()) {
+                return Ok(false);
+            }
+            if since.elapsed() > KILL_GRACE && !std::mem::replace(&mut killed, true) {
+                with(&|e| {
+                    let done = lock(&e.reaped);
+                    if !*done {
+                        e.master.kill(e.pid);
+                    }
+                });
+            }
+            if since.elapsed() > KILL_GRACE * 2 {
+                let mut l = lock(&line);
+                l.changing = false;
+                if let Some(ended) = l.ended.clone() {
+                    l.close(ended);
+                }
+                return Err("the program before it did not end".into());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        let Some(size) = lock(&self.inner.entries).get(id).map(|e| size(e.cols, e.rows)) else { return Ok(false) };
+        match self.start(id, cmd, size, note, Shows::Same(Arc::clone(&line)), None) {
+            Ok(_) => Ok(true),
+            Err(e) if e == GIVEN_UP => Ok(false),
+            Err(e) => {
+                // Nothing runs in it any more. The page hears of an end that nobody can explain.
+                let mut entries = lock(&self.inner.entries);
+                if entries.get(id).is_some_and(|e| Arc::ptr_eq(&e.line, &line)) {
+                    entries.remove(id);
+                }
+                drop(entries);
+                lock(&line).close(Ended::default());
+                Err(e)
+            }
+        }
     }
 
     /// Puts a terminal in the table and starts reading it. With a page, output goes there
     /// from the first byte on; without one it is kept until a page attaches.
-    fn install(&self, h: Handed, leader: Option<Leader>, page: Option<OnEvent>, since: Option<Since>) -> Result<Option<Page>, String> {
+    fn install(&self, h: Handed, leader: Option<Leader>, shows: Shows, since: Option<Since>) -> Result<Option<Page>, String> {
         let Handed { id, pid, cols, rows, note, waits, state, touched, ended, history, master, .. } = h;
         let master = master.ok_or("the terminal came without its descriptor")?;
         let (writer, (reader, stop)) = (master.writer()?, master.reader()?);
@@ -756,7 +940,7 @@ impl PtyManager {
         if let (Some(p), Some(_)) = (pid, &leader) {
             lock(&self.inner.started).insert(p);
         }
-        let entry = Entry {
+        let mut entry = Entry {
             master,
             writer: Arc::new(Mutex::new(writer)),
             pid,
@@ -772,12 +956,17 @@ impl PtyManager {
             // Checked under the lock kill_all drains with: either it sees this
             // entry, or this sees its raised epoch.
             let mut entries = lock(&self.inner.entries);
+            let before = match &shows {
+                Shows::Same(old) => entries.get(&id).filter(|e| Arc::ptr_eq(&e.line, old)),
+                _ => None,
+            };
+            let given_up = matches!(shows, Shows::Same(_)) && before.is_none();
             let over = match since {
                 Some(Since::Page(e)) => self.inner.epoch.load(Ordering::SeqCst) != e,
                 Some(Since::End(e)) => self.inner.ends.load(Ordering::SeqCst) != e,
                 None => false,
             };
-            if over {
+            if given_up || over {
                 drop(entries);
                 end(entry);
                 // No reader thread reaps this child: do it here, so the leader
@@ -785,20 +974,36 @@ impl PtyManager {
                 if let Some(mut leader) = leader {
                     std::thread::spawn(move || reap(&mut leader, &reaped));
                 }
-                return Err("the page was reloaded".into());
+                return Err(GIVEN_UP.into());
             }
-            entries.insert(id.clone(), entry);
+            if let Some(old) = before {
+                if (old.cols, old.rows) != (entry.cols, entry.rows) {
+                    let _ = entry.master.resize(size(old.cols, old.rows));
+                    (entry.cols, entry.rows) = (old.cols, old.rows);
+                }
+                let out = lock(&old.line).out.take();
+                if let Some((_, flow)) = &out {
+                    lock(&flow.state).anew = Some(entry.note.clone());
+                }
+                lock(&line).out = out;
+            }
+            let before = entries.insert(id.clone(), entry);
+            drop(entries);
+            if let Some(old) = before {
+                old.master.over();
+            }
         }
         if waits {
             self.inner.waiting.set(&id, true);
         }
-        let started = match page {
-            Some(on_event) => self.feed_page(&id, &line, on_event, None).map(Some),
-            None => Ok(None),
+        let clear = matches!(shows, Shows::Same(_));
+        let started = match shows {
+            Shows::New(on_event) => self.feed_page(&id, &line, on_event, None).map(Some),
+            _ => Ok(None),
         };
         let started = started.and_then(|page| {
             if let Some(leader) = leader {
-                self.read(&id, reader, leader, line, reaped)?;
+                self.read(&id, reader, leader, line, reaped, clear)?;
             }
             Ok(page)
         });
@@ -812,7 +1017,7 @@ impl PtyManager {
 
     /// Reader: PTY to history, and to the page's queue. Blocks on the queue when the sender
     /// waits for the page, which is what stops a flooding program. Without a page it reads on:
-    /// a program nobody looks at must not stop.
+    /// a program nobody looks at must not stop. `clear`: the page still shows another program.
     fn read(
         &self,
         id: &str,
@@ -820,6 +1025,7 @@ impl PtyManager {
         mut leader: Leader,
         line: Arc<Mutex<Line>>,
         reaped: Arc<Mutex<bool>>,
+        clear: bool,
     ) -> Result<(), String> {
         let waiting = Arc::clone(&self.inner.waiting);
         let reader_id = id.to_string();
@@ -828,13 +1034,18 @@ impl PtyManager {
             .spawn(move || {
                 let mut buf = vec![0u8; READ_CHUNK];
                 let mut scanner = Scanner::default();
+                let page = |l: &Line| l.out.as_ref().and_then(|(tx, _)| tx.clone());
+                let first = page(&lock(&line)).filter(|_| clear);
+                if let Some(tx) = first {
+                    let _ = tx.send(b"\x1bc".to_vec());
+                }
                 loop {
                     match reader.read(&mut buf) {
                         None => return,
                         Some(0) => break,
                         Some(n) => {
                             let waits = scanner.feed(&buf[..n]);
-                            let page = {
+                            let tx = {
                                 let mut l = lock(&line);
                                 l.history.push(&buf[..n]);
                                 l.waits = waits.unwrap_or(l.waits);
@@ -843,14 +1054,15 @@ impl PtyManager {
                                 if scanner.worked() && std::mem::take(&mut l.sent) {
                                     l.touched = false;
                                 }
-                                l.out.as_ref().and_then(|(tx, _)| tx.clone())
+                                // The last words of one that makes room for another are not waited for.
+                                page(&l).filter(|_| !l.changing)
                             };
                             if let Some(waits) = waits {
                                 waiting.set(&reader_id, waits);
                             }
                             // Outside the lock: this may wait. It fails when the page is gone,
                             // and the next page finds these bytes in the history.
-                            if let Some(tx) = page {
+                            if let Some(tx) = tx {
                                 let _ = tx.send(buf[..n].to_vec());
                             }
                         }
@@ -860,10 +1072,9 @@ impl PtyManager {
                 let ended = reap(&mut leader, &reaped);
                 let mut l = lock(&line);
                 l.waits = false;
-                l.ended = Some(ended);
-                // The queue closes, which tells the sender to look at `ended`.
-                if let Some((tx, _)) = &mut l.out {
-                    *tx = None;
+                l.ended = Some(ended.clone());
+                if !l.changing {
+                    l.close(ended);
                 }
             })
             .map_err(|e| format!("reader thread failed: {e}"))?;
@@ -873,16 +1084,18 @@ impl PtyManager {
         Ok(())
     }
 
-    /// Sender: queue to page, in batches, never more than the page has room for. `size` asks
-    /// for everything shown so far first, for a terminal of that size.
-    fn feed_page(&self, id: &str, line: &Arc<Mutex<Line>>, on_event: OnEvent, size: Option<(u16, u16)>) -> Result<Page, String> {
+    /// Sender: queue to page, in batches, never more than the page has room for. `had` asks for
+    /// everything shown so far first, for a terminal of that size, and for its description.
+    fn feed_page(&self, id: &str, line: &Arc<Mutex<Line>>, on_event: OnEvent, had: Option<(u16, u16, String)>) -> Result<Page, String> {
         let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(QUEUE_CHUNKS);
         let flow = Arc::new(Flow::default());
         let first = {
             // One lock for both: no byte is in the replay and in the queue, or in neither.
             let mut l = lock(line);
-            let first = size.map(|(cols, rows)| (l.history.replay(), cols, rows));
-            let out = (l.ended.is_none().then_some(tx), Arc::clone(&flow));
+            let first = had.map(|(cols, rows, note)| (l.history.replay(), cols, rows, note));
+            let ended = l.ended.clone().filter(|_| !l.changing);
+            let out = (ended.is_none().then_some(tx), Arc::clone(&flow));
+            lock(&flow.state).ended = ended;
             if let Some((_, old)) = l.out.replace(out) {
                 old.take_over();
             }
@@ -892,7 +1105,6 @@ impl PtyManager {
         let page = Page(Arc::clone(&flow));
         let entries = Arc::clone(&self.inner.entries);
         let thread_id = id.to_string();
-        let line = Arc::clone(line);
         std::thread::Builder::new()
             .name(format!("tether-{id}-send"))
             .spawn(move || {
@@ -904,9 +1116,11 @@ impl PtyManager {
                         });
                     }
                 };
-                if let Some((bytes, cols, rows)) = first {
+                if let Some((bytes, cols, rows, note)) = first {
                     if flow.admit(bytes.len() as u64) {
                         on_event(PtyEvent::Replay { data: engine.encode(&bytes), cols, rows });
+                        // Another program may run in it than when this page saw it last.
+                        on_event(PtyEvent::Runs { note, anew: false });
                     }
                 }
                 let mut open = true;
@@ -924,6 +1138,9 @@ impl PtyManager {
                             }
                         }
                     }
+                    if let Some(note) = flow.anew() {
+                        on_event(PtyEvent::Runs { note, anew: true });
+                    }
                     send(&batch);
                 }
                 // The program did not end; another page or another Tether has it now.
@@ -933,7 +1150,7 @@ impl PtyManager {
                     }
                     return;
                 }
-                let ended = lock(&line).ended.clone().unwrap_or_default();
+                let ended = flow.ended().unwrap_or_default();
                 // An exit code alone cannot tell a crash from an error exit.
                 if let Some(sig) = &ended.signal {
                     send(format!("\r\n\x1b[2mkilled by signal: {sig}\x1b[0m\r\n").as_bytes());
@@ -959,22 +1176,21 @@ impl PtyManager {
     }
 
     pub fn attach_page(&self, id: &str, on_event: OnEvent) -> Result<Page, String> {
-        let (line, size) = {
-            let map = lock(&self.inner.entries);
-            let Some(e) = map.get(id) else {
-                // Whoever shows it from another machine asks again, instead of giving it up.
-                let moving = self.inner.moving.load(Ordering::SeqCst);
-                return Err(if moving { "Tether is starting again there.".into() } else { format!("no such pty: {id}") });
-            };
-            (Arc::clone(&e.line), (e.cols, e.rows))
+        // Held to the end: its program may be exchanged, and the page belongs to the new one then.
+        let map = lock(&self.inner.entries);
+        let Some(e) = map.get(id) else {
+            // Whoever shows it from another machine asks again, instead of giving it up.
+            let moving = self.inner.moving.load(Ordering::SeqCst) || self.expected(id);
+            return Err(if moving { "Tether is starting again there.".into() } else { format!("no such pty: {id}") });
         };
-        self.feed_page(id, &line, on_event, Some(size))
+        self.feed_page(id, &e.line, on_event, Some((e.cols, e.rows, e.note.clone())))
     }
 
     /// One page is gone, unless another took its place already. The program runs on.
     pub fn leave(&self, id: &str, page: &Page) {
-        let Some(line) = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line)) else { return };
-        let mut l = lock(&line);
+        let map = lock(&self.inner.entries);
+        let Some(e) = map.get(id) else { return };
+        let mut l = lock(&e.line);
         if l.out.as_ref().is_some_and(|(_, flow)| Arc::ptr_eq(flow, &page.0)) {
             l.out = None;
         }
@@ -1102,13 +1318,13 @@ impl PtyManager {
     /// Takes over terminals from `hand_over`, here or in another process, under their old ids.
     pub fn adopt(&self, all: Vec<Handed>) {
         for h in all {
-            self.inner.counter.fetch_max(number(&h.id), Ordering::SeqCst);
+            self.inner.counter.past(&h.id);
             let leader = match (&h.ended, h.pid) {
                 (None, Some(pid)) => Some(Leader::Adopted { pid, born: h.born }),
                 _ => None,
             };
             let id = h.id.clone();
-            if let Err(e) = self.install(h, leader, None, None) {
+            if let Err(e) = self.install(h, leader, Shows::Nobody, None) {
                 eprintln!("terminal {id} could not be taken over: {e}");
             }
         }
@@ -1123,7 +1339,7 @@ impl PtyManager {
         self.detach_all();
         let drained: Vec<(String, Entry)> = lock(&self.inner.entries).drain().collect();
         for (_, mut e) in drained {
-            e.master.leave();
+            e.master.leave(lock(&e.line).touched);
             if let Some(reader) = e.reader.take() {
                 let _ = reader.join();
             }
@@ -1135,12 +1351,13 @@ impl PtyManager {
     pub fn adopt_held(&self, all: Vec<(crate::hold::Held, crate::hold::About)>) {
         for (held, about) in all {
             let (master, program, history) = Tty::back(held, &about);
+            let state = Scanner::last(&history);
             let mut id = about.id;
             if lock(&self.inner.entries).contains_key(&id) {
                 // Two Tethers counted on their own.
-                id = format!("pty-{}", self.inner.counter.fetch_add(1, Ordering::SeqCst) + 1);
+                id = self.inner.name();
             }
-            self.inner.counter.fetch_max(number(&id), Ordering::SeqCst);
+            self.inner.counter.past(&id);
             let leader = about.ended.is_none().then_some(Leader::Child(program));
             let h = Handed {
                 id: id.clone(),
@@ -1150,13 +1367,14 @@ impl PtyManager {
                 rows: about.rows,
                 note: about.note,
                 waits: about.waits,
-                state: None,
-                touched: false,
+                state,
+                // Not known after a crash, and from a holder of an older Tether: a draft may stand there.
+                touched: about.touched.unwrap_or(true),
                 ended: about.ended,
                 history,
                 master: Some(master),
             };
-            if let Err(e) = self.install(h, leader, None, None) {
+            if let Err(e) = self.install(h, leader, Shows::Nobody, None) {
                 eprintln!("terminal {id} could not be taken over: {e}");
             }
         }
@@ -1195,6 +1413,7 @@ impl PtyManager {
             self.far()?.kill(id);
             return Ok(());
         }
+        self.give_up(id);
         let removed = lock(&self.inner.entries).remove(id);
         if let Some(entry) = removed {
             end(entry);
@@ -1288,7 +1507,7 @@ impl PtyManager {
     pub fn leavable(&self, id: &str) -> bool {
         let Some(line) = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line)) else { return false };
         let l = lock(&line);
-        l.ended.is_none() && !l.touched && matches!(l.state, Some(State::Idle | State::Failed | State::Asks))
+        l.leavable()
     }
 
     /// None: it has said nothing about itself yet, or is not on this machine.
@@ -1454,7 +1673,7 @@ impl PtyManager {
         cmd.env("PATH", "/usr/bin:/bin");
         cmd.cwd("/");
         let since = Since::End(self.inner.ends.load(Ordering::SeqCst));
-        self.spawn_for(cmd, size(80, 24), String::new(), None, since).unwrap().0
+        self.spawn_for(cmd, size(80, 24), String::new(), Shows::Nobody, since).unwrap().0
     }
 
     /// Ends every tab's program, for a page that can no longer show them.
@@ -1542,11 +1761,6 @@ mod commands {
     #[tauri::command]
     pub async fn pty_live(state: tauri::State<'_, PtyManager>) -> Result<Vec<String>, String> {
         Ok(state.live_here())
-    }
-
-    #[tauri::command]
-    pub async fn pty_leavable(state: tauri::State<'_, PtyManager>, id: String) -> Result<bool, String> {
-        Ok(state.leavable(&id))
     }
 
     #[tauri::command]
@@ -1783,23 +1997,30 @@ mod tests {
         rx: mpsc::Receiver<PtyEvent>,
         out: Vec<u8>,
         exit: Option<Option<i32>>,
+        /// what it was told about the program in the terminal
+        runs: Vec<(String, bool)>,
+    }
+
+    fn sh(script: &str) -> CommandBuilder {
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.arg("-c");
+        cmd.arg(script);
+        cmd.env_clear();
+        cmd.env("PATH", "/usr/bin:/bin");
+        cmd.env("TERM", "xterm-256color");
+        cmd.cwd("/");
+        cmd
     }
 
     impl Run {
         fn start(script: &str) -> Run {
-            let mut cmd = CommandBuilder::new("/bin/sh");
-            cmd.arg("-c");
-            cmd.arg(script);
-            cmd.env_clear();
-            cmd.env("PATH", "/usr/bin:/bin");
-            cmd.env("TERM", "xterm-256color");
-            cmd.cwd("/");
+            let cmd = sh(script);
             let mgr = PtyManager::default();
             let (tx, rx) = mpsc::channel();
             let (id, _) = mgr
                 .spawn(cmd, size(80, 24), String::new(), Box::new(move |e| drop(tx.send(e))), 0)
                 .expect("spawn");
-            Run { mgr, id, rx, out: Vec::new(), exit: None }
+            Run { mgr, id, rx, out: Vec::new(), exit: None, runs: Vec::new() }
         }
 
         /// Takes events for up to `wait`, acknowledging data when `ack` is set.
@@ -1819,6 +2040,7 @@ mod tests {
                     }
                     Ok(PtyEvent::Replay { .. }) => panic!("a replay nobody asked for"),
                     Ok(PtyEvent::Exit { code }) => self.exit = Some(code),
+                    Ok(PtyEvent::Runs { note, anew }) => self.runs.push((note, anew)),
                     Ok(PtyEvent::Taken) => panic!("taken by nobody"),
                     Err(_) => break,
                 }
@@ -2141,6 +2363,127 @@ mod tests {
         assert!(wait_gone(pid, Duration::from_secs(5)));
     }
 
+    /// A program that can be left: it rests at its prompt.
+    const RESTS: &str = "printf '\\033]7501;state=idle\\007'; echo one; read x; echo \"bad-$x\"";
+
+    #[test]
+    fn a_program_is_exchanged_under_the_eyes_of_its_page() {
+        let mut run = Run::start(RESTS);
+        run.pump(Duration::from_secs(5), true, |r| r.text().contains("one\r"));
+        run.mgr.resize(&run.id, 70, 21).unwrap();
+        let old = run.mgr.pid(&run.id).unwrap();
+        assert_eq!(run.mgr.change_to(&run.id, sh("stty size; echo \"tab-$TETHER_TAB\"; read x; exit 7"), "second".into(), || !alive(old)), Ok(true));
+        run.pump(Duration::from_secs(5), true, |r| r.text().contains("tab-"));
+        let text = run.text();
+        assert!(run.exit.is_none() && text.contains("one\r\n") && !text.contains("bad-"), "{text:?}");
+        let after = text.split("\x1bc").nth(1).expect("the screen is cleared");
+        assert!(after.contains("21 70") && !after.contains("one"), "{text:?}");
+        assert_eq!(run.runs, [("second".to_string(), true)]);
+        let pid = run.mgr.pid(&run.id).unwrap();
+        assert!(pid != old && run.mgr.is_ours(pid) && run.mgr.live_count() == 1);
+        assert_eq!((run.mgr.list().len(), run.mgr.list()[0].note.as_str(), run.mgr.list()[0].shown), (1, "second", true));
+        // Another page finds the new one only, and is told what it is.
+        run.runs.clear();
+        assert_eq!(attach(&mut run), (70, 21));
+        assert!(run.text().contains("tab-") && !run.text().contains("one"), "{:?}", run.text());
+        run.mgr.write(&run.id, b"\n").unwrap();
+        run.pump(Duration::from_secs(5), true, |_| false);
+        // How the new one ended, not the one before.
+        assert_eq!((run.exit, run.runs.as_slice()), (Some(Some(7)), &[("second".to_string(), false)][..]));
+        assert!(run.mgr.list().is_empty());
+    }
+
+    #[test]
+    fn a_program_is_exchanged_while_nobody_looks() {
+        let mut run = Run::start(RESTS);
+        run.pump(Duration::from_secs(5), true, |r| r.text().contains("one\r"));
+        run.mgr.detach_all();
+        assert_eq!(run.mgr.change_to(&run.id, sh("echo two; exit 3"), String::new(), || true), Ok(true));
+        let end = Instant::now() + Duration::from_secs(5);
+        while run.mgr.live_count() > 0 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        attach(&mut run);
+        run.pump(Duration::from_secs(5), true, |_| false);
+        assert!(run.text().contains("two") && !run.text().contains("one"), "{:?}", run.text());
+        assert_eq!(run.exit, Some(Some(3)));
+    }
+
+    #[test]
+    fn only_one_that_can_be_left_is_exchanged() {
+        let never = || -> CommandBuilder { sh("echo bad-start; read x") };
+        let mut works = Run::start("printf '\\033]7501;state=working\\007'; echo up; read x; echo done");
+        works.pump(Duration::from_secs(5), true, |r| r.text().contains("up"));
+        let mut draft = Run::start(&RESTS.replace("bad-", "done-"));
+        draft.pump(Duration::from_secs(5), true, |r| r.text().contains("one\r"));
+        draft.mgr.typed(&draft.id, b"h");
+        for run in [&mut works, &mut draft] {
+            assert_eq!(run.mgr.change_to(&run.id, never(), String::new(), || true), Ok(false));
+            run.mgr.write(&run.id, b"\n").unwrap();
+            run.pump(Duration::from_secs(5), true, |_| false);
+            assert!(run.text().contains("done") && !run.text().contains("bad-start"), "{:?}", run.text());
+        }
+        assert_eq!(works.mgr.change_to("pty-none", never(), String::new(), || true), Ok(false));
+    }
+
+    #[test]
+    fn one_that_is_closed_while_it_is_exchanged_stays_closed() {
+        let file = std::env::temp_dir().join(format!("tether-change-{}", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let mut run = Run::start(RESTS);
+        run.pump(Duration::from_secs(5), true, |r| r.text().contains("one\r"));
+        let next = sh(&format!("echo started > '{}'; read x", file.display()));
+        let changed = std::thread::scope(|s| {
+            let t = s.spawn(|| run.mgr.change_to(&run.id, next, String::new(), || false));
+            std::thread::sleep(Duration::from_millis(300));
+            run.mgr.kill(&run.id).unwrap();
+            t.join().unwrap()
+        });
+        assert_eq!((changed, run.mgr.live_count(), run.mgr.list().len()), (Ok(false), 0, 0));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!file.exists(), "it started for nobody");
+    }
+
+    #[test]
+    fn a_page_that_comes_in_the_middle_of_an_exchange_gets_the_new_one() {
+        let mut run = Run::start(RESTS);
+        run.pump(Duration::from_secs(5), true, |r| r.text().contains("one\r"));
+        let (mgr, id) = (run.mgr.clone(), run.id.clone());
+        let free = Arc::new(AtomicBool::new(false));
+        let f = Arc::clone(&free);
+        let t = std::thread::spawn(move || mgr.change_to(&id, sh("echo two; read x; exit 5"), "second".into(), move || f.load(Ordering::SeqCst)));
+        std::thread::sleep(Duration::from_millis(400));
+        attach(&mut run);
+        free.store(true, Ordering::SeqCst);
+        assert_eq!(t.join().unwrap(), Ok(true));
+        run.pump(Duration::from_secs(5), true, |r| r.text().contains("two"));
+        assert!(run.exit.is_none() && run.runs.contains(&("second".to_string(), true)), "{:?}", run.runs);
+        run.mgr.write(&run.id, b"\n").unwrap();
+        run.pump(Duration::from_secs(5), true, |_| false);
+        assert_eq!(run.exit, Some(Some(5)));
+    }
+
+    #[test]
+    fn one_that_does_not_listen_is_ended_and_what_cannot_start_is_told() {
+        let mut run = Run::start(&format!("trap '' HUP; {}", RESTS.replace("read x", "while :; do read x; sleep 0.1; done")));
+        run.pump(Duration::from_secs(5), true, |r| r.text().contains("one\r"));
+        let old = run.mgr.pid(&run.id).unwrap();
+        let since = Instant::now();
+        let mut missing = CommandBuilder::new("/nonexistent/tether-test");
+        missing.cwd("/");
+        assert!(run.mgr.change_to(&run.id, missing, String::new(), || true).is_err());
+        assert!(since.elapsed() >= KILL_GRACE - Duration::from_millis(200) && !alive(old));
+        run.pump(Duration::from_secs(5), true, |_| false);
+        assert_eq!((run.exit, run.mgr.list().len()), (Some(None), 0));
+
+        // What keeps the session elsewhere: nothing is started beside it.
+        let mut run = Run::start(RESTS);
+        run.pump(Duration::from_secs(5), true, |r| r.text().contains("one\r"));
+        assert!(run.mgr.change_to(&run.id, sh("echo bad-start"), String::new(), || false).is_err());
+        run.pump(Duration::from_secs(5), true, |_| false);
+        assert!(run.exit.is_some() && !run.text().contains("bad-start"), "{:?}", run.text());
+    }
+
     #[test]
     fn a_signal_death_is_named() {
         let mut run = Run::start("kill -SEGV $$");
@@ -2196,6 +2539,7 @@ mod tests {
                 }
                 Ok(PtyEvent::Replay { .. }) => panic!("a replay nobody asked for"),
                 Ok(PtyEvent::Exit { code }) => run.exit = Some(code),
+                Ok(PtyEvent::Runs { .. }) => {}
                 Ok(PtyEvent::Taken) => panic!("taken by nobody"),
                 Err(_) => break,
             }
@@ -2301,8 +2645,8 @@ mod tests {
         }
         // It is there, it asks something, and it has no name that a tab could have.
         assert!(hidden.waiting().contains(&id));
-        assert_eq!(id, "persona-1");
-        assert_eq!(hidden.live_here(), ["persona-1"]);
+        assert!(id.starts_with("persona-"), "{id}");
+        assert_eq!(hidden.live_here(), [id.clone()]);
 
         assert!(shared.list().is_empty() && shared.list_here().is_empty() && shared.running_on("local").unwrap().is_empty());
         assert!(shared.live_here().is_empty() && shared.waiting().is_empty() && lock(&counts).is_empty());
@@ -2352,7 +2696,7 @@ mod tests {
             cmd.env_clear();
             cmd.env("PATH", "/usr/bin:/bin");
             cmd.cwd("/");
-            mgr.spawn_for(cmd, size(80, 24), String::new(), None, Since::End(since)).map(|(id, _)| id)
+            mgr.spawn_for(cmd, size(80, 24), String::new(), Shows::Nobody, Since::End(since)).map(|(id, _)| id)
         };
         let since = mgr.inner.ends.load(Ordering::SeqCst);
         mgr.detach_all();
@@ -2474,6 +2818,7 @@ mod windows_tests {
                         }
                     }
                     Ok(PtyEvent::Exit { code }) => self.exit = Some(code),
+                    Ok(PtyEvent::Runs { .. }) => {}
                     Ok(_) => panic!("not asked for"),
                     Err(_) => break,
                 }
@@ -2539,6 +2884,26 @@ mod windows_tests {
     }
 
     #[test]
+    fn a_program_is_exchanged_under_the_eyes_of_its_page() {
+        let mut run = Run::start("echo before& set /p x=");
+        run.pump(20, |r| r.text().contains("before"));
+        lock(&lock(&run.mgr.inner.entries)[&run.id].line).state = Some(State::Idle);
+        let old = run.mgr.pid(&run.id).unwrap();
+        let mut cmd = CommandBuilder::new("cmd.exe");
+        cmd.args(["/d", "/q", "/c", "echo after& exit 7"]);
+        cmd.env_clear();
+        for (k, v) in util::base_env() {
+            cmd.env(k, v);
+        }
+        cmd.cwd(util::home());
+        assert_eq!(run.mgr.change_to(&run.id, cmd, "second".into(), || true), Ok(true));
+        assert!(!crate::os::alive(old));
+        run.pump(20, |_| false);
+        assert!(run.text().contains("after"), "{:?}", run.text());
+        assert_eq!(run.exit, Some(Some(7)));
+    }
+
+    #[test]
     fn terminals_outlive_the_tether_that_started_them() {
         let mut run = Run::start("echo before& set /p x=& call echo got-%^x%& set /p y=");
         run.pump(20, |r| r.text().contains("before"));
@@ -2560,6 +2925,7 @@ mod windows_tests {
         let all = next.list_here();
         assert_eq!((all.len(), all[0].note.as_str(), all[0].pid), (1, "the note", Some(pid)));
         assert!(next.is_ours(pid));
+        assert!(!lock(&lock(&next.inner.entries)[&all[0].id].line).touched, "nothing was typed");
         let (tx, rx) = mpsc::channel();
         next.attach(&all[0].id, Box::new(move |e| drop(tx.send(e)))).unwrap();
         let mut again = Run { mgr: next, id: all[0].id.clone(), rx, out: Vec::new(), exit: None };

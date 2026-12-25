@@ -4,6 +4,8 @@
 //!
 //! A session leaves the list when the person closes its tab, stops it at a quit, or it ends by
 //! itself. Nothing is resumed that runs somewhere already, or that has no conversation yet.
+//!
+//! The same look finds the ones that a usage limit has stopped; `carry` says what comes of them.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -14,9 +16,10 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::carry::{At, Carry};
 use crate::pty::{Doing, PtyManager};
 use crate::types::PtySpec;
-use crate::{machines, remote, sessions};
+use crate::{machines, peer, remote, sessions};
 
 /// Of the window, and of the service: both can run on one machine, each with terminals of its own.
 pub const WINDOW: &str = "running.json";
@@ -35,9 +38,14 @@ pub const GO_ON: &str = include_str!("../../src/go-on.txt");
 const REACHED: &str = "[From Tether, not typed by the person] Your last answer broke off because Claude's service could not be reached. It can be reached again. \
 Go on where you stopped, and check first what was already done. This is no go-ahead for anything that still waits for the person.";
 
+/// What a session is told that goes on after a limit.
+pub(crate) fn moved_on(how: &str) -> String {
+    include_str!("../../src/moved-on.txt").trim().replace("{how}", how)
+}
+
 /// What a session is told whose limit is over.
 fn freed() -> String {
-    include_str!("../../src/moved-on.txt").trim().replace("{how}", "The limit is over.")
+    moved_on("The limit is over.")
 }
 
 /// Sessions whose last answer broke off: how often they were told to go on, and when last.
@@ -99,6 +107,16 @@ impl Limited {
     }
 }
 
+/// What the page or the log hears of.
+pub enum News {
+    /// This terminal is there again.
+    Back(String),
+    /// The session in this terminal was at its limit, and goes on.
+    Carried(String),
+    /// One could not, and why.
+    Stuck(String),
+}
+
 /// How often the ends of the conversations are read for a limit.
 const LIMITS: Duration = Duration::from_secs(30);
 
@@ -112,6 +130,9 @@ fn online() -> bool {
 #[serde(rename_all = "camelCase")]
 pub struct Running {
     session: String,
+    /// The name of its terminal. It comes back under it, so that a tab on another device finds it again.
+    #[serde(default)]
+    tab: String,
     /// The tab, as the page describes it.
     note: String,
     works: bool,
@@ -173,24 +194,69 @@ fn resume_args(args: &[String], id: &str) -> Vec<String> {
     out
 }
 
-/// What to start, and the description its tab gets. None: a description this build cannot read.
-fn back(r: &Running) -> Option<(PtySpec, String)> {
-    let mut note: Value = serde_json::from_str(&r.note).ok()?;
+/// The arguments for a start that nobody clicked. The person may have taken back since what the
+/// session was allowed when it was opened, so it asks again. Only modes that allow no more than
+/// asking does are kept.
+fn unasked(args: &[String]) -> Vec<String> {
+    const KEPT: [&str; 4] = ["plan", "default", "manual", "dontAsk"];
+    let mut out = Vec::new();
+    let mut it = args.iter().peekable();
+    while let Some(a) = it.next() {
+        if a == "--dangerously-skip-permissions" {
+            continue;
+        }
+        let mode = match a.strip_prefix("--permission-mode=") {
+            Some(m) => Some((m, false)),
+            None if a == "--permission-mode" => it.peek().map(|m| (m.as_str(), true)),
+            None => None,
+        };
+        if let Some((_, apart)) = mode.filter(|(m, _)| !KEPT.contains(m)) {
+            if apart {
+                it.next();
+            }
+            continue;
+        }
+        out.push(a.clone());
+    }
+    out
+}
+
+/// A session from the description of its tab: what resumes it, and the description it has then.
+/// None: a description this build cannot read.
+pub(crate) fn resumed(note: &str, session: &str) -> Option<(PtySpec, Value)> {
+    let mut note: Value = serde_json::from_str(note).ok()?;
     let mut spec: PtySpec = {
         let mut s = note["spec"].clone();
+        // A paired device that opened it here calls this machine by its key.
         s["machine"] = "local".into();
         s["cols"] = 120.into();
         s["rows"] = 36.into();
         serde_json::from_value(s).ok()?
     };
-    let args = resume_args(spec.args.as_deref().unwrap_or_default(), &r.session);
+    let args = resume_args(spec.args.as_deref().unwrap_or_default(), session);
     note["spec"]["args"] = serde_json::to_value(&args).ok()?;
-    let mut all = args;
+    // The tab keeps them all: from there the person starts it.
+    spec.args = Some(unasked(&args));
+    Some((spec, note))
+}
+
+/// The session is told this as it starts. Its tab does not remember it.
+pub(crate) fn told(spec: &mut PtySpec, words: &str) {
+    spec.args.get_or_insert_default().extend(["--".to_string(), words.trim().to_string()]);
+}
+
+fn back(r: &Running) -> Option<(PtySpec, String)> {
+    let (mut spec, note) = resumed(&r.note, &r.session)?;
     if r.works {
-        all.extend(["--".to_string(), GO_ON.trim_end().to_string()]);
+        told(&mut spec, GO_ON);
     }
-    spec.args = Some(all);
     Some((spec, note.to_string()))
+}
+
+/// Claude in a terminal of this machine, whoever opened it. Over ssh it runs on another one.
+fn runs_here(note: &str) -> bool {
+    let machine = |n: Value| n["spec"]["machine"].as_str().is_some_and(|m| m == "local" || peer::id_of(m).is_some());
+    crate::pty::claude_title(note).is_some() && serde_json::from_str(note).is_ok_and(machine)
 }
 
 /// What runs now, from what the terminals say. `before` keeps what a look alone does not tell.
@@ -200,10 +266,7 @@ fn seen(ptys: &PtyManager, before: &HashMap<String, Running>, at: u64) -> Option
     let live = sessions::running_here();
     let mut out = HashMap::new();
     for t in there {
-        // All of these run here. One that another device opened names this machine as that device does;
-        // one over ssh runs its Claude elsewhere.
-        let named = serde_json::from_str::<Value>(&t.note).unwrap_or_default()["spec"]["machine"].as_str().unwrap_or_default().to_string();
-        if crate::pty::claude_title(&t.note).is_none() || (named != "local" && crate::peer::id_of(&named).is_none()) {
+        if !runs_here(&t.note) {
             continue;
         }
         let was = before.get(&t.id);
@@ -219,8 +282,9 @@ fn seen(ptys: &PtyManager, before: &HashMap<String, Running>, at: u64) -> Option
         let old = was.filter(|w| w.session == session);
         let steady = old.is_some_and(|o| at.saturating_sub(o.since) > STEADY);
         out.insert(
-            t.id,
+            t.id.clone(),
             Running {
+                tab: t.id,
                 works: doing.map_or(old.is_some_and(|o| o.works), |d| matches!(d, Doing::Works | Doing::Failed)),
                 tries: old.filter(|_| !steady).map_or(0, |o| o.tries),
                 since: old.map_or(at, |o| o.since),
@@ -233,11 +297,12 @@ fn seen(ptys: &PtyManager, before: &HashMap<String, Running>, at: u64) -> Option
 }
 
 /// Writes down what runs for as long as Tether does, and first brings back what the last one lost.
-/// `came`: a terminal is there again, for the page to show.
-pub fn keep(ptys: PtyManager, name: &str, came: impl Fn(&str) + Send + 'static) {
+pub fn keep(ptys: PtyManager, name: &str, tell: impl Fn(News) + Send + 'static) {
     let at = FILE.get_or_init(|| machines::config_dir().join(name)).clone();
+    let mut lost = read(&at);
+    // Now, before a tab on another device asks for one.
+    lost.iter().filter(|r| !r.tab.is_empty()).for_each(|r| ptys.expect(&r.tab));
     let _ = std::thread::Builder::new().name("again".into()).spawn(move || {
-        let mut lost = read(&at);
         // Work under way first.
         lost.sort_by_key(|r| !r.works);
         let mut known: HashMap<String, Running> = HashMap::new();
@@ -245,7 +310,9 @@ pub fn keep(ptys: PtyManager, name: &str, came: impl Fn(&str) + Send + 'static) 
         let mut wait = Duration::ZERO;
         let mut cut = Cut::default();
         let mut limited = Limited::default();
+        let mut carry = Carry::default();
         let mut looked = std::time::Instant::now();
+        let mut pause = LIMITS;
         loop {
             // Those still to come stay on the list: this Tether may go down too.
             if wait.is_zero() && !lost.is_empty() {
@@ -253,17 +320,20 @@ pub fn keep(ptys: PtyManager, name: &str, came: impl Fn(&str) + Send + 'static) 
                 let tries = r.tries;
                 match bring(&ptys, &mut r, &at, known.values().chain(&lost)) {
                     Ok(Some(id)) => {
-                        came(&id);
+                        tell(News::Back(id.clone()));
                         known.insert(id, r);
                         wait = APART;
                     }
-                    Ok(None) => {}
+                    // It is nobody's to wait for any more.
+                    Ok(None) => ptys.give_up(&r.tab),
                     Err(e) => {
                         eprintln!("session {} did not come back: {e}", r.session);
                         // It was tried: again after the others, until it has been too often.
                         if r.tries > tries {
                             lost.push(r);
                             wait = APART;
+                        } else {
+                            ptys.give_up(&r.tab);
                         }
                     }
                 }
@@ -292,15 +362,34 @@ pub fn keep(ptys: PtyManager, name: &str, came: impl Fn(&str) + Send + 'static) 
                 }
             }
             cut.0.retain(|id, _| known.contains_key(id));
-            if looked.elapsed() >= LIMITS {
-                looked = std::time::Instant::now();
-                for (id, r) in &known {
+            // What was lost comes back first.
+            if looked.elapsed() >= pause && lost.is_empty() {
+                (looked, pause) = (std::time::Instant::now(), LIMITS);
+                let mut stopped = Vec::new();
+                for (id, r) in known.iter().filter(|(id, _)| ptys.doing(id) != Some(Doing::Works)) {
+                    let stop = sessions::stopped(&r.session);
                     // One where a draft stands, or that asks something, is left to the person.
-                    if ptys.doing(id) != Some(Doing::Works) && limited.over(id, sessions::stopped_until(&r.session), now() * 1000) && ptys.nudge(id, &freed()) {
+                    if limited.over(id, stop.and_then(|(hit, ends)| Some((hit, ends?))), now() * 1000) && ptys.nudge(id, &freed()) {
                         limited.0.remove(id);
+                    } else if let Some(stop) = stop {
+                        stopped.push(At { tab: id, session: &r.session, note: &r.note, stop });
                     }
                 }
                 limited.0.retain(|id, _| known.contains_key(id));
+                if let Some(c) = carry.round(&ptys, &stopped, now() * 1000) {
+                    // The next one soon, but not at once.
+                    (pause, wait) = (APART, APART);
+                    if let Some(why) = c.failed {
+                        tell(News::Stuck(why));
+                        // It had ended by then, and nothing took its place: it comes back like one that was lost.
+                        if let Some(r) = known.get(&c.tab).filter(|_| ptys.pid(&c.tab).is_none()) {
+                            ptys.expect(&c.tab);
+                            lost.push(Running { note: c.note, works: true, ..r.clone() });
+                        }
+                    } else {
+                        tell(News::Carried(c.tab));
+                    }
+                }
             }
             let mut list: Vec<Running> = known.values().cloned().chain(lost.iter().cloned()).collect();
             list.sort_by(|a, b| a.session.cmp(&b.session));
@@ -332,7 +421,16 @@ fn bring<'a>(ptys: &PtyManager, r: &mut Running, at: &Path, rest: impl Iterator<
     // Before it starts, so that one which takes the computer down is counted.
     let all: Vec<Running> = std::iter::once(r.clone()).chain(rest.cloned()).collect();
     write(at, &all)?;
-    ptys.open_unseen(spec, note).map(Some)
+    if r.tab.is_empty() {
+        // Written down by a Tether that did not note it.
+        r.tab = ptys.open_unseen(spec, note)?;
+        return Ok(Some(r.tab.clone()));
+    }
+    let id = ptys.open_expected(&r.tab, spec, note)?;
+    if let Some(id) = &id {
+        r.tab.clone_from(id);
+    }
+    Ok(id)
 }
 
 #[cfg(test)]
@@ -354,15 +452,30 @@ mod tests {
     #[test]
     fn one_that_another_device_opened_comes_back_here() {
         let note = r#"{"v":1,"pane":"claude","key":"k","title":"T","spec":{"machine":"peer:abc","kind":"claude","cwd":"/w","envConfigDir":null,"args":[]}}"#;
-        let (spec, kept) = back(&Running { session: "me".into(), note: note.into(), works: false, tries: 0, since: 0 }).unwrap();
+        let (spec, kept) = back(&Running { session: "me".into(), tab: "pty-1".into(), note: note.into(), works: false, tries: 0, since: 0 }).unwrap();
         assert_eq!(spec.machine, "local");
         assert!(kept.contains("peer:abc"), "the page here still knows that it is not a tab of its own");
     }
 
     #[test]
+    fn nobody_clicked_so_it_asks_again() {
+        let asks = |s: &str| unasked(&words(s));
+        for wide in ["--dangerously-skip-permissions", "--permission-mode bypassPermissions", "--permission-mode=acceptEdits", "--permission-mode auto"] {
+            assert_eq!(asks(&format!("--resume me {wide} --model opus")), words("--resume me --model opus"), "{wide}");
+        }
+        for kept in ["--permission-mode plan --model opus", "--permission-mode=default", "--effort high --permission-mode"] {
+            assert_eq!(asks(kept), words(kept));
+        }
+        let note = r#"{"pane":"claude","key":"k","title":"T","spec":{"machine":"local","kind":"claude","cwd":"/w","args":["--dangerously-skip-permissions"]}}"#;
+        let (spec, after) = resumed(note, "me").unwrap();
+        assert_eq!(spec.args.unwrap(), ["--resume", "me"]);
+        assert_eq!(after["spec"]["args"][2], "--dangerously-skip-permissions", "for the person's own start");
+    }
+
+    #[test]
     fn only_one_that_worked_is_told_to_go_on() {
         let note = r#"{"v":1,"pane":"claude","key":"k","title":"T","calls":true,"spec":{"machine":"local","kind":"claude","cwd":"/w","envConfigDir":"/a","args":["--","Build it"]}}"#;
-        let mut r = Running { session: "me".into(), note: note.into(), works: true, tries: 0, since: 0 };
+        let mut r = Running { session: "me".into(), tab: String::new(), note: note.into(), works: true, tries: 0, since: 0 };
         let (spec, after) = back(&r).unwrap();
         assert_eq!(spec.args.unwrap(), ["--resume", "me", "--", GO_ON.trim_end()]);
         assert_eq!((spec.cwd.as_str(), spec.env_config_dir.as_deref()), ("/w", Some("/a")));
@@ -374,6 +487,21 @@ mod tests {
         assert_eq!(back(&r).unwrap().0.args.unwrap(), ["--resume", "me"]);
         r.note = "x".into();
         assert!(back(&r).is_none());
+    }
+
+    #[test]
+    fn one_that_a_paired_device_opened_is_one_of_this_machine() {
+        let key = iroh::SecretKey::generate().public();
+        let note = |machine: &str| format!(r#"{{"v":1,"pane":"claude","key":"k","title":"T","spec":{{"machine":"{machine}","kind":"claude","cwd":"/w","args":[]}}}}"#);
+        let far = note(&peer::machine_id(&key));
+        assert!(runs_here(&note("local")) && runs_here(&far) && !runs_here(&note("devvm")) && !runs_here("x"));
+        assert!(!runs_here(&far.replace("\"args\":[]", "\"args\":[\"auth\",\"login\"]")), "a sign-in is no session");
+        let r = Running { session: "me".into(), tab: String::new(), note: far.clone(), works: false, tries: 0, since: 0 };
+        let (spec, after) = back(&r).unwrap();
+        assert_eq!(spec.machine, "local");
+        // Its opener finds its own name for this machine again.
+        let of = |n: &str| serde_json::from_str::<Value>(n).unwrap()["spec"]["machine"].clone();
+        assert_eq!(of(&after), of(&far));
     }
 
     #[test]
@@ -410,7 +538,7 @@ mod tests {
         assert!(read(&at).is_empty());
         std::fs::write(&at, "[{").unwrap();
         assert!(read(&at).is_empty());
-        let r = Running { session: "me".into(), note: "{}".into(), works: true, tries: 2, since: 5 };
+        let r = Running { session: "me".into(), tab: String::new(), note: "{}".into(), works: true, tries: 2, since: 5 };
         write(&at, std::slice::from_ref(&r)).unwrap();
         assert_eq!(read(&at), [r]);
     }
