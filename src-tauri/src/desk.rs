@@ -534,9 +534,11 @@ mod tests {
 
         two.desk.answer_ask(all[1].id, &ask::Answer::Allow).unwrap();
         assert!(hears.recv_timeout(Duration::from_secs(5)).unwrap().unwrap().contains(r#""behavior":"allow""#));
-        assert_eq!(two.desk.asks().len(), 1, "gone at once, and only that one");
+        assert_eq!(two.desk.asks().iter().filter(|a| a.waits()).count(), 1, "answered at once, and only that one");
         assert!(two.far().asks().list().is_empty());
         assert!(two.desk.answer_ask(all[1].id, &ask::Answer::Deny).is_err(), "the first answer counts");
+        // Over there Claude has stopped asking.
+        assert!(two.listen());
         assert_eq!(two.desk.asks().len(), 1);
         two.desk.answer_ask(all[0].id, &ask::Answer::Deny).unwrap();
         assert!(own.join().unwrap().unwrap().contains("deny"));
