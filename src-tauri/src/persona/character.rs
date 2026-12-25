@@ -50,7 +50,9 @@ impl Character {
         let lines = |all: &[String]| all.iter().map(|l| format!("- {l}")).collect::<Vec<_>>().join("\n");
         let mut out = String::new();
         // Once through, so that braces in what the person wrote stay what they are.
-        let mut rest = INSTRUCTIONS;
+        // A checkout on Windows may end its lines in two characters.
+        let text = INSTRUCTIONS.replace("\r\n", "\n");
+        let mut rest = text.as_str();
         while let Some((before, after)) = rest.split_once('{') {
             let (word, next) = after.split_once('}').unwrap_or((after, ""));
             out += before;
