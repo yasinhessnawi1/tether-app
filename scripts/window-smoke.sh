@@ -2,13 +2,17 @@
 # The checks inside the real window (src/smoke.ts), on a made-up home with stand-ins for claude,
 # ssh, gh and the clipboard. It opens windows and takes the focus: made for GitHub's Mac.
 #
-#   sh scripts/window-smoke.sh <tether> <new folder for logs and pictures> [checks, default ui]
+#   sh scripts/window-smoke.sh <tether> <new folder for logs and pictures> [runs]
+#
+# Runs, all by default: `ui` the panels and the viewer, `look` real keys and clicks and the
+# pictures, `keep` a quit that leaves terminals running, and the next start that finds them.
 #
 # Nothing of the person who runs it is read, no real claude starts, no host is contacted.
 set -eu
-app=$1 out=$2 modes=${3:-ui}
+app=$1 out=$2 runs=${3:-ui look keep}
 case "$app" in /*) ;; *) app=$PWD/$app ;; esac
-bins=$(cd "$(dirname "$0")/../src-tauri/tests/fixtures/bin" && pwd -P)
+here=$(cd "$(dirname "$0")" && pwd -P)
+bins=$(cd "$here/../src-tauri/tests/fixtures/bin" && pwd -P)
 mkdir -p "$out"
 out=$(cd "$out" && pwd -P)
 fx=$(cd "$(mktemp -d /tmp/tw.XXXXXX)" && pwd -P)
@@ -18,7 +22,7 @@ trap 'for p in $alive; do kill "$p" 2>/dev/null || :; done; rm -rf "$fx"' EXIT
 trap 'exit 1' INT TERM
 
 # ---------------------------------------------------------------- the made-up home
-mkdir -p "$home/.local/bin" "$home/.fake-logins" "$fx/bin" "$fx/tmp" "$fx/scratch"
+mkdir -p "$home/.local/bin" "$home/.fake-logins" "$fx/bin" "$fx/tmp" "$fx/scratch" "$fx/hand" "$out/pictures"
 cp "$bins/claude" "$home/.local/bin/claude"
 cp "$bins/ssh" "$bins/pbcopy" "$bins/gh" "$fx/bin/"
 main=$home/.claude studio=$home/.accountdeck/claude/claude-studio evening=$home/.accountdeck/claude/claude-evening
@@ -94,7 +98,36 @@ run() {
   # A thread that dies does not end the app, and no check sees it.
   if grep -E 'panicked at|manage\(\)' "$log"; then echo "$name: something broke down in the background"; bad=1; fi
 }
+# Keys and clicks as the page asks for them: <n>.do holds the lines, <n>.end says "ok", or what went wrong.
+hand() {
+  while :; do
+    for f in "$fx"/hand/*.do; do
+      [ -s "$f" ] || continue
+      if osascript -l JavaScript "$here/window-hand.js" "$f" > "$f.said" 2>&1; then echo "ok $(cat "$f.said")" > "$f.tmp"; else cat "$f.said" > "$f.tmp"; fi
+      rm "$f"
+      mv "$f.tmp" "${f%.do}.end"
+    done
+    sleep 0.05
+  done
+}
+
 bad=0
-(sleep 15; screencapture -x "$out/screen.png") & alive="$alive $!"
-run "$(printf %s "$modes" | tr , -)" "$modes"
+for r in $runs; do
+  case "$r" in
+    ui) run ui ui,viewer,hostile ;;
+    look)
+      hand & alive="$alive $!"
+      (sleep 25; screencapture -x "$out/screen.png") & alive="$alive $!"
+      run look look TETHER_SMOKE_HAND="$fx/hand" TETHER_SMOKE_PICTURES="$fx/scratch" TETHER_SMOKE_TIMEOUT_MS=420000
+      # Everything can run here: what is skipped was not looked at.
+      if grep ' skipped (' "$out/look.log"; then echo "look: something was left out"; bad=1; fi
+      for f in "$fx"/scratch/*.b64; do
+        [ -s "$f" ] && base64 -D -i "$f" -o "$out/pictures/$(basename "$f" .b64).png"
+      done ;;
+    keep) run keep keep; run kept kept ;;
+    *) echo "unknown run: $r" >&2; exit 2 ;;
+  esac
+done
+ls -l "$out/pictures"
+[ "$bad" -eq 0 ] && echo "window smoke: ok"
 exit $bad
