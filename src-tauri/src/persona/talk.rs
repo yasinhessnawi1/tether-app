@@ -637,6 +637,13 @@ impl Talk {
         self.names = names;
     }
 
+    /// The person answers something in its terminal, so it came that far.
+    pub fn stands(&mut self) {
+        if let Some(run) = &mut self.run {
+            run.up = true;
+        }
+    }
+
     /// Nothing has been said in this process yet.
     pub fn unused(&self) -> bool {
         self.run.as_ref().is_none_or(|r| r.turns == 0)

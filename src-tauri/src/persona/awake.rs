@@ -795,9 +795,13 @@ impl Personas {
     /// trust its folder: words in a talk would arrive without anybody knowing whose they are. What
     /// the terminal itself answers always passes.
     pub fn type_in(&self, id: &Id, bytes: &[u8]) -> Result<(), String> {
-        let tab = lock(&self.0.awake).get(id).map(|a| a.tab.clone()).ok_or("It is asleep.")?;
-        if !pty::keys(bytes).is_empty() && !matches!(self.0.hidden.doing(&tab), None | Some(Doing::Asks)) {
-            return Err("Here you can only answer what Claude itself asks.".into());
+        let (tab, dir) = lock(&self.0.awake).get(id).map(|a| (a.tab.clone(), a.dir.clone())).ok_or("It is asleep.")?;
+        if !pty::keys(bytes).is_empty() {
+            if !matches!(self.0.hidden.doing(&tab), None | Some(Doing::Asks)) {
+                return Err("Here you can only answer what Claude itself asks.".into());
+            }
+            // Before they arrive: at a no it ends at once.
+            let _ = self.talk(id, &dir, |t| t.stands());
         }
         self.0.hidden.write(&tab, bytes)?;
         // Before it says what it does, nobody knows whether they answer a question or stand at its
