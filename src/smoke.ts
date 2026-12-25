@@ -624,13 +624,20 @@ async function hostileFiles(
       '  A@{ img: "https://example.invalid/c.png", label: "x" }',
       tick,
       "",
+      tick + "mermaid",
+      "sequenceDiagram",
+      "  participant A",
+      '  properties A: {"icon": "https://example.invalid/d.png"}',
+      "  A->>A: hi",
+      tick,
+      "",
     ].join("\n");
     await api.fsWriteText("local", path, text);
     const body = await openInEditor(hd, path, hd.editor?.count() ?? 0);
     await sleep(1500);
     if (body.querySelector(".ed-preview img")) throw new Error("a picture from the web is in the page");
     if (body.querySelector(".ed-md p[style]")) throw new Error("a style that loads something survived");
-    if (!body.querySelector("pre.ed-mermaid-off")) throw new Error("the diagram that loads a picture was drawn");
+    if (body.querySelectorAll("pre.ed-mermaid-off").length !== 2) throw new Error("a diagram that loads a picture was drawn");
     if (body.querySelectorAll(".ed-web-img").length !== 2) throw new Error("no link stands in for the pictures");
     const banner = Array.from(body.querySelectorAll<HTMLElement>(".ed-banner")).find((b) => /not loaded/.test(b.textContent || ""));
     if (!banner || banner.style.display === "none") throw new Error("nothing says that pictures are missing");

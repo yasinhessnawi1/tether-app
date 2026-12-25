@@ -343,6 +343,38 @@ export function docxBlocks(documentXml: string, stylesXml = ""): Block[] {
   return blocks;
 }
 
+const MAX_BLOCKS = 5000;
+/** Every cell is an element of the page, so all tables together have a limit. */
+const MAX_CELLS = 60_000;
+const MAX_ROWS = 2000;
+const MAX_COLS = 200;
+
+/** As much of a document as is drawn. `cut`: something was left out. */
+export function fitBlocks(blocks: Block[], maxCells = MAX_CELLS): { blocks: Block[]; cut: boolean } {
+  let cut = blocks.length > MAX_BLOCKS;
+  let room = maxCells;
+  const out: Block[] = [];
+  for (const b of blocks.slice(0, MAX_BLOCKS)) {
+    if (b.kind !== "table") {
+      out.push(b);
+      continue;
+    }
+    const rows: string[][] = [];
+    for (const r of b.rows) {
+      const cells = Math.min(MAX_COLS, r.length);
+      if (cells < r.length) cut = true;
+      if (rows.length >= MAX_ROWS || cells > room) {
+        cut = true;
+        break;
+      }
+      rows.push(cells < r.length ? r.slice(0, cells) : r);
+      room -= cells;
+    }
+    if (rows.length) out.push({ kind: "table", rows });
+  }
+  return { blocks: out, cut };
+}
+
 /** Where the document itself lies in the zip. Almost always the same place, but only this list says so. */
 export function mainPart(relsXml: string): string {
   let found = "word/document.xml";

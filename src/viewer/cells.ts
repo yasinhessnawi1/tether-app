@@ -50,7 +50,8 @@ function pictureUri(type: string, v: unknown): string | null {
   if (!text) return null;
   if (type === "image/svg+xml") {
     try {
-      return "data:image/svg+xml," + encodeURIComponent(text);
+      // A parenthesis would end the address where Markdown names it.
+      return "data:image/svg+xml," + encodeURIComponent(text).replace(/[()]/g, (c) => (c === "(" ? "%28" : "%29"));
     } catch {
       return null; // half a character
     }
@@ -108,6 +109,52 @@ function withAttachments(source: string, attachments: Obj): string {
     for (const n of new Set([name, encodeURI(name)])) if (n) out = out.replaceAll("attachment:" + n, () => uri);
   }
   return out;
+}
+
+/** Characters of one result. */
+const HTML_TEXT_MAX = 500_000;
+
+/**
+ * The beginning of an HTML result, as much as makes `maxTags` elements. A table is cut between two
+ * rows; what is left open there, the web view closes. `tags`: how many elements it makes.
+ */
+export function cutMarkup(html: string, maxTags: number, maxText = HTML_TEXT_MAX): { html: string; tags: number; cut: boolean } {
+  let tags = 0;
+  let text = 0;
+  let row = -1;
+  let at = 0;
+  while (at < html.length) {
+    const found = html.indexOf("<", at);
+    const lt = found < 0 ? html.length : found;
+    text += lt - at;
+    if (text > maxText) return { html: html.slice(0, lt - (text - maxText)), tags, cut: true };
+    if (found < 0) break;
+    const comment = html.startsWith("<!--", lt);
+    const end = comment ? html.indexOf("-->", lt + 2) : html.indexOf(">", lt);
+    if (end < 0) break;
+    const name = /^<(\/?[a-z][a-z0-9]*)/i.exec(html.slice(lt, lt + 16))?.[1].toLowerCase() ?? "";
+    if (!comment && !name) {
+      // "a < b" is text.
+      text++;
+      at = lt + 1;
+      continue;
+    }
+    at = end + (comment ? 3 : 1);
+    if (name === "/table") row = -1;
+    if (!name || name.startsWith("/")) continue;
+    if (name === "tr") row = lt;
+    if (tags >= maxTags) return { html: html.slice(0, row >= 0 ? row : lt), tags, cut: true };
+    tags++;
+    if (name === "script" || name === "style") {
+      // Never shown, so it does not count as text.
+      const close = name === "script" ? /<\/script/gi : /<\/style/gi;
+      close.lastIndex = at;
+      const e = close.exec(html);
+      if (!e) break;
+      at = e.index;
+    }
+  }
+  return { html, tags, cut: false };
 }
 
 export function parseNotebook(text: string): Notebook {

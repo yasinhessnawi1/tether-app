@@ -1,5 +1,7 @@
+import MarkdownIt from "markdown-it";
 import { describe, expect, it } from "vitest";
-import { parseNotebook, plainOutput, type Output } from "./cells";
+import { cutMarkup, parseNotebook, plainOutput, type Output } from "./cells";
+import { isSvgData } from "./pure";
 
 const book = (cells: unknown[], more: object = {}): string => JSON.stringify({ nbformat: 4, nbformat_minor: 5, metadata: {}, cells, ...more });
 const read = (text: string) => {
@@ -106,5 +108,45 @@ describe("plainOutput", () => {
     expect(plainOutput("\u001b[1;32mok\u001b[0m \u001b]0;title\u0007end")).toBe("ok end");
     expect(plainOutput(" 10%\r 50%\r100%\ndone\r\n")).toBe("100%\ndone\n");
     expect(plainOutput("[1, 2] a[0m]")).toBe("[1, 2] a[0m]");
+  });
+});
+
+describe("an attached drawing", () => {
+  it("becomes a picture in the Markdown, also with parentheses in it", () => {
+    const svg = "<svg xmlns='http://www.w3.org/2000/svg'><g transform='rotate(4)) translate(1'/></svg>";
+    const nb = parseNotebook(
+      JSON.stringify({ nbformat: 4, cells: [{ cell_type: "markdown", source: "![p](attachment:a.svg)", attachments: { "a.svg": { "image/svg+xml": svg } } }] }),
+    );
+    if ("error" in nb) throw new Error(nb.error);
+    // As the preview has it (`markdown.ts`).
+    const md = new MarkdownIt();
+    const valid = md.validateLink;
+    md.validateLink = (url) => valid(url) || isSvgData(url);
+    const src = /^<p><img src="([^"]*)" alt="p"><\/p>\n$/.exec(md.render(nb.cells[0].source))?.[1] ?? "";
+    expect(decodeURIComponent(src.slice(src.indexOf(",") + 1))).toBe(svg);
+  });
+});
+
+describe("cutMarkup", () => {
+  const rows = (n: number) => "<table><tbody>" + "<tr><td>1</td><td>2</td></tr>".repeat(n) + "</tbody></table><p>end</p>";
+  it("leaves what fits as it is", () => {
+    expect(cutMarkup(rows(3), 100)).toEqual({ html: rows(3), tags: 12, cut: false });
+    expect(cutMarkup("a < b <!-- <td> --> &lt;", 0)).toEqual({ html: "a < b <!-- <td> --> &lt;", tags: 0, cut: false });
+  });
+  it("cuts a table between two rows", () => {
+    const got = cutMarkup(rows(1000), 10);
+    expect(got).toEqual({ html: "<table><tbody>" + "<tr><td>1</td><td>2</td></tr>".repeat(2), tags: 10, cut: true });
+    // After the table, not back in it.
+    expect(cutMarkup(rows(1) + "<p>more</p>", 6).html).toBe(rows(1));
+  });
+  it("cuts long text, and does not count a script as text", () => {
+    expect(cutMarkup("<pre>" + "x".repeat(50) + "</pre>", 10, 20)).toEqual({ html: "<pre>" + "x".repeat(20), tags: 1, cut: true });
+    const script = "<script>" + "<td>".repeat(50) + "</script><b>x</b>";
+    expect(cutMarkup(script, 10, 20)).toEqual({ html: script, tags: 2, cut: false });
+  });
+  it("is quick with a large one", () => {
+    const t0 = Date.now();
+    for (const piece of ["<td>x</td>", "<", "<a", "<!--", "<script>", "x"]) cutMarkup(piece.repeat(500_000), 60_000);
+    expect(Date.now() - t0).toBeLessThan(3000);
   });
 });

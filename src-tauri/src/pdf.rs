@@ -12,23 +12,35 @@ use crate::util;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-#[cfg(windows)]
-const BROWSERS: [&str; 5] = [
-    "C:/Program Files/Google/Chrome/Application/chrome.exe",
-    "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
-    "/AppData/Local/Google/Chrome/Application/chrome.exe",
-    // Every Windows has it.
-    "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
-    "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
-];
-
-#[cfg(not(windows))]
-const BROWSERS: [&str; 4] = [
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    "/Applications/Chromium.app/Contents/MacOS/Chromium",
-    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-    "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-];
+/// Where browsers of the Chrome family lie on `os` (as `std::env::consts::OS` names it).
+fn browsers(os: &str) -> &'static [&'static str] {
+    match os {
+        "windows" => &[
+            "C:/Program Files/Google/Chrome/Application/chrome.exe",
+            "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
+            "/AppData/Local/Google/Chrome/Application/chrome.exe",
+            // Every Windows has it.
+            "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+            "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
+        ],
+        "macos" => &[
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+        ],
+        // Not the snap of Chromium: it has a /tmp of its own and does not see the document there.
+        _ => &[
+            "/usr/bin/google-chrome",
+            "/usr/bin/google-chrome-stable",
+            "/opt/google/chrome/chrome",
+            "/usr/bin/chromium",
+            "/usr/bin/microsoft-edge",
+            "/usr/bin/microsoft-edge-stable",
+            "/usr/bin/brave-browser",
+        ],
+    }
+}
 
 /// `TETHER_BROWSER` names the browser binary to use (tests point it at a stand-in).
 fn find_browser() -> Option<String> {
@@ -39,7 +51,7 @@ fn find_browser() -> Option<String> {
     }
     let home = util::home();
     for prefix in ["", home.as_str()] {
-        for b in BROWSERS {
+        for b in browsers(std::env::consts::OS) {
             let candidate = format!("{prefix}{b}");
             if Path::new(&candidate).is_file() {
                 return Some(candidate);
@@ -105,6 +117,79 @@ fn without_page_rule(html: &str) -> String {
     match html[from..].find("</style>") {
         Some(len) => format!("{}{}", &html[..from], &html[from + len + "</style>".len()..]),
         None => html.to_string(),
+    }
+}
+
+/// Does the document have words to print? Then a PDF without any came out blank; one of pictures
+/// alone never has some. Style sheets and scripts, as a drawn diagram brings along, are not words.
+#[cfg(any(target_os = "macos", test))]
+fn has_words(html: &str) -> bool {
+    let body = html.find("<body").map_or(html, |at| &html[at..]);
+    let mut rest = body;
+    while let Some(lt) = rest.find('<') {
+        if words_in(&rest[..lt]) {
+            return true;
+        }
+        let tag = &rest[lt..];
+        // The page writes attributes in double quotes, and a ">" in one as it is.
+        let mut quoted = false;
+        let end = tag.find(|c| {
+            quoted ^= c == '"';
+            c == '>' && !quoted
+        });
+        let Some(end) = end else { return false };
+        let hidden = ["style", "script"].into_iter().find(|n| {
+            tag.get(1..1 + n.len()).is_some_and(|t| t.eq_ignore_ascii_case(n))
+        });
+        rest = &tag[end + 1..];
+        if let Some(name) = hidden {
+            // The page writes the names of its elements in lower case.
+            let Some(close) = rest.find(&format!("</{name}")) else { return false };
+            rest = &rest[close..];
+        }
+    }
+    words_in(rest)
+}
+
+/// A letter or a digit that is not the name of a sign, as in `&nbsp;`.
+#[cfg(any(target_os = "macos", test))]
+fn words_in(text: &str) -> bool {
+    let mut name = false;
+    for c in text.chars() {
+        match c {
+            '&' => name = true,
+            ';' => name = false,
+            c if c.is_whitespace() => name = false,
+            c if c.is_alphanumeric() && !name => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Runs `f` on another thread, to which `post` hands it, and waits. A turn that has not come within
+/// `wait` is called off, and `f` never runs; one that has begun is waited for to its end. So after
+/// an error it is known that nothing is still to come.
+#[cfg(any(target_os = "macos", test))]
+fn in_turn<T: Send + 'static>(
+    wait: Duration,
+    post: impl FnOnce(Box<dyn FnOnce() + Send>) -> Result<(), String>,
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{mpsc, Arc};
+    let taken = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = mpsc::channel();
+    let theirs = taken.clone();
+    post(Box::new(move || {
+        if !theirs.swap(true, Ordering::SeqCst) {
+            let _ = tx.send(f());
+        }
+    }))?;
+    match rx.recv_timeout(wait) {
+        Ok(r) => r,
+        Err(_) if !taken.swap(true, Ordering::SeqCst) => Err("the window does not answer".to_string()),
+        Err(_) => rx.recv().map_err(|_| "the window does not answer".to_string())?,
     }
 }
 
@@ -229,12 +314,14 @@ pub fn export_pdf_with(
 #[cfg(feature = "gui")]
 #[tauri::command]
 pub async fn export_pdf(app: tauri::AppHandle, html: String, out_path: String) -> Result<String, String> {
-    // Up to 90 s of waiting: not on an async worker.
+    // Minutes of waiting: not on an async worker.
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(target_os = "macos")]
         if std::env::var("TETHER_BROWSER").map_or(true, |b| b.trim().is_empty()) {
             match native::export(&app, &html, &out_path) {
                 Ok(out) => return Ok(out),
+                // A browser beside a print that still runs would need the memory twice.
+                Err(e) if e == native::STILL_PRINTING => return Err(e),
                 Err(e) => eprintln!("pdf: not with the web view ({e}); trying a browser"),
             }
         }
@@ -253,8 +340,7 @@ pub mod native {
     use std::collections::HashMap;
     use std::panic::AssertUnwindSafe;
     use std::path::Path;
-    use std::sync::atomic::Ordering;
-    use std::sync::mpsc;
+    use std::sync::atomic::{AtomicU8, Ordering};
     use std::time::{Duration, Instant};
 
     use objc2::rc::{autoreleasepool, Allocated, Retained};
@@ -268,7 +354,9 @@ pub mod native {
     /// One turn of the main thread.
     const STEP: Duration = Duration::from_secs(10);
     const LOAD: Duration = Duration::from_secs(20);
-    const PRINT: Duration = Duration::from_secs(60);
+    const PRINT: Duration = Duration::from_secs(180);
+    /// How long a print that took longer may go on before it counts as hung.
+    const LATE: Duration = Duration::from_secs(600);
     /// Fonts inside the document are read after the page counts as loaded.
     const SETTLE: Duration = Duration::from_millis(300);
 
@@ -321,15 +409,64 @@ pub mod native {
         static JOBS: RefCell<HashMap<u64, Job>> = RefCell::new(HashMap::new());
     }
 
+    /// What `export` answers while an earlier document is still being drawn.
+    pub const STILL_PRINTING: &str = "the pages are still being drawn; try again in some minutes";
+
+    const READY: u8 = 0;
+    /// A print is running on after its time.
+    const BUSY: u8 = 1;
+    /// A print never ended. Until Tether starts again, a browser does the work.
+    const HUNG: u8 = 2;
+    static STATE: AtomicU8 = AtomicU8::new(READY);
+
     /// Runs `f` on the main thread and waits. An exception of AppKit would end Tether.
     fn on_main<T: Send + 'static>(app: &AppHandle, f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
-        let (tx, rx) = mpsc::channel();
-        app.run_on_main_thread(move || {
-            let r = objc2::exception::catch(AssertUnwindSafe(f));
-            let _ = tx.send(r.unwrap_or_else(|e| Err(e.map_or("an exception".into(), |e| e.to_string()))));
-        })
-        .map_err(|e| e.to_string())?;
-        rx.recv_timeout(STEP).map_err(|_| "the window does not answer".to_string())?
+        super::in_turn(
+            STEP,
+            |turn| app.run_on_main_thread(turn).map_err(|e| e.to_string()),
+            move || {
+                let r = objc2::exception::catch(AssertUnwindSafe(f));
+                r.unwrap_or_else(|e| Err(e.map_or("an exception".into(), |e| e.to_string())))
+            },
+        )
+    }
+
+    /// Takes a job down, whenever the main thread gets to it.
+    fn end(app: &AppHandle, id: u64) {
+        let _ = app.run_on_main_thread(move || {
+            let _ = objc2::exception::catch(AssertUnwindSafe(|| drop(JOBS.with_borrow_mut(|j| j.remove(&id)))));
+        });
+    }
+
+    /// Asked again and again: is the PDF whole, and has it stopped growing?
+    fn written(pdf: &Path) -> impl FnMut() -> Result<bool, String> + '_ {
+        let mut before = 0;
+        move || {
+            let size = std::fs::metadata(pdf).map_or(0, |m| m.len());
+            let same = size > 0 && size == before;
+            before = size;
+            Ok(same && super::is_complete_pdf(pdf))
+        }
+    }
+
+    /// Waits for a print that takes too long, and then removes it and its file. Taking the window
+    /// from under a print that still runs is worse than keeping it, so a hung one stays.
+    fn clear_later(app: &AppHandle, id: u64, pdf: &Path) {
+        let _ = STATE.compare_exchange(READY, BUSY, Ordering::SeqCst, Ordering::SeqCst);
+        let (app, pdf) = (app.clone(), pdf.to_path_buf());
+        std::thread::spawn(move || {
+            let done = until(LATE, Duration::from_secs(1), "printing", written(&pdf)).is_ok();
+            if done {
+                end(&app, id);
+            }
+            let _ = std::fs::remove_file(&pdf);
+            if done {
+                // Another one may have hung meanwhile, and that stays.
+                let _ = STATE.compare_exchange(BUSY, READY, Ordering::SeqCst, Ordering::SeqCst);
+            } else {
+                STATE.store(HUNG, Ordering::SeqCst);
+            }
+        });
     }
 
     fn with_job<T>(id: u64, f: impl FnOnce(&mut Job) -> T) -> Result<T, String> {
@@ -485,31 +622,21 @@ pub mod native {
         let id = super::COUNTER.fetch_add(1, Ordering::SeqCst);
         let text = super::without_page_rule(html);
         on_main(app, move || load(id, &text))?;
-        let end = |app: &AppHandle| {
-            let _ = on_main(app, move || {
-                JOBS.with_borrow_mut(|j| j.remove(&id));
-                Ok(())
-            });
-        };
         let ready = until(LOAD, Duration::from_millis(50), "loading", || on_main(app, move || loaded(id)));
         std::thread::sleep(SETTLE);
         let file = to.to_path_buf();
         if let Err(e) = ready.and_then(|_| on_main(app, move || print_job(id, &file))) {
-            end(app);
+            end(app, id);
             return Err(e);
         }
-        let mut before = 0;
-        // After a timeout the job stays: taking the window from under a print that still runs is worse.
-        until(PRINT, Duration::from_millis(150), "printing", || {
-            let size = std::fs::metadata(to).map_or(0, |m| m.len());
-            let same = size > 0 && size == before;
-            before = size;
-            Ok(same && super::is_complete_pdf(to))
-        })?;
-        end(app);
+        if until(PRINT, Duration::from_millis(150), "printing", written(to)).is_err() {
+            clear_later(app, id, to);
+            return Err(STILL_PRINTING.into());
+        }
+        end(app, id);
         // Blank pages are what goes wrong here, and nothing reports them.
         let (pages, text) = look(to)?;
-        if pages == 0 || text.trim().is_empty() {
+        if pages == 0 || (text.trim().is_empty() && super::has_words(html)) {
             return Err("the pages came out empty".into());
         }
         Ok(())
@@ -517,6 +644,11 @@ pub mod native {
 
     /// Prints `html` to `out_path`, which is replaced only by a whole PDF.
     pub fn export(app: &AppHandle, html: &str, out_path: &str) -> Result<String, String> {
+        match STATE.load(Ordering::SeqCst) {
+            BUSY => return Err(STILL_PRINTING.into()),
+            HUNG => return Err("an earlier print never ended".into()),
+            _ => {}
+        }
         let out = util::expand_tilde(out_path);
         if out.trim().is_empty() {
             return Err("no output path".to_string());
@@ -528,7 +660,10 @@ pub mod native {
         // Printing says nothing about a folder it may not write to; it would only never be done.
         std::fs::write(&tmp, b"").map_err(|e| format!("{out}: {e}"))?;
         let done = print(app, html, &tmp).and_then(|_| super::put_in_place(&tmp, &out));
-        let _ = std::fs::remove_file(&tmp);
+        // A print that still runs writes to it; `clear_later` removes it then.
+        if !matches!(&done, Err(e) if e == STILL_PRINTING) {
+            let _ = std::fs::remove_file(&tmp);
+        }
         done
     }
 }
@@ -679,6 +814,76 @@ mod tests {
         ] {
             assert_eq!(without_page_rule(same), same);
         }
+    }
+
+    #[test]
+    fn a_document_of_pictures_has_no_words() {
+        let page = |body: &str| format!("<head><title>Report</title><style>p{{}}</style></head>\n<body>\n<article>{body}</article>\n</body>");
+        for none in [
+            "",
+            "<p><img src=\"data:image/png;base64,QUJD\" alt=\"a > b\"></p>",
+            "<p>&nbsp;&#160; </p><hr>",
+            "<svg><style>#a{fill:red}</style><rect/></svg>",
+            "<style>never closed",
+        ] {
+            assert!(!has_words(&page(none)), "{none}");
+        }
+        for some in ["<p>x</p>", "<img src=\"a\">7", "<style>p{}</style><p>&amp; æ</p>", "<svg><text>A</text></svg>", "R&D"] {
+            assert!(has_words(&page(some)), "{some}");
+        }
+        assert!(has_words("no body at all"));
+    }
+
+    #[test]
+    fn a_turn_that_is_called_off_never_runs() {
+        use std::sync::{Arc, Mutex};
+        let ran = Arc::new(Mutex::new(0));
+        let kept = Arc::new(Mutex::new(None::<Box<dyn FnOnce() + Send>>));
+        let (count, keep) = (ran.clone(), kept.clone());
+        let got = in_turn(
+            Duration::from_millis(20),
+            move |turn| {
+                *keep.lock().unwrap() = Some(turn);
+                Ok(())
+            },
+            move || {
+                *count.lock().unwrap() += 1;
+                Ok(())
+            },
+        );
+        assert!(got.is_err());
+        // The other thread gets to it after all.
+        let late = kept.lock().unwrap().take().unwrap();
+        late();
+        assert_eq!(*ran.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn a_turn_that_has_begun_is_waited_for() {
+        let (began, seen) = std::sync::mpsc::channel();
+        let got = in_turn(
+            Duration::from_millis(50),
+            |turn| {
+                std::thread::spawn(turn);
+                // Only now does the wait begin.
+                seen.recv().map_err(|e| e.to_string())
+            },
+            move || {
+                let _ = began.send(());
+                std::thread::sleep(Duration::from_millis(300));
+                Ok(7)
+            },
+        );
+        assert_eq!(got, Ok(7));
+        assert_eq!(in_turn(Duration::from_secs(5), |_| Err::<(), _>("no window".to_string()), || Ok(1)), Err("no window".to_string()));
+    }
+
+    #[test]
+    fn every_system_has_its_own_browsers() {
+        assert!(browsers("linux").contains(&"/usr/bin/google-chrome"));
+        assert!(browsers("linux").contains(&"/usr/bin/chromium"));
+        assert!(browsers("macos").iter().all(|b| b.starts_with("/Applications/")));
+        assert!(browsers("windows").iter().all(|b| b.ends_with(".exe")));
     }
 
     #[test]

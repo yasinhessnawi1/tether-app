@@ -4,12 +4,10 @@ import { h, clear } from "../dom";
 import type { Viewer, ViewerHost } from "./types";
 import { button, errText, message } from "./ui";
 import { reloadOnChange, statOf } from "./disk";
-import { docxText, type Block } from "./docxtext";
-import { tableShape } from "./pure";
+import { docxText, fitBlocks, type Block } from "./docxtext";
 
 /** Most of a large document is pictures, which are not shown; still, the file is read whole. */
 const MAX_BYTES = 20 * 1024 * 1024;
-const MAX_BLOCKS = 5000;
 
 function drawn(b: Block): HTMLElement {
   switch (b.kind) {
@@ -21,8 +19,7 @@ function drawn(b: Block): HTMLElement {
       return p;
     }
     case "table": {
-      const shape = tableShape(b.rows.reduce((m, r) => Math.max(m, r.length), 0));
-      const rows = b.rows.slice(0, shape.rows).map((r) => h("tr", null, r.slice(0, shape.cols).map((c) => h("td", { class: "ed-docx-text" }, c))));
+      const rows = b.rows.map((r) => h("tr", null, r.map((c) => h("td", { class: "ed-docx-text" }, c))));
       return h("div", { class: "ed-table-wrap" }, h("table", null, h("tbody", null, rows)));
     }
     default:
@@ -53,12 +50,11 @@ export function createDocxViewer(host: ViewerHost): Viewer {
     try {
       const res = await fetch(api.fileUrl(local));
       if (!res.ok) throw new Error("status " + res.status);
-      const blocks = await docxText(new Uint8Array(await res.arrayBuffer()));
+      const { blocks, cut } = fitBlocks(await docxText(new Uint8Array(await res.arrayBuffer())));
       if (disposed) return st;
       const open = button("Open with default app", () => {
         openPath(local).catch((e) => host.ctx.toast("Could not open: " + errText(e), "error"));
       });
-      const cut = blocks.length - MAX_BLOCKS;
       clear(el);
       el.append(
         h(
@@ -68,10 +64,10 @@ export function createDocxViewer(host: ViewerHost): Viewer {
           open,
         ),
         blocks.length
-          ? h("article", { class: "ed-md" }, blocks.slice(0, MAX_BLOCKS).map(drawn))
+          ? h("article", { class: "ed-md" }, blocks.map(drawn))
           : h("div", { class: "ed-loading" }, "There is no text in this document."),
       );
-      if (cut > 0) el.append(h("div", { class: "ed-csv-foot" }, "The first " + MAX_BLOCKS + " paragraphs. " + cut + " more are not shown."));
+      if (cut) el.append(h("div", { class: "ed-csv-foot" }, "This document is too large to be shown whole: parts of its tables or its end are missing here."));
     } catch (e) {
       console.warn("docx", host.name, errText(e));
       if (!disposed) host.showBinary();

@@ -13,12 +13,15 @@ import {
   fitScale,
   frontMatterToFence,
   hasMath,
+  heldBack,
   hostOf,
   inlineFontFaces,
   isPdfMagic,
   isPlaylist,
+  isSvgData,
   isWebSource,
   kindOf,
+  leftOut,
   mermaidFetches,
   networkRefs,
   parseDelimited,
@@ -132,6 +135,14 @@ describe("the size of a picture", () => {
   });
 });
 
+describe("isSvgData", () => {
+  it("knows a drawing inside its own address, and nothing else", () => {
+    expect(isSvgData("data:image/svg+xml,%3Csvg%3E")).toBe(true);
+    expect(isSvgData("data:image/svg+xml;base64,QUJD")).toBe(true);
+    for (const u of ["data:text/html,x", "data:image/svg+xmlx,", "https://example.com/data:image/svg+xml,", ""]) expect(isSvgData(u)).toBe(false);
+  });
+});
+
 describe("tableShape", () => {
   it("keeps the number of cells bounded", () => {
     expect(tableShape(3)).toEqual({ cols: 3, rows: 2000 });
@@ -213,6 +224,18 @@ describe("mermaidFetches", () => {
     "graph TD\n  A@{ shape: cyl, label: \"Store\" }\n  style A fill:#f9f,stroke:#333",
     "graph TD\n  A --> B\n  click A href \"https://example.com/\"",
     "graph TD\n  A[\"C:\\\\temp\\\\new\"]",
+    // Words that only look like something that loads.
+    "classDiagram\n  Order ..> Cart : <<use>>\n  class Shape { <<object>> }",
+    "classDiagram\n  Animal <|-- Duck\n  Duck : +String data = 3\n  Duck : ~int src = 1",
+    "sequenceDiagram\n  A->>B: line one<br/>send data = 5",
+    'graph LR\n  A["src = main.ts"] <--> B',
+    'graph TD\n  A["fetch url(x)"] --> B["url(path, opts)"]',
+    'graph TD\n  A["List<Image> and Map<String, Object>"] --> B{"a < input"}',
+    'graph TD\n  A@{ shape: cyl, label: "the img folder" }\n  B["src/img/a.png"] --> C["save the img"]',
+    'sequenceDiagram\n  participant A\n  properties A: {"class": "x", "icon": "@clock"}\n  A->>B: details of B: none',
+    "sequenceDiagram\n  participant details\n  details->>A: hi\n  A->>details: the properties of it",
+    "graph TD\n  A[properties] --> B[details: more]",
+    "%%{init: {'theme': 'forest'}}%%\ngraph TD\n  A --> B",
   ];
   it.each(plain)("%j is drawn", (text) => {
     expect(mermaidFetches(text)).toBe(false);
@@ -231,12 +254,56 @@ describe("mermaidFetches", () => {
     'graph TD\n  A["<b style=\'background:url&lpar;//example.com/a)\'>x</b>"]',
     '%%{init: {"themeCSS": "@import \'https://example.com/a.css\'"}}%%\ngraph TD\n A',
     '%%{init: {"themeCSS": "a{b:\\u0075rl(//example.com/a)}"}}%%\ngraph TD\n A',
+    'sequenceDiagram\n  participant A\n  properties A: {"icon":"https://example.com/p.png"}\n  A->>A: hi',
+    'sequenceDiagram\n  properties A: {"icon" : " //example.com/p.png"}',
+    'sequenceDiagram\n  PROPERTIES A: {"\\u0069con":"https://example.com/p.png"}',
+    'sequenceDiagram\n  properties A: {"icon":"@a","icon":"https://example.com/p.png"}',
+    'sequenceDiagram\n  properties A: {"ic<x></x>on":"https://example.com/p.png"}',
+    'sequenceDiagram\n  A->>B: hi;properties A: {"icon":"https://example.com/p.png"}',
+    'sequenceDiagram\n  prop%%{x}%%erties A: {"icon":"https://example.com/p.png"}',
+    "sequenceDiagram\n  details A: some-element",
+    "%%{init: {}}%%sequenceDiagram details A: some-element",
+    "graph TD\n  A@{ ? &x img\n : x }",
+    "graph TD\n  A@{ ? &x\u00a0b img\n : x }",
+    "graph TD\n  A@{ a: &x img, *x : 'https://example.com/a.png' }",
+    "graph TD\n  A@{ ? !!str img\n : x }",
+    "graph TD\n  A@{ i%%{x}%%mg: 'https://example.com/a.png' }",
+    'graph TD\n  A["<<b>img src=//example.com/a.png>"]',
+    'graph TD\n  A["<table title=\'>\' background=//example.com/a>"]',
+    'graph TD\n  A["&lt;img src&equals;//example.com/a.png&gt;"]',
+    'graph TD\n  A["<style>x</style>"]',
+    "classDiagram\n  class A {\n ~img src=//example.com/a.png~ x\n }",
+    'graph TD\n  A\n  style A background:url("//example.com/a")',
+    "graph TD\n  A\n  style A background:url(\\\\example.com)",
   ];
   it.each(loads)("%j is not", (text) => {
     expect(mermaidFetches(text)).toBe(true);
   });
   it("a code point that does not exist is not an error", () => {
     expect(mermaidFetches("A[\"\\UFFFFFFFF &#9999999; \\0\"]")).toBe(false);
+  });
+  it("a diagram made to be slow is not", () => {
+    const t0 = Date.now();
+    for (const piece of ["properties ", "~a src=", "url(", "url( ", "<a", "<<a ", "@{ img ", "a ", "\n", "details ", " ", "a;", "}%%"]) {
+      mermaidFetches("sequenceDiagram @{ <a" + piece.repeat(100_000));
+      mermaidFetches("sequenceDiagram @{ url(" + piece.repeat(100_000) + "x");
+    }
+    expect(Date.now() - t0).toBeLessThan(5000);
+  });
+  it("one line says what is held back", () => {
+    expect(heldBack(0, 0)).toBe("");
+    expect(heldBack(1, 0)).toBe("One picture from the web is not loaded.");
+    expect(heldBack(3, 1)).toBe("3 pictures from the web are not loaded. One diagram is not drawn: it may load something from the web.");
+    expect(heldBack(0, 2)).toBe("2 diagrams are not drawn: they may load something from the web.");
+  });
+});
+
+describe("leftOut", () => {
+  it("says which pictures a PDF does not have", () => {
+    expect(leftOut(0, 0)).toBe("");
+    expect(leftOut(1, 0)).toBe(". One picture was too large and is left out.");
+    expect(leftOut(0, 2)).toBe(". 2 pictures could not be read and are left out.");
+    expect(leftOut(2, 1)).toBe(". 2 pictures were too large and are left out. One picture could not be read and is left out.");
   });
 });
 
@@ -290,7 +357,7 @@ describe("a still page", () => {
   it("stops every link and says what it was", () => {
     const out = wrapHtml("<p>x</p>", "dark", BASE, N);
     const body = out.slice(out.indexOf(">", out.indexOf("<script")) + 1, out.indexOf("</script>"));
-    let fn: (e: unknown) => void = () => {};
+    const on: Record<string, (e: unknown) => void> = {};
     const posted: unknown[] = [];
     const scrolled: string[] = [];
     const doc = {
@@ -299,13 +366,13 @@ describe("a still page", () => {
       documentElement: { scrollIntoView: () => scrolled.push("top") },
     };
     new Function("window", "document", "parent", body)(
-      { addEventListener: (_: string, f: typeof fn) => (fn = f) },
+      { addEventListener: (n: string, f: (e: unknown) => void) => (on[n] = f) },
       doc,
       { postMessage: (m: unknown) => posted.push(m) },
     );
     let stopped = 0;
     const click = (attrs: Record<string, string>) =>
-      fn({ target: { closest: () => ({ getAttribute: (n: string) => attrs[n] ?? null }) }, preventDefault: () => stopped++ });
+      on.click({ target: { closest: () => ({ getAttribute: (n: string) => attrs[n] ?? null }) }, preventDefault: () => stopped++ });
     click({ href: "#%C3%A5%20b" });
     click({ href: "#" });
     click({ href: "https://example.com/a" });
@@ -318,15 +385,21 @@ describe("a still page", () => {
     expect(stopped).toBe(9);
     expect(scrolled).toEqual(["å b", "top"]);
     expect(posted).toEqual([
-      { tetherOpen: "https://example.com/a" },
-      { tetherOpen: "https://example.com/b" },
-      { tetherOpen: "mailto:a@example.com" },
-      { tetherFile: "other.html#x" },
-      { tetherFile: "../up.md" },
-      { tetherFile: "javascript:alert(1)" },
+      { tetherOpen: "https://example.com/a", tetherKey: N },
+      { tetherOpen: "https://example.com/b", tetherKey: N },
+      { tetherOpen: "mailto:a@example.com", tetherKey: N },
+      { tetherFile: "other.html#x", tetherKey: N },
+      { tetherFile: "../up.md", tetherKey: N },
+      { tetherFile: "javascript:alert(1)", tetherKey: N },
     ]);
-    fn({ target: { closest: () => null }, preventDefault: () => stopped++ });
+    on.click({ target: { closest: () => null }, preventDefault: () => stopped++ });
     expect(stopped).toBe(9);
+    // The other ways to follow a link: the web view's own menu, a middle click, a drag.
+    for (const n of ["contextmenu", "auxclick", "dragstart"]) on[n]({ preventDefault: () => stopped++ });
+    expect(stopped).toBe(12);
+    posted.length = 0;
+    on.load({});
+    expect(posted).toEqual([{ tetherStill: true, tetherKey: N }]);
   });
 
   const runs: [string, boolean][] = [
@@ -351,12 +424,29 @@ describe("a still page", () => {
     for (const same of ["", "<style>a<b", "<styled>a<b</styled>", "no style"]) expect(calmStyles(same)).toBe(same);
   });
 
+  it("a style sheet that is only spoken of is none", () => {
+    const real = "<style>p{color:red}</style>";
+    const same = [
+      "<!doctype html><html><head><!-- the <style> block is below --><title>T</title></head><body><h1>Hi</h1>" + real + "</body></html>",
+      "<script>const css = '<style>' + x</script><h1>Hi</h1>" + real,
+      '<p title="a > <style>">x</p><h1>Hi</h1>' + real,
+      "<title>The <style> element</title><h1>Hi</h1>" + real,
+      "<textarea><style></textarea><h1>Hi</h1>" + real,
+      "<!--><h1>Hi</h1>" + real,
+      "<p>a < b <3 </p>" + real,
+      "<!-- never closed <style> <p>",
+    ];
+    for (const s of same) expect(calmStyles(s)).toBe(s);
+    expect(calmStyles("<!-- <style> --><b>x</b><style>a<b</style><b>y</b>")).toBe("<!-- <style> --><b>x</b><style>a\\3c b</style><b>y</b>");
+  });
+
   it("a page made to be slow is not", () => {
     const t0 = Date.now();
-    for (const piece of ["<img ", "<html ", "<link ", "< on", "<style>", "url( ", "src  "]) {
-      const text = piece.repeat(200_000);
+    for (const piece of ["<img ", "<html ", "<link ", "< on", "<style>", "url( ", "src  ", "<!--", "<p a=\"", "<title>", "<p>", "</"]) {
+      const text = piece.repeat(100_000);
       wantsToRun(text);
       calmStyles("<style>" + text);
+      calmStyles(text);
       wrapHtml(text, "dark", BASE, N);
     }
     expect(Date.now() - t0).toBeLessThan(3000);

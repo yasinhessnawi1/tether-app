@@ -5,7 +5,7 @@ import { h, clear, dirname } from "../dom";
 import type { Viewer, ViewerHost } from "./types";
 import { createDual } from "./dual";
 import { button, errText, isExternalUrl, resolveRef } from "./ui";
-import { FILE_MESSAGE_KEY, OPEN_MESSAGE_KEY, calmStyles, doctypeOf, isHtmlDocument, isWebLink, wantsToRun, wrapHtml } from "./pure";
+import { FILE_MESSAGE_KEY, OPEN_MESSAGE_KEY, STILL_KEY, STILL_LOADED, calmStyles, doctypeOf, isHtmlDocument, isWebLink, wantsToRun, wrapHtml } from "./pure";
 
 /** A page that posts links by script must not open one browser tab after another. */
 const OPEN_INTERVAL_MS = 1000;
@@ -62,13 +62,23 @@ export function createHtmlViewer(host: ViewerHost): Viewer {
   let running = false;
   // Links clicked in the preview, as its link script reports them.
   let frame: HTMLIFrameElement | null = null;
+  /** The key of the still page in the frame; null while a page runs. */
+  let key: string | null = null;
+  /** The still page has loaded. */
+  let settled = false;
   let lastOpen = 0;
   const onMessage = (e: MessageEvent): void => {
     if (!frame || e.source !== frame.contentWindow) return;
     const said = e.data as Record<string, unknown> | null;
+    // Another page in the same frame does not know the key.
+    if (key !== null && said?.[STILL_KEY] !== key) return;
+    if (key !== null && said?.[STILL_LOADED]) {
+      settled = true;
+      return;
+    }
     const url: unknown = said?.[OPEN_MESSAGE_KEY];
     // Only our own script runs in a still page, so there this was a click.
-    const file: unknown = running ? null : said?.[FILE_MESSAGE_KEY];
+    const file: unknown = key === null ? null : said?.[FILE_MESSAGE_KEY];
     const isFile = typeof file === "string" && !!file && !isExternalUrl(file);
     if (!isFile && !isWebLink(url)) return;
     const now = Date.now();
@@ -114,12 +124,18 @@ export function createHtmlViewer(host: ViewerHost): Viewer {
       // Never with the app's origin. Still, the only script is the one for the links.
       f.setAttribute("sandbox", running ? "allow-scripts allow-popups allow-forms allow-modals" : "allow-scripts");
       f.setAttribute("referrerpolicy", "no-referrer");
-      f.srcdoc = running
-        ? wrapHtml(text, host.ctx.theme(), dirUrl(dir))
-        : wrapHtml(still(text), host.ctx.theme(), dirUrl(dir), crypto.randomUUID());
+      const mine = running ? null : crypto.randomUUID();
+      f.srcdoc =
+        mine === null ? wrapHtml(text, host.ctx.theme(), dirUrl(dir)) : wrapHtml(still(text), host.ctx.theme(), dirUrl(dir), mine);
+      f.addEventListener("load", () => {
+        // The frame went to another page after all, and that one is not still: back to this one.
+        if (frame === f && key !== null && settled) dual.rerender();
+      });
       clear(el);
-      el.append(f);
+      key = mine;
+      settled = false;
       frame = f;
+      el.append(f);
     },
   });
   const disposeDual = dual.dispose.bind(dual);

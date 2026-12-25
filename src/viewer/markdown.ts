@@ -18,7 +18,9 @@ import {
   extOf,
   frontMatterToFence,
   hasMath,
+  heldBack,
   hostOf,
+  isSvgData,
   isWebSource,
   mermaidFetches,
   slug,
@@ -38,10 +40,10 @@ export interface RenderOpts {
   theme: "dark" | "light";
   /** Kept by one viewer between its renders, so an image is fetched once and not on every render. */
   images?: Map<string, Promise<LocalImage>>;
-  /** Load pictures from the web. Only after the person asked for it: loading one tells its server. */
+  /** Load pictures from the web, and draw diagrams that may. Only after the person asked for it: loading one tells its server. */
   web?: boolean;
-  /** How many pictures from the web were left out. */
-  onWeb?(n: number): void;
+  /** How many pictures from the web were left out, and how many diagrams. */
+  onWeb?(pictures: number, diagrams: number): void;
 }
 
 /** A remote image larger than this is not downloaded for a preview. */
@@ -101,6 +103,9 @@ export function cutWeb(root: ParentNode, web = false): number {
 
 function build(katexPlugin?: any): MD {
   const md = new MarkdownIt({ html: true, linkify: true, typographer: false, highlight: highlightCode });
+  // The other pictures inside a document are allowed as they come.
+  const valid = md.validateLink;
+  md.validateLink = (url) => valid(url) || isSvgData(url);
   try {
     md.use(taskLists, { enabled: false, label: false });
   } catch (e) {
@@ -203,7 +208,7 @@ async function resolveImages(imgs: HTMLImageElement[], o: RenderOpts, live: () =
   await Promise.all(Array.from({ length: Math.min(IMAGE_CONCURRENCY, imgs.length) }, worker));
 }
 
-async function renderMermaid(container: HTMLElement, theme: "dark" | "light", gen: number): Promise<void> {
+async function renderMermaid(container: HTMLElement, theme: "dark" | "light", gen: number, web = false): Promise<void> {
   const blocks = Array.from(container.querySelectorAll<HTMLElement>("pre > code.language-mermaid"));
   if (!blocks.length) return;
   let mermaid: any;
@@ -228,9 +233,9 @@ async function renderMermaid(container: HTMLElement, theme: "dark" | "light", ge
     if (generation.get(container) !== gen) return;
     const pre = code.parentElement;
     if (!pre) continue;
-    if (mermaidFetches(code.textContent || "")) {
+    if (!web && mermaidFetches(code.textContent || "")) {
       pre.classList.add("ed-mermaid-off");
-      pre.title = "Not drawn: it would load something from outside this file";
+      pre.title = "Not drawn: it may load something from outside this file";
       continue;
     }
     const id = "ed-mmd-" + ++mermaidSeq;
@@ -244,9 +249,11 @@ async function renderMermaid(container: HTMLElement, theme: "dark" | "light", ge
       const { svg } = await mermaid.render(id, code.textContent || "");
       sweep();
       if (generation.get(container) !== gen) return;
-      const fig = h("div", { class: "ed-mermaid" });
-      fig.innerHTML = svg;
-      pre.replaceWith(fig);
+      // In a template nothing loads yet, so an address that got through is still cut out here.
+      const drawn = document.createElement("template");
+      drawn.innerHTML = svg;
+      if (!web) cutWeb(drawn.content);
+      pre.replaceWith(h("div", { class: "ed-mermaid" }, drawn.content));
     } catch (e) {
       sweep();
       pre.classList.add("ed-mermaid-error");
@@ -271,6 +278,9 @@ export async function renderMarkdownInto(container: HTMLElement, text: string, o
   const frag = sanitized(raw);
   // These two come first: moving a picture into an element of ours would already load it.
   const left = cutWeb(frag, o.web);
+  const undrawn = o.web
+    ? 0
+    : Array.from(frag.querySelectorAll("pre > code.language-mermaid")).filter((c) => mermaidFetches(c.textContent || "")).length;
   const imgs = detachImages(frag, o);
 
   // Task lists need their checkboxes; no other input has a place in a document.
@@ -297,26 +307,26 @@ export async function renderMarkdownInto(container: HTMLElement, text: string, o
     wrap.append(t);
   });
   if (!live()) return;
-  o.onWeb?.(left);
+  o.onWeb?.(left, undrawn);
   const scroll = container.scrollTop;
   clear(container);
   container.append(h("article", { class: "ed-md" }, frag));
   container.scrollTop = scroll;
   const images = resolveImages(imgs, o, live);
-  await renderMermaid(container, o.theme, gen);
+  await renderMermaid(container, o.theme, gen, o.web);
   await images;
 }
 
-/** Render a file that is one mermaid diagram (.mmd, .mermaid). */
-export async function renderMermaidInto(container: HTMLElement, text: string, theme: "dark" | "light"): Promise<void> {
+/** Render a file that is one mermaid diagram (.mmd, .mermaid). `web`: also when it may load something. */
+export async function renderMermaidInto(container: HTMLElement, text: string, theme: "dark" | "light", web: boolean): Promise<void> {
   const gen = (generation.get(container) ?? 0) + 1;
   generation.set(container, gen);
   const code = h("code", { class: "language-mermaid" }, text);
   const pre = h("pre", null, code);
   clear(container);
   container.append(h("article", { class: "ed-md" }, pre));
-  await renderMermaid(container, theme, gen);
-  if (generation.get(container) === gen && pre.title) container.prepend(message("The diagram could not be drawn", pre.title));
+  await renderMermaid(container, theme, gen, web);
+  if (generation.get(container) === gen && pre.classList.contains("ed-mermaid-error")) container.prepend(message("The diagram could not be drawn", pre.title));
 }
 
 export function installLinks(container: HTMLElement, host: ViewerHost): void {
@@ -351,6 +361,30 @@ export function installLinks(container: HTMLElement, host: ViewerHost): void {
   });
 }
 
+/** The line that says what is held back, with the button for it. The answer counts for one tab. */
+function createWebNote(rerender: () => void): { el: HTMLElement; asked(): boolean; say(pictures: number, diagrams: number): void } {
+  let asked = false;
+  const text = h("span", { class: "ed-banner-text" });
+  const load = button(
+    "Load",
+    () => {
+      asked = true;
+      rerender();
+    },
+    "In this tab only. The servers see that you do",
+  );
+  const el = h("div", { class: "ed-banner ed-banner-ask ed-banner-note", style: { display: "none" } }, text, load);
+  return {
+    el,
+    asked: () => asked,
+    say(pictures, diagrams) {
+      text.textContent = heldBack(pictures, diagrams);
+      load.textContent = pictures ? (diagrams ? "Load and draw" : "Load") : "Draw";
+      el.style.display = pictures || diagrams ? "" : "none";
+    },
+  };
+}
+
 export function createMarkdownViewer(host: ViewerHost): Viewer {
   let exporting = false;
   /** False until the file is loaded, and for a file that is only partly loaded. */
@@ -376,28 +410,13 @@ export function createMarkdownViewer(host: ViewerHost): Viewer {
     "Save this document as a PDF",
   );
   exportBtn.disabled = true;
-  /** The person asked for the pictures from the web, in this tab. */
-  let web = false;
-  const webText = h("span", { class: "ed-banner-text" });
-  const webNote = h(
-    "div",
-    { class: "ed-banner ed-banner-ask ed-banner-note", style: { display: "none" } },
-    webText,
-    button(
-      "Load them",
-      () => {
-        web = true;
-        dual.rerender();
-      },
-      "Loads them in this tab only. Their servers see that you do",
-    ),
-  );
+  const web = createWebNote(() => dual.rerender());
   const dual = createDual({
     host,
     previewClass: "ed-md-scroll",
     rerenderOnTheme: true,
     actions: [exportBtn],
-    note: webNote,
+    note: web.el,
     onLoaded: (info) => {
       exportable = !info.truncated;
       exportBtn.title = info.truncated
@@ -412,11 +431,8 @@ export function createMarkdownViewer(host: ViewerHost): Viewer {
         path: host.path,
         theme: host.ctx.theme(),
         images,
-        web,
-        onWeb(n) {
-          webText.textContent = n === 1 ? "One picture from the web is not loaded." : n + " pictures from the web are not loaded.";
-          webNote.style.display = n ? "" : "none";
-        },
+        web: web.asked(),
+        onWeb: web.say,
       }),
   });
   installLinks(dual.previewEl, host);
@@ -431,10 +447,16 @@ export function createMarkdownViewer(host: ViewerHost): Viewer {
 }
 
 export function createMermaidViewer(host: ViewerHost): Viewer {
-  return createDual({
+  const web = createWebNote(() => dual.rerender());
+  const dual = createDual({
     host,
     previewClass: "ed-md-scroll",
     rerenderOnTheme: true,
-    render: (text, el) => renderMermaidInto(el, text, host.ctx.theme()),
+    note: web.el,
+    render(text, el) {
+      web.say(0, !web.asked() && mermaidFetches(text) ? 1 : 0);
+      return renderMermaidInto(el, text, host.ctx.theme(), web.asked());
+    },
   });
+  return dual;
 }

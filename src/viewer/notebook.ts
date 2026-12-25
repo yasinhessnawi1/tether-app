@@ -1,15 +1,18 @@
 import { h, clear } from "../dom";
 import type { Viewer, ViewerHost } from "./types";
 import { createDual } from "./dual";
+import { readAtOnce, wholeText } from "./disk";
 import { fmtSize, message } from "./ui";
 import { cutWeb, highlightCode, installLinks, renderMarkdownInto, sanitized, type LocalImage, type RenderOpts } from "./markdown";
-import { parseNotebook, type Cell, type Output } from "./cells";
+import { cutMarkup, parseNotebook, type Cell, type Output } from "./cells";
 
 const MAX_BYTES = 16 * 1024 * 1024;
 /** Cells drawn before the window gets a turn. */
 const PAGE = 20;
 const HIGHLIGHT_MAX = 50_000;
 const TEXT_MAX = 20_000;
+/** Elements that the HTML of all results together may make. */
+const TAGS_MAX = 60_000;
 
 function code(text: string, lang: string): HTMLElement {
   const marked = text.length <= HIGHLIGHT_MAX ? highlightCode(text, lang) : "";
@@ -25,13 +28,16 @@ function plain(text: string, error = false): HTMLElement {
     "article",
     { class: "ed-md" },
     pre,
-    rest > 0 ? h("div", { class: "ed-nb-note" }, "… " + rest.toLocaleString("en") + " more characters. Source shows all.") : null,
+    rest > 0 ? h("div", { class: "ed-nb-note" }, "… " + rest.toLocaleString("en") + " more characters. The file has all of them.") : null,
   );
 }
 
-/** HTML of a result: tables and text of it, never what it wants to run. */
-function markup(o: Output): HTMLElement {
-  const frag = sanitized(o.text);
+/** HTML of a result: tables and text of it, never what it wants to run. `room` counts down what is drawn. */
+function markup(o: Output, room: { tags: number }): HTMLElement {
+  const part = cutMarkup(o.text, room.tags);
+  room.tags -= part.tags;
+  const note = part.cut ? h("div", { class: "ed-nb-note" }, "This output is too large to be drawn whole. The file has all of it.") : null;
+  const frag = sanitized(part.html);
   cutWeb(frag);
   // Nothing here belongs to a file, so there is nothing a relative source could mean.
   frag.querySelectorAll("img").forEach((i) => {
@@ -39,9 +45,9 @@ function markup(o: Output): HTMLElement {
   });
   frag.querySelectorAll("input").forEach((i) => i.remove());
   if ((frag.textContent || "").trim() || frag.querySelector("img,svg")) {
-    return h("article", { class: "ed-md" }, h("div", { class: "ed-table-wrap" }, frag));
+    return h("article", { class: "ed-md" }, h("div", { class: "ed-table-wrap" }, frag), note);
   }
-  return o.plain ? plain(o.plain) : h("div", { class: "ed-nb-note" }, "An interactive output. It is not run here.");
+  return o.plain ? plain(o.plain) : (note ?? h("div", { class: "ed-nb-note" }, "An interactive output. It is not run here."));
 }
 
 export function createNotebookViewer(host: ViewerHost): Viewer {
@@ -50,7 +56,7 @@ export function createNotebookViewer(host: ViewerHost): Viewer {
   const dual = createDual({
     host,
     previewClass: "ed-nb",
-    maxBytes: MAX_BYTES,
+    maxBytes: readAtOnce(host, MAX_BYTES),
     rerenderOnTheme: true,
     onChanged: () => images.clear(),
     async render(text, el) {
@@ -60,7 +66,12 @@ export function createNotebookViewer(host: ViewerHost): Viewer {
         clear(el);
         el.append(message("Could not show " + host.name, what));
       };
-      if (info?.truncated) {
+      if (info?.truncated && host.machine !== "local" && info.size <= MAX_BYTES) {
+        clear(el);
+        el.append(h("div", { class: "ed-loading" }, "Fetching " + fmtSize(info.size) + "…"));
+        text = await wholeText(host, MAX_BYTES);
+        if (mine !== turn) return;
+      } else if (info?.truncated) {
         say("This notebook is " + fmtSize(info.size) + ". Up to " + MAX_BYTES / 1024 / 1024 + " MB is shown here; open it outside.");
         return;
       }
@@ -69,6 +80,7 @@ export function createNotebookViewer(host: ViewerHost): Viewer {
         say(nb.error);
         return;
       }
+      const room = { tags: TAGS_MAX };
       const o: RenderOpts = { machine: host.machine, path: host.path, theme: host.ctx.theme(), images };
       const markdown = (source: string): HTMLElement => {
         const box = h("div");
@@ -83,7 +95,7 @@ export function createNotebookViewer(host: ViewerHost): Viewer {
         x.kind === "image"
           ? h("img", { src: x.text, alt: x.plain || "Picture" })
           : x.kind === "html"
-            ? markup(x)
+            ? markup(x, room)
             : x.kind === "markdown"
               ? markdown(x.text)
               : plain(x.text, x.kind === "error");

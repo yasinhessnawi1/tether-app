@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { docxBlocks, docxText, mainPart, unzip } from "./docxtext";
+import { docxBlocks, docxText, fitBlocks, mainPart, unzip, type Block } from "./docxtext";
 
 const bytes = (s: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(s) as Uint8Array<ArrayBuffer>;
 
@@ -152,6 +152,28 @@ describe("docxBlocks", () => {
       expect(() => docxBlocks(s)).not.toThrow();
     }
     expect(Date.now() - t0).toBeLessThan(3000);
+  });
+});
+
+describe("fitBlocks", () => {
+  const table = (rows: number, cols: number): Block => ({ kind: "table", rows: Array.from({ length: rows }, () => Array(cols).fill("x")) });
+  const cells = (b: Block[]) => b.reduce((n, x) => n + (x.kind === "table" ? x.rows.reduce((m, r) => m + r.length, 0) : 0), 0);
+  it("a usual document stays whole", () => {
+    const blocks: Block[] = [{ kind: "paragraph", text: "a" }, table(20, 5), { kind: "heading", level: 1, text: "b" }];
+    expect(fitBlocks(blocks)).toEqual({ blocks, cut: false });
+  });
+  it("all tables together have one limit, and the text goes on after it", () => {
+    const end: Block = { kind: "paragraph", text: "end" };
+    const got = fitBlocks([...Array.from({ length: 4000 }, () => table(100, 10)), end]);
+    expect(cells(got.blocks)).toBe(60_000);
+    expect(got.cut).toBe(true);
+    expect(got.blocks[got.blocks.length - 1]).toBe(end);
+  });
+  it("a long table, a wide one, and many paragraphs", () => {
+    expect(cells(fitBlocks([table(9000, 1)]).blocks)).toBe(2000);
+    expect(cells(fitBlocks([table(2, 900)]).blocks)).toBe(400);
+    const many = fitBlocks(Array.from({ length: 5001 }, (): Block => ({ kind: "paragraph", text: "x" })));
+    expect([many.blocks.length, many.cut]).toEqual([5000, true]);
   });
 });
 

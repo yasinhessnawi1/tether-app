@@ -4,7 +4,7 @@ import type { AppCtx } from "../ctx";
 import { h, basename, dirname, joinPath } from "../dom";
 import { renderMarkdownInto } from "./markdown";
 import { errText } from "./ui";
-import { ID_PREFIX, inlineFontFaces, printDocument, woff2Urls } from "./pure";
+import { ID_PREFIX, inlineFontFaces, leftOut, printDocument, woff2Urls } from "./pure";
 
 /** All pictures of one document together. They travel inside it, and the page is held in memory. */
 const PICTURES_MAX_BYTES = 40 * 1024 * 1024;
@@ -162,13 +162,15 @@ function blobUri(blob: Blob): Promise<string> {
 
 /**
  * The rendered article as text, with every local picture inside it: the printed document may read
- * no files. `left` counts the pictures there was no room for; their text stands in for them.
+ * no files. `missing` says how many there was no room for, and how many the page may not read (the
+ * asset protocol refuses folders that hold settings and keys); their text stands in for them.
  */
-async function serialize(article: HTMLElement): Promise<{ body: string; left: number }> {
+async function serialize(article: HTMLElement): Promise<{ body: string; missing: string }> {
   // An inert document: a picture in a copy that belongs to the page would be loaded once more.
   const copy = document.implementation.createHTMLDocument("").importNode(article, true);
   let room = PICTURES_MAX_BYTES;
-  let left = 0;
+  let large = 0;
+  let unread = 0;
   for (const img of Array.from(copy.querySelectorAll("img"))) {
     const local = img.dataset.localPath;
     delete img.dataset.localPath;
@@ -177,15 +179,16 @@ async function serialize(article: HTMLElement): Promise<{ body: string; left: nu
     if (!local) continue;
     let uri: string | null = null;
     try {
-      const blob = await (await fetch(api.fileUrl(local))).blob();
-      if (blob.type.startsWith("image/")) {
-        if (blob.size > room) left++;
-        else {
-          room -= blob.size;
-          uri = await blobUri(blob);
-        }
+      const res = await fetch(api.fileUrl(local));
+      const blob = await res.blob();
+      if (!res.ok || !blob.type.startsWith("image/")) throw new Error(basename(local) + ": status " + res.status + ", " + blob.type);
+      if (blob.size > room) large++;
+      else {
+        uri = await blobUri(blob);
+        room -= blob.size;
       }
     } catch (e) {
+      unread++;
       console.warn("picture not in the PDF", e);
     }
     if (uri) img.setAttribute("src", uri);
@@ -205,14 +208,14 @@ async function serialize(article: HTMLElement): Promise<{ body: string; left: nu
     }
     if (id && !ids.has(id) && ids.has(ID_PREFIX + id)) a.setAttribute("href", "#" + encodeURIComponent(ID_PREFIX + id));
   });
-  return { body: copy.innerHTML, left };
+  return { body: copy.innerHTML, missing: leftOut(large, unread) };
 }
 
 /**
  * The standalone HTML document that is printed: the Markdown rendered with a light theme, with
  * its local pictures, every stylesheet and font inside it. Pictures from the web stay links.
  */
-export async function buildPdfHtml(machine: string, path: string, text: string): Promise<{ html: string; left: number }> {
+export async function buildPdfHtml(machine: string, path: string, text: string): Promise<{ html: string; missing: string }> {
   const off = h("div", {
     class: "ed-md-offscreen",
     style: { position: "fixed", left: "-20000px", top: "0", width: "800px", visibility: "hidden" },
@@ -222,8 +225,8 @@ export async function buildPdfHtml(machine: string, path: string, text: string):
     await renderMarkdownInto(off, text, { machine, path, theme: "light" });
     const article = off.querySelector<HTMLElement>("article") ?? off;
     const math = !!article.querySelector(".katex, .katex-display, .katex-error");
-    const { body, left } = await serialize(article);
-    return { html: printDocument(stem(basename(path)), body, PRINT_CSS, math ? await katexStylesheet() : ""), left };
+    const { body, missing } = await serialize(article);
+    return { html: printDocument(stem(basename(path)), body, PRINT_CSS, math ? await katexStylesheet() : ""), missing };
   } finally {
     off.remove();
   }
@@ -247,7 +250,7 @@ async function freeHtmlPath(outPath: string): Promise<string> {
  * default browser, which can print it to a PDF.
  */
 export async function exportMarkdownPdf(ctx: AppCtx, machine: string, path: string, text: string): Promise<void> {
-  const { html, left } = await buildPdfHtml(machine, path, text);
+  const { html, missing } = await buildPdfHtml(machine, path, text);
   const name = stem(basename(path)) + ".pdf";
   const outPath = await ctx.pickPath("save", {
     title: "Save as PDF",
@@ -259,7 +262,6 @@ export async function exportMarkdownPdf(ctx: AppCtx, machine: string, path: stri
   try {
     const written = await api.exportPdf(html, outPath);
     const out = written || outPath;
-    const missing = left === 1 ? ". One picture was too large and is left out." : left ? ". " + left + " pictures were too large and are left out." : "";
     ctx.toast("Saved " + out + missing);
     openPath(out).catch((e) => console.warn("openPath", e));
   } catch (e) {
@@ -267,6 +269,6 @@ export async function exportMarkdownPdf(ctx: AppCtx, machine: string, path: stri
     const htmlPath = await freeHtmlPath(outPath);
     await api.fsWriteText("local", htmlPath, html);
     await openPath(htmlPath);
-    ctx.toast("No Chrome-family browser found. Opened " + basename(htmlPath) + " in your browser: print it to a PDF from there");
+    ctx.toast("No Chrome-family browser found. Opened " + basename(htmlPath) + " in your browser: print it to a PDF from there" + missing);
   }
 }

@@ -1,6 +1,7 @@
 import { h, clear } from "../dom";
 import type { Viewer, ViewerHost } from "./types";
 import { createDual } from "./dual";
+import { readAtOnce, wholeText } from "./disk";
 import { fmtSize, message } from "./ui";
 import { extOf } from "./pure";
 import { Exact, countOf, entries, isBranch, parseTree, summary } from "./tree";
@@ -71,30 +72,38 @@ function more(into: HTMLElement, v: object, from: number, depth: number): void {
 export function createJsonViewer(host: ViewerHost): Viewer {
   const ext = extOf(host.name);
   const lines = ext === "jsonl" || ext === "ndjson";
+  let turn = 0;
   const dual = createDual({
     host,
     previewClass: "ed-json",
     first: "Source",
     // Of a file with one entry per line a part is as good as the whole.
-    maxBytes: lines ? undefined : MAX_BYTES,
-    render(text, el) {
+    maxBytes: lines ? undefined : readAtOnce(host, MAX_BYTES),
+    async render(text, el) {
+      const mine = ++turn;
       const info = dual.pane.info();
       clear(el);
       if (info?.truncated && !lines) {
-        el.append(message("No tree for this file", "This file is " + fmtSize(info.size) + " and only its beginning was read, so there is no tree."));
-        return;
+        if (host.machine === "local" || info.size > MAX_BYTES) {
+          el.append(message("No tree for this file", "This file is " + fmtSize(info.size) + " and only its beginning was read, so there is no tree."));
+          return;
+        }
+        el.append(h("div", { class: "ed-loading" }, "Fetching " + fmtSize(info.size) + "…"));
+        text = await wholeText(host, MAX_BYTES);
+        if (mine !== turn) return;
+        clear(el);
       }
       if (!text.trim()) {
         el.append(h("div", { class: "ed-loading" }, "Empty file"));
         return;
       }
-      const got = parseTree(text, ext, !!info?.truncated);
+      const got = parseTree(text, ext, lines && !!info?.truncated);
       if ("error" in got) {
         el.append(message("This is not plain JSON", got.error + ". Source shows the file."));
         return;
       }
       el.append(row(null, false, got.value, 0, true));
-      if (info?.truncated) {
+      if (info?.truncated && lines) {
         el.append(h("div", { class: "ed-csv-foot" }, "The file is " + fmtSize(info.size) + " and only its beginning was read."));
       }
     },

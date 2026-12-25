@@ -215,16 +215,22 @@ export function hostOf(url: string): string {
   }
 }
 
+/** A picture written out inside its own address. As <img> an SVG runs nothing and fetches nothing. */
+export function isSvgData(url: string): boolean {
+  return /^data:image\/svg\+xml[;,]/i.test(url.trim());
+}
+
 /** Text with the escapes of CSS, YAML, JSON and HTML read, as far as they can hide a word. */
 function readEscapes(text: string): string {
   const char = (hex: string): string => {
     const n = parseInt(hex, 16);
     return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : "";
   };
+  const named: Record<string, string> = { lpar: "(", lt: "<", gt: ">", equals: "=" };
   return text
     .replace(/&?#x([0-9a-f]{1,6});/gi, (_, x: string) => char(x))
     .replace(/&?#(\d{1,7});/g, (_, d: string) => char(Number(d).toString(16)))
-    .replace(/&lpar;/gi, "(")
+    .replace(/[&#](lpar|lt|gt|equals);/gi, (_, n: string) => named[n.toLowerCase()])
     .replace(/\\\r?\n[ \t]*/g, "")
     .replace(
       /\\(?:x([0-9a-f]{2})|u\{?([0-9a-f]{4,6})\}?|U([0-9a-f]{8})|([0-9a-f]{1,6})[ \t]?|(.))/gi,
@@ -232,18 +238,75 @@ function readEscapes(text: string): string {
     );
 }
 
+/** `url(x)`: words and signs that cannot name a server, as in "fetch url(path)". */
+const HARMLESS_URL = /url\s*\((["']?)[\w\s#.,+-]*\1\)/gi;
+
+/** Stereotypes and generics, `<<use>>` and `List<Image>`, and tags without a value, such as `<br/>`. */
+const HARMLESS_TAG = /<<[\w -]+>>|<\/?[a-z][\w ,.-]*\/?>/gi;
+
+/** Would a tag in this text load something? */
+function tagFetches(text: string): boolean {
+  // Taken out without a gap: `<<b>img src=x>` is a tag to the web view as well.
+  const t = text.replace(HARMLESS_TAG, (m) => (/^<\/?(?:style|script|base)\b/i.test(m) ? m : ""));
+  if (/<(?:img|image|picture|source|video|audio|track|iframe|frame|embed|object|link|use|feimage|input|style|base|script)\b/i.test(t)) return true;
+  // Mermaid writes `List~int~` as `List<int>`.
+  const generic = t.split("~").slice(1, -1);
+  if (generic.some((g) => /^[a-z]/i.test(g) && !g.includes("\n") && /[\s"'/](?:src|srcset|poster|background|data|href)\s*=/i.test(g))) return true;
+  const from = t.search(/<[a-z]/i);
+  return from >= 0 && /[\s"'/](?:src|srcset|poster|background|data)\s*=/i.test(t.slice(from));
+}
+
 /**
- * Would drawing this diagram load something? Mermaid loads the pictures of `img:` shapes and what
- * its labels and styles name, already while it measures, so this is asked before it sees the text.
+ * Has a shape a picture (`A@{ img: … }`)? The text is YAML, where the key can be written in many
+ * ways, so every "img" counts that is not plainly part of a longer name or a sentence.
+ */
+function shapeFetches(text: string): boolean {
+  const at = text.indexOf("@{");
+  if (at < 0) return false;
+  const rest = text
+    .slice(at)
+    .replace(/\bimg(?=[./-]|[ \t]+[a-z0-9])|[./-]img\b/gi, " ")
+    // A word before it, but not an anchor or a tag of YAML.
+    .replace(/(?:^|[ \t\r\n])[^ \t\r\n&!*?:#%]*[a-z0-9][ \t]+img\b/gi, " ");
+  return /\bimg\b/i.test(rest);
+}
+
+/** Has an actor of a sequence diagram an icon from an address? `@name` is an icon of Mermaid's own. */
+function actorFetches(text: string): boolean {
+  if (!/\bsequenceDiagram\b/i.test(text)) return false;
+  for (const line of text.split("\n")) {
+    const at = line.search(/\bproperties\b/i);
+    if (at < 0 || !line.includes("{", at)) continue;
+    // Markup and escapes could hide the word.
+    if (/[<&\\]|"icon"\s*:/i.test(line.slice(at).replace(/"icon"\s*:\s*"\s*@/gi, ""))) return true;
+  }
+  // `details A: id` reads the same from any element of the page. What follows a colon is a message.
+  const heads = text.replace(/\}%%/g, "}%%\n").replace(/:[^\n;#]*/g, ":");
+  return /(?:^|[\n;]|%%|\bsequenceDiagram|\bend)[^\S\n]*details\b(?![^\S\n]*(?:[<(\-:,]|\n|$))[^\n:]*:/i.test(heads);
+}
+
+/**
+ * Would drawing this diagram load something? Mermaid loads the pictures of shapes and actors and
+ * what its labels and styles name, already while it measures, so this is asked before it sees the text.
  */
 export function mermaidFetches(text: string): boolean {
+  // Mermaid cuts `%%{…}%%` out wherever it stands. In the middle of a line it could hide any word.
+  if (/[^\s%][ \t]*%%\{/.test(text)) return true;
   return [text, readEscapes(text)].some(
-    (t) =>
-      /url\s*\(|image-set\s*\(|@import/i.test(t) ||
-      (t.includes("@{") && /\bimg\b/i.test(t)) ||
-      /<\s*(?:img|image|picture|source|video|audio|track|iframe|frame|embed|object|link|use|feimage|input|style|base|script)\b/i.test(t) ||
-      (t.includes("<") && /[\s"'/](?:src|srcset|poster|background|data)\s*=/i.test(t)),
+    (t) => /url\s*\(|image-set\s*\(|@import/i.test(t.replace(HARMLESS_URL, " ")) || tagFetches(t) || shapeFetches(t) || actorFetches(t),
   );
+}
+
+/** One line about what is held back until the person asks for it; "" when nothing is. */
+export function heldBack(pictures: number, diagrams: number): string {
+  const p = pictures === 1 ? "One picture from the web is not loaded." : pictures ? pictures + " pictures from the web are not loaded." : "";
+  const d =
+    diagrams === 1
+      ? "One diagram is not drawn: it may load something from the web."
+      : diagrams
+        ? diagrams + " diagrams are not drawn: they may load something from the web."
+        : "";
+  return [p, d].filter(Boolean).join(" ");
 }
 
 // ---------------------------------------------------------------- paths and urls
@@ -309,16 +372,31 @@ const LINK_SCRIPT =
   "parent.postMessage({" + OPEN_MESSAGE_KEY + ":u},'*')}})</" +
   "script>";
 
-/** The links of a still page: every one is stopped here, and what it means is done by the app. */
-const STILL_LINKS =
-  "window.addEventListener('click',function(e){" +
-  "var a=e.target&&e.target.closest?e.target.closest('a,area'):null;if(!a)return;e.preventDefault();" +
-  "var h=(a.getAttribute('href')||a.getAttribute('xlink:href')||'').trim();if(!h)return;" +
-  "if(h.charAt(0)==='#'){var id=h.slice(1);try{id=decodeURIComponent(id)}catch(_){}" +
-  "var t=id?document.getElementById(id)||document.getElementsByName(id)[0]:document.documentElement;" +
-  "if(t&&t.scrollIntoView)t.scrollIntoView();return}" +
-  "if(h.slice(0,2)==='//')h='https:'+h;" +
-  "parent.postMessage(/^(https?:\\/\\/|mailto:)/i.test(h)?{" + OPEN_MESSAGE_KEY + ":h}:{" + FILE_MESSAGE_KEY + ":h},'*')})";
+/** Every message of a still page carries the key of that page under this name. */
+export const STILL_KEY = "tetherKey";
+
+/** What a still page posts when it has loaded. Whatever loads in its frame later is another page. */
+export const STILL_LOADED = "tetherStill";
+
+/**
+ * The links of a still page: every one is stopped here, and what it means is done by the app. The
+ * web view's own menu would follow a link without a click, and so does a middle click or a drag.
+ */
+function stillLinks(key: string): string {
+  return (
+    "(function(){function say(m){m." + STILL_KEY + "=" + JSON.stringify(key).replace(/</g, "\\u003c") + ";parent.postMessage(m,'*')}" +
+    "['contextmenu','auxclick','dragstart'].forEach(function(n){window.addEventListener(n,function(e){e.preventDefault()})});" +
+    "window.addEventListener('load',function(){say({" + STILL_LOADED + ":true})});" +
+    "window.addEventListener('click',function(e){" +
+    "var a=e.target&&e.target.closest?e.target.closest('a,area'):null;if(!a)return;e.preventDefault();" +
+    "var h=(a.getAttribute('href')||a.getAttribute('xlink:href')||'').trim();if(!h)return;" +
+    "if(h.charAt(0)==='#'){var id=h.slice(1);try{id=decodeURIComponent(id)}catch(_){}" +
+    "var t=id?document.getElementById(id)||document.getElementsByName(id)[0]:document.documentElement;" +
+    "if(t&&t.scrollIntoView)t.scrollIntoView();return}" +
+    "if(h.slice(0,2)==='//')h='https:'+h;" +
+    "say(/^(https?:\\/\\/|mailto:)/i.test(h)?{" + OPEN_MESSAGE_KEY + ":h}:{" + FILE_MESSAGE_KEY + ":h})})})()"
+  );
+}
 
 const DOCTYPE = /^\s*<!doctype[^>]*>/i;
 
@@ -327,23 +405,57 @@ export function isHtmlDocument(text: string): boolean {
   return DOCTYPE.test(text) || /<html[\s>]/i.test(text);
 }
 
+/** Where the tag that starts at `lt` ends, or -1. A ">" inside a quoted value does not end it. */
+function tagEnd(text: string, lt: number): number {
+  for (let i = lt + 1; i < text.length; i++) {
+    if (text[i] === ">") return i + 1;
+    if (text[i] !== "=") continue;
+    let q = i + 1;
+    while (q < text.length && /\s/.test(text[q])) q++;
+    if (text[q] !== '"' && text[q] !== "'") continue;
+    i = text.indexOf(text[q], q + 1);
+    if (i < 0) return -1;
+  }
+  return -1;
+}
+
+/** What these hold is text, whatever it looks like. */
+const RAW_TEXT = /^(?:style|script|title|textarea|xmp|noframes|noembed|iframe)$/i;
+
 /**
  * The style sheets of a page with every "<" that looks like a tag written as CSS writes it. The
  * sanitizer drops a whole sheet for one of those, and a picture inside a sheet is full of them.
+ * A "<style>" in a comment, a script or an attribute is not a sheet.
  */
 export function calmStyles(text: string): string {
-  const open = /<style\b[^<>]*>/gi;
-  const close = /<\/style/gi;
   let out = "";
-  let at = 0;
-  for (let m = open.exec(text); m; m = open.exec(text)) {
-    const from = m.index + m[0].length;
-    close.lastIndex = from;
-    const end = close.exec(text);
-    if (!end) break;
-    out += text.slice(at, from) + text.slice(from, end.index).replace(/<(?=[/\w!])/g, "\\3c ");
-    at = end.index;
-    open.lastIndex = at;
+  let at = 0; // up to here `out` has it
+  let lt = text.indexOf("<");
+  while (lt >= 0) {
+    let next = lt + 1;
+    if (text.startsWith("<!--", lt)) {
+      // "<!-->" is a whole comment.
+      const end = /-->|--!>/g;
+      end.lastIndex = lt + 2;
+      if (!end.exec(text)) break;
+      next = end.lastIndex;
+    } else if (/[a-z/]/i.test(text[lt + 1] ?? "")) {
+      next = tagEnd(text, lt);
+      if (next < 0) break;
+      const name = /^<([a-z][^\s/>]*)/i.exec(text.slice(lt, lt + 16))?.[1] ?? "";
+      if (RAW_TEXT.test(name)) {
+        const close = new RegExp("</" + name + "(?=[\\s/>])", "gi");
+        close.lastIndex = next;
+        const end = close.exec(text);
+        if (!end) break;
+        if (/^style$/i.test(name)) {
+          out += text.slice(at, next) + text.slice(next, end.index).replace(/<(?=[/\w!])/g, "\\3c ");
+          at = end.index;
+        }
+        next = end.index;
+      }
+    }
+    lt = text.indexOf("<", next);
   }
   return out + text.slice(at);
 }
@@ -367,7 +479,7 @@ export function wantsToRun(text: string): boolean {
  */
 export function wrapHtml(text: string, theme: "dark" | "light", baseHref: string, nonce?: string): string {
   const csp = '<meta http-equiv="Content-Security-Policy" content="' + escAttr(previewCsp(baseHref, nonce)) + '">';
-  const links = nonce ? '<script nonce="' + escAttr(nonce) + '">' + STILL_LINKS + "</" + "script>" : LINK_SCRIPT;
+  const links = nonce ? '<script nonce="' + escAttr(nonce) + '">' + stillLinks(nonce) + "</" + "script>" : LINK_SCRIPT;
   const base = '<base href="' + escAttr(baseHref) + '">';
   const doctype = doctypeOf(text);
   const rest = text.slice(doctype.length);
@@ -490,6 +602,15 @@ export function tableShape(cols: number): { cols: number; rows: number } {
 }
 
 // ---------------------------------------------------------------- pdf export
+
+/** What the message about a saved PDF adds when pictures are missing in it. */
+export function leftOut(large: number, unread: number): string {
+  const say = (n: number, one: string, many: string): string => (n === 1 ? " One picture " + one : n ? " " + n + " pictures " + many : "");
+  const said =
+    say(large, "was too large and is left out.", "were too large and are left out.") +
+    say(unread, "could not be read and is left out.", "could not be read and are left out.");
+  return said && "." + said;
+}
 
 /**
  * The standalone document that is printed. The policy is the first thing in it: whatever the
