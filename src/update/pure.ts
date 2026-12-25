@@ -3,6 +3,8 @@
 export interface Moment {
   /** Files with unsaved edits. */
   dirty: number;
+  /** It tried before and could not take over: only a click tries again. */
+  failed: boolean;
   /** A question is on screen. */
   asking: boolean;
   /** Web pages in tabs: they load again, and a text not sent yet would be lost. */
@@ -23,7 +25,7 @@ const IDLE_S = 5 * 60;
 const PAGES_S = 30 * 60;
 
 export function mayRestart(m: Moment): boolean {
-  if (m.dirty > 0 || m.asking || m.fullscreen || !m.here) return false;
+  if (m.failed || m.dirty > 0 || m.asking || m.fullscreen || !m.here) return false;
   if (m.idleS >= (m.pages ? PAGES_S : IDLE_S)) return true;
   return !m.focused && m.awayS >= (m.pages ? PAGES_S : AWAY_S);
 }

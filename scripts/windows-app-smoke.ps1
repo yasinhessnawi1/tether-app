@@ -53,6 +53,11 @@ $said = & $app update | Out-String
 if ($said -notmatch 'Updated to 99\.0\.0' -or (& $app version | Out-String).Trim() -ne 'tether 99.0.0') { Fail "tether update, closed: $said" }
 Remove-Item "$conf\update" -Recurse -Force
 Copy-Item "$t\old\app.exe" $app -Force
+# What a session started before the last update runs on from the program that was moved away then.
+Copy-Item "$env:SystemRoot\System32\PING.EXE" "$dir\tether.old" -Force
+$left = Start-Process "$dir\tether.old" -ArgumentList '-n', '900', '127.0.0.1' -NoNewWindow -RedirectStandardOutput "$t\left.log" -PassThru
+Start-Sleep 1
+if ($left.HasExited) { Fail 'the helper of an old session does not run' }
 $p = Open 'one'
 [Win]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
 # A terminal, with something in it.
@@ -82,6 +87,8 @@ if (-not $p.WaitForExit(20000)) { Fail 'it does not quit' }
 foreach ($i in 1..40) { if ((& $app version | Out-String).Trim() -eq 'tether 99.0.0') { break }; Start-Sleep -Milliseconds 500 }
 if ((& $app version | Out-String).Trim() -ne 'tether 99.0.0') { Fail 'not replaced' }
 if ($holders[0].HasExited) { Fail 'the terminal ended' }
+if ($left.HasExited) { Fail 'the helper of an old session ended' }
+Stop-Process -Id $left.Id
 
 $q = Open 'two'
 Shot 'two'

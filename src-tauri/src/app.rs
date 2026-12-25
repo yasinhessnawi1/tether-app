@@ -90,6 +90,8 @@ static SWAPPING: AtomicBool = AtomicBool::new(false);
 struct UpdateState {
     version: &'static str,
     ready: Option<String>,
+    /// Why it could not take over when it tried.
+    failed: Option<String>,
     focused: bool,
     fullscreen: bool,
     here: bool,
@@ -210,6 +212,7 @@ fn update_state(app: AppHandle) -> UpdateState {
     let w = window.as_ref();
     UpdateState {
         version: update::HERE,
+        failed: update::ready().and_then(|r| update::failed(&r.version)),
         ready: update::ready().map(|r| r.version),
         focused: w.is_some_and(|w| w.is_focused().unwrap_or(true)),
         fullscreen: w.is_some_and(|w| w.is_fullscreen().unwrap_or(true)),

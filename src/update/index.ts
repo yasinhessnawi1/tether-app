@@ -39,6 +39,11 @@ export function mountUpdates(ctx: AppCtx, host: UpdateHost): Updates {
     if (!s.ready || told === s.ready) return;
     told = s.ready;
     el.textContent = `Tether ${s.ready} is ready · Restart`;
+    if (s.failed) {
+      ctx.toast(`Tether ${s.ready} could not take over, so ${s.version} runs on. ${s.failed}`, "error");
+      el.title = "It could not take over the last time. Click to try again.";
+      return;
+    }
     el.title = "Restart now, or leave it: it changes by itself while you are away. Your sessions keep running.";
   };
 
@@ -74,7 +79,7 @@ export function mountUpdates(ctx: AppCtx, host: UpdateHost): Updates {
     if (s.focused) used = Date.now();
     show(s);
     if (!s.ready || Date.now() < notBefore) return;
-    const m = { dirty: host.dirty(), asking: isModalOpen() || s.asks > 0, pages: host.pages(), ...s, awayS: (Date.now() - used) / 1000 };
+    const m = { dirty: host.dirty(), asking: isModalOpen() || s.asks > 0, pages: host.pages(), ...s, failed: s.failed !== null, awayS: (Date.now() - used) / 1000 };
     // The person left it in front: it comes back in front.
     if (mayRestart(m)) await restart(s.focused);
   };

@@ -12,7 +12,7 @@ export interface Machine { id: MachineId; label: string; kind: "local" | "ssh" |
 /** What a machine says about itself. `direct`: the connection to it needs no relay; null for this one. */
 export interface About { os: string; arch: string; version: string; claude: boolean; direct: boolean | null; }
 
-export interface UpdateState { version: string; ready: string | null; focused: boolean; fullscreen: boolean; here: boolean; idleS: number; /** sessions that stand still on a question */ asks: number; }
+export interface UpdateState { version: string; ready: string | null; /** why it could not take over when it tried */ failed: string | null; focused: boolean; fullscreen: boolean; here: boolean; idleS: number; /** sessions that stand still on a question */ asks: number; }
 
 export interface Paired { machine: MachineId; name: string; controlsMe: boolean; iControl: boolean; }
 

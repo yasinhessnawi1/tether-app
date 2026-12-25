@@ -258,10 +258,12 @@ pub fn replace_program(new: &Path, exe: &Path) -> Result<(), String> {
 
 const OLD: &str = ".tether.old-";
 
-/// Deletes the programs that `replace_program` moved away and that have ended since.
+/// Deletes the programs that were moved away and that have ended since.
 pub fn sweep(exe: &Path) {
     for f in exe.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten() {
-        if f.file_name().to_string_lossy().starts_with(OLD) {
+        let name = f.file_name().to_string_lossy().into_owned();
+        // `tether.old`: from 0.16.1 and before.
+        if name.starts_with(OLD) || (cfg!(windows) && name == "tether.old") {
             let _ = std::fs::remove_file(f.path());
         }
     }
@@ -351,11 +353,13 @@ fn exchange(_: &Path, _: &Path) -> Result<(), String> {
 /// The new one is brought beside the old one first, as it may be on another disk.
 #[cfg(windows)]
 fn exchange(a: &Path, b: &Path) -> Result<(), String> {
-    let (near, away) = (b.with_extension("new"), b.with_extension("old"));
+    // A name of its own each time. What sessions started from the program before, such as their way
+    // into the room, runs on from the file that was moved away, and Windows does not let go of it.
+    static TIMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let times = TIMES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let (near, away) = (b.with_extension("new"), b.with_file_name(format!("{OLD}{}-{times}", std::process::id())));
     let fail = |e: std::io::Error| format!("{}: {e}", b.display());
-    for left in [&near, &away] {
-        let _ = std::fs::remove_file(left);
-    }
+    let _ = std::fs::remove_file(&near);
     std::fs::copy(a, &near).map_err(fail)?;
     // A virus scanner may hold a new program for a moment.
     let moved = |from: &Path, to: &Path| {
@@ -397,7 +401,7 @@ fn noted(dir: &Path, step: &str, version: &str) -> Option<i32> {
 /// Puts `new` in the place of `app` and opens it. When it does not come up, the old one is put
 /// back and opened, and the version is noted. `open` starts the app in the folder.
 fn swap(dir: &Path, app: &Path, new: &Path, version: &str, wait: Duration, open: Option<&dyn Fn()>) -> Result<(), String> {
-    for step in ["running", "shown"] {
+    for step in ["running", "shown", "failed"] {
         let _ = std::fs::remove_file(dir.join(step));
     }
     if let Err(e) = exchange(new, app) {
@@ -423,11 +427,12 @@ fn swap(dir: &Path, app: &Path, new: &Path, version: &str, wait: Duration, open:
         // It runs and may hold sessions by now: never ended from here.
         return Err(format!("{version} runs, but its page did not report"));
     }
-    exchange(new, app)?;
     let mut all = refused(dir);
     all.push(version.into());
     let _ = std::fs::write(dir.join("refused"), all.join("\n"));
+    let back = exchange(new, app);
     open();
+    back?;
     Err(format!("{version} did not start; the version before it is back"))
 }
 
@@ -493,9 +498,22 @@ pub fn run_swap(args: &[String]) -> i32 {
         }
         Err(e) => {
             eprintln!("{e}");
+            // For the version that is open again: it tells the person, and does not try by itself.
+            let _ = std::fs::write(dir().join("failed"), format!("{version}\n{e}"));
             1
         }
     }
+}
+
+/// Why `version` could not take over the last time it tried.
+pub fn failed(version: &str) -> Option<String> {
+    failed_in(&dir(), version)
+}
+
+fn failed_in(dir: &Path, version: &str) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join("failed")).ok()?;
+    let (v, why) = text.split_once('\n')?;
+    (v == version).then(|| why.trim().to_string())
 }
 
 #[cfg(test)]
@@ -573,6 +591,44 @@ mod tests {
         for d in [rel, dir] {
             std::fs::remove_dir_all(d).unwrap();
         }
+    }
+
+    #[test]
+    fn a_failure_is_told_for_its_version_only() {
+        let d = folder("failed");
+        assert_eq!(failed_in(&d, "9.9.9"), None);
+        std::fs::write(d.join("failed"), "9.9.9\nit is in use").unwrap();
+        assert_eq!(failed_in(&d, "9.9.9").as_deref(), Some("it is in use"));
+        assert_eq!(failed_in(&d, "9.9.10"), None);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// Helpers of sessions run on from each program that was moved away.
+    #[cfg(windows)]
+    #[test]
+    fn a_program_is_exchanged_again_while_the_ones_before_still_run() {
+        let d = folder("held");
+        let (app, new) = (d.join("tether.exe"), d.join("new.exe"));
+        let ping = std::fs::read(r"C:\Windows\System32\PING.EXE").unwrap();
+        let program = |n: u8| [ping.as_slice(), &[n]].concat();
+        std::fs::write(&app, program(0)).unwrap();
+        let mut held = Vec::new();
+        for n in 1..4 {
+            held.push(Command::new(&app).args(["-n", "120", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap());
+            std::fs::write(&new, program(n)).unwrap();
+            exchange(&new, &app).unwrap();
+            assert_eq!(std::fs::read(&app).unwrap(), program(n));
+            assert_eq!(std::fs::read(&new).unwrap(), program(n - 1), "for the way back");
+        }
+        assert!(held.iter_mut().all(|h| h.try_wait().unwrap().is_none()), "none was ended");
+        for h in &mut held {
+            h.kill().unwrap();
+            h.wait().unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        sweep(&app);
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2, "nothing is left behind");
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

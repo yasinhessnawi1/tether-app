@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { mayRestart, parseReopen, type Moment } from "./pure";
 
-const away: Moment = { dirty: 0, asking: false, pages: 0, focused: false, fullscreen: false, here: true, idleS: 0, awayS: 200 };
+const away: Moment = { failed: false, dirty: 0, asking: false, pages: 0, focused: false, fullscreen: false, here: true, idleS: 0, awayS: 200 };
 
 describe("when a new version takes over by itself", () => {
   const cases: [string, Partial<Moment>, boolean][] = [
@@ -10,6 +10,7 @@ describe("when a new version takes over by itself", () => {
     ["in use", { focused: true }, false],
     ["in front, but nobody is there", { focused: true, idleS: 400 }, true],
     ["unsaved edits", { dirty: 1, idleS: 9999 }, false],
+    ["it could not take over before", { failed: true, idleS: 9999 }, false],
     ["a question is open", { asking: true, idleS: 9999 }, false],
     ["full screen", { fullscreen: true, idleS: 9999 }, false],
     ["on another desktop", { here: false, idleS: 9999 }, false],
