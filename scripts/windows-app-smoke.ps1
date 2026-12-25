@@ -128,7 +128,8 @@ function Fresh {
 # A person who quits it at once is no crash: it stays, nothing opens again, and its next start is watched.
 Fresh
 $quick = Start-Process $app -PassThru -RedirectStandardError "$t\app-quick.log"
-foreach ($i in 1..800) { $quick.Refresh(); if ($quick.HasExited -or $quick.MainWindowHandle -ne 0) { break }; Start-Sleep -Milliseconds 25 }
+# By its title: before it there is a window without one, which only passes on messages and nobody can close.
+foreach ($i in 1..800) { $quick.Refresh(); if ($quick.HasExited -or $quick.MainWindowTitle) { break }; Start-Sleep -Milliseconds 25 }
 [Win]::PostMessage($quick.MainWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
 foreach ($i in 1..15) {
   if ($quick.WaitForExit(3000)) { break }
