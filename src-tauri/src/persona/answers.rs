@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::list::{self, Close, Do, Named, Note, Ours};
-use super::overview::{self, Refs, Sources, Target, UNKNOWN};
+use super::overview::{self, Refs, Sources, Target};
 use super::projects::{self, Known};
 use super::said::{self, Reported};
 use super::{lock, Id, Personas, ProjectId};
@@ -212,6 +212,7 @@ fn of_question(q: &shelf::Asked) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::overview::UNKNOWN;
     use super::*;
     use crate::machines::tests::temp_dir;
     use crate::os::Text;

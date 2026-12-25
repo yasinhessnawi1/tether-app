@@ -525,7 +525,10 @@ fn an_awake_one_is_nowhere_else() {
     let ptys = PtyManager::default();
     assert_eq!(ptys.live_count(), 0);
     let pid = log["pid"].as_u64().unwrap() as u32;
-    assert!(sessions::end_impl("local", &session, pid).is_err());
+    // Claude writes down each session that runs.
+    let running = json!({ "pid": pid, "sessionId": session, "cwd": one.dir.join("home") });
+    write(&Path::new(&one.accounts[0].config_dir).join(format!("sessions/{pid}.json")), &running.to_string());
+    assert_eq!(sessions::end_impl("local", &session, pid), Err("Switch it off in its own tab.".into()));
     assert!(os::alive(pid));
     one.all.end_all();
 }

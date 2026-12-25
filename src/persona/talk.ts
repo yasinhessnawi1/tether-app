@@ -182,6 +182,8 @@ export function mountTalk(acts: TalkActs): Talk {
       heard.forEach(hear);
       toEnd();
     } catch (e) {
+      // It can be tried again there.
+      older.hidden = false;
       acts.failed(e);
     } finally {
       older.disabled = false;
