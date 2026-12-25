@@ -16,7 +16,6 @@ export interface DialogData {
   profiles(machine: string): Profile[] | null; // cached, null when not loaded
   sessions(): SessionInfo[];
   /** between which accounts a session may switch by itself */
-  switching: boolean;
   combos(): Combos;
   setCombos(c: Combos): void;
   refresh(): Promise<void>; // full refresh of the panel, profiles included
@@ -444,7 +443,7 @@ export function openManageDialog(ctx: AppCtx, data: DialogData, initialTab: "acc
       else if (!ps.length) content.appendChild(h("div", { class: "ses-hint" }, "No accounts found."));
       else {
         for (const p of ps) content.appendChild(profileCard(m, p));
-        if (data.switching && m.id === "local" && ps.length > 1) content.appendChild(switching(m, ps));
+        if (m.id === "local" && ps.length > 1) content.appendChild(switching(m, ps));
       }
     }
   }
@@ -474,6 +473,7 @@ export function openManageDialog(ctx: AppCtx, data: DialogData, initialTab: "acc
       { class: "ses-combos" },
       h("div", { class: "ses-sec-title" }, "Switch at a limit"),
       h("div", { class: "ses-hint" }, "When a session in a Tether tab meets a usage limit, it goes on by itself with another account of the same combination. The whole conversation then also belongs to that account. Without a combination no session switches."),
+      h("div", { class: "ses-hint" }, "Anthropic's terms do not say whether this is allowed. In the worst case an account could be closed. Without a combination, a session goes on once its limit is over."),
       rows,
       add,
     );

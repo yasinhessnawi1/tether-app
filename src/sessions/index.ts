@@ -71,11 +71,6 @@ const LS_COMBOS = "tether.ses.combos";
 /** While the window is hidden the list is not looked at; a session at its limit is all the same. */
 const HIDDEN_MS = 30000;
 const CARRY_MS = 120_000;
-/**
- * Off in this version: whether Anthropic's terms allow an account to be changed by itself at a limit is not
- * settled. Going on once the limit is over does not need it.
- */
-const LS_SWITCHING = "tether.ses.switching";
 const MAX_MARKS = 5000;
 const ARCHIVE_N = 40;
 const ARCHIVE_GROUPS: [ArchiveWhy, string][] = [
@@ -159,8 +154,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
   const names = parseNames(lsGet(LS_NAMES));
   let archiveDays = parseArchiveDays(lsGet(LS_ARCHIVE_DAYS));
   let limits = parseAccountLimits(lsGet(LS_LIMITS));
-  const switching = lsGet(LS_SWITCHING) === "1";
-  let combos = switching ? parseCombos(lsGet(LS_COMBOS)) : {};
+  let combos = parseCombos(lsGet(LS_COMBOS));
   let limitEnds = Infinity; // when the first limit the list shows is over
   let archivedShown = 0; // how many the last redraw counted
   let filter = "";
@@ -325,7 +319,6 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
 
   // ---------------------------------------------------------------- actions
   const dialogData: DialogData = {
-    switching,
     combos: () => combos,
     setCombos: (c) => {
       combos = c;
