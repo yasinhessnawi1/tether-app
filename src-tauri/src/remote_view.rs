@@ -147,6 +147,41 @@ fn smoke_mode() -> bool {
     std::env::var_os("TETHER_SMOKE").is_some_and(|v| !v.is_empty())
 }
 
+/// So many new windows the pages may open within a minute.
+const MOST_NEW: usize = 10;
+
+/// WebKit asks for a click before a page opens a window. WebView2 does not, and wry does not say
+/// whether there was one, so on Windows there is an end to them.
+fn may_open(opened: &mut std::collections::VecDeque<std::time::Instant>, now: std::time::Instant) -> bool {
+    while opened.front().is_some_and(|t| now.duration_since(*t).as_secs() >= 60) {
+        opened.pop_front();
+    }
+    let may = opened.len() < MOST_NEW;
+    if may {
+        opened.push_back(now);
+    }
+    may
+}
+
+/// As Safari has it: without a click a page opens no window. A web view of its own allows it.
+#[cfg(target_os = "macos")]
+fn only_by_click(view: &tauri::Webview) {
+    use objc2::{msg_send, rc::Retained, runtime::AnyObject};
+    let done = view.with_webview(|v| {
+        // SAFETY: on this system it is a WKWebView, and this runs on the main thread. The copy of the
+        // configuration that it gives out holds the view's own preferences.
+        unsafe {
+            let view = v.inner().cast::<AnyObject>();
+            let config: Retained<AnyObject> = msg_send![view, configuration];
+            let preferences: Retained<AnyObject> = msg_send![&*config, preferences];
+            let _: () = msg_send![&*preferences, setJavaScriptCanOpenWindowsAutomatically: false];
+        }
+    });
+    if let Err(e) = done {
+        eprintln!("remote view: {e}");
+    }
+}
+
 fn open_external(app: &AppHandle, url: &Url) {
     use tauri_plugin_opener::OpenerExt;
     if let Err(e) = app.opener().open_url(url.as_str(), None::<&str>) {
@@ -210,6 +245,10 @@ fn builder(app: &AppHandle, account: &str, label: &str, start: Url) -> Result<We
         // window.open and target=_blank: claude.ai's own pages get a tab, a sign-in stays
         // in the view, anything else goes to the system browser, because a person clicked it.
         .on_new_window(move |url, _features| {
+            static OPENED: std::sync::Mutex<std::collections::VecDeque<std::time::Instant>> = std::sync::Mutex::new(std::collections::VecDeque::new());
+            if cfg!(windows) && !may_open(&mut OPENED.lock().unwrap_or_else(|p| p.into_inner()), std::time::Instant::now()) {
+                return NewWindowResponse::Deny;
+            }
             if web {
                 // the page's own site gets a tab beside it, the rest is for the browser
                 let at = app_for_popups.get_webview(&label_for_popups).and_then(|w| w.url().ok());
@@ -340,13 +379,16 @@ pub async fn remote_view_show(app: AppHandle, account: String, tab: String, url:
         url.parse().ok().filter(is_site).map_or_else(|| HOME_URL.parse().map_err(|e| format!("{e}")), Ok)?
     };
     let b = builder(&app, &account, &label, start)?;
-    window
+    let view = window
         .add_child(
             b,
             LogicalPosition::new(rect.x, rect.y),
             LogicalSize::new(rect.width.max(1.0), rect.height.max(1.0)),
         )
         .map_err(|e| format!("could not create the web view: {e}"))?;
+    #[cfg(target_os = "macos")]
+    only_by_click(&view);
+    let _ = view;
     Ok(label)
 }
 
@@ -455,6 +497,14 @@ mod tests {
         for (url, want) in table {
             assert_eq!(d(url), want, "{url}");
         }
+    }
+
+    #[test]
+    fn a_page_cannot_open_windows_without_end() {
+        let (mut opened, start) = (std::collections::VecDeque::new(), std::time::Instant::now());
+        let at = |ms: u64| start + std::time::Duration::from_millis(ms);
+        assert_eq!((0..200u64).filter(|i| may_open(&mut opened, at(i * 200))).count(), MOST_NEW);
+        assert!(may_open(&mut opened, at(61_000)), "a minute later there is room again");
     }
 
     #[test]
