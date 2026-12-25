@@ -1,4 +1,5 @@
-import type { Held, PtyInfo, RoomSaid, RoomShown } from "../api";
+import type { Held, PtyInfo, RoomSaid, RoomShown, SessionInfo } from "../api";
+import { terminalOf } from "../devices/pure";
 import { machineName } from "../names";
 import { readNote } from "../terminal/util";
 
@@ -30,4 +31,19 @@ export function state(r: RoomShown): string {
   if (r.stop) return r.stop + " The room waits for you.";
   if (r.waits) return "The agents have used up their messages and wait for you.";
   return `The agents can write ${r.left} more message${r.left === 1 ? "" : "s"} before they wait for you.`;
+}
+
+/** Which of these sessions could be asked something now: in the room and at their prompt. By their place in the list. */
+export function free(sessions: readonly Pick<SessionInfo, "machine" | "sessionId" | "live">[], ptys: PtyInfo[], room: RoomShown): Map<number, { tab: string; name: string }> {
+  const out = new Map<number, { tab: string; name: string }>();
+  // one message to take it, one to say where it is written down
+  if (room.waits || room.left < 2) return out;
+  sessions.forEach((s, i) => {
+    if (s.live?.status !== "idle") return;
+    const there = ptys.filter((p) => readNote(p.note)?.spec.machine === s.machine);
+    const tab = terminalOf(there, { sessionId: s.sessionId, pid: s.live.pid })?.id;
+    const m = room.members.find((x) => x.tab === tab);
+    if (m && ![...out.values()].some((x) => x.tab === m.tab)) out.set(i, { tab: m.tab, name: m.name });
+  });
+  return out;
 }

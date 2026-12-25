@@ -679,6 +679,7 @@ function start(): void {
       const rec = activeClaudeKey !== null && claudeTabs?.has(activeClaudeKey) ? tabRecs.get(activeClaudeKey) : undefined;
       return rec ? { machine: rec.machine, session: rec.session } : null;
     },
+    showTab: (pty) => claudeTabs?.showPty(pty) ?? false,
     openSession(s: SessionInfo) {
       openSession(s).catch((e: unknown) => {
         void log("error", "openSession: " + errText(e));

@@ -103,7 +103,7 @@
 .ses-add { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
 .ses-ok-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--ok); font-size: 12px; }
 .ses-card-rc { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--fg-muted); cursor: pointer; white-space: nowrap; }
-.ses-choose-text { white-space: pre-line; line-height: 1.5; }
+.ses-choose-text { max-height: 60vh; overflow-y: auto; overflow-wrap: anywhere; white-space: pre-line; line-height: 1.5; }
 .rem-panel { display: flex; flex-direction: column; gap: 8px; padding: 6px 12px; }
 .rem-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
 .rem-panel .ses-error { padding: 0; }

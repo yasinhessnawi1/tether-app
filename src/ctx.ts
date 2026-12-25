@@ -101,6 +101,8 @@ export interface AppCtx {
   closeShell(key: string): void;
   /** Show a terminal that already runs on a machine, whoever opened it. */
   showTerminal(machine: string, info: PtyInfo): Promise<void>;
+  /** Brings the tab of this terminal to the front. False when it has none here. */
+  showTab(pty: string): boolean;
   setWorkspace(ws: Workspace): void;
   getWorkspace(): Workspace | null;
   /** Type text into the active Claude terminal (e.g. "@src/x.ts "). */
