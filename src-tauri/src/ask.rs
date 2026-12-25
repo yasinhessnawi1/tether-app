@@ -116,7 +116,7 @@ fn hand_over(dir: &Path, tab: Option<String>, hook: Value, room: Option<Value>) 
     // A question waits for the person; the room answers at once or not at all.
     let _ = line.set_read_timeout(hello.room.as_ref().map(|w| match w["op"].as_str() {
         Some("app") => crate::drive::ANSWER_WITHIN,
-        Some("check") => crate::peer::check::WITHIN,
+        Some("check" | "join") => crate::peer::check::WITHIN,
         _ => ROOM_WITHIN,
     }));
     let mut answer = String::new();

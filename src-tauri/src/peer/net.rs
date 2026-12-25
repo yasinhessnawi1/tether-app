@@ -32,7 +32,8 @@ const KEEP_ALIVE: Duration = Duration::from_secs(5);
 /// How long the servers that let machines find each other get to answer.
 pub const SERVERS_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 15 });
 pub const CUT_OFF: &str = "This machine cannot reach the servers through which machines find each other (iroh.link). \
-                           It may be offline, or its network may block them. To see which: tether check";
+                           It may be offline, or its network may block them. To see which, check the connections: \
+                           under Devices in Tether's window, or in a terminal with tether check";
 /// How long the other side gets for each step of a pairing that waits for no person.
 const STEP_WAIT: Duration = Duration::from_secs(20);
 /// Callers without the code, after which it is withdrawn.
@@ -181,7 +182,7 @@ pub(super) async fn relayed(endpoint: &Endpoint, want: bool) {
 }
 
 /// None: it is connected to a relay. `names`: what is wrong with the name service. Where that
-/// is a certificate, the relays suffer the same, and may not even be tried.
+/// is a certificate or a filter, the relays suffer the same, and may not even be tried.
 pub(super) fn relay_trouble(endpoint: &Endpoint, names: Option<Trouble>) -> Option<Trouble> {
     let now = endpoint.home_relay_status().get();
     if now.iter().any(|r| r.is_connected()) {
@@ -189,7 +190,7 @@ pub(super) fn relay_trouble(endpoint: &Endpoint, names: Option<Trouble>) -> Opti
     }
     let said = now.iter().find_map(|r| r.last_error()).map_or(Trouble::Silent, |e| names::trouble(&format!("{e:#}")));
     Some(match (said, names) {
-        (Trouble::Silent, Some(t @ (Trouble::Opened | Trouble::Clock))) => t,
+        (Trouble::Silent, Some(t @ (Trouble::Opened | Trouble::Clock | Trouble::Blocked))) => t,
         _ => said,
     })
 }
@@ -489,6 +490,27 @@ impl Net {
         }
     }
 
+    /// Whether there is a connection to a machine that this one opened. It may be dead.
+    pub(super) fn has_line(&self, id: &EndpointId) -> bool {
+        lock(&self.out).contains_key(id)
+    }
+
+    /// The next request to that machine makes a new connection. What still runs over the old one
+    /// is not cut off.
+    pub(super) fn drop_line(&self, id: &EndpointId) {
+        lock(&self.out).remove(id);
+    }
+
+    /// As after a sleep: the connection to `id` is there, and nobody hears it. For as long as
+    /// what is returned lives.
+    #[cfg(test)]
+    pub(super) async fn deaf_line(&self, id: EndpointId) -> (Endpoint, Connection) {
+        let other = self.reach.bind(SecretKey::generate(), &[ALPN]).await.unwrap();
+        let (conn, there) = tokio::join!(self.endpoint.connect(other.id(), ALPN), async { other.accept().await.unwrap().await.unwrap() });
+        lock(&self.out).insert(id, conn.unwrap());
+        (other, there)
+    }
+
     /// Whether the open connection to a machine is direct, or goes through a relay.
     pub fn is_direct(&self, id: &EndpointId) -> Option<bool> {
         let conn = lock(&self.out).get(id).cloned()?;
@@ -590,7 +612,8 @@ impl Net {
         };
         if shown {
             "Connecting to the other machine failed. This code was shown, but nobody answers on it now. \
-             Show a new code there. If that fails too, run on both machines: tether check"
+             Show a new code there. If that fails too, check the connections on both machines: \
+             under Devices in Tether's window, or in a terminal with tether check"
         } else {
             "Finding the other machine failed. No machine shows this code. Compare it with the other screen; \
              a code works for 10 minutes, and only while it is shown."
@@ -641,7 +664,7 @@ impl Door {
         }
         ready();
         // How far anybody came, for the end of the time.
-        let mut last = "and no machine came with it. Run on the other one: tether check".to_string();
+        let mut last = "and no machine came with it. Check the connections on the other one: under Devices in Tether's window, or in a terminal with tether check".to_string();
         let result = tokio::time::timeout(valid, async {
             let mut wrong = 0;
             while let Some(incoming) = door.accept().await {
@@ -880,8 +903,8 @@ mod tests {
         let net = Net::start(SecretKey::generate(), Reach::Blocked, me, store, Arc::new(Echo("cut"))).await.unwrap();
         let shown = net.offer(&Code::generate(), WAIT, || panic!("nobody can find this code")).await.unwrap_err();
         for e in [net.join(&Code::generate()).await.err().unwrap(), shown] {
-            assert!(e.starts_with("Getting online failed. This network blocks the name service"), "{e}");
-            assert!(e.contains("Ask IT") && !e.contains("127.0.0.1"), "{e}");
+            assert!(e.starts_with("Getting online failed. The name service (dns.iroh.link) does not answer from here."), "{e}");
+            assert!(e.contains("ask IT") && !e.contains("127.0.0.1"), "{e}");
         }
         net.found(false).await;
         net.stop().await;

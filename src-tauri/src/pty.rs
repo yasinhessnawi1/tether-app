@@ -195,6 +195,13 @@ pub(crate) fn claude_title(note: &str) -> Option<String> {
     (n["spec"]["kind"] == "claude" && !signs_in).then(|| n["title"].as_str().unwrap_or("A session").to_string())
 }
 
+/// Another machine opened this terminal here: its note calls this one by the key of the pairing.
+/// Such a note gets no tab when a window starts.
+fn opened_elsewhere(note: &str) -> bool {
+    let note = serde_json::from_str::<serde_json::Value>(note).unwrap_or_default();
+    note["spec"]["machine"].as_str().is_some_and(|m| peer::id_of(m).is_some())
+}
+
 /// What a program does now, as it says itself.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Doing {
@@ -706,6 +713,7 @@ impl PtyManager {
         line.history.push(&history);
         let line = Arc::new(Mutex::new(line));
         let reaped = Arc::new(Mutex::new(leader.is_none()));
+        let elsewhere = opened_elsewhere(&note);
         if let (Some(p), Some(_)) = (pid, &leader) {
             lock(&self.inner.started).insert(p);
         }
@@ -739,6 +747,9 @@ impl PtyManager {
         }
         if waits {
             self.inner.waiting.set(&id, true);
+        }
+        if elsewhere {
+            self.is_of_another(&id);
         }
         let started = match page {
             Some(on_event) => self.feed_page(&id, &line, on_event, None).map(Some),
@@ -1063,17 +1074,23 @@ impl PtyManager {
         format!("pty-{}", self.inner.counter.fetch_add(1, Ordering::SeqCst) + 1)
     }
 
-    /// The first terminal gets a number after this one. The service counts from far above a
-    /// window: when one takes the terminals of the other over, all keep their ids, by which
-    /// other machines and the programs in them know them.
-    pub fn count_from(self, n: u64) -> PtyManager {
-        self.inner.counter.fetch_max(n, Ordering::SeqCst);
-        self
+    /// One whose ids no Tether before it or beside it has given: it counts from the time it
+    /// started. When the window and the service take each other's terminals over, all keep their
+    /// ids, by which other machines and the programs in them know them. And a machine that was
+    /// away does not find another program under an id it still has.
+    pub fn fresh() -> PtyManager {
+        let mgr = PtyManager::default();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        mgr.inner.counter.store(now * 1000, Ordering::SeqCst);
+        mgr
     }
 
     #[cfg(unix)]
     /// Takes over terminals from `hand_over`, here or in another process, under their old ids.
-    pub fn adopt(&self, all: Vec<Handed>) {
+    /// Older versions all counted from 1. Where two have the same id, the one that another
+    /// machine opened keeps it: that machine asks for it by this id, and must not get the other.
+    pub fn adopt(&self, mut all: Vec<Handed>) {
+        all.sort_by_key(|h| !opened_elsewhere(&h.note));
         for mut h in all {
             h.id = self.free_id(h.id);
             let leader = match (&h.ended, h.pid) {
@@ -1103,9 +1120,10 @@ impl PtyManager {
         }
     }
 
-    /// Takes terminals in from their holders, under their old ids.
+    /// Takes terminals in from their holders, under their old ids. As `adopt`.
     #[cfg(windows)]
-    pub fn adopt_held(&self, all: Vec<(crate::hold::Held, crate::hold::About)>) {
+    pub fn adopt_held(&self, mut all: Vec<(crate::hold::Held, crate::hold::About)>) {
+        all.sort_by_key(|(_, about)| !opened_elsewhere(&about.note));
         for (held, about) in all {
             let (master, program, history) = Tty::back(held, &about);
             let id = self.free_id(about.id);
@@ -2053,14 +2071,38 @@ mod tests {
         mine.mgr.kill(new).unwrap();
         assert!(wait_gone(pid, Duration::from_secs(5)));
 
-        // The service counts elsewhere, so there nothing has to change.
-        let far = PtyManager::default().count_from(1_000_000);
+        // Real ones count from their start, so there nothing has to change.
+        let far = PtyManager::fresh();
         let mut cmd = CommandBuilder::new("/usr/bin/true");
         cmd.cwd("/");
         let (id, _) = far.spawn(cmd, size(80, 24), String::new(), Box::new(|_| {}), 0).unwrap();
-        assert_eq!(id, "pty-1000001");
+        assert!(number(&id) > 1_700_000_000_000, "{id}");
         assert_eq!(mine.mgr.free_id(id.clone()), id);
-        assert_eq!(mine.mgr.free_id(mine.id.clone()), "pty-1000002");
+        assert_eq!(mine.mgr.free_id(mine.id.clone()), format!("pty-{}", number(&id) + 1));
+    }
+
+    const FROM_THERE: &str = r#"{"v":1,"spec":{"machine":"peer:ab","kind":"shell","cwd":"/"}}"#;
+    const FROM_HERE: &str = r#"{"v":1,"spec":{"machine":"local","kind":"shell","cwd":"/"}}"#;
+
+    #[test]
+    fn a_restart_of_the_window_does_not_forget_whose_a_terminal_is() {
+        assert!(opened_elsewhere(FROM_THERE));
+        assert!(![FROM_HERE, r#"{"spec":{"machine":"box"}}"#, "", "a note"].iter().any(|n| opened_elsewhere(n)));
+        let (mine, theirs) = (Run::start("read x"), Run::start("read x"));
+        mine.mgr.set_note(&mine.id, FROM_HERE.into());
+        theirs.mgr.set_note(&theirs.id, FROM_THERE.into());
+        let (own, pid) = (mine.mgr.pid(&mine.id).unwrap(), theirs.mgr.pid(&theirs.id).unwrap());
+        // As for an update: into the keeper, and out again in a new process.
+        let window = PtyManager::default();
+        window.adopt(mine.mgr.hand_over().into_iter().chain(theirs.mgr.hand_over()).collect());
+        // Both were pty-1. The other machine still asks for that one, and gets its own.
+        assert_eq!(window.pid(&theirs.id), Some(pid));
+        assert_eq!(window.list_here().len(), 2);
+        assert!(window.kill_own(), "nobody was asked about the other machine's");
+        assert!(wait_gone(own, Duration::from_secs(5)));
+        assert!(!wait_gone(pid, Duration::from_millis(300)));
+        window.kill_all();
+        assert!(wait_gone(pid, Duration::from_secs(5)));
     }
 
     #[test]

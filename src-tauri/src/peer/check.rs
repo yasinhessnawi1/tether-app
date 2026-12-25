@@ -17,10 +17,12 @@ use super::names::{self, about_names, about_relays, Listed, Said, Trouble};
 use super::net::{relay_trouble, relayed, Net, Reach, REFUSED, SERVERS_WAIT};
 use super::store::{Peer, Store};
 use super::{online, About};
-use crate::{cli, lent, machines};
+use crate::{cli, lent, machines, update};
 
 /// For one answer of a machine.
 const ANSWER_WAIT: Duration = Duration::from_secs(20);
+/// For one over a connection that was there before, and that may be dead.
+const OLD_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 /// A connection starts through a relay while the two look for a direct way.
 const DIRECT_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 /// Longer than all steps together.
@@ -62,19 +64,31 @@ fn os(name: &str) -> &'static str {
     }
 }
 
+/// How a Tether gets the newest version. The app of a Mac puts no `tether` in the terminal.
+fn update_on(os: &str) -> &'static str {
+    match os {
+        "macos" => "with Check for Updates in Tether's menu",
+        "windows" | "linux" => "in a terminal with tether update",
+        _ => "with Check for Updates in Tether's menu, or in a terminal with tether update",
+    }
+}
+
+const CHECK_THERE: &str = "Check the connections there: under Devices in Tether's window, or in a terminal with tether check.";
+
 fn this(here: Here, peers: &[Peer]) -> Line {
+    const MAC: bool = cfg!(target_os = "macos");
     let me = format!("Tether {} on {}", env!("CARGO_PKG_VERSION"), os(std::env::consts::OS));
     match here {
         Here::Window => line(true, format!("{me} is online in its window."), "Other machines reach this one while the window is open."),
         Here::Service => line(true, format!("{me} is online in the background."), ""),
         Here::Nobody if peers.iter().any(|p| p.controls_me) => {
-            line(false, format!("{me} is not online here, so paired machines cannot reach this one."), "Open Tether, or run: tether serve")
+            line(false, format!("{me} is not online here, so paired machines cannot reach this one."), if MAC { "Open Tether." } else { "Open Tether, or run: tether serve" })
         }
         Here::Nobody => line(None, format!("{me} is not online here. That is only needed for others to reach this machine."), ""),
         Here::Mute => line(
             false,
             "A Tether is online on this machine, but it does not answer this check. It may be an older one.",
-            "Close it and open it again. One in the background: tether update",
+            if MAC { "Close its window and open it again." } else { "Close it and open it again. One in the background: tether update" },
         ),
     }
 }
@@ -129,12 +143,21 @@ async fn machine(net: Arc<Net>, reach: Reach, p: Peer) -> Line {
             away(name, &net, &reach, p.id).await
         };
     }
-    let t0 = Instant::now();
-    let about = match net.call(p.id, "about", Value::Null, ANSWER_WAIT).await {
+    let mut t0 = Instant::now();
+    let old = net.has_line(&p.id);
+    let mut said = net.call(p.id, "about", Value::Null, if old { OLD_WAIT } else { ANSWER_WAIT }).await;
+    // After a sleep the connection from before may be dead, and that says nothing about the machine.
+    if old && said.as_ref().is_err_and(|e| e != REFUSED) {
+        net.drop_line(&p.id);
+        t0 = Instant::now();
+        said = net.call(p.id, "about", Value::Null, ANSWER_WAIT).await;
+    }
+    let about = match said {
         Ok(v) => serde_json::from_value::<About>(v).ok(),
         Err(e) if e == REFUSED => return line(false, format!("{name} answers, but does not know this machine any more."), "Pair the two again."),
         Err(_) if net.is_direct(&p.id).is_some() => {
-            return line(false, format!("{name} can be reached, but its Tether does not answer."), "Open it again there, or update it: tether update")
+            let help = format!("Open it again there, or update it {}.", update_on(""));
+            return line(false, format!("{name} can be reached, but its Tether does not answer."), &help);
         }
         Err(_) => return away(name, &net, &reach, p.id).await,
     };
@@ -145,7 +168,7 @@ async fn machine(net: Arc<Net>, reach: Reach, p: Peer) -> Line {
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
     let t1 = Instant::now();
-    let _ = net.call(p.id, "about", Value::Null, ANSWER_WAIT).await;
+    let _ = net.call(p.id, "about", Value::Null, OLD_WAIT).await;
     let (second, direct) = (t1.elapsed(), direct());
     say_answer(name, about.as_ref(), first, second, direct)
 }
@@ -159,10 +182,19 @@ fn say_answer(name: &str, about: Option<&About>, first: Duration, second: Durati
         help.push("This works, only slower. For a direct way the two networks must let UDP through; on Windows, allow Tether when the firewall asks.".to_string());
     }
     let mine = env!("CARGO_PKG_VERSION");
-    if about.is_none() {
-        help.push(format!("Its Tether is another version than this one, {mine}. Update both: tether update"));
-    } else if version != mine {
-        help.push(format!("{name} has {version}, this machine has {mine}. Update the older one: tether update"));
+    match about {
+        None => help.push(format!("Its Tether is another version than this one, {mine}. Update both {}.", update_on(""))),
+        Some(a) if version != mine => {
+            let what = if update::newer(&version, mine) {
+                format!("this machine {}", update_on(std::env::consts::OS))
+            } else if update::newer(mine, &version) {
+                format!("{name} {}", update_on(&a.os))
+            } else {
+                format!("both {}", update_on(""))
+            };
+            help.push(format!("{name} has {version}, this machine has {mine}. Update {what}."));
+        }
+        Some(_) => {}
     }
     let way = if direct { "directly" } else { "through a relay" };
     line(
@@ -184,8 +216,8 @@ async fn away(name: &str, net: &Net, reach: &Reach, id: EndpointId) -> Line {
 fn say_away(name: &str, listed: Result<Option<Listed>, Trouble>) -> Line {
     match listed {
         Err(_) => line(false, format!("{name} cannot be reached from here."), "This machine cannot ask the name service about it; see above."),
-        Ok(None) => line(false, format!("{name} is not online, and no address of it is listed."), "Open Tether there. If it is open, run there: tether check"),
-        Ok(Some(l)) if l.fresh() => line(false, format!("{name} is online, or was a few minutes ago, but cannot be reached."), "Run there: tether check"),
+        Ok(None) => line(false, format!("{name} is not online, and no address of it is listed."), &format!("Open Tether there. If it is open: {CHECK_THERE}")),
+        Ok(Some(l)) if l.fresh() => line(false, format!("{name} is online, or was a few minutes ago, but cannot be reached."), CHECK_THERE),
         Ok(Some(l)) => line(
             false,
             format!("{name} was last online {} ago.", ago(names::now().saturating_sub(l.at))),
@@ -396,6 +428,12 @@ mod tests {
         says(4, &["controls can be reached", "It controls this machine"]);
         assert!(as_text(&all).ends_with("\n2 things need attention.\n"));
 
+        // After a sleep: the connection from before is still there, and nobody hears it.
+        let _deaf = me.deaf_line(nets[1].id()).await;
+        let woken = run(Here::Window, Some(me), &reach, &peers, Some(nets[1].id())).await;
+        assert_eq!(marks(&woken, &secrets), [Some(true)], "{woken:?}");
+        assert!(woken[0].text.starts_with("answers answers: "), "{woken:?}");
+
         // One machine: only it, and what is wrong here.
         let one = run(Here::Nobody, Some(me), &reach, &peers, Some(nets[1].id())).await;
         assert_eq!(marks(&one, &secrets), [Some(false), Some(true)]);
@@ -405,13 +443,13 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_network_that_blocks_is_named_and_not_gone_around() {
+    async fn servers_that_do_not_answer_are_named_and_not_gone_around() {
         let dir = temp_dir("check-blocked");
         let net = there(&dir, Reach::Blocked, "cut-off").await;
         let lines = run(Here::Service, Some(&net), &Reach::Blocked, &[], None).await;
         assert_eq!(marks(&lines, &["127.0.0.1".into(), net.id().to_string()]), [Some(true), Some(false), Some(false), None]);
-        assert!(lines[1].text.contains("blocks the name service") && lines[2].text.contains("blocks the relays"), "{lines:?}");
-        assert!(lines[1].help.as_deref().is_some_and(|h| h.contains("Ask IT") && h.contains("does not go around")));
+        assert!(lines[1].text.contains("name service (dns.iroh.link) does not answer") && lines[2].text.contains("No relay"), "{lines:?}");
+        assert!(lines[1].help.as_deref().is_some_and(|h| h.contains("ask IT") && h.contains("firewall on this computer") && h.contains("does not go around")));
         net.stop().await;
     }
 
@@ -436,7 +474,12 @@ mod tests {
         assert!(l.text.ends_with("on Windows. Connected in 812 ms, directly; an answer takes 24 ms.") && l.help.is_none(), "{l:?}");
         let l = say_answer("pc", Some(&about("0.1.0\nNO evil", "<b>")), ms(1), ms(1), false);
         assert!(!l.text.contains('\n') && l.text.contains("another system. Connected"), "{l:?}");
-        assert!(l.help.as_deref().is_some_and(|h| h.contains("only slower") && h.contains("Update the older one")), "{l:?}");
+        assert!(l.help.as_deref().is_some_and(|h| h.contains("only slower") && h.contains("Update both")), "{l:?}");
+        // The advice is one that can be followed on that system.
+        let help = |version: &str, os: &str| say_answer("other", Some(&about(version, os)), ms(1), ms(1), true).help.unwrap();
+        assert!(help("0.1.0", "macos").ends_with("Update other with Check for Updates in Tether's menu."));
+        assert!(help("0.1.0", "linux").ends_with("Update other in a terminal with tether update."));
+        assert!(help("99.0.0", "linux").ends_with(&format!("Update this machine {}.", update_on(std::env::consts::OS))));
         assert!(say_answer("pc", None, ms(1), ms(1), true).help.is_some());
     }
 
@@ -446,6 +489,7 @@ mod tests {
         assert!(say_away("pc", at(3 * 3600 + 5)).text.contains("last online 3 hours ago"));
         assert!(say_away("pc", at(60)).text.contains("cannot be reached"));
         assert!(say_away("pc", Ok(None)).text.contains("not online"));
+        assert!(say_away("pc", at(60)).help.unwrap().contains("under Devices"));
         assert!(say_away("pc", Err(Trouble::Silent)).help.unwrap().contains("see above"));
         assert_eq!([ago(5), ago(1500), ago(3600), ago(200_000)], ["1 minute", "25 minutes", "1 hour", "2 days"]);
     }

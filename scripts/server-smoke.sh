@@ -43,6 +43,22 @@ grep -q "is online in the background" "$work/check.log" || fail "the check does 
 grep -q "can be reached. It controls this machine" "$work/check.log" || fail "the check does not reach the other side"
 if grep -Eq '[0-9a-f]{64}|[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' "$work/check.log"; then fail "a key or an address in the check"; fi
 
+# A code typed where the service runs: the service does the joining and stays online.
+lock=$(if [ "$sd" ]; then echo "$HOME"; else echo "$work/a"; fi)
+lock=$(find "$lock/.config/tether" "$lock/Library" -name online.lock 2>/dev/null | head -1)
+before=$(cut -d' ' -f1 "$lock")
+b pair > "$work/pair2.log" 2>&1 & pairing=$!
+code=
+for _ in $(seq 1 60); do
+  code=$(sed -n 's/.*Pairing code:  *//p' "$work/pair2.log"); [ -z "$code" ] || break; sleep 0.5
+done
+[ -n "$code" ] || fail "no second code"
+echo y | a join "$code" > "$work/join2.log" 2>&1 || fail "join beside the service"
+grep -q "It keeps control of this machine" "$work/join2.log" || fail "join took control away"
+wait $pairing || fail "the second pairing"
+[ "$(cut -d' ' -f1 "$lock")" = "$before" ] || fail "the service went offline for a join"
+a status | grep "both ways" >/dev/null || fail "not both ways"
+
 # One account that was signed in through Tether, and one that was there before.
 if [ -z "$sd" ]; then
   mkdir -p "$work/a/.local/bin"

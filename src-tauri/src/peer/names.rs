@@ -16,8 +16,11 @@ const INTERNET_WAIT: Duration = Duration::from_secs(5);
 /// addresses.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Trouble {
-    /// No answer, or one that is not the server's own.
+    /// No answer, or one that makes no sense. Why is not known: a filter, a firewall on this
+    /// computer, or the server is down.
     Silent,
+    /// Something else answers in its place, and says no.
+    Blocked,
     /// Somebody else's certificate.
     Opened,
     Clock,
@@ -83,7 +86,7 @@ impl Names {
             Err(_) => return Err(Trouble::Silent),
             Ok(Err(PkarrError::HttpRequest { status, .. })) => {
                 let busy = status.as_u16() == 429 || status.is_server_error();
-                return Err(if busy { Trouble::Busy } else { Trouble::Silent });
+                return Err(if busy { Trouble::Busy } else { Trouble::Blocked });
             }
             Ok(Err(e)) => return Err(trouble(&format!("{e:#}"))),
             Ok(Ok(())) => {}
@@ -130,8 +133,11 @@ pub const NO_INTERNET: Said = (
     "This machine does not reach the internet directly.",
     "Check the connection. If this network only allows a proxy, Tether cannot use it.",
 );
-const ASK_IT: &str = "Nothing on this computer can change that, and Tether does not go around it. Ask IT to allow \
-                      HTTPS (port 443) to dns.iroh.link and *.relay.n0.iroh.link, or use another network.";
+const ASK_IT: &str = "Tether does not go around that. Ask IT to allow HTTPS (port 443) to dns.iroh.link and \
+                      *.relay.n0.iroh.link, or use another network.";
+const NO_ANSWER: &str = "The network may block it, a firewall on this computer may hold Tether back, or it is down just \
+                         now. Try another network. Tether does not go around a company's filter: there, ask IT to allow \
+                         HTTPS (port 443) to dns.iroh.link and *.relay.n0.iroh.link.";
 const OPENED: Said = (
     "Something opens encrypted connections to look inside, and Tether does not accept that.",
     "It is a company network or a virus scanner. IT has to leave dns.iroh.link and *.relay.n0.iroh.link out of it.",
@@ -143,7 +149,8 @@ const CLOCK: Said = (
 
 pub fn about_names(t: Trouble) -> Said {
     match t {
-        Trouble::Silent => ("This network blocks the name service (dns.iroh.link).", ASK_IT),
+        Trouble::Silent => ("The name service (dns.iroh.link) does not answer from here.", NO_ANSWER),
+        Trouble::Blocked => ("This network blocks the name service (dns.iroh.link).", ASK_IT),
         Trouble::Opened => OPENED,
         Trouble::Clock => CLOCK,
         Trouble::Busy => ("The name service (dns.iroh.link) has a problem now.", "Try again in a few minutes."),
@@ -152,7 +159,8 @@ pub fn about_names(t: Trouble) -> Said {
 
 pub fn about_relays(t: Trouble) -> Said {
     match t {
-        Trouble::Silent => ("This network blocks the relays (*.relay.n0.iroh.link).", ASK_IT),
+        Trouble::Silent => ("No relay (*.relay.n0.iroh.link) answers from here.", NO_ANSWER),
+        Trouble::Blocked => ("This network blocks the relays (*.relay.n0.iroh.link).", ASK_IT),
         Trouble::Opened => OPENED,
         Trouble::Clock => CLOCK,
         Trouble::Busy => ("The relays have a problem now.", "Try again in a few minutes."),
@@ -245,7 +253,7 @@ pub(crate) mod tests {
         assert_eq!(at(Kind::Good).try_out().await, Ok(()));
         assert_eq!(at(Kind::Good).look(nobody).await, Ok(None));
         assert_eq!(at(Kind::Forgets).try_out().await, Err(Trouble::Silent));
-        assert_eq!(at(Kind::Always(403)).try_out().await, Err(Trouble::Silent));
+        assert_eq!(at(Kind::Always(403)).try_out().await, Err(Trouble::Blocked));
         assert_eq!(at(Kind::Always(503)).try_out().await, Err(Trouble::Busy));
         assert_eq!(at(Kind::Always(429)).try_out().await, Err(Trouble::Busy));
         // A page of its own, with a yes.
@@ -286,10 +294,14 @@ pub(crate) mod tests {
 
     #[test]
     fn each_sentence_is_said_once_and_every_console_can_show_it() {
-        let both = join(&[about_names(Trouble::Silent), about_relays(Trouble::Silent)]);
-        assert_eq!(both.matches("Ask IT").count(), 1);
-        assert!(both.contains("(dns.iroh.link)") && both.contains("(*.relay.n0.iroh.link)"));
-        for t in [Trouble::Silent, Trouble::Opened, Trouble::Clock, Trouble::Busy] {
+        for t in [Trouble::Silent, Trouble::Blocked] {
+            let both = join(&[about_names(t), about_relays(t)]);
+            assert_eq!(both.to_lowercase().matches("ask it").count(), 1);
+            assert!(both.contains("(dns.iroh.link)") && both.contains("(*.relay.n0.iroh.link)"));
+            // No answer proves no filter.
+            assert_eq!(both.contains("This network blocks"), t == Trouble::Blocked);
+        }
+        for t in [Trouble::Silent, Trouble::Blocked, Trouble::Opened, Trouble::Clock, Trouble::Busy] {
             assert!(join(&[about_names(t), about_relays(t), NO_INTERNET]).is_ascii());
         }
     }

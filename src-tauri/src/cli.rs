@@ -47,12 +47,12 @@ pub fn run(args: &[String]) -> Option<i32> {
         ["check", name] => check(Some(name)),
         ["status"] => status(),
         ["remove", name] => remove(name),
-        ["serve"] => serve(false),
-        ["serve", "--after"] => serve(true),
+        ["serve"] => serve(),
+        // Windows starts it every few minutes, see `autostart`: while there is one, nothing is to do.
         #[cfg(windows)]
-        ["serve", "--log", after @ ..] if matches!(after, [] | ["--after"]) => {
-            crate::os::log_to(&config_dir().join("serve.log")).map_err(|e| e.to_string()).and_then(|()| serve(!after.is_empty()))
-        }
+        ["serve", "--log"] if !leaving(&config_dir()) && online_lock(&config_dir()).is_ok_and(|l| l.is_none()) => Ok(()),
+        #[cfg(windows)]
+        ["serve", "--log"] => crate::os::log_to(&config_dir().join("serve.log")).map_err(|e| e.to_string()).and_then(|()| serve()),
         #[cfg(windows)]
         ["place", at] => place(Path::new(at)),
         ["update"] => update_now(),
@@ -145,12 +145,8 @@ pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())
 }
 
-/// The numbers of the service's terminals start here, see `PtyManager::count_from`.
-const TERMINALS_FROM: u64 = 1_000_000;
-
 /// Until it is told to stop. The programs it runs outlive it, and the next one takes them over.
-/// `after`: the window before it is still on its way out.
-fn serve(after: bool) -> Result<(), String> {
+fn serve() -> Result<(), String> {
     // Asked now: once the file is replaced, its name is not to be had any more.
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = config_dir();
@@ -158,7 +154,8 @@ fn serve(after: bool) -> Result<(), String> {
     let mut lock = loop {
         match online_lock(&dir)? {
             Some(lock) => break lock,
-            None if after && Instant::now() < until => std::thread::sleep(Duration::from_millis(100)),
+            // For as long as the window before it is still there.
+            None if leaving(&dir) && Instant::now() < until => std::thread::sleep(Duration::from_millis(100)),
             None => return Err("Tether is already running on this machine.".into()),
         }
     };
@@ -172,9 +169,12 @@ fn serve(after: bool) -> Result<(), String> {
         update::sweep(&exe);
     }
     say("starting");
-    let ptys = PtyManager::default().count_from(TERMINALS_FROM);
+    let follows = leaving(&dir);
+    let _ = std::fs::remove_file(dir.join(STANDS_IN));
+    let ptys = PtyManager::fresh();
     let back = keeper::claim(&ptys);
-    if after && back > 0 {
+    // After a crash of the window its sessions wait for the next one, where the person sees them.
+    if follows && back > 0 {
         crate::again::inherit(crate::again::WINDOW);
     }
     // Before anybody can start a session here.
@@ -668,54 +668,50 @@ fn join(code: &str) -> Result<(), String> {
     let code = Code::parse(code)?;
     let dir = config_dir();
     // Only one process may use this machine's key at a time.
-    let (lock, paused) = match online_lock(&dir)? {
-        Some(lock) => (lock, false),
+    match online_lock(&dir)? {
+        Some(_held) => runtime()?.block_on(async {
+            let net = silent(&dir, Arc::new(Store::open(&dir)?)).await?;
+            let joined = peer::join::Joined::default();
+            let found = joined.find(&net, &code).await?;
+            if said_yes(&found).await? {
+                joined.agree(&net).await?;
+                paired(&found);
+            }
+            net.stop().await;
+            Ok(())
+        }),
+        // It stays online and does it: this may be typed in one of its own terminals.
         None if service(&dir).is_some() => {
-            println!("Tether here goes offline for a moment. Its terminals run on.");
-            (stop_service(&dir)?, true)
+            let found = peer::join::through_service(&dir, Some(&code))?;
+            if runtime()?.block_on(said_yes(&found))? {
+                paired(&peer::join::through_service(&dir, None)?);
+            }
+            Ok(())
         }
-        None => return Err("Tether's window is open on this machine. Type the code there: Devices, Add a machine.".into()),
-    };
-    let done = runtime()?.block_on(async {
-        // Not just the end of this program: the service has to come back.
-        tokio::select! {
-            done = join_from(&dir, &code) => done,
-            _ = tokio::signal::ctrl_c() => Err("Nothing was changed.".into()),
-        }
-    });
-    drop(lock);
-    if !paused {
-        return done;
+        None => Err("Tether's window is open on this machine. Type the code there: Devices, Add a machine.".into()),
     }
-    let back = ensure_online(&dir);
-    if let (Err(_), Err(e)) = (&done, &back) {
-        eprintln!("tether: {e}");
-    }
-    done.and(back)
 }
 
-async fn join_from(dir: &Path, code: &Code) -> Result<(), String> {
-    let net = silent(dir, Arc::new(Store::open(dir)?)).await?;
-    let joining = net.join(code).await?;
-    let name = joining.hello.name.clone();
-    // Pairing again is no way to lose what was agreed before.
-    let keeps = net.store().may_control_me(&joining.hello.id);
-    println!("Found {name}. Control it from this machine? [y/N]");
+fn paired(with: &peer::join::Found) {
+    println!("Paired with {}.{}", with.name, if with.keeps { " It keeps control of this machine." } else { "" });
+}
+
+async fn said_yes(found: &peer::join::Found) -> Result<bool, String> {
+    println!("Found {}. Control it from this machine? [y/N]", found.name);
     let (tell, told) = tokio::sync::oneshot::channel();
-    // Waited for on a thread of its own, which may be left behind.
+    // Waited for on a thread of its own, which may be left behind: the connection must not stand still.
     std::thread::spawn(move || {
         let mut answer = String::new();
         let _ = tell.send(std::io::stdin().read_line(&mut answer).map(|_| answer));
     });
-    let answer = told.await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
-    if !matches!(answer.trim(), "y" | "Y" | "yes") {
+    // By then the code has expired.
+    let answer = tokio::time::timeout(CODE_VALID, told).await.map_err(|_| "Nobody answered. Nothing was changed.")?;
+    let answer = answer.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+    let yes = matches!(answer.trim(), "y" | "Y" | "yes");
+    if !yes {
         println!("Nothing was changed.");
-        return Ok(());
     }
-    net.finish(joining, keeps).await?;
-    println!("Paired with {name}.{}", if keeps { " It keeps control of this machine." } else { "" });
-    net.stop().await;
-    Ok(())
+    Ok(yes)
 }
 
 fn check(only: Option<&str>) -> Result<(), String> {
@@ -726,19 +722,44 @@ fn check(only: Option<&str>) -> Result<(), String> {
     if lines.iter().any(|l| l.ok == Some(false)) { Err(String::new()) } else { Ok(()) }
 }
 
-/// Whether paired machines reach this one through a service again when the window ends.
-/// `took_over`: there was one when this window went online. After an update only its place in the
-/// start of the machine tells.
-pub fn comes_back(took_over: bool) -> bool {
-    let controlled = Store::open(&config_dir()).is_ok_and(|s| s.all().iter().any(|p| p.controls_me));
-    controlled && (took_over || autostart::when() != autostart::When::Never)
+/// Here while the window has the place of the service, also over a restart or a crash of the
+/// window. The service deletes it when it is back.
+const STANDS_IN: &str = "window.service";
+/// In that file: the window is on its way out, and the service follows it.
+const LEAVING: &str = "leaving";
+
+pub(crate) fn stand_in(dir: &Path) {
+    if let Err(e) = std::fs::write(dir.join(STANDS_IN), "") {
+        eprintln!("the service may not come back after this window: {e}");
+    }
+}
+
+pub(crate) fn stands_in(dir: &Path) -> bool {
+    dir.join(STANDS_IN).exists()
+}
+
+fn leaving(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join(STANDS_IN)).is_ok_and(|t| t == LEAVING)
+}
+
+/// Whether paired machines reach this one through a service again when the window ends: where the
+/// window has the place of one, or is `online` on a machine that starts one.
+pub fn comes_back(dir: &Path, online: bool) -> bool {
+    let controlled = Store::open(dir).is_ok_and(|s| s.all().iter().any(|p| p.controls_me));
+    controlled && (stands_in(dir) || online && autostart::when() != autostart::When::Never)
 }
 
 /// Starts the service, which waits until this window is gone.
 pub fn give_back() {
+    if let Err(e) = std::fs::write(config_dir().join(STANDS_IN), LEAVING) {
+        eprintln!("the service: {e}");
+    }
+    if autostart::again() {
+        return;
+    }
     let Ok(exe) = std::env::current_exe().map_err(|e| eprintln!("the service: {e}")) else { return };
     let mut cmd = Command::new(&exe);
-    cmd.args(if cfg!(windows) { ["serve", "--log", "--after"].as_slice() } else { &["serve", "--after"] });
+    cmd.args(if cfg!(windows) { ["serve", "--log"].as_slice() } else { &["serve"] });
     cmd.current_dir(crate::util::home()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     if let Err(e) = crate::os::spawn_free(&mut cmd) {
         eprintln!("the service does not come back: {e}");
@@ -797,7 +818,23 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// As when a window takes the place of the service, or `tether join` needs it out of the way.
+    #[test]
+    fn a_window_in_the_place_of_the_service_gives_it_back_also_after_a_restart() {
+        let dir = crate::machines::tests::temp_dir("stands-in");
+        stand_in(&dir);
+        assert!(!comes_back(&dir, true), "nobody controls this machine");
+        let id = identity(&dir).unwrap().public();
+        Store::open(&dir).unwrap().put(Peer { id, name: "mac".into(), server: false, controls_me: true, i_control: false }).unwrap();
+        // Only the file says so: the process that wrote it may be gone.
+        assert!(comes_back(&dir, true) && comes_back(&dir, false));
+        assert!(!leaving(&dir), "a service that is started now does not wait for it");
+        std::fs::write(dir.join(STANDS_IN), LEAVING).unwrap();
+        assert!(leaving(&dir) && stands_in(&dir));
+        assert!(delete_files(&dir).is_empty());
+        assert!(!stands_in(&dir) && !comes_back(&dir, false));
+    }
+
+    /// As when a window takes the place of the service.
     #[cfg(unix)]
     #[test]
     fn the_service_is_only_stopped_once_it_can_pass_its_terminals_on() {

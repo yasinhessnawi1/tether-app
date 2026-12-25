@@ -217,7 +217,8 @@ pub fn leave(mgr: &PtyManager, exe: &Path) -> Result<(), String> {
 /// Takes the terminals back from every keeper there is. Returns how many came.
 pub fn claim(mgr: &PtyManager) -> usize {
     let Ok(files) = std::fs::read_dir(dir()) else { return 0 };
-    let mut n = 0;
+    // Taken in together: `adopt` settles which one keeps an id that two have.
+    let mut found = Vec::new();
     for path in files.flatten().map(|f| f.path()) {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         if !name.starts_with("keep-") || !name.ends_with(".sock") {
@@ -237,13 +238,12 @@ pub fn claim(mgr: &PtyManager) -> usize {
             continue;
         }
         match take(&mut s).and_then(|all| s.write_all(&[TAKEN]).map(|()| all)) {
-            Ok(all) => {
-                n += all.len();
-                mgr.adopt(all);
-            }
+            Ok(all) => found.extend(all),
             Err(e) => eprintln!("keeper: could not take the terminals back: {e}"),
         }
     }
+    let n = found.len();
+    mgr.adopt(found);
     n
 }
 

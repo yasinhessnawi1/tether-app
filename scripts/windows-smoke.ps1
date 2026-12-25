@@ -161,6 +161,11 @@ if (-not (Get-Process -Id $shell -ErrorAction SilentlyContinue)) { Fail 'the ter
 # As after a restart of the computer.
 if ($again -eq 'task') {
   $three = Service
+  # While the window was open there was no service, and it may have ended with a sign-out.
+  if (@((Get-ScheduledTask -TaskName Tether).Triggers | Where-Object { $_.Repetition.Interval -eq 'PT5M' }).Count -ne 1) { Fail 'the task does not look again' }
+  # One that comes while there is a service leaves it alone.
+  & "$bin\tether.exe" serve --log
+  if ($LASTEXITCODE -ne 0 -or (Service) -ne $three) { Fail 'a second one is in the way' }
   Stop-Process -Id $three -Force
   Start-ScheduledTask -TaskName Tether
   if (-not (Online $three)) { Fail 'the task does not start it' }

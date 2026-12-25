@@ -46,7 +46,8 @@ some company networks block these, and then only their IT can allow it.
 Where a pairing or a connection does not work, `tether check` in a terminal, or "Check the connections" under
 Devices, goes through it step by step: this Tether, the two servers, and each paired machine. It says what works,
 what does not and what you can do. Its text holds no keys, codes or addresses, only the names of your machines, so you can send it on.
-On a machine with both a window and `tether pair`'s service, the window takes the service's place while it is open.
+On a machine with both a window and `tether pair`'s service, the window takes the service's place while it is open, and
+the service comes back when it closes. Sessions that other machines opened there run on through both.
 
 Mac (Apple silicon): `tether-macos-arm64.tar.gz` holds the app. It is not notarised by Apple, and the
 Windows files are not signed, so Smart App Control refuses them where it is on.

@@ -547,7 +547,8 @@ fn quit_without_page(app: &AppHandle, request: u64) {
     dialog.show_with_result(move |answer| {
         app.state::<QuitGuard>().lock().asking = false;
         match quit_answer(&answer) {
-            Some(false) => app.exit(0),
+            // The person stopped what ran: nothing brings it back, here or in the service.
+            Some(false) => app_exit(app, 0),
             Some(true) => drop(std::thread::spawn(move || {
                 if let Err(e) = quit_and_keep(&app) {
                     eprintln!("quit: the sessions could not be kept running: {e}");
@@ -698,20 +699,22 @@ pub fn run() {
     if !smoke_mode() {
         update::note_started("running");
     }
-    let ptys = pty::PtyManager::default();
-    // Before the page exists, so that its first question finds them. A smoke run leaves the
-    // person's own sessions alone.
-    if !smoke_mode() || std::env::var("TETHER_SMOKE").is_ok_and(|m| m == "kept") {
-        let n = keeper::claim(&ptys);
-        if n > 0 {
-            eprintln!("keeper: {n} terminals are back");
-        }
-    }
+    let ptys = pty::PtyManager::fresh();
     // Nobody is contacted until the first pairing. Before the page, whose first question
-    // includes the terminals that run on paired machines.
+    // includes the terminals that run on paired machines. It brings the kept terminals, and
+    // those of the service with them.
     if !smoke_mode() && peer::paired() {
         if let Err(e) = peer::go_online(&ptys) {
             eprintln!("paired machines: {e}");
+        }
+    }
+    // Before the page exists, so that its first question finds them. A smoke run leaves the
+    // person's own sessions alone.
+    if !smoke_mode() || std::env::var("TETHER_SMOKE").is_ok_and(|m| m == "kept") {
+        keeper::claim(&ptys);
+        let n = ptys.list_here().len();
+        if n > 0 {
+            eprintln!("keeper: {n} terminals are back");
         }
     }
     if !smoke_mode() && !cfg!(target_os = "macos") {
@@ -905,7 +908,7 @@ pub fn run() {
             again::closing();
             let ptys = app.state::<pty::PtyManager>();
             // The service has the sessions that other machines started here, as before.
-            if peer::online().is_ok() && !SWAPPING.load(Ordering::SeqCst) && cli::comes_back(peer::took_over()) {
+            if !SWAPPING.load(Ordering::SeqCst) && cli::comes_back(&machines::config_dir(), peer::online().is_ok()) {
                 if ptys.kill_own() {
                     if let Err(e) = keep_terminals(app) {
                         eprintln!("quit: sessions of other machines could not be kept running: {e}");

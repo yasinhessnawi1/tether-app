@@ -66,6 +66,18 @@ pub fn start(exe: &Path) -> bool {
     false
 }
 
+/// Starts the service the way the machine does, where that is set up. Only so does it outlive
+/// the person who is signed in now. False: it has to be started as a program of this person.
+pub fn again() -> bool {
+    if std::env::var_os("TETHER_CONFIG_DIR").is_some() {
+        return false;
+    }
+    if cfg!(windows) {
+        return windows::again();
+    }
+    installed() && systemctl(&["start", UNIT])
+}
+
 /// Stops the service and takes it out of the start of the machine. Lingering stays: others may use it.
 pub fn remove() {
     if cfg!(windows) {
@@ -93,9 +105,12 @@ $exe = $env:TETHER_EXE
 try {
   $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
   $a = New-ScheduledTaskAction -Execute $exe -Argument 'serve --log' -WorkingDirectory $env:USERPROFILE
-  $t = New-ScheduledTaskTrigger -AtStartup
+  $t = @(New-ScheduledTaskTrigger -AtStartup)
+  # And again and again: one that runs already stays the only one. While somebody has the window
+  # open the service is not there, and Windows ends a window without a word when they sign out.
+  try { $t += New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5) } catch { }
   $p = New-ScheduledTaskPrincipal -UserId $me -LogonType S4U -RunLevel Limited
-  $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+  $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
   Register-ScheduledTask -TaskName Tether -Description 'Tether, online for paired machines' -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null
   Start-ScheduledTask -TaskName Tether
   'task'
@@ -150,6 +165,16 @@ Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' 
         let Some(how) = powershell(START, exe) else { return false };
         let _ = std::fs::write(mark(), &how);
         how == "task" || how == "signin"
+    }
+
+    pub fn again() -> bool {
+        if when() != When::Start {
+            return false;
+        }
+        let mut cmd = Command::new("schtasks");
+        cmd.args(["/Run", "/TN", "Tether"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        crate::os::quiet(&mut cmd);
+        cmd.status().is_ok_and(|s| s.success())
     }
 
     pub fn remove() {
