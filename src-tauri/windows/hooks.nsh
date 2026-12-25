@@ -26,6 +26,11 @@
   ${If} ${FileExists} "$PLUGINSDIR\tether-gone.exe"
     nsExec::Exec '"$PLUGINSDIR\tether-gone.exe" --gone'
     Pop $0
+    ; What updates moved away. A session ran on from it, and none does any more.
+    Delete "$INSTDIR\.tether.old-*"
+    Delete "$INSTDIR\tether.old"
+    Delete "$INSTDIR\tether.new"
+    Delete "$INSTDIR\.tether.new"
     ; The copies of files from other machines lay in here.
     RMDir "$INSTDIR"
   ${EndIf}

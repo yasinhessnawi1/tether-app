@@ -751,6 +751,9 @@ fn only_one() -> Option<std::fs::File> {
 pub fn run() {
     #[cfg(windows)]
     let _only = (!smoke_mode()).then(only_one);
+    // Seen by `tether uninstall`.
+    #[cfg(not(windows))]
+    let _open = (!smoke_mode()).then(|| cli::window_lock(&machines::config_dir()));
     start_smoke_deadline();
     if !smoke_mode() {
         update::note_started("running");

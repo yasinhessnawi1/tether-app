@@ -39,4 +39,12 @@ kill -0 "$shell" 2>/dev/null || fail "the terminal's shell has ended"
 [ "$(ls "$conf" | grep -c '^keep-')" = 0 ] || fail "a keeper still holds the terminal"
 "$t" uninstall --yes > "$work/uninstall.log"
 grep -q "Ended 1 terminals" "$work/uninstall.log" || fail "the new one does not know the terminal"
+# Typed in one of its own terminals, which ends on the way: nothing of it is left all the same.
+cp "$rel/tether-linux-x64" "$t" && chmod 755 "$t"
+shell=$("$left" "$t" "sleep 4; '$t' uninstall --yes")
+kill -0 "$shell" || fail "no second terminal"
+for _ in $(seq 1 80); do [ -e "$t" ] || [ -e "$conf" ] || break; sleep 0.25; done
+[ ! -e "$t" ] && [ ! -e "$conf" ] || fail "uninstalled halfway from a terminal of its own: $(ls -A "$conf" "$work/bin" 2>&1)"
+for _ in $(seq 1 40); do kill -0 "$shell" 2>/dev/null || break; sleep 0.25; done
+if kill -0 "$shell" 2>/dev/null; then fail "its own terminal runs on"; fi
 echo "install smoke: ok ($v1 to $v2${sd:+, systemd})"

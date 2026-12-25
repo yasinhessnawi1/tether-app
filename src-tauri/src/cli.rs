@@ -113,6 +113,14 @@ pub fn online_lock(dir: &Path) -> Result<Option<File>, String> {
     }
 }
 
+/// Held by the window while it is open, online or not; None while one is.
+pub(crate) fn window_lock(dir: &Path) -> Result<Option<File>, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = dir.join("window.lock");
+    let file = OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(file.try_lock().is_ok().then_some(file))
+}
+
 /// Where the service says who it is. Windows lets nobody read a file that is locked.
 fn who(dir: &Path) -> PathBuf {
     dir.join(if cfg!(windows) { "online.txt" } else { "online.lock" })
@@ -602,7 +610,7 @@ fn uninstall(yes: bool, keep_logins: bool) -> Result<(), String> {
             Err(e) => println!("The paired machines could not be told: {e}"),
         }
     }
-    drop(lock);
+    drop((lock, window));
     let mut left = delete_files(&dir, &[]);
     if let Err(e) = fsops::delete_copies(&fsops::cache_dir()) {
         left.push(format!("{}: {e}", fsops::cache_dir().display()));
@@ -621,6 +629,12 @@ fn uninstall(yes: bool, keep_logins: bool) -> Result<(), String> {
 }
 
 #[cfg(unix)]
+    // Its files are in use, and its terminals would run on without anybody who finds them.
+    let window = window_lock(&dir)?.ok_or("Tether's window is open on this machine. Quit it first. Nothing was changed.")?;
+    if std::env::var_os(crate::ask::TAB).is_some() {
+        drop(window);
+        return uninstall_from_outside(&dir, keep_logins);
+    }
 fn delete_program(exe: &Path) -> std::io::Result<()> {
     std::fs::remove_file(exe)
 }
@@ -653,7 +667,7 @@ if (-not (Get-ChildItem -LiteralPath $d -Force)) {
 fn delete_files(dir: &Path, keep: &[&str]) -> Vec<String> {
     let ours = |n: &str| {
         ["config", "identity", "peers", "far-terminals", "window", "guide", "ask", "room", "lent", "moved", "telegram", "shelf", "running", "running-service", "own-settings"].iter().any(|b| n.strip_prefix(b).is_some_and(|r| r.starts_with('.')))
-            || ["online.lock", "online.txt", "online.ask", "serve.log", "autostart.txt"].contains(&n)
+            || ["online.lock", "online.txt", "online.ask", "serve.log", "uninstall.log", "autostart.txt"].contains(&n)
             || (n.starts_with("keep-") && (n.ends_with(".sock") || n.ends_with(".json") || n.ends_with(".part")))
     };
     let mut left = Vec::new();
@@ -665,6 +679,20 @@ fn delete_files(dir: &Path, keep: &[&str]) -> Vec<String> {
             continue;
         }
         match std::fs::remove_dir_all(dir.join(d)) {
+/// This was typed in a terminal of Tether, which ends too, and with it every command in it. So
+/// another process goes on.
+fn uninstall_from_outside(dir: &Path, keep_logins: bool) -> Result<(), String> {
+    let path = dir.join("uninstall.log");
+    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    let log = File::create(&path).map_err(failed)?;
+    let mut cmd = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+    cmd.args(["uninstall", "--yes"]).args(keep_logins.then_some("--keep-logins")).env_remove(crate::ask::TAB);
+    cmd.current_dir(crate::util::home()).stdin(Stdio::null()).stdout(log.try_clone().map_err(failed)?).stderr(log);
+    crate::os::spawn_free(&mut cmd).map_err(failed)?;
+    println!("This terminal ends with the others, and the rest goes on without it. If something cannot be done, it is in {}", path.display());
+    Ok(())
+}
+
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => left.push(format!("{}: {e}", dir.join(d).display())),
             _ => {}
         }
@@ -824,7 +852,7 @@ mod tests {
     fn uninstall_deletes_only_what_tether_wrote() {
         let dir = std::env::temp_dir().join(format!("tether-uninstall-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for f in ["config.json", "identity.key", "peers.json", "peers.tmp-7", "online.lock", "keep-1.sock", "ask.json", "room.json", "lent.json", "moved.json", "telegram.json", "telegram.sent.json", "shelf.json", "shelf.damaged", crate::again::WINDOW, crate::again::SERVICE, "running.tmp-7", "own-settings.json", "own-settings.lock", "own-settings.json.bad-7", "notes.txt", "own-notes.json", "configs"] {
+        for f in ["config.json", "identity.key", "peers.json", "peers.tmp-7", "online.lock", "keep-1.sock", "ask.json", "room.json", "lent.json", "moved.json", "telegram.json", "telegram.sent.json", "shelf.json", "shelf.damaged", crate::again::WINDOW, crate::again::SERVICE, "running.tmp-7", "own-settings.json", "own-settings.lock", "own-settings.json.bad-7", "window.lock", "uninstall.log", "notes.txt", "own-notes.json", "configs"] {
             std::fs::write(dir.join(f), "x").unwrap();
         }
         for d in ["lent", "alone", "limits", "persona/home", "moving/x", "plain/y"] {

@@ -335,6 +335,8 @@ jobs:
           Copy-Item "$env:WINDIR\System32\ping.exe" "$env:TEMP\other\holder-1.exe"
           $other = Start-Process "$env:TEMP\other\holder-1.exe" -ArgumentList "-n", "600", "127.0.0.1" -PassThru -WindowStyle Hidden
           Start-Process "$dir\uninstall.exe" -ArgumentList /S -Wait
+          # As after some updates.
+          foreach ($f in "tether.old", ".tether.old-1-0") { Set-Content "$dir\$f" "x" }
           foreach ($i in 1..60) { if (-not (Test-Path $dir)) { break }; Start-Sleep 1 }
           Get-ChildItem $dir, $conf -Recurse -ErrorAction SilentlyContinue
           if (Test-Path $dir) { throw "something is left" }
