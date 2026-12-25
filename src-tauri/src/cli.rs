@@ -197,6 +197,7 @@ fn serve() -> Result<(), String> {
         let exe = exe.clone();
         std::thread::spawn(move || {
             keep_new(&exe);
+            crate::moving::wait(Duration::from_secs(600));
             let _ = tell.send(());
         });
     }
@@ -221,6 +222,8 @@ fn serve() -> Result<(), String> {
         }
     });
     crate::again::closing();
+    // Whoever stops it waits longer than this.
+    crate::moving::wait(Duration::from_secs(10));
     if ptys.live_count() > 0 {
         keeper::leave(&ptys, &exe)?;
     }

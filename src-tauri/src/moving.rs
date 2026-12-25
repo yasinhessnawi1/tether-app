@@ -11,6 +11,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD;
@@ -28,6 +29,37 @@ const PART: u64 = 4 * 1024 * 1024;
 const STALE: Duration = Duration::from_secs(24 * 3600);
 /// Packing a large project takes long, and so does a part over a slow line.
 const WAIT: Duration = Duration::from_secs(30 * 60);
+
+/// Moves led from here, and steps of others that are worked on here.
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+
+struct Busy;
+
+impl Busy {
+    fn new() -> Busy {
+        RUNNING.fetch_add(1, Ordering::SeqCst);
+        Busy
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        RUNNING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// A Tether that ended now would leave a project half laid.
+pub fn running() -> usize {
+    RUNNING.load(Ordering::SeqCst)
+}
+
+/// Waits until nothing is moved, but no longer than this.
+pub fn wait(most: Duration) {
+    let begun = std::time::Instant::now();
+    while running() > 0 && begun.elapsed() < most {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -395,6 +427,7 @@ pub(crate) fn private_dir(p: &Path) -> Result<(), String> {
 
 /// A step that a paired machine asks for.
 pub fn serve(step: Value) -> Result<Value, String> {
+    let _busy = Busy::new();
     let accounts = || Ok(profiles::profile_dirs("local")?.into_iter().map(|p| p.dir).collect());
     let (config, home) = (machines::config_dir(), util::home());
     let on = Machine { aside: &config.join("moving"), stores: &config.join("plain"), home: Path::new(&home), accounts: &accounts, remember: &remember };
@@ -582,6 +615,7 @@ pub fn move_impl(m: &Move) -> Result<Moved, String> {
             return Err("Tether moves sessions only between paired machines.".into());
         }
     }
+    let _busy = Busy::new();
     go(&|machine, step| {
         let step = json!(step);
         peer::ask_within(machine, "move_step", step.clone(), WAIT).unwrap_or_else(|| serve(step))
@@ -612,6 +646,21 @@ mod tests {
     use std::process::Command;
 
     const ID: &str = "11111111-2222-3333-4444-555555555555";
+
+    #[test]
+    fn whoever_ends_waits_for_what_is_being_moved() {
+        let busy = Busy::new();
+        assert!(running() > 0);
+        let begun = std::time::Instant::now();
+        wait(Duration::from_millis(100));
+        assert!(begun.elapsed() >= Duration::from_millis(100));
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(busy);
+        });
+        wait(Duration::from_secs(20));
+        assert!(begun.elapsed() < Duration::from_secs(20));
+    }
 
     /// Two machines, as two folders.
     struct Two(PathBuf);
