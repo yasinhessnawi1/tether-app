@@ -138,7 +138,7 @@ impl Desk {
         }
     }
 
-    fn heard(&self, machine: &str, label: &str, all: Vec<Asked>) {
+    pub(crate) fn heard(&self, machine: &str, label: &str, all: Vec<Asked>) {
         let new = (label.to_string(), all);
         let old = lock(&self.0.far).insert(machine.into(), new.clone());
         if old.as_ref() != Some(&new) {

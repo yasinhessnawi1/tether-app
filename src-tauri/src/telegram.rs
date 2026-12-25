@@ -285,12 +285,14 @@ impl Card {
             if options.is_empty() || options.iter().any(|(l, _)| l.is_empty()) || !fits(&text) {
                 return (head + there, Vec::new());
             }
+            // Where one answer is all it wants, a reply can be that answer.
+            let hint = Some(format!("{text}\n\n{REPLY}")).filter(|t| all.len() == 1 && fits(t));
             let on = |i: usize| self.picked[self.at].contains(&i);
             let mut rows: Vec<_> = options.iter().enumerate().map(|(i, (l, _))| vec![(if on(i) { format!("✓ {l}") } else { l.clone() }, format!("o{}.{i}", self.at))]).collect();
             if *multi && !self.picked[self.at].is_empty() {
                 rows.push(vec![("Send".into(), format!("s{}", self.at))]);
             }
-            return (text, rows);
+            return (hint.unwrap_or(text), rows);
         }
         let text = format!("{head}\n\n{}", details(&self.ask));
         if self.ask.long || !fits(&text) {
@@ -461,6 +463,8 @@ struct State {
     cards: BTreeMap<u64, Card>,
     /// What was put aside and is on the phone.
     aside: Vec<Sent>,
+    /// Messages of those whose answer is on its way.
+    aside_going: BTreeSet<i64>,
     /// Questions at the end of an answer that are on the phone.
     written: Vec<Written>,
     /// When the first look at the questions was.
@@ -676,11 +680,14 @@ impl Bot {
                     self.told();
                     self.look();
                 }
-            } else if set.person == Some(id) {
-                if let Some(to) = u["message"]["reply_to_message"]["message_id"].as_i64() {
-                    if let Err(why) = self.replied(turn, &set, to, text) {
-                        let _ = self.0.wire.call(&set.token, "sendMessage", &json!({ "chat_id": id, "text": why }), 0);
-                    }
+            } else if set.person == Some(id) && !text.starts_with("/start") {
+                let done = match u["message"]["reply_to_message"]["message_id"].as_i64() {
+                    Some(to) => self.replied(turn, &set, to, text),
+                    // It went nowhere: the person must not take it for an answer.
+                    None => Err("Reply to the question itself, so that it is clear which one you mean.".into()),
+                };
+                if let Err(why) = done {
+                    self.say(&set, &why);
                 }
             }
             return;
@@ -691,13 +698,26 @@ impl Bot {
             return;
         }
         let said = self.tapped(turn, &set, tap["message"]["message_id"].as_i64().unwrap_or(0), tap["data"].as_str().unwrap_or_default());
-        let _ = self.0.wire.call(&set.token, "answerCallbackQuery", &json!({ "callback_query_id": tap_id, "text": said }), 0);
+        let shown = self.0.wire.call(&set.token, "answerCallbackQuery", &json!({ "callback_query_id": tap_id, "text": said }), 0);
+        // A tap that lay there while Tether was away is too old for that: Telegram refuses it.
+        if !said.is_empty() && shown.is_err_and(|no| no.again.is_none()) {
+            self.say(&set, &said);
+        }
     }
 
-    /// The question that this message shows, if it still waits.
-    fn aside_of(&self, message: i64) -> Option<Put> {
-        let sent = lock(&self.0.state).aside.iter().find(|s| s.message == message).cloned()?;
-        self.0.desk.waiting().into_iter().find(|p| sent.is(p))
+    fn say(&self, set: &Settings, text: &str) {
+        let _ = self.0.wire.call(&set.token, "sendMessage", &json!({ "chat_id": set.person, "text": text }), 0);
+    }
+
+    /// The question that this message shows, if it still waits. An error: nobody knows, because its
+    /// machine has said nothing since Tether started.
+    fn aside_of(&self, message: i64) -> Result<Option<Put>, String> {
+        let Some(sent) = lock(&self.0.state).aside.iter().find(|s| s.message == message).cloned() else { return Ok(None) };
+        let desk = &self.0.desk;
+        if desk.find(&sent.machine, sent.uid, sent.at).is_err() && !desk.look(&sent.machine) {
+            return Err("The computer that asks this cannot be reached now, so your answer did not go through. Try again later.".into());
+        }
+        Ok(desk.waiting().into_iter().find(|p| sent.is(p)))
     }
 
     /// The person's own words for the question of this message.
@@ -707,7 +727,7 @@ impl Bot {
             // The person has not read here what is asked.
             return Err(NOT.into());
         }
-        if let Some(p) = self.aside_of(message) {
+        if let Some(p) = self.aside_of(message)? {
             // Only where the message shows the question.
             if aside(&p, true).1.is_empty() {
                 return Err(NOT.into());
@@ -751,12 +771,18 @@ impl Bot {
             (_, true) => "You said: Done".into(),
             _ => format!("You said: {}", a.choice.as_deref().unwrap_or(a.comment.trim())),
         });
-        // Taken out first: the sender would say that it was answered elsewhere.
-        let mine = lock(&self.0.state).aside.iter().find(|s| s.message == message).cloned();
-        self.keep_aside(|all| all.retain(|s| s.message != message));
-        if let Err(why) = self.0.desk.answer(&p.machine, p.asked.uid, p.asked.at, answer) {
-            // Back again; if somebody else was first, the sender closes it with what they said.
-            self.keep_aside(|all| all.extend(mine));
+        // Until that is over the sender leaves it alone: it would send it once more, or say that it
+        // was answered elsewhere.
+        if !lock(&self.0.state).aside_going.insert(message) {
+            return Err("Your answer is on its way.".into());
+        }
+        let done = self.0.desk.answer(&p.machine, p.asked.uid, p.asked.at, answer);
+        if done.is_ok() {
+            self.keep_aside(|all| all.retain(|s| s.message != message));
+        }
+        lock(&self.0.state).aside_going.remove(&message);
+        if let Err(why) = done {
+            // If somebody else was first, the sender closes it with what they said.
             self.look();
             return Err(why);
         }
@@ -770,9 +796,13 @@ impl Bot {
         const OLD: &str = "This button does nothing any more. Look at your computer.";
         const AGAIN: &str = "That did not go through. Tap again.";
         if let Some(what) = data.strip_prefix(ASIDE) {
-            let Some(p) = self.aside_of(message) else {
-                self.look();
-                return OLD.into();
+            let p = match self.aside_of(message) {
+                Ok(Some(p)) => p,
+                Ok(None) => {
+                    self.look();
+                    return OLD.into();
+                }
+                Err(why) => return why,
             };
             let Some(answer) = aside_tapped(&p, what.trim()).filter(|_| set.whole) else { return OLD.into() };
             return self.settle(turn, set, message, &p, answer).unwrap_or_else(|why| why).chars().take(190).collect();
@@ -969,8 +999,9 @@ impl Bot {
     /// The same for what was put aside.
     fn round_aside(&self, turn: u64, patience: Duration) {
         let paired = || self.settings(turn).filter(|s| s.person.is_some());
-        let waiting = self.0.desk.waiting();
+        // In this order: one that is answered meanwhile is not taken for one that was never sent.
         let there = lock(&self.0.state).aside.clone();
+        let waiting = self.0.desk.waiting();
         for s in there.iter().filter(|s| !waiting.iter().any(|p| s.is(p))) {
             let words = match self.0.desk.find(&s.machine, s.uid, s.at) {
                 // That machine has not been heard since the start.
@@ -978,6 +1009,12 @@ impl Bot {
                 Ok(Some(q)) => format!("{}: {}\n\n{}", q.id, q.ask, if q.withdrawn_now() { q.ended() } else { format!("Answered on your computer: {}", q.ended()) }),
                 Ok(None) => "This question is over.".into(),
             };
+            {
+                let now = lock(&self.0.state);
+                if now.aside_going.contains(&s.message) || !now.aside.contains(s) {
+                    continue;
+                }
+            }
             let Some(set) = paired() else { return };
             // What it asked is not told where only that it asks was.
             self.close(turn, &set, s.message, if set.whole { &words } else { "Answered on your computer." });
@@ -1367,6 +1404,47 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_on_its_way_to_a_paired_machine_is_left_alone() {
+        let dir = std::env::temp_dir().join(format!("tether-telegram-way-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = Fake::default();
+        let sender: Arc<Mutex<Option<Bot>>> = Arc::default();
+        let s = Arc::clone(&sender);
+        let desk = Desk::with(PtyManager::default(), move |_, _, _, _| {
+            // The sender looks while the machine takes its time, and then it cannot be reached.
+            let bot = lock(&s).clone().unwrap();
+            bot.round(0, Duration::ZERO);
+            Err("box is not reachable.".into())
+        });
+        let set = Settings { token: TOKEN.into(), bot: "my_bot".into(), person: Some(5), name: "Kim".into(), whole: true };
+        std::fs::write(dir.join("telegram.json"), serde_json::to_vec(&set).unwrap()).unwrap();
+        let bot = Bot::new(&dir, desk.clone(), Box::new(fake.clone()));
+        *lock(&sender) = Some(bot.clone());
+        let far = shelf::Shelf::default();
+        far.put_for_test("There?", 10);
+        let tap = |m: i64| {
+            bot.update(0, &json!({ "update_id": 2, "callback_query": { "id": "c", "from": { "id": 5 }, "message": { "message_id": m }, "data": "aside a0" } }));
+            fake.last("answerCallbackQuery")["text"].as_str().unwrap().to_string()
+        };
+
+        // Sent before Tether started anew, and its machine has said nothing since.
+        lock(&bot.0.state).aside.push(Sent { machine: "peer:box".into(), uid: 1, at: 10, message: 3 });
+        assert!(tap(3).contains("cannot be reached now"));
+        // The phone does not show that for a tap which lay there for long.
+        *lock(&fake.1) = Some(("answerCallbackQuery", No { why: "Telegram says: query is too old".into(), again: None }));
+        tap(3);
+        assert!(fake.last("sendMessage")["text"].as_str().unwrap().contains("did not go through"));
+
+        desk.heard("peer:box", "box", far.all());
+        let n = fake.count("sendMessage");
+        assert_eq!(tap(3), "box is not reachable.");
+        bot.round(0, Duration::ZERO);
+        assert_eq!((fake.count("sendMessage"), fake.count("editMessageText")), (n, 0), "not sent once more, and not closed");
+        assert_eq!(lock(&bot.0.state).aside.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn what_was_put_aside_is_sent_once_and_answered_from_anywhere() {
         let dir = std::env::temp_dir().join(format!("tether-telegram-aside-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1444,6 +1522,7 @@ mod tests {
         }
         bot.round(0, Duration::ZERO);
         let m = lock(&bot.0.state).cards.values().next().unwrap().message;
+        assert!(fake.last("sendMessage")["text"].as_str().unwrap().ends_with(REPLY));
         bot.update(0, &reply(5, m, "something else"));
         assert!(helper.join().unwrap().unwrap().contains(r#""Which?":"something else""#));
 
@@ -1477,6 +1556,8 @@ mod tests {
         bot.update(0, &message_to(5, "yes"));
         bot.update(0, &reply(5, m + 1000, "yes"));
         assert!(lock(&typed).is_empty(), "a stranger, no reply, and a reply to something else");
+        bot.update(0, &message_to(5, "yes"));
+        assert!(fake.last("sendMessage")["text"].as_str().unwrap().starts_with("Reply to the question itself"), "it went nowhere, and says so");
         bot.update(0, &reply(5, m, "/exit"));
         assert_eq!((fake.last("sendMessage")["text"].as_str().unwrap(), asks.list().len()), ("An answer cannot begin with /", 1));
         bot.show_whole(false).unwrap();
