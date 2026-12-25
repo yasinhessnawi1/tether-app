@@ -215,7 +215,7 @@ impl Line {
     /// Nothing more comes. The queue closes, which tells the sender to look at how it ended.
     fn close(&mut self, ended: Ended) {
         if let Some((tx, flow)) = &mut self.out {
-            lock(&flow.state).ended = Some(ended);
+            lock(&flow.state).ended.get_or_insert(ended);
             *tx = None;
         }
     }
@@ -1446,6 +1446,11 @@ impl PtyManager {
         self.give_up(id);
         let removed = lock(&self.inner.entries).remove(id);
         if let Some(entry) = removed {
+            // Somebody wants it to end. Whoever still shows it must not take that for a breakdown,
+            // whatever it ends with.
+            if let Some((_, flow)) = &lock(&entry.line).out {
+                lock(&flow.state).ended = Some(Ended::of(1, Some("Hangup")));
+            }
             end(entry);
         }
         Ok(())
@@ -2687,6 +2692,9 @@ mod tests {
         run.mgr.kill(&run.id).unwrap();
         // Still there right after SIGHUP, gone after the grace period.
         assert!(alive(pid));
+        // Another device may show it: for that one it was hung up, not killed.
+        run.pump(KILL_GRACE + Duration::from_secs(3), true, |_| false);
+        assert_eq!(run.exit, Some(Some(129)));
         assert!(wait_gone(pid, KILL_GRACE + Duration::from_secs(3)), "still running");
         assert!(closed.elapsed() >= KILL_GRACE - Duration::from_millis(200));
         // portable-pty's own writer would have added "\n\x04" on close.
