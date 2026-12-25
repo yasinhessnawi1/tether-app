@@ -37,6 +37,20 @@ export function workspaceKey(machine: string, root: string): string {
   return machine + "|" + root;
 }
 
+interface Folder {
+  entry: { path: string; isDir: boolean };
+  children: Folder[] | null;
+  loading: boolean;
+  error: string | null;
+}
+
+/** Folders of a tree that stand open and have nothing in them, nothing to wait for and no reason why. */
+export function unlisted<T extends Folder>(nodes: readonly T[], open: ReadonlySet<string>): T[] {
+  return nodes
+    .filter((n) => n.entry.isDir && open.has(n.entry.path))
+    .flatMap((n) => (n.children ? unlisted(n.children as T[], open) : n.loading || n.error !== null ? [] : [n]));
+}
+
 /** The paths of `all` that lie below `dir` (not `dir` itself). */
 export function pathsBelow(all: Iterable<string>, dir: string): Set<string> {
   const base = dir.endsWith("/") ? dir : dir + "/";
