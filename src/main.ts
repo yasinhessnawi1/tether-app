@@ -17,7 +17,7 @@ import type {
   Workspace,
 } from "./ctx";
 import { h, basename, shortPath, slashes } from "./dom";
-import { closeOrder, elsewhereText, isBackground, isSubcommand, openPlan, quitQuestion, tabSubtitle } from "./launch";
+import { asksAccounts, closeOrder, elsewhereText, isBackground, isSubcommand, openPlan, quitQuestion, rowIsAll, runBy, tabSubtitle } from "./launch";
 import type { Pane } from "./launch";
 import { buildLayout } from "./layout/layout";
 import { mountSessionsPanel } from "./sessions/index";
@@ -434,6 +434,9 @@ function start(): void {
       return;
     }
     const seq = ++openSeq;
+    // Once something was ended for this one it is opened, whatever was asked for since.
+    let ended = false;
+    const late = () => !ended && seq !== openSeq;
     let s = s0;
     let calls: boolean | undefined;
     const key = sessionKey(s);
@@ -456,16 +459,25 @@ function start(): void {
     const rival = rivalTab(s);
     if (rival !== null) {
       const other = tabRecs.get(rival)?.session?.profileName ?? "another account";
-      // Only a live process that is that tab's own goes away with it; any other one stays
-      // a second writer, and step 5 asks about it.
-      const liveIsRival = !!s.live && s.machine === "local" && tabs.tabForPid(s.live.pid) === rival;
+      // Only that tab's own process goes away with it; any other one stays a second writer,
+      // and step 5 asks about it.
+      const another = !!s.live && s.machine === "local" && tabs.tabForPid(s.live.pid) !== rival;
+      const ran = tabs.isRunning(rival);
       ctx.toast(
         "This session is open in a tab under " + other + ". Close that tab to open it under " + s.profileName + ".",
       );
       calls = tabs.about(rival)?.calls || undefined; // the tick goes along to the new tab
       tabs.activate(rival);
-      if (!(await tabs.requestCloseActive()) || seq !== openSeq) return;
-      if (liveIsRival) s = { ...s, live: null };
+      if (!(await tabs.requestCloseActive())) return;
+      if (ran) {
+        ended = true;
+        // it still writes the end of the conversation
+        if (!another) {
+          if (!(await hasEnded(s))) return;
+          s = { ...s, live: null };
+        }
+      }
+      if (late()) return;
     }
 
     // 4. Never start claude somewhere else without saying so.
@@ -476,7 +488,7 @@ function start(): void {
         "The folder of this session no longer exists on " + machineName(s.machine) + ":\n" + s.cwd + "\n\nA session can be resumed from any folder. Open it in the home folder there?",
         { title: "Folder not found", okLabel: "Open in home folder", cancelLabel: "Cancel", kind: "info" },
       );
-      if (!home || seq !== openSeq) return;
+      if (!home || late()) return;
       cwd = "~";
     } else if (s.cwdMissing) {
       const choose = await ctx.confirm(
@@ -485,9 +497,9 @@ function start(): void {
           "\n\nA session can be resumed from any folder. Choose another folder to open it in?",
         { title: "Folder not found", okLabel: "Choose another folder…", cancelLabel: "Cancel", kind: "info" },
       );
-      if (!choose || seq !== openSeq) return;
+      if (!choose || late()) return;
       const dir = await ctx.pickPath("folder", { title: "Folder to resume the session in" });
-      if (!dir || seq !== openSeq) return;
+      if (!dir || late()) return;
       cwd = dir;
     }
 
@@ -496,15 +508,21 @@ function start(): void {
     //    or it moves here once the other process has ended.
     let plan = openPlan(s);
     let say: string | undefined;
-    if (plan.kind === "elsewhere") {
-      // the row may be older than the truth (the process may have ended since): look once more
+    if (plan.kind === "elsewhere" || rowIsAll(s.machine)) {
+      // the row may be older than the truth (the process may have ended or begun since): look once more
       try {
-        const now = (await api.listSessions(s.machine)).find((r) => r.sessionId === s.sessionId && r.configDir === s.configDir);
-        if (now) s = { ...s, live: now.live };
+        s = { ...s, live: runBy(await api.listSessions(s.machine), s) };
       } catch {
-        /* the row stands */
+        // the row stands, but nobody else would stop a second copy
+        if (plan.kind === "resume") {
+          const blind = await ctx.confirm(
+            "Tether could not look whether this session runs on " + machineName(s.machine) + ". If it does, two programs would write one conversation. Open it all the same?",
+            { title: "Could not look", okLabel: "Open", cancelLabel: "Cancel" },
+          );
+          if (!blind) return;
+        }
       }
-      if (seq !== openSeq) return;
+      if (late()) return;
       const ours = tabRunning(s); // the process that runs it now may be a tab's own
       if (ours !== null) {
         focusSessionTab(ours, s);
@@ -516,7 +534,7 @@ function start(): void {
       // it may run under Tether there and only have no tab here, as after a restart
       const pid = plan.pid;
       const host = terminalOf(await api.ptyRunning(s.machine).catch(() => []), { sessionId: s.sessionId, pid });
-      if (seq !== openSeq) return;
+      if (late()) return;
       if (host) return ctx.showTerminal(s.machine, host);
       const bridge = plan.bridgeSessionId;
       const choices = [
@@ -525,15 +543,16 @@ function start(): void {
         { id: "move", label: "I end it myself", primary: plan.background && !bridge },
       ];
       const pick = await ctx.choose(elsewhereText(plan, s.machine), { title: "Session running elsewhere", choices });
-      if (!pick || seq !== openSeq) return;
+      if (!pick || late()) return;
       if (pick === "web" && bridge) {
         ctx.emit("remote-open", { session: s, bridgeSessionId: bridge });
         return;
       }
       const worked = s.live?.status === "busy";
-      if (pick === "end") await api.sessionEnd(s.machine, s.sessionId, plan.pid);
-      const freed = pick === "end" || (await waitForExit(s, plan.pid, seq));
-      if (!freed || seq !== openSeq) return;
+      if (pick === "end") {
+        await api.sessionEnd(s.machine, s.sessionId, plan.pid);
+        ended = true;
+      } else if (!(await waitForExit(s, plan.pid, seq)) || late()) return;
       s = { ...s, live: null };
       plan = openPlan(s);
       if (plan.kind !== "resume") return;
@@ -545,13 +564,30 @@ function start(): void {
       focusSessionTab(meanwhile, s);
       return;
     }
+    const other = rivalTab(s);
+    if (other !== null) {
+      tabs.activate(other);
+      return;
+    }
 
     // The same id, always: Remote Control is added by the backend for accounts that have it on.
     const spec = { machine: s.machine, kind: "claude" as const, cwd, envConfigDir: s.envConfigDir, args: plan.args };
     const subtitle = tabSubtitle(s.machine, s.profileName, basename(cwd) || cwd);
     // the session's own key may still name a tab that has since moved on to another session
     const openKey = tabs.has(key) ? key + "#" + ++tabSeq : key;
-    openClaudeTab(spec, { key: openKey, title: s.title, subtitle, say, calls }, { machine: s.machine, cwd, session: s, keepWorkspace: false });
+    const put = () => openClaudeTab(spec, { key: openKey, title: s.title, subtitle, say, calls }, { machine: s.machine, cwd, session: s, keepWorkspace: false });
+    if (seq === openSeq) put();
+    else tabs.aside(put);
+  };
+
+  /** Waits until nobody runs this session. False, and said, when it takes too long. */
+  const hasEnded = async (s: SessionInfo): Promise<boolean> => {
+    for (let i = 0; i < 15; i++) {
+      await new Promise((r) => window.setTimeout(r, 600));
+      if (!runBy(await api.listSessions(s.machine), s)) return true;
+    }
+    ctx.toast(`"${s.title}" is still ending. Try again in a moment.`, "error");
+    return false;
   };
 
   /**
@@ -651,12 +687,7 @@ function start(): void {
       if (tab !== null) claudeTabs?.closeKey(tab);
       else if (host) await api.ptyKillOn(s.machine, host.id);
       else await api.sessionEnd(s.machine, s.sessionId, pid);
-      for (let i = 0; i < 15; i++) {
-        await new Promise((r) => window.setTimeout(r, 600));
-        const now = await api.listSessions(s.machine);
-        if (!now.some((r) => r.sessionId === s.sessionId && r.live)) return true;
-      }
-      ctx.toast(`"${s.title}" is still ending. Try again in a moment.`, "error");
+      return await hasEnded(s);
     } catch (e) {
       ctx.toast("Could not end the session: " + errLine(e), "error");
     } finally {

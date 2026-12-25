@@ -361,6 +361,10 @@ export class TermTabs {
     return this.tabs.flatMap((t) => (t.view instanceof PageView ? [t.view.info] : []));
   }
 
+  pageInFront(): boolean {
+    return this.active?.view instanceof PageView;
+  }
+
   private pagesChanged(): void {
     this.call(() => this.opts.onPages?.(this.pages()));
   }
@@ -500,10 +504,10 @@ export class TermTabs {
     return this.tabs.some((t) => t.key === key && t.view.running);
   }
 
-  /** Close one tab without asking; its process stops. */
+  /** Close one tab without asking; its process stops, also when another device shows it now. */
   closeKey(key: string): void {
     const tab = this.tabs.find((t) => t.key === key);
-    if (tab) this.close(tab);
+    if (tab) this.close(tab, true);
   }
 
   /** Close every tab without asking; their processes stop. */
@@ -946,14 +950,16 @@ export class TermTabs {
       });
   }
 
-  private close(tab: Tab): void {
+  /** `end`: also a program that another device has taken over. */
+  private close(tab: Tab, end = false): void {
     const idx = this.tabs.indexOf(tab);
     if (idx < 0) return;
     this.tabs.splice(idx, 1);
     const wasRunning = tab.view.running;
     if (tab.titleTimer !== null) clearTimeout(tab.titleTimer);
     try {
-      tab.view.dispose();
+      if (tab.view instanceof TermView) tab.view.dispose(end);
+      else tab.view.dispose();
     } catch {
       /* ignore */
     }

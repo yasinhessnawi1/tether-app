@@ -80,6 +80,7 @@ export interface ClaudeTabs {
   closeKey(key: string): void;
   /** Web pages in tabs. */
   pageCount(): number;
+  pageInFront(): boolean;
   /** A place before the tabs that is none of them, see `Fixed`. */
   setFixed(f: Fixed): void;
   showFixed(): void;
@@ -314,6 +315,7 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
       tabs?.restore(kept, activeKey);
     },
     pageCount: () => tabs?.pages().length ?? 0,
+    pageInFront: () => tabs?.pageInFront() ?? false,
     setFixed: (f) => tabs?.setFixed(f),
     showFixed: () => tabs?.showFixed(),
     leaveFixed: () => tabs?.leaveFixed(),

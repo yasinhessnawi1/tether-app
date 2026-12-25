@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { closeOrder, elsewhereText, isBackground, isSubcommand, openPlan, quitQuestion, tabSubtitle } from "./launch";
+import { asksAccounts, closeOrder, elsewhereText, isBackground, isSubcommand, openPlan, quitQuestion, rowIsAll, runBy, tabSubtitle } from "./launch";
 
 const id = "0b0f6c1e-7a52-4d0e-9a51-3f0a8f0e1c11";
 
@@ -24,6 +24,30 @@ describe("openPlan", () => {
   it("says so when that terminal has no Remote Control", () => {
     const p = openPlan({ sessionId: id, live: { pid: 7, kind: "interactive" } });
     expect(p).toEqual({ kind: "elsewhere", pid: 7, bridgeSessionId: null, background: false });
+  });
+});
+
+describe("a session that is opened", () => {
+  it("is looked for once more where no Tether would refuse a second copy", () => {
+    expect(["devvm", "local", "peer:abc"].map(rowIsAll)).toEqual([true, false, false]);
+  });
+  it("runs when anybody runs it, also under another account", () => {
+    const live = { pid: 7 };
+    const rows = [{ sessionId: "a", live: null }, { sessionId: "b", live: { pid: 1 } }, { sessionId: "a", live }];
+    expect(runBy(rows, { sessionId: "a" })).toBe(live);
+    expect(runBy(rows.slice(0, 2), { sessionId: "a" })).toBeNull();
+  });
+});
+
+describe("asksAccounts", () => {
+  it("asks after a sign-in, and after an end that may have been /logout", () => {
+    expect(asksAccounts({ login: true, closed: true, code: null })).toBe(true);
+    expect(asksAccounts({ login: false, closed: false, code: 0 })).toBe(true);
+    expect(asksAccounts({ login: false, closed: false, code: null })).toBe(true);
+  });
+  it("does not start Claude for every account because a tab was closed or a session broke down", () => {
+    expect(asksAccounts({ login: false, closed: true, code: null })).toBe(false);
+    expect(asksAccounts({ login: false, closed: false, code: 137 })).toBe(false);
   });
 });
 

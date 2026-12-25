@@ -28,6 +28,23 @@ export function openPlan(s: { sessionId: string; live: (LiveLike & { bridgeSessi
   return { kind: "resume", args: ["--resume", s.sessionId] };
 }
 
+/** Over ssh there is no Tether on the other side that refuses a second copy: the page itself has to look before it opens one. */
+export const rowIsAll = (machine: string): boolean => machine !== "local" && !machine.startsWith("peer:");
+
+/** The process that runs this conversation now, under whatever account; null when none does. */
+export function runBy<L>(rows: readonly { sessionId: string; live: L | null }[], s: { sessionId: string }): L | null {
+  return rows.find((r) => r.sessionId === s.sessionId && r.live)?.live ?? null;
+}
+
+/**
+ * Whether Claude is asked again who is signed in once the program of a tab has ended. That starts a
+ * large program for every account, so only after a sign-in, or when a session ended by itself in
+ * good order: /logout does that. Without a code nobody knows.
+ */
+export function asksAccounts(end: { login: boolean; closed: boolean; code: number | null }): boolean {
+  return end.login || (!end.closed && (end.code === null || end.code === 0));
+}
+
 /** The question for a session that runs elsewhere. */
 export function elsewhereText(p: { pid: number; bridgeSessionId: string | null; background: boolean }, machine: string): string {
   const where = (p.background ? "in the background" : "in another terminal") + (machine === "local" ? "" : " on " + machineName(machine));

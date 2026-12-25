@@ -623,7 +623,8 @@ export class TermView {
     });
   }
 
-  dispose(): void {
+  /** Ends the program. One that another device has taken over runs on, unless `end`. */
+  dispose(end = false): void {
     if (this.disposed) return;
     this.disposed = true;
     this.gen++;
@@ -633,7 +634,8 @@ export class TermView {
     this.safe(() => this.offTheme?.());
     const id = this.id;
     this.id = null;
-    if (id) api.ptyKill(id).catch(() => {});
+    const kill = id ?? (end ? this.takenId : null);
+    if (kill) api.ptyKill(kill).catch(() => {});
     else if (this.takenId) api.ptyLetGo(this.takenId).catch(() => {});
     this.safe(() => this.term.dispose());
   }
