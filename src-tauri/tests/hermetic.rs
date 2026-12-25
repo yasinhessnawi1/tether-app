@@ -884,7 +884,7 @@ fn comes_back(fx: &Fx) {
     std::thread::sleep(Duration::from_secs(3));
     until(&[ID_PLAIN]);
     // The person stops everything: nothing does.
-    again::forget();
+    again::forget(&mgr);
     assert!(!file.exists());
     // A name is never given twice, not even by the next Tether.
     let new = |mgr: &pty::PtyManager| mgr.open_unseen(spec("local", "shell", &fx.alpha, None, &[]), String::new()).unwrap();
