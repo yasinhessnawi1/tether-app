@@ -1,9 +1,11 @@
 // The window as text, and things in it by number or name.
-import { byName, listed, tierOf, type Thing, type Tier } from "./pure";
+import { byName, listed, onShow, tierOf, type Thing, type Tier } from "./pure";
 
 const PRESS = 'button, a[href], input, select, textarea, summary, [role="tab"], [role="menuitem"], .ses-row, .ses-head, .prs-row, .ft-row, .ed-tab';
+/** Between the person and Tether alone. No session reads it, presses in it or has a picture of it. */
+const PRIVATE = "[data-private]";
 /** Terminals, files and web pages: what stands in them is not the window's. */
-const CLOSED = ".term-body, .ed-content, iframe, webview, script, style, svg";
+const CLOSED = PRIVATE + ", .term-body, .ed-content, iframe, webview, script, style, svg";
 const MOST = 30_000;
 const LONGEST = 160;
 
@@ -23,6 +25,13 @@ function numberOf(el: HTMLElement): number {
 }
 
 export const seen = (el: Element): boolean => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
+
+/** Whether a picture would show something private. A tab's own button does not count: only its name is on it. */
+export const privateOnShow = (): boolean =>
+  onShow([...document.querySelectorAll<HTMLElement>(PRIVATE + ':not([role="tab"])')].map((el) => {
+    const { width, height } = el.getBoundingClientRect();
+    return { shown: seen(el), width, height };
+  }));
 
 export function tier(el: Element): Tier {
   if (el.closest(CLOSED) || (el instanceof HTMLInputElement && (el.type === "password" || el.type === "file"))) return "never";
@@ -93,7 +102,7 @@ function places(part: string | null): [string, HTMLElement][] {
 }
 
 export function look(part: string | null): string {
-  const some = places(part);
+  const some = places(part).filter(([, el]) => !el.closest(PRIVATE));
   if (!some.length) return part === "dialog" ? "No dialog or menu is open." : part ? `There is no part "${part}" on screen.` : "Nothing is on screen.";
   const out: string[] = [];
   let size = 0;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { byName, findSessions, plain, sessionLine, tierOf } from "./pure";
+import { byName, findSessions, onShow, plain, sessionLine, tierOf } from "./pure";
 
 const s = (sessionId: string, title: string) => ({ sessionId, title, profileName: "Work", cwd: "/h/me/shop", machine: "local", updatedAt: 1, live: null });
 
@@ -8,6 +8,13 @@ describe("what a session may use", () => {
     expect(tierOf(undefined)).toBe("each");
     expect(tierOf("freee")).toBe("each");
     expect([tierOf("free"), tierOf("ask"), tierOf("never")]).toEqual(["free", "ask", "never"]);
+  });
+
+  it("knows when something private can be seen", () => {
+    const box = { shown: true, width: 300, height: 200 };
+    expect(onShow([])).toBe(false);
+    expect(onShow([{ ...box, shown: false }, { ...box, width: 0 }, { ...box, height: 0 }])).toBe(false);
+    expect(onShow([{ ...box, shown: false }, box])).toBe(true);
   });
 
   it("lets no key through with a text", () => {

@@ -143,7 +143,7 @@ pub struct DirEntry {
 #[serde(rename_all = "camelCase")]
 pub struct PtySpec {
     pub machine: String,
-    /// "claude" | "shell"
+    /// "claude" | "shell" | "persona", which only `persona` itself opens
     pub kind: String,
     pub cwd: String,
     #[serde(default)]

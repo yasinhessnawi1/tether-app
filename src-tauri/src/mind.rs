@@ -102,6 +102,7 @@ fn note(path: &Path, index: &str) -> Option<Note> {
 fn of(dir: &Path, home: &str) -> Vec<Project> {
     let list = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
     let home = crate::sessions::encode_cwd(home);
+    let persona = crate::persona::Home::now();
     let mut out: Vec<Project> = list(&dir.join("projects"))
         .into_iter()
         .filter_map(|p| {
@@ -114,6 +115,9 @@ fn of(dir: &Path, home: &str) -> Vec<Project> {
                 .collect();
             notes.sort_by(|a, b| (a.made, &a.path).cmp(&(b.made, &b.path)));
             let folder = p.file_name()?.to_string_lossy().into_owned();
+            if persona.has_project(&folder) {
+                return None;
+            }
             let name = match folder.strip_prefix(&home) {
                 Some("") => "~",
                 Some(rest) if rest.starts_with('-') => &rest[1..],
@@ -174,6 +178,20 @@ mod tests {
         let prices = find("prices");
         assert_eq!((prices.about.as_str(), prices.kind.as_str(), prices.indexed), ("Plain words.", "", false));
         assert!(of(&dir.join("none"), "/home/me").is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn mind_leaves_it_out() {
+        let _g = crate::machines::tests::config_env_lock();
+        let dir = crate::machines::tests::temp_dir("mind-persona");
+        let own = crate::sessions::encode_cwd(&crate::os::Text::text(&crate::persona::home_dir()));
+        for folder in [own.as_str(), "-home-me-shop"] {
+            let memory = dir.join("projects").join(folder).join("memory");
+            std::fs::create_dir_all(&memory).unwrap();
+            std::fs::write(memory.join("a.md"), "x").unwrap();
+        }
+        assert_eq!(of(&dir, "/home/me").iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["shop"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

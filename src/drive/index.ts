@@ -7,7 +7,7 @@ import type { Lower } from "../layout/layout";
 import { machineName } from "../names";
 import { errText } from "../sessions/modal";
 import { HELP, VIEWS, findSessions, plain, sessionLine, wrongStep, type Step, type Tier } from "./pure";
-import { about, find, isField, look, nameOf, seen, tier } from "./screen";
+import { about, find, isField, look, nameOf, privateOnShow, seen, tier } from "./screen";
 
 const ASK_MS = 120_000;
 /** Letters the person types must not land somewhere else. */
@@ -168,12 +168,21 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
         return HELP;
       case "look":
         return look(typeof s.part === "string" ? s.part : null);
-      case "picture":
+      case "picture": {
+        const nothingPrivate = () => {
+          if (privateOnShow()) throw new No("Something is on screen that is between the person and Tether alone. There is no picture while it is.");
+        };
+        nothingPrivate();
         await mayI(who, "ask", "take a picture of this window", "Terminals and open files are in it.");
         // the card that asked is not part of it
         await wait(120);
-        picture = await smaller(await api.drivePicture());
+        nothingPrivate();
+        const png = await api.drivePicture();
+        // it may have come to the front meanwhile
+        nothingPrivate();
+        picture = await smaller(png);
         return "The picture is below.";
+      }
       case "show": {
         const v = VIEWS[text(s, "what").trim().toLowerCase()];
         if (!v) throw new Error(`"what" is one of: ${Object.keys(VIEWS).join(", ")}.`);

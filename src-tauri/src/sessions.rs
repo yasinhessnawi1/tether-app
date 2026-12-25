@@ -160,7 +160,7 @@ pub(crate) fn valid_bridge_id(s: &str) -> bool {
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-fn is_uuid(s: &str) -> bool {
+pub(crate) fn is_uuid(s: &str) -> bool {
     s.len() == 36
         && s.bytes().enumerate().all(|(i, b)| {
             if matches!(i, 8 | 13 | 18 | 23) {
@@ -1268,6 +1268,9 @@ fn assemble(
         });
     }
 
+    // A persona talks in its own tab and is in no list, whichever machine it runs on.
+    let persona = crate::persona::Home::now();
+    out.retain(|r| !persona.has(&r.cwd));
     out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     out
 }
@@ -1760,8 +1763,15 @@ pub fn end_impl(machine: &str, id: &str, pid: u32) -> Result<(), String> {
     if !ssh::is_local(machine) {
         return Err("Tether can end it only on this computer and on paired machines.".into());
     }
-    let runs = || local_live(&profiles::profile_dirs(machine).unwrap_or_default()).into_iter().find(|l| l.info.pid == pid && l.session_id == id);
+    end_here(&profiles::profile_dirs(machine).unwrap_or_default(), id, pid)
+}
+
+fn end_here(dirs: &[ProfileDir], id: &str, pid: u32) -> Result<(), String> {
+    let runs = || local_live(dirs).into_iter().find(|l| l.info.pid == pid && l.session_id == id);
     let Some(it) = runs() else { return Ok(()) };
+    if crate::persona::is_home(&it.cwd) {
+        return Err("Switch it off in its own tab.".into());
+    }
     if matches!(it.info.kind.as_str(), "bg" | "background") {
         return Err("It is a background session: end it where you manage it, or with `claude stop`.".into());
     }
@@ -2145,6 +2155,45 @@ mod tests {
         let rows = assemble("local", &dirs, vec![item(0)], vec![live(1, ID1)]);
         assert_eq!(rows.len(), 1);
         assert_eq!((rows[0].profile_name.as_str(), rows[0].live.is_some()), ("a", true));
+    }
+
+    const PERSONA_HOME: &str = "/u/.config/tether/persona/home";
+
+    #[test]
+    fn its_talk_is_not_in_the_session_list() {
+        let root = temp_dir("persona-list");
+        let at = |cwd: &str, id: &str| root.join("a/projects").join(encode_cwd(cwd)).join(format!("{id}.jsonl"));
+        write(&at(PERSONA_HOME, ID1), &user_line("what is going on?", PERSONA_HOME));
+        write(&at("/w/shop", ID2), &user_line("fix the gate", "/w/shop"));
+        let dirs = [dir("a", &root)];
+        assert_eq!(local_items(&dirs).len(), 2);
+        assert_eq!(local_sessions("local", &dirs).iter().map(|r| r.session_id.as_str()).collect::<Vec<_>>(), [ID2]);
+        // Just started, with nothing said yet.
+        let pid = std::process::id();
+        write(&root.join(format!("a/sessions/{pid}.json")), &format!("{{\"pid\":{pid},\"sessionId\":\"{ID3}\",\"cwd\":\"{PERSONA_HOME}\"}}"));
+        assert_eq!(local_live(&dirs).len(), 1, "that it runs is known");
+        assert_eq!(local_sessions("local", &dirs).len(), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ending_it_from_the_list_is_refused() {
+        let root = temp_dir("persona-end");
+        let mut child = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let pid = child.id();
+        let runs_in = |cwd: &str| write(&root.join(format!("a/sessions/{pid}.json")), &format!("{{\"pid\":{pid},\"sessionId\":\"{ID1}\",\"cwd\":\"{cwd}\"}}"));
+        let dirs = [dir("a", &root)];
+        runs_in(PERSONA_HOME);
+        assert_eq!(end_here(&dirs, ID1, pid), Err("Switch it off in its own tab.".into()));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(child.try_wait().unwrap().is_none(), "it was ended all the same");
+        // Any other one still can be.
+        runs_in("/w/shop");
+        let waits = std::thread::spawn(move || child.wait().unwrap());
+        assert_eq!(end_here(&dirs, ID1, pid), Ok(()));
+        assert!(!waits.join().unwrap().success());
+        let _ = fs::remove_dir_all(&root);
     }
 
     const SYNTHETIC: &str = "{\"type\":\"assistant\",\"message\":{\"model\":\"<synthetic>\",\"content\":[{\"type\":\"text\",\"text\":\"No response requested.\"}]}}\n";

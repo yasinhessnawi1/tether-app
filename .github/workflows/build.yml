@@ -60,6 +60,25 @@ jobs:
           CARGO_HOME=$HOME/.cargo RUSTUP_HOME=$HOME/.rustup HOME=/tmp/h SHELL=/bin/sh cargo test --locked --no-default-features --lib
           CARGO_HOME=$HOME/.cargo RUSTUP_HOME=$HOME/.rustup HOME=/tmp/h SHELL=/bin/sh cargo test --locked --no-default-features --lib -- --ignored --exact --nocapture fsops::tests::remote_list_of_2000_files_is_quick
           CARGO_HOME=$HOME/.cargo RUSTUP_HOME=$HOME/.rustup HOME=/tmp/h SHELL=/bin/sh cargo test --locked --no-default-features --lib -- --ignored --exact moving::tests::a_move_that_breaks_off_changes_nothing_and_can_be_repeated moving::tests::a_plain_move_that_breaks_off_changes_nothing_and_can_be_repeated
+          CARGO_HOME=$HOME/.cargo RUSTUP_HOME=$HOME/.rustup HOME=/tmp/h SHELL=/bin/sh cargo test --locked --no-default-features --test persona
+
+  # Types, tests and build of the page.
+  page:
+    if: ${{ !inputs.live }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm install -g "pnpm@10" && pnpm install --frozen-lockfile
+      - run: pnpm exec tsc --noEmit
+      - run: pnpm test
+      - run: pnpm build
 
   # One file that runs on any distribution, whatever C library it has.
   linux-server:

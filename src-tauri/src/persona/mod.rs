@@ -1,0 +1,186 @@
+//! A persona: one Claude session of Tether's own that knows all projects and talks with the person
+//! about them. It has a tab of its own and is nowhere else: not in the list of sessions, not among
+//! the terminals, not on another device.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use crate::os::{self, Text};
+use crate::pty::PtyManager;
+use crate::{machines, sessions, ssh, util};
+
+pub mod who;
+
+pub use who::{Id, ProjectId};
+
+/// `PtySpec::kind` of its terminal.
+pub const KIND: &str = "persona";
+/// Its files, in Tether's own folder.
+pub const PLACE: &str = "persona";
+/// Where its sessions run, on any computer that has a Tether.
+const ANYWHERE: &str = "/tether/persona/home";
+
+pub fn dir() -> PathBuf {
+    machines::config_dir().join(PLACE)
+}
+
+/// The folder its sessions run in. Nothing is ever put there.
+pub fn home_dir() -> PathBuf {
+    dir().join("home")
+}
+
+/// The folders of its sessions, to look many others up against.
+pub struct Home(Vec<String>);
+
+impl Home {
+    pub fn now() -> Home {
+        let at = home_dir();
+        // Claude writes down the real path, which is another one behind a link.
+        let real = os::canonical(&at).or_else(|_| os::canonical(machines::config_dir()).map(|d| d.join(PLACE).join("home")));
+        Home([Some(at), real.ok()].into_iter().flatten().map(|p| tidy(&p.text())).collect())
+    }
+
+    /// This is its folder, or lies in it.
+    pub fn has(&self, cwd: &str) -> bool {
+        let cwd = tidy(cwd);
+        let lies = |at: &str| cwd.strip_prefix(at).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+        self.0.iter().any(|h| lies(h)) || cwd.ends_with(ANYWHERE) || cwd.contains(&format!("{ANYWHERE}/"))
+    }
+
+    /// Claude keeps what belongs to its folder under this name.
+    pub fn has_project(&self, folder: &str) -> bool {
+        self.0.iter().any(|h| sessions::encode_cwd(h) == folder)
+    }
+}
+
+fn tidy(p: &str) -> String {
+    os::slashes(p).trim_end_matches('/').to_string()
+}
+
+pub fn is_home(cwd: &str) -> bool {
+    Home::now().has(cwd)
+}
+
+/// The same for a folder that somebody wants to open, which may be named by a link or with `..`.
+pub fn leads_home(machine: &str, cwd: &str) -> bool {
+    let cwd = util::expand_tilde(cwd);
+    is_home(&cwd) || (ssh::is_local(machine) && os::canonical(&cwd).is_ok_and(|p| is_home(&p.text())))
+}
+
+/// On only when the file says so. Missing, unreadable or anything else is off.
+pub fn is_on(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join("on")).is_ok_and(|t| t.trim() == "on")
+}
+
+/// One that runs now.
+pub struct Awake {}
+
+struct Inner {
+    /// Terminals of its own, which nothing else in Tether has: no list, count, update or paired
+    /// device can meet them. So they also have to be ended here, at every way out.
+    hidden: PtyManager,
+    awake: Mutex<HashMap<Id, Awake>>,
+}
+
+/// Cheap to clone.
+#[derive(Clone)]
+pub struct Personas(Arc<Inner>);
+
+impl Personas {
+    pub fn new() -> Personas {
+        Personas(Arc::new(Inner { hidden: PtyManager::hidden(), awake: Mutex::default() }))
+    }
+
+    /// Ends whoever is awake. They are never handed to the next Tether, and none comes back by itself.
+    pub fn end_all(&self) {
+        self.0.hidden.kill_all();
+        self.0.awake.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    }
+
+    /// The page is gone; what runs goes on until the next page shows it.
+    pub fn detach_all(&self) {
+        self.0.hidden.detach_all();
+    }
+}
+
+impl Default for Personas {
+    fn default() -> Self {
+        Personas::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machines::tests::{config_env_lock, temp_dir};
+
+    #[test]
+    fn a_missing_switch_file_is_off() {
+        let dir = temp_dir("persona-on");
+        assert!(!is_on(&dir));
+        assert!(!is_on(&dir.join("none")));
+        for (text, on) in [("on\n", true), ("on", true), ("off\n", false), ("", false), ("on on", false), ("ON", false), ("true", false)] {
+            std::fs::write(dir.join("on"), text).unwrap();
+            assert_eq!(is_on(&dir), on, "{text:?}");
+        }
+        std::fs::remove_file(dir.join("on")).unwrap();
+        // A folder of that name says nothing.
+        std::fs::create_dir(dir.join("on")).unwrap();
+        assert!(!is_on(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_reload_leaves_it_awake_and_the_end_does_not() {
+        let all = Personas::new();
+        let id = all.0.hidden.run_sh("exec sleep 1000");
+        all.0.awake.lock().unwrap().insert(Id::Varde, Awake {});
+        all.detach_all();
+        assert_eq!(all.0.hidden.live_here(), [id]);
+        all.end_all();
+        assert_eq!(all.0.hidden.live_count(), 0);
+        assert!(all.0.awake.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn its_home_is_known_in_every_spelling() {
+        let _g = config_env_lock();
+        let root = os::canonical(temp_dir("persona-home")).unwrap();
+        let (real, link) = (root.join("real"), root.join("link"));
+        std::fs::create_dir_all(real.join("persona/home/below")).unwrap();
+        std::fs::create_dir_all(root.join("shop")).unwrap();
+        os::link_dir(&real, &link).unwrap();
+        std::env::set_var("TETHER_CONFIG_DIR", &link);
+        let (at, own) = (home_dir(), Home::now());
+        std::fs::remove_dir_all(real.join("persona")).unwrap();
+        let gone = Home::now();
+        std::fs::create_dir_all(real.join("persona/home/below")).unwrap();
+        let round = |p: PathBuf| leads_home("local", &p.text());
+        let (dots, other) = (round(root.join("shop/../real/persona/home")), round(root.join("shop")));
+        std::env::remove_var("TETHER_CONFIG_DIR");
+
+        assert_eq!(at, link.join("persona").join("home"));
+        for h in [&own, &gone] {
+            for p in [link.join("persona/home"), real.join("persona/home"), real.join("persona/home/below")] {
+                assert!(h.has(&p.text()), "{p:?}");
+                assert!(h.has(&(p.text() + "/")), "{p:?}");
+            }
+            for p in [real.join("persona"), real.join("persona/homes"), root.join("shop")] {
+                assert!(!h.has(&p.text()), "{p:?}");
+            }
+            assert!(h.has_project(&sessions::encode_cwd(&real.join("persona/home").text())));
+            assert!(!h.has_project(&sessions::encode_cwd(&root.join("shop").text())));
+            // On other machines, as their Tether names it.
+            for p in ["/home/me/.config/tether/persona/home", "/Users/me/Library/Application Support/tether/persona/home/", "/x/tether/persona/home/below", r"C:\Users\me\AppData\Roaming\tether\persona\home"] {
+                assert!(h.has(p), "{p}");
+            }
+            for p in ["", "/", "~", "/x/persona/home", "/x/tether/persona", "/x/tether/persona/homework", "/x/tether"] {
+                assert!(!h.has(p), "{p:?}");
+            }
+        }
+        assert!(dots && !other);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

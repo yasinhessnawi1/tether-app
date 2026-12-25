@@ -36,6 +36,7 @@ pub mod speech;
 pub mod pdf;
 pub mod os;
 pub mod peer;
+pub mod persona;
 pub mod profiles;
 pub mod pty;
 pub mod remote;

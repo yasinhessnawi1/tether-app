@@ -9,7 +9,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
-use crate::{again, ask, call, desk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, pdf, peer, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, switch, telegram, update, util};
+use crate::{again, ask, call, desk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, switch, telegram, update, util};
 
 pub const MAIN_WINDOW: &str = "main";
 const EVENT_CLOSE_TAB: &str = "tether://close-tab";
@@ -68,6 +68,8 @@ fn exit_kept(app: &AppHandle) {
 
 /// Quits and leaves the terminals running for the next Tether. On an error nothing ended.
 fn quit_and_keep(app: &AppHandle) -> Result<(), String> {
+    // Never kept: a persona wakes only when the person wants it.
+    app.state::<persona::Personas>().end_all();
     keep_terminals(app)?;
     exit_kept(app);
     Ok(())
@@ -230,6 +232,7 @@ async fn update_check() -> Result<Option<String>, String> {
 
 fn restart_into(app: &AppHandle, front: bool) -> Result<(), String> {
     let new = update::ready().ok_or("no new version is ready")?;
+    app.state::<persona::Personas>().end_all();
     keep_terminals(app)?;
     let how = if front { update::Open::Front } else { update::Open::Back };
     if let Err(e) = update::swap_after_exit(&new, how) {
@@ -626,6 +629,7 @@ fn start_smoke_deadline() {
         std::thread::sleep(Duration::from_millis(ms));
         eprintln!("smoke: TIMEOUT after {ms} ms");
         if let Some(app) = APP.get() {
+            app.state::<persona::Personas>().end_all();
             let _ = app.state::<pty::PtyManager>().kill_all();
         }
         std::process::exit(2);
@@ -745,6 +749,7 @@ pub fn run() {
         .plugin(navigation_guard())
         .plugin(smoke_store())
         .manage(ptys)
+        .manage(persona::Personas::new())
         .manage(ask::Asks::default())
         .manage(std::sync::Arc::new(room::Room::default()))
         .manage(notch::Notch::default())
@@ -779,6 +784,7 @@ pub fn run() {
         .on_page_load(|webview, payload| {
             if webview.label() == MAIN_WINDOW && payload.event() == PageLoadEvent::Started {
                 webview.state::<pty::PtyManager>().detach_all();
+                webview.state::<persona::Personas>().detach_all();
             }
         })
         .setup(|app| {
@@ -909,6 +915,7 @@ pub fn run() {
         // leaving it to the hangup that follows when the PTY masters close.
         if let RunEvent::Exit = event {
             again::closing();
+            app.state::<persona::Personas>().end_all();
             let _ = app.state::<pty::PtyManager>().kill_all();
             save_frame();
             // The person quit with a new version ready: the next start is that one.

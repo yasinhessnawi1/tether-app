@@ -236,7 +236,10 @@ fn registry_entry(machine: &str, dirs: &[ProfileDir], dir: &str, e: RegistryEntr
 /// One entry per (Remote Control session, conversation); the registry's beats a
 /// transcript's. Live first, then newest: after a take-over the old host's file
 /// keeps a stale id, and the newer entry is the one that hosts.
+/// A persona's has none, and its session is nowhere but in its own tab.
 fn finish(mut all: Vec<BridgeEntry>) -> Vec<BridgeEntry> {
+    let persona = crate::persona::Home::now();
+    all.retain(|e| !persona.has(&e.cwd));
     all.sort_by(|a, b| {
         b.live
             .cmp(&a.live)
@@ -589,6 +592,17 @@ mod tests {
         assert_eq!(got.len(), 2, "{got:#?}");
         assert_eq!(got[0], reg);
         assert_eq!(got[1].bridge_session_id, "cse_01R");
+    }
+
+    #[test]
+    fn a_persona_is_in_no_bridge_map() {
+        let dirs = vec![pd("Main", "/u/.claude")];
+        let of = |cwd: &str, bridge: &str| transcript_entry("vm", &dirs, "/x.jsonl", ID.into(), cwd.into(), bridge.into(), 9);
+        let text = format!("@@REG\t/u/.claude\t1\t\t{{\"pid\":78,\"sessionId\":\"{ID}\",\"cwd\":\"/u/.config/tether/persona/home\",\"bridgeSessionId\":\"session_01P\"}}\n");
+        let mut all = parse_remote_bridge("vm", &dirs, &text);
+        assert_eq!(all.len(), 1);
+        all.extend([of("/u/.config/tether/persona/home", "cse_01P"), of("/w", "cse_01R")]);
+        assert_eq!(finish(all).iter().map(|e| e.cwd.as_str()).collect::<Vec<_>>(), ["/w"]);
     }
 
     #[cfg(unix)]

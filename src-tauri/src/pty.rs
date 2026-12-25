@@ -297,6 +297,8 @@ struct Inner {
     drive: crate::drive::Drive,
     /// The terminals were handed over: they are elsewhere for a moment, not gone.
     moving: AtomicBool,
+    /// These are the personas' own, see `PtyManager::hidden`.
+    hidden: bool,
 }
 
 /// Cheap to clone; the PTYs end when the last clone is dropped.
@@ -418,6 +420,8 @@ fn remote_script(
 fn build_command(spec: &PtySpec) -> Result<CommandBuilder, String> {
     let is_claude = match spec.kind.as_str() {
         "claude" => true,
+        crate::persona::KIND if ssh::is_local(&spec.machine) => true,
+        crate::persona::KIND => return Err("A persona runs on this computer only.".into()),
         "shell" => false,
         other => return Err(format!("unknown pty kind: {other}")),
     };
@@ -589,12 +593,32 @@ enum Since {
 }
 
 impl PtyManager {
+    /// Terminals that only their owner knows: they are in no list, count or update, and no paired
+    /// device can reach them. They run personas and nothing else.
+    pub fn hidden() -> PtyManager {
+        let mut inner = Inner::default();
+        inner.hidden = true;
+        PtyManager { inner: Arc::new(inner) }
+    }
+
+    /// A persona runs among the hidden terminals, and nothing else runs there or in its folder.
+    /// Paired devices end here too.
+    fn may_open(&self, spec: &PtySpec) -> Result<(), String> {
+        match (self.inner.hidden, spec.kind == crate::persona::KIND) {
+            (true, false) => Err("Only a persona runs here.".into()),
+            (false, true) => Err("A persona is opened in its own tab only.".into()),
+            (false, false) if crate::persona::leads_home(&spec.machine, &spec.cwd) => Err("This folder belongs to the persona.".into()),
+            _ => Ok(()),
+        }
+    }
+
     pub fn open(
         &self,
         spec: PtySpec,
         note: String,
         on_event: OnEvent,
     ) -> Result<String, String> {
+        self.may_open(&spec)?;
         if let Some(id) = peer::id_of(&spec.machine) {
             return self.far()?.open(id?, spec, note, on_event);
         }
@@ -612,6 +636,7 @@ impl PtyManager {
 
     /// `open` for a program on this machine.
     pub fn open_page(&self, spec: PtySpec, note: String, on_event: OnEvent) -> Result<(String, Page), String> {
+        self.may_open(&spec)?;
         // Read before build_command, which can wait seconds for the login environment.
         let epoch = self.inner.epoch.load(Ordering::SeqCst);
         let spec = self.claude_spec(spec)?;
@@ -665,6 +690,7 @@ impl PtyManager {
 
     /// Starts a terminal that no page shows yet; its output is kept for the one that will.
     pub fn open_unseen(&self, spec: PtySpec, note: String) -> Result<String, String> {
+        self.may_open(&spec)?;
         // Not the page's count: the first load of a window comes while this is under way.
         let since = Since::End(self.inner.ends.load(Ordering::SeqCst));
         let spec = self.claude_spec(spec)?;
@@ -680,7 +706,9 @@ impl PtyManager {
         on_event: Option<OnEvent>,
         since: Since,
     ) -> Result<(String, Option<Page>), String> {
-        let id = format!("pty-{}", self.inner.counter.fetch_add(1, Ordering::SeqCst) + 1);
+        // A program that copies the name of a hidden one names no tab with it.
+        let kind = if self.inner.hidden { crate::persona::KIND } else { "pty" };
+        let id = format!("{kind}-{}", self.inner.counter.fetch_add(1, Ordering::SeqCst) + 1);
         cmd.env(crate::ask::TAB, &id);
         let (master, pid, child) = tty::start(cmd, size, &id, &note)?;
         let handed = Handed {
@@ -1379,6 +1407,18 @@ impl PtyManager {
         if let Some(far) = self.inner.far.get() {
             far.keep();
         }
+    }
+
+    /// A small program in place of Claude.
+    #[cfg(all(test, unix))]
+    pub(crate) fn run_sh(&self, script: &str) -> String {
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.args(["-c", script]);
+        cmd.env_clear();
+        cmd.env("PATH", "/usr/bin:/bin");
+        cmd.cwd("/");
+        let since = Since::End(self.inner.ends.load(Ordering::SeqCst));
+        self.spawn_for(cmd, size(80, 24), String::new(), None, since).unwrap().0
     }
 
     /// Ends every tab's program, for a page that can no longer show them.
@@ -2125,6 +2165,88 @@ mod tests {
         // portable-pty's own writer would have added "\n\x04" on close.
         assert_eq!(std::fs::read(&file).unwrap(), b"a");
         let _ = std::fs::remove_file(&file);
+    }
+
+    fn spec(kind: &str, machine: &str, cwd: &str) -> PtySpec {
+        PtySpec { machine: machine.into(), kind: kind.into(), cwd: cwd.into(), env_config_dir: None, args: None, cols: 80, rows: 24 }
+    }
+
+    /// The three ways to open one, all refused with the same words.
+    fn refused(mgr: &PtyManager, spec: PtySpec) -> String {
+        let all = [
+            mgr.open(spec.clone(), String::new(), Box::new(|_| {})).unwrap_err(),
+            mgr.open_page(spec.clone(), String::new(), Box::new(|_| {})).err().unwrap(),
+            mgr.open_unseen(spec, String::new()).unwrap_err(),
+        ];
+        assert!(all.iter().all(|e| *e == all[0]), "{all:?}");
+        assert_eq!(mgr.live_count(), 0);
+        all[0].clone()
+    }
+
+    #[test]
+    fn a_shared_terminal_refuses_a_persona() {
+        for machine in ["local", "vm"] {
+            assert_eq!(refused(&PtyManager::default(), spec("persona", machine, "/")), "A persona is opened in its own tab only.");
+        }
+    }
+
+    #[test]
+    fn a_session_in_its_home_is_refused() {
+        let root = crate::machines::tests::temp_dir("pty-persona");
+        let home = root.join("tether/persona/home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::os::unix::fs::symlink(&home, root.join("link")).unwrap();
+        let at = |p: &str| root.join(p).to_string_lossy().into_owned();
+        for kind in ["claude", "shell"] {
+            for cwd in [at("tether/persona/home"), at("tether/persona/home/"), at("link"), at("tether/persona/../persona/home")] {
+                assert_eq!(refused(&PtyManager::default(), spec(kind, "local", &cwd)), "This folder belongs to the persona.", "{cwd}");
+            }
+            assert_eq!(refused(&PtyManager::default(), spec(kind, "vm", "/home/me/.config/tether/persona/home")), "This folder belongs to the persona.");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_hidden_terminals_take_only_a_persona() {
+        for kind in ["claude", "shell", "other"] {
+            assert_eq!(refused(&PtyManager::hidden(), spec(kind, "local", "/")), "Only a persona runs here.");
+        }
+        // Not over ssh either.
+        assert_eq!(PtyManager::hidden().open_unseen(spec("persona", "vm", "/"), String::new()).unwrap_err(), "A persona runs on this computer only.");
+    }
+
+    #[test]
+    fn a_hidden_terminal_is_in_no_list() {
+        let (shared, hidden) = (PtyManager::default(), PtyManager::hidden());
+        let counts = Arc::new(Mutex::new(Vec::new()));
+        let c = Arc::clone(&counts);
+        shared.on_waiting(move |n| lock(&c).push(n));
+        let id = hidden.run_sh("printf '\\033]7501;state=blocked:app=x\\007'; exec sleep 1000");
+        let pid = hidden.pid(&id).unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        while !hidden.waiting().contains(&id) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // It is there, it asks something, and it has no name that a tab could have.
+        assert!(hidden.waiting().contains(&id));
+        assert_eq!(id, "persona-1");
+        assert_eq!(hidden.live_here(), ["persona-1"]);
+
+        assert!(shared.list().is_empty() && shared.list_here().is_empty() && shared.running_on("local").unwrap().is_empty());
+        assert!(shared.live_here().is_empty() && shared.waiting().is_empty() && lock(&counts).is_empty());
+        assert_eq!((shared.live_count(), shared.doing(&id), shared.pid(&id)), (0, None, None));
+        assert!(crate::shelf::by_tab(&shared, &id).is_none());
+        // Nor can it be shown, typed to, told something, handed on or ended from there.
+        assert!(shared.attach(&id, Box::new(|_| {})).is_err());
+        assert!(shared.write(&id, b"x").is_err());
+        assert!(shared.say(&id, "x").is_err() && !shared.nudge(&id, "x"));
+        assert!(shared.hand_over().is_empty());
+        let _ = shared.kill(&id);
+        shared.kill_all();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(alive(pid));
+        hidden.kill_all();
+        assert!(wait_gone(pid, Duration::from_secs(5)));
     }
 
     #[test]

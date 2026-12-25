@@ -10,6 +10,9 @@ export const plain = (s: string): string => s.replace(/\r\n?/g, "\n").replace(/[
 
 export const tierOf = (mark: string | undefined | null): Tier => (mark === "free" || mark === "ask" || mark === "never" ? mark : "each");
 
+/** One of these can be seen: it is not hidden and has a size. Where it is does not matter, it may scroll in. */
+export const onShow = (all: readonly { shown: boolean; width: number; height: number }[]): boolean => all.some((x) => x.shown && x.width > 0 && x.height > 0);
+
 export type Step = { do: string; [k: string]: unknown };
 
 export interface Thing { at: number; kind: string; name: string }
