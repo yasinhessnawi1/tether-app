@@ -156,6 +156,9 @@ export interface TabNote {
   calls?: boolean;
 }
 
+/** What a tab gets back from the note of its terminal. */
+export const keptMeta = (n: TabNote) => ({ key: n.key, title: n.title, subtitle: n.subtitle, calls: n.calls });
+
 export function writeNote(n: TabNote): string {
   return JSON.stringify({ v: 1, ...n });
 }

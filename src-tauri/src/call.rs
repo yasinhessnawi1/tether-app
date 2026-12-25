@@ -136,19 +136,13 @@ pub fn watch(ptys: PtyManager, looked: impl Fn() -> Option<String> + Send + 'sta
     });
 }
 
-/// Says it, and returns when it is said. Not while the microphone is in use: the person talks to
-/// Tether, or to somebody else.
+/// Says it, and returns when it is said: one sentence after another. Not while any program hears a
+/// microphone: the person talks to Tether, or to somebody else. A call that begins cuts it off.
 #[cfg(target_os = "macos")]
 pub fn say(text: &str) -> bool {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    if mic::in_use() {
-        return false;
-    }
-    // By its input: the list of programs is open to everybody.
-    let Ok(mut c) = Command::new("/usr/bin/say").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
-    let wrote = c.stdin.take().is_some_and(|mut i| i.write_all(text.as_bytes()).is_ok());
-    c.wait().is_ok_and(|s| s.success()) && wrote
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
+    speak(std::process::Command::new("/usr/bin/say"), text, mic::in_use)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -156,9 +150,36 @@ pub fn say(_: &str) -> bool {
     false
 }
 
+/// Whether `voice` has said all of `text`. `busy` is asked before the first word and until the last.
+#[cfg(any(target_os = "macos", all(unix, test)))]
+fn speak(mut voice: std::process::Command, text: &str, busy: impl Fn() -> bool) -> bool {
+    use std::io::Write;
+    use std::process::Stdio;
+    if busy() {
+        return false;
+    }
+    // By its input: the list of programs is open to everybody.
+    let Ok(mut c) = voice.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
+    let wrote = c.stdin.take().is_some_and(|mut i| i.write_all(text.as_bytes()).is_ok());
+    loop {
+        match c.try_wait() {
+            Ok(Some(s)) => return s.success() && wrote,
+            Ok(None) if !busy() => std::thread::sleep(Duration::from_millis(100)),
+            _ => {
+                let _ = c.kill();
+                let _ = c.wait();
+                return false;
+            }
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod mic {
     use std::ffi::c_void;
+    use std::ptr::null;
+
+    const SYSTEM: u32 = 1;
 
     #[repr(C)]
     struct Address {
@@ -169,21 +190,47 @@ mod mic {
 
     #[link(name = "CoreAudio", kind = "framework")]
     extern "C" {
+        fn AudioObjectGetPropertyDataSize(object: u32, address: *const Address, more: u32, with: *const c_void, size: *mut u32) -> i32;
         fn AudioObjectGetPropertyData(object: u32, address: *const Address, more: u32, with: *const c_void, size: *mut u32, out: *mut c_void) -> i32;
     }
 
+    fn address(what: &[u8; 4], scope: &[u8; 4]) -> Address {
+        Address { what: u32::from_be_bytes(*what), scope: u32::from_be_bytes(*scope), element: 0 }
+    }
+
     fn number(object: u32, what: &[u8; 4]) -> Option<u32> {
-        let address = Address { what: u32::from_be_bytes(*what), scope: u32::from_be_bytes(*b"glob"), element: 0 };
         let (mut out, mut size) = (0u32, 4u32);
-        // SAFETY: both properties are one u32, and `size` says that there is room for it.
-        let r = unsafe { AudioObjectGetPropertyData(object, &address, 0, std::ptr::null(), &mut size, (&mut out as *mut u32).cast()) };
+        // SAFETY: only asked for properties that are one u32, and `size` says that there is room for it.
+        let r = unsafe { AudioObjectGetPropertyData(object, &address(what, b"glob"), 0, null(), &mut size, (&mut out as *mut u32).cast()) };
         (r == 0 && size == 4).then_some(out)
     }
 
-    /// Whether any program listens to the microphone that is chosen in the settings.
+    /// The objects a property names; None when this system does not know it.
+    fn list(object: u32, what: &[u8; 4], scope: &[u8; 4]) -> Option<Vec<u32>> {
+        let (at, mut size) = (address(what, scope), 0u32);
+        // SAFETY: valid pointers for the length of the call.
+        if unsafe { AudioObjectGetPropertyDataSize(object, &at, 0, null(), &mut size) } != 0 {
+            return None;
+        }
+        let mut out = vec![0u32; size as usize / 4];
+        size = out.len() as u32 * 4;
+        // SAFETY: `size` says how much room there is; it comes back as what was written.
+        if unsafe { AudioObjectGetPropertyData(object, &at, 0, null(), &mut size, out.as_mut_ptr().cast()) } != 0 {
+            return None;
+        }
+        out.truncate(size as usize / 4);
+        Some(out)
+    }
+
+    /// Whether any program hears any microphone.
     pub fn in_use() -> bool {
-        const SYSTEM: u32 = 1;
-        number(SYSTEM, b"dIn ").filter(|d| *d != 0).and_then(|d| number(d, b"gone")) == Some(1)
+        // Of each program with sound: whether it records (kAudioProcessPropertyIsRunningInput).
+        if let Some(programs) = list(SYSTEM, b"prs#", b"glob") {
+            return programs.into_iter().any(|p| number(p, b"piri") == Some(1));
+        }
+        // An older macOS: a device with a microphone that runs, though it may only play.
+        let has_input = |d: u32| list(d, b"stm#", b"inpt").is_some_and(|s| !s.is_empty());
+        list(SYSTEM, b"dev#", b"glob").unwrap_or_default().into_iter().any(|d| has_input(d) && number(d, b"gone") == Some(1))
     }
 }
 
@@ -197,7 +244,7 @@ pub async fn call_say(app: tauri::AppHandle, tab: String, text: String) -> Resul
         let note = ptys.list_here().into_iter().find(|p| p.id == tab).map(|p| p.note);
         let words = app.state::<Calls>().may(&tab, note.as_deref(), &text, Instant::now())?;
         ptys.wants_you(&tab);
-        Ok(if say(&words) { "The person heard it, if they are near." } else { "Not said aloud: the microphone is in use, or this computer has no voice. The mark at the top of the screen shows it." }.into())
+        Ok(if say(&words) { "The person heard it, if they are near." } else { "Not said aloud, or not to its end: a microphone is in use, or this computer has no voice. The mark at the top of the screen shows it." }.into())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -241,7 +288,8 @@ mod tests {
         assert!(c.may("pty-1", Some(&note(true)), "x", at + Duration::from_secs(30)).is_err());
         assert!(c.may("pty-1", Some(&note(true)), "x", at + Duration::from_secs(61)).is_ok());
         assert_eq!(sentence("Shop", Why::Asks), "Shop asks you something.");
-        assert_eq!(ticked(&note(false)), None);
+        assert_eq!((ticked(&note(true)).as_deref(), ticked(&note(false))), (Some("Shop [[rate 9]]\u{7}"), None));
+        assert_eq!(ticked(r#"{"title":"Shop","spec":{"kind":"claude"}}"#), None, "a note from before there was a tick");
     }
 
     #[cfg(unix)]
@@ -260,6 +308,46 @@ mod tests {
         assert!(ptys.waiting().is_empty());
         assert!(rx.recv_timeout(Duration::from_secs(3)).is_err(), "once");
         let _ = ptys.kill(&id);
+    }
+
+    /// A voice that writes what it says to a file, and then does `more`.
+    #[cfg(unix)]
+    fn voice(name: &str, more: &str) -> (std::process::Command, std::path::PathBuf) {
+        let said = std::env::temp_dir().join(format!("tether-voice-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_file(&said);
+        let mut c = std::process::Command::new("/bin/sh");
+        c.args(["-c", &format!("cat > \"$0\"; {more}")]).arg(&said);
+        (c, said)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_said_while_a_microphone_is_in_use() {
+        let (c, said) = voice("busy", ":");
+        assert!(!speak(c, "Shop is done.", || true));
+        assert!(!said.exists(), "the voice was started");
+
+        let (c, said) = voice("free", ":");
+        assert!(speak(c, "Shop is done.", || false));
+        assert_eq!(std::fs::read_to_string(&said).unwrap(), "Shop is done.");
+        let _ = std::fs::remove_file(said);
+
+        let (c, said) = voice("broken", "exit 3");
+        assert!(!speak(c, "Shop is done.", || false));
+        let _ = std::fs::remove_file(said);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_talk_that_begins_cuts_the_voice_off() {
+        // In the place of the shell, so that this is the program that has to be gone.
+        let (c, said) = voice("cut", "echo $$ > \"$0\"; exec sleep 30");
+        let pid = || std::fs::read_to_string(&said).ok().and_then(|t| t.trim().parse::<u32>().ok());
+        let from = Instant::now();
+        assert!(!speak(c, "Shop is done.", || pid().is_some()));
+        assert!(from.elapsed() < Duration::from_secs(10), "it spoke on: {:?}", from.elapsed());
+        assert!(!crate::os::alive(pid().unwrap()));
+        let _ = std::fs::remove_file(&said);
     }
 
     #[cfg(target_os = "macos")]
