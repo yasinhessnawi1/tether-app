@@ -1,14 +1,14 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { PersonaProject, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn } from "../api";
-import { accountLine, buttonsOf, calm, changedWords, dayKey, dayLine, doingWord, draftOf, emptyLine, folderLine, folderList, fromLine, hintLine, howLong, inField, keyDoes, kindWord, leftOut, looks, mayWake, missing, movedUp, needsTerminal, partsOf, pieces, refName, setupTexts, signedOut, sorted, stateLine, stillLine, timeOf, tooLong, turnActs, turnLine, usedLine, waitsOf, withOwn, type Draft } from "./pure";
+import { ACCOUNT_TEXTS, accountLine, buttonsOf, calm, changedWords, dayKey, dayLine, doingWord, draftOf, emptyLine, folderLine, folderList, fromLine, hintLine, howLong, inField, keyDoes, kindWord, leftOut, looks, mayWake, missing, movedUp, needsTerminal, ordered, partsOf, pieces, refName, setupTexts, signedOut, sorted, stateLine, stillLine, timeOf, tooLong, turnActs, turnLine, usedLine, waitsOf, withOwn, type Draft } from "./pure";
 
 const HOUR = 3_600_000;
 const tick = (id: string, o: Partial<PersonaTick> = {}): PersonaTick => ({ id, name: id, folders: [{ machine: "this computer", here: true, folder: "/w/" + id }], open: false, seen: 1, ...o });
 const shown = (o: Partial<PersonaShown> = {}): PersonaShown => ({
   id: "varde",
   setUp: false,
-  bounds: { account: null, name: null, model: "fable", effort: "medium", projects_open: [], quiet: [] },
+  bounds: { accounts: [], name: null, model: "fable", effort: "medium", projects_open: [], quiet: [] },
   accounts: [{ name: "Main", configDir: "/a/.claude", loggedIn: true }],
   projects: [tick("shop"), tick("garden")],
   overview: { at: "Fri 25 Dec 2026 21:40", projects: [], accounts: [], hidden_projects: 0, quiet_left_out: 0, not_reached: [] },
@@ -26,17 +26,33 @@ const shown = (o: Partial<PersonaShown> = {}): PersonaShown => ({
 });
 
 describe("setting up", () => {
-  it("chooses nothing for the person but a name that can be changed", () => {
-    const d = draftOf(shown());
-    expect(d).toMatchObject({ account: null, name: "Varde", model: "fable", effort: "medium" });
+  const account = (name: string, loggedIn = true) => ({ name, configDir: "/" + name, loggedIn });
+
+  it("ticks every account that is signed in at first, and no project", () => {
+    const d = draftOf(shown({ accounts: [account("a"), account("b", false), account("c")] }));
+    expect(d).toMatchObject({ order: ["/a", "/b", "/c"], name: "Varde", model: "fable", effort: "medium" });
+    expect([...d.accounts]).toEqual(["/a", "/c"]);
     expect(d.open.size).toBe(0);
-    expect(missing(d)).toBe("Choose an account first.");
+    expect(missing(d)).toBe("Tick at least one project first.");
+    expect(missing(draftOf(shown({ accounts: [account("b", false)] })))).toBe("Tick at least one account first.");
+  });
+
+  it("keeps the order of the person, and ticks nothing that comes later", () => {
+    const bounds = { ...shown().bounds!, accounts: ["/c", "/gone", "/a"] };
+    const d = draftOf(shown({ bounds, accounts: [account("a"), account("b"), account("c")] }));
+    expect([d.order, [...d.accounts]]).toEqual([["/c", "/a", "/b"], ["/c", "/a"]]);
+    expect(ordered(["/b", "/a"], [account("a"), account("b"), account("new")])).toEqual(["/b", "/a", "/new"]);
+  });
+
+  it("says what a tick means for an account", () => {
+    const all = ACCOUNT_TEXTS.join(" ");
+    for (const t of [/also belongs to each account with a tick/, /terms do not say whether changing accounts this way is allowed/, /90%/, /stays in the folder of that account/]) expect(all).toMatch(t);
   });
 
   it("can be saved once an account, a name and a project are there", () => {
-    const full: Draft = { account: "/a/.claude", name: "Varde", model: "fable", effort: "medium", open: new Set(["shop"]) };
+    const full: Draft = { order: ["/a/.claude"], accounts: new Set(["/a/.claude"]), name: "Varde", model: "fable", effort: "medium", open: new Set(["shop"]) };
     expect(missing(full)).toBeNull();
-    expect(missing({ ...full, account: null })).toContain("account");
+    expect(missing({ ...full, accounts: new Set() })).toContain("account");
     expect(missing({ ...full, name: "  " })).toContain("name");
     expect(missing({ ...full, name: "æ".repeat(40) })).toBeNull();
     expect(missing({ ...full, name: "a".repeat(41) })).toContain("40");
@@ -44,14 +60,14 @@ describe("setting up", () => {
   });
 
   it("begins with what was saved", () => {
-    const bounds = { account: "/a/.claude", name: "Ada", model: "own-1", effort: "high", projects_open: ["shop"], quiet: [] };
+    const bounds = { accounts: ["/a/.claude"], name: "Ada", model: "own-1", effort: "high", projects_open: ["shop"], quiet: [] };
     const d = draftOf(shown({ bounds, projects: [tick("shop", { open: true }), tick("garden")] }));
-    expect(d).toMatchObject({ account: "/a/.claude", name: "Ada", model: "own-1", effort: "high" });
-    expect([...d.open]).toEqual(["shop"]);
+    expect(d).toMatchObject({ name: "Ada", model: "own-1", effort: "high" });
+    expect([[...d.accounts], [...d.open]]).toEqual([["/a/.claude"], ["shop"]]);
     expect(withOwn(["fable", "opus"], "own-1")).toEqual(["own-1", "fable", "opus"]);
     expect(withOwn(["fable", "opus"], "opus")).toEqual(["fable", "opus"]);
     // an account that is gone is not chosen, and no other one takes its place
-    expect(draftOf(shown({ bounds: { ...bounds, account: "/gone" } })).account).toBeNull();
+    expect(draftOf(shown({ bounds: { ...bounds, accounts: ["/gone"] } })).accounts.size).toBe(0);
   });
 
   it("names the switch while it is off, and both places of the talk", () => {
@@ -59,7 +75,7 @@ describe("setting up", () => {
     expect(setupTexts(true)[0]).toContain("It is switched on");
     for (const on of [true, false]) {
       expect(setupTexts(on).join(" ")).toMatch(/not a bill/);
-      expect(setupTexts(on).join(" ")).toMatch(/under persona, and in Claude's transcript/);
+      expect(setupTexts(on).join(" ")).toMatch(/under persona, and in Claude's transcript, under projects in the folder of each account/);
     }
     expect([emptyLine("Ada", false), hintLine(false)].map((t) => /\boff\b/.test(t))).toEqual([true, true]);
     expect(emptyLine("Ada", true)).toMatch(/starts when you click into the field/);
@@ -67,8 +83,9 @@ describe("setting up", () => {
 
   it("warns of an account that is signed out", () => {
     const s = { accounts: [{ name: "Main", configDir: "/a", loggedIn: true }, { name: "Work", configDir: "/b", loggedIn: false }] };
-    expect([signedOut(s, "/a"), signedOut(s, null), signedOut(s, "/gone")]).toEqual([null, null, null]);
-    expect(signedOut(s, "/b")).toMatch(/^Work is signed out.*Log in/);
+    expect([signedOut(s, new Set(["/a"])), signedOut(s, new Set()), signedOut(s, new Set(["/gone"]))]).toEqual([null, null, null]);
+    expect(signedOut(s, new Set(["/b"]))).toBe("Work is signed out, so it cannot start. Log in first.");
+    expect(signedOut(s, new Set(["/a", "/b"]))).toBe("Work is signed out, so passed over until you log in.");
   });
 
   it("counts every folder of a project", () => {
@@ -94,7 +111,7 @@ describe("setting up", () => {
 });
 
 describe("the one that is awake", () => {
-  const at = (state: PersonaState["state"], o: Partial<PersonaState> = {}): PersonaState => ({ state, busy: false, tab: "persona-1", usd: null, tokens: null, ...o });
+  const at = (state: PersonaState["state"], o: Partial<PersonaState> = {}): PersonaState => ({ state, busy: false, tab: "persona-1", usd: null, tokens: null, account: null, waits: null, asks: [], ...o });
 
   it("says what it does and when the person is needed", () => {
     expect(stateLine(at("asleep", { tab: null }), "Ada")).toBe("Ada is asleep.");
@@ -106,6 +123,8 @@ describe("the one that is awake", () => {
     expect(stateLine(at("noTools"), "Ada")).toContain("did not start");
     expect([stateLine(at("ready"), "Ada"), stateLine(at("works"), "Ada")]).toEqual(["Ada listens.", "Ada thinks."]);
     expect(stateLine(at("asleep"), "Ada", false)).toBe("Ada is off.");
+    expect(stateLine(at("asleep", { waits: "Main is at a limit until 21:40." }), "Ada")).toBe("Ada waits. Main is at a limit until 21:40. Then it goes on by itself, while Tether runs.");
+    expect([usedLine({ usd: 0.418, turns: 9 }, "Main"), usedLine({ usd: 0, turns: 0 }, "Main")]).toEqual(["on Main, about $0.42 today, list price", "on Main"]);
     expect([usedLine({ usd: 0, turns: 0 }), usedLine({ usd: 0.418, turns: 9 })]).toEqual(["", "about $0.42 today, list price"]);
   });
 
@@ -192,7 +211,7 @@ describe("the field", () => {
 
 describe("the talk", () => {
   const now = new Date(2026, 11, 25, 21, 40).getTime();
-  const turn = (o: Partial<PersonaTurn>): PersonaTurn => ({ n: 1, at: now, speaker: "owner", parts: [], about: null, state: "over", end: null, answer: null, live: null, ...o });
+  const turn = (o: Partial<PersonaTurn>): PersonaTurn => ({ n: 1, at: now, speaker: "owner", parts: [], about: null, state: "over", end: null, answer: null, live: null, moved: [], ...o });
 
   it("makes a button only of a short name that is known", () => {
     const known = { "s-41c0": { name: "The import" }, "q-12ab": { name: "" } };
@@ -219,11 +238,12 @@ describe("the talk", () => {
   it("says what has become of a message, and what can be done", () => {
     expect(turnLine(turn({ end: { end: "answered" } }), now)).toBeNull();
     expect(turnLine(turn({ state: "waits" }), now)).toContain("Waits");
-    expect(turnLine(turn({ state: "held", end: { end: "limit", until: now + 60_000 } }), now)).toContain("until 21:41");
+    expect(turnLine(turn({ state: "held", end: { end: "limit", until: now + 60_000, begun: false } }), now)).toBe("Its account met a usage limit, until 21:41.");
+    expect(turnLine(turn({ state: "held", end: { end: "limit", until: null, begun: true } }), now)).toContain("not sent again by itself");
     expect(turnLine(turn({ state: "held", end: { end: "failed", why: "It did not arrive." } }), now)).toBe("It did not arrive.");
     expect(turnActs(turn({ state: "waits" }))).toEqual({ back: "Take back", send: null });
     expect(turnActs(turn({ state: "held", end: { end: "failed", why: "" } }))).toEqual({ back: "Take back", send: "Send again" });
-    expect(turnActs(turn({ state: "held", end: { end: "limit", until: null } })).back).toBe("Leave it");
+    expect(turnActs(turn({ state: "held", end: { end: "limit", until: null, begun: true } })).back).toBe("Leave it");
     for (const state of ["sent", "answers", "over"] as const) expect(turnActs(turn({ state }))).toEqual({ back: null, send: null });
     expect([fromLine({ speaker: "owner" }), fromLine({ speaker: "unknown" })?.slice(0, 12)]).toEqual([null, "Not from you"]);
   });

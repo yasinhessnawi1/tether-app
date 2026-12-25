@@ -1,7 +1,7 @@
 import { api, type PersonaShown } from "../api";
 import { clear, h, relTime } from "../dom";
 import { errText } from "../sessions/modal";
-import { draftOf, EFFORTS, folderLine, folderList, missing, MODELS, NAME_MOST, setupTexts, signedOut, sorted, withOwn } from "./pure";
+import { ACCOUNT_TEXTS, draftOf, EFFORTS, folderLine, folderList, missing, MODELS, movedUp, NAME_MOST, ordered, setupTexts, signedOut, sorted, withOwn } from "./pure";
 
 export interface Setup {
   el: HTMLElement;
@@ -11,9 +11,9 @@ export interface Setup {
 
 type Account = PersonaShown["accounts"][number];
 
-/** Where the person chooses the account, the name and the projects. `done` is called after saving, or to leave. */
+/** Where the person chooses the accounts, the name and the projects. `done` is called after saving, or to leave. */
 export function mountSetup(first: PersonaShown, done: (saved: boolean) => void, login: (a: Account) => void): Setup {
-  const draft = { ...draftOf(first), open: new Set(draftOf(first).open) };
+  const draft = { ...draftOf(first), accounts: new Set(draftOf(first).accounts), open: new Set(draftOf(first).open) };
   const quiet = first.bounds?.quiet.includes("still") ?? false;
   let busy = false;
   let shown = first;
@@ -24,27 +24,45 @@ export function mountSetup(first: PersonaShown, done: (saved: boolean) => void, 
   const fit = () => {
     const m = missing(draft);
     save.disabled = busy || m !== null;
-    why.textContent = m ?? signedOut(shown, draft.account) ?? "";
+    why.textContent = m ?? signedOut(shown, draft.accounts) ?? "";
   };
 
-  const accounts = h("div", { class: "psn-list", role: "radiogroup", "aria-label": "Account" });
+  const accounts = h("div", { class: "psn-list", role: "group", "aria-label": "Accounts" });
   let accountsAs = "";
   const drawAccounts = (s: PersonaShown) => {
-    const as = JSON.stringify(s.accounts);
+    draft.order = ordered(draft.order, s.accounts);
+    const as = JSON.stringify([s.accounts, draft.order]);
     if (as === accountsAs) return;
     accountsAs = as;
-    if (!s.accounts.some((a) => a.configDir === draft.account)) draft.account = null;
+    for (const d of draft.accounts) if (!draft.order.includes(d)) draft.accounts.delete(d);
     clear(accounts);
     if (!s.accounts.length) accounts.append(h("div", { class: "psn-dim" }, "No account was found on this computer."));
-    for (const a of s.accounts) {
-      const box = h("input", { type: "radio", name: "psn-account", checked: a.configDir === draft.account });
+    draft.order.forEach((dir, i) => {
+      const a = s.accounts.find((x) => x.configDir === dir)!;
+      const box = h("input", { type: "checkbox", checked: draft.accounts.has(dir) });
       box.addEventListener("change", () => {
-        draft.account = a.configDir;
+        if (box.checked) draft.accounts.add(dir);
+        else draft.accounts.delete(dir);
         fit();
       });
-      const row = h("label", { class: "psn-row" }, box, h("span", null, a.name), !a.loggedIn && h("span", { class: "psn-dim" }, "signed out"));
-      accounts.append(a.loggedIn ? row : h("div", { class: "psn-row" }, row, h("button", { class: "ses-btn ses-small", type: "button", "aria-label": `Log in to ${a.name}`, onClick: () => login(a) }, "Log in")));
-    }
+      const up = () => {
+        draft.order = movedUp(draft.order, dir);
+        drawAccounts(shown);
+        // The keyboard stays on the account that was moved.
+        const row = accounts.children[draft.order.indexOf(dir)];
+        (row?.querySelector("button") ?? row?.querySelector("input"))?.focus();
+      };
+      accounts.append(
+        h(
+          "div",
+          { class: "psn-row" },
+          h("label", { class: "psn-row" }, box, h("span", null, a.name), !a.loggedIn && h("span", { class: "psn-dim" }, "signed out")),
+          h("span", { class: "psn-end" }),
+          i > 0 && h("button", { class: "ses-btn ses-small", type: "button", "aria-label": `Move ${a.name} up`, onClick: up }, "Up"),
+          !a.loggedIn && h("button", { class: "ses-btn ses-small", type: "button", "aria-label": `Log in to ${a.name}`, onClick: () => login(a) }, "Log in"),
+        ),
+      );
+    });
   };
 
   const name = h("input", { class: "ses-input", type: "text", maxLength: NAME_MOST, "aria-label": "Name" });
@@ -86,15 +104,16 @@ export function mountSetup(first: PersonaShown, done: (saved: boolean) => void, 
   const still = h("input", { type: "checkbox", checked: !quiet });
 
   save.addEventListener("click", () => {
-    if (busy || missing(draft) !== null || draft.account === null) return;
-    const { account, model, effort } = draft;
+    if (busy || missing(draft) !== null) return;
+    const { model, effort } = draft;
+    const on = draft.order.filter((d) => draft.accounts.has(d));
     busy = true;
     problem.textContent = "";
     fit();
     void (async () => {
       try {
         await api.personaProjects([...draft.open]);
-        await api.personaBounds({ id: first.id, account, name: draft.name.trim(), model, effort });
+        await api.personaBounds({ id: first.id, accounts: on, name: draft.name.trim(), model, effort });
         if (still.checked === quiet) await api.personaQuiet("still", !still.checked);
         done(true);
       } catch (e) {
@@ -112,7 +131,8 @@ export function mountSetup(first: PersonaShown, done: (saved: boolean) => void, 
     { class: "psn-page" },
     h("h2", null, first.setUp ? "Settings" : "An overview of your projects"),
     setupTexts(first.on).map((t) => h("p", { class: "psn-dim" }, t)),
-    h("h3", null, "Account"),
+    h("h3", null, "Accounts"),
+    ACCOUNT_TEXTS.map((t) => h("p", { class: "psn-dim" }, t)),
     accounts,
     h("h3", null, "Name"),
     h("div", { class: "psn-field" }, name),

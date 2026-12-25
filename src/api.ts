@@ -236,10 +236,11 @@ export interface PersonaStill { id: string; project: string; name: string; title
 
 export interface PersonaShown {
   id: PersonaId;
-  /** An account, a name and a project are chosen. */
+  /** Accounts, a name and a project are chosen. */
   setUp: boolean;
   /** null: its file cannot be read, see `problem`. */
-  bounds: { account: string | null; name: string | null; model: string; effort: string; projects_open: string[]; quiet: string[] } | null;
+  /** accounts: those with a tick, in the order of the person. */
+  bounds: { accounts: string[]; name: string | null; model: string; effort: string; projects_open: string[]; quiet: string[] } | null;
   accounts: { name: string; configDir: string; loggedIn: boolean }[];
   projects: PersonaTick[];
   overview: PersonaOverview;
@@ -272,7 +273,8 @@ export interface PersonaChanged { file: string; was: string | null; is: string |
 /** Only what was typed is the word of the person. */
 export type PersonaPart = { typed: string } | { pasted: string };
 
-export type PersonaEnd = { end: "answered" } | { end: "stopped" } | { end: "blocked" } | { end: "failed"; why: string } | { end: "limit"; until: number | null };
+export type PersonaEnd = { end: "answered" } | { end: "stopped" } | { end: "blocked" } | { end: "failed"; why: string } /** begun: an answer or a change was under way, so it is not sent again by itself. */
+  | { end: "limit"; until: number | null; begun: boolean };
 
 export interface PersonaTurn {
   n: number;
@@ -288,6 +290,8 @@ export interface PersonaTurn {
   answer: { at: number; text: string; names: Record<string, string> } | null;
   /** What can be read of the answer so far. */
   live: string | null;
+  /** Before it went out, the talk went on with another account, or could not. */
+  moved: string[];
 }
 
 export type PersonaEvent =
@@ -313,6 +317,12 @@ export interface PersonaState {
   /** Of this talk, by list price. */
   usd: number | null;
   tokens: number | null;
+  /** The account it thinks on. */
+  account: string | null;
+  /** All its accounts are full: until when. Then it goes on by itself. */
+  waits: string | null;
+  /** Accounts on which Claude asks the person something first. */
+  asks: { name: string; configDir: string }[];
 }
 
 export const api = {
@@ -466,13 +476,15 @@ export const api = {
   personaShow: (id: PersonaId) => invoke<PersonaShown>("persona_show", { id }),
   /** Ticks exactly these projects. */
   personaProjects: (open: string[]) => invoke<void>("persona_projects", { open }),
-  personaBounds: (b: { id: PersonaId; account: string; name: string; model: string; effort: string }) => invoke<void>("persona_bounds", b),
+  personaBounds: (b: { id: PersonaId; accounts: string[]; name: string; model: string; effort: string }) => invoke<void>("persona_bounds", b),
   /** Closes a kind of line that comes by itself, or opens it again. */
   personaQuiet: (kind: "still", on: boolean) => invoke<void>("persona_quiet", { kind, on }),
   /** Only at a click of the person. Rejects with the reason in words. */
   personaStart: (id: PersonaId, cols: number, rows: number) => invoke<void>("persona_start", { id, cols, rows }),
   /** Ends it and starts it anew. Words that wait go on waiting. */
   personaAgain: (id: PersonaId, cols: number, rows: number) => invoke<void>("persona_again", { id, cols, rows }),
+  /** Goes to an account on which Claude asks something first. */
+  personaAnswer: (id: PersonaId, account: string, cols: number, rows: number) => invoke<void>("persona_answer", { id, account, cols, rows }),
   personaEnd: (id: PersonaId) => invoke<void>("persona_end", { id }),
   /** Quick: it looks nowhere else. */
   personaState: (id: PersonaId) => invoke<PersonaState>("persona_state", { id }),

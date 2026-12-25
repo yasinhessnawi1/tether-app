@@ -48,6 +48,7 @@
 .psn-row { display: flex; align-items: baseline; gap: 8px; min-width: 0; padding: 4px 0; }
 .psn-row > input { flex: none; margin: 0; align-self: center; }
 .psn-cut { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.psn-asks { display: flex; flex-wrap: wrap; gap: 4px 10px; }
 .psn-end { flex: none; margin-left: auto; }
 .psn-field { display: flex; flex-direction: column; gap: 4px; flex: 1 1 160px; max-width: 320px; }
 .psn-field > .ses-input, .psn-field > .ses-select { flex: none; }
@@ -64,6 +65,7 @@
 .psn-said { padding: 8px 12px; border-radius: var(--radius); background: var(--bg-elev); }
 .psn-turn.is-tether > .psn-said { padding: 0; background: none; }
 .psn-turn.is-unknown > .psn-said { border-left: 2px solid var(--danger); }
+.psn-moved { margin-bottom: 8px; }
 .psn-typed, .psn-answer { white-space: pre-wrap; }
 .psn-answer { margin-top: 10px; }
 .psn-time { margin-top: 2px; }

@@ -7,20 +7,31 @@ export const MODELS = ["fable", "opus", "sonnet", "haiku"];
 export const EFFORTS = ["low", "medium", "high", "max"];
 
 export interface Draft {
-  /** The folder of the account; null until the person chooses one. */
-  account: string | null;
+  /** The folders of all accounts, in the order of the person. */
+  order: readonly string[];
+  /** Those of them with a tick. */
+  accounts: ReadonlySet<string>;
   name: string;
   model: string;
   effort: string;
   open: ReadonlySet<string>;
 }
 
-/** What the form begins with: what was saved, and nothing chosen for the person. */
+/** All accounts: first as they stand in `order`, then the others. */
+export const ordered = (order: readonly string[], all: PersonaShown["accounts"]): string[] => {
+  const dirs = all.map((a) => a.configDir);
+  return [...order.filter((d) => dirs.includes(d)), ...dirs.filter((d) => !order.includes(d))];
+};
+
+/** What the form begins with: what was saved. At first every account that is signed in has a tick; only saving makes it count. */
 export function draftOf(s: PersonaShown): Draft {
   const b = s.bounds;
-  const there = b?.account != null && s.accounts.some((a) => a.configDir === b.account);
+  const saved = b?.accounts ?? [];
+  const on = saved.length ? saved : s.accounts.filter((a) => a.loggedIn).map((a) => a.configDir);
+  const order = ordered(saved, s.accounts);
   return {
-    account: there ? b!.account : null,
+    order,
+    accounts: new Set(order.filter((d) => on.includes(d))),
     name: b?.name ?? NAME,
     model: b?.model ?? MODELS[0],
     effort: b?.effort ?? "medium",
@@ -31,7 +42,7 @@ export function draftOf(s: PersonaShown): Draft {
 /** The first thing that is missing, or null: then it can be saved. */
 export function missing(d: Draft): string | null {
   const name = d.name.trim();
-  if (d.account === null) return "Choose an account first.";
+  if (!d.accounts.size) return "Tick at least one account first.";
   if (!name) return "Give it a name first.";
   if ([...name].length > NAME_MOST) return `The name is longer than ${NAME_MOST} characters.`;
   if (!d.open.size) return "Tick at least one project first.";
@@ -53,17 +64,27 @@ export const folderList = (p: Pick<PersonaTick, "folders">): string => p.folders
 
 /** What the settings say before anything else. `on`: the switch. */
 export const setupTexts = (on: boolean): string[] => [
-  "Choose which account it thinks on, what it is called, and which projects it may see. Nothing starts by itself. " +
+  "Choose which accounts it thinks on, what it is called, and which projects it may see. Nothing starts by itself. " +
     (on ? "It is switched on, so it starts when you click into the field or send something." : "When you have saved, switch it on at the top. From then on it starts when you click into the field or send something.") +
     " Until then this tab only shows an overview that Tether makes without a model.",
-  "Talking to it uses the account you choose. Once in a longer talk it also uses it without a click: after 50 quiet minutes Tether asks it for a note for the next talk, and then it ends. " + USED_WHAT,
-  "What you say to it, and what it reads, stands as plain text in two places on this computer: in Tether's own folder, under persona, and in Claude's transcript in the folder of that account, under projects. Tether does not show that transcript among your sessions. Both stay when you switch it off.",
+  "Talking to it uses the accounts you tick, one at a time. Once in a longer talk it also uses it without a click: after 50 quiet minutes Tether asks it for a note for the next talk, and then it ends. " + USED_WHAT,
+  "What you say to it, and what it reads, stands as plain text in two places on this computer: in Tether's own folder, under persona, and in Claude's transcript, under projects in the folder of each account it has been on. Tether does not show that transcript among your sessions. Both stay when you switch it off.",
 ];
 
-/** Beside an account that cannot be used as it is. */
-export const signedOut = (s: Pick<PersonaShown, "accounts">, account: string | null): string | null => {
-  const a = s.accounts.find((x) => x.configDir === account);
-  return a && !a.loggedIn ? `${a.name} is signed out, so it cannot start. Log in to it first.` : null;
+/** Above the accounts: how it goes from one to the next, and what that means for them. */
+export const ACCOUNT_TEXTS = [
+  "It stays on one account until 90% of its 5-hour or weekly limit is used, or the limit is met. Then it goes on by itself, in the same conversation, on the first one in this order that has room. When all are full it waits, and goes on when the first one is free.",
+  "What you say, and what it reads of your projects, then also belongs to each account with a tick, and Anthropic's terms do not say whether changing accounts this way is allowed.",
+  "When you take a tick away, the talk ends at once and the next one is a new conversation. What was said until then stays in the folder of that account.",
+];
+
+/** About accounts with a tick that cannot be used as they are. */
+export const signedOut = (s: Pick<PersonaShown, "accounts">, on: ReadonlySet<string>): string | null => {
+  const ticked = s.accounts.filter((a) => on.has(a.configDir));
+  const out = ticked.filter((a) => !a.loggedIn).map((a) => a.name);
+  if (!out.length) return null;
+  const are = `${list(out)} ${out.length > 1 ? "are" : "is"} signed out, so `;
+  return out.length === ticked.length ? `${are}it cannot start. Log in first.` : `${are}passed over until you log in.`;
 };
 
 const DOING: Record<PersonaSession["doing"], string> = {
@@ -117,6 +138,7 @@ export function accountLine(a: PersonaShown["overview"]["accounts"][number]): st
 /** What it does now, in words. `on`: the switch. */
 export function stateLine(s: PersonaState, name: string, on = true): string {
   if (!on && s.state === "asleep") return `${name} is off.`;
+  if (s.waits !== null && s.state === "asleep") return `${name} waits. ${s.waits} Then it goes on by itself, while Tether runs.`;
   const words: Record<PersonaState["state"], string> = {
     asleep: s.tab === null ? `${name} is asleep.` : `${name} has ended by itself. Its last words stand in the terminal.`,
     starts: `${name} starts.`,
@@ -137,7 +159,7 @@ export const inField = (a: { tagName: string; isContentEditable?: boolean } | nu
 
 /** Today's count. It decides nothing, so it promises nothing. */
 export const USED_WHAT = "What it has used is shown by list price. With a subscription that is not a bill: it only says how much it weighs on the limits of the account.";
-export const usedLine = (u: PersonaUsed): string => (u.turns || u.usd ? `about $${u.usd.toFixed(2)} today, list price` : "");
+export const usedLine = (u: PersonaUsed, account: string | null = null): string => [account ? `on ${account}` : "", u.turns || u.usd ? `about $${u.usd.toFixed(2)} today, list price` : ""].filter(Boolean).join(", ");
 
 /** The buttons beside it. sleep: it is awake and does nothing. stop: it thinks. */
 export const buttonsOf = (s: PersonaState["state"]): { stop: boolean; sleep: boolean; again: boolean } => ({ stop: s === "works", sleep: s !== "asleep" && s !== "works", again: s === "noTools" });
@@ -245,7 +267,8 @@ export function turnLine(t: PersonaTurn, now: number): string | null {
   if (e.end === "stopped") return "You stopped it here.";
   if (e.end === "blocked") return "Claude did not take this message.";
   if (e.end === "failed") return e.why;
-  return e.until ? `Its account is at a usage limit until ${timeOf(e.until, now)}.` : "Its account is at a usage limit.";
+  const limit = e.until ? `Its account met a usage limit, until ${timeOf(e.until, now)}.` : "Its account met a usage limit.";
+  return limit + (e.begun ? " It had begun with this one, so it is not sent again by itself." : "");
 }
 
 /** What can be done with a message that has not been answered. */
