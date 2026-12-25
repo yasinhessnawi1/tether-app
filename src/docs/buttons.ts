@@ -45,9 +45,17 @@ export function localRoots(pages: AllButtons, dev: Record<string, unknown>): str
   return [...new Set([...own, ...Object.keys(dev)])].sort();
 }
 
-/** The disk a folder lies on, when that disk can be away; null on the computer's own. */
-export function mountOf(root: string): string | null {
+/** The folders where /etc/fstab puts a disk, without the root itself. */
+export function mountsIn(fstab: string): string[] {
+  const at = fstab.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#")).map((l) => l.split(/\s+/)[1] ?? "");
+  return at.map((p) => p.replace(/\\([0-7]{3})/g, (_, n: string) => String.fromCharCode(parseInt(n, 8))).replace(/\/+$/, "")).filter((p) => p.startsWith("/"));
+}
+
+/** The disk a folder lies on, when that disk can be away; null on the computer's own. `mounts`: more places for disks. */
+export function mountOf(root: string, mounts: readonly string[] = []): string | null {
   const path = root.replace(/\\/g, "/");
+  const listed = mounts.filter((p) => path === p || path.startsWith(p + "/")).sort((a, b) => b.length - a.length)[0];
+  if (listed) return listed;
   const m = /^(\/(?:Volumes|mnt|media)\/[^/]+|\/run\/media\/[^/]+\/[^/]+|\/\/[^/]+\/[^/]+)(?:\/|$)/.exec(path);
   if (m) return m[1];
   return /^[A-Za-z]:(\/|$)/.test(path) ? path.slice(0, 2) + "/" : null;

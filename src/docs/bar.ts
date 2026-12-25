@@ -8,7 +8,7 @@ import { LS_DEV, mountDev, siteOf } from "./dev";
 import { parseServers } from "./dev-pure";
 import { openForm } from "./form";
 import { webAddress } from "../remote/pure";
-import { NAME_MAX, localRoots, mountOf, moveButton, parseButtons, putButton, withoutRoots, type PageButton } from "./buttons";
+import { NAME_MAX, localRoots, mountOf, mountsIn, moveButton, parseButtons, putButton, withoutRoots, type PageButton } from "./buttons";
 import { DASHBOARD_FILE, DOCS, DOCS_TOOL, ONLINE_FILE, PAGE_FILE, artifactUrl, behind, changedSince, mainCheckout, statusFile, updateTask, upwards, type Behind } from "./pure";
 import { HERE } from "../platform";
 
@@ -81,10 +81,12 @@ async function freshness(f: Found): Promise<Behind | null> {
 /** The folders with buttons on this computer that are gone. One that cannot be looked at, or whose disk is away, is not. */
 async function goneRoots(): Promise<string[]> {
   const missing = (path: string) => api.fsStat("local", path).then((s) => !s.exists, () => false);
+  const mounts = await api.fsReadText("local", "/etc/fstab", 65_536).then((t) => mountsIn(t.text), () => []); // only Linux has it
   const gone = async (root: string) => {
     if (!(await missing(root))) return false;
-    const disk = mountOf(root);
-    return disk === null || (await api.fsStat("local", disk).then((s) => s.exists, () => false));
+    const disk = mountOf(root, mounts);
+    // Without its disk the place for it is gone, or an empty folder.
+    return disk === null || (await api.fsList("local", disk, 1).then((all) => all.length > 0, () => false));
   };
   const roots = localRoots(parseButtons(localStorage.getItem(LS_BUTTONS)), parseServers(localStorage.getItem(LS_DEV)));
   const is = await Promise.all(roots.map(gone));
@@ -182,8 +184,12 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
   let old: string[] = [];
   /** Asked again at the click: a folder that came back keeps its buttons. */
   const removeOld = async () => {
-    const gone = (await goneRoots()).filter((r) => old.includes(r));
+    // Taken at once, and the button with it: a second click has nothing to do.
+    const asked = old;
     old = [];
+    if (!asked.length) return;
+    redraw();
+    const gone = (await goneRoots()).filter((r) => asked.includes(r));
     try {
       const left = withoutRoots(all(), parseServers(localStorage.getItem(LS_DEV)), gone);
       localStorage.setItem(LS_BUTTONS, JSON.stringify(left.pages));
@@ -191,6 +197,7 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
       ctx.toast(gone.length ? "Removed the buttons of " + folders(gone.length) + "." : "The folders are there again. Nothing was removed.");
     } catch (e) {
       ctx.toast("The buttons could not be removed: " + String(e), "error");
+      old = gone;
     }
     redraw();
   };

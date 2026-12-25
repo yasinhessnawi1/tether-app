@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { localRoots, mountOf, moveButton, parseButtons, putButton, withoutRoots } from "./buttons";
+import { localRoots, mountOf, mountsIn, moveButton, parseButtons, putButton, withoutRoots } from "./buttons";
 
 const a = { id: "a", name: "Prod", url: "https://example.com/" };
 const b = { id: "b", name: "Dev", url: "http://localhost:5173/" };
@@ -49,5 +49,16 @@ describe("buttons of folders that are gone", () => {
     ["/w/a", null],
   ])("%s lies on %s", (root, disk) => {
     expect(mountOf(root)).toBe(disk);
+  });
+  it("knows the disks of a Linux computer, wherever they are put", () => {
+    const fstab = "# <file system> <mount point>\nUUID=1 / ext4 defaults 0 1\nUUID=2\t/data\text4 defaults 0 2\n  UUID=3 /home/me/my\\040nas/ nfs noauto\nUUID=4 none swap sw 0 0\n\nUUID=5 /data/in ext4\n";
+    const mounts = mountsIn(fstab);
+    expect(mounts).toEqual(["/data", "/home/me/my nas", "/data/in"]);
+    expect(mountOf("/data/shop", mounts)).toBe("/data");
+    expect(mountOf("/data/in/shop", mounts)).toBe("/data/in");
+    expect(mountOf("/home/me/my nas/shop", mounts)).toBe("/home/me/my nas");
+    expect(mountOf("/database/shop", mounts)).toBeNull();
+    expect(mountOf("/mnt/x/shop", mounts)).toBe("/mnt/x");
+    expect(mountsIn("")).toEqual([]);
   });
 });
