@@ -6,7 +6,8 @@
 #
 # Runs, all by default: `ui` the panels and the viewer, `look` real keys and clicks and the
 # pictures, `keep` a quit that leaves terminals running, and the next start that finds them, `weight`
-# five starts with 400 sessions, and what they cost in memory, load and time.
+# five starts with 400 sessions, and what they cost in memory, load and time. With another tether in
+# TETHER_BEFORE each start has one of that by its side: two Macs of GitHub are not equally fast.
 #
 # Nothing of the person who runs it is read, no real claude starts, no host is contacted. A Tether
 # that is open already is left alone. Pictures show the app's own window; only on GitHub's Mac also
@@ -173,16 +174,28 @@ for r in $runs; do
     weight)
       for i in $(seq 385); do session "$main" "$garden" $((i + 100)) "Weigh the harvest of row $i"; done
       watcher & alive="$alive $!"
-      for i in 1 2 3 4 5; do
+      now=$app
+      weigh() {
         rm -f "$fx"/hand/*
         ps -axo pid=,comm= | awk '/WebKit.WebContent/ { print $1 }' > "$fx/before"
-        run "weight-$i" weight "$passed" TETHER_SMOKE_HAND="$fx/hand"
+        run "$1" weight "$passed" TETHER_SMOKE_HAND="$fx/hand"
+        app=$now
+      }
+      for i in 1 2 3 4 5; do
+        # By turns first and second.
+        [ $((i % 2)) = 0 ] && weigh "weight-$i"
+        [ -z "${TETHER_BEFORE:-}" ] || { app=$TETHER_BEFORE; weigh "before-$i"; }
+        [ $((i % 2)) = 0 ] || weigh "weight-$i"
       done
       {
         echo "The middle of five starts, then all five"
+        for v in ${TETHER_BEFORE:+before} weight; do
+        [ "$v" = weight ] || echo "before:"
+        [ -z "${TETHER_BEFORE:-}" ] || [ "$v" = before ] || echo "now:"
         for w in start redraw memory load lines lines-corrected correction; do
-          sed -n "s/.*smoke: weight $w ok (\\([-0-9.]*\\) \\(.*\\))\$/\\1 \\2/p" "$out"/weight-?.log | sort -n > "$fx/w"
+          sed -n "s/.*smoke: weight $w ok (\\([-0-9.]*\\) \\(.*\\))\$/\\1 \\2/p" "$out/$v"-?.log | sort -n > "$fx/w"
           echo "$w: $(sed -n 3p "$fx/w") [$(cut -d' ' -f1 "$fx/w" | tr '\n' ' ')]"
+        done
         done
       } | tee "$out/weight.txt" ;;
     *) echo "unknown run: $r" >&2; exit 2 ;;

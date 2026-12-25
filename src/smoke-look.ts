@@ -350,14 +350,12 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     if (env.pictures) await picture(hd.ctx.theme() + "-request");
     await click(yes());
     await must(() => !card(), "the click on Yes did not count");
+    // The stand-in is in no list of what runs, so its text goes to the clipboard and not to its prompt.
+    await must(() => shown(".toast").some((t) => /The task is copied/.test(t.textContent ?? "")), () => "after Yes nothing was done; " + gist(hd.shell!.screenText(), 12), 10000);
     await done();
-    await click(one(".lay-claude .term-tab", "Draw the garden map"));
-    await must(() => /tide/.test(claude.screenText().trim().split("\n").pop() ?? "") && !/GOT:.*tide/.test(claude.screenText()), () => "its prompt holds " + gist(claude.screenText().trim().split("\n").pop() ?? ""));
     hd.shell!.closeAll();
-    // The person sends it.
-    await sleep(CAREFUL_MS + 100);
-    await key(KEY.enter);
-    await must(() => /GOT:.*tide/.test(claude.screenText()), "Enter did not send what stood there");
+    await click(one(".lay-claude .term-tab", "Draw the garden map"));
+    await keyboardIn(".lay-claude", "after a click on the tab");
     return "look keeps the person's dialog to itself, and a moving Yes does not count";
   });
 

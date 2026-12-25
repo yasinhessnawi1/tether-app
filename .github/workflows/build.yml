@@ -22,6 +22,10 @@ on:
         description: Only the checks inside the real window, on a Mac. With mac, in the app built there
         type: boolean
         default: false
+      before:
+        description: With window, a commit to weigh against (weight.txt)
+        type: string
+        default: ""
 permissions:
   contents: read
 concurrency:
@@ -557,9 +561,23 @@ jobs:
             ~/.cargo/registry
             src-tauri/target
           key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: The window to weigh against
+        if: ${{ inputs.before }}
+        env:
+          BEFORE: ${{ inputs.before }}
+        run: |
+          mkdir "$RUNNER_TEMP/bin" && cp src-tauri/target/debug/tether "$RUNNER_TEMP/bin/now"
+          git fetch --quiet --unshallow origin
+          git worktree add --detach "$RUNNER_TEMP/before" "$BEFORE"
+          cd "$RUNNER_TEMP/before"
+          pnpm install --frozen-lockfile && pnpm build
+          CARGO_TARGET_DIR="$GITHUB_WORKSPACE/src-tauri/target" cargo build --locked --bin tether --manifest-path src-tauri/Cargo.toml
+          cp "$GITHUB_WORKSPACE/src-tauri/target/debug/tether" "$RUNNER_TEMP/bin/before"
+          cp "$RUNNER_TEMP/bin/now" "$GITHUB_WORKSPACE/src-tauri/target/debug/tether"
+          echo "TETHER_BEFORE=$RUNNER_TEMP/bin/before" >> "$GITHUB_ENV"
       - run: swift scripts/window-screen.swift
       - run: sh scripts/window-smoke.sh src-tauri/target/debug/tether window
-        timeout-minutes: 20
+        timeout-minutes: 25
       - uses: actions/upload-artifact@v5
         if: ${{ !cancelled() }}
         with:
