@@ -1,3 +1,4 @@
+import { mine, onOwn, putOwn } from "../own";
 import { mates, nextAccount, parseCombos, Stops } from "./combos";
 import "./sessions.css";
 import { api } from "../api";
@@ -27,8 +28,6 @@ import {
   noteLimits,
   parseAccountLimits,
   parseArchiveDays,
-  parseMarks,
-  parseNames,
   cleanName,
   withName,
   resumeCommand,
@@ -63,14 +62,10 @@ interface MachineState {
 
 const LS_VIEW = "tether.ses.view";
 const LS_OPEN = "tether.ses.open";
-const LS_NAMES = "tether.ses.names";
-const LS_MARKS = "tether.ses.archive";
-const LS_ARCHIVE_DAYS = "tether.ses.archiveDays";
 const LS_LIMITS = "tether.ses.limits";
 const LS_COMBOS = "tether.ses.combos";
 /** While the window is hidden the list is not looked at; a session at its limit is all the same. */
 const HIDDEN_MS = 30000;
-const MAX_MARKS = 5000;
 const ARCHIVE_N = 40;
 const ARCHIVE_GROUPS: [ArchiveWhy, string][] = [
   ["you", "Archived by you"],
@@ -149,9 +144,6 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     openState = {};
   }
   const showAll = new Set<string>();
-  const marks = parseMarks(lsGet(LS_MARKS));
-  const names = parseNames(lsGet(LS_NAMES));
-  let archiveDays = parseArchiveDays(lsGet(LS_ARCHIVE_DAYS));
   let limits = parseAccountLimits(lsGet(LS_LIMITS));
   let combos = parseCombos(lsGet(LS_COMBOS));
   let limitEnds = Infinity; // when the first limit the list shows is over
@@ -227,20 +219,13 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
   /** Null for a session that belongs in the lists. The one open in the active tab always does. */
   const archivedWhy = (s: SessionInfo): ArchiveWhy | null => {
     const key = sessionKey(s);
-    return key === activeKey ? null : archiveWhy(s, marks[key], archiveDays, Date.now());
+    return key === activeKey ? null : archiveWhy(s, mine().marks.get(key), mine().archiveDays, Date.now());
   };
   const archivedCount = () => allSessions().filter((s) => archivedWhy(s) !== null).length;
   /** Only Tether's own list changes; nothing of Claude's is touched. */
   const mark = (ss: SessionInfo[], to: "archive" | "keep") => {
     const at = Date.now();
-    for (const s of ss) {
-      const key = sessionKey(s);
-      delete marks[key]; // so the newest marks are last
-      marks[key] = { to, at: Math.max(at, s.updatedAt) };
-    }
-    const keys = Object.keys(marks);
-    for (const k of keys.slice(0, Math.max(0, keys.length - MAX_MARKS))) delete marks[k];
-    lsSet(LS_MARKS, JSON.stringify(marks));
+    putOwn(ss.map((s) => ({ kind: "mark", key: sessionKey(s), value: { to, at: Math.max(at, s.updatedAt) } })));
     scheduleRender();
   };
   function rename(s: SessionInfo): void {
@@ -254,13 +239,8 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     form.addEventListener("submit", (e) => {
       e.preventDefault();
       const name = cleanName(input.value);
-      delete names[s.sessionId]; // so the newest names are last
-      if (name && name !== (s.ownTitle ?? s.title)) names[s.sessionId] = name;
-      const ids = Object.keys(names);
-      for (const id of ids.slice(0, Math.max(0, ids.length - MAX_MARKS))) delete names[id];
-      lsSet(LS_NAMES, JSON.stringify(names));
-      for (const ms of state.values()) if (ms.sessions) ms.sessions = ms.sessions.map((x) => (x.sessionId === s.sessionId ? withName(x, names[x.sessionId]) : x));
-      ctx.nameTabs(allSessions().filter((x) => x.sessionId === s.sessionId));
+      putOwn([{ kind: "name", key: s.sessionId, value: name && name !== (s.ownTitle ?? s.title) ? name : null }]);
+      nameAll();
       m.close();
       scheduleRender();
     });
@@ -269,6 +249,11 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     input.focus();
     input.select();
   }
+  /** The person's names, on what is listed now. */
+  const nameAll = () => {
+    for (const ms of state.values()) if (ms.sessions) ms.sessions = ms.sessions.map((s) => withName(s, mine().names.get(s.sessionId)));
+    ctx.nameTabs(allSessions());
+  };
   const profileOf = (machine: string, configDir: string): Profile | null =>
     state.get(machine)?.profiles?.find((p) => p.configDir === configDir) ?? null;
   const accountName = (machine: string, configDir: string): string => profileOf(machine, configDir)?.name ?? basename(configDir);
@@ -309,7 +294,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     if (also.length) lines.push("Also reachable from: " + also.join(", "));
     lines.push((s.cwdMissing ? "Folder no longer exists: " : "Folder: ") + shortPath(s.cwd, state.get(s.machine)?.home));
     const why = archivedWhy(s);
-    if (why) lines.push("Archived: " + (why === "you" ? "by you" : why === "folder" ? "its folder was deleted" : why === "program" ? "a program started it" : "no activity for " + archiveDays + " days"));
+    if (why) lines.push("Archived: " + (why === "you" ? "by you" : why === "folder" ? "its folder was deleted" : why === "program" ? "a program started it" : "no activity for " + mine().archiveDays + " days"));
     if (s.gitBranch) lines.push("Branch: " + s.gitBranch);
     lines.push("Session: " + s.sessionId);
     lines.push("Transcript: " + s.transcriptPath);
@@ -814,12 +799,11 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       o.value = String(d);
       days.appendChild(o);
     }
-    days.value = String(archiveDays);
+    days.value = String(mine().archiveDays);
     days.setAttribute("aria-label", "Archive inactive sessions");
     days.addEventListener("change", () => {
       pressed = false; // the native menu may have swallowed the release
-      archiveDays = parseArchiveDays(days.value);
-      lsSet(LS_ARCHIVE_DAYS, String(archiveDays));
+      putOwn([{ kind: "choice", key: "archiveDays", value: parseArchiveDays(days.value) }]);
       scheduleRender();
     });
     frag.appendChild(h("div", { class: "ses-arch-set" }, h("span", null, "Archive inactive"), days));
@@ -1159,7 +1143,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       let notes: string[] = [];
       try {
         const r = await api.listSessions(m.id);
-        sessions = (Array.isArray(r) ? r : []).map((s) => withName(s, names[s.sessionId]));
+        sessions = (Array.isArray(r) ? r : []).map((s) => withName(s, mine().names.get(s.sessionId)));
         try {
           const n = await api.sessionScanNotes(m.id);
           if (Array.isArray(n)) notes = n.filter((x) => typeof x === "string" && x !== "");
@@ -1353,6 +1337,10 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       if (changed) scheduleRender();
     });
     ctx.on("rename-session", (s) => rename(s));
+    onOwn(() => {
+      nameAll();
+      scheduleRender();
+    });
     ctx.on("active-session", (s) => {
       const key = s ? sessionKey(s) : null;
       let reopened = false;

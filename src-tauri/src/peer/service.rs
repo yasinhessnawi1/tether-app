@@ -3,6 +3,7 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use iroh::EndpointId;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
@@ -35,7 +36,7 @@ fn reply<T: Serialize>(r: Result<T, String>) -> Result<Value, String> {
 }
 
 impl Service for Local {
-    fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+    fn call(&self, from: &EndpointId, method: &str, params: Value) -> Result<Value, String> {
         let p = Params(params);
         match method {
             "list_sessions" => reply(sessions::list_sessions_impl(HERE)),
@@ -76,6 +77,10 @@ impl Service for Local {
             "drive_step" => {
                 let step = serde_json::from_value(p.0).map_err(|_| "The Tether on the other machine is older or newer than this one. Update both.")?;
                 crate::drive::step(&self.ptys, step)
+            }
+            "own_step" => {
+                let step = serde_json::from_value(p.0).map_err(|_| "The Tether on the other machine is older or newer than this one. Update both.")?;
+                reply(crate::own::here().answer(from, step))
             }
             "about" => reply(Ok(super::About::here())),
             "pty_list" => reply(Ok(self.ptys.list_here())),

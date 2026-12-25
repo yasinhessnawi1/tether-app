@@ -2,6 +2,7 @@
 import type { Ask } from "./notch/pure";
 import type { Pr } from "./prs/pure";
 import type { Memory } from "./memory/pure";
+import type { Change, Entries, Old, OwnAbout } from "./own/pure";
 import { learnNames } from "./names";
 import { invoke, Channel, convertFileSrc } from "@tauri-apps/api/core";
 
@@ -290,6 +291,12 @@ export const api = {
   telegramSetUp: (token: string, whole: boolean) => invoke<PhoneAbout>("telegram_set_up", { token, whole }),
   telegramShowWhole: (whole: boolean) => invoke<PhoneAbout>("telegram_show_whole", { whole }),
   telegramForget: () => invoke<PhoneAbout>("telegram_forget"),
+  /** Tether's own settings, from their file. `old`: what the page kept before; entries that are not in the file yet are taken over. */
+  ownOpen: (old: Old[] | null) => invoke<{ all: Entries; damaged: string | null }>("own_open", { old }),
+  ownPut: (changes: Change[]) => invoke<void>("own_put", { changes }),
+  /** The person's yes or no to the same settings on their computers, for this one. */
+  ownShare: (on: boolean) => invoke<void>("own_share", { on }),
+  ownAbout: () => invoke<OwnAbout>("own_about"),
   /** What Claude remembers on this computer, per account. */
   mindMap: () => invoke<Mind[]>("mind_map"),
   /** The room where sessions of different accounts write to each other. */

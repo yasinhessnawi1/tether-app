@@ -7,12 +7,12 @@ import { LS_APPS } from "../apps";
 import { mountDev, siteOf } from "./dev";
 import { openForm } from "./form";
 import { webAddress } from "../remote/pure";
-import { NAME_MAX, moveButton, parseButtons, putButton, type PageButton } from "./buttons";
+import { mine, onOwn, putOwn } from "../own";
+import { NAME_MAX, moved, shownFor, twins, type Button } from "./buttons";
 import { DASHBOARD_FILE, DOCS, DOCS_TOOL, ONLINE_FILE, PAGE_FILE, artifactUrl, behind, changedSince, mainCheckout, statusFile, updateTask, upwards, type Behind } from "./pure";
 import { HERE } from "../platform";
 
 const LS_SEEN = "tether.docs.seen";
-const LS_BUTTONS = "tether.project.pages";
 const DAY_MS = 86_400_000;
 
 type Menu = (x: number, y: number, items: { label: string; action: () => void; disabled?: boolean }[]) => void;
@@ -91,7 +91,7 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
   el.style.display = "none";
   const dev = mountDev(ctx, showMenu);
   let turn = 0;
-  let shownFor = "";
+  let folder = "";
 
   const button = (label: string, title: string, run: (e: MouseEvent) => void) => {
     const b = h("button", { class: "ses-btn ses-small", type: "button", title }, label);
@@ -99,20 +99,16 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
     return b;
   };
 
-  const all = () => parseButtons(localStorage.getItem(LS_BUTTONS));
-  const save = (f: Found, change: (now: PageButton[]) => PageButton[]) => {
-    const key = f.machine + "|" + f.root;
-    const { [key]: had, ...rest } = all();
-    const list = change(had ?? []);
-    try {
-      localStorage.setItem(LS_BUTTONS, JSON.stringify(list.length ? { ...rest, [key]: list } : rest));
-    } catch (e) {
-      ctx.toast("The button could not be saved: " + String(e), "error");
-    }
+  const place = (f: Found) => f.machine + "|" + f.root;
+  const row = (f: Found) => shownFor(mine().buttons, place(f), f.github ?? null);
+  const behindIt = (f: Found, b: Button) => twins(mine().buttons, place(f), f.github ?? null, b);
+  const put = (list: Button[], quiet = false) => putOwn(list.map(({ id, ...value }) => ({ kind: "button", key: id, value, quiet })));
+  const save = (f: Found, list: Button[]) => {
+    put(list);
     if (now === f) draw(f);
   };
 
-  const edit = (f: Found, had: PageButton | null) =>
+  const edit = (f: Found, had: Button | null) =>
     openForm({
       title: had ? "Edit button" : "New button for " + basename(f.root),
       fields: [
@@ -125,23 +121,30 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
         const url = webAddress(address);
         if (!name) return "Give the button a name.";
         if (!url) return "Use an https address, or a page on " + HERE + " such as localhost:3000.";
-        save(f, (list) => putButton(list, { id: had?.id ?? crypto.randomUUID(), name, url }));
+        if (had) save(f, behindIt(f, had).map((b) => ({ ...b, name, url })));
+        else save(f, [{ id: crypto.randomUUID(), name, url, place: place(f), pos: Math.max(-1, ...row(f).map((b) => b.pos)) + 1, repo: f.github ?? null }]);
         return null;
       },
     });
 
-  const pageButton = (f: Found, b: PageButton) => {
+  const pageButton = (f: Found, b: Button) => {
     const el = button(b.name, b.url, () => ctx.emit("page-open", { configDir: "", name: b.name, url: b.url, site: siteOf(f.root, f.machine) }));
     el.classList.add("docs-page");
     el.addEventListener("contextmenu", (e) => {
       e.preventDefault();
-      const list = all()[f.machine + "|" + f.root] ?? [];
+      const list = row(f);
       const at = list.findIndex((x) => x.id === b.id);
       showMenu(e.clientX, e.clientY, [
         { label: "Edit...", action: () => edit(f, b) },
-        { label: "Move left", disabled: at <= 0, action: () => save(f, (l) => moveButton(l, b.id, -1)) },
-        { label: "Move right", disabled: at >= list.length - 1, action: () => save(f, (l) => moveButton(l, b.id, 1)) },
-        { label: "Remove", action: () => save(f, (l) => l.filter((x) => x.id !== b.id)) },
+        { label: "Move left", disabled: at <= 0, action: () => save(f, moved(row(f), b.id, -1)) },
+        { label: "Move right", disabled: at >= list.length - 1, action: () => save(f, moved(row(f), b.id, 1)) },
+        {
+          label: "Remove",
+          action: () => {
+            putOwn(behindIt(f, b).map((x) => ({ kind: "button", key: x.id, value: null })));
+            if (now === f) draw(f);
+          },
+        },
       ]);
     });
     return el;
@@ -163,8 +166,14 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
   };
 
   let now: Found | null = null;
+  let drawn = "";
   const draw = (f: Found) => {
     now = f;
+    // Which repository these belong to: the same project on another computer then has them too.
+    const { github } = f;
+    if (github) put(mine().buttons.filter((b) => b.place === place(f) && b.repo !== github).map((b) => ({ ...b, repo: github })), true);
+    const buttons = row(f);
+    drawn = JSON.stringify(buttons);
     const key = f.machine + "|" + f.dir;
     const since = seenTimes()[key] ?? Date.now() - DAY_MS;
     const news = changedSince(f.files, since);
@@ -187,19 +196,27 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
         : []),
       ...(f.github ? [button(APPS.github.name, f.github, (e) => openOnGithub(ctx, showMenu, f.github!, e))] : []),
       ...(f.machine === "local" ? [dev.button(f.root)] : []),
-      ...(all()[f.machine + "|" + f.root] ?? []).map((b) => pageButton(f, b)),
+      ...buttons.map((b) => pageButton(f, b)),
       button("+", "Add a button for a web page of this project", () => edit(f, null)),
     );
     el.style.display = "";
   };
 
+  // a button is not replaced under the pointer for nothing
+  onOwn(() => {
+    if (now && JSON.stringify(row(now)) !== drawn) draw(now);
+  });
+
   return {
     el,
     update(ws) {
-      const mine = ++turn;
+      const asked = ++turn;
       const key = ws ? ws.machine + "|" + ws.root : "";
-      if (key !== shownFor) el.style.display = "none"; // never another project's buttons
-      shownFor = key;
+      if (key !== folder) {
+        el.style.display = "none"; // never another project's buttons
+        now = null;
+      }
+      folder = key;
       dev.stop();
       if (!ws) return;
       const all = async (): Promise<Found> => {
@@ -209,7 +226,7 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
       };
       all().then(
         (f) => {
-          if (mine === turn) draw(f);
+          if (asked === turn) draw(f);
         },
         () => undefined, // without it the file list is what it was
       );

@@ -39,10 +39,13 @@ import { machineName } from "./names";
 import goOn from "./go-on.txt?raw";
 import movedOn from "./moved-on.txt?raw";
 import { runSmoke, type SmokeHandles } from "./smoke";
+import { followOwn, loadOwn, mine, onOwn, putOwn } from "./own";
+import type { Theme } from "./own/pure";
 import { appKeys } from "./platform";
 
-type Theme = "dark" | "light";
-const THEME_KEY = "tether.theme";
+/** The theme of the last start, for the moment before the settings are read. Up to 0.16 it was kept in the other key. */
+const THEME_KEY = "tether.own.theme";
+const OLD_THEME_KEY = "tether.theme";
 
 // The viewer stack (editor, Markdown, highlighter) is half of the bundle and unused until a file is opened.
 type EditorArea = ReturnType<typeof import("./viewer/index").mountEditorArea>;
@@ -81,7 +84,7 @@ function log(level: "info" | "warn" | "error", message: string): Promise<void> {
 
 function initialTheme(): Theme {
   try {
-    const t = localStorage.getItem(THEME_KEY);
+    const t = localStorage.getItem(THEME_KEY) ?? localStorage.getItem(OLD_THEME_KEY);
     if (t === "dark" || t === "light") return t;
   } catch {
     /* ignore */
@@ -102,7 +105,7 @@ function start(): void {
     void log("error", "unhandled rejection: " + errText(e.reason));
   });
 
-  let theme: Theme = initialTheme();
+  let theme: Theme = mine().theme ?? initialTheme();
   document.documentElement.dataset.theme = theme;
 
   const app = document.getElementById("app") ?? document.body.appendChild(h("div", { id: "app" }));
@@ -984,8 +987,8 @@ function start(): void {
     else ctx.toast("This session is not in the list yet. Write to it first, then name it.");
   });
 
-  const toggleTheme = () => {
-    theme = theme === "dark" ? "light" : "dark";
+  const setTheme = (to: Theme) => {
+    theme = to;
     document.documentElement.dataset.theme = theme;
     try {
       localStorage.setItem(THEME_KEY, theme);
@@ -994,6 +997,15 @@ function start(): void {
     }
     ctx.emit("theme", theme);
   };
+  const toggleTheme = () => {
+    setTheme(theme === "dark" ? "light" : "dark");
+    putOwn([{ kind: "choice", key: "theme", value: theme }]);
+  };
+  followOwn((text) => ctx.toast(text, "error"));
+  onOwn(() => {
+    const to = mine().theme;
+    if (to && to !== theme) setTheme(to);
+  });
 
   const toggleShell = () => {
     if (layout.shellVisible()) {
@@ -1196,12 +1208,11 @@ async function finish(handles: SmokeHandles): Promise<void> {
   await runSmoke(mode, handles);
 }
 
-try {
-  start();
-} catch (e) {
+document.documentElement.dataset.theme = initialTheme();
+loadOwn().then(start).catch((e: unknown) => {
   void log("error", "startup failed: " + errText(e));
   const pre = document.createElement("pre");
   pre.style.cssText = "padding:16px;white-space:pre-wrap;user-select:text";
   pre.textContent = "Tether failed to start\n\n" + errText(e);
   document.body.appendChild(pre);
-}
+});

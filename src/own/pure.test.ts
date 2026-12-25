@@ -1,0 +1,106 @@
+import { describe, expect, it } from "vitest";
+import { askingText, before, changed, changedBefore, read, remembered, signature, stateText, type Entries, type OwnMachine } from "./pure";
+
+const storage = (over: Record<string, string> = {}) => {
+  const all: Record<string, string> = {
+    "tether.ses.names": JSON.stringify({ s1: "Invoices", s2: "", s3: 4 }),
+    "tether.ses.archive": JSON.stringify({ "local:/c:s1": { to: "archive", at: 1700 }, "box:/c:s2": { to: "keep", at: 0 }, "local:/c:s3": { to: "gone", at: 1 }, "local:/c:s4": { to: "keep", at: 12.5 } }),
+    "tether.project.pages": JSON.stringify({ "local|/work/shop": [{ id: "b1", name: "Prod", url: "https://example.com/" }, { id: "b2", name: "Dev", url: "http://localhost:3000/" }], "peer:x|/w": [{ id: "b3", name: "Docs", url: "https://example.org/" }, null] }),
+    "tether.ses.archiveDays": "30",
+    "tether.theme": "light",
+    "tether.apps": "[]",
+    "tether.project.dev": JSON.stringify({ "/work/shop": { command: "npm start" } }),
+    ...over,
+  };
+  return (key: string) => all[key] ?? null;
+};
+const entries = (get = storage()): Entries => before(get).map((o) => [o.kind, o.key, o.value]);
+
+describe("the settings from before there was a file", () => {
+  it("arrive complete, and nothing else does", () => {
+    const old = before(storage());
+    expect(old.map((o) => o.kind + " " + o.key)).toEqual(["name s1", "mark local:/c:s1", "mark box:/c:s2", "mark local:/c:s4", "button b1", "button b2", "button b3", "choice archiveDays", "choice theme"]);
+    expect(old.filter((o) => o.kind === "mark").map((o) => o.at)).toEqual([1700, null, 12]);
+    expect(old.find((o) => o.key === "b2")!.value).toEqual({ name: "Dev", url: "http://localhost:3000/", place: "local|/work/shop", pos: 1, repo: null });
+  });
+
+  it("read as they were", () => {
+    const m = read(entries());
+    expect([...m.names]).toEqual([["s1", "Invoices"]]);
+    expect(m.marks.get("local:/c:s1")).toEqual({ to: "archive", at: 1700 });
+    expect(m.marks.size).toBe(3);
+    expect(m.buttons.map((b) => b.id)).toEqual(["b1", "b2", "b3"]);
+    expect([m.theme, m.archiveDays]).toEqual(["light", 30]);
+  });
+
+  it("are none when nothing was set, or it cannot be read", () => {
+    expect(before(() => null)).toEqual([]);
+    expect(before(() => "{nonsense")).toEqual([{ kind: "choice", key: "archiveDays", value: 14, at: null }]);
+    const m = read([]);
+    expect([m.theme, m.archiveDays, m.names.size]).toEqual([null, 14, 0]);
+  });
+
+  it("changed by an older Tether that was back for a while are changes", () => {
+    const was = remembered(before(storage()));
+    expect(changedBefore(null, before(storage()))).toEqual([]);
+    expect(changedBefore("nonsense", before(storage()))).toEqual([]);
+    expect(changedBefore(was, before(storage()))).toEqual([]);
+    const after = before(storage({ "tether.ses.names": JSON.stringify({ s9: "New" }), "tether.theme": "dark" }));
+    expect(changedBefore(was, after)).toEqual([
+      { kind: "name", key: "s9", value: "New" },
+      { kind: "choice", key: "theme", value: "dark" },
+      { kind: "name", key: "s1", value: null },
+    ]);
+  });
+});
+
+describe("entries", () => {
+  it("that are not what they should be are left out", () => {
+    const button = { name: "X", url: "https://example.com/", place: "local|/w" };
+    const m = read([
+      ["name", "s1", 4],
+      ["mark", "k", { to: "archive" }],
+      ["button", "b1", { ...button, url: "javascript:alert(1)" }],
+      ["button", "b2", null],
+      ["button", "b3", { ...button, place: "" }],
+      ["button", "b4", button],
+      ["choice", "theme", "pink"],
+      ["choice", "archiveDays", 9],
+      ["sound", "bell", "loud"],
+    ]);
+    expect([m.names.size, m.marks.size, m.theme, m.archiveDays]).toEqual([0, 0, null, 14]);
+    expect(m.buttons).toEqual([{ ...button, id: "b4", pos: 0, repo: null }]);
+  });
+
+  it("change, go away, and are equal in any order", () => {
+    const all = changed(entries(), [{ kind: "name", key: "s1", value: null }, { kind: "choice", key: "theme", value: "dark" }, { kind: "name", key: "s2", value: "Two" }]);
+    const m = read(all);
+    expect([...m.names]).toEqual([["s2", "Two"]]);
+    expect(m.theme).toBe("dark");
+    expect(signature(all)).toBe(signature([...all].reverse()));
+    expect(signature([["button", "b", { a: 1, b: 2 }]])).toBe(signature([["button", "b", { b: 2, a: 1 }]]));
+    expect(signature(all)).not.toBe(signature(entries()));
+  });
+});
+
+describe("what the dialog says", () => {
+  const at = new Date(2026, 0, 5, 14, 32).getTime();
+  const m = (state: OwnMachine["state"], why = ""): OwnMachine => ({ machine: "peer:x", name: "studio", state, why, at });
+  it("of a machine", () => {
+    expect(stateText(m("together"), true, at)).toBe("the same, 14:32");
+    expect(stateText(m("waits"), true, at)).toContain("yes there");
+    expect(stateText(m("old"), true, at)).toBe("needs a newer Tether");
+    expect(stateText(m("away", "studio is not reachable"), true, at)).toBe("studio is not reachable. It catches up when it is back.");
+    expect(stateText(m("away"), true, at)).toBe("not reachable. It catches up when it is back.");
+    expect(stateText(m("new"), true, at)).toBe("not asked yet");
+    expect(stateText(m("new"), false, at)).toBe("can take part");
+    for (const on of [true, false]) {
+      expect(stateText(m("server"), on, at)).toContain("nothing");
+      expect(stateText(m("oneWay"), on, at)).toContain("Pair them again");
+    }
+  });
+  it("of those that ask", () => {
+    expect(askingText(["studio"])).toBe("studio shares its settings.");
+    expect(askingText(["a", "b", "c"])).toBe("a, b and c share their settings.");
+  });
+});

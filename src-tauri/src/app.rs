@@ -9,7 +9,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
-use crate::{again, ask, call, desk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, pdf, peer, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, switch, telegram, update, util};
+use crate::{again, ask, call, desk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, pdf, peer, profiles, prs, pty, remote, mind, own, remote_view, room, sessions, shelf, switch, telegram, update, util};
 
 pub const MAIN_WINDOW: &str = "main";
 const EVENT_CLOSE_TAB: &str = "tether://close-tab";
@@ -794,6 +794,8 @@ pub fn run() {
                 // After the above, which gives sessions the tools of Tether.
                 let h = app.handle().clone();
                 again::keep(app.state::<pty::PtyManager>().inner().clone(), again::WINDOW, move |id| drop(h.emit_to(MAIN_WINDOW, "tether://came-back", id)));
+                let h = app.handle().clone();
+                own::watch(move || drop(h.emit_to(MAIN_WINDOW, "tether://own", ())));
             }
             warm_up();
             keep_looking(app.handle().clone());
@@ -881,6 +883,10 @@ pub fn run() {
             telegram::commands::telegram_show_whole,
             telegram::commands::telegram_forget,
             memory::memory_look,
+            own::commands::own_open,
+            own::commands::own_put,
+            own::commands::own_share,
+            own::commands::own_about,
             update_state,
             update_check,
             update_restart,

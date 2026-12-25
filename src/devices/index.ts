@@ -6,6 +6,8 @@ import { errText } from "../sessions/modal";
 import { openAccountsDialog } from "./accounts";
 import { mindButton } from "../mind";
 import { roomButton } from "../room";
+import { openOwnDialog } from "../own/dialog";
+import { askingText } from "../own/pure";
 import { openPhoneDialog } from "./phone";
 import { IS_MAC } from "../platform";
 import { describe, osName, recentFolders, type Running } from "./pure";
@@ -47,7 +49,14 @@ export function mountDevicesPane(ctx: AppCtx, data: DevicesData): DevicesPane {
   add.addEventListener("click", () => data.addMachine());
   const phone = h("button", { class: "ses-btn", type: "button", title: "Claude's questions in Telegram, when you are away" }, "Your phone…");
   phone.addEventListener("click", () => void openPhoneDialog(ctx));
-  const el = h("div", { class: "dev-root" }, holder, h("div", { class: "dev-add" }, add, IS_MAC ? phone : null, IS_MAC ? roomButton(ctx) : null, mindButton(ctx)));
+  const same = h("button", { class: "ses-btn", type: "button", title: "Names, archive, project buttons and theme, the same on your computers" }, "Same settings…");
+  same.addEventListener("click", () => openOwnDialog(ctx));
+  const join = h("button", { class: "ses-btn ses-small", type: "button" }, "Join…");
+  join.addEventListener("click", () => openOwnDialog(ctx));
+  const who = h("span", null);
+  const offer = h("div", { class: "own-offer" }, who, join);
+  offer.style.display = "none";
+  const el = h("div", { class: "dev-root" }, holder, offer, h("div", { class: "dev-add" }, add, same, IS_MAC ? phone : null, IS_MAC ? roomButton(ctx) : null, mindButton(ctx)));
   let timer: number | null = null;
 
   function build(m: Machine): Card {
@@ -184,8 +193,16 @@ export function mountDevicesPane(ctx: AppCtx, data: DevicesData): DevicesPane {
     }
   }
 
+  /** Another computer shares its settings: said here, never done here by itself. */
+  async function lookForOffer(): Promise<void> {
+    const asking = await api.ownAbout().then((a) => a.asking, () => []);
+    offer.style.display = asking.length ? "" : "none";
+    if (asking.length) who.textContent = askingText(asking);
+  }
+
   const poll = () => {
     if (document.visibilityState !== "visible" || !document.hasFocus()) return;
+    void lookForOffer();
     for (const c of cards.values()) void load(c);
   };
 
@@ -193,6 +210,7 @@ export function mountDevicesPane(ctx: AppCtx, data: DevicesData): DevicesPane {
     el,
     enter() {
       update();
+      void lookForOffer();
       for (const c of cards.values()) void load(c);
       if (timer === null) timer = window.setInterval(poll, POLL_MS);
     },
