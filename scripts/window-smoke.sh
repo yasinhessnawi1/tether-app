@@ -180,8 +180,8 @@ for r in $runs; do
       done
       {
         echo "The middle of five starts, then all five"
-        for w in start redraw memory load lines lines-corrected; do
-          sed -n "s/.*smoke: weight $w ok (\\([0-9.]*\\) \\(.*\\))\$/\\1 \\2/p" "$out"/weight-?.log | sort -n > "$fx/w"
+        for w in start redraw memory load lines lines-corrected correction; do
+          sed -n "s/.*smoke: weight $w ok (\\([-0-9.]*\\) \\(.*\\))\$/\\1 \\2/p" "$out"/weight-?.log | sort -n > "$fx/w"
           echo "$w: $(sed -n 3p "$fx/w") [$(cut -d' ' -f1 "$fx/w" | tr '\n' ' ')]"
         done
       } | tee "$out/weight.txt" ;;

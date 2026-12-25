@@ -121,12 +121,19 @@ export async function weight(hd: SmokeHandles, check: Check, env: WeightEnv): Pr
       el.remove();
     }
   };
+  let plain = 0, corrected = 0;
   await note("lines", async () => {
-    // The first one also pays for what both need.
+    // The first one also pays for what both need. Then by turns, each as often as the other in either place.
     await flood(1);
-    return [await flood(1), "ms for 10,000 coloured lines"];
+    for (const ratio of [1, 4.5, 4.5, 1, 1, 4.5, 4.5, 1]) {
+      const ms = await flood(ratio);
+      if (ratio === 1) plain += ms / 4;
+      else corrected += ms / 4;
+    }
+    return [plain, "ms for 10,000 coloured lines"];
   });
-  await note("lines-corrected", async () => [await flood(4.5), "ms for the same with weak colours corrected"]);
+  await note("lines-corrected", async () => [corrected, "ms for the same with weak colours corrected"]);
+  await note("correction", async () => [(corrected / plain - 1) * 100, "% more time for the correction"]);
 
   hd.claude!.closeAll();
   await until(() => hd.claude!.count() === 0, 5000);

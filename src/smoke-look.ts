@@ -70,7 +70,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await sleep(CAREFUL_MS + 100);
     await hand("type " + word);
     await key(KEY.enter);
-    await must(() => claude.screenText().includes("GOT:" + word), () => word + " did not reach the session; screen: " + gist(claude.screenText().split("\n").slice(-6).join("\n")));
+    await must(() => claude.screenText().includes("GOT:" + word), () => word + " did not reach the session; screen: " + gist(claude.screenText().trimEnd().split("\n").slice(-6).join("\n")));
   };
   const open = async (title: string) => {
     const n = claude.count();
@@ -297,8 +297,11 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           if (last === "GOT:z") throw new Error(state + ": Enter counted after " + Math.round(enter.ms) + " ms");
           if (state === "idle" ? last !== "z" : last === "z") throw new Error(state + ": the letter " + (last === "z" ? "arrived" : "was lost") + "; the last line is " + JSON.stringify(last));
           if (state === "blocked" && !lines.includes("Listens in a moment")) throw new Error("the line said " + JSON.stringify(lines));
-          await sleep(CAREFUL_MS);
-          await reaches("later");
+          await sleep(CAREFUL_MS + 100);
+          await hand("type later", "key " + KEY.enter);
+          // The letter that arrived is still in its line, the Enter that did not count is not.
+          const whole = "GOT:" + (state === "idle" ? "z" : "") + "later";
+          await must(() => claude.screenText().split("\n").some((l) => l.trim() === whole), () => state + ": no " + whole + " a moment later; the screen: " + gist(claude.screenText().trim(), 20));
           said.push(state + ", Enter after " + Math.round(enter.ms) + " ms");
           break;
         }
@@ -331,8 +334,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await noDialog();
 
     const card = () => shown(".drv-ask")[0];
-    const views = () => shown(".ses-toggle .ses-on")[0]?.textContent;
-    await steps('[{"do":"fill","name":"Search sessions","text":"tide"}]');
+    await steps('[{"do":"give","session":"Draw the garden map","text":"tide"}]');
     await must(() => !!card(), "nobody was asked", 10000);
     const yes = () => one(".drv-ask .ses-primary", "Yes");
     if (!yes().classList.contains("is-moving")) throw new Error("Yes counts at once");
@@ -349,13 +351,14 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await click(yes());
     await must(() => !card(), "the click on Yes did not count");
     await done();
-    const field = one(".ses-search") as HTMLInputElement;
-    if (field.value !== "tide") throw new Error("the field holds " + JSON.stringify(field.value));
-    field.value = "";
-    field.dispatchEvent(new Event("input", { bubbles: true }));
+    await click(one(".lay-claude .term-tab", "Draw the garden map"));
+    await must(() => /tide/.test(claude.screenText().trim().split("\n").pop() ?? "") && !/GOT:.*tide/.test(claude.screenText()), () => "its prompt holds " + gist(claude.screenText().trim().split("\n").pop() ?? ""));
     hd.shell!.closeAll();
-    await click(one(".lay-claude .term-tab-active"));
-    return "look keeps the person's dialog to itself, and a moving Yes does not count; the list shows " + views();
+    // The person sends it.
+    await sleep(CAREFUL_MS + 100);
+    await key(KEY.enter);
+    await must(() => /GOT:.*tide/.test(claude.screenText()), "Enter did not send what stood there");
+    return "look keeps the person's dialog to itself, and a moving Yes does not count";
   });
 
   await check("keys of the app", async () => {
