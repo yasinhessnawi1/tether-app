@@ -264,21 +264,24 @@ jobs:
           [System.Windows.Forms.SendKeys]::SendWait("^``"); Start-Sleep 8
           [System.Windows.Forms.SendKeys]::SendWait("dir; echo typed-ok{ENTER}"); Start-Sleep 5
           Shot terminal
-          # What runs in a terminal uses the window. A picture of it needs the person's yes.
+          # What runs in a terminal uses the window. To start a closed session needs the person's yes, and so does a picture.
           Set-Content "$HOME\ui.ps1" @'
           $env:Path += ";$env:LOCALAPPDATA\Tether\bin"
           '[{"do":"show","what":"recent"},{"do":"look"},{"do":"open","session":"Tidy the notes"},{"do":"wait","ms":12000},{"do":"look","part":"tabs"}]' | tether app | Set-Content "$HOME\look.txt"
           '[{"do":"show","what":"questions"},{"do":"look","part":"side"}]' | tether app | Set-Content "$HOME\steps.txt"
           '[{"do":"picture"}]' | tether app | Set-Content "$HOME\picture.txt"
           '@
-          [System.Windows.Forms.SendKeys]::SendWait("powershell -ExecutionPolicy Bypass -File $HOME\ui.ps1{ENTER}"); Start-Sleep 35
-          Shot asks
+          [System.Windows.Forms.SendKeys]::SendWait("powershell -ExecutionPolicy Bypass -File $HOME\ui.ps1{ENTER}"); Start-Sleep 20
+          Shot opens
           $p.Refresh()
           $at = New-Object Mouse+Point
           $r = New-Object Mouse+Rect
           [Mouse]::GetClientRect($p.MainWindowHandle, [ref]$r) | Out-Null
           $at.Y = $r.Bottom
           [Mouse]::ClientToScreen($p.MainWindowHandle, [ref]$at) | Out-Null
+          if (Test-Path "$HOME\look.txt") { throw "a closed session was opened without a question" }
+          [Mouse]::Click($at.X + 38, $at.Y - 30); Start-Sleep 35
+          Shot asks
           [Mouse]::Click($at.X + 38, $at.Y - 30); Start-Sleep 8
           Shot asked
           foreach ($f in "look", "steps", "picture") { "--- $f"; Get-Content "$HOME\$f.txt" -ErrorAction SilentlyContinue }
