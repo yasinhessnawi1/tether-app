@@ -126,8 +126,10 @@ pub fn refresh(app: &AppHandle) {
     let (a, b) = (app.clone(), app.clone());
     // Not on this thread: the caller may hold what is asked for here.
     tauri::async_runtime::spawn_blocking(move || {
+        // Only where there is a mark: on Windows and Linux, and in a smoke run, the desk is never set up.
+        let Some(desk) = a.try_state::<Desk>() else { return };
         let asks = a.state::<Asks>().list();
-        let there = names(&asks, &waiting(&a, &asks), &a.state::<Desk>().waiting());
+        let there = names(&asks, &waiting(&a, &asks), &desk.waiting());
         let _ = b.run_on_main_thread(move || draw(&a, &there));
     });
 }
