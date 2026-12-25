@@ -818,6 +818,7 @@ pub fn run() {
             pty::pty_list,
             pty::pty_attach,
             pty::pty_running,
+            pty::pty_leavable,
             pty::pty_kill_on,
             pty::pty_adopt,
             pty::pty_let_go,

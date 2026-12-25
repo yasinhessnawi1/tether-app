@@ -2,7 +2,7 @@ import "./styles/tokens.css";
 import "./styles/base.css";
 import { listen } from "@tauri-apps/api/event";
 import { ask, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { api } from "./api";
+import { api, type Profile } from "./api";
 import type { PtySpec, SessionInfo } from "./api";
 import { createBus } from "./ctx";
 import type {
@@ -37,6 +37,7 @@ import { readNote, writeNote } from "./terminal/util";
 import { noteFrom, terminalOf } from "./devices/pure";
 import { machineName } from "./names";
 import goOn from "./go-on.txt?raw";
+import movedOn from "./moved-on.txt?raw";
 import { runSmoke, type SmokeHandles } from "./smoke";
 import { appKeys } from "./platform";
 
@@ -261,7 +262,7 @@ function start(): void {
 
   const openClaudeTab = (
     spec: Omit<PtySpec, "cols" | "rows">,
-    meta: { key: string; title: string; subtitle?: string; say?: string },
+    meta: { key: string; title: string; subtitle?: string; say?: string; calls?: boolean },
     rec: TabRec,
   ): void => {
     if (!claudeTabs) {
@@ -604,6 +605,35 @@ function start(): void {
     return editorLoading;
   };
 
+  const carryOn = async (s: SessionInfo, to: Profile, how: string): Promise<"done" | "later" | "gone"> => {
+    const key = tabRunning(s);
+    const was = key === null ? null : claudeTabs?.about(key);
+    if (s.machine !== "local" || key === null || !was?.pty || !s.transcriptPath || s.cwdMissing) return "gone";
+    if (!(await api.ptyLeavable(was.pty))) return "later";
+    const wasFront = activeClaudeKey === key;
+    if (!(await endSession(s, true))) return "later";
+    const open = (as: SessionInfo, say?: string) => {
+      const own = sessionKey(as);
+      const front = activeClaudeKey;
+      openClaudeTab(
+        { machine: "local", kind: "claude", cwd: as.cwd, envConfigDir: as.envConfigDir, args: ["--resume", as.sessionId] },
+        { key: claudeTabs?.has(own) ? own + "#" + ++tabSeq : own, title: as.title, subtitle: tabSubtitle("local", as.profileName, basename(as.cwd) || as.cwd), say, calls: was.calls || undefined },
+        { machine: "local", cwd: as.cwd, session: as, keepWorkspace: false },
+      );
+      // the person is somewhere else, and may be typing there
+      if (front !== null && !wasFront && claudeTabs?.has(front)) claudeTabs.activate(front);
+    };
+    const rest = { ...s, live: null };
+    try {
+      const path = await api.switchAccount("local", s.transcriptPath, to.configDir);
+      open({ ...rest, configDir: to.configDir, envConfigDir: to.envConfigDir, profileName: to.name, transcriptPath: path || s.transcriptPath }, movedOn.trim().replace("{how}", how));
+    } catch (e) {
+      open(rest); // where it was, rather than nowhere
+      throw e;
+    }
+    return "done";
+  };
+
   const endSession = async (s: SessionInfo, agreed = false): Promise<boolean> => {
     if (!s.live) return true;
     const pid = s.live.pid;
@@ -648,6 +678,7 @@ function start(): void {
     },
     moveSession,
     handTask,
+    carryOn,
     openSession(s: SessionInfo) {
       openSession(s).catch((e: unknown) => {
         void log("error", "openSession: " + errText(e));

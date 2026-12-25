@@ -126,3 +126,11 @@
 .ses-row:hover .ses-time:has(~ .ses-row-act) { display: none; }
 .ses-row-end:hover { color: var(--danger, #e5534b); }
 .ses-row.ses-archived .ses-title { color: var(--fg-muted); }
+.ses-combos { margin: 10px 0 14px; }
+.ses-combo { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 6px 0; }
+.ses-combo-set { flex: 1; display: flex; flex-wrap: wrap; gap: 5px; }
+.ses-combo > .ses-hint { flex-basis: 100%; }
+.ses-chip { padding: 3px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg-input); color: var(--fg-muted); font: inherit; font-size: 12px; cursor: pointer; }
+.ses-chip:hover { background: var(--bg-hover); }
+.ses-chip[aria-pressed="true"] { border-color: var(--accent); color: var(--fg); }
+.ses-combos > .ses-btn { margin-top: 4px; }

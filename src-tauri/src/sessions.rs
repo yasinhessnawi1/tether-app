@@ -478,16 +478,23 @@ fn broke_off(buf: &[u8]) -> bool {
 
 /// The same for a session here, from the end of its transcript.
 pub(crate) fn cut_off(session_id: &str) -> bool {
+    tail_of(session_id).is_ok_and(|b| broke_off(&b))
+}
+
+/// The limit a session here is stopped at: when it met it, and when it ends or ended. In milliseconds.
+pub(crate) fn stopped_until(session_id: &str) -> Option<(u64, u64)> {
+    let hit = limit_of(&tail_of(session_id).ok()?)?;
+    Some((hit.hit_at_ms, hit.resets_at_ms?))
+}
+
+fn tail_of(session_id: &str) -> std::io::Result<Vec<u8>> {
     let newest = transcripts(session_id).into_iter().max_by_key(|p| fs::metadata(p).and_then(|m| m.modified()).ok());
-    let tail = || -> std::io::Result<Vec<u8>> {
-        let mut f = fs::File::open(newest.ok_or(std::io::ErrorKind::NotFound)?)?;
-        let len = f.metadata()?.len();
-        f.seek(SeekFrom::Start(len.saturating_sub(262_144)))?;
-        let mut b = Vec::new();
-        f.read_to_end(&mut b)?;
-        Ok(b)
-    };
-    tail().is_ok_and(|b| broke_off(&b))
+    let mut f = fs::File::open(newest.ok_or(std::io::ErrorKind::NotFound)?)?;
+    let len = f.metadata()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(262_144)))?;
+    let mut b = Vec::new();
+    f.read_to_end(&mut b)?;
+    Ok(b)
 }
 
 /// The account a limit belongs to, when that is certain: the only one that

@@ -16,6 +16,7 @@ terminals, files and pages.
 - **A map of what Claude remembers**, and how the notes connect.
 - **On a Mac, a small mark at the top of the screen** that grows when Claude asks something. You answer with a click, or hold Control and Option and speak.
 - **Sessions come back**: after a crash or a restart of the computer the next Tether resumes what ran, and what was in the middle of its work goes on. What you closed stays closed. An answer that broke off with the internet goes on once it is back.
+- **On at a limit**: put accounts together under "Accounts & machines", and a session that meets a usage limit goes on by itself with the next one that is free. When none is, it goes on once the limit is over.
 - **End, name and move sessions from the list**: the × ends one, also one that runs in another terminal, and Tether can go on with it here. The conversation is always kept.
 - **On a Mac, a session that calls you**: right-click its tab, "Call me when it stops", and the Mac says it aloud when it is done or asks something. Quiet while you look at it, and while the microphone is in use.
 - **On a Mac, every question in three places**: beside the files, at the top of the screen, and on your phone through a Telegram bot of your own. Answer in any of them; the first answer counts, and it is gone from the others.

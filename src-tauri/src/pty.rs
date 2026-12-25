@@ -1229,6 +1229,13 @@ impl PtyManager {
         }
     }
 
+    /// Its session may be ended and opened again without a loss: it does not work, and nothing was typed.
+    pub fn leavable(&self, id: &str) -> bool {
+        let Some(line) = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line)) else { return false };
+        let l = lock(&line);
+        l.ended.is_none() && !l.touched && matches!(l.state, Some(State::Idle | State::Failed | State::Asks))
+    }
+
     /// None: it has said nothing about itself yet, or is not on this machine.
     pub fn doing(&self, id: &str) -> Option<Doing> {
         let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line))?;
@@ -1434,6 +1441,11 @@ mod commands {
     pub async fn pty_running(state: tauri::State<'_, PtyManager>, machine: String) -> Result<Vec<PtyInfo>, String> {
         let mgr = state.inner().clone();
         tokio::task::spawn_blocking(move || mgr.running_on(&machine)).await.map_err(|e| e.to_string())?
+    }
+
+    #[tauri::command]
+    pub async fn pty_leavable(state: tauri::State<'_, PtyManager>, id: String) -> Result<bool, String> {
+        Ok(state.leavable(&id))
     }
 
     #[tauri::command]
@@ -1829,6 +1841,7 @@ mod tests {
         r.pump(Duration::from_secs(5), true, |r| r.text().contains("again"));
         r.mgr.typed(&r.id, b"\x1b");
         assert_eq!(r.mgr.held(&r.id), Some(Held::Typed));
+        assert!(!r.mgr.leavable(&r.id), "what was typed would be lost");
         assert!(!r.mgr.nudge(&r.id, "two"));
         assert!(r.mgr.nudge_empty(&r.id, "two"), "the person says that nothing stands there");
         r.pump(Duration::from_secs(5), true, |r| r.text().contains("then-"));

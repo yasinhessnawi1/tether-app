@@ -312,6 +312,12 @@ export class TermTabs {
     this.weigh();
   }
 
+  /** The terminal of a tab, and whether it calls the person when it stops. */
+  about(key: string): { pty: string | null; calls: boolean } | null {
+    const t = this.tabs.find((x) => x.key === key);
+    return t ? { pty: t.view.ptyId, calls: !!t.meta.calls } : null;
+  }
+
   /** Brings the tab with this terminal to the front. False: there is none. */
   showPty(id: string): boolean {
     const t = this.tabs.find((x) => x.view.ptyId === id);

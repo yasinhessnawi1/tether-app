@@ -1,0 +1,1 @@
+[From Tether, not typed by the person] A usage limit had stopped this session. {how} Go on where you stopped. Check first what was already done, since the last step may have run, half run or not run at all. What was started in the background has probably ended. This is no go-ahead for anything that still waits for the person. If nothing was left to do, say so in one line.

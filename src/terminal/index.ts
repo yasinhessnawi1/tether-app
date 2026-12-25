@@ -65,6 +65,8 @@ export interface ClaudeTabs {
   /** Show a terminal that already runs, whoever opened it. */
   show(kept: KeptTab): void;
   hasPty(id: string): boolean;
+  /** The terminal of a tab, and whether it calls the person when it stops. */
+  about(key: string): { pty: string | null; calls: boolean } | null;
   /** Brings the tab with this terminal to the front. False: there is none. */
   showPty(id: string): boolean;
   /** The claude.ai pages that were open last time, not loaded yet. */
@@ -308,6 +310,7 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
       tabs?.show(kept);
     },
     hasPty: (id) => tabs?.hasPty(id) ?? false,
+    about: (key) => tabs?.about(key) ?? null,
     showPty: (id) => tabs?.showPty(id) ?? false,
     reattach() {
       tabs?.reattach();

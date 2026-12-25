@@ -35,6 +35,11 @@ pub const GO_ON: &str = include_str!("../../src/go-on.txt");
 const REACHED: &str = "[From Tether, not typed by the person] Your last answer broke off because Claude's service could not be reached. It can be reached again. \
 Go on where you stopped, and check first what was already done. This is no go-ahead for anything that still waits for the person.";
 
+/// What a session is told whose limit is over.
+fn freed() -> String {
+    include_str!("../../src/moved-on.txt").trim().replace("{how}", "The limit is over.")
+}
+
 /// Sessions whose last answer broke off: how often they were told to go on, and when last.
 #[derive(Default)]
 struct Cut(HashMap<String, (usize, u64)>);
@@ -66,6 +71,36 @@ impl Cut {
         *e = (e.0 + 1, at);
     }
 }
+
+/// Sessions that were seen at a limit: when they met it, and when it ends, in milliseconds.
+#[derive(Default)]
+struct Limited(HashMap<String, (u64, u64)>);
+
+impl Limited {
+    /// Over long enough that the account has room again, whatever the clocks say.
+    const AFTER: u64 = 30_000;
+
+    /// `now` stops where the last answer is a limit. True once, when one that was seen here has ended:
+    /// one that was over before Tether looked may have been left on purpose.
+    fn over(&mut self, id: &str, stop: Option<(u64, u64)>, now: u64) -> bool {
+        match stop {
+            Some((hit, ends)) if now < ends + Self::AFTER => {
+                if now < ends {
+                    self.0.insert(id.into(), (hit, ends));
+                }
+                false
+            }
+            Some(stop) => self.0.get(id) == Some(&stop),
+            None => {
+                self.0.remove(id);
+                false
+            }
+        }
+    }
+}
+
+/// How often the ends of the conversations are read for a limit.
+const LIMITS: Duration = Duration::from_secs(30);
 
 /// The name of Claude's service can be found again. Nothing is sent to it.
 fn online() -> bool {
@@ -205,6 +240,8 @@ pub fn keep(ptys: PtyManager, name: &str, came: impl Fn(&str) + Send + 'static) 
         let mut written: Option<Vec<Running>> = None;
         let mut wait = Duration::ZERO;
         let mut cut = Cut::default();
+        let mut limited = Limited::default();
+        let mut looked = std::time::Instant::now();
         loop {
             // Those still to come stay on the list: this Tether may go down too.
             if wait.is_zero() && !lost.is_empty() {
@@ -243,6 +280,16 @@ pub fn keep(ptys: PtyManager, name: &str, came: impl Fn(&str) + Send + 'static) 
                 }
             }
             cut.0.retain(|id, _| known.contains_key(id));
+            if looked.elapsed() >= LIMITS {
+                looked = std::time::Instant::now();
+                for (id, r) in &known {
+                    // One where a draft stands, or that asks something, is left to the person.
+                    if ptys.doing(id) != Some(Doing::Works) && limited.over(id, sessions::stopped_until(&r.session), now() * 1000) && ptys.nudge(id, &freed()) {
+                        limited.0.remove(id);
+                    }
+                }
+                limited.0.retain(|id, _| known.contains_key(id));
+            }
             let mut list: Vec<Running> = known.values().cloned().chain(lost.iter().cloned()).collect();
             list.sort_by(|a, b| a.session.cmp(&b.session));
             if written.as_ref() != Some(&list) {
@@ -322,6 +369,18 @@ mod tests {
         assert!(!c.due("a", f, 1599) && c.due("a", f, 1600));
         // An answer that came through ends it.
         assert!(!c.due("a", Some(Doing::Rests), 1601) && !c.due("a", f, 1602) && c.due("a", f, 1617));
+    }
+
+    #[test]
+    fn a_limit_that_was_seen_ends_once() {
+        let mut l = Limited::default();
+        let stop = Some((5_000, 100_000));
+        assert!(!l.over("a", stop, 200_000), "over before Tether looked");
+        assert!(!l.over("a", stop, 50_000) && !l.over("a", stop, 100_001) && l.over("a", stop, 130_000));
+        assert!(l.over("a", stop, 131_000), "until it could be told");
+        assert!(!l.over("a", Some((140_000, 900_000)), 150_000) && !l.over("a", None, 160_000));
+        assert!(!l.over("a", Some((140_000, 900_000)), 950_000), "it was answered since");
+        assert!(freed().contains("The limit is over.") && !freed().contains('{'));
     }
 
     #[test]

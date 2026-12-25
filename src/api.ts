@@ -215,6 +215,8 @@ export const api = {
   },
   /** What runs under Tether on a machine; the ids are that machine's. */
   ptyRunning: (machine: MachineId) => invoke<PtyInfo[]>("pty_running", { machine }),
+  /** Of this Mac: it does not work, and nothing is typed at its prompt. */
+  ptyLeavable: (id: string) => invoke<boolean>("pty_leavable", { id }),
   ptyKillOn: (machine: MachineId, id: string) => invoke<void>("pty_kill_on", { machine, id }),
   /** An id here for a terminal of a paired machine; ptyAttach then shows it. */
   ptyAdopt: (machine: MachineId, id: string, note: string) => invoke<string>("pty_adopt", { machine, id, note }),
