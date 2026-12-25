@@ -340,14 +340,14 @@ pub fn wrap(turn: u64, parts: &[Part], sign: impl Fn() -> String) -> String {
     out.join("\n")
 }
 
-/// What Claude Code may change on the way, on both sides: it marks long pastes with lines of its own,
-/// and takes out characters that cannot be seen.
+/// What Claude Code may change on the way, on both sides: it marks pastes with lines of its own, after
+/// a while also short ones and with empty lines around them, and takes out characters that cannot be seen.
 fn bare(text: &str) -> String {
     let marks = |l: &&str| !l.starts_with("<pasted_content") && !l.starts_with("</pasted_content");
     let unseen = |c: char| matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{2064}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0000}'..='\u{e01ef}');
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<String> = text.split('\n').filter(marks).map(|l| l.chars().filter(|c| !unseen(*c)).collect::<String>().trim_end().to_string()).collect();
-    lines.join("\n").trim_end().to_string()
+    lines.join("\n").trim_start_matches('\n').trim_end().to_string()
 }
 
 /// Who wrote this prompt. `sent`: what Tether handed over last, and for whom. Any difference means
@@ -1199,7 +1199,7 @@ mod tests {
     fn only_what_tether_sent_is_somebodys_word() {
         let sent = "[turn 3]\nOne\n\n  two \n/clear";
         let who = |p: &str| origin(Some((sent, Speaker::Owner)), p);
-        for same in [sent, "[turn 3]\r\nOne\r\n\r\n  two\r\n/clear\r\n", "<pasted_content id=\"a1\">\n[turn 3]\nOne\n\n  two \n/clear\n</pasted_content id=\"a1\">", "[turn 3]\nOne\u{200b}\n\n  two\n/clear"] {
+        for same in [sent, "[turn 3]\r\nOne\r\n\r\n  two\r\n/clear\r\n", "<pasted_content id=\"a1\">\n[turn 3]\nOne\n\n  two \n/clear\n</pasted_content id=\"a1\">", "\n\n<pasted_content id=\"ed61\">\n[turn 3]\nOne\n\n  two \n/clear\n</pasted_content id=\"ed61\">\n", "[turn 3]\nOne\u{200b}\n\n  two\n/clear"] {
             assert_eq!(who(same), Speaker::Owner, "{same:?}");
         }
         for other in ["", "[turn 3]", "[turn 3]\nOne\n\n  two \n/clear and more", "[turn 4]\nOne\n\n  two \n/clear", "[turn 3]\nOne\ntwo\n/clear", "x [turn 3]\nOne\n\n  two \n/clear"] {
