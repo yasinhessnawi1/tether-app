@@ -35,6 +35,7 @@ import {
   sessionsSignature,
   pollDelay,
   sshPromptHint,
+  stepTo,
   untilText,
 } from "./pure";
 import type { AccountLimit, ArchiveWhy } from "./pure";
@@ -78,6 +79,8 @@ const RECENT_N = 60;
 const REFRESH_MS = 15000;
 const CONNECT_RETRY_MS = [4000, 8000, 15000, 30000];
 const PROFILES_MIN_MS = 60000;
+/** What the arrow keys go through in the list. */
+const STOPS = ".ses-row, .ses-head, .ses-more";
 const FRESH_MS = 3 * 24 * 3600 * 1000;
 
 const ICON_PLUS = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>';
@@ -151,6 +154,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
   let renderPending = false;
   let renderQueued = false;
   let lastToast = "";
+  let stopId = ""; // the row that Tab reaches
 
   // ---------------------------------------------------------------- skeleton
   const search = h("input", { class: "ses-search", type: "search", placeholder: "Search sessions" });
@@ -174,7 +178,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
   const remoteBtn = h("button", { type: "button", title: "Every Remote Control and cloud session of an account, on claude.ai" }, "Remote");
   remoteBtn.setAttribute("data-action", "remote");
   const countEl = h("span", { class: "ses-count" });
-  const list = h("div", { class: "ses-list" });
+  const list = h("div", { class: "ses-list", "aria-label": "Sessions" });
   const footLabel = h("span", { class: "ses-head-label" });
   const footCount = h("span", { class: "ses-head-count" });
   const footBtn = h("button", { class: "ses-foot", type: "button", "data-agent": "free" }, footLabel, footCount);
@@ -559,6 +563,36 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
 
   // ---------------------------------------------------------------- rendering
 
+  /** A line of the list that the keyboard reaches. `id` finds it again after a redraw. */
+  function line(el: HTMLElement, id: string): HTMLElement {
+    el.tabIndex = -1;
+    el.setAttribute("role", "treeitem");
+    el.dataset.line = id;
+    return el;
+  }
+  const lines = () => Array.from(list.querySelectorAll<HTMLElement>(STOPS)).filter((r) => r.dataset.line);
+  /** One line only is a stop for Tab; the arrow keys go on from there. */
+  function setStop(): void {
+    const all = lines();
+    const stop = all.find((r) => r.dataset.line === stopId) ?? all.find((r) => r.classList.contains("ses-active")) ?? all[0];
+    for (const r of all) r.tabIndex = r === stop ? 0 : -1;
+  }
+  function onListKey(e: KeyboardEvent): void {
+    const at = e.target;
+    // a button in a line has keys of its own
+    if (!(at instanceof HTMLElement) || !at.dataset.line || e.metaKey || e.ctrlKey || e.altKey) return;
+    const all = lines();
+    const to = stepTo(all.length, all.indexOf(at), e.key);
+    const open = at.getAttribute("aria-expanded");
+    if (to !== null) all[to].focus();
+    else if (e.key === "Enter" || e.key === " " || (e.key === "ArrowRight" && open === "false") || (e.key === "ArrowLeft" && open === "true")) at.click();
+    else if (e.shiftKey && e.key === "F10") {
+      const r = at.getBoundingClientRect();
+      at.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + 24, clientY: r.bottom }));
+    } else return;
+    e.preventDefault();
+  }
+
   /** `under`: the header above it, so that the row does not say it again. */
   function sessionRow(s: SessionInfo, under: "project" | "account" | null): HTMLElement {
     const status = s.live ? s.live.status : null;
@@ -612,6 +646,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     }
     const key = sessionKey(s);
     row.setAttribute("data-key", key);
+    line(row, "s:" + key);
     row.setAttribute("data-session-id", s.sessionId);
     if (key === activeKey) row.classList.add("ses-active");
     row.addEventListener("click", () => {
@@ -645,6 +680,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
 
   function header(cls: string, key: string, open: boolean, parts: (Node | string | null)[], title?: string, onToggle?: (open: boolean) => void): HTMLElement {
     const head = h("div", { class: "ses-head " + cls, "data-agent": "free" }, h("span", { class: "ses-chev" }, open ? "▾" : "▸"), ...parts);
+    line(head, key).setAttribute("aria-expanded", String(open));
     if (title) head.title = title;
     head.addEventListener("click", () => {
       // a search forces every group open; a click then must not store a collapse that only shows later
@@ -734,7 +770,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       const rest = ss.length - n;
       if (all && rest > 0) frag.appendChild(h("div", { class: "ses-note" }, `${rest} older sessions not shown. Search to find them.`));
       else if (rest > 0 || (!q && all && ss.length > PER_ACCOUNT)) {
-        const more = h("div", { class: "ses-more ses-under" }, rest > 0 ? `Show ${rest} more` : "Show fewer");
+        const more = line(h("div", { class: "ses-more ses-under" }, rest > 0 ? `Show ${rest} more` : "Show fewer"), "more:" + key);
         more.addEventListener("click", () => {
           if (rest > 0) showAll.add(key);
           else showAll.delete(key);
@@ -781,7 +817,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
         frag.appendChild(h("div", { class: "ses-note" }, `${ss.length - n} older sessions not shown. Search to find them.`));
         continue;
       }
-      const more = h("div", { class: "ses-more" }, `Show ${Math.min(MAX_ROWS, ss.length) - n} more`);
+      const more = line(h("div", { class: "ses-more" }, `Show ${Math.min(MAX_ROWS, ss.length) - n} more`), "more:" + key);
       more.addEventListener("click", () => {
         showAll.add(key);
         render();
@@ -803,6 +839,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     recentBtn.classList.toggle("ses-on", view === "recent");
     remoteBtn.classList.toggle("ses-on", view === "remote");
     devicesBtn.classList.toggle("ses-on", view === "devices");
+    list.setAttribute("role", view === "remote" || view === "devices" ? "group" : "tree");
     footBtn.style.display = view === "remote" || view === "devices" ? "none" : "";
     if (view === "devices") {
       devices.update();
@@ -1003,14 +1040,14 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
             }
             const more = p.ss.length - n;
             if (more > 0) {
-              const moreRow = h("div", { class: "ses-more" }, `Show ${more} more`);
+              const moreRow = line(h("div", { class: "ses-more" }, `Show ${more} more`), "more:" + pKey);
               moreRow.addEventListener("click", () => {
                 showAll.add(pKey);
                 render();
               });
               frag.appendChild(moreRow);
             } else if (showAll.has(pKey) && p.ss.length > PER_PROJECT && q === "") {
-              const lessRow = h("div", { class: "ses-more" }, "Show fewer");
+              const lessRow = line(h("div", { class: "ses-more" }, "Show fewer"), "more:" + pKey);
               lessRow.addEventListener("click", () => {
                 showAll.delete(pKey);
                 render();
@@ -1025,8 +1062,11 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     }
 
     const top = list.scrollTop;
+    const had = list.contains(document.activeElement) ? document.activeElement?.closest<HTMLElement>(STOPS)?.dataset.line : undefined;
     list.replaceChildren(frag);
     list.scrollTop = top;
+    setStop();
+    if (had !== undefined) lines().find((r) => r.dataset.line === had)?.focus({ preventScroll: true });
     countEl.setAttribute("data-total", String(everything.length));
     countEl.textContent = everything.length ? (waiting ? `${waiting} waiting · ` : "") + (live ? `${live} running · ${total}` : String(total)) : "";
     countEl.title = countEl.textContent;
@@ -1191,15 +1231,15 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     return p;
   }
 
-  /** Asked for by the user or by a change in the app: every machine, at once. */
-  function refreshAll(force: boolean): Promise<void> {
+  /** Asked for by the user or by a change in the app: every machine, at once. `only`: the one whose accounts `force` is about. */
+  function refreshAll(force: boolean, only?: string): Promise<void> {
     spinning++;
     refreshBtn.classList.add("ses-spin");
     return loadMachines()
       .then(() =>
         Promise.all(
           machines.map((m) => {
-            void loadProfiles(m, force);
+            void loadProfiles(m, force && (only === undefined || only === m.id));
             return loadSessions(m);
           }),
         ),
@@ -1271,6 +1311,14 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     ctx.on("artifact-open", (p) => void openArtifact(p.url).catch((e) => ctx.toast("Could not open the dashboard: " + errText(e), "error")));
     ctx.on("remote-open", (p) => openOnClaude(p.session, p.bridgeSessionId));
 
+    list.addEventListener("keydown", onListKey);
+    list.addEventListener("focusin", (e) => {
+      const id = (e.target as HTMLElement).dataset.line;
+      if (!id) return;
+      stopId = id;
+      setStop();
+    });
+
     // never rebuild the list between a press and its click
     // (a press on the list itself is its scrollbar, which may never report the release)
     list.addEventListener("pointerdown", (e) => {
@@ -1286,7 +1334,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     window.addEventListener("blur", release);
 
     // a login or logout ends with this event, so the login state is asked again, not taken from the cache
-    ctx.on("sessions-changed", (p) => void refreshAll(p?.accounts === true));
+    ctx.on("sessions-changed", (p) => void refreshAll(p?.accounts === true, p?.machine));
     ctx.on("memory", (m) => {
       const shown = (x: Record<string, number>) => Object.entries(x).filter(([, b]) => worthShowing(b)).map(([p, b]) => p + size(b)).sort().join();
       const changed = shown(m) !== shown(memory);

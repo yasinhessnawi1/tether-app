@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { broke, signInUrl,  cleanTitle, resumeArgs, sameSpec, startsOwnSession, clipboardText, fileUriPath, keptMeta, parseStatus, readNote, runsNow, writeNote, type TabNote } from "./util";
+import { broke, FrontBefore, signInUrl, cleanTitle, resumeArgs, sameSpec, startsOwnSession, clipboardText, fileUriPath, keptMeta, parseStatus, readNote, runsNow, writeNote, type TabNote } from "./util";
 
 describe("cleanTitle", () => {
   it.each([
@@ -65,6 +65,35 @@ describe("broke", () => {
     [143, true, 9e5, false], [129, true, 9e5, false], [130, false, 9e5, false], [null, true, 9e5, true], [null, false, 9e5, false],
   ] as [number | null, boolean, number, boolean][])("%j worked %j after %j ms -> %j", (code, worked, ran, want) => {
     expect(broke(code, worked, ran)).toBe(want);
+  });
+});
+
+describe("a session that comes back after a start", () => {
+  const start = () => {
+    const f = new FrontBefore("x");
+    f.placed("a"); // the first one that was there again
+    return f;
+  };
+  it("stands in front again when it did before, and nobody has gone anywhere", () => {
+    expect(start().takes("b", "a", false)).toBe(false);
+    expect(start().takes("x", "a", false)).toBe(true);
+    expect(new FrontBefore("x").takes("x", null, false)).toBe(true);
+  });
+  it("leaves the person where they are", () => {
+    const typed = start();
+    typed.moved();
+    expect(typed.takes("x", "a", false)).toBe(false);
+    expect(start().takes("x", "b", false)).toBe(false);
+    expect(start().takes("x", null, true)).toBe(false);
+  });
+  it("does not forget that the person went somewhere", () => {
+    const f = start();
+    expect(f.takes("c", "b", false)).toBe(false);
+    f.placed("b");
+    expect(f.takes("x", "b", false)).toBe(false);
+  });
+  it("takes the place of its own tab", () => {
+    expect(start().takes("b", "b", false)).toBe(true);
   });
 });
 

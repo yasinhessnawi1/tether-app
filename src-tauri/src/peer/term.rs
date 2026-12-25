@@ -40,6 +40,8 @@ const GONE: &str = "no such pty";
 /// At a quit each machine gets this long to be reached and to end what runs there.
 const QUIT_WAIT: Duration = Duration::from_secs(3);
 const REMOVED: &str = "The pairing with this machine has ended, so this tab no longer shows it. The program runs on there.";
+/// The end of a program that ended while there was no line to it: nobody here saw how. The page knows it as `UNSEEN`.
+const UNSEEN: i32 = i32::MIN;
 
 fn lock<T: ?Sized>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -462,7 +464,7 @@ impl FarTerms {
                         // It ended, or the Tether over there was closed.
                         Err(e) if e.contains(GONE) && lost.is_none_or(|t| t.elapsed() > SETTLE) => {
                             note("the program is no longer running on the other machine");
-                            End::Exited(None)
+                            End::Exited(Some(UNSEEN))
                         }
                         Err(e) => {
                             if !std::mem::replace(&mut told, true) {

@@ -40,6 +40,7 @@
 .ses-live-n.ses-wait-n { color: var(--warn); }
 
 .ses-row { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px 0 34px; cursor: pointer; white-space: nowrap; overflow: hidden; }
+.ses-row:focus-visible, .ses-head:focus-visible, .ses-more:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .ses-row.ses-flat { padding-left: 10px; }
 .ses-row.ses-under { padding-left: 22px; }
 .ses-row:hover { background: var(--bg-hover); }
@@ -61,7 +62,7 @@
 /* context menu */
 .ses-menu { position: fixed; z-index: 10000; min-width: 200px; padding: 4px; background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35); font: 13px var(--font-ui); }
 .ses-menu-item { display: block; width: 100%; height: 24px; padding: 0 10px; text-align: left; background: transparent; color: var(--fg); border: 0; border-radius: 4px; font: inherit; cursor: pointer; white-space: nowrap; }
-.ses-menu-item:hover:not(:disabled) { background: var(--accent); color: var(--accent-fg); }
+.ses-menu-item:hover:not(:disabled), .ses-menu-item:focus-visible { background: var(--accent); color: var(--accent-fg); }
 .ses-menu-item:disabled { color: var(--fg-faint); cursor: default; }
 .ses-menu-sep { height: 1px; margin: 4px 0; background: var(--border); }
 

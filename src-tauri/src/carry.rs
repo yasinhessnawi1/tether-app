@@ -204,6 +204,10 @@ impl Carry {
                 self.let_be(a, go, &from.unwrap_or_default(), now);
                 continue;
             };
+            // Looking took a while: the person may have taken the combination back since.
+            if go == Go::Switch && machines::load_config_or_default().switching != sets {
+                return None;
+            }
             let (note, failed) = match start(ptys, a, go, s, &to) {
                 // The person was quicker. It is looked at again.
                 Ok((_, false)) => continue,

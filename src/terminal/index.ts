@@ -58,8 +58,11 @@ export interface ClaudeTabs {
   tabForPid(pid: number): string | null;
   /** The session id the list last showed for this local tab's process; null until known. */
   sessionOf(key: string): string | null;
-  /** Close the active tab; a running one asks first. Resolves true once it is closed, false when declined or there is no tab. */
-  requestCloseActive(): Promise<boolean>;
+  /**
+   * Close the active tab; a running one asks first. Resolves true once it is closed, false when declined or there is no tab.
+   * `end`: a program that another device has taken over ends too, and asks first as well.
+   */
+  requestCloseActive(end?: boolean): Promise<boolean>;
   runningCount(): number;
   runs(id: string): boolean;
   focus(): void;
@@ -72,14 +75,15 @@ export interface ClaudeTabs {
   aside(what: () => void, front?: boolean): void;
   /** Brings the tab with this terminal to the front. False: there is none. */
   showPty(id: string): boolean;
-  /** Whether this tab calls the person when it stops; null when there is none. */
-  about(key: string): { calls: boolean } | null;
+  /** Whether this tab calls the person when it stops, and whether another device shows it now; null when there is none. */
+  about(key: string): { calls: boolean; taken: boolean } | null;
   /** The claude.ai pages that were open last time, not loaded yet. */
   restorePages(): void;
   /** Close one tab without asking; its process stops. */
   closeKey(key: string): void;
   /** Web pages in tabs. */
   pageCount(): number;
+  pageInFront(): boolean;
   /** A place before the tabs that is none of them, see `Fixed`. */
   setFixed(f: Fixed): void;
   showFixed(): void;
@@ -213,7 +217,7 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
         ),
       onExit: (key, code) => opts.onExit?.(key, code),
       onRuns: (key, note, moved) => opts.onRuns?.(key, note, moved),
-      onBroke: (key, worked, sure) => ctx.emit("tab-broke", { key, worked, sure }),
+      onBroke: (key, worked, sure, unseen) => ctx.emit("tab-broke", { key, worked, sure, unseen }),
       onPage: (page) => ctx.emit("page-active", page),
       onPageUrl: (page, url) => ctx.emit("page-url", { page, url }),
       onPageClosed: (page) => ctx.emit("page-closed", page),
@@ -300,8 +304,8 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
     sessionOf(key) {
       return sessionOfKey.get(key) ?? null;
     },
-    requestCloseActive() {
-      return tabs ? tabs.requestCloseActive() : Promise.resolve(false);
+    requestCloseActive(end) {
+      return tabs ? tabs.requestCloseActive(end) : Promise.resolve(false);
     },
     runs: (id) => tabs?.runs(id) ?? false,
     runningCount() {
@@ -314,6 +318,7 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
       tabs?.restore(kept, activeKey);
     },
     pageCount: () => tabs?.pages().length ?? 0,
+    pageInFront: () => tabs?.pageInFront() ?? false,
     setFixed: (f) => tabs?.setFixed(f),
     showFixed: () => tabs?.showFixed(),
     leaveFixed: () => tabs?.leaveFixed(),

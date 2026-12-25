@@ -64,6 +64,34 @@ export function broke(code: number | null, worked: boolean, ranMs: number): bool
   return code === null ? worked : code !== 0 && ![129, 130, 143].includes(code);
 }
 
+/**
+ * The code for a program on another machine that ended while it could not be reached (peer/term.rs).
+ * The person may have ended it over there, so it is never brought back without being asked.
+ */
+export const UNSEEN = -2147483648;
+
+/** Which tab stood in front before Tether started, for as long as the person has not gone anywhere since. */
+export class FrontBefore {
+  /** The tab that the start itself has put in front. */
+  private put: string | null = null;
+  constructor(private key: string | null) {}
+
+  placed(front: string | null): void {
+    this.put = front;
+  }
+
+  /** The person has clicked or typed. */
+  moved(): void {
+    this.key = null;
+  }
+
+  /** Whether the tab `key`, which comes back now, stands in front. `front`: the one there now; `page`: a web page is. */
+  takes(key: string, front: string | null, page: boolean): boolean {
+    if (page || front !== this.put) this.moved();
+    return key === front || key === this.key;
+  }
+}
+
 export interface SpecLike {
   envConfigDir?: string | null;
   args?: string[];
