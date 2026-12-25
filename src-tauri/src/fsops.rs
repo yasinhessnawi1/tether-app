@@ -692,6 +692,18 @@ pub fn delete_copies(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// A name of another machine as one that is only a name here. Windows would read a drive or more
+/// folders in `C:` and `..\x`, and drops a dot or a space at the end.
+fn plain_name(part: &str) -> String {
+    let odd = |c: char| c.is_control() || r#"\:*?"<>|"#.contains(c);
+    let mut name: String = part.chars().map(|c| if odd(c) { '_' } else { c }).collect();
+    if name.ends_with(['.', ' ']) {
+        name.pop();
+        name.push('_');
+    }
+    name
+}
+
 /// Where the local copy of a remote file lives: `<root>/<machine>/<path>`.
 fn cache_dest(root: &Path, machine: &str, path: &str) -> Result<PathBuf, String> {
     let mut host: String = machine
@@ -713,7 +725,7 @@ fn cache_dest(root: &Path, machine: &str, path: &str) -> Result<PathBuf, String>
         if part.is_empty() || part == "." || part == ".." {
             continue;
         }
-        dest.push(if part == "~" { "home" } else { part });
+        dest.push(if part == "~" { "home".to_string() } else { plain_name(part) });
         pushed = true;
     }
     if pushed {
@@ -1407,6 +1419,15 @@ mod tests {
             Path::new("/c/user@host_22/x")
         );
         assert!(cache_dest(root, "vm", "/").is_err());
+        // Names that are more than a name on Windows.
+        for (path, want) in [
+            ("C:/Users/x.png", "/c/vm/C_/Users/x.png"),
+            (r"/srv/..\..\x.png", "/c/vm/srv/.._.._x.png"),
+            (r"/srv/\Users\x.png", "/c/vm/srv/_Users_x.png"),
+            ("/srv/.. /x.png", "/c/vm/srv/.._/x.png"),
+        ] {
+            assert_eq!(cache_dest(root, "vm", path).unwrap(), Path::new(want), "{path}");
+        }
     }
 
     // ------------------------------------------------------------ local read and write
