@@ -1155,6 +1155,21 @@ pub(crate) fn running_here() -> Vec<(u32, String)> {
     local_live(&dirs).into_iter().map(|l| (l.info.pid, l.session_id)).collect()
 }
 
+/// Whether this session waits for its person's answer, as Claude writes it down for each process.
+/// None: it says nothing of it. An open menu is no question.
+pub(crate) fn asks_person(session_id: &str) -> Option<bool> {
+    let dirs = profiles::profile_dirs("local").unwrap_or_default();
+    let files = dirs.iter().filter_map(|d| fs::read_dir(Path::new(&d.dir).join("sessions")).ok()).flatten().flatten();
+    let texts: Vec<String> = files.filter(|f| f.path().extension().is_some_and(|e| e == "json")).filter_map(|f| fs::read_to_string(f.path()).ok()).collect();
+    asks_in(&texts, session_id, pid_alive)
+}
+
+fn asks_in(files: &[String], session_id: &str, alive: impl Fn(u32) -> bool) -> Option<bool> {
+    let its = files.iter().filter_map(|t| serde_json::from_str::<Value>(t).ok()).filter(|v| v["sessionId"] == session_id);
+    let running = its.filter(|v| v["pid"].as_u64().is_some_and(|p| alive(p as u32)));
+    running.map(|v| v["status"] == "waiting" && matches!(v["waitingFor"].as_str(), None | Some("permission prompt" | "input needed"))).reduce(|a, b| a || b)
+}
+
 /// Something was said in this session, so that it can be resumed.
 pub(crate) fn has_conversation(session_id: &str) -> bool {
     transcripts(session_id).iter().any(|p| fs::metadata(p).is_ok_and(|m| m.len() > 0))
@@ -1876,6 +1891,18 @@ pub async fn session_scan_notes(machine: String) -> Result<Vec<String>, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_writes_down_whether_it_asks() {
+        let file = |pid: u32, status: &str, more: &str| format!(r#"{{"pid":{pid},"sessionId":"s","status":"{status}"{more}}}"#);
+        let asks = |files: &[String]| asks_in(files, "s", |pid| pid != 9);
+        for (it, want) in [("permission prompt", true), ("input needed", true), ("dialog open", false)] {
+            assert_eq!(asks(&[file(1, "waiting", &format!(r#","waitingFor":"{it}""#))]), Some(want), "{it}");
+        }
+        assert_eq!(asks(&[file(1, "busy", ""), "{".into()]), Some(false));
+        assert_eq!(asks(&[file(1, "busy", ""), file(2, "waiting", "")]), Some(true));
+        assert_eq!((asks(&[file(9, "waiting", "")]), asks(&[]), asks_in(&[file(1, "waiting", "")], "t", |_| true)), (None, None, None));
+    }
     use crate::machines::tests::temp_dir;
     use std::io::Write;
     use std::path::PathBuf;

@@ -10,8 +10,10 @@
 .shf-id.is-stop { color: var(--danger); }
 .shf-card.is-stop { border-left: 2px solid var(--danger); padding-left: 8px; }
 .shf-card[inert] { opacity: 0.55; }
+.shf-card.is-given { border-left-color: var(--border); }
+.shf-what.is-exact { white-space: pre-wrap; }
 .shf-what-now { max-height: 180px; margin: 5px 0 7px; padding: 6px 8px; overflow: auto; border-radius: var(--radius); background: var(--bg-input); font: 11px/1.45 var(--font-mono); white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
-.shf-own.is-send { justify-content: flex-end; margin-top: 6px; }
+.shf-own.is-send { flex-wrap: wrap; justify-content: flex-end; margin-top: 6px; }
 .shf-choice[aria-pressed="true"] { border-color: var(--accent); background: var(--bg-hover); }
 .shf-id.is-open { color: var(--warn); }
 .shf-who { max-width: 100%; padding: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: none; border: 0; font: inherit; color: var(--fg-muted); text-decoration: underline; text-decoration-color: var(--border); text-underline-offset: 2px; cursor: pointer; }

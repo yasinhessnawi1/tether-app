@@ -212,6 +212,8 @@ struct Line {
     changing: bool,
     /// When `state` became what it is.
     since: Option<Instant>,
+    /// How often it has stopped asking.
+    left: u64,
     /// Words are on their way to its prompt, and the Enter that sends them is not pressed yet.
     saying: bool,
 }
@@ -377,6 +379,8 @@ struct Inner {
     ask_hook: OnceLock<(String, Option<String>)>,
     /// The tools of the room, for `--mcp-config`.
     room: OnceLock<String>,
+    /// Accounts that refused these tools since Tether has started.
+    refused: Mutex<HashSet<Option<String>>>,
     /// Sessions here that are in the room of another machine.
     lent: crate::lent::Lent,
     /// What stops the sessions here until the person answers.
@@ -716,6 +720,32 @@ fn signing_in(entries: &Entries, env: &str) -> bool {
     lock(entries).values().any(|e| lock(&e.line).ended.is_none() && profiles::signs_in(&e.note).as_deref() == Some(env))
 }
 
+/// What a terminal is started with.
+struct Start {
+    cmd: CommandBuilder,
+    plain: Option<Plain>,
+}
+
+/// The same start without the tools of Tether, for an account whose organization refuses them.
+struct Plain {
+    account: Option<String>,
+    cmd: CommandBuilder,
+}
+
+impl From<CommandBuilder> for Start {
+    fn from(cmd: CommandBuilder) -> Start {
+        Start { cmd, plain: None }
+    }
+}
+
+/// Claude ended at once because it may not be given tools (`disableSideloadFlags`). Its line may be
+/// broken anywhere, and coloured.
+fn refused_tools(ended: &Ended, shown: &[u8]) -> bool {
+    let letters: Vec<u8> = shown[shown.len().saturating_sub(4096)..].iter().copied().filter(u8::is_ascii_alphabetic).collect();
+    let says = |word: &[u8]| letters.windows(word.len()).any(|w| w == word);
+    ended.code == Some(1) && says(b"mcpconfig") && says(b"disableSideloadFlags")
+}
+
 /// Holds the place of a session until its terminal stands in the table.
 struct Resuming(Arc<Inner>, String);
 
@@ -779,18 +809,17 @@ impl PtyManager {
         // Read before build_command, which can wait seconds for the login environment.
         let epoch = self.inner.epoch.load(Ordering::SeqCst);
         let _place = self.place(&spec)?;
-        let spec = self.claude_spec(spec)?;
-        let cmd = build_command(&spec)?;
-        self.spawn(cmd, size(spec.cols, spec.rows), note, on_event, epoch)
+        let size = size(spec.cols, spec.rows);
+        self.spawn(self.command(spec)?, size, note, on_event, epoch)
     }
 
     /// A Claude tab's final arguments. One host per conversation: a resume of a
     /// session that a process Tether did not start runs on this Mac is refused,
     /// whatever the page asked for. Then Remote Control, unless the account has
     /// it switched off in Tether's settings.
-    fn claude_spec(&self, mut spec: PtySpec) -> Result<PtySpec, String> {
+    fn command(&self, mut spec: PtySpec) -> Result<Start, String> {
         if spec.kind != "claude" {
-            return Ok(spec);
+            return build_command(&spec).map(Start::from);
         }
         let args = spec.args.clone().unwrap_or_default();
         if let Some(pid) = remote::live_elsewhere(&spec.machine, &args, |p| self.is_ours(p)) {
@@ -805,15 +834,22 @@ impl PtyManager {
         let local = ssh::is_local(&spec.machine);
         let hook = self.inner.ask_hook.get().filter(|_| local);
         let asks = hook.map(|(exe, place)| crate::ask::hooks(exe, place.as_deref()));
-        let room = self.inner.room.get().filter(|_| local);
+        let account = spec.env_config_dir.clone();
+        let room = self.inner.room.get().filter(|_| local && !lock(&self.inner.refused).contains(&account));
         // Claude runs it in a shell, and on Windows that may be one of several. Only where the
         // limits are shown: a Tether without a place of its own is a Mac's.
         let status = hook.filter(|(_, place)| cfg!(unix) && place.is_none()).map(|(exe, _)| {
             let account = spec.env_config_dir.clone().unwrap_or_else(|| crate::util::home() + "/.claude");
             crate::limits::status_line(exe, crate::limits::theirs(Path::new(&account), Some(Path::new(&spec.cwd))))
         });
-        spec.args = Some(remote::claude_argv(&args, rc, asks, room.map(String::as_str), status));
-        Ok(spec)
+        let mut with = |room: Option<&str>| {
+            spec.args = Some(remote::claude_argv(&args, rc, asks.clone(), room, status.clone()));
+            let cmd = build_command(&spec)?;
+            Ok::<_, String>((cmd, spec.args.clone()))
+        };
+        let (cmd, given) = with(room.map(String::as_str))?;
+        let (plain, bare) = if room.is_some() { with(None)? } else { return Ok(cmd.into()) };
+        Ok(Start { cmd, plain: (bare != given).then_some(Plain { account, cmd: plain }) })
     }
 
     fn place(&self, spec: &PtySpec) -> Result<Option<Resuming>, String> {
@@ -877,7 +913,7 @@ impl PtyManager {
 
     fn spawn(
         &self,
-        cmd: CommandBuilder,
+        cmd: impl Into<Start>,
         size: PtySize,
         note: String,
         on_event: OnEvent,
@@ -897,9 +933,8 @@ impl PtyManager {
         // Not the page's count: the first load of a window comes while this is under way.
         let since = Since::End(self.inner.ends.load(Ordering::SeqCst));
         let _place = self.place(&spec)?;
-        let spec = self.claude_spec(spec)?;
-        let cmd = build_command(&spec)?;
-        self.start(&id, cmd, size(spec.cols, spec.rows), note, Shows::Nobody, Some(since)).map(|_| id)
+        let size = size(spec.cols, spec.rows);
+        self.start(&id, self.command(spec)?, size, note, Shows::Nobody, Some(since)).map(|_| id)
     }
 
     /// The session of this terminal, which another Tether had, comes back in a moment. Until then
@@ -938,7 +973,7 @@ impl PtyManager {
 
     fn spawn_for(
         &self,
-        cmd: CommandBuilder,
+        cmd: impl Into<Start>,
         size: PtySize,
         note: String,
         shows: Shows,
@@ -949,7 +984,8 @@ impl PtyManager {
         Ok((id, page))
     }
 
-    fn start(&self, id: &str, mut cmd: CommandBuilder, size: PtySize, note: String, shows: Shows, since: Option<Since>) -> Result<Option<Page>, String> {
+    fn start(&self, id: &str, cmd: impl Into<Start>, size: PtySize, note: String, shows: Shows, since: Option<Since>) -> Result<Option<Page>, String> {
+        let Start { mut cmd, plain } = cmd.into();
         cmd.env(crate::ask::TAB, id);
         let seat = if matches!(shows, Shows::Same(_)) { self.seat(id) } else { None };
         let (master, pid, child) = tty::start(cmd, size, id, &note, seat)?;
@@ -968,7 +1004,7 @@ impl PtyManager {
             history: Vec::new(),
             master: Some(master),
         };
-        self.install(handed, Some(Leader::Child(child)), shows, since)
+        self.install(handed, Some(Leader::Child(child)), shows, since, plain)
     }
 
     /// Ends the program of a terminal that can be left, and starts another in its place. Whoever
@@ -979,12 +1015,11 @@ impl PtyManager {
         // Between the old program and the new one nothing of the session runs, and a click opens no second one.
         let Ok(_place) = self.hold(&spec.machine, spec.args.as_deref().unwrap_or_default()) else { return Ok(false) };
         // First: these can wait seconds for the login environment.
-        let spec = self.claude_spec(spec)?;
-        let cmd = build_command(&spec)?;
+        let cmd = self.command(spec)?;
         self.change_to(id, cmd, note, gone)
     }
 
-    fn change_to(&self, id: &str, cmd: CommandBuilder, note: String, gone: impl Fn() -> bool) -> Result<bool, String> {
+    fn change_to(&self, id: &str, cmd: impl Into<Start>, note: String, gone: impl Fn() -> bool) -> Result<bool, String> {
         let _whole = lock(&self.inner.exchange);
         if self.inner.moving.load(Ordering::SeqCst) {
             return Ok(false);
@@ -1035,18 +1070,39 @@ impl PtyManager {
             std::thread::sleep(Duration::from_millis(50));
         }
 
+        self.put_in_place(id, cmd.into(), note, &line)
+    }
+
+    /// Claude has refused the tools of Tether: once more without them, before anybody has seen it fail.
+    fn start_plain(&self, id: &str, plain: Plain, line: &Arc<Mutex<Line>>) {
+        lock(&self.inner.refused).insert(plain.account);
+        let _whole = lock(&self.inner.exchange);
+        let note = lock(&self.inner.entries).get(id).filter(|e| Arc::ptr_eq(&e.line, line)).map(|e| e.note.clone());
+        match note.filter(|_| !self.inner.moving.load(Ordering::SeqCst)) {
+            Some(note) => drop(self.put_in_place(id, plain.cmd.into(), note, line)),
+            None => {
+                let mut l = lock(line);
+                l.changing = false;
+                let ended = l.ended.clone().unwrap_or_default();
+                l.close(ended);
+            }
+        }
+    }
+
+    /// Another program in a terminal whose own is gone, as long as it still is that one.
+    fn put_in_place(&self, id: &str, cmd: Start, note: String, line: &Arc<Mutex<Line>>) -> Result<bool, String> {
         let Some(size) = lock(&self.inner.entries).get(id).map(|e| size(e.cols, e.rows)) else { return Ok(false) };
-        match self.start(id, cmd, size, note, Shows::Same(Arc::clone(&line)), None) {
+        match self.start(id, cmd, size, note, Shows::Same(Arc::clone(line)), None) {
             Ok(_) => Ok(true),
             Err(e) if e == GIVEN_UP => Ok(false),
             Err(e) => {
                 // Nothing runs in it any more. The page hears of an end that nobody can explain.
                 let mut entries = lock(&self.inner.entries);
-                if entries.get(id).is_some_and(|e| Arc::ptr_eq(&e.line, &line)) {
+                if entries.get(id).is_some_and(|e| Arc::ptr_eq(&e.line, line)) {
                     entries.remove(id);
                 }
                 drop(entries);
-                lock(&line).close(Ended::default());
+                lock(line).close(Ended::default());
                 Err(e)
             }
         }
@@ -1054,7 +1110,7 @@ impl PtyManager {
 
     /// Puts a terminal in the table and starts reading it. With a page, output goes there
     /// from the first byte on; without one it is kept until a page attaches.
-    fn install(&self, h: Handed, leader: Option<Leader>, shows: Shows, since: Option<Since>) -> Result<Option<Page>, String> {
+    fn install(&self, h: Handed, leader: Option<Leader>, shows: Shows, since: Option<Since>, plain: Option<Plain>) -> Result<Option<Page>, String> {
         let Handed { id, pid, seat, cols, rows, note, waits, state, touched, ended, history, master, .. } = h;
         let master = master.ok_or("the terminal came without its descriptor")?;
         let (writer, (reader, stop)) = (master.writer()?, master.reader(pid)?);
@@ -1135,7 +1191,7 @@ impl PtyManager {
         };
         let started = started.and_then(|page| {
             if let Some(leader) = leader {
-                self.read(&id, reader, leader, line, reaped, clear)?;
+                self.read(&id, reader, leader, line, reaped, clear, plain)?;
             }
             Ok(page)
         });
@@ -1158,7 +1214,9 @@ impl PtyManager {
         line: Arc<Mutex<Line>>,
         reaped: Arc<Mutex<bool>>,
         clear: bool,
+        plain: Option<Plain>,
     ) -> Result<(), String> {
+        let (terminals, asks) = (Arc::downgrade(&self.inner), self.inner.asks.clone());
         let waiting = Arc::clone(&self.inner.waiting);
         let reader_id = id.to_string();
         let signs_in = lock(&self.inner.entries).get(id).and_then(|e| profiles::signs_in(&e.note));
@@ -1180,16 +1238,22 @@ impl PtyManager {
                         Some(0) => break,
                         Some(n) => {
                             let waits = scanner.feed(&buf[..n]);
+                            let stirs;
                             let tx = {
                                 let mut l = lock(&line);
                                 l.history.push(&buf[..n]);
                                 l.waits = waits.unwrap_or(l.waits);
                                 // Nothing said yet: what it said before the last update holds.
                                 let state = scanner.state().or(l.state);
+                                let worked = scanner.worked();
+                                // Also when it asks the next thing before anybody has looked.
+                                let left = l.state == Some(State::Asks) && (worked || state != l.state);
+                                l.left += u64::from(left);
+                                stirs = left || state != l.state;
                                 if state != l.state {
                                     (l.state, l.since) = (state, Some(Instant::now()));
                                 }
-                                if scanner.worked() && std::mem::take(&mut l.sent) {
+                                if worked && std::mem::take(&mut l.sent) {
                                     l.touched = false;
                                 }
                                 // The last words of one that makes room for another are not waited for.
@@ -1197,6 +1261,9 @@ impl PtyManager {
                             };
                             if let Some(waits) = waits {
                                 waiting.set(&reader_id, waits);
+                            }
+                            if stirs {
+                                asks.stir();
                             }
                             // Outside the lock: this may wait. It fails when the page is gone,
                             // and the next page finds these bytes in the history.
@@ -1211,6 +1278,14 @@ impl PtyManager {
                 let mut l = lock(&line);
                 l.waits = false;
                 l.ended = Some(ended.clone());
+                let again = plain.filter(|_| !l.changing && refused_tools(&ended, &l.history.replay()));
+                if let (Some(plain), Some(inner)) = (again, terminals.upgrade()) {
+                    l.changing = true;
+                    drop(l);
+                    // Not here: whoever hands the terminals over waits for this thread.
+                    std::thread::spawn(move || PtyManager { inner }.start_plain(&reader_id, plain, &line));
+                    return;
+                }
                 if !l.changing {
                     l.close(ended);
                 }
@@ -1490,7 +1565,7 @@ impl PtyManager {
                 _ => None,
             };
             let id = h.id.clone();
-            if let Err(e) = self.install(h, leader, Shows::Nobody, None) {
+            if let Err(e) = self.install(h, leader, Shows::Nobody, None, None) {
                 eprintln!("terminal {id} could not be taken over: {e}");
             }
         }
@@ -1539,7 +1614,7 @@ impl PtyManager {
                 history,
                 master: Some(master),
             };
-            if let Err(e) = self.install(h, leader, Shows::Nobody, None) {
+            if let Err(e) = self.install(h, leader, Shows::Nobody, None, None) {
                 eprintln!("terminal {id} could not be taken over: {e}");
             }
         }
@@ -1804,12 +1879,15 @@ impl PtyManager {
         pause();
         // A session that works may open a dialog any moment, and Enter would say yes to it.
         // And a draft that stands there would go along.
-        if !line().is_some_and(|l| lock(&l).empty()) {
-            // The words stand there now, and Enter is the person's.
-            if let Some(l) = line() {
-                let mut l = lock(&l);
-                (l.touched, l.sent) = (true, false);
-            }
+        let free = line().is_some_and(|l| {
+            let mut l = lock(&l);
+            let free = l.empty();
+            // The words stand there now. With Enter they are gone once it works, and not before;
+            // without it, that is the person's.
+            (l.touched, l.sent) = (true, free);
+            free
+        });
+        if !free {
             return Ok(false);
         }
         self.write(id, b"\r")?;
@@ -1819,6 +1897,32 @@ impl PtyManager {
     /// Sessions started from now on also ask through `exe --ask`, which looks in `place`.
     pub fn ask_through(&self, exe: String, place: Option<&str>) {
         let _ = self.inner.ask_hook.set((exe, place.map(String::from)));
+        self.look_after_asks();
+    }
+
+    /// The questions learn from here whether their sessions still ask.
+    fn look_after_asks(&self) {
+        let terminals = Arc::downgrade(&self.inner);
+        self.inner.asks.on_look(move |ask| terminals.upgrade().map_or(Default::default(), |inner| PtyManager { inner }.look(ask)));
+    }
+
+    /// Whether the session of a question asks its person now, by its terminal and by Claude's own file.
+    /// One of them is enough: on Windows the terminal does not say it, and the file comes later.
+    fn look(&self, ask: &crate::ask::Ask) -> crate::ask::Look {
+        let line = ask.tab.as_ref().and_then(|t| lock(&self.inner.entries).get(t).map(|e| Arc::clone(&e.line)));
+        let Some(line) = line else { return Default::default() };
+        let (state, left) = {
+            let l = lock(&line);
+            if l.ended.is_some() {
+                return crate::ask::Look { asks: Some(false), left: l.left };
+            }
+            (l.state, l.left)
+        };
+        let asks = match state {
+            Some(State::Asks) => Some(true),
+            said => crate::sessions::asks_person(&ask.session).or(said.map(|_| false)),
+        };
+        crate::ask::Look { asks, left }
     }
 
     /// Sessions started from now on have the tools of the room.
@@ -2930,6 +3034,73 @@ mod tests {
 
     fn spec(kind: &str, machine: &str, cwd: &str) -> PtySpec {
         PtySpec { machine: machine.into(), kind: kind.into(), cwd: cwd.into(), env_config_dir: None, args: None, cols: 80, rows: 24 }
+    }
+
+    #[test]
+    fn what_tether_has_sent_counts_as_typed_until_the_program_works() {
+        let mut r = Run::start("stty -echo; printf '\\033]7501;state=idle\\007'; echo idle; read a; echo sent; read b; printf '\\033]7501;state=working\\007\\033]7501;state=done\\007'; echo over; read c");
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("idle"));
+        assert!(r.mgr.nudge(&r.id, "one"));
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("sent"));
+        // Nothing proves yet that the Enter was taken: the words may still stand there.
+        assert_eq!(r.mgr.held(&r.id), Some(Held::Typed));
+        assert!(!r.mgr.nudge(&r.id, "two") && !r.mgr.leavable(&r.id));
+        r.mgr.write(&r.id, b"\r").unwrap();
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("over"));
+        assert!(r.mgr.held(&r.id).is_none() && r.mgr.leavable(&r.id));
+    }
+
+    #[test]
+    fn a_session_that_may_not_have_tools_starts_without_them() {
+        let refuses = |code: u8| Start {
+            cmd: sh(&format!("printf '\\033[31m--mcp-config is disabled by your organization, see (disableSide\\r\\nloadFlags)'; exit {code}")),
+            plain: Some(Plain { account: Some("/work".into()), cmd: sh("echo plain; read x; exit 5") }),
+        };
+        let mut run = Run::start("exit 0");
+        let mut start = |cmd: Start| {
+            let (tx, rx) = mpsc::channel();
+            let (id, _) = run.mgr.spawn(cmd, size(80, 24), "note".into(), Box::new(move |e| drop(tx.send(e))), 0).unwrap();
+            (run.id, run.rx, run.exit) = (id, rx, None);
+            run.out.clear();
+            run.runs.clear();
+            run.pump(Duration::from_secs(10), true, |r| r.text().contains("plain"));
+            (run.exit, run.text())
+        };
+        // Another end is the end, whatever stood there.
+        let (exit, text) = start(refuses(2));
+        assert!(exit == Some(Some(2)) && !text.contains("plain"), "{text:?}");
+        assert_eq!(start(sh("echo 'disableSideloadFlags --mcp-config'; exit 1").into()).0, Some(Some(1)), "it had none of ours");
+        let (exit, text) = start(refuses(1));
+        assert!(exit.is_none() && text.contains("plain"), "{text:?}");
+        assert!(lock(&run.mgr.inner.refused).contains(&Some("/work".to_string())), "the next one is not refused first");
+        run.mgr.write(&run.id, b"\n").unwrap();
+        run.pump(Duration::from_secs(5), true, |_| false);
+        assert_eq!((run.exit, run.mgr.live_count()), (Some(Some(5)), 0));
+    }
+
+    #[test]
+    fn a_terminal_of_the_next_tether_has_no_name_of_an_old_one() {
+        let old = PtyManager::default();
+        let names: Vec<String> = (0..3).map(|_| old.inner.name()).collect();
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(!names.contains(&PtyManager::default().inner.name()));
+    }
+
+    #[test]
+    fn a_terminal_tells_that_it_has_stopped_asking() {
+        let says = |state: &str| format!("printf '\\033]7501;state={state}\\007'");
+        let mut r = Run::start(&format!("stty -echo; {0}; echo first; read a; {1}; {0}; echo second; read b; {1}; echo over; read c", says("blocked"), says("working")));
+        let ask = crate::ask::Ask { tab: Some(r.id.clone()), session: "none".into(), ..Default::default() };
+        let look = |r: &Run| { let l = r.mgr.look(&ask); (l.asks, l.left) };
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("first"));
+        assert_eq!(look(&r), (Some(true), 0));
+        r.mgr.write(&r.id, b"\r").unwrap();
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("second"));
+        assert_eq!(look(&r), (Some(true), 1), "it asks again, but that is another question");
+        r.mgr.write(&r.id, b"\r").unwrap();
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("over"));
+        assert_eq!(look(&r), (Some(false), 2));
+        assert_eq!(r.mgr.look(&crate::ask::Ask::default()), Default::default(), "nobody knows without a terminal");
     }
 
     #[test]

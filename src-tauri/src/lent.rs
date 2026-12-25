@@ -351,10 +351,7 @@ pub fn open(ptys: &PtyManager, dir: &Path, place: &str, exe: &str) -> std::io::R
         lent.ask(tab, what)
     });
     ptys.asks().listen(&dir.join(place), crate::ask::new_key())?;
-    // Claude runs the helper in a shell, and on Windows that may be one of several.
-    if cfg!(unix) {
-        ptys.ask_through(exe.into(), Some(place));
-    }
+    ptys.ask_through(exe.into(), Some(place));
     ptys.room_through(crate::room::server(exe, Some(place)));
     Ok(())
 }

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::ask::{Answer, Ask, WRITTEN};
+use crate::ask::{Answer, Ask, Way, PLAN, TERMINAL, UNREAD, WRITTEN};
 use crate::desk::{Desk, Put, HERE};
 use crate::shelf;
 
@@ -168,6 +168,10 @@ struct Card {
     picked: Vec<BTreeSet<usize>>,
     /// An answer is on its way: nothing else is said about it until that is over.
     going: bool,
+    /// What was answered here, while it is not known yet whether Claude has taken it.
+    sent: Option<String>,
+    /// The message says that Claude has not.
+    refused: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -184,6 +188,8 @@ enum Chosen {
     Allow,
     Deny,
     Choose(BTreeMap<String, String>),
+    /// One of its ways: what it is called there, and on its button.
+    Way(String, String),
 }
 
 /// Each question: its text, whether more than one choice is fine, and the choices with what is said about them.
@@ -226,7 +232,7 @@ fn wants(tool: &str) -> String {
 
 /// Shows what cannot be seen, as in "<U+202E>": control characters, text that runs backwards,
 /// and what looks like nothing or like a plain space.
-fn visible(s: &str) -> String {
+pub(crate) fn visible(s: &str) -> String {
     let unseen = |c: char| {
         (c.is_control() && c != '\n' && c != '\t')
             || (c.is_whitespace() && !matches!(c, ' ' | '\n' | '\t'))
@@ -265,17 +271,22 @@ fn fits(s: &str) -> bool {
 impl Card {
     fn new(ask: Ask) -> Card {
         let picked = vec![BTreeSet::new(); questions(&ask).len()];
-        Card { ask, message: 0, at: 0, picked, going: false }
+        Card { ask, message: 0, at: 0, picked, going: false, sent: None, refused: false }
     }
 
     /// The text, and rows of buttons: what is on them and what they mean.
     fn show(&self, whole: bool) -> (String, Vec<Vec<(String, String)>>) {
-        let head = visible(&format!("{}\nin {}{}", wants(&self.ask.tool), folder(&self.ask.cwd), on(&self.ask.label)));
+        let mut head = visible(&format!("{}\nin {}{}", wants(&self.ask.tool), folder(&self.ask.cwd), on(&self.ask.label)));
+        if !self.ask.agent.is_empty() {
+            head += &visible(&format!("\nThis is its agent {}.", self.ask.agent));
+        }
+        let button = |w: &Way| vec![(visible(&w.label), format!("w{}", w.id))];
+        let ways = &self.ask.ways;
         let there = "\n\nAnswer it on your computer.";
         if !whole {
             return ("Claude waits for an answer on your computer.".into(), Vec::new());
         }
-        if self.ask.tool == "ExitPlanMode" {
+        if self.ask.tool == PLAN && ways.is_empty() {
             return (head + there, Vec::new());
         }
         if self.ask.tool == WRITTEN {
@@ -295,8 +306,9 @@ impl Card {
             let list: String = options.iter().map(|(l, d)| if d.is_empty() { format!("\n\n• {l}") } else { format!("\n\n• {l}: {d}") }).collect();
             let count = if all.len() > 1 { format!(" ({} of {})", self.at + 1, all.len()) } else { String::new() };
             let text = format!("{head}{count}\n\n{q}{}{list}", if *multi { " (more than one is fine)" } else { "" });
+            let last = ways.iter().filter(|w| w.id == TERMINAL).map(button);
             if options.is_empty() || options.iter().any(|(l, _)| l.is_empty()) || !fits(&text) {
-                return (head + there, Vec::new());
+                return (head + there, last.collect());
             }
             // Where one answer is all it wants, a reply can be that answer.
             let hint = Some(format!("{text}\n\n{REPLY}")).filter(|t| all.len() == 1 && fits(t));
@@ -305,7 +317,25 @@ impl Card {
             if *multi && !self.picked[self.at].is_empty() {
                 rows.push(vec![("Send".into(), format!("s{}", self.at))]);
             }
+            rows.extend(last);
             return (hint.unwrap_or(text), rows);
+        }
+        if !ways.is_empty() {
+            let mut text = format!("{head}\n\n{}", if self.ask.tool == PLAN { visible(self.ask.input["plan"].as_str().unwrap_or_default()) } else { details(&self.ask) });
+            // A yes for more than this once says in full what it is for.
+            for w in ways.iter().filter(|w| !w.what.is_empty()) {
+                text += &visible(&format!("\n\n• {}: {}", w.label, w.what));
+            }
+            if self.ask.doubt {
+                text += "\n\nClaude may take this answer in its terminal only. If so, you hear it here.";
+            }
+            if let Some(w) = ways.iter().find(|w| w.words) {
+                text += &visible(&format!("\n\nReply to this message for \"{}\" with your own words.", w.label));
+            }
+            if self.ask.long || !fits(&text) {
+                return (format!("{head}\n\nIt is too long to show here. Read it on your computer."), ways.iter().filter(|w| UNREAD.contains(&w.id.as_str())).map(button).collect());
+            }
+            return (text, ways.iter().map(button).collect());
         }
         let text = format!("{head}\n\n{}", details(&self.ask));
         if self.ask.long || !fits(&text) {
@@ -318,7 +348,22 @@ impl Card {
     /// Whether a reply to its message can be an answer: only where the message shows what is asked.
     fn takes_words(&self) -> bool {
         let (text, buttons) = self.show(true);
-        if self.ask.tool == WRITTEN { text.ends_with(REPLY) } else { !buttons.is_empty() && questions(&self.ask).len() == 1 }
+        match self.ask.tool.as_str() {
+            WRITTEN => text.ends_with(REPLY),
+            "AskUserQuestion" => buttons.len() > 1 && questions(&self.ask).len() == 1,
+            _ => !buttons.is_empty() && self.ask.ways.iter().any(|w| w.words),
+        }
+    }
+
+    /// What such a reply means, and how the message says it.
+    fn in_words(&self, text: &str) -> Option<(Answer, String)> {
+        let said = format!("You said: {text}");
+        Some(match (self.ask.tool.as_str(), questions(&self.ask).first(), self.ask.ways.iter().find(|w| w.words)) {
+            (WRITTEN, Some((q, ..)), _) => (Answer::Words { text: text.into() }, format!("{q}\n\n{said}")),
+            ("AskUserQuestion", Some((q, ..)), _) => (Answer::Choose { answers: BTreeMap::from([(q.clone(), text.into())]) }, format!("{q}\n\n{said}")),
+            (_, _, Some(w)) => (Answer::Way { way: w.id.clone(), words: Some(text.into()) }, format!("{}: {text}", w.label)),
+            _ => return None,
+        })
     }
 
     /// A tap counts only on a button that the message has now.
@@ -330,6 +375,9 @@ impl Card {
             "y" => return Tapped::Done(Chosen::Allow),
             "n" => return Tapped::Done(Chosen::Deny),
             _ => {}
+        }
+        if let Some(way) = what.strip_prefix('w').and_then(|id| self.ask.ways.iter().find(|w| w.id == id)) {
+            return Tapped::Done(Chosen::Way(way.id.clone(), way.label.clone()));
         }
         let all = questions(&self.ask);
         let multi = all[self.at].1;
@@ -748,23 +796,32 @@ impl Bot {
             return self.settle(turn, set, message, &p, shelf::Answer::words(text)).map(|_| ());
         }
         // One that stops a session, where one answer is all it wants.
-        let one = lock(&self.0.state).cards.values().find(|c| c.message == message && c.takes_words()).map(|c| (c.ask.id, c.ask.tool == WRITTEN, questions(&c.ask)));
-        let Some((id, written, [(question, ..)])) = one.as_ref().map(|(id, w, all)| (*id, *w, all.as_slice())) else { return Err(NOT.into()) };
-        match lock(&self.0.state).cards.get_mut(&id) {
-            Some(card) if !card.going => card.going = true,
-            _ => return Err(NOT.into()),
-        }
-        let text = text.trim().to_string();
-        self.go(id, &if written { Answer::Words { text: text.clone() } } else { Answer::Choose { answers: BTreeMap::from([(question.clone(), text.clone())]) } })?;
-        self.close(turn, set, message, &format!("{question}\n\nYou said: {text}"));
+        let text = text.trim();
+        let one = {
+            let mut s = lock(&self.0.state);
+            let card = s.cards.values_mut().find(|c| c.message == message && !c.going && c.sent.is_none() && c.takes_words());
+            card.and_then(|c| c.in_words(text).inspect(|_| c.going = true).map(|a| (c.ask.id, a)))
+        };
+        let Some((id, (answer, said))) = one else { return Err(NOT.into()) };
+        let said = self.go(id, &answer, &said)?;
+        self.close(turn, set, message, &said);
         Ok(())
     }
 
     /// Gives an answer of the person, whose card says already that it is `going`. After an error
-    /// the card stands as before; when the question is gone, the sender closes it.
-    fn go(&self, id: u64, answer: &Answer) -> Result<(), String> {
+    /// the card stands as before; when the question is gone, the sender closes it. `said` is how the
+    /// message tells it, and comes back as it can be told now.
+    fn go(&self, id: u64, answer: &Answer, said: &str) -> Result<String, String> {
         let done = self.0.desk.answer_ask(id, answer);
+        let follows = done.is_ok() && self.0.desk.asks().iter().any(|a| a.id == id && a.sent.is_some());
         let mut s = lock(&self.0.state);
+        if let (true, Some(card)) = (follows, s.cards.get_mut(&id)) {
+            // Whether Claude has taken it shows in a moment: the sender says it then.
+            (card.going, card.sent) = (false, Some(said.into()));
+            s.dirty = true;
+            self.0.news.notify_all();
+            return Ok(format!("Sent. {said}"));
+        }
         if done.is_ok() {
             // Whoever gave the answer says so in the message: the sender has nothing to add.
             let message = s.cards.remove(&id).map(|c| c.message);
@@ -774,7 +831,7 @@ impl Bot {
             s.dirty = true;
             self.0.news.notify_all();
         }
-        done
+        done.map(|()| said.into())
     }
 
     /// Answers what was put aside, and the message says so.
@@ -829,7 +886,7 @@ impl Bot {
                 return OLD.into();
             }
             let Some(card) = s.cards.get_mut(&id) else { return OLD.into() };
-            if card.going {
+            if card.going || card.sent.is_some() {
                 return "Your answer is on its way.".into();
             }
             let before = card.clone();
@@ -863,9 +920,11 @@ impl Bot {
             Chosen::Allow => (Answer::Allow, "Allowed once.".to_string()),
             Chosen::Choose(answers) => (Answer::Choose { answers: answers.clone() }, format!("You said: {}", answers.into_values().collect::<Vec<_>>().join("; "))),
             Chosen::Deny => (Answer::Deny, "You said no.".to_string()),
+            Chosen::Way(way, _) if way == TERMINAL => (Answer::Way { way, words: None }, "Answer it in its terminal, on your computer.".to_string()),
+            Chosen::Way(way, label) => (Answer::Way { way, words: None }, format!("You said: {label}")),
         };
-        let words = match self.go(id, &answer) {
-            Ok(()) => {
+        let words = match self.go(id, &answer, &words) {
+            Ok(words) => {
                 self.close(turn, set, message, &words);
                 words
             }
@@ -877,6 +936,8 @@ impl Bot {
     /// The message says how it ended, and its buttons go.
     fn close(&self, turn: u64, set: &Settings, message: i64, words: &str) {
         self.keep_written(|all| all.retain(|w| w.message != message));
+        // What it was to say before is old now.
+        lock(&self.0.state).closing.retain(|c| c.0 != message);
         let words = cut(words);
         let sent = self.0.wire.call(&set.token, "editMessageText", &json!({ "chat_id": set.person, "message_id": message, "text": words }), 0);
         if let Err(No { again: Some(after), .. }) = sent {
@@ -937,7 +998,7 @@ impl Bot {
             return;
         }
         let open = self.0.desk.asks();
-        let (due, gone) = {
+        let (due, gone, anew) = {
             let mut s = lock(&self.0.state);
             if s.turn != turn {
                 return;
@@ -956,11 +1017,32 @@ impl Bot {
                     s.cards.entry(a.id).or_insert_with(|| Card { message, ..Card::new(a.clone()) });
                 }
             }
-            let due: Vec<Ask> = near().filter(|a| !s.cards.contains_key(&a.id) && now.duration_since(s.since[&a.id]) >= long(&a.machine) && s.waits.get(&a.id).is_none_or(|w| *w <= now)).cloned().collect();
-            let old: Vec<u64> = s.cards.iter().filter(|(id, c)| !there(id) && !c.going).map(|(id, _)| *id).collect();
+            let due: Vec<Ask> = near().filter(|a| a.sent.is_none() && !s.cards.contains_key(&a.id) && now.duration_since(s.since[&a.id]) >= long(&a.machine) && s.waits.get(&a.id).is_none_or(|w| *w <= now)).cloned().collect();
+            // Also one that was answered elsewhere, and may still be taken or not.
+            let elsewhere = |id: &u64| open.iter().any(|a| a.id == *id && a.sent.is_some());
+            let old: Vec<u64> = s.cards.iter().filter(|(id, c)| !c.going && (!there(id) || (c.sent.is_none() && elsewhere(id)))).map(|(id, _)| *id).collect();
             // Of another machine it is not known here how it ended: it may be gone with its session.
-            let words = |c: &Card| if c.ask.machine == HERE { "Answered on your computer." } else { "It is answered, or over." };
-            let mut gone: Vec<(i64, String)> = old.iter().filter_map(|id| s.cards.remove(id)).map(|c| (c.message, words(&c).into())).collect();
+            let words = |c: &Card| match &c.sent {
+                Some(said) if !c.refused => format!("Answered. {said}"),
+                _ if there(&c.ask.id) => "Somebody has sent an answer from a computer.".into(),
+                _ if c.ask.machine == HERE => "Answered on your computer.".into(),
+                _ => "It is answered, or over.".to_string(),
+            };
+            let mut gone: Vec<(i64, String)> = old.iter().filter_map(|id| s.cards.remove(id)).map(|c| (c.message, words(&c))).collect();
+            let mut anew = Vec::new();
+            for a in near() {
+                let Some(c) = s.cards.get_mut(&a.id).filter(|c| !c.going && c.ask.turn != a.turn) else { continue };
+                c.ask = a.clone();
+                match &c.sent {
+                    Some(said) if a.ignored && !c.refused => {
+                        c.refused = true;
+                        gone.push((c.message, format!("Claude did not take your answer and still asks. Answer it in its terminal, on your computer.\n\n{said}")));
+                    }
+                    Some(_) => {}
+                    None if c.message != 0 => anew.push(c.clone()),
+                    None => {}
+                }
+            }
             let (ready, rest) = std::mem::take(&mut s.closing).into_iter().partition(|c| c.2 <= now);
             s.closing = rest;
             gone.extend(ready.into_iter().map(|c| (c.0, c.1)));
@@ -972,8 +1054,14 @@ impl Bot {
                 let over: Vec<_> = over.map(|w| (w.message, "This question is over.".to_string())).collect();
                 gone.extend(over);
             }
-            (due, gone)
+            (due, gone, anew)
         };
+        for card in anew {
+            let Some(set) = paired() else { return };
+            let mut body = self.body(&card, &set);
+            body["message_id"] = json!(card.message);
+            let _ = self.0.wire.call(&set.token, "editMessageText", &body, 0);
+        }
         for (message, words) in gone {
             let Some(set) = paired() else { return };
             self.close(turn, &set, message, &words);
@@ -1116,7 +1204,7 @@ mod tests {
     const TOKEN: &str = "123456789:AAEabcdefghijklmnopqrstuvwxyz012345";
 
     fn ask(tool: &str, input: Value) -> Ask {
-        Ask { id: 7, tab: None, session: "s".into(), cwd: "/w/shop".into(), tool: tool.into(), input, at: 0, machine: HERE.into(), label: String::new(), long: false, away: false }
+        Ask { id: 7, tab: None, session: "s".into(), cwd: "/w/shop".into(), tool: tool.into(), input, at: 0, machine: HERE.into(), label: String::new(), ..Ask::default() }
     }
 
     fn q(question: &str, multi: bool, labels: &[&str]) -> Value {
@@ -1141,6 +1229,85 @@ mod tests {
         assert_eq!(c.tap("n", true), Tapped::Done(Chosen::Deny));
         assert!(means(&Card::new(ask("ExitPlanMode", json!({ "plan": "p" }))), true).is_empty());
         assert!(means(&Card::new(ask("AskUserQuestion", json!({}))), true).is_empty());
+    }
+
+    fn way(id: &str, label: &str, what: &str, words: bool) -> Way {
+        Way { id: id.into(), label: label.into(), what: what.into(), words, main: false }
+    }
+
+    #[test]
+    fn a_card_with_ways_has_a_button_for_each_and_says_what_it_allows() {
+        let means = |c: &Card| c.show(true).1.into_iter().flatten().map(|b| b.1).collect::<Vec<_>>();
+        let all = || vec![way("yes", "Allow once", "", false), way("always:0", "Yes, and always allow this", "Bash(npm run *)", false), way("no", "No", "", true), way(TERMINAL, "Answer in the terminal", "", false)];
+        let mut c = Card::new(Ask { ways: all(), agent: "Explore".into(), ..ask("Bash", json!({ "command": "npm run x" })) });
+        assert_eq!(means(&c), ["wyes", "walways:0", "wno", "wterminal"]);
+        assert!(["npm run x", "Bash(npm run *)", "agent Explore", "Reply to this message"].iter().all(|t| c.show(true).0.contains(t)));
+        assert!(c.show(false).1.is_empty(), "nothing of it goes out");
+        assert_eq!(c.tap("walways:0", true), Tapped::Done(Chosen::Way("always:0".into(), "Yes, and always allow this".into())));
+        assert_eq!((c.tap("walways:1", true), c.tap("y", true)), (Tapped::Nothing, Tapped::Nothing));
+        assert!(c.takes_words() && matches!(c.in_words("later"), Some((Answer::Way { way, words: Some(w) }, _)) if way == "no" && w == "later"));
+
+        let plan = |text: String| Card::new(Ask { ways: vec![way("plan-ask", "Start, ask me before edits", "", false), way("keep", "Keep planning", "", true), way(TERMINAL, "Answer in the terminal", "", false)], ..ask(PLAN, json!({ "plan": text })) });
+        assert!(plan("1. Dig".into()).show(true).0.contains("1. Dig"));
+        assert_eq!(means(&plan("1. Dig".into())), ["wplan-ask", "wkeep", "wterminal"]);
+        assert_eq!(means(&plan("x".repeat(MOST_TEXT))), ["wkeep", "wterminal"], "nobody starts a part of a plan");
+        let mut c = Card::new(Ask { ways: vec![way(TERMINAL, "Answer in the terminal", "", false)], ..ask("AskUserQuestion", json!({ "questions": [q("Which?", false, &["a"])] })) });
+        assert_eq!(means(&c), ["o0.0", "wterminal"]);
+        assert!(c.takes_words());
+        assert_eq!(c.tap("wterminal", true), Tapped::Done(Chosen::Way(TERMINAL.into(), "Answer in the terminal".into())));
+    }
+
+    #[test]
+    fn a_message_says_answered_only_when_claude_has_stopped_asking() {
+        let dir = std::env::temp_dir().join(format!("tether-telegram-sent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (ptys, fake) = (PtyManager::default(), Fake::default());
+        let asks = ptys.asks().clone();
+        let now = Arc::new(Mutex::new(crate::ask::Look { asks: Some(true), left: 0 }));
+        let n = Arc::clone(&now);
+        asks.on_look(move |_| *lock(&n));
+        asks.listen(&dir, "k".into()).unwrap();
+        let bot = Bot::new(&dir, Desk::new(ptys), Box::new(fake.clone()));
+        let code = bot.set_up(TOKEN, true).unwrap().link.unwrap().split_once("start=").unwrap().1.to_string();
+        let turn = lock(&bot.0.state).turn;
+        bot.update(turn, &message(5, 5, &format!("/start {code}")));
+        // The bot's own sender runs beside this, so each word is waited for.
+        let until = |text: &str| {
+            for _ in 0..300 {
+                if fake.last("editMessageText")["text"].as_str().is_some_and(|t| t.starts_with(text)) {
+                    return;
+                }
+                bot.round(turn, Duration::ZERO);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("not {text:?} but {}", fake.last("editMessageText"));
+        };
+        for (command, taken) in [("ls", true), ("rm -rf /w", false)] {
+            *lock(&now) = crate::ask::Look { asks: Some(true), left: 0 };
+            let d = dir.clone();
+            let hook = json!({ "session_id": "s", "cwd": "/w", "tool_name": "Bash", "tool_input": { "command": command } }).to_string();
+            let helper = std::thread::spawn(move || crate::ask::put(&d, None, &hook));
+            while !asks.list().iter().any(|a| a.sent.is_none()) || !fake.last("sendMessage")["text"].as_str().is_some_and(|t| t.contains(command)) {
+                bot.round(turn, Duration::ZERO);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let sent = fake.last("sendMessage");
+            let yes = &sent["reply_markup"]["inline_keyboard"][0][0]["callback_data"];
+            let tap = json!({ "update_id": 2, "callback_query": { "id": "c", "from": { "id": 5 }, "message": { "message_id": 77 }, "data": yes } });
+            bot.update(turn, &tap);
+            assert!(helper.join().unwrap().unwrap().contains("allow"));
+            assert_eq!(fake.last("answerCallbackQuery")["text"], "Sent. You said: Allow once");
+            bot.update(turn, &tap);
+            assert_eq!(fake.last("answerCallbackQuery")["text"], "Your answer is on its way.");
+            if taken {
+                *lock(&now) = crate::ask::Look { asks: Some(false), left: 1 };
+                until("Answered. You said: Allow once");
+            } else {
+                until("Claude did not take your answer");
+                *lock(&now) = crate::ask::Look { asks: Some(false), left: 1 };
+                until("Answered on your computer.");
+            }
+        }
     }
 
     #[test]
@@ -1278,7 +1445,7 @@ mod tests {
         assert_eq!(asks.list().len(), 1, "a stranger, and a button of an earlier run");
         bot.update(turn, &tap(5, &yes));
         assert!(first.join().unwrap().unwrap().contains(r#""behavior":"allow""#));
-        assert_eq!(fake.last("editMessageText")["text"], "Allowed once.");
+        assert_eq!(fake.last("editMessageText")["text"], "You said: Allow once");
         bot.update(turn, &tap(5, &yes));
         assert_eq!(fake.last("answerCallbackQuery")["text"], "This button does nothing any more. Look at your computer.");
 

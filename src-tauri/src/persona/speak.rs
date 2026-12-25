@@ -645,7 +645,7 @@ mod tests {
         all.change_bounds(&dir, |b| b.projects_open = vec![shop]).unwrap();
         let now = shelf::now();
         let before = now - 10 * 60_000;
-        let ask = |id: u64, at: u64| crate::ask::Ask { id, tab: None, session: "s".into(), cwd: "/w/shop".into(), tool: "Bash".into(), input: serde_json::json!({}), at, machine: HERE.into(), label: String::new(), long: false, away: false };
+        let ask = |id: u64, at: u64| crate::ask::Ask { id, tab: None, session: "s".into(), cwd: "/w/shop".into(), tool: "Bash".into(), input: serde_json::json!({}), at, machine: HERE.into(), label: String::new(), ..crate::ask::Ask::default() };
         let look = |asks: Vec<crate::ask::Ask>, at: u64| all.has_seen(overview::Sources { asks, ..Default::default() }, at);
         let turn = |n: u64, before: u64| {
             let text = all.before_turn(&Id::Varde, &dir, &Label { n, speaker: Speaker::Owner, parts: typed("a"), about: None, before: Some(before) });
