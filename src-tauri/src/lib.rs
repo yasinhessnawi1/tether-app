@@ -15,6 +15,7 @@ pub mod drive;
 #[cfg(feature = "gui")]
 pub mod picture;
 pub mod fsops;
+pub mod goahead;
 #[cfg(feature = "gui")]
 pub mod idea;
 #[cfg(any(feature = "gui", test))]
@@ -61,3 +62,4 @@ pub mod update;
 pub mod util;
 #[cfg(all(windows, feature = "gui"))]
 pub mod word;
+pub mod written;

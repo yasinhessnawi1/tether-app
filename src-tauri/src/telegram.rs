@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::ask::{Answer, Ask, Asks};
+use crate::ask::{Answer, Ask, Asks, WRITTEN};
 use crate::desk::{Desk, Put};
 use crate::shelf;
 
@@ -199,6 +199,7 @@ fn wants(tool: &str) -> String {
         "Read" => "Claude wants to read a file".into(),
         "AskUserQuestion" => "Claude has a question".into(),
         "ExitPlanMode" => "Claude has a plan for you to read".into(),
+        WRITTEN => "Claude ended its answer with a question".into(),
         t => format!("Claude wants to use {t}"),
     }
 }
@@ -257,6 +258,12 @@ impl Card {
         if self.ask.tool == "ExitPlanMode" {
             return (head + there, Vec::new());
         }
+        if self.ask.tool == WRITTEN {
+            // Without what stands above it: only its tab has the whole answer.
+            let Some((q, ..)) = questions(&self.ask).into_iter().next() else { return (head + there, Vec::new()) };
+            let text = visible(&format!("{head}\n\n{q}\n\n{REPLY} The whole answer is in its tab."));
+            return (if fits(&text) { text } else { head + there }, Vec::new());
+        }
         if self.ask.tool == "AskUserQuestion" {
             let all = questions(&self.ask);
             let Some((q, multi, options)) = all.get(self.at) else { return (head + there, Vec::new()) };
@@ -280,6 +287,12 @@ impl Card {
             return (format!("{head}\n\nIt is too long to show here. Read it on your computer."), vec![vec![("No".into(), "n".into())]]);
         }
         (text, vec![vec![("Allow once".into(), "y".into()), ("No".into(), "n".into())]])
+    }
+
+    /// Whether a reply to its message can be an answer: only where the message shows what is asked.
+    fn takes_words(&self) -> bool {
+        let (text, buttons) = self.show(true);
+        if self.ask.tool == WRITTEN { text.contains(REPLY) } else { !buttons.is_empty() && questions(&self.ask).len() == 1 }
     }
 
     /// A tap counts only on a button that the message has now.
@@ -657,17 +670,18 @@ impl Bot {
             return self.settle(turn, set, message, &p, shelf::Answer::words(text)).map(|_| ());
         }
         // One that stops a session, where one answer is all it wants.
-        let one = lock(&self.0.state).cards.values().find(|c| c.message == message && !c.show(true).1.is_empty()).map(|c| (c.ask.id, questions(&c.ask)));
-        let Some((id, [(question, ..)])) = one.as_ref().map(|(id, all)| (*id, all.as_slice())) else { return Err(NOT.into()) };
+        let one = lock(&self.0.state).cards.values().find(|c| c.message == message && c.takes_words()).map(|c| (c.ask.id, c.ask.tool == WRITTEN, questions(&c.ask)));
+        let Some((id, written, [(question, ..)])) = one.as_ref().map(|(id, w, all)| (*id, *w, all.as_slice())) else { return Err(NOT.into()) };
         let card = lock(&self.0.state).cards.remove(&id);
-        let answer = Answer::Choose { answers: BTreeMap::from([(question.clone(), text.trim().to_string())]) };
+        let text = text.trim().to_string();
+        let answer = if written { Answer::Words { text: text.clone() } } else { Answer::Choose { answers: BTreeMap::from([(question.clone(), text.clone())]) } };
         if let Err(why) = self.0.asks.answer(id, &answer) {
             if let Some(card) = card.filter(|_| self.0.asks.list().iter().any(|a| a.id == id)) {
                 lock(&self.0.state).cards.insert(id, card);
             }
             return Err(why);
         }
-        self.close(turn, set, message, &format!("{question}\n\nYou said: {}", text.trim()));
+        self.close(turn, set, message, &format!("{question}\n\nYou said: {text}"));
         Ok(())
     }
 
@@ -1214,6 +1228,7 @@ mod tests {
         let ended = |n: u64| shelf.all().into_iter().find(|q| q.uid == n).unwrap().ended();
         let tap = |from: i64, m: i64, data: &str| json!({ "update_id": 2, "callback_query": { "id": "c", "from": { "id": from }, "message": { "message_id": m }, "data": data } });
         let reply = |from: i64, m: i64, text: &str| json!({ "update_id": 3, "message": { "text": text, "from": { "id": from }, "chat": { "id": from }, "reply_to_message": { "message_id": m } } });
+        let message_to = |from: i64, text: &str| super::tests::message(from, from, text);
         let (one, two, three) = (message(1), message(2), message(3));
         bot.update(0, &tap(6, one, "aside a1"));
         bot.update(0, &reply(6, one, "mine"));
@@ -1254,6 +1269,50 @@ mod tests {
         let m = lock(&bot.0.state).cards.values().next().unwrap().message;
         bot.update(0, &reply(5, m, "something else"));
         assert!(helper.join().unwrap().unwrap().contains(r#""Which?":"something else""#));
+
+        // The end of an answer that asks. There is nothing to tap, and a reply is typed at its prompt.
+        let typed = Arc::new(Mutex::new(Vec::new()));
+        let t = Arc::clone(&typed);
+        asks.on_words(move |_, text| {
+            if text == "/exit" {
+                return Err("An answer cannot begin with /".into());
+            }
+            lock(&t).push(text.to_string());
+            Ok(())
+        });
+        let written = |q: &str| {
+            asks.put_written("pty-1", "s", "/w/shop", q, "a").unwrap();
+            bot.round(0, Duration::ZERO);
+            lock(&bot.0.state).cards.values().next().unwrap().message
+        };
+        let m = written("It is green. Shall I merge it?");
+        let body = fake.last("sendMessage");
+        let text = body["text"].as_str().unwrap();
+        assert!(["in shop", "It is green. Shall I merge it?", REPLY].iter().all(|p| text.contains(p)), "{text}");
+        assert_eq!(body["reply_markup"]["inline_keyboard"], json!([]));
+        bot.update(0, &reply(6, m, "yes"));
+        bot.update(0, &message_to(5, "yes"));
+        bot.update(0, &reply(5, m + 1000, "yes"));
+        assert!(lock(&typed).is_empty(), "a stranger, no reply, and a reply to something else");
+        bot.update(0, &reply(5, m, "/exit"));
+        assert_eq!((fake.last("sendMessage")["text"].as_str().unwrap(), asks.list().len()), ("An answer cannot begin with /", 1));
+        bot.show_whole(false).unwrap();
+        bot.update(0, &reply(5, m, "yes"));
+        assert!(lock(&typed).is_empty(), "who is not shown what is asked does not answer it");
+        bot.show_whole(true).unwrap();
+        bot.update(0, &reply(5, m, " yes, merge it "));
+        assert_eq!(*lock(&typed), ["yes, merge it"]);
+        assert_eq!(fake.last("editMessageText")["text"], "It is green. Shall I merge it?\n\nYou said: yes, merge it");
+        bot.update(0, &reply(5, m, "once more"));
+        assert_eq!(lock(&typed).len(), 1);
+        // The session went on by itself: the message says so.
+        bot.show_whole(false).unwrap();
+        let m = written("Shall I delete it?");
+        assert!(!fake.last("sendMessage").to_string().contains("delete"));
+        assert!(asks.withdraw(asks.list()[0].id));
+        bot.round(0, Duration::ZERO);
+        let end = fake.last("editMessageText");
+        assert_eq!((&end["message_id"], &end["text"]), (&json!(m), &json!("Answered on your computer.")));
 
         bot.forget().unwrap();
         assert!(!dir.join("telegram.sent.json").exists());

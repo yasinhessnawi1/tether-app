@@ -14,7 +14,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, Webview, WebviewUrl};
 
 use crate::desk::{Desk, Put};
-use crate::ask::{Answer, Ask, Asks};
+use crate::ask::{Answer, Ask, Asks, WRITTEN};
 use crate::limits::Limits;
 use crate::pty::{claude_title, PtyManager};
 
@@ -90,10 +90,12 @@ fn sessions(app: &AppHandle, asks: &[Ask]) -> Vec<Waits> {
     let mut all: Vec<Waits> = ptys
         .list_here()
         .into_iter()
-        .filter(|p| !asks.iter().any(|a| a.tab.as_deref() == Some(&p.id)))
+        .filter(|p| !asks.iter().any(|a| a.tab.as_deref() == Some(&p.id) && a.tool != WRITTEN))
         .filter_map(|p| Some(Waits { title: claude_title(&p.note)?, id: p.id }))
         .collect();
-    all.sort_by_key(|w| last.as_deref() != Some(&w.id));
+    // One whose answer ends with a question comes first: the words are most likely meant for it.
+    let asked = |w: &Waits| asks.iter().position(|a| a.tool == WRITTEN && a.tab.as_deref() == Some(&w.id)).unwrap_or(usize::MAX);
+    all.sort_by_key(|w| (asked(w), last.as_deref() != Some(&w.id)));
     all
 }
 
@@ -405,7 +407,11 @@ pub async fn notch_say(webview: Webview, app: AppHandle, tab: String, text: Stri
     let a = app.clone();
     let went = tauri::async_runtime::spawn_blocking(move || {
         // The list may be older than a question that has just come.
-        let asks = a.state::<Asks>().list();
+        let open = a.state::<Asks>();
+        let asks = open.list();
+        if let Some(q) = open.written_in(&tab) {
+            return open.answer(q.id, &Answer::Words { text }).map(|()| (tab, true));
+        }
         if !sessions(&a, &asks).iter().any(|s| s.id == tab) {
             return Err("this session cannot take a prompt now".into());
         }

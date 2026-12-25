@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answers, details, folder, level, meant, putAnswer, questionsOf, tail, until, wants, yesOrNo, type Ask, type Put } from "./pure";
+import { answers, details, folder, level, meant, putAnswer, questionsOf, tail, until, wants, writtenOf, yesOrNo, type Ask, type Put } from "./pure";
 
 const ask = (tool: string, input: unknown): Ask => ({ id: 1, tab: null, session: "s", cwd: "/a/b", tool, input, at: 0 });
 const q = (question: string, labels: string[], multiSelect = false) => ({ question, header: "H", multiSelect, options: labels.map((label) => ({ label, description: "" })) });
@@ -28,6 +28,13 @@ describe("notch", () => {
 
   it("only offers yes and no where that is an answer", () => {
     expect(["Bash", "mcp__x__y", "AskUserQuestion", "ExitPlanMode"].map((t) => yesOrNo(ask(t, {})))).toEqual([true, true, false, false]);
+  });
+
+  it("shows the question a reply ends with, and offers no yes to it", () => {
+    const a = ask("WrittenQuestion", { questions: [{ question: "Shall I merge it?", options: [] }], answer: "x" });
+    expect([writtenOf(a), wants(a), yesOrNo(a), questionsOf(a)]).toEqual(["Shall I merge it?", "A question in its reply", false, null]);
+    for (const input of [null, {}, { questions: [] }, { questions: "x" }, { questions: [{ question: 3 }] }]) expect(writtenOf(ask("WrittenQuestion", input))).toBeNull();
+    expect(writtenOf(ask("AskUserQuestion", { questions: [q("Which?", ["a"])] }))).toBeNull();
   });
 
   it("shows all of what a yes allows", () => {

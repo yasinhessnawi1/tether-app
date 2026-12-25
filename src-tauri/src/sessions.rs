@@ -487,6 +487,49 @@ pub(crate) fn stopped_until(session_id: &str) -> Option<(u64, u64)> {
     Some((hit.hit_at_ms, hit.resets_at_ms?))
 }
 
+/// What Claude said last, with nothing after it.
+#[derive(Debug, PartialEq)]
+pub(crate) struct LastAnswer {
+    /// The name of its record: another answer has another one.
+    pub id: String,
+    pub at_ms: u64,
+    pub text: String,
+}
+
+/// The answer a session here rests on. None while something came after it, as a message of the
+/// person or what a tool gave back, and for one that broke off.
+pub(crate) fn last_answer(session_id: &str) -> Option<LastAnswer> {
+    answer_of(&tail_of(session_id).ok()?)
+}
+
+/// One answer is several records with the same message id, one for each part of it.
+fn answer_of(buf: &[u8]) -> Option<LastAnswer> {
+    let mut found: Option<(String, LastAnswer)> = None;
+    for line in buf.rsplit(|&b| b == b'\n').filter(|l| !l.is_empty()) {
+        // The first line may begin in the middle; the last one may still be written.
+        let Ok(v) = serde_json::from_slice::<Value>(line) else { break };
+        if v["isSidechain"] == true || !matches!(v["type"].as_str(), Some("user" | "assistant")) {
+            continue;
+        }
+        let m = &v["message"];
+        let id = m["id"].as_str().unwrap_or_default();
+        if v["type"] == "user" || found.as_ref().is_some_and(|(of, _)| of != id) {
+            break;
+        }
+        let parts = m["content"].as_array()?;
+        if v["isApiErrorMessage"] == true || m["model"] == "<synthetic>" || parts.iter().any(|p| p["type"] == "tool_use") {
+            return None;
+        }
+        let text = parts.iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n\n");
+        match &mut found {
+            Some((_, a)) if text.is_empty() || a.text.is_empty() => a.text.insert_str(0, &text),
+            Some((_, a)) => a.text = format!("{text}\n\n{}", a.text),
+            None => found = Some((id.into(), LastAnswer { id: v["uuid"].as_str()?.into(), at_ms: v["timestamp"].as_str().and_then(parse_iso_ms)?, text })),
+        }
+    }
+    found.map(|(_, a)| a).filter(|a| !a.text.trim().is_empty())
+}
+
 fn tail_of(session_id: &str) -> std::io::Result<Vec<u8>> {
     let newest = transcripts(session_id).into_iter().max_by_key(|p| fs::metadata(p).and_then(|m| m.modified()).ok());
     let mut f = fs::File::open(newest.ok_or(std::io::ErrorKind::NotFound)?)?;
@@ -2185,6 +2228,39 @@ mod tests {
         let l = of(bare.to_string()).unwrap();
         assert_eq!((l.label.as_str(), l.resets_at_ms), ("usage limit", None));
         assert_eq!(limit_of(&hit.as_bytes()[5..]), None);
+    }
+
+    #[test]
+    fn the_last_answer_counts_while_nothing_came_after_it() {
+        let part = |uuid: &str, message: &str, part: Value| {
+            serde_json::json!({ "type": "assistant", "uuid": uuid, "timestamp": "2026-12-12T00:43:51.120Z", "isSidechain": false, "message": { "id": message, "model": "m", "content": [part] } }).to_string() + "\n"
+        };
+        let text = |uuid: &str, message: &str, t: &str| part(uuid, message, serde_json::json!({ "type": "text", "text": t }));
+        let of = |s: String| answer_of(s.as_bytes()).map(|a| (a.id, a.text));
+        let is = |id: &str, t: &str| Some((id.to_string(), t.to_string()));
+        let (you, note) = (user_line("go on", "/w"), "{\"type\":\"ai-title\",\"title\":\"x\"}\n");
+        let tool = part("t", "m2", serde_json::json!({ "type": "tool_use", "name": "Bash", "input": {} }));
+        let think = part("h", "m2", serde_json::json!({ "type": "thinking", "thinking": "Shall I?" }));
+        let ends = text("b", "m2", "Shall I?");
+
+        let a = answer_of(format!("{you}{}{you}{ends}", text("a", "m1", "Old.")).as_bytes()).unwrap();
+        assert_eq!((a.id.as_str(), a.at_ms, a.text.as_str()), ("b", 1_797_036_231_120, "Shall I?"));
+        assert_eq!(of(format!("{you}{ends}{note}")), is("b", "Shall I?"), "a title is none of the conversation");
+        assert_eq!(of(format!("{you}{think}{ends}")), is("b", "Shall I?"));
+        assert_eq!(of(format!("{you}{}{ends}", text("a", "m2", "Done."))), is("b", "Done.\n\nShall I?"), "one answer in two parts");
+        assert_eq!(of(format!("{you}{}{ends}", text("a", "m1", "Before."))), is("b", "Shall I?"), "another answer");
+        assert_eq!(of(format!("{you}{ends}{think}")), is("h", "Shall I?"));
+        let sub = text("s", "m9", "Sub.").replace("\"isSidechain\":false", "\"isSidechain\":true");
+        assert_eq!(of(format!("{you}{ends}{sub}")), is("b", "Shall I?"));
+
+        for (after, why) in [(&you, "the person wrote"), (&tool, "it uses a tool"), (&SYNTHETIC.to_string(), "a placeholder")] {
+            assert_eq!(of(format!("{you}{ends}{after}")), None, "{why}");
+        }
+        let err = ends.replacen('{', "{\"isApiErrorMessage\":true,", 1);
+        assert_eq!((of(format!("{you}{err}")), of(format!("{you}{think}")), of(String::new())), (None, None, None));
+        // Cut by the start of the tail, and a last line that is being written.
+        assert_eq!(of(format!("{}{ends}", &you[5..])), is("b", "Shall I?"));
+        assert_eq!(answer_of(&ends.as_bytes()[..ends.len() - 9]), None);
     }
 
     #[test]

@@ -27,8 +27,16 @@ export function questionsOf(a: Ask): Question[] | null {
   return out.every((q) => q.question && q.options.length && q.options.every((o) => o.label)) ? out : null;
 }
 
+const WRITTEN = "WrittenQuestion";
+
+/** The question a session ended its reply with. It takes own words only, which are typed at its prompt. */
+export function writtenOf(a: Ask): string | null {
+  const all = obj(a.input).questions;
+  return a.tool === WRITTEN && Array.isArray(all) ? str(obj(all[0]).question) || null : null;
+}
+
 /** Whether a yes or no here is enough. A plan is read in the terminal, and so is a question that cannot be shown. */
-export const yesOrNo = (a: Ask): boolean => a.tool !== "AskUserQuestion" && a.tool !== "ExitPlanMode";
+export const yesOrNo = (a: Ask): boolean => a.tool !== "AskUserQuestion" && a.tool !== "ExitPlanMode" && a.tool !== WRITTEN;
 
 const MCP = /^mcp__(.+?)__(.+)$/;
 
@@ -47,6 +55,7 @@ export function wants(a: Ask): string {
     case "WebSearch": return "Search the web";
     case "AskUserQuestion": return "A question for you";
     case "ExitPlanMode": return "A plan to read";
+    case WRITTEN: return "A question in its reply";
     default: return "Use " + a.tool;
   }
 }

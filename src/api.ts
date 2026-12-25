@@ -113,7 +113,7 @@ export interface RoomShown { members: { tab: string; name: string; unread: numbe
 
 export interface ShelfAnswer { choice: string | null; comment: string; /** the person did what was asked */ done: boolean; /** the person does not want to answer */ dropped: boolean; at: number }
 /** What a session asked and could work without for a while. */
-export type AskAnswer = { kind: "allow" } | { kind: "deny" } | { kind: "choose"; answers: Record<string, string> };
+export type AskAnswer = { kind: "allow" } | { kind: "deny" } | { kind: "choose"; answers: Record<string, string> } | { kind: "words"; text: string };
 
 export interface Shelved {
   uid: number;

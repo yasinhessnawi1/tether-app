@@ -125,11 +125,11 @@ pub struct By {
     pid: u32,
     born: Option<i64>,
     /// Its id, for when it is opened again.
-    session: Option<String>,
+    pub(crate) session: Option<String>,
     pub(crate) title: String,
     /// The folder its account lives in; null for the usual one.
     account: Option<String>,
-    cwd: String,
+    pub(crate) cwd: String,
 }
 
 impl By {

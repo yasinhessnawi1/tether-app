@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import "../styles/tokens.css";
 import "./notch.css";
 import { clear, h } from "../dom";
-import { answers, details, folder, level, meant, putAnswer, putKey, questionsOf, isOld, tail, wants, yesOrNo, type Ask, type Limits, type NotchState, type Put, type Question, type Talk } from "./pure";
+import { answers, details, folder, level, meant, putAnswer, putKey, questionsOf, isOld, tail, visible, wants, writtenOf, yesOrNo, type Ask, type Limits, type NotchState, type Put, type Question, type Talk } from "./pure";
 
 /** A card that has just come cannot be answered yet: the click was meant for what was there before. */
 const CALM_MS = 600;
@@ -74,6 +74,12 @@ function card(a: Ask, n: number): HTMLElement[] {
   const top = h("div", { class: "nt-top" }, h("span", { class: "nt-what" }, wants(a)), h("span", { class: "nt-where", title: a.cwd }, folder(a.cwd)), n > 1 && h("span", { class: "nt-count" }, "1 of " + n));
   const qs = questionsOf(a);
   if (qs) return [top, ...question(a, qs)];
+  const written = writtenOf(a);
+  if (written) {
+    const away = button("Put away", () => void answer(a, { kind: "deny" }));
+    away.title = "Take it off this list. Nothing is said to the session.";
+    return [top, h("p", { class: "nt-question" }, visible(written)), h("p", { class: "nt-question nt-dim" }, "Hold Control and Option and say your answer, or open it."), buttons(a, [away])];
+  }
   if (!yesOrNo(a)) return [top, buttons(a, [])];
   return [top, h("pre", { class: "nt-details" }, details(a)), buttons(a, [button("Allow once", () => void answer(a, { kind: "allow" }), "nt-main"), button("No", () => void answer(a, { kind: "deny" }))])];
 }
@@ -139,7 +145,11 @@ function talking(t: Talk): HTMLElement[] {
       draw();
     }
   };
-  const list = state.sessions.slice(0, 6).map((s) => h("button", { type: "button", class: "nt-option" + (s === to ? " nt-on" : ""), "aria-pressed": String(s === to), onClick: () => { target = s.id; draw(); } }, s.title));
+  const asked = (tab: string): HTMLElement | null => {
+    const q = state.asks.flatMap((a) => (a.tab === tab ? [writtenOf(a)] : []))[0];
+    return q ? h("small", null, "Answers: " + visible(q)) : null;
+  };
+  const list = state.sessions.slice(0, 6).map((s) => h("button", { type: "button", class: "nt-option" + (s === to ? " nt-on" : ""), "aria-pressed": String(s === to), onClick: () => { target = s.id; draw(); } }, s.title, asked(s.id)));
   if (p) {
     const as = putAnswer(p, t.text).choice;
     list.unshift(h("button", { type: "button", class: "nt-option" + (target === PUT ? " nt-on" : ""), "aria-pressed": String(target === PUT), onClick: () => { target = PUT; draw(); } }, "Answer " + p.id + (as ? ": " + as : " in these words"), h("small", null, p.ask)));

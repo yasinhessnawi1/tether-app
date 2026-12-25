@@ -4,7 +4,7 @@ import { api, type AskAnswer, type ShelfAnswer } from "../api";
 import type { AppCtx } from "../ctx";
 import { basename, clear, h, relTime } from "../dom";
 import { machineName } from "../names";
-import { answers, details, folder, questionsOf, wants, yesOrNo, type Ask } from "../notch/pure";
+import { answers, details, folder, questionsOf, visible, wants, writtenOf, yesOrNo, type Ask } from "../notch/pure";
 import { errText } from "../sessions/modal";
 import { answerText, history, isHere, keyOf, onItsWay, parts, queue, unread, type Item } from "./pure";
 
@@ -77,6 +77,25 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
       b.addEventListener("click", run);
       return b;
     };
+    const written = writtenOf(a);
+    if (written) {
+      const text = h("input", { class: "ses-input shf-text", type: "text", placeholder: "Your answer, in your own words" });
+      text.setAttribute("aria-label", "Your answer to: " + written);
+      const go = small("Send", () => {
+        if (go.disabled) return;
+        // Typing it there takes a moment: once is enough.
+        go.disabled = true;
+        void answerAsk(a, { kind: "words", text: text.value }).then(() => void (go.disabled = !text.value.trim()));
+      }, true);
+      go.disabled = true;
+      text.addEventListener("input", () => void (go.disabled = !text.value.trim()));
+      text.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.isComposing) go.click();
+      });
+      const away = small("Put away", () => void answerAsk(a, { kind: "deny" }));
+      away.title = "Take it off this list. Nothing is said to the session.";
+      return h("section", { class: "shf-card is-stop" }, top, h("div", { class: "shf-ask" }, visible(written)), h("div", { class: "shf-own" }, text, go), h("div", { class: "shf-own is-send" }, small("Open its tab", show), away));
+    }
     const qs = questionsOf(a);
     if (!qs) {
       if (!yesOrNo(a)) return h("section", { class: "shf-card is-stop" }, top, h("div", { class: "shf-own" }, small("Open its tab", show)));

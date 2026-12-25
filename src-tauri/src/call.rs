@@ -115,8 +115,9 @@ impl Calls {
 }
 
 /// Looks at the sessions with the tick for as long as Tether runs. `looked`: the tab in front of
-/// the person, if Tether is in front. `call`: a tab, and what to say.
-pub fn watch(ptys: PtyManager, looked: impl Fn() -> Option<String> + Send + 'static, call: impl Fn(&str, String) + Send + 'static) {
+/// the person, if Tether is in front. `asked`: whether the last answer in a tab ends with a question,
+/// see `written`. `call`: a tab, and what to say.
+pub fn watch(ptys: PtyManager, looked: impl Fn() -> Option<String> + Send + 'static, asked: impl Fn(&str) -> bool + Send + 'static, call: impl Fn(&str, String) + Send + 'static) {
     let _ = std::thread::Builder::new().name("call".into()).spawn(move || {
         let mut all: HashMap<String, Watch> = HashMap::new();
         loop {
@@ -129,6 +130,7 @@ pub fn watch(ptys: PtyManager, looked: impl Fn() -> Option<String> + Send + 'sta
             for (name, id) in there {
                 let Some(doing) = ptys.doing(&id) else { continue };
                 if let Some(why) = all.entry(id.clone()).or_default().step(doing, front.as_deref() == Some(&id), Instant::now()) {
+                    let why = if why == Why::Done && asked(&id) { Why::Asks } else { why };
                     call(&id, sentence(&name, why));
                 }
             }
@@ -299,9 +301,14 @@ mod tests {
         let spec: crate::types::PtySpec = serde_json::from_value(serde_json::json!({ "machine": "local", "kind": "shell", "cwd": "/", "cols": 80, "rows": 24 })).unwrap();
         let id = ptys.open(spec, serde_json::json!({ "title": "Shop", "calls": true, "spec": { "kind": "claude" } }).to_string(), Box::new(|_| {})).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        watch(ptys.clone(), || None, move |tab, words| drop(tx.send((tab.to_string(), words))));
-        ptys.write(&id, b"printf '\\033]7501;state=working\\007'; sleep 2; printf '\\033]7501;state=idle\\007'\n").unwrap();
-        assert_eq!(rx.recv_timeout(Duration::from_secs(20)).unwrap(), (id.clone(), "Shop is done.".into()));
+        // Its first answer ends with a question, the second does not.
+        let first = std::sync::atomic::AtomicBool::new(true);
+        let asked = move |_: &str| first.swap(false, std::sync::atomic::Ordering::SeqCst);
+        watch(ptys.clone(), || None, asked, move |tab, words| drop(tx.send((tab.to_string(), words))));
+        for said in ["Shop asks you something.", "Shop is done."] {
+            ptys.write(&id, b"printf '\\033]7501;state=working\\007'; sleep 2; printf '\\033]7501;state=idle\\007'\n").unwrap();
+            assert_eq!(rx.recv_timeout(Duration::from_secs(20)).unwrap(), (id.clone(), said.into()));
+        }
         ptys.wants_you(&id);
         assert!(ptys.waiting().contains(&id));
         ptys.seen(&id);

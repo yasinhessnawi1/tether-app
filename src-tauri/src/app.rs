@@ -9,7 +9,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
-use crate::{again, ask, call, desk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, pdf, peer, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, switch, telegram, update, util};
+use crate::{again, ask, call, desk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, pdf, peer, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, switch, telegram, update, util, written};
 
 pub const MAIN_WINDOW: &str = "main";
 const EVENT_CLOSE_TAB: &str = "tether://close-tab";
@@ -174,6 +174,9 @@ fn show_questions(app: &AppHandle) {
         b.look();
     });
     ptys.shelf().open(&ptys, machines::config_dir().join(shelf::FILE));
+    let p = ptys.inner().clone();
+    asks.on_words(move |ask, text| written::tell(&p, ask, text));
+    written::watch(ptys.inner().clone(), asks.inner().clone());
     // Not before the shelf is there: what it sent earlier would count as gone.
     bot.start();
     desk.watch();
@@ -181,7 +184,8 @@ fn show_questions(app: &AppHandle) {
     app.manage(bot);
     app.manage(call::Calls::default());
     let (h, p) = (app.clone(), ptys.inner().clone());
-    call::watch(ptys.inner().clone(), move || notch::looked_at(&h), move |tab, words| {
+    let a = asks.inner().clone();
+    call::watch(ptys.inner().clone(), move || notch::looked_at(&h), move |tab| a.written_in(tab).is_some(), move |tab, words| {
         p.wants_you(tab);
         call::say(&words);
     });
