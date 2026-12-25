@@ -477,7 +477,12 @@ impl Shelf {
 
     /// The person's own answer.
     pub fn answer(&self, uid: u64, answer: Answer) -> Result<(), String> {
-        self.with(|d| match d.answer(uid, answer) {
+        self.answer_of(uid, None, answer)
+    }
+
+    /// Only the question that was asked `at`, where that is known.
+    pub fn answer_of(&self, uid: u64, at: Option<u64>, answer: Answer) -> Result<(), String> {
+        self.with(|d| match d.answer(uid, at, answer) {
             Ok(()) => (Ok(()), true),
             Err(e) => (Err(e), false),
         })
@@ -743,8 +748,8 @@ impl Data {
         Ok(format!("{} is off the shelf.", q.id))
     }
 
-    fn answer(&mut self, uid: u64, mut a: Answer) -> Result<(), String> {
-        let q = self.all.iter_mut().find(|q| q.uid == uid).ok_or("This question is not here any more.")?;
+    fn answer(&mut self, uid: u64, at: Option<u64>, mut a: Answer) -> Result<(), String> {
+        let q = self.all.iter_mut().find(|q| q.uid == uid && at.is_none_or(|at| q.at == at)).ok_or("This question is not here any more.")?;
         if !q.waits() {
             return Err("This question is closed already.".into());
         }
@@ -844,7 +849,14 @@ pub enum Step {
     Show,
     /// Waits while all is exactly as in `known`: number and print of each.
     Watch { known: Vec<(u64, u64)>, wait_ms: u64 },
-    Answer { uid: u64, answer: Answer },
+    /// `at`: when the question was asked. A new shelf counts from the start again, and the number
+    /// alone may mean another one by now. An older Tether does not say it, and takes no notice of it.
+    Answer {
+        uid: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<u64>,
+        answer: Answer,
+    },
     Undo { uid: u64 },
     Wake { uid: u64 },
 }
@@ -854,7 +866,7 @@ pub fn step(ptys: &PtyManager, step: Step) -> Result<Value, String> {
     match step {
         Step::Show => serde_json::to_value(shelf.show(ptys)).map_err(|e| e.to_string()),
         Step::Watch { known, wait_ms } => serde_json::to_value(shelf.watch(ptys, &known, Duration::from_millis(wait_ms))).map_err(|e| e.to_string()),
-        Step::Answer { uid, answer } => shelf.answer(uid, answer).map(|()| Value::Null),
+        Step::Answer { uid, at, answer } => shelf.answer_of(uid, at, answer).map(|()| Value::Null),
         Step::Undo { uid } => shelf.undo(uid).map(|()| Value::Null),
         Step::Wake { uid } => shelf.wake(ptys, uid).map(|()| Value::Null),
     }

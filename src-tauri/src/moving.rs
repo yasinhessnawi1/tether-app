@@ -268,6 +268,7 @@ const PERHAPS: &str = "This session is on its way to another machine, or was whe
                        Look there first. To go on here, open it once more.";
 const LEFT_BEFORE: &str = "This session went to another machine and goes on there. Move it from there. \
                            To move the one that is still here all the same, start again; from then on the two go different ways.";
+const NOT_KNOWN: &str = "The connection broke at the very end, and it is not known whether the session arrived. Look on the other machine first.";
 const OTHER_AGE: &str = "The Tether on the other machine is older or newer than this one. Update both.";
 
 /// Those that nobody has gone on with here since.
@@ -664,6 +665,16 @@ fn carry(run: Run, m: &Move, path: &str, at: u64, size: u64, key: &str, name: &s
     Ok(())
 }
 
+/// This conversation lies with the account in `config`. Both as the other machine writes them.
+fn in_account(transcript: &str, config: &str) -> bool {
+    let config = os::slashes(config);
+    let config = config.trim_end_matches('/');
+    match config.strip_prefix('~') {
+        Some(rest) => transcript.contains(&format!("{rest}/projects/")),
+        None => transcript.starts_with(&format!("{config}/projects/")),
+    }
+}
+
 fn go(run: Run, m: &Move) -> Result<Moved, String> {
     if m.from == m.to {
         return Err("The session is on this machine already.".into());
@@ -767,6 +778,7 @@ fn go(run: Run, m: &Move) -> Result<Moved, String> {
             }
             replaced = ask(run, &m.to, Step::UnpackPlain { key: far.clone(), label: p.label.clone(), dir: m.to_dir.clone() })?;
         }
+        let not_known = std::cell::Cell::new(false);
         let last = || {
             // Its own path is only sure now that the folder is there.
             let there = place()?;
@@ -779,14 +791,33 @@ fn go(run: Run, m: &Move) -> Result<Moved, String> {
                 return Err("The conversation went on while it was being moved.".to_string());
             }
             ask::<()>(run, &m.to, Step::Lay { key: far.clone(), transcript: there.transcript.clone(), names: new })?;
-            ask::<String>(run, &m.to, Step::Join { key: far.clone(), transcript: there.transcript, had: there.there.map(|t| t.size), config: m.to_config.clone(), dir: m.to_dir.clone() })
+            let e = match ask::<String>(run, &m.to, Step::Join { key: far.clone(), transcript: there.transcript, had: there.there.map(|t| t.size), config: m.to_config.clone(), dir: m.to_dir.clone() }) {
+                Err(e) => e,
+                done => return done,
+            };
+            // Perhaps only its answer was lost.
+            match place() {
+                Ok(now) if now.there.as_ref() == Some(&said) && in_account(&now.transcript, &m.to_config) => Ok(now.transcript),
+                // All of it, but not where this account finds it: moving again brings what is missing.
+                Ok(now) if now.there == first.there || now.there.as_ref() == Some(&said) => Err(e),
+                _ => {
+                    not_known.set(true);
+                    Err(e)
+                }
+            }
         };
         let transcript = last().map_err(|e| {
-            let _ = run(&m.from, Step::Stays { id: m.session.clone(), key: near.clone() });
-            if packed.is_none() && folder.is_none() {
-                return e;
+            // Else it may go on in two places: the note that it is on its way stands until somebody knows.
+            if !not_known.get() {
+                let _ = run(&m.from, Step::Stays { id: m.session.clone(), key: near.clone() });
+                if packed.is_none() && folder.is_none() {
+                    return e;
+                }
             }
             let lost = if replaced > 0 { format!(" So many files there were replaced and are kept: {replaced}.") } else { String::new() };
+            if not_known.get() {
+                return format!("{NOT_KNOWN}{lost} ({e})");
+            }
             format!("The project is there, in {}, but the conversation is not.{lost} Moving again brings only what is missing. ({e})", m.to_dir)
         })?;
         let _ = run(&m.from, Step::Went { id: m.session.clone(), key: near.clone() });
@@ -1309,6 +1340,59 @@ mod tests {
         t.here("a", Step::Stays { id: ID.into(), key: "other".into() }).unwrap();
         t.here("a", Step::Went { id: ID.into(), key }).unwrap();
         assert!(opens_in(&a, &resume).unwrap_err().contains("goes on there"));
+    }
+
+    #[test]
+    fn a_last_step_without_an_answer_is_asked_after() {
+        let resume: Vec<String> = ["--resume", ID].map(String::from).to_vec();
+        // `done`: the step was done all the same. `back`: that machine can be asked again.
+        for (done, back) in [(true, true), (true, false), (false, true), (false, false)] {
+            let t = Two::new(&format!("joined-{done}-{back}"));
+            let (a, cut) = (t.0.join("a/tether"), Cell::new(false));
+            let r = go(&|side, step| match step {
+                Step::Rest { .. } => Ok(Value::Null),
+                Step::Join { .. } => {
+                    cut.set(true);
+                    if done {
+                        t.here(side, step).unwrap();
+                    }
+                    Err("broken off".into())
+                }
+                _ if side == "b" && cut.get() && !back => Err("broken off".into()),
+                step => t.here(side, step),
+            }, &t.there("a", "b"));
+            let opens = opens_in(&a, &resume);
+            match (done, back) {
+                (true, true) => {
+                    assert_eq!(r.unwrap().transcript, os::slashes(&t.path(&t.said("b"))));
+                    assert!(opens.unwrap_err().contains("goes on there"));
+                }
+                (false, true) => {
+                    assert!(r.unwrap_err().contains("but the conversation is not"));
+                    assert!(opens.is_ok(), "it stays here");
+                }
+                (_, false) => {
+                    let e = r.unwrap_err();
+                    assert!(e.contains("not known whether"), "{e}");
+                    assert!(opens.unwrap_err().contains("whether it arrived"));
+                }
+            }
+        }
+        // All of it is there, and the account it was meant for cannot reach it.
+        let t = Two::new("joined-elsewhere");
+        let a = t.0.join("a/tether");
+        t.go(&t.there("a", "b"), 0).unwrap();
+        assert!(opens_in(&a, &resume).is_err() && opens_in(&a, &resume).is_ok());
+        std::fs::create_dir_all(t.0.join("b/second")).unwrap();
+        let m = Move { to_config: t.path("b/second"), ..t.there("a", "b") };
+        let r = go(&|side, step| match step {
+            Step::Rest { .. } => Ok(Value::Null),
+            Step::Join { .. } => Err("it cannot be shared".into()),
+            step => t.here(side, step),
+        }, &m);
+        assert!(r.unwrap_err().contains("cannot be shared") && opens_in(&a, &resume).is_ok());
+        assert!(in_account("/h/x/.claude/projects/w/s.jsonl", "/h/x/.claude/") && in_account("/h/x/.claude/projects/w/s.jsonl", "~/.claude"));
+        assert!(!in_account("/h/x/.claude-work/projects/w/s.jsonl", "/h/x/.claude") && !in_account("/h/x/.claude-work/projects/w/s.jsonl", "~/.claude"));
     }
 
     #[test]

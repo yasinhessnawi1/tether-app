@@ -146,9 +146,9 @@ impl Desk {
             return Err(GONE.into());
         }
         if machine == HERE {
-            return self.0.shelf.answer(uid, answer);
+            return self.0.shelf.answer_of(uid, Some(at), answer);
         }
-        self.step(machine, Step::Answer { uid, answer }).map(|_| ())
+        self.step(machine, Step::Answer { uid, at: Some(at), answer }).map(|_| ())
     }
 
     /// What the window wants of the shelf of a paired machine. What is known of it is there at
@@ -164,7 +164,7 @@ impl Desk {
         }
         let done = (self.0.call)(machine, "shelf_step", json!(what), LOOK)?;
         let (uid, answer) = match what {
-            Step::Answer { uid, answer } => (uid, Some(answer)),
+            Step::Answer { uid, answer, .. } => (uid, Some(answer)),
             Step::Undo { uid } => (uid, None),
             _ => return Ok(done),
         };
@@ -623,6 +623,38 @@ mod tests {
         two.start_far();
         two.far().shelf().put_for_test("New?", 90);
         assert_eq!(all(), ["New?"]);
+    }
+
+    #[test]
+    fn an_answer_goes_only_to_the_question_it_was_meant_for() {
+        let two = Two::new("meant");
+        two.far().shelf().put_for_test("Old?", 10);
+        two.desk.listen_shelf(BOX, "box").unwrap();
+        // The shelf there began anew, and here that is not known yet.
+        two.start_far();
+        two.far().shelf().put_for_test("New?", 90);
+        assert!(two.desk.answer(BOX, 1, 10, Answer::choice("a")).unwrap_err().contains("not here any more"));
+        assert!(two.far().shelf().all()[0].waits());
+        // As an older Tether says it.
+        let call = |what: Value| crate::shelf::step(&two.far(), serde_json::from_value(what).unwrap());
+        let old = json!({ "do": "answer", "uid": 1, "answer": Answer::choice("a") });
+        assert!(old["at"].is_null());
+        call(old).unwrap();
+        assert!(!two.far().shelf().all()[0].waits());
+    }
+
+    /// What the page and other machines send now, read as the 0.17.0 reads it.
+    #[test]
+    fn a_tether_that_knows_no_time_of_a_question_takes_the_answer() {
+        #[derive(serde::Deserialize)]
+        #[serde(tag = "do", rename_all = "camelCase")]
+        enum Before {
+            Answer { uid: u64, answer: Answer },
+        }
+        let new = json!(Step::Answer { uid: 3, at: Some(1_797_071_431_000), answer: Answer::choice("a") });
+        assert_eq!(new["at"], 1_797_071_431_000u64);
+        let Before::Answer { uid, answer } = serde_json::from_str(&new.to_string()).unwrap();
+        assert_eq!((uid, json!(answer)), (3, new["answer"].clone()));
     }
 
     #[test]

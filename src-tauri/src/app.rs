@@ -949,6 +949,10 @@ pub fn run() {
                     again::News::Back(id) => drop(h.emit_to(MAIN_WINDOW, "tether://came-back", id)),
                     // Its tab hears it from the terminal itself.
                     again::News::Carried(_) => {}
+                    again::News::Lost(line) => {
+                        again::say_lost(line);
+                        let _ = h.emit_to(MAIN_WINDOW, "tether://not-back", ());
+                    }
                     again::News::Stuck(why) => drop(h.emit_to(MAIN_WINDOW, "tether://not-carried", why)),
                 });
                 let h = app.handle().clone();
@@ -1011,6 +1015,7 @@ pub fn run() {
             sessions::session_end,
             moving::session_move,
             moving::session_before,
+            again::not_back,
             remote::bridge_map,
             remote::set_remote_control,
             carry::switch_sets,

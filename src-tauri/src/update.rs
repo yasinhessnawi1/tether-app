@@ -302,8 +302,9 @@ fn replace_on_trial(dir: &Path, new: &Ready, exe: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The service starts. True: this version began once before and was gone too soon, so the one
-/// before it is in its place again and has to be started.
+/// The service starts. True: this version was gone too soon for the second time, so the one before
+/// it is in its place again and has to be started. Once can happen to any: the computer went down, or
+/// somebody ended it.
 pub fn service_begins(exe: &Path) -> bool {
     begins(&dir(), HERE, exe)
 }
@@ -312,9 +313,14 @@ fn begins(dir: &Path, here: &str, exe: &Path) -> bool {
     let note = dir.join(SERVICE_TRIAL);
     let Ok(text) = std::fs::read_to_string(&note) else { return false };
     match text.trim().split_once(' ') {
-        Some((v, _)) if v == here => go_back(dir, here, exe),
+        Some((v, AGAIN)) if v == here => go_back(dir, here, exe),
+        // Where it `BEGAN`, nobody has said why it is gone.
+        Some((v, BEGAN | ONCE)) if v == here => {
+            let _ = std::fs::write(&note, format!("{here} {AGAIN}"));
+            false
+        }
         None if text.trim() == here => {
-            let _ = std::fs::write(&note, began(here));
+            let _ = std::fs::write(&note, format!("{here} {BEGAN}"));
             false
         }
         // Another one was installed since.
@@ -337,14 +343,21 @@ pub fn service_stops() {
 
 fn stops(dir: &Path, here: &str) {
     let note = dir.join(SERVICE_TRIAL);
-    if std::fs::read_to_string(&note).is_ok_and(|t| t == began(here)) {
-        let _ = std::fs::write(&note, here);
-    }
+    let Ok(text) = std::fs::read_to_string(&note) else { return };
+    let to = match text.trim().split_once(' ') {
+        Some((v, BEGAN)) if v == here => here.to_string(),
+        // The first time still counts.
+        Some((v, AGAIN)) if v == here => format!("{here} {ONCE}"),
+        _ => return,
+    };
+    let _ = std::fs::write(&note, to);
 }
 
-fn began(version: &str) -> String {
-    format!("{version} began")
-}
+/// What the note says after the version: it runs; it was gone too soon once and does not run; it
+/// runs after that.
+const BEGAN: &str = "began";
+const ONCE: &str = "once";
+const AGAIN: &str = "again";
 
 fn passed(dir: &Path) {
     for f in [SERVICE_TRIAL, SERVICE_BEFORE] {
@@ -352,9 +365,19 @@ fn passed(dir: &Path) {
     }
 }
 
-/// The service could not come online. True as in `service_begins`; false: this version is no new one.
+/// The service could not come online. True: what is in its place now is to be started, which is the
+/// same version once more, and after a second time the one before it. False: this version is no new one.
 pub fn service_failed(exe: &Path) -> bool {
-    go_back(&dir(), HERE, exe)
+    failed(&dir(), HERE, exe)
+}
+
+fn failed(dir: &Path, here: &str, exe: &Path) -> bool {
+    let note = dir.join(SERVICE_TRIAL);
+    let first = std::fs::read_to_string(&note).is_ok_and(|t| t.trim() == format!("{here} {BEGAN}"));
+    if first && std::fs::write(&note, format!("{here} {ONCE}")).is_ok() {
+        return true;
+    }
+    go_back(dir, here, exe)
 }
 
 fn go_back(dir: &Path, here: &str, exe: &Path) -> bool {
@@ -449,6 +472,8 @@ pub fn swap_closed(new: &Ready, app: &Path) -> Result<(), String> {
 /// Here from a change that nobody watched until the first start of the new version: which version
 /// it is, and where the one before is.
 const TRIAL: &str = "trial";
+/// Which version has run once without its page coming up.
+const BLANK: &str = "blank";
 
 /// The app starts. When a new version starts for the first time after such a change, a helper sees
 /// whether it comes up.
@@ -464,6 +489,11 @@ fn on_trial(dir: &Path, here: &str) -> Option<PathBuf> {
     let text = std::fs::read_to_string(dir.join(TRIAL)).ok()?;
     let _ = std::fs::remove_file(dir.join(TRIAL));
     let (version, before) = text.split_once('\n')?;
+    // Its page came up after all, when nobody looked any more.
+    if noted(dir, "shown", here).is_some() {
+        let _ = std::fs::remove_file(dir.join(BLANK));
+        return None;
+    }
     (version == here).then(|| before.into())
 }
 
@@ -559,6 +589,7 @@ fn forget_steps(dir: &Path) {
 /// the folder. Without it the first start is watched when it comes, see `app_begins`.
 fn swap(dir: &Path, app: &Path, new: &Path, version: &str, wait: Duration, open: Option<&dyn Fn()>) -> Result<(), String> {
     forget_steps(dir);
+    let _ = std::fs::remove_file(dir.join(BLANK));
     if let Err(e) = exchange(new, app) {
         if let Some(open) = open {
             open();
@@ -581,11 +612,13 @@ fn next_start_is_watched(dir: &Path, before: &Path, version: &str) {
 
 /// `app` has just started for the first time as `version`. When it does not come up, the one before
 /// it, which is at `new` now, is put back and opened, and the version is noted. Quit before that was
-/// to be seen, it is watched again at its next start.
+/// to be seen, it is watched again at its next start. One that runs without its page is never ended
+/// from here: the second time the one before it is put back for the next start.
 fn watch(dir: &Path, app: &Path, new: &Path, version: &str, wait: Duration, open: &dyn Fn()) -> Result<(), String> {
-    let until = std::time::Instant::now() + wait;
-    while std::time::Instant::now() < until {
+    let begun = std::time::Instant::now();
+    while begun.elapsed() < wait {
         if noted(dir, "shown", version).is_some() {
+            let _ = std::fs::remove_file(dir.join(BLANK));
             return Ok(());
         }
         // Started and gone again: no need to wait for the rest.
@@ -595,13 +628,25 @@ fn watch(dir: &Path, app: &Path, new: &Path, version: &str, wait: Duration, open
         std::thread::sleep(Duration::from_millis(100));
     }
     let ran = noted(dir, "running", version);
-    if ran.is_some_and(alive) {
-        // It runs and may hold sessions by now: never ended from here.
-        return Err(format!("{version} runs, but its page did not report"));
-    }
-    if ran.is_some() && noted(dir, QUIT, version) == ran {
+    let runs = ran.is_some_and(alive);
+    let quit = ran.is_some() && noted(dir, QUIT, version) == ran;
+    // Whoever quits before a page can be there has seen nothing wrong yet: in the first five seconds
+    // of the minute.
+    if quit && !runs && begun.elapsed() < wait / 12 {
         next_start_is_watched(dir, new, version);
         return Ok(());
+    }
+    if runs || quit {
+        let first = !std::fs::read_to_string(dir.join(BLANK)).is_ok_and(|v| v == version);
+        if first {
+            std::fs::write(dir.join(BLANK), version).map_err(|e| e.to_string())?;
+            next_start_is_watched(dir, new, version);
+            return Err(format!("{version} ran, but its page did not report; its next start is watched"));
+        }
+        let _ = std::fs::remove_file(dir.join(BLANK));
+        refuse(dir, version);
+        exchange(new, app)?;
+        return Err(format!("{version} ran twice without its page; the version before it is back and comes with the next start"));
     }
     refuse(dir, version);
     let back = exchange(new, app);
@@ -868,31 +913,41 @@ mod tests {
             assert_eq!(now(), "new");
             assert!(!begins(&d, "9.9.9", &exe), "it gets its chance");
         };
-        // It said why.
+        // It said why, twice.
         change();
-        assert!(go_back(&d, "9.9.9", &exe));
+        assert!(failed(&d, "9.9.9", &exe));
+        assert_eq!((now().as_str(), refused(&d).len()), ("new", 0), "it is started once more");
+        assert!(!begins(&d, "9.9.9", &exe) && failed(&d, "9.9.9", &exe));
         assert_eq!((now().as_str(), refused(&d)), ("old", vec!["9.9.9".to_string()]));
-        assert!(!begins(&d, "9.9.8", &exe) && !go_back(&d, "9.9.8", &exe), "the old one stays, whatever happens to it");
-        // It was gone without a word, and something started it again.
+        assert!(!begins(&d, "9.9.8", &exe) && !failed(&d, "9.9.8", &exe), "the old one stays, whatever happens to it");
+        // It was gone without a word, and something started it again. Once is no reason.
         change();
+        assert!(!begins(&d, "9.9.9", &exe));
+        assert_eq!((now().as_str(), refused(&d).len()), ("new", 0));
         assert!(begins(&d, "9.9.9", &exe));
         assert_eq!((now().as_str(), refused(&d)), ("old", vec!["9.9.9".to_string()]));
+        // One of each, and a stop in between does not make the first one undone.
+        change();
+        assert!(failed(&d, "9.9.9", &exe) && !begins(&d, "9.9.9", &exe));
+        stops(&d, "9.9.9");
+        assert!(!begins(&d, "9.9.9", &exe) && begins(&d, "9.9.9", &exe));
+        assert_eq!(now(), "old");
         // It was asked to stop at once: that is not its fault, and the next start is the first again.
         change();
         stops(&d, "9.9.9");
         assert!(!begins(&d, "9.9.9", &exe));
         assert_eq!((now().as_str(), refused(&d).len()), ("new", 0));
-        assert!(begins(&d, "9.9.9", &exe), "but a crash after that is");
+        assert!(!begins(&d, "9.9.9", &exe) && begins(&d, "9.9.9", &exe), "but two crashes after that are");
         // The next version is in place already when it stops.
         change();
         let next = Ready { version: "9.9.10".into(), path: new.path.clone() };
         replace_on_trial(&d, &next, &exe).unwrap();
         stops(&d, "9.9.9");
-        assert!(!begins(&d, "9.9.10", &exe) && begins(&d, "9.9.10", &exe));
+        assert!(!begins(&d, "9.9.10", &exe) && !begins(&d, "9.9.10", &exe) && begins(&d, "9.9.10", &exe));
         // It ran for a while: later faults are no reason to go back.
         change();
         passed(&d);
-        assert!(!begins(&d, "9.9.9", &exe) && !go_back(&d, "9.9.9", &exe));
+        assert!(!begins(&d, "9.9.9", &exe) && !failed(&d, "9.9.9", &exe));
         assert_eq!((now().as_str(), refused(&d).len()), ("new", 0));
         // Another one was installed by hand before it ever started.
         change();
@@ -970,9 +1025,48 @@ mod tests {
         assert!(swap(&d, &app, &new, "9.9.9", wait, Some(&slow)).is_err());
         assert_eq!(now(), "new");
 
+        // The second time the one before it is back, for the next start: nothing is opened beside it.
+        let starts = || {
+            assert_eq!(on_trial(&d, "9.9.9").as_ref(), Some(&new));
+            forget_steps(&d);
+        };
+        let count = || opened.borrow_mut().push(now());
+        let _ = std::fs::remove_file(d.join(REFUSED));
+        starts();
+        slow();
+        assert!(watch(&d, &app, &new, "9.9.9", wait, &count).unwrap_err().contains("is back"));
+        assert_eq!((now().as_str(), opened.take().len(), refused(&d)), ("old", 0, vec!["9.9.9".to_string()]));
+        // Somebody quits the blank window. A page that comes late, or the next time, makes it a good one.
+        for (then, at_last) in [("blank", "old"), ("late", "new"), ("shown", "new")] {
+            fill();
+            let _ = std::fs::remove_file(d.join(REFUSED));
+            swap(&d, &app, &new, "9.9.9", wait, None).unwrap();
+            starts();
+            slow();
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    std::thread::sleep(wait / 2);
+                    std::fs::write(d.join(QUIT), "9.9.9 99999999").unwrap();
+                    std::fs::write(d.join("running"), "9.9.9 99999999").unwrap();
+                });
+                assert!(watch(&d, &app, &new, "9.9.9", wait, &count).unwrap_err().contains("is watched"));
+            });
+            if then == "late" {
+                std::fs::write(d.join("shown"), format!("9.9.9 {me}")).unwrap();
+                assert!(on_trial(&d, "9.9.9").is_none());
+            } else {
+                starts();
+                slow();
+                if then == "shown" {
+                    std::fs::write(d.join("shown"), format!("9.9.9 {me}")).unwrap();
+                }
+                assert_eq!(watch(&d, &app, &new, "9.9.9", wait, &count).is_ok(), then == "shown");
+            }
+            assert_eq!((now().as_str(), opened.take().len(), d.join(BLANK).exists()), (at_last, 0, false), "{then}");
+        }
+
         // Nothing to put there: the old one stays and opens again.
         fill();
-        let count = || opened.borrow_mut().push(now());
         assert!(swap(&d, &app, &d.join("nowhere"), "9.9.9", wait, Some(&count)).is_err());
         assert_eq!((now().as_str(), opened.take()), ("old", vec!["old".to_string()]));
 

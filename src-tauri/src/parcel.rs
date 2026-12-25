@@ -138,6 +138,9 @@ pub(crate) fn feed(c: &mut Command, names: &[&str]) -> Result<String, String> {
 pub struct Before {
     pub path: String,
     pub files: usize,
+    /// They may have been replaced in another folder of the same project.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsure: bool,
 }
 
 /// Makes a folder beside `dir` that nobody has yet, and has `lay` fill it.
@@ -151,7 +154,7 @@ pub(crate) fn set_out(dir: &Path, files: usize, lay: impl FnOnce(&Path) -> Resul
         }
         // Who may look into the project is not known here, so only its owner may.
         return match crate::moving::private_dir(&to).and_then(|()| lay(&to)) {
-            Ok(()) => Ok(Before { path: crate::os::slashes(&to.to_string_lossy()), files }),
+            Ok(()) => Ok(Before { path: crate::os::slashes(&to.to_string_lossy()), files, unsure: false }),
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&to);
                 Err(e)
@@ -184,7 +187,7 @@ const UNDER: &str = "tether-under.json";
 /// What lay in the folder before a parcel replaced it. Git keeps such a name apart for each
 /// folder of a project that has several.
 const BEFORE: &str = "refs/worktree/tether/before";
-/// The same up to 0.16, one for all of them.
+/// The same as an older Tether writes it, also the 0.17.0: one for all folders of a project.
 const BEFORE_ONCE: &str = "refs/tether/before";
 
 fn git_dir(dir: &Path) -> Result<PathBuf, String> {
@@ -399,9 +402,11 @@ pub fn before(dir: &Path) -> Result<Option<Before>, String> {
         return Ok(None);
     }
     let there = |name: &&str| ask(dir, &["rev-parse", "--verify", "-q", name]).is_ok();
+    let Some(kept) = [BEFORE, BEFORE_ONCE].into_iter().find(there) else { return Ok(None) };
     // Whose the old one is can only be said where the project has no other folder.
-    let linked = git_dir(dir)?.join("commondir").exists();
-    let Some(kept) = [BEFORE, BEFORE_ONCE].into_iter().take(if linked { 1 } else { 2 }).find(there) else { return Ok(None) };
+    let own = git_dir(dir)?;
+    let several = || own.join("commondir").exists() || std::fs::read_dir(own.join("worktrees")).is_ok_and(|mut d| d.next().is_some());
+    let unsure = kept == BEFORE_ONCE && several();
     let names = replaced(dir, kept)?;
     if names.is_empty() {
         return Ok(None);
@@ -419,7 +424,7 @@ pub fn before(dir: &Path) -> Result<Option<Before>, String> {
         }
     });
     let _ = std::fs::remove_file(&index);
-    done.map(Some)
+    done.map(|b| Some(Before { unsure, ..b }))
 }
 
 fn replaced(dir: &Path, kept: &str) -> Result<Vec<String>, String> {
@@ -1100,14 +1105,21 @@ mod tests {
         t.go("c", "w").unwrap();
         for d in ["a", "w"] {
             let b = super::before(&t.at(d)).unwrap().unwrap();
-            assert_eq!((b.files, t.read(&format!("{d} before the move/one"))), (1, format!("of {d}\n")));
+            assert_eq!((b.files, b.unsure, t.read(&format!("{d} before the move/one"))), (1, false, format!("of {d}\n")));
         }
-        // From before each had its own: only the project's first folder is sure that it is its.
+        // From a Tether that kept one for all: it is to be had in each, with a word that it may be another's.
         for d in ["a", "w"] {
             ask(&t.at(d), &["update-ref", BEFORE_ONCE, BEFORE]).unwrap();
             ask(&t.at(d), &["update-ref", "-d", BEFORE]).unwrap();
         }
-        assert!(super::before(&t.at("a")).unwrap().is_some() && super::before(&t.at("w")).unwrap().is_none());
+        for d in ["a", "w"] {
+            let b = super::before(&t.at(d)).unwrap().unwrap();
+            assert_eq!((b.files, b.unsure, t.read(&format!("{d} before the move 2/one"))), (1, true, "of w\n".to_string()));
+        }
+        // Where there is no other folder it is sure. And an older Tether does not say.
+        ask(&t.at("a"), &["worktree", "remove", "--force", "../w"]).unwrap();
+        assert!(!super::before(&t.at("a")).unwrap().unwrap().unsure);
+        assert!(!serde_json::from_str::<Before>(r#"{"path":"/x","files":1}"#).unwrap().unsure);
     }
 
     #[test]

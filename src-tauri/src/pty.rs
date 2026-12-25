@@ -32,6 +32,8 @@ const BATCH_BYTES: usize = 64 * 1024;
 const HIGH_WATER: u64 = 512 * 1024;
 /// How long a closed tab's process gets to leave after SIGHUP.
 const KILL_GRACE: Duration = Duration::from_secs(3);
+/// How long whoever opens its session again waits for that.
+const ENDS_WITHIN: Duration = Duration::from_secs(4);
 
 type SharedWriter = Arc<Mutex<Writer>>;
 pub type OnEvent = Box<dyn Fn(PtyEvent) + Send + 'static>;
@@ -830,7 +832,24 @@ impl PtyManager {
         if place.as_ref().is_some_and(|p| self.has_session(&p.1)) {
             return Err("This session runs in a terminal of Tether already. In a moment the list shows it, and opens it there.".into());
         }
+        // Its terminal was closed a moment ago, and the old Claude may still write.
+        if place.as_ref().is_some_and(|p| !self.has_ended(|| crate::sessions::local_live_pids(&p.1), ENDS_WITHIN)) {
+            return Err("This session is still ending. Try again in a moment.".into());
+        }
         Ok(place)
+    }
+
+    /// Waits until none of these is a program of this app any more. One of somebody else is not waited
+    /// for: `claude_spec` refuses beside it.
+    fn has_ended(&self, live: impl Fn() -> Vec<u32>, most: Duration) -> bool {
+        let begun = Instant::now();
+        while live().into_iter().any(|p| self.is_ours(p)) {
+            if begun.elapsed() >= most {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        true
     }
 
     /// Nobody else resumes this session meanwhile.
@@ -3001,6 +3020,23 @@ mod tests {
         mgr.kill_all();
         assert!(!mgr.has(one, || says(one)), "one that was closed holds nothing up");
         assert!(mgr.reserve("local", &resume(other)).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_session_waits_for_its_old_program_to_end() {
+        let mgr = PtyManager::default();
+        let id = mgr.run_sh("exec sleep 1000");
+        let pid = mgr.pid(&id).unwrap();
+        mgr.kill(&id).unwrap();
+        // What Claude says of its processes, for so many looks.
+        let left = std::cell::Cell::new(3);
+        let live = || {
+            left.set(left.get() - 1);
+            if left.get() > 0 { vec![pid] } else { vec![] }
+        };
+        assert!(!mgr.has_ended(|| vec![pid], Duration::from_millis(150)), "it is still there");
+        assert!(mgr.has_ended(live, Duration::from_secs(20)) && left.get() == 0);
+        assert!(mgr.has_ended(|| vec![1], Duration::ZERO), "somebody else's is not waited for");
     }
 
     #[test]

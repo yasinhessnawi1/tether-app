@@ -16,7 +16,7 @@
 //! paired machine that may control this one (`Step`), so that no program, and no session, can
 //! answer itself through it. A machine tells the others of its own questions alone.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -252,6 +252,8 @@ struct Inner {
     over: Mutex<Option<OnOver>>,
     words: Mutex<Option<OnWords>>,
     away: Mutex<Option<OnAway>>,
+    /// Where it listens already: the folder, and what stands there.
+    doors: Mutex<HashMap<PathBuf, String>>,
 }
 
 /// The questions that are open now.
@@ -323,10 +325,17 @@ impl Asks {
     }
 
     /// Lets helpers in from now on. `key` is written beside the port, readable for this user only.
+    /// One door for each folder: asked again, it only says anew where that is, since another Tether
+    /// may have written there meanwhile.
     pub fn listen(&self, dir: &Path, key: String) -> std::io::Result<()> {
+        let say = |at: &str| crate::peer::store::write_private(&address_file(dir), at.as_bytes()).map_err(std::io::Error::other);
+        let mut doors = lock(&self.0.doors);
+        if let Some(at) = doors.get(dir) {
+            return say(at);
+        }
         let door = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        let at = Address { port: door.local_addr()?.port(), key: key.clone() };
-        crate::peer::store::write_private(&address_file(dir), serde_json::to_string(&at)?.as_bytes()).map_err(std::io::Error::other)?;
+        let at = serde_json::to_string(&Address { port: door.local_addr()?.port(), key: key.clone() })?;
+        say(&at)?;
         let asks = self.clone();
         std::thread::Builder::new().name("asks".into()).spawn(move || {
             for line in door.incoming().flatten() {
@@ -334,6 +343,7 @@ impl Asks {
                 let _ = std::thread::Builder::new().name("ask".into()).spawn(move || asks.take(line, &key));
             }
         })?;
+        doors.insert(dir.into(), at);
         Ok(())
     }
 
@@ -804,6 +814,22 @@ mod tests {
         let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
         std::fs::write(address_file(&dir), json!({ "port": port, "key": KEY }).to_string()).unwrap();
         assert_eq!(put(&dir, None, "{}"), None);
+    }
+
+    #[test]
+    fn one_that_listens_already_opens_no_second_door() {
+        let (dir, asks) = (place("once"), Asks::default());
+        let said = || std::fs::read_to_string(address_file(&dir)).unwrap();
+        asks.listen(&dir, KEY.into()).unwrap();
+        let first = said();
+        // Another Tether was here between two tries to go online.
+        Asks::default().listen(&dir, "other".into()).unwrap();
+        assert_ne!(said(), first);
+        asks.listen(&dir, "new".into()).unwrap();
+        assert_eq!((said(), lock(&asks.0.doors).len()), (first, 1));
+        let d = dir.clone();
+        std::thread::spawn(move || put(&d, None, &hook("Bash", json!({ "command": "ls" }))));
+        until(|| asks.list().len() == 1);
     }
 
     #[test]

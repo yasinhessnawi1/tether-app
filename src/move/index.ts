@@ -3,14 +3,14 @@ import type { AppCtx } from "../ctx";
 import { h } from "../dom";
 import { errText, openModal } from "../sessions/modal";
 import { HERE } from "../platform";
-import { leftLine, onShelf, proposed, replacedLine, shelfLine } from "./pure";
+import { beforeLine, leftLine, onShelf, proposed, replacedLine, shelfLine } from "./pure";
 
 /** Lays out the files that the last move into this session's folder replaced, and shows them. */
 export async function showBefore(ctx: AppCtx, s: SessionInfo): Promise<void> {
   const b = await api.sessionBefore(s.machine, s.cwd);
   if (!b) return ctx.toast("No move has replaced files in this folder.");
   ctx.setWorkspace({ machine: s.machine, root: b.path });
-  ctx.toast(`${b.files === 1 ? "The file" : `The ${b.files} files`} from before the last move: ${b.path}`);
+  ctx.toast(beforeLine(b));
 }
 
 /** Asks where a session goes, carries it there, and opens it. `moved` puts the one here away. */

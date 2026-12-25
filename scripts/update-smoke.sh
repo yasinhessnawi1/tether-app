@@ -48,7 +48,8 @@ for _ in $(seq 1 120); do [ -e "$work/c/update/trial-service" ] || break; sleep 
 [ ! -e "$work/c/update/trial-service" ] && [ ! -e "$work/c/update/before-service" ] || fail "it runs and is still on trial"
 [ "$(t version)" = "tether $v2" ] && [ ! -e "$work/c/update/refused" ] || fail "a stop counts as a crash"
 
-# One that dies soon after it is online makes room for the one before it when it is started again.
+# One that dies soon after it is online gets one more try. The second time it makes room for the one
+# before it when it is started again.
 kill "$pid"; wait "$pid" || true
 cp "$old" "$work/bin/tether"
 serve
@@ -57,21 +58,30 @@ t update > "$work/dies.log" || fail "update to one that dies"
 wait_for "tether $v2: online"
 kill -9 "$pid"; wait "$pid" || true
 serve
+wait_for "tether $v2: online"
+[ ! -e "$work/c/update/refused" ] || fail "refused after it died once"
+kill -9 "$pid"; wait "$pid" || true
+serve
 wait_for "tether $v1: online"
 grep -q "the version before it is back" "$work/serve.log" || fail "the one that died did not go back"
 [ "$(t version)" = "tether $v1" ] || fail "the one that died is still there"
 t update | grep -q "newest" || fail "takes the one that died again"
 rm "$work/c/update/refused"
 
-# So does one that cannot go online, and it is not taken again.
+# So does one that cannot go online twice, and it is not taken again. A window that has left is
+# followed only by one that is online.
 mv "$work/c/identity.key" "$work/key" && mkdir "$work/c/identity.key"
+printf leaving > "$work/c/window.service"
 t update > "$work/bad.log" || fail "update to a bad one"
 grep -q "Updated to $v2" "$work/bad.log" || fail "the bad one was not tried"
 wait "$pid" || true
 grep -q "the version before it is back" "$work/serve.log" || fail "it did not go back"
+[ "$(grep -c "starting again as the program" "$work/serve.log")" -ge 4 ] || fail "the bad one had no second try"
 [ "$(t version)" = "tether $v1" ] || fail "the bad one is still there"
+[ -e "$work/c/window.service" ] || fail "one that was never online has followed the window"
 rmdir "$work/c/identity.key" && mv "$work/key" "$work/c/identity.key"
 serve
 wait_for "tether $v1: online"
+[ ! -e "$work/c/window.service" ] || fail "the window is still followed"
 t update | grep -q "newest" || fail "takes the bad one again"
 echo "update smoke: ok ($v1 to $v2)"

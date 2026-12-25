@@ -1,4 +1,4 @@
-import type { Shelved } from "../api";
+import type { Before, Shelved } from "../api";
 import { slashes } from "../dom";
 
 /** The same place below the home folder over there; else a folder of the same name in it. */
@@ -12,6 +12,12 @@ export function proposed(cwd: string, home: string, there: string): string {
 export function replacedLine(n: number): string {
   if (!n) return "";
   return (n === 1 ? "1 file there was replaced and is kept" : `${n} files there were replaced and are kept`) + ': right-click the session, "Files from before the move".';
+}
+
+/** Where the files are that a move replaced. */
+export function beforeLine(b: Before): string {
+  const line = `${b.files === 1 ? "The file" : `The ${b.files} files`} from before the last move: ${b.path}`;
+  return b.unsure ? line + " (this project has several folders, and they may be from another one)" : line;
 }
 
 /** How many questions of this session wait on the shelf of the machine it leaves, or have an answer it has not read. */

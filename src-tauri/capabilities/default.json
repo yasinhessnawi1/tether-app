@@ -62,6 +62,7 @@
     "allow-session-end",
     "allow-session-move",
     "allow-session-before",
+    "allow-not-back",
     "allow-bridge-map",
     "allow-set-remote-control",
     "allow-switch-sets",

@@ -812,6 +812,12 @@ fn comes_back(fx: &Fx) {
     let closed = "cccccccc-0000-4000-8000-000000000002";
     let said = format!("{}/projects/{}/{closed}.jsonl", fx.main, encode_cwd(&fx.alpha));
     write(&said, user_line("a task", &fx.alpha));
+    // The one who led its move never said how that ended.
+    let moved = "cccccccc-0000-4000-8000-000000000003";
+    let gone = said.replace(closed, moved);
+    write(&gone, user_line("a task", &fx.alpha));
+    let away = machines::config_dir().join("moved.away.json");
+    write(&away, serde_json::json!({ moved: { "file": gone, "size": fs::metadata(&gone).unwrap().len(), "by": ["key", 1] } }).to_string());
     let file = machines::config_dir().join(again::WINDOW);
     let lost = [
         // A paired device opened it here, and calls this machine by its key.
@@ -821,16 +827,18 @@ fn comes_back(fx: &Fx) {
         one(ID_LIVE, note(&fx.alpha, "[]"), true, 0), // it runs already
         of("pty-4", one(ID_LINK, note(&fx.gone, "[]"), true, 0)), // its folder is gone
         one(ID_SHARED, note(&fx.alpha, "[]"), true, 3), // it took the computer down three times
+        one(moved, note(&fx.alpha, "[]").replace("Gate", "Moved"), true, 0),
         one("0b0f6c1e-0000-4000-8000-3f0a8f0e1c11", note(&fx.alpha, "[]"), true, 0), // nothing was said yet
     ];
     write(&file, serde_json::to_vec(&lost).unwrap());
     let before = claude_log(&fx.home).len();
     let mgr = pty::PtyManager::default();
     let (tx, came) = mpsc::channel();
-    again::keep(mgr.clone(), again::WINDOW, move |news| {
-        if let again::News::Back(id) = news {
-            let _ = tx.send(id);
-        }
+    let (say, told) = mpsc::channel();
+    again::keep(mgr.clone(), again::WINDOW, move |news| match news {
+        again::News::Back(id) => drop(tx.send(id)),
+        again::News::Lost(line) => drop(say.send(line)),
+        _ => {}
     });
 
     // Whoever shows one on another device waits for it, or closes it.
@@ -846,7 +854,17 @@ fn comes_back(fx: &Fx) {
     // Each in the terminal it had, whatever came first: the tab on the other device shows its own session.
     assert_eq!((first.as_str(), second.as_str()), ("pty-2", "pty-1"));
     assert!(shown("pty-4").contains("no such pty"));
-    fs::remove_file(said).unwrap();
+    // Of each that does not come back the person hears which, why, and what to do. One that runs
+    // elsewhere, or had said nothing yet, is not lost.
+    let mut lines: Vec<String> = told.try_iter().collect();
+    lines.sort();
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(lines[0].starts_with("\"Gate\" did not come back: it went down 3 times") && lines[0].contains("open it from the list"), "{lines:?}");
+    assert!(lines[1].contains(&format!("its folder {} is gone", fx.gone)), "{lines:?}");
+    assert!(lines[2].starts_with("\"Moved\"") && lines[2].contains("whether it arrived. Look there first"), "{lines:?}");
+    for f in [said, gone, away.to_string_lossy().into_owned()] {
+        fs::remove_file(f).unwrap();
+    }
     let ran = |n: usize| {
         let end = Instant::now() + Duration::from_secs(10);
         while claude_log(&fx.home).len() < before + n && Instant::now() < end {

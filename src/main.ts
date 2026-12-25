@@ -1213,6 +1213,10 @@ function start(): void {
   }).catch((e: unknown) => void log("error", "listen show-terminal: " + errText(e)));
   onAppEvent("tether://show-questions", () => layout.showLower("shelf"));
   listen<string>("tether://came-back", (e) => void restored.then(() => cameBack(e.payload)).catch((x: unknown) => void log("error", "came back: " + errText(x)))).catch((e: unknown) => void log("error", "listen came-back: " + errText(e)));
+  // Each stays until it is clicked away. Also asked for at the start: some are given up before this page is there.
+  const notBack = () => void api.notBack().then((all) => all.forEach((line) => ctx.toast(line, "error", () => {}))).catch((e: unknown) => void log("error", "not back: " + errText(e)));
+  onAppEvent("tether://not-back", notBack);
+  notBack();
   listen<string>("tether://not-carried", (e) => ctx.toast("A session at its limit could not go on by itself: " + e.payload, "error")).catch((e: unknown) => void log("error", "listen not-carried: " + errText(e)));
   onAppEvent("tether://close-tab", closeFocusedTab);
   onAppEvent("tether://update-ready", () => void updates?.look());

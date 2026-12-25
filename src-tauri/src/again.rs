@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -114,6 +114,23 @@ pub enum News {
     Carried(String),
     /// One could not, and why.
     Stuck(String),
+    /// One does not come back by itself: which, why, and what the person can do.
+    Lost(String),
+}
+
+/// What of that the window has not shown yet: its page may not be there when it is said.
+#[cfg(feature = "gui")]
+static UNSAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+#[cfg(feature = "gui")]
+pub fn say_lost(line: String) {
+    UNSAID.lock().unwrap_or_else(|e| e.into_inner()).push(line);
+}
+
+#[cfg(feature = "gui")]
+#[tauri::command]
+pub fn not_back() -> Vec<String> {
+    std::mem::take(&mut *UNSAID.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 /// How often the ends of the conversations are read for a limit.
@@ -140,6 +157,57 @@ pub struct Running {
     /// When it was brought back last, in seconds since 1970.
     #[serde(default)]
     since: u64,
+}
+
+/// Why one cannot come back at this moment, though it may soon.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Waits {
+    /// It is on its way to another machine, or was when the connection broke.
+    Moves,
+    /// Its old Claude runs outside of any terminal here. That one, or the Tether before, went a moment
+    /// ago, and it may only be ending.
+    Ends,
+}
+
+/// Longer than Claude takes to end. After that it is somebody's who goes on with it.
+const ENDING: Duration = Duration::from_secs(10);
+
+fn waits(ptys: &PtyManager, id: &str, later: &Later) -> Option<Waits> {
+    if crate::moving::on_its_way(id) == Some(true) {
+        return Some(Waits::Moves);
+    }
+    let ends = !sessions::local_live_pids(id).is_empty() && !ptys.has_session(id);
+    (ends && later.since(id, Waits::Ends) < ENDING).then_some(Waits::Ends)
+}
+
+/// Those that wait, since when, and when they were looked at last. They hold up nothing: others come
+/// back meanwhile, and the limits are looked after.
+#[derive(Default)]
+struct Later(HashMap<String, (Waits, Instant, Instant)>);
+
+impl Later {
+    /// The first whose turn it is.
+    fn next(&self, lost: &[Running]) -> Option<usize> {
+        let every = |why: &Waits| if *why == Waits::Moves { Duration::from_secs(30) } else { LOOK };
+        lost.iter().position(|r| self.0.get(&r.session).is_none_or(|(why, _, looked)| looked.elapsed() >= every(why)))
+    }
+
+    /// Nobody else is left.
+    fn all(&self, lost: &[Running]) -> bool {
+        lost.iter().all(|r| self.0.contains_key(&r.session))
+    }
+
+    fn since(&self, id: &str, why: Waits) -> Duration {
+        self.0.get(id).filter(|w| w.0 == why).map_or(Duration::ZERO, |w| w.1.elapsed())
+    }
+
+    /// True: it did not wait for this yet.
+    fn put(&mut self, id: &str, why: Waits) -> bool {
+        let now = Instant::now();
+        let since = self.0.get(id).filter(|w| w.0 == why).map(|w| w.1);
+        self.0.insert(id.into(), (why, since.unwrap_or(now), now));
+        since.is_none()
+    }
 }
 
 struct End {
@@ -361,7 +429,7 @@ fn seen(ptys: &PtyManager, before: &HashMap<String, Running>, at: u64) -> Option
 
 /// Words that make a session work again go to one at a time: all at once is too much for a small computer.
 #[derive(Default)]
-struct Turn(Option<std::time::Instant>);
+struct Turn(Option<Instant>);
 
 impl Turn {
     fn free(&self) -> bool {
@@ -371,7 +439,7 @@ impl Turn {
     /// `told`: this one was given words just now.
     fn took(&mut self, told: bool) -> bool {
         if told {
-            self.0 = Some(std::time::Instant::now());
+            self.0 = Some(Instant::now());
         }
         told
     }
@@ -392,10 +460,11 @@ pub fn keep(ptys: PtyManager, name: &str, tell: impl Fn(News) + Send + 'static) 
         let mut cut = Cut::default();
         let mut limited = Limited::default();
         let mut carry = Carry::default();
-        let mut looked = std::time::Instant::now();
+        let mut looked = Instant::now();
         let mut pause = LIMITS;
         let mut taken: Vec<PathBuf> = Vec::new();
         let mut turn = Turn::default();
+        let mut later = Later::default();
         loop {
             for (from, more) in std::mem::take(&mut *INHERITED.lock().unwrap_or_else(|e| e.into_inner())) {
                 take_in(&ptys, more, &mut lost);
@@ -403,8 +472,16 @@ pub fn keep(ptys: PtyManager, name: &str, tell: impl Fn(News) + Send + 'static) 
             }
             wait_for(&lost);
             // Those still to come stay on the list: this Tether may go down too.
-            if wait.is_zero() && !lost.is_empty() {
-                let mut r = lost.remove(0);
+            if let Some(next) = later.next(&lost).filter(|_| wait.is_zero()) {
+                let mut r = lost.remove(next);
+                if let Some(why) = waits(&ptys, &r.session, &later) {
+                    if later.put(&r.session, why) {
+                        eprintln!("session {} comes back later: {}", r.session, if why == Waits::Moves { "it is on its way to another machine" } else { "it may still be ending" });
+                    }
+                    lost.push(r);
+                    continue;
+                }
+                later.0.remove(&r.session);
                 let tries = r.tries;
                 match bring(&ptys, &mut r, &at, known.values().chain(&lost)) {
                     Ok(Some(id)) => {
@@ -417,11 +494,12 @@ pub fn keep(ptys: PtyManager, name: &str, tell: impl Fn(News) + Send + 'static) 
                     Err(e) => {
                         eprintln!("session {} did not come back: {e}", r.session);
                         // It was tried: again after the others, until it has been too often.
-                        if r.tries > tries || crate::moving::on_its_way(&r.session) == Some(true) {
+                        if r.tries > tries && r.tries < TRIES {
                             lost.push(r);
                             wait = APART;
                         } else {
                             ptys.give_up(&r.tab);
+                            tell(News::Lost(lost_line(&r, &e)));
                         }
                     }
                 }
@@ -442,6 +520,7 @@ pub fn keep(ptys: PtyManager, name: &str, tell: impl Fn(News) + Send + 'static) 
             }
             known = all;
             leave_out(&ptys, &known, &mut lost);
+            later.0.retain(|id, _| lost.iter().any(|r| r.session == *id));
             for (id, r) in &known {
                 if cut.due(id, ptys.doing(id), now()) && turn.free() {
                     // Not where a draft stands, and not after a limit or a sign-in.
@@ -453,8 +532,8 @@ pub fn keep(ptys: PtyManager, name: &str, tell: impl Fn(News) + Send + 'static) 
             }
             cut.0.retain(|id, _| known.contains_key(id));
             // What was lost comes back first.
-            if looked.elapsed() >= pause && lost.is_empty() {
-                (looked, pause) = (std::time::Instant::now(), LIMITS);
+            if looked.elapsed() >= pause && later.all(&lost) {
+                (looked, pause) = (Instant::now(), LIMITS);
                 let mut stopped = Vec::new();
                 for (id, r) in known.iter().filter(|(id, _)| ptys.doing(id) != Some(Doing::Works)) {
                     let stop = sessions::stopped(&r.session);
@@ -506,10 +585,16 @@ pub fn keep(ptys: PtyManager, name: &str, tell: impl Fn(News) + Send + 'static) 
     });
 }
 
+/// What the person can do about one that does not come back.
+const BY_HAND: &str = "To go on with it, open it from the list of sessions.";
+
+fn lost_line(r: &Running, why: &str) -> String {
+    let title = crate::pty::claude_title(&r.note).unwrap_or_else(|| r.session.clone());
+    format!("\"{title}\" did not come back: {why}")
+}
+
+/// Ok(None): it is not to come back, and nothing is lost by that. An error says why, and what to do.
 fn bring<'a>(ptys: &PtyManager, r: &mut Running, at: &Path, rest: impl Iterator<Item = &'a Running>) -> Result<Option<String>, String> {
-    if r.tries >= TRIES {
-        return Err(format!("it went down {TRIES} times in a row. It is in the list, to be opened by hand"));
-    }
     // Kept over an update or a quit, or opened somewhere else meanwhile, or moved to another machine.
     if !sessions::local_live_pids(&r.session).is_empty() || crate::moving::went(&r.session) || !sessions::has_conversation(&r.session) {
         return Ok(None);
@@ -519,12 +604,17 @@ fn bring<'a>(ptys: &PtyManager, r: &mut Running, at: &Path, rest: impl Iterator<
         return Ok(None);
     }
     if crate::moving::on_its_way(&r.session).is_some() {
-        return Err("it was on its way to another machine, and nobody has said whether it arrived".into());
+        // Never by itself: it may go on over there.
+        return Err("it was on its way to another machine, and nobody has said whether it arrived. Look there first. Only if it is not there, open it here from the list of sessions.".into());
     }
-    let Some((spec, tab)) = back(r) else { return Ok(None) };
+    if r.tries >= TRIES {
+        return Err(format!("it went down {TRIES} times in a row. {BY_HAND}"));
+    }
+    let Some((spec, tab)) = back(r) else { return Err(format!("the description of its tab cannot be read. {BY_HAND}")) };
     if !Path::new(&spec.cwd).is_dir() {
-        return Err("its folder is gone".into());
+        return Err(format!("its folder {} is gone. When the folder is there again, open it from the list of sessions.", spec.cwd));
     }
+    let by_hand = |e: String| format!("{}. {BY_HAND}", e.trim_end_matches('.'));
     r.tries += 1;
     r.since = now();
     r.note.clone_from(&tab);
@@ -535,10 +625,10 @@ fn bring<'a>(ptys: &PtyManager, r: &mut Running, at: &Path, rest: impl Iterator<
     }
     if r.tab.is_empty() {
         // Written down by a Tether that did not note it.
-        r.tab = ptys.open_unseen(spec, tab)?;
+        r.tab = ptys.open_unseen(spec, tab).map_err(by_hand)?;
         return Ok(Some(r.tab.clone()));
     }
-    let id = ptys.open_expected(&r.tab, spec, tab)?;
+    let id = ptys.open_expected(&r.tab, spec, tab).map_err(by_hand)?;
     if let Some(id) = &id {
         r.tab.clone_from(id);
     }
@@ -612,6 +702,23 @@ mod tests {
         leave_out(&ptys, &HashMap::from([("pty-9-1".to_string(), one("b", "pty-9-1"))]), &mut lost);
         assert_eq!(lost, [one("a", "pty-1-1")]);
         assert!(ptys.expected("pty-1-1") && !ptys.expected("pty-1-2"));
+    }
+
+    #[test]
+    fn one_that_waits_holds_up_nobody() {
+        let one = |id: &str| Running { session: id.into(), tab: String::new(), note: r#"{"title":"Gate","spec":{"kind":"claude"}}"#.into(), works: true, tries: 0, since: 0 };
+        let (lost, mut later) = (vec![one("a"), one("b")], Later::default());
+        assert!(later.next(&lost) == Some(0) && !later.all(&lost));
+        assert!(later.put("a", Waits::Moves) && !later.put("a", Waits::Moves), "it is said once");
+        assert!(later.next(&lost) == Some(1) && !later.all(&lost));
+        assert!(later.put("b", Waits::Ends));
+        // Nobody's turn, and what else is to be done goes on.
+        assert!(later.next(&lost).is_none() && later.all(&lost) && later.all(&[]));
+        std::thread::sleep(LOOK);
+        assert_eq!(later.next(&lost), Some(1), "one that ends is looked at soon, one that moves seldom");
+        assert!(later.since("b", Waits::Ends) >= LOOK && later.since("b", Waits::Moves).is_zero());
+        assert!(later.put("b", Waits::Moves) && later.since("b", Waits::Moves) < LOOK);
+        assert_eq!(lost_line(&lost[0], "why."), "\"Gate\" did not come back: why.");
     }
 
     #[test]

@@ -192,7 +192,6 @@ fn serve() -> Result<(), String> {
     }
     say("starting");
     let follows = leaving(&dir);
-    let _ = std::fs::remove_file(dir.join(STANDS_IN));
     let ptys = PtyManager::default();
     let back = keeper::claim(&ptys);
     // After a crash of the window its sessions wait for the next one, where the person sees them.
@@ -212,14 +211,20 @@ fn serve() -> Result<(), String> {
             }
             if changes && update::service_failed(&exe) {
                 eprintln!("{e}");
+                // What was in its way may pass, and the same program may get a second try.
+                std::thread::sleep(Duration::from_secs(3));
                 return start_again(&exe, lock);
             }
             return Err(e);
         }
     };
+    // Only now: one that could not go online has not followed the window yet, and the next try does.
+    let _ = std::fs::remove_file(dir.join(STANDS_IN));
     crate::again::keep(ptys.clone(), crate::again::SERVICE, |news| match news {
         crate::again::News::Back(id) => println!("a session came back in terminal {id}"),
         crate::again::News::Carried(id) => println!("a session at its limit goes on in terminal {id}"),
+        // It stands in the log already.
+        crate::again::News::Lost(_) => {}
         crate::again::News::Stuck(why) => eprintln!("a session at its limit could not go on by itself: {why}"),
     });
     say("online again");

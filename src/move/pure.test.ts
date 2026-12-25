@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { leftLine, onShelf, proposed, replacedLine, shelfLine } from "./pure";
+import { beforeLine, leftLine, onShelf, proposed, replacedLine, shelfLine } from "./pure";
 
 test("the same place below the other home folder", () => {
   expect(proposed("/Users/me/dev/shop", "/Users/me", "/home/me")).toBe("/home/me/dev/shop");
@@ -12,6 +12,13 @@ test("what was replaced is said", () => {
   expect(replacedLine(0)).toBe("");
   expect(replacedLine(1)).toContain("1 file there was replaced");
   expect(replacedLine(4)).toContain("4 files there were replaced");
+});
+
+test("files from before a move that may be another folder's are said to be", () => {
+  expect(beforeLine({ path: "/w/shop before the move", files: 1 })).toBe("The file from before the last move: /w/shop before the move");
+  const unsure = beforeLine({ path: "/w/shop before the move", files: 2, unsure: true });
+  expect(unsure).toContain("The 2 files");
+  expect(unsure).toContain("may be from another one");
 });
 
 test("questions that wait on the shelf are named before a move", () => {

@@ -58,6 +58,7 @@ const COMMANDS: &[&str] = &[
     "session_end",
     "session_move",
     "session_before",
+    "not_back",
     "bridge_map",
     "set_remote_control",
     "switch_sets",

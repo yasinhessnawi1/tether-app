@@ -50,7 +50,7 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
     if (card?.inert) return;
     if (card) card.inert = true;
     try {
-      await api.shelfAnswer(q.machine, q.uid, { choice: null, done: false, dropped: false, comment, ...a });
+      await api.shelfAnswer(q.machine, q.uid, q.at, { choice: null, done: false, dropped: false, comment, ...a });
       drafts.delete(keyOf(q));
       window.setTimeout(() => void look(q.machine), UNDO_MS + 500);
     } catch (e) {

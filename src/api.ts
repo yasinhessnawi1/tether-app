@@ -7,6 +7,13 @@ import { learnNames } from "./names";
 import { IS_WINDOWS } from "./platform";
 import { invoke, Channel, convertFileSrc } from "@tauri-apps/api/core";
 
+/** Files that a move replaced, laid out. `unsure`: perhaps in another folder of the project. */
+export interface Before {
+  path: string;
+  files: number;
+  unsure?: boolean;
+}
+
 export type MachineId = string; // "local", an ssh host alias, or "peer:<key>" for a paired machine
 
 /** One step of the check of the connections. `ok` null: neither good nor bad. */
@@ -424,8 +431,10 @@ export const api = {
   /** Carries a session, and its project, to a paired machine. */
   sessionMove: (request: { from: MachineId; to: MachineId; session: string; transcript: string; dir: string; toDir: string; toConfig: string; project: boolean }) =>
     invoke<{ transcript: string; left: string[]; plain: boolean; replaced: number }>("session_move", { request }),
+  /** What the person has not heard yet of sessions that did not come back. Each is said once. */
+  notBack: () => invoke<string[]>("not_back"),
   /** Lays the files that the last move replaced in a new folder beside the project. Null: there are none. */
-  sessionBefore: (machine: MachineId, dir: string) => invoke<{ path: string; files: number } | null>("session_before", { machine, dir }),
+  sessionBefore: (machine: MachineId, dir: string) => invoke<Before | null>("session_before", { machine, dir }),
   switchAccount: (machine: MachineId, transcriptPath: string, toConfigDir: string) =>
     invoke<string>("session_switch_account", { machine, transcriptPath, toConfigDir }),
   log: (level: "info" | "warn" | "error", message: string) => invoke<void>("frontend_log", { level, message }),
@@ -481,7 +490,8 @@ export const api = {
   roomIdeaDone: (id: number) => invoke<void>("room_idea_done", { id }),
   /** Newest first. */
   shelfShow: (machine: MachineId) => invoke<{ all: Shelved[]; problem: string | null }>("shelf_step", { machine, what: { do: "show" } }),
-  shelfAnswer: (machine: MachineId, uid: number, answer: Omit<ShelfAnswer, "at">) => invoke<void>("shelf_step", { machine, what: { do: "answer", uid, answer } }),
+  /** `at`: when the question was asked, so that it is this one that is answered. */
+  shelfAnswer: (machine: MachineId, uid: number, at: number, answer: Omit<ShelfAnswer, "at">) => invoke<void>("shelf_step", { machine, what: { do: "answer", uid, at, answer } }),
   /** What stops a session on this machine now. */
   askShow: () => invoke<Ask[]>("ask_show"),
   askAnswer: (id: number, answer: AskAnswer) => invoke<void>("ask_answer", { id, answer }),
