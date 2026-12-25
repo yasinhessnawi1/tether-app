@@ -562,17 +562,52 @@ fn quit_without_page(app: &AppHandle, request: u64) {
 // Navigation guard
 // ---------------------------------------------------------------------------
 
-/// The only places a frame of the window may load. wry asks for every frame, not only
-/// the top one, so this also covers the preview frames (`about:srcdoc`, `asset:`).
+/// The file an `asset:` address names: its path without the first `/`, percent signs decoded.
+fn asset_file(url: &Url) -> Option<String> {
+    let mut rest = url.path().strip_prefix('/')?.as_bytes();
+    let mut out = Vec::with_capacity(rest.len());
+    let hex = |c: u8| (c as char).to_digit(16);
+    while let [first, tail @ ..] = rest {
+        if *first != b'%' {
+            out.push(*first);
+            rest = tail;
+            continue;
+        }
+        let [a, b, after @ ..] = tail else { return None };
+        out.push((hex(*a)? * 16 + hex(*b)?) as u8);
+        rest = after;
+    }
+    String::from_utf8(out).ok()
+}
+
+/// A PDF by its name and by how it starts. By its name alone, HTML in it would run as a page.
+fn is_pdf_asset(url: &Url) -> bool {
+    use std::io::Read;
+    let Some(path) = asset_file(url).filter(|p| p.to_ascii_lowercase().ends_with(".pdf")) else { return false };
+    let mut head = [0; 5];
+    // a pipe of that name would hold the window
+    std::fs::metadata(&path).is_ok_and(|m| m.is_file()) && std::fs::File::open(&path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && &head == b"%PDF-"
+}
+
+/// The only places a frame of the window may load. wry asks for every frame, not only the top one
+/// (on Windows only for that; there index.html limits the frames), so this also covers the previews,
+/// which are `about:srcdoc`. Of the files on the disk only a PDF is ever a page of its own: HTML
+/// loaded that way would run without the policy a preview puts in front of it. Pictures and styles
+/// of a preview are no navigations.
 fn navigation_allowed(url: &Url, dev_url: Option<&Url>) -> bool {
     match url.scheme() {
         "tauri" => url.host_str() == Some("localhost"),
-        "asset" => true,
+        "asset" => is_pdf_asset(url),
         "about" => matches!(url.path(), "blank" | "srcdoc"),
         "http" | "https" => {
             // Windows serves the app and the asset protocol from these two hosts.
-            let app_host = cfg!(windows) && matches!(url.host_str(), Some("tauri.localhost" | "asset.localhost"));
-            app_host || dev_url.is_some_and(|dev| dev.origin() == url.origin())
+            let own = cfg!(windows)
+                && match url.host_str() {
+                    Some("tauri.localhost") => true,
+                    Some("asset.localhost") => is_pdf_asset(url),
+                    _ => false,
+                };
+            own || dev_url.is_some_and(|dev| dev.origin() == url.origin())
         }
         _ => false,
     }
@@ -580,7 +615,7 @@ fn navigation_allowed(url: &Url, dev_url: Option<&Url>) -> bool {
 
 /// Refused, never opened: wry asks for every frame load and says nothing about a click,
 /// so a refused load is as often an embed or a script as a link. Links the person
-/// clicks in a preview reach the browser through the page (`tetherOpen` messages).
+/// clicks in a preview reach the browser, or a tab, through the page (`tetherLink` messages).
 fn navigation_guard() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri::plugin::Builder::new("tether-navigation-guard")
         .on_navigation(move |webview, url| {
@@ -976,8 +1011,8 @@ mod tests {
             ("tauri://localhost", true),
             ("tauri://localhost/index.html", true),
             ("tauri://localhost/assets/index-abc.js#x", true),
-            ("asset://localhost/Users/me/work/plot.png", true),
-            ("asset://localhost/Users/me/work/report.pdf?v=12", true),
+            ("asset://localhost/Users/me/work/plot.png", false),
+            ("asset://localhost/", false),
             ("about:blank", true),
             ("about:srcdoc", true),
             ("tauri://evil.example/", false),
@@ -1000,5 +1035,30 @@ mod tests {
         assert!(!navigation_allowed(&url("http://localhost:1421/"), Some(&dev)));
         assert!(!navigation_allowed(&url("https://localhost:1420/"), Some(&dev)));
         assert!(!navigation_allowed(&url("https://attacker.example/"), Some(&dev)));
+    }
+
+    #[test]
+    fn a_frame_opens_no_file_but_a_pdf() {
+        let dir = std::env::temp_dir().join(format!("tether-guard-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("folder.pdf")).unwrap();
+        for (name, text) in [("a report \u{e6} 100%.pdf", "%PDF-1.7\n"), ("B.PDF", "%PDF-1.4"), ("page.pdf", "<script>1</script>"), ("page.html", "%PDF-<script>1</script>"), ("short.pdf", "%PD")] {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        let base = dir.to_str().unwrap().replace('\\', "/");
+        // as the page writes it: one piece, every sign but letters and digits as a number
+        let whole = |name: &str| {
+            let path: String = format!("{base}/{name}").bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+            navigation_allowed(&url(&format!("asset://localhost/{path}?v=12-9#page=2")), None)
+        };
+        assert!(whole("a report \u{e6} 100%.pdf"));
+        assert!(whole("B.PDF"));
+        for no in ["page.pdf", "page.html", "short.pdf", "folder.pdf", "gone.pdf"] {
+            assert!(!whole(no), "{no}");
+        }
+        // as a link beside a preview has it: with its folders
+        assert!(navigation_allowed(&url(&format!("asset://localhost/{base}/a%20report%20%C3%A6%20100%25.pdf")), None));
+        assert!(!navigation_allowed(&url(&format!("asset://localhost/{base}/page.html?x=.pdf")), None));
+        assert!(!navigation_allowed(&url(&format!("asset://localhost/{base}/B.PDF%zz")), None));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
