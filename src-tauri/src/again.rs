@@ -176,16 +176,43 @@ fn write(at: &Path, all: &[Running]) -> Result<(), String> {
     crate::peer::store::write_private(at, &serde_json::to_vec(all).map_err(|e| e.to_string())?)
 }
 
-/// The person stops everything: nothing comes back.
+/// Those that are still to come back. Held while the list is written, so that nothing is written after the end.
+static WAITING: Mutex<Vec<Running>> = Mutex::new(Vec::new());
+
+fn waiting() -> std::sync::MutexGuard<'static, Vec<Running>> {
+    WAITING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// As `write`, for as long as Tether runs.
+fn note(at: &Path, all: &[Running]) -> Result<(), String> {
+    let _held = waiting();
+    if CLOSING.load(Ordering::SeqCst) {
+        return Err("Tether ends".into());
+    }
+    write(at, all)
+}
+
+/// The person stops everything: what ran does not come back. Those that had not come back yet were not
+/// there to be stopped, and wait for the next Tether.
 pub fn forget() {
+    let left = waiting();
     CLOSING.store(true, Ordering::SeqCst);
     if let Some(at) = FILE.get() {
+        leave(at, &left);
+    }
+}
+
+fn leave(at: &Path, left: &[Running]) {
+    if left.is_empty() {
         let _ = std::fs::remove_file(at);
+    } else if let Err(e) = write(at, left) {
+        eprintln!("sessions that were still to come back could not be written down: {e}");
     }
 }
 
 /// Tether goes down for another reason: what ran comes back.
 pub fn closing() {
+    let _held = waiting();
     CLOSING.store(true, Ordering::SeqCst);
 }
 
@@ -198,7 +225,8 @@ fn resume_args(args: &[String], id: &str) -> Vec<String> {
         let name = a.split_once('=').map_or(a.as_str(), |(n, _)| n);
         match name {
             "--fork-session" | "--continue" | "-c" => {}
-            "--resume" | "-r" | "--session-id" => {
+            // With `--teleport` a cloud session came here; it is a conversation of this machine since.
+            "--resume" | "-r" | "--session-id" | "--teleport" => {
                 if name == a && it.peek().is_some_and(|v| !v.starts_with('-')) {
                     it.next();
                 }
@@ -274,6 +302,12 @@ fn runs_here(note: &str) -> bool {
     crate::pty::claude_title(note).is_some() && serde_json::from_str(note).is_ok_and(machine)
 }
 
+/// The tab was opened to resume this session here.
+pub(crate) fn resumes(note: &str, session: &str) -> bool {
+    let args = |n: Value| serde_json::from_value::<Vec<String>>(n["spec"]["args"].clone()).ok();
+    runs_here(note) && serde_json::from_str(note).ok().and_then(args).is_some_and(|a| remote::resumed_id(&a) == Some(session))
+}
+
 /// What runs now, from what the terminals say. `before` keeps what a look alone does not tell.
 fn seen(ptys: &PtyManager, before: &HashMap<String, Running>, at: u64) -> Option<HashMap<String, Running>> {
     // None: the terminals are on their way to the next Tether.
@@ -311,12 +345,31 @@ fn seen(ptys: &PtyManager, before: &HashMap<String, Running>, at: u64) -> Option
     Some(out)
 }
 
+/// Words that make a session work again go to one at a time: all at once is too much for a small computer.
+#[derive(Default)]
+struct Turn(Option<std::time::Instant>);
+
+impl Turn {
+    fn free(&self) -> bool {
+        self.0.is_none_or(|t| t.elapsed() >= APART)
+    }
+
+    /// `told`: this one was given words just now.
+    fn took(&mut self, told: bool) -> bool {
+        if told {
+            self.0 = Some(std::time::Instant::now());
+        }
+        told
+    }
+}
+
 /// Writes down what runs for as long as Tether does, and first brings back what the last one lost.
 pub fn keep(ptys: PtyManager, name: &str, tell: impl Fn(News) + Send + 'static) {
     let at = FILE.get_or_init(|| machines::config_dir().join(name)).clone();
     let mut lost = read(&at);
     // Now, before a tab on another device asks for one.
     lost.iter().filter(|r| !r.tab.is_empty()).for_each(|r| ptys.expect(&r.tab));
+    waiting().clone_from(&lost);
     let _ = std::thread::Builder::new().name("again".into()).spawn(move || {
         // Work under way first.
         lost.sort_by_key(|r| !r.works);
@@ -329,12 +382,14 @@ pub fn keep(ptys: PtyManager, name: &str, tell: impl Fn(News) + Send + 'static) 
         let mut looked = std::time::Instant::now();
         let mut pause = LIMITS;
         let mut taken: Vec<PathBuf> = Vec::new();
+        let mut turn = Turn::default();
         loop {
             for name in std::mem::take(&mut *INHERITED.lock().unwrap_or_else(|e| e.into_inner())) {
                 let from = at.with_file_name(name);
                 take_in(&from, &mut lost);
                 taken.push(from);
             }
+            waiting().clone_from(&lost);
             // Those still to come stay on the list: this Tether may go down too.
             if wait.is_zero() && !lost.is_empty() {
                 let mut r = lost.remove(0);
@@ -358,6 +413,7 @@ pub fn keep(ptys: PtyManager, name: &str, tell: impl Fn(News) + Send + 'static) 
                         }
                     }
                 }
+                waiting().clone_from(&lost);
                 if wait.is_zero() {
                     continue;
                 }
@@ -374,10 +430,10 @@ pub fn keep(ptys: PtyManager, name: &str, tell: impl Fn(News) + Send + 'static) 
             }
             known = all;
             for (id, r) in &known {
-                if cut.due(id, ptys.doing(id), now()) {
+                if cut.due(id, ptys.doing(id), now()) && turn.free() {
                     // Not where a draft stands, and not after a limit or a sign-in.
                     if ptys.held(id).is_none() && sessions::cut_off(&r.session) && online() {
-                        ptys.nudge(id, REACHED);
+                        turn.took(ptys.nudge(id, REACHED));
                     }
                     cut.tried(id, now());
                 }
@@ -390,7 +446,11 @@ pub fn keep(ptys: PtyManager, name: &str, tell: impl Fn(News) + Send + 'static) 
                 for (id, r) in known.iter().filter(|(id, _)| ptys.doing(id) != Some(Doing::Works)) {
                     let stop = sessions::stopped(&r.session);
                     // One where a draft stands, or that asks something, is left to the person.
-                    if limited.over(id, stop.and_then(|(hit, ends)| Some((hit, ends?))), now() * 1000) && ptys.nudge(id, &freed()) {
+                    let over = limited.over(id, stop.and_then(|(hit, ends)| Some((hit, ends?))), now() * 1000);
+                    if over && !turn.free() {
+                        // The next one soon, but not at once.
+                        pause = APART;
+                    } else if over && turn.took(ptys.nudge(id, &freed())) {
                         limited.0.remove(id);
                     } else if let Some(stop) = stop {
                         stopped.push(At { tab: id, session: &r.session, note: &r.note, stop });
@@ -415,7 +475,7 @@ pub fn keep(ptys: PtyManager, name: &str, tell: impl Fn(News) + Send + 'static) 
             let mut list: Vec<Running> = known.values().cloned().chain(lost.iter().cloned()).collect();
             list.sort_by(|a, b| a.session.cmp(&b.session));
             if written.as_ref() != Some(&list) {
-                match write(&at, &list) {
+                match note(&at, &list) {
                     Ok(()) => written = Some(list),
                     Err(e) => {
                         eprintln!("what runs could not be written down: {e}");
@@ -439,22 +499,22 @@ fn bring<'a>(ptys: &PtyManager, r: &mut Running, at: &Path, rest: impl Iterator<
     if !sessions::local_live_pids(&r.session).is_empty() || !sessions::has_conversation(&r.session) {
         return Ok(None);
     }
-    let Some((spec, note)) = back(r) else { return Ok(None) };
+    let Some((spec, tab)) = back(r) else { return Ok(None) };
     if !Path::new(&spec.cwd).is_dir() {
         return Err("its folder is gone".into());
     }
     r.tries += 1;
     r.since = now();
-    r.note = note.clone();
+    r.note.clone_from(&tab);
     // Before it starts, so that one which takes the computer down is counted.
     let all: Vec<Running> = std::iter::once(r.clone()).chain(rest.cloned()).collect();
-    write(at, &all)?;
+    note(at, &all)?;
     if r.tab.is_empty() {
         // Written down by a Tether that did not note it.
-        r.tab = ptys.open_unseen(spec, note)?;
+        r.tab = ptys.open_unseen(spec, tab)?;
         return Ok(Some(r.tab.clone()));
     }
-    let id = ptys.open_expected(&r.tab, spec, note)?;
+    let id = ptys.open_expected(&r.tab, spec, tab)?;
     if let Some(id) = &id {
         r.tab.clone_from(id);
     }
@@ -474,6 +534,7 @@ mod tests {
         assert_eq!(resume_args(&words("--model opus --session-id x -c -- do this"), "me"), words("--resume me --model opus"));
         assert_eq!(resume_args(&words("--resume old --fork-session --effort high"), "me"), words("--resume me --effort high"));
         assert_eq!(resume_args(&words("--resume=old -r"), "me"), words("--resume me"));
+        assert_eq!(resume_args(&words("--teleport session_01X --model opus"), "me"), words("--resume me --model opus"));
         assert_eq!(resume_args(&[], "me"), words("--resume me"));
     }
 
@@ -570,6 +631,26 @@ mod tests {
         assert!(!l.over("a", Some((140_000, 900_000)), 150_000) && !l.over("a", None, 160_000));
         assert!(!l.over("a", Some((140_000, 900_000)), 950_000), "it was answered since");
         assert!(freed().contains("The limit is over.") && !freed().contains('{'));
+    }
+
+    #[test]
+    fn one_that_had_not_come_back_yet_outlives_a_quit() {
+        let at = crate::machines::tests::temp_dir("again-left").join(WINDOW);
+        let r = Running { session: "me".into(), tab: String::new(), note: "{}".into(), works: true, tries: 1, since: 5 };
+        write(&at, &[Running { session: "ran".into(), ..r.clone() }, r.clone()]).unwrap();
+        leave(&at, std::slice::from_ref(&r));
+        assert_eq!(read(&at), [r]);
+        leave(&at, &[]);
+        assert!(!at.exists());
+    }
+
+    #[test]
+    fn one_at_a_time_is_told_to_go_on() {
+        let mut t = Turn::default();
+        assert!(t.free() && !t.took(false) && t.free(), "nobody was told");
+        assert!(t.took(true) && !t.free());
+        t.0 = std::time::Instant::now().checked_sub(APART);
+        assert!(t.free());
     }
 
     #[test]
