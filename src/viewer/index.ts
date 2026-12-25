@@ -13,6 +13,7 @@ import { createBinaryViewer } from "./binary";
 import { errText, message } from "./ui";
 import { kindOf, type Kind } from "./pure";
 import { mainKey } from "../platform";
+import { projectPage } from "../docs/pure";
 
 function makeViewer(kind: Kind, host: ViewerHost): Viewer {
   switch (kind) {
@@ -199,11 +200,13 @@ export function mountEditorArea(el: HTMLElement, ctx: AppCtx): EditorArea {
 
   const create = (machine: string, path: string): Tab => {
     const name = basename(path) || path;
+    // every project's page has the same file name
+    const project = projectPage(path);
     const closeBtn = h("button", { class: "ed-tab-close", type: "button", title: "Close", "aria-label": "Close", "data-agent": "each" }, "×");
     const tabEl = h(
       "div",
       { class: "ed-tab", role: "tab", title: machine === "local" ? path : machineName(machine) + ":" + path },
-      h("span", { class: "ed-tab-name" }, name),
+      h("span", { class: "ed-tab-name" }, project ? basename(project.root) + " dashboard" : name),
       h("span", { class: "ed-tab-dot", title: "Unsaved changes" }),
       closeBtn,
     );

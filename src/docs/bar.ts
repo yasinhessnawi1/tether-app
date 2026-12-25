@@ -8,7 +8,8 @@ import { mountDev, siteOf } from "./dev";
 import { openForm } from "./form";
 import { webAddress } from "../remote/pure";
 import { NAME_MAX, moveButton, parseButtons, putButton, type PageButton } from "./buttons";
-import { DASHBOARD_FILE, DOCS, DOCS_TOOL, ONLINE_FILE, PAGE_FILE, artifactUrl, behind, changedSince, mainCheckout, statusFile, updateTask, upwards, type Behind } from "./pure";
+import { askInFront, pageState, type PageState } from "./page";
+import { DOCS, board, changedSince, mainCheckout, setUpTask, statusFile, updateTask, upwards } from "./pure";
 import { HERE } from "../platform";
 
 const LS_SEEN = "tether.docs.seen";
@@ -24,10 +25,14 @@ interface Found {
   /** Empty when the project has no `.docs`. */
   dir: string;
   status: DirEntry | null;
-  dashboard: string | null;
   files: DirEntry[];
+  /** It is a repository: only there a missing `.docs` is worth a word. */
+  repo: boolean;
   github?: string | null;
-  behind?: Behind | null;
+  /** Null when it could not be looked at. */
+  page?: PageState | null;
+  /** The project has no `.docs`, for certain. */
+  none?: boolean;
 }
 
 function seenTimes(): Record<string, number> {
@@ -55,26 +60,10 @@ export async function findProject(ws: Workspace): Promise<Found> {
       const dir = base + "/" + DOCS;
       const files = await api.fsList(machine, dir).catch(() => null);
       if (!files) continue;
-      const dashboard = await api.fsReadText(machine, dir + "/" + DASHBOARD_FILE, 4096).then((t) => artifactUrl(t.text), () => null);
-      return { machine, root: project ?? base, dir, status: statusFile(files), dashboard, files };
+      return { machine, root: project ?? base, dir, status: statusFile(files), files, repo: project !== null };
     }
   }
-  return { machine, root: project ?? ws.root, dir: "", status: null, dashboard: null, files: [] };
-}
-
-/** Whether the dashboard is behind the notes. Only on this computer: elsewhere each file is a round trip. */
-async function freshness(f: Found): Promise<Behind | null> {
-  if (f.machine !== "local" || !f.dashboard || !f.files.some((x) => x.name === DOCS_TOOL)) return null;
-  const page = await api.fsReadText(f.machine, f.dir + "/" + PAGE_FILE, 4 * 1024 * 1024);
-  if (page.truncated || page.lossy) return null;
-  const sum = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(page.text));
-  return behind({
-    files: f.files,
-    specs: await api.fsList(f.machine, f.dir + "/specs").catch(() => []),
-    built: page.mtimeMs,
-    hash: [...new Uint8Array(sum)].map((b) => b.toString(16).padStart(2, "0")).join(""),
-    online: await api.fsReadText(f.machine, f.dir + "/" + ONLINE_FILE, 4096).then((t) => t.text, () => null),
-  });
+  return { machine, root: project ?? ws.root, dir: "", status: null, files: [], repo: project !== null };
 }
 
 /** A page on GitHub, signed in as one of the GitHub accounts at the sidebar's foot. */
@@ -147,19 +136,59 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
     return el;
   };
 
-  const dashboardButton = (f: Found, url: string) => {
-    const open = () => ctx.emit("artifact-open", { url });
-    if (!f.behind) return button("Dashboard", "Open this project's dashboard under the account it belongs to", open);
-    const why = f.behind === "notes" ? "The notes changed after this page was built." : "A newer page is built, and the one online is older.";
-    const b = button("Dashboard (old)", why, (e) => {
-      const at = (e.currentTarget as HTMLElement).getBoundingClientRect();
-      showMenu(at.left, at.bottom + 2, [
-        { label: "Open it as it is", action: open },
-        { label: "Ask the session in front to update it", action: () => ctx.sendToClaude(updateTask(f.dir)) },
-      ]);
+  /** The session in front can make what is missing, when the person says so. */
+  const offer = async (title: string, text: string, task: () => Promise<string>) => {
+    const pick = await ctx.choose(text + "\n\nThe session in front can make it. The request is typed into its prompt, and you press Enter.", {
+      title,
+      choices: [{ id: "ask", label: "Ask the session in front", primary: true }],
     });
-    b.classList.add("docs-old");
+    if (pick !== "ask") return;
+    try {
+      askInFront(ctx, await task());
+    } catch (e) {
+      ctx.toast("Could not ask for it: " + String(e), "error");
+    }
+  };
+  /** As a new idea does it: the guide goes into Tether's own folder, and nothing in the project is touched. */
+  const setUp = async (f: Found) => setUpTask(f.root, (await api.ideaPlace(f.root)).guide);
+
+  const missing = (label: string, title: string, run: () => void) => {
+    const b = button(label, title, run);
+    b.classList.add("docs-none");
     return b;
+  };
+
+  /** The project's own page, from its file. The published one only where there is no other. */
+  const dashboardButton = (f: Found): HTMLElement | null => {
+    const { page = null, url = null, tool = false, behind = null } = f.page ?? {};
+    // a folder that could not be looked at is not a page that is missing
+    if (f.dir && !f.page) return null;
+    switch (board({ dir: f.dir, page: page !== null, url: url !== null, none: f.none === true })) {
+      case "page": {
+        const old = behind === "notes";
+        const b = button(old ? "Dashboard (old)" : "Dashboard", old ? "The notes changed after this page was built." : "Open this project's page", () => ctx.openFile(f.machine, page!.path));
+        if (old) b.classList.add("docs-old");
+        return b;
+      }
+      case "online":
+        return button("Dashboard", "Open the published page, under the account it belongs to", () => ctx.emit("artifact-open", { url: url! }));
+      case "unbuilt":
+        return missing("Dashboard", "The page of this project is not built yet", () => {
+          if (f.machine !== "local") return ctx.toast("The page of this project is not built yet.");
+          void offer("No page yet", "This project has .docs, but its page is not built yet.", () => (tool ? Promise.resolve(updateTask(f.dir, { tool, url: false })) : setUp(f)));
+        });
+      case "none":
+        return missing("No .docs", "This project has no notes in .docs yet, so it has no page", () => {
+          if (f.machine !== "local") return ctx.toast("This project has no .docs. Tether can ask for one only on " + HERE + ".");
+          void offer(
+            "No .docs in " + basename(f.root),
+            "This project has no .docs, so there is no page to show.\n\n.docs is a folder of short notes in the project: its goal, where it stands, what comes next and what was decided. Tether shows them as one page.",
+            () => setUp(f),
+          );
+        });
+      default:
+        return null;
+    }
   };
 
   let now: Found | null = null;
@@ -168,10 +197,11 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
     const key = f.machine + "|" + f.dir;
     const since = seenTimes()[key] ?? Date.now() - DAY_MS;
     const news = changedSince(f.files, since);
-    const { status, dashboard } = f;
+    const { status } = f;
+    const dashboard = dashboardButton(f);
     el.replaceChildren(
       ...(status ? [button("Status", "Open " + status.path, () => ctx.openFile(f.machine, status.path))] : []),
-      ...(dashboard ? [dashboardButton(f, dashboard)] : []),
+      ...(dashboard ? [dashboard] : []),
       ...(news.length
         ? [
             button(news.length + " changed", "Pages in .docs that changed since you last opened this list", (e) => {
@@ -205,7 +235,10 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
       const all = async (): Promise<Found> => {
         const f = await findProject(ws);
         const github = await api.fsReadText(f.machine, f.root + "/.git/config", 65_536).then((t) => githubPage(t.text), () => null);
-        return { ...f, github, behind: await freshness(f).catch(() => null) };
+        const page = f.dir ? await pageState(f.machine, f.dir, f.files).catch(() => null) : null;
+        // "could not look" is an error here, never "there is none"
+        const none = !f.dir && f.repo && (await api.fsStat(f.machine, f.root + "/" + DOCS).then((s) => !s.exists, () => false));
+        return { ...f, github, page, none };
       };
       all().then(
         (f) => {
