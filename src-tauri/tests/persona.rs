@@ -737,7 +737,7 @@ fn a_no_on_the_next_account_loses_nothing() {
     one.is("asks");
     one.all.type_in(&Id::Varde, b"no\r").unwrap();
     one.is("asleep");
-    assert_eq!(one.all.state(&Id::Varde).asks.len(), 1, "it can still be answered");
+    one.until("the offer to answer it later", 5, || (one.all.state(&Id::Varde).asks.len() == 1).then_some(()));
     assert_eq!(one.answered("Two"), Vec::<String>::new());
     let starts = one.starts();
     assert_eq!(one.went(), ["A", "B", "A"]);
