@@ -75,6 +75,9 @@ pub struct Start {
     pub cols: u16,
     pub rows: u16,
     pub note: String,
+    /// Of the program before it, whose conversation this one goes on with.
+    #[serde(default)]
+    pub seat: Option<u32>,
 }
 
 impl Start {
@@ -87,6 +90,7 @@ impl Start {
             cols: size.cols,
             rows: size.rows,
             note: note.into(),
+            seat: None,
         }
     }
 }
@@ -106,6 +110,7 @@ pub struct Address {
 pub struct About {
     pub id: String,
     pub pid: Option<u32>,
+    pub seat: Option<u32>,
     pub cols: u16,
     pub rows: u16,
     pub note: String,
@@ -196,7 +201,7 @@ impl Holder {
                 }
             }
         });
-        let about = About { id: start.id, pid: child.process_id(), cols: size.cols, rows: size.rows, note: start.note, waits: false, touched: None, ended: None };
+        let about = About { id: start.id, pid: child.process_id(), seat: start.seat, cols: size.cols, rows: size.rows, note: start.note, waits: false, touched: None, ended: None };
         let holder = Arc::new(Holder {
             line: Mutex::new(Line { about, history: History::default(), page: None, pages: 0, over: false }),
             changed: Condvar::new(),
@@ -757,6 +762,7 @@ pub mod tests {
             cols: 80,
             rows: 24,
             note: "first".into(),
+            seat: Some(3),
         }
     }
 
@@ -813,6 +819,7 @@ pub mod tests {
         });
         let (next, about) = again.expect("the next one is not let in");
         assert_eq!((about.id.as_str(), about.pid, about.note.as_str(), about.cols, about.rows), ("pty-7", Some(pid), "second", 100, 30));
+        assert_eq!(about.seat, Some(3), "as it was started");
         assert!(about.ended.is_none() && about.touched == Some(false));
         assert!(String::from_utf8_lossy(&next.take_past()).contains("got-abc"));
         next.end();

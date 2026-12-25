@@ -519,12 +519,17 @@ async fn tell_peers(dir: &Path, peers: &[Peer]) -> Result<Vec<String>, String> {
 /// is all that is said: there is no screen for more.
 #[cfg(all(windows, feature = "gui"))]
 pub fn gone() -> i32 {
+    let local = dirs::data_local_dir().unwrap_or_default();
+    // The programs that updates have moved away lie beside the app. One in use goes with what uses it.
+    let sweep = |tries: u32| (0..tries).any(|_| update::sweep(&local.join("Tether").join("tether.exe")) || { std::thread::sleep(Duration::from_millis(250)); false });
     // The version without a window has the same settings and the same terminals. It stays.
-    if dirs::data_local_dir().is_some_and(|d| d.join("Programs").join("Tether").join("tether.exe").exists()) {
+    if local.join("Programs").join("Tether").join("tether.exe").exists() {
+        sweep(1);
         return 0;
     }
     autostart::remove();
-    clean(&config_dir(), &fsops::cache_dir())
+    let left = clean(&config_dir(), &fsops::cache_dir());
+    left | i32::from(!sweep(40))
 }
 
 /// As `uninstall`, without a question, and so with less: accounts stay signed in, and what moved

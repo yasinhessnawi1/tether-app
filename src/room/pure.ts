@@ -12,7 +12,7 @@ export function seats(ptys: PtyInfo[], room: RoomShown): Seat[] {
     if (!n || n.pane !== "claude" || (n.spec.machine !== "local" && !n.spec.machine.startsWith("peer:")) || n.spec.args?.[0] === "auth") return [];
     const m = room.members.find((x) => x.tab === p.id);
     const account = (n.spec.envConfigDir ?? "").split(/[\\/]/).filter(Boolean).pop() ?? "";
-    return [{ tab: p.id, name: m?.name ?? n.title, machine: n.spec.machine === "local" ? "" : machineName(n.spec.machine), account, inRoom: !!m, unread: m?.unread ?? 0, held: m?.held ?? null }];
+    return [{ tab: p.id, name: m?.name ?? n.title, machine: n.spec.machine === "local" ? "" : machineName(n.spec.machine), account, inRoom: !!m, unread: m?.unread ?? 0, held: m?.unread ? m.held : null }];
   });
   return [...all.filter((s) => s.inRoom), ...all.filter((s) => !s.inRoom)];
 }
@@ -43,7 +43,8 @@ export function free(sessions: readonly Pick<SessionInfo, "machine" | "sessionId
     const there = ptys.filter((p) => readNote(p.note)?.spec.machine === s.machine);
     const tab = terminalOf(there, { sessionId: s.sessionId, pid: s.live.pid })?.id;
     const m = room.members.find((x) => x.tab === tab);
-    if (m && ![...out.values()].some((x) => x.tab === m.tab)) out.set(i, { tab: m.tab, name: m.name });
+    // Not where the end of its answer asks the person something either.
+    if (m && !m.held && ![...out.values()].some((x) => x.tab === m.tab)) out.set(i, { tab: m.tab, name: m.name });
   });
   return out;
 }

@@ -331,6 +331,11 @@ jobs:
           if ((Files) -ne $had) { throw "before:`n$had`nafter:`n$(Files)" }
           if (@(Holders).Count -lt 1) { throw "an upgrade ended the terminals" }
           Start-Process ./tether-windows-x64-setup.exe -ArgumentList /S -Wait
+          # As updates leave them, the last of them still in use by a helper of a session.
+          Copy-Item "$dir\tether.exe" "$dir\tether.old"
+          Copy-Item "$env:WINDIR\System32\ping.exe" "$dir\.tether.old-1-0"
+          $late = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{ FileName = "$dir\.tether.old-1-0"; Arguments = "-n 8 127.0.0.1"; UseShellExecute = $false; CreateNoWindow = $true })
+          if ($late.HasExited) { throw "the moved program does not run" }
           # Now the person removes it. Another program that is only called like one of Tether's lives on.
           Copy-Item "$env:WINDIR\System32\ping.exe" "$env:TEMP\other\holder-1.exe"
           $other = Start-Process "$env:TEMP\other\holder-1.exe" -ArgumentList "-n", "600", "127.0.0.1" -PassThru -WindowStyle Hidden

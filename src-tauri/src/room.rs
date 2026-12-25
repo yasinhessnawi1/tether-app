@@ -124,7 +124,8 @@ struct Member {
 
 #[derive(Default, Serialize, Deserialize)]
 struct Inner {
-    /// Terminals whose session has the tools, and their program: numbers of terminals come back.
+    /// Terminals whose session has the tools, and its seat (`PtyManager::seat`): numbers of terminals
+    /// come back.
     ready: BTreeMap<String, u32>,
     /// By terminal.
     members: BTreeMap<String, Member>,
@@ -275,6 +276,25 @@ impl Room {
             }
         }
         !self.unread().is_empty()
+    }
+
+    /// The person has a word for this session alone: a no to its idea, or a message to nobody else.
+    /// That is not held back by a question at the end of its answer. An idea it is asked about is.
+    pub(crate) fn spoken_to(&self, tab: &str) -> bool {
+        let r = lock(&self.inner);
+        let asking = |s: &Said| r.ideas.iter().any(|i| i.stage == Stage::Asking && s.idea == Some(i.id));
+        r.members.get(tab).is_some_and(|m| m.unread.iter().any(|s| s.from.is_none() && s.to.is_some() && !asking(s)))
+    }
+
+    /// Its program has just begun, perhaps in the place of one that a limit had stopped: whatever that
+    /// one was told, this one has to hear that there is something to read.
+    pub(crate) fn begins(&self, tab: &str) {
+        {
+            let mut r = lock(&self.inner);
+            let Some(m) = r.members.get_mut(tab).filter(|m| m.rung) else { return };
+            m.rung = false;
+        }
+        self.told();
     }
 
     pub(crate) fn told_of_it(&self, tab: &str) {
@@ -951,13 +971,13 @@ pub mod commands {
 
     /// Not while an update moves the terminals: the room would be empty after it.
     fn keep(room: &Room, ptys: &PtyManager) {
-        if let Some(there) = ptys.list_settled() {
+        if let Some(there) = ptys.seats() {
             // One on another machine is in the room for as long as it has a tab here. Whether it
             // still runs is asked there.
             let far = ptys.far_places();
             room.keep(|t, pid| match lent::split(t) {
                 Some((machine, tab)) => far.as_ref().is_none_or(|all| all.iter().any(|(_, m, r)| m == machine && r == tab)),
-                None => there.iter().any(|p| p.id == t && p.pid == Some(pid)),
+                None => there.get(t) == Some(&pid),
             });
         }
     }
@@ -1007,13 +1027,17 @@ pub mod commands {
                 return answer;
             }
             // Whoever calls has the tools.
-            let pid = tab.and_then(|t| p.pid(t));
-            if let (Some(tab), Some(pid)) = (tab, pid) {
-                r.ready(tab, pid);
-                p.lent().ready(tab, pid);
+            let seat = tab.and_then(|t| p.seat(t));
+            if let (Some(tab), Some(seat)) = (tab, seat) {
+                r.ready(tab, seat);
+                p.lent().ready(tab, seat);
             }
             if what["op"] == "hello" {
-                return (String::new(), pid.is_none());
+                if let Some(tab) = tab {
+                    r.begins(tab);
+                    p.lent().begins(tab);
+                }
+                return (String::new(), seat.is_none());
             }
             if tab.is_some_and(|t| p.lent().has(t)) {
                 return p.lent().ask(tab, what);
@@ -1040,7 +1064,7 @@ pub mod commands {
                         far.borrow_mut().push(t.to_string());
                         return false;
                     }
-                    ptys.nudge(t, NEWS)
+                    if room.spoken_to(t) { ptys.nudge(t, NEWS) } else { ptys.nudge_news(t, NEWS) }
                 });
                 lead.nudge(far.into_inner());
                 left |= room.asking();
@@ -1077,8 +1101,10 @@ pub mod commands {
         }
         for m in all.members.iter_mut() {
             let local = lent::split(&m.tab).is_none();
-            if m.unread > 0 {
-                m.held = if local { ptys.held(&m.tab) } else { lead.held(&m.tab) };
+            if local {
+                m.held = if room.spoken_to(&m.tab) { ptys.held(&m.tab) } else { ptys.held_from_news(&m.tab) };
+            } else if m.unread > 0 {
+                m.held = lead.held(&m.tab);
             }
             if let Some(id) = here(&m.tab) {
                 m.tab = id;
@@ -1151,7 +1177,7 @@ pub mod commands {
         keep(&room, &ptys);
         limits(&room, &ptys, Some(&lead));
         // One on another machine is passed over when it turns out to be busy.
-        let free: Vec<String> = tabs.iter().filter_map(|t| key(&ptys, t).ok()).filter(|t| lent::split(t).is_some() || ptys.held(t).is_none()).collect();
+        let free: Vec<String> = tabs.iter().filter_map(|t| key(&ptys, t).ok()).filter(|t| lent::split(t).is_some() || ptys.held_from_news(t).is_none()).collect();
         room.offer(&text, by.as_deref(), &free, now())
     }
 
@@ -1246,6 +1272,36 @@ mod tests {
         assert!(r.ask(Some("pty-2"), &json!({ "op": "read" })).1);
         r.join("pty-2", "New").unwrap();
         assert_eq!(read(&r, "pty-2"), "There is nothing new.");
+    }
+
+    /// Going on after a limit exchanges the program. Its seat stays, so `ready` says nothing new.
+    #[test]
+    fn a_session_that_goes_on_in_another_program_is_told_again() {
+        let r = room();
+        r.say(Some("shop 2"), "no").unwrap();
+        assert!(!r.ring(|t| t == "pty-2"));
+        r.ready("pty-2", 1);
+        r.begins("pty-2");
+        assert_eq!(r.unread(), ["pty-2"], "the one before was told, and stopped");
+        assert!(read(&r, "pty-2").contains("\"no\""));
+        r.begins("pty-2");
+        assert!(r.unread().is_empty());
+    }
+
+    #[test]
+    fn only_a_word_for_it_alone_passes_a_question_of_its_own() {
+        let r = room();
+        write(&r, "pty-1", Some("shop 2"), "x");
+        r.say(None, "to all").unwrap();
+        let id = r.offer("dark mode", None, &["pty-2".into()], 1).unwrap();
+        assert!(!r.spoken_to("pty-2"));
+        assert!(!r.ask(Some("pty-2"), &json!({ "op": "write", "to": format!("take idea {id}"), "text": "mine" })).1);
+        r.refuse(id, 2).unwrap();
+        assert!(r.spoken_to("pty-2") && !r.spoken_to("pty-3"));
+        read(&r, "pty-2");
+        assert!(!r.spoken_to("pty-2"));
+        r.say(Some("shop 2"), "yes, do").unwrap();
+        assert!(r.spoken_to("pty-2"));
     }
 
     #[test]

@@ -61,6 +61,11 @@ describe("who can be asked", () => {
       [5, { tab: "far-1", name: "far-1!" }],
     ]);
   });
+  it("leaves alone one that has asked the person something, or has a draft", () => {
+    const held = members.map((m) => ({ ...m, held: m.tab === "pty-1" ? ("asks" as const) : null }));
+    expect(free([s("a", 11), s("b", 12)], ptys, room({ members: held })).size).toBe(1);
+    expect(seats(ptys, room({ members: held })).every((x) => x.held === null)).toBe(true);
+  });
   it("takes nobody when the room stands still or is nearly at its end", () => {
     const all = [s("a", 11)];
     expect(free(all, ptys, room({ members, waits: true })).size).toBe(0);
