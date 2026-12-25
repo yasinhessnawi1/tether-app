@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use crate::os::Text;
 use crate::{os, peer, ssh};
@@ -199,6 +200,14 @@ fn create_sibling(path: &Path, ext: &str) -> std::io::Result<(File, PathBuf)> {
         }
     }
     Err(last.unwrap_or_else(|| std::io::Error::other("no free temporary name")))
+}
+
+/// Removes such a file again. In some folders of a Mac a new file gets an access list that forbids it.
+fn drop_sibling(tmp: &Path) {
+    if std::fs::remove_file(tmp).is_err() && cfg!(target_os = "macos") {
+        let _ = Command::new("/bin/chmod").arg("-N").arg(tmp).stderr(Stdio::null()).status();
+        let _ = std::fs::remove_file(tmp);
+    }
 }
 
 fn is_changed_error(msg: &str) -> bool {
@@ -617,7 +626,7 @@ fn write_local_then(path: &str, bytes: &[u8], expected: Expected, ready: impl Fn
                 match create_sibling(&target, "tmp") {
                     Ok((f, tmp)) if take_over(&f, &target, m) => Some((f, tmp)),
                     Ok((_, tmp)) => {
-                        let _ = std::fs::remove_file(tmp);
+                        drop_sibling(&tmp);
                         None
                     }
                     // A writable file in a folder that is not: no other way to save it.
@@ -625,23 +634,30 @@ fn write_local_then(path: &str, bytes: &[u8], expected: Expected, ready: impl Fn
                     Err(e) => return Err(io(e)),
                 }
             };
-            if let Some((mut f, tmp)) = fresh {
-                let done = f
+            // An access list may allow to write and forbid to delete, and so to replace.
+            let placed = |r: std::io::Result<()>| match r {
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Ok(false),
+                r => r.map(|_| true).map_err(io),
+            };
+            let replaced = if let Some((mut f, tmp)) = fresh {
+                let written = f
                     .write_all(bytes)
                     .and_then(|_| f.set_permissions(m.permissions()))
-                    .and_then(|_| f.sync_all())
-                    .map_err(io)
-                    .and_then(|_| {
-                        ready();
-                        check()
-                    })
-                    .and_then(|_| std::fs::rename(&tmp, &target).map_err(io));
-                if done.is_err() {
-                    let _ = std::fs::remove_file(&tmp);
+                    .and_then(|_| f.sync_all());
+                let done = placed(written).and_then(|written| {
+                    ready();
+                    check()?;
+                    if written { placed(std::fs::rename(&tmp, &target)) } else { Ok(false) }
+                });
+                if !matches!(done, Ok(true)) {
+                    drop_sibling(&tmp);
                 }
-                done?;
+                done?
             } else {
                 ready();
+                false
+            };
+            if !replaced {
                 check()?;
                 write_in_place(&target, |f| f.write_all(bytes)).map_err(io)?;
             }
@@ -678,8 +694,12 @@ fn remote_write_script(path: &str, len: usize, expected: Expected) -> String {
             "echo \"the file is read-only: $p\" >&2; exit 1; fi; ",
             // In place when the file has other hard links or an access list (the + of ls), when its
             // folder takes no new file, or when a new one could not be given its owner and group.
+            // On a Mac an @ for attributes hides the +. They stay too, but for the one that nearly
+            // every file there has.
             "inplace=0; t=; o=; [ \"${{3:-1}}\" -gt 1 ] 2>/dev/null && inplace=1; ",
-            "[ -z \"$cur\" ] || case $(ls -ld \"$p\") in ??????????+*) inplace=1;; esac; ",
+            "[ -z \"$cur\" ] || case $(ls -ld \"$p\") in ??????????+*) inplace=1;; ??????????@*) ",
+            "case $(ls -lde \"$p\" 2>/dev/null) in *\" 0: \"*) inplace=1;; esac; ",
+            "xattr \"$p\" 2>/dev/null | grep -qvx com.apple.provenance && inplace=1;; esac; ",
             "[ \"$inplace\" = 1 ] || t=$(mktemp \"$p.XXXXXX\" 2>/dev/null) || inplace=1; ",
             "if [ -n \"$t\" ] && [ -n \"$cur\" ] && [ \"$(own \"$t\")\" != \"$(own \"$p\")\" ] ",
             "&& ! chown \"$(own \"$p\")\" \"$t\" 2>/dev/null; then rm -f \"$t\"; inplace=1; fi; ",
@@ -768,13 +788,20 @@ pub fn delete_copies(dir: &Path) -> std::io::Result<()> {
 }
 
 /// A name of another machine as one that is only a name here. Windows would read a drive or more
-/// folders in `C:` and `..\x`, and drops a dot or a space at the end.
+/// folders in `C:` and `..\x`, and drops a dot or a space at the end. One that is changed gets a mark
+/// made from the real name: `a?.png` must not take the place of `a_.png`.
 fn plain_name(part: &str) -> String {
     let odd = |c: char| c.is_control() || r#"\:*?"<>|"#.contains(c);
     let mut name: String = part.chars().map(|c| if odd(c) { '_' } else { c }).collect();
     if name.ends_with(['.', ' ']) {
         name.pop();
         name.push('_');
+    }
+    if name != part {
+        let mark: String = Sha256::digest(part.as_bytes()).iter().take(4).map(|b| format!("{b:02x}")).collect();
+        // Before the ending, which says what kind of file it is.
+        let at = name.rfind('.').unwrap_or(name.len());
+        name.insert_str(at, &format!("-{mark}"));
     }
     name
 }
@@ -1497,13 +1524,17 @@ mod tests {
         assert!(cache_dest(root, "vm", "/").is_err());
         // Names that are more than a name on Windows.
         for (path, want) in [
-            ("C:/Users/x.png", "/c/vm/C_/Users/x.png"),
-            (r"/srv/..\..\x.png", "/c/vm/srv/.._.._x.png"),
-            (r"/srv/\Users\x.png", "/c/vm/srv/_Users_x.png"),
-            ("/srv/.. /x.png", "/c/vm/srv/.._/x.png"),
+            ("C:/Users/x.png", "/c/vm/C_-82179da1/Users/x.png"),
+            (r"/srv/..\..\x.png", "/c/vm/srv/.._.._x-9b1474d8.png"),
+            (r"/srv/\Users\x.png", "/c/vm/srv/_Users_x-5edb5ad5.png"),
+            ("/srv/.. /x.png", "/c/vm/srv/.-bafb5fcb._/x.png"),
         ] {
             assert_eq!(cache_dest(root, "vm", path).unwrap(), Path::new(want), "{path}");
         }
+        // Two files there are two files here.
+        let names = ["a?.png", "a*.png", "a_.png", "a ", "a.", "a_"];
+        let here: std::collections::HashSet<_> = names.iter().map(|n| cache_dest(root, "vm", n).unwrap()).collect();
+        assert_eq!(here.len(), names.len(), "{here:?}");
     }
 
     // ------------------------------------------------------------ local read and write
@@ -1709,7 +1740,46 @@ mod tests {
         fs_write_text_impl("local", &p, "new\n").unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"new\n");
         kept("after");
+        for shell in shells() {
+            let (code, _, err) = run(shell, &remote_write_script(&p, 4, Expected::default()), b"far\n");
+            assert_eq!((code, std::fs::read(&p).unwrap().as_slice()), (0, &b"far\n"[..]), "{shell}: {err}");
+            kept(shell);
+            // Each of the two alone.
+            for (bin, off, on) in [("/bin/chmod", vec!["-N"], vec!["+a", "everyone allow execute"]), ("/usr/bin/xattr", vec!["-d", "org.example.tag"], vec!["-w", "org.example.tag", "red"])] {
+                ask(bin, &off);
+                let before = (ask("/bin/ls", &["-le"]).contains("everyone"), ask("/usr/bin/xattr", &[]).contains("example"));
+                assert_ne!(before.0, before.1, "{shell}");
+                let (code, _, err) = run(shell, &remote_write_script(&p, 4, Expected::default()), b"one\n");
+                assert_eq!(code, 0, "{shell}: {err}");
+                assert_eq!((ask("/bin/ls", &["-le"]).contains("everyone"), ask("/usr/bin/xattr", &[]).contains("example")), before, "{shell}");
+                ask(bin, &on);
+            }
+        }
         ask("/bin/chmod", &["-N"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_file_that_must_not_be_deleted_is_saved_and_leaves_no_copy() {
+        let t = Tmp::new("not-deleted");
+        let p = t.put("a.txt", b"old\n");
+        let chmod = |what: &[&str], on: &str| assert!(Command::new("/bin/chmod").args(what).arg(on).status().unwrap().success());
+        chmod(&["+a", "everyone deny delete"], &p);
+        let saved = fs_write_text_impl("local", &p, "new\n");
+        let list = String::from_utf8(Command::new("/bin/ls").args(["-le", &p]).output().unwrap().stdout).unwrap();
+        chmod(&["-N"], &p);
+        // The folder gives each new file such a list.
+        chmod(&["+a", "everyone deny delete,file_inherit"], &t.0.text());
+        let inherits = fs_write_text_impl("local", &p, "newer\n");
+        chmod(&["-N"], &t.0.text());
+        let names = t.names();
+        for n in &names {
+            chmod(&["-N"], &t.s(n));
+        }
+        saved.unwrap();
+        inherits.unwrap();
+        assert!(list.contains("deny delete"), "{list}");
+        assert_eq!((names, std::fs::read(&p).unwrap()), (vec!["a.txt".to_string()], b"newer\n".to_vec()));
     }
 
     #[cfg(unix)]
