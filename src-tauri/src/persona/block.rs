@@ -206,7 +206,7 @@ mod tests {
         assert!(text.chars().count() <= 3000, "{}", text.chars().count());
         assert!(text.contains("32 more.") && text.contains(" more\n"));
 
-        let one = |n| Turn { n, at: NOW, speaker: Speaker::Owner, parts: vec![Part::Typed("\n\"".repeat(9000)), Part::Pasted("SECRET".into())], about: None, state: super::super::talk::TurnState::Over(End::Answered), sent: Some(NOW), answer: Some((NOW, "\\".repeat(9000))), names: Default::default(), open: Vec::new() };
+        let one = |n| Turn { n, at: NOW, speaker: Speaker::Owner, parts: vec![Part::Typed("\n\"".repeat(9000)), Part::Pasted("SECRET".into())], about: None, state: super::super::talk::TurnState::Over(End::Answered), sent: Some(NOW), answer: Some((NOW, "\\".repeat(9000))), names: Default::default(), open: Vec::new(), moved: Vec::new() };
         let turns: Vec<Turn> = (0..9).map(one).collect();
         let note = Note { reported: Reported { from: "your own note at the end of the last talk".into(), at: said::clock(NOW), text: "\"".repeat(1600), cut: true }, quotes: vec![("\"".repeat(200), NOW); 3] };
         let projects = vec![("p-0000000a".to_string(), "\"".repeat(60)); 40];

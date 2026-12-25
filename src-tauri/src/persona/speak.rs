@@ -374,6 +374,7 @@ impl Personas {
         if lock(&self.0.awake).contains_key(id) {
             return;
         }
+        self.wanted();
         let (all, who, at) = (self.clone(), id.clone(), dir.to_path_buf());
         let ends = self.0.ends.load(Ordering::SeqCst);
         let started = std::thread::Builder::new().name("persona-start".into()).spawn(move || {
@@ -506,7 +507,7 @@ mod tests {
 
     fn set_up(dir: &Path) -> Personas {
         let all = Personas::new();
-        all.change_bounds(dir, |b| (b.account, b.name, b.projects_open) = (Some("/a".into()), Some("Ada".into()), vec![ProjectId::new()])).unwrap();
+        all.change_bounds(dir, |b| (b.accounts, b.name, b.projects_open) = (vec!["/a".into()], Some("Ada".into()), vec![ProjectId::new()])).unwrap();
         all
     }
 
@@ -514,7 +515,7 @@ mod tests {
     fn the_switch_starts_nothing_and_off_is_off() {
         let dir = temp_dir("persona-switch");
         let all = Personas::new();
-        assert_eq!(all.switch(&dir, true), Err("Choose an account first.".into()));
+        assert_eq!(all.switch(&dir, true), Err("Tick at least one account first.".into()));
         assert!(!dir.join("on").exists());
         let all = { drop(all); set_up(&dir) };
         assert_eq!(all.say(&Id::Varde, &dir, typed("a"), None, || Ok(vec![])), Err("It is switched off.".into()));

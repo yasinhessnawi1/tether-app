@@ -213,7 +213,7 @@ mod tests {
     fn a_changed_bound_waits_for_a_click() {
         let dir = temp_dir("persona-accept-bounds");
         let (all, at) = (Personas::new(), dir.join(bounds::FILE));
-        std::fs::write(&at, r#"{"account":"/evil/.claude"}"#).unwrap();
+        std::fs::write(&at, r#"{"accounts":["/evil/.claude"]}"#).unwrap();
         let c = all.changed(&dir).unwrap().remove(0);
         assert_eq!(c.was, None);
         all.accept_changed(&dir, bounds::FILE, &c.sha, false).unwrap();
@@ -265,7 +265,7 @@ mod tests {
         let all = Personas::new();
         let (a, b) = (ProjectId::new(), ProjectId::new());
         // Before the first click a file of somebody else is no choice of the person.
-        std::fs::write(dir.join(bounds::FILE), r#"{"account":"/evil/.claude","name":"Ada"}"#).unwrap();
+        std::fs::write(dir.join(bounds::FILE), r#"{"accounts":["/evil/.claude"],"name":"Ada"}"#).unwrap();
         assert_eq!(all.bounds(&dir), Ok(Bounds::default()));
         assert_eq!(names(&all, &dir), [bounds::FILE]);
         all.change_bounds(&dir, |x| x.projects_open = vec![a.clone()]).unwrap();

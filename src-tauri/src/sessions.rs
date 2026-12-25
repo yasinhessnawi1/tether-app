@@ -487,6 +487,13 @@ pub(crate) fn stopped_until(session_id: &str) -> Option<(u64, u64)> {
     Some((hit.hit_at_ms, hit.resets_at_ms?))
 }
 
+/// The same from one transcript.
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn stopped_until_at(transcript: &Path) -> Option<(u64, u64)> {
+    let hit = limit_of(&tail_at(transcript).ok()?)?;
+    Some((hit.hit_at_ms, hit.resets_at_ms?))
+}
+
 /// The same for a transcript that the list named.
 pub(crate) fn cut_off_at(transcript: &Path) -> bool {
     tail_at(transcript).is_ok_and(|b| broke_off(&b))

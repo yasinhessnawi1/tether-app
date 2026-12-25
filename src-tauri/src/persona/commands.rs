@@ -24,7 +24,7 @@ async fn off<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + '
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
 }
 
-fn accounts() -> Result<Vec<Account>, String> {
+fn here() -> Result<Vec<Account>, String> {
     Ok(profiles::list_profiles_impl("local")?.into_iter().map(Account::from).collect())
 }
 
@@ -43,7 +43,7 @@ pub fn set_up(app: &AppHandle, exe: String) {
 pub async fn persona_show(webview: Webview, app: AppHandle, id: Id) -> Result<Shown, String> {
     own(&webview)?;
     off(move || {
-        Ok(app.state::<Personas>().shown(&id, &super::dir(), look(&app), accounts()?, &util::home(), shelf::now()))
+        Ok(app.state::<Personas>().shown(&id, &super::dir(), look(&app), here()?, &util::home(), shelf::now()))
     })
     .await
 }
@@ -56,13 +56,13 @@ pub async fn persona_projects(webview: Webview, personas: State<'_, Personas>, o
     off(move || personas.tick(&super::dir(), open)).await
 }
 
-/// The account it thinks on, its name, and how much it thinks.
+/// The accounts it thinks on, in the order of the person, its name, and how much it thinks.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub async fn persona_bounds(webview: Webview, personas: State<'_, Personas>, id: Id, account: String, name: String, model: String, effort: String) -> Result<(), String> {
+pub async fn persona_bounds(webview: Webview, personas: State<'_, Personas>, id: Id, accounts: Vec<String>, name: String, model: String, effort: String) -> Result<(), String> {
     own(&webview)?;
     let personas = personas.inner().clone();
-    off(move || personas.choose(&id, &super::dir(), &accounts()?, account, name, model, effort)).await
+    off(move || personas.choose(&id, &super::dir(), &here()?, accounts, name, model, effort)).await
 }
 
 /// Closes a kind of line that comes by itself, or opens it again.
@@ -78,7 +78,7 @@ pub async fn persona_quiet(webview: Webview, personas: State<'_, Personas>, kind
 pub async fn persona_start(webview: Webview, personas: State<'_, Personas>, id: Id, cols: u16, rows: u16) -> Result<(), String> {
     own(&webview)?;
     let personas = personas.inner().clone();
-    off(move || personas.start(&id, &super::dir(), &accounts()?, cols, rows)).await
+    off(move || personas.start(&id, &super::dir(), &here()?, cols, rows)).await
 }
 
 /// Ends it and starts it anew, at a click. Words that wait go on waiting.
@@ -86,7 +86,15 @@ pub async fn persona_start(webview: Webview, personas: State<'_, Personas>, id: 
 pub async fn persona_again(webview: Webview, personas: State<'_, Personas>, id: Id, cols: u16, rows: u16) -> Result<(), String> {
     own(&webview)?;
     let personas = personas.inner().clone();
-    off(move || personas.again(&id, &super::dir(), &accounts()?, cols, rows)).await
+    off(move || personas.again(&id, &super::dir(), &here()?, cols, rows)).await
+}
+
+/// Goes to an account on which Claude asks the person something first, so that they can answer it there.
+#[tauri::command]
+pub async fn persona_answer(webview: Webview, personas: State<'_, Personas>, id: Id, account: String, cols: u16, rows: u16) -> Result<(), String> {
+    own(&webview)?;
+    let personas = personas.inner().clone();
+    off(move || personas.answer(&id, &super::dir(), &here()?, &account, cols, rows)).await
 }
 
 #[tauri::command]
@@ -144,7 +152,7 @@ pub async fn persona_ack(webview: Webview, personas: State<'_, Personas>, tab: S
 pub async fn persona_say(webview: Webview, personas: State<'_, Personas>, id: Id, parts: Vec<Part>, about: Option<ProjectId>) -> Result<u64, String> {
     own(&webview)?;
     let personas = personas.inner().clone();
-    off(move || personas.say(&id, &super::dir(), parts, about, accounts)).await
+    off(move || personas.say(&id, &super::dir(), parts, about, here)).await
 }
 
 /// Takes back a message that has not gone out.
@@ -160,7 +168,7 @@ pub async fn persona_unsay(webview: Webview, personas: State<'_, Personas>, id: 
 pub async fn persona_send(webview: Webview, personas: State<'_, Personas>, id: Id, n: u64) -> Result<(), String> {
     own(&webview)?;
     let personas = personas.inner().clone();
-    off(move || personas.send(&id, &super::dir(), n, accounts)).await
+    off(move || personas.send(&id, &super::dir(), n, here)).await
 }
 
 /// Stops the answer under way.

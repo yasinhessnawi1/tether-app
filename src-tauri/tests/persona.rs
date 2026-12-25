@@ -141,7 +141,7 @@ fn the_overview_is_made_from_what_is_there() {
     assert_eq!((first.overview["projects"].as_array().unwrap().len(), first.overview["hidden_projects"].as_u64()), (0, Some(1)));
 
     all.tick(&dir, vec![first.projects[0].id.clone()]).unwrap();
-    all.choose(&persona::Id::Varde, &dir, std::slice::from_ref(&account), account.config_dir.clone(), "Varde".into(), "fable".into(), "medium".into()).unwrap();
+    all.choose(&persona::Id::Varde, &dir, std::slice::from_ref(&account), vec![account.config_dir.clone()], "Varde".into(), "fable".into(), "medium".into()).unwrap();
     let next = look();
     let shop = &next.overview["projects"][0];
     assert_eq!((shop["name"].as_str(), shop["notes"]["now"]["text"].as_str()), (Some("shop"), Some("The cart works.")));
@@ -176,7 +176,7 @@ fn one(name: &str, mode: &str, todo: &[Value]) -> One {
     let first = one.all.shown(&Id::Varde, &one.dir, look(), one.accounts.clone(), &fx.root.to_string_lossy(), shelf::now());
     assert!(!first.can_start, "nothing is chosen yet");
     one.all.tick(&one.dir, first.projects.iter().map(|p| p.id.clone()).collect()).unwrap();
-    one.all.choose(&Id::Varde, &one.dir, &one.accounts, one.accounts[0].config_dir.clone(), "Ada".into(), "opus".into(), "low".into()).unwrap();
+    one.all.choose(&Id::Varde, &one.dir, &one.accounts, vec![one.accounts[0].config_dir.clone()], "Ada".into(), "opus".into(), "low".into()).unwrap();
     one
 }
 
@@ -455,7 +455,7 @@ fn another_choice_ends_the_one_that_runs() {
     let one = one("choice", "slow-answer", &[]);
     let private = Account { name: "Private".into(), config_dir: one.dir.join("private").to_string_lossy().into_owned(), env: Some(one.dir.join("private").to_string_lossy().into_owned()), logged_in: true };
     let both = vec![one.accounts[0].clone(), private.clone()];
-    let choose = |a: &Account, model: &str| one.all.choose(&Id::Varde, &one.dir, &both, a.config_dir.clone(), "Ada".into(), model.into(), "low".into()).unwrap();
+    let choose = |a: &Account, model: &str| one.all.choose(&Id::Varde, &one.dir, &both, vec![a.config_dir.clone()], "Ada".into(), model.into(), "low".into()).unwrap();
     let send = |n: u64| {
         let accounts = both.clone();
         one.all.send(&Id::Varde, &one.dir, n, move || Ok(accounts)).unwrap();
@@ -501,25 +501,274 @@ fn letters_from_before_its_prompt_do_not_go_along() {
     one.all.end_all();
 }
 
+// ---------------------------------------------------------------- from one account to the next
+
+/// The same with several accounts, all with a tick, in this order.
+fn several(name: &str, modes: &[(&str, &str)]) -> One {
+    let mut one = one(name, "plain", &[]);
+    let place = Path::new(&one.accounts[0].config_dir).to_path_buf();
+    one.accounts = modes
+        .iter()
+        .map(|(who, mode)| {
+            let dir = place.join(who).to_string_lossy().into_owned();
+            write(&Path::new(&dir).join("mode"), mode);
+            Account { name: who.to_string(), config_dir: dir.clone(), logged_in: true, env: Some(dir) }
+        })
+        .collect();
+    one.tick(&modes.iter().map(|(who, _)| *who).collect::<Vec<_>>());
+    one
+}
+
+impl One {
+    fn on(&self, who: &str) -> &Account {
+        self.accounts.iter().find(|a| a.name == who).unwrap()
+    }
+
+    /// The person ticks these, in this order.
+    fn tick(&self, who: &[&str]) {
+        let dirs = who.iter().map(|w| self.on(w).config_dir.clone()).collect();
+        self.all.choose(&Id::Varde, &self.dir, &self.accounts, dirs, "Ada".into(), "opus".into(), "low".into()).unwrap();
+    }
+
+    fn behaves(&self, who: &str, mode: &str) {
+        write(&Path::new(&self.on(who).config_dir).join("mode"), mode);
+    }
+
+    /// So much of its five hours is used, which begin anew in so many seconds.
+    fn used(&self, who: &str, percent: u64, secs: u64) {
+        let limits = json!({ "rate_limits": { "five_hour": { "used_percentage": percent, "resets_at": shelf::now() / 1000 + secs } } });
+        write(&Path::new(&self.on(who).config_dir).join(".accountdeck-status.json"), &limits.to_string());
+    }
+
+    /// Each start: the account, and the conversation with whether it went on.
+    fn starts(&self) -> Vec<(String, String, bool)> {
+        let of = |l: &Value| {
+            let args: Vec<String> = serde_json::from_value(l["args"].clone()).ok()?;
+            let at = args.iter().position(|a| a == "--resume" || a == "--session-id")?;
+            let who = self.accounts.iter().find(|a| l["account"] == a.config_dir.as_str())?;
+            Some((who.name.clone(), args[at + 1].clone(), args[at] == "--resume"))
+        };
+        self.log().iter().filter_map(of).collect()
+    }
+
+    fn went(&self) -> Vec<String> {
+        self.starts().into_iter().map(|(who, ..)| who).collect()
+    }
+
+    /// It is said and answered. Gives the lines about accounts before it.
+    fn answered(&self, text: &str) -> Vec<String> {
+        let n = self.say(&typed(text));
+        let t = self.turned(n, "over");
+        assert_eq!(t["end"]["end"], "answered", "{t}");
+        serde_json::from_value(t["moved"].clone()).unwrap()
+    }
+
+    fn transcript(&self, who: &str, session: &str) -> PathBuf {
+        Path::new(&self.on(who).config_dir).join("projects").join(encoded(&self.dir.join("home").to_string_lossy())).join(format!("{session}.jsonl"))
+    }
+
+    fn prompts(&self) -> Vec<String> {
+        self.log().iter().filter_map(|l| l["prompt"].as_str().map(str::to_string)).collect()
+    }
+}
+
 #[test]
-fn at_a_limit_the_message_waits_for_a_click() {
-    let one = one("limit", "limit", &[]);
+fn before_a_limit_the_next_turn_is_on_the_next_account() {
+    let one = several("moves", &[("A", "plain"), ("B", "plain"), ("C", "plain")]);
+    assert_eq!(one.answered("One"), Vec::<String>::new());
+    one.used("A", 89, 900);
+    assert_eq!(one.answered("Two"), Vec::<String>::new());
+    assert_eq!(one.went(), ["A"], "there is room");
+    assert_eq!(one.all.state(&Id::Varde).account.as_deref(), Some("A"));
+
+    // B is signed out, so C is next. The tab has heard of it.
+    one.used("A", 92, 900);
+    let mut seen = one.accounts.clone();
+    seen[1].logged_in = false;
+    one.all.shown(&Id::Varde, &one.dir, look(), seen, "/", shelf::now());
+    assert_eq!(one.answered("Three"), ["Went on with C, because A has used 92% of its 5-hour limit. Signed out, so passed over: B."]);
+    let starts = one.starts();
+    let talk = starts[0].1.clone();
+    assert_eq!(starts[1..], [("C".to_string(), talk.clone(), true)], "the same conversation");
+    // Claude has one transcript, which both reach.
+    let text = |who: &str| std::fs::read_to_string(one.transcript(who, &talk)).unwrap();
+    assert!(text("A") == text("C") && text("C").contains("One") && text("C").contains("Three"));
+    let args = |i: usize| -> Vec<String> { serde_json::from_value(one.log().iter().filter(|l| !l["args"].is_null()).nth(i).unwrap()["args"].clone()).unwrap() };
+    let instructions = |a: &[String]| a[a.iter().position(|x| x == "--system-prompt-file").unwrap() + 1].clone();
+    assert_eq!(instructions(&args(0)), instructions(&args(1)));
+
+    // A has room again. It stays where it is.
+    one.used("A", 3, 9000);
+    one.used("C", 80, 900);
+    assert_eq!(one.answered("Four"), Vec::<String>::new());
+    assert_eq!(one.went(), ["A", "C"]);
+    // After a sleep too, and in the next Tether.
+    one.all.end(&Id::Varde);
+    let next = One { all: tether(), dir: one.dir.clone(), accounts: one.accounts.clone() };
+    assert_eq!(next.answered("Five"), Vec::<String>::new());
+    assert_eq!(next.starts().pop(), Some(("C".into(), talk, true)));
+    assert_eq!(next.turns().iter().filter(|t| t["moved"] != json!([])).count(), 1, "the line is kept with the talk");
+    next.all.end_all();
+}
+
+#[test]
+fn a_limit_in_the_middle_sends_the_message_on_by_itself() {
+    let one = several("hits", &[("A", "limit"), ("B", "signed-out"), ("C", "plain")]);
     let n = one.say(&typed("One"));
-    assert_eq!(one.turned(n, "held")["end"]["end"], "limit");
-    one.is("asleep");
-    // On the next account Claude asks about its folder. The tab hears of the start, so it can show that.
-    write(&one.dir.join("mode"), "trust");
+    let next = one.say(&typed("Two"));
+    let t = one.turned(n, "over");
+    assert_eq!((&t["end"]["end"], &t["answer"]["text"]), (&json!("answered"), &json!(format!("You said: [turn {n}]\nOne"))));
+    one.turned(next, "over");
+    assert_eq!(one.went(), ["A", "B", "C"], "once on each");
+    assert_eq!(one.prompts(), [format!("[turn {n}]\nOne"), format!("[turn {n}]\nOne"), format!("[turn {n}]\nOne"), format!("[turn {next}]\nTwo")]);
+    assert!(one.arrived().iter().all(|(_, b)| b.contains("  speaker: owner (typed)\n")));
+    let talk = one.starts()[0].1.clone();
+    assert!(one.starts().iter().all(|(_, t, _)| *t == talk), "{:?}", one.starts());
+    let moved = one.turn(n)["moved"].clone();
+    assert_eq!(moved, json!(["Went on with B, because A is at a usage limit.", "Went on with C, because B is signed out."]));
+    one.all.end_all();
+}
+
+#[test]
+fn what_was_begun_is_not_sent_again_by_itself() {
+    for mode in ["limit-late", "limit-change"] {
+        let one = several(mode, &[("A", mode), ("B", "plain")]);
+        let n = one.say(&typed("One"));
+        let t = one.turned(n, "held");
+        assert_eq!(t["end"], json!({ "end": "limit", "until": null, "begun": true }));
+        one.is("asleep");
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!((one.went(), one.prompts().len()), (vec!["A".to_string()], 1), "nothing goes out by itself");
+        assert_eq!(one.answered("Two").len(), 1);
+        assert_eq!(one.turn(n)["state"], "held");
+        // At a click.
+        let accounts = one.accounts.clone();
+        one.all.send(&Id::Varde, &one.dir, n, move || Ok(accounts)).unwrap();
+        one.turned(n, "over");
+        assert_eq!(one.went(), ["A", "B"]);
+        let list = one.all.shown(&Id::Varde, &one.dir, look(), one.accounts.clone(), "/", shelf::now()).list;
+        assert_eq!(list.as_array().unwrap().len(), usize::from(mode == "limit-change"), "{list}");
+        one.all.end_all();
+    }
+}
+
+#[test]
+fn when_all_are_full_it_waits_and_goes_on_by_itself() {
+    let one = several("full", &[("A", "limit"), ("B", "limit")]);
+    one.used("A", 100, 3000);
+    one.used("B", 60, 8);
+    let n = one.say(&typed("One"));
+    // Its numbers are old: the limit in the middle of the turn says how it is.
+    let waits = one.until("the wait", 20, || one.all.state(&Id::Varde).waits);
+    assert!(waits.starts_with("All its accounts are at a limit. A has room again first, on ") && !waits.contains("B has"), "{waits}");
+    assert_eq!((one.state(), &one.turn(n)["state"], one.went()), ("asleep", &json!("waits"), vec!["B".to_string()]));
+    // Asking for it anew changes nothing, and what is said meanwhile waits too.
+    let next = one.say(&typed("Two"));
+    one.behaves("A", "plain");
     std::thread::sleep(Duration::from_secs(1));
-    assert_eq!((one.state(), &one.turn(n)["state"]), ("asleep", &json!("held")), "nothing goes out by itself");
-    let (tx, rx) = mpsc::channel();
-    one.all.watch_talk(&Id::Varde, &one.dir, Box::new(move |e| drop(tx.send(serde_json::to_value(e).unwrap())))).unwrap();
-    let accounts = one.accounts.clone();
-    one.all.send(&Id::Varde, &one.dir, n, move || Ok(accounts)).unwrap();
-    while rx.recv_timeout(Duration::from_secs(20)).unwrap() != json!({ "kind": "state" }) {}
-    assert_ne!(one.state(), "asleep");
+    assert_eq!((one.went().len(), &one.turn(next)["state"]), (1, &json!("waits")));
+    // The first one has room again.
+    one.used("A", 100, 4);
+    one.turned(n, "over");
+    one.turned(next, "over");
+    assert_eq!((one.went(), one.all.state(&Id::Varde).waits), (vec!["B".to_string(), "A".into()], None));
+    assert_eq!(one.prompts().iter().filter(|p| p.contains("Two")).count(), 1);
+
+    // Without words there is nothing to wait for, and the person hears why.
+    one.all.end(&Id::Varde);
+    one.used("A", 100, 3000);
+    assert!(one.start().unwrap_err().starts_with("All its accounts are at a limit."));
+    assert_eq!(one.all.state(&Id::Varde).waits, None);
+    // Words that wait are held when the person switches it off, and can be taken back before.
+    let back = one.say(&typed("Three"));
+    let off = one.say(&typed("Four"));
+    one.until("the wait", 10, || one.all.state(&Id::Varde).waits);
+    one.all.take_back(&Id::Varde, &one.dir, back).unwrap();
+    one.all.switch(&one.dir, false).unwrap();
+    assert_eq!((&one.turn(off)["state"], one.all.state(&Id::Varde).waits), (&json!("held"), None));
+    assert_eq!(one.went().len(), 2);
+}
+
+/// Claude asks there whether it may trust the folder. Only the person answers that.
+#[test]
+fn a_question_on_the_next_account_waits_while_there_is_room() {
+    let one = several("asks", &[("A", "plain"), ("B", "trust")]);
+    one.answered("One");
+    one.used("A", 95, 900);
+    assert_eq!(one.answered("Two"), ["Stays with A while that has room: on B Claude asks something first, which only you can answer."]);
+    assert_eq!(one.went(), ["A", "B", "A"]);
+    assert!(one.log().iter().all(|l| l["trusted"].is_null()), "nobody answered for the person");
+    let asks = |one: &One| one.all.state(&Id::Varde).asks.into_iter().map(|a| a.name).collect::<Vec<_>>();
+    assert_eq!(asks(&one), ["B"]);
+    // Once is enough.
+    assert_eq!(one.answered("Three"), Vec::<String>::new());
+    assert_eq!(one.went().len(), 3);
+
+    // The person goes there and answers.
+    assert!(one.all.answer(&Id::Varde, &one.dir, &one.accounts, "/other", 100, 30).is_err());
+    one.is("ready");
+    one.all.answer(&Id::Varde, &one.dir, &one.accounts, &one.on("B").config_dir, 100, 30).unwrap();
     one.is("asks");
     one.all.type_in(&Id::Varde, b"yes\r").unwrap();
+    one.is("ready");
+    assert_eq!(asks(&one), Vec::<String>::new());
+    assert_eq!(one.answered("Four"), ["Went on with B, because A has used 95% of its 5-hour limit."]);
+    let starts = one.starts();
+    assert!(starts.len() == 4 && starts[3] == ("B".to_string(), starts[0].1.clone(), true), "{starts:?}");
+    one.all.end_all();
+
+    // Without any room on the old one its question comes up, and the words wait for the answer.
+    let one = several("asks full", &[("A", "limit"), ("B", "trust")]);
+    let n = one.say(&typed("One"));
+    one.until("the question", 20, || (one.went() == ["A", "B"] && one.state() == "asks").then_some(()));
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!((one.state(), &one.turn(n)["state"]), ("asks", &json!("waits")));
+    one.all.type_in(&Id::Varde, b"yes\r").unwrap();
     one.turned(n, "over");
+    one.all.end_all();
+
+    // Nobody answers, and the old one has room again: it goes on there.
+    let one = several("asks later", &[("A", "plain"), ("B", "trust")]);
+    one.answered("One");
+    one.used("A", 100, 3000);
+    let n = one.say(&typed("Two"));
+    one.until("the question", 20, || (one.went() == ["A", "B"] && one.state() == "asks").then_some(()));
+    one.used("A", 2, 9000);
+    one.turned(n, "over");
+    assert_eq!((one.went(), one.prompts().len()), (vec!["A".to_string(), "B".into(), "A".into()], 2));
+    one.all.end_all();
+}
+
+#[test]
+fn an_account_without_its_tick_is_left_at_once() {
+    let one = several("unticked", &[("A", "plain"), ("B", "slow-answer"), ("C", "plain")]);
+    one.answered("One");
+    one.is("ready");
+    one.tick(&["C", "A", "B"]);
+    one.tick(&["A", "B"]);
+    assert_eq!(one.state(), "ready", "another order or a tick elsewhere changes nothing");
+    one.used("A", 95, 900);
+    let n = one.say(&typed("Two"));
+    one.until("the first line", 20, || Some(one.turn(n)).filter(|t| t["live"] == "The first line.\n"));
+    let talk = one.starts()[0].1.clone();
+    assert_eq!(one.starts()[1], ("B".to_string(), talk.clone(), true));
+
+    // It runs on B, but A has the same transcript and would get all of it.
+    one.tick(&["B"]);
+    assert_eq!(one.state(), "asleep");
+    assert_eq!(one.turn(n)["end"]["why"], "Its settings were changed before this was answered.");
+    one.behaves("B", "plain");
+    one.answered("Only for B");
+    let (who, new, on) = one.starts().pop().unwrap();
+    assert!(who == "B" && new != talk && !on, "a conversation of its own");
+    assert!(!std::fs::read_to_string(one.transcript("A", &talk)).unwrap().contains("Only for B"));
+    assert!(!one.transcript("A", &new).exists() && one.transcript("B", &new).exists());
+
+    // The one it runs on.
+    one.tick(&["C"]);
+    assert_eq!(one.state(), "asleep");
+    assert_eq!(one.answered("Three"), ["Went on with C, because B has no tick any more."]);
+    assert!(!one.transcript("C", &new).exists() && !one.transcript("C", &talk).exists());
     one.all.end_all();
 }
 
@@ -565,7 +814,7 @@ fn a_talk_goes_on_after_a_restart() {
 
     // With another name it has other instructions, so it is a new talk, which is told of the last one.
     next.again();
-    next.all.choose(&Id::Varde, &next.dir, &next.accounts, next.accounts[0].config_dir.clone(), "Eve".into(), "opus".into(), "low".into()).unwrap();
+    next.all.choose(&Id::Varde, &next.dir, &next.accounts, vec![next.accounts[0].config_dir.clone()], "Eve".into(), "opus".into(), "low".into()).unwrap();
     let k = next.say(&typed("Hello"));
     next.turned(k, "over");
     assert!(after(&args(&next), "--session-id").is_some_and(|s| s != session));
@@ -646,7 +895,7 @@ fn off_means_no_process() {
     assert_eq!(one.all.start(&Id::Varde, &one.dir, &[out], 100, 30), Err("Work is signed out. In the settings you can log in to it, or choose another one.".into()));
     // Without a click in the tab nothing in the files starts it.
     std::fs::remove_file(one.dir.join("accepted.json")).unwrap();
-    assert_eq!(tether().start(&Id::Varde, &one.dir, &one.accounts, 100, 30), Err("Choose an account first.".into()));
+    assert_eq!(tether().start(&Id::Varde, &one.dir, &one.accounts, 100, 30), Err("Tick at least one account first.".into()));
     assert!(one.log().is_empty() && !one.sock().exists() && one.state() == "asleep");
 
     // Switched off, one that is awake ends at once, and no word starts it.

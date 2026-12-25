@@ -1,4 +1,4 @@
-//! What the person set for their personas: the account they think on, the name of the one above all
+//! What the person set for their personas: the accounts they think on, the name of the one above all
 //! projects, and the projects they may see. Nothing of it is chosen for the person: without an
 //! account, a name and a project, none can be started.
 
@@ -19,8 +19,8 @@ const KINDS: [&str; 1] = [STILL];
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Bounds {
-    /// The account's folder. None: not chosen.
-    pub account: Option<String>,
+    /// The folders of the accounts with a tick, in the order of the person. Empty: none is chosen.
+    pub accounts: Vec<String>,
     pub name: Option<String>,
     pub model: String,
     pub effort: String,
@@ -62,7 +62,7 @@ impl Default for StopAt {
 
 impl Default for Bounds {
     fn default() -> Self {
-        Bounds { account: None, name: None, model: "fable".into(), effort: "medium".into(), projects_open: Vec::new(), share: Share::default(), stop_at: StopAt::default(), quiet: Vec::new() }
+        Bounds { accounts: Vec::new(), name: None, model: "fable".into(), effort: "medium".into(), projects_open: Vec::new(), share: Share::default(), stop_at: StopAt::default(), quiet: Vec::new() }
     }
 }
 
@@ -70,7 +70,7 @@ impl Bounds {
     /// Whether the person has chosen everything, or the first thing that is missing.
     pub fn ready(&self) -> Result<(), String> {
         match self {
-            Bounds { account: None, .. } => Err("Choose an account first.".into()),
+            Bounds { accounts, .. } if accounts.is_empty() => Err("Tick at least one account first.".into()),
             Bounds { name: None, .. } => Err("Give it a name first.".into()),
             Bounds { projects_open, .. } if projects_open.is_empty() => Err("Tick at least one project first.".into()),
             _ => Ok(()),
@@ -145,9 +145,9 @@ mod tests {
     fn no_account_is_taken_by_itself() {
         let dir = temp_dir("persona-bounds");
         let mut b = load(&dir).unwrap();
-        assert_eq!((b.account.clone(), b.name.clone(), b.projects_open.len()), (None, None, 0));
-        assert_eq!(b.ready(), Err("Choose an account first.".into()));
-        b.account = Some("/x/.claude".into());
+        assert_eq!((b.accounts.len(), b.name.clone(), b.projects_open.len()), (0, None, 0));
+        assert_eq!(b.ready(), Err("Tick at least one account first.".into()));
+        b.accounts = vec!["/x/.claude".into()];
         assert_eq!(b.ready(), Err("Give it a name first.".into()));
         b.name = Some("Varde".into());
         assert_eq!(b.ready(), Err("Tick at least one project first.".into()));

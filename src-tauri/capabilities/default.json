@@ -98,6 +98,7 @@
     "allow-persona-quiet",
     "allow-persona-start",
     "allow-persona-again",
+    "allow-persona-answer",
     "allow-persona-end",
     "allow-persona-state",
     "allow-persona-attach",
