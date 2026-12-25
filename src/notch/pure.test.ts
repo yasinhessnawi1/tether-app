@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { answers, details, folder, level, meant, putAnswer, questionsOf, tail, until, wants, where, yesOrNo, type Ask, type Put } from "./pure";
+import { answers, details, first, folder, level, meant, putAnswer, questionsOf, tail, until, wants, where, yesOrNo, type Ask, type Put } from "./pure";
 
-const ask = (tool: string, input: unknown): Ask => ({ id: 1, tab: null, session: "s", cwd: "/a/b", tool, input, at: 0, machine: "local", label: "", long: false });
+const ask = (tool: string, input: unknown): Ask => ({ id: 1, tab: null, session: "s", cwd: "/a/b", tool, input, at: 0, machine: "local", label: "", long: false, away: false });
 const q = (question: string, labels: string[], multiSelect = false) => ({ question, header: "H", multiSelect, options: labels.map((label) => ({ label, description: "" })) });
 
 describe("notch", () => {
@@ -29,6 +29,16 @@ describe("notch", () => {
   it("only offers yes and no where that is an answer", () => {
     expect(["Bash", "mcp__x__y", "AskUserQuestion", "ExitPlanMode"].map((t) => yesOrNo(ask(t, {})))).toEqual([true, true, false, false]);
     expect(yesOrNo({ ...ask("Bash", null), long: true }), "nobody can read it here").toBe(false);
+  });
+
+  it("shows what can be answered before what stands on a machine that is away", () => {
+    const [here, off] = [ask("Bash", {}), { ...ask("AskUserQuestion", {}), id: 2, machine: "peer:x", label: "box", away: true }];
+    const none = { waiting: [], put: [] };
+    expect(first({ asks: [off, here], ...none })).toEqual({ ask: here, of: 1 });
+    expect(first({ asks: [off], ...none })).toEqual({ ask: off, of: 1 });
+    expect(first({ asks: [off], waiting: [{ id: "t", title: "T" }], put: [] })).toBeNull();
+    expect(first({ asks: [off], waiting: [], put: [{} as Put] })).toBeNull();
+    expect(first({ asks: [], ...none })).toBeNull();
   });
 
   it("shows all of what a yes allows", () => {

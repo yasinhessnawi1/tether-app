@@ -32,7 +32,7 @@ const MAX_ASK: u64 = 16 * 1024 * 1024;
 const HELLO_WITHIN: Duration = Duration::from_secs(5);
 const ROOM_WITHIN: Duration = Duration::from_secs(15);
 /// So many open questions are a mistake somewhere.
-const MOST: usize = 64;
+pub(crate) const MOST: usize = 64;
 /// As long as a hook may take, in seconds: until the person is back.
 const PATIENCE: u32 = 7 * 24 * 3600;
 /// A line that was open for this long had a question on it. A shorter one was refused.
@@ -41,8 +41,10 @@ const HELD: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 5000 }
 const RESTART: Duration = Duration::from_secs(30);
 /// A paired machine that asks for the questions hears of a new one within this call.
 pub const VISIT: Duration = Duration::from_secs(20);
-/// What is larger goes to a paired machine without its text. All of them fit one answer.
+/// What is larger goes to a paired machine without its text. No more than this goes at once.
 const MOST_SENT: usize = 512 * 1024;
+/// The words around it: folder, tool and the like.
+const MOST_NAMES: usize = 64 * 1024;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -190,6 +192,9 @@ pub struct Ask {
     /// `input` was too large to send and is missing.
     #[serde(default)]
     pub long: bool,
+    /// Its machine does not answer now, so nobody can say here whether it still stands.
+    #[serde(default)]
+    pub away: bool,
 }
 
 /// The questions of an ask with their choices, and what was answered to each.
@@ -331,6 +336,7 @@ impl Asks {
                 machine: HERE.into(),
                 label: String::new(),
                 long: false,
+                away: false,
             };
             open.1.push(Open { ask, line });
             id
@@ -384,28 +390,59 @@ pub enum Step {
     Answer { id: u64, at: u64, answer: Answer },
 }
 
+/// What it hears.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Standing {
+    /// The number and the time of all that is open, oldest first.
+    pub open: Vec<(u64, u64)>,
+    /// Those it did not know, in full. When they are too much for one answer, the rest comes
+    /// with the next one.
+    pub new: Vec<Ask>,
+}
+
 impl Asks {
-    fn show(&self, known: &[(u64, u64)], wait: Duration) -> Vec<Ask> {
-        let same = |open: &(u64, Vec<Open>)| open.1.iter().map(|o| (o.ask.id, o.ask.at)).eq(known.iter().copied());
+    fn show(&self, known: &[(u64, u64)], wait: Duration) -> Standing {
+        let key = |o: &Open| (o.ask.id, o.ask.at);
         let open = lock(&self.0.open);
-        let (open, _) = self.0.news.wait_timeout_while(open, wait.min(VISIT), |o| same(o)).unwrap_or_else(|p| p.into_inner());
-        let all: Vec<Ask> = open.1.iter().map(|o| o.ask.clone()).collect();
+        let (open, _) = self.0.news.wait_timeout_while(open, wait.min(VISIT), |o| o.1.iter().map(key).eq(known.iter().copied())).unwrap_or_else(|p| p.into_inner());
+        let all = open.1.iter().map(key).collect();
+        let unknown: Vec<Ask> = open.1.iter().filter(|o| !known.contains(&key(o))).map(|o| o.ask.clone()).collect();
         drop(open);
-        all.into_iter().map(|a| if too_long(&a) { Ask { input: Value::Null, long: true, ..a } } else { a }).collect()
+        let (mut new, mut left) = (Vec::new(), MOST_SENT);
+        for ask in unknown.into_iter().map(short) {
+            let size = size(&ask);
+            if size > left && !new.is_empty() {
+                break;
+            }
+            left = left.saturating_sub(size);
+            new.push(ask);
+        }
+        Standing { open: all, new }
     }
 
     fn answer_from_afar(&self, id: u64, at: u64, answer: &Answer) -> Result<(), String> {
         let ask = self.list().into_iter().find(|a| (a.id, a.at) == (id, at)).ok_or(GONE)?;
         // Nobody could read there what this is about. No is always safe.
-        if too_long(&ask) && !matches!(answer, Answer::Deny) {
+        if size(&ask) > MOST_SENT && !matches!(answer, Answer::Deny) {
             return Err("Read it in its tab first.".into());
         }
         self.answer(id, answer)
     }
 }
 
-fn too_long(ask: &Ask) -> bool {
-    serde_json::to_vec(&ask.input).map_or(true, |b| b.len() > MOST_SENT)
+fn size(ask: &Ask) -> usize {
+    serde_json::to_vec(&ask.input).map_or(usize::MAX, |b| b.len())
+}
+
+fn short(ask: Ask) -> Ask {
+    if size(&ask) > MOST_SENT { Ask { input: Value::Null, long: true, ..ask } } else { ask }
+}
+
+/// One that another machine hands over. It should keep to the same measure; one that does not
+/// must not fill this one. None: no session asks like that.
+pub(crate) fn from_afar(ask: Ask) -> Option<Ask> {
+    let names = [&ask.session, &ask.cwd, &ask.tool].map(String::len).iter().sum::<usize>() + ask.tab.as_ref().map_or(0, String::len);
+    (names <= MOST_NAMES).then(|| short(ask))
 }
 
 pub fn step(ptys: &PtyManager, step: Step) -> Result<Value, String> {
@@ -584,17 +621,17 @@ mod tests {
         // One that lets go at once does not want it: no loop.
         let door = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         std::fs::write(address_file(&dir), json!({ "port": door.local_addr().unwrap().port(), "key": KEY }).to_string()).unwrap();
-        let times = std::thread::spawn(move || {
-            let mut n = 0;
-            door.set_nonblocking(true).unwrap();
-            for _ in 0..30 {
-                n += door.accept().is_ok() as u32;
-                std::thread::sleep(Duration::from_millis(50));
+        let times = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let t = Arc::clone(&times);
+        // Not by looking now and then: on a busy machine that alone holds the line for long enough.
+        std::thread::spawn(move || {
+            for line in door.incoming() {
+                t.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                drop(line);
             }
-            n
         });
         assert_eq!(put(&dir, None, "{}"), None);
-        assert_eq!(times.join().unwrap(), 1);
+        assert_eq!(times.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     /// A step as it comes over the link.
@@ -617,16 +654,19 @@ mod tests {
             let p = ptys.clone();
             std::thread::spawn(move || far(&p, json!({ "do": "show", "known": known, "waitMs": wait })).unwrap())
         };
-        assert_eq!(show(json!([]), 50).join().unwrap(), json!([]), "nothing came");
+        assert_eq!(show(json!([]), 50).join().unwrap(), json!({ "open": [], "new": [] }), "nothing came");
         // It hears of a question while it waits.
         let first = show(json!([]), 20_000);
         std::thread::sleep(Duration::from_millis(50));
         assert!(!first.is_finished());
         let rx = ask(hook("Bash", json!({ "command": "ls" })));
-        let got = first.join().unwrap();
+        let all = first.join().unwrap();
+        let got = &all["new"];
         assert_eq!((&got[0]["input"]["command"], &got[0]["tab"], &got[0]["long"]), (&json!("ls"), &json!("pty-1"), &json!(false)));
         let (id, at) = (got[0]["id"].clone(), got[0]["at"].as_u64().unwrap());
-        assert_eq!(show(json!([[id, at + 1]]), 20_000).join().unwrap(), got, "the same number of an older Tether is news");
+        assert_eq!(show(json!([[id, at + 1]]), 20_000).join().unwrap(), all, "the same number of an older Tether is news");
+        assert_eq!(all["open"], json!([[id, at]]));
+        assert_eq!(show(json!([[id, at]]), 50).join().unwrap(), json!({ "open": [[id, at]], "new": [] }), "what is known is not sent again");
 
         // And that it is gone.
         let next = show(json!([[id, at]]), 20_000);
@@ -637,18 +677,30 @@ mod tests {
         assert_eq!(asks.list().len(), 1, "it still stands");
         assert_eq!(answer(&id, at, "allow"), Ok(Value::Null));
         assert_eq!(said(&rx), json!({ "behavior": "allow" }));
-        assert_eq!(next.join().unwrap(), json!([]));
+        assert_eq!(next.join().unwrap(), json!({ "open": [], "new": [] }));
         assert_eq!(answer(&id, at, "deny").unwrap_err(), GONE, "the first answer counts");
 
         // What is too large comes without its text, and nobody says yes to that.
         let rx = ask(hook("Write", json!({ "file_path": "/f", "content": "x".repeat(MOST_SENT) })));
-        let got = show(json!([]), 20_000).join().unwrap();
+        let got = show(json!([]), 20_000).join().unwrap()["new"].clone();
         assert_eq!((&got[0]["input"], &got[0]["long"], &got[0]["tool"]), (&Value::Null, &json!(true), &json!("Write")));
         let (id, at) = (got[0]["id"].clone(), got[0]["at"].as_u64().unwrap());
         assert_eq!(answer(&id, at, "allow").unwrap_err(), "Read it in its tab first.");
         assert_eq!(asks.list().len(), 1);
         answer(&id, at, "deny").unwrap();
         assert_eq!(said(&rx)["behavior"], "deny");
+
+        // Two that are large come one after the other, and neither comes twice.
+        let _large = ["a", "b"].map(|name| {
+            let (n, rx) = (asks.list().len(), ask(hook("Write", json!({ "file_path": name, "content": "x".repeat(MOST_SENT * 2 / 3) }))));
+            until(|| asks.list().len() > n);
+            rx
+        });
+        let one = show(json!([]), 20_000).join().unwrap();
+        assert_eq!((one["open"].as_array().unwrap().len(), one["new"].as_array().unwrap().len()), (2, 1));
+        assert_eq!(one["new"][0]["input"]["file_path"], "a");
+        let two = show(json!([one["open"][0]]), 20_000).join().unwrap();
+        assert_eq!((two["new"].as_array().unwrap().len(), &two["new"][0]["input"]["file_path"]), (1, &json!("b")));
     }
 
     #[test]

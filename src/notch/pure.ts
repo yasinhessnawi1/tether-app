@@ -1,6 +1,6 @@
 // What the mark at the top of the screen says. Import-free, so it can be table-tested.
 
-export interface Ask { id: number; tab: string | null; session: string; cwd: string; tool: string; input: unknown; /** when it was asked */ at: number; /** "local", or the paired machine it stands on, and its name */ machine: string; label: string; /** too large to be shown: `input` is missing */ long: boolean }
+export interface Ask { id: number; tab: string | null; session: string; cwd: string; tool: string; input: unknown; /** when it was asked */ at: number; /** "local", or the paired machine it stands on, and its name */ machine: string; label: string; /** too large to be shown: `input` is missing */ long: boolean; /** its machine does not answer now */ away: boolean }
 /** Put aside for the person, on this machine ("local") or a paired one. */
 export interface Put { machine: string; label: string; uid: number; at: number; id: string; kind: "question" | "open"; ask: string; options: { label: string; what: string }[]; recommended: number | null; because: string; more: { steps: string[] }; project: string; by: { title: string } }
 export interface Waiting { id: string; title: string }
@@ -25,6 +25,14 @@ export function questionsOf(a: Ask): Question[] | null {
     return { question: str(o.question), header: str(o.header), options, multi: o.multiSelect === true };
   });
   return out.every((q) => q.question && q.options.length && q.options.every((o) => o.label)) ? out : null;
+}
+
+/** The question to show, and how many there are like it. One whose machine does not answer hides
+ * nothing: it is shown when nothing else is there. */
+export function first(s: Pick<NotchState, "asks" | "waiting" | "put">): { ask: Ask; of: number } | null {
+  const near = s.asks.filter((a) => !a.away);
+  const some = near.length || s.waiting.length || s.put.length ? near : s.asks;
+  return some.length ? { ask: some[0], of: some.length } : null;
 }
 
 /** Whether a yes or no here is enough. A plan is read in the terminal, and so is what cannot be shown. */

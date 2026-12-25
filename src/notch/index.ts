@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import "../styles/tokens.css";
 import "./notch.css";
 import { clear, h } from "../dom";
-import { answers, details, folder, level, meant, putAnswer, putKey, questionsOf, isOld, tail, wants, where, yesOrNo, type Ask, type Limits, type NotchState, type Put, type Question, type Talk } from "./pure";
+import { answers, details, first, folder, level, meant, putAnswer, putKey, questionsOf, isOld, tail, wants, where, yesOrNo, type Ask, type Limits, type NotchState, type Put, type Question, type Talk } from "./pure";
 
 /** A card that has just come cannot be answered yet: the click was meant for what was there before. */
 const CALM_MS = 600;
@@ -81,6 +81,7 @@ function buttons(a: Ask, first: HTMLElement[]): HTMLElement {
 
 function card(a: Ask, n: number): HTMLElement[] {
   const top = h("div", { class: "nt-top" }, h("span", { class: "nt-what" }, wants(a)), h("span", { class: "nt-where", title: a.cwd + (a.label ? " on " + a.label : "") }, where(a)), n > 1 && h("span", { class: "nt-count" }, "1 of " + n));
+  if (a.away) return [top, h("p", { class: "nt-question" }, a.label + " does not answer now. You can answer this once it is back."), buttons(a, [])];
   const qs = questionsOf(a);
   if (qs) return [top, ...question(a, qs)];
   if (!yesOrNo(a)) return [top, a.long && h("p", { class: "nt-question" }, "It is too long to show here. Read it in its tab."), buttons(a, [])].filter((e) => e !== false);
@@ -159,8 +160,8 @@ function talking(t: Talk): HTMLElement[] {
 }
 
 /** A question with options is answered by voice too: the option is marked, and "Send" sends it. */
-function spoken(a: Ask, t: Talk): HTMLElement[] | null {
-  const qs = questionsOf(a);
+function spoken(a: Ask, n: number, t: Talk): HTMLElement[] | null {
+  const qs = a.away ? null : questionsOf(a);
   if (!qs) return null;
   const heard = t.stage === "heard";
   if (heard && used !== t.text) {
@@ -171,7 +172,7 @@ function spoken(a: Ask, t: Talk): HTMLElement[] | null {
     if (label) chosen.set(open.question, [label]);
   }
   if (!heard) used = "";
-  return [said(t), ...card(a, state.asks.length)];
+  return [said(t), ...card(a, n)];
 }
 
 function limits(all: Limits[]): HTMLElement {
@@ -185,9 +186,10 @@ function limits(all: Limits[]): HTMLElement {
 }
 
 function draw(): void {
-  const a = state.asks[0];
+  const { ask: a, of } = first(state) ?? { ask: null, of: 0 };
   const p = thePut();
-  const now = a ? "ask " + a.id : p ? putKey(p) : "";
+  // Its buttons come and go with its machine.
+  const now = a ? "ask " + a.id + (a.away ? " away" : "") : p ? putKey(p) : "";
   if (now !== shown) {
     shown = now;
     chosen = new Map();
@@ -196,11 +198,11 @@ function draw(): void {
   }
   const t = state.talk;
   if (!t) used = target = "";
-  const body = t && ((a && spoken(a, t)) ?? talking(t));
+  const body = t && ((a && spoken(a, of, t)) ?? talking(t));
   clear(root);
   if (error) root.append(h("p", { class: "nt-error" }, error));
   if (body) root.append(...body);
-  else if (a) root.append(...card(a, state.asks.length));
+  else if (a) root.append(...card(a, of));
   else if (state.waiting.length || p) {
     root.append(...state.waiting.map((w) => h("div", { class: "nt-row" }, h("span", null, w.title), h("span", { class: "nt-count" }, "waits for you"), button("Open", () => open(w.id)))));
     // It may lie here for days, and what is left of the limits is looked up here too.

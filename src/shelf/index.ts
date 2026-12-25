@@ -83,7 +83,7 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
     const go = h("button", { class: "shf-who", type: "button", title: "Go to this session" }, folder(a.cwd));
     const show = () => void showAsk(a);
     go.addEventListener("click", show);
-    const top = h("div", { class: "shf-meta" }, h("b", { class: "shf-id is-stop" }, wants(a)), go, a.machine !== "local" && h("span", null, machineName(a.machine)), h("span", { class: "shf-when" }, relTime(a.at)));
+    const top = h("div", { class: "shf-meta" }, h("b", { class: "shf-id is-stop" }, wants(a)), go, a.machine !== "local" && h("span", { class: "shf-far" }), h("span", { class: "shf-when" }, relTime(a.at)));
     const small = (label: string, run: () => void, main = false) => {
       const b = h("button", { class: "ses-btn ses-small" + (main ? " ses-primary" : ""), type: "button" }, label);
       b.addEventListener("click", run);
@@ -308,7 +308,12 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
     } else {
       const way = unread(items);
       if (asks.length) out.push(head(asks.length > 1 ? "These sessions stand still" : "This session stands still"));
-      for (const a of asks) out.push(timedAt(kept("ask " + a.id, "", () => stopCard(a)), a.at));
+      for (const a of asks) {
+        const c = timedAt(kept("ask " + a.id, "", () => stopCard(a)), a.at);
+        const far = c.querySelector(".shf-far");
+        if (far) far.textContent = machineName(a.machine) + (a.away ? ", does not answer now" : "");
+        out.push(c);
+      }
       if (asks.length && now.length && !(here && here < now.length)) out.push(head("These can wait"));
       for (const [title, some] of [["This project", now.slice(0, here)], ["Other projects", now.slice(here)]] as const) {
         if (some.length && here && here < now.length) out.push(head(title));

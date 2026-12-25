@@ -833,12 +833,14 @@ impl Bot {
             }
             let now = Instant::now();
             let there = |id: &u64| open.iter().any(|a| a.id == *id);
-            s.since.retain(|id, _| there(id));
+            // What cannot be answered now is not sent either, and its message stays as it is.
+            let near = || open.iter().filter(|a| !a.away);
+            s.since.retain(|id, _| near().any(|a| a.id == *id));
             s.waits.retain(|id, _| there(id));
-            for a in &open {
+            for a in near() {
                 s.since.entry(a.id).or_insert(now);
             }
-            let due: Vec<Ask> = open.iter().filter(|a| !s.cards.contains_key(&a.id) && now.duration_since(s.since[&a.id]) >= patience && s.waits.get(&a.id).is_none_or(|w| *w <= now)).cloned().collect();
+            let due: Vec<Ask> = near().filter(|a| !s.cards.contains_key(&a.id) && now.duration_since(s.since[&a.id]) >= patience && s.waits.get(&a.id).is_none_or(|w| *w <= now)).cloned().collect();
             let old: Vec<u64> = s.cards.iter().filter(|(id, c)| !there(id) && !c.going).map(|(id, _)| *id).collect();
             // Of another machine it is not known here how it ended: it may be gone with its session.
             let words = |c: &Card| if c.ask.machine == HERE { "Answered on your computer." } else { "It is answered, or over." };
@@ -978,7 +980,7 @@ mod tests {
     const TOKEN: &str = "123456789:AAEabcdefghijklmnopqrstuvwxyz012345";
 
     fn ask(tool: &str, input: Value) -> Ask {
-        Ask { id: 7, tab: None, session: "s".into(), cwd: "/w/shop".into(), tool: tool.into(), input, at: 0, machine: HERE.into(), label: String::new(), long: false }
+        Ask { id: 7, tab: None, session: "s".into(), cwd: "/w/shop".into(), tool: tool.into(), input, at: 0, machine: HERE.into(), label: String::new(), long: false, away: false }
     }
 
     fn q(question: &str, multi: bool, labels: &[&str]) -> Value {
@@ -1226,7 +1228,7 @@ mod tests {
                 t.1.push(what["answer"].clone());
                 return Ok(Value::Null);
             }
-            Ok(json!(t.0))
+            Ok(json!({ "open": t.0.iter().map(|a| json!([a["id"], a["at"]])).collect::<Vec<_>>(), "new": t.0 }))
         });
         let set = Settings { token: TOKEN.into(), bot: "my_bot".into(), person: Some(5), name: "Kim".into(), whole: true };
         std::fs::write(dir.join("telegram.json"), serde_json::to_vec(&set).unwrap()).unwrap();
@@ -1270,8 +1272,15 @@ mod tests {
         look();
         assert_eq!(fake.last("editMessageText")["text"], "It is answered, or over.");
 
-        // Not sent in full: only a no.
+        // Not sent in full: only a no. And not sent at all while nobody could answer it.
         stops(3, "Write", Value::Null, true);
+        assert!(desk.listen("peer:box", "box"));
+        lock(&there).2 = Some("box is not reachable.");
+        assert!(!desk.listen("peer:box", "box"));
+        let n = fake.count("sendMessage");
+        bot.round(0, Duration::ZERO);
+        assert_eq!((fake.count("sendMessage"), lock(&bot.0.state).since.len()), (n, 0));
+        lock(&there).2 = None;
         look();
         let sent = fake.last("sendMessage");
         assert!(sent["text"].as_str().unwrap().ends_with("It is too long to show here. Read it on your computer."));

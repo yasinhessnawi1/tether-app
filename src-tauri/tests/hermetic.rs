@@ -1677,13 +1677,15 @@ fn paired_machine(fx: &Fx) {
     };
     let first = helper();
     let open = step("ask_step", serde_json::json!({ "do": "show", "known": [], "waitMs": 10_000 }));
-    assert_eq!((&open[0]["tab"], &open[0]["input"]["command"]), (&serde_json::json!(tab), &serde_json::json!("make")), "{open}");
-    step("ask_step", serde_json::json!({ "do": "answer", "id": open[0]["id"], "at": open[0]["at"], "answer": { "kind": "allow" } }));
+    let ask = &open["new"][0];
+    assert_eq!((&ask["tab"], &ask["input"]["command"]), (&serde_json::json!(tab), &serde_json::json!("make")), "{open}");
+    step("ask_step", serde_json::json!({ "do": "answer", "id": ask["id"], "at": ask["at"], "answer": { "kind": "allow" } }));
     let said = first.wait_with_output().unwrap().stdout;
     assert!(String::from_utf8_lossy(&said).contains(r#""behavior":"allow""#));
     let mut second = helper();
     let open = step("ask_step", serde_json::json!({ "do": "show", "known": [], "waitMs": 10_000 }));
-    let known = serde_json::json!([[open[0]["id"], open[0]["at"]]]);
+    let known = open["open"].clone();
+    assert_eq!(known.as_array().unwrap().len(), 1, "{open}");
     // Answered in its terminal: Claude ends the helper, and who waits hears of it at once.
     let waits = std::thread::spawn({
         let machine = machine.to_string();
@@ -1693,7 +1695,7 @@ fn paired_machine(fx: &Fx) {
     let since = Instant::now();
     second.kill().unwrap();
     second.wait().unwrap();
-    assert_eq!(waits.join().unwrap(), serde_json::json!([]));
+    assert_eq!(waits.join().unwrap()["open"], serde_json::json!([]));
     assert!(since.elapsed() < Duration::from_secs(5));
     shell.send("exit\n");
     shell.wait_exit(10.0);

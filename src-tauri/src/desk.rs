@@ -43,6 +43,13 @@ struct FarAsk {
     ask: Ask,
 }
 
+#[derive(Default)]
+struct FarAsks {
+    all: Vec<FarAsk>,
+    /// It did not answer the last time: they are what it said before.
+    away: bool,
+}
+
 type OnChange = Box<dyn Fn(&str) + Send + Sync>;
 /// Machine, method, parameters, and how long to wait.
 type Call = Box<dyn Fn(&str, &str, Value, Duration) -> Result<Value, String> + Send + Sync>;
@@ -53,7 +60,7 @@ struct Inner {
     call: Call,
     /// What paired machines said last, with their names.
     far: Mutex<BTreeMap<String, (String, Vec<Asked>)>>,
-    far_asks: Mutex<BTreeMap<String, Vec<FarAsk>>>,
+    far_asks: Mutex<BTreeMap<String, FarAsks>>,
     /// Machines that are being listened to.
     heard: Mutex<BTreeSet<String>>,
     changed: Mutex<Option<OnChange>>,
@@ -145,25 +152,26 @@ impl Desk {
         }
     }
 
-    /// What stops a session now, here and on paired machines, the first one heard of first.
+    /// What stops a session now, here and on paired machines, the first one heard of first. Those
+    /// whose machine does not answer come last: nobody can answer them now.
     pub fn asks(&self) -> Vec<Ask> {
         let mut all = self.0.ptys.asks().list();
         let places = self.0.ptys.far_places().unwrap_or_default();
         for (machine, there) in &*lock(&self.0.far_asks) {
-            all.extend(there.iter().map(|f| Ask { tab: shown_here(&places, machine, f.tab.as_deref()), ..f.ask.clone() }));
+            all.extend(there.all.iter().map(|f| Ask { tab: shown_here(&places, machine, f.tab.as_deref()), away: there.away, ..f.ask.clone() }));
         }
-        all.sort_by_key(|a| a.id);
+        all.sort_by_key(|a| (a.away, a.id));
         all
     }
 
     /// The person's own answer to one of `asks`. Blocks: another machine takes a moment. Never
     /// sent twice; after an error the question stays until its machine says what is true.
     pub fn answer_ask(&self, id: u64, answer: &ask::Answer) -> Result<(), String> {
-        let far = lock(&self.0.far_asks).iter().find_map(|(m, all)| all.iter().find(|f| f.ask.id == id).map(|f| (m.clone(), f.there, f.ask.at)));
+        let far = lock(&self.0.far_asks).iter().find_map(|(m, far)| far.all.iter().find(|f| f.ask.id == id).map(|f| (m.clone(), f.there, f.ask.at)));
         let Some((machine, there, at)) = far else { return self.0.ptys.asks().answer(id, answer) };
         (self.0.call)(&machine, "ask_step", json!(ask::Step::Answer { id: there, at, answer: answer.clone() }), LOOK)?;
-        if let Some(all) = lock(&self.0.far_asks).get_mut(&machine) {
-            all.retain(|f| f.ask.id != id);
+        if let Some(far) = lock(&self.0.far_asks).get_mut(&machine) {
+            far.all.retain(|f| f.ask.id != id);
         }
         self.told(&machine);
         Ok(())
@@ -171,33 +179,48 @@ impl Desk {
 
     /// Waits until this machine has other questions than are known here. False: it did not answer.
     pub(crate) fn listen(&self, machine: &str, label: &str) -> bool {
-        let known = lock(&self.0.far_asks).get(machine).map(|all| all.iter().map(|f| (f.there, f.ask.at)).collect()).unwrap_or_default();
+        let known = lock(&self.0.far_asks).get(machine).map(|far| far.all.iter().map(|f| (f.there, f.ask.at)).collect()).unwrap_or_default();
         let step = ask::Step::Show { known, wait_ms: ask::VISIT.as_millis() as u64 };
-        match (self.0.call)(machine, "ask_step", json!(step), CALL).map(serde_json::from_value::<Vec<Ask>>) {
-            Ok(Ok(all)) => {
-                self.heard_asks(machine, label, all);
+        match (self.0.call)(machine, "ask_step", json!(step), CALL).map(serde_json::from_value::<ask::Standing>) {
+            Ok(Ok(now)) => {
+                self.heard_asks(machine, label, now);
                 true
             }
             // One that is away keeps what it last said, and an older one never said anything.
-            _ => false,
+            _ => {
+                let news = lock(&self.0.far_asks).get_mut(machine).is_some_and(|far| !far.all.is_empty() && !std::mem::replace(&mut far.away, true));
+                if news {
+                    self.told(machine);
+                }
+                false
+            }
         }
     }
 
-    fn heard_asks(&self, machine: &str, label: &str, all: Vec<Ask>) {
+    fn heard_asks(&self, machine: &str, label: &str, now: ask::Standing) {
+        let told = |far: &FarAsks| (far.away, far.all.iter().map(|f| (f.ask.id, f.ask.label.clone())).collect::<Vec<_>>());
         let news = {
             let mut far = lock(&self.0.far_asks);
-            let old = far.remove(machine).unwrap_or_default();
-            let new: Vec<FarAsk> = all
-                .into_iter()
-                .map(|mut a| {
-                    let (there, tab) = (a.id, a.tab.take());
-                    let had = old.iter().find(|o| (o.there, o.ask.at) == (there, a.at));
-                    a.id = had.map_or_else(|| self.0.ptys.asks().number(), |o| o.ask.id);
-                    (a.machine, a.label) = (machine.into(), label.into());
-                    FarAsk { there, tab, ask: a }
-                })
-                .collect();
-            let news = !new.iter().map(|f| (f.ask.id, &f.ask.label)).eq(old.iter().map(|f| (f.ask.id, &f.ask.label)));
+            let mut old = far.remove(machine).unwrap_or_default();
+            let before = told(&old);
+            let mut new = now.new;
+            let mut all = Vec::new();
+            for (there, at) in now.open.into_iter().take(ask::MOST) {
+                if let Some(i) = old.all.iter().position(|o| (o.there, o.ask.at) == (there, at)) {
+                    let mut had = old.all.swap_remove(i);
+                    had.ask.label = label.into();
+                    all.push(had);
+                } else if let Some(i) = new.iter().position(|a| (a.id, a.at) == (there, at)) {
+                    let Some(mut ask) = ask::from_afar(new.swap_remove(i)) else { continue };
+                    let tab = ask.tab.take();
+                    (ask.id, ask.machine, ask.label) = (self.0.ptys.asks().number(), machine.into(), label.into());
+                    all.push(FarAsk { there, tab, ask });
+                }
+                // Neither: it was answered from here while this was on its way, or it comes in full
+                // with the next one.
+            }
+            let new = FarAsks { all, away: false };
+            let news = told(&new) != before;
             far.insert(machine.into(), new);
             news
         };
@@ -439,7 +462,24 @@ mod tests {
         assert!(!two.listen());
         assert_eq!(two.desk.answer_ask(id, &ask::Answer::Allow).unwrap_err(), "box is not reachable.");
         assert_eq!(two.desk.asks()[0].id, id, "away is no answer");
+
+        // It hides nothing that can be answered: one of this machine that comes later stands first.
+        assert!(two.desk.asks()[0].away);
+        let here = std::env::temp_dir().join(format!("tether-desk-away-here-{}", std::process::id()));
+        std::fs::create_dir_all(&here).unwrap();
+        two.desk.0.ptys.asks().listen(&here, "k".into()).unwrap();
+        std::thread::spawn(move || ask::put(&here, None, &json!({ "tool_name": "Bash" }).to_string()));
+        until(|| two.desk.asks().len() == 2);
+        let order = || two.desk.asks().iter().map(|a| (a.machine.clone(), a.away)).collect::<Vec<_>>();
+        assert_eq!(order(), [(HERE.to_string(), false), (BOX.to_string(), true)]);
+        lock(&two.news).clear();
+        two.listen();
+        assert!(lock(&two.news).is_empty(), "still away is no news");
         *lock(&two.broken) = None;
+        two.listen();
+        assert_eq!(*lock(&two.news), [BOX], "it is back");
+        assert_eq!(order(), [(BOX.to_string(), false), (HERE.to_string(), false)]);
+        two.desk.answer_ask(two.desk.asks()[1].id, &ask::Answer::Deny).unwrap();
         two.desk.answer_ask(id, &ask::Answer::Allow).unwrap();
         assert!(hears.recv().unwrap().is_some());
 
@@ -453,11 +493,41 @@ mod tests {
         assert_eq!(*lock(&two.news), [BOX]);
     }
 
+    fn ask_of(id: u64, machine: &str, input: Value) -> Ask {
+        serde_json::from_value(json!({ "id": id, "tab": "pty-1", "session": "s", "cwd": "/w", "tool": "Bash", "input": input, "at": 5, "machine": machine, "label": "" })).unwrap()
+    }
+
+    fn standing(new: Vec<Ask>) -> ask::Standing {
+        ask::Standing { open: new.iter().map(|a| (a.id, a.at)).collect(), new }
+    }
+
+    #[test]
+    fn an_older_reply_does_not_bring_back_what_was_answered() {
+        let desk = Desk::with(PtyManager::default(), |_, _, _, _| Ok(Value::Null));
+        desk.heard_asks(BOX, "box", standing(vec![ask_of(1, HERE, json!({}))]));
+        desk.answer_ask(desk.asks()[0].id, &ask::Answer::Allow).unwrap();
+        // Made there before the answer came, and here after it.
+        desk.heard_asks(BOX, "box", ask::Standing { open: vec![(1, 5), (2, 5)], new: vec![ask_of(2, HERE, json!({}))] });
+        assert_eq!(lock(&desk.0.far_asks)[BOX].all.iter().map(|f| f.there).collect::<Vec<_>>(), [2]);
+    }
+
+    #[test]
+    fn a_machine_that_keeps_no_measure_does_not_fill_this_one() {
+        let desk = Desk::with(PtyManager::default(), |_, _, _, _| Err(String::new()));
+        let large = "x".repeat(600 * 1024);
+        let mut all = vec![ask_of(1, HERE, json!({ "command": large })), Ask { cwd: large, ..ask_of(2, HERE, json!({})) }];
+        all.extend((3..200).map(|id| ask_of(id, HERE, json!({}))));
+        desk.heard_asks(BOX, "box", standing(all));
+        let asks = desk.asks();
+        assert_eq!((asks[0].long, &asks[0].input), (true, &Value::Null));
+        assert_eq!(asks.len(), ask::MOST - 1, "nobody works in such a folder");
+    }
+
     #[test]
     fn another_machine_cannot_say_that_it_is_this_one() {
         let desk = Desk::with(PtyManager::default(), |_, _, _, _| Err(String::new()));
-        let a = |id: u64, machine: &str| serde_json::from_value::<Ask>(json!({ "id": id, "tab": "pty-1", "session": "s", "cwd": "/w", "tool": "Bash", "input": {}, "at": 5, "machine": machine, "label": "" })).unwrap();
-        desk.heard_asks(BOX, "box", vec![a(1, HERE), a(2, "peer:other")]);
+        desk.heard_asks(BOX, "box", standing(vec![ask_of(1, HERE, json!({})), ask_of(2, "peer:other", json!({}))]));
+        assert_eq!(desk.asks().len(), 2);
         assert!(desk.asks().iter().all(|a| a.machine == BOX && a.label == "box" && a.tab.is_none()));
         let places = [("far-1".to_string(), BOX.to_string(), "pty-1".to_string()), ("far-2".into(), "peer:other".into(), "pty-2".into())];
         let here = |tab: Option<&str>| shown_here(&places, BOX, tab);
