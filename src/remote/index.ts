@@ -25,6 +25,7 @@ import {
   viewAccountFor,
 } from "./pure";
 import { HERE } from "../platform";
+import { asNow } from "../ui/who";
 
 const LS_ACCOUNT = "tether.remote.account";
 const LS_READY = "tether.remote.ready";
@@ -191,16 +192,17 @@ export function mountRemotePane(ctx: AppCtx, data: RemoteData): RemotePane {
   const bringHere = async (id: string) => {
     const p = current();
     if (!p) return;
+    const go = asNow();
     const dir = await ctx.pickPath("folder", { title: "Folder to continue the cloud session in (a checkout of its repository)" });
     if (!dir) return;
-    ctx.newSession({
+    go(() => ctx.newSession({
       machine: "local",
       envConfigDir: p.envConfigDir,
       cwd: dir,
       title: "From claude.ai",
       args: teleportArgs(id),
       profileName: p.name,
-    });
+    }));
   };
 
   const findFiles = async (id: string, fresh: boolean): Promise<void> => {

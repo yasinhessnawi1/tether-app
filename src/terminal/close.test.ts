@@ -22,7 +22,7 @@ function strip(ids: { id: string | null; takenId: string | null }) {
   const el = () => ({ remove() {}, style: {} });
   const view = Object.assign(Object.create(TermView.prototype), { gen: 0, resizeTimer: null, term: { dispose() {} }, ...ids });
   const tab = { key: "k", view, titleTimer: null, tabEl: el(), paneEl: el(), spec: {}, meta: {} };
-  return Object.assign(Object.create(TermTabs.prototype), { tabs: [tab], opts: {}, active: null, fixedOn: false, empty: el(), waiting: el() }) as TermTabs;
+  return Object.assign(Object.create(TermTabs.prototype), { tabs: [tab], opts: {}, active: null, fixedOn: false, empty: el(), waiting: el(), line: { classList: { toggle() {} } } }) as TermTabs;
 }
 
 beforeEach(() => void (calls.length = 0));

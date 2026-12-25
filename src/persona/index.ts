@@ -8,11 +8,12 @@ import { errText } from "../sessions/modal";
 import type { ClaudeTabs } from "../terminal/index";
 import { acceptView } from "./accept";
 import { calmButton } from "./button";
-import { buttonsOf, inField, looks, mayWake, needsTerminal, stateLine, USED_WHAT, usedLine } from "./pure";
+import { buttonsOf, looks, mayWake, needsTerminal, stateLine, USED_WHAT, usedLine } from "./pure";
 import { mountSetup, type Setup } from "./setup";
 import { side } from "./side";
 import { mountTalk, type Talk } from "./talk";
 import { mountScreen } from "./terminal";
+import { asNow } from "../ui/who";
 
 /** There is one now, above all projects. */
 const WHO = "varde";
@@ -153,8 +154,7 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
     try {
       const got = await api.personaState(WHO);
       if (n !== asked) return;
-      // Letters that were meant for the field would answer Claude's question.
-      if (state?.state !== "asks" && got.state === "asks") window.setTimeout(() => on && !inField(document.activeElement as HTMLElement | null) && screen.focus());
+      // When Claude asks something, the button leads to its terminal. A key that was meant for something else must not answer.
       state = got;
     } catch (e) {
       if (n === asked) say(errText(e));
@@ -363,9 +363,10 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
     say("");
     try {
       if (p?.kind === "session") {
+        const go = asNow();
         const s = (await api.listSessions(p.machine)).filter((r) => r.sessionId === p.id);
         const it = s.find((r) => r.configDir === p.account) ?? s[0];
-        if (it) ctx.openSession(it);
+        if (it) go(() => ctx.openSession(it));
         else say("This session is not in the list any more.");
       } else if (p?.kind === "stopping" && p.tab !== null && tabs.showPty(p.tab)) return;
       else if (p?.kind === "note") {

@@ -7,6 +7,7 @@ import { basename } from "../dom";
 import { machineName } from "../names";
 import { TermTabs, type Fixed, type KeptTab } from "./tabs";
 import { isSubcommand } from "../launch";
+import { asNow } from "../ui/who";
 import { resumeArgs, type TabNote } from "./util";
 
 export { TermView } from "./term";
@@ -379,9 +380,10 @@ export function mountShellTabs(el: HTMLElement, ctx: AppCtx): ShellTabs {
           return;
         }
         const machine = ws ? ws.machine : "local";
+        const go = asNow();
         api.fsHome(machine).then(
-          (home) => open(machine, home || "/"),
-          () => open(machine, "/"),
+          (home) => go(() => open(machine, home || "/")),
+          () => go(() => open(machine, "/")),
         );
       },
     });

@@ -6,6 +6,8 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { h } from "../dom";
 import { IS_MAC } from "../platform";
 import { openMenu } from "../sessions/modal";
+import { as, who, type Who } from "../ui/who";
+import { CAREFUL_MS, standsAt } from "./gate";
 import { isNews, pageLabel, programLabel } from "./label";
 import { TermView, type TermSpec } from "./term";
 import { Usage, inOrder } from "./usage";
@@ -131,6 +133,10 @@ export class TermTabs {
   private readonly asking = new Set<Tab>();
   private readonly usage: Usage;
   private readonly store: string;
+  /** A line over the terminal: that it does not listen yet, or who brought it to the front. */
+  private readonly line = h("div", { class: "term-line", role: "status" });
+  private lineFor: "moment" | "hands" | null = null;
+  private lineTimer = 0;
   private bySelf: boolean;
   private dragged = false;
 
@@ -175,7 +181,13 @@ export class TermTabs {
     this.waiting.style.display = "none";
     this.strip = h("div", { class: "term-strip", "data-part": opts.pane === "shell" ? "terminals" : "tabs", "data-agent": "free" }, this.stripTabs, this.waiting, plus);
     this.empty = h("div", { class: "term-empty" }, opts.emptyText);
-    this.body = h("div", { class: "term-body" }, this.empty);
+    this.body = h("div", { class: "term-body" }, this.empty, this.line);
+    this.line.hidden = true;
+    // This one stays with the person: a press by a session is not trusted.
+    this.line.addEventListener("click", (e) => e.isTrusted && this.active && this.take(this.active));
+    this.body.addEventListener("focusin", (e) => {
+      if (this.lineFor === "hands" && this.active?.paneEl.contains(e.target as Node)) this.say(null);
+    });
     el.appendChild(h("div", { class: "term-root" }, this.strip, this.body));
     window.addEventListener("focus", () => {
       if (this.active) this.seen(this.active);
@@ -200,7 +212,7 @@ export class TermTabs {
   }
 
   /** Brings the fixed place to the front. No tab is active then. */
-  showFixed(focus = true): void {
+  showFixed(): void {
     const f = this.fixed;
     if (!f) return;
     if (!this.fixedOn) {
@@ -213,12 +225,14 @@ export class TermTabs {
       }
       this.empty.style.display = "none";
       this.markFixed(f, true);
+      this.say(null);
       this.countWaiting();
       this.call(() => this.opts.onPage?.(null));
       this.call(() => this.opts.onActivate?.(null, null));
       this.call(() => f.shown(true));
     }
-    if (focus) this.call(() => f.focus());
+    if (who().person) this.call(() => f.focus());
+    else this.leaveHidden(f.pane);
   }
 
   /** Back to the tab that was in front before. */
@@ -389,16 +403,18 @@ export class TermTabs {
     const fixed = this.fixedOn;
     const before = this.before;
     const at = document.activeElement;
+    const line = this.lineFor;
     what();
     if (fixed && !this.fixedOn) {
-      this.showFixed(false);
+      this.showFixed();
       if (before && this.tabs.includes(before)) this.before = before;
     }
-    if (!front && was && this.active !== was && this.tabs.includes(was)) this.activate(was);
-    // after the frame in which an activated terminal takes the keyboard
-    requestAnimationFrame(() => {
-      if (at instanceof HTMLElement && at !== document.body && at.isConnected) at.focus();
-    });
+    if (!front && was && this.active !== was && this.tabs.includes(was)) {
+      this.activate(was, { back: true });
+      if (line === "hands") this.say(line);
+    }
+    // One that is not in front any more does not take it.
+    if (at instanceof HTMLElement && at !== document.body && at.isConnected && at !== document.activeElement) at.focus();
   }
 
   /** The terminals that run in a tab here. */
@@ -476,14 +492,34 @@ export class TermTabs {
     if (!t || t.view instanceof PageView) return "none";
     if (!t.view.running) return "exited";
     t.view.sendText(text);
-    t.view.focus();
+    this.take(t);
     return "sent";
   }
 
   /** Keyboard focus to the active terminal. */
   focus(): void {
-    if (this.fixedOn) this.fixed?.focus();
-    else this.active?.view.focus();
+    if (!this.fixedOn) this.active && this.take(this.active);
+    else if (who().person) this.fixed?.focus();
+  }
+
+  /** The keyboard goes to this terminal when the person did this, and nowhere when somebody else did. */
+  private take(tab: Tab): void {
+    if (who().person) tab.view.focus();
+  }
+
+  /** What is not in front any more must not go on getting what is typed. */
+  private leaveHidden(front: HTMLElement): void {
+    const at = document.activeElement;
+    if (at instanceof HTMLElement && this.body.contains(at) && !front.contains(at)) at.blur();
+  }
+
+  private say(what: "moment" | "hands" | null, by?: Who): void {
+    clearTimeout(this.lineTimer);
+    this.lineFor = what;
+    this.line.hidden = !what;
+    this.line.classList.toggle("is-hands", what === "hands");
+    if (what) this.line.textContent = what === "moment" ? "Listens in a moment" : (by?.name ? `Opened by "${by.name}". ` : "") + "Click here to type.";
+    if (what === "moment") this.lineTimer = window.setTimeout(() => this.say(null), CAREFUL_MS);
   }
 
   /**
@@ -769,6 +805,7 @@ export class TermTabs {
           if (sure || (code === null && tab.spec.machine !== "local")) this.call(() => this.opts.onBroke?.(tab.key, tab.worked, sure, unseen));
         },
         onPid: (pid) => this.call(() => this.opts.onPid?.(tab.key, pid, tab.spec)),
+        stands: () => standsAt(this.opts.pane, !view.ended, tab.status?.state ?? null),
         restartSpec: (s) => this.opts.restartSpec?.(tab.key, s) ?? s,
         onRuns: (raw, anew, was) => {
           const n = readNote(raw);
@@ -895,7 +932,10 @@ export class TermTabs {
     return changed;
   }
 
-  private activate(tab: Tab, focus = true): void {
+  /** `quiet`: a question about it comes next and has the keyboard. `back`: it was in front all along, for the person. */
+  private activate(tab: Tab, how: { quiet?: boolean; back?: boolean } = {}): void {
+    const by = who();
+    const other = this.active !== tab;
     this.hideFixed();
     this.active = tab;
     for (const t of this.tabs) {
@@ -910,7 +950,13 @@ export class TermTabs {
     } catch {
       /* ignore */
     }
-    tab.view.show(focus);
+    if (other && !how.back && tab.view instanceof TermView) tab.view.cameToFront();
+    tab.view.show(by.person && !how.quiet);
+    if (!by.person) this.leaveHidden(tab.paneEl);
+    if (tab.view instanceof PageView || how.quiet || how.back) this.say(null);
+    else if (!by.person && !tab.paneEl.contains(document.activeElement)) this.say("hands", by);
+    else if (tab.view.careful) this.say("moment");
+    else this.say(null);
     if (tab.view instanceof PageView) {
       const page = tab.view.info;
       this.call(() => this.opts.onActivate?.(null, null));
@@ -941,7 +987,8 @@ export class TermTabs {
   private ask(tab: Tab, text: string, okLabel: string, onYes: () => void): Promise<void> {
     if (this.asking.has(tab)) return Promise.resolve();
     this.asking.add(tab);
-    this.activate(tab, false);
+    const by = who();
+    this.activate(tab, { quiet: true });
     let answer: Promise<boolean>;
     try {
       answer = this.ctx.confirm(text, { okLabel, kind: "warning" });
@@ -953,8 +1000,11 @@ export class TermTabs {
       .then((ok) => {
         this.asking.delete(tab);
         if (this.tabs.indexOf(tab) < 0) return; // closed meanwhile
-        if (ok) onYes();
-        else if (this.active === tab) tab.view.focus();
+        // What comes to the front now is still the work of whoever asked.
+        as(by, () => {
+          if (ok) onYes();
+          else if (this.active === tab) this.take(tab);
+        });
       });
   }
 
@@ -980,6 +1030,7 @@ export class TermTabs {
     this.call(() => this.opts.onClosed?.(tab.key));
     this.countWaiting();
     if (this.active === tab) {
+      this.say(null);
       this.active = null;
       const next = this.tabs[idx] ?? this.tabs[idx - 1] ?? null;
       if (next) this.activate(next);

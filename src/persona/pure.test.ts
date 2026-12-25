@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { PersonaProject, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn } from "../api";
-import { ACCOUNT_TEXTS, accountLine, buttonsOf, calm, changedWords, dayKey, dayLine, doingWord, draftOf, emptyLine, folderLine, folderList, fromLine, hintLine, howLong, inField, keyDoes, kindWord, leftOut, looks, mayWake, missing, movedUp, needsTerminal, ordered, partsOf, pieces, refName, setupTexts, signedOut, sorted, stateLine, stillLine, timeOf, tooLong, turnActs, turnLine, usedLine, waitsOf, withOwn, type Draft } from "./pure";
+import { ACCOUNT_TEXTS, accountLine, buttonsOf, calm, changedWords, dayKey, dayLine, doingWord, draftOf, emptyLine, folderLine, folderList, fromLine, hintLine, howLong, keyDoes, kindWord, leftOut, looks, mayWake, missing, movedUp, needsTerminal, ordered, partsOf, pieces, refName, setupTexts, signedOut, sorted, stateLine, stillLine, timeOf, tooLong, turnActs, turnLine, usedLine, waitsOf, withOwn, type Draft } from "./pure";
 
 const HOUR = 3_600_000;
 const tick = (id: string, o: Partial<PersonaTick> = {}): PersonaTick => ({ id, name: id, folders: [{ machine: "this computer", here: true, folder: "/w/" + id }], open: false, seen: 1, ...o });
@@ -141,13 +141,6 @@ describe("the one that is awake", () => {
     // what the last look said may be old: Tether looks again and says why not
     expect(mayWake({ ...s, canStart: false }, at("asleep"))).toBe(true);
     for (const no of [mayWake(null, at("asleep")), mayWake(s, null), mayWake(s, at("ready")), mayWake({ ...s, on: false }, at("asleep")), mayWake({ ...s, setUp: false }, at("asleep"))]) expect(no).toBe(false);
-  });
-});
-
-describe("the keyboard", () => {
-  it("stays in a field that somebody uses", () => {
-    expect(["INPUT", "TEXTAREA", "SELECT"].map((tagName) => inField({ tagName }))).toEqual([true, true, true]);
-    expect([inField({ tagName: "DIV", isContentEditable: true }), inField({ tagName: "DIV" }), inField({ tagName: "BODY" }), inField(null)]).toEqual([true, false, false, false]);
   });
 });
 

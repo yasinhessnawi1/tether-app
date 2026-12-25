@@ -286,6 +286,37 @@
   background-color: transparent !important;
 }
 
+/* over the terminal: it listens in a moment, or who brought it to the front */
+.term-line {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  z-index: 4;
+  max-width: calc(100% - 40px);
+  transform: translateX(-50%);
+  padding: 4px 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-elev);
+  color: var(--fg-muted);
+  font-size: 12px;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.term-line[hidden] {
+  display: none;
+}
+.term-line.is-hands {
+  border-color: var(--accent);
+  color: var(--fg);
+  cursor: pointer;
+  pointer-events: auto;
+}
+
 /* find bar over a terminal (Cmd+F) */
 .term-find {
   position: absolute;

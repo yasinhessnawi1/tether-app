@@ -7,12 +7,12 @@ import { machineName } from "../names";
 import { answers, details, folder, questionsOf, replyOf, visible, wants, writtenOf, yesOrNo, type Ask } from "../notch/pure";
 import { errText } from "../sessions/modal";
 import { answerText, history, inTurn, isHere, keyOf, onItsWay, parts, queue, soonHeard, unread, type Item } from "./pure";
+import { onlyStill } from "../ui/still";
+import { asNow } from "../ui/who";
 
 /** As in the backend: until then an answer can be taken back. */
 const UNDO_MS = 5000;
 const FAR_MS = 20_000;
-/** Cards that have just moved are not clicked: the click was meant for what was there before. */
-const CALM_MS = 600;
 /** For a machine that did not answer. */
 const FAR_LATER_MS = 120_000;
 
@@ -22,7 +22,6 @@ interface Far { all: Item[]; next: number; look: () => Promise<void> }
 export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) => void, openTab: (tab: string) => boolean): void {
   const places = new Map<string, Far>();
   let asks: Ask[] = [];
-  let calm = 0;
   let past = false;
   let problem: string | null = null;
   /** What was typed and not sent, by question. */
@@ -36,6 +35,7 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
   const find = h("input", { class: "prs-find shf-find", type: "search", placeholder: "Search the history" });
   find.spellcheck = false;
   const list = h("div", { class: "shf-list", "data-agent": "never" });
+  const watch = onlyStill(list, "button");
   clear(el);
   el.appendChild(h("div", { class: "shf-root" }, h("div", { class: "shf-head", "data-agent": "free" }, tabNow, tabPast, summary), find, list));
 
@@ -76,11 +76,12 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
 
   /** Goes to the session that asks, also when it has no tab here yet. */
   const showAsk = async (a: Ask) => {
+    const go = asNow();
     // Its tab may have come or gone since it was asked.
     await lookAsks();
     const tab = asks.find((x) => x.id === a.id)?.tab ?? a.tab;
-    if (tab !== null && openTab(tab)) return;
-    await findSession(a.machine, (r) => r.sessionId === a.session);
+    if (tab !== null && go(() => openTab(tab))) return;
+    await go(() => findSession(a.machine, (r) => r.sessionId === a.session));
   };
 
   /** One that stops its session: the same that stands in its tab, at the top of the screen and on the phone. */
@@ -163,10 +164,11 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
   type Row = Awaited<ReturnType<typeof api.listSessions>>[number];
   /** Opens the session that fits the first of these. */
   const findSession = async (machine: string, ...fits: ((r: Row) => boolean)[]) => {
+    const go = asNow();
     try {
       const rows = await api.listSessions(machine);
       const s = fits.map((f) => rows.find(f)).find((r) => r);
-      if (s) ctx.openSession(s);
+      if (s) go(() => ctx.openSession(s));
       else ctx.toast("This session is not in the list any more.", "error");
     } catch (e) {
       say(e);
@@ -354,9 +356,8 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
     out.forEach((c, i) => {
       if (list.children[i] !== c) list.insertBefore(c, list.children[i] ?? null);
     });
-    // Something came or went above what is there: buttons stand where others stood.
-    if (before.length && out.some((c, i) => before.includes(c) && before[i] !== c)) calm = performance.now() + CALM_MS;
-    if (out.some((c) => !before.includes(c) && c.classList.contains("is-stop"))) calm = performance.now() + CALM_MS;
+    // Something may have come or gone above what is there: buttons stand where others stood.
+    watch();
     const alive = new Set(out);
     for (const [k, d] of drawn) if (!alive.has(d.el)) drawn.delete(k);
   };
@@ -408,11 +409,6 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
   tabPast.addEventListener("click", () => ((past = true), draw()));
   find.addEventListener("input", draw);
   ctx.on("workspace", draw);
-  list.addEventListener("click", (e) => {
-    if (performance.now() >= calm || (e.target as HTMLElement).closest("input, textarea, summary")) return;
-    e.preventDefault();
-    e.stopPropagation();
-  }, true);
   void listen<string>("tether://shelf", (e) => void look(e.payload || "local"));
   void listen("tether://asks", () => void lookAsks());
   void lookAsks();
