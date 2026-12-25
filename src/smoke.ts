@@ -109,7 +109,9 @@ const unwrapped = (screen: string) => screen.replace(/\n/g, "");
 /** Opens `path` and waits until its tab shows content or an error card. */
 async function openInEditor(hd: SmokeHandles, path: string, before: number): Promise<HTMLElement> {
   hd.ctx.openFile("local", path);
-  if (!(await until(() => (hd.editor?.count() ?? 0) > before, 8000))) throw new Error("no editor tab opened for " + path);
+  // An earlier check may have opened it: then its tab comes to the front.
+  const there = () => (hd.editor?.count() ?? 0) > before || document.querySelector<HTMLElement>(".ed-tab.is-active")?.title === path;
+  if (!(await until(there, 8000))) throw new Error("no editor tab opened for " + path);
   let body: HTMLElement | null = null;
   const settled = await until(() => {
     body = activeEditorBody();
@@ -977,7 +979,7 @@ async function sessionRows(
       if (!(await until(() => offered.length > 0, 5000))) throw new Error("nothing was offered for a session that runs elsewhere");
       await sleep(800);
       if (tabs.count() !== before) throw new Error("a tab opened for a session that runs elsewhere");
-      const want = s.live?.bridgeSessionId ? "web,move" : "move";
+      const want = (s.live?.kind === "bg" ? "" : "end,") + (s.live?.bridgeSessionId ? "web," : "") + "move";
       if (offered[0].join(",") !== want) throw new Error("offered " + offered[0].join(",") + ", expected " + want);
     } finally {
       hd.ctx.scriptDialogs({ confirm: (text) => (asked.push(text), answer) });

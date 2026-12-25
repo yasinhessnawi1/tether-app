@@ -443,6 +443,7 @@ jobs:
             ~/.cargo/registry
             src-tauri/target
           key: ${{ steps.cache.outputs.cache-primary-key }}
+      - run: swift scripts/window-screen.swift
       - run: sh scripts/window-smoke.sh src-tauri/target/debug/tether window
         timeout-minutes: 10
       - uses: actions/upload-artifact@v5

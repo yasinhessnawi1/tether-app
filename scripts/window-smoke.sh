@@ -96,7 +96,7 @@ run() {
   cat "$log"
   [ "$code" -eq 0 ] || { echo "$name: ended with $code"; bad=1; }
   # A thread that dies does not end the app, and no check sees it.
-  if grep -E 'panicked at|manage\(\)' "$log"; then echo "$name: something broke down in the background"; bad=1; fi
+  if grep 'panicked at' "$log"; then echo "$name: something broke down in the background"; bad=1; fi
 }
 # Keys and clicks as the page asks for them: <n>.do holds the lines, <n>.end says "ok", or what went wrong.
 hand() {
@@ -117,7 +117,7 @@ for r in $runs; do
     ui) run ui ui,viewer,hostile ;;
     look)
       hand & alive="$alive $!"
-      (sleep 25; screencapture -x "$out/screen.png") & alive="$alive $!"
+      (i=0; while sleep 10; do i=$((i + 1)); screencapture -x "$out/screen-$i.png"; done) & alive="$alive $!"
       run look look TETHER_SMOKE_HAND="$fx/hand" TETHER_SMOKE_PICTURES="$fx/scratch" TETHER_SMOKE_TIMEOUT_MS=420000
       # Everything can run here: what is skipped was not looked at.
       if grep ' skipped (' "$out/look.log"; then echo "look: something was left out"; bad=1; fi

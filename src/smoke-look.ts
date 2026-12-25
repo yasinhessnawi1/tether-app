@@ -27,9 +27,11 @@ const named = (el: Element | null): string => (el ? el.tagName.toLowerCase() + (
 // Key codes of a Mac.
 const KEY = { tab: "48", escape: "53", enter: "36", backquote: "50", b: "11", n: "45", w: "13" };
 
-export async function look(hd: SmokeHandles, check: Check, env: LookEnv): Promise<void> {
+export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<void> {
   const claude = hd.claude!;
   let asked = 0;
+  /** What clicks here: a Mac may let a program press keys and not move the pointer. */
+  let by = "";
 
   /** Real keys and clicks, done when this returns. */
   const hand = async (...what: string[]): Promise<string> => {
@@ -53,7 +55,7 @@ export async function look(hd: SmokeHandles, check: Check, env: LookEnv): Promis
     const r = el.getBoundingClientRect();
     const win = getCurrentWindow();
     const at = (await win.innerPosition()).toLogical(await win.scaleFactor());
-    await hand(`click ${Math.round(at.x + r.left + r.width / 2)} ${Math.round(at.y + r.top + r.height / 2)} ${button}`);
+    await hand("by " + by, `click ${Math.round(at.x + r.left + r.width / 2)} ${Math.round(at.y + r.top + r.height / 2)} ${button}`);
   };
 
   const inFront = () => one(".lay-claude .term-tab-active").querySelector(".term-tab-title")?.textContent ?? "";
@@ -74,12 +76,44 @@ export async function look(hd: SmokeHandles, check: Check, env: LookEnv): Promis
   const dialogTitle = () => dialog()?.querySelector(".ses-modal-title")?.textContent ?? null;
   const noDialog = () => must(() => dialog() === null, () => "the dialog stayed: " + dialogTitle());
 
-  await check("the hand", async () => {
-    const where = await hand("front", "size 1440 920");
+  const LARGE = [1440, 920], SMALL = [900, 592];
+  await run("the hand", async () => {
+    const where = await hand("front", "size " + LARGE.join(" "));
+    await sleep(700);
+    const said = [where, "inside " + innerWidth + " x " + innerHeight, "page " + document.visibilityState, document.hasFocus() ? "has the keyboard" : "without the keyboard before the first click"];
+    const heard: string[] = [];
+    const hear = (e: MouseEvent) => e.isTrusted && heard.push(e.type + " at " + e.clientX + "," + e.clientY);
+    for (const t of ["mousedown", "contextmenu"] as const) window.addEventListener(t, hear, true);
+    try {
+      for (const way of ["events", "system"]) {
+        heard.length = 0;
+        by = way;
+        await click(one(".lay-brand"));
+        await click(one(".lay-brand"), "right");
+        await sleep(300);
+        said.push(way + ": " + (heard.join(", ") || "nothing"));
+        if (heard.some((h) => h.startsWith("mousedown")) && heard.some((h) => h.startsWith("contextmenu"))) break;
+        by = "";
+      }
+    } finally {
+      for (const t of ["mousedown", "contextmenu"] as const) window.removeEventListener(t, hear, true);
+    }
+    if (!by) throw new Error("no click reaches the page; " + said.join("; "));
     await must(() => document.hasFocus(), "the window did not take the keyboard");
-    await sleep(500);
-    return where + "; inside " + window.innerWidth + " x " + window.innerHeight + ", page " + document.visibilityState;
+    return said.join("; ");
   });
+
+  /** One check, from the same start: no dialog or menu, the sidebar with the accounts, no panel. */
+  const check: Check = (name, fn) =>
+    run(name, async () => {
+      if (!by) throw new Error("not tried, no click reaches the page");
+      for (let i = 0; i < 3 && dialog(); i++) dialog()!.querySelector<HTMLElement>(".ses-modal-head button")?.click();
+      if (!shown(".lay-sidebar").length) one(".lay-top-actions [title^='Toggle sidebar']").click();
+      if (shown(".lay-shell").length) one(".lay-top-actions [title^='Toggle shell']").click();
+      one(".ses-toggle button", "Accounts").click();
+      await sleep(150);
+      return fn();
+    });
 
   await check("views of the list", async () => {
     const views = shown(".ses-toggle button").map((b) => b.textContent);
@@ -316,22 +350,22 @@ export async function look(hd: SmokeHandles, check: Check, env: LookEnv): Promis
     if (pane.height - screen.height > 3 * cell) throw new Error("the terminal did not grow with its place");
     return innerWidth + " x " + innerHeight + ": terminal " + Math.round(screen.width) + " x " + Math.round(screen.height) + ", " + shown(".ses-row").filter((e) => e.getBoundingClientRect().bottom < one(".ses-foot").getBoundingClientRect().top).length + " sessions in sight";
   };
-  const resize = async (w: number, h: number) => {
+  const resize = async (to: number[]) => {
     const was = innerWidth;
-    await hand("size " + w + " " + h);
+    await hand("size " + to.join(" "));
     await must(() => innerWidth !== was, () => "the window kept " + innerWidth + " x " + innerHeight);
     await sleep(700);
   };
 
   await check("small and large window", async () => {
     const said = [reachable()];
-    await resize(900, 592);
+    await resize(SMALL);
     said.push(reachable());
     hd.ctx.openFile("local", env.cwd + "/README.md");
     await must(() => hd.editor!.count() === 1 && shown(".ed-tab.is-active").length === 1, "the file did not open");
     await sleep(600);
     said.push("with a file " + reachable());
-    await resize(1440, 920);
+    await resize(LARGE);
     said.push("with a file " + reachable());
     await click(one(".ed-tab.is-active .ed-tab-close"));
     await must(() => hd.editor!.count() === 0, "the file did not close");
@@ -407,7 +441,7 @@ export async function look(hd: SmokeHandles, check: Check, env: LookEnv): Promis
         await sleep(400);
         await save(name);
       }
-      await resize(900, 592);
+      await resize(SMALL);
       await save("small-with-file");
       while (hd.editor!.count()) {
         const had = hd.editor!.count();
@@ -415,7 +449,7 @@ export async function look(hd: SmokeHandles, check: Check, env: LookEnv): Promis
         await must(() => hd.editor!.count() < had, "a file did not close");
       }
       await save("small");
-      await resize(1440, 920);
+      await resize(LARGE);
       return n + " pictures";
     });
   }
