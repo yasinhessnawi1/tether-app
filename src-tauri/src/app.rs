@@ -802,7 +802,8 @@ pub fn run() {
     };
     let app = builder
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
+        // Its script for links would be put into every page in a tab, and stop them there. Tether's own open by `openUrl`.
+        .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .plugin(navigation_guard())
         .plugin(smoke_store())
         .manage(desk::Desk::new(ptys.clone()))
