@@ -2,10 +2,13 @@
 """Stands in for Claude Code in the tests of a persona. It has no model and asks nobody: it reads the
 same flags, runs the same hooks and starts the same tools as Claude does.
 
-Beside the folder it runs in: `mode` says how it behaves, `todo` what it does once it is up (a JSON
-object on each line, {"prompt": ".."} or {"tool": "..", "args": {}}), and it writes `log`.
+Beside the folder it runs in: `mode` says how it behaves (one in the folder of its account comes
+first), `todo` what it does once it is up (a JSON object on each line, {"prompt": ".."} or
+{"tool": "..", "args": {}}), and it writes `log`.
 
-Modes: plain, no-tools, slow-tools, trust, limit (every answer ends at one), silent-stop (no hook at
+Modes: plain, no-tools, slow-tools, trust (it ends at the answer "no"), limit (every answer ends at one), limit-late (after its
+first line), limit-change (after it has put something on the list), limit-model (the model
+opus has none left for five days, which it writes down), signed-out, silent-stop (no hook at
 the end of an answer), late (nine seconds pass before it says anything of itself), block (another hook holds every prompt back), slow-answer (it waits in the middle
 of each answer for Escape)."""
 import json, os, re, select, subprocess, sys, termios, threading, time, tty
@@ -21,6 +24,14 @@ PLACE = os.path.dirname(os.getcwd())
 def read(name):
     try:
         with open(os.path.join(PLACE, name)) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def own_mode():
+    try:
+        with open(os.path.join(home, "mode")) as f:
             return f.read().strip()
     except OSError:
         return ""
@@ -44,10 +55,12 @@ def after(flag):
     return args[args.index(flag) + 1]
 
 
-mode = read("mode") or "plain"
 settings = json.loads(after("--settings"))
 session = after("--session-id") if "--session-id" in args else after("--resume")
 home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+mode = own_mode() or read("mode") or "plain"
+if mode == "limit-model" and after("--model") != "opus":
+    mode = "plain"
 transcript = os.path.join(home, "projects", re.sub("[^a-zA-Z0-9]", "-", os.getcwd()), session + ".jsonl")
 log(args=args, cwd=os.getcwd(), pid=os.getpid(), account=os.environ.get("CLAUDE_CONFIG_DIR"))
 
@@ -126,9 +139,19 @@ def prompt(text):
     os.makedirs(os.path.dirname(transcript), exist_ok=True)
     with open(transcript, "a") as f:
         f.write(json.dumps(dict(type="user", cwd=os.getcwd(), message=dict(role="user", content=text))) + "\n")
-    if mode == "limit":
-        show("You have hit your limit\r\n")
-        hook("StopFailure", error="rate_limit")
+    if mode in ("limit", "limit-late", "limit-change", "limit-model", "signed-out"):
+        if mode == "limit-late":
+            display(turns(), "The first line.\n")
+        if mode == "limit-change":
+            tools.ask("tools/call", name="list", arguments={"do": "add", "items": [{"text": "Look at the cart"}]})
+        if mode == "limit-model":
+            hit = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+            quota = dict(rateLimitType="seven_day_opus", resetsAt=int(time.time()) + 5 * 24 * 3600)
+            says = dict(role="assistant", model="<synthetic>", content=[dict(type="text", text="You have reached a limit")])
+            with open(transcript, "a") as f:
+                f.write(json.dumps(dict(type="assistant", isApiErrorMessage=True, error="rate_limit", timestamp=hit, quotaLimits=quota, message=says), separators=(",", ":")) + "\n")
+        show("It ends here\r\n")
+        hook("StopFailure", error="authentication_failed" if mode == "signed-out" else "rate_limit")
         status()
         return state("idle")
     show("You said something\r\n")
@@ -167,7 +190,10 @@ show("\x1b[?2004hStand-in\r\n")
 if mode == "trust":
     show("Do you trust this folder?\r\n")
     state("blocked")
-    log(trusted=typed())
+    said = typed()
+    log(trusted=said)
+    if said == "no":
+        sys.exit(1)
 if mode == "late":
     time.sleep(9)
 hook("SessionStart", source="resume" if "--resume" in args else "startup")

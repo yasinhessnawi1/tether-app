@@ -13,7 +13,7 @@ use super::budget::{self, Used};
 use super::overview::{self, Place, Sources, Still};
 use super::list::{self, Ours};
 use super::projects::{self, Known, RECENT};
-use super::{is_on, lock, Id, Personas, ProjectId};
+use super::{is_on, lock, which, Id, Personas, ProjectId};
 use crate::desk::HERE;
 use crate::types::Profile;
 
@@ -23,7 +23,7 @@ const OFF: &str = "It is switched off.";
 #[serde(rename_all = "camelCase")]
 pub struct Shown {
     pub id: Id,
-    /// The person has chosen an account, a name and a project.
+    /// The person has chosen accounts, a name and a project.
     pub set_up: bool,
     /// None: the file cannot be read, see `problem`.
     pub bounds: Option<Bounds>,
@@ -92,18 +92,19 @@ fn rows(known: &Known, open: &[ProjectId], machines: impl Fn(&str) -> String, no
     known.iter().map(row).filter(|r| r.open || r.seen + RECENT > now).collect()
 }
 
-/// The account the person chose, when everything is chosen and it can be used.
-fn chosen<'a>(b: &Bounds, accounts: &'a [Account]) -> Result<&'a Account, String> {
+/// The accounts with a tick, in the order of the person, when everything is chosen and one of them can
+/// be used. Those that are signed out are among them, to be named.
+fn chosen<'a>(b: &Bounds, accounts: &'a [Account]) -> Result<Vec<&'a Account>, String> {
     b.ready()?;
-    match accounts.iter().find(|a| Some(&a.config_dir) == b.account.as_ref()) {
-        None => Err("The account you chose is not here any more. Choose another one.".into()),
-        Some(a) if !a.logged_in => Err(format!("{} is signed out. In the settings you can log in to it, or choose another one.", a.name)),
-        Some(a) => Ok(a),
+    let all: Vec<&Account> = b.accounts.iter().filter_map(|d| accounts.iter().find(|a| a.config_dir == *d)).collect();
+    if all.is_empty() {
+        return Err("The accounts you chose are not here any more. Choose another one.".into());
     }
+    if all.iter().any(|a| a.logged_in) { Ok(all) } else { Err(which::nobody(all.iter().map(|a| a.name.as_str()))) }
 }
 
-/// The account to start on, or why it does not start.
-pub(super) fn may_start<'a>(dir: &Path, b: &Bounds, accounts: &'a [Account]) -> Result<&'a Account, String> {
+/// The accounts it may start on, or why it does not start.
+pub(super) fn may_start<'a>(dir: &Path, b: &Bounds, accounts: &'a [Account]) -> Result<Vec<&'a Account>, String> {
     if cfg!(windows) {
         return Err("A persona cannot start on Windows yet.".into());
     }
@@ -131,6 +132,7 @@ impl Personas {
     /// Everything the tab shows, from what `overview::gather` found. New projects are written down,
     /// without a tick.
     pub fn shown(&self, id: &Id, dir: &Path, mut found: Sources, accounts: Vec<Account>, home: &str, now: u64) -> Shown {
+        self.know(&accounts);
         let mut problem = Vec::new();
         let bounds = self.bounds(dir).map_err(|e| problem.push(e)).ok();
         let mut changed = self.changed(dir).unwrap_or_default();
@@ -206,16 +208,28 @@ impl Personas {
         Ok(())
     }
 
-    /// The account is one of these, as the person sees them.
+    /// `on`: the accounts with a tick, in the order of the person. They are some of `accounts`, as the
+    /// person sees them.
     #[allow(clippy::too_many_arguments)]
-    pub fn choose(&self, id: &Id, dir: &Path, accounts: &[Account], account: String, name: String, model: String, effort: String) -> Result<(), String> {
-        if !accounts.iter().any(|a| a.config_dir == account) {
-            return Err("Choose one of your accounts on this computer.".into());
+    pub fn choose(&self, id: &Id, dir: &Path, accounts: &[Account], on: Vec<String>, name: String, model: String, effort: String) -> Result<(), String> {
+        let mut each: Vec<String> = Vec::new();
+        for dir in on {
+            if !accounts.iter().any(|a| a.config_dir == dir) {
+                return Err("Choose among your accounts on this computer.".into());
+            }
+            if !each.contains(&dir) {
+                each.push(dir);
+            }
         }
+        if each.is_empty() {
+            return Err("Tick at least one account first.".into());
+        }
+        self.know(accounts);
         let held = self.files();
-        self.change_bounds(dir, |b| (b.account, b.name, b.model, b.effort) = (Some(account), Some(name.trim().to_string()), model, effort))?;
+        self.change_bounds(dir, |b| (b.accounts, b.name, b.model, b.effort) = (each, Some(name.trim().to_string()), model, effort))?;
         self.born(dir, id)?;
         drop(held);
+        self.saved();
         self.fits(id, dir);
         Ok(())
     }
@@ -268,7 +282,7 @@ mod tests {
         let first = show(sources());
         assert_eq!(first.projects.iter().filter(|p| p.open).count(), 0);
         assert_eq!((first.set_up, first.can_start, first.problem.as_deref()), (false, false, None));
-        assert_eq!(first.why_not.as_deref(), Some("Choose an account first."));
+        assert_eq!(first.why_not.as_deref(), Some("Tick at least one account first."));
         assert_eq!((&first.overview["projects"], &first.overview["hidden_projects"]), (&serde_json::json!([]), &serde_json::json!(2)));
         assert!(!dir.join("bounds.json").exists(), "to look chooses nothing");
         let id = |s: &Shown, name: &str| s.projects.iter().find(|p| p.name == name).unwrap().id.clone();
@@ -276,8 +290,10 @@ mod tests {
         assert_eq!(garden.folders, [Folder { machine: "Server".into(), here: false, folder: "/srv/garden".into() }]);
 
         // The person chooses.
-        let choose = |account: &str, name: &str| all.choose(&Id::Varde, &dir, &accounts(), account.into(), name.into(), "fable".into(), "medium".into());
-        assert!(choose("/b/.claude", "Varde").is_err(), "an account that is not here");
+        let on = |on: &[&str], name: &str| all.choose(&Id::Varde, &dir, &accounts(), on.iter().map(|d| d.to_string()).collect(), name.into(), "fable".into(), "medium".into());
+        let choose = |account: &str, name: &str| on(&[account], name);
+        assert!(choose("/b/.claude", "Varde").is_err() && on(&["/a/.claude", "/b/.claude"], "Varde").is_err(), "an account that is not here");
+        assert!(on(&[], "Varde").is_err());
         assert!(choose("/a/.claude", "  ").is_err());
         choose("/a/.claude", " Varde ").unwrap();
         assert!(all.tick(&dir, vec![ProjectId::new()]).is_err());
@@ -306,6 +322,10 @@ mod tests {
 
         choose("/a/.claude-work", "Varde").unwrap();
         assert_eq!(show(sources()).why_not.as_deref(), Some("Work is signed out. In the settings you can log in to it, or choose another one."));
+        // One that is signed out does not hold back the others.
+        on(&["/a/.claude-work", "/a/.claude", "/a/.claude-work"], "Varde").unwrap();
+        let s = show(sources());
+        assert_eq!((s.can_start, s.bounds.unwrap().accounts), (cfg!(unix), vec!["/a/.claude-work".to_string(), "/a/.claude".into()]));
         let gone = all.shown(&Id::Varde, &dir, sources(), Vec::new(), "/home/me", NOW);
         assert!(gone.why_not.unwrap().contains("not here any more"));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -323,7 +343,7 @@ mod tests {
         assert!(s.bounds.is_none() && !s.set_up && !s.can_start && s.still.is_empty());
         assert!(s.problem.unwrap().contains("bounds.json is damaged"));
         assert_eq!(s.overview["projects"], serde_json::json!([]), "nothing is ticked then");
-        assert!(all.choose(&Id::Varde, &dir, &accounts(), "/a/.claude".into(), "Varde".into(), "fable".into(), "medium".into()).is_err());
+        assert!(all.choose(&Id::Varde, &dir, &accounts(), vec!["/a/.claude".into()], "Varde".into(), "fable".into(), "medium".into()).is_err());
 
         // What was found so far goes on to count, and the person sees that the file says something else.
         std::fs::write(dir.join("projects.json"), "{").unwrap();

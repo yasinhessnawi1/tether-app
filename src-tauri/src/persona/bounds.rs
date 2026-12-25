@@ -1,10 +1,10 @@
-//! What the person set for their personas: the account they think on, the name of the one above all
+//! What the person set for their personas: the accounts they think on, the name of the one above all
 //! projects, and the projects they may see. Nothing of it is chosen for the person: without an
 //! account, a name and a project, none can be started.
 
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{said, ProjectId};
 use crate::peer::store::write_private;
@@ -19,8 +19,10 @@ const KINDS: [&str; 1] = [STILL];
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Bounds {
-    /// The account's folder. None: not chosen.
-    pub account: Option<String>,
+    /// The folders of the accounts with a tick, in the order of the person. Empty: none is chosen. A file
+    /// from before there could be several names one as `account`.
+    #[serde(alias = "account", deserialize_with = "one_or_more")]
+    pub accounts: Vec<String>,
     pub name: Option<String>,
     pub model: String,
     pub effort: String,
@@ -30,6 +32,19 @@ pub struct Bounds {
     /// The same.
     pub stop_at: StopAt,
     pub quiet: Vec<String>,
+}
+
+fn one_or_more<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Which {
+        All(Vec<String>),
+        One(Option<String>),
+    }
+    Ok(match Which::deserialize(d)? {
+        Which::All(all) => all,
+        Which::One(one) => one.into_iter().collect(),
+    })
 }
 
 /// In dollars, by list price.
@@ -62,7 +77,7 @@ impl Default for StopAt {
 
 impl Default for Bounds {
     fn default() -> Self {
-        Bounds { account: None, name: None, model: "fable".into(), effort: "medium".into(), projects_open: Vec::new(), share: Share::default(), stop_at: StopAt::default(), quiet: Vec::new() }
+        Bounds { accounts: Vec::new(), name: None, model: "fable".into(), effort: "medium".into(), projects_open: Vec::new(), share: Share::default(), stop_at: StopAt::default(), quiet: Vec::new() }
     }
 }
 
@@ -70,7 +85,7 @@ impl Bounds {
     /// Whether the person has chosen everything, or the first thing that is missing.
     pub fn ready(&self) -> Result<(), String> {
         match self {
-            Bounds { account: None, .. } => Err("Choose an account first.".into()),
+            Bounds { accounts, .. } if accounts.is_empty() => Err("Tick at least one account first.".into()),
             Bounds { name: None, .. } => Err("Give it a name first.".into()),
             Bounds { projects_open, .. } if projects_open.is_empty() => Err("Tick at least one project first.".into()),
             _ => Ok(()),
@@ -145,9 +160,9 @@ mod tests {
     fn no_account_is_taken_by_itself() {
         let dir = temp_dir("persona-bounds");
         let mut b = load(&dir).unwrap();
-        assert_eq!((b.account.clone(), b.name.clone(), b.projects_open.len()), (None, None, 0));
-        assert_eq!(b.ready(), Err("Choose an account first.".into()));
-        b.account = Some("/x/.claude".into());
+        assert_eq!((b.accounts.len(), b.name.clone(), b.projects_open.len()), (0, None, 0));
+        assert_eq!(b.ready(), Err("Tick at least one account first.".into()));
+        b.accounts = vec!["/x/.claude".into()];
         assert_eq!(b.ready(), Err("Give it a name first.".into()));
         b.name = Some("Varde".into());
         assert_eq!(b.ready(), Err("Tick at least one project first.".into()));
@@ -177,6 +192,22 @@ mod tests {
         assert!(load(&dir).is_err());
         std::fs::write(dir.join(FILE), r#"{"may_spend":true}"#).unwrap();
         assert!(load(&dir).unwrap_err().contains("may_spend"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_one_account_of_an_older_file_is_the_first_of_the_list() {
+        for (text, is) in [(r#"{"account":"/a"}"#, vec!["/a"]), (r#"{"account":null}"#, vec![]), (r#"{"accounts":["/b","/a"]}"#, vec!["/b", "/a"]), ("{}", vec![])] {
+            assert_eq!(parse(text).unwrap().accounts, is, "{text}");
+        }
+        assert!(parse(r#"{"accounts":5}"#).is_err());
+        // It can be changed, and is then written as it is now.
+        let dir = temp_dir("persona-older");
+        let older = r#"{"account":"/a","name":"Ada"}"#;
+        std::fs::write(dir.join(FILE), older).unwrap();
+        let (_, text) = change(&dir, Some(older), |b| b.accounts.push("/b".into())).unwrap();
+        assert!(text.contains(r#""accounts""#) && !text.contains(r#""account""#), "{text}");
+        assert_eq!(load(&dir).unwrap().accounts, ["/a", "/b"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

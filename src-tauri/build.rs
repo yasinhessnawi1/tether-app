@@ -100,6 +100,7 @@ const COMMANDS: &[&str] = &[
     "persona_quiet",
     "persona_start",
     "persona_again",
+    "persona_answer",
     "persona_end",
     "persona_state",
     "persona_attach",

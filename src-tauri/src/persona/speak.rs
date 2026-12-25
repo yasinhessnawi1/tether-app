@@ -371,7 +371,9 @@ impl Personas {
 
     /// Starts it for words that wait, in the background. When it does not start, they are held and say why.
     fn wake(&self, id: &Id, dir: &Path, accounts: impl FnOnce() -> Result<Vec<Account>, String> + Send + 'static) {
-        if lock(&self.0.awake).contains_key(id) {
+        let awake = lock(&self.0.awake).contains_key(id);
+        self.wanted(awake);
+        if awake {
             return;
         }
         let (all, who, at) = (self.clone(), id.clone(), dir.to_path_buf());
@@ -506,7 +508,7 @@ mod tests {
 
     fn set_up(dir: &Path) -> Personas {
         let all = Personas::new();
-        all.change_bounds(dir, |b| (b.account, b.name, b.projects_open) = (Some("/a".into()), Some("Ada".into()), vec![ProjectId::new()])).unwrap();
+        all.change_bounds(dir, |b| (b.accounts, b.name, b.projects_open) = (vec!["/a".into()], Some("Ada".into()), vec![ProjectId::new()])).unwrap();
         all
     }
 
@@ -514,7 +516,7 @@ mod tests {
     fn the_switch_starts_nothing_and_off_is_off() {
         let dir = temp_dir("persona-switch");
         let all = Personas::new();
-        assert_eq!(all.switch(&dir, true), Err("Choose an account first.".into()));
+        assert_eq!(all.switch(&dir, true), Err("Tick at least one account first.".into()));
         assert!(!dir.join("on").exists());
         let all = { drop(all); set_up(&dir) };
         assert_eq!(all.say(&Id::Varde, &dir, typed("a"), None, || Ok(vec![])), Err("It is switched off.".into()));

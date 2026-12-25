@@ -111,6 +111,7 @@ export function mountTalk(acts: TalkActs): Talk {
     return h(
       "article",
       { class: `psn-turn is-${t.speaker} is-${t.state}`, "data-n": t.n },
+      t.moved.map((m) => h("div", { class: "psn-dim psn-moved" }, m)),
       h("div", { class: "psn-said" }, from && h("div", { class: "psn-dim" }, from), t.speaker !== "tether" && parts, h("div", { class: "psn-dim psn-time" }, timeOf(t.at, now))),
       answer(t),
       (line !== null || back !== null) &&

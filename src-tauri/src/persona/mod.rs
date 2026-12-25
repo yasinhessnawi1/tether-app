@@ -39,6 +39,8 @@ pub mod tab;
 pub mod talk;
 #[cfg(unix)]
 pub mod tools;
+#[cfg_attr(windows, allow(dead_code))]
+mod which;
 pub mod who;
 
 pub use who::{Id, ProjectId};
@@ -161,6 +163,12 @@ struct Inner {
     seen: Mutex<Option<(u64, overview::Sources)>>,
     /// What was news to each of them already.
     told: Mutex<HashMap<Id, speak::Told>>,
+    /// The accounts of this computer as they were seen last. This, `marks` and `waiting` are taken alone.
+    known: Mutex<Vec<tab::Account>>,
+    /// What was met on them.
+    marks: Mutex<which::Marks>,
+    /// Those whose words wait until an account has room.
+    waiting: Mutex<HashMap<Id, awake::Waiting>>,
     /// When this Tether started. Short names in older answers mean nothing any more.
     began: u64,
 }
@@ -184,6 +192,9 @@ impl Personas {
             talks: Mutex::default(),
             seen: Mutex::default(),
             told: Mutex::default(),
+            known: Mutex::default(),
+            marks: Mutex::default(),
+            waiting: Mutex::default(),
             began: crate::shelf::now(),
         }))
     }

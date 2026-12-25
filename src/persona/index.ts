@@ -7,6 +7,7 @@ import { startLogin } from "../sessions/dialogs";
 import { errText } from "../sessions/modal";
 import type { ClaudeTabs } from "../terminal/index";
 import { acceptView } from "./accept";
+import { calmButton } from "./button";
 import { buttonsOf, inField, looks, mayWake, needsTerminal, stateLine, USED_WHAT, usedLine } from "./pure";
 import { mountSetup, type Setup } from "./setup";
 import { side } from "./side";
@@ -60,9 +61,12 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
   const retry = small("Try again", () => void act(() => api.personaAgain(WHO, 100, 30)));
   const sleep = small("Let it sleep", () => void act(() => api.personaEnd(WHO)));
   const terminal = small("Terminal", () => toTerminal());
+  /** Accounts on which Claude asks something first. */
+  const asks = h("span", { class: "psn-asks" });
+  let asksAs = "";
   terminal.title = `The real terminal it runs in (${IS_MAC ? "Cmd+E" : "Ctrl+Shift+E"})`;
   const toggle = h("input", { type: "checkbox", role: "switch" });
-  const bar = h("div", { class: "psn-bar", hidden: true }, now, used, retry, sleep, terminal, h("label", { class: "psn-switch" }, toggle, "On"));
+  const bar = h("div", { class: "psn-bar", hidden: true }, now, used, asks, retry, sleep, terminal, h("label", { class: "psn-switch" }, toggle, "On"));
   const screen = mountScreen(ctx, WHO, (e) => say(errText(e)));
   const pane = h("div", { class: "psn-root", tabIndex: -1, "data-private": "", "data-agent": "never" }, problem, bar, screen.el, main);
   new ResizeObserver(() => pane.classList.toggle("psn-narrow", pane.clientWidth < NARROW)).observe(pane);
@@ -115,11 +119,24 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
     terminal.setAttribute("aria-expanded", String(see));
     if (!there) return;
     const b = buttonsOf(s.state);
-    const why = s.state === "asleep" && shown?.on && shown.whyNot ? " " + shown.whyNot : "";
+    const why = s.state === "asleep" && s.waits === null && shown?.on && shown.whyNot ? " " + shown.whyNot : "";
     const text = stateLine(s, shown?.bounds?.name ?? (label.textContent || "It"), shown?.on) + note + why;
     // It is read aloud at each change.
     if (now.textContent !== text) now.textContent = text;
-    used.textContent = shown ? usedLine(shown.today) : "";
+    used.textContent = shown ? usedLine(shown.today, s.account) : "";
+    // It answers no question while it thinks.
+    const open = b.stop ? [] : s.asks;
+    const as = JSON.stringify(open);
+    if (as !== asksAs) {
+      asksAs = as;
+      asks.replaceChildren(
+        ...open.map((a) => {
+          const go = calmButton(`Answer Claude on ${a.name}`, () => void act(() => api.personaAnswer(WHO, a.configDir, 100, 30)));
+          go.title = "Claude asks something on this account before it can be used";
+          return go;
+        }),
+      );
+    }
     retry.hidden = !b.again;
     sleep.hidden = !b.sleep;
     terminal.hidden = s.tab === null;
@@ -142,7 +159,7 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
     } catch (e) {
       if (n === asked) say(errText(e));
     }
-    const often = on && state !== null && state.state !== "asleep";
+    const often = on && state !== null && (state.state !== "asleep" || state.waits !== null);
     if (often && ticks === null) ticks = window.setInterval(() => void (document.hidden || lookState()), STATE_MS);
     if (!often && ticks !== null) {
       window.clearInterval(ticks);

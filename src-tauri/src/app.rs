@@ -970,6 +970,7 @@ pub fn run() {
             persona::commands::persona_quiet,
             persona::commands::persona_start,
             persona::commands::persona_again,
+            persona::commands::persona_answer,
             persona::commands::persona_end,
             persona::commands::persona_state,
             persona::commands::persona_attach,

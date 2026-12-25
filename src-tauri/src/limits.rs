@@ -154,6 +154,14 @@ fn of(config: &Path, dir: &Path, home: Option<&Path>, now: u64) -> Option<(u64, 
     status.chain(own).filter(|(at, w)| !w.is_empty() && at + OLD.as_secs() > now).max_by_key(|(at, _)| *at)
 }
 
+/// What is known of the account in this folder. Empty: nothing, which says nothing about its room.
+/// `alone`: it has no folder of its own, so its login's file is in the home folder.
+pub fn known(dir: &str, alone: bool) -> Vec<Window> {
+    let home = crate::util::home();
+    let outside = alone.then(|| Path::new(&home));
+    of(&crate::machines::config_dir(), Path::new(dir), outside, seconds(SystemTime::now())).map(|(_, w)| w).unwrap_or_default()
+}
+
 /// Every account on this computer that says something, fullest first.
 pub fn all() -> Vec<Limits> {
     let now = seconds(SystemTime::now());
@@ -174,7 +182,7 @@ pub fn all() -> Vec<Limits> {
 }
 
 /// From here on a window counts as nearly used up.
-const NEAR: f64 = 90.0;
+pub const NEAR: f64 = 90.0;
 
 fn nearly(account: &str, windows: &[Window]) -> Option<String> {
     let w = windows.iter().filter(|w| w.percent >= NEAR).max_by(|a, b| a.percent.total_cmp(&b.percent))?;

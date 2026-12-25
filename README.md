@@ -23,24 +23,39 @@ terminals, files and pages.
 - **The same settings on your computers**, once you say yes on each: names of sessions, the archive, project buttons and the theme. The newest change counts, and one that was off catches up. Sign-ins, accounts and keys stay where they are.
 - **On a Mac, every question in three places**: beside the files, at the top of the screen, and on your phone through a Telegram bot of your own. Answer in any of them; the first answer counts, and it is gone from the others. Sessions on your paired Macs and Linux machines ask there too; those on a paired Windows PC ask only in their own tab. A session on a Mac that only ends its reply with "Shall I ...?" (in English) is shown there too, and hears what you write.
 - **On a Mac, a room for your agents**: sessions of different accounts and computers write to each other. You read everything, and what they write never counts as your yes. A new idea can be offered to the ones that may be responsible, and you see who takes it.
-- **On a Mac or Linux, one to talk to about all your projects**: the first tab, or Cmd+J. You choose which of your accounts it thinks on, what it is called and which projects it may see. It looks at what your sessions do, what waits for you and what the notes say, keeps a list with you and tells you what it thinks. It cannot act: no files, no commands, no web.
+- **On a Mac or Linux, one to talk to about all your projects**: the first tab, or Cmd+J. You choose which of your accounts it thinks on, what it is called and which projects it may see. Before one account is full it goes on with the next, in the same conversation. It looks at what your sessions do, what waits for you and what the notes say, keeps a list with you and tells you what it thinks. It cannot act: no files, no commands, no web.
 
 Tether runs your own `claude` program. It never reads or copies a login, never answers Claude for
 you, and does not read what is on a claude.ai page. It is a personal project, not made by or connected to Anthropic.
 
-The one you talk to is off until you set it up and switch it on. It never starts by itself: it starts when
-you click into its field or send something, and sleeps after about an hour of quiet. It uses the account you
-chose, and once without a click: after 50 quiet minutes of a longer talk Tether asks it for a note for the
-next one. The tab shows what it used today by list price, which is no bill on a subscription; there is no
-limit on that yet. It hears only of the projects with a tick, and what you paste is shown to it as pasted,
-not as your word. The switch in its tab ends it at once, and so does another choice in its settings.
+The one you talk to is off until you set it up and switch it on. It never starts by itself: it starts when you
+click into its field or send something, and sleeps after about an hour of quiet. It uses the accounts you
+ticked, one at a time, and in two cases without a click: after 50 quiet minutes of a longer talk Tether asks
+it for a note for the next one, and what you sent while all accounts were full goes out when one has room. The
+tab shows what it used today by list price, which is no bill on a subscription; there is no limit on that yet.
+It hears only of the projects with a tick, and what you paste is shown to it as pasted, not as your word. The
+switch in its tab ends it at once, and so does another choice in its settings.
 
-What you say to it stands as plain text in two places, readable by every program that runs as you: in
-Tether's own folder, under `persona`, and in Claude's transcript in the folder of the account you chose,
-under `projects`. Tether does not list that transcript among your sessions, and to delete `persona` does not
-delete it. When a program changes the settings, the projects, the list or the talk in `persona`, that counts
-only after you have seen it and clicked. A program that also forges what Tether keeps there to notice this
-(`accepted.json`, `key`) is not stopped.
+At first every account that is signed in has a tick; nothing counts before you save. It stays on one account
+until 90% of its 5-hour or weekly limit is used. The next message then goes to the first one in your order
+that is signed in and has room, in the same conversation, and a line in the talk says so. The numbers can be
+old, and an account without numbers counts as one with room. When it meets a limit in the middle of an
+answer, your message goes out again on the next account, but not when an answer or a change to your list had
+begun: then you decide. When all are full it waits, says until when, and goes on by itself while Tether runs.
+A model can have a limit of its own; when you save the settings, with another model or the same, it tries
+all accounts again. When Claude asks something first on an account, such as whether it may trust the folder,
+only you answer that, and the talk stays on the old account while that has room. What you say, and what it
+reads of your projects, then also belongs to each ticked account, and Anthropic's terms do not say whether
+changing accounts this way is allowed; the choice is yours. When you take away the tick of an account that
+has the talk in its folder, the talk ends at once and the next one is a new conversation.
+
+What you say to it stands as plain text in two kinds of places, readable by every program that runs as you: in
+Tether's own folder, under `persona`, and in Claude's transcript, under `projects` in the folder of each
+account it has been on, or was only started on: Claude needs the transcript there before it starts, also when
+you then say nothing there. Tether does not list that transcript among your sessions, and to delete `persona`
+does not delete it. When a program changes the settings, the projects, the list or the talk in `persona`, that
+counts only after you have seen it and clicked. A program that also forges what Tether keeps there to notice
+this (`accepted.json`, `key`) is not stopped.
 
 ## Install
 
