@@ -21,9 +21,18 @@ terminals, files and pages.
 - **On a Mac, a session that calls you**: right-click its tab, "Call me when it stops", and the Mac says it aloud when it is done or asks something. Quiet while you look at it, and while the microphone is in use.
 - **On a Mac, every question in three places**: beside the files, at the top of the screen, and on your phone through a Telegram bot of your own. Answer in any of them; the first answer counts, and it is gone from the others.
 - **On a Mac, a room for your agents**: sessions of different accounts and computers write to each other. You read everything, and what they write never counts as your yes.
+- **On a Mac or Linux, one to talk to about all your projects**: the first tab, or Cmd+J. You choose which of your accounts it thinks on, what it is called and which projects it may see. It looks at what your sessions do, what waits for you and what the notes say, keeps a list with you and tells you what it thinks. It cannot act: no files, no commands, no web.
 
 Tether runs your own `claude` program. It never reads or copies a login, never answers Claude for
 you, and does not read what is on a claude.ai page. It is a personal project, not made by or connected to Anthropic.
+
+The one you talk to is off until you set it up and switch it on. It never starts by itself: it starts when
+you click into its field or send something, and sleeps after about an hour of quiet. It uses the account you
+chose, and once without a click: after 50 quiet minutes of a longer talk Tether asks it for a note for the
+next one. The tab shows what it used today by list price; there is no limit on that yet. It hears only of
+the projects with a tick, and what you paste is shown to it as pasted, not as your word. Its files lie in
+Tether's own folder, `persona`, readable by every program that runs as you; what one of them changes there
+counts only after you have seen it and clicked. The switch in its tab ends it at once.
 
 ## Install
 

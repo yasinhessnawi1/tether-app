@@ -20,6 +20,7 @@ pub mod answers;
 pub mod awake;
 pub mod block;
 pub mod bounds;
+pub mod budget;
 pub mod character;
 #[cfg(feature = "gui")]
 pub mod commands;
@@ -31,9 +32,11 @@ pub mod list;
 pub mod overview;
 pub mod projects;
 pub mod said;
+pub mod speak;
 #[cfg(unix)]
 pub mod start;
 pub mod tab;
+pub mod talk;
 #[cfg(unix)]
 pub mod tools;
 pub mod who;
@@ -148,10 +151,16 @@ struct Inner {
     means: OnceLock<Means>,
     /// What the person agreed to, once it is read.
     accepted: Mutex<Option<accepted::Accepted>>,
-    /// Held from reading a file until it is written again.
+    /// Held from reading a file until it is written again. Before `talks`, when both are held.
     files: Mutex<()>,
-    /// The short names on the page.
+    /// The short names, the same on the page and in the talk.
     refs: Mutex<overview::Refs>,
+    /// What is said. Taken alone, or after `awake` or `files`; nothing else is taken while it is held.
+    talks: Mutex<HashMap<Id, speak::Kept>>,
+    /// What the last look found, and when: before a turn there is no time for another one.
+    seen: Mutex<Option<(u64, overview::Sources)>>,
+    /// When this Tether started. Short names in older answers mean nothing any more.
+    began: u64,
 }
 
 /// Cheap to clone.
@@ -170,12 +179,16 @@ impl Personas {
             accepted: Mutex::default(),
             files: Mutex::default(),
             refs: Mutex::default(),
+            talks: Mutex::default(),
+            seen: Mutex::default(),
+            began: crate::shelf::now(),
         }))
     }
 
     /// The page is gone; what runs goes on until the next page shows it.
     pub fn detach_all(&self) {
         self.0.hidden.detach_all();
+        self.watch_none();
     }
 }
 

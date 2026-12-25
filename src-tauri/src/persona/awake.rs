@@ -3,15 +3,21 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+#[cfg(unix)]
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::overview::{Refs, Sources};
+use super::budget::{Meter, Used};
+use super::overview::Sources;
 use super::tab::Account;
-use super::{block, lock, Id, Means, Personas};
+use super::talk::{self, By};
+#[cfg(unix)]
+use super::talk::{Do, End};
+use super::{lock, Id, Means, Personas};
+use crate::limits::{self, Limits};
 use crate::pty::{self, Doing, OnEvent};
 use crate::shelf;
 
@@ -29,8 +35,13 @@ pub struct Awake {
     /// The id of its talk for Claude.
     session: String,
     dir: PathBuf,
-    /// The short names of this talk.
-    refs: Arc<Mutex<Refs>>,
+    /// The name of the account it thinks on.
+    account: String,
+    /// What it was started with, to go on in a new process.
+    accounts: Vec<Account>,
+    /// Claude still has the last talk.
+    goes_on: bool,
+    meter: Meter,
     since: Instant,
     /// When it stood at its prompt for the first time.
     at_prompt: Option<Instant>,
@@ -68,21 +79,40 @@ fn word(doing: Option<Doing>, tools: bool, age: Duration, prompt: Option<Duratio
     }
 }
 
+/// When the limit is over that an account has reached, in milliseconds: the last of its full windows.
+fn until(all: &[Limits], account: &str, now: u64) -> Option<u64> {
+    let own = all.iter().find(|l| l.account == account)?;
+    own.windows.iter().filter(|w| w.percent >= 95.0).filter_map(|w| w.resets_at).map(|s| s * 1000).filter(|t| *t > now).max()
+}
+
+/// A talk that Claude can take up again has a transcript in its account.
+#[cfg(unix)]
+fn has_transcript(account: &str, session: &str) -> bool {
+    let file = format!("{session}.jsonl");
+    let projects = std::fs::read_dir(Path::new(account).join("projects")).into_iter().flatten().flatten();
+    crate::sessions::is_uuid(session) && projects.into_iter().any(|p| std::fs::metadata(p.path().join(&file)).is_ok_and(|m| m.len() > 0))
+}
+
 impl Personas {
     /// `exe`: this program. `look`: everything an overview is made of.
     pub fn set_up(&self, exe: String, look: impl Fn() -> Sources + Send + Sync + 'static) {
         let _ = self.0.means.set(Means { exe, look: Box::new(look) });
     }
 
-    /// Only at a click of the person. When it is awake already this does nothing.
+    /// Only at a click or a word of the person. When it is awake already this does nothing.
+    pub fn start(&self, id: &Id, dir: &Path, accounts: &[Account], cols: u16, rows: u16) -> Result<(), String> {
+        self.start_after(self.0.ends.load(Ordering::SeqCst), id, dir, accounts, cols, rows)
+    }
+
     #[cfg(windows)]
-    pub fn start(&self, _: &Id, dir: &Path, accounts: &[Account], _: u16, _: u16) -> Result<(), String> {
+    pub(super) fn start_after(&self, _: u64, _: &Id, dir: &Path, accounts: &[Account], _: u16, _: u16) -> Result<(), String> {
         super::tab::may_start(dir, &self.bounds(dir)?, accounts).map(drop)
     }
 
-    /// Only at a click of the person. When it is awake already this does nothing.
+    /// `ends`: how often something was ended when the person asked for this. One end more, and it
+    /// does not start.
     #[cfg(unix)]
-    pub fn start(&self, id: &Id, dir: &Path, accounts: &[Account], cols: u16, rows: u16) -> Result<(), String> {
+    pub(super) fn start_after(&self, ends: u64, id: &Id, dir: &Path, accounts: &[Account], cols: u16, rows: u16) -> Result<(), String> {
         use super::{door, start, who, KIND};
         use crate::types::PtySpec;
 
@@ -90,7 +120,6 @@ impl Personas {
             return Err("There is only one persona yet.".into());
         }
         let _one = lock(&self.0.starting);
-        let ends = self.0.ends.load(Ordering::SeqCst);
         let bounds = self.bounds(dir)?;
         let account = super::tab::may_start(dir, &bounds, accounts)?;
         let name = bounds.name.clone().unwrap_or_default();
@@ -106,8 +135,13 @@ impl Personas {
         let file = dir.join(format!("instructions-{}.txt", id.file()));
         super::write_private(&file, instructions.as_bytes())?;
 
-        let session = who::uuid();
-        let refs = Arc::<Mutex<Refs>>::default();
+        // The last talk goes on when that is worth it, else a new one begins.
+        let sum = super::accepted::sha(instructions.as_bytes());
+        let (last, _) = self.talk(id, dir, |t| t.goes_on(&account.config_dir, &sum, shelf::now()).cloned())?;
+        let last = last.filter(|l| has_transcript(&account.config_dir, &l.session));
+        let goes_on = last.is_some();
+        let meter = Meter::new(goes_on, last.as_ref().and_then(|l| l.usd));
+        let session = last.map_or_else(who::uuid, |l| l.session);
         let inside = || (Arc::downgrade(&self.0), id.clone(), session.clone());
         let door = {
             let ((one, who, talk), (inner, whose, this)) = (inside(), inside());
@@ -129,10 +163,11 @@ impl Personas {
             kind: KIND.into(),
             cwd: home.to_string_lossy().into_owned(),
             env_config_dir: account.env.clone(),
-            args: Some(start::argv(true, &session, &name, &bounds, &exe, &sock, &file.to_string_lossy())),
+            args: Some(start::argv(!goes_on, &session, &name, &bounds, &exe, &sock, &file.to_string_lossy())),
             cols,
             rows,
         };
+        let watched;
         {
             // Whoever ends it waits for this, or has raised the count before.
             let mut awake = lock(&self.0.awake);
@@ -144,38 +179,48 @@ impl Personas {
                 let _ = self.0.hidden.kill(&tab);
                 return Err("It ended at once.".into());
             };
-            let one = Awake { tab, pid, session: session.clone(), dir: dir.into(), refs, since: Instant::now(), at_prompt: None, tools: false, usd: None, tokens: None, _held: Box::new((door, held)) };
+            watched = tab.clone();
+            let one = Awake {
+                tab,
+                pid,
+                session: session.clone(),
+                dir: dir.into(),
+                account: account.name.clone(),
+                accounts: accounts.to_vec(),
+                goes_on,
+                meter,
+                since: Instant::now(),
+                at_prompt: None,
+                tools: false,
+                usd: None,
+                tokens: None,
+                _held: Box::new((door, held)),
+            };
+            // Its first hook waits at the door until `awake` is free.
+            let _ = self.talk(id, dir, |t| t.begin(&session, &account.config_dir, &sum, goes_on, shelf::now()));
             awake.insert(id.clone(), one);
         }
         // The terminal of the last one.
         if let Some(old) = lock(&self.0.gone).remove(id) {
             let _ = self.0.hidden.kill(&old);
         }
-        self.watch(id.clone(), session)
+        self.watch(id.clone(), watched)
     }
 
-    /// Notices when it ends by itself, and when it first stands at its prompt.
+    /// Looks after it until it ends: what waits goes out in its turn, and what has been quiet for long
+    /// ends. One process is watched by one of these, known by its terminal: a talk that goes on has the
+    /// same id in the next one.
     #[cfg(unix)]
-    fn watch(&self, id: Id, session: String) -> Result<(), String> {
+    fn watch(&self, id: Id, tab: String) -> Result<(), String> {
         let inner = Arc::downgrade(&self.0);
+        let mut n = 0_u32;
         let started = std::thread::Builder::new().name("persona-watch".into()).spawn(move || loop {
             std::thread::sleep(Duration::from_millis(200));
             let Some(inner) = inner.upgrade() else { return };
-            let mut awake = lock(&inner.awake);
-            let Some(a) = awake.get_mut(&id).filter(|a| a.session == session) else { return };
-            if inner.hidden.live_here().contains(&a.tab) {
-                if matches!(inner.hidden.doing(&a.tab), Some(Doing::Rests | Doing::Failed)) {
-                    a.at_prompt.get_or_insert_with(Instant::now);
-                }
-                continue;
+            n = n.wrapping_add(1);
+            if !Personas(inner).look_after(&id, &tab, n.is_multiple_of(5)) {
+                return;
             }
-            let ended = awake.remove(&id);
-            // Under the lock, so that the next start clears it away.
-            if let Some(a) = &ended {
-                lock(&inner.gone).insert(id.clone(), a.tab.clone());
-            }
-            drop(awake);
-            return;
         });
         started.map(drop).map_err(|e| {
             self.end(&Id::Varde);
@@ -183,30 +228,113 @@ impl Personas {
         })
     }
 
+    /// False: it has ended. `switch`: the switch is looked at too.
+    #[cfg(unix)]
+    fn look_after(&self, id: &Id, tab: &str, switch: bool) -> bool {
+        let (session, dir, doing, tools) = {
+            let mut awake = lock(&self.0.awake);
+            let Some(a) = awake.get_mut(id).filter(|a| a.tab == tab) else { return false };
+            if !self.0.hidden.live_here().contains(&a.tab) {
+                let ended = awake.remove(id);
+                // Under the lock, so that the next start clears it away.
+                lock(&self.0.gone).insert(id.clone(), tab.into());
+                drop(awake);
+                if let Some(a) = ended {
+                    let _ = self.talk(id, &a.dir, |t| t.ended(&a.session, By::Itself, shelf::now()));
+                }
+                return false;
+            }
+            let doing = self.0.hidden.doing(&a.tab);
+            if matches!(doing, Some(Doing::Rests | Doing::Failed)) {
+                a.at_prompt.get_or_insert_with(Instant::now);
+            }
+            (a.session.clone(), a.dir.clone(), doing, a.tools)
+        };
+        // Somebody may have switched it off without this tab.
+        if switch && !super::is_on(&dir) {
+            self.end(id);
+            return false;
+        }
+        let Ok(((), mut todo)) = self.talk(id, &dir, |t| t.tick(&session, shelf::now(), doing, tools)) else { return true };
+        while let Some(d) = todo.pop() {
+            match d {
+                Do::Hand { n, text } => {
+                    let went = self.0.hidden.hand(tab, &text);
+                    if let Ok(((), more)) = self.talk(id, &dir, |t| t.handed(n, went, shelf::now())) {
+                        todo.extend(more);
+                    }
+                }
+                // When it does not work any more there is nothing to stop. Its end is heard, or the time runs out.
+                Do::Escape => drop(self.0.hidden.escape(tab)),
+                Do::End => {
+                    self.end_and_go_on(id, tab);
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        true
+    }
+
+    /// Ends the process. When words wait, the talk goes on in a new one.
+    #[cfg(unix)]
+    fn end_and_go_on(&self, id: &Id, tab: &str) {
+        let (ended, ends) = {
+            let mut awake = lock(&self.0.awake);
+            if awake.get(id).is_none_or(|a| a.tab != tab) {
+                return;
+            }
+            let ends = self.0.ends.fetch_add(1, Ordering::SeqCst) + 1;
+            let _ = self.0.hidden.kill(tab);
+            (awake.remove(id), ends)
+        };
+        let Some(a) = ended else { return };
+        let (dir, session, accounts) = (a.dir.clone(), a.session.clone(), a.accounts.clone());
+        let waits = self.talk(id, &dir, |t| {
+            t.ended(&session, By::Tether, shelf::now());
+            t.waits()
+        });
+        // Its door and its lock, for the next one.
+        drop(a);
+        if waits.is_ok_and(|(w, _)| w) {
+            if let Err(why) = self.start_after(ends, id, &dir, &accounts, 100, 30) {
+                let _ = self.talk(id, &dir, |t| t.hold_all(End::Failed { why }));
+            }
+        }
+    }
+
     /// Ends it, also in the middle of its start. The talk so far stays in Claude's own files.
     pub fn end(&self, id: &Id) {
-        self.0.ends.fetch_add(1, Ordering::SeqCst);
         let ended = {
             let mut awake = lock(&self.0.awake);
+            self.0.ends.fetch_add(1, Ordering::SeqCst);
             let ended = awake.remove(id);
             for tab in ended.as_ref().map(|a| a.tab.clone()).into_iter().chain(lock(&self.0.gone).remove(id)) {
                 let _ = self.0.hidden.kill(&tab);
             }
             ended
         };
-        drop(ended);
+        self.has_ended(id, ended);
+    }
+
+    fn has_ended(&self, id: &Id, ended: Option<Awake>) {
+        if let Some(a) = ended {
+            let _ = self.talk(id, &a.dir, |t| t.ended(&a.session, By::Person, shelf::now()));
+        }
     }
 
     /// Ends whoever is awake. They are never handed to the next Tether, and none comes back by itself.
     pub fn end_all(&self) {
-        self.0.ends.fetch_add(1, Ordering::SeqCst);
         let all = {
             let mut awake = lock(&self.0.awake);
+            self.0.ends.fetch_add(1, Ordering::SeqCst);
             self.0.hidden.kill_all();
             lock(&self.0.gone).clear();
             std::mem::take(&mut *awake)
         };
-        drop(all);
+        for (id, a) in all {
+            self.has_ended(&id, Some(a));
+        }
     }
 
     pub fn state(&self, id: &Id) -> State {
@@ -251,10 +379,10 @@ impl Personas {
 
     /// `talk`: the one the door was opened for.
     pub fn heard(&self, id: &Id, talk: &str, what: &Value) -> Result<Value, String> {
-        let (dir, refs) = {
+        let (dir, account, goes_on) = {
             let awake = lock(&self.0.awake);
             let a = awake.get(id).filter(|a| a.session == talk).ok_or("It is asleep.")?;
-            (a.dir.clone(), Arc::clone(&a.refs))
+            (a.dir.clone(), a.account.clone(), a.goes_on)
         };
         let own = || if what["in"]["session_id"] == *talk { Ok(()) } else { Err("This is another talk.".to_string()) };
         let change = |f: &dyn Fn(&mut Awake)| {
@@ -265,22 +393,50 @@ impl Personas {
         };
         match (what["from"].as_str(), what["op"].as_str()) {
             (Some("tools"), Some("list")) => change(&|a| a.tools = true),
-            (Some("tools"), Some("call")) => Ok(self.tool(id, &dir, &refs, what["name"].as_str().unwrap_or_default(), &what["args"])),
+            (Some("tools"), Some("call")) => Ok(self.tool(id, &dir, &self.0.refs, what["name"].as_str().unwrap_or_default(), &what["args"])),
             (Some("status"), _) => {
                 own()?;
-                change(&|a| {
-                    a.usd = what["in"]["cost"].as_f64().or(a.usd);
-                    a.tokens = what["in"]["tokens"].as_u64().or(a.tokens);
-                })
+                let (usd, tokens) = (what["in"]["cost"].as_f64(), what["in"]["tokens"].as_u64());
+                let (unused, _) = self.talk(id, &dir, |t| {
+                    t.used(usd, tokens);
+                    t.unused()
+                })?;
+                let mut new = 0.0;
+                if let Some(a) = lock(&self.0.awake).get_mut(id).filter(|a| a.session == talk) {
+                    new = usd.map_or(0.0, |u| a.meter.heard(u, unused));
+                    (a.usd, a.tokens) = (usd.or(a.usd), tokens.or(a.tokens));
+                }
+                if new > 0.0 {
+                    self.count(id, &dir, Used { usd: new, turns: 0 });
+                }
+                Ok(Value::Null)
             }
             (Some("hook"), _) => {
                 own()?;
-                let event = what["in"]["hook_event_name"].as_str().unwrap_or_default();
+                let word = |key: &str| what["in"][key].as_str().unwrap_or_default();
+                let now = shelf::now();
+                let event = word("hook_event_name");
                 let text = match event {
-                    "SessionStart" => block::start(self.last_note(id, &dir, &refs).as_ref(), shelf::now()),
-                    "UserPromptSubmit" => block::turn(shelf::now()),
+                    // After Claude has put its own talk together, it has lost what stood before it.
+                    "SessionStart" => self.before_talk(id, &dir, goes_on && word("source") == "resume")?,
+                    "UserPromptSubmit" => {
+                        let (label, _) = self.talk(id, &dir, |t| t.prompt(word("prompt"), now))?;
+                        self.before_turn(id, &dir, &label)
+                    }
                     // Nothing is said at the others: a word at the end of an answer would make it go on.
-                    _ => return Ok(Value::Null),
+                    _ => {
+                        let limit = event == "StopFailure" && word("error") == "rate_limit";
+                        let until = if limit { until(&limits::all(), &account, now) } else { None };
+                        self.talk(id, &dir, |t| match event {
+                            "MessageDisplay" => t.display(word("message_id"), what["in"]["index"].as_u64().unwrap_or(0), word("delta")),
+                            "Stop" => t.stopped(word("last_assistant_message"), now),
+                            "Interrupt" => t.interrupted(now),
+                            "StopFailure" if limit => t.at_limit(until, now),
+                            "StopFailure" => t.broke(talk::why_failed(word("error"), word("error_details")), now),
+                            _ => {}
+                        })?;
+                        return Ok(Value::Null);
+                    }
                 };
                 Ok(json!({ "hookSpecificOutput": { "hookEventName": event, "additionalContext": text } }))
             }
@@ -309,13 +465,41 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_limit_ends_when_its_last_full_window_does() {
+        let window = |name, percent, resets_at| limits::Window { name, percent, resets_at };
+        let of = |windows| vec![Limits { account: "Main".into(), windows: vec![window("week", 100.0, Some(900))], at: 1 }, Limits { account: "Work".into(), windows, at: 1 }];
+        assert_eq!(until(&of(vec![window("5 hours", 100.0, Some(50)), window("week", 40.0, Some(700))]), "Work", 10_000), Some(50_000));
+        assert_eq!(until(&of(vec![window("5 hours", 99.0, Some(50)), window("week", 100.0, Some(700))]), "Work", 10_000), Some(700_000));
+        // Old numbers and unknown accounts say nothing.
+        assert_eq!(until(&of(vec![window("5 hours", 100.0, Some(5))]), "Work", 10_000), None);
+        assert_eq!(until(&of(vec![window("5 hours", 100.0, None)]), "Work", 0), None);
+        assert_eq!(until(&of(vec![]), "Other", 0), None);
+    }
+
     #[cfg(unix)]
     impl Personas {
         /// A small program in place of Claude.
         pub(in crate::persona) fn awake_for_test(&self, script: &str, talk: &str, dir: &Path) -> String {
             let tab = self.0.hidden.run_sh(script);
             let pid = self.0.hidden.pid(&tab).unwrap();
-            let one = Awake { tab: tab.clone(), pid, session: talk.into(), dir: dir.into(), refs: Arc::default(), since: Instant::now(), at_prompt: None, tools: false, usd: None, tokens: None, _held: Box::new(()) };
+            let one = Awake {
+                tab: tab.clone(),
+                pid,
+                session: talk.into(),
+                dir: dir.into(),
+                account: "Work".into(),
+                accounts: Vec::new(),
+                goes_on: false,
+                meter: Meter::new(false, None),
+                since: Instant::now(),
+                at_prompt: None,
+                tools: false,
+                usd: None,
+                tokens: None,
+                _held: Box::new(()),
+            };
+            let _ = self.talk(&Id::Varde, dir, |t| t.begin(talk, "/a", "sum", false, shelf::now()));
             lock(&self.0.awake).insert(Id::Varde, one);
             tab
         }
@@ -332,18 +516,20 @@ mod tests {
 
         let out = heard("one", hook("one", "UserPromptSubmit")).unwrap();
         let text = out["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
-        assert!(out["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit" && text.starts_with("tether\n  speaker: unknown\n"), "{out}");
+        assert!(out["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit" && text.starts_with("tether\n  turn: 1\n  speaker: unknown\n"), "{out}");
         assert!(!out.to_string().contains("Hello"));
         assert!(heard("one", hook("one", "SessionStart")).unwrap()["hookSpecificOutput"]["additionalContext"].as_str().unwrap().starts_with("tether\n  now: "));
-        for event in ["Stop", "MessageDisplay", "Interrupt", "StopFailure", "x"] {
+        for event in ["MessageDisplay", "Stop", "Interrupt", "StopFailure", "x"] {
             assert_eq!(heard("one", hook("one", event)), Ok(Value::Null), "{event}");
         }
+        assert_eq!(all.page(&Id::Varde, &dir, None, 9).unwrap().turns[0].end, Some(End::Answered));
         assert_eq!(heard("one", hook("two", "UserPromptSubmit")), Err("This is another talk.".into()));
         assert_eq!(heard("two", hook("two", "UserPromptSubmit")), Err("It is asleep.".into()));
 
         assert_eq!(heard("one", json!({ "from": "status", "in": { "session_id": "one", "cost": 0.12, "tokens": 18000 } })), Ok(Value::Null));
         assert!(heard("one", json!({ "from": "status", "in": { "cost": 9.0 } })).is_err());
         assert_eq!((all.state(&Id::Varde).usd, all.state(&Id::Varde).tokens), (Some(0.12), Some(18000)));
+        assert_eq!(super::super::budget::today(&dir, &Id::Varde, shelf::now()), Ok(Used { usd: 0.12, turns: 1 }));
         assert!(heard("one", json!({ "from": "x" })).is_err());
         assert_eq!(heard("one", json!({ "from": "tools", "op": "call", "name": "act" })).unwrap()["ok"], false);
         all.end_all();

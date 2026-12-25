@@ -140,6 +140,13 @@ pub(crate) fn keys(mut b: &[u8]) -> Vec<u8> {
     out
 }
 
+/// A text as it can be pasted into a terminal: its lines stay, and no other control character does. An
+/// escape in it would end the paste, and the rest would count as typed.
+pub(crate) fn pasteable(words: &str) -> String {
+    let lines = words.replace("\r\n", "\n").replace('\r', "\n").replace('\t', "    ");
+    lines.chars().filter(|c| *c == '\n' || !c.is_control()).collect()
+}
+
 /// The length of the terminal's own report at the start of `b`; 0 when there is none.
 fn report(b: &[u8]) -> usize {
     match b {
@@ -1332,7 +1339,25 @@ impl PtyManager {
 
     fn say_and(&self, id: &str, words: &str, pause: impl FnOnce()) -> Result<bool, String> {
         let words: String = words.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-        let words = words.trim();
+        self.put(id, words.trim(), false, pause)
+    }
+
+    /// Like `say`, for a message that was written elsewhere: its lines stay lines, and it goes to an
+    /// empty prompt or nowhere. False: it stands there now, and nothing has sent it.
+    pub fn hand(&self, id: &str, words: &str) -> Result<bool, String> {
+        self.put(id, pasteable(words).trim_end(), true, || std::thread::sleep(Duration::from_millis(150)))
+    }
+
+    /// Presses Escape in a program that works. An error when it does not: there Escape means something else.
+    pub fn escape(&self, id: &str) -> Result<(), String> {
+        if self.doing(id) != Some(Doing::Works) {
+            return Err("it does not work now".into());
+        }
+        self.write(id, b"\x1b")
+    }
+
+    /// `empty`: only at a prompt where nothing stands.
+    fn put(&self, id: &str, words: &str, empty: bool, pause: impl FnOnce()) -> Result<bool, String> {
         if words.is_empty() {
             return Err("nothing was said".into());
         }
@@ -1342,6 +1367,7 @@ impl PtyManager {
         match state() {
             None => return Err("this session has ended".into()),
             Some(Some(State::Asks)) => return Err("this session waits for an answer first".into()),
+            Some(_) if empty && !free() => return Err("this session does not stand at an empty prompt".into()),
             Some(_) => {}
         }
         self.write(id, format!("\x1b[200~{words}\x1b[201~").as_bytes())?;
@@ -1933,6 +1959,42 @@ mod tests {
             r.pump(Duration::from_millis(300), true, |r| r.text().contains("bad-"));
             assert!(!r.text().contains("bad-"), "nobody pressed Enter: {:?}", r.text());
         }
+    }
+
+    #[test]
+    fn hand_keeps_lines_and_drops_escapes() {
+        assert_eq!(pasteable("a\r\nb\rc\n\td\x1b[201~\x07\u{9b}e"), "a\nb\nc\n    d[201~e");
+        let says = |state: &str| format!("printf '\\033]7501;state={state}\\007'");
+        // Each line is read alone, so what arrived can be told apart.
+        let mut r = Run::start(&format!("stty -echo; {}; echo idle; read a; read b; read c; echo \"got-$a|$b|$c.\"; {}; echo works; read d", says("idle"), says("working")));
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("idle"));
+        assert!(r.mgr.escape(&r.id).is_err(), "at a prompt Escape opens something");
+        assert_eq!(r.mgr.hand(&r.id, "one\r\n\x1b[201~/clear\n!ls\n\n"), Ok(true));
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("works"));
+        let text = r.text();
+        let (one, rest) = (text.find("one").unwrap(), text.find("|[201~/clear|!ls").unwrap());
+        assert!(one < rest, "{text:?}");
+        assert!(r.mgr.hand(&r.id, "two").is_err(), "not while it works");
+        assert_eq!(r.mgr.escape(&r.id), Ok(()));
+        assert!(r.mgr.hand(&r.id, " \n").is_err() && r.mgr.hand("pty-none", "x").is_err());
+        assert!(!r.text().contains("two"));
+
+        // What the person has typed there is not sent along, and nothing is put beside it.
+        let mut r = Run::start(&format!("stty -echo; {}; echo idle; read a; echo \"bad-$a\"", says("idle")));
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("idle"));
+        r.mgr.typed(&r.id, b"h");
+        assert!(r.mgr.hand(&r.id, "x").is_err());
+        r.pump(Duration::from_millis(300), true, |r| r.text().contains("bad-"));
+        assert!(!r.text().contains("bad-"));
+    }
+
+    #[test]
+    fn say_still_makes_one_line() {
+        let mut r = Run::start("stty -echo; printf '\\033]7501;state=idle\\007'; echo idle; read a; echo \"got-$a.\"");
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("idle"));
+        assert_eq!(r.mgr.say(&r.id, " one\ntwo\tthree\x1b "), Ok(true));
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("got-"));
+        assert!(r.text().contains("one two three"), "{:?}", r.text());
     }
 
     /// Tests that measure or produce a lot of output take turns: side by side they slow each

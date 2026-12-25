@@ -241,12 +241,58 @@ export interface PersonaShown {
   projects: PersonaTick[];
   overview: PersonaOverview;
   still: PersonaStill[];
-  /** What the short names stand for. */
+  /** What the short names stand for, those in its answers too. */
   places: Record<string, PersonaPlace>;
+  /** Short names in answers from before this time mean nothing any more. */
+  since: number;
+  /** The list it keeps with the person, in its order. */
+  list: PersonaItem[];
+  /** The switch. */
+  on: boolean;
+  today: PersonaUsed;
+  /** Files that somebody changed since the person agreed to them. */
+  changed: PersonaChanged[];
   canStart: boolean;
   whyNot: string | null;
   problem: string | null;
 }
+
+/** clicked: the person wrote it, or clicked it. */
+export interface PersonaItem { n: number; id: string; text: string; since: string; clicked: boolean; project?: string }
+
+/** By list price, and how many turns were answered. */
+export interface PersonaUsed { usd: number; turns: number }
+
+/** `was`: what counts; null: nothing yet. `is`: what stands in the file; null: nothing that can be shown. `sha` is of that. */
+export interface PersonaChanged { file: string; was: string | null; is: string | null; sha: string }
+
+/** Only what was typed is the word of the person. */
+export type PersonaPart = { typed: string } | { pasted: string };
+
+export type PersonaEnd = { end: "answered" } | { end: "stopped" } | { end: "blocked" } | { end: "failed"; why: string } | { end: "limit"; until: number | null };
+
+export interface PersonaTurn {
+  n: number;
+  at: number;
+  /** unknown: it stood in the session, and Tether did not send it, or it arrived changed. */
+  speaker: "owner" | "tether" | "unknown";
+  parts: PersonaPart[];
+  about: string | null;
+  /** held: it goes out only at a click, and `end` says why. */
+  state: "waits" | "held" | "sent" | "answers" | "over";
+  end: PersonaEnd | null;
+  answer: { at: number; text: string } | null;
+  /** What can be read of the answer so far. */
+  live: string | null;
+}
+
+export type PersonaEvent =
+  | { kind: "turn"; turn: PersonaTurn }
+  | { kind: "gone"; n: number }
+  | { kind: "live"; n: number; text: string }
+  | { kind: "today"; today: PersonaUsed }
+  /** The list has changed. */
+  | { kind: "lookAgain" };
 
 export interface PersonaState {
   /** asks: Claude itself asks something in its terminal. noTools: its tools did not come. */
@@ -427,6 +473,29 @@ export const api = {
   personaWrite: (id: PersonaId, data: string, binary: boolean) => invoke<void>("persona_write", { id, data, binary }),
   personaResize: (tab: string, cols: number, rows: number) => invoke<void>("persona_resize", { tab, cols, rows }),
   personaAck: (tab: string, bytes: number) => invoke<void>("persona_ack", { tab, bytes }),
+  /** Says something, and gives the number of the message. One that is asleep starts for it. */
+  personaSay: (id: PersonaId, parts: PersonaPart[], about: string | null) => invoke<number>("persona_say", { id, parts, about }),
+  /** Takes back what has not gone out. */
+  personaUnsay: (id: PersonaId, n: number) => invoke<void>("persona_unsay", { id, n }),
+  /** Sends one that was held. */
+  personaSend: (id: PersonaId, n: number) => invoke<void>("persona_send", { id, n }),
+  /** Stops the answer under way. */
+  personaStop: (id: PersonaId) => invoke<void>("persona_stop", { id }),
+  /** "These are my words", about a pasted part. */
+  personaWords: (id: PersonaId, n: number, part: number) => invoke<void>("persona_words", { id, n, part }),
+  /** The last messages before this one, the oldest first. */
+  personaTalk: (id: PersonaId, before: number | null, count: number) => invoke<{ turns: PersonaTurn[]; more: boolean }>("persona_talk", { id, before, count }),
+  /** Every change in the talk from now on. Only the last page that asked hears of them. */
+  personaWatch: (id: PersonaId, onEvent: (e: PersonaEvent) => void): Promise<void> => {
+    const ch = new Channel<PersonaEvent>();
+    ch.onmessage = onEvent;
+    return invoke<void>("persona_watch", { id, onEvent: ch });
+  },
+  /** On starts nothing. Off ends it at once. */
+  personaSwitch: (on: boolean) => invoke<void>("persona_switch", { on }),
+  /** `take`: the file counts from now on; else what counted before is put back. `sha` of what the person saw. */
+  personaAccept: (file: string, sha: string, take: boolean) => invoke<void>("persona_accept", { file, sha, take }),
+  personaList: (id: PersonaId, op: "add" | "done" | "drop" | "order", items: { id?: string; text?: string; project?: string }[]) => invoke<PersonaItem[]>("persona_list", { id, op, items }),
   /** Remote Control ids of this machine's sessions: registry files and transcript records. */
   bridgeMap: (machine: MachineId) => invoke<BridgeEntry[]>("bridge_map", { machine }),
   /** Remote Control for the sessions Tether starts under this account (Tether's own settings). */

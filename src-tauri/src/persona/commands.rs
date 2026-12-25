@@ -4,8 +4,11 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State, Webview};
 
 use super::awake::State as Now;
+use super::list::{Do, Named};
 use super::overview::{self, Sources};
+use super::speak::{Event, Page};
 use super::tab::{Account, Shown};
+use super::talk::Part;
 use super::{Id, Personas, ProjectId};
 use crate::ask::Asks;
 use crate::desk::Desk;
@@ -124,4 +127,88 @@ pub async fn persona_ack(webview: Webview, personas: State<'_, Personas>, tab: S
     own(&webview)?;
     personas.ack(&tab, bytes);
     Ok(())
+}
+
+// ---------------------------------------------------------------- the talk
+
+/// Says something to it, and gives the number of the message. One that is asleep starts for it.
+#[tauri::command]
+pub async fn persona_say(webview: Webview, personas: State<'_, Personas>, id: Id, parts: Vec<Part>, about: Option<ProjectId>) -> Result<u64, String> {
+    own(&webview)?;
+    let personas = personas.inner().clone();
+    off(move || personas.say(&id, &super::dir(), parts, about, accounts)).await
+}
+
+/// Takes back a message that has not gone out.
+#[tauri::command]
+pub async fn persona_unsay(webview: Webview, personas: State<'_, Personas>, id: Id, n: u64) -> Result<(), String> {
+    own(&webview)?;
+    let personas = personas.inner().clone();
+    off(move || personas.take_back(&id, &super::dir(), n)).await
+}
+
+/// Sends a message that was held back.
+#[tauri::command]
+pub async fn persona_send(webview: Webview, personas: State<'_, Personas>, id: Id, n: u64) -> Result<(), String> {
+    own(&webview)?;
+    let personas = personas.inner().clone();
+    off(move || personas.send(&id, &super::dir(), n, accounts)).await
+}
+
+/// Stops the answer under way.
+#[tauri::command]
+pub async fn persona_stop(webview: Webview, personas: State<'_, Personas>, id: Id) -> Result<(), String> {
+    own(&webview)?;
+    let personas = personas.inner().clone();
+    off(move || personas.stop(&id, &super::dir())).await
+}
+
+/// "These are my words", about a part that was pasted.
+#[tauri::command]
+pub async fn persona_words(webview: Webview, personas: State<'_, Personas>, id: Id, n: u64, part: usize) -> Result<(), String> {
+    own(&webview)?;
+    let personas = personas.inner().clone();
+    off(move || personas.own_words(&id, &super::dir(), n, part)).await
+}
+
+/// The last messages before one of them.
+#[tauri::command]
+pub async fn persona_talk(webview: Webview, personas: State<'_, Personas>, id: Id, before: Option<u64>, count: usize) -> Result<Page, String> {
+    own(&webview)?;
+    let personas = personas.inner().clone();
+    off(move || personas.page(&id, &super::dir(), before, count)).await
+}
+
+/// Tells this page of every change in the talk. Only it hears of them.
+#[tauri::command]
+pub async fn persona_watch(webview: Webview, personas: State<'_, Personas>, id: Id, on_event: Channel<Event>) -> Result<(), String> {
+    own(&webview)?;
+    let personas = personas.inner().clone();
+    off(move || personas.watch_talk(&id, &super::dir(), Box::new(move |e| drop(on_event.send(e))))).await
+}
+
+// ---------------------------------------------------------------- what the person sets
+
+/// The switch. On starts nothing; off ends it at once.
+#[tauri::command]
+pub async fn persona_switch(webview: Webview, personas: State<'_, Personas>, on: bool) -> Result<(), String> {
+    own(&webview)?;
+    let personas = personas.inner().clone();
+    off(move || personas.switch(&super::dir(), on)).await
+}
+
+/// A file that somebody changed: it counts from now on, or what counted before is put back.
+#[tauri::command]
+pub async fn persona_accept(webview: Webview, personas: State<'_, Personas>, file: String, sha: String, take: bool) -> Result<(), String> {
+    own(&webview)?;
+    let personas = personas.inner().clone();
+    off(move || personas.accept_changed(&super::dir(), &file, &sha, take)).await
+}
+
+/// The person changes the list, and gets it back.
+#[tauri::command]
+pub async fn persona_list(webview: Webview, personas: State<'_, Personas>, id: Id, op: Do, items: Vec<Named>) -> Result<serde_json::Value, String> {
+    own(&webview)?;
+    let personas = personas.inner().clone();
+    off(move || personas.change_list(&id, &super::dir(), op, &items)).await
 }

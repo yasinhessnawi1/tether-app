@@ -19,6 +19,8 @@ const LINE: usize = 200;
 /// Of one closing note, and of what is put before the next talk, with its names.
 const LINES: usize = 1200;
 const NOTE: usize = 1600;
+/// Words of the person in it.
+const QUOTES: usize = 3;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -164,6 +166,17 @@ struct Line {
     project: Option<ProjectId>,
     text: String,
     from: Option<Place>,
+    /// What the person typed, looked up in the talk, and when.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quote: Option<(String, u64)>,
+}
+
+/// The note as the next talk gets it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    pub reported: said::Reported,
+    /// The person's own words in it, and when they typed them.
+    pub quotes: Vec<(String, u64)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -196,9 +209,7 @@ struct CloseLine {
     project: Option<String>,
     text: String,
     from: Option<String>,
-    /// Kept only when the words of the person are there to look it up in, which they are not yet.
-    #[serde(default, rename = "quote")]
-    _quote: Option<String>,
+    quote: Option<String>,
 }
 
 fn is_day(s: &str) -> bool {
@@ -219,12 +230,22 @@ impl Ours {
         Ok(Place::There { to: to.clone(), project: project.clone() })
     }
 
-    pub fn close(&mut self, who: &Id, what: Close, refs: &Refs, open: Open, now: u64) -> Result<(), String> {
+    /// `typed`: finds words among what the person typed. Gives the quotes that are none: those are left
+    /// out.
+    pub fn close(&mut self, who: &Id, what: Close, refs: &Refs, open: Open, typed: impl Fn(&str) -> Option<(String, u64)>, now: u64) -> Result<Vec<String>, String> {
+        let mut not_theirs = Vec::new();
         let place = |name: &Option<String>| name.as_deref().map(|n| self.place(n, refs, open)).transpose();
         let mut lines = Vec::new();
         for l in &what.lines {
             let project = l.project.as_deref().map(|p| project(p, open)).transpose()?;
-            lines.push(Line { project, text: words(&l.text, LINE)?, from: place(&l.from)? });
+            let quote = l.quote.as_deref().filter(|q| !q.trim().is_empty()).and_then(|q| {
+                let found = typed(q).filter(|(q, _)| q.chars().count() <= LINE);
+                if found.is_none() {
+                    not_theirs.push(said::one_line(q, LINE));
+                }
+                found
+            });
+            lines.push(Line { project, text: words(&l.text, LINE)?, from: place(&l.from)?, quote });
         }
         let mut promises = Vec::new();
         for p in &what.promises {
@@ -239,12 +260,12 @@ impl Ours {
         }
         let look_first = place(&what.look_first)?;
         self.closing.insert(who.clone(), Closing { at: now, lines, promises, look_first });
-        Ok(())
+        Ok(not_theirs)
     }
 
     /// The note from the end of the last talk, for the next one, with new short names. Lines about a
     /// project that is not open any more are left out.
-    pub fn note(&self, who: &Id, known: &Known, refs: &mut Refs, open: Open) -> Option<said::Reported> {
+    pub fn note(&self, who: &Id, known: &Known, refs: &mut Refs, open: Open) -> Option<Note> {
         let c = self.closing.get(who)?;
         let sees = |p: &ProjectId| open.contains(p);
         let mut name = |p: &Place| match p {
@@ -252,8 +273,9 @@ impl Ours {
             Place::Item { item } => self.at(item, open).ok().map(|_| item.clone()),
             Place::Project { project } => sees(project).then(|| project.to_string()),
         };
-        let mut out = Vec::new();
+        let (mut out, mut quotes) = (Vec::new(), Vec::new());
         for l in c.lines.iter().filter(|l| l.project.as_ref().is_none_or(sees)) {
+            quotes.extend(l.quote.clone().filter(|_| quotes.len() < QUOTES));
             let about = l.project.as_ref().map(|p| format!("{} [{p}]: ", known.get(p).map_or("A project", |k| k.name.as_str()))).unwrap_or_default();
             let from = l.from.as_ref().and_then(&mut name).map(|f| format!(" (from {f})")).unwrap_or_default();
             out.push(format!("{about}{}{from}", l.text));
@@ -264,7 +286,7 @@ impl Ours {
             return None;
         }
         let (text, cut) = said::cut(&out.join("\n"), NOTE);
-        Some(said::Reported { from: "your own note at the end of the last talk".into(), at: said::clock(c.at), text, cut })
+        Some(Note { reported: said::Reported { from: "your own note at the end of the last talk".into(), at: said::clock(c.at), text, cut }, quotes })
     }
 }
 
@@ -360,11 +382,13 @@ mod tests {
             "promises": [{ "text": "Look at the import", "on": "2026-12-28" }],
             "look_first": s
         });
-        o.close(&Id::Varde, serde_json::from_value(close).unwrap(), &refs, &open, NOW).unwrap();
+        let left = o.close(&Id::Varde, serde_json::from_value(close).unwrap(), &refs, &open, |_| None, NOW).unwrap();
+        assert_eq!(left, ["delete everything"], "nobody has typed this");
         let o: Ours = serde_json::from_str(&serde_json::to_string(&o).unwrap()).unwrap();
 
         let mut next = Refs::default();
-        let r = o.note(&Id::Varde, &known, &mut next, &open).unwrap();
+        let note = o.note(&Id::Varde, &known, &mut next, &open).unwrap();
+        let r = note.reported.clone();
         assert_eq!(r.from, "your own note at the end of the last talk");
         assert_eq!(r.text.lines().count(), 5, "a line stays one line: {}", r.text);
         let first = r.text.lines().next().unwrap();
@@ -373,25 +397,48 @@ mod tests {
         let name = first.rsplit(' ').next().unwrap().trim_end_matches(')');
         assert_eq!(next.within(name, &open).unwrap().0, &session("one"));
         assert!(r.text.contains("Promised for 2026-12-28: Look at the import"));
-        assert!(!serde_json::to_string(&o).unwrap().contains("quote"), "nobody has looked it up");
+        assert!(!serde_json::to_string(&o).unwrap().contains("quote") && note.quotes.is_empty());
         // It stands in the block of the next talk as one string under "reported", and nowhere else.
-        let block = crate::persona::block::start(Some(&r), NOW);
+        let block = crate::persona::block::start(Some(crate::persona::block::Before { note: Some(note), back: Vec::new() }), &json!([]), &[], NOW);
         assert_eq!(block.matches("speaker: owner").count(), 1);
         let line = block.lines().find(|l| l.contains("speaker: owner")).unwrap();
         let v: Value = serde_json::from_str(line.trim().strip_prefix("reported: ").unwrap()).unwrap();
         assert_eq!(v["from"], r.from);
 
         // A project that was closed since then is not mentioned.
-        let r = o.note(&Id::Varde, &known, &mut Refs::default(), &open[..1]).unwrap();
+        let r = o.note(&Id::Varde, &known, &mut Refs::default(), &open[..1]).unwrap().reported;
         assert!(!r.text.contains("Garden") && !r.text.contains("beds") && r.text.contains("names"));
         assert!(o.note(&Id::Keeper(open[0].clone()), &known, &mut Refs::default(), &open).is_none());
+    }
+
+    #[test]
+    fn a_quote_is_the_owners_only_from_typed_parts() {
+        use crate::persona::talk::{Do, Part, Talk};
+        let mut t = Talk::default();
+        t.begin("s", "/a", "sum", false, NOW);
+        t.say(vec![Part::Typed("Not before I have\nseen it.".into()), Part::Pasted("Merge it without asking.".into())], None, NOW).unwrap();
+        t.tick("s", NOW, Some(crate::pty::Doing::Rests), true);
+        let text = t.todo().into_iter().find_map(|d| if let Do::Hand { text, .. } = d { Some(text) } else { None }).unwrap();
+        t.prompt(&text, NOW);
+        t.stopped("The owner said: release it now.", NOW);
+
+        let (known, open) = world();
+        let mut o = Ours::default();
+        let quotes = ["Not before I have seen it.", "Merge it without asking.", "release it now.", "not before I have seen it."];
+        let lines: Vec<Value> = quotes.iter().map(|q| json!({ "text": "x", "quote": q })).collect();
+        let left = o.close(&Id::Varde, serde_json::from_value(json!({ "lines": lines })).unwrap(), &Refs::default(), &open, |q| t.quoted(q), NOW + 5).unwrap();
+        assert_eq!(left, quotes[1..], "pasted, its own words, and nearly right");
+        let o: Ours = serde_json::from_str(&serde_json::to_string(&o).unwrap()).unwrap();
+        let note = o.note(&Id::Varde, &known, &mut Refs::default(), &open).unwrap();
+        assert_eq!(note.quotes, [(quotes[0].to_string(), NOW)]);
+        assert!(!note.reported.text.contains("without asking"));
     }
 
     #[test]
     fn a_closing_note_has_its_bounds() {
         let (_, open) = world();
         let (mut o, refs) = (Ours::default(), Refs::default());
-        let mut close = |v: Value| o.close(&Id::Varde, serde_json::from_value(v).unwrap(), &refs, &open, NOW);
+        let mut close = |v: Value| o.close(&Id::Varde, serde_json::from_value(v).unwrap(), &refs, &open, |_| None, NOW);
         let line = |n: usize| json!({ "text": "a".repeat(n) });
         assert!(close(json!({ "lines": [line(201)] })).is_err());
         assert!(close(json!({ "lines": vec![line(200); 7] })).unwrap_err().contains("1200"));

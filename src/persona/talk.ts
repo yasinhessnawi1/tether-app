@@ -1,0 +1,308 @@
+import { api, type PersonaEvent, type PersonaShown, type PersonaTurn } from "../api";
+import { clear, h } from "../dom";
+import { calmButton } from "./button";
+import { dayKey, dayLine, fromLine, keyDoes, partsOf, pieces, timeOf, tooLong, turnActs, turnLine, type Block } from "./pure";
+
+/** So many messages at once. */
+const COUNT = 30;
+/** So near the end it stays at the end. */
+const NEAR = 60;
+
+export interface TalkActs {
+  id: string;
+  open(ref: string): void;
+  /** The person begins to write. */
+  wake(): void;
+  /** A message changed, so what it does may have changed too. */
+  changed(e: PersonaEvent): void;
+  failed(e: unknown): void;
+}
+
+export interface Talk {
+  el: HTMLElement;
+  update(s: PersonaShown): void;
+  /** It thinks: Escape stops it. */
+  thinks(on: boolean): void;
+  focus(): void;
+}
+
+/** The talk and the field below it. Everything in it is plain text: an answer may repeat what a session said. */
+export function mountTalk(acts: TalkActs): Talk {
+  let shown: PersonaShown | null = null;
+  let thinks = false;
+  const turns = new Map<number, PersonaTurn>();
+  const rows = new Map<number, HTMLElement>();
+  const days = new Map<string, HTMLDetailsElement>();
+  /** Days that the person opened or closed. */
+  const folded = new Map<string, boolean>();
+  let loaded = false;
+  let early: PersonaEvent[] = [];
+
+  const older = h("button", { class: "ses-btn ses-small psn-older", type: "button", hidden: true, onClick: () => void more() }, "Show older messages");
+  const list = h("div", { class: "psn-turns" });
+  const none = h("p", { class: "psn-dim psn-none" });
+  /** Only whole answers are read aloud, not each line as it comes. */
+  const aloud = h("div", { class: "psn-aloud", "aria-live": "polite" });
+  const scroll = h("div", { class: "psn-scroll", tabIndex: 0, role: "log", "aria-live": "off", "aria-label": "The talk" }, older, none, list);
+
+  const atEnd = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < NEAR;
+  const toEnd = () => (scroll.scrollTop = scroll.scrollHeight);
+  const run = (what: Promise<unknown>) => void what.catch(acts.failed);
+
+  // ---------------------------------------------------------------- one message
+
+  const answer = (t: PersonaTurn): HTMLElement | false => {
+    const text = t.live ?? t.answer?.text;
+    if (text == null) return false;
+    const at = t.answer?.at ?? Date.now();
+    const all = t.live !== null ? [{ text }] : pieces(text, at, shown?.places ?? {}, shown?.since ?? Infinity);
+    return h(
+      "div",
+      { class: "psn-answer" },
+      all.map((p) => ("text" in p ? p.text : h("button", { class: "psn-ref", type: "button", title: "Open it", onClick: () => acts.open(p.ref) }, p.ref))),
+    );
+  };
+
+  const row = (t: PersonaTurn): HTMLElement => {
+    const now = Date.now();
+    const from = fromLine(t);
+    const line = turnLine(t, now);
+    const { back, send } = turnActs(t);
+    const parts = t.parts.map((p, i) => {
+      if ("typed" in p) return h("div", { class: "psn-typed" }, p.typed);
+      const lines = p.pasted.split("\n").length;
+      return h(
+        "details",
+        { class: "psn-pasted" },
+        h("summary", null, `${t.speaker === "owner" ? "Pasted" : "It says"}, ${lines} ${lines === 1 ? "line" : "lines"}: `, h("span", { class: "psn-dim" }, p.pasted.trim().split("\n")[0].slice(0, 80))),
+        h("pre", null, p.pasted),
+        t.speaker === "owner" && calmButton("These are my words", () => run(api.personaWords(acts.id, t.n, i))),
+      );
+    });
+    return h(
+      "article",
+      { class: `psn-turn is-${t.speaker} is-${t.state}`, "data-n": t.n },
+      h("div", { class: "psn-said" }, from && h("div", { class: "psn-dim" }, from), t.speaker !== "tether" && parts, h("div", { class: "psn-dim psn-time" }, timeOf(t.at, now))),
+      answer(t),
+      (line !== null || back !== null) &&
+        h("div", { class: "psn-became" }, line !== null && h("span", null, line), send !== null && calmButton(send, () => run(api.personaSend(acts.id, t.n))), back !== null && calmButton(back, () => run(api.personaUnsay(acts.id, t.n)))),
+    );
+  };
+
+  const day = (at: number): HTMLElement => {
+    const key = dayKey(at);
+    let d = days.get(key);
+    if (!d) {
+      d = h("details", { class: "psn-day" }, h("summary", null));
+      const own = d;
+      own.querySelector("summary")!.addEventListener("click", () => folded.set(key, !own.open));
+      days.set(key, own);
+      // In their order, also when older ones come later.
+      const after = [...days.keys()].filter((k) => k > key).sort()[0];
+      list.insertBefore(own, after ? days.get(after)! : null);
+    }
+    return d;
+  };
+
+  /** Only the last day stands open by itself. */
+  const drawDays = () => {
+    const last = [...days.keys()].sort().pop();
+    for (const [key, d] of days) {
+      const n = d.children.length - 1;
+      if (!n) {
+        d.remove();
+        days.delete(key);
+        continue;
+      }
+      d.open = folded.get(key) ?? key === last;
+      const at = turns.get(Number((d.children[1] as HTMLElement).dataset.n))?.at ?? 0;
+      const text = `${dayLine(at, Date.now())}, ${n} ${n === 1 ? "message" : "messages"}`;
+      const s = d.querySelector("summary")!;
+      if (s.textContent !== text) s.textContent = text;
+    }
+    none.hidden = turns.size > 0;
+  };
+
+  const put = (t: PersonaTurn) => {
+    turns.set(t.n, t);
+    const old = rows.get(t.n);
+    const el = row(t);
+    rows.set(t.n, el);
+    if (old) {
+      // What the person has opened stays open.
+      const open = [...old.querySelectorAll("details")].map((d) => d.open);
+      el.querySelectorAll("details").forEach((d, i) => (d.open = open[i] ?? false));
+      return old.replaceWith(el);
+    }
+    const into = day(t.at);
+    const next = [...into.children].slice(1).find((c) => Number((c as HTMLElement).dataset.n) > t.n);
+    into.insertBefore(el, next ?? null);
+  };
+
+  const hear = (e: PersonaEvent) => {
+    if (!loaded) return void early.push(e);
+    const stay = atEnd();
+    if (e.kind === "turn") {
+      const was = turns.get(e.turn.n);
+      put(e.turn);
+      drawDays();
+      if (e.turn.state === "over" && was?.state !== "over" && e.turn.answer && e.turn.speaker !== "tether") aloud.textContent = e.turn.answer.text;
+    } else if (e.kind === "gone") {
+      turns.delete(e.n);
+      rows.get(e.n)?.remove();
+      rows.delete(e.n);
+      drawDays();
+    } else if (e.kind === "live") {
+      const t = turns.get(e.n);
+      if (t) {
+        const old = t.live;
+        t.live = e.text;
+        const el = old === null ? null : rows.get(e.n)?.querySelector(".psn-answer");
+        if (el) el.textContent = e.text;
+        else put(t);
+      }
+    }
+    if (stay) toEnd();
+    acts.changed(e);
+  };
+
+  const more = async () => {
+    const before = loaded ? Math.min(...turns.keys()) : null;
+    older.disabled = true;
+    try {
+      const got = await api.personaTalk(acts.id, before === null || Number.isFinite(before) ? before : null, COUNT);
+      const [height, top] = [scroll.scrollHeight, scroll.scrollTop];
+      got.turns.forEach(put);
+      drawDays();
+      older.hidden = !got.more;
+      if (loaded) return void (scroll.scrollTop = top + scroll.scrollHeight - height);
+      loaded = true;
+      const heard = early;
+      early = [];
+      heard.forEach(hear);
+      toEnd();
+    } catch (e) {
+      acts.failed(e);
+    } finally {
+      older.disabled = false;
+    }
+  };
+
+  // ---------------------------------------------------------------- the field
+
+  let blocks: Block[] = [];
+  let sending = false;
+  const above = h("div", { class: "psn-blocks" });
+  const field = h("textarea", { class: "ses-input psn-write", rows: 2, "aria-label": "Your message", "aria-describedby": "psn-hint" });
+  const about = h("select", { class: "ses-select psn-about", "aria-label": "About which project" });
+  let aboutAs = "";
+  const hint = h("span", { class: "psn-dim psn-hint", id: "psn-hint" });
+  const send = h("button", { class: "ses-btn ses-primary", type: "button", onClick: () => void go() }, "Send");
+  const stop = h("button", { class: "ses-btn", type: "button", hidden: true, onClick: () => run(api.personaStop(acts.id)) }, "Stop");
+  const write = h("div", { class: "psn-field-all" }, above, field, h("div", { class: "psn-foot" }, send, stop, about, hint));
+
+  const fit = () => {
+    const parts = partsOf(blocks, field.value);
+    const why = tooLong(parts);
+    send.disabled = sending || !parts.length || why !== null || !shown?.on;
+    hint.textContent = why ?? (shown?.on ? "Enter sends, Shift+Enter begins a new line. What you paste counts as shown, not as said." : "Switch it on first.");
+    field.style.height = "auto";
+    field.style.height = Math.min(220, field.scrollHeight + 2) + "px";
+  };
+
+  const drawBlocks = () => {
+    clear(above);
+    blocks.forEach((b, i) => {
+      const lines = b.text.split("\n").length;
+      above.append(
+        h(
+          "div",
+          { class: "psn-block" + (b.own ? " is-own" : "") },
+          h("div", { class: "psn-what" }, h("b", null, b.own ? "Your words" : "Pasted"), h("span", { class: "psn-dim" }, ` ${lines} ${lines === 1 ? "line" : "lines"}`), h("pre", { tabIndex: 0 }, b.text)),
+          !b.own && calmButton("These are my words", () => ((b.own = true), drawBlocks(), field.focus())),
+          h("button", { class: "ses-btn ses-small", type: "button", "aria-label": "Take this out", onClick: () => ((blocks = blocks.filter((_, k) => k !== i)), drawBlocks(), field.focus()) }, "Remove"),
+        ),
+      );
+    });
+    fit();
+  };
+
+  /** Pasted or dropped. It never joins what is typed: nobody could tell afterwards whose words they were. */
+  const show = (e: Event, from: DataTransfer | null) => {
+    e.preventDefault();
+    const text = from?.getData("text/plain") ?? "";
+    if (!text.trim()) return acts.failed("Only text can be shown to it yet.");
+    blocks.push({ text, own: false });
+    drawBlocks();
+    acts.wake();
+  };
+  field.addEventListener("paste", (e) => show(e, e.clipboardData));
+  field.addEventListener("drop", (e) => show(e, e.dataTransfer));
+  field.addEventListener("input", (e) => {
+    fit();
+    if ((e as InputEvent).data) acts.wake();
+  });
+  field.addEventListener("pointerdown", () => acts.wake());
+  field.addEventListener("keydown", (e) => {
+    const does = keyDoes(e, thinks);
+    if (!does) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (does === "stop") run(api.personaStop(acts.id));
+    else if (!e.repeat) void go();
+  });
+
+  const go = async () => {
+    const parts = partsOf(blocks, field.value);
+    fit();
+    if (send.disabled) return;
+    const typed = field.value;
+    const gone = blocks;
+    sending = true;
+    fit();
+    try {
+      await api.personaSay(acts.id, parts, about.value || null);
+      // What was written meanwhile stays.
+      field.value = field.value.startsWith(typed) ? field.value.slice(typed.length) : field.value;
+      blocks = blocks.filter((b) => !gone.includes(b));
+      toEnd();
+    } catch (e) {
+      acts.failed(e);
+    } finally {
+      sending = false;
+      drawBlocks();
+    }
+  };
+
+  api.personaWatch(acts.id, hear).then(more, acts.failed);
+  fit();
+
+  return {
+    el: h("div", { class: "psn-talk" }, scroll, aloud, write),
+    update(s) {
+      const known = JSON.stringify([s.places, s.since]) !== JSON.stringify([shown?.places, shown?.since]);
+      shown = s;
+      none.textContent = `Nothing has been said yet. ${s.bounds?.name ?? "It"} knows the projects you ticked, and starts when you write.`;
+      const open = s.projects.filter((p) => p.open);
+      const as = JSON.stringify(open.map((p) => [p.id, p.name]));
+      if (as !== aboutAs) {
+        aboutAs = as;
+        const was = about.value;
+        about.replaceChildren(h("option", { value: "" }, "About what I name"), ...open.map((p) => h("option", { value: p.id }, "About " + p.name)));
+        about.value = open.some((p) => p.id === was) ? was : "";
+      }
+      // A short name may have become known since its answer was drawn.
+      if (known) {
+        const stay = atEnd();
+        for (const t of turns.values()) if (t.answer && t.answer.at >= s.since && t.live === null && /[sqd]-[0-9a-f]{4}/.test(t.answer.text)) put(t);
+        if (stay) toEnd();
+      }
+      fit();
+    },
+    thinks(on) {
+      thinks = on;
+      stop.hidden = !on;
+    },
+    focus: () => field.focus({ preventScroll: true }),
+  };
+}

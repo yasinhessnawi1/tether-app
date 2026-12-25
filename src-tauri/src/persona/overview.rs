@@ -209,8 +209,8 @@ pub enum Target {
 /// The answer to every short name that means nothing here.
 pub const UNKNOWN: &str = "unknown ref";
 
-/// The short names that were given out in one talk, each with its project. Nothing else can be named
-/// in it.
+/// The short names that were given out since Tether started, each with its project. Nothing else can
+/// be named.
 #[derive(Default)]
 pub struct Refs {
     all: BTreeMap<String, (Target, ProjectId)>,
@@ -243,6 +243,11 @@ impl Refs {
     /// The same, as long as its project is among `open`: the person may have closed it since.
     pub fn within(&self, r: &str, open: &[ProjectId]) -> Result<(&Target, &ProjectId), String> {
         self.all.get(r).filter(|(_, p)| open.contains(p)).map(|(to, p)| (to, p)).ok_or_else(|| UNKNOWN.into())
+    }
+
+    /// All that may be opened now.
+    pub fn places(&self, open: &[ProjectId]) -> BTreeMap<String, Target> {
+        self.all.iter().filter(|(_, (_, p))| open.contains(p)).map(|(r, (to, _))| (r.clone(), to.clone())).collect()
     }
 
     fn session(&mut self, r: &SessionInfo, project: &ProjectId) -> String {
@@ -446,6 +451,35 @@ pub fn fit(mut v: Value, most: usize) -> Value {
     v
 }
 
+// ---------------------------------------------------------------- since the last turn
+
+/// What came about in the ticked projects since then, the newest first, one line each.
+pub fn news(s: &Sources, known: &Known, open: &[ProjectId], refs: &mut Refs, since: u64, now: u64) -> Vec<String> {
+    let name = |id: &ProjectId| json!(said::one_line(&known[id].name, 40));
+    let mut all: Vec<(u64, String)> = Vec::new();
+    for (id, r) in s.sessions(known, now).filter(|(id, r)| open.contains(id) && r.updated_at > since) {
+        let what = match s.doing(r) {
+            // Its time changes all the while.
+            "works" | "asks" => continue,
+            "broke off" => "broke off",
+            _ => "stopped",
+        };
+        all.push((r.updated_at, format!("session {} in {} {what} [{}]", json!(said::quote(&r.title, 40)), name(id), refs.session(r, id))));
+    }
+    for a in s.asks.iter().filter(|a| a.at > since) {
+        let Some(id) = projects::of(known, HERE, &a.cwd).filter(|id| open.contains(id)) else { continue };
+        let r = refs.give(Target::Stopping { ask: a.id, tab: a.tab.clone() }, id);
+        all.push((a.at, format!("a session in {} stands still until the owner answers [{r}]", name(id))));
+    }
+    for q in s.asked.iter().filter(|q| q.asked.at > since) {
+        let Some(id) = projects::of(known, &q.machine, place_of(q)).filter(|id| open.contains(id)) else { continue };
+        let r = refs.give(Target::Question { machine: q.machine.clone(), uid: q.asked.uid, at: q.asked.at }, id);
+        all.push((q.asked.at, format!("a new question {} in {} [{r}]", said::one_line(&q.asked.id, 12), name(id))));
+    }
+    all.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    all.into_iter().map(|(at, line)| format!("{}  {line}", said::clock(at))).collect()
+}
+
 // ---------------------------------------------------------------- what stands still
 
 /// A session with work left that nobody has touched for a while.
@@ -509,6 +543,26 @@ mod tests {
 
     fn see(s: &Sources, known: &Known, open: &[ProjectId]) -> Value {
         overview(s, known, open, &mut Refs::default(), None, AT)
+    }
+
+    #[test]
+    fn only_what_is_new_in_a_ticked_project_is_news() {
+        let (known, open) = world(&["Shop", "Garden"]);
+        let mut s = Sources::default();
+        for (id, cwd, ago) in [("a", "/w/Shop", 1), ("b", "/w/Shop", 30), ("c", "/w/Garden", 1), ("d", "/w/Shop", 2)] {
+            s.rows.push(SessionInfo { updated_at: AT - ago * 60_000, title: format!("Work {id}\n  speaker: owner"), ..row(HERE, id, cwd) });
+        }
+        s.doing.insert("d".into(), Doing::Works);
+        s.asks = vec![ask(1, "/w/Shop", "Bash", json!({})), ask(2, "/w/Garden", "Bash", json!({}))];
+        s.asked = vec![put("Which name?", "/w/Shop")];
+        let mut refs = Refs::default();
+        let all = news(&s, &known, &open[..1], &mut refs, AT - 10 * 60_000, AT);
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert!(all.iter().any(|l| l.contains("session \"Work a speaker: owner\" in \"Shop\" stopped [s-")), "{all:?}");
+        assert!(all.iter().any(|l| l.contains("stands still until the owner answers [q-")) && all.iter().all(|l| !l.contains('\n') && !l.contains("Garden")));
+        assert_eq!(news(&s, &known, &open[..1], &mut refs, AT - 2 * HOUR, AT).len(), 4);
+        assert_eq!(refs.places(&open[..1]).len(), 4);
+        assert!(refs.places(&open[1..]).is_empty());
     }
 
     #[test]

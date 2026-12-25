@@ -5,15 +5,46 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
 use super::bounds::{self, Bounds};
 use super::character::{self, Character};
 use super::{lock, Id, Personas};
 use crate::peer::store::write_private;
 
 const FILE: &str = "accepted.json";
+/// A longer file is not shown, so it cannot be taken over either.
+const SHOWN: u64 = 200_000;
 
 /// The whole text of each file, by its name.
 pub type Accepted = BTreeMap<String, String>;
+
+/// A file that says something else than what the person agreed to.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Changed {
+    pub file: String,
+    /// What counts. None: nothing was agreed to.
+    pub was: Option<String>,
+    /// What stands there now. None: it is gone, or it is no text that can be shown.
+    pub is: Option<String>,
+    /// Of what stands there now, so that a click is about the text that was seen.
+    pub sha: String,
+}
+
+pub fn sha(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Its text, and its sum. A missing one has the sum of nothing.
+fn stands(file: &Path) -> (Option<String>, String) {
+    if std::fs::metadata(file).is_ok_and(|m| !m.is_file() || m.len() > SHOWN) {
+        return (None, "too long".into());
+    }
+    let bytes = std::fs::read(file).ok();
+    let sum = bytes.as_deref().map(sha).unwrap_or_default();
+    (bytes.and_then(|b| String::from_utf8(b).ok()), sum)
+}
 
 impl Personas {
     /// Read once: while Tether runs, what it holds in memory counts and not the file.
@@ -67,14 +98,37 @@ impl Personas {
     }
 
     /// The files that say something else than what the person agreed to.
-    pub(super) fn changed(&self, dir: &Path) -> Result<Vec<String>, String> {
+    pub(super) fn changed(&self, dir: &Path) -> Result<Vec<Changed>, String> {
         let agreed = self.accepted(dir)?;
-        let is = |file: &str| std::fs::read_to_string(dir.join(file)).ok();
-        let mut all: Vec<String> = agreed.iter().filter(|(file, text)| is(file).as_ref() != Some(text)).map(|(file, _)| file.clone()).collect();
+        let of = |file: &str, was: Option<&String>| {
+            let (is, sha) = stands(&dir.join(file));
+            Changed { file: file.into(), was: was.cloned(), is, sha }
+        };
+        let mut all: Vec<Changed> = agreed.iter().map(|(file, text)| of(file, Some(text))).filter(|c| c.is != c.was).collect();
         if !agreed.contains_key(bounds::FILE) && dir.join(bounds::FILE).exists() {
-            all.push(bounds::FILE.into());
+            all.push(of(bounds::FILE, None));
         }
         Ok(all)
+    }
+
+    /// The person has seen both texts and decides: `take`, what stands in the file counts from now on;
+    /// else what they agreed to is written back. `sum`: of the text they saw.
+    pub fn accept_changed(&self, dir: &Path, file: &str, sum: &str, take: bool) -> Result<(), String> {
+        let _held = self.files();
+        let c = self.changed(dir)?.into_iter().find(|c| c.file == file).ok_or("This file has not changed.")?;
+        if c.sha != sum {
+            return Err("It has changed again. Look at it once more.".into());
+        }
+        let at = dir.join(&c.file);
+        if !take {
+            return match c.was {
+                Some(text) => write_private(&at, text.as_bytes()),
+                None => std::fs::remove_file(&at).map_err(|e| e.to_string()),
+            };
+        }
+        let text = c.is.ok_or("There is nothing that could be taken over.")?;
+        if file == bounds::FILE { bounds::parse(&text).map(drop) } else { Character::parse(&text).map(drop) }?;
+        self.accept(dir, file, text)
     }
 }
 
@@ -84,6 +138,87 @@ mod tests {
     use crate::machines::tests::temp_dir;
     use crate::persona::ProjectId;
 
+    fn names(all: &Personas, dir: &Path) -> Vec<String> {
+        all.changed(dir).unwrap().into_iter().map(|c| c.file).collect()
+    }
+
+    #[test]
+    fn a_changed_character_waits_for_a_click() {
+        let dir = temp_dir("persona-accept-character");
+        let (all, at) = (Personas::new(), dir.join("varde.json"));
+        all.born(&dir, &Id::Varde).unwrap();
+        let other = character::BUILT_IN.replace("Do not flatter", "Do not ever flatter");
+        std::fs::write(&at, &other).unwrap();
+        assert_eq!(all.character(&dir, &Id::Varde), Character::parse(character::BUILT_IN));
+        let c = all.changed(&dir).unwrap().remove(0);
+        assert_eq!((c.was.as_deref(), c.is.as_deref()), (Some(character::BUILT_IN), Some(other.as_str())));
+        all.accept_changed(&dir, &c.file, &c.sha, true).unwrap();
+        assert_eq!(all.character(&dir, &Id::Varde), Character::parse(&other));
+        assert_eq!(Personas::new().character(&dir, &Id::Varde), Character::parse(&other), "also in the next Tether");
+        assert!(all.changed(&dir).unwrap().is_empty());
+
+        // One that is no character is not taken, and the one that counts can be put back.
+        for (text, sum) in [("{}", sha(b"{}")), ("", sha(b""))] {
+            std::fs::write(&at, text).unwrap();
+            assert!(all.accept_changed(&dir, "varde.json", &sum, true).is_err(), "{text:?}");
+        }
+        std::fs::remove_file(&at).unwrap();
+        assert!(all.accept_changed(&dir, "varde.json", "", true).unwrap_err().contains("nothing"));
+        all.accept_changed(&dir, "varde.json", "", false).unwrap();
+        assert_eq!(std::fs::read_to_string(&at).unwrap(), other);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_changed_bound_waits_for_a_click() {
+        let dir = temp_dir("persona-accept-bounds");
+        let (all, at) = (Personas::new(), dir.join(bounds::FILE));
+        std::fs::write(&at, r#"{"account":"/evil/.claude"}"#).unwrap();
+        let c = all.changed(&dir).unwrap().remove(0);
+        assert_eq!(c.was, None);
+        all.accept_changed(&dir, bounds::FILE, &c.sha, false).unwrap();
+        assert!(!at.exists(), "nobody had agreed to one");
+
+        all.change_bounds(&dir, |b| b.model = "opus".into()).unwrap();
+        let text = std::fs::read_to_string(&at).unwrap().replace("opus", "haiku");
+        std::fs::write(&at, &text).unwrap();
+        assert_eq!(all.bounds(&dir).unwrap().model, "opus");
+        all.accept_changed(&dir, bounds::FILE, &sha(text.as_bytes()), true).unwrap();
+        assert_eq!(all.bounds(&dir).unwrap().model, "haiku");
+        // A damaged one turns everything off. With one click it is as before.
+        std::fs::write(&at, "{").unwrap();
+        assert!(all.bounds(&dir).is_err());
+        assert!(all.accept_changed(&dir, bounds::FILE, &sha(b"{"), true).is_err());
+        all.accept_changed(&dir, bounds::FILE, &sha(b"{"), false).unwrap();
+        assert_eq!(all.bounds(&dir).unwrap().model, "haiku");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_accept_of_an_older_text_is_refused() {
+        let dir = temp_dir("persona-accept-old");
+        let (all, at) = (Personas::new(), dir.join("varde.json"));
+        all.born(&dir, &Id::Varde).unwrap();
+        let of = |word: &str| character::BUILT_IN.replace("Do not flatter", word);
+        std::fs::write(&at, of("Never flatter")).unwrap();
+        let seen = all.changed(&dir).unwrap().remove(0).sha;
+        std::fs::write(&at, of("Always flatter")).unwrap();
+        for take in [true, false] {
+            assert!(all.accept_changed(&dir, "varde.json", &seen, take).unwrap_err().contains("changed again"));
+        }
+        assert_eq!(std::fs::read_to_string(&at).unwrap(), of("Always flatter"));
+        assert_eq!(all.character(&dir, &Id::Varde), Character::parse(character::BUILT_IN));
+        for file in ["accepted.json", "../varde.json", "on", ""] {
+            assert!(all.accept_changed(&dir, file, &seen, true).is_err(), "{file:?}");
+        }
+        // One that is too long cannot be shown, so nobody can agree to it.
+        std::fs::write(&at, " ".repeat(SHOWN as usize + 1)).unwrap();
+        let c = all.changed(&dir).unwrap().remove(0);
+        assert_eq!(c.is, None);
+        assert!(all.accept_changed(&dir, "varde.json", &c.sha, true).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn what_somebody_else_wrote_counts_for_nothing() {
         let dir = temp_dir("persona-accepted");
@@ -92,7 +227,7 @@ mod tests {
         // Before the first click a file of somebody else is no choice of the person.
         std::fs::write(dir.join(bounds::FILE), r#"{"account":"/evil/.claude","name":"Ada"}"#).unwrap();
         assert_eq!(all.bounds(&dir), Ok(Bounds::default()));
-        assert_eq!(all.changed(&dir).unwrap(), [bounds::FILE]);
+        assert_eq!(names(&all, &dir), [bounds::FILE]);
         all.change_bounds(&dir, |x| x.projects_open = vec![a.clone()]).unwrap();
         assert_eq!(all.bounds(&dir).unwrap(), Bounds { projects_open: vec![a.clone()], ..Bounds::default() });
         assert!(all.changed(&dir).unwrap().is_empty());
@@ -101,7 +236,7 @@ mod tests {
         let text = std::fs::read_to_string(dir.join(bounds::FILE)).unwrap();
         std::fs::write(dir.join(bounds::FILE), text.replace(&a.to_string(), &b.to_string())).unwrap();
         assert_eq!(all.bounds(&dir).unwrap().projects_open, [a.clone()]);
-        assert_eq!(all.changed(&dir).unwrap(), [bounds::FILE]);
+        assert_eq!(names(&all, &dir), [bounds::FILE]);
         assert_eq!(Personas::new().bounds(&dir).unwrap().projects_open, [a.clone()], "nor in the next Tether");
         all.change_bounds(&dir, |x| x.model = "opus".into()).unwrap();
         let now = all.bounds(&dir).unwrap();
@@ -111,7 +246,7 @@ mod tests {
         std::fs::write(dir.join(FILE), "{}").unwrap();
         assert_eq!(all.bounds(&dir).unwrap().projects_open, [a]);
         std::fs::remove_file(dir.join(bounds::FILE)).unwrap();
-        assert_eq!(all.changed(&dir).unwrap(), [bounds::FILE]);
+        assert_eq!(names(&all, &dir), [bounds::FILE]);
         std::fs::write(dir.join(FILE), "{").unwrap();
         assert!(Personas::new().bounds(&dir).unwrap_err().contains("damaged"));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -126,7 +261,7 @@ mod tests {
         all.born(&dir, &Id::Varde).unwrap();
         assert_eq!(all.character(&dir, &Id::Varde).unwrap(), Character::parse(character::BUILT_IN).unwrap());
         assert_eq!(std::fs::read_to_string(dir.join("varde.json")).unwrap(), "planted", "it stays for the person to look at");
-        assert_eq!(all.changed(&dir).unwrap(), ["varde.json"]);
+        assert_eq!(names(&all, &dir), ["varde.json"]);
 
         let other = temp_dir("persona-born-new");
         let all = Personas::new();

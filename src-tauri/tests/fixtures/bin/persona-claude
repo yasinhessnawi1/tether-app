@@ -6,8 +6,9 @@ Beside the folder it runs in: `mode` says how it behaves, `todo` what it does on
 object on each line, {"prompt": ".."} or {"tool": "..", "args": {}}), and it writes `log`.
 
 Modes: plain, no-tools, slow-tools, trust, limit (every answer ends at one), silent-stop (no hook at
-the end of an answer), block (another hook holds every prompt back)."""
-import json, os, subprocess, sys, termios, threading, time, tty
+the end of an answer), block (another hook holds every prompt back), slow-answer (it waits in the middle
+of each answer for Escape)."""
+import json, os, re, select, subprocess, sys, termios, threading, time, tty
 
 args = sys.argv[1:]
 if args == ["--version"]:
@@ -46,6 +47,8 @@ def after(flag):
 mode = read("mode") or "plain"
 settings = json.loads(after("--settings"))
 session = after("--session-id") if "--session-id" in args else after("--resume")
+home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+transcript = os.path.join(home, "projects", re.sub("[^a-zA-Z0-9]", "-", os.getcwd()), session + ".jsonl")
 log(args=args, cwd=os.getcwd(), pid=os.getpid(), account=os.environ.get("CLAUDE_CONFIG_DIR"))
 
 
@@ -66,8 +69,17 @@ def hook(event, **more):
     return ok
 
 
+def turns():
+    try:
+        with open(transcript) as f:
+            return len(f.readlines())
+    except OSError:
+        return 0
+
+
 def status():
-    what = dict(session_id=session, cost={"total_cost_usd": 0.12}, context_window={"total_input_tokens": 18000})
+    """What it cost goes on when the talk does: 0.12 for each turn."""
+    what = dict(session_id=session, cost={"total_cost_usd": round(0.12 * turns(), 2)}, context_window={"total_input_tokens": 18000})
     code, out = run(settings["statusLine"]["command"], what)
     log(status=code, out=out)
 
@@ -89,17 +101,43 @@ class Tools:
         return json.loads(self.runs.stdout.readline())
 
 
+def display(n, *lines):
+    for i, line in enumerate(lines):
+        hook("MessageDisplay", turn_id=str(n), message_id="m%d" % n, index=i, final=i + 1 == len(lines), delta=line)
+
+
+def stopped():
+    """True: Escape was pressed."""
+    end = time.time() + 30
+    while time.time() < end:
+        if select.select([0], [], [], 0.1)[0] and b"\x1b" in os.read(0, 100):
+            return True
+    return False
+
+
 def prompt(text):
     log(prompt=text)
+    # A long paste is marked on its way to the hook.
+    if len(text) > 800 or text.count("\n") > 2:
+        text = '<pasted_content id="a1">\n%s\n</pasted_content id="a1">' % text
     if mode == "block" or not hook("UserPromptSubmit", prompt=text):
         return state("idle")
     state("working")
+    os.makedirs(os.path.dirname(transcript), exist_ok=True)
+    with open(transcript, "a") as f:
+        f.write(json.dumps(dict(type="user", cwd=os.getcwd(), message=dict(role="user", content=text))) + "\n")
     if mode == "limit":
         show("You have hit your limit\r\n")
         hook("StopFailure", error="rate_limit")
+        status()
         return state("idle")
-    show("You said: %s\r\n" % text)
-    hook("MessageDisplay", message="You said")
+    show("You said something\r\n")
+    if mode == "slow-answer":
+        display(turns(), "The first line.\n")
+        if stopped():
+            hook("Interrupt", source="user", reason="stop")
+            return state("idle")
+    display(turns(), "You said: ", text)
     if mode != "silent-stop":
         hook("Stop", last_assistant_message="You said: " + text)
     status()
@@ -128,7 +166,8 @@ if mode == "trust":
     show("Do you trust this folder?\r\n")
     state("blocked")
     log(trusted=typed())
-hook("SessionStart", source="startup")
+hook("SessionStart", source="resume" if "--resume" in args else "startup")
+status()
 tools = None
 if mode == "slow-tools":
 

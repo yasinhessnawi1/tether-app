@@ -8,6 +8,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::bounds::{Bounds, STILL};
+use super::accepted::Changed;
+use super::budget::{self, Used};
 use super::overview::{self, Sources, Still, Target};
 use super::list::{self, Ours};
 use super::projects::{self, Known, RECENT};
@@ -29,8 +31,17 @@ pub struct Shown {
     pub projects: Vec<Row>,
     pub overview: Value,
     pub still: Vec<Still>,
-    /// What the short names in the two above stand for, so that the page can open it.
+    /// What the short names stand for, those in the talk too, so that the page can open it.
     pub places: BTreeMap<String, Target>,
+    /// Short names in answers from before this time mean nothing any more.
+    pub since: u64,
+    /// The list it keeps with the person.
+    pub list: Value,
+    /// The switch.
+    pub on: bool,
+    pub today: Used,
+    /// Files that somebody changed since the person agreed to them.
+    pub changed: Vec<Changed>,
     pub can_start: bool,
     pub why_not: Option<String>,
     pub problem: Option<String>,
@@ -113,9 +124,9 @@ impl Personas {
     pub fn shown(&self, id: &Id, dir: &Path, mut found: Sources, accounts: Vec<Account>, home: &str, now: u64) -> Shown {
         let mut problem = Vec::new();
         let bounds = self.bounds(dir).map_err(|e| problem.push(e)).ok();
-        for file in bounds.iter().flat_map(|_| self.changed(dir).unwrap_or_default()) {
-            problem.push(format!("{file} was changed outside of this tab. What you saved here last stays in force."));
-        }
+        let changed = self.changed(dir).unwrap_or_default();
+        let today = budget::today(dir, id, now).map_err(|e| problem.push(e)).unwrap_or_default();
+        problem.extend(self.talk_problem(id));
         let known = self.learnt(dir, &found, home, now).unwrap_or_else(|e| {
             problem.push(e);
             Known::new()
@@ -128,30 +139,37 @@ impl Personas {
         };
         found.read_notes(&known, &open);
 
-        let listed = super::read::<Ours>(&dir.join(list::FILE)).map(|l| l.projects()).unwrap_or_default();
+        let ours: Ours = super::read(&dir.join(list::FILE)).map_err(|e| problem.push(e)).unwrap_or_default();
+        let listed = ours.projects();
         let mut refs = lock(&self.0.refs);
         let overview = overview::overview(&found, &known, &open, &mut refs, only, now);
         let quiet = bounds.as_ref().is_none_or(|b| b.is_quiet(STILL));
         let still = if quiet { Vec::new() } else { overview::stands_still(&found, &known, &open, &listed, &mut refs, now) };
         let still: Vec<Still> = still.into_iter().filter(|s| only.is_none_or(|p| *p == s.project)).collect();
-        let sections = overview["projects"].as_array().into_iter().flatten().flat_map(|p| [&p["sessions"], &p["waits"]]);
-        let named = sections.filter_map(Value::as_array).flatten().filter_map(|x| x["id"].as_str()).chain(still.iter().map(|s| s.id.as_str()));
-        let places = named.filter_map(|r| Some((r.to_string(), refs.find(r).ok()?.clone()))).collect();
+        let places = refs.places(&open);
+        drop(refs);
 
         // What is missing first: the switch says nothing before everything is chosen.
         let ready = match &bounds {
             Some(b) => chosen(b, &accounts).and_then(|_| may_start(dir, b, &accounts)).map(drop),
             None => Err("What you chose cannot be read, so it is off.".into()),
         };
+        let projects = rows(&known, &open, |m| found.machine(m), now);
+        self.has_seen(found, now);
         Shown {
             id: id.clone(),
             set_up: bounds.as_ref().is_some_and(|b| b.ready().is_ok()),
-            projects: rows(&known, &open, |m| found.machine(m), now),
+            projects,
             bounds,
             accounts,
             overview,
             still,
             places,
+            since: self.0.began,
+            list: ours.shown(&open),
+            on: is_on(dir),
+            today,
+            changed,
             can_start: ready.is_ok(),
             why_not: ready.err(),
             problem: Some(problem.join(" ")).filter(|p| !p.is_empty()),
@@ -353,7 +371,7 @@ mod tests {
             all.sort();
             all
         };
-        assert!(own.len() >= 4 && own.iter().all(|c| c.starts_with("persona_")), "{own:?}");
+        assert!(own.len() >= 20 && own.iter().all(|c| c.starts_with("persona_")), "{own:?}");
         let app = include_str!("../app.rs").split_once("generate_handler![").unwrap().1.split_once(']').unwrap().0;
         assert_eq!(found(app, "persona_", '_'), own, "app.rs");
         assert_eq!(found(include_str!("../../build.rs"), "persona_", '_'), own, "build.rs");

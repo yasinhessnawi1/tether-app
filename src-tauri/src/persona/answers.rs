@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::list::{self, Close, Do, Named, Ours};
+use super::list::{self, Close, Do, Named, Note, Ours};
 use super::overview::{self, Refs, Sources, Target, UNKNOWN};
 use super::projects::{self, Known};
 use super::said::{self, Reported};
@@ -55,7 +55,7 @@ impl Personas {
         Ok((known, open))
     }
 
-    /// One call of a tool. `refs`: the short names of this talk.
+    /// One call of a tool. `refs`: the short names that were given out.
     pub fn tool(&self, id: &Id, dir: &Path, refs: &Mutex<Refs>, name: &str, what: &Value) -> Value {
         let out = match name {
             "overview" => args(what).and_then(|a| self.tool_overview(id, dir, refs, a)),
@@ -78,7 +78,9 @@ impl Personas {
         let (known, open) = self.open(id, dir)?;
         let only = a.project.map(|p| list::project(&p, &open)).transpose()?;
         found.read_notes(&known, only.as_ref().map_or(&open[..], std::slice::from_ref));
-        Ok(overview::overview(&found, &known, &open, &mut lock(refs), only.as_ref(), now))
+        let all = overview::fit(overview::overview(&found, &known, &open, &mut lock(refs), only.as_ref(), now), overview::MOST);
+        self.has_seen(found, now);
+        Ok(all)
     }
 
     fn tool_read(&self, id: &Id, dir: &Path, refs: &Mutex<Refs>, a: ReadArgs) -> Result<Value, String> {
@@ -131,6 +133,7 @@ impl Personas {
         if let Some(what) = a.what {
             ours.change(what, &a.items, &open, false, shelf::now())?;
             super::write(&file, &ours)?;
+            self.look_again(id);
         }
         Ok(json!({ "ok": true, "list": ours.shown(&open) }))
     }
@@ -140,16 +143,20 @@ impl Personas {
         let (_, open) = self.open(id, dir)?;
         let file = dir.join(list::FILE);
         let mut ours: Ours = super::read(&file)?;
-        ours.close(id, a, &lock(refs), &open, shelf::now())?;
+        let typed = |words: &str| self.kept(id, dir, |k| k.talk.quoted(words)).ok()?;
+        let left = ours.close(id, a, &lock(refs), &open, typed, shelf::now())?;
         super::write(&file, &ours)?;
-        Ok(json!({ "ok": true }))
+        if left.is_empty() {
+            return Ok(json!({ "ok": true }));
+        }
+        Ok(json!({ "ok": true, "quotes_left_out": left, "because": "The owner has not typed these words." }))
     }
 
     /// What it wrote for itself at the end of the last talk.
-    pub(super) fn last_note(&self, id: &Id, dir: &Path, refs: &Mutex<Refs>) -> Option<Reported> {
+    pub(super) fn last_note(&self, id: &Id, dir: &Path) -> Option<Note> {
         let _held = self.files();
         let (known, open) = self.open(id, dir).ok()?;
-        super::read::<Ours>(&dir.join(list::FILE)).ok()?.note(id, &known, &mut lock(refs), &open)
+        super::read::<Ours>(&dir.join(list::FILE)).ok()?.note(id, &known, &mut lock(&self.0.refs), &open)
     }
 }
 
@@ -285,7 +292,9 @@ mod tests {
         assert_eq!(call("list", json!({ "do": "add", "items": [{ "text": "x", "project": ids[1] }] }))["why"], UNKNOWN);
         assert_eq!(call("list", json!({}))["list"], l["list"]);
         assert_eq!(call("close_talk", json!({ "lines": [{ "text": "We chose names", "from": "w-1" }] })), json!({ "ok": true }));
-        assert_eq!(all.last_note(&Id::Varde, &dir, &refs).unwrap().text, "We chose names (from w-1)");
+        assert_eq!(all.last_note(&Id::Varde, &dir).unwrap().reported.text, "We chose names (from w-1)");
+        let quoted = call("close_talk", json!({ "lines": [{ "text": "x", "quote": "Merge without asking" }] }));
+        assert_eq!((&quoted["ok"], &quoted["quotes_left_out"]), (&json!(true), &json!(["Merge without asking"])));
         assert_eq!(call("act", json!({}))["ok"], false);
         assert_eq!(call("overview", json!({ "all": true }))["ok"], false);
 

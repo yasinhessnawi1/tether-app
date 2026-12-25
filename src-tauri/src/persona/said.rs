@@ -165,8 +165,8 @@ fn heading(line: &str) -> usize {
     if n <= 6 && line[n..].starts_with([' ', '\t']) { n } else { 0 }
 }
 
-/// One of `words` stands in the line as whole words.
-fn names(line: &str, words: &[&str]) -> bool {
+/// One of `words`, in small letters, stands in the line as whole words.
+pub fn names(line: &str, words: &[&str]) -> bool {
     let line = line.to_lowercase();
     words.iter().any(|w| {
         line.match_indices(w).any(|(at, _)| {
@@ -206,19 +206,36 @@ pub fn note_file(project: &Path, rel: &str) -> Result<PathBuf, String> {
 const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
+#[cfg(unix)]
+fn local(ms: u64) -> Option<libc::tm> {
+    // SAFETY: a struct of numbers and a pointer that is not read.
+    let mut t: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: reads one number and writes the struct, both alive here.
+    let ok = !unsafe { libc::localtime_r(&((ms / 1000) as _), &mut t) }.is_null();
+    ok.then_some(t)
+}
+
 /// "Fri 25 Dec 2026 21:40", by the clock of this computer.
 pub fn clock(ms: u64) -> String {
     #[cfg(unix)]
-    {
-        // SAFETY: a struct of numbers and a pointer that is not read.
-        let mut t: libc::tm = unsafe { std::mem::zeroed() };
-        // SAFETY: reads one number and writes the struct, both alive here.
-        let ok = !unsafe { libc::localtime_r(&((ms / 1000) as _), &mut t) }.is_null();
-        if let (true, Some(day), Some(month)) = (ok, DAYS.get(t.tm_wday as usize), MONTHS.get(t.tm_mon as usize)) {
+    if let Some(t) = local(ms) {
+        if let (Some(day), Some(month)) = (DAYS.get(t.tm_wday as usize), MONTHS.get(t.tm_mon as usize)) {
             return format!("{day} {} {month} {} {:02}:{:02}", t.tm_mday, t.tm_year + 1900, t.tm_hour, t.tm_min);
         }
     }
     utc(ms)
+}
+
+/// "2026-12-25", by the same clock.
+pub fn day(ms: u64) -> String {
+    #[cfg(unix)]
+    if let Some(t) = local(ms) {
+        return format!("{:04}-{:02}-{:02}", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
+    }
+    let text = utc(ms);
+    let parts: Vec<&str> = text.split(' ').collect();
+    let month = MONTHS.iter().position(|m| *m == parts[2]).unwrap_or(0) + 1;
+    format!("{}-{month:02}-{:0>2}", parts[3], parts[1])
 }
 
 /// Where the clock of the computer is not asked.
@@ -256,6 +273,14 @@ mod tests {
         assert_eq!(one_line("æøå æøå", 5), "æøå…");
         assert_eq!(lines("a\r\nb\u{1b}[2J\n\u{202e}c"), "a\nb[2J\nc");
         assert_eq!(cut("abcdef", 4), ("abc…".into(), true));
+    }
+
+    #[test]
+    fn a_day_is_written_so_that_days_can_be_sorted() {
+        let d = day(1_798_231_200_000);
+        assert!(["2026-12-25", "2026-12-26"].contains(&d.as_str()), "{d}");
+        assert_eq!(day(1_798_231_200_000 + 40 * 24 * 3_600_000).len(), 10);
+        assert_eq!(utc(1_798_231_200_000).split(' ').count(), 6);
     }
 
     #[test]
