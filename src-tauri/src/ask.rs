@@ -159,7 +159,11 @@ fn hand_over(dir: &Path, tab: Option<String>, hook: Value, room: Option<Value>) 
     let hello = Hello { key: at.key, tab, hook, room };
     line.write_all(format!("{}\n", serde_json::to_string(&hello).ok()?).as_bytes()).ok()?;
     // A question waits for the person; the room answers at once or not at all.
-    let _ = line.set_read_timeout(hello.room.as_ref().map(|w| if w["op"] == "app" { crate::drive::ANSWER_WITHIN } else { ROOM_WITHIN }));
+    let _ = line.set_read_timeout(hello.room.as_ref().map(|w| match w["op"].as_str() {
+        Some("app") => crate::drive::ANSWER_WITHIN,
+        Some("check" | "join") => crate::peer::check::WITHIN,
+        _ => ROOM_WITHIN,
+    }));
     Some(line)
 }
 

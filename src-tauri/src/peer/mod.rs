@@ -2,7 +2,10 @@
 
 #[cfg(feature = "gui")]
 pub mod commands;
+pub mod check;
 pub mod code;
+pub mod join;
+pub mod names;
 pub mod net;
 pub mod service;
 pub mod store;
@@ -57,6 +60,8 @@ pub fn start(dir: &Path, reach: Reach, me: Me, ptys: &PtyManager) -> Result<&'st
 }
 
 /// Online with this machine's own key and pairings, for the app. Stays so until it quits.
+/// Only one Tether of a machine can be: the window takes the place of the service, which
+/// `tether pair` starts, and with it the terminals that run there.
 pub fn go_online(ptys: &PtyManager) -> Result<&'static Online, String> {
     static TURN: Mutex<()> = Mutex::new(());
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
@@ -64,11 +69,33 @@ pub fn go_online(ptys: &PtyManager) -> Result<&'static Online, String> {
         return Ok(on);
     }
     let dir = machines::config_dir();
-    let held = cli::online_lock(&dir)?.ok_or("Another Tether on this machine is already online.")?;
+    let (held, took_over) = match cli::online_lock(&dir)? {
+        Some(held) => (held, false),
+        None => (cli::stop_service(&dir)?, true),
+    };
+    if took_over || cli::stands_in(&dir) {
+        cli::stand_in(&dir);
+    }
+    // Before anybody can ask for them. Its own from before an update come along, all at once.
+    crate::keeper::claim(ptys);
+    if took_over {
+        crate::again::inherit(crate::again::SERVICE);
+        ptys.lent().load(&dir);
+        // They were told that place when they started. What they ask then waits in this window.
+        if let Err(e) = ptys.asks().listen(&dir.join(crate::lent::PLACE), crate::ask::new_key()) {
+            eprintln!("sessions of the service have no tools of Tether: {e}");
+        }
+    }
     let on = start(&dir, Reach::Internet, cli::me(), ptys)?;
     // Held until this process ends.
     std::mem::forget(held);
     Ok(on)
+}
+
+/// Whether there is any pairing. One in which only the other machine controls this one counts:
+/// it has to find it.
+pub fn paired() -> bool {
+    store::Store::open(&machines::config_dir()).is_ok_and(|s| !s.all().is_empty())
 }
 
 /// Every machine this one may control.

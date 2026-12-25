@@ -37,6 +37,7 @@
     "allow-peer-new-code",
     "allow-peer-wait",
     "allow-peer-withdraw",
+    "allow-peer-check",
     "allow-peer-list",
     "allow-note-sign-in",
     "allow-peer-remove",

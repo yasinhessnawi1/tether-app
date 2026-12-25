@@ -9,6 +9,9 @@ import { invoke, Channel, convertFileSrc } from "@tauri-apps/api/core";
 
 export type MachineId = string; // "local", an ssh host alias, or "peer:<key>" for a paired machine
 
+/** One step of the check of the connections. `ok` null: neither good nor bad. */
+export interface CheckLine { ok: boolean | null; text: string; help: string | null; }
+
 export interface Machine { id: MachineId; label: string; kind: "local" | "ssh" | "peer"; }
 
 /** What a machine says about itself. `direct`: the connection to it needs no relay; null for this one. */
@@ -324,13 +327,16 @@ export interface PersonaState {
 export const api = {
   listMachines: () => invoke<Machine[]>("list_machines").then(named),
   machineAbout: (machine: MachineId) => invoke<About>("machine_about", { machine }),
-  /** Look for the machine that shows this code; peerAnswer then agrees or not. */
-  peerFind: (code: string) => invoke<{ name: string; server: boolean }>("peer_find", { code }),
+  /** Look for the machine that shows this code; peerAnswer then agrees or not. `known`: paired already, and whether it controls this machine; null: new. */
+  peerFind: (code: string) => invoke<{ name: string; server: boolean; known: boolean | null }>("peer_find", { code }),
   peerAnswer: (yes: boolean, bothWays: boolean) => invoke<Machine[]>("peer_answer", { yes, bothWays }).then(named),
+  /** A code to show. It comes once other machines can find it, or fails with the reason. */
   peerNewCode: () => invoke<string>("peer_new_code"),
   /** Resolves with the other machine's name once somebody typed the code there. */
-  peerWait: (code: string) => invoke<string>("peer_wait", { code }),
+  peerWait: () => invoke<string>("peer_wait"),
   peerWithdraw: () => invoke<void>("peer_withdraw"),
+  /** What works between this machine and the paired ones, step by step. Takes up to a minute. */
+  peerCheck: () => invoke<CheckLine[]>("peer_check"),
   peerList: () => invoke<Paired[]>("peer_list"),
   /** Signs out what was signed in there through Tether, and ends the pairing. `signedIn`: still signed in; null: could not be asked. */
   peerRemove: (machine: MachineId) => invoke<{ told: boolean; signedIn: string[] | null }>("peer_remove", { machine }),

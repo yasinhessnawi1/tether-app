@@ -36,6 +36,28 @@ b check "$name" || fail "no answer"
 # Not through b: the pid must be the program's own.
 HOME="$work/b" SHELL=/bin/sh "$bin" serve > "$work/serve.log" 2>&1 & serve=$!
 for _ in $(seq 1 40); do grep -q ": online as" "$work/serve.log" && break; sleep 0.25; done
+# The check is asked of the service. It reaches the other side, and can be shown to anybody.
+for _ in 1 2 3 4 5; do if a check > "$work/check.log" 2>&1; then checked=1; break; fi; sleep 2; done
+[ "${checked:-}" ] || fail "the check finds something wrong"
+grep -q "is online in the background" "$work/check.log" || fail "the check does not come from the service"
+grep -q "can be reached. It controls this machine" "$work/check.log" || fail "the check does not reach the other side"
+if grep -Eq '[0-9a-f]{64}|[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' "$work/check.log"; then fail "a key or an address in the check"; fi
+
+# A code typed where the service runs: the service does the joining and stays online.
+lock=$(if [ "$sd" ]; then echo "$HOME"; else echo "$work/a"; fi)
+lock=$(find "$lock/.config/tether" "$lock/Library" -name online.lock 2>/dev/null | head -1)
+before=$(cut -d' ' -f1 "$lock")
+b pair > "$work/pair2.log" 2>&1 & pairing=$!
+code=
+for _ in $(seq 1 60); do
+  code=$(sed -n 's/.*Pairing code:  *//p' "$work/pair2.log"); [ -z "$code" ] || break; sleep 0.5
+done
+[ -n "$code" ] || fail "no second code"
+echo y | a join "$code" > "$work/join2.log" 2>&1 || fail "join beside the service"
+grep -q "It keeps control of this machine" "$work/join2.log" || fail "join took control away"
+wait $pairing || fail "the second pairing"
+[ "$(cut -d' ' -f1 "$lock")" = "$before" ] || fail "the service went offline for a join"
+a status | grep "both ways" >/dev/null || fail "not both ways"
 
 # One account that was signed in through Tether, and one that was there before.
 if [ -z "$sd" ]; then

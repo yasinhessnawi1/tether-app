@@ -33,6 +33,7 @@ const COMMANDS: &[&str] = &[
     "peer_new_code",
     "peer_wait",
     "peer_withdraw",
+    "peer_check",
     "peer_list",
     "note_sign_in",
     "peer_remove",

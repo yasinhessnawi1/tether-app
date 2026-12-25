@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -154,6 +154,21 @@ fn now() -> u64 {
 
 fn read(at: &Path) -> Vec<Running> {
     std::fs::read(at).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// Lists of a Tether that this one took the place of, still to be taken in.
+static INHERITED: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+
+/// This Tether has the terminals of the one that wrote the list `name`, and looks after its
+/// sessions from now on. Left there, one that the person closes here would come back with it.
+pub fn inherit(name: &'static str) {
+    INHERITED.lock().unwrap_or_else(|e| e.into_inner()).push(name);
+}
+
+/// Adds what the list in `from` has besides `lost`. Those that run are left out later, by `bring`.
+fn take_in(from: &Path, lost: &mut Vec<Running>) {
+    let more: Vec<Running> = read(from).into_iter().filter(|r| lost.iter().all(|l| l.session != r.session)).collect();
+    lost.extend(more);
 }
 
 /// Whole or not at all: this file matters most when the power goes.
@@ -313,7 +328,13 @@ pub fn keep(ptys: PtyManager, name: &str, tell: impl Fn(News) + Send + 'static) 
         let mut carry = Carry::default();
         let mut looked = std::time::Instant::now();
         let mut pause = LIMITS;
+        let mut taken: Vec<PathBuf> = Vec::new();
         loop {
+            for name in std::mem::take(&mut *INHERITED.lock().unwrap_or_else(|e| e.into_inner())) {
+                let from = at.with_file_name(name);
+                take_in(&from, &mut lost);
+                taken.push(from);
+            }
             // Those still to come stay on the list: this Tether may go down too.
             if wait.is_zero() && !lost.is_empty() {
                 let mut r = lost.remove(0);
@@ -396,8 +417,15 @@ pub fn keep(ptys: PtyManager, name: &str, tell: impl Fn(News) + Send + 'static) 
             if written.as_ref() != Some(&list) {
                 match write(&at, &list) {
                     Ok(()) => written = Some(list),
-                    Err(e) => eprintln!("what runs could not be written down: {e}"),
+                    Err(e) => {
+                        eprintln!("what runs could not be written down: {e}");
+                        continue;
+                    }
                 }
+            }
+            // Not before it stands here.
+            for from in taken.drain(..) {
+                let _ = std::fs::remove_file(from);
             }
         }
     });
@@ -470,6 +498,19 @@ mod tests {
         let (spec, after) = resumed(note, "me").unwrap();
         assert_eq!(spec.args.unwrap(), ["--resume", "me"]);
         assert_eq!(after["spec"]["args"][2], "--dangerously-skip-permissions", "for the person's own start");
+    }
+
+    #[test]
+    fn the_list_of_another_tether_is_taken_in_once() {
+        let dir = std::env::temp_dir().join(format!("tether-inherit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let one = |id: &str| Running { session: id.into(), note: String::new(), works: false, tries: 0, since: 0 };
+        write(&dir.join(SERVICE), &[one("a"), one("b")]).unwrap();
+        let mut lost = vec![one("b"), one("c")];
+        take_in(&dir.join(SERVICE), &mut lost);
+        take_in(&dir.join("none.json"), &mut lost);
+        assert_eq!(lost.iter().map(|r| r.session.as_str()).collect::<Vec<_>>(), ["b", "c", "a"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

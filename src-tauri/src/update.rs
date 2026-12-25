@@ -64,7 +64,7 @@ fn numbers(version: &str) -> Option<[u64; 3]> {
     parts.next().is_none().then_some(v)
 }
 
-fn newer(version: &str, than: &str) -> bool {
+pub(crate) fn newer(version: &str, than: &str) -> bool {
     matches!((numbers(version), numbers(than)), (Some(a), Some(b)) if a > b)
 }
 

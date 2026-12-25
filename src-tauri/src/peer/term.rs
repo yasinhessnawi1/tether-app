@@ -91,7 +91,9 @@ pub async fn serve(mgr: PtyManager, start: Start, mut tx: SendStream, mut rx: Re
         let mgr = mgr.clone();
         move || match start {
             // Always a program on this machine: nobody is passed on to a third one.
-            Start::Open { spec, note } => mgr.open_page(PtySpec { machine: "local".into(), ..spec }, note, on_event),
+            Start::Open { spec, note } => {
+                mgr.open_page(PtySpec { machine: "local".into(), ..spec }, note, on_event).inspect(|(id, _)| mgr.is_of_another(id))
+            }
             Start::Attach { id } => mgr.attach_page(&id, on_event).map(|page| (id, page)),
         }
     })

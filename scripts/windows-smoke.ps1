@@ -123,6 +123,11 @@ if ($who -eq 'plain' -and "$(Remote $entry)" -notmatch [regex]::Escape("$bin\tet
 $name = (B status | Select-String '^  (.*)  \(').Matches[0].Groups[1].Value
 B check $name | Tee-Object "$work\check.log" | Write-Host
 if (-not (Said "$work\check.log" 'Connected in')) { Fail 'no answer' }
+# From this side, asked of the service. The other one is not online, so that is no fault here.
+$said = "$(Remote 'tether check')"
+Write-Host $said
+foreach ($want in 'on Windows is online in the background', 'The name service answers', 'A relay answers') { if ($said -notmatch $want) { Fail "check: no '$want'" } }
+if ($said -match '[0-9a-f]{64}') { Fail 'a key in the check' }
 function Service { [int]((Get-Content "$conf\online.txt" -ErrorAction SilentlyContinue) -split ' ')[0] }
 function Online($not) {
   foreach ($i in 1..100) {
@@ -156,6 +161,11 @@ if (-not (Get-Process -Id $shell -ErrorAction SilentlyContinue)) { Fail 'the ter
 # As after a restart of the computer.
 if ($again -eq 'task') {
   $three = Service
+  # While the window was open there was no service, and it may have ended with a sign-out.
+  if (@((Get-ScheduledTask -TaskName Tether).Triggers | Where-Object { $_.Repetition.Interval -eq 'PT5M' }).Count -ne 1) { Fail 'the task does not look again' }
+  # One that comes while there is a service leaves it alone.
+  & "$bin\tether.exe" serve --log
+  if ($LASTEXITCODE -ne 0 -or (Service) -ne $three) { Fail 'a second one is in the way' }
   Stop-Process -Id $three -Force
   Start-ScheduledTask -TaskName Tether
   if (-not (Online $three)) { Fail 'the task does not start it' }

@@ -9,7 +9,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
-use crate::{again, ask, call, carry, desk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, own, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, switch, telegram, update, util, written};
+use crate::{again, ask, call, carry, cli, desk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, own, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, switch, telegram, update, util, written};
 
 pub const MAIN_WINDOW: &str = "main";
 const EVENT_CLOSE_TAB: &str = "tether://close-tab";
@@ -558,10 +558,8 @@ fn quit_without_page(app: &AppHandle, request: u64) {
     dialog.show_with_result(move |answer| {
         app.state::<QuitGuard>().lock().asking = false;
         match quit_answer(&answer) {
-            Some(false) => {
-                again::forget();
-                app.exit(0)
-            }
+            // The person stopped what ran: nothing brings it back, here or in the service.
+            Some(false) => app_exit(app, 0),
             Some(true) => drop(std::thread::spawn(move || {
                 if let Err(e) = quit_and_keep(&app) {
                     eprintln!("quit: the sessions could not be kept running: {e}");
@@ -758,19 +756,21 @@ pub fn run() {
         update::note_started("running");
     }
     let ptys = pty::PtyManager::default();
+    // Nobody is contacted until the first pairing. Before the page, whose first question
+    // includes the terminals that run on paired machines. It brings the kept terminals, and
+    // those of the service with them.
+    if !smoke_mode() && peer::paired() {
+        if let Err(e) = peer::go_online(&ptys) {
+            eprintln!("paired machines: {e}");
+        }
+    }
     // Before the page exists, so that its first question finds them. A smoke run leaves the
     // person's own sessions alone.
     if !smoke_mode() || std::env::var("TETHER_SMOKE").is_ok_and(|m| m == "kept") {
-        let n = keeper::claim(&ptys);
+        keeper::claim(&ptys);
+        let n = ptys.list_here().len();
         if n > 0 {
             eprintln!("keeper: {n} terminals are back");
-        }
-    }
-    // Nobody is contacted until the first pairing. Before the page, whose first question
-    // includes the terminals that run on paired machines.
-    if !smoke_mode() && !peer::machines().is_empty() {
-        if let Err(e) = peer::go_online(&ptys) {
-            eprintln!("paired machines: {e}");
         }
     }
     if !smoke_mode() && !cfg!(target_os = "macos") {
@@ -903,6 +903,7 @@ pub fn run() {
             peer::commands::peer_new_code,
             peer::commands::peer_wait,
             peer::commands::peer_withdraw,
+            peer::commands::peer_check,
             peer::commands::peer_list,
             profiles::note_sign_in,
             peer::commands::peer_remove,
@@ -1011,7 +1012,18 @@ pub fn run() {
         if let RunEvent::Exit = event {
             again::closing();
             app.state::<persona::Personas>().end_all();
-            let _ = app.state::<pty::PtyManager>().kill_all();
+            let ptys = app.state::<pty::PtyManager>();
+            // The service has the sessions that other machines started here, as before.
+            if !SWAPPING.load(Ordering::SeqCst) && cli::comes_back(&machines::config_dir(), peer::online().is_ok()) {
+                if ptys.kill_own() {
+                    if let Err(e) = keep_terminals(app) {
+                        eprintln!("quit: sessions of other machines could not be kept running: {e}");
+                    }
+                }
+                cli::give_back();
+            } else {
+                ptys.kill_all();
+            }
             save_frame();
             // The person quit with a new version ready: the next start is that one.
             if let (Some(new), false) = (update::ready(), SWAPPING.load(Ordering::SeqCst)) {

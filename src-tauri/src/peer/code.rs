@@ -29,10 +29,12 @@ impl Code {
         Code(random[..SYMBOLS].iter().map(|b| ALPHABET[(b & 31) as usize] as char).collect())
     }
 
-    /// As typed by a person: any case, with or without dashes and spaces, O for 0, I or L for 1.
+    /// As typed or pasted by a person: any case, O for 0, I or L for 1. Whatever is neither a
+    /// letter nor a digit is left out: dashes of every kind, spaces, line breaks, and the
+    /// characters without a width that come along when text is copied.
     pub fn parse(text: &str) -> Result<Code, String> {
         let mut out = String::new();
-        for c in text.chars().filter(|c| !c.is_whitespace() && *c != '-') {
+        for c in text.chars().filter(|c| c.is_alphanumeric()) {
             let c = match c.to_ascii_uppercase() {
                 'O' => '0',
                 'I' | 'L' => '1',
@@ -89,7 +91,11 @@ mod tests {
         }
         assert!(Code::generate() != Code::generate());
         assert!(Code::parse("0123-ABCD").err().unwrap().contains("this one has 8"));
+        for pasted in ["0123\u{2013}ABCD\u{2014}1X0Z", "\u{feff}0123 ABCD\r\n1X0Z\n", "0123\u{a0}AB\u{200b}CD\u{2011}1X0Z", "\"0123-ABCD-1X0Z\"."] {
+            assert!(Code::parse(pasted).unwrap() == code, "{pasted:?}");
+        }
         assert!(Code::parse("0123-ABCD-1X0!").is_err());
+        assert!(Code::parse("0123-ABCD-1X0U").is_err());
         assert!(Code::parse("0123-ABCD-1XØZ").is_err());
     }
 

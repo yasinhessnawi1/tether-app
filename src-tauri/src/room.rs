@@ -1003,7 +1003,7 @@ pub mod commands {
         });
         let (r, p, l) = (Arc::clone(&room), ptys.clone(), lead.clone());
         ptys.asks().on_room(move |tab, what| {
-            if let Some(answer) = crate::shelf::take(&p, tab, what).or_else(|| crate::drive::take(&p, tab, what)) {
+            if let Some(answer) = crate::peer::check::take(what).or_else(|| crate::shelf::take(&p, tab, what)).or_else(|| crate::drive::take(&p, tab, what)) {
                 return answer;
             }
             // Whoever calls has the tools.
