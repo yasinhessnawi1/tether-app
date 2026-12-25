@@ -10,6 +10,9 @@ use std::sync::{Mutex, OnceLock};
 /// The specification's cap on one report.
 const MAX_REPORT: usize = 4096;
 
+/// The answer to a program that asks whether its reports are understood.
+pub const UNDERSTOOD: &[u8] = b"\x1b]7501;?\x1b\\";
+
 enum At {
     Ground,
     Esc,
@@ -22,7 +25,7 @@ enum At {
 }
 
 /// Finds status reports in a byte stream that is cut at arbitrary places.
-pub struct Scanner(At, Option<State>, bool);
+pub struct Scanner(At, Option<State>, bool, bool);
 
 /// What a program said last about itself.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -38,7 +41,7 @@ pub enum State {
 
 impl Default for Scanner {
     fn default() -> Self {
-        Scanner(At::Ground, None, false)
+        Scanner(At::Ground, None, false, false)
     }
 }
 
@@ -121,9 +124,16 @@ impl Scanner {
         std::mem::take(&mut self.2)
     }
 
+    /// Whether it has asked since this was asked last if its reports are understood here. Claude
+    /// makes none before somebody has said so, see `UNDERSTOOD`.
+    pub fn asked(&mut self) -> bool {
+        std::mem::take(&mut self.3)
+    }
+
     /// `7501;state=blocked:app=…`. None for a query or anything that names no state.
     fn report(&mut self, osc: &[u8]) -> Option<bool> {
         let text = std::str::from_utf8(osc.strip_prefix(b"7501;")?).ok()?;
+        self.3 |= text == "?";
         let state = text.split(':').find_map(|kv| kv.strip_prefix("state="))?;
         self.1 = Some(match state {
             // Claude says "idle" before its first prompt and "done" after each answer.
@@ -175,6 +185,17 @@ impl Waiting {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn the_question_whether_reports_are_understood_is_heard_once() {
+        let mut s = Scanner::default();
+        assert!(!s.asked());
+        s.feed(b"\x1b]7501;state=idle\x07\x1b]0;?\x07");
+        assert!(!s.asked());
+        s.feed(b"\x1b]75");
+        s.feed(UNDERSTOOD.strip_prefix(b"\x1b]75").unwrap());
+        assert_eq!((s.asked(), s.asked(), s.state()), (true, false, Some(State::Idle)));
+    }
 
     #[test]
     fn work_is_seen_also_when_it_is_over_at_once() {
