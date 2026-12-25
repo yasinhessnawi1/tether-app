@@ -439,6 +439,11 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 // Quit guard: Cmd+Q and the red button take one path
 // ---------------------------------------------------------------------------
 
+/// Whether the service takes over what other machines opened here when this window ends. Not for a smoke run.
+pub fn others_run_on() -> bool {
+    !smoke_mode() && cli::comes_back(&machines::config_dir(), peer::online().is_ok())
+}
+
 fn quit_question(running_ptys: usize) -> String {
     let what = match running_ptys {
         0 => "Unsaved edits, if any, will be lost.".to_string(),
@@ -533,7 +538,9 @@ fn quit_without_page(app: &AppHandle, request: u64) {
         st.taken_over = request;
         st.asking = true;
     }
-    let running = app.state::<pty::PtyManager>().live_count() as usize;
+    let ptys = app.state::<pty::PtyManager>();
+    let run_on = if others_run_on() { ptys.live_here().len().saturating_sub(ptys.live_own().len()) } else { 0 };
+    let running = ptys.live_count().saturating_sub(run_on);
     eprintln!("quit: the page did not answer; {running} terminal session(s) running");
     let window = app.get_webview_window(MAIN_WINDOW);
     // Without a page there are no editors, so nothing unsaved can be lost.
@@ -785,6 +792,12 @@ pub fn run() {
         if let Err(e) = open {
             eprintln!("sessions here have no tools of Tether: {e}");
         }
+        // Sessions from before the first pairing were told that place.
+        if place != lent::ALONE {
+            if let Err(e) = ptys.asks().listen(&machines::config_dir().join(lent::ALONE), ask::new_key()) {
+                eprintln!("older sessions here have no tools of Tether: {e}");
+            }
+        }
     }
     let quiet = std::env::args().any(|a| a == update::QUIET);
     let mut context = tauri::generate_context!();
@@ -1020,7 +1033,7 @@ pub fn run() {
             app.state::<persona::Personas>().end_all();
             let ptys = app.state::<pty::PtyManager>();
             // The service has the sessions that other machines started here, as before.
-            if !SWAPPING.load(Ordering::SeqCst) && cli::comes_back(&machines::config_dir(), peer::online().is_ok()) {
+            if !SWAPPING.load(Ordering::SeqCst) && others_run_on() {
                 if ptys.kill_own() {
                     if let Err(e) = keep_terminals(app) {
                         eprintln!("quit: sessions of other machines could not be kept running: {e}");

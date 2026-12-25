@@ -80,6 +80,9 @@ pub fn go_online(ptys: &PtyManager) -> Result<&'static Online, String> {
     crate::keeper::claim(ptys);
     if took_over {
         crate::again::inherit(crate::again::SERVICE);
+    }
+    // Also after an update of a window that took the place before: those sessions still run.
+    if took_over || cli::stands_in(&dir) {
         ptys.lent().load(&dir);
         // They were told that place when they started. What they ask then waits in this window.
         if let Err(e) = ptys.asks().listen(&dir.join(crate::lent::PLACE), crate::ask::new_key()) {

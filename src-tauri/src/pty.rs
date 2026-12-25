@@ -1022,7 +1022,8 @@ impl PtyManager {
         if waits {
             self.inner.waiting.set(&id, true);
         }
-        if elsewhere {
+        // Exchanged for another program it stays whose it was: a tab here may have shown it.
+        if elsewhere && !matches!(shows, Shows::Same(_)) {
             self.is_of_another(&id);
         }
         let clear = matches!(shows, Shows::Same(_));
@@ -1737,6 +1738,14 @@ impl PtyManager {
         lock(&self.inner.entries).iter().filter(|(_, e)| !*lock(&e.reaped)).map(|(id, _)| id.clone()).collect()
     }
 
+    /// Those of them that end with this Tether, when the ones of other machines go back to the service.
+    pub fn live_own(&self) -> Vec<String> {
+        let mut all = self.live_here();
+        let others = lock(&self.inner.others);
+        all.retain(|id| !others.contains(id));
+        all
+    }
+
     pub fn live_count(&self) -> usize {
         lock(&self.inner.entries)
             .values()
@@ -1864,7 +1873,7 @@ mod commands {
 
     #[tauri::command]
     pub async fn pty_live(state: tauri::State<'_, PtyManager>) -> Result<Vec<String>, String> {
-        Ok(state.live_here())
+        Ok(if crate::app::others_run_on() { state.live_own() } else { state.live_here() })
     }
 
     #[tauri::command]
@@ -2457,6 +2466,7 @@ mod tests {
         let theirs = run.mgr.list_here().into_iter().find(|t| t.id != run.id).unwrap();
         let (own, pid) = (run.mgr.pid(&run.id).unwrap(), theirs.pid.unwrap());
         run.mgr.is_of_another(&theirs.id);
+        assert_eq!(run.mgr.live_own(), [run.id.clone()], "the question before the end names only what ends");
         assert!(run.mgr.kill_own());
         assert!(wait_gone(own, Duration::from_secs(5)));
         assert_eq!(run.mgr.list_here().into_iter().map(|t| t.id).collect::<Vec<_>>(), [theirs.id.clone()]);

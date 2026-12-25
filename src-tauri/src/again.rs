@@ -165,6 +165,11 @@ pub fn inherit(name: &'static str) {
     INHERITED.lock().unwrap_or_else(|e| e.into_inner()).push(name);
 }
 
+/// Only one whose name is expected comes back, see `PtyManager::open_expected`.
+fn announce(ptys: &PtyManager, lost: &[Running]) {
+    lost.iter().filter(|r| !r.tab.is_empty()).for_each(|r| ptys.expect(&r.tab));
+}
+
 /// Adds what the list in `from` has besides `lost`. Those that run are left out later, by `bring`.
 fn take_in(from: &Path, lost: &mut Vec<Running>) {
     let more: Vec<Running> = read(from).into_iter().filter(|r| lost.iter().all(|l| l.session != r.session)).collect();
@@ -334,7 +339,7 @@ pub fn keep(ptys: PtyManager, name: &str, tell: impl Fn(News) + Send + 'static) 
     let at = FILE.get_or_init(|| machines::config_dir().join(name)).clone();
     let mut lost = read(&at);
     // Now, before a tab on another device asks for one.
-    lost.iter().filter(|r| !r.tab.is_empty()).for_each(|r| ptys.expect(&r.tab));
+    announce(&ptys, &lost);
     let _ = std::thread::Builder::new().name("again".into()).spawn(move || {
         // Work under way first.
         lost.sort_by_key(|r| !r.works);
@@ -351,6 +356,7 @@ pub fn keep(ptys: PtyManager, name: &str, tell: impl Fn(News) + Send + 'static) 
             for name in std::mem::take(&mut *INHERITED.lock().unwrap_or_else(|e| e.into_inner())) {
                 let from = at.with_file_name(name);
                 take_in(&from, &mut lost);
+                announce(&ptys, &lost);
                 taken.push(from);
             }
             // Those still to come stay on the list: this Tether may go down too.
@@ -537,12 +543,15 @@ mod tests {
     fn the_list_of_another_tether_is_taken_in_once() {
         let dir = std::env::temp_dir().join(format!("tether-inherit-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let one = |id: &str| Running { session: id.into(), tab: String::new(), note: String::new(), works: false, tries: 0, since: 0 };
+        let one = |id: &str| Running { session: id.into(), tab: format!("pty-{id}"), note: String::new(), works: false, tries: 0, since: 0 };
         write(&dir.join(SERVICE), &[one("a"), one("b")]).unwrap();
         let mut lost = vec![one("b"), one("c")];
         take_in(&dir.join(SERVICE), &mut lost);
         take_in(&dir.join("none.json"), &mut lost);
         assert_eq!(lost.iter().map(|r| r.session.as_str()).collect::<Vec<_>>(), ["b", "c", "a"]);
+        let ptys = PtyManager::default();
+        announce(&ptys, &lost);
+        assert!(lost.iter().all(|r| ptys.expected(&r.tab)), "one that nobody expects is dropped");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
