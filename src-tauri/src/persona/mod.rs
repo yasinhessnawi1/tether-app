@@ -159,6 +159,8 @@ struct Inner {
     talks: Mutex<HashMap<Id, speak::Kept>>,
     /// What the last look found, and when: before a turn there is no time for another one.
     seen: Mutex<Option<(u64, overview::Sources)>>,
+    /// What was news to each of them already.
+    told: Mutex<HashMap<Id, speak::Told>>,
     /// When this Tether started. Short names in older answers mean nothing any more.
     began: u64,
 }
@@ -181,6 +183,7 @@ impl Personas {
             refs: Mutex::default(),
             talks: Mutex::default(),
             seen: Mutex::default(),
+            told: Mutex::default(),
             began: crate::shelf::now(),
         }))
     }

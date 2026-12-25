@@ -221,13 +221,16 @@ export interface PersonaOverview {
   not_reached: string[];
 }
 
-export type PersonaPlace =
+/** name: the title of the session, the question, or the file of the note. The first two are what a session says. */
+export type PersonaPlace = { name: string } & (
   | { kind: "session"; machine: MachineId; account: string; id: string }
   | { kind: "question"; machine: MachineId; uid: number; at: number }
   | { kind: "stopping"; ask: number; tab: string | null }
-  | { kind: "note"; project: string; file: string };
+  | { kind: "note"; project: string; file: string }
+);
 
-export interface PersonaTick { id: string; name: string; machine: string; folder: string; open: boolean; seen: number }
+/** All that lies in its folders belongs to it. here: on this computer. */
+export interface PersonaTick { id: string; name: string; folders: { machine: string; here: boolean; folder: string }[]; open: boolean; seen: number }
 
 export interface PersonaStill { id: string; project: string; name: string; title: string; since: number }
 
@@ -281,7 +284,8 @@ export interface PersonaTurn {
   /** held: it goes out only at a click, and `end` says why. */
   state: "waits" | "held" | "sent" | "answers" | "over";
   end: PersonaEnd | null;
-  answer: { at: number; text: string } | null;
+  /** names: what its short names stood for when it was given. */
+  answer: { at: number; text: string; names: Record<string, string> } | null;
   /** What can be read of the answer so far. */
   live: string | null;
 }
@@ -292,11 +296,18 @@ export type PersonaEvent =
   | { kind: "live"; n: number; text: string }
   | { kind: "today"; today: PersonaUsed }
   /** The list has changed. */
-  | { kind: "lookAgain" };
+  | { kind: "lookAgain" }
+  /** It has started or ended. */
+  | { kind: "state" }
+  /** All short names, as they are now. */
+  | { kind: "places"; places: Record<string, PersonaPlace> };
 
 export interface PersonaState {
-  /** asks: Claude itself asks something in its terminal. noTools: its tools did not come. */
-  state: "asleep" | "starts" | "asks" | "noTools" | "works" | "ready";
+  /** slow: it says nothing yet, so it may stand at a question in its terminal. asks: Claude itself asks
+      something there. noTools: its tools did not come. */
+  state: "asleep" | "starts" | "slow" | "asks" | "noTools" | "works" | "ready";
+  /** Words wait for it, or an answer is under way. */
+  busy: boolean;
   /** Its terminal, also after it ended by itself. */
   tab: string | null;
   /** Of this talk, by list price. */
@@ -460,6 +471,8 @@ export const api = {
   personaQuiet: (kind: "still", on: boolean) => invoke<void>("persona_quiet", { kind, on }),
   /** Only at a click of the person. Rejects with the reason in words. */
   personaStart: (id: PersonaId, cols: number, rows: number) => invoke<void>("persona_start", { id, cols, rows }),
+  /** Ends it and starts it anew. Words that wait go on waiting. */
+  personaAgain: (id: PersonaId, cols: number, rows: number) => invoke<void>("persona_again", { id, cols, rows }),
   personaEnd: (id: PersonaId) => invoke<void>("persona_end", { id }),
   /** Quick: it looks nowhere else. */
   personaState: (id: PersonaId) => invoke<PersonaState>("persona_state", { id }),

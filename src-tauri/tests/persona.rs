@@ -137,7 +137,7 @@ fn the_overview_is_made_from_what_is_there() {
         all.shown(&persona::Id::Varde, &dir, found, vec![account.clone()], &fx.root.to_string_lossy(), shelf::now())
     };
     let first = look();
-    assert_eq!(first.projects.iter().map(|p| (p.name.as_str(), p.folder.as_str(), p.open)).collect::<Vec<_>>(), [("shop", fx.shop.as_str(), false)]);
+    assert_eq!(first.projects.iter().map(|p| (p.name.as_str(), p.folders[0].folder.as_str(), p.open)).collect::<Vec<_>>(), [("shop", fx.shop.as_str(), false)]);
     assert_eq!((first.overview["projects"].as_array().unwrap().len(), first.overview["hidden_projects"].as_u64()), (0, Some(1)));
 
     all.tick(&dir, vec![first.projects[0].id.clone()]).unwrap();
@@ -147,7 +147,7 @@ fn the_overview_is_made_from_what_is_there() {
     assert_eq!((shop["name"].as_str(), shop["notes"]["now"]["text"].as_str()), (Some("shop"), Some("The cart works.")));
     let session = shop["sessions"][0]["id"].as_str().unwrap();
     assert_eq!((shop["sessions"].as_array().unwrap().len(), &shop["sessions"][0]["title"]), (1, &serde_json::json!("Good morning")));
-    assert_eq!(next.places[session], Target::Session { machine: "local".into(), account: account.config_dir.clone(), id: SHOP.into() });
+    assert_eq!(next.places[session].to, Target::Session { machine: "local".into(), account: account.config_dir.clone(), id: SHOP.into() });
     assert!(next.set_up && !next.can_start && next.problem.is_none());
     assert!(!serde_json::to_string(&next).unwrap().contains(TALK));
 }
@@ -439,8 +439,66 @@ fn an_answer_is_stopped_and_the_next_message_goes_out() {
     assert_eq!(one.log().iter().filter(|l| !l["args"].is_null()).count(), 1, "in the same process");
     let heard: Vec<Value> = rx.try_iter().collect();
     assert!(heard.iter().any(|e| *e == json!({ "kind": "live", "n": n, "text": "The first line.\n" })), "{heard:#?}");
+    // Tether ends, for another version or for good. Nobody has stopped this one, so it can be sent again.
+    assert!(one.all.state(&Id::Varde).busy);
     one.all.end_all();
-    assert_eq!(one.turn(next)["end"]["end"], "stopped");
+    let left = one.turn(next);
+    assert_eq!((&left["state"], &left["end"]["why"], &left["answer"]["text"]), (&json!("held"), &json!("Tether ended before it was answered."), &json!("The first line.")));
+    assert!(!one.all.state(&Id::Varde).busy);
+    let after = One { all: tether(), dir: one.dir.clone(), accounts: one.accounts.clone() };
+    assert_eq!((&after.turn(next)["state"], &after.turn(n)["state"]), (&json!("held"), &json!("over")));
+}
+
+/// What the person saves counts from the next message on, also when it is awake.
+#[test]
+fn another_choice_ends_the_one_that_runs() {
+    let one = one("choice", "slow-answer", &[]);
+    let private = Account { name: "Private".into(), config_dir: one.dir.join("private").to_string_lossy().into_owned(), env: Some(one.dir.join("private").to_string_lossy().into_owned()), logged_in: true };
+    let both = vec![one.accounts[0].clone(), private.clone()];
+    let choose = |a: &Account, model: &str| one.all.choose(&Id::Varde, &one.dir, &both, a.config_dir.clone(), "Ada".into(), model.into(), "low".into()).unwrap();
+    let send = |n: u64| {
+        let accounts = both.clone();
+        one.all.send(&Id::Varde, &one.dir, n, move || Ok(accounts)).unwrap();
+    };
+    let starts = || one.log().into_iter().filter(|l| !l["args"].is_null()).collect::<Vec<_>>();
+    let n = one.say(&typed("One"));
+    one.until("the first line", 20, || Some(one.turn(n)).filter(|t| t["live"] == "The first line.\n"));
+    let wait = one.say(&typed("Two"));
+    choose(&one.accounts[0], "opus");
+    assert_eq!(one.state(), "works", "the same choice changes nothing");
+    let pid = starts()[0]["pid"].as_u64().unwrap() as u32;
+
+    write(&one.dir.join("mode"), "plain");
+    choose(&private, "sonnet");
+    assert_eq!(one.state(), "asleep");
+    one.until("it to end", 10, || (!os::alive(pid)).then_some(()));
+    let why = |n: u64| one.turn(n)["end"]["why"].as_str().unwrap().to_string();
+    assert_eq!((why(n), why(wait)), ("Its settings were changed before this was answered.".into(), "Its settings were changed before this was sent.".into()));
+    assert_eq!(starts().len(), 1, "it starts with the next message, and not by itself");
+    send(n);
+    one.turned(n, "over");
+    let last = starts().pop().unwrap();
+    assert_eq!((&last["account"], &last["args"][1]), (&json!(private.config_dir), &json!("sonnet")));
+
+    // A project without its tick: what was read of it is still in this talk.
+    one.is("ready");
+    one.all.tick(&one.dir, Vec::new()).unwrap();
+    assert_eq!(one.state(), "asleep");
+}
+
+/// The computer is slow, and the person types into its terminal before anything can be known of it.
+#[test]
+fn letters_from_before_its_prompt_do_not_go_along() {
+    let one = one("late", "late", &[]);
+    one.start().unwrap();
+    one.is("slow");
+    one.all.type_in(&Id::Varde, b"Hal").unwrap();
+    let n = one.say(&typed("Hello"));
+    one.turned(n, "over");
+    let all = one.arrived();
+    assert_eq!(all.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), [format!("[turn {n}]\nHello")]);
+    assert!(all[0].1.contains("  speaker: owner (typed)\n"), "{all:?}");
+    one.all.end_all();
 }
 
 #[test]
@@ -449,11 +507,18 @@ fn at_a_limit_the_message_waits_for_a_click() {
     let n = one.say(&typed("One"));
     assert_eq!(one.turned(n, "held")["end"]["end"], "limit");
     one.is("asleep");
-    write(&one.dir.join("mode"), "plain");
+    // On the next account Claude asks about its folder. The tab hears of the start, so it can show that.
+    write(&one.dir.join("mode"), "trust");
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!((one.state(), &one.turn(n)["state"]), ("asleep", &json!("held")), "nothing goes out by itself");
+    let (tx, rx) = mpsc::channel();
+    one.all.watch_talk(&Id::Varde, &one.dir, Box::new(move |e| drop(tx.send(serde_json::to_value(e).unwrap())))).unwrap();
     let accounts = one.accounts.clone();
     one.all.send(&Id::Varde, &one.dir, n, move || Ok(accounts)).unwrap();
+    while rx.recv_timeout(Duration::from_secs(20)).unwrap() != json!({ "kind": "state" }) {}
+    assert_ne!(one.state(), "asleep");
+    one.is("asks");
+    one.all.type_in(&Id::Varde, b"yes\r").unwrap();
     one.turned(n, "over");
     one.all.end_all();
 }
@@ -538,15 +603,15 @@ fn an_awake_one_is_nowhere_else() {
 #[test]
 fn tools_that_never_come_are_said() {
     let one = one("no-tools", "no-tools", &[]);
-    one.start().unwrap();
+    let n = one.say(&typed("Hello"));
     one.logged("done");
     let at = Instant::now();
     one.is("noTools");
     assert!(at.elapsed() > Duration::from_secs(8), "{:?}", at.elapsed());
-    // The person tries again.
+    // The person tries again. Their words have waited for it.
     write(&one.dir.join("mode"), "plain");
-    one.all.end(&Id::Varde);
-    one.start().unwrap();
+    one.all.again(&Id::Varde, &one.dir, &one.accounts, 100, 30).unwrap();
+    one.turned(n, "over");
     one.is("ready");
     one.all.end_all();
 }
@@ -578,7 +643,7 @@ fn off_means_no_process() {
     assert_eq!(one.start(), Err("It is switched off.".into()));
     write(&one.dir.join("on"), "on");
     let out = Account { logged_in: false, ..one.accounts[0].clone() };
-    assert_eq!(one.all.start(&Id::Varde, &one.dir, &[out], 100, 30), Err("Work is signed out.".into()));
+    assert_eq!(one.all.start(&Id::Varde, &one.dir, &[out], 100, 30), Err("Work is signed out. In the settings you can log in to it, or choose another one.".into()));
     // Without a click in the tab nothing in the files starts it.
     std::fs::remove_file(one.dir.join("accepted.json")).unwrap();
     assert_eq!(tether().start(&Id::Varde, &one.dir, &one.accounts, 100, 30), Err("Choose an account first.".into()));

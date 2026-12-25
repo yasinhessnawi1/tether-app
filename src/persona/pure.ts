@@ -1,4 +1,4 @@
-import type { PersonaPart, PersonaSession, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn, PersonaUsed, PersonaWait } from "../api";
+import type { PersonaChanged, PersonaPart, PersonaSession, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn, PersonaUsed, PersonaWait } from "../api";
 
 /** Only what stands in the field at first; the person gives it any name. */
 export const NAME = "Varde";
@@ -43,6 +43,28 @@ export const withOwn = (all: readonly string[], own: string): string[] => (all.i
 
 /** The newest work first. */
 export const sorted = (all: readonly PersonaTick[]): PersonaTick[] => [...all].sort((a, b) => b.seen - a.seen || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+
+/** Where a project lies. What was added to it must be seen, so all of its folders are counted. */
+export function folderLine(p: Pick<PersonaTick, "folders">): string {
+  const [first, ...more] = p.folders;
+  return first ? `${first.machine}, ${first.folder}${more.length ? ` and ${count(more.length, "more folder")}` : ""}` : "";
+}
+export const folderList = (p: Pick<PersonaTick, "folders">): string => p.folders.map((f) => `${f.machine}, ${f.folder}`).join("\n");
+
+/** What the settings say before anything else. `on`: the switch. */
+export const setupTexts = (on: boolean): string[] => [
+  "Choose which account it thinks on, what it is called, and which projects it may see. Nothing starts by itself. " +
+    (on ? "It is switched on, so it starts when you click into the field or send something." : "When you have saved, switch it on at the top. From then on it starts when you click into the field or send something.") +
+    " Until then this tab only shows an overview that Tether makes without a model.",
+  "Talking to it uses the account you choose. Once in a longer talk it also uses it without a click: after 50 quiet minutes Tether asks it for a note for the next talk, and then it ends. " + USED_WHAT,
+  "What you say to it, and what it reads, stands as plain text in two places on this computer: in Tether's own folder, under persona, and in Claude's transcript in the folder of that account, under projects. Tether does not show that transcript among your sessions. Both stay when you switch it off.",
+];
+
+/** Beside an account that cannot be used as it is. */
+export const signedOut = (s: Pick<PersonaShown, "accounts">, account: string | null): string | null => {
+  const a = s.accounts.find((x) => x.configDir === account);
+  return a && !a.loggedIn ? `${a.name} is signed out, so it cannot start. Log in to it first.` : null;
+};
 
 const DOING: Record<PersonaSession["doing"], string> = {
   works: "Works",
@@ -98,6 +120,7 @@ export function stateLine(s: PersonaState, name: string, on = true): string {
   const words: Record<PersonaState["state"], string> = {
     asleep: s.tab === null ? `${name} is asleep.` : `${name} has ended by itself. Its last words stand in the terminal.`,
     starts: `${name} starts.`,
+    slow: `${name} takes long to start. Claude may be asking something in the terminal.`,
     asks: `${name} waits for you: Claude asks something in the terminal.`,
     noTools: `The tools of ${name} did not start, so it cannot look at anything.`,
     works: `${name} thinks.`,
@@ -106,14 +129,25 @@ export function stateLine(s: PersonaState, name: string, on = true): string {
   return words[s.state];
 }
 
+/** These show the terminal by themselves: the answer is there, or the reason. */
+export const needsTerminal = (s: PersonaState["state"]): boolean => s === "slow" || s === "asks" || s === "noTools";
+
+/** Somebody writes there, so nothing takes the keyboard away from them. */
+export const inField = (a: { tagName: string; isContentEditable?: boolean } | null): boolean => a !== null && (["INPUT", "TEXTAREA", "SELECT"].includes(a.tagName) || a.isContentEditable === true);
+
 /** Today's count. It decides nothing, so it promises nothing. */
+export const USED_WHAT = "What it has used is shown by list price. With a subscription that is not a bill: it only says how much it weighs on the limits of the account.";
 export const usedLine = (u: PersonaUsed): string => (u.turns || u.usd ? `about $${u.usd.toFixed(2)} today, list price` : "");
 
 /** The buttons beside it. sleep: it is awake and does nothing. stop: it thinks. */
 export const buttonsOf = (s: PersonaState["state"]): { stop: boolean; sleep: boolean; again: boolean } => ({ stop: s === "works", sleep: s !== "asleep" && s !== "works", again: s === "noTools" });
 
-/** A click into the field starts it only when nothing is in the way. */
-export const mayWake = (s: PersonaShown | null, state: PersonaState | null): boolean => !!s?.on && s.canStart && state?.state === "asleep";
+/** A click into the field starts it when it is on. Whether it can start may have changed since the last look: Tether knows, and says why not. */
+export const mayWake = (s: PersonaShown | null, state: PersonaState | null): boolean => !!s?.on && s.setUp && state?.state === "asleep";
+
+/** What an empty talk says, and the line under the field. */
+export const emptyLine = (name: string, on: boolean): string => `Nothing has been said yet. ${name} knows the projects you ticked. ${on ? "It starts when you click into the field or write." : "It is off. Switch it on, and it starts when you write."}`;
+export const hintLine = (on: boolean): string => (on ? "Enter sends, Shift+Enter begins a new line. What you paste counts as shown, not as said." : "It is off, so nothing can be sent yet.");
 
 // ---------------------------------------------------------------- the field
 
@@ -151,23 +185,32 @@ export const calm = (since: number, now: number): boolean => now - since >= CALM
 
 // ---------------------------------------------------------------- the talk
 
-export type Piece = { text: string } | { ref: string };
+/** opens: it can still be opened. name: what it stands for, "" when nobody has said. */
+export type Piece = { text: string } | { ref: string; name: string; opens: boolean };
 
-/** An answer with its short names. One that is not known, or from before `since`, stays text. */
-export function pieces(text: string, at: number, known: Readonly<Record<string, unknown>>, since: number): Piece[] {
+/**
+ * An answer with its short names. One that is not known, or from before `since`, opens nothing any more;
+ * `then` are the names that were kept with the answer.
+ */
+export function pieces(text: string, at: number, known: Readonly<Record<string, { name: string }>>, since: number, then: Readonly<Record<string, string>> = {}): Piece[] {
+  const has = (o: object, key: string) => Object.prototype.hasOwnProperty.call(o, key);
   const out: Piece[] = [];
   let from = 0;
-  for (const m of at < since ? [] : text.matchAll(/(^|[^\w-])([sqd]-[0-9a-f]{4,32})(?![\w-])/g)) {
+  for (const m of text.matchAll(/(^|[^\w-])([sqd]-[0-9a-f]{4,32})(?![\w-])/g)) {
     const [, before, ref] = m;
-    if (!Object.prototype.hasOwnProperty.call(known, ref)) continue;
+    const opens = at >= since && has(known, ref);
+    if (!opens && !has(then, ref)) continue;
     const begin = (m.index ?? 0) + before.length;
     if (begin > from) out.push({ text: text.slice(from, begin) });
-    out.push({ ref });
+    out.push({ ref, name: (opens && known[ref].name) || (has(then, ref) ? then[ref] : ""), opens });
     from = begin + ref.length;
   }
   if (from < text.length) out.push({ text: text.slice(from) });
   return out;
 }
+
+/** The name behind a short one. That of a session or a question is what the session says. */
+export const refName = (p: { ref: string; name: string }): string => (!p.name ? "" : p.ref.startsWith("d-") ? p.name : `it says: ${p.name}`);
 
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -216,6 +259,16 @@ export function turnActs(t: PersonaTurn): { back: string | null; send: string | 
 
 /** Who a message is from, when it is not the person. */
 export const fromLine = (t: Pick<PersonaTurn, "speaker">): string | null => (t.speaker === "owner" ? null : t.speaker === "tether" ? "Tether asked for a note for the next talk." : "Not from you: this stood in the session, and Tether did not send it.");
+
+// ---------------------------------------------------------------- what somebody else wrote
+
+const FILES: Record<string, string> = { "bounds.json": "Its settings and the projects it may see", "varde.json": "Its character", "projects.json": "Which folders belong to which project", "list.json": "Our list, and its note for the next talk" };
+
+/** The words around a file that somebody changed. Of a talk only the lines that Tether has not written are shown. */
+export function changedWords(c: PersonaChanged): { what: string; none: string; is: string; back: string } {
+  if (c.file.startsWith("talks/")) return { what: "The talk. It holds lines that Tether has not written. They count for nothing until you decide.", none: "The talk without these lines.", is: "The lines that were added or changed", back: "Take these lines out" };
+  return { what: `${FILES[c.file] ?? "A file of it"}. What you agreed to last stays in force until you decide.`, none: "Nothing yet.", is: "What stands in the file", back: c.was === null ? "Take the file away" : "Put back what counts" };
+}
 
 // ---------------------------------------------------------------- the side
 

@@ -97,6 +97,7 @@
     "allow-persona-bounds",
     "allow-persona-quiet",
     "allow-persona-start",
+    "allow-persona-again",
     "allow-persona-end",
     "allow-persona-state",
     "allow-persona-attach",

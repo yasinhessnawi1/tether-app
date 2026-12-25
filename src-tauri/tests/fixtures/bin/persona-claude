@@ -6,7 +6,7 @@ Beside the folder it runs in: `mode` says how it behaves, `todo` what it does on
 object on each line, {"prompt": ".."} or {"tool": "..", "args": {}}), and it writes `log`.
 
 Modes: plain, no-tools, slow-tools, trust, limit (every answer ends at one), silent-stop (no hook at
-the end of an answer), block (another hook holds every prompt back), slow-answer (it waits in the middle
+the end of an answer), late (nine seconds pass before it says anything of itself), block (another hook holds every prompt back), slow-answer (it waits in the middle
 of each answer for Escape)."""
 import json, os, re, select, subprocess, sys, termios, threading, time, tty
 
@@ -156,6 +156,8 @@ def typed():
             text, pasted = text[:-6], True
         elif text.endswith(b"\x1b[201~"):
             text, pasted = text[:-6], False
+        elif c == b"\x15" and not pasted:
+            text = b""
         elif c in b"\r\n" and not pasted:
             return text[:-1].decode("utf-8", "replace")
 
@@ -166,6 +168,8 @@ if mode == "trust":
     show("Do you trust this folder?\r\n")
     state("blocked")
     log(trusted=typed())
+if mode == "late":
+    time.sleep(9)
 hook("SessionStart", source="resume" if "--resume" in args else "startup")
 status()
 tools = None

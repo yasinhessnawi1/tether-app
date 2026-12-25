@@ -100,6 +100,13 @@ describe("quitQuestion", () => {
     expect(one?.text).toContain("shows it again");
     expect(one?.text).not.toContain("resumed");
   });
+  it("names what the persona would lose, and only then asks for it", () => {
+    const quit = (answers: boolean, draft: boolean, claude = 0) => quitQuestion({ claude, shell: 0, dirty: 0, persona: { name: "Ada", answers, draft } });
+    expect(quit(false, false)).toBeNull();
+    expect(quit(false, true)).toEqual({ running: false, text: "What you have written to Ada and not sent will be lost." });
+    expect(quit(true, false)?.text).toMatch(/^Ada is not kept running/);
+    expect(quit(true, true, 1)).toMatchObject({ running: true, text: expect.stringMatching(/resumed later\.\n\nAda is not kept running.*\nWhat you have written to Ada/) as string });
+  });
   it("names unsaved files", () => {
     expect(quitQuestion({ claude: 0, shell: 0, dirty: 1 })).toEqual({ running: false, text: "1 file has unsaved changes that will be lost." });
     expect(quitQuestion({ claude: 1, shell: 0, dirty: 3 })?.text).toMatch(/resumed later\.\n\n3 files have unsaved changes that will be lost\.$/);

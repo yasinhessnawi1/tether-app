@@ -843,6 +843,7 @@ function start(): void {
     const u = mountUpdates(ctx, {
       dirty: () => editor?.dirtyCount() ?? 0,
       pages: () => claudeTabs?.pageCount() ?? 0,
+      persona: async () => persona?.busy(),
       files: () => editor?.files() ?? { files: [], active: -1 },
       reattach() {
         claudeTabs?.reattach();
@@ -1078,6 +1079,7 @@ function start(): void {
     // also what runs without a tab here, or is shown on another device now
     const live = await api.ptyLive().catch((): string[] => []);
     const question = quitQuestion({
+      persona: await persona?.busy(),
       elsewhere: live.filter((id) => !claudeTabs?.runs(id) && !shellTabs?.runs(id)).length,
       claude: claudeTabs ? claudeTabs.runningCount() : 0,
       shell: shellTabs ? shellTabs.runningCount() : 0,

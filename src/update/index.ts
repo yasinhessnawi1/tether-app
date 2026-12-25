@@ -3,7 +3,7 @@ import { api, type UpdateState } from "../api";
 import type { AppCtx } from "../ctx";
 import { h } from "../dom";
 import { errText, isModalOpen } from "../sessions/modal";
-import { mayRestart, parseReopen, type Reopen } from "./pure";
+import { mayRestart, parseReopen, restartQuestion, type Reopen } from "./pure";
 
 const LS_REOPEN = "tether.update.reopen";
 const LOOK_MS = 15_000;
@@ -13,6 +13,8 @@ const PAUSE_MS = 60 * 60_000;
 export interface UpdateHost {
   dirty(): number;
   pages(): number;
+  /** What the persona does, and whether something for it was not sent. */
+  persona(): Promise<{ name: string; answers: boolean; draft: boolean } | undefined>;
   files(): Reopen;
   /** The restart failed and the terminals are here again. */
   reattach(): void;
@@ -63,7 +65,8 @@ export function mountUpdates(ctx: AppCtx, host: UpdateHost): Updates {
     void (async () => {
       const dirty = host.dirty();
       if (dirty) return ctx.toast(dirty === 1 ? "One file has unsaved edits. Save it first." : `${dirty} files have unsaved edits. Save them first.`, "error");
-      if (host.pages() && !(await ctx.confirm("Restart Tether?\n\nYour sessions keep running. Web pages in tabs load again, so send or save what you are writing there first.", { title: "Restart Tether", okLabel: "Restart", cancelLabel: "Cancel" }))) return;
+      const question = restartQuestion({ pages: host.pages(), persona: await host.persona() });
+      if (question !== null && !(await ctx.confirm(question, { title: "Restart Tether", okLabel: "Restart", cancelLabel: "Cancel" }))) return;
       await restart(true);
     })();
   });
@@ -74,7 +77,8 @@ export function mountUpdates(ctx: AppCtx, host: UpdateHost): Updates {
     if (s.focused) used = Date.now();
     show(s);
     if (!s.ready || Date.now() < notBefore) return;
-    const m = { dirty: host.dirty(), asking: isModalOpen() || s.asks > 0, pages: host.pages(), ...s, awayS: (Date.now() - used) / 1000 };
+    const p = await host.persona();
+    const m = { persona: !!p && (p.answers || p.draft), dirty: host.dirty(), asking: isModalOpen() || s.asks > 0, pages: host.pages(), ...s, awayS: (Date.now() - used) / 1000 };
     // The person left it in front: it comes back in front.
     if (mayRestart(m)) await restart(s.focused);
   };

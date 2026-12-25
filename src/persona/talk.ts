@@ -1,7 +1,7 @@
 import { api, type PersonaEvent, type PersonaShown, type PersonaTurn } from "../api";
 import { clear, h } from "../dom";
 import { calmButton } from "./button";
-import { dayKey, dayLine, fromLine, keyDoes, partsOf, pieces, timeOf, tooLong, turnActs, turnLine, type Block } from "./pure";
+import { dayKey, dayLine, emptyLine, fromLine, hintLine, keyDoes, partsOf, pieces, refName, timeOf, tooLong, turnActs, turnLine, type Block, type Piece } from "./pure";
 
 /** So many messages at once. */
 const COUNT = 30;
@@ -11,11 +11,15 @@ const NEAR = 60;
 export interface TalkActs {
   id: string;
   open(ref: string): void;
-  /** The person begins to write. */
-  wake(): void;
+  /** The person begins to write. False: nothing was tried, so the next letter may ask again. */
+  wake(): boolean;
+  /** Puts the switch on. */
+  on(): void;
   /** A message changed, so what it does may have changed too. */
   changed(e: PersonaEvent): void;
   failed(e: unknown): void;
+  /** A step in the field went well, so what was said of the one before is over. */
+  went(): void;
 }
 
 export interface Talk {
@@ -24,6 +28,10 @@ export interface Talk {
   /** It thinks: Escape stops it. */
   thinks(on: boolean): void;
   focus(): void;
+  /** Something stands in the field that was not sent. */
+  draft(): boolean;
+  /** The file of the talk was put right: what stands here is read anew. */
+  again(): void;
 }
 
 /** The talk and the field below it. Everything in it is plain text: an answer may repeat what a session said. */
@@ -47,20 +55,41 @@ export function mountTalk(acts: TalkActs): Talk {
 
   const atEnd = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < NEAR;
   const toEnd = () => (scroll.scrollTop = scroll.scrollHeight);
-  const run = (what: Promise<unknown>) => void what.catch(acts.failed);
+  const run = (what: Promise<unknown>) => void what.then(acts.went, acts.failed);
 
   // ---------------------------------------------------------------- one message
 
+  const chip = (p: Exclude<Piece, { text: string }>, is: string): HTMLElement => {
+    const name = refName(p);
+    const text = [p.ref, name && h("span", { class: "psn-dim" }, " " + name)];
+    if (!p.opens) return h("span", { class: "psn-ref is-gone", title: "It cannot be opened from here any more", "data-is": is }, text);
+    return h("button", { class: "psn-ref", type: "button", title: "Open it", "data-is": is, onClick: () => acts.open(p.ref) }, text);
+  };
+
+  /** What is there already stays, so a button does not change under the pointer while the answer grows. */
+  const fill = (el: Element, t: PersonaTurn) => {
+    const known = shown?.places ?? {};
+    const all = t.live !== null ? pieces(t.live, Infinity, known, 0) : t.answer ? pieces(t.answer.text, t.answer.at, known, shown?.since ?? Infinity, t.answer.names) : [];
+    all.forEach((p, i) => {
+      const old = el.childNodes[i];
+      if ("text" in p) {
+        if (old instanceof Text) {
+          if (old.data !== p.text) old.data = p.text;
+          return;
+        }
+      } else if (old instanceof HTMLElement && old.dataset.is === JSON.stringify(p)) return;
+      const node = "text" in p ? document.createTextNode(p.text) : chip(p, JSON.stringify(p));
+      if (old) old.replaceWith(node);
+      else el.append(node);
+    });
+    while (el.childNodes.length > all.length) el.lastChild!.remove();
+  };
+
   const answer = (t: PersonaTurn): HTMLElement | false => {
-    const text = t.live ?? t.answer?.text;
-    if (text == null) return false;
-    const at = t.answer?.at ?? Date.now();
-    const all = t.live !== null ? [{ text }] : pieces(text, at, shown?.places ?? {}, shown?.since ?? Infinity);
-    return h(
-      "div",
-      { class: "psn-answer" },
-      all.map((p) => ("text" in p ? p.text : h("button", { class: "psn-ref", type: "button", title: "Open it", onClick: () => acts.open(p.ref) }, p.ref))),
-    );
+    if (t.live === null && !t.answer) return false;
+    const el = h("div", { class: "psn-answer" });
+    fill(el, t);
+    return el;
   };
 
   const row = (t: PersonaTurn): HTMLElement => {
@@ -158,7 +187,7 @@ export function mountTalk(acts: TalkActs): Talk {
         const old = t.live;
         t.live = e.text;
         const el = old === null ? null : rows.get(e.n)?.querySelector(".psn-answer");
-        if (el) el.textContent = e.text;
+        if (el) fill(el, t);
         else put(t);
       }
     }
@@ -202,14 +231,17 @@ export function mountTalk(acts: TalkActs): Talk {
   let aboutAs = "";
   const hint = h("span", { class: "psn-dim psn-hint", id: "psn-hint" });
   const send = h("button", { class: "ses-btn ses-primary", type: "button", onClick: () => void go() }, "Send");
+  const turnOn = h("button", { class: "ses-btn", type: "button", hidden: true, onClick: () => acts.on() }, "Switch it on");
   const stop = h("button", { class: "ses-btn", type: "button", hidden: true, onClick: () => run(api.personaStop(acts.id)) }, "Stop");
-  const write = h("div", { class: "psn-field-all" }, above, field, h("div", { class: "psn-foot" }, send, stop, about, hint));
+  const write = h("div", { class: "psn-field-all" }, above, field, h("div", { class: "psn-foot" }, send, turnOn, stop, about, hint));
 
   const fit = () => {
     const parts = partsOf(blocks, field.value);
     const why = tooLong(parts);
     send.disabled = sending || !parts.length || why !== null || !shown?.on;
-    hint.textContent = why ?? (shown?.on ? "Enter sends, Shift+Enter begins a new line. What you paste counts as shown, not as said." : "Switch it on first.");
+    turnOn.hidden = !shown || shown.on;
+    const text = why ?? hintLine(!!shown?.on);
+    if (hint.textContent !== text) hint.textContent = text;
     field.style.height = "auto";
     field.style.height = Math.min(220, field.scrollHeight + 2) + "px";
   };
@@ -232,9 +264,7 @@ export function mountTalk(acts: TalkActs): Talk {
   };
 
   const writes = () => {
-    if (woke) return;
-    woke = true;
-    acts.wake();
+    if (!woke) woke = acts.wake();
   };
 
   /** Pasted or dropped. It never joins what is typed: nobody could tell afterwards whose words they were. */
@@ -244,6 +274,7 @@ export function mountTalk(acts: TalkActs): Talk {
     if (!text.trim()) return acts.failed("Only text can be shown to it yet.");
     blocks.push({ text, own: false });
     drawBlocks();
+    acts.went();
     writes();
   };
   field.addEventListener("paste", (e) => show(e, e.clipboardData));
@@ -254,8 +285,7 @@ export function mountTalk(acts: TalkActs): Talk {
   });
   field.addEventListener("focus", () => (woke = false));
   field.addEventListener("pointerdown", () => {
-    woke = true;
-    acts.wake();
+    woke = acts.wake();
   });
   field.addEventListener("keydown", (e) => {
     const does = keyDoes(e, thinks);
@@ -279,6 +309,7 @@ export function mountTalk(acts: TalkActs): Talk {
       // What was written meanwhile stays.
       field.value = field.value.startsWith(typed) ? field.value.slice(typed.length) : field.value;
       blocks = blocks.filter((b) => !gone.includes(b));
+      acts.went();
       toEnd();
     } catch (e) {
       acts.failed(e);
@@ -296,7 +327,7 @@ export function mountTalk(acts: TalkActs): Talk {
     update(s) {
       const known = JSON.stringify([s.places, s.since]) !== JSON.stringify([shown?.places, shown?.since]);
       shown = s;
-      none.textContent = `Nothing has been said yet. ${s.bounds?.name ?? "It"} knows the projects you ticked, and starts when you write.`;
+      none.textContent = emptyLine(s.bounds?.name ?? "It", s.on);
       const open = s.projects.filter((p) => p.open);
       const as = JSON.stringify(open.map((p) => [p.id, p.name]));
       if (as !== aboutAs) {
@@ -308,7 +339,10 @@ export function mountTalk(acts: TalkActs): Talk {
       // A short name may have become known since its answer was drawn.
       if (known) {
         const stay = atEnd();
-        for (const t of turns.values()) if (t.answer && t.answer.at >= s.since && t.live === null && /[sqd]-[0-9a-f]{4}/.test(t.answer.text)) put(t);
+        for (const t of turns.values()) {
+          const el = /[sqd]-[0-9a-f]{4}/.test(t.live ?? t.answer?.text ?? "") && rows.get(t.n)?.querySelector(".psn-answer");
+          if (el) fill(el, t);
+        }
         if (stay) toEnd();
       }
       fit();
@@ -318,5 +352,14 @@ export function mountTalk(acts: TalkActs): Talk {
       stop.hidden = !on;
     },
     focus: () => field.focus({ preventScroll: true }),
+    draft: () => partsOf(blocks, field.value).length > 0,
+    again() {
+      turns.clear();
+      rows.clear();
+      days.clear();
+      list.replaceChildren();
+      loaded = false;
+      void more();
+    },
   };
 }

@@ -13,15 +13,16 @@ use serde_json::{json, Value};
 use super::budget::{Meter, Used};
 use super::overview::Sources;
 use super::tab::Account;
-use super::talk::{self, By};
 #[cfg(unix)]
-use super::talk::{Do, End};
-use super::{lock, Id, Means, Personas};
+use super::talk::Do;
+use super::talk::{self, By, End};
+use super::speak::Event;
+use super::{lock, Id, Means, Personas, ProjectId};
 use crate::limits::{self, Limits};
 use crate::pty::{self, Doing, OnEvent};
 use crate::shelf;
 
-/// So long nothing has to be said about what it does. After that it probably asks something.
+/// So long nothing has to be said about what it does.
 const SILENT: Duration = Duration::from_secs(8);
 /// So long after its first prompt its tools may take.
 const TOOLS_WITHIN: Duration = Duration::from_secs(10);
@@ -39,6 +40,7 @@ pub struct Awake {
     account: String,
     /// What it was started with, to go on in a new process.
     accounts: Vec<Account>,
+    with: With,
     /// Claude still has the last talk.
     goes_on: bool,
     meter: Meter,
@@ -47,10 +49,24 @@ pub struct Awake {
     at_prompt: Option<Instant>,
     /// Claude has asked for its tools.
     tools: bool,
+    /// Letters went to it before it said what it does. They may stand at its prompt.
+    typed: bool,
     usd: Option<f64>,
     tokens: Option<u64>,
     /// The door and the lock. They go with it, in this order.
     _held: Box<dyn std::any::Any + Send>,
+}
+
+/// What the person had chosen when it was started.
+#[derive(Clone, Default, PartialEq)]
+#[cfg_attr(windows, allow(dead_code))]
+struct With {
+    account: String,
+    /// The sum of its instructions, which hold its name.
+    sum: String,
+    model: String,
+    effort: String,
+    open: Vec<ProjectId>,
 }
 
 /// For the tab.
@@ -58,6 +74,8 @@ pub struct Awake {
 #[serde(rename_all = "camelCase")]
 pub struct State {
     pub state: &'static str,
+    /// Words wait, or an answer is under way.
+    pub busy: bool,
     /// Its terminal, also after it ended by itself: the last words may say why.
     pub tab: Option<String>,
     /// Of this talk, by list price.
@@ -70,8 +88,9 @@ fn word(doing: Option<Doing>, tools: bool, age: Duration, prompt: Option<Duratio
     match doing {
         Some(Doing::Ended) => "asleep",
         Some(Doing::Asks) => "asks",
-        // Claude asks for the tools after every question of its own at the start.
-        None if !tools && age >= SILENT => "asks",
+        // Claude asks for the tools after every question of its own at the start. So it stands at one
+        // that says nothing of itself, or the computer is slow.
+        None if !tools && age >= SILENT => "slow",
         None => "starts",
         Some(_) if !tools => if prompt.is_some_and(|p| p >= TOOLS_WITHIN) { "noTools" } else { "starts" },
         Some(Doing::Works) => "works",
@@ -113,20 +132,34 @@ impl Personas {
     /// does not start.
     #[cfg(unix)]
     pub(super) fn start_after(&self, ends: u64, id: &Id, dir: &Path, accounts: &[Account], cols: u16, rows: u16) -> Result<(), String> {
+        let _one = lock(&self.0.starting);
+        while !self.start_once(ends, id, dir, accounts, cols, rows)? {}
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn with(&self, id: &Id, dir: &Path, b: &super::bounds::Bounds) -> Result<With, String> {
+        let instructions = self.character(dir, id)?.instructions(b.name.as_deref().unwrap_or_default());
+        Ok(With { account: b.account.clone().unwrap_or_default(), sum: super::accepted::sha(instructions.as_bytes()), model: b.model.clone(), effort: b.effort.clone(), open: self.open(id, dir)?.1 })
+    }
+
+    /// False: the person has chosen something else meanwhile. Under `starting`.
+    #[cfg(unix)]
+    fn start_once(&self, ends: u64, id: &Id, dir: &Path, accounts: &[Account], cols: u16, rows: u16) -> Result<bool, String> {
         use super::{door, start, who, KIND};
         use crate::types::PtySpec;
 
         if *id != Id::Varde {
             return Err("There is only one persona yet.".into());
         }
-        let _one = lock(&self.0.starting);
         let bounds = self.bounds(dir)?;
         let account = super::tab::may_start(dir, &bounds, accounts)?;
         let name = bounds.name.clone().unwrap_or_default();
+        let with = self.with(id, dir, &bounds)?;
         let instructions = self.character(dir, id)?.instructions(&name);
         let exe = self.0.means.get().ok_or("Tether is not ready yet.")?.exe.clone();
         if lock(&self.0.awake).contains_key(id) {
-            return Ok(());
+            return Ok(true);
         }
         start::claude_is_new_enough(account.env.as_deref())?;
         let home = dir.join("home");
@@ -136,8 +169,8 @@ impl Personas {
         super::write_private(&file, instructions.as_bytes())?;
 
         // The last talk goes on when that is worth it, else a new one begins.
-        let sum = super::accepted::sha(instructions.as_bytes());
-        let (last, _) = self.talk(id, dir, |t| t.goes_on(&account.config_dir, &sum, shelf::now()).cloned())?;
+        let sum = with.sum.clone();
+        let (last, _) = self.talk(id, dir, |t| t.goes_on(&account.config_dir, &sum, &with.open, shelf::now()).cloned())?;
         let last = last.filter(|l| has_transcript(&account.config_dir, &l.session));
         let goes_on = last.is_some();
         let meter = Meter::new(goes_on, last.as_ref().and_then(|l| l.usd));
@@ -174,6 +207,9 @@ impl Personas {
             if self.0.ends.load(Ordering::SeqCst) != ends {
                 return Err("It was switched off meanwhile.".into());
             }
+            if self.bounds(dir).and_then(|b| self.with(id, dir, &b)).ok().as_ref() != Some(&with) {
+                return Ok(false);
+            }
             let tab = self.0.hidden.open_unseen(spec, String::new())?;
             let Some(pid) = self.0.hidden.pid(&tab) else {
                 let _ = self.0.hidden.kill(&tab);
@@ -187,24 +223,66 @@ impl Personas {
                 dir: dir.into(),
                 account: account.name.clone(),
                 accounts: accounts.to_vec(),
+                with: with.clone(),
                 goes_on,
                 meter,
                 since: Instant::now(),
                 at_prompt: None,
                 tools: false,
+                typed: false,
                 usd: None,
                 tokens: None,
                 _held: Box::new((door, held)),
             };
             // Its first hook waits at the door until `awake` is free.
-            let _ = self.talk(id, dir, |t| t.begin(&session, &account.config_dir, &sum, goes_on, shelf::now()));
+            let _ = self.talk(id, dir, |t| {
+                t.begin(&session, &account.config_dir, &sum, goes_on, shelf::now());
+                t.sees(&with.open, shelf::now());
+            });
             awake.insert(id.clone(), one);
         }
         // The terminal of the last one.
         if let Some(old) = lock(&self.0.gone).remove(id) {
             let _ = self.0.hidden.kill(&old);
         }
-        self.watch(id.clone(), watched)
+        self.tell(id, Event::State);
+        self.watch(id.clone(), watched).map(|()| true)
+    }
+
+    /// After the person has changed something. One that runs with another choice ends, and starts anew
+    /// with the next message: else it would go on where they do not want it any more.
+    #[cfg(unix)]
+    pub(super) fn fits(&self, id: &Id, dir: &Path) {
+        let ended = {
+            let mut awake = lock(&self.0.awake);
+            let Some(a) = awake.get_mut(id).filter(|a| a.dir == *dir) else { return };
+            if let Ok(now) = self.bounds(dir).and_then(|b| self.with(id, dir, &b)) {
+                let same = With { open: Vec::new(), ..now.clone() } == With { open: Vec::new(), ..a.with.clone() };
+                // One more project may be open to it at once. One less, and it has seen too much.
+                if same && a.with.open.iter().all(|p| now.open.contains(p)) {
+                    if now.open.len() > a.with.open.len() {
+                        let _ = self.talk(id, dir, |t| t.sees(&now.open, shelf::now()));
+                        a.with = now;
+                    }
+                    return;
+                }
+            }
+            self.0.ends.fetch_add(1, Ordering::SeqCst);
+            let _ = self.0.hidden.kill(&a.tab);
+            awake.remove(id)
+        };
+        self.has_ended(id, ended, By::Settings);
+    }
+
+    #[cfg(windows)]
+    pub(super) fn fits(&self, _: &Id, _: &Path) {}
+
+    /// At a click: ends it when it is awake and starts it anew. Words that wait go on waiting.
+    pub fn again(&self, id: &Id, dir: &Path, accounts: &[Account], cols: u16, rows: u16) -> Result<(), String> {
+        let ends = self.take_down(id, By::Tether);
+        self.start_after(ends, id, dir, accounts, cols, rows).inspect_err(|why| {
+            let _ = self.talk(id, dir, |t| t.hold_all(End::Failed { why: why.clone() }));
+        })
     }
 
     /// Looks after it until it ends: what waits goes out in its turn, and what has been quiet for long
@@ -239,14 +317,16 @@ impl Personas {
                 // Under the lock, so that the next start clears it away.
                 lock(&self.0.gone).insert(id.clone(), tab.into());
                 drop(awake);
-                if let Some(a) = ended {
-                    let _ = self.talk(id, &a.dir, |t| t.ended(&a.session, By::Itself, shelf::now()));
-                }
+                self.has_ended(id, ended, By::Itself);
                 return false;
             }
             let doing = self.0.hidden.doing(&a.tab);
             if matches!(doing, Some(Doing::Rests | Doing::Failed)) {
                 a.at_prompt.get_or_insert_with(Instant::now);
+                if std::mem::take(&mut a.typed) {
+                    // Ctrl+U takes them away, or they would go out with the next message.
+                    let _ = self.0.hidden.write(&a.tab, b"\x15");
+                }
             }
             (a.session.clone(), a.dir.clone(), doing, a.tools)
         };
@@ -296,6 +376,7 @@ impl Personas {
         });
         // Its door and its lock, for the next one.
         drop(a);
+        self.tell(id, Event::State);
         if waits.is_ok_and(|(w, _)| w) {
             if let Err(why) = self.start_after(ends, id, &dir, &accounts, 100, 30) {
                 let _ = self.talk(id, &dir, |t| t.hold_all(End::Failed { why }));
@@ -305,26 +386,40 @@ impl Personas {
 
     /// Ends it, also in the middle of its start. The talk so far stays in Claude's own files.
     pub fn end(&self, id: &Id) {
-        let ended = {
+        self.take_down(id, By::Person);
+    }
+
+    /// Gives the count of the ends with this one.
+    fn take_down(&self, id: &Id, by: By) -> u64 {
+        let (ended, ends) = {
             let mut awake = lock(&self.0.awake);
-            self.0.ends.fetch_add(1, Ordering::SeqCst);
+            let ends = self.0.ends.fetch_add(1, Ordering::SeqCst) + 1;
             let ended = awake.remove(id);
             for tab in ended.as_ref().map(|a| a.tab.clone()).into_iter().chain(lock(&self.0.gone).remove(id)) {
                 let _ = self.0.hidden.kill(&tab);
             }
-            ended
+            (ended, ends)
         };
-        self.has_ended(id, ended);
+        self.has_ended(id, ended, by);
+        ends
     }
 
-    fn has_ended(&self, id: &Id, ended: Option<Awake>) {
+    fn has_ended(&self, id: &Id, ended: Option<Awake>, by: By) {
         if let Some(a) = ended {
-            let _ = self.talk(id, &a.dir, |t| t.ended(&a.session, By::Person, shelf::now()));
+            let _ = self.talk(id, &a.dir, |t| t.ended(&a.session, by, shelf::now()));
+            // Its door and its lock too, before the page asks.
+            drop(a);
+            self.tell(id, Event::State);
         }
     }
 
-    /// Ends whoever is awake. They are never handed to the next Tether, and none comes back by itself.
+    /// Tether ends, and whoever is awake with it. They are never handed to the next Tether, and none
+    /// comes back by itself; what was under way can be sent again there.
     pub fn end_all(&self) {
+        self.end_each(By::Quit);
+    }
+
+    pub(super) fn end_each(&self, by: By) {
         let all = {
             let mut awake = lock(&self.0.awake);
             self.0.ends.fetch_add(1, Ordering::SeqCst);
@@ -333,18 +428,19 @@ impl Personas {
             std::mem::take(&mut *awake)
         };
         for (id, a) in all {
-            self.has_ended(&id, Some(a));
+            self.has_ended(&id, Some(a), by);
         }
     }
 
     pub fn state(&self, id: &Id) -> State {
+        let busy = self.busy(id);
         let awake = lock(&self.0.awake);
         let Some(a) = awake.get(id) else {
-            return State { state: "asleep", tab: lock(&self.0.gone).get(id).cloned(), usd: None, tokens: None };
+            return State { state: "asleep", busy, tab: lock(&self.0.gone).get(id).cloned(), usd: None, tokens: None };
         };
         let doing = if self.0.hidden.live_here().contains(&a.tab) { self.0.hidden.doing(&a.tab) } else { Some(Doing::Ended) };
         let state = word(doing, a.tools, a.since.elapsed(), a.at_prompt.map(|t| t.elapsed()));
-        State { state, tab: Some(a.tab.clone()), usd: a.usd, tokens: a.tokens }
+        State { state, busy, tab: Some(a.tab.clone()), usd: a.usd, tokens: a.tokens }
     }
 
     // ------------------------------------------------------------ its terminal
@@ -364,7 +460,16 @@ impl Personas {
         if !pty::keys(bytes).is_empty() && !matches!(self.0.hidden.doing(&tab), None | Some(Doing::Asks)) {
             return Err("Here you can only answer what Claude itself asks.".into());
         }
-        self.0.hidden.write(&tab, bytes)
+        self.0.hidden.write(&tab, bytes)?;
+        // Before it says what it does, nobody knows whether they answer a question or stand at its
+        // prompt. After Enter nothing stands there.
+        let keys = pty::keys(bytes);
+        if !keys.is_empty() && self.0.hidden.doing(&tab).is_none() {
+            if let Some(a) = lock(&self.0.awake).get_mut(id).filter(|a| a.tab == tab) {
+                a.typed = !keys.ends_with(b"\r");
+            }
+        }
+        Ok(())
     }
 
     pub fn resize(&self, tab: &str, cols: u16, rows: u16) -> Result<(), String> {
@@ -393,7 +498,13 @@ impl Personas {
         };
         match (what["from"].as_str(), what["op"].as_str()) {
             (Some("tools"), Some("list")) => change(&|a| a.tools = true),
-            (Some("tools"), Some("call")) => Ok(self.tool(id, &dir, &self.0.refs, what["name"].as_str().unwrap_or_default(), &what["args"])),
+            (Some("tools"), Some("call")) => {
+                let out = self.tool(id, &dir, &self.0.refs, what["name"].as_str().unwrap_or_default(), &what["args"]);
+                if let Ok((_, open)) = self.open(id, &dir) {
+                    self.call(id, &open);
+                }
+                Ok(out)
+            }
             (Some("status"), _) => {
                 own()?;
                 let (usd, tokens) = (what["in"]["cost"].as_f64(), what["in"]["tokens"].as_u64());
@@ -453,7 +564,7 @@ mod tests {
     fn the_state_says_what_the_person_can_do() {
         let s = Duration::from_secs;
         assert_eq!(word(None, false, s(7), None), "starts");
-        assert_eq!(word(None, false, s(8), None), "asks", "it may stand at a question that says nothing of itself");
+        assert_eq!(word(None, false, s(8), None), "slow", "it may stand at a question that says nothing of itself, or not");
         assert_eq!(word(None, true, s(60), None), "starts");
         assert_eq!(word(Some(Doing::Asks), false, s(1), None), "asks");
         // Its tools have ten seconds from its first prompt on, however long a question took before.
@@ -490,11 +601,13 @@ mod tests {
                 dir: dir.into(),
                 account: "Work".into(),
                 accounts: Vec::new(),
+                with: With::default(),
                 goes_on: false,
                 meter: Meter::new(false, None),
                 since: Instant::now(),
                 at_prompt: None,
                 tools: false,
+                typed: false,
                 usd: None,
                 tokens: None,
                 _held: Box::new(()),
@@ -534,7 +647,7 @@ mod tests {
         assert_eq!(heard("one", json!({ "from": "tools", "op": "call", "name": "act" })).unwrap()["ok"], false);
         all.end_all();
         assert!(heard("one", hook("one", "UserPromptSubmit")).is_err());
-        assert_eq!(all.state(&Id::Varde), State { state: "asleep", tab: None, usd: None, tokens: None });
+        assert_eq!(all.state(&Id::Varde), State { state: "asleep", busy: false, tab: None, usd: None, tokens: None });
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -43,6 +43,8 @@ const NOT_ARRIVED: &str = "It did not arrive.";
 const NOT_SENT: &str = "Tether ended before it was sent.";
 const NO_ANSWER: &str = "Tether ended before it was answered.";
 const BROKE: &str = "Its Claude ended in the middle of the answer.";
+const CHANGED: &str = "Its settings were changed before this was answered.";
+const CHANGED_BEFORE: &str = "Its settings were changed before this was sent.";
 
 /// A message is made of these. Only what was typed is the word of the person.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -111,6 +113,10 @@ pub struct Turn {
     /// When it reached Claude.
     pub sent: Option<u64>,
     pub answer: Option<(u64, String)>,
+    /// What the short names in the answer stood for, in words.
+    pub names: BTreeMap<String, String>,
+    /// The projects that were open to the talk it reached.
+    pub open: Vec<ProjectId>,
 }
 
 /// One line of the file. A line is never changed; a later one says what became of it.
@@ -131,6 +137,8 @@ pub enum Line {
         n: u64,
         at: u64,
         text: String,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        names: BTreeMap<String, String>,
         #[serde(flatten)]
         end: End,
     },
@@ -138,8 +146,15 @@ pub enum Line {
     Own { n: u64, part: usize },
     /// The person took it back.
     Back { n: u64 },
-    /// A talk began in this conversation of Claude.
-    Talk { at: u64, session: String, account: String, instructions: String },
+    /// A talk began in this conversation of Claude, or more projects were opened to it.
+    Talk {
+        at: u64,
+        session: String,
+        account: String,
+        instructions: String,
+        #[serde(default)]
+        open: Vec<ProjectId>,
+    },
     /// What it has cost so far, and how long it is.
     Used { at: u64, session: String, usd: Option<f64>, tokens: Option<u64> },
 }
@@ -168,6 +183,7 @@ pub struct Last {
     pub session: String,
     account: String,
     instructions: String,
+    open: Vec<ProjectId>,
     at: u64,
     pub usd: Option<f64>,
     tokens: Option<u64>,
@@ -175,9 +191,9 @@ pub struct Last {
 
 impl Last {
     /// `had`: the one before. When it is the same, what it has cost goes on.
-    fn new(had: Option<Last>, session: &str, account: &str, instructions: &str, at: u64) -> Last {
+    fn new(had: Option<Last>, session: &str, account: &str, instructions: &str, open: &[ProjectId], at: u64) -> Last {
         let (usd, tokens) = had.filter(|l| l.session == session).map_or((None, None), |l| (l.usd, l.tokens));
-        Last { session: session.into(), account: account.into(), instructions: instructions.into(), at, usd, tokens }
+        Last { session: session.into(), account: account.into(), instructions: instructions.into(), open: open.to_vec(), at, usd, tokens }
     }
 }
 
@@ -187,6 +203,7 @@ struct Run {
     session: String,
     account: String,
     instructions: String,
+    open: Vec<ProjectId>,
     resumed: bool,
     turns: usize,
     /// Its cost has changed since it was written down.
@@ -228,6 +245,10 @@ pub enum By {
     Person,
     /// To go on in a new one, or because it has been quiet for long.
     Tether,
+    /// The person chose something else than what it was started with.
+    Settings,
+    /// Tether itself ends.
+    Quit,
 }
 
 /// What the hook is told about a prompt.
@@ -256,6 +277,8 @@ pub struct Talk {
     noted: bool,
     /// The process ends then.
     ending: Option<u64>,
+    /// The short names as they are now, for the next answer that is written down.
+    names: BTreeMap<String, String>,
     todo: Vec<Do>,
 }
 
@@ -310,7 +333,7 @@ pub fn origin(sent: Option<(&str, Speaker)>, prompt: &str) -> Speaker {
 /// What Claude says about an answer that failed, in words.
 pub fn why_failed(error: &str, details: &str) -> String {
     let words = match error {
-        "authentication_failed" | "oauth_org_not_allowed" => "Its account is signed out, or may not be used here.",
+        "authentication_failed" | "oauth_org_not_allowed" => "Its account is signed out, or may not be used here. In the settings you can log in to it, or choose another one.",
         "account_on_hold" | "billing_error" => "Claude says that something is wrong with the payment of its account.",
         "model_not_found" => "Its account does not have this model. Choose another one in the settings.",
         "server_error" => "Claude's service had an error.",
@@ -328,44 +351,49 @@ impl Talk {
     /// itself.
     pub fn load(text: &str) -> Talk {
         let mut t = Talk::default();
-        // Two Tethers may have given out the same number.
-        let mut is: HashMap<u64, u64> = HashMap::new();
-        fn of<'a>(all: &'a mut BTreeMap<u64, Turn>, is: &HashMap<u64, u64>, n: &u64) -> Option<&'a mut Turn> {
-            all.get_mut(is.get(n)?)
-        }
-        for line in text.lines().filter_map(|l| serde_json::from_str::<Line>(l).ok()) {
+        // Two Tethers may have given out the same number, so it counts together with who wrote it. A
+        // number that this one did not give out itself is one it has read here before.
+        let mut is: HashMap<(String, u64), u64> = HashMap::new();
+        for (by, line) in text.lines().filter_map(read_line) {
+            let is_now = |is: &HashMap<(String, u64), u64>, n: &u64| is.get(&(by.clone(), *n)).copied().unwrap_or(*n);
             match &line {
                 Line::Turn { n, at, speaker, parts, about } => {
+                    // After a write that failed half-way it stands there twice.
+                    if is.contains_key(&(by.clone(), *n)) {
+                        continue;
+                    }
                     let new = if (t.number + 1..t.number + 1000).contains(n) { *n } else { t.number + 1 };
-                    is.insert(*n, new);
+                    is.insert((by.clone(), *n), new);
                     t.number = new;
-                    t.turns.insert(new, Turn { n: new, at: *at, speaker: *speaker, parts: parts.clone(), about: about.clone(), state: TurnState::Held(failed(NOT_SENT)), sent: None, answer: None });
+                    t.turns.insert(new, Turn { n: new, at: *at, speaker: *speaker, parts: parts.clone(), about: about.clone(), state: TurnState::Held(failed(NOT_SENT)), sent: None, answer: None, names: BTreeMap::new(), open: Vec::new() });
                 }
-                Line::Sent { n, at, speaker, .. } => {
-                    if let Some(e) = of(&mut t.turns, &is, n) {
+                Line::Sent { n, at, session, speaker } => {
+                    if let Some(e) = t.turns.get_mut(&is_now(&is, n)) {
                         (e.sent, e.speaker, e.state) = (Some(*at), *speaker, TurnState::Held(failed(NO_ANSWER)));
+                        e.open = t.last.as_ref().filter(|l| l.session == *session).map(|l| l.open.clone()).unwrap_or_default();
                     }
                 }
-                Line::Answer { n, at, text, end } => {
-                    if let Some(e) = of(&mut t.turns, &is, n) {
+                Line::Answer { n, at, text, names, end } => {
+                    if let Some(e) = t.turns.get_mut(&is_now(&is, n)) {
                         e.answer = Some((*at, text.clone())).filter(|_| !text.is_empty());
+                        e.names.clone_from(names);
                         e.state = after(e.speaker, end.clone());
                     }
                 }
                 Line::Own { n, part } => {
-                    if let Some(p) = of(&mut t.turns, &is, n).and_then(|e| e.parts.get_mut(*part)) {
+                    if let Some(p) = t.turns.get_mut(&is_now(&is, n)).and_then(|e| e.parts.get_mut(*part)) {
                         *p = Part::Typed(p.text().into());
                     }
                 }
                 Line::Back { n } => {
-                    let Some(n) = is.get(n).copied() else { continue };
+                    let n = is_now(&is, n);
                     let reached = t.turns.get_mut(&n).filter(|e| e.sent.is_some());
                     match reached {
                         Some(e) => e.leave(),
                         None => drop(t.turns.remove(&n)),
                     }
                 }
-                Line::Talk { at, session, account, instructions } => t.last = Some(Last::new(t.last.take(), session, account, instructions, *at)),
+                Line::Talk { at, session, account, instructions, open } => t.last = Some(Last::new(t.last.take(), session, account, instructions, open, *at)),
                 Line::Used { session, usd, tokens, .. } => {
                     if let Some(l) = t.last.as_mut().filter(|l| l.session == *session) {
                         (l.usd, l.tokens) = (*usd, *tokens);
@@ -399,7 +427,7 @@ impl Talk {
         self.number += 1;
         let n = self.number;
         self.save(Line::Turn { n, at: now, speaker, parts: parts.clone(), about: about.clone() });
-        self.turns.insert(n, Turn { n, at: now, speaker, parts, about, state: TurnState::Waits, sent: None, answer: None });
+        self.turns.insert(n, Turn { n, at: now, speaker, parts, about, state: TurnState::Waits, sent: None, answer: None, names: BTreeMap::new(), open: Vec::new() });
         self.todo.push(Do::Tell(n));
         n
     }
@@ -468,6 +496,11 @@ impl Talk {
         self.turns.values().any(|e| e.state == TurnState::Waits)
     }
 
+    /// Words wait, or an answer is under way.
+    pub fn busy(&self) -> bool {
+        self.now.is_some() || self.waits()
+    }
+
     fn hold(&mut self, n: u64, end: End) {
         if let Some(e) = self.turns.get_mut(&n) {
             e.state = after(e.speaker, end);
@@ -485,10 +518,11 @@ impl Talk {
 
     // ------------------------------------------------------------ the process
 
-    /// The conversation to go on with, when that is worth it.
-    pub fn goes_on(&self, account: &str, instructions: &str, now: u64) -> Option<&Last> {
+    /// The conversation to go on with, when that is worth it. One that has seen a project which is not
+    /// among `open` any more does not go on: Claude still has all of it.
+    pub fn goes_on(&self, account: &str, instructions: &str, open: &[ProjectId], now: u64) -> Option<&Last> {
         let l = self.last.as_ref()?;
-        let same = l.account == account && l.instructions == instructions;
+        let same = l.account == account && l.instructions == instructions && l.open.iter().all(|p| open.contains(p));
         (same && now < l.at + GOES_ON_WITHIN && l.tokens.is_none_or(|t| t < GOES_ON_BELOW)).then_some(l)
     }
 
@@ -497,8 +531,29 @@ impl Talk {
         if let Some(old) = self.run.as_ref().map(|r| r.session.clone()) {
             self.ended(&old, By::Tether, now);
         }
-        self.run = Some(Run { session: session.into(), account: account.into(), instructions: instructions.into(), resumed, turns: 0, fresh: false });
+        self.run = Some(Run { session: session.into(), account: account.into(), instructions: instructions.into(), open: Vec::new(), resumed, turns: 0, fresh: false });
         (self.now, self.ending, self.quiet, self.noted) = (None, None, now, false);
+    }
+
+    /// The projects that are open to the one that runs.
+    pub fn sees(&mut self, open: &[ProjectId], now: u64) {
+        let Some(run) = &mut self.run else { return };
+        run.open = open.to_vec();
+        if run.turns > 0 {
+            self.talks(now);
+        }
+    }
+
+    /// Writes down which conversation this is, and what is open to it.
+    fn talks(&mut self, now: u64) {
+        let Some(Run { session, account, instructions, open, .. }) = self.run.clone() else { return };
+        self.last = Some(Last::new(self.last.take(), &session, &account, &instructions, &open, now));
+        self.save(Line::Talk { at: now, session, account, instructions, open });
+    }
+
+    /// What the short names stand for now.
+    pub fn calls(&mut self, names: BTreeMap<String, String>) {
+        self.names = names;
     }
 
     /// Nothing has been said in this process yet.
@@ -514,14 +569,23 @@ impl Talk {
         self.settle(now);
         self.ending = None;
         if let Some(x) = self.now.take() {
+            let end = match by {
+                _ if x.stopping.is_some() => End::Stopped,
+                By::Settings => failed(CHANGED),
+                By::Quit => failed(NO_ANSWER),
+                By::Person => End::Stopped,
+                By::Itself | By::Tether => failed(BROKE),
+            };
             if self.turns.get(&x.n).is_some_and(|e| e.state == TurnState::Sent) {
-                self.hold(x.n, failed(NOT_ARRIVED));
+                self.hold(x.n, failed(if by == By::Quit { NOT_SENT } else { NOT_ARRIVED }));
             } else {
-                self.over(x, "", if by == By::Person { End::Stopped } else { failed(BROKE) }, now);
+                self.over(x, "", end, now);
             }
         }
         match by {
             By::Tether => {}
+            By::Settings => self.hold_all(failed(CHANGED_BEFORE)),
+            By::Quit => self.hold_all(failed(NOT_SENT)),
             By::Person => self.hold_all(failed("It was put to sleep before this was sent.")),
             By::Itself => self.hold_all(failed("Its Claude ended before this was sent.")),
         }
@@ -685,11 +749,12 @@ impl Talk {
         self.now = Some(x);
         if let Some(run) = &mut self.run {
             run.turns += 1;
-            let (session, first) = (run.session.clone(), run.turns == 1);
+            let (session, open, first) = (run.session.clone(), run.open.clone(), run.turns == 1);
             if first {
-                let (account, instructions) = (run.account.clone(), run.instructions.clone());
-                self.last = Some(Last::new(self.last.take(), &session, &account, &instructions, now));
-                self.save(Line::Talk { at: now, session: session.clone(), account, instructions });
+                self.talks(now);
+            }
+            if let Some(e) = self.turns.get_mut(&n) {
+                e.open = open;
             }
             let speaker = self.turns[&n].speaker;
             self.save(Line::Sent { n, at: now, session, speaker });
@@ -753,6 +818,8 @@ impl Talk {
         let text = said::lines(text.trim());
         e.answer = Some((now, text.clone())).filter(|_| !text.is_empty());
         e.state = after(e.speaker, end.clone());
+        e.names = self.names.iter().filter(|(r, _)| text.contains(r.as_str())).map(|(r, name)| (r.clone(), name.clone())).collect();
+        let names = e.names.clone();
         if e.speaker != Speaker::Tether {
             (self.quiet, self.noted) = (now, false);
         }
@@ -762,13 +829,14 @@ impl Talk {
         if end == End::Answered {
             self.todo.push(Do::Answered);
         }
-        self.save(Line::Answer { n: x.n, at: now, text, end });
+        self.save(Line::Answer { n: x.n, at: now, text, names, end });
         self.todo.push(Do::Tell(x.n));
     }
 
     // ------------------------------------------------------------ to look things up
 
-    /// These words, as the person typed them, and when. Only what reached Claude counts.
+    /// The whole sentence in which the person typed these words, and when: a piece of it could say the
+    /// opposite. Only what reached Claude counts.
     pub fn quoted(&self, words: &str) -> Option<(String, u64)> {
         let flat = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
         let words = flat(&tidy(words));
@@ -776,8 +844,8 @@ impl Talk {
             return None;
         }
         let said = self.turns.values().rev().filter(|e| e.speaker == Speaker::Owner && e.sent.is_some());
-        let typed = |e: &Turn| e.parts.iter().any(|p| matches!(p, Part::Typed(t) if flat(t).contains(&words)));
-        said.into_iter().find(|e| typed(e)).map(|e| (words.clone(), e.at))
+        let typed = |p: &Part| if let Part::Typed(t) = p { sentence(&flat(t), &words) } else { None };
+        said.into_iter().find_map(|e| Some((e.parts.iter().find_map(typed)?, e.at)))
     }
 
     /// The last turns before the one under way, the newest first.
@@ -810,9 +878,36 @@ impl Talk {
             TurnState::Answering => ("answers", None),
             TurnState::Over(end) => ("over", Some(end.clone())),
         };
-        let answer = e.answer.as_ref().map(|(at, text)| Answer { at: *at, text: text.clone() });
+        let answer = e.answer.as_ref().map(|(at, text)| Answer { at: *at, text: text.clone(), names: e.names.clone() });
         View { n: e.n, at: e.at, speaker: e.speaker, parts: e.parts.clone(), about: e.about.clone(), state, end, answer, live: self.live(e.n) }
     }
+}
+
+/// Whether this line would count, had Tether written it.
+pub fn is_line(line: &str) -> bool {
+    read_line(line).is_some()
+}
+
+/// One line of the file, and who wrote it: a mark that is new for each Tether.
+fn read_line(line: &str) -> Option<(String, Line)> {
+    let v: serde_json::Value = serde_json::from_str(line).ok()?;
+    let by = v["w"].as_str().unwrap_or_default().to_string();
+    Some((by, serde_json::from_value(v).ok()?))
+}
+
+/// What in `text`, which is one line, belongs together with `words`. When it is not clear whether a
+/// sentence ends, such as after "e.g." or "1.", it is taken as longer.
+fn sentence(text: &str, words: &str) -> Option<String> {
+    let begin = text.find(words)?;
+    let ends = |at: usize| {
+        let next = text[at..].strip_prefix(' ').and_then(|t| t.chars().next());
+        let last = text[..at].rsplit(' ').next().unwrap_or_default();
+        let short = last.strip_suffix('.').is_some_and(|w| w.contains('.') || w.chars().count() < 2 || w.ends_with(|c: char| c.is_ascii_digit()));
+        last.ends_with(['.', '!', '?']) && !short && next.is_some_and(|c| !c.is_lowercase())
+    };
+    let from = (0..=begin).rev().find(|at| *at == 0 || (text.is_char_boundary(*at) && ends(*at)))?;
+    let to = (begin + words.len()..text.len()).find(|at| text.is_char_boundary(*at) && ends(*at)).unwrap_or(text.len());
+    Some(text[from..to].trim().to_string())
 }
 
 impl Turn {
@@ -851,6 +946,7 @@ pub struct View {
 pub struct Answer {
     pub at: u64,
     pub text: String,
+    pub names: BTreeMap<String, String>,
 }
 
 #[cfg(test)]
@@ -956,11 +1052,31 @@ mod tests {
         assert_eq!(w.t.quoted(" is this right?"), None, "word for word");
         assert_eq!(w.t.quoted("Is  this\nright?"), Some(("Is this right?".into(), 0)));
         assert_eq!(w.t.quoted("Is this"), None, "too short to prove anything");
+        assert_eq!(w.t.quoted("this right"), Some(("Is this right?".into(), 0)), "always with its sentence");
         // One click makes it theirs, and that holds after a restart.
         assert!(w.t.own(n, 0).is_err() && w.t.own(n, 2).is_err() && w.t.own(9, 1).is_err());
         w.t.own(n, 1).unwrap();
         assert!(w.t.quoted("From now on, always push.").is_some());
         assert!(w.again().quoted("From now on, always push.").is_some());
+    }
+
+    #[test]
+    fn a_quote_comes_with_its_whole_sentence() {
+        let text = "Good. Do not merge the import before I have seen it, e.g. on Monday. Version 0.16 is fine! Æøå";
+        for (words, whole) in [
+            ("merge the import", "Do not merge the import before I have seen it, e.g. on Monday."),
+            ("on Monday.", "Do not merge the import before I have seen it, e.g. on Monday."),
+            ("Good. Do not merge", "Good. Do not merge the import before I have seen it, e.g. on Monday."),
+            ("16 is fine", "Version 0.16 is fine!"),
+            ("Æøå", "Æøå"),
+        ] {
+            assert_eq!(sentence(text, words).as_deref(), Some(whole), "{words}");
+        }
+        assert_eq!(sentence(text, "Merge the import"), None);
+        // A list belongs to the words before it, also over several lines.
+        let mut w = World::new();
+        w.whole("Please do not:\n\n1. Merge the import\n2. Release it");
+        assert_eq!(w.t.quoted("Merge the import").unwrap().0, "Please do not: 1. Merge the import 2. Release it");
     }
 
     #[test]
@@ -1180,24 +1296,34 @@ mod tests {
     #[test]
     fn a_talk_goes_on_when_it_is_young_and_short() {
         let mut w = World::new();
-        assert_eq!(w.t.goes_on("/a", "sum", 0), None);
-        w.whole("One");
+        let shop = ProjectId::parse("p-0000000a").unwrap();
+        let garden = ProjectId::parse("p-0000000b").unwrap();
+        let open = [shop.clone(), garden.clone()];
+        assert_eq!(w.t.goes_on("/a", "sum", &open, 0), None);
+        w.t.sees(&open[..1], 0);
+        let one = w.whole("One");
+        // One more project was opened to it in the middle.
+        w.t.sees(&open, w.now);
+        let two = w.whole("Two");
+        assert_eq!((w.t.get(one).unwrap().open.len(), w.t.get(two).unwrap().open.len()), (1, 2));
         w.t.used(Some(0.5), Some(39_999));
         w.tick(3_000, Rests);
         w.t.ended(ONE, By::Person, w.now);
         let mut t = w.again();
-        let l = t.goes_on("/a", "sum", w.now).unwrap();
+        assert_eq!((t.get(one).unwrap().open.len(), t.get(two).unwrap().open.len()), (1, 2));
+        let l = t.goes_on("/a", "sum", &open, w.now).unwrap();
         assert_eq!((l.session.as_str(), l.usd), (ONE, Some(0.5)));
-        assert!(t.goes_on("/b", "sum", w.now).is_none() && t.goes_on("/a", "other", w.now).is_none());
-        assert!(t.goes_on("/a", "sum", w.now + GOES_ON_WITHIN).is_none());
+        assert!(t.goes_on("/b", "sum", &open, w.now).is_none() && t.goes_on("/a", "other", &open, w.now).is_none());
+        assert!(t.goes_on("/a", "sum", &open, w.now + GOES_ON_WITHIN).is_none());
+        assert!(t.goes_on("/a", "sum", &open[..1], w.now).is_none(), "it has seen what is closed now");
         t.begin(ONE, "/a", "sum", true, w.now);
         t.used(None, Some(40_000));
-        assert!(t.goes_on("/a", "sum", w.now).is_none());
+        assert!(t.goes_on("/a", "sum", &open, w.now).is_none());
         // One that Claude does not take up again is left alone.
         let mut t = w.again();
         t.begin(ONE, "/a", "sum", true, w.now);
         t.ended(ONE, By::Itself, w.now);
-        assert!(t.goes_on("/a", "sum", w.now).is_none());
+        assert!(t.goes_on("/a", "sum", &open, w.now).is_none());
     }
 
     #[test]
@@ -1214,10 +1340,29 @@ mod tests {
         assert_eq!((t.get(b).unwrap().state.clone(), t.get(c)), (TurnState::Held(failed(NOT_SENT)), None));
         assert!(!t.waits(), "what was left does not go out by itself");
         assert_eq!(t.say(typed("Four"), None, 0).unwrap(), 4);
-        // Two Tethers gave out the same number.
-        let line = |text: &str| serde_json::to_string(&Line::Turn { n: 1, at: 0, speaker: Speaker::Owner, parts: typed(text), about: None }).unwrap();
-        let t = Talk::load(&format!("{}\n{}\n{{\"t\":\"back\",\"n\":1}}\n", line("a"), line("b")));
-        assert_eq!((t.get(1).unwrap().parts.clone(), t.get(2)), (typed("a"), None));
+    }
+
+    #[test]
+    fn two_tethers_that_give_out_the_same_number_stay_apart() {
+        let line = |by: &str, l: Line| {
+            let mut v = serde_json::to_value(l).unwrap();
+            v["w"] = serde_json::json!(by);
+            format!("{v}\n")
+        };
+        let turn = |text: &str| Line::Turn { n: 1, at: 0, speaker: Speaker::Owner, parts: typed(text), about: None };
+        let sent = || Line::Sent { n: 1, at: 5, session: ONE.into(), speaker: Speaker::Owner };
+        let answer = || Line::Answer { n: 1, at: 6, text: "Yes.".into(), names: BTreeMap::new(), end: End::Answered };
+        let t = Talk::load(&[line("a", turn("Shall we delete it?")), line("b", turn("What is new?")), line("a", sent()), line("a", answer())].concat());
+        let (a, b) = (t.get(1).unwrap(), t.get(2).unwrap());
+        assert_eq!((a.parts.clone(), a.answer.clone(), a.state.clone()), (typed("Shall we delete it?"), Some((6, "Yes.".into())), TurnState::Over(End::Answered)));
+        assert_eq!((b.parts.clone(), b.sent, b.state.clone()), (typed("What is new?"), None, TurnState::Held(failed(NOT_SENT))));
+        // A third one has read both, and names the second message as it was shown.
+        let t = Talk::load(&[line("a", turn("One")), line("b", turn("Two")), line("c", Line::Back { n: 2 })].concat());
+        assert_eq!((t.get(1).unwrap().parts.clone(), t.get(2)), (typed("One"), None));
+        // A write that failed half-way is written again as a whole.
+        let twice = [line("a", turn("One")), line("a", sent())].concat();
+        let t = Talk::load(&(twice.clone() + &twice + &line("a", answer())));
+        assert_eq!((t.get(1).unwrap().state.clone(), t.get(2)), (TurnState::Over(End::Answered), None));
     }
 
     #[test]
@@ -1242,6 +1387,48 @@ mod tests {
         w.t.prompt(&text, w.now);
         w.t.ended(ONE, By::Person, w.now);
         assert_eq!(w.state(a), TurnState::Over(End::Stopped));
+    }
+
+    /// Nobody pressed Stop, so both can be sent again.
+    #[test]
+    fn what_tether_or_the_settings_end_can_be_sent_again() {
+        for (by, during, before) in [(By::Quit, NO_ANSWER, NOT_SENT), (By::Settings, CHANGED, CHANGED_BEFORE)] {
+            let mut w = World::new();
+            assert!(!w.t.busy());
+            let (a, b) = (w.say("One"), w.say("Two"));
+            let text = w.hand();
+            w.t.prompt(&text, w.now);
+            w.t.display("m", 0, "The first line.");
+            assert!(w.t.busy());
+            w.t.ended(ONE, by, w.now);
+            assert_eq!((w.state(a), w.state(b)), (TurnState::Held(failed(during)), TurnState::Held(failed(before))));
+            assert!(!w.t.busy() && !w.t.waits());
+            let mut next = w.again();
+            assert_eq!(next.get(a).unwrap().answer.clone().unwrap().1, "The first line.");
+            next.send(a).unwrap();
+            next.send(b).unwrap();
+        }
+        // The person had pressed Stop before.
+        let mut w = World::new();
+        let a = w.say("One");
+        let text = w.hand();
+        w.t.prompt(&text, w.now);
+        w.t.stop(w.now);
+        w.t.ended(ONE, By::Itself, w.now);
+        assert_eq!(w.state(a), TurnState::Over(End::Stopped));
+    }
+
+    #[test]
+    fn an_answer_keeps_what_its_short_names_stood_for() {
+        let mut w = World::new();
+        let a = w.say("One");
+        let text = w.hand();
+        w.t.prompt(&text, w.now);
+        w.t.calls([("s-41c0", "The import"), ("s-9999", "Another")].map(|(r, n)| (r.to_string(), n.to_string())).into());
+        w.t.stopped("It rests [s-41c0].", w.now);
+        let names = BTreeMap::from([("s-41c0".to_string(), "The import".to_string())]);
+        assert_eq!(w.t.see(a).unwrap().answer.unwrap().names, names);
+        assert_eq!(w.again().see(a).unwrap().answer.unwrap().names, names);
     }
 
     #[test]

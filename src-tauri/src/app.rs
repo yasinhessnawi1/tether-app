@@ -59,6 +59,9 @@ fn keep_terminals(app: &AppHandle) -> Result<(), String> {
 
 /// After `keep_terminals`. The paired machines hear it now instead of noticing it later.
 fn exit_kept(app: &AppHandle) {
+    // Never kept: a persona wakes only when the person wants it. Not before this: when the rest cannot
+    // be kept, Tether goes on and nothing has ended.
+    app.state::<persona::Personas>().end_all();
     app.state::<pty::PtyManager>().keep_far();
     if let Ok(on) = peer::online() {
         on.rt.block_on(async { tokio::time::timeout(GOODBYE, on.net.stop()).await.ok() });
@@ -68,8 +71,6 @@ fn exit_kept(app: &AppHandle) {
 
 /// Quits and leaves the terminals running for the next Tether. On an error nothing ended.
 fn quit_and_keep(app: &AppHandle) -> Result<(), String> {
-    // Never kept: a persona wakes only when the person wants it.
-    app.state::<persona::Personas>().end_all();
     keep_terminals(app)?;
     exit_kept(app);
     Ok(())
@@ -235,7 +236,6 @@ async fn update_check() -> Result<Option<String>, String> {
 
 fn restart_into(app: &AppHandle, front: bool) -> Result<(), String> {
     let new = update::ready().ok_or("no new version is ready")?;
-    app.state::<persona::Personas>().end_all();
     keep_terminals(app)?;
     let how = if front { update::Open::Front } else { update::Open::Back };
     if let Err(e) = update::swap_after_exit(&new, how) {
@@ -902,6 +902,7 @@ pub fn run() {
             persona::commands::persona_bounds,
             persona::commands::persona_quiet,
             persona::commands::persona_start,
+            persona::commands::persona_again,
             persona::commands::persona_end,
             persona::commands::persona_state,
             persona::commands::persona_attach,

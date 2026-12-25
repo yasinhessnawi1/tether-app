@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { PersonaProject, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn } from "../api";
-import { accountLine, buttonsOf, calm, dayKey, dayLine, doingWord, draftOf, fromLine, howLong, keyDoes, kindWord, leftOut, looks, mayWake, missing, movedUp, partsOf, pieces, sorted, stateLine, stillLine, timeOf, tooLong, turnActs, turnLine, usedLine, waitsOf, withOwn, type Draft } from "./pure";
+import { accountLine, buttonsOf, calm, changedWords, dayKey, dayLine, doingWord, draftOf, emptyLine, folderLine, folderList, fromLine, hintLine, howLong, inField, keyDoes, kindWord, leftOut, looks, mayWake, missing, movedUp, needsTerminal, partsOf, pieces, refName, setupTexts, signedOut, sorted, stateLine, stillLine, timeOf, tooLong, turnActs, turnLine, usedLine, waitsOf, withOwn, type Draft } from "./pure";
 
 const HOUR = 3_600_000;
-const tick = (id: string, o: Partial<PersonaTick> = {}): PersonaTick => ({ id, name: id, machine: "this computer", folder: "/w/" + id, open: false, seen: 1, ...o });
+const tick = (id: string, o: Partial<PersonaTick> = {}): PersonaTick => ({ id, name: id, folders: [{ machine: "this computer", here: true, folder: "/w/" + id }], open: false, seen: 1, ...o });
 const shown = (o: Partial<PersonaShown> = {}): PersonaShown => ({
   id: "varde",
   setUp: false,
@@ -54,6 +54,38 @@ describe("setting up", () => {
     expect(draftOf(shown({ bounds: { ...bounds, account: "/gone" } })).account).toBeNull();
   });
 
+  it("names the switch while it is off, and both places of the talk", () => {
+    expect(setupTexts(false)[0]).toContain("switch it on at the top");
+    expect(setupTexts(true)[0]).toContain("It is switched on");
+    for (const on of [true, false]) {
+      expect(setupTexts(on).join(" ")).toMatch(/not a bill/);
+      expect(setupTexts(on).join(" ")).toMatch(/under persona, and in Claude's transcript/);
+    }
+    expect([emptyLine("Ada", false), hintLine(false)].map((t) => /\boff\b/.test(t))).toEqual([true, true]);
+    expect(emptyLine("Ada", true)).toMatch(/starts when you click into the field/);
+  });
+
+  it("warns of an account that is signed out", () => {
+    const s = { accounts: [{ name: "Main", configDir: "/a", loggedIn: true }, { name: "Work", configDir: "/b", loggedIn: false }] };
+    expect([signedOut(s, "/a"), signedOut(s, null), signedOut(s, "/gone")]).toEqual([null, null, null]);
+    expect(signedOut(s, "/b")).toMatch(/^Work is signed out.*Log in/);
+  });
+
+  it("counts every folder of a project", () => {
+    const at = (folder: string) => ({ machine: "this computer", here: true, folder });
+    expect(folderLine({ folders: [at("/w/shop")] })).toBe("this computer, /w/shop");
+    expect(folderLine({ folders: [at("/w/shop"), at("/w/garden"), at("/w/x")] })).toBe("this computer, /w/shop and 2 more folders");
+    expect(folderList({ folders: [at("/w/shop"), at("/w/garden")] })).toContain("\nthis computer, /w/garden");
+    expect(folderLine({ folders: [] })).toBe("");
+  });
+
+  it("says what somebody else wrote, and what a click does with it", () => {
+    const c = { was: null, is: "x", sha: "" };
+    expect(changedWords({ ...c, file: "talks/varde.jsonl" })).toMatchObject({ back: "Take these lines out" });
+    expect(changedWords({ ...c, file: "list.json" })).toMatchObject({ back: "Take the file away", what: expect.stringContaining("Our list") as string });
+    expect(changedWords({ ...c, file: "projects.json", was: "y" })).toMatchObject({ back: "Put back what counts" });
+  });
+
   it("lists the newest work first", () => {
     const all = [tick("b", { seen: 5 }), tick("c", { seen: 9 }), tick("a", { seen: 5 })];
     expect(sorted(all).map((p) => p.id)).toEqual(["c", "a", "b"]);
@@ -62,13 +94,15 @@ describe("setting up", () => {
 });
 
 describe("the one that is awake", () => {
-  const at = (state: PersonaState["state"], o: Partial<PersonaState> = {}): PersonaState => ({ state, tab: "persona-1", usd: null, tokens: null, ...o });
+  const at = (state: PersonaState["state"], o: Partial<PersonaState> = {}): PersonaState => ({ state, busy: false, tab: "persona-1", usd: null, tokens: null, ...o });
 
   it("says what it does and when the person is needed", () => {
     expect(stateLine(at("asleep", { tab: null }), "Ada")).toBe("Ada is asleep.");
     expect(stateLine(at("asleep"), "Ada")).toContain("ended by itself");
     expect(stateLine(at("starts"), "Ada")).toBe("Ada starts.");
     expect(stateLine(at("asks"), "Ada")).toContain("waits for you");
+    expect(stateLine(at("slow"), "Ada")).toMatch(/takes long.*may be asking/);
+    expect((["asleep", "starts", "slow", "asks", "noTools", "works", "ready"] as const).filter(needsTerminal)).toEqual(["slow", "asks", "noTools"]);
     expect(stateLine(at("noTools"), "Ada")).toContain("did not start");
     expect([stateLine(at("ready"), "Ada"), stateLine(at("works"), "Ada")]).toEqual(["Ada listens.", "Ada thinks."]);
     expect(stateLine(at("asleep"), "Ada", false)).toBe("Ada is off.");
@@ -79,13 +113,22 @@ describe("the one that is awake", () => {
     expect(buttonsOf("asleep")).toEqual({ stop: false, sleep: false, again: false });
     expect(buttonsOf("works")).toEqual({ stop: true, sleep: false, again: false });
     expect(buttonsOf("noTools")).toEqual({ stop: false, sleep: true, again: true });
-    for (const s of ["starts", "asks", "ready"] as const) expect(buttonsOf(s)).toEqual({ stop: false, sleep: true, again: false });
+    for (const s of ["starts", "slow", "asks", "ready"] as const) expect(buttonsOf(s)).toEqual({ stop: false, sleep: true, again: false });
   });
 
   it("starts at a click into the field only when it is on, set up and asleep", () => {
-    const s = shown({ on: true, canStart: true });
+    const s = shown({ on: true, setUp: true, canStart: true });
     expect(mayWake(s, at("asleep"))).toBe(true);
-    for (const no of [mayWake(null, at("asleep")), mayWake(s, null), mayWake(s, at("ready")), mayWake({ ...s, on: false }, at("asleep")), mayWake({ ...s, canStart: false }, at("asleep"))]) expect(no).toBe(false);
+    // what the last look said may be old: Tether looks again and says why not
+    expect(mayWake({ ...s, canStart: false }, at("asleep"))).toBe(true);
+    for (const no of [mayWake(null, at("asleep")), mayWake(s, null), mayWake(s, at("ready")), mayWake({ ...s, on: false }, at("asleep")), mayWake({ ...s, setUp: false }, at("asleep"))]) expect(no).toBe(false);
+  });
+});
+
+describe("the keyboard", () => {
+  it("stays in a field that somebody uses", () => {
+    expect(["INPUT", "TEXTAREA", "SELECT"].map((tagName) => inField({ tagName }))).toEqual([true, true, true]);
+    expect([inField({ tagName: "DIV", isContentEditable: true }), inField({ tagName: "DIV" }), inField({ tagName: "BODY" }), inField(null)]).toEqual([true, false, false, false]);
   });
 });
 
@@ -152,13 +195,19 @@ describe("the talk", () => {
   const turn = (o: Partial<PersonaTurn>): PersonaTurn => ({ n: 1, at: now, speaker: "owner", parts: [], about: null, state: "over", end: null, answer: null, live: null, ...o });
 
   it("makes a button only of a short name that is known", () => {
-    const known = { "s-41c0": 1, "q-12ab": 1 };
-    expect(pieces("It rests [s-41c0], see q-12ab.", 5, known, 1)).toEqual([{ text: "It rests [" }, { ref: "s-41c0" }, { text: "], see " }, { ref: "q-12ab" }, { text: "." }]);
+    const known = { "s-41c0": { name: "The import" }, "q-12ab": { name: "" } };
+    const s = { ref: "s-41c0", name: "The import", opens: true };
+    expect(pieces("It rests [s-41c0], see q-12ab.", 5, known, 1)).toEqual([{ text: "It rests [" }, s, { text: "], see " }, { ref: "q-12ab", name: "", opens: true }, { text: "." }]);
     for (const t of ["[s-9999]", "xs-41c0", "s-41c0x", "s-41c0-1", "constructor"]) expect(pieces(t, 5, known, 1)).toEqual([{ text: t }]);
     // one from before this start of Tether meant something else
     expect(pieces("[s-41c0]", 5, known, 6)).toEqual([{ text: "[s-41c0]" }]);
-    expect(pieces("s-41c0 s-41c0", 5, known, 1)).toEqual([{ ref: "s-41c0" }, { text: " " }, { ref: "s-41c0" }]);
+    expect(pieces("s-41c0 s-41c0", 5, known, 1)).toEqual([s, { text: " " }, s]);
     expect(pieces("", 5, known, 1)).toEqual([]);
+    // the names that were kept with it can still be read
+    expect(pieces("[s-41c0]", 5, known, 6, { "s-41c0": "Another one" })[1]).toEqual({ ref: "s-41c0", name: "Another one", opens: false });
+    expect(pieces("s-9999", 5, known, 1, { "s-9999": "Gone" })).toEqual([{ ref: "s-9999", name: "Gone", opens: false }]);
+    expect(pieces("s-41c0", 5, { "s-41c0": { name: "" } }, 1, { "s-41c0": "Then" })).toEqual([{ ref: "s-41c0", name: "Then", opens: true }]);
+    expect([refName(s), refName({ ref: "d-1111", name: "docs/STATE.md in Shop" }), refName({ ref: "q-1111", name: "" })]).toEqual(["it says: The import", "docs/STATE.md in Shop", ""]);
   });
 
   it("has a line for each day", () => {
@@ -181,6 +230,10 @@ describe("the talk", () => {
 });
 
 describe("the side", () => {
+  it("has a placeholder that can be read", () => {
+    expect(readFileSync("src/persona/persona.css", "utf8")).toMatch(/\.psn-root ::placeholder \{ color: var\(--fg-muted\)/);
+  });
+
   it("names first what stops a session", () => {
     const wait = (id: string, kind: "question" | "permission" | "stopping") => ({ id, kind, ask: id, since: "" });
     const project = (name: string, ...waits: PersonaProject["waits"]): PersonaProject => ({ id: name, name, sessions: [], waits });
@@ -213,7 +266,7 @@ describe("the colours", () => {
   it("can be read on both grounds, in the light and in the dark", () => {
     const grounds: [string, Record<string, string>][] = [["dark", { ...dark, "psn-ok": dark.ok, "psn-warn": dark.warn }], ["light", light]];
     for (const [name, all] of grounds)
-      for (const text of ["fg", "fg-muted", "psn-ok", "psn-warn", "danger"]) for (const ground of ["bg", "bg-elev"]) expect(contrast(all[text], all[ground]), `${name}: ${text} on ${ground}`).toBeGreaterThanOrEqual(4.5);
+      for (const text of ["fg", "fg-muted", "psn-ok", "psn-warn", "danger"]) for (const ground of ["bg", "bg-elev", ...(text === "fg-muted" ? ["bg-input"] : [])]) expect(contrast(all[text], all[ground]), `${name}: ${text} on ${ground}`).toBeGreaterThanOrEqual(4.5);
   });
 
   it("uses no other ones for its texts", () => {

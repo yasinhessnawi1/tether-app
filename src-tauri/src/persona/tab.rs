@@ -10,7 +10,7 @@ use serde_json::Value;
 use super::bounds::{Bounds, STILL};
 use super::accepted::Changed;
 use super::budget::{self, Used};
-use super::overview::{self, Sources, Still, Target};
+use super::overview::{self, Place, Sources, Still};
 use super::list::{self, Ours};
 use super::projects::{self, Known, RECENT};
 use super::{is_on, lock, Id, Personas, ProjectId};
@@ -32,7 +32,7 @@ pub struct Shown {
     pub overview: Value,
     pub still: Vec<Still>,
     /// What the short names stand for, those in the talk too, so that the page can open it.
-    pub places: BTreeMap<String, Target>,
+    pub places: BTreeMap<String, Place>,
     /// Short names in answers from before this time mean nothing any more.
     pub since: u64,
     /// The list it keeps with the person.
@@ -69,16 +69,24 @@ impl From<Profile> for Account {
 pub struct Row {
     pub id: ProjectId,
     pub name: String,
-    pub machine: String,
-    pub folder: String,
+    /// All of them: what lies there belongs to it.
+    pub folders: Vec<Folder>,
     pub open: bool,
     pub seen: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Folder {
+    pub machine: String,
+    /// It is on this computer.
+    pub here: bool,
+    pub folder: String,
+}
+
 fn rows(known: &Known, open: &[ProjectId], machines: impl Fn(&str) -> String, now: u64) -> Vec<Row> {
     let row = |(id, p): (&ProjectId, &projects::Project)| {
-        let (machine, folder) = p.folders.iter().find_map(|(m, all)| Some((machines(m), all.first()?.clone()))).unwrap_or_default();
-        Row { id: id.clone(), name: p.name.clone(), machine, folder, open: open.contains(id), seen: p.seen }
+        let folders = p.folders.iter().flat_map(|(m, all)| all.iter().map(|f| Folder { machine: machines(m), here: m == HERE, folder: f.clone() }));
+        Row { id: id.clone(), name: p.name.clone(), folders: folders.collect(), open: open.contains(id), seen: p.seen }
     };
     known.iter().map(row).filter(|r| r.open || r.seen + RECENT > now).collect()
 }
@@ -88,7 +96,7 @@ fn chosen<'a>(b: &Bounds, accounts: &'a [Account]) -> Result<&'a Account, String
     b.ready()?;
     match accounts.iter().find(|a| Some(&a.config_dir) == b.account.as_ref()) {
         None => Err("The account you chose is not here any more. Choose another one.".into()),
-        Some(a) if !a.logged_in => Err(format!("{} is signed out.", a.name)),
+        Some(a) if !a.logged_in => Err(format!("{} is signed out. In the settings you can log in to it, or choose another one.", a.name)),
         Some(a) => Ok(a),
     }
 }
@@ -112,9 +120,9 @@ impl Personas {
     /// Writes down the projects that are new, without a tick.
     pub(super) fn learnt(&self, dir: &Path, found: &Sources, home: &str, now: u64) -> Result<Known, String> {
         let _held = self.files();
-        let mut known = projects::load(dir)?;
+        let mut known: Known = self.counts(dir, projects::FILE)?;
         if learn(&mut known, found, home, now) {
-            projects::save(dir, &known)?;
+            self.keep(dir, projects::FILE, &known)?;
         }
         Ok(known)
     }
@@ -124,7 +132,8 @@ impl Personas {
     pub fn shown(&self, id: &Id, dir: &Path, mut found: Sources, accounts: Vec<Account>, home: &str, now: u64) -> Shown {
         let mut problem = Vec::new();
         let bounds = self.bounds(dir).map_err(|e| problem.push(e)).ok();
-        let changed = self.changed(dir).unwrap_or_default();
+        let mut changed = self.changed(dir).unwrap_or_default();
+        changed.extend(self.foreign(id, dir).map_err(|e| problem.push(e)).unwrap_or_default());
         let today = budget::today(dir, id, now).map_err(|e| problem.push(e)).unwrap_or_default();
         problem.extend(self.talk_problem(id));
         let known = self.learnt(dir, &found, home, now).unwrap_or_else(|e| {
@@ -139,7 +148,7 @@ impl Personas {
         };
         found.read_notes(&known, &open);
 
-        let ours: Ours = super::read(&dir.join(list::FILE)).map_err(|e| problem.push(e)).unwrap_or_default();
+        let ours: Ours = self.counts(dir, list::FILE).map_err(|e| problem.push(e)).unwrap_or_default();
         let listed = ours.projects();
         let mut refs = lock(&self.0.refs);
         let overview = overview::overview(&found, &known, &open, &mut refs, only, now);
@@ -148,6 +157,7 @@ impl Personas {
         let still: Vec<Still> = still.into_iter().filter(|s| only.is_none_or(|p| *p == s.project)).collect();
         let places = refs.places(&open);
         drop(refs);
+        self.call(id, &open);
 
         // What is missing first: the switch says nothing before everything is chosen.
         let ready = match &bounds {
@@ -178,8 +188,8 @@ impl Personas {
 
     /// Ticks exactly these projects.
     pub fn tick(&self, dir: &Path, open: Vec<ProjectId>) -> Result<(), String> {
-        let _held = self.files();
-        let known = projects::load(dir)?;
+        let held = self.files();
+        let known: Known = self.counts(dir, projects::FILE)?;
         if open.iter().any(|id| !known.contains_key(id)) {
             return Err("One of these projects is not here any more.".into());
         }
@@ -189,7 +199,10 @@ impl Personas {
                 each.push(id);
             }
         }
-        self.change_bounds(dir, |b| b.projects_open = each)
+        self.change_bounds(dir, |b| b.projects_open = each)?;
+        drop(held);
+        self.fits(&Id::Varde, dir);
+        Ok(())
     }
 
     /// The account is one of these, as the person sees them.
@@ -198,9 +211,12 @@ impl Personas {
         if !accounts.iter().any(|a| a.config_dir == account) {
             return Err("Choose one of your accounts on this computer.".into());
         }
-        let _held = self.files();
+        let held = self.files();
         self.change_bounds(dir, |b| (b.account, b.name, b.model, b.effort) = (Some(account), Some(name.trim().to_string()), model, effort))?;
-        self.born(dir, id)
+        self.born(dir, id)?;
+        drop(held);
+        self.fits(id, dir);
+        Ok(())
     }
 
     /// Closes a kind of line that comes by itself, or opens it again.
@@ -253,7 +269,7 @@ mod tests {
         assert!(!dir.join("bounds.json").exists(), "to look chooses nothing");
         let id = |s: &Shown, name: &str| s.projects.iter().find(|p| p.name == name).unwrap().id.clone();
         let garden = first.projects.iter().find(|p| p.name == "garden").unwrap();
-        assert_eq!((garden.machine.as_str(), garden.folder.as_str()), ("Server", "/srv/garden"));
+        assert_eq!(garden.folders, [Folder { machine: "Server".into(), here: false, folder: "/srv/garden".into() }]);
 
         // The person chooses.
         let choose = |account: &str, name: &str| all.choose(&Id::Varde, &dir, &accounts(), account.into(), name.into(), "fable".into(), "medium".into());
@@ -273,7 +289,7 @@ mod tests {
         let b = next.bounds.unwrap();
         assert_eq!((b.name.as_deref(), b.projects_open.len()), (Some("Varde"), 1));
         let r = next.overview["projects"][0]["sessions"][0]["id"].as_str().unwrap();
-        assert_eq!(next.places[r], Target::Session { machine: HERE.into(), account: "/home/me/.claude".into(), id: "a".into() });
+        assert_eq!(next.places[r], Place { to: overview::Target::Session { machine: HERE.into(), account: "/home/me/.claude".into(), id: "a".into() }, name: "Work on a".into() });
         // Its short name stays the same at the next look.
         assert_eq!(show(sources()).overview["projects"][0]["sessions"][0]["id"], r);
 
@@ -285,7 +301,7 @@ mod tests {
         }
 
         choose("/a/.claude-work", "Varde").unwrap();
-        assert_eq!(show(sources()).why_not.as_deref(), Some("Work is signed out."));
+        assert_eq!(show(sources()).why_not.as_deref(), Some("Work is signed out. In the settings you can log in to it, or choose another one."));
         let gone = all.shown(&Id::Varde, &dir, sources(), Vec::new(), "/home/me", NOW);
         assert!(gone.why_not.unwrap().contains("not here any more"));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -305,9 +321,10 @@ mod tests {
         assert_eq!(s.overview["projects"], serde_json::json!([]), "nothing is ticked then");
         assert!(all.choose(&Id::Varde, &dir, &accounts(), "/a/.claude".into(), "Varde".into(), "fable".into(), "medium".into()).is_err());
 
+        // What was found so far goes on to count, and the person sees that the file says something else.
         std::fs::write(dir.join("projects.json"), "{").unwrap();
         let s = show();
-        assert!(s.projects.is_empty() && s.problem.unwrap().contains("projects.json is damaged"));
+        assert_eq!((s.projects.len(), s.changed.iter().map(|c| c.file.as_str()).collect::<Vec<_>>()), (2, vec!["bounds.json", "projects.json"]));
         for f in ["bounds.json", "projects.json"] {
             assert_eq!(std::fs::read_to_string(dir.join(f)).unwrap(), "{");
         }
@@ -341,6 +358,15 @@ mod tests {
         assert_eq!(show(&Id::Varde).still.len(), 1);
         assert!(all.quiet(&dir, "limits", true).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// All that a tick opens can be seen beside it.
+    #[test]
+    fn a_project_shows_all_its_folders() {
+        let folders = [("local".to_string(), vec!["/w/shop".to_string(), "/w/shop-x".into()]), ("server".into(), vec!["/srv/shop".into()])].into();
+        let known: Known = [(ProjectId::new(), projects::Project { name: "Shop".into(), folders, seen: NOW, ..Default::default() })].into();
+        let all: Vec<String> = rows(&known, &[], |m| m.into(), NOW)[0].folders.iter().map(|f| format!("{} {} {}", f.machine, f.here, f.folder)).collect();
+        assert_eq!(all, ["local true /w/shop", "local true /w/shop-x", "server false /srv/shop"]);
     }
 
     #[test]

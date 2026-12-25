@@ -5,11 +5,14 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use serde::de::DeserializeOwned;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::bounds::{self, Bounds};
 use super::character::{self, Character};
+use super::list::{self, Ours};
+use super::projects::{self, Known};
 use super::{lock, Id, Personas};
 use crate::peer::store::write_private;
 
@@ -36,9 +39,11 @@ pub fn sha(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Its text, and its sum. A missing one has the sum of nothing.
-fn stands(file: &Path) -> (Option<String>, String) {
-    if std::fs::metadata(file).is_ok_and(|m| !m.is_file() || m.len() > SHOWN) {
+/// Its text, and its sum. A missing one has the sum of nothing. `was`: what should stand there; one as
+/// long as that is read, however long it is.
+fn stands(file: &Path, was: Option<&String>) -> (Option<String>, String) {
+    let most = SHOWN.max(was.map_or(0, |t| t.len() as u64));
+    if std::fs::metadata(file).is_ok_and(|m| !m.is_file() || m.len() > most) {
         return (None, "too long".into());
     }
     let bytes = std::fs::read(file).ok();
@@ -54,6 +59,27 @@ impl Personas {
             *held = Some(super::read(&dir.join(FILE))?);
         }
         Ok(held.clone().unwrap_or_default())
+    }
+
+    /// What counts of a file that Tether itself writes into: the list and the projects.
+    pub(super) fn counts<T: Default + DeserializeOwned>(&self, dir: &Path, file: &str) -> Result<T, String> {
+        let agreed = self.accepted(dir)?;
+        agreed.get(file).map_or(Ok(T::default()), |t| serde_json::from_str(t).map_err(|e| format!("What counted of {file} cannot be read: {e}")))
+    }
+
+    /// Writes into such a file. One that somebody else changed stays as it is until the person has
+    /// looked at it; what is written now counts all the same. Under `files`.
+    pub(super) fn keep<T: Serialize>(&self, dir: &Path, file: &str, what: &T) -> Result<(), String> {
+        let agreed = self.accepted(dir)?;
+        let was = agreed.get(file);
+        let at = dir.join(file);
+        let own = match was {
+            Some(_) => stands(&at, was).0.as_ref() == was,
+            None => !at.exists(),
+        };
+        let text = serde_json::to_string_pretty(what).map_err(|e| e.to_string())?;
+        self.accept(dir, file, text.clone())?;
+        if own { write_private(&at, text.as_bytes()) } else { Ok(()) }
     }
 
     fn accept(&self, dir: &Path, file: &str, text: String) -> Result<(), String> {
@@ -101,19 +127,27 @@ impl Personas {
     pub(super) fn changed(&self, dir: &Path) -> Result<Vec<Changed>, String> {
         let agreed = self.accepted(dir)?;
         let of = |file: &str, was: Option<&String>| {
-            let (is, sha) = stands(&dir.join(file));
+            let (is, sha) = stands(&dir.join(file), was);
             Changed { file: file.into(), was: was.cloned(), is, sha }
         };
         let mut all: Vec<Changed> = agreed.iter().map(|(file, text)| of(file, Some(text))).filter(|c| c.is != c.was).collect();
-        if !agreed.contains_key(bounds::FILE) && dir.join(bounds::FILE).exists() {
-            all.push(of(bounds::FILE, None));
-        }
+        let own = [bounds::FILE, list::FILE, projects::FILE];
+        all.extend(own.into_iter().filter(|f| !agreed.contains_key(*f) && dir.join(f).exists()).map(|f| of(f, None)));
         Ok(all)
     }
 
     /// The person has seen both texts and decides: `take`, what stands in the file counts from now on;
     /// else what they agreed to is written back. `sum`: of the text they saw.
     pub fn accept_changed(&self, dir: &Path, file: &str, sum: &str, take: bool) -> Result<(), String> {
+        if file == super::speak::file(&Id::Varde) {
+            return self.accept_lines(&Id::Varde, dir, sum, take);
+        }
+        self.accept_file(dir, file, sum, take)?;
+        self.fits(&Id::Varde, dir);
+        Ok(())
+    }
+
+    fn accept_file(&self, dir: &Path, file: &str, sum: &str, take: bool) -> Result<(), String> {
         let _held = self.files();
         let c = self.changed(dir)?.into_iter().find(|c| c.file == file).ok_or("This file has not changed.")?;
         if c.sha != sum {
@@ -127,7 +161,13 @@ impl Personas {
             };
         }
         let text = c.is.ok_or("There is nothing that could be taken over.")?;
-        if file == bounds::FILE { bounds::parse(&text).map(drop) } else { Character::parse(&text).map(drop) }?;
+        let broken = |e: serde_json::Error| format!("This text is damaged: {e}");
+        match file {
+            bounds::FILE => bounds::parse(&text).map(drop),
+            list::FILE => serde_json::from_str::<Ours>(&text).map(drop).map_err(broken),
+            projects::FILE => serde_json::from_str::<Known>(&text).map(drop).map_err(broken),
+            _ => Character::parse(&text).map(drop),
+        }?;
         self.accept(dir, file, text)
     }
 }
@@ -250,6 +290,47 @@ mod tests {
         std::fs::write(dir.join(FILE), "{").unwrap();
         assert!(Personas::new().bounds(&dir).unwrap_err().contains("damaged"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The list and the projects are written without a click too, so an edit must not slip in with that.
+    #[test]
+    fn an_edit_of_the_list_or_the_projects_waits_for_a_click() {
+        for file in [list::FILE, projects::FILE] {
+            let dir = temp_dir("persona-accept-kept");
+            let (all, at) = (Personas::new(), dir.join(file));
+            let of = |next: u64| serde_json::json!({ "next": next });
+            let counts = |all: &Personas| all.counts::<serde_json::Map<String, serde_json::Value>>(&dir, file).unwrap().get("next").cloned();
+            assert_eq!(counts(&all), None);
+            std::fs::write(&at, "{\"next\": 9}").unwrap();
+            assert_eq!((counts(&all), names(&all, &dir)), (None, vec![file.to_string()]), "nobody agreed to it");
+            let c = all.changed(&dir).unwrap().remove(0);
+            all.accept_changed(&dir, file, &c.sha, false).unwrap();
+            assert!(!at.exists());
+
+            all.keep(&dir, file, &of(1)).unwrap();
+            assert!(at.exists() && all.changed(&dir).unwrap().is_empty());
+            for edit in ["{\"next\": 9}", "{", ""] {
+                std::fs::write(&at, edit).unwrap();
+                all.keep(&dir, file, &of(2)).unwrap();
+                assert_eq!(counts(&all), Some(2.into()));
+                assert_eq!(counts(&Personas::new()), Some(2.into()), "also in the next Tether");
+                assert_eq!(std::fs::read_to_string(&at).unwrap(), edit, "it stays for the person to look at");
+                assert_eq!(names(&all, &dir), [file]);
+            }
+            assert!(all.accept_changed(&dir, file, &sha(b""), true).is_err(), "it is damaged");
+            all.accept_changed(&dir, file, &sha(b""), false).unwrap();
+            assert!(all.changed(&dir).unwrap().is_empty() && std::fs::read_to_string(&at).unwrap().contains('2'));
+            std::fs::write(&at, "{}").unwrap();
+            all.accept_changed(&dir, file, &sha(b"{}"), true).unwrap();
+            assert_eq!((counts(&all), all.changed(&dir).unwrap().len()), (None, 0));
+
+            // One that has grown long is still its own.
+            all.keep(&dir, file, &serde_json::json!({ "next": "a".repeat(SHOWN as usize) })).unwrap();
+            assert!(all.changed(&dir).unwrap().is_empty());
+            all.keep(&dir, file, &of(3)).unwrap();
+            assert!(std::fs::read_to_string(&at).unwrap().contains('3'));
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[test]

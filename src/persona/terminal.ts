@@ -15,6 +15,8 @@ export interface Screen {
   /** Shows this terminal of the persona; null: none. What runs in it is never ended from here. */
   show(tab: string | null): void;
   focus(): void;
+  /** The keyboard is there. */
+  focused(): boolean;
 }
 
 /**
@@ -138,5 +140,6 @@ export function mountScreen(ctx: AppCtx, id: string, say: (e: unknown) => void):
       if (tab !== null) open(tab);
     },
     focus: () => term?.focus(),
+    focused: () => el.contains(document.activeElement),
   };
 }

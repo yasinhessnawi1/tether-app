@@ -7,6 +7,8 @@ export interface Moment {
   asking: boolean;
   /** Web pages in tabs: they load again, and a text not sent yet would be lost. */
   pages: number;
+  /** The persona answers, or something written to it was not sent. */
+  persona: boolean;
   focused: boolean;
   fullscreen: boolean;
   /** On the Space (virtual desktop) in front. A window that opens again always lands there. */
@@ -23,9 +25,19 @@ const IDLE_S = 5 * 60;
 const PAGES_S = 30 * 60;
 
 export function mayRestart(m: Moment): boolean {
-  if (m.dirty > 0 || m.asking || m.fullscreen || !m.here) return false;
+  if (m.dirty > 0 || m.asking || m.persona || m.fullscreen || !m.here) return false;
   if (m.idleS >= (m.pages ? PAGES_S : IDLE_S)) return true;
   return !m.focused && m.awayS >= (m.pages ? PAGES_S : AWAY_S);
+}
+
+/** What a restart by hand would lose, as a question; null: nothing. */
+export function restartQuestion(c: { pages: number; persona?: { name: string; answers: boolean; draft: boolean } }): string | null {
+  const lines = [
+    c.pages > 0 ? "Web pages in tabs load again, so send or save what you are writing there first." : "",
+    c.persona?.answers ? `${c.persona.name} stops where it is; you can send that message again afterwards.` : "",
+    c.persona?.draft ? `What you have written to ${c.persona.name} and not sent will be gone.` : "",
+  ].filter(Boolean);
+  return lines.length ? "Restart Tether?\n\nYour sessions keep running. " + lines.join(" ") : null;
 }
 
 export interface OpenFile { machine: string; path: string }

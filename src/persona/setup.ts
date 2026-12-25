@@ -1,7 +1,7 @@
 import { api, type PersonaShown } from "../api";
 import { clear, h, relTime } from "../dom";
 import { errText } from "../sessions/modal";
-import { draftOf, EFFORTS, missing, MODELS, NAME_MOST, sorted, withOwn } from "./pure";
+import { draftOf, EFFORTS, folderLine, folderList, missing, MODELS, NAME_MOST, setupTexts, signedOut, sorted, withOwn } from "./pure";
 
 export interface Setup {
   el: HTMLElement;
@@ -9,11 +9,14 @@ export interface Setup {
   update(s: PersonaShown): void;
 }
 
+type Account = PersonaShown["accounts"][number];
+
 /** Where the person chooses the account, the name and the projects. `done` is called after saving, or to leave. */
-export function mountSetup(first: PersonaShown, done: (saved: boolean) => void): Setup {
+export function mountSetup(first: PersonaShown, done: (saved: boolean) => void, login: (a: Account) => void): Setup {
   const draft = { ...draftOf(first), open: new Set(draftOf(first).open) };
   const quiet = first.bounds?.quiet.includes("still") ?? false;
   let busy = false;
+  let shown = first;
 
   const why = h("span", { class: "psn-dim" });
   const problem = h("div", { class: "psn-problem", role: "alert" });
@@ -21,7 +24,7 @@ export function mountSetup(first: PersonaShown, done: (saved: boolean) => void):
   const fit = () => {
     const m = missing(draft);
     save.disabled = busy || m !== null;
-    why.textContent = m ?? "";
+    why.textContent = m ?? signedOut(shown, draft.account) ?? "";
   };
 
   const accounts = h("div", { class: "psn-list", role: "radiogroup", "aria-label": "Account" });
@@ -39,7 +42,8 @@ export function mountSetup(first: PersonaShown, done: (saved: boolean) => void):
         draft.account = a.configDir;
         fit();
       });
-      accounts.append(h("label", { class: "psn-row" }, box, h("span", null, a.name), !a.loggedIn && h("span", { class: "psn-dim" }, "signed out")));
+      const row = h("label", { class: "psn-row" }, box, h("span", null, a.name), !a.loggedIn && h("span", { class: "psn-dim" }, "signed out"));
+      accounts.append(a.loggedIn ? row : h("div", { class: "psn-row" }, row, h("button", { class: "ses-btn ses-small", type: "button", "aria-label": `Log in to ${a.name}`, onClick: () => login(a) }, "Log in")));
     }
   };
 
@@ -61,7 +65,7 @@ export function mountSetup(first: PersonaShown, done: (saved: boolean) => void):
   const projects = h("div", { class: "psn-list" });
   let projectsAs = "";
   const drawProjects = (s: PersonaShown) => {
-    const as = JSON.stringify(s.projects.map((p) => [p.id, p.name, p.folder]));
+    const as = JSON.stringify(s.projects.map((p) => [p.id, p.name, p.folders]));
     if (as === projectsAs) return;
     projectsAs = as;
     const there = new Set(s.projects.map((p) => p.id));
@@ -75,7 +79,7 @@ export function mountSetup(first: PersonaShown, done: (saved: boolean) => void):
         else draft.open.delete(p.id);
         fit();
       });
-      projects.append(h("label", { class: "psn-row", title: p.folder }, box, h("span", null, p.name), h("span", { class: "psn-dim psn-cut" }, `${p.machine}, ${p.folder}`), h("span", { class: "psn-dim psn-end" }, relTime(p.seen))));
+      projects.append(h("label", { class: "psn-row", title: folderList(p) }, box, h("span", null, p.name), h("span", { class: "psn-dim psn-cut" }, folderLine(p)), h("span", { class: "psn-dim psn-end" }, relTime(p.seen))));
     }
   };
 
@@ -107,14 +111,13 @@ export function mountSetup(first: PersonaShown, done: (saved: boolean) => void):
     "div",
     { class: "psn-page" },
     h("h2", null, first.setUp ? "Settings" : "An overview of your projects"),
-    h("p", { class: "psn-dim" }, "Choose which account it thinks on, what it is called, and which projects it may see. Nothing starts by itself: it starts when you click into the field or send something, and until then this only shows an overview that Tether makes without a model."),
-    h("p", { class: "psn-dim" }, "Talking to it uses the account you choose. Once in a longer talk it also uses it without a click: after 50 quiet minutes Tether asks it for a note for the next talk, and then it ends."),
+    setupTexts(first.on).map((t) => h("p", { class: "psn-dim" }, t)),
     h("h3", null, "Account"),
     accounts,
     h("h3", null, "Name"),
     h("div", { class: "psn-field" }, name),
     h("h3", null, "Projects"),
-    h("p", { class: "psn-dim" }, "It sees only the ones with a tick. Of the others it learns how many there are, and nothing else."),
+    h("p", { class: "psn-dim" }, "It sees only the ones with a tick. Of the others it learns how many there are, and nothing else. When you take a tick away, the talk ends and the next one begins without what was read of that project."),
     projects,
     h("h3", null, "How it thinks"),
     h("div", { class: "psn-two" }, pick("Model", MODELS, draft.model, (v) => (draft.model = v)), pick("Effort", EFFORTS, draft.effort, (v) => (draft.effort = v))),
@@ -123,6 +126,7 @@ export function mountSetup(first: PersonaShown, done: (saved: boolean) => void):
     h("div", { class: "psn-foot" }, save, back, why),
   );
   const update = (s: PersonaShown) => {
+    shown = s;
     drawAccounts(s);
     drawProjects(s);
     fit();

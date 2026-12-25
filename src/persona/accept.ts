@@ -1,8 +1,7 @@
 import type { PersonaChanged } from "../api";
 import { h } from "../dom";
 import { calmButton } from "./button";
-
-const WHAT: Record<string, string> = { "bounds.json": "Its settings and the projects it may see", "varde.json": "Its character" };
+import { changedWords } from "./pure";
 
 /**
  * Files that somebody changed. Every session can write into them, so what the person agreed to stays in
@@ -14,15 +13,16 @@ export function acceptView(all: PersonaChanged[], act: (c: PersonaChanged, take:
   return h(
     "div",
     { class: "psn-page" },
-    all.map((c) =>
-      h(
+    all.map((c) => {
+      const words = changedWords(c);
+      return h(
         "section",
         { class: "psn-changed", "aria-label": c.file },
         h("h3", null, `${c.file} was changed outside of this tab`),
-        h("p", { class: "psn-dim" }, `${WHAT[c.file] ?? "A file of it"}. What you agreed to last stays in force until you decide.`),
-        h("div", { class: "psn-texts" }, text("What counts now", c.was, "Nothing yet."), text("What stands in the file", c.is, "It is gone, or it cannot be shown here.")),
-        h("div", { class: "psn-foot" }, calmButton(c.was === null ? "Take the file away" : "Put back what counts", () => act(c, false)), c.is !== null && calmButton("Use the changed text", () => act(c, true))),
-      ),
-    ),
+        h("p", { class: "psn-dim" }, words.what),
+        h("div", { class: "psn-texts" }, text("What counts now", c.was, words.none), text(words.is, c.is, "It is gone, or it cannot be shown here.")),
+        h("div", { class: "psn-foot" }, calmButton(words.back, () => act(c, false)), c.is !== null && calmButton("Use the changed text", () => act(c, true))),
+      );
+    }),
   );
 }

@@ -3,7 +3,6 @@
 //! or its name change, and it is kept when nobody works in it any more.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -11,7 +10,7 @@ use super::{said, ProjectId};
 use crate::types::SessionInfo;
 use crate::{os, shelf, ssh};
 
-const FILE: &str = "projects.json";
+pub const FILE: &str = "projects.json";
 const HOUR: u64 = 3_600_000;
 /// Work that is longer ago does not make a project. In milliseconds, as every time here.
 pub const RECENT: u64 = 30 * 24 * HOUR;
@@ -34,14 +33,6 @@ impl Project {
     fn has(&self, machine: &str, folder: &str) -> bool {
         self.folders.get(machine).is_some_and(|all| all.iter().any(|f| f == folder))
     }
-}
-
-pub fn load(dir: &Path) -> Result<Known, String> {
-    super::read(&dir.join(FILE))
-}
-
-pub fn save(dir: &Path, known: &Known) -> Result<(), String> {
-    super::write(&dir.join(FILE), known)
 }
 
 fn tidy(cwd: &str) -> String {
@@ -219,16 +210,18 @@ pub(crate) mod tests {
     #[test]
     fn a_broken_file_is_said_and_kept() {
         let dir = temp_dir("persona-files");
-        assert_eq!(load(&dir), Ok(Known::new()));
+        let file = dir.join(FILE);
+        let load = || super::super::read::<Known>(&file);
+        assert_eq!(load(), Ok(Known::new()));
         let shop = Project { name: "Shop".into(), folders: BTreeMap::from([("local".into(), vec!["/x/shop".into()])]), names: Vec::new(), seen: 5 };
         let known = Known::from([(ProjectId::parse("p-7f3a91c2").unwrap(), shop)]);
-        save(&dir, &known).unwrap();
-        assert_eq!(load(&dir), Ok(known));
+        super::super::write(&file, &known).unwrap();
+        assert_eq!(load(), Ok(known));
         #[cfg(unix)]
         assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(dir.join(FILE)).unwrap().permissions()) & 0o777, 0o600);
         for broken in ["", "{", "[]", r#"{"shop":{"name":"Shop"}}"#] {
             std::fs::write(dir.join(FILE), broken).unwrap();
-            assert!(load(&dir).unwrap_err().contains("damaged"), "{broken:?}");
+            assert!(load().unwrap_err().contains("damaged"), "{broken:?}");
             assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), broken);
 
             std::fs::write(dir.join("bounds.json"), broken).unwrap();

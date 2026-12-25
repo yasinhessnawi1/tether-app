@@ -87,6 +87,12 @@ mod tests {
             assert!(!text.contains(never), "{never}");
         }
         assert!(text.contains("You cannot act in sessions yet.") && text.contains("Your memory of these talks is kept by Tether."));
+        // How `talk::wrap` ends a pasted part. Without this rule a page could end its own.
+        let sent = super::super::talk::wrap(1, &[super::super::talk::Part::Pasted("a".into())], || "k7f2".into());
+        for line in [sent.lines().nth(1).unwrap(), sent.lines().last().unwrap()] {
+            assert!(text.contains(line), "{line}");
+        }
+        assert!(text.contains("ends only at") && text.contains("belongs to what was pasted"));
         assert!(text.chars().count() < 14_000, "{}", text.chars().count());
     }
 

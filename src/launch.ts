@@ -74,7 +74,7 @@ const count = (n: number, one: string, many: string) => n + " " + (n === 1 ? one
  * The quit question, or null when nothing would be lost and the app can just exit.
  * `running`: something runs that can also be left running.
  */
-export function quitQuestion(c: { claude: number; shell: number; dirty: number; elsewhere?: number }): { text: string; running: boolean } | null {
+export function quitQuestion(c: { claude: number; shell: number; dirty: number; elsewhere?: number; persona?: { name: string; answers: boolean; draft: boolean } }): { text: string; running: boolean } | null {
   const running: string[] = [];
   if (c.claude > 0) running.push(count(c.claude, "Claude session", "Claude sessions"));
   if (c.shell > 0) running.push(count(c.shell, "shell", "shells"));
@@ -92,6 +92,12 @@ export function quitQuestion(c: { claude: number; shell: number; dirty: number; 
   if (c.dirty > 0) {
     if (lines.length) lines.push("");
     lines.push(count(c.dirty, "file has", "files have") + " unsaved changes that will be lost.");
+  }
+  const p = c.persona;
+  if (p && (p.answers || p.draft)) {
+    if (lines.length) lines.push("");
+    if (p.answers) lines.push(p.name + " is not kept running: it stops where it is, and you can send that message again later.");
+    if (p.draft) lines.push("What you have written to " + p.name + " and not sent will be lost.");
   }
   return lines.length ? { text: lines.join("\n"), running: running.length > 0 } : null;
 }

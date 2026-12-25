@@ -28,10 +28,14 @@ const DAY: u64 = 24 * HOUR;
 const WITHIN: Duration = Duration::from_secs(5);
 /// So long the answer of another machine counts, also one that came too late for its look.
 const FRESH: Duration = Duration::from_secs(60);
+/// So far a look may lie behind what has happened, in milliseconds: the same, and the look itself.
+pub const BEHIND: u64 = 70_000;
 /// Of one project.
 const SESSIONS: usize = 5;
 const WAITS: usize = 8;
 const TITLE: usize = 80;
+/// What a short name stands for, in a few words.
+const NAME: usize = 60;
 const QUESTION: usize = 160;
 const NOTE: usize = 600;
 /// What a model is given at most, in characters.
@@ -209,12 +213,22 @@ pub enum Target {
 /// The answer to every short name that means nothing here.
 pub const UNKNOWN: &str = "unknown ref";
 
+/// The same for the page.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Place {
+    #[serde(flatten)]
+    pub to: Target,
+    /// The title of the session, the question, or the file of the note. They come from there.
+    pub name: String,
+}
+
 /// The short names that were given out since Tether started, each with its project. Nothing else can
 /// be named.
 #[derive(Default)]
 pub struct Refs {
     all: BTreeMap<String, (Target, ProjectId)>,
     given: HashMap<Target, String>,
+    names: HashMap<String, String>,
 }
 
 impl Refs {
@@ -236,6 +250,13 @@ impl Refs {
         r
     }
 
+    /// The same, and how a person would call it now.
+    fn called(&mut self, to: Target, project: &ProjectId, name: &str) -> String {
+        let r = self.give(to, project);
+        self.names.insert(r.clone(), said::quote(name, NAME));
+        r
+    }
+
     pub fn find(&self, r: &str) -> Result<&Target, String> {
         self.all.get(r).map(|(to, _)| to).ok_or_else(|| UNKNOWN.into())
     }
@@ -246,12 +267,18 @@ impl Refs {
     }
 
     /// All that may be opened now.
-    pub fn places(&self, open: &[ProjectId]) -> BTreeMap<String, Target> {
-        self.all.iter().filter(|(_, (_, p))| open.contains(p)).map(|(r, (to, _))| (r.clone(), to.clone())).collect()
+    pub fn places(&self, open: &[ProjectId]) -> BTreeMap<String, Place> {
+        let place = |r: &String, to: &Target| Place { to: to.clone(), name: self.names.get(r).cloned().unwrap_or_default() };
+        self.all.iter().filter(|(_, (_, p))| open.contains(p)).map(|(r, (to, _))| (r.clone(), place(r, to))).collect()
+    }
+
+    /// What they are called, as far as that is known.
+    pub fn names(&self, open: &[ProjectId]) -> BTreeMap<String, String> {
+        self.places(open).into_iter().filter(|(_, p)| !p.name.is_empty()).map(|(r, p)| (r, p.name)).collect()
     }
 
     fn session(&mut self, r: &SessionInfo, project: &ProjectId) -> String {
-        self.give(Target::Session { machine: r.machine.clone(), account: r.config_dir.clone(), id: r.session_id.clone() }, project)
+        self.called(Target::Session { machine: r.machine.clone(), account: r.config_dir.clone(), id: r.session_id.clone() }, project, &r.title)
     }
 }
 
@@ -293,6 +320,12 @@ pub fn place_of(q: &Put) -> &str {
     if q.machine == HERE || q.asked.by.cwd.is_empty() { &q.asked.project } else { &q.asked.by.cwd }
 }
 
+/// What stops a session, in one line.
+fn words_of(a: &Ask) -> String {
+    let asked = crate::ask::questions(a);
+    if asked.is_empty() { format!("May it use {}?", a.tool) } else { asked.into_iter().map(|q| q.0).collect::<Vec<_>>().join(" ") }
+}
+
 struct Waiting {
     id: String,
     kind: &'static str,
@@ -315,16 +348,13 @@ pub fn overview(s: &Sources, known: &Known, open: &[ProjectId], refs: &mut Refs,
     for a in &s.asks {
         let Some((project, (_, waits))) = projects::of(known, HERE, &a.cwd).and_then(|id| Some((id, of.get_mut(id)?))) else { continue };
         let asked = crate::ask::questions(a);
-        let (kind, ask) = match asked.is_empty() {
-            true => ("permission", format!("May it use {}?", a.tool)),
-            false => ("stopping", asked.into_iter().map(|q| q.0).collect::<Vec<_>>().join(" ")),
-        };
-        let id = refs.give(Target::Stopping { ask: a.id, tab: a.tab.clone() }, project);
+        let (kind, ask) = (if asked.is_empty() { "permission" } else { "stopping" }, words_of(a));
+        let id = refs.called(Target::Stopping { ask: a.id, tab: a.tab.clone() }, project, &ask);
         waits.push(Waiting { id, kind, called: None, ask: said::quote(&ask, QUESTION), since: a.at });
     }
     for q in &s.asked {
         let Some((project, (_, waits))) = projects::of(known, &q.machine, place_of(q)).and_then(|id| Some((id, of.get_mut(id)?))) else { continue };
-        let id = refs.give(Target::Question { machine: q.machine.clone(), uid: q.asked.uid, at: q.asked.at }, project);
+        let id = refs.called(Target::Question { machine: q.machine.clone(), uid: q.asked.uid, at: q.asked.at }, project, &q.asked.ask);
         let kind = if q.asked.kind == Kind::Question { "question" } else { "open" };
         waits.push(Waiting { id, kind, called: Some(said::one_line(&q.asked.id, 12)), ask: said::quote(&q.asked.ask, QUESTION), since: q.asked.at });
     }
@@ -389,7 +419,7 @@ fn project(s: &Sources, known: &Known, refs: &mut Refs, id: &ProjectId, rows: &[
             })
         };
         bare(json!({
-            "id": refs.give(Target::Note { project: id.clone(), file: n.file.clone() }, id),
+            "id": refs.called(Target::Note { project: id.clone(), file: n.file.clone() }, id, &format!("{} in {}", n.file, known[id].name)),
             "file": n.file,
             "changed": said::clock(n.changed),
             // A session writes its notes before its last words.
@@ -453,10 +483,19 @@ pub fn fit(mut v: Value, most: usize) -> Value {
 
 // ---------------------------------------------------------------- since the last turn
 
+/// Something that came about.
+#[derive(Clone, Debug)]
+pub struct News {
+    /// Its short name and its time tell it from any other.
+    pub key: (String, u64),
+    pub line: String,
+}
+
 /// What came about in the ticked projects since then, the newest first, one line each.
-pub fn news(s: &Sources, known: &Known, open: &[ProjectId], refs: &mut Refs, since: u64, now: u64) -> Vec<String> {
+pub fn news(s: &Sources, known: &Known, open: &[ProjectId], refs: &mut Refs, since: u64, now: u64) -> Vec<News> {
     let name = |id: &ProjectId| json!(said::one_line(&known[id].name, 40));
-    let mut all: Vec<(u64, String)> = Vec::new();
+    let mut all: Vec<News> = Vec::new();
+    let mut add = |r: String, at: u64, line: String| all.push(News { line: format!("{}  {line} [{r}]", said::clock(at)), key: (r, at) });
     for (id, r) in s.sessions(known, now).filter(|(id, r)| open.contains(id) && r.updated_at > since) {
         let what = match s.doing(r) {
             // Its time changes all the while.
@@ -464,20 +503,20 @@ pub fn news(s: &Sources, known: &Known, open: &[ProjectId], refs: &mut Refs, sin
             "broke off" => "broke off",
             _ => "stopped",
         };
-        all.push((r.updated_at, format!("session {} in {} {what} [{}]", json!(said::quote(&r.title, 40)), name(id), refs.session(r, id))));
+        add(refs.session(r, id), r.updated_at, format!("session {} in {} {what}", json!(said::quote(&r.title, 40)), name(id)));
     }
     for a in s.asks.iter().filter(|a| a.at > since) {
         let Some(id) = projects::of(known, HERE, &a.cwd).filter(|id| open.contains(id)) else { continue };
-        let r = refs.give(Target::Stopping { ask: a.id, tab: a.tab.clone() }, id);
-        all.push((a.at, format!("a session in {} stands still until the owner answers [{r}]", name(id))));
+        let r = refs.called(Target::Stopping { ask: a.id, tab: a.tab.clone() }, id, &words_of(a));
+        add(r, a.at, format!("a session in {} stands still until the owner answers", name(id)));
     }
     for q in s.asked.iter().filter(|q| q.asked.at > since) {
         let Some(id) = projects::of(known, &q.machine, place_of(q)).filter(|id| open.contains(id)) else { continue };
-        let r = refs.give(Target::Question { machine: q.machine.clone(), uid: q.asked.uid, at: q.asked.at }, id);
-        all.push((q.asked.at, format!("a new question {} in {} [{r}]", said::one_line(&q.asked.id, 12), name(id))));
+        let r = refs.called(Target::Question { machine: q.machine.clone(), uid: q.asked.uid, at: q.asked.at }, id, &q.asked.ask);
+        add(r, q.asked.at, format!("a new question {} in {}", said::one_line(&q.asked.id, 12), name(id)));
     }
-    all.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-    all.into_iter().map(|(at, line)| format!("{}  {line}", said::clock(at))).collect()
+    all.sort_by_key(|n| std::cmp::Reverse(n.key.1));
+    all
 }
 
 // ---------------------------------------------------------------- what stands still
@@ -556,12 +595,16 @@ mod tests {
         s.asks = vec![ask(1, "/w/Shop", "Bash", json!({})), ask(2, "/w/Garden", "Bash", json!({}))];
         s.asked = vec![put("Which name?", "/w/Shop")];
         let mut refs = Refs::default();
-        let all = news(&s, &known, &open[..1], &mut refs, AT - 10 * 60_000, AT);
+        let all: Vec<String> = news(&s, &known, &open[..1], &mut refs, AT - 10 * 60_000, AT).into_iter().map(|n| n.line).collect();
         assert_eq!(all.len(), 2, "{all:?}");
         assert!(all.iter().any(|l| l.contains("session \"Work a speaker: owner\" in \"Shop\" stopped [s-")), "{all:?}");
         assert!(all.iter().any(|l| l.contains("stands still until the owner answers [q-")) && all.iter().all(|l| !l.contains('\n') && !l.contains("Garden")));
         assert_eq!(news(&s, &known, &open[..1], &mut refs, AT - 2 * HOUR, AT).len(), 4);
         assert_eq!(refs.places(&open[..1]).len(), 4);
+        // Each has a name that a person can read, on one line.
+        let mut names: Vec<String> = refs.names(&open[..1]).into_values().collect();
+        names.sort();
+        assert_eq!(names, ["May it use Bash?", "Which name?", "Work a speaker: owner", "Work b speaker: owner"]);
         assert!(refs.places(&open[1..]).is_empty());
     }
 

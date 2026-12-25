@@ -81,6 +81,14 @@ pub async fn persona_start(webview: Webview, personas: State<'_, Personas>, id: 
     off(move || personas.start(&id, &super::dir(), &accounts()?, cols, rows)).await
 }
 
+/// Ends it and starts it anew, at a click. Words that wait go on waiting.
+#[tauri::command]
+pub async fn persona_again(webview: Webview, personas: State<'_, Personas>, id: Id, cols: u16, rows: u16) -> Result<(), String> {
+    own(&webview)?;
+    let personas = personas.inner().clone();
+    off(move || personas.again(&id, &super::dir(), &accounts()?, cols, rows)).await
+}
+
 #[tauri::command]
 pub async fn persona_end(webview: Webview, personas: State<'_, Personas>, id: Id) -> Result<(), String> {
     own(&webview)?;

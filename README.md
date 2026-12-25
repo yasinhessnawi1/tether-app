@@ -29,10 +29,16 @@ you, and does not read what is on a claude.ai page. It is a personal project, no
 The one you talk to is off until you set it up and switch it on. It never starts by itself: it starts when
 you click into its field or send something, and sleeps after about an hour of quiet. It uses the account you
 chose, and once without a click: after 50 quiet minutes of a longer talk Tether asks it for a note for the
-next one. The tab shows what it used today by list price; there is no limit on that yet. It hears only of
-the projects with a tick, and what you paste is shown to it as pasted, not as your word. Its files lie in
-Tether's own folder, `persona`, readable by every program that runs as you; what one of them changes there
-counts only after you have seen it and clicked. The switch in its tab ends it at once.
+next one. The tab shows what it used today by list price, which is no bill on a subscription; there is no
+limit on that yet. It hears only of the projects with a tick, and what you paste is shown to it as pasted,
+not as your word. The switch in its tab ends it at once, and so does another choice in its settings.
+
+What you say to it stands as plain text in two places, readable by every program that runs as you: in
+Tether's own folder, under `persona`, and in Claude's transcript in the folder of the account you chose,
+under `projects`. Tether does not list that transcript among your sessions, and to delete `persona` does not
+delete it. When a program changes the settings, the projects, the list or the talk in `persona`, that counts
+only after you have seen it and clicked. A program that also forges what Tether keeps there to notice this
+(`accepted.json`, `key`) is not stopped.
 
 ## Install
 

@@ -57,6 +57,7 @@ pub fn list() -> Value {
                     "quote": text("The owner's exact words, if they said it.")
                 }), &["text"]) },
                 "promises": { "type": "array", "items": of(json!({
+                    "project": text("Its id, such as p-7f3a91c2."),
                     "text": text("What you promised, at most 200 characters."),
                     "on": text("The day, as 2026-12-31.")
                 }), &["text", "on"]) },
