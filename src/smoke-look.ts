@@ -239,6 +239,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     const box = dialog()!;
     if (box.getAttribute("role") !== "dialog" || box.getAttribute("aria-modal") !== "true") throw new Error("it does not say that it is a dialog");
     // Tab goes through everything in it, from the last back to the first, and Shift+Tab the other way.
+    // GitHub's Mac lets Tab go to buttons. On another one "Keyboard navigation" may have to be on for that.
     const places = Array.from(box.querySelectorAll<HTMLElement>("button, input, select, textarea")).filter((e) => seen(e) && !(e as HTMLButtonElement).disabled);
     const called = (e: Element | null) => named(e) + ' "' + gist(e?.textContent || (e as HTMLElement | null)?.title || "").slice(0, 20) + '"';
     const tab = async (...mods: string[]) => {
