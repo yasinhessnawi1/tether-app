@@ -4,26 +4,39 @@ import { describe, expect, it } from "vitest";
 import {
   ID_PREFIX,
   MD_SANITIZE,
+  attrFetches,
+  calmStyles,
   detectDelimiter,
   detectEol,
   extOf,
   fileUrlOf,
+  fitScale,
   frontMatterToFence,
   hasMath,
+  hostOf,
   inlineFontFaces,
   isPdfMagic,
+  isPlaylist,
+  isWebSource,
   kindOf,
+  mermaidFetches,
   networkRefs,
   parseDelimited,
   previewCsp,
+  printDocument,
   sameStamp,
   slug,
   stripBom,
+  styleFetches,
+  tableShape,
   toDiskText,
   toEditorText,
+  wantsToRun,
+  whatIs,
   woff2Urls,
   wrapHtml,
   isWebLink,
+  zoomStep,
 } from "./pure";
 
 const require = createRequire(import.meta.url);
@@ -40,6 +53,17 @@ describe("kindOf", () => {
     ["index.htm", "html"],
     ["data.csv", "csv"],
     ["data.tsv", "csv"],
+    ["data.tab", "csv"],
+    ["photo.HEIC", "image"],
+    ["scan.tiff", "image"],
+    ["package.json", "json"],
+    ["session.jsonl", "json"],
+    ["map.geojson", "json"],
+    ["work.ipynb", "notebook"],
+    ["memo.m4a", "audio"],
+    ["clip.MOV", "video"],
+    ["letter.docx", "docx"],
+    ["letter.doc", "text"],
     ["flow.mmd", "mermaid"],
     ["flow.mermaid", "mermaid"],
     ["main.rs", "text"],
@@ -53,6 +77,289 @@ describe("kindOf", () => {
 
   it("extOf", () => {
     expect(["a.MD", ".gitignore", "a", "a.", "a.tar.gz", ".env.local"].map(extOf)).toEqual(["md", "", "", "", "gz", "local"]);
+  });
+});
+
+describe("whatIs", () => {
+  const table: [string, string][] = [
+    ["a.xlsx", "Excel workbook"],
+    ["a.doc", "Word document"],
+    ["a.docx", "Word document"],
+    ["a.tar.gz", "Archive"],
+    ["a.heic", "Picture"],
+    ["a.webm", "Video"],
+    ["a.mkv", "Video"],
+    ["a.ogg", "Sound"],
+    ["a.sqlite", "Database"],
+    ["report.pdf", "Binary file"],
+    ["Makefile", "Binary file"],
+    [".gitignore", "Binary file"],
+  ];
+  it.each(table)("%s -> %s", (name, want) => {
+    expect(whatIs(name)).toBe(want);
+  });
+});
+
+describe("isPlaylist", () => {
+  const table: [string, boolean][] = [
+    ["#EXTM3U\n#EXT-X", true],
+    ["\uFEFF#EXTM3U", true],
+    ["\r\n  #extm3u", true],
+    ["RIFF\u0024WAVE", false],
+    ["ID3 #EXTM3U", false],
+    ["", false],
+  ];
+  it.each(table)("%j -> %s", (head, want) => {
+    expect(isPlaylist(head)).toBe(want);
+  });
+});
+
+describe("the size of a picture", () => {
+  it("steps up and down, and stops at both ends", () => {
+    expect([1, 0.33, 1.99, 8, 20].map((s) => zoomStep(s, 1))).toEqual([1.5, 0.5, 2, 8, 8]);
+    expect([1, 0.33, 2.01, 0.1, 0.01].map((s) => zoomStep(s, -1))).toEqual([0.75, 0.25, 2, 0.1, 0.1]);
+  });
+  it("a size that is a step but for rounding moves on", () => {
+    expect(zoomStep(0.50001, -1)).toBe(0.25);
+    expect(zoomStep(0.49999, 1)).toBe(0.75);
+  });
+  it("fits without making a small one larger", () => {
+    expect(fitScale(2000, 1000, 500, 500)).toBe(0.25);
+    expect(fitScale(1000, 2000, 500, 500)).toBe(0.25);
+    expect(fitScale(16, 16, 500, 500)).toBe(1);
+    expect(fitScale(0, 0, 500, 500)).toBe(1);
+    expect(fitScale(10, 10, 0, 0)).toBe(1);
+  });
+});
+
+describe("tableShape", () => {
+  it("keeps the number of cells bounded", () => {
+    expect(tableShape(3)).toEqual({ cols: 3, rows: 2000 });
+    expect(tableShape(100)).toEqual({ cols: 100, rows: 600 });
+    expect(tableShape(20000)).toEqual({ cols: 200, rows: 300 });
+    expect(tableShape(0)).toEqual({ cols: 1, rows: 2000 });
+  });
+});
+
+describe("what would load something", () => {
+  const styles: [string, boolean][] = [
+    ["color:red;text-align:center", false],
+    ["height:0.8em;vertical-align:-0.2em", false],
+    ["fill:url(#shade)", false],
+    ["fill:url( '#shade' ) red", false],
+    ["background:url(https://example.com/a.png)", true],
+    ["background:URL (a.png)", true],
+    ["background:u\\72l(https://example.com/a.png)", true],
+    ["background-image:image-set('a.png' 1x)", true],
+    ["fill:url(#a);background:url(//example.com/a)", true],
+    ["fill:url(#a\\29);b:url(x)", true],
+  ];
+  it.each(styles)("style %j -> %s", (css, want) => {
+    expect(styleFetches(css)).toBe(want);
+  });
+
+  const attrs: [string, string, string, boolean][] = [
+    ["p", "style", "background:url(x)", true],
+    ["rect", "fill", "url(#grad)", false],
+    ["rect", "fill", "#abc", false],
+    ["rect", "mask", "url(https://example.com/m.png)", true],
+    ["path", "marker-end", "url(#arrow)", false],
+    ["path", "marker-end", "url(other.svg#arrow)", true],
+    ["image", "href", "https://example.com/a.png", true],
+    ["image", "xlink:href", "a.png", true],
+    ["image", "xlink:href", "data:image/png;base64,AA", false],
+    ["use", "href", "#shape", false],
+    ["use", "href", "data:text/html,x", true],
+    ["a", "href", "https://example.com/", false],
+    ["p", "title", "url(x)", false],
+  ];
+  it.each(attrs)("<%s %s=%j> -> %s", (tag, name, value, want) => {
+    expect(attrFetches(tag, name, value)).toBe(want);
+  });
+
+  const sources: [string, boolean][] = [
+    ["https://example.com/a.png", true],
+    ["  HTTP://example.com/a.png", true],
+    ["//example.com/a.png", true],
+    ["asset://localhost/x.png", true],
+    ["file:///a/b.png", false],
+    ["data:image/png;base64,AA", false],
+    ["img/a.png", false],
+    ["/a/b.png", false],
+    ["", false],
+  ];
+  it.each(sources)("source %j -> %s", (src, want) => {
+    expect(isWebSource(src)).toBe(want);
+  });
+
+  it("names the server", () => {
+    expect(hostOf("https://img.example.com/badge.svg?x=1")).toBe("img.example.com");
+    expect(hostOf("//example.com/a")).toBe("example.com");
+    expect(hostOf("a.png")).toBe("");
+  });
+
+  it("the sanitizer keeps nothing but <img> that loads", () => {
+    for (const t of ["video", "audio", "source", "track", "picture"]) expect(MD_SANITIZE.FORBID_TAGS).toContain(t);
+    for (const a of ["srcset", "poster", "background"]) expect(MD_SANITIZE.FORBID_ATTR).toContain(a);
+  });
+});
+
+describe("mermaidFetches", () => {
+  const plain = [
+    "graph TD\n  A[Start] --> B[End]",
+    "sequenceDiagram\n  Alice->>Bob: hello",
+    "graph LR\n  A[\"line<br/>break <b>bold</b>\"] --> B{{an img in words}}",
+    "classDiagram\n  Animal <|-- Duck\n  class Box~T~",
+    "graph TD\n  A@{ shape: cyl, label: \"Store\" }\n  style A fill:#f9f,stroke:#333",
+    "graph TD\n  A --> B\n  click A href \"https://example.com/\"",
+    "graph TD\n  A[\"C:\\\\temp\\\\new\"]",
+  ];
+  it.each(plain)("%j is drawn", (text) => {
+    expect(mermaidFetches(text)).toBe(false);
+  });
+  const loads = [
+    'graph TD\n  A@{ img: "https://example.com/a.png" }',
+    "graph TD\n  A@{ \"img\": 'https://example.com/a.png' }",
+    'graph TD\n  A@{ "\\x69mg": "https://example.com/a.png" }',
+    'graph TD\n  A@{ "\\u0069mg": "https://example.com/a.png" }',
+    "graph TD\n  A@{ ? img\n : x }",
+    'graph TD\n  A["<img src=https://example.com/a.png>"]',
+    "graph TD\n  A[\"<table background='//example.com/a'>\"]",
+    "graph TD\n  A\n  style A background:url(https://example.com/a)",
+    "graph TD\n  A\n  style A background:u\\72l(https://example.com/a)",
+    'graph TD\n  A["<b style=\'background:&#117;rl(//example.com/a)\'>x</b>"]',
+    'graph TD\n  A["<b style=\'background:url&lpar;//example.com/a)\'>x</b>"]',
+    '%%{init: {"themeCSS": "@import \'https://example.com/a.css\'"}}%%\ngraph TD\n A',
+    '%%{init: {"themeCSS": "a{b:\\u0075rl(//example.com/a)}"}}%%\ngraph TD\n A',
+  ];
+  it.each(loads)("%j is not", (text) => {
+    expect(mermaidFetches(text)).toBe(true);
+  });
+  it("a code point that does not exist is not an error", () => {
+    expect(mermaidFetches("A[\"\\UFFFFFFFF &#9999999; \\0\"]")).toBe(false);
+  });
+});
+
+describe("printDocument", () => {
+  const out = printDocument('A <b> & "c"', '<p>x</p><a href="https://example.com/">l</a>', "p{}", ".katex{}");
+  it("the policy is the first thing in the head, and allows no network", () => {
+    const head = out.slice(out.indexOf("<head>") + 6).trimStart();
+    expect(head.startsWith('<meta http-equiv="Content-Security-Policy"')).toBe(true);
+    const policy = /content="([^"]*)"/.exec(head)![1];
+    expect(policy).toContain("default-src 'none'");
+    expect(policy).not.toMatch(/https?:|script|\*/);
+    expect(networkRefs(out)).toEqual([]);
+  });
+  it("escapes the title, and has both style sheets and the page rule once", () => {
+    expect(out).toContain("<title>A &lt;b&gt; &amp; &quot;c&quot;</title>");
+    expect(out).toContain("<style>p{}</style>");
+    expect(out).toContain("<style>.katex{}</style>");
+    // The backend looks for exactly this element.
+    expect(out.split('<style id="page">@page').length).toBe(2);
+    expect(out.indexOf('<style id="page">')).toBeLessThan(out.indexOf("</head>"));
+    expect(printDocument("t", "", "p{}", "")).not.toContain("<style></style>");
+  });
+});
+
+describe("a still page", () => {
+  const BASE = "asset://localhost//a/b/";
+  const N = "0c5a1f9e-nonce";
+
+  it("the policy names no network and runs only our script", () => {
+    const csp = previewCsp(BASE, N);
+    const rule = (name: string) => csp.split(";").map((x) => x.trim()).find((x) => x.startsWith(name + " "));
+    expect(rule("default-src")).toBe("default-src 'none'");
+    expect(rule("script-src")).toBe("script-src 'nonce-" + N + "'");
+    expect(rule("form-action")).toBe("form-action 'none'");
+    expect(rule("img-src")).toBe("img-src data: blob: " + BASE);
+    expect(csp).not.toMatch(/https?:|wss?:|unsafe-eval/);
+    // A folder that cannot be written as one source is left out, and nothing gets wider.
+    expect(previewCsp("asset://localhost//a;b/", N)).not.toContain("asset:");
+  });
+
+  it("the nonce is on our script, and only there", () => {
+    const out = wrapHtml('<!doctype html><html><body><base href="https://example.com/"><p>x</p></body></html>', "dark", BASE, N);
+    expect(out.startsWith('<!doctype html><meta http-equiv="Content-Security-Policy"')).toBe(true);
+    expect(out.split('<script nonce="' + N + '">').length).toBe(2);
+    expect(out.split("<script").length).toBe(2);
+    // Whatever the file says, relative names mean its own folder.
+    expect(out).toContain('<base href="' + BASE + '">');
+    expect(wrapHtml("<p>x</p>", "light", BASE, N)).toContain('<html data-theme="light">');
+  });
+
+  it("stops every link and says what it was", () => {
+    const out = wrapHtml("<p>x</p>", "dark", BASE, N);
+    const body = out.slice(out.indexOf(">", out.indexOf("<script")) + 1, out.indexOf("</script>"));
+    let fn: (e: unknown) => void = () => {};
+    const posted: unknown[] = [];
+    const scrolled: string[] = [];
+    const doc = {
+      getElementById: (id: string) => (id === "å b" ? { scrollIntoView: () => scrolled.push(id) } : null),
+      getElementsByName: () => [],
+      documentElement: { scrollIntoView: () => scrolled.push("top") },
+    };
+    new Function("window", "document", "parent", body)(
+      { addEventListener: (_: string, f: typeof fn) => (fn = f) },
+      doc,
+      { postMessage: (m: unknown) => posted.push(m) },
+    );
+    let stopped = 0;
+    const click = (attrs: Record<string, string>) =>
+      fn({ target: { closest: () => ({ getAttribute: (n: string) => attrs[n] ?? null }) }, preventDefault: () => stopped++ });
+    click({ href: "#%C3%A5%20b" });
+    click({ href: "#" });
+    click({ href: "https://example.com/a" });
+    click({ href: "//example.com/b" });
+    click({ href: "mailto:a@example.com" });
+    click({ href: "other.html#x" });
+    click({ "xlink:href": "../up.md" });
+    click({ href: "javascript:alert(1)" });
+    click({});
+    expect(stopped).toBe(9);
+    expect(scrolled).toEqual(["å b", "top"]);
+    expect(posted).toEqual([
+      { tetherOpen: "https://example.com/a" },
+      { tetherOpen: "https://example.com/b" },
+      { tetherOpen: "mailto:a@example.com" },
+      { tetherFile: "other.html#x" },
+      { tetherFile: "../up.md" },
+      { tetherFile: "javascript:alert(1)" },
+    ]);
+    fn({ target: { closest: () => null }, preventDefault: () => stopped++ });
+    expect(stopped).toBe(9);
+  });
+
+  const runs: [string, boolean][] = [
+    ["<p>on purpose = fine</p>", false],
+    ['<img src="a.png"><a href="https://example.com/">x</a>', false],
+    ["<script>1</script>", true],
+    ['<button onclick="x()">x</button>', true],
+    ['<iframe src="a.html">', true],
+    ['<img alt="" src="https://example.com/a.png">', true],
+    ['<link rel="stylesheet" href="https://example.com/a.css">', true],
+    ["<style>@import 'https://example.com/a.css'</style>", true],
+  ];
+  it.each(runs)("%j leaves something out: %s", (text, want) => {
+    expect(wantsToRun(text)).toBe(want);
+  });
+
+  it("a style sheet has nothing that looks like a tag, and nothing else changes", () => {
+    expect(calmStyles('<p>a <b>c</b></p><style type="x">a{b:url("data:image/svg+xml,<svg></svg>")}/* <div> */ @media (width < 9px){}</style><i>')).toBe(
+      '<p>a <b>c</b></p><style type="x">a{b:url("data:image/svg+xml,\\3c svg>\\3c /svg>")}/* \\3c div> */ @media (width < 9px){}</style><i>',
+    );
+    expect(calmStyles("<STYLE>a<b</STYLE ><style>c<d</style>")).toBe("<STYLE>a\\3c b</STYLE ><style>c\\3c d</style>");
+    for (const same of ["", "<style>a<b", "<styled>a<b</styled>", "no style"]) expect(calmStyles(same)).toBe(same);
+  });
+
+  it("a page made to be slow is not", () => {
+    const t0 = Date.now();
+    for (const piece of ["<img ", "<html ", "<link ", "< on", "<style>", "url( ", "src  "]) {
+      const text = piece.repeat(200_000);
+      wantsToRun(text);
+      calmStyles("<style>" + text);
+      wrapHtml(text, "dark", BASE, N);
+    }
+    expect(Date.now() - t0).toBeLessThan(3000);
   });
 });
 

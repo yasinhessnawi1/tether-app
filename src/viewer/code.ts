@@ -25,6 +25,8 @@ export interface TextPaneOpts {
   onError?(err: string): void;
   /** Where the banners go; default is the top of the pane itself. */
   banners?: HTMLElement;
+  /** Read this much of the file; 2 MB when left out. */
+  maxBytes?: number;
 }
 
 export interface TextPane {
@@ -290,7 +292,7 @@ export function createTextPane(host: ViewerHost, opts: TextPaneOpts = {}): TextP
     busy = true;
     try {
       const before = stamp;
-      const file = await api.fsReadText(host.machine, host.path);
+      const file = await api.fsReadText(host.machine, host.path, opts.maxBytes);
       if (disposed) return;
       if (auto && (dirty || saving || stamp !== before)) {
         if (asking !== "save") ask("changed", { mtimeMs: file.mtimeMs, size: file.size });
@@ -386,7 +388,7 @@ export function createTextPane(host: ViewerHost, opts: TextPaneOpts = {}): TextP
   const ready = (async (): Promise<boolean> => {
     let file: TextFile;
     try {
-      file = await api.fsReadText(host.machine, host.path);
+      file = await api.fsReadText(host.machine, host.path, opts.maxBytes);
     } catch (e) {
       if (disposed) return false;
       const msg = errText(e);

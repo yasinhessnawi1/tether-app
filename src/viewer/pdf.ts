@@ -1,14 +1,16 @@
 import { openPath } from "@tauri-apps/plugin-opener";
 import { api } from "../api";
 import type { AppCtx } from "../ctx";
-import { h, basename, dirname, joinPath, escapeHtml } from "../dom";
+import { h, basename, dirname, joinPath } from "../dom";
 import { renderMarkdownInto } from "./markdown";
 import { errText } from "./ui";
-import { ID_PREFIX, fileUrlOf, inlineFontFaces, woff2Urls } from "./pure";
+import { ID_PREFIX, inlineFontFaces, printDocument, woff2Urls } from "./pure";
 
-/** Print stylesheet: light, independent of the app theme. */
+/** All pictures of one document together. They travel inside it, and the page is held in memory. */
+const PICTURES_MAX_BYTES = 40 * 1024 * 1024;
+
+/** Print stylesheet: light, independent of the app theme. The page size is in `printDocument`. */
 const PRINT_CSS = `
-@page { size: A4; margin: 18mm 16mm; }
 *, *::before, *::after { box-sizing: border-box; }
 html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 body {
@@ -144,51 +146,51 @@ function katexStylesheet(): Promise<string> {
   return katexCss;
 }
 
-function buildDocument(title: string, bodyHtml: string, mathCss: string): string {
-  return (
-    "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n" +
-    "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n" +
-    "<title>" + escapeHtml(title) + "</title>\n" +
-    (mathCss ? "<style>" + mathCss + "</style>\n" : "") +
-    "<style>" + PRINT_CSS + "</style>\n</head>\n<body>\n<article>\n" +
-    bodyHtml +
-    "\n</article>\n</body>\n</html>\n"
-  );
-}
-
 function stem(name: string): string {
   const i = name.lastIndexOf(".");
   return i > 0 ? name.slice(0, i) : name;
 }
 
-function waitImages(root: HTMLElement, timeoutMs: number): Promise<void> {
-  const imgs = Array.from(root.querySelectorAll("img")).filter((i) => !i.complete);
-  if (!imgs.length) return Promise.resolve();
-  return new Promise((resolve) => {
-    let left = imgs.length;
-    const done = () => {
-      if (--left <= 0) resolve();
-    };
-    imgs.forEach((i) => {
-      i.addEventListener("load", done, { once: true });
-      i.addEventListener("error", done, { once: true });
-    });
-    setTimeout(resolve, timeoutMs);
+function blobUri(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result));
+    r.onerror = () => reject(r.error ?? new Error("the picture could not be read"));
+    r.readAsDataURL(blob);
   });
 }
 
-/** Serialize the rendered article for a document that is opened from a file. */
-function serialize(article: HTMLElement): string {
-  const copy = article.cloneNode(true) as HTMLElement;
-  copy.querySelectorAll("img").forEach((img) => {
+/**
+ * The rendered article as text, with every local picture inside it: the printed document may read
+ * no files. `left` counts the pictures there was no room for; their text stands in for them.
+ */
+async function serialize(article: HTMLElement): Promise<{ body: string; left: number }> {
+  // An inert document: a picture in a copy that belongs to the page would be loaded once more.
+  const copy = document.implementation.createHTMLDocument("").importNode(article, true);
+  let room = PICTURES_MAX_BYTES;
+  let left = 0;
+  for (const img of Array.from(copy.querySelectorAll("img"))) {
     const local = img.dataset.localPath;
-    if (local) {
-      img.setAttribute("src", fileUrlOf(local));
-      delete img.dataset.localPath;
-    }
+    delete img.dataset.localPath;
     delete img.dataset.ref;
     img.removeAttribute("loading");
-  });
+    if (!local) continue;
+    let uri: string | null = null;
+    try {
+      const blob = await (await fetch(api.fileUrl(local))).blob();
+      if (blob.type.startsWith("image/")) {
+        if (blob.size > room) left++;
+        else {
+          room -= blob.size;
+          uri = await blobUri(blob);
+        }
+      }
+    } catch (e) {
+      console.warn("picture not in the PDF", e);
+    }
+    if (uri) img.setAttribute("src", uri);
+    else img.replaceWith(copy.ownerDocument.createTextNode(img.alt || basename(local)));
+  }
   copy.querySelectorAll("[title]").forEach((n) => {
     if (n.classList.contains("ed-mermaid-error")) n.removeAttribute("title");
   });
@@ -203,14 +205,14 @@ function serialize(article: HTMLElement): string {
     }
     if (id && !ids.has(id) && ids.has(ID_PREFIX + id)) a.setAttribute("href", "#" + encodeURIComponent(ID_PREFIX + id));
   });
-  return copy.innerHTML;
+  return { body: copy.innerHTML, left };
 }
 
 /**
- * The standalone HTML document that is printed: the Markdown rendered with a light theme, local
- * images as file URLs, and every stylesheet and font inside the document.
+ * The standalone HTML document that is printed: the Markdown rendered with a light theme, with
+ * its local pictures, every stylesheet and font inside it. Pictures from the web stay links.
  */
-export async function buildPdfHtml(machine: string, path: string, text: string): Promise<string> {
+export async function buildPdfHtml(machine: string, path: string, text: string): Promise<{ html: string; left: number }> {
   const off = h("div", {
     class: "ed-md-offscreen",
     style: { position: "fixed", left: "-20000px", top: "0", width: "800px", visibility: "hidden" },
@@ -219,9 +221,9 @@ export async function buildPdfHtml(machine: string, path: string, text: string):
   try {
     await renderMarkdownInto(off, text, { machine, path, theme: "light" });
     const article = off.querySelector<HTMLElement>("article") ?? off;
-    await waitImages(article, 4000);
     const math = !!article.querySelector(".katex, .katex-display, .katex-error");
-    return buildDocument(stem(basename(path)), serialize(article), math ? await katexStylesheet() : "");
+    const { body, left } = await serialize(article);
+    return { html: printDocument(stem(basename(path)), body, PRINT_CSS, math ? await katexStylesheet() : ""), left };
   } finally {
     off.remove();
   }
@@ -239,15 +241,16 @@ async function freeHtmlPath(outPath: string): Promise<string> {
 }
 
 /**
- * Export a markdown file as PDF: build the standalone document, ask where to save, and hand it to
- * the backend (headless Chromium). Without such a browser the document is written beside the
- * chosen path and opened in the default browser, which can print it to a PDF.
+ * Save a Markdown file as a PDF: build the standalone document, ask where to save, and hand it to
+ * the backend, which prints it with the Mac's own web view or with a browser of the Chrome family.
+ * Where there is neither, the document is written beside the chosen path and opened in the
+ * default browser, which can print it to a PDF.
  */
 export async function exportMarkdownPdf(ctx: AppCtx, machine: string, path: string, text: string): Promise<void> {
-  const html = await buildPdfHtml(machine, path, text);
+  const { html, left } = await buildPdfHtml(machine, path, text);
   const name = stem(basename(path)) + ".pdf";
   const outPath = await ctx.pickPath("save", {
-    title: "Export PDF",
+    title: "Save as PDF",
     defaultPath: machine === "local" ? joinPath(dirname(path), name) : name,
     filters: [{ name: "PDF", extensions: ["pdf"] }],
   });
@@ -256,7 +259,8 @@ export async function exportMarkdownPdf(ctx: AppCtx, machine: string, path: stri
   try {
     const written = await api.exportPdf(html, outPath);
     const out = written || outPath;
-    ctx.toast("Saved " + out);
+    const missing = left === 1 ? ". One picture was too large and is left out." : left ? ". " + left + " pictures were too large and are left out." : "";
+    ctx.toast("Saved " + out + missing);
     openPath(out).catch((e) => console.warn("openPath", e));
   } catch (e) {
     if (errText(e) !== "NO_BROWSER") throw e;

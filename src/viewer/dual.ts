@@ -18,8 +18,10 @@ export interface DualOpts {
   onLoaded?(info: LoadInfo): void;
   /** The file was saved or read again: anything derived from the old content is stale. */
   onChanged?(): void;
-  /** One line shown above the preview and the source. */
-  note?: string;
+  /** One line shown above the preview and the source, or an element that says it. */
+  note?: string | HTMLElement;
+  /** Read this much of the file; 2 MB when left out. */
+  maxBytes?: number;
 }
 
 export interface Dual extends Viewer {
@@ -31,7 +33,7 @@ export interface Dual extends Viewer {
   reload(): void;
 }
 
-/** Shared shape of every "Preview | Source" viewer (markdown, html, csv, svg). */
+/** Shared shape of every "Preview | Source" viewer (markdown, html, csv, svg, json, notebook). */
 export function createDual(o: DualOpts): Dual {
   const { host } = o;
   let mode: DualMode = o.first ?? "Preview";
@@ -40,7 +42,7 @@ export function createDual(o: DualOpts): Dual {
   const previewEl = h("div", { class: "ed-preview " + o.previewClass });
   // Banners sit above both modes: in Preview the editor, and anything inside it, is hidden.
   const banners = h("div", { class: "ed-banners" });
-  if (o.note) banners.append(h("div", { class: "ed-banner ed-banner-note" }, o.note));
+  if (o.note) banners.append(typeof o.note === "string" ? h("div", { class: "ed-banner ed-banner-note" }, o.note) : o.note);
 
   const rerender = (): void => {
     if (disposed || !loaded) return;
@@ -75,6 +77,7 @@ export function createDual(o: DualOpts): Dual {
 
   const pane = createTextPane(host, {
     banners,
+    maxBytes: o.maxBytes,
     onLoaded: (_text, info) => {
       if (loaded) o.onChanged?.();
       loaded = true;

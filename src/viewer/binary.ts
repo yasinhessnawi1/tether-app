@@ -4,10 +4,12 @@ import { h } from "../dom";
 import type { Viewer, ViewerHost } from "./types";
 import { button, errText, fmtSize } from "./ui";
 import { reloadOnChange, statOf } from "./disk";
+import { whatIs } from "./pure";
 import { FILE_MANAGER } from "../platform";
 
 export function createBinaryViewer(host: ViewerHost): Viewer {
-  const size = h("div", { class: "ed-bin-size" }, "Binary file");
+  const what = whatIs(host.name);
+  const size = h("div", { class: "ed-bin-size" }, what);
   const actions = h(
     "div",
     { class: "ed-bin-actions" },
@@ -35,14 +37,14 @@ export function createBinaryViewer(host: ViewerHost): Viewer {
         h("div", { class: "ed-bin-name" }, host.name),
         size,
         h("div", { class: "ed-bin-path" }, host.path),
-        h("div", { class: "ed-bin-note" }, "This file is not text and has no built-in viewer."),
+        h("div", { class: "ed-bin-note" }, "Tether cannot show this kind of file. You can open it outside."),
         actions,
       ),
     ),
   );
   const shown = statOf(host);
   void shown.then((st) => {
-    if (st?.exists) size.textContent = "Binary file, " + fmtSize(st.size);
+    if (st?.exists) size.textContent = what + ", " + fmtSize(st.size);
   });
   // The file may be text the next time (or a real PDF): look again when the tab is opened again.
   return { dispose() {}, refresh: reloadOnChange(host, shown) };
