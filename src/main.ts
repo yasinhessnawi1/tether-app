@@ -1107,10 +1107,11 @@ function start(): void {
 
   const toggleShell = () => {
     if (layout.shellVisible()) {
+      const had = layout.shellEl.contains(document.activeElement);
       layout.setShellVisible(false);
-      // the hidden terminal must not keep the keyboard
+      // The hidden terminal must not keep the keyboard, and one that did not have it takes none away.
       if (who().person && claudeTabs && (claudeTabs.count() > 0 || claudeTabs.fixedInFront())) claudeTabs.focus();
-      else (document.activeElement as HTMLElement | null)?.blur();
+      else if (had) (document.activeElement as HTMLElement | null)?.blur();
       return;
     }
     if (!shellTabs) {

@@ -353,9 +353,13 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     // The stand-in is in no list of what runs, so its text goes to the clipboard and not to its prompt.
     await must(() => shown(".toast").some((t) => /The task is copied/.test(t.textContent ?? "")), () => "after Yes nothing was done; " + gist(hd.shell!.screenText(), 12), 10000);
     await done();
-    hd.shell!.closeAll();
     await click(one(".lay-claude .term-tab", "Draw the garden map"));
     await keyboardIn(".lay-claude", "after a click on the tab");
+    // A press that is not the person's hides the panel, and they type on where they were.
+    one(".lay-top-actions [title^='Toggle shell']").click();
+    await must(() => !shown(".lay-shell").length, "the panel stayed");
+    await keyboardIn(".lay-claude", "with the panel hidden by somebody else");
+    hd.shell!.closeAll();
     return "look keeps the person's dialog to itself, and a moving Yes does not count";
   });
 
