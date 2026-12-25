@@ -1,5 +1,6 @@
 // Beside the numbered trials: how Tether's hook is written. Today it is one line quoted for `sh`;
 // `command` with `args` needs no shell. The first may fail where Windows has no Git Bash.
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { HERE, WINDOWS, pause } from "../claude.mjs";
@@ -19,7 +20,7 @@ export async function run(t) {
     "one line, quoted for sh, as today": (h) => ({ PermissionRequest: [{ hooks: [{ type: "command", command: `${line} PermissionRequest`, timeout: h.timeout }] }] }),
     "command and args": (h) => ({ PermissionRequest: [{ hooks: [h] }] }),
   };
-  t.found["Git Bash"] = WINDOWS ? ["C:\\Program Files\\Git\\bin\\bash.exe"].some((f) => fs.existsSync(f)) : "not Windows";
+  t.found["Git Bash"] = WINDOWS ? { there: fs.existsSync("C:\\Program Files\\Git\\bin\\bash.exe"), "bash on the path": spawnSync("where", ["bash"], { encoding: "utf8" }).stdout.trim().split(/\r?\n/) } : "not Windows";
   for (const [way, hooks] of Object.entries(ways)) {
     const s = await t.session(model, { hooks, args: ["--permission-mode", "default"], decide: async () => yes });
     await s.ready();

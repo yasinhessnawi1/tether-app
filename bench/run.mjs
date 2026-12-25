@@ -1,4 +1,5 @@
 // node bench/run.mjs [trial ...]   plays trials with the real Claude Code and writes what came of them to bench/out/
+// BENCH_AS names the folder in there, when one trial is played twice.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -20,7 +21,7 @@ for (const name of wanted) {
   const sessions = [];
   const models = [];
   let n = 0;
-  const dir = path.join(OUT, name);
+  const dir = path.join(OUT, process.env.BENCH_AS ?? name);
   fs.mkdirSync(dir, { recursive: true });
   const t = {
     dir,

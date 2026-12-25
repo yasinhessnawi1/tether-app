@@ -78,6 +78,15 @@ jobs:
           names=${TRIALS//+/ }
           [ "$names" = all ] && names=
           node bench/run.mjs $names
+      # Many Windows machines have no Git Bash. GitHub's has, so it is put away for one trial.
+      - name: The hook without Git Bash
+        if: ${{ !cancelled() && matrix.system == 'windows' && contains(matrix.trials, '14-hook') }}
+        shell: pwsh
+        env:
+          BENCH_AS: 14-hook-without-git
+        run: |
+          Rename-Item "C:\Program Files\Git" Git-away
+          try { node bench/run.mjs 14-hook } finally { Rename-Item "C:\Program Files\Git-away" Git }
       - uses: actions/upload-artifact@v5
         if: ${{ !cancelled() }}
         with:
