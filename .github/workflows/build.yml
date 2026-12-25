@@ -273,9 +273,10 @@ jobs:
           '[{"do":"open","url":"http://localhost:8123/"},{"do":"wait","ms":9000},{"do":"look","part":"tabs"}]' | tether app | Set-Content "$HOME\unasked.txt"
           '[{"do":"wait","ms":20000},{"do":"wait","ms":20000},{"do":"look","part":"tabs"}]' | tether app | Set-Content "$HOME\clicked.txt"
           '@
-          # A page that opens windows all the time by itself, and is one link. What it asked for lies in a file each.
+          # A page that opens nine windows by itself, and is one link. Not more: the next one would take the click for its own.
+          # What it asked for lies in a file each.
           Set-Content "$HOME\pages.js" @'
-          const page = '<a href="/two" target="_blank" style="position:fixed;inset:0">x</a><script>let n = 0; setInterval(() => { window.open("/auto"); if (++n === 9) fetch("/tried"); }, 300); onmousemove = () => fetch("/here"); onmousedown = () => fetch("/pressed");</script>';
+          const page = '<a href="/two" target="_blank" style="position:fixed;inset:0">x</a><script>let n = 0; const i = setInterval(() => { window.open("/auto"); if (++n === 9) { clearInterval(i); fetch("/tried"); } }, 300); onmousemove = () => fetch("/here"); onmousedown = () => fetch("/pressed");</script>';
           require("http").createServer((q, r) => {
             if (/^\/[a-z]+$/.test(q.url)) require("fs").writeFileSync(__dirname + q.url + ".asked", "");
             r.setHeader("content-type", "text/html");
