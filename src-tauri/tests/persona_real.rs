@@ -116,7 +116,16 @@ fn it_listens_answers_and_goes_on() {
     let all = Personas::new();
     all.set_up(env!("CARGO_BIN_EXE_tether").into(), look);
     let one = Real { all, dir, accounts: vec![account], since: Instant::now() };
-    one.all.shown(&Id::Varde, &one.dir, look(), one.accounts.clone(), &root.to_string_lossy(), shelf::now());
+    // One project that it may see, from a session of the account that Tether knows by itself.
+    let shop = root.join("shop");
+    std::fs::create_dir_all(&shop).unwrap();
+    let encoded: String = shop.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let project = root.join(".claude/projects").join(encoded);
+    std::fs::create_dir_all(&project).unwrap();
+    let line = json!({ "type": "user", "message": { "role": "user", "content": "Good morning" }, "cwd": shop });
+    std::fs::write(project.join("22222222-2222-4222-8222-222222222222.jsonl"), format!("{line}\n")).unwrap();
+    let first = one.all.shown(&Id::Varde, &one.dir, look(), one.accounts.clone(), &root.to_string_lossy(), shelf::now());
+    one.all.tick(&one.dir, first.projects.iter().map(|p| p.id.clone()).collect()).unwrap();
     one.all.choose(&Id::Varde, &one.dir, &one.accounts, vec![home], "Ada".into(), "opus".into(), "low".into()).unwrap();
 
     // As the person did it: the words are there before anybody has answered for the folder.
