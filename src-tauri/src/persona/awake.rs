@@ -20,6 +20,7 @@ const SILENT: Duration = Duration::from_secs(8);
 /// So long after its first prompt its tools may take.
 const TOOLS_WITHIN: Duration = Duration::from_secs(10);
 
+#[cfg_attr(windows, allow(dead_code))]
 pub struct Awake {
     /// Its hidden terminal.
     tab: String,

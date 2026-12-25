@@ -207,6 +207,7 @@ fn of_question(q: &shelf::Asked) -> String {
 mod tests {
     use super::*;
     use crate::machines::tests::temp_dir;
+    use crate::os::Text;
     use crate::persona::projects::tests::{row, NOW};
     use crate::persona::projects::Project;
 
@@ -218,11 +219,11 @@ mod tests {
         std::fs::write(shop.join("docs/STATE.md"), format!("# Shop\n## Now\nThe cart works.\nPassword: correct-horse\n{}", "æ".repeat(PART))).unwrap();
         let ids = ["p-0000000a", "p-0000000b"].map(|p| ProjectId::parse(p).unwrap()).to_vec();
         let of = |name: &str, folder: String| Project { name: name.into(), folders: [(HERE.to_string(), vec![folder])].into(), seen: shelf::now(), ..Project::default() };
-        let known: Known = [(ids[0].clone(), of("Shop", shop.to_string_lossy().into_owned())), (ids[1].clone(), of("Garden", "/w/garden".into()))].into();
+        let known: Known = [(ids[0].clone(), of("Shop", shop.text())), (ids[1].clone(), of("Garden", "/w/garden".into()))].into();
         projects::save(&dir, &known).unwrap();
         let all = Personas::new();
         all.change_bounds(&dir, |b| b.projects_open = vec![ids[0].clone()]).unwrap();
-        let folder = shop.to_string_lossy().into_owned();
+        let folder = shop.text();
         all.set_up("tether".into(), move || {
             let ask = |id: u64, cwd: &str, input: Value| ask::Ask { id, tab: None, session: "s".into(), cwd: cwd.into(), tool: "AskUserQuestion".into(), input, at: NOW };
             let input = |q: &str| json!({ "questions": [{ "question": q, "options": [{ "label": "Red", "description": "as the logo" }, { "label": "Blue" }] }] });

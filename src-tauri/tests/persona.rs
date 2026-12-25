@@ -282,7 +282,7 @@ fn a_shell_that_claims_the_tab_is_refused() {
 
 #[test]
 fn it_starts_with_what_the_person_chose_and_nothing_else() {
-    let one = one("chosen-start", "plain", &[]);
+    let one = one("chosen start", "plain", &[]);
     // Somebody writes into the files. What the person saved stays in force, and the tab says it.
     let bounds = std::fs::read_to_string(one.dir.join("bounds.json")).unwrap();
     write(&one.dir.join("bounds.json"), &bounds.replace("opus", "haiku"));
@@ -299,6 +299,9 @@ fn it_starts_with_what_the_person_chose_and_nothing_else() {
     let instructions = std::fs::read_to_string(one.dir.join("instructions-varde.txt")).unwrap();
     assert!(instructions.starts_with("You are Ada. "));
     one.is("ready");
+    // The folder has a space in its name, and the hooks go through a shell.
+    let hook = one.logged("hook");
+    assert!(hook["code"] == 0 && hook["out"].as_str().unwrap().contains("additionalContext"), "{hook}");
     assert_eq!(one.log().iter().filter(|l| !l["args"].is_null()).count(), 1, "one that is awake is not started again");
 
     // Another Tether does not start it too.
