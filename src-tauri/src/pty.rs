@@ -159,6 +159,16 @@ pub(crate) fn pasteable(words: &str) -> String {
     lines.chars().filter(|c| *c == '\n' || !c.is_control()).collect()
 }
 
+/// Words without what a terminal would take for keys.
+fn one_line(words: &str) -> String {
+    words.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().trim().into()
+}
+
+/// An Enter that comes with a paste is taken for a part of it.
+fn before_enter() {
+    std::thread::sleep(Duration::from_millis(150));
+}
+
 /// The length of the terminal's own report at the start of `b`; 0 when there is none.
 fn report(b: &[u8]) -> usize {
     match b {
@@ -200,12 +210,19 @@ struct Line {
     sent: bool,
     /// Its program is being exchanged: that it ends is no end of the terminal.
     changing: bool,
+    /// Words are on their way to its prompt, and the Enter that sends them is not pressed yet.
+    saying: bool,
 }
 
 impl Line {
     /// Words and Enter go to its prompt, and to nothing else.
     fn at_prompt(&self) -> bool {
         !self.changing && matches!(self.state, Some(State::Idle | State::Failed))
+    }
+
+    /// As `at_prompt`, and nothing stands there.
+    fn empty(&self) -> bool {
+        self.at_prompt() && !self.touched && self.ended.is_none()
     }
 
     fn leavable(&self) -> bool {
@@ -218,6 +235,15 @@ impl Line {
             lock(&flow.state).ended = Some(ended);
             *tx = None;
         }
+    }
+}
+
+/// One text at a time goes to a prompt: two at once would be sent as one.
+struct Saying(Arc<Mutex<Line>>);
+
+impl Drop for Saying {
+    fn drop(&mut self) {
+        lock(&self.0).saying = false;
     }
 }
 
@@ -323,6 +349,8 @@ struct Inner {
     counter: Counter,
     /// Terminals of the Tether before this one whose sessions are still to come back.
     coming: Mutex<HashSet<String>>,
+    /// Sessions that are being resumed and have no terminal yet.
+    resuming: Mutex<HashSet<String>>,
     /// Raised by every `kill_all`. A tab whose open began before the raise
     /// belongs to a page that is gone and is not kept.
     epoch: AtomicU64,
@@ -675,6 +703,15 @@ fn end(entry: Entry) {
         });
 }
 
+/// Holds the place of a session until its terminal stands in the table.
+struct Resuming(Arc<Inner>, String);
+
+impl Drop for Resuming {
+    fn drop(&mut self) {
+        lock(&self.0.resuming).remove(&self.1);
+    }
+}
+
 /// What an open that takes seconds began under: it is not kept when that is over.
 enum Since {
     Page(u64),
@@ -728,6 +765,7 @@ impl PtyManager {
         self.may_open(&spec)?;
         // Read before build_command, which can wait seconds for the login environment.
         let epoch = self.inner.epoch.load(Ordering::SeqCst);
+        let _place = self.place(&spec)?;
         let spec = self.claude_spec(spec)?;
         let cmd = build_command(&spec)?;
         self.spawn(cmd, size(spec.cols, spec.rows), note, on_event, epoch)
@@ -762,6 +800,36 @@ impl PtyManager {
         Ok(spec)
     }
 
+    fn place(&self, spec: &PtySpec) -> Result<Option<Resuming>, String> {
+        match &spec.args {
+            Some(args) if spec.kind == "claude" => self.reserve(&spec.machine, args),
+            _ => Ok(None),
+        }
+    }
+
+    /// A session that a terminal here resumes, and that Claude has not reported yet, is not resumed a
+    /// second time: a click here, one on a paired device and its own return can come together. Once
+    /// Claude has reported it, whoever asks finds it in the lists.
+    fn reserve(&self, machine: &str, args: &[String]) -> Result<Option<Resuming>, String> {
+        let Some(session) = remote::resumed_id(args).filter(|_| ssh::is_local(machine)) else { return Ok(None) };
+        let twice = || Err("This session is being opened already.".to_string());
+        if !lock(&self.inner.resuming).insert(session.into()) {
+            return twice();
+        }
+        let place = Resuming(Arc::clone(&self.inner), session.into());
+        let mut there: HashSet<u32> = lock(&self.inner.entries)
+            .values()
+            .filter(|e| lock(&e.line).ended.is_none() && crate::again::resumes(&e.note, session))
+            .filter_map(|e| e.pid)
+            .collect();
+        if !there.is_empty() {
+            for (pid, _) in crate::sessions::running_here() {
+                there.retain(|p| !remote::descends_from(pid, &HashSet::from([*p])));
+            }
+        }
+        if there.is_empty() { Ok(Some(place)) } else { twice() }
+    }
+
     /// The pid is a program a tab of this app started, or runs under one.
     pub fn is_ours(&self, pid: u32) -> bool {
         let started = lock(&self.inner.started).clone();
@@ -789,6 +857,7 @@ impl PtyManager {
         self.may_open(&spec)?;
         // Not the page's count: the first load of a window comes while this is under way.
         let since = Since::End(self.inner.ends.load(Ordering::SeqCst));
+        let _place = self.place(&spec)?;
         let spec = self.claude_spec(spec)?;
         let cmd = build_command(&spec)?;
         self.start(&id, cmd, size(spec.cols, spec.rows), note, Shows::Nobody, Some(since)).map(|_| id)
@@ -941,7 +1010,7 @@ impl PtyManager {
     fn install(&self, h: Handed, leader: Option<Leader>, shows: Shows, since: Option<Since>) -> Result<Option<Page>, String> {
         let Handed { id, pid, cols, rows, note, waits, state, touched, ended, history, master, .. } = h;
         let master = master.ok_or("the terminal came without its descriptor")?;
-        let (writer, (reader, stop)) = (master.writer()?, master.reader()?);
+        let (writer, (reader, stop)) = (master.writer()?, master.reader(pid)?);
 
         let mut line = Line { waits, state, touched, ended, ..Line::default() };
         line.history.push(&history);
@@ -1510,16 +1579,12 @@ impl PtyManager {
     /// the words would answer that.
     pub fn say(&self, id: &str, words: &str) -> Result<bool, String> {
         // On its own: an Enter that comes with a paste is taken for a part of it.
-        self.say_and(id, words, || std::thread::sleep(Duration::from_millis(150)))
+        self.say_and(id, words, before_enter)
     }
 
     /// Tells a session something without the person: only where nothing stands in the way.
     pub fn nudge(&self, id: &str, words: &str) -> bool {
-        let free = lock(&self.inner.entries).get(id).is_some_and(|e| {
-            let l = lock(&e.line);
-            l.at_prompt() && !l.touched && l.ended.is_none()
-        });
-        free && self.say(id, words) == Ok(true)
+        self.put(id, &one_line(words), true, before_enter) == Ok(true)
     }
 
     /// What keeps `nudge` from telling this session something.
@@ -1593,14 +1658,13 @@ impl PtyManager {
     }
 
     fn say_and(&self, id: &str, words: &str, pause: impl FnOnce()) -> Result<bool, String> {
-        let words: String = words.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-        self.put(id, words.trim(), false, pause)
+        self.put(id, &one_line(words), false, pause)
     }
 
     /// Like `say`, for a message that was written elsewhere: its lines stay lines, and it goes to an
     /// empty prompt or nowhere. False: it stands there now, and nothing has sent it.
     pub fn hand(&self, id: &str, words: &str) -> Result<bool, String> {
-        self.put(id, pasteable(words).trim_end(), true, || std::thread::sleep(Duration::from_millis(150)))
+        self.put(id, pasteable(words).trim_end(), true, before_enter)
     }
 
     /// Presses Escape in a program that works. An error when it does not: there Escape means something else.
@@ -1617,19 +1681,25 @@ impl PtyManager {
             return Err("nothing was said".into());
         }
         let line = || lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line));
-        let state = || line().map(|l| lock(&l).state);
-        let free = || line().is_some_and(|l| { let l = lock(&l); l.at_prompt() && !l.touched });
-        match state() {
-            None => return Err("this session has ended".into()),
-            Some(Some(State::Asks)) => return Err("this session waits for an answer first".into()),
-            Some(_) if empty && !free() => return Err("this session does not stand at an empty prompt".into()),
-            Some(_) => {}
-        }
+        let to = line().ok_or("this session has ended")?;
+        let _saying = {
+            let mut l = lock(&to);
+            if l.state == Some(State::Asks) {
+                return Err("this session waits for an answer first".into());
+            }
+            if empty && !l.empty() {
+                return Err("this session does not stand at an empty prompt".into());
+            }
+            if std::mem::replace(&mut l.saying, true) {
+                return Err("this session is being told something else".into());
+            }
+            Saying(Arc::clone(&to))
+        };
         self.write(id, format!("\x1b[200~{words}\x1b[201~").as_bytes())?;
         pause();
         // A session that works may open a dialog any moment, and Enter would say yes to it.
         // And a draft that stands there would go along.
-        if !free() {
+        if !line().is_some_and(|l| lock(&l).empty()) {
             // The words stand there now, and Enter is the person's.
             if let Some(l) = line() {
                 let mut l = lock(&l);
@@ -2696,6 +2766,55 @@ mod tests {
 
     fn spec(kind: &str, machine: &str, cwd: &str) -> PtySpec {
         PtySpec { machine: machine.into(), kind: kind.into(), cwd: cwd.into(), env_config_dir: None, args: None, cols: 80, rows: 24 }
+    }
+
+    #[test]
+    fn two_texts_at_once_do_not_become_one() {
+        let mut r = Run::start("stty -echo; printf '\\033]7501;state=idle\\007'; echo idle; read a; echo \"got-$a.\"");
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("idle"));
+        let other = || assert!(!r.mgr.nudge(&r.id, "two") && r.mgr.hand(&r.id, "three").is_err() && r.mgr.say(&r.id, "four").is_err());
+        assert_eq!(r.mgr.say_and(&r.id, "one", other), Ok(true));
+        assert!(!lock(&lock(&r.mgr.inner.entries)[&r.id].line).saying);
+        r.pump(Duration::from_secs(5), true, |r| r.text().contains("got-"));
+        assert!(r.text().contains("one") && !["two", "three", "four"].iter().any(|w| r.text().contains(w)), "{:?}", r.text());
+    }
+
+    #[test]
+    fn a_session_that_is_being_opened_is_not_opened_twice() {
+        let mgr = PtyManager::default();
+        let args = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        let (one, other) = ("0c0c0c0c-0000-4000-8000-000000000001", "0c0c0c0c-0000-4000-8000-000000000002");
+        let resume = |id: &str| args(&format!("--resume {id}"));
+        let first = mgr.reserve("local", &resume(one)).unwrap();
+        assert!(first.is_some() && mgr.reserve("local", &resume(one)).is_err());
+        assert!(mgr.reserve("local", &resume(other)).unwrap().is_some());
+        for free in [mgr.reserve("vm", &resume(one)), mgr.reserve("local", &args(&format!("--resume {one} --fork-session"))), mgr.reserve("local", &args("--model opus"))] {
+            assert!(free.unwrap().is_none());
+        }
+        drop(first);
+        // It has its terminal now, and Claude has not said yet that it runs.
+        let id = mgr.run_sh("exec sleep 1000");
+        let note = |args: &[String]| serde_json::json!({ "v": 1, "pane": "claude", "key": "k", "title": "T", "spec": { "machine": "local", "kind": "claude", "cwd": "/", "args": args } }).to_string();
+        mgr.set_note(&id, note(&resume(one)));
+        assert!(mgr.reserve("local", &resume(one)).is_err());
+        mgr.set_note(&id, note(&resume(other)));
+        assert!(mgr.reserve("local", &resume(one)).unwrap().is_some());
+        mgr.kill_all();
+        assert!(mgr.reserve("local", &resume(other)).unwrap().is_some());
+    }
+
+    /// The terminal stays open for what the program left behind, and the tab must not.
+    #[test]
+    fn a_program_ends_though_something_it_started_runs_on() {
+        let mgr = PtyManager::default();
+        let id = mgr.run_sh("trap '' HUP; sleep 20 & echo last; exit 0");
+        let end = Instant::now() + Duration::from_secs(6);
+        while mgr.doing(&id) != Some(Doing::Ended) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(mgr.doing(&id), Some(Doing::Ended));
+        let shown = String::from_utf8_lossy(&lock(&lock(&mgr.inner.entries)[&id].line).history.replay()).into_owned();
+        assert!(shown.contains("last"), "{shown:?}");
     }
 
     /// The three ways to open one, all refused with the same words.

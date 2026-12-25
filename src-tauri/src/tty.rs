@@ -18,6 +18,8 @@ mod imp {
     use portable_pty::{native_pty_system, Child, MasterPty};
     use std::os::fd::{AsRawFd, BorrowedFd};
     use std::os::unix::net::UnixStream;
+    use std::os::fd::OwnedFd;
+    use std::time::{Duration, Instant};
 
     /// The master on a descriptor of our own, for reading, writing and handing over.
     /// portable-pty's writer types a newline and Ctrl-D into the program when it is dropped; a
@@ -27,6 +29,35 @@ mod imp {
     pub struct Reader {
         master: File,
         stop: UnixStream,
+        /// Readable once the program itself has ended. Only Linux needs it: there a terminal stays open
+        /// for as long as anything the program left behind holds it.
+        leader: Option<OwnedFd>,
+        /// The program has ended, and this long is still waited for the last output, all in all.
+        left: Option<Duration>,
+    }
+
+    const LAST_WORDS: Duration = Duration::from_millis(300);
+
+    enum Next {
+        Output,
+        Stopped,
+        Over,
+    }
+
+    #[cfg(target_os = "linux")]
+    fn watch(pid: Option<u32>) -> Option<OwnedFd> {
+        use std::os::fd::FromRawFd;
+        // SAFETY: only takes numbers, and the descriptor it returns is nobody else's.
+        unsafe {
+            let fd = libc::syscall(libc::SYS_pidfd_open, pid? as libc::pid_t, 0);
+            (fd >= 0).then(|| OwnedFd::from_raw_fd(fd as i32))
+        }
+    }
+
+    /// Elsewhere the terminal ends with its program.
+    #[cfg(not(target_os = "linux"))]
+    fn watch(_: Option<u32>) -> Option<OwnedFd> {
+        None
     }
 
     /// Makes the reader stop and leaves the program alone.
@@ -75,9 +106,9 @@ mod imp {
             Ok(Box::new(self.dup()?))
         }
 
-        pub fn reader(&self) -> Result<(Reader, Stop), String> {
+        pub fn reader(&self, pid: Option<u32>) -> Result<(Reader, Stop), String> {
             let (stop, stopped) = UnixStream::pair().map_err(|e| format!("pty control failed: {e}"))?;
-            Ok((Reader { master: self.dup()?, stop: stopped }, Stop(stop)))
+            Ok((Reader { master: self.dup()?, stop: stopped, leader: watch(pid), left: None }, Stop(stop)))
         }
 
         pub fn resize(&self, s: PtySize) -> Result<(), String> {
@@ -146,8 +177,10 @@ mod imp {
         /// None when it was told to stop; 0 when the terminal has ended.
         pub fn read(&mut self, buf: &mut [u8]) -> Option<usize> {
             loop {
-                if !self.ready() {
-                    return None;
+                match self.ready() {
+                    Next::Stopped => return None,
+                    Next::Over => return Some(0),
+                    Next::Output => {}
                 }
                 match self.master.read(buf) {
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -156,28 +189,41 @@ mod imp {
             }
         }
 
-        /// Waits for output. False when the reader was told to stop.
-        fn ready(&self) -> bool {
+        /// Waits for output, and for whatever ends it.
+        fn ready(&mut self) -> Next {
             let mut fds = [
                 libc::pollfd { fd: self.stop.as_raw_fd(), events: libc::POLLIN, revents: 0 },
                 libc::pollfd { fd: self.master.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+                libc::pollfd { fd: self.leader.as_ref().map_or(-1, |l| l.as_raw_fd()), events: libc::POLLIN, revents: 0 },
             ];
             loop {
-                // SAFETY: two valid entries, both descriptors open for the whole call.
-                let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+                let (since, wait) = (Instant::now(), self.left.map_or(-1, |l| l.as_millis() as i32));
+                // SAFETY: three valid entries, their descriptors open for the whole call. -1 is passed over.
+                let n = unsafe { libc::poll(fds.as_mut_ptr(), 3, wait) };
+                if let Some(left) = &mut self.left {
+                    *left = left.saturating_sub(since.elapsed());
+                }
                 if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
                     continue;
+                }
+                if n == 0 {
+                    return Next::Over;
                 }
                 if n > 0 && fds[0].revents != 0 {
                     let mut b = [0u8; 1];
                     if matches!((&self.stop).read(&mut b), Ok(1)) {
-                        return false;
+                        return Next::Stopped;
                     }
                     // The entry is gone without a word: the terminal itself says when it ends.
                     fds[0].fd = -1;
                     continue;
                 }
-                return true;
+                if n > 0 && fds[1].revents == 0 {
+                    // The program has ended; what it left behind does not keep the terminal.
+                    (fds[2].fd, self.leader, self.left) = (-1, None, Some(LAST_WORDS));
+                    continue;
+                }
+                return Next::Output;
             }
         }
     }
@@ -219,7 +265,7 @@ mod imp {
             Ok(Box::new(self.0.keys()))
         }
 
-        pub fn reader(&self) -> Result<(Reader, Stop), String> {
+        pub fn reader(&self, _: Option<u32>) -> Result<(Reader, Stop), String> {
             Ok((Reader(self.0.reader().map_err(|e| format!("pty reader failed: {e}"))?), Stop))
         }
 
