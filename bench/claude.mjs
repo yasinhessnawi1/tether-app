@@ -62,10 +62,12 @@ export class Session {
    * model     address of the scripted model
    * mod       with the bench's ear in it (default yes)
    * hooks     with the permission hook (default yes); a function (hook) => settings.hooks for another form
+   * before    (session) => {}, just before the program starts, to put files in its home or project
+   * fresh     a home where Claude Code never ran
    * decide    async (ask) => what the hook prints, null for nothing
    */
-  constructor({ root, model, mod = true, hooks = true, decide = async () => null, args = [], env = {}, settings = {}, cols = 120, rows = 40, plugins = [] }) {
-    Object.assign(this, { root, mod, hooks, args, settings, plugins, cols, rows, extra: env });
+  constructor({ root, model, mod = true, hooks = true, decide = async () => null, args = [], env = {}, settings = {}, cols = 120, rows = 40, plugins = [], before = null, fresh = false }) {
+    Object.assign(this, { root, mod, hooks, before, fresh, args, settings, plugins, cols, rows, extra: env });
     this.home = path.join(root, "home");
     this.cwd = path.join(root, "work");
     for (const d of [this.home, this.cwd]) fs.mkdirSync(d, { recursive: true });
@@ -120,6 +122,11 @@ export class Session {
       }
       return true;
     });
+    // The very first setup asks for a way to Anthropic and ends without one, whatever server is set.
+    // So this home is one where Claude Code was used before; the key and the folder are still asked about.
+    const state = path.join(this.home, ".claude.json");
+    if (!fs.existsSync(state) && !this.fresh) fs.writeFileSync(state, JSON.stringify({ hasCompletedOnboarding: true, theme: "dark" }));
+    await this.before?.(this);
     this.over = false;
     this.osc = null;
     this.started = Date.now();

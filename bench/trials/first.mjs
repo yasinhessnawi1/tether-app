@@ -26,6 +26,9 @@ export async function run(t) {
       mode: full ? await s.door.order("mode").catch(String) : undefined,
     };
   }
+  // A home where it never ran: its setup looks for Anthropic, which this machine does not find.
+  const s = await t.session(model, { mod: false, hooks: false, fresh: true });
+  t.found["a home where Claude Code never ran"] = await s.ready({ within: 25000, seen: (name, screen) => t.save(`fresh-${name}.txt`, screen) }).catch((e) => String(e).split("\n").filter((x) => /[a-z]{4}/i.test(x)).slice(0, 12));
   t.found.requests = model.requests.map(({ path, name, step, main, model, tools }) => ({ path, name, step, main, model, tools: tools.length }));
   t.save("tools.json", model.requests.find((r) => r.main)?.body.tools.map((x) => ({ name: x.name, input: x.input_schema })) ?? []);
 }

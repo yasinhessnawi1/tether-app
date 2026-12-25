@@ -28,7 +28,8 @@ for (const name of wanted) {
     found: {},
     save: (file, text) => fs.writeFileSync(path.join(dir, file), typeof text === "string" ? text : JSON.stringify(text, null, 1)),
     async model(plays) {
-      const m = new Model(plays, (what, more) => sessions.forEach((s) => s.note(what, more)));
+      const m = new Model(plays, (what, more) => m.sessions.forEach((s) => s.note(what, more)));
+      m.sessions = [];
       await m.open();
       models.push(m);
       return m;
@@ -37,6 +38,7 @@ for (const name of wanted) {
     async session(model, o = {}) {
       const s = new Session({ root: o.root ?? path.join(base, `${name}${n++}`), model: model.url, ...o });
       sessions.push(s);
+      model.sessions.push(s);
       return s.start();
     },
   };

@@ -32,7 +32,8 @@ export function place(messages) {
 }
 
 /** A stamp in the text, to measure how long a piece is on its way. */
-export const stamp = () => `<${Date.now()}>`;
+export const stamp = () => `t${Date.now()}t`;
+export const STAMP = /t(\d{13})t/g;
 
 export class Model {
   constructor(plays, note = () => {}) {
