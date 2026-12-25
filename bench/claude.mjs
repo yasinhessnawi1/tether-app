@@ -115,8 +115,10 @@ export class Session {
     this.term.onData((d) => this.over || this.pty.write(d));
     this.term.parser.registerCsiHandler({ prefix: ">", final: "q" }, () => (this.pty.write("\x1bP>|xterm.js(6.0.0)\x1b\\"), true));
     this.term.parser.registerOscHandler(7501, (d) => {
-      if (d.trim() === "?") this.pty.write("\x1b]7501;?\x1b\\");
-      else {
+      if (d.trim() === "?") {
+        this.note("osc.question");
+        this.pty.write("\x1b]7501;?\x1b\\");
+      } else {
         const fields = Object.fromEntries(d.split(/[:;]/).map((f) => f.split(/=(.*)/s).slice(0, 2)));
         if (fields.msg) fields.msg = Buffer.from(fields.msg, "base64").toString("utf8");
         this.osc = fields.state;

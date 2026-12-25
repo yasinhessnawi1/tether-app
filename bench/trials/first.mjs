@@ -16,6 +16,20 @@ function through(more) {
   });
 }
 
+/** What the program reads when the terminal answers its question. */
+function back(more) {
+  return new Promise((r) => {
+    const p = pty.spawn(process.execPath, ["-e", "process.stdin.setRawMode(true); let a = ''; process.stdin.on('data', (d) => (a += d)); process.stdout.write('ready'); setTimeout(() => { console.log('GOT' + JSON.stringify(a) + 'END'); process.exit(); }, 1500)"], { name: "xterm-256color", cols: 200, rows: 24, ...more });
+    let all = "";
+    let told = false;
+    p.onData((d) => {
+      all += d;
+      if (!told && all.includes("ready")) (told = true), p.write("\x1b]7501;?\x1b\\\x1b[?62c");
+    });
+    p.onExit(() => r(/GOT(.*)END/s.exec(all)?.[1] ?? JSON.stringify(all)));
+  });
+}
+
 export async function run(t) {
   t.found["what comes through the terminal"] = await through({});
   if (WINDOWS) t.found["what comes through the newer conpty.dll"] = await through({ useConptyDll: true }).catch(String);
@@ -35,12 +49,15 @@ export async function run(t) {
     for (const e of s.events) kinds[e.what] = (kinds[e.what] ?? 0) + 1;
     t.found[full ? "with mod and hook" : "plain"] = {
       dialogs: came, readyAfterMs: s.events.find((e) => e.what === "ready").after, kinds,
+      "asked whether the terminal knows OSC 7501": s.events.some((e) => e.what === "osc.question"),
       osc: s.events.filter((e) => e.what === "osc").map((e) => e.state),
       file: s.events.filter((e) => e.what === "file").map((e) => e.status + (e.waitingFor ? `: ${e.waitingFor}` : "")),
       mode: full ? await s.door.order("mode").catch(String) : undefined,
     };
   }
   if (WINDOWS) {
+    // Does our answer to that question reach the program, through each of the two?
+    for (const more of [{}, { useConptyDll: true }]) t.found[`our answer reaches the program${more.useConptyDll ? ", newer conpty.dll" : ""}`] = await back(more);
     const s = await t.session(model, { terminal: { useConptyDll: true } });
     await s.ready();
     const sent = s.note("sent");
