@@ -117,7 +117,8 @@ fn waiting(app: &AppHandle, asks: &[Ask]) -> Vec<Waits> {
 /// A name for each thing that is there, to know later what is new.
 fn names(asks: &[Ask], waiting: &[Waits], put: &[Put]) -> Vec<String> {
     let put = put.iter().map(|p| format!("put-{}-{}", p.machine, p.asked.uid));
-    asks.iter().map(|a| format!("ask-{}", a.id)).chain(waiting.iter().map(|w| w.id.clone())).chain(put).collect()
+    // One that was answered is back when Claude did not take it.
+    asks.iter().filter(|a| a.waits()).map(|a| format!("ask-{}{}", a.id, if a.ignored { "-still" } else { "" })).chain(waiting.iter().map(|w| w.id.clone())).chain(put).collect()
 }
 
 /// Whether it grows: for the pointer and for who talks always, by itself only for something new while the

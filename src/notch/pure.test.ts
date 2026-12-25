@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { answers, details, first, folder, level, linesBelow, meant, putAnswer, questionsOf, replyOf, restKey, resting, tail, talkTo, until, wants, where, writtenOf, yesOrNo, type Ask, type Put } from "./pure";
+import { answers, details, first, folder, level, linesBelow, meant, putAnswer, questionsOf, replyOf, restKey, resting, tail, talkTo, until, wants, waysOf, where, writtenOf, yesOrNo, type Ask, type Put, type Way } from "./pure";
 
-const ask = (tool: string, input: unknown): Ask => ({ id: 1, tab: null, session: "s", cwd: "/a/b", tool, input, at: 0, machine: "local", label: "", long: false, away: false });
+const ask = (tool: string, input: unknown): Ask => ({ id: 1, tab: null, session: "s", cwd: "/a/b", tool, input, at: 0, machine: "local", label: "", long: false, away: false, ways: [], agent: "", sent: null, ignored: false, doubt: false });
+const way = (id: string, o: Partial<Way> = {}): Way => ({ id, label: id, what: "", words: false, main: false, ...o });
 const q = (question: string, labels: string[], multiSelect = false) => ({ question, header: "H", multiSelect, options: labels.map((label) => ({ label, description: "" })) });
 
 describe("notch", () => {
@@ -37,6 +38,24 @@ describe("notch", () => {
   it("only offers yes and no where that is an answer", () => {
     expect(["Bash", "mcp__x__y", "AskUserQuestion", "ExitPlanMode"].map((t) => yesOrNo(ask(t, {})))).toEqual([true, true, false, false]);
     expect(yesOrNo({ ...ask("Bash", null), long: true }), "nobody can read it here").toBe(false);
+  });
+
+  it("sorts the answers of a card, and offers no yes to what cannot be read", () => {
+    const a = { ...ask("Bash", { command: "make" }), ways: [way("yes", { main: true }), way("always:0", { what: "Bash(make)" }), way("no", { words: true }), way("stop"), way("terminal")] };
+    const ids = (x: Ask) => { const w = waysOf(x); return [w.yes.map((y) => y.id), w.words?.id, w.no.map((n) => n.id), w.terminal?.id]; };
+    expect(ids(a)).toEqual([["yes", "always:0"], "no", ["stop"], "terminal"]);
+    expect(ids({ ...a, long: true, input: null })).toEqual([[], "no", ["stop"], "terminal"]);
+    expect(ids(ask("Bash", {})), "one from an older Tether").toEqual([[], undefined, [], undefined]);
+    expect(details(ask("ExitPlanMode", { plan: "1. <b>Dig</b>\u202e" }))).toBe("1. <b>Dig</b><U+202E>");
+  });
+
+  it("takes an answered card away until Claude is known to have ignored it", () => {
+    const [a, b] = [ask("Bash", {}), { ...ask("Bash", {}), id: 2 }];
+    const none = { waiting: [], put: [] };
+    expect(first({ asks: [{ ...a, sent: "Allow once" }, b], ...none })).toEqual({ ask: b, of: 1 });
+    expect(first({ asks: [{ ...a, sent: "Allow once" }], ...none })).toBeNull();
+    const still = { ...a, sent: "Allow once", ignored: true };
+    expect(first({ asks: [still], ...none })).toEqual({ ask: still, of: 1 });
   });
 
   it("shows what can be answered before what stands on a machine that is away", () => {

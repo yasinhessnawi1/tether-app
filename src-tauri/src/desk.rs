@@ -259,7 +259,8 @@ impl Desk {
         for (machine, there) in &*lock(&self.0.far_asks) {
             all.extend(there.all.iter().map(|f| Ask { tab: shown_here(&places, machine, f.tab.as_deref()), away: there.away, ..f.ask.clone() }));
         }
-        all.sort_by_key(|a| (a.away, a.tool == ask::WRITTEN, a.id));
+        // One that was answered waits for nobody.
+        all.sort_by_key(|a| (a.away, !a.waits(), a.tool == ask::WRITTEN, a.id));
         all
     }
 
@@ -271,11 +272,22 @@ impl Desk {
     /// The person's own answer to one of `asks`. Blocks: another machine takes a moment. Never
     /// sent twice; after an error the question stays until its machine says what is true.
     pub fn answer_ask(&self, id: u64, answer: &ask::Answer) -> Result<(), String> {
-        let far = lock(&self.0.far_asks).iter().find_map(|(m, far)| far.all.iter().find(|f| f.ask.id == id).map(|f| (m.clone(), f.there, f.ask.at)));
-        let Some((machine, there, at)) = far else { return self.0.ptys.asks().answer(id, answer) };
+        let far = lock(&self.0.far_asks).iter().find_map(|(m, far)| far.all.iter().find(|f| f.ask.id == id).map(|f| (m.clone(), f.there, f.ask.at, f.ask.sent.is_some())));
+        if far.as_ref().is_some_and(|f| f.3) {
+            return Err(ask::GONE.into());
+        }
+        let Some((machine, there, at, _)) = far else { return self.0.ptys.asks().answer(id, answer) };
         (self.0.call)(&machine, "ask_step", json!(ask::Step::Answer { id: there, at, answer: answer.clone() }), LOOK)?;
         if let Some(far) = lock(&self.0.far_asks).get_mut(&machine) {
-            far.all.retain(|f| f.ask.id != id);
+            // It stays as sent until that machine says what became of it. An older one never does,
+            // and offers no ways.
+            let over = |a: &Ask| a.ways.is_empty() || a.tool == ask::WRITTEN || matches!(answer, ask::Answer::Way { way, .. } if way == ask::TERMINAL);
+            far.all.retain(|f| f.ask.id != id || !over(&f.ask));
+            if let Some(f) = far.all.iter_mut().find(|f| f.ask.id == id) {
+                // Unless it has said so already.
+                let said = ask::said(&f.ask.ways, answer);
+                f.ask.sent.get_or_insert(said);
+            }
         }
         self.told(&machine);
         Ok(())
@@ -283,8 +295,8 @@ impl Desk {
 
     /// Waits until this machine has other questions than are known here. False: it did not answer.
     pub(crate) fn listen(&self, machine: &str, label: &str) -> bool {
-        let known = lock(&self.0.far_asks).get(machine).map(|far| far.all.iter().map(|f| (f.there, f.ask.at)).collect()).unwrap_or_default();
-        let step = ask::Step::Show { known, wait_ms: ask::VISIT.as_millis() as u64 };
+        let (known, turns) = lock(&self.0.far_asks).get(machine).map(|far| far.all.iter().map(|f| ((f.there, f.ask.at), (f.there, f.ask.turn))).unzip()).unwrap_or_default();
+        let step = ask::Step::Show { known, wait_ms: ask::VISIT.as_millis() as u64, turns: Some(turns) };
         match (self.0.call)(machine, "ask_step", json!(step), CALL).map(serde_json::from_value::<ask::Standing>) {
             Ok(Ok(now)) => {
                 self.heard_asks(machine, label, now);
@@ -302,7 +314,7 @@ impl Desk {
     }
 
     fn heard_asks(&self, machine: &str, label: &str, now: ask::Standing) {
-        let told = |far: &FarAsks| (far.away, far.all.iter().map(|f| (f.ask.id, f.ask.label.clone())).collect::<Vec<_>>());
+        let told = |far: &FarAsks| (far.away, far.all.iter().map(|f| (f.ask.id, f.ask.label.clone(), f.ask.turn, f.ask.sent.clone())).collect::<Vec<_>>());
         let news = {
             let mut far = lock(&self.0.far_asks);
             let mut old = far.remove(machine).unwrap_or_default();
@@ -312,6 +324,13 @@ impl Desk {
             for (there, at) in now.open.into_iter().take(ask::MOST) {
                 if let Some(i) = old.all.iter().position(|o| (o.there, o.ask.at) == (there, at)) {
                     let mut had = old.all.swap_remove(i);
+                    let changed = new.iter().position(|a| (a.id, a.at) == (there, at)).map(|i| new.swap_remove(i));
+                    // A reply from before the answer says nothing new.
+                    if let Some(mut ask) = changed.filter(|a| a.turn > had.ask.turn).and_then(ask::from_afar) {
+                        had.tab = ask.tab.take();
+                        (ask.id, ask.machine) = (had.ask.id, machine.into());
+                        had.ask = ask;
+                    }
                     had.ask.label = label.into();
                     all.push(had);
                 } else if let Some(i) = new.iter().position(|a| (a.id, a.at) == (there, at)) {
@@ -515,9 +534,11 @@ mod tests {
 
         two.desk.answer_ask(all[1].id, &ask::Answer::Allow).unwrap();
         assert!(hears.recv_timeout(Duration::from_secs(5)).unwrap().unwrap().contains(r#""behavior":"allow""#));
-        assert_eq!(two.desk.asks().len(), 1, "gone at once, and only that one");
+        assert_eq!(two.desk.asks().iter().filter(|a| a.waits()).count(), 1, "answered at once, and only that one");
         assert!(two.far().asks().list().is_empty());
         assert!(two.desk.answer_ask(all[1].id, &ask::Answer::Deny).is_err(), "the first answer counts");
+        // Over there Claude has stopped asking.
+        assert!(two.listen());
         assert_eq!(two.desk.asks().len(), 1);
         two.desk.answer_ask(all[0].id, &ask::Answer::Deny).unwrap();
         assert!(own.join().unwrap().unwrap().contains("deny"));
@@ -812,6 +833,43 @@ mod tests {
         // Made there before the answer came, and here after it.
         desk.heard_asks(BOX, "box", ask::Standing { open: vec![(1, 5), (2, 5)], new: vec![ask_of(2, HERE, json!({}))] });
         assert_eq!(lock(&desk.0.far_asks)[BOX].all.iter().map(|f| f.there).collect::<Vec<_>>(), [2]);
+    }
+
+    #[test]
+    fn a_sent_answer_and_one_that_was_ignored_are_seen_on_the_other_machine_too() {
+        let two = Two::new("sent");
+        let there = Arc::new(Mutex::new(ask::Look { asks: Some(false), left: 0 }));
+        let t = Arc::clone(&there);
+        two.far().asks().on_look(move |_| *lock(&t));
+        let hears = two.stops("rm -rf /w");
+        two.listen();
+        let id = two.desk.asks()[0].id;
+        two.desk.answer_ask(id, &ask::Answer::Way { way: "yes".into(), words: None }).unwrap();
+        assert!(hears.recv().unwrap().unwrap().contains("allow"));
+        *lock(&there) = ask::Look { asks: Some(true), left: 0 };
+        let ask = two.desk.asks().remove(0);
+        assert_eq!((ask.id, ask.sent.as_deref(), ask.waits()), (id, Some("Allow once"), false));
+        assert_eq!(two.desk.answer_ask(id, &ask::Answer::Deny).unwrap_err(), ask::GONE);
+        while !two.desk.asks()[0].ignored {
+            assert!(two.listen());
+        }
+        assert_eq!(two.desk.asks()[0].id, id, "the same card");
+        *lock(&there) = ask::Look { asks: Some(false), left: 1 };
+        while !two.desk.asks().is_empty() {
+            assert!(two.listen());
+        }
+    }
+
+    #[test]
+    fn an_older_reply_does_not_make_a_sent_card_an_open_one() {
+        let desk = Desk::with(PtyManager::default(), |_, _, _, _| Ok(Value::Null));
+        let it = |turn: u64| Ask { ways: vec![ask::Way { id: "yes".into(), label: "Allow once".into(), ..Default::default() }], turn, ..ask_of(1, HERE, json!({})) };
+        desk.heard_asks(BOX, "box", standing(vec![it(1)]));
+        desk.answer_ask(desk.asks()[0].id, &ask::Answer::Way { way: "yes".into(), words: None }).unwrap();
+        desk.heard_asks(BOX, "box", standing(vec![it(1)]));
+        assert!(desk.asks()[0].sent.is_some());
+        desk.heard_asks(BOX, "box", standing(vec![Ask { ignored: true, sent: Some("Allow once".into()), ..it(3) }]));
+        assert!(desk.asks()[0].ignored);
     }
 
     #[test]

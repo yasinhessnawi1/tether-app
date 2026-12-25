@@ -236,7 +236,7 @@ mod tests {
         assert!(Tab::default().asks(last("d", now - YOUNG + 1, "Shall I?"), now, &away).is_some());
         assert_eq!(Tab::default().asks(last("d", now - YOUNG, "Shall I?"), now, &away), None, "a session that rests since yesterday");
         // Put away, and Tether starts anew while the session rests on.
-        away.add(&Ask { id: 1, tab: None, session: "s".into(), cwd: "/".into(), tool: crate::ask::WRITTEN.into(), input: serde_json::json!({ "answer": "d" }), at: 0, machine: String::new(), label: String::new(), long: false, away: false });
+        away.add(&Ask { id: 1, tab: None, session: "s".into(), cwd: "/".into(), tool: crate::ask::WRITTEN.into(), input: serde_json::json!({ "answer": "d" }), at: 0, machine: String::new(), label: String::new(), ..Ask::default() });
         let away = Away::open(&dir);
         assert_eq!(Tab::default().asks(last("d", now - 5, "Shall I?"), now, &away), None);
         assert!(Tab::default().asks(last("e", now - 5, "Shall I?"), now, &away).is_some(), "another answer");
@@ -268,7 +268,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert_eq!(ptys.doing(&id), Some(Doing::Rests));
-        let ask = |tab: &str| Ask { id: 1, tab: Some(tab.into()), session: "none".into(), cwd: "/".into(), tool: crate::ask::WRITTEN.into(), input: serde_json::json!({ "answer": "a" }), at: 0, machine: String::new(), label: String::new(), long: false, away: false };
+        let ask = |tab: &str| Ask { id: 1, tab: Some(tab.into()), session: "none".into(), cwd: "/".into(), tool: crate::ask::WRITTEN.into(), input: serde_json::json!({ "answer": "a" }), at: 0, machine: String::new(), label: String::new(), ..Ask::default() };
         assert!(tell(&ptys, &ask(&id), "yes").unwrap_err().contains("gone on"));
         assert!(tell(&ptys, &ask("pty-none"), "yes").is_err());
         ptys.typed(&id, b"x");

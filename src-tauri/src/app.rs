@@ -224,7 +224,7 @@ fn update_state(app: AppHandle) -> UpdateState {
         here: w.is_some_and(on_this_space),
         idle_s: idle_seconds(),
         // One at the end of an answer may rest for hours, and the next Tether finds it again.
-        asks: app.state::<pty::PtyManager>().asks().list().iter().filter(|a| a.tool != ask::WRITTEN).count() + moving::running(),
+        asks: app.state::<pty::PtyManager>().asks().list().iter().filter(|a| a.tool != ask::WRITTEN && a.sent.is_none()).count() + moving::running(),
     }
 }
 

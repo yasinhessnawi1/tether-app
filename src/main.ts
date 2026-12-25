@@ -874,7 +874,16 @@ function start(): void {
   fileTree = guard("files", layout.filesEl, () => mountFileTree(layout.filesEl, ctx));
   prs = guard("pull requests", layout.prsEl, () => mountPrs(layout.prsEl, ctx, layout.setPrCount));
   layout.onLower((what) => prs?.show(what === "prs"));
-  guard("questions", layout.shelfEl, () => mountShelf(layout.shelfEl, ctx, layout.setShelfCount, (tab) => claudeTabs?.showPty(tab) ?? false));
+  guard("questions", layout.shelfEl, () => mountShelf(layout.shelfEl, ctx, layout.setShelfCount, (tab, keyboard) => {
+    const tabs = claudeTabs;
+    if (keyboard || !tabs) return tabs?.showPty(tab) ?? false;
+    let shown = false;
+    const typing = document.activeElement !== document.body;
+    tabs.aside(() => void (shown = tabs.showPty(tab)), true);
+    // Nobody was typing: then the terminal has no keyboard either, until it is clicked.
+    if (shown && !typing) requestAnimationFrame(() => requestAnimationFrame(() => (document.activeElement as HTMLElement | null)?.blur()));
+    return shown;
+  }));
   const askAccountsSoon = whenQuiet(ACCOUNTS_QUIET_MS, (machine) => ctx.emit("sessions-changed", { accounts: true, machine }));
   claudeTabs = guard("claude", layout.claudeEl, () =>
     mountClaudeTabs(layout.claudeEl, ctx, {

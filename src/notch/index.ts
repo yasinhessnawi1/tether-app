@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import "../styles/tokens.css";
 import "./notch.css";
 import { clear, h } from "../dom";
-import { answers, details, first, folder, level, linesBelow, meant, putAnswer, questionsOf, isAsk, isOld, isWritten, replyOf, resting, restKey, tail, talkTo, visible, wants, where, writtenOf, yesOrNo, type Ask, type Limits, type NotchState, type Put, type Question, type Talk } from "./pure";
+import { answers, details, DOUBT, first, folder, level, linesBelow, meant, putAnswer, questionsOf, isAsk, isOld, isWritten, replyOf, resting, restKey, tail, talkTo, visible, wants, waysOf, where, writtenOf, yesOrNo, type Ask, type Limits, type NotchState, type Put, type Question, type Talk, type Way } from "./pure";
 
 /** A card that has just come cannot be answered yet: the click was meant for what was there before. */
 const CALM_MS = 600;
@@ -28,8 +28,9 @@ function button(label: string, onClick: () => void, cls = ""): HTMLButtonElement
   return h("button", { type: "button", class: cls, onClick }, label);
 }
 
-async function answer(a: Ask, how: Record<string, unknown>): Promise<void> {
-  if (going || performance.now() < ready) return;
+/** False: it was not given. */
+async function answer(a: Ask, how: Record<string, unknown>): Promise<boolean> {
+  if (going || performance.now() < ready) return false;
   going = true;
   draw();
   let failed = "";
@@ -40,10 +41,14 @@ async function answer(a: Ask, how: Record<string, unknown>): Promise<void> {
     failed = String(e);
   }
   going = false;
+  const done = !failed;
   // about the one that was answered, not about the next one
   if (shown === "ask " + a.id) error = failed;
   draw();
+  return done;
 }
+
+const way = (a: Ask, w: Way, words?: string): Promise<boolean> => answer(a, { kind: "way", way: w.id, words });
 
 // One whose tab is not open here is shown among the questions.
 const open = (tab: string | null) => void invoke("notch_open", { tab, questions: tab === null });
@@ -76,14 +81,39 @@ function question(a: Ask, qs: Question[]): HTMLElement[] {
 }
 
 function buttons(a: Ask, first: HTMLElement[]): HTMLElement {
-  return h("div", { class: "nt-buttons" }, first, h("span", { class: "nt-space" }), button("Later", () => void invoke("notch_later"), "nt-quiet"), button("Open", () => open(a.tab)));
+  const { terminal } = waysOf(a);
+  // The question goes from here, and stands in the terminal alone. Without a tab here there is no terminal to show.
+  const there = terminal && a.tab !== null && !a.away && !a.sent;
+  const last = there
+    ? button("In the terminal", () => void way(a, terminal).then((done) => { if (done) open(a.tab); }), terminal.main ? "nt-main nt-answer" : "nt-answer")
+    : button("Open", () => open(a.tab), a.ignored ? "nt-main" : "");
+  if (there) last.title = terminal.label;
+  return h("div", { class: "nt-buttons" }, first, h("span", { class: "nt-space" }), button("Later", () => void invoke("notch_later"), "nt-quiet"), last);
+}
+
+/** The answers of a card: what lets Claude go on, one below the other, with all that each of them allows. */
+function offers(a: Ask): HTMLElement[] {
+  const { yes, words, no } = waysOf(a);
+  const plain = yes.length === 1;
+  const say = (w: Way): HTMLElement => button(w.label, () => void way(a, w), "nt-answer" + (w.main ? " nt-main" : ""));
+  const list = yes.map((w) => h("button", { type: "button", class: "nt-option" + (w.main ? " nt-best" : ""), onClick: () => void way(a, w) }, w.label, w.what && h("small", { class: "nt-what-more" }, w.what)));
+  return [
+    a.long && h("p", { class: "nt-question" }, "It is too long to show here. Read it in its tab."),
+    !a.long && h("pre", { class: "nt-details" }, details(a)),
+    !a.long && h("p", { class: "nt-question nt-dim nt-below" }),
+    a.doubt && h("p", { class: "nt-question" }, DOUBT),
+    !plain && list.length > 0 && h("div", { class: "nt-options" }, list),
+    buttons(a, [...(plain ? yes.map(say) : []), ...(words ? [say(words)] : []), ...no.map(say)]),
+  ].filter((e) => e !== false);
 }
 
 function card(a: Ask, n: number): HTMLElement[] {
-  const top = h("div", { class: "nt-top" }, h("span", { class: "nt-what" }, wants(a)), h("span", { class: "nt-where", title: a.cwd + (a.label ? " on " + a.label : "") }, where(a)), n > 1 && h("span", { class: "nt-count" }, "1 of " + n));
+  const top = h("div", { class: "nt-top" }, h("span", { class: "nt-what" }, wants(a)), h("span", { class: "nt-where", title: a.cwd + (a.label ? " on " + a.label : "") }, where(a) + (a.agent ? " · agent " + visible(a.agent) : "")), n > 1 && h("span", { class: "nt-count" }, "1 of " + n));
   if (a.away) return [top, h("p", { class: "nt-question" }, a.label + " does not answer now. You can answer this once it is back."), buttons(a, [])];
+  if (a.ignored) return [top, h("p", { class: "nt-question" }, "Claude still asks. Your answer was not taken: " + visible(a.sent ?? "")), h("p", { class: "nt-question nt-dim" }, "Answer it in its terminal."), buttons(a, [])];
   const qs = questionsOf(a);
   if (qs) return [top, ...question(a, qs)];
+  if (a.ways.length) return [top, ...offers(a)];
   if (!yesOrNo(a)) return [top, a.long && h("p", { class: "nt-question" }, "It is too long to show here. Read it in its tab."), buttons(a, [])].filter((e) => e !== false);
   return [top, h("pre", { class: "nt-details" }, details(a)), h("p", { class: "nt-question nt-dim nt-below" }), buttons(a, [button("Allow once", () => void answer(a, { kind: "allow" }), "nt-main nt-answer"), button("No", () => void answer(a, { kind: "deny" }), "nt-answer")])];
 }
@@ -208,6 +238,13 @@ function talking(t: Talk): HTMLElement[] {
   return [said(t), h("div", { class: "nt-options" }, list), ...(a ? reply(a) : []), h("div", { class: "nt-buttons" }, main, space, away)];
 }
 
+/** A no can say why, in the words that were just said. */
+function because(a: Ask, t: Talk): HTMLElement[] {
+  const { words } = waysOf(a);
+  if (t.stage !== "heard" || !words || a.away || a.ignored) return [];
+  return [h("div", { class: "nt-buttons" }, button(words.label + ", with these words", () => void way(a, words, t.text), "nt-answer"))];
+}
+
 /** A question with options is answered by voice too: the option is marked, and "Send" sends it. */
 function spoken(a: Ask, n: number, t: Talk): HTMLElement[] | null {
   const qs = a.away ? null : questionsOf(a);
@@ -259,7 +296,7 @@ function draw(): void {
   const r = theRest();
   // Its buttons come and go with its machine.
   const was = shown;
-  const now = (a ? "ask " + a.id : r ? restKey(r) : "") + ((a ?? (r && isAsk(r) ? r : null))?.away ? " away" : "");
+  const now = (a ? "ask " + a.id : r ? restKey(r) : "") + ((a ?? (r && isAsk(r) ? r : null))?.away ? " away" : "") + (a?.ignored ? " still" : "");
   if (now !== shown) {
     shown = now;
     chosen = new Map();
@@ -269,7 +306,7 @@ function draw(): void {
   const t = state.talk;
   if (!t) used = target = "";
   // The words of the person do not hide that a session stands still.
-  const body = t && ((a && spoken(a, of, t)) ?? [...talking(t), ...(a ? [h("div", { class: "nt-row" }, h("span", null, wants(a) + " · " + where(a)), h("span", { class: "nt-count" }, "waits for you"), button("Open", () => open(a.tab)))] : [])]);
+  const body = t && ((a && spoken(a, of, t)) ?? [...talking(t), ...(a ? [h("div", { class: "nt-row" }, h("span", null, wants(a) + " · " + where(a)), h("span", { class: "nt-count" }, "waits for you"), button("Open", () => open(a.tab))), ...because(a, t)] : [])]);
   // drawn again is not begun again: it stays where the person has scrolled to
   const at = was === shown ? [page.scrollTop, root.querySelector(".nt-details")?.scrollTop ?? 0] : [0, 0];
   clear(root);

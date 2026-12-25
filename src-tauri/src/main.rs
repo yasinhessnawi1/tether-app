@@ -5,6 +5,12 @@ fn main() {
     #[cfg(windows)]
     tether_lib::os::keep_handles();
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    // A Claude Code from before May 2026 knows no arguments of a hook. It asks in its terminal, and
+    // starts no second Tether.
+    #[cfg(windows)]
+    if args.is_empty() && std::env::var_os(tether_lib::ask::TAB).is_some() && std::env::var_os("CLAUDE_PROJECT_DIR").is_some() {
+        return;
+    }
     #[cfg(feature = "gui")]
     if args.iter().any(|a| a == "--selftest") {
         std::process::exit(tether_lib::selftest::run());

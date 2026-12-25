@@ -17,7 +17,8 @@ html, body { margin: 0; background: #000; color: #e8e9ec; font: 13px/1.4 var(--f
 .nt-buttons + .nt-limits { margin-top: 12px; padding-top: 10px; border-top: 1px solid #2a2b30; }
 .nt-row + .nt-top { margin-top: 10px; }
 .nt-option small { display: block; color: #9a9da5; }
-.nt-buttons { display: flex; gap: 8px; }
+.nt-option small.nt-what-more { white-space: pre-wrap; overflow-wrap: anywhere; }
+.nt-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 /* Higher than its window may be: it scrolls, and its buttons stay in view. */
 html.nt-long { overflow-y: auto; overscroll-behavior: none; }
 html.nt-long body { overflow: visible; }

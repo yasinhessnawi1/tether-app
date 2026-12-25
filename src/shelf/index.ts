@@ -4,7 +4,7 @@ import { api, type AskAnswer, type ShelfAnswer } from "../api";
 import type { AppCtx } from "../ctx";
 import { basename, clear, h, relTime } from "../dom";
 import { machineName } from "../names";
-import { answers, details, folder, questionsOf, replyOf, visible, wants, writtenOf, yesOrNo, type Ask } from "../notch/pure";
+import { answers, details, DOUBT, folder, questionsOf, replyOf, visible, waits, wants, waysOf, writtenOf, yesOrNo, type Ask, type Way } from "../notch/pure";
 import { errText } from "../sessions/modal";
 import { answerText, history, inTurn, isHere, keyOf, onItsWay, parts, queue, soonHeard, unread, type Item } from "./pure";
 
@@ -19,9 +19,12 @@ const FAR_LATER_MS = 120_000;
 interface Far { all: Item[]; next: number; look: () => Promise<void> }
 
 /** What sessions put aside for the person, here and on paired machines. */
-export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) => void, openTab: (tab: string) => boolean): void {
+export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) => void, openTab: (tab: string, keyboard: boolean) => boolean): void {
   const places = new Map<string, Far>();
   let asks: Ask[] = [];
+  /** Those that were answered in this window, and those whose terminal was brought up. */
+  const mine = new Set<number>();
+  const brought = new Set<number>();
   let calm = 0;
   let past = false;
   let problem: string | null = null;
@@ -60,18 +63,24 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
     await look(q.machine);
   };
 
-  const answerAsk = async (a: Ask, how: AskAnswer) => {
+  /** False: it was not given. */
+  const answerAsk = async (a: Ask, how: AskAnswer): Promise<boolean> => {
     // It may go to another machine: one answer at a time.
     const card = drawn.get("ask " + a.id)?.el;
-    if (card?.inert) return;
+    if (card?.inert) return false;
     if (card) card.inert = true;
+    let done = true;
     try {
+      mine.add(a.id);
       await api.askAnswer(a.id, how);
     } catch (e) {
+      done = false;
+      mine.delete(a.id);
       say(e);
     }
     if (card) card.inert = false;
     await lookAsks();
+    return done;
   };
 
   /** Goes to the session that asks, also when it has no tab here yet. */
@@ -79,8 +88,24 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
     // Its tab may have come or gone since it was asked.
     await lookAsks();
     const tab = asks.find((x) => x.id === a.id)?.tab ?? a.tab;
-    if (tab !== null && openTab(tab)) return;
+    if (tab !== null && openTab(tab, true)) return;
     await findSession(a.machine, (r) => r.sessionId === a.session);
+  };
+
+  /**
+   * Claude has not taken an answer, and only its terminal helps: it comes up. The keyboard stays where
+   * it is, or the next key would answer. Who works at something else here is only told.
+   */
+  const bring = (a: Ask) => {
+    brought.add(a.id);
+    if (a.tab !== null && (mine.has(a.id) || !document.hasFocus()) && openTab(a.tab, false)) return;
+    ctx.toast("Claude did not take an answer and still asks: " + folder(a.cwd) + ". Answer it in its terminal.", "error");
+  };
+
+  /** The person's alone: no session presses or fills this, not even when it asks first. */
+  const own = (card: HTMLElement): HTMLElement => {
+    card.dataset.agent = "never";
+    return card;
   };
 
   /** One that stops its session: the same that stands in its tab, at the top of the screen and on the phone. */
@@ -88,12 +113,19 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
     const go = h("button", { class: "shf-who", type: "button", title: "Go to this session" }, folder(a.cwd));
     const show = () => void showAsk(a);
     go.addEventListener("click", show);
-    const top = h("div", { class: "shf-meta" }, h("b", { class: "shf-id is-stop" }, wants(a)), go, a.machine !== "local" && h("span", { class: "shf-far" }), h("span", { class: "shf-when" }, relTime(a.at)));
+    const top = h("div", { class: "shf-meta" }, h("b", { class: "shf-id is-stop" }, wants(a)), go, a.agent && h("span", null, "agent " + visible(a.agent)), a.machine !== "local" && h("span", { class: "shf-far" }), h("span", { class: "shf-when" }, relTime(a.at)));
     const small = (label: string, run: () => void, main = false) => {
       const b = h("button", { class: "ses-btn ses-small" + (main ? " ses-primary" : ""), type: "button" }, label);
       b.addEventListener("click", run);
       return b;
     };
+    if (a.ignored) return h("section", { class: "shf-card is-stop" }, top, h("div", { class: "shf-ask" }, "Claude still asks. Your answer was not taken: " + visible(a.sent ?? "")), h("p", null, "Answer it in its terminal."), h("div", { class: "shf-own" }, small("Go to its terminal", show, true)));
+    // Not "answered": Claude has not said yet that it was taken.
+    if (a.sent !== null) return h("section", { class: "shf-card is-stop is-given" }, top, h("div", { class: "shf-answer" }, "Sent: " + visible(a.sent)));
+    const { yes, words, no, terminal } = waysOf(a);
+    const way = (w: Way, words?: string) => answerAsk(a, { kind: "way", way: w.id, words });
+    const last = terminal && small(terminal.label, () => void way(terminal).then((done) => (done ? showAsk(a) : undefined)), terminal.main);
+    if (last) last.title = "This card goes, and the terminal alone asks";
     const written = writtenOf(a);
     if (written) {
       // All of the reply: what a yes would allow may stand above the question, or in the code below it.
@@ -116,6 +148,29 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
       return h("section", { class: "shf-card is-stop" }, top, h("div", { class: "shf-ask" }, visible(written)), all && h("pre", { class: "shf-what-now" }, visible(all)), h("div", { class: "shf-own" }, text, go), h("div", { class: "shf-own is-send" }, small("Open its tab", show), away));
     }
     const qs = questionsOf(a);
+    if (!qs && a.ways.length) {
+      const why = h("input", { class: "ses-input shf-text", type: "text", placeholder: a.tool === "ExitPlanMode" ? "What to change in it" : "Why not, or what to do instead" });
+      why.setAttribute("aria-label", why.placeholder);
+      const refuse = words && small(words.label, () => void way(words, why.value.trim() || undefined));
+      why.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.isComposing && why.value.trim()) refuse?.click();
+      });
+      const choices = yes.map((w) => {
+        const b = h("button", { class: "shf-choice" + (w.main ? " is-best" : ""), type: "button" }, h("span", { class: "shf-label" }, w.label), w.what && h("span", { class: "shf-what is-exact" }, w.what));
+        b.addEventListener("click", () => void way(w));
+        return b;
+      });
+      return h(
+        "section",
+        { class: "shf-card is-stop" },
+        top,
+        a.long ? h("p", null, "It is too long to show here. Read it in its tab.") : h("pre", { class: "shf-what-now" }, details(a)),
+        a.doubt && h("p", null, DOUBT),
+        choices.length > 0 && h("div", { class: "shf-choices" }, choices),
+        refuse && h("div", { class: "shf-own" }, why, refuse),
+        h("div", { class: "shf-own is-send" }, no.map((w) => small(w.label, () => void way(w))), last),
+      );
+    }
     if (!qs) {
       if (!yesOrNo(a)) return h("section", { class: "shf-card is-stop" }, top, a.long && h("p", null, "It is too long to show here. Read it in its tab."), h("div", { class: "shf-own" }, small("Open its tab", show)));
       return h("section", { class: "shf-card is-stop" }, top, h("pre", { class: "shf-what-now" }, details(a)), h("div", { class: "shf-own" }, small("Allow once", () => void answerAsk(a, { kind: "allow" }), true), small("No", () => void answerAsk(a, { kind: "deny" }))));
@@ -157,7 +212,7 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
       return h("div", null, h("div", { class: "shf-ask" }, q.question + (q.multi ? " (more than one is fine)" : "")), h("div", { class: "shf-choices" }, buttons), h("div", { class: "shf-own" }, text));
     });
     fit();
-    return h("section", { class: "shf-card is-stop" }, top, parts, h("div", { class: "shf-own is-send" }, go2));
+    return h("section", { class: "shf-card is-stop" }, top, parts, h("div", { class: "shf-own is-send" }, last, go2));
   };
 
   type Row = Awaited<ReturnType<typeof api.listSessions>>[number];
@@ -315,12 +370,13 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
     const items = all();
     const ws = ctx.getWorkspace();
     const now = queue(items, ws);
-    onCount(now.length + asks.length);
+    const stopped = asks.filter(waits).length;
+    onCount(now.length + stopped);
     tabNow.classList.toggle("is-on", !past);
     tabPast.classList.toggle("is-on", past);
     find.style.display = past ? "" : "none";
     const here = now.filter((q) => isHere(q, ws)).length;
-    const still = asks.length ? `${asks.length} stopped` : "";
+    const still = stopped ? `${stopped} stopped` : "";
     const wait = now.length ? `${now.length} waiting` + (here && here < now.length ? `, ${here} in this project` : "") : "";
     summary.textContent = past ? "" : [still, wait].filter(Boolean).join(", ");
     const out: HTMLElement[] = [];
@@ -335,7 +391,7 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
       const way = unread(items);
       if (asks.length) out.push(head(asks.length > 1 ? "These sessions stand still" : "This session stands still"));
       for (const a of asks) {
-        const c = timedAt(kept("ask " + a.id, "", () => stopCard(a)), a.at);
+        const c = timedAt(kept("ask " + a.id, JSON.stringify([a.sent, a.ignored, a.doubt]), () => own(stopCard(a))), a.at);
         const far = c.querySelector(".shf-far");
         if (far) far.textContent = machineName(a.machine) + (a.away ? ", does not answer now" : "");
         out.push(c);
@@ -386,6 +442,8 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
   const lookAsks = inTurn(async () => {
     try {
       asks = await api.askShow();
+      for (const all of [mine, brought]) for (const id of all) if (!asks.some((a) => a.id === id)) all.delete(id);
+      for (const a of asks) if (a.ignored && !brought.has(a.id)) bring(a);
     } catch (e) {
       // What stood there stays: an empty list would say that nothing waits.
       void api.log("error", "questions that stop: " + errText(e));

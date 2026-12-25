@@ -99,7 +99,8 @@ pub fn gather(ptys: &PtyManager, desk: Option<&Desk>) -> Sources {
         Some(d) => d.waiting(),
         None => ptys.shelf().all().into_iter().filter(|q| q.waits()).map(|asked| Put { machine: HERE.into(), label: String::new(), asked }).collect(),
     };
-    let asks = desk.map_or_else(|| ptys.asks().list(), Desk::asks);
+    let mut asks = desk.map_or_else(|| ptys.asks().list(), Desk::asks);
+    asks.retain(Ask::waits);
     Sources { rows, doing, broke, asked, asks, limits: limits::all(), notes: HashMap::new(), machines, not_reached }
 }
 
@@ -579,7 +580,7 @@ mod tests {
     }
 
     fn ask(id: u64, cwd: &str, tool: &str, input: Value) -> Ask {
-        Ask { id, tab: Some(format!("pty-{id}")), session: "a".into(), cwd: cwd.into(), tool: tool.into(), input, at: AT - 60_000, machine: HERE.into(), label: String::new(), long: false, away: false }
+        Ask { id, tab: Some(format!("pty-{id}")), session: "a".into(), cwd: cwd.into(), tool: tool.into(), input, at: AT - 60_000, machine: HERE.into(), label: String::new(), ..Ask::default() }
     }
 
     fn put(ask: &str, project: &str) -> Put {

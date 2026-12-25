@@ -1,6 +1,8 @@
 // What the mark at the top of the screen says. Import-free, so it can be table-tested.
 
-export interface Ask { id: number; tab: string | null; session: string; cwd: string; tool: string; input: unknown; /** when it was asked */ at: number; /** "local", or the paired machine it stands on, and its name */ machine: string; label: string; /** too large to be shown: `input` is missing */ long: boolean; /** its machine does not answer now */ away: boolean }
+export interface Ask { id: number; tab: string | null; session: string; cwd: string; tool: string; input: unknown; /** when it was asked */ at: number; /** "local", or the paired machine it stands on, and its name */ machine: string; label: string; /** too large to be shown: `input` is missing */ long: boolean; /** its machine does not answer now */ away: boolean; /** what it can be answered with; none: an older Tether, which takes a yes and a no */ ways: Way[]; /** the agent that asks; "": the session itself */ agent: string; /** what was answered; whether Claude has taken it is not known yet */ sent: string | null; /** Claude still asks after that */ ignored: boolean; /** Claude may not listen to an answer from here */ doubt: boolean }
+/** One answer that a card offers, as the machine of its session has worked it out. */
+export interface Way { id: string; label: string; /** what it changes beyond this once */ what: string; /** own words can go along */ words: boolean; main: boolean }
 /** Put aside for the person, on this machine ("local") or a paired one. */
 export interface Put { machine: string; label: string; uid: number; at: number; id: string; kind: "question" | "open"; ask: string; options: { label: string; what: string }[]; recommended: number | null; because: string; more: { steps: string[] }; project: string; by: { title: string } }
 export interface Waiting { id: string; title: string }
@@ -51,13 +53,34 @@ export function talkTo(all: Waiting[], asked: string | null): Waiting[] {
 /** What holds a session in the middle of its work, to be shown before everything that rests, and how many
  * there are like it. One whose machine does not answer hides nothing: it is shown when nothing else is there. */
 export function first(s: Pick<NotchState, "asks" | "waiting" | "put">): { ask: Ask; of: number } | null {
-  const held = s.asks.filter((a) => !isWritten(a));
+  const held = s.asks.filter((a) => !isWritten(a) && waits(a));
   const near = held.filter((a) => !a.away);
   const some = near.length || s.waiting.length || resting(s).some((r) => !isAsk(r) || !r.away) ? near : held;
   return some.length ? { ask: some[0], of: some.length } : null;
 }
 
-/** Whether a yes or no here is enough. A plan is read in the terminal, and so is what cannot be shown. */
+/** It waits for the person: nothing was sent yet, or Claude has not taken it. */
+export const waits = (a: Ask): boolean => a.sent === null || a.ignored;
+
+export const TERMINAL = "terminal";
+/** Said without a yes to anything. */
+const NOT_YES = ["no", "stop", "keep", TERMINAL];
+
+/** The answers of a card by what they are: those that let Claude go on, the no that takes words, a no without, and the terminal. */
+export function waysOf(a: Ask): { yes: Way[]; words: Way | null; no: Way[]; terminal: Way | null } {
+  const has = (f: (w: Way) => boolean): Way | null => a.ways.find(f) ?? null;
+  return {
+    // Nobody says yes to what cannot be read here.
+    yes: a.long ? [] : a.ways.filter((w) => !NOT_YES.includes(w.id)),
+    words: has((w) => w.words),
+    no: a.ways.filter((w) => !w.words && NOT_YES.includes(w.id) && w.id !== TERMINAL),
+    terminal: has((w) => w.id === TERMINAL),
+  };
+}
+
+export const DOUBT = "Claude may take this answer in its terminal only. If so, you see it here.";
+
+/** Whether a yes or no here is enough, on a card without ways. A plan is read in the terminal, and so is what cannot be shown. */
 export const yesOrNo = (a: Ask): boolean => !a.long && a.tool !== "AskUserQuestion" && a.tool !== "ExitPlanMode" && !isWritten(a);
 
 const MCP = /^mcp__(.+?)__(.+)$/;
@@ -102,7 +125,7 @@ function whole(a: Ask): string {
   if ((a.tool === "Bash" || a.tool === "PowerShell") && str(i.command)) return str(i.command) + more("command", "description");
   if (a.tool === "Edit" && str(i.file_path)) return str(i.file_path) + "\n\n- " + lines(i.old_string) + "\n+ " + lines(i.new_string) + (i.replace_all === true ? "\n\n(everywhere in the file)" : "") + more("file_path", "old_string", "new_string", "replace_all");
   if (a.tool === "Write" && str(i.file_path)) return str(i.file_path) + "\n\n" + str(i.content) + more("file_path", "content");
-  if (a.tool === "ExitPlanMode") return "";
+  if (a.tool === "ExitPlanMode") return str(i.plan);
   return JSON.stringify(i, null, 2);
 }
 

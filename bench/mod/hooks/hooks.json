@@ -1,0 +1,1 @@
+{ "description": "The bench's ear in Claude Code", "modules": ["./register.js"] }

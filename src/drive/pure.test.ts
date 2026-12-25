@@ -22,6 +22,13 @@ describe("what a session may use", () => {
     for (const [file, code] of [["src/devices/pair.ts", "dev-code"], ["src/devices/phone.ts", "phone-code ses-mono"]]) expect(readFileSync(file, "utf8")).toContain(`{ class: "${code}", "data-private": "" }`);
   });
 
+  it("never presses in a card that stops a session", () => {
+    const shelf = readFileSync("src/shelf/index.ts", "utf8");
+    expect(shelf).toContain('card.dataset.agent = "never"');
+    expect(shelf.match(/stopCard\(a\)/g)).toEqual(["stopCard(a)"]);
+    expect(shelf).toContain("own(stopCard(a))");
+  });
+
   it("asks before a closed session is started", () => {
     expect(readFileSync("src/sessions/index.ts", "utf8")).toContain('"data-agent": s.live ? "free" : "each"');
   });

@@ -1,0 +1,15 @@
+{
+  "yes": { "behavior": "allow" },
+  "always, a rule": { "behavior": "allow", "updatedPermissions": ["RULE"] },
+  "always, a folder": { "behavior": "allow", "updatedPermissions": ["FOLDER", { "type": "setMode", "mode": "acceptEdits", "destination": "session" }] },
+  "edits": { "behavior": "allow", "updatedPermissions": [{ "type": "setMode", "mode": "acceptEdits", "destination": "session" }] },
+  "auto": { "behavior": "allow", "updatedPermissions": [{ "type": "setMode", "mode": "auto", "destination": "session" }] },
+  "no": { "behavior": "deny", "message": "The user said no." },
+  "no, because": { "behavior": "deny", "message": "WORDS" },
+  "stop": { "behavior": "deny", "message": "The user said no, and wants you to stop.", "interrupt": true },
+  "plan-auto": { "behavior": "allow", "updatedInput": "INPUT", "updatedPermissions": [{ "type": "setMode", "mode": "auto", "destination": "session" }] },
+  "plan-edits": { "behavior": "allow", "updatedInput": "INPUT", "updatedPermissions": [{ "type": "setMode", "mode": "acceptEdits", "destination": "session" }] },
+  "plan-ask": { "behavior": "allow", "updatedInput": "INPUT", "updatedPermissions": [{ "type": "setMode", "mode": "default", "destination": "session" }] },
+  "keep": { "behavior": "deny", "message": "The user wants you to keep planning. Do not start yet." },
+  "keep, because": { "behavior": "deny", "message": "WORDS" }
+}

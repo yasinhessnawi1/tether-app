@@ -12,6 +12,10 @@
 //! one that is done, and `written` puts its question here. It takes the person's own words only,
 //! and they are typed at its prompt.
 //!
+//! An answer that was sent is not yet one that was taken: Claude can ignore a yes, as for the removal
+//! of an important folder in auto mode. So the card stays, marked as sent, until nobody says any more
+//! that Claude asks. When Claude still asks, the card says that too (`follow`).
+//!
 //! The way in only takes questions. An answer comes from the person's own click, here or on a
 //! paired machine that may control this one (`Step`), so that no program, and no session, can
 //! answer itself through it. A machine tells the others of its own questions alone.
@@ -32,6 +36,19 @@ use crate::sessions::LastAnswer;
 
 /// The terminal a program runs in, for the programs in it.
 pub const TAB: &str = "TETHER_TAB";
+/// How long an answered question is looked at. In the bench Claude had stopped asking 34 ms after a
+/// yes that it took, and asked in its terminal within 100 ms after one that it did not.
+const QUIET: Duration = Duration::from_millis(300);
+/// The same where nobody had seen it ask before: it may only begin to.
+const UNSEEN: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 1500 });
+/// Still asked after this long, the answer was not taken.
+const STILL: Duration = Duration::from_millis(if cfg!(test) { 700 } else { 2000 });
+/// The terminal says it at once when a session stops asking. Claude's file is looked at this often, and
+/// less often once the card only waits for the person.
+const LOOK: Duration = Duration::from_millis(200);
+const LOOK_CALMLY: Duration = Duration::from_secs(2);
+/// In auto mode the terminal asks at the same time as the hook, or the hook is not heard.
+const CONFIRMED: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 700 });
 /// More than any question; a file that Claude wants to write comes along in full.
 const MAX_ASK: u64 = 16 * 1024 * 1024;
 const HELLO_WITHIN: Duration = Duration::from_secs(5);
@@ -90,8 +107,20 @@ pub fn door(place: Option<&str>) -> PathBuf {
 
 /// The part of `claude --settings` that has Claude call the helper.
 pub fn hooks(exe: &str, place: Option<&str>) -> Value {
-    let command = format!("{} --ask{}", crate::ssh::sh_quote(exe), place.map(|p| format!(" {p}")).unwrap_or_default());
-    json!({ "PermissionRequest": [{ "hooks": [{ "type": "command", "command": command, "timeout": PATIENCE }] }] })
+    hooks_on(cfg!(windows), exe, place)
+}
+
+/// On Windows without a shell: which one Claude would take there is not known, and a line that it
+/// cannot read stops the session's step. Elsewhere one line, which an old Claude Code knows too.
+fn hooks_on(windows: bool, exe: &str, place: Option<&str>) -> Value {
+    let args: Vec<&str> = std::iter::once("--ask").chain(place).collect();
+    let mut hook = json!({ "type": "command", "timeout": PATIENCE });
+    if windows {
+        (hook["command"], hook["args"]) = (json!(exe), json!(args));
+    } else {
+        hook["command"] = json!(format!("{} {}", crate::ssh::sh_quote(exe), args.join(" ")));
+    }
+    json!({ "PermissionRequest": [{ "hooks": [hook] }] })
 }
 
 // ---------------------------------------------------------------------------
@@ -103,7 +132,8 @@ pub fn run(place: Option<&str>) -> i32 {
     let mut hook = String::new();
     if std::io::stdin().take(MAX_ASK).read_to_string(&mut hook).is_ok() {
         leave_with_claude();
-        if let Some(answer) = put(&door(place), std::env::var(TAB).ok(), &hook) {
+        // An empty one: the person answers in the terminal.
+        if let Some(answer) = put(&door(place), std::env::var(TAB).ok(), &hook).filter(|a| !a.trim().is_empty()) {
             let _ = std::io::stdout().write_all(answer.as_bytes());
         }
     }
@@ -122,6 +152,15 @@ fn leave_with_claude() {
         }
         std::process::exit(0);
     });
+    #[cfg(windows)]
+    if let Some(claude) = crate::os::parent_pid(std::process::id()) {
+        std::thread::spawn(move || {
+            while crate::os::alive(claude) {
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            std::process::exit(0);
+        });
+    }
 }
 
 /// Hands a question to the Tether that runs and waits for the answer. When that one ends, the
@@ -178,8 +217,25 @@ fn hear(mut line: TcpStream) -> Option<String> {
 // Tether
 // ---------------------------------------------------------------------------
 
+/// One answer that a card offers.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Way {
+    /// What `Answer::Way` names.
+    pub id: String,
+    pub label: String,
+    /// What it changes beyond this one time, and where that is kept.
+    #[serde(default)]
+    pub what: String,
+    /// The person's own words can go along.
+    #[serde(default)]
+    pub words: bool,
+    /// The plain one, that stands out.
+    #[serde(default)]
+    pub main: bool,
+}
+
 /// A question as the window shows it.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Ask {
     pub id: u64,
@@ -204,12 +260,37 @@ pub struct Ask {
     /// Its machine does not answer now, so nobody can say here whether it still stands.
     #[serde(default)]
     pub away: bool,
+    /// The answers it offers, as the Tether beside its session has worked them out. Empty: an older
+    /// one, which knows yes and no.
+    #[serde(default)]
+    pub ways: Vec<Way>,
+    /// The agent of the session that asks; empty when it is the session itself.
+    #[serde(default)]
+    pub agent: String,
+    /// The answer that was sent. Whether Claude has taken it is not known yet.
+    #[serde(default)]
+    pub sent: Option<String>,
+    /// Claude still asks after it: only its terminal takes an answer now.
+    #[serde(default)]
+    pub ignored: bool,
+    /// Claude may not listen to an answer from here.
+    #[serde(default)]
+    pub doubt: bool,
+    /// Counts its changes, for paired machines.
+    #[serde(default)]
+    pub turn: u64,
 }
 
 impl Ask {
+    /// It waits for the person: nothing was sent yet, or that was not taken.
+    pub fn waits(&self) -> bool {
+        self.sent.is_none() || self.ignored
+    }
+
+
     /// One of this machine that came now. It has no number yet.
     fn here(session: String, cwd: String, tool: String) -> Ask {
-        Ask { id: 0, tab: None, session, cwd, tool, input: Value::Null, at: crate::shelf::now(), machine: HERE.into(), label: String::new(), long: false, away: false }
+        Ask { id: 0, tab: None, session, cwd, tool, input: Value::Null, at: crate::shelf::now(), machine: HERE.into(), ..Ask::default() }
     }
 }
 
@@ -225,10 +306,27 @@ pub enum Answer {
     Choose { answers: BTreeMap<String, String> },
     /// The person's own words, for a question that stands at the end of an answer.
     Words { text: String },
+    /// One of its `ways`.
+    Way {
+        way: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        words: Option<String>,
+    },
+}
+
+/// What is said of a session now.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Look {
+    /// It asks the person something. None: nobody can tell.
+    pub asks: Option<bool>,
+    /// Another one once it has stopped asking, also when it asks again already.
+    pub left: u64,
 }
 
 struct Open {
     ask: Ask,
+    /// What Claude Code suggests to allow from now on, as it has said it.
+    offers: Vec<Value>,
     /// The helper that waits. None for a question that nobody handed in.
     line: Option<TcpStream>,
     /// An answer to it is on its way.
@@ -239,6 +337,7 @@ type OnChange = Box<dyn Fn() + Send + Sync>;
 type OnOver = Box<dyn Fn(Over) + Send + Sync>;
 type OnWords = Arc<dyn Fn(&Ask, &str) -> Result<(), String> + Send + Sync>;
 type OnAway = Box<dyn Fn(&Ask) + Send + Sync>;
+type OnLook = Arc<dyn Fn(&Ask) -> Look + Send + Sync>;
 type OnRoom = Arc<dyn Fn(Option<&str>, &Value) -> (String, bool) + Send + Sync>;
 
 #[derive(Default)]
@@ -254,6 +353,10 @@ struct Inner {
     away: Mutex<Option<OnAway>>,
     /// Where it listens already: the folder, and what stands there.
     doors: Mutex<HashMap<PathBuf, String>>,
+    look: Mutex<Option<OnLook>>,
+    /// Counts what may have changed for an answer that was sent.
+    stirred: Mutex<u64>,
+    stir: Condvar,
 }
 
 /// The questions that are open now.
@@ -263,8 +366,8 @@ pub struct Asks(Arc<Inner>);
 /// What the person is asked can only be answered with a yes where a yes is enough: a question
 /// needs its choice, and a plan is read in the terminal.
 const QUESTION: &str = "AskUserQuestion";
-const PLAN: &str = "ExitPlanMode";
-const GONE: &str = "This question is already answered.";
+pub const PLAN: &str = "ExitPlanMode";
+pub(crate) const GONE: &str = "This question is already answered.";
 /// The tool of a question at the end of an answer. Only Tether itself puts one here.
 pub const WRITTEN: &str = "WrittenQuestion";
 
@@ -297,6 +400,22 @@ impl Asks {
         *lock(&self.0.away) = Some(Box::new(f));
     }
 
+    /// `f` says whether the session of a question asks its person now.
+    pub fn on_look(&self, f: impl Fn(&Ask) -> Look + Send + Sync + 'static) {
+        *lock(&self.0.look) = Some(Arc::new(f));
+    }
+
+    fn look(&self, ask: &Ask) -> Look {
+        let f = lock(&self.0.look).clone();
+        f.map_or(Look::default(), |f| f(ask))
+    }
+
+    /// A session has begun or stopped to ask.
+    pub fn stir(&self) {
+        *lock(&self.0.stirred) += 1;
+        self.0.stir.notify_all();
+    }
+
     /// `f` serves the room: the terminal that asks, and what.
     pub fn on_room(&self, f: impl Fn(Option<&str>, &Value) -> (String, bool) + Send + Sync + 'static) {
         *lock(&self.0.room) = Some(Arc::new(f));
@@ -304,6 +423,7 @@ impl Asks {
 
     fn changed(&self) {
         self.0.news.notify_all();
+        self.stir();
         if let Some(f) = &*lock(&self.0.changed) {
             f();
         }
@@ -373,19 +493,31 @@ impl Asks {
         if said("tool_name") == WRITTEN {
             return;
         }
-        let ask = Ask { tab: hello.tab, input: hello.hook["tool_input"].clone(), ..Ask::here(said("session_id"), said("cwd"), said("tool_name")) };
-        let Some(id) = self.add(ask, Some(line)) else { return };
+        let mut ask = Ask { tab: hello.tab, input: hello.hook["tool_input"].clone(), ..Ask::here(said("session_id"), said("cwd"), said("tool_name")) };
+        if !hello.hook["agent_id"].is_null() {
+            ask.agent = Some(said("agent_type")).filter(|a| !a.is_empty()).unwrap_or("agent".into());
+        }
+        let mode = said("permission_mode");
+        let offers = hello.hook["permission_suggestions"].as_array().cloned().unwrap_or_default();
+        ask.ways = ways(&ask, &mode, &offers, mode == "auto" || had_auto(Path::new(&said("transcript_path"))));
+        let unheard = matches!(mode.as_str(), "auto" | "bypassPermissions") && ask.agent.is_empty() && ask.tool != QUESTION && ask.tool != PLAN;
+        let Some(id) = self.add(ask, offers, Some(line)) else { return };
+        if unheard {
+            let asks = self.clone();
+            std::thread::spawn(move || asks.doubt(id));
+        }
         // Nothing more is said on this line: reading ends when the helper does.
         let _ = reading.set_read_timeout(None);
         let _ = std::io::copy(&mut reading, &mut std::io::sink());
-        if let Some(o) = self.remove(id) {
+        // One that was answered here is over when Claude has stopped asking.
+        if let Some(o) = self.remove_if(id, |o| o.ask.sent.is_none()) {
             self.changed();
             self.over(o.ask, None);
         }
     }
 
     /// Its number. None: there are too many.
-    fn add(&self, ask: Ask, line: Option<TcpStream>) -> Option<u64> {
+    fn add(&self, ask: Ask, offers: Vec<Value>, line: Option<TcpStream>) -> Option<u64> {
         let id = {
             let mut open = lock(&self.0.open);
             if open.1.len() >= MOST {
@@ -393,7 +525,7 @@ impl Asks {
             }
             open.0 += 1;
             let id = open.0;
-            open.1.push(Open { ask: Ask { id, ..ask }, line, taken: false });
+            open.1.push(Open { ask: Ask { id, ..ask }, offers, line, taken: false });
             id
         };
         self.changed();
@@ -404,7 +536,7 @@ impl Asks {
     /// stand above it, or in the code below it.
     pub(crate) fn put_written(&self, tab: &str, session: &str, cwd: &str, question: &str, answer: &LastAnswer) -> Option<u64> {
         let input = json!({ "questions": [{ "question": question, "options": [] }], "answer": answer.id, "text": answer.text.trim() });
-        self.add(Ask { tab: Some(tab.into()), input, ..Ask::here(session.into(), cwd.into(), WRITTEN.into()) }, None)
+        self.add(Ask { tab: Some(tab.into()), input, ..Ask::here(session.into(), cwd.into(), WRITTEN.into()) }, Vec::new(), None)
     }
 
     /// Its session has gone on. False while an answer to it is on its way: ask again.
@@ -431,9 +563,83 @@ impl Asks {
     }
 
     fn remove(&self, id: u64) -> Option<Open> {
+        self.remove_if(id, |_| true)
+    }
+
+    fn remove_if(&self, id: u64, f: impl Fn(&Open) -> bool) -> Option<Open> {
         let mut open = lock(&self.0.open);
-        let at = open.1.iter().position(|o| o.ask.id == id)?;
+        let at = open.1.iter().position(|o| o.ask.id == id && f(o))?;
         Some(open.1.remove(at))
+    }
+
+    /// Changes one that is there, and says so everywhere.
+    fn change(&self, id: u64, f: impl FnOnce(&mut Ask) -> bool) {
+        let changed = lock(&self.0.open).1.iter_mut().find(|o| o.ask.id == id).is_some_and(|o| {
+            let changed = f(&mut o.ask);
+            o.ask.turn += u64::from(changed);
+            changed
+        });
+        if changed {
+            self.changed();
+        }
+    }
+
+    /// In auto mode Claude asks in its terminal too when it will take an answer from here. When it does
+    /// not, only the terminal counts, and that asks once the hook is out of its way.
+    fn doubt(&self, id: u64) {
+        std::thread::sleep(CONFIRMED);
+        let Some(ask) = self.list().into_iter().find(|a| a.id == id && a.sent.is_none()) else { return };
+        if self.look(&ask).asks == Some(false) {
+            self.change(id, |a| {
+                if a.sent.is_some() {
+                    return false;
+                }
+                a.doubt = true;
+                a.ways.iter_mut().for_each(|w| w.main = w.id == TERMINAL);
+                true
+            });
+        }
+    }
+
+    /// Looks after an answer that was sent until Claude has stopped asking, or says that it has not.
+    fn follow(&self, id: u64, before: Look) {
+        let mut quiet: Option<Instant> = None;
+        // Since when nothing but this one can be what its terminal asks.
+        let mut alone = Instant::now();
+        loop {
+            let stirred = *lock(&self.0.stirred);
+            let all = self.list();
+            let Some(ask) = all.iter().find(|a| a.id == id) else { return };
+            // While another card of this session is open, that one may be what its terminal asks.
+            let others = all.iter().any(|a| a.id != id && a.sent.is_none() && a.tool != WRITTEN && (&a.tab, &a.session) == (&ask.tab, &ask.session));
+            if others {
+                alone = Instant::now();
+            }
+            let now = self.look(ask);
+            if now.asks == Some(true) {
+                quiet = None;
+            } else {
+                quiet.get_or_insert_with(Instant::now);
+            }
+            let long = if ask.ignored || before.asks == Some(true) { QUIET } else { UNSEEN };
+            // It has stopped, and asks the next thing already.
+            let next = others && (ask.tool == QUESTION || (before.asks == Some(true) && now.left != before.left));
+            if next || quiet.is_some_and(|q| q.elapsed() >= long) {
+                self.remove(id);
+                return self.changed();
+            }
+            let calm = ask.ignored || others;
+            if !calm && quiet.is_none() && alone.elapsed() >= STILL {
+                self.change(id, |a| {
+                    a.ignored = true;
+                    true
+                });
+                continue;
+            }
+            let wait = if calm && quiet.is_none() { LOOK_CALMLY } else { LOOK };
+            let stood = lock(&self.0.stirred);
+            let _ = self.0.stir.wait_timeout_while(stood, wait, |s| *s == stirred);
+        }
     }
 
     /// The person's own answer. An error leaves the question open.
@@ -442,18 +648,41 @@ impl Asks {
         if ask.tool == WRITTEN {
             return self.answer_written(ask, answer);
         }
-        let decision = decision(&ask, answer)?;
-        let mut open = self.remove(id).ok_or(GONE)?;
+        let before = self.look(&ask);
+        let (mut line, reply) = {
+            let mut open = lock(&self.0.open);
+            let at = open.1.iter().position(|o| o.ask.id == id && o.ask.sent.is_none()).ok_or(GONE)?;
+            let reply = reply(&ask, answer, &open.1[at].offers)?;
+            let line = open.1[at].line.take().ok_or(GONE)?;
+            // Where nobody can say whether Claude has stopped asking, it is over with the answer.
+            if reply.is_none() || before.asks.is_none() {
+                open.1.remove(at);
+            } else {
+                let ask = &mut open.1[at].ask;
+                (ask.sent, ask.turn) = (Some(said(&ask.ways, answer)), ask.turn + 1);
+            }
+            (line, reply)
+        };
         self.changed();
-        let out = json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision } });
-        let line = open.line.as_mut().ok_or(GONE)?;
+        // Without a word the helper ends, and Claude asks in its terminal alone.
+        let out = reply.as_ref().map(|d| json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": d } }).to_string()).unwrap_or_default();
         let sent = line.write_all(format!("{out}\n").as_bytes());
         let _ = line.shutdown(Shutdown::Both);
         let sent = sent.map_err(|_| GONE.to_string());
+        if sent.is_err() {
+            if self.remove(id).is_some() {
+                self.changed();
+            }
+        } else if reply.is_some() && before.asks.is_some() {
+            let asks = self.clone();
+            std::thread::spawn(move || asks.follow(id, before));
+        }
         if let Answer::Choose { answers } = answer {
             // In the order they were asked.
             let said = questions(&ask).into_iter().filter_map(|(q, _)| answers.get(&q).cloned()).collect();
             self.over(ask, sent.is_ok().then_some(said));
+        } else if ask.tool == QUESTION {
+            self.over(ask, None);
         }
         sent
     }
@@ -502,7 +731,14 @@ impl Asks {
 #[serde(tag = "do", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Step {
     /// What is open. Waits while that is exactly `known`: the number and the time of each.
-    Show { known: Vec<(u64, u64)>, wait_ms: u64 },
+    Show {
+        known: Vec<(u64, u64)>,
+        wait_ms: u64,
+        /// The number and the `turn` of each. None: an older Tether, which would take one that was
+        /// answered for one that waits.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turns: Option<Vec<(u64, u64)>>,
+    },
     /// The person's own answer, given there. Numbers begin anew with a new Tether; the time
     /// tells such two apart.
     Answer { id: u64, at: u64, answer: Answer },
@@ -513,18 +749,21 @@ pub enum Step {
 pub struct Standing {
     /// The number and the time of all that is open, oldest first.
     pub open: Vec<(u64, u64)>,
-    /// Those it did not know, in full. When they are too much for one answer, the rest comes
+    /// Those it did not know, or not as they are now, in full. When they are too much for one answer, the rest comes
     /// with the next one.
     pub new: Vec<Ask>,
 }
 
 impl Asks {
-    fn show(&self, known: &[(u64, u64)], wait: Duration) -> Standing {
+    fn show(&self, known: &[(u64, u64)], turns: Option<&[(u64, u64)]>, wait: Duration) -> Standing {
         let key = |o: &Open| (o.ask.id, o.ask.at);
+        let told = |o: &&Open| turns.is_some() || o.ask.sent.is_none();
+        let same = |o: &Open| known.contains(&key(o)) && turns.is_none_or(|t| t.contains(&(o.ask.id, o.ask.turn)));
         let open = lock(&self.0.open);
-        let (open, _) = self.0.news.wait_timeout_while(open, wait.min(VISIT), |o| o.1.iter().map(key).eq(known.iter().copied())).unwrap_or_else(|p| p.into_inner());
-        let all = open.1.iter().map(key).collect();
-        let unknown: Vec<Ask> = open.1.iter().filter(|o| !known.contains(&key(o))).map(|o| o.ask.clone()).collect();
+        let as_known = |o: &mut (u64, Vec<Open>)| o.1.iter().filter(told).map(key).eq(known.iter().copied()) && o.1.iter().filter(told).all(same);
+        let (open, _) = self.0.news.wait_timeout_while(open, wait.min(VISIT), as_known).unwrap_or_else(|p| p.into_inner());
+        let all = open.1.iter().filter(told).map(key).collect();
+        let unknown: Vec<Ask> = open.1.iter().filter(told).filter(|o| !same(o)).map(|o| o.ask.clone()).collect();
         drop(open);
         let (mut new, mut left) = (Vec::new(), MOST_SENT);
         for ask in unknown.into_iter().map(short) {
@@ -541,7 +780,12 @@ impl Asks {
     fn answer_from_afar(&self, id: u64, at: u64, answer: &Answer) -> Result<(), String> {
         let ask = self.list().into_iter().find(|a| (a.id, a.at) == (id, at)).ok_or(GONE)?;
         // Nobody could read there what this is about. No is always safe.
-        if size(&ask) > MOST_SENT && !matches!(answer, Answer::Deny) {
+        let no = match answer {
+            Answer::Deny => true,
+            Answer::Way { way, .. } => UNREAD.contains(&way.as_str()),
+            _ => false,
+        };
+        if size(&ask) > MOST_SENT && !no {
             return Err("Read it in its tab first.".into());
         }
         self.answer(id, answer)
@@ -553,19 +797,24 @@ fn size(ask: &Ask) -> usize {
 }
 
 fn short(ask: Ask) -> Ask {
-    if size(&ask) > MOST_SENT { Ask { input: Value::Null, long: true, ..ask } } else { ask }
+    if size(&ask) <= MOST_SENT {
+        return ask;
+    }
+    let ways = ask.ways.into_iter().filter(|w| UNREAD.contains(&w.id.as_str())).collect();
+    Ask { input: Value::Null, long: true, ways, ..ask }
 }
 
 /// One that another machine hands over. It should keep to the same measure; one that does not
 /// must not fill this one. None: no session asks like that.
 pub(crate) fn from_afar(ask: Ask) -> Option<Ask> {
-    let names = [&ask.session, &ask.cwd, &ask.tool].map(String::len).iter().sum::<usize>() + ask.tab.as_ref().map_or(0, String::len);
+    let ways = ask.ways.iter().flat_map(|w| [&w.id, &w.label, &w.what]);
+    let names: usize = [&ask.session, &ask.cwd, &ask.tool, &ask.agent].into_iter().chain(&ask.tab).chain(&ask.sent).chain(ways).map(String::len).sum();
     (names <= MOST_NAMES).then(|| short(ask))
 }
 
 pub fn step(ptys: &PtyManager, step: Step) -> Result<Value, String> {
     match step {
-        Step::Show { known, wait_ms } => serde_json::to_value(ptys.asks().show(&known, Duration::from_millis(wait_ms))).map_err(|e| e.to_string()),
+        Step::Show { known, wait_ms, turns } => serde_json::to_value(ptys.asks().show(&known, turns.as_deref(), Duration::from_millis(wait_ms))).map_err(|e| e.to_string()),
         Step::Answer { id, at, answer } => ptys.asks().answer_from_afar(id, at, &answer).map(|()| Value::Null),
     }
 }
@@ -604,9 +853,189 @@ pub mod commands {
     }
 }
 
+// ---------------------------------------------------------------- what a card offers
+
+/// The hook lets go, and the person answers in the terminal.
+pub const TERMINAL: &str = "terminal";
+const NO: &str = "no";
+const STOP: &str = "stop";
+const KEEP_PLANNING: &str = "keep";
+/// What can be said without having read it all.
+pub(crate) const UNREAD: [&str; 4] = [NO, STOP, KEEP_PLANNING, TERMINAL];
+const NOT_OFFERED: &str = "This answer is not offered here.";
+/// A longer rule is one that nobody reads on a card.
+const MOST_RULE: usize = 1000;
+/// So many of Claude Code's suggestions, and characters of the person's words.
+const MOST_OFFERS: usize = 6;
+const MOST_WORDS: usize = 10_000;
+/// Of a transcript, to see whether the session has ever been in auto mode.
+const MOST_LOOKED: u64 = 4 * 1024 * 1024;
+
+/// A mode for this session alone. Never one that stops asking altogether.
+fn set_mode(mode: &str) -> Value {
+    json!([{ "type": "setMode", "mode": mode, "destination": "session" }])
+}
+
+/// Where a suggestion is kept. None: a place this Tether does not know.
+fn kept(offer: &Value) -> Option<&'static str> {
+    Some(match offer["destination"].as_str()? {
+        "session" => "Until this session ends.",
+        "localSettings" => "Kept for you in this project (.claude/settings.local.json).",
+        "projectSettings" => "Kept for everybody in this project (.claude/settings.json).",
+        "userSettings" => "Kept for all your projects (settings.json of this account).",
+        _ => return None,
+    })
+}
+
+/// The button for one of Claude Code's suggestions. It says what it allows, word for word; what this
+/// Tether does not know is left to the terminal.
+///
+/// `edits`: Claude suggests to accept edits too. Then both go together, as in its own terminal: the
+/// folder alone lets no command through, and Claude asks the same again.
+fn offered(offer: &Value, cwd: &str, edits: bool) -> Option<(String, String)> {
+    let kept = kept(offer)?;
+    let (label, what) = match offer["type"].as_str()? {
+        "addRules" if offer["behavior"] == "allow" => {
+            let rule = |r: &Value| {
+                let tool = r["toolName"].as_str().filter(|t| !t.is_empty())?;
+                Some(match &r["ruleContent"] {
+                    Value::Null => format!("{tool} (whatever it does)"),
+                    c => format!("{tool}({})", c.as_str()?),
+                })
+            };
+            ("Yes, and always allow this", offer["rules"].as_array()?.iter().map(rule).collect::<Option<Vec<_>>>()?)
+        }
+        "addDirectories" => {
+            let folders = offer["directories"].as_array()?.iter().map(|d| d.as_str().map(String::from)).collect::<Option<Vec<_>>>()?;
+            let real = |d: &str| std::fs::canonicalize(d).unwrap_or(d.into());
+            // The session's own folder: that is only to accept edits.
+            if folders.iter().all(|f| real(f) == real(cwd)) {
+                return None;
+            }
+            (if edits { "Yes, accept edits and use this folder" } else { "Yes, and let it use this folder" }, folders)
+        }
+        _ => return None,
+    };
+    let what = crate::telegram::visible(&what.join("\n"));
+    (!what.is_empty() && what.len() <= MOST_RULE).then(|| (label.into(), format!("{what}\n{kept}")))
+}
+
+fn with_edits(offers: &[Value]) -> bool {
+    offers.iter().any(|o| o["type"] == "setMode" && o["mode"] == "acceptEdits")
+}
+
+/// The answers that a card offers. `auto`: this session has auto mode.
+fn ways(ask: &Ask, mode: &str, offers: &[Value], auto: bool) -> Vec<Way> {
+    let way = |id: &str, label: &str, what: &str| Way { id: id.into(), label: label.into(), what: what.into(), ..Way::default() };
+    let words = |w: Way| Way { words: true, ..w };
+    let session = "Only in this session.";
+    let mut all = Vec::new();
+    match ask.tool.as_str() {
+        QUESTION => {}
+        PLAN => {
+            if ask.input["plan"].as_str().is_some_and(|p| !p.trim().is_empty()) {
+                if auto {
+                    all.push(way("plan-auto", "Start, in auto mode", ""));
+                }
+                all.push(way("plan-edits", "Start, and accept edits", ""));
+                all.push(Way { main: true, ..way("plan-ask", "Start, ask me before edits", "") });
+            }
+            all.push(words(way(KEEP_PLANNING, "Keep planning", "")));
+        }
+        tool => {
+            all.push(Way { main: true, ..way("yes", "Allow once", "") });
+            for (i, offer) in offers.iter().enumerate().take(MOST_OFFERS) {
+                if let Some((label, what)) = offered(offer, &ask.cwd, with_edits(offers)) {
+                    all.push(way(&format!("always:{i}"), &label, &what));
+                }
+            }
+            // A plan is still being made, or nothing is asked before edits any more.
+            let asks = matches!(mode, "" | "default");
+            let edits = matches!(tool, "Write" | "Edit" | "MultiEdit" | "NotebookEdit") && ask.agent.is_empty();
+            if asks && (edits || offers.iter().any(|o| o["type"] == "setMode" && o["mode"] == "acceptEdits")) {
+                all.push(way("edits", "Yes, and accept edits from now on", session));
+            }
+            if auto && ask.agent.is_empty() && matches!(mode, "" | "default" | "acceptEdits") {
+                all.push(way("auto", "Yes, and go on in auto mode", session));
+            }
+            all.push(words(way(NO, "No", "")));
+            all.push(way(STOP, "No, and stop", ""));
+        }
+    }
+    all.push(way(TERMINAL, "Answer in the terminal", ""));
+    all
+}
+
+/// Whether this session was in auto mode before, by its transcript. What is said in it cannot look like
+/// that: there the quotes are written with a backslash.
+fn had_auto(transcript: &Path) -> bool {
+    const AUTO: &[u8] = br#""permissionMode":"auto""#;
+    let read = || {
+        use std::io::{Seek, SeekFrom};
+        let mut f = std::fs::File::open(transcript).ok()?;
+        let len = f.metadata().ok().filter(|m| m.is_file())?.len();
+        f.seek(SeekFrom::Start(len.saturating_sub(MOST_LOOKED))).ok()?;
+        let mut b = Vec::new();
+        f.take(MOST_LOOKED).read_to_end(&mut b).ok()?;
+        Some(b)
+    };
+    transcript.extension().is_some_and(|e| e == "jsonl") && read().is_some_and(|b| b.windows(AUTO.len()).any(|w| w == AUTO))
+}
+
+/// What was answered, for the card.
+pub(crate) fn said(ways: &[Way], answer: &Answer) -> String {
+    match answer {
+        Answer::Allow => "Allow once".into(),
+        Answer::Deny => "No".into(),
+        Answer::Choose { answers } => answers.values().cloned().collect::<Vec<_>>().join("; "),
+        Answer::Words { text } => text.clone(),
+        Answer::Way { way, words } => {
+            let label = ways.iter().find(|w| w.id == *way).map(|w| w.label.clone()).unwrap_or_default();
+            match words.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
+                Some(w) => format!("{label}: {}", w.chars().take(200).collect::<String>()),
+                None => label,
+            }
+        }
+    }
+}
+
+/// What the hook says to Claude. None: nothing, so that the terminal alone asks.
+fn reply(ask: &Ask, answer: &Answer, offers: &[Value]) -> Result<Option<Value>, String> {
+    let Answer::Way { way, words } = answer else { return decision(ask, answer).map(Some) };
+    // Only what the card has offered: nothing can be made up on the way here.
+    let offered = ask.ways.iter().find(|w| w.id == *way).ok_or(NOT_OFFERED)?;
+    let words = words.as_deref().map(|w| crate::pty::pasteable(w).trim().to_string()).filter(|w| !w.is_empty());
+    if words.as_ref().is_some_and(|w| !offered.words || w.chars().count() > MOST_WORDS) {
+        return Err(if offered.words { "These are too many words." } else { "This does not take words." }.into());
+    }
+    let plan = |mode: &str| json!({ "behavior": "allow", "updatedInput": ask.input, "updatedPermissions": set_mode(mode) });
+    let deny = |message: &str| json!({ "behavior": "deny", "message": words.as_deref().unwrap_or(message) });
+    Ok(Some(match way.as_str() {
+        TERMINAL => return Ok(None),
+        "yes" => json!({ "behavior": "allow" }),
+        "edits" => json!({ "behavior": "allow", "updatedPermissions": set_mode("acceptEdits") }),
+        "auto" => json!({ "behavior": "allow", "updatedPermissions": set_mode("auto") }),
+        "plan-auto" => plan("auto"),
+        "plan-edits" => plan("acceptEdits"),
+        "plan-ask" => plan("default"),
+        NO => deny("The user said no."),
+        KEEP_PLANNING => deny("The user wants you to keep planning. Do not start yet."),
+        STOP => json!({ "behavior": "deny", "message": "The user said no, and wants you to stop.", "interrupt": true }),
+        always => {
+            let offer = always.strip_prefix("always:").and_then(|i| i.parse::<usize>().ok()).and_then(|i| offers.get(i)).ok_or(NOT_OFFERED)?;
+            let mut all = vec![offer.clone()];
+            if offer["type"] == "addDirectories" && with_edits(offers) {
+                all.extend(set_mode("acceptEdits").as_array().into_iter().flatten().cloned());
+            }
+            json!({ "behavior": "allow", "updatedPermissions": all })
+        }
+    }))
+}
+
 fn decision(ask: &Ask, answer: &Answer) -> Result<Value, String> {
     match answer {
         Answer::Words { .. } => Err("This does not take words.".into()),
+        Answer::Way { .. } => Err(NOT_OFFERED.into()),
         Answer::Deny => Ok(json!({ "behavior": "deny", "message": "The user said no." })),
         Answer::Allow if ask.tool == QUESTION || ask.tool == PLAN => Err("This needs an answer in the terminal.".into()),
         Answer::Allow => Ok(json!({ "behavior": "allow" })),
@@ -931,12 +1360,248 @@ mod tests {
         assert_eq!((two["new"].as_array().unwrap().len(), &two["new"][0]["input"]["file_path"]), (1, &json!("b")));
     }
 
+    fn way(id: &str) -> Answer {
+        Answer::Way { way: id.into(), words: None }
+    }
+
+    /// What Claude Code suggested in the bench, and what it must never get from here.
+    fn suggested() -> Vec<Value> {
+        vec![
+            json!({ "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "npm run *" }], "behavior": "allow", "destination": "localSettings" }),
+            json!({ "type": "addDirectories", "directories": ["/w/other"], "destination": "session" }),
+            json!({ "type": "setMode", "mode": "bypassPermissions", "destination": "session" }),
+            json!({ "type": "addRules", "rules": [{ "toolName": "Bash" }], "behavior": "deny", "destination": "session" }),
+            json!({ "type": "addRules", "rules": [{ "toolName": "Bash" }], "behavior": "allow", "destination": "somewhere" }),
+            json!({ "type": "setMode", "mode": "acceptEdits", "destination": "session" }),
+        ]
+    }
+
+    fn a_card(tool: &str, input: Value, mode: &str, auto: bool) -> Ask {
+        let mut ask = Ask { input, ..Ask::here("s".into(), "/w".into(), tool.into()) };
+        ask.ways = ways(&ask, mode, &suggested(), auto);
+        ask
+    }
+
+    fn ids(ask: &Ask) -> Vec<&str> {
+        ask.ways.iter().map(|w| w.id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_card_offers_what_claude_takes_and_names_all_of_it() {
+        let bash = || json!({ "command": "npm run x" });
+        let ask = a_card("Bash", bash(), "default", true);
+        assert_eq!(ids(&ask), ["yes", "always:0", "always:1", "edits", "auto", NO, STOP, TERMINAL]);
+        assert_eq!(ask.ways[1].what, "Bash(npm run *)\nKept for you in this project (.claude/settings.local.json).");
+        assert_eq!(ask.ways[2].what, "/w/other\nUntil this session ends.");
+        assert_eq!(ids(&a_card("Bash", bash(), "auto", true)), ["yes", "always:0", "always:1", NO, STOP, TERMINAL], "it has that mode already");
+        assert!(!ids(&a_card("Bash", bash(), "default", false)).contains(&"auto"), "nobody has seen that it has this mode");
+        let plan = json!({ "plan": "1. Dig", "planFilePath": "/p.md" });
+        assert_eq!(ids(&a_card(PLAN, plan.clone(), "plan", true)), ["plan-auto", "plan-edits", "plan-ask", KEEP_PLANNING, TERMINAL]);
+        assert_eq!(ids(&a_card(PLAN, json!({}), "plan", true)), [KEEP_PLANNING, TERMINAL], "nobody starts what cannot be read");
+        assert_eq!(ids(&a_card(QUESTION, json!({ "questions": [] }), "default", true)), [TERMINAL]);
+        let folder = |d: &str, edits| offered(&json!({ "type": "addDirectories", "directories": [d], "destination": "session" }), "/w", edits).map(|o| o.0);
+        assert_eq!(folder("/w", true), None, "it works there already");
+        assert_eq!(folder("/w/other", true).as_deref(), Some("Yes, accept edits and use this folder"));
+        assert_eq!(folder("/w/other", false).as_deref(), Some("Yes, and let it use this folder"));
+        let mut long = suggested();
+        long[0]["rules"][0]["ruleContent"] = json!("x".repeat(MOST_RULE));
+        assert!(offered(&long[0], "/w", false).is_none(), "nobody reads that on a card");
+        long[0]["rules"][0]["ruleContent"] = json!("a\u{202e}b");
+        assert!(offered(&long[0], "/w", false).unwrap().1.starts_with("Bash(a<U+202E>b)"));
+    }
+
+    /// The bench gives the real Claude Code what stands in this file.
+    #[test]
+    fn each_button_says_to_claude_what_the_bench_has_tried() {
+        let tried: BTreeMap<String, Value> = serde_json::from_str(include_str!("../../bench/cards.json")).unwrap();
+        let offers = suggested();
+        let mut seen = std::collections::BTreeSet::new();
+        for ask in [a_card("Bash", json!({ "command": "x" }), "default", true), a_card(PLAN, json!({ "plan": "1. Dig" }), "plan", true)] {
+            for w in &ask.ways {
+                for words in [None, Some(" the heron\nsleeps ".to_string())] {
+                    let because = words.is_some();
+                    let said = reply(&ask, &Answer::Way { way: w.id.clone(), words }, &offers);
+                    if because && !w.words {
+                        assert!(said.is_err(), "{} takes no words", w.id);
+                        continue;
+                    }
+                    let Some(said) = said.unwrap() else {
+                        assert_eq!(w.id, TERMINAL);
+                        continue;
+                    };
+                    let name = match w.id.as_str() {
+                        "always:0" => "always, a rule".into(),
+                        "always:1" => "always, a folder".into(),
+                        id if because => format!("{id}, because"),
+                        id => id.to_string(),
+                    };
+                    let text = tried.get(&name).unwrap_or_else(|| panic!("the bench has not tried {name}")).to_string();
+                    let text = text.replace("\"INPUT\"", &ask.input.to_string()).replace("\"RULE\"", &offers[0].to_string()).replace("\"FOLDER\"", &offers[1].to_string()).replace("WORDS", "the heron\\nsleeps");
+                    assert_eq!(said, serde_json::from_str::<Value>(&text).unwrap(), "{name}");
+                    seen.insert(name);
+                }
+            }
+        }
+        assert!(seen.iter().eq(tried.keys()), "{seen:?}");
+    }
+
+    #[test]
+    fn nothing_can_be_answered_that_the_card_does_not_offer() {
+        let (ask, offers) = (a_card("Bash", json!({ "command": "x" }), "default", false), suggested());
+        for not in ["always:2", "always:3", "always:4", "always:9", "always:", "auto", "bypassPermissions", "plan-ask", ""] {
+            assert!(reply(&ask, &way(not), &offers).is_err(), "{not}");
+        }
+        assert!(!ask.ways.iter().any(|w| reply(&ask, &way(&w.id), &offers).unwrap().is_some_and(|r| r.to_string().contains("bypass"))));
+        // What it could be read as is taken out before Claude sees it.
+        let no = reply(&ask, &Answer::Way { way: NO.into(), words: Some("\x1b[2Jlater".into()) }, &offers).unwrap().unwrap();
+        assert_eq!(no["message"], "[2Jlater");
+        assert!(reply(&ask, &Answer::Way { way: NO.into(), words: Some("x".repeat(MOST_WORDS + 1)) }, &offers).is_err());
+        // Too large to be read on another machine: no yes goes there, and none comes back.
+        let large = short(a_card("Write", json!({ "content": "x".repeat(MOST_SENT) }), "default", true));
+        assert_eq!((ids(&large), large.long), (vec![NO, STOP, TERMINAL], true));
+    }
+
+    #[test]
+    fn auto_mode_is_known_from_the_transcript() {
+        let file = place("auto").join("s.jsonl");
+        let said = r#"{"type":"user","message":{"content":"\"permissionMode\":\"auto\""},"permissionMode":"default"}"#;
+        std::fs::write(&file, said).unwrap();
+        assert!(!had_auto(&file), "somebody only wrote of it");
+        std::fs::write(&file, format!("{said}\n{}\n{said}", r#"{"type":"permission-mode","permissionMode":"auto","sessionId":"s"}"#)).unwrap();
+        assert!(had_auto(&file));
+        assert!(!had_auto(Path::new("")) && !had_auto(&file.with_extension("txt")));
+    }
+
+    /// A session whose state the test says.
+    fn seen(asks: &Asks, first: Option<bool>) -> Arc<Mutex<Look>> {
+        let now = Arc::new(Mutex::new(Look { asks: first, left: 0 }));
+        let n = Arc::clone(&now);
+        asks.on_look(move |_| *lock(&n));
+        now
+    }
+
+    fn says(asks: &Asks, now: &Mutex<Look>, look: Look) {
+        *lock(now) = look;
+        asks.stir();
+    }
+
+    #[test]
+    fn a_card_stays_as_sent_until_claude_has_stopped_asking() {
+        let (asks, _dir, rx) = asked("sent", hook("Bash", json!({ "command": "ls" })));
+        let now = seen(&asks, Some(true));
+        let id = asks.list()[0].id;
+        asks.answer(id, &way("yes")).unwrap();
+        assert_eq!(said(&rx), json!({ "behavior": "allow" }));
+        std::thread::sleep(Duration::from_millis(100));
+        let ask = asks.list().remove(0);
+        assert_eq!((ask.sent.as_deref(), ask.ignored, ask.waits()), (Some("Allow once"), false, false), "the helper is gone, and that is no answer");
+        assert_eq!(asks.answer(id, &way(NO)).unwrap_err(), GONE, "the first answer counts");
+        says(&asks, &now, Look { asks: Some(false), left: 1 });
+        until(|| asks.list().is_empty());
+    }
+
+    #[test]
+    fn a_yes_that_claude_ignores_is_told() {
+        let (asks, _dir, rx) = asked("ignored", hook("Bash", json!({ "command": "rm -rf /w" })));
+        // As in auto mode: it asks in its terminal only once the hook has spoken.
+        let now = seen(&asks, Some(false));
+        let id = asks.list()[0].id;
+        asks.answer(id, &way("yes")).unwrap();
+        said(&rx);
+        says(&asks, &now, Look { asks: Some(true), left: 0 });
+        until(|| asks.list()[0].ignored);
+        let ask = asks.list().remove(0);
+        assert!(ask.waits() && ask.sent.is_some() && ask.turn == 2);
+        assert!(asks.answer(id, &way("yes")).is_err(), "only the terminal helps now");
+        says(&asks, &now, Look { asks: Some(false), left: 1 });
+        until(|| asks.list().is_empty());
+    }
+
+    #[test]
+    fn a_session_that_asks_the_next_thing_has_taken_the_answer() {
+        let (asks, dir, rx) = asked("then", hook("Bash", json!({ "command": "one" })));
+        let now = seen(&asks, Some(true));
+        let first = asks.list()[0].id;
+        asks.answer(first, &way("yes")).unwrap();
+        said(&rx);
+        // Nobody has looked in the moment between the two.
+        says(&asks, &now, Look { asks: Some(true), left: 1 });
+        std::thread::spawn(move || put(&dir, Some("pty-1".into()), &hook("Bash", json!({ "command": "two" }))));
+        until(|| asks.list().iter().all(|a| a.id != first) && !asks.list().is_empty());
+        std::thread::sleep(STILL + QUIET);
+        let all = asks.list();
+        assert_eq!((all.len(), &all[0].input["command"], all[0].ignored), (1, &json!("two"), false));
+    }
+
+    #[test]
+    fn the_terminal_gets_a_question_back() {
+        let (asks, _dir, rx) = asked("back", hook(QUESTION, json!({ "questions": [{ "question": "Which?", "options": [{ "label": "Red" }] }] })));
+        let _now = seen(&asks, Some(false));
+        let over = Arc::new(Mutex::new(Vec::new()));
+        let o = Arc::clone(&over);
+        asks.on_over(move |(_, answers)| lock(&o).push(answers));
+        asks.answer(asks.list()[0].id, &way(TERMINAL)).unwrap();
+        // Not None: then the helper would hand it over again.
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap().as_deref(), Some("\n"));
+        assert!(asks.list().is_empty());
+        until(|| *lock(&over) == [None]);
+    }
+
+    #[test]
+    fn in_auto_mode_a_card_that_no_terminal_confirms_says_so() {
+        for (name, mode, asks_there, doubt) in [("doubt", "auto", false, true), ("sure", "auto", true, false), ("plain", "default", false, false)] {
+            let (dir, asks) = (place(name), Asks::default());
+            let _now = seen(&asks, Some(asks_there));
+            asks.listen(&dir, KEY.into()).unwrap();
+            let hook = json!({ "session_id": "s", "cwd": "/w", "permission_mode": mode, "tool_name": "Bash", "tool_input": { "command": "rm" } }).to_string();
+            std::thread::spawn(move || put(&dir, Some("pty-1".into()), &hook));
+            until(|| asks.list().len() == 1);
+            std::thread::sleep(CONFIRMED * 3);
+            let ask = asks.list().remove(0);
+            let main: Vec<_> = ask.ways.iter().filter(|w| w.main).map(|w| w.id.as_str()).collect();
+            assert_eq!((ask.doubt, main), (doubt, vec![if doubt { TERMINAL } else { "yes" }]), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_older_tether_elsewhere_does_not_see_a_sent_card_as_an_open_one() {
+        let (dir, ptys) = (place("older"), PtyManager::default());
+        let asks = ptys.asks().clone();
+        asks.listen(&dir, KEY.into()).unwrap();
+        let now = seen(&asks, Some(true));
+        std::thread::spawn(move || put(&dir, Some("pty-1".into()), &hook("Bash", json!({ "command": "ls" }))));
+        until(|| asks.list().len() == 1);
+        let ask = asks.list().remove(0);
+        let show = |known: Value, turns: Value| {
+            let mut step = json!({ "do": "show", "known": known, "waitMs": 50 });
+            if !turns.is_null() {
+                step["turns"] = turns;
+            }
+            far(&ptys, step).unwrap()
+        };
+        asks.answer(ask.id, &way("yes")).unwrap();
+        let known = json!([[ask.id, ask.at]]);
+        assert_eq!(show(known.clone(), Value::Null)["open"], json!([]));
+        let new = show(known.clone(), json!([[ask.id, 0]]));
+        assert_eq!((&new["open"], &new["new"][0]["sent"]), (&known, &json!("Allow once")));
+        assert_eq!(show(known.clone(), json!([[ask.id, 1]]))["new"], json!([]), "what is known is not said again");
+        says(&asks, &now, Look { asks: Some(false), left: 1 });
+        until(|| asks.list().is_empty());
+    }
+
+    #[test]
+    fn on_windows_no_shell_is_needed() {
+        let h = &hooks_on(true, r"C:\My Tether\tether.exe", Some(crate::lent::PLACE))["PermissionRequest"][0]["hooks"][0];
+        assert_eq!((&h["command"], &h["args"]), (&json!(r"C:\My Tether\tether.exe"), &json!(["--ask", "lent"])));
+        assert_eq!(hooks_on(true, "t", None)["PermissionRequest"][0]["hooks"][0]["args"], json!(["--ask"]));
+    }
+
     #[test]
     fn the_command_survives_a_folder_with_a_space() {
-        let h = hooks("/Applications/My Tether.app/tether", None);
+        let h = hooks_on(false, "/Applications/My Tether.app/tether", None);
         assert_eq!(h["PermissionRequest"][0]["hooks"][0]["command"], "'/Applications/My Tether.app/tether' --ask");
         // On a server it finds its Tether in another place.
-        let h = hooks("/t", Some(crate::lent::PLACE));
+        let h = hooks_on(false, "/t", Some(crate::lent::PLACE));
         assert_eq!(h["PermissionRequest"][0]["hooks"][0]["command"], "'/t' --ask lent");
         assert!(door(Some("lent")).ends_with("lent") && door(Some("alone")).ends_with("alone"));
         assert_eq!(door(Some("../elsewhere")), door(None));

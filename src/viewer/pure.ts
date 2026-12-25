@@ -75,6 +75,17 @@ export function whatIs(name: string): string {
   return WHAT.find(([exts]) => e !== "" && exts.split(" ").includes(e))?.[1] ?? "Binary file";
 }
 
+const OPENS: ReadonlySet<string> = new Set(
+  ("doc docx dotx odt rtf xls xlsx ods ppt pptx odp pages numbers key pdf zip gz tgz bz2 xz zst 7z rar tar " +
+    "ttf otf woff woff2 ttc psd ai sketch fig xcf mkv avi wmv flv mpg mpeg aiff aif wma mid midi").split(" "),
+);
+
+/** Whether another app shows this kind of file. Any other may be a program, and opening it would start it. */
+export function opensElsewhere(name: string): boolean {
+  const k = kindOf(name);
+  return k === "image" || k === "audio" || k === "video" || OPENS.has(extOf(name));
+}
+
 /** A PDF starts with this; the asset handler then types the file application/pdf, never text/html. */
 export function isPdfMagic(head: string): boolean {
   return head.startsWith("%PDF-");
