@@ -886,10 +886,7 @@ function start(): void {
     const tabs = claudeTabs;
     if (keyboard || !tabs) return tabs?.showPty(tab) ?? false;
     let shown = false;
-    const typing = document.activeElement !== document.body;
     tabs.aside(() => void (shown = tabs.showPty(tab)), true);
-    // Nobody was typing: then the terminal has no keyboard either, until it is clicked.
-    if (shown && !typing) requestAnimationFrame(() => requestAnimationFrame(() => (document.activeElement as HTMLElement | null)?.blur()));
     return shown;
   }));
   const askAccountsSoon = whenQuiet(ACCOUNTS_QUIET_MS, (machine) => ctx.emit("sessions-changed", { accounts: true, machine }));
