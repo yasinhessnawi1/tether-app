@@ -134,6 +134,12 @@ fn service(dir: &Path) -> Option<(i32, bool)> {
     Some((pid, words.next() == Some("online")))
 }
 
+/// Whether a service is there. Only while its lock is held: what it said stays behind it.
+#[cfg(any(feature = "gui", test))]
+pub(crate) fn service_runs(dir: &Path) -> bool {
+    online_lock(dir).is_ok_and(|l| l.is_none()) && service(dir).is_some()
+}
+
 /// This process is the service.
 pub(crate) fn is_service(dir: &Path) -> bool {
     service(dir).is_some_and(|(pid, _)| pid as u32 == std::process::id())
@@ -408,6 +414,10 @@ fn ensure_online(dir: &Path) -> Result<(), String> {
         }
     }
     if child.is_none() && !cfg!(windows) {
+        // Where that is the window, a service follows it when it closes.
+        if service(dir).is_none() {
+            stand_in(dir);
+        }
         return Err("the service did not start in time. See: journalctl --user -u tether".into());
     }
     let said = std::fs::read_to_string(&log_path).unwrap_or_default();
@@ -461,9 +471,16 @@ fn status() -> Result<(), String> {
             (true, true) => "both ways",
             (true, false) => "it controls this machine",
             (false, true) => "this machine controls it",
+    if autostart::ends_with_login() {
+        println!("{UNTIL_LOGOUT}");
+    }
             (false, false) => "no control",
         };
         println!("  {}  ({how}, key {})", p.name, p.id.fmt_short());
+const UNTIL_LOGOUT: &str = "\
+But this machine ends it, and every session in it, when you log out. To let it stay, run once:
+  sudo loginctl enable-linger \"$USER\"";
+
     }
     Ok(())
 }
@@ -477,6 +494,9 @@ fn take_offline(dir: &Path) -> Result<File, String> {
 /// Stops the service and returns the lock it held. Its terminals wait for the next Tether. It
 /// still comes back when the machine starts.
 pub(crate) fn stop_service(dir: &Path) -> Result<File, String> {
+    if online && autostart::ends_with_login() {
+        println!("{UNTIL_LOGOUT}");
+    }
     const STEP: Duration = Duration::from_millis(100);
     let begun = Instant::now();
     let pid = loop {
@@ -966,6 +986,19 @@ mod tests {
         let next = stop_service(&dir).unwrap();
         assert!(t0.elapsed() >= Duration::from_millis(600));
         assert_eq!(held.join().unwrap(), (true, Some(libc::SIGTERM)));
+    #[test]
+    fn a_window_that_is_online_is_followed_by_the_service_that_a_pairing_promises() {
+        let dir = crate::machines::tests::temp_dir("follows");
+        let mut lock = online_lock(&dir).unwrap().unwrap();
+        ensure_online(&dir).unwrap();
+        assert!(stands_in(&dir) && !leaving(&dir) && !service_runs(&dir));
+        std::fs::remove_file(dir.join(STANDS_IN)).unwrap();
+        let line = format!("{} online again\n", std::process::id());
+        if cfg!(windows) { std::fs::write(who(&dir), line).unwrap() } else { lock.write_all(line.as_bytes()).unwrap() }
+        ensure_online(&dir).unwrap();
+        assert!(!stands_in(&dir) && service_runs(&dir), "a service follows nobody");
+    }
+
         assert_eq!(service(&dir), None, "whoever has the lock now is not the service");
         assert!(!is_service(&dir));
         drop(next);

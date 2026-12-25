@@ -31,6 +31,16 @@ grep -q "Paired with" "$work/pair.log" || fail "not paired"
 [ -z "$sd" ] || [ "$(systemctl --user is-enabled tether)" = enabled ] || fail "not started with the machine"
 for _ in $(seq 1 80); do a status > "$work/status.log"; ! grep -q "online for paired" "$work/status.log" || break; sleep 0.25; done
 grep -q "online for paired" "$work/status.log" || fail "not online"
+if [ "$sd" ]; then
+  # Where the machine does not let it stay after the last logout, it says so.
+  mkdir "$work/fake"; printf '#!/bin/sh\necho Linger=no\n' > "$work/fake/loginctl"; chmod +x "$work/fake/loginctl"
+  if grep -q enable-linger "$work/pair.log" "$work/status.log"; then fail "it may stay, and says that it may not"; fi
+  PATH="$work/fake:$PATH" a status | grep "enable-linger" >/dev/null || fail "nothing says that it ends with the login"
+  # A second one with files of its own leaves this one alone.
+  mkdir "$work/c"; cp "$bin" "$work/c/tether"
+  TETHER_CONFIG_DIR="$work/c/conf" "$work/c/tether" uninstall --yes > "$work/second.log" 2>&1 || fail "the second one"
+  systemctl --user is-active tether >/dev/null && [ "$(systemctl --user is-enabled tether)" = enabled ] || fail "the second one took this one out of systemd"
+fi
 name=$(b status | sed -n 's/^  \(.*\)  (.*/\1/p')
 b check "$name" || fail "no answer"
 # Not through b: the pid must be the program's own.
@@ -71,6 +81,12 @@ fi
 
 a uninstall < /dev/null > "$work/refused.log" 2>&1 && fail "uninstalled without a yes"
 [ -x "$work/a/bin/tether" ] || fail "deleted without a yes"
+# Nor under an open window.
+if command -v flock >/dev/null; then
+  HOME=$([ "$sd" ] && echo "$HOME" || echo "$work/a") flock "$(dirname "$lock")/window.lock" "$work/a/bin/tether" uninstall --yes > "$work/window.log" 2>&1 || true
+  grep -q "window is open" "$work/window.log" || fail "uninstalled under a window"
+  a status | grep "online for paired" >/dev/null || fail "changed under a window"
+fi
 a uninstall --yes 2>&1 | tee "$work/uninstall.log"
 grep -q "Tether is gone" "$work/uninstall.log" || fail "uninstall"
 grep -q "The paired machines know" "$work/uninstall.log" || fail "the other side was not told"

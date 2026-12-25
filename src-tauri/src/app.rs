@@ -761,8 +761,8 @@ pub fn run() {
     let ptys = pty::PtyManager::default();
     // Nobody is contacted until the first pairing. Before the page, whose first question
     // includes the terminals that run on paired machines. It brings the kept terminals, and
-    // those of the service with them.
-    if !smoke_mode() && peer::paired() {
+    // those of the service with them: one that runs has them also without a pairing.
+    if !smoke_mode() && (peer::paired() || cli::service_runs(&machines::config_dir())) {
         if let Err(e) = peer::go_online(&ptys) {
             eprintln!("paired machines: {e}");
         }

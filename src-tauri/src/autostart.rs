@@ -26,7 +26,8 @@ pub fn when() -> When {
     if installed() { When::Start } else { When::Never }
 }
 
-/// Whether systemd took the service over from here.
+/// Whether systemd took the service over from here. With files of its own somewhere else this is a
+/// test, and the service in systemd is the machine's.
 fn installed() -> bool {
     cfg!(target_os = "linux") && std::env::var_os("TETHER_CONFIG_DIR").is_none() && unit_path().is_some_and(|p| p.exists())
 }
