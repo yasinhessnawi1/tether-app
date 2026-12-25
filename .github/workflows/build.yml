@@ -18,6 +18,10 @@ on:
         description: Check and build the Mac app
         type: boolean
         default: false
+      window:
+        description: Only the checks inside the real window, on a Mac
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -32,7 +36,7 @@ defaults:
 
 jobs:
   linux-test:
-    if: ${{ !inputs.live }}
+    if: ${{ !inputs.live && !inputs.window }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -63,7 +67,7 @@ jobs:
 
   # One file that runs on any distribution, whatever C library it has.
   linux-server:
-    if: ${{ !inputs.windows && !inputs.live }}
+    if: ${{ !inputs.windows && !inputs.live && !inputs.window }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -139,7 +143,7 @@ jobs:
 
   # What the public release gives a new server, with the command from its instructions.
   released:
-    if: ${{ !inputs.windows && !inputs.live }}
+    if: ${{ !inputs.windows && !inputs.live && !inputs.window }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -406,4 +410,44 @@ jobs:
         with:
           name: tether-macos-arm64
           path: Tether.app.tar.gz
+          retention-days: 7
+
+  # The window as a person sees it, with a made-up home and a stand-in Claude: checks and pictures.
+  mac-window:
+    if: ${{ inputs.window || github.event_name == 'push' }}
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: rustup toolchain install 1.91 --profile minimal && rustup default 1.91
+      - uses: actions/cache/restore@v5
+        id: cache
+        with:
+          path: |
+            ~/.cargo/registry
+            src-tauri/target
+          key: window-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: window-
+      - run: npm install -g "pnpm@10" && pnpm install --frozen-lockfile && pnpm build
+      - run: cargo build --locked --bin tether --manifest-path src-tauri/Cargo.toml
+      - uses: actions/cache/save@v5
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            src-tauri/target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - run: sh scripts/window-smoke.sh src-tauri/target/debug/tether window
+        timeout-minutes: 10
+      - uses: actions/upload-artifact@v5
+        if: ${{ !cancelled() }}
+        with:
+          name: tether-window
+          path: window
           retention-days: 7
