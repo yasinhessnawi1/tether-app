@@ -102,7 +102,7 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
     sleep.hidden = !b.sleep;
     terminal.hidden = s.tab === null || needed;
     retry.disabled = sleep.disabled = acting;
-    toggle.checked = !!shown?.on;
+    if (!acting) toggle.checked = !!shown?.on;
     toggle.disabled = acting;
     talk?.thinks(b.stop);
   };
@@ -143,7 +143,10 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
 
   toggle.addEventListener("change", () => {
     const to = toggle.checked;
-    void act(() => api.personaSwitch(to)).then(look);
+    void act(async () => {
+      await api.personaSwitch(to);
+      if (shown) shown.on = to;
+    }).then(look);
   });
 
   /** At a click into the field, or when the person writes there. */

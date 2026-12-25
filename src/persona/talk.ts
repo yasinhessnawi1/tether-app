@@ -194,6 +194,8 @@ export function mountTalk(acts: TalkActs): Talk {
 
   let blocks: Block[] = [];
   let sending = false;
+  /** Writing starts it once. When that fails, the next click or sending tries again, not each key. */
+  let woke = false;
   const above = h("div", { class: "psn-blocks" });
   const field = h("textarea", { class: "ses-input psn-write", rows: 2, "aria-label": "Your message", "aria-describedby": "psn-hint" });
   const about = h("select", { class: "ses-select psn-about", "aria-label": "About which project" });
@@ -229,6 +231,12 @@ export function mountTalk(acts: TalkActs): Talk {
     fit();
   };
 
+  const writes = () => {
+    if (woke) return;
+    woke = true;
+    acts.wake();
+  };
+
   /** Pasted or dropped. It never joins what is typed: nobody could tell afterwards whose words they were. */
   const show = (e: Event, from: DataTransfer | null) => {
     e.preventDefault();
@@ -236,15 +244,19 @@ export function mountTalk(acts: TalkActs): Talk {
     if (!text.trim()) return acts.failed("Only text can be shown to it yet.");
     blocks.push({ text, own: false });
     drawBlocks();
-    acts.wake();
+    writes();
   };
   field.addEventListener("paste", (e) => show(e, e.clipboardData));
   field.addEventListener("drop", (e) => show(e, e.dataTransfer));
   field.addEventListener("input", (e) => {
     fit();
-    if ((e as InputEvent).data) acts.wake();
+    if ((e as InputEvent).data) writes();
   });
-  field.addEventListener("pointerdown", () => acts.wake());
+  field.addEventListener("focus", () => (woke = false));
+  field.addEventListener("pointerdown", () => {
+    woke = true;
+    acts.wake();
+  });
   field.addEventListener("keydown", (e) => {
     const does = keyDoes(e, thinks);
     if (!does) return;
