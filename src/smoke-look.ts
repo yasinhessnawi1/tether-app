@@ -4,7 +4,6 @@
 // Keys and clicks are real ones: scripts/window-smoke.sh sends them through macOS, and this file
 // only asks for them (TETHER_SMOKE_HAND, a folder). Only for a made-up home: it opens and closes
 // sessions with the stand-in claude. The Remote view is not opened, because it loads claude.ai.
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api } from "./api";
 import { type Check, type SmokeHandles, Skip, sleep, until } from "./smoke";
 import { gist } from "./smoke-rules";
@@ -30,8 +29,7 @@ const KEY = { tab: "48", escape: "53", enter: "36", backquote: "50", b: "11", n:
 export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<void> {
   const claude = hd.claude!;
   let asked = 0;
-  /** What clicks here: a Mac may let a program press keys and not move the pointer. */
-  let by = "";
+  let clicks = false;
 
   /** Real keys and clicks, done when this returns. */
   const hand = async (...what: string[]): Promise<string> => {
@@ -53,9 +51,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     el.scrollIntoView({ block: "nearest", inline: "nearest" });
     await sleep(60);
     const r = el.getBoundingClientRect();
-    const win = getCurrentWindow();
-    const at = (await win.innerPosition()).toLogical(await win.scaleFactor());
-    await hand("by " + by, `click ${Math.round(at.x + r.left + r.width / 2)} ${Math.round(at.y + r.top + r.height / 2)} ${button}`);
+    await hand(`click ${Math.round(r.left + r.width / 2)} ${Math.round(r.top + r.height / 2)} ${innerHeight} ${button}`);
   };
 
   const inFront = () => one(".lay-claude .term-tab-active").querySelector(".term-tab-title")?.textContent ?? "";
@@ -82,31 +78,29 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await sleep(700);
     const said = [where, "inside " + innerWidth + " x " + innerHeight, "page " + document.visibilityState, document.hasFocus() ? "has the keyboard" : "without the keyboard before the first click"];
     const heard: string[] = [];
-    const hear = (e: MouseEvent) => e.isTrusted && heard.push(e.type + " at " + e.clientX + "," + e.clientY);
-    for (const t of ["mousedown", "contextmenu"] as const) window.addEventListener(t, hear, true);
+    const hear = (e: MouseEvent) => e.isTrusted && heard.push(e.type + " " + e.clientX + "," + e.clientY);
+    const kinds = ["mousedown", "contextmenu"] as const;
+    for (const t of kinds) window.addEventListener(t, hear, true);
     try {
-      for (const way of ["events", "system"]) {
-        heard.length = 0;
-        by = way;
-        await click(one(".lay-brand"));
-        await click(one(".lay-brand"), "right");
-        await sleep(300);
-        said.push(way + ": " + (heard.join(", ") || "nothing"));
-        if (heard.some((h) => h.startsWith("mousedown")) && heard.some((h) => h.startsWith("contextmenu"))) break;
-        by = "";
-      }
+      const at = one(".lay-ws");
+      await click(at);
+      await click(at, "right");
+      await until(() => heard.some((h) => h.startsWith("contextmenu")), 1000);
+      const r = at.getBoundingClientRect();
+      said.push("clicked " + Math.round(r.left + r.width / 2) + "," + Math.round(r.top + r.height / 2) + ", heard " + (heard.join(" ") || "nothing"));
     } finally {
-      for (const t of ["mousedown", "contextmenu"] as const) window.removeEventListener(t, hear, true);
+      for (const t of kinds) window.removeEventListener(t, hear, true);
     }
-    if (!by) throw new Error("no click reaches the page; " + said.join("; "));
-    await must(() => document.hasFocus(), "the window did not take the keyboard");
+    if (!kinds.every((k) => heard.some((h) => h.startsWith(k)))) throw new Error("no click reaches the page; " + said.join("; "));
+    clicks = true;
+    await must(() => document.hasFocus(), "the window did not take the keyboard; " + said.join("; "));
     return said.join("; ");
   });
 
   /** One check, from the same start: no dialog or menu, the sidebar with the accounts, no panel. */
   const check: Check = (name, fn) =>
     run(name, async () => {
-      if (!by) throw new Error("not tried, no click reaches the page");
+      if (!clicks) throw new Error("not tried, no click reaches the page");
       for (let i = 0; i < 3 && dialog(); i++) dialog()!.querySelector<HTMLElement>(".ses-modal-head button")?.click();
       if (!shown(".lay-sidebar").length) one(".lay-top-actions [title^='Toggle sidebar']").click();
       if (shown(".lay-shell").length) one(".lay-top-actions [title^='Toggle shell']").click();
