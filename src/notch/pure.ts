@@ -166,8 +166,10 @@ export function meant(q: Question, said: string): string | null {
   if (named.length) {
     if (longest.length !== 1) return null;
     const { label } = q.options[longest[0]];
-    const own = new Set(words(label));
-    return s.every((w) => own.has(w) || AROUND.has(w)) ? label : null;
+    const own = new Set(names[longest[0]]);
+    // What stands in brackets counts only where all of the label is said: "not delete" is not "Delete (not recommended)".
+    const rest = words(text.replace(" " + words(label).join(" ") + " ", " "));
+    return rest.every((w) => own.has(w) || AROUND.has(w)) ? label : null;
   }
   // a number counts only when little else was said
   // "the third one": that "one" is no number

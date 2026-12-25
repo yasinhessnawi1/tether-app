@@ -149,7 +149,8 @@ fn draw(app: &AppHandle, there: &[String]) {
     };
     native::look(&window, grown, !there.is_empty() && !grown);
     let (w, h) = if grown { (CARD_W, height.max(CARD_MIN_H)) } else { MARK };
-    place(&window, w, h);
+    // The page is as high as its window: in a higher one nothing would scroll, and it would lose its place.
+    let h = place(&window, w, h);
     let page = app.get_webview(LABEL);
     if grown {
         notch.turn.fetch_add(1, Ordering::SeqCst);
@@ -187,14 +188,15 @@ fn drop_page_later(app: &AppHandle) {
     });
 }
 
-/// In the middle of the top edge of the main screen.
-fn place(window: &tauri::Window, w: f64, h: f64) {
-    let Ok(Some(screen)) = window.primary_monitor() else { return };
+/// In the middle of the top edge of the main screen. Says how high it may be there.
+fn place(window: &tauri::Window, w: f64, h: f64) -> f64 {
+    let Ok(Some(screen)) = window.primary_monitor() else { return h };
     let k = screen.scale_factor();
     let (at, size) = (screen.position().to_logical::<f64>(k), screen.size().to_logical::<f64>(k));
-    let h = h.min(size.height * CARD_MAX);
+    let h = h.min((size.height * CARD_MAX).floor());
     let _ = window.set_size(LogicalSize::new(w, h));
     let _ = window.set_position(LogicalPosition::new(at.x + ((size.width - w) / 2.0).round(), at.y));
+    h
 }
 
 /// On the main thread, once.
@@ -385,9 +387,8 @@ pub fn notch_height(webview: Webview, app: AppHandle, height: f64) -> Result<(),
         s.grown.then_some(s.height)
     };
     if let (Some(h), Some(window)) = (grown, app.get_window(LABEL)) {
-        place(&window, CARD_W, h);
-        let inner = window.inner_size().map(|s| s.to_logical::<f64>(window.scale_factor().unwrap_or(1.0)));
-        let _ = webview.set_size(inner.unwrap_or(LogicalSize::new(CARD_W, h)));
+        let h = place(&window, CARD_W, h);
+        let _ = webview.set_size(LogicalSize::new(CARD_W, h));
     }
     Ok(())
 }

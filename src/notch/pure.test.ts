@@ -134,6 +134,16 @@ describe("notch", () => {
       ["fifth", null],
       ["", null],
     ] as const) expect([said, meant(one, said)]).toEqual([said, label]);
+    const two = questionsOf(ask("AskUserQuestion", { questions: [q("What now?", ["Delete (not recommended)", "Deploy now (don't wait for review)", "Keep"])] }))![0];
+    for (const [said, label] of [
+      ["delete", "Delete (not recommended)"],
+      ["Delete, not recommended", "Delete (not recommended)"],
+      ["Please deploy now, don't wait for review", "Deploy now (don't wait for review)"],
+      ["not delete", null],
+      ["don't deploy now", null],
+      ["don't deploy now, don't wait for review", null],
+      ["deploy now, but wait for review", null],
+    ] as const) expect([said, meant(two, said)]).toEqual([said, label]);
   });
 
   it("says how old a number is instead of passing it off as today's", () => {
