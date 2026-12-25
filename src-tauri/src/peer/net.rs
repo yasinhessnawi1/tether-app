@@ -108,7 +108,8 @@ impl Reach {
 
 /// What this machine does for a paired one. Called on a thread that may block.
 pub trait Service: Send + Sync + 'static {
-    fn call(&self, method: &str, params: Value) -> Result<Value, String>;
+    /// `from`: the machine that asks. The connection has proved that it is that one.
+    fn call(&self, from: &EndpointId, method: &str, params: Value) -> Result<Value, String>;
 
     /// Where terminals for paired machines run; None offers none.
     fn terminals(&self) -> Option<PtyManager> {
@@ -289,7 +290,7 @@ impl Net {
             },
             Ok(r) => {
                 let service = Arc::clone(&self.service);
-                match tokio::task::spawn_blocking(move || service.call(&r.method, r.params)).await {
+                match tokio::task::spawn_blocking(move || service.call(&from, &r.method, r.params)).await {
                     Ok(Ok(v)) => Reply::Ok(v),
                     Ok(Err(e)) => Reply::Err(e),
                     Err(_) => Reply::Err("the request failed on the other machine".into()),
@@ -571,8 +572,9 @@ mod tests {
     struct Echo(&'static str);
 
     impl Service for Echo {
-        fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+        fn call(&self, from: &EndpointId, method: &str, params: Value) -> Result<Value, String> {
             match method {
+                "who" => Ok(from.to_string().into()),
                 "fail" => Err("told to".into()),
                 "panic" => panic!("told to"),
                 "big" => Ok("x".repeat(wire::MAX_FRAME).into()),
@@ -664,6 +666,9 @@ mod tests {
         pair(&pc, &mac, true).await;
         assert_eq!(mac.call(pc.id(), "x", Value::Null, WAIT).await.unwrap()[0], "pc");
         assert_eq!(pc.call(mac.id(), "x", Value::Null, WAIT).await.unwrap()[0], "mac");
+        // Each hears who asks.
+        assert_eq!(mac.call(pc.id(), "who", Value::Null, WAIT).await.unwrap(), mac.id().to_string());
+        assert_eq!(pc.call(mac.id(), "who", Value::Null, WAIT).await.unwrap(), pc.id().to_string());
 
         // The PC still holds an open connection when the Mac lets go of it.
         mac.remove(pc.id()).unwrap();

@@ -13,6 +13,8 @@ describe("names the person gives", () => {
   it("is one short line", () => {
     expect(cleanName("  a\n\u001b[31m\u202eb  ")).toBe("a [31m b");
     expect(cleanName("x".repeat(200))).toHaveLength(80);
+    expect(cleanName("x".repeat(79) + "\u{1f680}\u{1f680}")).toBe("x".repeat(79) + "\u{1f680}");
+    expect(cleanName("a\ud83d")).toBe("a");
   });
   it("survives what is broken", () => {
     expect(parseNames('{"a":"A","b":3,"c":""}')).toEqual({ a: "A" });

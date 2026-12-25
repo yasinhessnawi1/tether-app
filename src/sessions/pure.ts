@@ -182,7 +182,8 @@ export function parseNames(raw: string | null): Record<string, string> {
   return {};
 }
 
-export const cleanName = (s: string): string => s.replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+/** Cut between characters: half an emoji (Cs) is no text the file could hold. */
+export const cleanName = (s: string): string => [...s.replace(/[\p{Cc}\p{Cf}\p{Cs}]+/gu, " ").replace(/\s+/g, " ").trim()].slice(0, 80).join("");
 
 /** The session under the person's name for it, or under Claude's own again. */
 export function withName(s: SessionInfo, name: string | undefined): SessionInfo {

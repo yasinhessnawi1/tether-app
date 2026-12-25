@@ -562,7 +562,7 @@ if (-not (Get-ChildItem -LiteralPath $d -Force)) {
 /// Only what Tether writes, and the folder when that was all: it may be one the person chose.
 fn delete_files(dir: &Path) -> Vec<String> {
     let ours = |n: &str| {
-        ["config", "identity", "peers", "far-terminals", "window", "guide", "ask", "room", "lent", "moved", "telegram", "shelf", "running", "running-service"].iter().any(|b| n.strip_prefix(b).is_some_and(|r| r.starts_with('.')))
+        ["config", "identity", "peers", "far-terminals", "window", "guide", "ask", "room", "lent", "moved", "telegram", "shelf", "running", "running-service", "own-settings"].iter().any(|b| n.strip_prefix(b).is_some_and(|r| r.starts_with('.')))
             || ["online.lock", "online.txt", "online.ask", "serve.log", "autostart.txt"].contains(&n)
             || (n.starts_with("keep-") && (n.ends_with(".sock") || n.ends_with(".json") || n.ends_with(".part")))
     };
@@ -610,7 +610,7 @@ fn remove(name: &str) -> Result<(), String> {
 struct Silent;
 
 impl Service for Silent {
-    fn call(&self, _: &str, _: Value) -> Result<Value, String> {
+    fn call(&self, _: &iroh::EndpointId, _: &str, _: Value) -> Result<Value, String> {
         Err("This machine is not online.".into())
     }
 }
@@ -680,7 +680,7 @@ mod tests {
     fn uninstall_deletes_only_what_tether_wrote() {
         let dir = std::env::temp_dir().join(format!("tether-uninstall-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for f in ["config.json", "identity.key", "peers.json", "peers.tmp-7", "online.lock", "keep-1.sock", "ask.json", "room.json", "lent.json", "moved.json", "telegram.json", "telegram.sent.json", "shelf.json", "shelf.damaged", crate::again::WINDOW, crate::again::SERVICE, "running.tmp-7", "notes.txt", "configs"] {
+        for f in ["config.json", "identity.key", "peers.json", "peers.tmp-7", "online.lock", "keep-1.sock", "ask.json", "room.json", "lent.json", "moved.json", "telegram.json", "telegram.sent.json", "shelf.json", "shelf.damaged", crate::again::WINDOW, crate::again::SERVICE, "running.tmp-7", "own-settings.json", "own-settings.lock", "own-settings.json.bad-7", "notes.txt", "own-notes.json", "configs"] {
             std::fs::write(dir.join(f), "x").unwrap();
         }
         for d in ["lent", "alone", "limits", "persona/home", "moving/x", "plain/y"] {
@@ -690,7 +690,7 @@ mod tests {
         assert!(delete_files(&dir).is_empty());
         let mut stay: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
         stay.sort();
-        assert_eq!(stay, ["configs", "notes.txt"]);
+        assert_eq!(stay, ["configs", "notes.txt", "own-notes.json"]);
         for f in stay {
             std::fs::remove_file(dir.join(f)).unwrap();
         }

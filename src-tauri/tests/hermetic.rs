@@ -23,7 +23,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine;
 use tether_lib::types::{PtyEvent, PtySpec, SessionInfo};
-use tether_lib::peer::{self, code::Code, net::{Me, Net, Reach}, service::Local, store::{identity, Store}};
+use tether_lib::peer::{self, code::Code, net::{Me, Net, Reach}, service::Local, store::{identity, Peer, Store}};
+use tether_lib::own::{self, Met, Own, Said};
 use tether_lib::{again, carry, fsops, keeper, machines, moving, pdf, profiles, pty, remote, sessions, ssh, switch, util};
 
 // ---------------------------------------------------------------- fixture
@@ -1772,6 +1773,28 @@ fn paired_machine(fx: &Fx) {
     assert!(e.contains("no way into the room"), "{e}");
     let v = peer::ask::<serde_json::Value>(machine, "room_step", serde_json::json!({ "do": "visit", "leader": "mac", "seats": [["pty-1", 1]], "answers": [], "waitMs": 1000 })).unwrap().unwrap();
     assert_eq!(v["gone"], serde_json::json!(["pty-1"]));
+
+    // Tether's own settings go from one to the other once both allow it.
+    let (mine, theirs) = (Own::at(here.clone()), own::here());
+    let ask = |step: own::Step| peer::ask::<Said>(machine, "own_step", serde_json::json!(step)).unwrap();
+    let was = |id: &str, name: &str| Some(serde_json::from_value(serde_json::json!([{ "kind": "name", "key": id, "value": name, "at": null }])).unwrap());
+    let all = |own: &Own| serde_json::json!(own.open(None).unwrap())["all"].to_string();
+    mine.open(was("s1", "Mine")).unwrap();
+    mine.share(true).unwrap();
+    assert!(matches!(mine.swap(ask), Met::Away(e) if e.contains("may control each other")));
+    // The side that answers looks in the folder of this process, not in `there`.
+    let notes = tether_lib::machines::config_dir();
+    Store::open(&notes).unwrap().put(Peer { id: on.net.id(), name: "mac".into(), server: false, controls_me: true, i_control: true }).unwrap();
+    assert_eq!(mine.swap(ask), Met::Waits);
+    assert!(!notes.join("own-settings.json").exists(), "being asked writes nothing");
+    theirs.open(was("s2", "Theirs")).unwrap();
+    theirs.share(true).unwrap();
+    assert_eq!(mine.swap(ask), Met::Together);
+    assert_eq!(all(&mine), all(theirs));
+    assert!(all(theirs).contains("Mine") && all(theirs).contains("Theirs"));
+    for f in ["peers.json", "own-settings.json"] {
+        fs::remove_file(notes.join(f)).unwrap();
+    }
 
     // A session there uses this window, which shows its terminal, and asks something for the shelf.
     let mut shell = Term::open(&mgr, spec(machine, "shell", &fx.home, None, &[])).unwrap();

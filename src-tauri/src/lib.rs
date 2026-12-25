@@ -36,6 +36,7 @@ pub mod speech;
 #[cfg(feature = "gui")]
 pub mod pdf;
 pub mod os;
+pub mod own;
 pub mod peer;
 pub mod persona;
 pub mod profiles;

@@ -1,0 +1,9 @@
+.own { display: flex; flex-direction: column; gap: 8px; }
+.own h4 { margin: 4px 0 -4px; font-size: 12px; font-weight: 600; }
+.own ul { margin: 0; padding-left: 18px; }
+.own li { padding: 1px 0; overflow-wrap: anywhere; }
+.own summary { cursor: pointer; }
+.own-all { max-height: 160px; overflow: auto; padding: 2px 0 4px; color: var(--fg-faint); font-size: 12px; user-select: text; -webkit-user-select: text; }
+.own-on { margin-right: auto; align-self: center; color: var(--fg-faint); font-size: 12px; }
+.own-offer { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+.own-offer span { flex: 1; min-width: 0; }

@@ -338,7 +338,7 @@ mod tests {
                 }
                 // As it goes over the link.
                 let far = crate::peer::service::Local { ptys: lock(&f).clone() };
-                let said = crate::peer::net::Service::call(&far, method, serde_json::from_str(&params.to_string()).unwrap())?;
+                let said = crate::peer::net::Service::call(&far, &iroh::SecretKey::from_bytes(&[7; 32]).public(), method, serde_json::from_str(&params.to_string()).unwrap())?;
                 Ok(serde_json::from_str(&said.to_string()).unwrap())
             });
             let n = Arc::clone(&news);

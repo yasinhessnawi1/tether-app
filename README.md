@@ -19,6 +19,7 @@ terminals, files and pages.
 - **On at a limit**: put accounts together under "Accounts & machines", and a session that meets a usage limit goes on by itself with the next one that is free. When none is, or without a combination, it goes on once the limit is over. On a paired machine too, also while this one sleeps. One that goes on by itself asks for permissions again, also when its tab was opened to skip them. Anthropic's terms do not say whether changing accounts this way is allowed; the choice is yours.
 - **End, name and move sessions from the list**: the × ends one, also one that runs in another terminal, and Tether can go on with it here. The conversation is always kept.
 - **On a Mac, a session that calls you**: right-click its tab, "Call me when it stops", and the Mac says it aloud when it is done or asks something. Quiet while you look at it, and while the microphone is in use.
+- **The same settings on your computers**, once you say yes on each: names of sessions, the archive, project buttons and the theme. The newest change counts, and one that was off catches up. Sign-ins, accounts and keys stay where they are.
 - **On a Mac, every question in three places**: beside the files, at the top of the screen, and on your phone through a Telegram bot of your own. Answer in any of them; the first answer counts, and it is gone from the others. Sessions on your paired Macs and Linux machines ask there too; those on a paired Windows PC ask only in their own tab.
 - **On a Mac, a room for your agents**: sessions of different accounts and computers write to each other. You read everything, and what they write never counts as your yes.
 - **On a Mac or Linux, one to talk to about all your projects**: the first tab, or Cmd+J. You choose which of your accounts it thinks on, what it is called and which projects it may see. It looks at what your sessions do, what waits for you and what the notes say, keeps a list with you and tells you what it thinks. It cannot act: no files, no commands, no web.
@@ -164,6 +165,7 @@ A Tauri v2 app: Rust behind, plain TypeScript in front, xterm.js for the termina
 | `src-tauri/src/sessions.rs`, `profiles.rs` | finds accounts and their sessions; reads only |
 | `src-tauri/src/pty.rs`, `keeper.rs`, `hold.rs` | terminals, and how they outlive Tether |
 | `src-tauri/src/peer/` | paired computers, over [iroh](https://github.com/n0-computer/iroh) |
+| `src-tauri/src/own.rs`, `src/own/` | Tether's own settings, and how paired computers keep them the same |
 | `src-tauri/src/ask.rs`, `desk.rs`, `notch.rs` | Claude's questions outside the terminal |
 | `src-tauri/src/update.rs` | signed updates |
 

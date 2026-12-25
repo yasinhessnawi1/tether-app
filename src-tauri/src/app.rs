@@ -9,7 +9,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
-use crate::{again, ask, call, carry, desk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, switch, telegram, update, util};
+use crate::{again, ask, call, carry, desk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, own, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, switch, telegram, update, util};
 
 pub const MAIN_WINDOW: &str = "main";
 const EVENT_CLOSE_TAB: &str = "tether://close-tab";
@@ -808,6 +808,8 @@ pub fn run() {
                     again::News::Carried(_) => {}
                     again::News::Stuck(why) => drop(h.emit_to(MAIN_WINDOW, "tether://not-carried", why)),
                 });
+                let h = app.handle().clone();
+                own::watch(move || drop(h.emit_to(MAIN_WINDOW, "tether://own", ())));
             }
             warm_up();
             keep_looking(app.handle().clone());
@@ -919,6 +921,10 @@ pub fn run() {
             persona::commands::persona_switch,
             persona::commands::persona_accept,
             persona::commands::persona_list,
+            own::commands::own_open,
+            own::commands::own_put,
+            own::commands::own_share,
+            own::commands::own_about,
             update_state,
             update_check,
             update_restart,
