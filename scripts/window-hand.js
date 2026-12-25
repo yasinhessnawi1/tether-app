@@ -16,12 +16,12 @@ function run(argv) {
   const text = ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(argv[0], 4, null));
   const events = Application("System Events");
   const tether = events.processes.byName("tether");
-  // The mark at the top of the screen is a window too, and their order changes: looked up each time.
+  // The mark at the top of the screen is a window of the same name, and their order changes.
   const main = () => {
-    const all = tether.windows().map((w) => ({ w, at: w.position(), size: w.size() }));
-    const found = all.find((x) => x.size[0] > 500 && x.size[1] > 300);
-    if (!found) throw new Error("no window, only " + JSON.stringify(all.map((x) => [x.at, x.size])));
-    return found;
+    const at = tether.windows.position(), size = tether.windows.size();
+    const i = size.findIndex((s) => s[0] > 500 && s[1] > 300);
+    if (i < 0) throw new Error("no window, only " + JSON.stringify(size));
+    return { w: tether.windows.at(i), at: at[i], size: size[i] };
   };
   for (const line of text.split("\n").filter(Boolean)) {
     const [verb, ...rest] = line.split(" ");

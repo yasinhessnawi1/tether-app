@@ -30,6 +30,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   const claude = hd.claude!;
   let asked = 0;
   let clicks = false;
+  let trying = false;
 
   /** Real keys and clicks, done when this returns. */
   const hand = async (...what: string[]): Promise<string> => {
@@ -51,6 +52,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     el.scrollIntoView({ block: "nearest", inline: "nearest" });
     await sleep(60);
     const r = el.getBoundingClientRect();
+    // The pictures are made also where nobody can click.
+    if (!clicks && !trying) return void (button === "left" ? el.click() : el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 })));
     await hand(`click ${Math.round(r.left + r.width / 2)} ${Math.round(r.top + r.height / 2)} ${innerHeight} ${button}`);
   };
 
@@ -74,6 +77,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
 
   const LARGE = [1440, 920], SMALL = [900, 592];
   await run("the hand", async () => {
+    trying = true;
     const where = await hand("front", "size " + LARGE.join(" "));
     await sleep(700);
     const said = [where, "inside " + innerWidth + " x " + innerHeight, "page " + document.visibilityState, document.hasFocus() ? "has the keyboard" : "without the keyboard before the first click"];
@@ -100,7 +104,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   /** One check, from the same start: no dialog or menu, the sidebar with the accounts, no panel. */
   const check: Check = (name, fn) =>
     run(name, async () => {
-      if (!clicks) throw new Error("not tried, no click reaches the page");
+      trying = false;
+      if (!clicks && !/^pictures/.test(name)) throw new Error("not tried, no click reaches the page");
       for (let i = 0; i < 3 && dialog(); i++) dialog()!.querySelector<HTMLElement>(".ses-modal-head button")?.click();
       if (!shown(".lay-sidebar").length) one(".lay-top-actions [title^='Toggle sidebar']").click();
       if (shown(".lay-shell").length) one(".lay-top-actions [title^='Toggle shell']").click();
@@ -383,6 +388,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   for (const theme of ["light", "dark"]) {
     await check("pictures, " + theme, async () => {
       if (!env.pictures) throw new Skip("TETHER_SMOKE_PICTURES is not set");
+      if (!claude.count()) await open("Draw the garden map");
       if (hd.ctx.theme() !== theme) await click(one(".lay-top-actions [title='Toggle theme']"));
       await must(() => document.documentElement.dataset.theme === theme && hd.ctx.theme() === theme, "the theme did not change");
       const ground = getComputedStyle(one(".lay-claude .xterm-viewport")).backgroundColor;
