@@ -531,10 +531,7 @@ fn reply(line: &str, ask: impl FnOnce(Value) -> Option<(String, bool)>) -> Optio
 /// `tether --room`: ends when Claude closes its input.
 pub fn run(place: Option<&str>) -> i32 {
     let tab = std::env::var(crate::ask::TAB).ok();
-    let dir = match place {
-        Some(p @ (crate::lent::PLACE | crate::lent::ALONE)) => crate::machines::config_dir().join(p),
-        _ => crate::machines::config_dir(),
-    };
+    let dir = crate::ask::door(place);
     // Beside the rest, which has to answer at once. Until it is heard: Tether may be starting again.
     if tab.is_some() {
         let (dir, tab) = (dir.clone(), tab.clone());
@@ -636,7 +633,7 @@ pub mod commands {
             let _ = tx.send(());
         });
         let (r, p, l) = (Arc::clone(&room), ptys.clone(), lead.clone());
-        app.state::<crate::ask::Asks>().on_room(move |tab, what| {
+        ptys.asks().on_room(move |tab, what| {
             if let Some(answer) = crate::shelf::take(&p, tab, what).or_else(|| crate::drive::take(&p, tab, what)) {
                 return answer;
             }

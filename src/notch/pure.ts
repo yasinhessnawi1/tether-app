@@ -1,6 +1,6 @@
 // What the mark at the top of the screen says. Import-free, so it can be table-tested.
 
-export interface Ask { id: number; tab: string | null; session: string; cwd: string; tool: string; input: unknown; /** when it was asked */ at: number }
+export interface Ask { id: number; tab: string | null; session: string; cwd: string; tool: string; input: unknown; /** when it was asked */ at: number; /** "local", or the paired machine it stands on, and its name */ machine: string; label: string; /** too large to be shown: `input` is missing */ long: boolean }
 /** Put aside for the person, on this machine ("local") or a paired one. */
 export interface Put { machine: string; label: string; uid: number; at: number; id: string; kind: "question" | "open"; ask: string; options: { label: string; what: string }[]; recommended: number | null; because: string; more: { steps: string[] }; project: string; by: { title: string } }
 export interface Waiting { id: string; title: string }
@@ -27,8 +27,8 @@ export function questionsOf(a: Ask): Question[] | null {
   return out.every((q) => q.question && q.options.length && q.options.every((o) => o.label)) ? out : null;
 }
 
-/** Whether a yes or no here is enough. A plan is read in the terminal, and so is a question that cannot be shown. */
-export const yesOrNo = (a: Ask): boolean => a.tool !== "AskUserQuestion" && a.tool !== "ExitPlanMode";
+/** Whether a yes or no here is enough. A plan is read in the terminal, and so is what cannot be shown. */
+export const yesOrNo = (a: Ask): boolean => !a.long && a.tool !== "AskUserQuestion" && a.tool !== "ExitPlanMode";
 
 const MCP = /^mcp__(.+?)__(.+)$/;
 
@@ -79,6 +79,9 @@ const lines = (v: unknown): string => str(v).replace(/\n/g, "\n  ");
 
 /** The last folder of a path, for a title. */
 export const folder = (cwd: string): string => cwd.split(/[\\/]/).filter(Boolean).pop() ?? cwd;
+
+/** Where it is asked: the folder, and the machine when it is another one. */
+export const where = (a: Ask): string => folder(a.cwd) + (a.label ? " on " + a.label : "");
 
 /** The answers as Claude wants them, or null while a question is open. Own words go before a choice. */
 export function answers(qs: Question[], chosen: ReadonlyMap<string, readonly string[]>, own?: ReadonlyMap<string, string>): Record<string, string> | null {

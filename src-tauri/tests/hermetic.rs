@@ -1666,6 +1666,35 @@ fn paired_machine(fx: &Fx) {
     step("shelf_step", serde_json::json!({ "do": "answer", "uid": all["all"][0]["uid"], "answer": { "choice": "Yes", "comment": "Dark blue" } }));
     let all = step("shelf_step", serde_json::json!({ "do": "show" }));
     assert_eq!(all["all"][0]["answer"]["comment"], "Dark blue", "{all}");
+    // What stops a session there, through the real helper: answered from here, and taken back.
+    let place = fx.root.join("asks");
+    far_mgr.asks().listen(&place.join("lent"), "key".into()).unwrap();
+    let helper = || {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tether")).args(["--ask", "lent"]).env("TETHER_CONFIG_DIR", &place).env("TETHER_TAB", &tab).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let hook = serde_json::json!({ "session_id": "s", "cwd": "/w/shop", "tool_name": "Bash", "tool_input": { "command": "make" } });
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), hook.to_string().as_bytes()).unwrap();
+        child
+    };
+    let first = helper();
+    let open = step("ask_step", serde_json::json!({ "do": "show", "known": [], "waitMs": 10_000 }));
+    assert_eq!((&open[0]["tab"], &open[0]["input"]["command"]), (&serde_json::json!(tab), &serde_json::json!("make")), "{open}");
+    step("ask_step", serde_json::json!({ "do": "answer", "id": open[0]["id"], "at": open[0]["at"], "answer": { "kind": "allow" } }));
+    let said = first.wait_with_output().unwrap().stdout;
+    assert!(String::from_utf8_lossy(&said).contains(r#""behavior":"allow""#));
+    let mut second = helper();
+    let open = step("ask_step", serde_json::json!({ "do": "show", "known": [], "waitMs": 10_000 }));
+    let known = serde_json::json!([[open[0]["id"], open[0]["at"]]]);
+    // Answered in its terminal: Claude ends the helper, and who waits hears of it at once.
+    let waits = std::thread::spawn({
+        let machine = machine.to_string();
+        move || peer::ask::<serde_json::Value>(&machine, "ask_step", serde_json::json!({ "do": "show", "known": known, "waitMs": 20_000 })).unwrap().unwrap()
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let since = Instant::now();
+    second.kill().unwrap();
+    second.wait().unwrap();
+    assert_eq!(waits.join().unwrap(), serde_json::json!([]));
+    assert!(since.elapsed() < Duration::from_secs(5));
     shell.send("exit\n");
     shell.wait_exit(10.0);
 

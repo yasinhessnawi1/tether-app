@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { answers, details, folder, level, meant, putAnswer, questionsOf, tail, until, wants, yesOrNo, type Ask, type Put } from "./pure";
+import { answers, details, folder, level, meant, putAnswer, questionsOf, tail, until, wants, where, yesOrNo, type Ask, type Put } from "./pure";
 
-const ask = (tool: string, input: unknown): Ask => ({ id: 1, tab: null, session: "s", cwd: "/a/b", tool, input, at: 0 });
+const ask = (tool: string, input: unknown): Ask => ({ id: 1, tab: null, session: "s", cwd: "/a/b", tool, input, at: 0, machine: "local", label: "", long: false });
 const q = (question: string, labels: string[], multiSelect = false) => ({ question, header: "H", multiSelect, options: labels.map((label) => ({ label, description: "" })) });
 
 describe("notch", () => {
@@ -28,6 +28,7 @@ describe("notch", () => {
 
   it("only offers yes and no where that is an answer", () => {
     expect(["Bash", "mcp__x__y", "AskUserQuestion", "ExitPlanMode"].map((t) => yesOrNo(ask(t, {})))).toEqual([true, true, false, false]);
+    expect(yesOrNo({ ...ask("Bash", null), long: true }), "nobody can read it here").toBe(false);
   });
 
   it("shows all of what a yes allows", () => {
@@ -40,6 +41,7 @@ describe("notch", () => {
   it("names it in a few words", () => {
     expect(wants(ask("mcp__claude_ai_Gmail__send_message", {}))).toBe("Use send message from claude ai Gmail");
     expect(wants(ask("Bash", {}))).toBe("Run a command");
+    expect([where(ask("Bash", {})), where({ ...ask("Bash", {}), machine: "peer:x", label: "box" })]).toEqual(["b", "b on box"]);
     expect(folder("/a/b/")).toBe("b");
     expect(folder("C:\\w\\x")).toBe("x");
   });

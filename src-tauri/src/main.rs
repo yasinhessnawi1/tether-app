@@ -9,7 +9,7 @@ fn main() {
         std::process::exit(tether_lib::selftest::run());
     }
     if args.first().is_some_and(|a| a == "--ask") {
-        std::process::exit(tether_lib::ask::run());
+        std::process::exit(tether_lib::ask::run(args.get(1).map(String::as_str)));
     }
     if args.first().is_some_and(|a| a == "--status-line") {
         std::process::exit(tether_lib::limits::run());

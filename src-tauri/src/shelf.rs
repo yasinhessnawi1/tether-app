@@ -686,6 +686,21 @@ pub fn by_tab(ptys: &PtyManager, tab: &str) -> Option<By> {
     who(&ptys.list_here().into_iter().find(|p| p.id == tab)?.note, ptys.pid(tab)?)
 }
 
+/// Questions that stopped a session here go to the history once they are over.
+pub fn keep_stopped(ptys: &PtyManager) {
+    let p = ptys.clone();
+    ptys.asks().on_over(move |(ask, answers)| {
+        // On its own: which session runs in a terminal takes a look at files.
+        let ptys = p.clone();
+        std::thread::spawn(move || {
+            let by = ask.tab.as_deref().and_then(|t| by_tab(&ptys, t)).unwrap_or_else(|| By::of(&ask.session, &ask.cwd));
+            let choices = |all: Vec<(String, String)>| all.into_iter().map(|(label, what)| Choice { label, what }).collect();
+            let asked = crate::ask::questions(&ask).into_iter().map(|(q, o)| (q, choices(o))).collect();
+            ptys.shelf().stopped(by, asked, answers, ask.at);
+        });
+    });
+}
+
 /// Whether a request of a session is for the shelf, and what it hears.
 pub fn take(ptys: &PtyManager, tab: Option<&str>, what: &Value) -> Option<(String, bool)> {
     let op = what["op"].as_str()?;

@@ -11,10 +11,10 @@ use std::sync::{Mutex, MutexGuard};
 
 use serde::Serialize;
 use serde_json::Value;
-use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, Webview, WebviewUrl};
+use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Webview, WebviewUrl};
 
 use crate::desk::{Desk, Put};
-use crate::ask::{Answer, Ask, Asks};
+use crate::ask::{Answer, Ask};
 use crate::limits::Limits;
 use crate::pty::{claude_title, PtyManager};
 
@@ -126,7 +126,7 @@ pub fn refresh(app: &AppHandle) {
     let (a, b) = (app.clone(), app.clone());
     // Not on this thread: the caller may hold what is asked for here.
     tauri::async_runtime::spawn_blocking(move || {
-        let asks = a.state::<Asks>().list();
+        let asks = a.state::<Desk>().asks();
         let there = names(&asks, &waiting(&a, &asks), &a.state::<Desk>().waiting());
         let _ = b.run_on_main_thread(move || draw(&a, &there));
     });
@@ -335,7 +335,7 @@ fn own(webview: &Webview) -> Result<(), String> {
 #[tauri::command]
 pub async fn notch_state(app: AppHandle) -> Result<Shown, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let asks = app.state::<Asks>().list();
+        let asks = app.state::<Desk>().asks();
         let talk = lock(&app.state::<Notch>().seen).talk.clone();
         let sessions = if talk.is_some() { sessions(&app, &asks) } else { Vec::new() };
         Shown { waiting: waiting(&app, &asks), asks, put: app.state::<Desk>().waiting(), limits: crate::limits::all(), talk, sessions }
@@ -345,9 +345,11 @@ pub async fn notch_state(app: AppHandle) -> Result<Shown, String> {
 }
 
 #[tauri::command]
-pub async fn notch_answer(webview: Webview, asks: State<'_, Asks>, id: u64, answer: Answer) -> Result<(), String> {
+pub async fn notch_answer(webview: Webview, app: AppHandle, id: u64, answer: Answer) -> Result<(), String> {
     own(&webview)?;
-    asks.answer(id, &answer)
+    // Another machine takes a moment.
+    let desk = app.state::<Desk>().inner().clone();
+    tauri::async_runtime::spawn_blocking(move || desk.answer_ask(id, &answer)).await.map_err(|e| e.to_string())?
 }
 
 /// An answer to what was put aside.
@@ -382,7 +384,7 @@ pub fn notch_height(webview: Webview, app: AppHandle, height: f64) -> Result<(),
 #[tauri::command]
 pub async fn notch_later(webview: Webview, app: AppHandle) -> Result<(), String> {
     own(&webview)?;
-    let asks = app.state::<Asks>().list();
+    let asks = app.state::<Desk>().asks();
     let there = names(&asks, &waiting(&app, &asks), &app.state::<Desk>().waiting());
     {
         let notch = app.state::<Notch>();
@@ -405,7 +407,7 @@ pub async fn notch_say(webview: Webview, app: AppHandle, tab: String, text: Stri
     let a = app.clone();
     let went = tauri::async_runtime::spawn_blocking(move || {
         // The list may be older than a question that has just come.
-        let asks = a.state::<Asks>().list();
+        let asks = a.state::<Desk>().asks();
         if !sessions(&a, &asks).iter().any(|s| s.id == tab) {
             return Err("this session cannot take a prompt now".into());
         }

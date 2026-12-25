@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import "../styles/tokens.css";
 import "./notch.css";
 import { clear, h } from "../dom";
-import { answers, details, folder, level, meant, putAnswer, putKey, questionsOf, isOld, tail, wants, yesOrNo, type Ask, type Limits, type NotchState, type Put, type Question, type Talk } from "./pure";
+import { answers, details, folder, level, meant, putAnswer, putKey, questionsOf, isOld, tail, wants, where, yesOrNo, type Ask, type Limits, type NotchState, type Put, type Question, type Talk } from "./pure";
 
 /** A card that has just come cannot be answered yet: the click was meant for what was there before. */
 const CALM_MS = 600;
@@ -16,6 +16,8 @@ let shown = "";
 let turn = "";
 let ready = 0;
 let error = "";
+/** An answer is on its way, perhaps to another machine. */
+let going = false;
 /** The session that gets the words; empty: the first one. PUT: the question that is shown. */
 const PUT = "put";
 let target = "";
@@ -27,17 +29,24 @@ function button(label: string, onClick: () => void, cls = ""): HTMLButtonElement
 }
 
 async function answer(a: Ask, how: Record<string, unknown>): Promise<void> {
-  if (performance.now() < ready) return;
+  if (going || performance.now() < ready) return;
+  going = true;
+  draw();
+  let failed = "";
   try {
     await invoke("notch_answer", { id: a.id, answer: how });
     if (state.talk) await hush();
   } catch (e) {
-    error = String(e);
-    draw();
+    failed = String(e);
   }
+  going = false;
+  // about the one that was answered, not about the next one
+  if (shown === "ask " + a.id) error = failed;
+  draw();
 }
 
-const open = (tab: string | null) => void invoke("notch_open", { tab });
+// One whose tab is not open here is shown among the questions.
+const open = (tab: string | null) => void invoke("notch_open", { tab, questions: tab === null });
 
 function question(a: Ask, qs: Question[]): HTMLElement[] {
   // one question with one choice: the click is the answer
@@ -61,7 +70,7 @@ function question(a: Ask, qs: Question[]): HTMLElement[] {
       return b;
     })),
   ]);
-  const main = direct ? null : button("Send", send, "nt-main");
+  const main = direct ? null : button("Send", send, "nt-main nt-answer");
   if (main) main.disabled = !answers(qs, chosen);
   return [...parts, buttons(a, main ? [main] : [])];
 }
@@ -71,11 +80,11 @@ function buttons(a: Ask, first: HTMLElement[]): HTMLElement {
 }
 
 function card(a: Ask, n: number): HTMLElement[] {
-  const top = h("div", { class: "nt-top" }, h("span", { class: "nt-what" }, wants(a)), h("span", { class: "nt-where", title: a.cwd }, folder(a.cwd)), n > 1 && h("span", { class: "nt-count" }, "1 of " + n));
+  const top = h("div", { class: "nt-top" }, h("span", { class: "nt-what" }, wants(a)), h("span", { class: "nt-where", title: a.cwd + (a.label ? " on " + a.label : "") }, where(a)), n > 1 && h("span", { class: "nt-count" }, "1 of " + n));
   const qs = questionsOf(a);
   if (qs) return [top, ...question(a, qs)];
-  if (!yesOrNo(a)) return [top, buttons(a, [])];
-  return [top, h("pre", { class: "nt-details" }, details(a)), buttons(a, [button("Allow once", () => void answer(a, { kind: "allow" }), "nt-main"), button("No", () => void answer(a, { kind: "deny" }))])];
+  if (!yesOrNo(a)) return [top, a.long && h("p", { class: "nt-question" }, "It is too long to show here. Read it in its tab."), buttons(a, [])].filter((e) => e !== false);
+  return [top, h("pre", { class: "nt-details" }, details(a)), buttons(a, [button("Allow once", () => void answer(a, { kind: "allow" }), "nt-main nt-answer"), button("No", () => void answer(a, { kind: "deny" }), "nt-answer")])];
 }
 
 async function answerPut(p: Put, how: Record<string, unknown>): Promise<void> {
@@ -198,6 +207,7 @@ function draw(): void {
     if (p) root.append(...putCard(p), ...(state.limits.length ? [limits(state.limits)] : []));
     else root.append(h("div", { class: "nt-buttons" }, h("span", { class: "nt-space" }), button("Later", () => void invoke("notch_later"), "nt-quiet")));
   } else root.append(limits(state.limits));
+  if (going) for (const b of root.querySelectorAll<HTMLButtonElement>(".nt-option, .nt-answer")) b.disabled = true;
   void invoke("notch_height", { height: Math.ceil(root.getBoundingClientRect().height) });
 }
 

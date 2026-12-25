@@ -19,7 +19,7 @@ terminals, files and pages.
 - **On at a limit**: put accounts together under "Accounts & machines", and a session that meets a usage limit goes on by itself with the next one that is free. When none is, it goes on once the limit is over.
 - **End, name and move sessions from the list**: the × ends one, also one that runs in another terminal, and Tether can go on with it here. The conversation is always kept.
 - **On a Mac, a session that calls you**: right-click its tab, "Call me when it stops", and the Mac says it aloud when it is done or asks something. Quiet while you look at it, and while the microphone is in use.
-- **On a Mac, every question in three places**: beside the files, at the top of the screen, and on your phone through a Telegram bot of your own. Answer in any of them; the first answer counts, and it is gone from the others.
+- **On a Mac, every question in three places**: beside the files, at the top of the screen, and on your phone through a Telegram bot of your own. Answer in any of them; the first answer counts, and it is gone from the others. Sessions on your paired Macs and Linux machines ask there too.
 - **On a Mac, a room for your agents**: sessions of different accounts and computers write to each other. You read everything, and what they write never counts as your yes.
 
 Tether runs your own `claude` program. It never reads or copies a login, never answers Claude for

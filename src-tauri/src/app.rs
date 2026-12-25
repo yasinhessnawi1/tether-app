@@ -129,50 +129,40 @@ fn on_this_space(_: &tauri::Window) -> bool {
     true
 }
 
-/// The mark at the top of the screen, and Claude's questions in it. Without them everything
-/// else works, and Claude asks in its terminal alone.
+/// Claude's questions in the window, and on a Mac also at the top of the screen and on the phone.
+/// Without them everything else works, and Claude asks in its terminal alone.
 fn show_questions(app: &AppHandle) {
-    if !cfg!(target_os = "macos") {
-        return;
-    }
-    let asks = app.state::<ask::Asks>();
-    let handle = app.clone();
-    let desk = desk::Desk::new(app.state::<pty::PtyManager>().shelf().clone());
-    app.manage(desk.clone());
-    let ptys = app.state::<pty::PtyManager>().inner().clone();
-    asks.on_over(move |(ask, answers)| {
-        // On its own: which session runs in a terminal takes a look at files.
-        let ptys = ptys.clone();
-        std::thread::spawn(move || {
-            let by = ask.tab.as_deref().and_then(|t| shelf::by_tab(&ptys, t)).unwrap_or_else(|| shelf::By::of(&ask.session, &ask.cwd));
-            let choices = |all: Vec<(String, String)>| all.into_iter().map(|(label, what)| shelf::Choice { label, what }).collect();
-            let asked = ask::questions(&ask).into_iter().map(|(q, o)| (q, choices(o))).collect();
-            ptys.shelf().stopped(by, asked, answers, ask.at);
-        });
-    });
-    let bot = telegram::Bot::new(&machines::config_dir(), asks.inner().clone(), desk.clone(), Box::new(telegram::Curl));
+    let ptys = app.state::<pty::PtyManager>();
+    let desk = app.state::<desk::Desk>().inner().clone();
+    let bot = cfg!(target_os = "macos").then(|| telegram::Bot::new(&machines::config_dir(), desk.clone(), Box::new(telegram::Curl)));
     let (b, h) = (bot.clone(), app.clone());
-    bot.on_change(move || drop(h.emit_to(MAIN_WINDOW, "tether://telegram", ())));
-    asks.on_change(move || {
-        notch::refresh(&handle);
-        b.look();
-        let _ = handle.emit_to(MAIN_WINDOW, "tether://asks", ());
+    let look = std::sync::Arc::new(move || {
+        if let Some(b) = &b {
+            notch::refresh(&h);
+            b.look();
+        }
     });
-    let (b, h) = (bot.clone(), app.clone());
+    let (l, h) = (look.clone(), app.clone());
+    ptys.asks().on_change(move || {
+        l();
+        let _ = h.emit_to(MAIN_WINDOW, "tether://asks", ());
+    });
+    let (l, h) = (look.clone(), app.clone());
     desk.on_change(move |machine| {
-        notch::refresh(&h);
-        b.look();
+        l();
+        let _ = h.emit_to(MAIN_WINDOW, "tether://asks", ());
         let _ = h.emit_to(MAIN_WINDOW, "tether://shelf", machine);
     });
-    let b = bot.clone();
-    app.state::<std::sync::Arc<room::Room>>().load(machines::config_dir().join("room.json"));
-    let ptys = app.state::<pty::PtyManager>();
     let h = app.clone();
     ptys.shelf().on_change(move || {
         let _ = h.emit_to(MAIN_WINDOW, "tether://shelf", desk::HERE);
-        notch::refresh(&h);
-        b.look();
+        look();
     });
+    let Some(bot) = bot else { return desk.watch() };
+    let h = app.clone();
+    bot.on_change(move || drop(h.emit_to(MAIN_WINDOW, "tether://telegram", ())));
+    app.state::<std::sync::Arc<room::Room>>().load(machines::config_dir().join("room.json"));
+    shelf::keep_stopped(&ptys);
     ptys.shelf().open(&ptys, machines::config_dir().join(shelf::FILE));
     // Not before the shelf is there: what it sent earlier would count as gone.
     bot.start();
@@ -187,15 +177,14 @@ fn show_questions(app: &AppHandle) {
     });
     let ready = std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| {
         notch::start(app).map_err(|e| e.to_string())?;
-        asks.listen(&machines::config_dir(), ask::new_key()).map_err(|e| e.to_string())?;
+        ptys.asks().listen(&machines::config_dir(), ask::new_key()).map_err(|e| e.to_string())?;
         Ok(exe)
     });
     match ready {
         Ok(exe) => {
             let exe = exe.to_string_lossy().into_owned();
-            let ptys = app.state::<pty::PtyManager>();
             ptys.room_through(room::server(&exe, None));
-            ptys.ask_through(exe);
+            ptys.ask_through(exe, None);
         }
         Err(e) => eprintln!("the mark at the top of the screen: {e}"),
     }
@@ -738,8 +727,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(navigation_guard())
         .plugin(smoke_store())
+        .manage(desk::Desk::new(ptys.clone()))
         .manage(ptys)
-        .manage(ask::Asks::default())
         .manage(std::sync::Arc::new(room::Room::default()))
         .manage(notch::Notch::default())
         .manage(QuitGuard::default())

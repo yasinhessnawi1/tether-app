@@ -284,11 +284,14 @@ struct Inner {
     /// Terminals that run on a paired machine and are shown here.
     far: OnceLock<FarTerms>,
     /// The program that carries Claude's questions here, once somebody shows them.
-    asks: OnceLock<String>,
+    /// And where that one finds this Tether, when it is not the usual place.
+    ask_hook: OnceLock<(String, Option<String>)>,
     /// The tools of the room, for `--mcp-config`.
     room: OnceLock<String>,
     /// Sessions here that are in the room of another machine.
     lent: crate::lent::Lent,
+    /// What stops the sessions here until the person answers.
+    asks: crate::ask::Asks,
     /// What the sessions here want to know from the person.
     shelf: crate::shelf::Shelf,
     /// What they want of the window.
@@ -626,14 +629,17 @@ impl PtyManager {
         let cfg = machines::load_config_or_default();
         let rc = remote::rc_enabled(&cfg, &spec.machine, spec.env_config_dir.as_deref());
         // On another machine the helper would look for a Tether there.
-        let here = |what: &OnceLock<String>| what.get().filter(|_| ssh::is_local(&spec.machine)).cloned();
-        let (asks, room) = (here(&self.inner.asks), here(&self.inner.room));
-        // Claude runs it in a shell, and on Windows that may be one of several.
-        let status = asks.as_deref().filter(|_| cfg!(unix)).map(|exe| {
+        let local = ssh::is_local(&spec.machine);
+        let hook = self.inner.ask_hook.get().filter(|_| local);
+        let asks = hook.map(|(exe, place)| crate::ask::hooks(exe, place.as_deref()));
+        let room = self.inner.room.get().filter(|_| local);
+        // Claude runs it in a shell, and on Windows that may be one of several. Only where the
+        // limits are shown: a Tether without a place of its own is a Mac's.
+        let status = hook.filter(|(_, place)| cfg!(unix) && place.is_none()).map(|(exe, _)| {
             let account = spec.env_config_dir.clone().unwrap_or_else(|| crate::util::home() + "/.claude");
             crate::limits::status_line(exe, crate::limits::theirs(Path::new(&account), Some(Path::new(&spec.cwd))))
         });
-        spec.args = Some(remote::claude_argv(&args, rc, asks.as_deref(), room.as_deref(), status));
+        spec.args = Some(remote::claude_argv(&args, rc, asks, room.map(String::as_str), status));
         Ok(spec)
     }
 
@@ -1318,9 +1324,9 @@ impl PtyManager {
         Ok(true)
     }
 
-    /// Sessions started from now on also ask through `exe --ask`.
-    pub fn ask_through(&self, exe: String) {
-        let _ = self.inner.asks.set(exe);
+    /// Sessions started from now on also ask through `exe --ask`, which looks in `place`.
+    pub fn ask_through(&self, exe: String, place: Option<&str>) {
+        let _ = self.inner.ask_hook.set((exe, place.map(String::from)));
     }
 
     /// Sessions started from now on have the tools of the room.
@@ -1330,6 +1336,10 @@ impl PtyManager {
 
     pub fn drive(&self) -> &crate::drive::Drive {
         &self.inner.drive
+    }
+
+    pub fn asks(&self) -> &crate::ask::Asks {
+        &self.inner.asks
     }
 
     pub fn shelf(&self) -> &crate::shelf::Shelf {
