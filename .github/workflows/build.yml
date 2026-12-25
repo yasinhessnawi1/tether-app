@@ -233,7 +233,8 @@ jobs:
           $id = "11111111-1111-4111-8111-111111111111"
           $line = @{ type = "user"; uuid = "21111111-1111-4111-8111-111111111111"; parentUuid = $null; sessionId = $id; cwd = $work; version = "2.0.0"; timestamp = "2026-12-23T10:00:00.000Z"; message = @{ role = "user"; content = "Tidy the notes" } } | ConvertTo-Json -Compress
           [IO.File]::WriteAllText("$dir\$id.jsonl", "$line`n")
-          $p = Start-Process $exe.FullName -PassThru
+          $env:TETHER_NAV_LOG = "1"
+          $p = Start-Process $exe.FullName -PassThru -RedirectStandardError "$HOME\says.txt"
           Start-Sleep 25
           Add-Type @"
           using System.Runtime.InteropServices;
@@ -276,7 +277,7 @@ jobs:
           # A page that opens nine windows by itself, and is one link. Not more: the next one would take the click for its own.
           # What it asked for lies in a file each.
           Set-Content "$HOME\pages.js" @'
-          const page = '<a href="/two" target="_blank" style="position:fixed;inset:0">x</a><script>let n = 0; const i = setInterval(() => { window.open("/auto"); if (++n === 9) { clearInterval(i); fetch("/tried"); } }, 300); onmousemove = () => fetch("/here"); onmousedown = () => fetch("/pressed");</script>';
+          const page = '<a href="/two" target="_blank" style="position:fixed;inset:0">x</a><script>let n = 0; const i = setInterval(() => { window.open("/auto"); if (++n === 9) { clearInterval(i); fetch("/tried"); } }, 300); onmousemove = () => fetch("/here"); onmousedown = () => fetch("/pressed"); onclick = () => fetch(navigator.userActivation.isActive ? "/clickedactive" : "/clickedinactive");</script>';
           require("http").createServer((q, r) => {
             if (/^\/[a-z]+$/.test(q.url)) require("fs").writeFileSync(__dirname + q.url + ".asked", "");
             r.setHeader("content-type", "text/html");
@@ -321,6 +322,7 @@ jobs:
           Start-Sleep 2
           Shot page-clicked
           Get-ChildItem "$HOME\*.asked" -Name
+          Get-Content "$HOME\says.txt" | Select-String "^remote" | Select-Object -Last 25
           $tabs = Get-Content "$HOME\clicked.txt" -Raw; $tabs
           if (-not (Test-Path "$HOME\pressed.asked")) { throw "the click did not reach the page" }
           if (-not (Test-Path "$HOME\two.asked") -or [regex]::Matches($tabs, ' tab "').Count -lt 3) { throw "a click on a link opened no tab" }
