@@ -25,6 +25,35 @@ export function unread(all: readonly Item[]): Item[] {
   return all.filter((q) => q.answer && !q.heard).sort((a, b) => b.answer!.at - a.answer!.at);
 }
 
+const SOON_MS = 5 * 60_000;
+
+/** Is its session about to hear it? Only then it is worth looking every few seconds: a session that
+ * has ended may read its answer in a week, or never. */
+export const soonHeard = (q: Shelved, now: number): boolean => !!q.answer && !q.heard && (q.tab !== null || now - q.answer.at < SOON_MS);
+
+/** One at a time. What is wanted while one runs is done once more after it: that one may have read what was there before. */
+export function inTurn(run: () => Promise<void>): () => Promise<void> {
+  let now: Promise<void> | null = null;
+  let more = false;
+  return () => {
+    if (now) {
+      more = true;
+      return now;
+    }
+    now = (async () => {
+      try {
+        do {
+          more = false;
+          await run();
+        } while (more);
+      } finally {
+        now = null;
+      }
+    })();
+    return now;
+  };
+}
+
 const closedAt = (q: Item): number => q.answer?.at ?? q.at;
 
 export interface Past { project: string; machine: string; items: Item[] }

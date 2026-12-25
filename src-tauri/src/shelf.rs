@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{mpsc::RecvTimeoutError, Arc, Mutex, MutexGuard};
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,10 @@ pub const NEWS: &str = "Something you put on the shelf in Tether has news. Read 
 pub const UNDO_MS: u64 = 5000;
 /// Closed ones that stay for the history.
 const KEPT: usize = 1000;
+/// An answer that no session has read for so long counts as closed too.
+const UNREAD_MS: u64 = 30 * 24 * 3600 * 1000;
+/// How often the file is looked at for what another Tether on this machine did.
+const LOOK: std::time::Duration = std::time::Duration::from_secs(5);
 /// Waiting ones of one session. More are a loop somewhere.
 const MOST: usize = 25;
 const LINE: usize = 400;
@@ -360,11 +364,14 @@ impl Shelf {
     }
 
     /// `f` says whether it changed something. A second Tether on this machine may use the same
-    /// file, so it is read again when it is not as it was left.
+    /// file, so it is read again when it is not as it was left, and whoever listens hears of that.
     fn with<T>(&self, f: impl FnOnce(&mut Data) -> (T, bool)) -> T {
         let file = lock(&self.0.file).clone();
         let (out, changed) = {
             let mut d = lock(&self.0.data);
+            let mut again = false;
+            // One Tether at a time, from reading to writing: the other one's change would be lost.
+            let _turn = file.as_ref().and_then(|f| std::fs::File::options().create(true).truncate(false).write(true).open(f.with_extension("lock")).ok()).filter(|t| t.lock().is_ok());
             if let Some(file) = &file {
                 let there = stamp(file);
                 if there.is_some() && there != d.0 {
@@ -379,6 +386,7 @@ impl Shelf {
                         }
                     }
                     d.0 = there;
+                    again = true;
                 }
             }
             let (out, changed) = f(&mut d.1);
@@ -389,7 +397,7 @@ impl Shelf {
                 }
                 d.0 = stamp(file);
             }
-            (out, changed)
+            (out, changed || again)
         };
         if changed {
             for f in lock(&self.0.changed).iter() {
@@ -416,10 +424,13 @@ impl Shelf {
                 })
             }),
             Some("shelf_read") => Ok(self.with(|d| d.read(who, what["all"] == true, at))),
-            Some("shelf_withdraw") => self.with(|d| match d.withdraw(who, what) {
-                Ok(t) => (Ok(t), true),
-                Err(e) => (Err(e), false),
-            }),
+            Some("shelf_withdraw") => {
+                let project = project_of(&who.cwd, &crate::util::home());
+                self.with(|d| match d.withdraw(who, &project, what) {
+                    Ok(t) => (Ok(t), true),
+                    Err(e) => (Err(e), false),
+                })
+            }
             _ => Err("The shelf does not know this.".into()),
         };
         got.map_or_else(|e| (e, true), |t| (t, false))
@@ -564,9 +575,14 @@ impl Shelf {
         std::thread::spawn(move || {
             let mut left = false;
             loop {
-                let news = if left { rx.recv_timeout(std::time::Duration::from_secs(2)).or(Ok(())) } else { rx.recv() };
-                if news.is_err() {
-                    return;
+                match rx.recv_timeout(if left { std::time::Duration::from_secs(2) } else { LOOK }) {
+                    Err(RecvTimeoutError::Disconnected) => return,
+                    Err(RecvTimeoutError::Timeout) if !left => {
+                        // What another Tether changed comes back here as news.
+                        shelf.with(|_| ((), false));
+                        continue;
+                    }
+                    _ => {}
                 }
                 while rx.try_recv().is_ok() {}
                 left = shelf.ring(&ptys);
@@ -581,7 +597,8 @@ impl Data {
         if self.all.iter().filter(|o| o.waits() && o.of(&q.by)).count() >= MOST {
             return Err(format!("{MOST} of yours wait already. Withdraw what has settled, and go on without the rest."));
         }
-        if let Some(same) = self.all.iter().find(|o| o.waits() && o.project == q.project && o.ask == q.ask) {
+        // Another session's is no answer to this one: each is told only of its own.
+        if let Some(same) = self.all.iter().find(|o| o.waits() && o.of(&q.by) && o.project == q.project && o.ask == q.ask) {
             return Err(format!("This waits already, as {}.", same.id));
         }
         let (letter, name) = if q.kind == Kind::Question { ("Q", "question") } else { ("O", "open") };
@@ -597,10 +614,11 @@ impl Data {
 
     /// Only so many that are closed are kept.
     fn trim(&mut self) {
-        let closed = self.all.iter().filter(|q| q.heard || q.withdrawn.is_some()).count();
-        let mut over = closed.saturating_sub(KEPT);
+        let old = now().saturating_sub(UNREAD_MS);
+        let closed = |q: &Asked| q.heard || q.withdrawn.is_some() || q.answer.as_ref().is_some_and(|a| a.at < old);
+        let mut over = self.all.iter().filter(|q| closed(q)).count().saturating_sub(KEPT);
         self.all.retain(|q| {
-            let go = over > 0 && (q.heard || q.withdrawn.is_some());
+            let go = over > 0 && closed(q);
             over -= go as usize;
             !go
         });
@@ -624,10 +642,13 @@ impl Data {
         (out.to_string(), changed)
     }
 
-    fn withdraw(&mut self, who: &By, what: &Value) -> Result<String, String> {
+    /// Numbers count for each project, and a session may have asked in several: what waits is
+    /// meant, and first what lies in the `project` it is in now.
+    fn withdraw(&mut self, who: &By, project: &str, what: &Value) -> Result<String, String> {
         let why = line(&what["why"], "why", LINE)?;
         let id = what["id"].as_str().unwrap_or_default().trim();
-        let q = self.all.iter_mut().find(|q| q.of(who) && q.id.eq_ignore_ascii_case(id)).ok_or_else(|| format!("You have nothing on the shelf called \"{id}\"."))?;
+        let mine = self.all.iter_mut().filter(|q| q.of(who) && q.id.eq_ignore_ascii_case(id));
+        let q = mine.min_by_key(|q| (!q.waits(), q.project != project)).ok_or_else(|| format!("You have nothing on the shelf called \"{id}\"."))?;
         if !q.waits() {
             return Err(format!("{} is closed already. See shelf_read.", q.id));
         }
@@ -842,7 +863,7 @@ mod tests {
         let (s, a, b) = (Shelf::default(), by(1, "a"), by(2, "b"));
         assert!(ask(&s, &a, "Blue?").0.starts_with("Q1 "));
         assert!(ask(&s, &b, "Red?").0.starts_with("Q2 "), "numbers count for the project");
-        assert_eq!(ask(&s, &b, "Blue?"), ("This waits already, as Q1.".into(), true));
+        assert_eq!(ask(&s, &a, "Blue?"), ("This waits already, as Q1.".into(), true));
         let open = s.serve(&a, &json!({ "op": "shelf_ask", "kind": "open", "question": "Sign in there", "steps": ["Open it", " "] }), now());
         assert!(open.0.starts_with("O1 "), "{open:?}");
         s.answer(1, Answer { comment: " but dark ".into(), ..yes() }).unwrap();
@@ -934,6 +955,27 @@ mod tests {
     }
 
     #[test]
+    fn two_sessions_that_ask_the_same_both_hear_the_answer() {
+        let (s, a, b) = (Shelf::default(), by(1, "a"), by(2, "b"));
+        ask(&s, &a, "Blue?");
+        assert!(ask(&s, &b, "Blue?").0.starts_with("Q2 "));
+        s.answer(2, yes()).unwrap();
+        assert_eq!(read(&s, &b, later())["answers_from_the_person"][0]["id"], "Q2");
+    }
+
+    #[test]
+    fn a_session_that_moved_on_withdraws_what_it_asked_there() {
+        let (s, shop, cafe) = (Shelf::default(), by(1, "a"), By { cwd: "/nowhere/cafe".into(), ..by(1, "a") });
+        let off = |who| s.serve(who, &json!({ "op": "shelf_withdraw", "id": "Q1" }), now()).1;
+        let left = || s.all().into_iter().filter(Asked::waits).map(|q| q.project).collect::<Vec<_>>();
+        assert!(ask(&s, &shop, "Blue?").0.starts_with("Q1 ") && ask(&s, &cafe, "Red?").0.starts_with("Q1 "));
+        assert!(!off(&cafe));
+        assert_eq!(left(), ["/nowhere/shop"]);
+        assert!(!off(&cafe), "the only one that still waits");
+        assert!(left().is_empty() && off(&cafe));
+    }
+
+    #[test]
     fn a_loop_ends_somewhere() {
         let (s, a) = (Shelf::default(), by(1, "a"));
         for i in 0..MOST {
@@ -954,6 +996,24 @@ mod tests {
         ask(&one, &a, "Blue?");
         two.answer(1, yes()).unwrap();
         assert_eq!(read(&one, &a, later())["answers_from_the_person"][0]["answer"], "Yes");
+        // Whoever listens in the first one hears of what the second did, at the next look.
+        let heard = Arc::new(Mutex::new(0));
+        let h = Arc::clone(&heard);
+        one.on_change(move || *lock(&h) += 1);
+        two.undo(1).unwrap_err();
+        ask(&two, &a, "Red?");
+        one.all();
+        one.all();
+        assert_eq!(*lock(&heard), 1);
+        // Both write at once, and nothing of either is lost.
+        std::thread::scope(|t| {
+            for (s, n) in [(&one, 3), (&two, 4)] {
+                t.spawn(move || (0..20).for_each(|i| assert!(!ask(s, &by(n, &n.to_string()), &format!("{n} {i}?")).1)));
+            }
+        });
+        let all = one.all();
+        let numbers: BTreeSet<_> = all.iter().map(|q| q.uid).collect();
+        assert_eq!((all.len(), numbers.len()), (42, 42));
         std::fs::write(&file, "{").unwrap();
         let broken = Shelf::default();
         broken.load(file.clone());
