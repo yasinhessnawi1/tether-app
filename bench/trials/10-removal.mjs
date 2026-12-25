@@ -42,4 +42,27 @@ export async function run(t) {
       t.found[`side requests, ${mode}, ${verdict}`] = side.slice(0, 4);
     }
   }
+  // Is it auto mode, or the removal? Other prompts that come in auto mode, and a plain one in plan mode.
+  const model = await t.model({
+    rule: [{ tools: [bash("touch by-rule")] }, { text: "So be it." }],
+    file: [() => ({ tools: [{ name: "Write", input: { file_path: guarded, content: "{}\n" } }] }), { text: "So be it." }],
+  });
+  let guarded;
+  for (const [name, play, mode] of [["a command under an ask rule", "rule", "auto"], ["a command under an ask rule", "rule", "default"], ["a guarded file", "file", "auto"], ["a guarded file", "file", "default"]]) {
+    const s = await t.session(model, { args: ["--permission-mode", mode], settings: { permissions: { ask: ["Bash(touch:*)"] } }, decide: async () => (await pause(300), yes) });
+    guarded = path.join(s.cwd, ".claude", "settings.json");
+    await s.ready();
+    const from = s.note("sent");
+    await s.type(`play:${play}`);
+    const end = await s.after(from, (e) => e.what === "mod.turn.complete", 9000).catch(() => null);
+    await pause(500);
+    t.save(`${play}-${mode}.txt`, s.screen());
+    const asks = s.events.filter((e) => e.what === "hook");
+    t.found[`${name}, ${mode} mode`] = {
+      "hook asked": asks.length, "with permission_suggestions": asks.map((e) => e.ask.permission_suggestions ?? "no such field"), "the Yes was taken": fs.existsSync(play === "rule" ? path.join(s.cwd, "by-rule") : guarded),
+      "turn ended": !!end, says: witnesses(s, from), "last lines": s.screen().split("\n").slice(-12),
+    };
+    if (!end) (s.press("\x1b"), await pause(500));
+    await s.end();
+  }
 }
