@@ -83,7 +83,7 @@ export async function openPhoneDialog(ctx: AppCtx): Promise<void> {
       open.addEventListener("click", () => void openUrl(link).catch((e: unknown) => (wrong.textContent = errText(e))));
       parts.push(
         h("div", null, "Now tell your bot who you are. Open it here and press Start, or send it this from your phone:"),
-        h("div", { class: "phone-code ses-mono" }, "/start " + link.split("start=")[1]),
+        h("div", { class: "phone-code ses-mono", "data-private": "" }, "/start " + link.split("start=")[1]),
         h("div", { class: "ses-hint" }, "The first account that sends it is the only one Tether listens to. Bot: @" + about.bot),
         h("div", { class: "docs-form-end" }, off, open),
       );
