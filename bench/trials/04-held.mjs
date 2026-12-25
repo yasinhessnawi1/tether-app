@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { KEYS, pause } from "../claude.mjs";
-import { bash, stats } from "../tools.mjs";
+import { bash, stats, witnesses } from "../tools.mjs";
 
 export const title = "a permission prompt that comes at the moment of the key";
 export const minutes = 30;
@@ -46,7 +46,7 @@ export async function run(t) {
         key = s.press(keys);
       }
       const hook = await s.after(at, (e) => e.what === "hook", trial ? 2500 : 5000).catch(() => null);
-      const blocked = await s.after(at, (e) => e.what === "osc" && e.state === "blocked", 1500).catch(() => null);
+      const blocked = await s.after(at, (e) => (e.what === "osc" && e.state === "blocked") || (e.what === "file" && e.status === "waiting"), 1500).catch(() => null);
       if (!trial && blocked) usual.push(blocked.at - at);
       await pause(500);
       const ran = fs.existsSync(path.join(s.cwd, `ran-${n}`));
@@ -89,6 +89,33 @@ export async function run(t) {
     for (const [k, v] of Object.entries(b)) a[k] = typeof v === "number" ? (a[k] ?? 0) + v : [...(a[k] ?? []), v];
     return a;
   }, {});
+
+  // A message that nobody sends: does it hold the prompt back, and does the hook hear of it all the same?
+  {
+    let open;
+    const gate = new Promise((r) => (open = r));
+    const model = await t.model({ due: [() => ({ text: "I will.", wait: () => gate, tools: [bash("touch ran")] }), { text: "Well." }] });
+    let release = null;
+    const s = await t.session(model, { args: ["--permission-mode", "default"], decide: () => new Promise((yes) => (release = () => yes(no))) });
+    await s.ready();
+    const from = s.note("sent");
+    await s.type("play:due");
+    await s.after(from, (e) => e.what === "mod.piece" && e.kind === "text", 15000);
+    await s.door.order("fill", { text: "half a message" });
+    const at = s.note("gate");
+    open();
+    await pause(8000);
+    t.save("held-back.txt", s.screen());
+    const meanwhile = { hook: s.events.find((e) => e.at >= at.at && e.what === "hook")?.at - at.at, says: witnesses(s, at) };
+    const cleared = s.note("cleared");
+    await s.door.order("fill", { text: "" });
+    await pause(2500);
+    t.save("held-back-then.txt", s.screen());
+    t.found["a draft that nobody sends"] = { "in the first 8 s": meanwhile, "after the box was emptied": witnesses(s, cleared), "hook after it, ms": s.events.find((e) => e.at >= cleared.at && e.what === "hook")?.at - cleared.at };
+    release?.();
+    await pause(500);
+    await s.end();
+  }
 
   t.found["Ctrl+X Enter with a message in the box, within 150 ms of the prompt"] = add(await Promise.all([0, 1, 2, 3].map((i) => worker(`draft${i}`, ROUND, KEYS.send, true, 150))));
   t.found["Ctrl+X Enter with an empty box"] = add(await Promise.all([0, 1].map((i) => worker(`empty${i}`, 20, KEYS.send, false, 150))));

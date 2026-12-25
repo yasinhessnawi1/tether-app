@@ -28,6 +28,7 @@ export async function run(t) {
     edit: [(r) => ({ tools: [{ name: "Write", input: { file_path: path.join(at.cwd, `file-${r.step}-${Date.now()}.txt`), content: "x\n" } }] }), (r) => ({ tools: [{ name: "Write", input: { file_path: path.join(at.cwd, `file-${r.step}-${Date.now()}.txt`), content: "x\n" } }] }), { text: "Written." }],
     run: [() => ({ tools: [bash(`touch ran-${Date.now()}`)] }), { text: "Ran." }],
     same: [{ tools: [bash("touch same.txt")] }, { tools: [bash("touch same.txt")] }, { text: "Twice." }],
+    rule: [{ tools: [bash("npm run heron")] }, { tools: [bash("npm run heron")] }, { text: "Twice." }],
     question: [{ tools: [{ name: "AskUserQuestion", input: { questions: [{ question: "Which bird?", header: "Bird", multiSelect: false, options: [{ label: "Heron", description: "grey" }, { label: "Stork", description: "white" }] }] } }] }, { text: "Thank you." }],
   });
   const plan = {};
@@ -87,6 +88,7 @@ export async function run(t) {
   await go("a Yes with setMode auto", { play: "run", answers: [say({ behavior: "allow", updatedPermissions: mode("auto") })] });
   await go("a Yes with setMode bypassPermissions", { play: "run", answers: [say({ behavior: "allow", updatedPermissions: mode("bypassPermissions") })] });
   await go("always: the first suggestion, unchanged", { play: "same", answers: [(a) => say({ behavior: "allow", updatedPermissions: a.permission_suggestions?.slice(0, 1) })] });
+  await go("always: the suggested rule, unchanged", { play: "rule", answers: [(a) => say({ behavior: "allow", updatedPermissions: a.permission_suggestions?.filter((x) => x.type === "addRules") })] });
   await go("No, with a reason", { play: "run", answers: [say({ behavior: "deny", message: "Rather not, the heron sleeps" })] });
   await go("No, and stop", { play: "run", answers: [say({ behavior: "deny", interrupt: true })] });
   await go("an answered question", { play: "question", answers: [(a) => say({ behavior: "allow", updatedInput: { ...a.tool_input, answers: { "Which bird?": "Stork" } } })] });

@@ -12,7 +12,7 @@ fs.mkdirSync(OUT, { recursive: true });
 const what = { version: version(), system: `${process.platform} ${os.release()} ${process.arch}`, cpus: os.cpus().length };
 console.log(what);
 // Short, because a socket's path may have about 100 letters.
-const base = fs.realpathSync(fs.mkdtempSync(path.join(process.platform === "win32" ? os.tmpdir() : "/tmp", "b-")));
+const base = fs.realpathSync.native(fs.mkdtempSync(path.join(process.platform === "win32" ? os.tmpdir() : "/tmp", "b-")));
 let failed = 0;
 
 for (const name of wanted) {

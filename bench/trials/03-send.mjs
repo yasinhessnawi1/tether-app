@@ -24,7 +24,7 @@ export async function run(t) {
   const texts = {
     line: "play:line one line, with ünïcode and a \"quote\"",
     lines: `play:lines\n${Array.from({ length: 39 }, (_, i) => `line ${i + 2} of forty`).join("\n")}`,
-    long: `play:long ${"a long sentence without any end ".repeat(60)}`,
+    long: `play:long ${"a long sentence without any end ".repeat(60).trim()}`,
     file: "play:file what is the word in @notes.md",
     picture: `play:picture what is on ${picture} here`,
   };
@@ -71,19 +71,22 @@ export async function run(t) {
   }
   t.found["picture, paste the path, fill the rest"] = await send("paste the path, fill the rest", "picture", "").catch((e) => ({ fault: String(e).slice(0, 600) }));
 
-  // While a suggestion is open after @, plain Enter does not send.
-  for (const [name, key] of [["Enter", KEYS.enter], ["Ctrl+X Enter", KEYS.send]]) {
-    await s.door.order("fill", { text: "" });
-    const from = s.note("typed");
-    s.press("play:file look at @no");
-    await pause(900);
-    const open = s.screen();
-    t.save(`suggestion-${name}.txt`, open);
-    s.press(key);
-    const proof = await s.after(from, (e) => e.what === "mod.prompt.submit", 2000).catch(() => null);
-    t.found[`a suggestion is open, ${name}`] = { "suggestion on the screen": /notes\.md/.test(open), sent: !!proof, text: proof?.text, box: (await s.door.order("read")).text };
-    if (proof) await s.after(from, (e) => e.what === "mod.turn.complete", 20000).catch(() => {});
-    await pause(500);
+  // While a suggestion is open: which key still sends?
+  for (const [what, words, on] of [["@", "play:file look at @not", /notes\.md/], ["/", "/conte", /\/context/]]) {
+    for (const [name, key] of [["Enter", KEYS.enter], ["Ctrl+X Enter", KEYS.send]]) {
+      await s.door.order("fill", { text: "" });
+      const from = s.note("typed");
+      for (const c of words) (s.press(c), await pause(30));
+      await pause(900);
+      const open = s.screen();
+      t.save(`suggestion-${what === "@" ? "at" : "slash"}-${name.replace(/\W/g, "")}.txt`, open);
+      s.press(key);
+      await pause(1500);
+      const sent = s.events.find((e) => e.at >= from.at && ((e.what === "mod.prompt.submit" && /look at/.test(e.text)) || e.what === "mod.command.run"));
+      t.found[`a suggestion is open after ${what}, ${name}`] = { "suggestion on the screen": on.test(open), sent: !!sent, as: sent?.text ?? sent?.command, "left in the box": (await s.door.order("read").catch(() => ({}))).text };
+      s.press(KEYS.esc);
+      await pause(1200);
+    }
   }
   await s.door.order("fill", { text: "" });
 

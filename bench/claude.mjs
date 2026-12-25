@@ -213,8 +213,9 @@ export class Session {
   }
 
   press(keys) {
-    this.note("pressed", { keys });
+    const e = this.note("pressed", { keys });
     if (!this.over) this.pty.write(keys);
+    return e;
   }
 
   async until(is, ms = 15000, what = "it") {
@@ -273,7 +274,9 @@ export class Session {
     const end = Date.now() + within;
     while (Date.now() < end) {
       if (this.over) throw new Error(`ended before its first prompt\n${this.screen()}`);
-      if (this.osc === "idle" && this.file?.status === "idle") {
+      // A terminal in between may swallow the report; then the file alone has to do.
+      const rests = this.file?.status === "idle" && this.events.findLast((e) => e.what === "file").at;
+      if (rests && (this.osc === "idle" || Date.now() - rests > 4000)) {
         this.note("ready", { after: Date.now() - this.started, came });
         // The mod's first request comes a moment later.
         if (this.mod) await this.until(() => this.door.seen, 5000, "the mod's sign of life").catch(() => {});

@@ -12,13 +12,14 @@ export async function run(t) {
   await s.door.order("fill", { text: "something\nin two lines" });
   const full = await read();
   const cleared = await s.door.order("fill", { text: "" });
-  t.found["replace with an empty text"] = { before: full, answer: cleared, after: await read(), "on the screen": !s.screen().includes("something") };
+  t.found["replace with an empty text"] = { before: full, answer: cleared, after: await read(), "still on the screen": s.screen().includes("something") };
 
   const tries = {
     "types !, pastes, Enter": async (c) => { s.press("!"); await pause(150); s.press(pasted(c)); await pause(150); s.press(KEYS.enter); },
     "types !, pastes, Ctrl+X Enter": async (c) => { s.press("!"); await pause(150); s.press(pasted(c)); await pause(150); s.press(KEYS.send); },
     "pastes ! and command together, Enter": async (c) => { s.press(pasted(`!${c}`)); await pause(150); s.press(KEYS.enter); },
     "types !, fills, Ctrl+X Enter": async (c) => { s.press("!"); await pause(150); await s.door.order("fill", { text: c }); s.press(KEYS.send); },
+    "types !, fills at the cursor, Ctrl+X Enter": async (c) => { s.press("!"); await pause(150); await s.door.order("fill", { text: c, mode: "insert" }); await pause(100); t.save("shell-insert.txt", s.screen()); s.press(KEYS.send); },
     "fills ! and command together, Ctrl+X Enter": async (c) => { await s.door.order("fill", { text: `!${c}` }); await pause(100); s.press(KEYS.send); },
   };
   let n = 0;

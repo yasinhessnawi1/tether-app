@@ -52,6 +52,9 @@ jobs:
         with:
           node-version: 22
       - run: npm ci --prefix bench
+      # The package comes without the right to run its own helper.
+      - if: ${{ matrix.system == 'mac' }}
+        run: chmod +x bench/node_modules/node-pty/prebuilds/darwin-*/spawn-helper
       - name: Claude Code, by its own installer
         if: ${{ matrix.system != 'windows' }}
         run: curl -fsSL https://claude.ai/install.sh | bash -s "$VERSION"

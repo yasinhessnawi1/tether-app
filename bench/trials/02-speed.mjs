@@ -33,7 +33,7 @@ export async function run(t) {
       await s.type(`play:${play}`);
       const said = await s.after(sent, (e) => e.what === "model.said" && e.main, 90000, "the end of the model's answer");
       const asked = s.events.find((e) => e.at >= sent.at && e.what === "model.asked" && e.main);
-      const done = await s.after(said, (e) => e.what === "osc" && ["done", "idle"].includes(e.state), 60000, "the end of the turn");
+      const done = await s.after(said, (e) => e.what === "file" && e.status === "idle", 60000, "the end of the turn");
       (play === "talk" ? ends : floods).push(play === "talk" ? done.at - said.at : done.at - asked.at);
       await pause(700);
     }
