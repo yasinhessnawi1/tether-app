@@ -630,7 +630,8 @@ mod tests {
         let shelf = Shelf::default();
         shelf.put_for_test("Waits?", 1);
         let waits = shelf.all().remove(0);
-        let over = Asked { answer: Some(Answer::choice("a")), ..waits.clone() };
+        let mut over = waits.clone();
+        over.takes(Some(Answer::choice("a")));
         let seen = |asked: &Asked| (0, Seen { asked: asked.clone(), tab: None, held: None });
         let mut all: Vec<_> = (0..MOST_PUT).map(|_| seen(&over)).collect();
         all.push(seen(&waits));
