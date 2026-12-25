@@ -206,7 +206,7 @@ mod tests {
         let older = r#"{"account":"/a","name":"Ada"}"#;
         std::fs::write(dir.join(FILE), older).unwrap();
         let (_, text) = change(&dir, Some(older), |b| b.accounts.push("/b".into())).unwrap();
-        assert!(text.contains(""accounts"") && !text.contains(""account""), "{text}");
+        assert!(text.contains(r#""accounts""#) && !text.contains(r#""account""#), "{text}");
         assert_eq!(load(&dir).unwrap().accounts, ["/a", "/b"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }

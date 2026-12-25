@@ -177,6 +177,11 @@ impl Personas {
         }
     }
 
+    /// The person has saved the settings.
+    pub(super) fn saved(&self) {
+        lock(&self.0.marks).saved();
+    }
+
     /// The person wants something of it.
     pub(super) fn wanted(&self, awake: bool) {
         lock(&self.0.marks).anew(awake, shelf::now());
@@ -384,8 +389,9 @@ impl Personas {
     /// with the next message: else it would go on where they do not want it any more.
     #[cfg(unix)]
     pub(super) fn fits(&self, id: &Id, dir: &Path) {
-        let ticked = self.bounds(dir).map(|b| b.accounts).ok();
-        lock(&self.0.marks).chosen(ticked.as_deref());
+        if let Ok(b) = self.bounds(dir) {
+            lock(&self.0.marks).ticked(&b.accounts);
+        }
         // Words that wait for an account may have one now.
         if let Some(w) = lock(&self.0.waiting).get_mut(id) {
             w.at = 0;

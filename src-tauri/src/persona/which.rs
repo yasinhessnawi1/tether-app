@@ -101,15 +101,17 @@ impl Marks {
         }
     }
 
-    /// The person has chosen something, perhaps another model, which has limits of its own. `ticked`: the
-    /// accounts, when that can be read.
-    pub fn chosen(&mut self, ticked: Option<&[String]>) {
+    /// The person has saved the settings, perhaps with another model, which has limits of its own. So every
+    /// account is tried again.
+    pub fn saved(&mut self) {
         self.met.clear();
         self.out.clear();
-        if let Some(on) = ticked {
-            self.asks.retain(|a, _| on.contains(a));
-            self.wanted.take_if(|a| !on.contains(a));
-        }
+    }
+
+    /// Only these accounts have a tick now.
+    pub fn ticked(&mut self, on: &[String]) {
+        self.asks.retain(|a, _| on.contains(a));
+        self.wanted.take_if(|a| !on.contains(a));
     }
 
     pub fn room(&self, a: &Account, windows: &[Window], now: u64) -> Room {
@@ -384,13 +386,13 @@ mod tests {
             m.anew(awake, NOW + after);
             assert_eq!((m.out.contains_key("/a"), m.alone.len(), m.met.len()), (out, 0, 1), "{awake} {after}");
         }
-        // Another model has limits of its own. A tick that is gone takes its question along.
         let mut m = made();
-        m.chosen(Some(&dirs(&["/a"])));
-        assert_eq!((m.met.len(), m.out.len(), m.asks.contains_key("/a"), m.asks.contains_key("/b"), m.wanted), (0, 0, true, false, None));
+        m.saved();
+        assert_eq!((m.met.len(), m.out.len(), m.asks.len()), (0, 0, 2));
+        // A tick that is gone takes its question along.
         let mut m = made();
-        m.chosen(None);
-        assert_eq!((m.asks.len(), m.wanted.is_some()), (2, true), "nobody can say what is ticked");
+        m.ticked(&dirs(&["/a"]));
+        assert_eq!((m.asks.contains_key("/a"), m.asks.contains_key("/b"), m.wanted, m.met.len()), (true, false, None, 1));
 
         // The person wanted to answer there, and nobody did.
         for (on, ready, wanted, asks) in [("/b", false, false, true), ("/b", true, true, false), ("/a", false, true, false)] {

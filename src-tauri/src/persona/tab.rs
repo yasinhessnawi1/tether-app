@@ -229,6 +229,7 @@ impl Personas {
         self.change_bounds(dir, |b| (b.accounts, b.name, b.model, b.effort) = (each, Some(name.trim().to_string()), model, effort))?;
         self.born(dir, id)?;
         drop(held);
+        self.saved();
         self.fits(id, dir);
         Ok(())
     }

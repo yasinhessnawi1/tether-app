@@ -143,6 +143,7 @@ impl Personas {
             return self.accept_lines(&Id::Varde, dir, sum, take);
         }
         self.accept_file(dir, file, sum, take)?;
+        self.saved();
         self.fits(&Id::Varde, dir);
         Ok(())
     }
