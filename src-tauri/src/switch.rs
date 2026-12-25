@@ -9,7 +9,7 @@ use crate::{os, peer, ssh, util};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     match (std::fs::metadata(a), std::fs::metadata(b)) {
         (Ok(x), Ok(y)) => os::file_id(a, &x) == os::file_id(b, &y),
         _ => false,
@@ -19,7 +19,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 /// The session's side folder (`<id>/`: subagent transcripts, stored tool results)
 /// may exist on either side, depending on which account first needed it. When
 /// exactly one side has it, the other gets a symlink; two real folders are left alone.
-fn link_side_folder(a: &Path, b: &Path) {
+pub(crate) fn link_side_folder(a: &Path, b: &Path) {
     let absent = |p: &Path| std::fs::symlink_metadata(p).is_err();
     if a.is_dir() && absent(b) {
         let _ = os::link_dir(a, b);

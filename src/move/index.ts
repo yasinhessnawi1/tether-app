@@ -2,7 +2,8 @@ import { api, type Machine, type Profile, type SessionInfo } from "../api";
 import type { AppCtx } from "../ctx";
 import { h } from "../dom";
 import { errText, openModal } from "../sessions/modal";
-import { leftLine, proposed, replacedLine } from "./pure";
+import { HERE } from "../platform";
+import { leftLine, onShelf, proposed, replacedLine, shelfLine } from "./pure";
 
 /** Lays out the files that the last move into this session's folder replaced, and shows them. */
 export async function showBefore(ctx: AppCtx, s: SessionInfo): Promise<void> {
@@ -14,7 +15,15 @@ export async function showBefore(ctx: AppCtx, s: SessionInfo): Promise<void> {
 
 /** Asks where a session goes, carries it there, and opens it. `moved` puts the one here away. */
 export async function openMove(ctx: AppCtx, s: SessionInfo, to: Machine, moved: () => void): Promise<void> {
-  const [profiles, home, there] = await Promise.all([api.listProfiles(to.id), api.fsHome(s.machine), api.fsHome(to.id)]);
+  const [profiles, home, there, shelf, machines] = await Promise.all([
+    api.listProfiles(to.id),
+    api.fsHome(s.machine),
+    api.fsHome(to.id),
+    api.shelfShow(s.machine).then((r) => r.all, () => []),
+    api.listMachines().catch(() => []),
+  ]);
+  const from = s.machine === "local" ? HERE : (machines.find((x) => x.id === s.machine)?.label ?? "the machine it is on");
+  const waits = shelfLine(onShelf(shelf, s.sessionId), from);
   const accounts = profiles.filter((p) => p.loggedIn);
   if (!accounts.length) return ctx.toast("No account is signed in on " + to.label + ".", "error");
 
@@ -40,6 +49,7 @@ export async function openMove(ctx: AppCtx, s: SessionInfo, to: Machine, moved: 
     h("label", null, project, " Bring the project too: this branch with its history, and what is not committed yet"),
     h("div", { class: "ses-hint" }, "A folder without git goes as it is. What looks like a key, or can be made again, stays here and is named."),
     h("div", { class: "ses-hint" }, "Without the project, only the conversation goes, into a folder that is there already. Your folder here stays as it is. Nothing is overwritten there."),
+    waits ? h("div", { class: "ses-hint" }, waits) : null,
     state,
     h("div", { class: "docs-form-end" }, cancel, start),
   );
@@ -51,7 +61,9 @@ export async function openMove(ctx: AppCtx, s: SessionInfo, to: Machine, moved: 
     if (!toDir) return void (state.textContent = "Say which folder.");
     const p: Profile = accounts[Number(who.value)];
     busy = start.disabled = true;
-    state.textContent = "Moving. A large project takes a while.";
+    // Closing the window stops nothing from here on.
+    cancel.textContent = "Hide";
+    state.textContent = "Moving. A large project takes a while. It goes on when you hide this.";
     api
       .sessionMove({ from: s.machine, to: to.id, session: s.sessionId, transcript: s.transcriptPath, dir: s.cwd, toDir, toConfig: p.configDir, project: project.checked })
       .then((r) => {
@@ -65,7 +77,10 @@ export async function openMove(ctx: AppCtx, s: SessionInfo, to: Machine, moved: 
         // the dialog may have been closed meanwhile
         if (!form.isConnected) ctx.toast("The session was not moved: " + errText(err), "error");
       })
-      .finally(() => (busy = start.disabled = false));
+      .finally(() => {
+        busy = start.disabled = false;
+        cancel.textContent = "Cancel";
+      });
   });
   m.body.appendChild(form);
   m.footer.style.display = "none";

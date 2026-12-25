@@ -796,6 +796,9 @@ impl PtyManager {
         if let Some(pid) = remote::live_elsewhere(&spec.machine, &args, |p| self.is_ours(p)) {
             return Err(remote::live_elsewhere_error(pid));
         }
+        if ssh::is_local(&spec.machine) {
+            crate::moving::opens_here(&args)?;
+        }
         let cfg = machines::load_config_or_default();
         let rc = remote::rc_enabled(&cfg, &spec.machine, spec.env_config_dir.as_deref());
         // On another machine the helper would look for a Tether there.

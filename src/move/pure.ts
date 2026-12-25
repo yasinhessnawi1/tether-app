@@ -1,3 +1,4 @@
+import type { Shelved } from "../api";
 import { slashes } from "../dom";
 
 /** The same place below the home folder over there; else a folder of the same name in it. */
@@ -11,6 +12,18 @@ export function proposed(cwd: string, home: string, there: string): string {
 export function replacedLine(n: number): string {
   if (!n) return "";
   return (n === 1 ? "1 file there was replaced and is kept" : `${n} files there were replaced and are kept`) + ': right-click the session, "Files from before the move".';
+}
+
+/** How many questions of this session wait on the shelf of the machine it leaves, or have an answer it has not read. */
+export function onShelf(all: Pick<Shelved, "by" | "answer" | "withdrawn" | "heard">[], session: string): number {
+  return all.filter((q) => q.by.session === session && (q.answer ? !q.heard : q.withdrawn === null)).length;
+}
+
+/** The shelf does not move, and the session reads its answers only there. */
+export function shelfLine(n: number, here: string): string {
+  if (!n) return "";
+  const what = n === 1 ? "1 question of this session is on the shelf and stays" : `${n} questions of this session are on the shelf and stay`;
+  return `${what} on ${here}. It cannot read an answer to that from the other machine: tell it there yourself.`;
 }
 
 /** What stayed behind, in one line: git ignores it, and keys are often among it. `plain`: the

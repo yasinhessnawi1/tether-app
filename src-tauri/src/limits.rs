@@ -186,8 +186,13 @@ pub const NEAR: f64 = 90.0;
 
 fn nearly(account: &str, windows: &[Window]) -> Option<String> {
     let w = windows.iter().filter(|w| w.percent >= NEAR).max_by(|a, b| a.percent.total_cmp(&b.percent))?;
-    let what = if w.name == "week" { "weekly" } else { "5-hour" };
-    Some(format!("The account \"{account}\" has used {NEAR}% or more of its {what} limit."))
+    let [week, hours] = said_of(account);
+    Some(if w.name == "week" { week } else { hours })
+}
+
+/// All that is ever said of an account that is close to a limit.
+pub(crate) fn said_of(account: &str) -> [String; 2] {
+    ["weekly", "5-hour"].map(|what| format!("The account \"{account}\" has used {NEAR}% or more of its {what} limit."))
 }
 
 /// Which of these accounts are close to a limit, in words that stay the same while they are. `envs` are config folders as sessions are started with them; None is the usual one.

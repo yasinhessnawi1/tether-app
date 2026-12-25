@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -37,6 +37,9 @@ const KILL_TRIES: u32 = 40;
 /// Longest single piece of input: a large paste.
 const MAX_INPUT: usize = 32 * 1024 * 1024;
 const GONE: &str = "no such pty";
+/// At a quit each machine gets this long to be reached and to end what runs there.
+const QUIT_WAIT: Duration = Duration::from_secs(3);
+const REMOVED: &str = "The pairing with this machine has ended, so this tab no longer shows it. The program runs on there.";
 
 fn lock<T: ?Sized>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -160,6 +163,8 @@ pub async fn serve(mgr: PtyManager, start: Start, mut tx: SendStream, mut rx: Re
 
 enum Ask {
     Send(Vec<u8>),
+    /// What the person typed, and when.
+    Typed(Instant, Vec<u8>),
     Resize(u16, u16),
     /// A page shows it from now on, from the beginning.
     Attach,
@@ -181,6 +186,25 @@ struct SavedFar {
     peer: EndpointId,
     remote: String,
     note: String,
+}
+
+impl Far {
+    fn saved(&self) -> SavedFar {
+        SavedFar { peer: self.peer, remote: self.remote.clone(), note: self.note.clone() }
+    }
+}
+
+fn line_of(text: &str) -> PtyEvent {
+    PtyEvent::Data { data: STANDARD.encode(format!("\r\n\x1b[0;2m{text}\x1b[0m\r\n")) }
+}
+
+/// The last a page hears of a terminal on a machine that is no longer paired.
+fn let_down(page: &Mutex<Option<OnEvent>>) {
+    if let Some(f) = lock(page).take() {
+        f(line_of(REMOVED));
+        // 0: nothing broke, so the page does not try to bring it back.
+        f(PtyEvent::Exit { code: Some(0) });
+    }
 }
 
 #[derive(Default)]
@@ -228,12 +252,11 @@ impl FarTerms {
     }
 
     fn save(&self, table: &Table) {
-        let all: Vec<SavedFar> = table
-            .all
-            .values()
-            .map(|f| SavedFar { peer: f.peer, remote: f.remote.clone(), note: f.note.clone() })
-            .collect();
-        let saved = serde_json::to_vec(&all).map_err(|e| e.to_string());
+        self.write_down(&table.all.values().map(Far::saved).collect::<Vec<_>>());
+    }
+
+    fn write_down(&self, all: &[SavedFar]) {
+        let saved = serde_json::to_vec(all).map_err(|e| e.to_string());
         if let Err(e) = saved.and_then(|b| super::store::write_private(&self.file, &b)) {
             eprintln!("terminals on other machines could not be noted: {e}");
         }
@@ -274,7 +297,7 @@ impl FarTerms {
     }
 
     pub fn write(&self, id: &str, data: &[u8]) -> Result<(), String> {
-        self.ask(id, Ask::Send([b"W", data].concat()))
+        self.ask(id, Ask::Typed(Instant::now(), [b"W", data].concat()))
     }
 
     pub fn resize(&self, id: &str, cols: u16, rows: u16) -> Result<(), String> {
@@ -308,9 +331,13 @@ impl FarTerms {
     }
 
     pub fn forget_peer(&self, peer: EndpointId) {
-        let mut table = lock(&self.table);
-        table.all.retain(|_, f| f.peer != peer);
-        self.save(&table);
+        let gone: Vec<Far> = {
+            let mut table = lock(&self.table);
+            let gone = table.all.extract_if(.., |_, f| f.peer == peer).map(|(_, f)| f).collect();
+            self.save(&table);
+            gone
+        };
+        gone.iter().for_each(|f| let_down(&f.page));
     }
 
     pub fn set_note(&self, id: &str, note: String) {
@@ -340,30 +367,32 @@ impl FarTerms {
     }
 
     /// Ends every program, for a Tether that quits. Waits a moment, because nothing is sent
-    /// after this process is gone.
+    /// after this process is gone. What could not be reached stays noted for the next Tether.
     pub fn kill_all(&self) {
-        let all: Vec<(EndpointId, String)> = {
-            let mut table = lock(&self.table);
-            // After `keep` there is nothing here to end, and the note belongs to the next Tether.
-            if table.all.is_empty() {
-                return;
-            }
-            let all = std::mem::take(&mut table.all).into_values().map(|f| (f.peer, f.remote)).collect();
-            self.save(&table);
-            all
-        };
+        let all = std::mem::take(&mut lock(&self.table).all);
+        // After `keep` there is nothing here to end, and the note belongs to the next Tether.
+        if all.is_empty() {
+            return;
+        }
         let calls: Vec<_> = all
-            .into_iter()
-            .map(|(peer, remote)| {
-                let net = Arc::clone(&self.net);
-                self.rt.spawn(async move { net.call(peer, "pty_kill", json!({ "id": remote }), Duration::from_secs(3)).await })
+            .into_values()
+            .map(|f| {
+                let (net, far) = (Arc::clone(&self.net), f.saved());
+                self.rt.spawn(async move {
+                    let call = net.call(far.peer, "pty_kill", json!({ "id": far.remote }), QUIT_WAIT);
+                    let ended = matches!(tokio::time::timeout(QUIT_WAIT, call).await, Ok(Ok(_)));
+                    (!ended).then_some(far)
+                })
             })
             .collect();
-        self.rt.block_on(async {
+        let left: Vec<SavedFar> = self.rt.block_on(async {
+            let mut left = Vec::new();
             for c in calls {
-                let _ = c.await;
+                left.extend(c.await.ok().flatten());
             }
+            left
         });
+        self.write_down(&left);
     }
 
     /// Lets go of every terminal for the Tether after this one: the note on disk stays.
@@ -393,7 +422,8 @@ impl FarTerms {
                 f(e);
             }
         };
-        let note = |text: &str| tell(PtyEvent::Data { data: STANDARD.encode(format!("\r\n\x1b[0;2m{text}\x1b[0m\r\n")) });
+        let note = |text: &str| tell(line_of(text));
+        let paired = || self.net.store().get(&peer).is_some();
         let mut size = None;
         // Without a line there is no page yet either: after a restart one has to ask first.
         let mut wanted = line.is_some();
@@ -401,12 +431,14 @@ impl FarTerms {
         // The person has been told why nothing moves.
         let mut told = false;
         let mut lost: Option<tokio::time::Instant> = None;
+        // Typed blindly before this moment, so not sent: it could answer another question.
+        let mut blind: Option<Instant> = None;
         loop {
             let end = match line.take() {
                 Some((tx, rx)) => {
                     pause = RETRY_FIRST;
                     told = false;
-                    self.show(tx, rx, &mut asked, &mut size, &tell).await
+                    self.show(tx, rx, &mut asked, &mut size, blind, &tell).await
                 }
                 None if !wanted => match asked.recv().await {
                     Some(Ask::Attach) => End::Again,
@@ -422,9 +454,11 @@ impl FarTerms {
                     let start = Start::Attach { id: remote.clone() };
                     match self.net.terminal(peer, &start, CALL_WAIT).await {
                         Ok((_, tx, rx)) => {
+                            blind = lost.map(|_| Instant::now());
                             line = Some((tx, rx));
                             continue;
                         }
+                        Err(_) if !paired() => End::Lost,
                         // It ended, or the Tether over there was closed.
                         Err(e) if e.contains(GONE) && lost.is_none_or(|t| t.elapsed() > SETTLE) => {
                             note("the program is no longer running on the other machine");
@@ -434,7 +468,6 @@ impl FarTerms {
                             if !std::mem::replace(&mut told, true) {
                                 note(&format!("{e} This tab keeps trying; the program over there runs on."));
                             }
-                            // Typed blindly, so not sent later: it could answer another question.
                             let until = tokio::time::Instant::now() + pause;
                             pause = (pause * 2).min(RETRY_LAST);
                             let mut end = None;
@@ -448,7 +481,7 @@ impl FarTerms {
                                         size = Some((c, r));
                                         None
                                     }
-                                    Some(Ask::Send(_)) => None,
+                                    Some(Ask::Send(_) | Ask::Typed(..)) => None,
                                 };
                                 if end.is_some() {
                                     break;
@@ -465,6 +498,10 @@ impl FarTerms {
             match end {
                 End::Again => wanted = true,
                 End::Left => wanted = false,
+                End::Lost if !paired() => {
+                    self.forget(n);
+                    return let_down(&page);
+                }
                 End::Lost => {
                     told = true;
                     lost = Some(tokio::time::Instant::now());
@@ -489,6 +526,7 @@ impl FarTerms {
         mut rx: RecvStream,
         asked: &mut UnboundedReceiver<Ask>,
         size: &mut Option<(u16, u16)>,
+        blind: Option<Instant>,
         tell: &impl Fn(PtyEvent),
     ) -> End {
         let (got, mut events) = mpsc::channel::<PtyEvent>(8);
@@ -524,7 +562,8 @@ impl FarTerms {
                         None | Some(Ask::Leave) => break End::Left,
                         Some(Ask::Attach) => break End::Again,
                         Some(Ask::Kill) => break End::Killed,
-                        Some(Ask::Send(m)) => m,
+                        Some(Ask::Typed(at, _)) if blind.is_some_and(|b| at < b) => continue,
+                        Some(Ask::Send(m) | Ask::Typed(_, m)) => m,
                         Some(Ask::Resize(c, r)) => {
                             *size = Some((c, r));
                             size_message(c, r)
@@ -549,5 +588,153 @@ impl FarTerms {
             tokio::time::sleep(RETRY_LAST).await;
         }
         eprintln!("a closed tab's program may still run on a machine that is not reachable");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::path::Path;
+    use std::sync::atomic::AtomicU32;
+
+    use iroh::address_lookup::memory::MemoryLookup;
+    use serde_json::Value;
+
+    use super::super::net::{Me, Reach, Service};
+    use super::super::store::{identity, Peer, Store};
+    use super::*;
+    use crate::machines::tests::temp_dir;
+
+    #[derive(Default)]
+    struct Runs {
+        ptys: PtyManager,
+        /// Answers the next request for a terminal only after so many milliseconds.
+        slow: AtomicU32,
+    }
+
+    impl Service for Runs {
+        fn call(&self, _: &EndpointId, method: &str, params: Value) -> Result<Value, String> {
+            assert_eq!(method, "pty_kill");
+            self.ptys.kill(params["id"].as_str().unwrap()).map(|()| Value::Null)
+        }
+        fn terminals(&self) -> Option<PtyManager> {
+            std::thread::sleep(Duration::from_millis(self.slow.swap(0, Ordering::SeqCst).into()));
+            Some(self.ptys.clone())
+        }
+    }
+
+    /// What a page has got.
+    #[derive(Default)]
+    struct Page {
+        text: String,
+        replays: u32,
+        exit: Option<Option<i32>>,
+    }
+
+    /// This machine, and one that it controls.
+    struct Two {
+        rt: tokio::runtime::Runtime,
+        here: Arc<Net>,
+        there: Arc<Net>,
+        runs: Arc<Runs>,
+        far: FarTerms,
+        file: PathBuf,
+    }
+
+    impl Two {
+        fn new() -> Two {
+            let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap();
+            let (a, b, lookup) = (temp_dir("far-a"), temp_dir("far-b"), MemoryLookup::new());
+            let start = |dir: &Path, service: Arc<Runs>| {
+                let store = Arc::new(Store::open(dir).unwrap());
+                rt.block_on(Net::start(identity(dir).unwrap(), Reach::Loopback(lookup.clone()), Me { name: "m".into(), server: false }, store, service)).unwrap()
+            };
+            let runs = Arc::new(Runs::default());
+            let (here, there) = (start(&a, Arc::default()), start(&b, Arc::clone(&runs)));
+            here.store().put(Peer { id: there.id(), name: "there".into(), server: true, controls_me: false, i_control: true }).unwrap();
+            there.store().put(Peer { id: here.id(), name: "here".into(), server: false, controls_me: true, i_control: false }).unwrap();
+            let file = a.join("far-terminals.json");
+            let far = FarTerms::new(Arc::clone(&here), rt.handle().clone(), file.clone());
+            Two { rt, here, there, runs, far, file }
+        }
+
+        /// A program there that says again what it is told.
+        fn open(&self) -> (String, Arc<Mutex<Page>>) {
+            let page = Arc::new(Mutex::new(Page::default()));
+            let p = Arc::clone(&page);
+            let spec = serde_json::from_value(json!({ "machine": "peer:x", "kind": "shell", "cwd": "/", "cols": 200, "rows": 20 })).unwrap();
+            let id = self
+                .far
+                .open(self.there.id(), spec, "a note".into(), Box::new(move |e| {
+                    let mut p = lock(&p);
+                    match e {
+                        PtyEvent::Data { data } => p.text += &String::from_utf8_lossy(&STANDARD.decode(data).unwrap()),
+                        PtyEvent::Replay { .. } => p.replays += 1,
+                        PtyEvent::Exit { code } => p.exit = Some(code),
+                        _ => {}
+                    }
+                }))
+                .unwrap();
+            self.far.write(&id, b"stty -echo; printf 'rea''dy'; exec cat\r").unwrap();
+            until(|| lock(&page).text.contains("ready"));
+            (id, page)
+        }
+    }
+
+    fn until(what: impl Fn() -> bool) {
+        for _ in 0..1500 {
+            if what() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("it did not come");
+    }
+
+    #[test]
+    fn keys_typed_while_the_line_is_down_are_never_sent() {
+        let t = Two::new();
+        let (id, page) = t.open();
+        t.runs.slow.store(1500, Ordering::SeqCst);
+        t.here.hang_up();
+        until(|| lock(&page).text.contains("connection lost"));
+        // It is being connected again already.
+        std::thread::sleep(Duration::from_millis(300));
+        t.far.write(&id, b"blindly\n").unwrap();
+        until(|| lock(&page).replays == 1);
+        t.far.write(&id, b"seen\n").unwrap();
+        until(|| lock(&page).text.contains("seen"));
+        assert!(!lock(&page).text.contains("blindly"), "{}", lock(&page).text);
+        t.runs.ptys.kill_all();
+    }
+
+    #[test]
+    fn a_quit_waits_only_a_moment_and_forgets_nothing_that_still_runs() {
+        let t = Two::new();
+        t.open();
+        t.far.kill_all();
+        assert_eq!((t.runs.ptys.live_count(), std::fs::read_to_string(&t.file).unwrap().as_str()), (0, "[]"));
+        t.open();
+        t.rt.block_on(t.there.stop());
+        let since = Instant::now();
+        t.far.kill_all();
+        assert!(since.elapsed() < Duration::from_secs(5), "{:?}", since.elapsed());
+        assert!(t.far.list().is_empty() && std::fs::read_to_string(&t.file).unwrap().contains("a note"));
+        t.runs.ptys.kill_all();
+    }
+
+    #[test]
+    fn the_tabs_of_a_machine_that_is_removed_are_told() {
+        let t = Two::new();
+        let over = |page: &Mutex<Page>| lock(page).exit == Some(Some(0)) && lock(page).text.contains(REMOVED);
+        // First only here, then as either side ends it.
+        let (_, page) = t.open();
+        t.far.forget_peer(t.there.id());
+        until(|| over(&page));
+        let (_, page) = t.open();
+        t.rt.block_on(t.there.unpair(t.here.id())).unwrap();
+        until(|| over(&page));
+        assert!(t.far.list().is_empty() && !lock(&page).text.contains("reconnects"));
+        assert_eq!(t.runs.ptys.live_count(), 2, "the programs run on");
+        t.runs.ptys.kill_all();
     }
 }
