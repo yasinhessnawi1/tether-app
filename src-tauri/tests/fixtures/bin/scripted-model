@@ -6,18 +6,21 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 def words(content):
-    if isinstance(content, str):
-        return [content]
     return [b["text"] for b in content if b["type"] == "text"]
 
 
 def answer(body):
-    last = body["messages"][-1]["content"]
-    text = "\n".join(t for t in words(last) if "<system-reminder>" not in t)
+    # Everything since its last answer: what a hook adds may be a message of its own after the prompt.
+    new = []
+    for m in reversed(body["messages"]):
+        if m["role"] == "assistant":
+            break
+        new[:0] = [{"type": "text", "text": m["content"]}] if isinstance(m["content"], str) else m["content"]
+    text = "\n".join(words(new))
     names = [t["name"] for t in body.get("tools", [])]
     if "use the list" in text and "mcp__persona__list" in names:
         return dict(type="tool_use", id="toolu_scripted0001", name="mcp__persona__list", input={"do": "add", "items": [{"text": "Look at the cart"}]})
-    if not isinstance(last, str) and any(b["type"] == "tool_result" for b in last):
+    if any(b["type"] == "tool_result" for b in new):
         return dict(type="text", text="It is on the list.")
     return dict(type="text", text="The scripted answer.")
 

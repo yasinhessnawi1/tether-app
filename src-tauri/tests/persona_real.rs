@@ -144,7 +144,7 @@ fn it_listens_answers_and_goes_on() {
 
     // Its own tools work, and what it changes is there.
     let t = one.answered("Please use the list");
-    assert_eq!(t["end"]["end"], "answered", "{t}");
+    assert_eq!((&t["end"]["end"], &t["answer"]["text"]), (&json!("answered"), &json!("It is on the list.")), "{t}");
     let shown = one.all.shown(&Id::Varde, &one.dir, look(), one.accounts.clone(), &root.to_string_lossy(), shelf::now());
     assert!(serde_json::to_string(&shown).unwrap().contains("Look at the cart"), "the list has it");
 
