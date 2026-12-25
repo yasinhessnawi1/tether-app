@@ -26,9 +26,26 @@ pub fn when() -> When {
     if installed() { When::Start } else { When::Never }
 }
 
-/// Whether systemd took the service over from here.
+/// Whether systemd took the service over from here. With files of its own somewhere else this is a
+/// test, and the service in systemd is the machine's.
 fn installed() -> bool {
-    cfg!(target_os = "linux") && unit_path().is_some_and(|p| p.exists())
+    cfg!(target_os = "linux") && std::env::var_os("TETHER_CONFIG_DIR").is_none() && unit_path().is_some_and(|p| p.exists())
+}
+
+/// Whether systemd ends the service, and all that runs in it, when this person logs out: the machine
+/// did not allow it to stay.
+pub fn ends_with_login() -> bool {
+    if !installed() {
+        return false;
+    }
+    // SAFETY: only asks for a number.
+    #[cfg(unix)]
+    let me = unsafe { libc::geteuid() }.to_string();
+    #[cfg(not(unix))]
+    let me = String::new();
+    let mut cmd = Command::new("loginctl");
+    cmd.args(["show-user", &me, "--property=Linger"]).stdin(Stdio::null()).stderr(Stdio::null());
+    cmd.output().is_ok_and(|o| o.stdout.trim_ascii() == b"Linger=no")
 }
 
 fn systemctl(args: &[&str]) -> bool {

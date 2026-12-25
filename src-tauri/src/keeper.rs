@@ -264,6 +264,13 @@ pub fn run(path: &Path) -> i32 {
     }
 }
 
+/// Sleeps until somebody knocks, or `within` is over.
+fn knocks(at: &UnixListener, within: Duration) -> bool {
+    let mut fd = libc::pollfd { fd: at.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    // SAFETY: one valid entry, and its descriptor is open for the whole call.
+    unsafe { libc::poll(&mut fd, 1, within.as_millis() as i32) > 0 }
+}
+
 fn keep(path: &Path) -> Io<()> {
     // SAFETY: descriptor 0 is the socket Tether started this process with; nothing else uses it.
     let mut tether = unsafe { UnixStream::from_raw_fd(0) };
@@ -280,8 +287,9 @@ fn keep(path: &Path) -> Io<()> {
 
     let mut idle_since = None;
     loop {
-        match listener.accept() {
-            Ok((mut s, _)) if same_user(&s) => {
+        // Not longer, for the look below at what still runs.
+        match knocks(&listener, Duration::from_secs(60)).then(|| listener.accept()) {
+            Some(Ok((mut s, _))) if same_user(&s) => {
                 s.set_nonblocking(false)?;
                 let all = mgr.hand_over();
                 if give(&mut s, &all).is_ok() {
@@ -289,13 +297,36 @@ fn keep(path: &Path) -> Io<()> {
                 }
                 mgr.adopt(all);
             }
-            Ok(_) => {}
-            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+            Some(Ok(_)) | None => {}
+            // It may knock on without being let in.
+            Some(Err(_)) => std::thread::sleep(Duration::from_millis(100)),
         }
         if mgr.live_count() > 0 {
             idle_since = None;
         } else if idle_since.get_or_insert_with(Instant::now).elapsed() > LINGER {
             return std::fs::remove_file(path);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_keeper_sleeps_until_somebody_knocks() {
+        let path = crate::machines::tests::temp_dir("knock").join("s");
+        let at = UnixListener::bind(&path).unwrap();
+        let t = Instant::now();
+        assert!(!knocks(&at, Duration::from_millis(300)));
+        assert!(t.elapsed() >= Duration::from_millis(300));
+        let p = path.clone();
+        let other = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            UnixStream::connect(p).unwrap()
+        });
+        assert!(knocks(&at, Duration::from_secs(30)));
+        assert!(t.elapsed() < Duration::from_secs(20), "it is let in at once");
+        drop(other.join());
     }
 }

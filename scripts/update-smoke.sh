@@ -37,4 +37,41 @@ kill -0 "$pid" || fail "the service has another process id"
 for _ in $(seq 1 80); do t status > "$work/status.log"; ! grep -q "online for paired" "$work/status.log" || break; sleep 0.25; done
 grep -q "online for paired" "$work/status.log" || fail "not online"
 t update | grep -q "newest" || fail "updates twice"
+serve() { HOME=$work SHELL=/bin/sh TETHER_CONFIG_DIR=$work/c TETHER_UPDATE_FROM=$work/rel "$work/bin/tether" serve > "$work/serve.log" 2>&1 & pid=$!; }
+
+# Stopped by somebody in its first minute, it is not a bad one. After that it is not on trial any more.
+[ -e "$work/c/update/before-service" ] || fail "no way back in the first minute"
+kill "$pid"; wait "$pid" || true
+serve
+wait_for "tether $v2: online"
+for _ in $(seq 1 120); do [ -e "$work/c/update/trial-service" ] || break; sleep 1; done
+[ ! -e "$work/c/update/trial-service" ] && [ ! -e "$work/c/update/before-service" ] || fail "it runs and is still on trial"
+[ "$(t version)" = "tether $v2" ] && [ ! -e "$work/c/update/refused" ] || fail "a stop counts as a crash"
+
+# One that dies soon after it is online makes room for the one before it when it is started again.
+kill "$pid"; wait "$pid" || true
+cp "$old" "$work/bin/tether"
+serve
+wait_for "tether $v1: online"
+t update > "$work/dies.log" || fail "update to one that dies"
+wait_for "tether $v2: online"
+kill -9 "$pid"; wait "$pid" || true
+serve
+wait_for "tether $v1: online"
+grep -q "the version before it is back" "$work/serve.log" || fail "the one that died did not go back"
+[ "$(t version)" = "tether $v1" ] || fail "the one that died is still there"
+t update | grep -q "newest" || fail "takes the one that died again"
+rm "$work/c/update/refused"
+
+# So does one that cannot go online, and it is not taken again.
+mv "$work/c/identity.key" "$work/key" && mkdir "$work/c/identity.key"
+t update > "$work/bad.log" || fail "update to a bad one"
+grep -q "Updated to $v2" "$work/bad.log" || fail "the bad one was not tried"
+wait "$pid" || true
+grep -q "the version before it is back" "$work/serve.log" || fail "it did not go back"
+[ "$(t version)" = "tether $v1" ] || fail "the bad one is still there"
+rmdir "$work/c/identity.key" && mv "$work/key" "$work/c/identity.key"
+serve
+wait_for "tether $v1: online"
+t update | grep -q "newest" || fail "takes the bad one again"
 echo "update smoke: ok ($v1 to $v2)"

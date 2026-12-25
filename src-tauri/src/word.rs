@@ -93,13 +93,12 @@ pub fn say(found: &Result<Option<update::Ready>, String>) {
 pub fn update() -> Result<(), String> {
     let app = update::installed_app().ok_or("this Tether is not an installed app")?;
     std::fs::create_dir_all(update::dir()).map_err(|e| e.to_string())?;
-    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(crate::machines::config_dir().join("window.lock")).map_err(|e| e.to_string())?;
-    if file.try_lock().is_ok() {
+    if let Some(_closed) = crate::cli::window_lock(&crate::machines::config_dir())? {
         let Some(new) = update::look()? else {
             println!("Tether {} is the newest version.", update::HERE);
             return Ok(());
         };
-        update::replace_program(&new.path, &app)?;
+        update::swap_closed(&new, &app)?;
         println!("Updated to {}.", new.version);
         return Ok(());
     }

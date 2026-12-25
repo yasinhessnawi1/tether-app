@@ -66,8 +66,9 @@ $p = Open 'one'
 Shot 'one'
 $holders = @(Get-Process | Where-Object Name -like 'holder-*')
 if ($holders.Count -ne 1) { Fail "$($holders.Count) terminals" }
-foreach ($i in 1..60) { if (Test-Path "$conf\update\new\tether.exe") { break }; Start-Sleep 1 }
-if (-not (Test-Path "$conf\update\new\tether.exe")) { Fail 'the new version was not fetched' }
+$new = "$conf\update\new-99.0.0-windows-x86_64-app\tether.exe"
+foreach ($i in 1..60) { if (Test-Path $new) { break }; Start-Sleep 1 }
+if (-not (Test-Path $new)) { Fail 'the new version was not fetched' }
 Start-Sleep 5
 
 # Asked while it is open: the open one looks, and says what it found.
@@ -99,5 +100,59 @@ Stop-Process -Id $q.Id
 Start-Sleep 2
 if ($holders[0].HasExited) { Fail 'the terminal ended with a crash' }
 Stop-Process -Id $holders[0].Id
+
+# The way back, once the new version had taken over with nobody watching: its first start is gone
+# before there is a page.
+# For a moment there is no file by that name.
+function Version { try { (& $app version | Out-String).Trim() } catch { '' } }
+function Window { Get-CimInstance Win32_Process -Filter "Name='tether.exe'" | Where-Object { $_.CommandLine -notmatch '--swap| version' } }
+$was = (& "$t\old\app.exe" version | Out-String).Trim()
+function Back($what) {
+  foreach ($i in 1..90) { if ((Version) -eq $was) { break }; Start-Sleep 1 }
+  if ((Version) -ne $was) { Fail "${what}: the bad version is still there" }
+  foreach ($i in 1..20) { if (Window) { break }; Start-Sleep 1 }
+  if (-not (Window)) { Fail "${what}: the version before is not open" }
+  if ((Get-Content "$conf\update\refused-app" -ErrorAction SilentlyContinue) -notcontains '99.0.0') { Fail "${what}: it would be tried again" }
+  Get-Process tether | Stop-Process -Force
+  Start-Sleep 1
+  Remove-Item "$conf\update" -Recurse -Force
+}
+function Fresh {
+  Get-Process tether -ErrorAction SilentlyContinue | Stop-Process -Force
+  Start-Sleep 1
+  Remove-Item "$conf\update" -Recurse -Force
+  Copy-Item "$t\old\app.exe" $app -Force
+  & $app update | Out-Null
+  if ((Version) -ne 'tether 99.0.0') { Fail 'tether update, before the way back' }
+}
+# A person who quits it at once is no crash: it stays, nothing opens again, and its next start is watched.
+Fresh
+$quick = Start-Process $app -PassThru -RedirectStandardError "$t\app-quick.log"
+foreach ($i in 1..800) { $quick.Refresh(); if ($quick.HasExited -or $quick.MainWindowHandle -ne 0) { break }; Start-Sleep -Milliseconds 25 }
+[Win]::PostMessage($quick.MainWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+foreach ($i in 1..15) {
+  if ($quick.WaitForExit(3000)) { break }
+  # It may ask first.
+  [Win]::SetForegroundWindow($quick.MainWindowHandle) | Out-Null
+  [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+}
+if (-not $quick.HasExited) { Fail 'it does not quit at once' }
+$shown = Test-Path "$conf\update\shown"
+Write-Host "quit at once, before its page was there: $(-not $shown)"
+Start-Sleep 3
+if ((Version) -ne 'tether 99.0.0' -or (Test-Path "$conf\update\refused-app") -or (Window)) { Fail 'quit at once, it is taken for a bad version' }
+if (-not $shown -and -not (Test-Path "$conf\update\trial")) { Fail 'quit at once, its next start is not watched' }
+Fresh
+$bad = Start-Process $app -PassThru -RedirectStandardError "$t\app-bad.log"
+foreach ($i in 1..200) { if ((Test-Path "$conf\update\running") -or $bad.HasExited) { break }; Start-Sleep -Milliseconds 25 }
+Stop-Process -Id $bad.Id -Force
+Back 'first start'
+# And when a helper opened it: this one names its version, and has no window.
+New-Item -ItemType Directory -Force "$conf\update" | Out-Null
+Copy-Item "$t\new\tether.exe" "$conf\update\bad.exe"
+Start-Process $app -ArgumentList '--swap', '1', $app, "$conf\update\bad.exe", '99.0.0', 'front' -RedirectStandardError "$t\app-swap.log"
+foreach ($i in 1..20) { if ((Version) -ne $was) { break }; Start-Sleep -Milliseconds 500 }
+if ((Version) -ne 'tether 99.0.0') { Fail 'the helper did nothing' }
+Back 'restart'
 Write-Host 'windows app smoke: ok'
 exit 0

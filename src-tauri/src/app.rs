@@ -216,7 +216,7 @@ fn update_state(app: AppHandle) -> UpdateState {
     let w = window.as_ref();
     UpdateState {
         version: update::HERE,
-        failed: update::ready().and_then(|r| update::failed(&r.version)),
+        failed: update::ready().map_or_else(update::taken_back, |r| update::failed(&r.version)),
         ready: update::ready().map(|r| r.version),
         focused: w.is_some_and(|w| w.is_focused().unwrap_or(true)),
         fullscreen: w.is_some_and(|w| w.is_fullscreen().unwrap_or(true)),
@@ -763,15 +763,19 @@ fn only_one() -> Option<std::fs::File> {
 pub fn run() {
     #[cfg(windows)]
     let _only = (!smoke_mode()).then(only_one);
+    // Seen by `tether uninstall`.
+    #[cfg(not(windows))]
+    let _open = (!smoke_mode()).then(|| cli::window_lock(&machines::config_dir()));
     start_smoke_deadline();
     if !smoke_mode() {
+        update::app_begins();
         update::note_started("running");
     }
     let ptys = pty::PtyManager::default();
     // Nobody is contacted until the first pairing. Before the page, whose first question
     // includes the terminals that run on paired machines. It brings the kept terminals, and
-    // those of the service with them.
-    if !smoke_mode() && peer::paired() {
+    // those of the service with them: one that runs has them also without a pairing.
+    if !smoke_mode() && (peer::paired() || cli::service_runs(&machines::config_dir())) {
         if let Err(e) = peer::go_online(&ptys) {
             eprintln!("paired machines: {e}");
         }
@@ -1029,6 +1033,9 @@ pub fn run() {
         // Every way out that Tauri sees ends here. Stop the children directly instead of
         // leaving it to the hangup that follows when the PTY masters close.
         if let RunEvent::Exit = event {
+            if !smoke_mode() {
+                update::note_started(update::QUIT);
+            }
             again::closing();
             app.state::<persona::Personas>().end_all();
             let ptys = app.state::<pty::PtyManager>();

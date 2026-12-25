@@ -39,4 +39,21 @@ kill -0 "$shell" 2>/dev/null || fail "the terminal's shell has ended"
 [ "$(ls "$conf" | grep -c '^keep-')" = 0 ] || fail "a keeper still holds the terminal"
 "$t" uninstall --yes > "$work/uninstall.log"
 grep -q "Ended 1 terminals" "$work/uninstall.log" || fail "the new one does not know the terminal"
+# Typed in one of its own terminals, which ends on the way: nothing of it is left all the same.
+cp "$rel/tether-linux-x64" "$t" && chmod 755 "$t"
+shell=$("$left" "$t" "sleep 4; '$t' uninstall --yes")
+kill -0 "$shell" || fail "no second terminal"
+for _ in $(seq 1 80); do [ -e "$t" ] || [ -e "$conf" ] || break; sleep 0.25; done
+[ ! -e "$t" ] && [ ! -e "$conf" ] || fail "uninstalled halfway from a terminal of its own: $(ls -A "$conf" "$work/bin" 2>&1)"
+for _ in $(seq 1 40); do kill -0 "$shell" 2>/dev/null || break; sleep 0.25; done
+if kill -0 "$shell" 2>/dev/null; then fail "its own terminal runs on"; fi
+# What could not be done there is still to be read afterwards: a paired machine that is not online.
+cp "$rel/tether-linux-x64" "$t" && chmod 755 "$t"
+shell=$("$left" "$t" "sleep 4; '$t' uninstall --yes")
+kill -0 "$shell" || fail "no third terminal"
+echo '{"peers":[{"id":"5866666666666666666666666666666666666666666666666666666666666666","name":"asleep","server":false,"controlsMe":true,"iControl":false}]}' > "$conf/peers.json"
+for _ in $(seq 1 240); do [ -e "$t" ] || break; sleep 0.25; done
+[ ! -e "$t" ] && [ "$(ls -A "$conf")" = uninstall.log ] || fail "after an uninstall with a machine that is away: $(ls -A "$conf" "$work/bin" 2>&1)"
+grep -q "Not reached: asleep" "$conf/uninstall.log" || fail "nothing says that a machine was not told"
+rm "$conf/uninstall.log" && rmdir "$conf"
 echo "install smoke: ok ($v1 to $v2${sd:+, systemd})"

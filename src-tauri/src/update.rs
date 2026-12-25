@@ -137,9 +137,18 @@ fn sha256(path: &Path) -> Result<String, String> {
     Ok(hex(&hash.finalize()))
 }
 
+/// On Windows the app and the service are two programs: where one does not start, the other still may.
+const REFUSED: &str = if cfg!(all(windows, feature = "gui")) { "refused-app" } else { "refused" };
+
 /// Versions that did not start here. They are not tried again.
 fn refused(dir: &Path) -> Vec<String> {
-    std::fs::read_to_string(dir.join("refused")).unwrap_or_default().lines().map(String::from).collect()
+    std::fs::read_to_string(dir.join(REFUSED)).unwrap_or_default().lines().map(String::from).collect()
+}
+
+fn refuse(dir: &Path, version: &str) {
+    let mut all = refused(dir);
+    all.push(version.into());
+    let _ = std::fs::write(dir.join(REFUSED), all.join("\n"));
 }
 
 /// The program inside what a release holds for this kind of machine.
@@ -171,13 +180,13 @@ impl Look<'_> {
         if file.name.is_empty() || file.name.starts_with(['.', '-']) || file.name.contains(['/', '\\']) {
             return Err("the list of versions names a file that cannot be".into());
         }
-        let got = self.dir.join("download");
+        let got = self.dir.join(format!("download-{}", self.kind));
         fetch(self.from, Some(&list.version), &file.name, &got, MAX_FILE)?;
         if !sha256(&got)?.eq_ignore_ascii_case(&file.sha256) {
             let _ = std::fs::remove_file(&got);
             return Err("the download is damaged; it is fetched again later".into());
         }
-        let path = self.unpack(&got, &file.name)?;
+        let path = self.unpack(&got, &file.name, &list.version)?;
         // It runs on this machine, and is what the list says.
         let said = run(Command::new(program(&path)).arg("version"))?;
         if String::from_utf8_lossy(&said).trim() != format!("tether {}", list.version) {
@@ -186,8 +195,10 @@ impl Look<'_> {
         Ok(Some(Ready { version: list.version, path }))
     }
 
-    fn unpack(&self, got: &Path, name: &str) -> Result<PathBuf, String> {
-        let to = self.dir.join("new");
+    /// Into a folder of its own: another version, or on Windows the other program of the same one, may
+    /// wait beside it to be put in place.
+    fn unpack(&self, got: &Path, name: &str, version: &str) -> Result<PathBuf, String> {
+        let to = self.dir.join(format!("new-{version}-{}", self.kind));
         let _ = std::fs::remove_dir_all(&to);
         std::fs::create_dir_all(&to).map_err(|e| e.to_string())?;
         if !name.ends_with(".tar.gz") {
@@ -208,6 +219,18 @@ impl Look<'_> {
     }
 }
 
+/// Deletes what was unpacked for this kind of program before `keep`.
+fn tidy(dir: &Path, kind: &str, keep: &Path) {
+    for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = f.file_name().to_string_lossy().into_owned();
+        // `new`: from 0.16.2 and before.
+        let ours = name == "new" || name.starts_with("new-") && name.ends_with(&format!("-{kind}"));
+        if ours && !keep.starts_with(f.path()) {
+            let _ = std::fs::remove_dir_all(f.path());
+        }
+    }
+}
+
 static READY: Mutex<Option<Ready>> = Mutex::new(None);
 
 pub fn ready() -> Option<Ready> {
@@ -224,9 +247,10 @@ pub fn look() -> Result<Option<Ready>, String> {
     let kind = format!("{}-{}{app}", std::env::consts::OS, std::env::consts::ARCH);
     let here = before.as_ref().map_or(HERE, |r| r.version.as_str());
     let found = Look { from: &source(), key: KEY, here, kind: &kind, dir: &dir() }.get()?;
-    let now = found.or(before);
-    lock(&READY).clone_from(&now);
-    Ok(now)
+    let Some(new) = found else { return Ok(before) };
+    *lock(&READY) = Some(new.clone());
+    tidy(&dir(), &kind, &new.path);
+    Ok(Some(new))
 }
 
 // ---------------------------------------------------------------------------
@@ -257,6 +281,95 @@ pub fn replace_program(new: &Path, exe: &Path) -> Result<(), String> {
 }
 
 const OLD: &str = ".tether.old-";
+
+/// Which version a service was changed to, until that one has been online for a minute and has looked
+/// for the next: from then on a fault in it can be mended by a later version.
+const SERVICE_TRIAL: &str = "trial-service";
+/// The program it had before.
+const SERVICE_BEFORE: &str = "before-service";
+
+/// Puts a new version in the place of the service's program, and keeps the one before for the way back.
+pub fn replace_service(new: &Ready, exe: &Path) -> Result<(), String> {
+    replace_on_trial(&dir(), new, exe)
+}
+
+fn replace_on_trial(dir: &Path, new: &Ready, exe: &Path) -> Result<(), String> {
+    let kept = std::fs::copy(exe, dir.join(SERVICE_BEFORE));
+    replace_program(&new.path, exe)?;
+    if let Err(e) = kept.and_then(|_| std::fs::write(dir.join(SERVICE_TRIAL), &new.version)) {
+        eprintln!("no way back from {}: {e}", new.version);
+    }
+    Ok(())
+}
+
+/// The service starts. True: this version began once before and was gone too soon, so the one
+/// before it is in its place again and has to be started.
+pub fn service_begins(exe: &Path) -> bool {
+    begins(&dir(), HERE, exe)
+}
+
+fn begins(dir: &Path, here: &str, exe: &Path) -> bool {
+    let note = dir.join(SERVICE_TRIAL);
+    let Ok(text) = std::fs::read_to_string(&note) else { return false };
+    match text.trim().split_once(' ') {
+        Some((v, _)) if v == here => go_back(dir, here, exe),
+        None if text.trim() == here => {
+            let _ = std::fs::write(&note, began(here));
+            false
+        }
+        // Another one was installed since.
+        _ => {
+            passed(dir);
+            false
+        }
+    }
+}
+
+/// The version of the service stays: it has shown that it runs, or a person put it there.
+pub fn service_stays() {
+    passed(&dir());
+}
+
+/// The service was asked to stop. When that was too soon to know, its next start is the first again.
+pub fn service_stops() {
+    stops(&dir(), HERE);
+}
+
+fn stops(dir: &Path, here: &str) {
+    let note = dir.join(SERVICE_TRIAL);
+    if std::fs::read_to_string(&note).is_ok_and(|t| t == began(here)) {
+        let _ = std::fs::write(&note, here);
+    }
+}
+
+fn began(version: &str) -> String {
+    format!("{version} began")
+}
+
+fn passed(dir: &Path) {
+    for f in [SERVICE_TRIAL, SERVICE_BEFORE] {
+        let _ = std::fs::remove_file(dir.join(f));
+    }
+}
+
+/// The service could not come online. True as in `service_begins`; false: this version is no new one.
+pub fn service_failed(exe: &Path) -> bool {
+    go_back(&dir(), HERE, exe)
+}
+
+fn go_back(dir: &Path, here: &str, exe: &Path) -> bool {
+    if !dir.join(SERVICE_TRIAL).exists() {
+        return false;
+    }
+    refuse(dir, here);
+    let back = replace_program(&dir.join(SERVICE_BEFORE), exe);
+    passed(dir);
+    match back {
+        Ok(()) => eprintln!("tether {here} did not stay online; the version before it is back"),
+        Err(ref e) => eprintln!("tether {here} did not stay online, and the version before it cannot be put back: {e}"),
+    }
+    back.is_ok()
+}
 
 /// Deletes the programs that were moved away and that have ended since. True: none is left.
 pub fn sweep(exe: &Path) -> bool {
@@ -322,10 +435,43 @@ pub const QUIET: &str = "--quiet";
 
 /// Starts the helper. It waits until this process has ended.
 pub fn swap_after_exit(new: &Ready, open: Open) -> Result<(), String> {
+    helper(&new.path, &new.version, open.word())
+}
+
+/// Puts the new version in the place of the app while that is closed.
+#[cfg(windows)]
+pub fn swap_closed(new: &Ready, app: &Path) -> Result<(), String> {
+    swap(&dir(), app, &new.path, &new.version, Duration::ZERO, None)?;
+    name_version(app);
+    Ok(())
+}
+
+/// Here from a change that nobody watched until the first start of the new version: which version
+/// it is, and where the one before is.
+const TRIAL: &str = "trial";
+
+/// The app starts. When a new version starts for the first time after such a change, a helper sees
+/// whether it comes up.
+pub fn app_begins() {
+    let Some(before) = on_trial(&dir(), HERE) else { return };
+    forget_steps(&dir());
+    if let Err(e) = helper(&before, HERE, TRIAL) {
+        eprintln!("nobody sees whether this version comes up: {e}");
+    }
+}
+
+fn on_trial(dir: &Path, here: &str) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(dir.join(TRIAL)).ok()?;
+    let _ = std::fs::remove_file(dir.join(TRIAL));
+    let (version, before) = text.split_once('\n')?;
+    (version == here).then(|| before.into())
+}
+
+fn helper(other: &Path, version: &str, how: &str) -> Result<(), String> {
     let app = installed_app().ok_or("this Tether is not an installed app")?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut cmd = Command::new(exe);
-    cmd.arg("--swap").arg(std::process::id().to_string()).arg(&app).arg(&new.path).arg(&new.version).arg(open.word());
+    cmd.arg("--swap").arg(std::process::id().to_string()).arg(&app).arg(other).arg(version).arg(how);
     cmd.current_dir(if cfg!(windows) { crate::util::home() } else { "/".into() }).stdin(Stdio::null()).stdout(Stdio::null());
     let log = std::fs::File::create(dir().join("swap.log")).map_err(|e| e.to_string())?;
     cmd.stderr(log);
@@ -387,7 +533,7 @@ fn alive(pid: i32) -> bool {
     pid > 1 && os::alive(pid as u32)
 }
 
-/// The new version says that its process runs, and later that its page is there.
+/// The new version says that its process runs, then that its page is there, and that it ends as it should.
 pub fn note_started(step: &str) {
     if dir().is_dir() {
         let _ = std::fs::write(dir().join(step), format!("{HERE} {}", std::process::id()));
@@ -400,20 +546,43 @@ fn noted(dir: &Path, step: &str, version: &str) -> Option<i32> {
     (v == version).then(|| pid.parse().ok())?
 }
 
-/// Puts `new` in the place of `app` and opens it. When it does not come up, the old one is put
-/// back and opened, and the version is noted. `open` starts the app in the folder.
-fn swap(dir: &Path, app: &Path, new: &Path, version: &str, wait: Duration, open: Option<&dyn Fn()>) -> Result<(), String> {
-    for step in ["running", "shown", "failed"] {
+/// The app ends because somebody quit it, and not by a crash.
+pub const QUIT: &str = "quit";
+
+fn forget_steps(dir: &Path) {
+    for step in ["running", "shown", QUIT, "failed", TRIAL] {
         let _ = std::fs::remove_file(dir.join(step));
     }
+}
+
+/// Puts `new` in the place of `app` and opens it, and watches it as below. `open` starts the app in
+/// the folder. Without it the first start is watched when it comes, see `app_begins`.
+fn swap(dir: &Path, app: &Path, new: &Path, version: &str, wait: Duration, open: Option<&dyn Fn()>) -> Result<(), String> {
+    forget_steps(dir);
     if let Err(e) = exchange(new, app) {
         if let Some(open) = open {
             open();
         }
         return Err(e);
     }
-    let Some(open) = open else { return Ok(()) };
+    let Some(open) = open else {
+        next_start_is_watched(dir, new, version);
+        return Ok(());
+    };
     open();
+    watch(dir, app, new, version, wait, open)
+}
+
+fn next_start_is_watched(dir: &Path, before: &Path, version: &str) {
+    if let Err(e) = std::fs::write(dir.join(TRIAL), format!("{version}\n{}", before.display())) {
+        eprintln!("no way back from {version}: {e}");
+    }
+}
+
+/// `app` has just started for the first time as `version`. When it does not come up, the one before
+/// it, which is at `new` now, is put back and opened, and the version is noted. Quit before that was
+/// to be seen, it is watched again at its next start.
+fn watch(dir: &Path, app: &Path, new: &Path, version: &str, wait: Duration, open: &dyn Fn()) -> Result<(), String> {
     let until = std::time::Instant::now() + wait;
     while std::time::Instant::now() < until {
         if noted(dir, "shown", version).is_some() {
@@ -425,30 +594,36 @@ fn swap(dir: &Path, app: &Path, new: &Path, version: &str, wait: Duration, open:
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    if noted(dir, "running", version).is_some_and(alive) {
+    let ran = noted(dir, "running", version);
+    if ran.is_some_and(alive) {
         // It runs and may hold sessions by now: never ended from here.
         return Err(format!("{version} runs, but its page did not report"));
     }
-    let mut all = refused(dir);
-    all.push(version.into());
-    let _ = std::fs::write(dir.join("refused"), all.join("\n"));
+    if ran.is_some() && noted(dir, QUIT, version) == ran {
+        next_start_is_watched(dir, new, version);
+        return Ok(());
+    }
+    refuse(dir, version);
     let back = exchange(new, app);
     open();
     back?;
     Err(format!("{version} did not start; the version before it is back"))
 }
 
-/// What Windows shows in its list of installed apps.
+/// What Windows shows in its list of installed apps: the version that is in place now.
 #[cfg(windows)]
-fn name_version(version: &str) {
+fn name_version(app: &Path) {
     const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Tether";
+    let Ok(said) = run(Command::new(app).arg("version")) else { return };
+    let said = String::from_utf8_lossy(&said);
+    let Some(version) = said.trim().strip_prefix("tether ") else { return };
     // Only where the installer made the entry.
     if run(Command::new("reg").args(["query", KEY])).is_ok() {
         let _ = run(Command::new("reg").args(["add", KEY, "/v", "DisplayVersion", "/d", version, "/f"]));
     }
 }
 
-/// The whole life of `tether --swap <pid> <app> <new> <version> <front|back|no>`.
+/// The whole life of `tether --swap <pid> <app> <new> <version> <front|back|no|trial>`.
 pub fn run_swap(args: &[String]) -> i32 {
     let [pid, app, new, version, how] = args else { return 2 };
     let Ok(pid) = pid.parse::<i32>() else { return 2 };
@@ -458,7 +633,7 @@ pub fn run_swap(args: &[String]) -> i32 {
         libc::signal(libc::SIGHUP, libc::SIG_IGN);
     }
     let until = std::time::Instant::now() + Duration::from_secs(60);
-    while alive(pid) {
+    while how != TRIAL && alive(pid) {
         if std::time::Instant::now() > until {
             eprintln!("Tether did not quit; nothing was changed");
             return 1;
@@ -491,20 +666,33 @@ pub fn run_swap(args: &[String]) -> i32 {
             eprintln!("{e}");
         }
     };
-    let open: Option<&dyn Fn()> = if how == "no" { None } else { Some(&open) };
-    match swap(&dir(), Path::new(app), Path::new(new), version, Duration::from_secs(60), open) {
-        Ok(()) => {
-            #[cfg(windows)]
-            name_version(version);
-            0
-        }
+    let (dir, app, new, wait) = (dir(), Path::new(app), Path::new(new), Duration::from_secs(60));
+    let done = match how.as_str() {
+        TRIAL => watch(&dir, app, new, version, wait, &open),
+        "no" => swap(&dir, app, new, version, wait, None),
+        _ => swap(&dir, app, new, version, wait, Some(&open)),
+    };
+    #[cfg(windows)]
+    name_version(app);
+    match done {
+        Ok(()) => 0,
         Err(e) => {
             eprintln!("{e}");
             // For the version that is open again: it tells the person, and does not try by itself.
-            let _ = std::fs::write(dir().join("failed"), format!("{version}\n{e}"));
+            let _ = std::fs::write(dir.join("failed"), format!("{version}\n{e}"));
             1
         }
     }
+}
+
+/// What to say of a newer version that was taken back: it is not tried again.
+pub fn taken_back() -> Option<String> {
+    taken_back_in(&dir(), HERE)
+}
+
+fn taken_back_in(dir: &Path, here: &str) -> Option<String> {
+    let all = refused(dir);
+    all.iter().rev().find(|v| newer(v, here)).and_then(|v| failed_in(dir, v))
 }
 
 /// Why `version` could not take over the last time it tried.
@@ -521,7 +709,7 @@ fn failed_in(dir: &Path, version: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
+    #[cfg(any(target_os = "macos", windows))]
     use std::cell::RefCell;
 
     fn folder(name: &str) -> PathBuf {
@@ -536,7 +724,7 @@ mod tests {
         let program = format!("#!/bin/sh\necho 'tether {says}'\n");
         std::fs::write(at.join("prog"), &program).unwrap();
         let sum = hex(&Sha256::digest(program.as_bytes()));
-        let list = format!(r#"{{"version":"{version}","files":{{"here":{{"name":"prog","sha256":"{sum}"}}}}}}"#);
+        let list = format!(r#"{{"version":"{version}","files":{{"here":{{"name":"prog","sha256":"{sum}"}},"here-app":{{"name":"prog","sha256":"{sum}"}}}}}}"#);
         std::fs::write(at.join("latest.json"), &list).unwrap();
         std::fs::write(at.join("latest.json.sig"), key.sign(list.as_bytes()).to_string()).unwrap();
     }
@@ -567,10 +755,26 @@ mod tests {
         let elsewhere = Look { from: &from, key: &public, here: "0.4.0", kind: "plan9", dir: &dir }.get();
         assert_eq!(elsewhere.unwrap(), None);
 
+        // The one that is ready may be put in place at any moment: what comes after leaves it alone,
+        // the next version and the other program of this one.
+        let other_kind = Look { from: &from, key: &public, here: "0.4.0", kind: "here-app", dir: &dir }.get().unwrap().unwrap();
+        release(&rel, &key, "0.6.0", "0.5.9");
+        assert!(get("0.5.0").unwrap_err().contains("says it is"));
+        let says = |r: &Ready| String::from_utf8(run(Command::new(&r.path).arg("version")).unwrap()).unwrap();
+        assert_eq!((says(&r).trim(), says(&other_kind).trim()), ("tether 0.5.0", "tether 0.5.0"));
+        assert_ne!(r.path, other_kind.path);
+        release(&rel, &key, "0.6.0", "0.6.0");
+        let next = get("0.5.0").unwrap().unwrap();
+        std::fs::create_dir(dir.join("new")).unwrap();
+        tidy(&dir, "here", &next.path);
+        assert!(next.path.exists() && other_kind.path.exists());
+        assert!(!r.path.exists() && !dir.join("new").exists());
+        release(&rel, &key, "0.5.0", "0.5.0");
+
         // One it could not start is left alone.
-        std::fs::write(dir.join("refused"), "0.5.0").unwrap();
+        std::fs::write(dir.join(REFUSED), "0.5.0").unwrap();
         assert_eq!(get("0.4.0").unwrap(), None);
-        std::fs::remove_file(dir.join("refused")).unwrap();
+        std::fs::remove_file(dir.join(REFUSED)).unwrap();
 
         std::fs::write(rel.join("prog"), "#!/bin/sh\necho changed\n").unwrap();
         assert!(get("0.4.0").unwrap_err().contains("damaged"));
@@ -602,6 +806,10 @@ mod tests {
         std::fs::write(d.join("failed"), "9.9.9\nit is in use").unwrap();
         assert_eq!(failed_in(&d, "9.9.9").as_deref(), Some("it is in use"));
         assert_eq!(failed_in(&d, "9.9.10"), None);
+        assert_eq!(taken_back_in(&d, "9.9.8"), None, "it may be tried again");
+        refuse(&d, "9.9.9");
+        assert_eq!(taken_back_in(&d, "9.9.8").as_deref(), Some("it is in use"));
+        assert_eq!(taken_back_in(&d, "9.9.9"), None, "it is here now, put there by hand");
         std::fs::remove_dir_all(d).unwrap();
     }
 
@@ -647,18 +855,88 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
-    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_service_that_does_not_come_online_makes_room_for_the_one_before() {
+        let d = folder("service");
+        let (exe, new) = (d.join("tether"), Ready { version: "9.9.9".into(), path: d.join("new") });
+        std::fs::write(&new.path, "new").unwrap();
+        let now = || std::fs::read_to_string(&exe).unwrap();
+        let change = || {
+            std::fs::write(&exe, "old").unwrap();
+            let _ = std::fs::remove_file(d.join(REFUSED));
+            replace_on_trial(&d, &new, &exe).unwrap();
+            assert_eq!(now(), "new");
+            assert!(!begins(&d, "9.9.9", &exe), "it gets its chance");
+        };
+        // It said why.
+        change();
+        assert!(go_back(&d, "9.9.9", &exe));
+        assert_eq!((now().as_str(), refused(&d)), ("old", vec!["9.9.9".to_string()]));
+        assert!(!begins(&d, "9.9.8", &exe) && !go_back(&d, "9.9.8", &exe), "the old one stays, whatever happens to it");
+        // It was gone without a word, and something started it again.
+        change();
+        assert!(begins(&d, "9.9.9", &exe));
+        assert_eq!((now().as_str(), refused(&d)), ("old", vec!["9.9.9".to_string()]));
+        // It was asked to stop at once: that is not its fault, and the next start is the first again.
+        change();
+        stops(&d, "9.9.9");
+        assert!(!begins(&d, "9.9.9", &exe));
+        assert_eq!((now().as_str(), refused(&d).len()), ("new", 0));
+        assert!(begins(&d, "9.9.9", &exe), "but a crash after that is");
+        // The next version is in place already when it stops.
+        change();
+        let next = Ready { version: "9.9.10".into(), path: new.path.clone() };
+        replace_on_trial(&d, &next, &exe).unwrap();
+        stops(&d, "9.9.9");
+        assert!(!begins(&d, "9.9.10", &exe) && begins(&d, "9.9.10", &exe));
+        // It ran for a while: later faults are no reason to go back.
+        change();
+        passed(&d);
+        assert!(!begins(&d, "9.9.9", &exe) && !go_back(&d, "9.9.9", &exe));
+        assert_eq!((now().as_str(), refused(&d).len()), ("new", 0));
+        // Another one was installed by hand before it ever started.
+        change();
+        assert!(!begins(&d, "9.9.10", &exe) && !begins(&d, "9.9.9", &exe));
+        assert_eq!(now(), "new");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_new_version_that_is_quit_at_once_is_watched_at_its_next_start() {
+        let d = folder("quit");
+        let (app, before) = (d.join("app"), d.join("before"));
+        std::fs::write(&app, "new").unwrap();
+        let gone = format!("9.9.9 {}", 99999999);
+        for step in ["running", QUIT] {
+            std::fs::write(d.join(step), &gone).unwrap();
+        }
+        let never = || panic!("it is opened again, and the person has just quit it");
+        watch(&d, &app, &before, "9.9.9", Duration::from_secs(5), &never).unwrap();
+        assert_eq!((std::fs::read_to_string(&app).unwrap().as_str(), refused(&d).len()), ("new", 0));
+        assert_eq!(on_trial(&d, "9.9.9"), Some(before.clone()));
+        // The next start crashes: what the one before it said does not count.
+        std::fs::write(d.join("running"), "9.9.9 99999998").unwrap();
+        assert!(watch(&d, &app, &before, "9.9.9", Duration::from_secs(5), &|| ()).is_err());
+        assert_eq!(refused(&d), ["9.9.9"]);
+        forget_steps(&d);
+        assert!(!d.join(QUIT).exists());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn a_version_that_does_not_come_up_is_taken_back() {
         let d = folder("swap");
         let (app, new) = (d.join("Tether.app"), d.join("new.app"));
+        // On Windows the app is one file.
+        let inside = |p: &Path| if cfg!(windows) { p.to_path_buf() } else { p.join("v") };
         let fill = || {
             for (p, v) in [(&app, "old"), (&new, "new")] {
-                std::fs::create_dir_all(p).unwrap();
-                std::fs::write(p.join("v"), v).unwrap();
+                std::fs::create_dir_all(inside(p).parent().unwrap()).unwrap();
+                std::fs::write(inside(p), v).unwrap();
             }
         };
-        let now = || std::fs::read_to_string(app.join("v")).unwrap();
+        let now = || std::fs::read_to_string(inside(&app)).unwrap();
         let opened = RefCell::new(Vec::new());
         let me = std::process::id();
         let wait = Duration::from_millis(400);
@@ -674,7 +952,7 @@ mod tests {
         // Never started, and started but gone at once.
         for first in [None, Some("9.9.9 99999999")] {
             fill();
-            let _ = std::fs::remove_file(d.join("refused"));
+            let _ = std::fs::remove_file(d.join(REFUSED));
             let dead = || {
                 opened.borrow_mut().push(now());
                 if let Some(text) = first {
@@ -698,9 +976,23 @@ mod tests {
         assert!(swap(&d, &app, &d.join("nowhere"), "9.9.9", wait, Some(&count)).is_err());
         assert_eq!((now().as_str(), opened.take()), ("old", vec!["old".to_string()]));
 
-        // On quitting: in place, and not opened.
+        // On quitting: in place, and not opened. Its first start is watched when it comes, once.
+        for comes_up in [true, false] {
+            fill();
+            swap(&d, &app, &new, "9.9.9", wait, None).unwrap();
+            assert_eq!(now(), "new");
+            let before = on_trial(&d, "9.9.9").unwrap();
+            assert_eq!((&before, on_trial(&d, "9.9.9")), (&new, None));
+            forget_steps(&d);
+            let step = if comes_up { ("shown", me) } else { ("running", 99999999) };
+            std::fs::write(d.join(step.0), format!("9.9.9 {}", step.1)).unwrap();
+            assert_eq!(watch(&d, &app, &before, "9.9.9", wait, &count).is_ok(), comes_up);
+            assert_eq!(opened.take(), if comes_up { vec![] } else { vec!["old".to_string()] });
+            assert_eq!(now(), if comes_up { "new" } else { "old" });
+        }
+        fill();
         swap(&d, &app, &new, "9.9.9", wait, None).unwrap();
-        assert_eq!(now(), "new");
+        assert_eq!(on_trial(&d, "9.9.10"), None, "another version was installed since");
         std::fs::remove_dir_all(d).unwrap();
     }
 }
