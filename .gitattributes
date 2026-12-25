@@ -1,0 +1,7 @@
+# Texts are built into the program: the same on every system, also where Git changes line ends.
+*.md text eol=lf
+*.json text eol=lf
+*.txt text eol=lf
+*.rs text eol=lf
+*.ts text eol=lf
+*.sh text eol=lf
