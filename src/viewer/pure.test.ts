@@ -41,6 +41,7 @@ import {
   toEditorText,
   wantsToRun,
   whatIs,
+  opensElsewhere,
   woff2Urls,
   wrapHtml,
   isWebLink,
@@ -107,6 +108,14 @@ describe("whatIs", () => {
   ];
   it.each(table)("%s -> %s", (name, want) => {
     expect(whatIs(name)).toBe(want);
+  });
+});
+
+describe("opensElsewhere", () => {
+  it("offers another app for data, never for what could be a program", () => {
+    for (const name of ["a.xlsx", "b.ZIP", "c.mkv", "d.heic", "e.pages", "f.pdf"]) expect(opensElsewhere(name), name).toBe(true);
+    for (const name of ["Makefile", "run", ".x", "a.exe", "a.EXE", "a.app", "a.command", "a.sh", "a.bat", "a.scr", "a.lnk", "a.jar", "a.dmg", "a.pkg", "a.msi", "a.desktop", "a.AppImage", "a.workflow", "a.terminal", "a.zip.exe", "a.pdf ", "a.xlsm", "a.dylib"])
+      expect(opensElsewhere(name), name).toBe(false);
   });
 });
 
