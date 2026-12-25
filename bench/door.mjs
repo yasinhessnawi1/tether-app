@@ -74,7 +74,7 @@ export class Door {
       const answer = await this.onAsk(ask);
       if (ask.gone) return;
       this.note("hook.answered", { tool: ask.tool_name, answer });
-      return void a.writeHead(200).end(answer ? JSON.stringify(answer) : "");
+      return void a.writeHead(200).end(typeof answer === "string" ? answer : answer ? JSON.stringify(answer) : "");
     }
     a.writeHead(404).end();
   }

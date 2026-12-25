@@ -64,7 +64,7 @@ export class Session {
    * hooks     with the permission hook (default yes); a function (hook) => settings.hooks for another form
    * before    (session) => {}, just before the program starts, to put files in its home or project
    * fresh     a home where Claude Code never ran
-   * decide    async (ask) => what the hook prints, null for nothing
+   * decide    async (ask) => what the hook prints: an object, a text as it is, null for nothing
    * terminal  more for node-pty
    */
   constructor({ root, model, mod = true, hooks = true, decide = async () => null, args = [], env = {}, settings = {}, cols = 120, rows = 40, plugins = [], before = null, fresh = false, terminal = {} }) {
