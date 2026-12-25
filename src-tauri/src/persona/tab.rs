@@ -85,8 +85,9 @@ pub struct Folder {
 
 fn rows(known: &Known, open: &[ProjectId], machines: impl Fn(&str) -> String, now: u64) -> Vec<Row> {
     let row = |(id, p): (&ProjectId, &projects::Project)| {
-        let folders = p.folders.iter().flat_map(|(m, all)| all.iter().map(|f| Folder { machine: machines(m), here: m == HERE, folder: f.clone() }));
-        Row { id: id.clone(), name: p.name.clone(), folders: folders.collect(), open: open.contains(id), seen: p.seen }
+        let each = p.folders.iter().flat_map(|(m, all)| all.iter().map(move |f| (m, f)));
+        let folders = each.map(|(m, f)| Folder { machine: machines(m), here: m == HERE, folder: f.clone() }).collect();
+        Row { id: id.clone(), name: p.name.clone(), folders, open: open.contains(id), seen: p.seen }
     };
     known.iter().map(row).filter(|r| r.open || r.seen + RECENT > now).collect()
 }
