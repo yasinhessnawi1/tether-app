@@ -151,7 +151,7 @@ def prompt(text):
     global pastes
     pastes += 1
     if len(text) > 800 or text.count("\n") > 2 or pastes > 2:
-        text = '\n\n<pasted_content id="a1">\n%s\n</pasted_content id="a1">\n' % text.replace('</pasted_content', '<\\/pasted_content')
+        text = '\n\n<pasted_content id="a1">\n%s\n</pasted_content id="a1">\n' % text.replace('</pasted_content', '<\\/pasted_content').replace('<pasted_content', '<\\pasted_content')
     if mode == "block" or not hook("UserPromptSubmit", prompt=text):
         return state("idle")
     state("working")
