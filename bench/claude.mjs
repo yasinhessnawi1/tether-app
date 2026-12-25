@@ -47,13 +47,13 @@ function world(home, more) {
   return { ...env, ...more };
 }
 
-/** What stands in front of the first prompt, and what a person would press there. */
+/** What stands in front of the first prompt, and what the person who made this home would choose. */
 export const DIALOGS = [
   { name: "theme", is: /Choose the text style|Dark mode[\s\S]*Light mode/, press: "\r" },
-  { name: "key", is: /Do you want to use this API key/, press: "1" },
+  { name: "key", is: /use this API key|custom API key/i, choose: /^Yes/ },
   { name: "security notes", is: /Security notes[\s\S]*Press Enter/i, press: "\r" },
-  { name: "terminal setup", is: /Use Claude Code's terminal setup/, press: "2" },
-  { name: "trust", is: /trust this folder|Do you trust the files/i, press: "\r" },
+  { name: "terminal setup", is: /terminal setup/i, choose: /No|later/ },
+  { name: "trust", is: /trust this folder/i, choose: /^Yes/ },
 ];
 
 export class Session {
@@ -247,6 +247,26 @@ export class Session {
     return last;
   }
 
+  /** The lines a person can choose from: which one is marked, and what they say. */
+  choices() {
+    const lines = this.screen().split("\n").map((l) => l.replace(/^[\s│|]+/, ""));
+    const mark = lines.findIndex((l) => /^[❯>] ?\S/.test(l));
+    return { lines: lines.map((l) => l.replace(/^[❯>] ?/, "").replace(/^\d+\. /, "").trim()), mark };
+  }
+
+  /** Goes to a line of a dialog with the arrows and takes it. */
+  async choose(what) {
+    for (let i = 0; i < 12; i++) {
+      const { lines, mark } = this.choices();
+      const want = lines.findIndex((l, n) => what.test(l) && Math.abs(n - mark) < 12);
+      if (want < 0 || mark < 0) throw new Error(`no choice like ${what}\n${this.screen()}`);
+      if (want === mark) return this.press(KEYS.enter);
+      this.press(want > mark ? KEYS.down : KEYS.up);
+      await this.until(() => this.choices().mark !== mark, 2000, "the mark to move");
+    }
+    throw new Error(`could not reach ${what}`);
+  }
+
   /** Goes through the first dialogs as a person would, up to the prompt. Tells which came. */
   async ready({ within = 60000, seen = () => {}, trust = true } = {}) {
     const came = [];
@@ -265,10 +285,10 @@ export class Session {
         if (d.name === "trust" && !trust) return came;
         came.push(d.name);
         seen(d.name, now);
-        this.press(d.press);
-        await this.until(() => this.screen() !== now, 5000, `an answer to ${d.name}`).catch(() => {});
+        if (d.choose) await this.choose(d.choose);
+        else this.press(d.press);
+        await this.until(() => !d.is.test(this.screen()) || this.over, 5000, `an answer to ${d.name}`).catch(() => {});
         await pause(200);
-        if (d.name === "key" && DIALOGS[1].is.test(this.screen())) this.press("\r");
       } else if (/Press Enter|Enter to (confirm|continue)/i.test(now)) {
         came.push("unknown");
         seen("unknown", now);
