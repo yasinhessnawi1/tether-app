@@ -24,7 +24,7 @@ const must = async (what: () => boolean, why: string | (() => string), ms = 5000
 const named = (el: Element | null): string => (el ? el.tagName.toLowerCase() + (el.className ? "." + String(el.className).split(" ").join(".") : "") : "nothing");
 
 // Key codes of a Mac.
-const KEY = { tab: "48", escape: "53", enter: "36", backquote: "50", b: "11", n: "45", w: "13" };
+const KEY = { tab: "48", escape: "53", enter: "36", backquote: "50", b: "11", n: "45", w: "13", j: "38" };
 
 export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<void> {
   const claude = hd.claude!;
@@ -514,6 +514,44 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       return n + " pictures";
     });
   }
+
+  await check("the one to talk to", async () => {
+    // By keyboard there and back; set up from nothing. It is not switched on: nothing starts here.
+    if (!claude.count()) await open("Draw the garden map");
+    await click(one(".lay-claude .term-body, .lay-claude .xterm-screen"));
+    await key(KEY.j, "command");
+    await must(() => shown(".psn-page h2").some((e) => /An overview of your projects/.test(e.textContent ?? "")), () => "no setup; there is " + gist(all(".psn-root").map((e) => e.textContent).join(" ")), 15000);
+    const save = one(".psn-foot .ses-primary") as HTMLButtonElement;
+    if (!save.disabled) throw new Error("it can be saved with no project ticked");
+    const boxes = (part: string) => shown(".psn-list")[part === "accounts" ? 0 : 1].querySelectorAll<HTMLInputElement>("input[type=checkbox]");
+    if (Array.from(boxes("projects")).some((b) => b.checked)) throw new Error("a project was ticked by itself");
+    for (const b of boxes("accounts")) if (!b.checked) await click(b);
+    const garden = Array.from(shown(".psn-list")[1].querySelectorAll<HTMLElement>("label")).find((l) => /garden-map/.test(l.textContent ?? ""));
+    if (!garden) throw new Error("the garden is not among the projects: " + gist(shown(".psn-list")[1].textContent ?? ""));
+    await click(garden.querySelector("input")!);
+    await must(() => !save.disabled, () => "it cannot be saved: " + one(".psn-foot").textContent);
+    one(".psn-page h2").scrollIntoView();
+    if (env.pictures) await picture("dark-persona-setup");
+    save.scrollIntoView();
+    if (env.pictures) await picture("dark-persona-setup-end");
+    await click(save);
+    await must(() => shown(".psn-head h2").length === 1 && shown(".psn-project").length > 0, () => "no overview after saving; " + gist(one(".psn-root").textContent ?? ""), 15000);
+    if (/tide|bread/i.test(shown(".psn-project").map((e) => e.textContent).join(" "))) throw new Error("a project without a tick is shown by name");
+    const themes = one(".lay-top-actions [title='Toggle theme']");
+    if (env.pictures) {
+      await picture("dark-persona");
+      await click(themes);
+      await picture("light-persona");
+      await click(themes);
+      await resize(SMALL);
+      await picture("dark-persona-small");
+      await resize(LARGE);
+    }
+    await key(KEY.j, "command");
+    await must(() => shown(".psn-root").length === 0, "the same key does not lead back");
+    await keyboardIn(".lay-claude", "after the way back");
+    return "set up, shown and left by keyboard";
+  });
 
   await check("many tabs", async () => {
     // More than fit: the one in front is always in sight.
