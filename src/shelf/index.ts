@@ -102,6 +102,12 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
     ctx.toast("Claude did not take an answer and still asks: " + folder(a.cwd) + ". Answer it in its terminal.", "error");
   };
 
+  /** The person's alone: no session presses or fills this, not even when it asks first. */
+  const own = (card: HTMLElement): HTMLElement => {
+    card.dataset.agent = "never";
+    return card;
+  };
+
   /** One that stops its session: the same that stands in its tab, at the top of the screen and on the phone. */
   const stopCard = (a: Ask) => {
     const go = h("button", { class: "shf-who", type: "button", title: "Go to this session" }, folder(a.cwd));
@@ -385,7 +391,7 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
       const way = unread(items);
       if (asks.length) out.push(head(asks.length > 1 ? "These sessions stand still" : "This session stands still"));
       for (const a of asks) {
-        const c = timedAt(kept("ask " + a.id, JSON.stringify([a.sent, a.ignored, a.doubt]), () => stopCard(a)), a.at);
+        const c = timedAt(kept("ask " + a.id, JSON.stringify([a.sent, a.ignored, a.doubt]), () => own(stopCard(a))), a.at);
         const far = c.querySelector(".shf-far");
         if (far) far.textContent = machineName(a.machine) + (a.away ? ", does not answer now" : "");
         out.push(c);
