@@ -248,7 +248,8 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
     say(failed);
     drawChanged(s);
     const talks = s.setUp && !settings;
-    if (talks && !talk) {
+    const first = talks && !talk;
+    if (first) {
       talk = mountTalk({ id: WHO, open: (ref) => void open(ref), wake, on: () => turn(true), changed: heard, failed: (e) => say(errText(e)), went: () => say("") });
       main.prepend(talk.el);
     }
@@ -256,7 +257,7 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
       talk.el.hidden = !talks;
       talk.update(s);
       // It was not there yet when the tab came to the front.
-      if (talks && document.activeElement === pane) talk.focus();
+      if (first && document.activeElement === pane) talk.focus();
     }
     drawState();
     const name = s.bounds?.name;
