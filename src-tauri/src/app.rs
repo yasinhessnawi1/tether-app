@@ -756,6 +756,7 @@ pub fn run() {
     let _open = (!smoke_mode()).then(|| cli::window_lock(&machines::config_dir()));
     start_smoke_deadline();
     if !smoke_mode() {
+        update::app_begins();
         update::note_started("running");
     }
     let ptys = pty::PtyManager::default();

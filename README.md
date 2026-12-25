@@ -201,7 +201,7 @@ Installed Tethers look for a new version every hour (`src-tauri/src/update.rs`):
 the service on Linux and Windows. They take only a list signed with the release key, whose public half is in that
 file. The app changes when the person is away, on a click, or when they quit; the terminals go
 through the keeper and run on. On Windows each terminal has a process of its own from the start
-(`src-tauri/src/hold.rs`), so Tether only lets go of it. A version that does not start is swapped back and not tried again.
+(`src-tauri/src/hold.rs`), so Tether only lets go of it. A version that does not start, or as a service does not come online, is swapped back and not tried again.
 
 1. Raise the version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`.
 2. `sh scripts/check.sh`, and a push to `main`: GitHub makes the programs for Linux and Windows.

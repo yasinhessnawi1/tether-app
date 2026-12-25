@@ -176,6 +176,11 @@ fn serve() -> Result<(), String> {
             None => return Err("Tether is already running on this machine.".into()),
         }
     };
+    // Only the program without a window changes itself while it is the service.
+    let changes = !cfg!(feature = "gui");
+    if changes && update::service_begins(&exe) {
+        return start_again(&exe, lock);
+    }
     let mut say = |state: &str| {
         let line = format!("{} {state}\n", std::process::id());
         let _ = if cfg!(windows) { std::fs::write(who(&dir), line) } else { lock.rewind().and_then(|_| lock.write_all(line.as_bytes())) };
@@ -198,7 +203,23 @@ fn serve() -> Result<(), String> {
     if let Err(e) = crate::lent::open(&ptys, &dir, crate::lent::PLACE, &exe.to_string_lossy()) {
         eprintln!("sessions here cannot be in a room: {e}");
     }
-    let on = peer::start(&dir, Reach::Internet, me(), &ptys)?;
+    let on = match peer::start(&dir, Reach::Internet, me(), &ptys) {
+        Ok(on) => on,
+        Err(e) => {
+            // What runs here does not end with it: the next one takes it over.
+            if ptys.live_count() > 0 {
+                keeper::leave(&ptys, &exe)?;
+            }
+            if changes && update::service_failed(&exe) {
+                eprintln!("{e}");
+                return start_again(&exe, lock);
+            }
+            return Err(e);
+        }
+    };
+    if changes {
+        update::service_came_up();
+    }
     crate::again::keep(ptys.clone(), crate::again::SERVICE, |news| match news {
         crate::again::News::Back(id) => println!("a session came back in terminal {id}"),
         crate::again::News::Carried(id) => println!("a session at its limit goes on in terminal {id}"),
@@ -207,7 +228,7 @@ fn serve() -> Result<(), String> {
     say("online again");
     println!("tether {}: online as {} with {back} terminals from before", env!("CARGO_PKG_VERSION"), local_label());
     let (tell, told) = tokio::sync::oneshot::channel();
-    if !cfg!(feature = "gui") {
+    if changes {
         let exe = exe.clone();
         std::thread::spawn(move || {
             keep_new(&exe);
@@ -239,22 +260,26 @@ fn serve() -> Result<(), String> {
         keeper::leave(&ptys, &exe)?;
     }
     on.rt.block_on(on.net.stop());
+    if again { start_again(&exe, lock) } else { Ok(()) }
+}
+
+/// Starts the program that is in the place of this one now as the service.
+fn start_again(exe: &Path, lock: File) -> Result<(), String> {
+    println!("starting again as the program that is now in {}", exe.display());
     #[cfg(unix)]
-    if again {
+    {
         // The same process with the new program: whoever watches over it notices nothing.
-        println!("starting again as the program that is now in {}", exe.display());
-        let e = std::os::unix::process::CommandExt::exec(Command::new(&exe).arg("serve"));
-        return Err(format!("{}: {e}", exe.display()));
+        let e = std::os::unix::process::CommandExt::exec(Command::new(exe).arg("serve"));
+        drop(lock);
+        Err(format!("{}: {e}", exe.display()))
     }
     #[cfg(windows)]
-    if again {
-        println!("starting again as the program that is now in {}", exe.display());
+    {
         drop(lock);
-        let mut cmd = Command::new(&exe);
+        let mut cmd = Command::new(exe);
         cmd.args(["serve", "--log"]).current_dir(crate::util::home()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        crate::os::spawn_free(&mut cmd).map_err(|e| format!("{}: {e}", exe.display()))?;
+        crate::os::spawn_free(&mut cmd).map(drop).map_err(|e| format!("{}: {e}", exe.display()))
     }
-    Ok(())
 }
 
 /// What another command asks of the service, on Windows, which has no signals.
@@ -293,7 +318,7 @@ fn keep_new(exe: &Path) {
     std::thread::sleep(update::FIRST_LOOK);
     loop {
         match update::look() {
-            Ok(Some(new)) => match update::replace_program(&new.path, exe) {
+            Ok(Some(new)) => match update::replace_service(&new, exe) {
                 Ok(()) => return println!("updated to {}", new.version),
                 Err(e) => eprintln!("the new version could not be put in place: {e}"),
             },
@@ -321,7 +346,7 @@ fn update_program() -> Result<(), String> {
         return Ok(());
     };
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    update::replace_program(&new.path, &exe)?;
+    update::replace_service(&new, &exe)?;
     println!("Updated to {}.", new.version);
     let dir = config_dir();
     if online_lock(&dir)?.is_some() {
@@ -389,6 +414,10 @@ async fn stop_signal() -> bool {
 /// Starts `tether serve` on its own, unless something is online already.
 fn ensure_online(dir: &Path) -> Result<(), String> {
     if online_lock(dir)?.is_none() {
+        // Where that is the window, a service follows it when it closes.
+        if service(dir).is_none() {
+            stand_in(dir);
+        }
         return Ok(());
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -414,10 +443,6 @@ fn ensure_online(dir: &Path) -> Result<(), String> {
         }
     }
     if child.is_none() && !cfg!(windows) {
-        // Where that is the window, a service follows it when it closes.
-        if service(dir).is_none() {
-            stand_in(dir);
-        }
         return Err("the service did not start in time. See: journalctl --user -u tether".into());
     }
     let said = std::fs::read_to_string(&log_path).unwrap_or_default();
@@ -446,8 +471,15 @@ fn pair() -> Result<(), String> {
         ),
         autostart::When::Start => {}
     }
+    if autostart::ends_with_login() {
+        println!("{UNTIL_LOGOUT}");
+    }
     Ok(())
 }
+
+const UNTIL_LOGOUT: &str = "\
+But this machine ends it, and every session in it, when you log out. To let it stay, run once:
+  sudo loginctl enable-linger \"$USER\"";
 
 fn status() -> Result<(), String> {
     let dir = config_dir();
@@ -462,6 +494,9 @@ fn status() -> Result<(), String> {
     if online && found(&dir) == Some(false) {
         println!("{CUT_OFF}");
     }
+    if online && autostart::ends_with_login() {
+        println!("{UNTIL_LOGOUT}");
+    }
     let peers = Store::open(&dir)?.all();
     if peers.is_empty() {
         println!("Not paired with any machine. Start with: tether pair");
@@ -471,16 +506,9 @@ fn status() -> Result<(), String> {
             (true, true) => "both ways",
             (true, false) => "it controls this machine",
             (false, true) => "this machine controls it",
-    if autostart::ends_with_login() {
-        println!("{UNTIL_LOGOUT}");
-    }
             (false, false) => "no control",
         };
         println!("  {}  ({how}, key {})", p.name, p.id.fmt_short());
-const UNTIL_LOGOUT: &str = "\
-But this machine ends it, and every session in it, when you log out. To let it stay, run once:
-  sudo loginctl enable-linger \"$USER\"";
-
     }
     Ok(())
 }
@@ -494,9 +522,6 @@ fn take_offline(dir: &Path) -> Result<File, String> {
 /// Stops the service and returns the lock it held. Its terminals wait for the next Tether. It
 /// still comes back when the machine starts.
 pub(crate) fn stop_service(dir: &Path) -> Result<File, String> {
-    if online && autostart::ends_with_login() {
-        println!("{UNTIL_LOGOUT}");
-    }
     const STEP: Duration = Duration::from_millis(100);
     let begun = Instant::now();
     let pid = loop {
@@ -604,6 +629,12 @@ fn uninstall(yes: bool, keep_logins: bool) -> Result<(), String> {
             return Ok(());
         }
     }
+    // Its files are in use, and its terminals would run on without anybody who finds them.
+    let window = window_lock(&dir)?.ok_or("Tether's window is open on this machine. Quit it first. Nothing was changed.")?;
+    if std::env::var_os(crate::ask::TAB).is_some() {
+        drop(window);
+        return uninstall_from_outside(&dir, keep_logins);
+    }
     let lock = take_offline(&dir)?;
     let ptys = PtyManager::default();
     let ended = keeper::claim(&ptys);
@@ -648,13 +679,21 @@ fn uninstall(yes: bool, keep_logins: bool) -> Result<(), String> {
     Err(format!("could not delete:\n  {}", left.join("\n  ")))
 }
 
+/// This was typed in a terminal of Tether, which ends too, and with it every command in it. So
+/// another process goes on.
+fn uninstall_from_outside(dir: &Path, keep_logins: bool) -> Result<(), String> {
+    let path = dir.join("uninstall.log");
+    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    let log = File::create(&path).map_err(failed)?;
+    let mut cmd = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+    cmd.args(["uninstall", "--yes"]).args(keep_logins.then_some("--keep-logins")).env_remove(crate::ask::TAB);
+    cmd.current_dir(crate::util::home()).stdin(Stdio::null()).stdout(log.try_clone().map_err(failed)?).stderr(log);
+    crate::os::spawn_free(&mut cmd).map_err(failed)?;
+    println!("This terminal ends with the others, and the rest goes on without it. If something cannot be done, it is in {}", path.display());
+    Ok(())
+}
+
 #[cfg(unix)]
-    // Its files are in use, and its terminals would run on without anybody who finds them.
-    let window = window_lock(&dir)?.ok_or("Tether's window is open on this machine. Quit it first. Nothing was changed.")?;
-    if std::env::var_os(crate::ask::TAB).is_some() {
-        drop(window);
-        return uninstall_from_outside(&dir, keep_logins);
-    }
 fn delete_program(exe: &Path) -> std::io::Result<()> {
     std::fs::remove_file(exe)
 }
@@ -699,20 +738,6 @@ fn delete_files(dir: &Path, keep: &[&str]) -> Vec<String> {
             continue;
         }
         match std::fs::remove_dir_all(dir.join(d)) {
-/// This was typed in a terminal of Tether, which ends too, and with it every command in it. So
-/// another process goes on.
-fn uninstall_from_outside(dir: &Path, keep_logins: bool) -> Result<(), String> {
-    let path = dir.join("uninstall.log");
-    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
-    let log = File::create(&path).map_err(failed)?;
-    let mut cmd = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
-    cmd.args(["uninstall", "--yes"]).args(keep_logins.then_some("--keep-logins")).env_remove(crate::ask::TAB);
-    cmd.current_dir(crate::util::home()).stdin(Stdio::null()).stdout(log.try_clone().map_err(failed)?).stderr(log);
-    crate::os::spawn_free(&mut cmd).map_err(failed)?;
-    println!("This terminal ends with the others, and the rest goes on without it. If something cannot be done, it is in {}", path.display());
-    Ok(())
-}
-
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => left.push(format!("{}: {e}", dir.join(d).display())),
             _ => {}
         }
@@ -961,6 +986,19 @@ mod tests {
         assert!(!stands_in(&dir) && !comes_back(&dir, false));
     }
 
+    #[test]
+    fn a_window_that_is_online_is_followed_by_the_service_that_a_pairing_promises() {
+        let dir = crate::machines::tests::temp_dir("follows");
+        let mut lock = online_lock(&dir).unwrap().unwrap();
+        ensure_online(&dir).unwrap();
+        assert!(stands_in(&dir) && !leaving(&dir) && !service_runs(&dir));
+        std::fs::remove_file(dir.join(STANDS_IN)).unwrap();
+        let line = format!("{} online again\n", std::process::id());
+        if cfg!(windows) { std::fs::write(who(&dir), line).unwrap() } else { lock.write_all(line.as_bytes()).unwrap() }
+        ensure_online(&dir).unwrap();
+        assert!(!stands_in(&dir) && service_runs(&dir), "a service follows nobody");
+    }
+
     /// As when a window takes the place of the service.
     #[cfg(unix)]
     #[test]
@@ -986,19 +1024,6 @@ mod tests {
         let next = stop_service(&dir).unwrap();
         assert!(t0.elapsed() >= Duration::from_millis(600));
         assert_eq!(held.join().unwrap(), (true, Some(libc::SIGTERM)));
-    #[test]
-    fn a_window_that_is_online_is_followed_by_the_service_that_a_pairing_promises() {
-        let dir = crate::machines::tests::temp_dir("follows");
-        let mut lock = online_lock(&dir).unwrap().unwrap();
-        ensure_online(&dir).unwrap();
-        assert!(stands_in(&dir) && !leaving(&dir) && !service_runs(&dir));
-        std::fs::remove_file(dir.join(STANDS_IN)).unwrap();
-        let line = format!("{} online again\n", std::process::id());
-        if cfg!(windows) { std::fs::write(who(&dir), line).unwrap() } else { lock.write_all(line.as_bytes()).unwrap() }
-        ensure_online(&dir).unwrap();
-        assert!(!stands_in(&dir) && service_runs(&dir), "a service follows nobody");
-    }
-
         assert_eq!(service(&dir), None, "whoever has the lock now is not the service");
         assert!(!is_service(&dir));
         drop(next);

@@ -37,4 +37,22 @@ kill -0 "$pid" || fail "the service has another process id"
 for _ in $(seq 1 80); do t status > "$work/status.log"; ! grep -q "online for paired" "$work/status.log" || break; sleep 0.25; done
 grep -q "online for paired" "$work/status.log" || fail "not online"
 t update | grep -q "newest" || fail "updates twice"
+[ ! -e "$work/c/update/trial-service" ] && [ ! -e "$work/c/update/before-service" ] || fail "it is online and still on trial"
+
+# One that cannot go online makes room for the one before it, and is not taken again.
+kill "$pid"; wait "$pid" || true
+cp "$old" "$work/bin/tether"
+serve() { HOME=$work SHELL=/bin/sh TETHER_CONFIG_DIR=$work/c TETHER_UPDATE_FROM=$work/rel "$work/bin/tether" serve > "$work/serve.log" 2>&1 & pid=$!; }
+serve
+wait_for "tether $v1: online"
+mv "$work/c/identity.key" "$work/key" && mkdir "$work/c/identity.key"
+t update > "$work/bad.log" || fail "update to a bad one"
+grep -q "Updated to $v2" "$work/bad.log" || fail "the bad one was not tried"
+wait "$pid" || true
+grep -q "the version before it is back" "$work/serve.log" || fail "it did not go back"
+[ "$(t version)" = "tether $v1" ] || fail "the bad one is still there"
+rmdir "$work/c/identity.key" && mv "$work/key" "$work/c/identity.key"
+serve
+wait_for "tether $v1: online"
+t update | grep -q "newest" || fail "takes the bad one again"
 echo "update smoke: ok ($v1 to $v2)"

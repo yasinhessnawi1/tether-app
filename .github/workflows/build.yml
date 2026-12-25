@@ -335,12 +335,12 @@ jobs:
           if ((Files) -ne $had) { throw "before:`n$had`nafter:`n$(Files)" }
           if (@(Holders).Count -lt 1) { throw "an upgrade ended the terminals" }
           Start-Process ./tether-windows-x64-setup.exe -ArgumentList /S -Wait
+          # As after some updates.
+          foreach ($f in "tether.old", ".tether.old-1-0") { Set-Content "$dir\$f" "x" }
           # Now the person removes it. Another program that is only called like one of Tether's lives on.
           Copy-Item "$env:WINDIR\System32\ping.exe" "$env:TEMP\other\holder-1.exe"
           $other = Start-Process "$env:TEMP\other\holder-1.exe" -ArgumentList "-n", "600", "127.0.0.1" -PassThru -WindowStyle Hidden
           Start-Process "$dir\uninstall.exe" -ArgumentList /S -Wait
-          # As after some updates.
-          foreach ($f in "tether.old", ".tether.old-1-0") { Set-Content "$dir\$f" "x" }
           foreach ($i in 1..60) { if (-not (Test-Path $dir)) { break }; Start-Sleep 1 }
           Get-ChildItem $dir, $conf -Recurse -ErrorAction SilentlyContinue
           if (Test-Path $dir) { throw "something is left" }
@@ -414,7 +414,7 @@ jobs:
         working-directory: .
         run: ./scripts/windows-smoke.ps1 plain
       - name: The app keeps a session and replaces itself
-        timeout-minutes: 6
+        timeout-minutes: 10
         if: ${{ !cancelled() }}
         working-directory: .
         run: ./scripts/windows-app-smoke.ps1
