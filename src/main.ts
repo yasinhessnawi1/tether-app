@@ -860,11 +860,10 @@ function start(): void {
   claudeTabs = guard("claude", layout.claudeEl, () =>
     mountClaudeTabs(layout.claudeEl, ctx, {
       onActivate: onClaudeActivate,
-      // A claude process ended: `claude auth login` finished, or a session in which /login
-      // or /logout may have been typed. Either way the accounts are asked again, not read
-      // from the cache.
-      onExit: (key) => {
-        ctx.emit("sessions-changed", { accounts: true });
+      onExit: (key, code) => {
+        const rec = tabRecs.get(key);
+        const accounts = asksAccounts({ login: !!rec?.keepWorkspace, closed: !claudeTabs?.has(key), code });
+        ctx.emit("sessions-changed", { accounts, machine: rec?.machine });
         const call = exitCalls.get(key);
         exitCalls.delete(key);
         call?.();

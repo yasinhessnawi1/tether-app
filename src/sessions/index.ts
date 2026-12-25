@@ -1191,15 +1191,15 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     return p;
   }
 
-  /** Asked for by the user or by a change in the app: every machine, at once. */
-  function refreshAll(force: boolean): Promise<void> {
+  /** Asked for by the user or by a change in the app: every machine, at once. `only`: the one whose accounts `force` is about. */
+  function refreshAll(force: boolean, only?: string): Promise<void> {
     spinning++;
     refreshBtn.classList.add("ses-spin");
     return loadMachines()
       .then(() =>
         Promise.all(
           machines.map((m) => {
-            void loadProfiles(m, force);
+            void loadProfiles(m, force && (only === undefined || only === m.id));
             return loadSessions(m);
           }),
         ),
@@ -1286,7 +1286,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     window.addEventListener("blur", release);
 
     // a login or logout ends with this event, so the login state is asked again, not taken from the cache
-    ctx.on("sessions-changed", (p) => void refreshAll(p?.accounts === true));
+    ctx.on("sessions-changed", (p) => void refreshAll(p?.accounts === true, p?.machine));
     ctx.on("memory", (m) => {
       const shown = (x: Record<string, number>) => Object.entries(x).filter(([, b]) => worthShowing(b)).map(([p, b]) => p + size(b)).sort().join();
       const changed = shown(m) !== shown(memory);
