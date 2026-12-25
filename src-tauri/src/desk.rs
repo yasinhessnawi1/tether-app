@@ -18,6 +18,8 @@ pub const HERE: &str = "local";
 const LOOK: Duration = Duration::from_secs(20);
 /// For a machine that did not answer.
 const LATER: Duration = Duration::from_secs(120);
+/// So many of a paired machine are remembered.
+const KEPT: usize = 1000;
 /// For the call that waits there until there is news.
 const CALL: Duration = Duration::from_secs(40);
 /// Between two of them, so that a machine that never waits cannot make this one spin.
@@ -128,9 +130,24 @@ impl Desk {
     /// Asks one paired machine again. False: it did not answer.
     pub fn look(&self, machine: &str) -> bool {
         let Some(m) = crate::peer::machines().into_iter().find(|m| m.id == machine) else { return false };
-        match (self.0.call)(machine, "shelf_step", json!(Step::Show), LOOK).map(serde_json::from_value::<Shown>) {
+        self.look_at(machine, &m.label)
+    }
+
+    fn look_at(&self, machine: &str, label: &str) -> bool {
+        // Everything the first time, and then only what is new: a shelf grows for as long as it is used.
+        let known: Option<Vec<(u64, u64)>> = lock(&self.0.far).get(machine).map(|(_, all)| all.iter().filter(|q| q.waits()).map(|q| (q.uid, q.at)).collect());
+        match (self.0.call)(machine, "shelf_step", json!(Step::Show { known: known.clone() }), LOOK).map(serde_json::from_value::<Shown>) {
             Ok(Ok(shown)) => {
-                self.heard(machine, &m.label, shown.all.into_iter().map(|s| s.asked).collect());
+                let mut now: Vec<Asked> = shown.all.into_iter().map(|s| s.asked).collect();
+                if let Some(asked_for) = known {
+                    let had = lock(&self.0.far).get(machine).map(|(_, all)| all.clone()).unwrap_or_default();
+                    // One that waited and is not named any more is gone. The others have ended, and stay as they were.
+                    let there: BTreeSet<(u64, u64)> = now.iter().map(|q| (q.uid, q.at)).collect();
+                    now.extend(had.into_iter().filter(|q| !there.contains(&(q.uid, q.at)) && !asked_for.contains(&(q.uid, q.at))));
+                }
+                now.sort_by_key(|q| std::cmp::Reverse((q.waits(), q.at, q.uid)));
+                now.truncate(KEPT);
+                self.heard(machine, label, now);
                 true
             }
             // One that is away keeps what it last said.
@@ -317,6 +334,37 @@ mod tests {
     }
 
     const BOX: &str = "peer:box";
+
+    #[test]
+    fn only_the_first_look_fetches_the_whole_shelf() {
+        let far = PtyManager::default();
+        for n in 1..=20 {
+            far.shelf().put_for_test(&format!("Old {n}"), n);
+            far.shelf().answer(n, Answer::choice("a")).unwrap();
+        }
+        far.shelf().put_for_test("New?", 30);
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let (f, s) = (far.clone(), Arc::clone(&sent));
+        let desk = Desk::with(PtyManager::default(), move |_, _, params, _| {
+            let said = crate::shelf::step(&f, serde_json::from_value(params).unwrap())?;
+            lock(&s).push(said["all"].as_array().map_or(0, Vec::len));
+            Ok(said)
+        });
+        let open = || desk.waiting().iter().map(|p| p.asked.uid).collect::<Vec<_>>();
+        assert!(desk.look_at(BOX, "box") && desk.look_at(BOX, "box"));
+        assert_eq!((lock(&sent).clone(), open()), (vec![21, 1], vec![21]));
+        assert_eq!(desk.find(BOX, 3, 3).unwrap().unwrap().ended(), "a", "an old one is still known");
+        // Answered there, and another one asked meanwhile.
+        far.shelf().answer(21, Answer::words("w")).unwrap();
+        far.shelf().put_for_test("And this?", 40);
+        desk.look_at(BOX, "box");
+        assert_eq!((open(), desk.find(BOX, 21, 30).unwrap().unwrap().ended()), (vec![22], "w".into()));
+        // Taken back: it waits again.
+        far.shelf().undo(21).unwrap();
+        desk.look_at(BOX, "box");
+        assert_eq!(open(), [21, 22]);
+        assert_eq!(*lock(&sent), [21, 1, 2, 2]);
+    }
 
     /// This machine, and a paired one that stops for questions.
     struct Two {

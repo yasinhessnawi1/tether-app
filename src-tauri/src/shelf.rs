@@ -505,6 +505,13 @@ impl Shelf {
         Shown { all: all.collect(), problem: lock(&self.0.problem).clone() }
     }
 
+    /// What is new for one that knows these.
+    fn news(&self, known: &[(u64, u64)]) -> Shown {
+        let mut all = self.all();
+        all.retain(|q| q.waits() || known.contains(&(q.uid, q.at)));
+        Shown { all: all.into_iter().rev().map(|asked| Seen { asked, tab: None, held: None }).collect(), problem: lock(&self.0.problem).clone() }
+    }
+
     /// Processes with news they were not told of, and whether more will be news in a moment.
     fn waiting(&self, here: &[(String, By)], at: u64) -> (Vec<(String, u32)>, bool) {
         self.with(|d| {
@@ -726,7 +733,12 @@ pub fn take(ptys: &PtyManager, tab: Option<&str>, what: &Value) -> Option<(Strin
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "camelCase")]
 pub enum Step {
-    Show,
+    /// `known`: only what waits, and those of these (number and time) that are still there. Without
+    /// it everything, as from an older Tether.
+    Show {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        known: Option<Vec<(u64, u64)>>,
+    },
     Answer { uid: u64, answer: Answer },
     Undo { uid: u64 },
     Wake { uid: u64 },
@@ -735,7 +747,8 @@ pub enum Step {
 pub fn step(ptys: &PtyManager, step: Step) -> Result<Value, String> {
     let shelf = ptys.shelf();
     match step {
-        Step::Show => serde_json::to_value(shelf.show(ptys)).map_err(|e| e.to_string()),
+        Step::Show { known: None } => serde_json::to_value(shelf.show(ptys)).map_err(|e| e.to_string()),
+        Step::Show { known: Some(known) } => serde_json::to_value(shelf.news(&known)).map_err(|e| e.to_string()),
         Step::Answer { uid, answer } => shelf.answer(uid, answer).map(|()| Value::Null),
         Step::Undo { uid } => shelf.undo(uid).map(|()| Value::Null),
         Step::Wake { uid } => shelf.wake(ptys, uid).map(|()| Value::Null),
@@ -747,7 +760,7 @@ pub fn step(ptys: &PtyManager, step: Step) -> Result<Value, String> {
 #[tauri::command]
 pub async fn shelf_step(app: tauri::AppHandle, ptys: tauri::State<'_, PtyManager>, machine: String, what: Step) -> Result<Value, String> {
     let ptys = ptys.inner().clone();
-    let looks = !matches!(what, Step::Show);
+    let looks = !matches!(what, Step::Show { .. });
     tauri::async_runtime::spawn_blocking(move || {
         let Some(done) = crate::peer::ask_within(&machine, "shelf_step", json!(what), std::time::Duration::from_secs(20)) else { return step(&ptys, what) };
         // The notch and the phone hear of it now, not at their next look.

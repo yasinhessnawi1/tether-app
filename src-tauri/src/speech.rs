@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 /// Shorter than this it was a key combination of another program.
 const HELD: Duration = Duration::from_millis(350);
 
+const EVERY: Duration = Duration::from_millis(100);
+const SELDOM: Duration = Duration::from_millis(500);
+
 const SHIFT: u64 = 0x2_0000;
 const CONTROL: u64 = 0x4_0000;
 const OPTION: u64 = 0x8_0000;
@@ -32,6 +35,12 @@ pub struct Hold {
 }
 
 impl Hold {
+    /// How long until the next look. Seldom while nobody has touched the computer for a while, and
+    /// never slow while the keys are held: then nothing else is touched either.
+    pub fn pause(&self, idle: f64) -> Duration {
+        if self.since.is_none() && idle > 60.0 { SELDOM } else { EVERY }
+    }
+
     pub fn step(&mut self, flags: u64, keys: u32, now: Instant) -> Option<Act> {
         let held = flags & (SHIFT | CONTROL | OPTION | COMMAND);
         if held & (CONTROL | OPTION) != CONTROL | OPTION {
@@ -95,7 +104,7 @@ mod mac {
     use std::cell::RefCell;
     use std::panic::AssertUnwindSafe;
     use std::rc::Rc;
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     use block2::RcBlock;
     use objc2::rc::Retained;
@@ -104,7 +113,6 @@ mod mac {
 
     use super::{Act, Heard, Hold, Script};
 
-    const EVERY: Duration = Duration::from_millis(100);
     const KEY_DOWN: u32 = 10;
     const ALLOWED: isize = 3;
     const NOT_ASKED: isize = 0;
@@ -143,7 +151,7 @@ mod mac {
         std::thread::spawn(move || {
             let mut hold = Hold::default();
             loop {
-                std::thread::sleep(EVERY);
+                std::thread::sleep(hold.pause(crate::app::idle_seconds()));
                 // SAFETY: plain getters; 0 is the session of the person who is signed in.
                 let (flags, keys) = unsafe { (CGEventSourceFlagsState(0), CGEventSourceCounterForEventType(0, KEY_DOWN)) };
                 if let Some(a) = hold.step(flags, keys, Instant::now()) {
@@ -398,6 +406,14 @@ mod tests {
         assert_eq!(run(&[(BOTH, 9), (BOTH, 9), (0, 9)]), [], "too short");
         assert_eq!(run(&[(CONTROL, 9); 9]), [], "one of them is not enough");
         assert_eq!(run(&[(BOTH | 0x100, 9); 5]), [(4, Act::Start)], "other bits say which side the key is on");
+    }
+
+    #[test]
+    fn it_looks_seldom_only_while_nobody_is_there() {
+        let mut hold = Hold::default();
+        assert_eq!((hold.pause(3.0), hold.pause(600.0)), (EVERY, SELDOM));
+        hold.step(BOTH, 9, Instant::now());
+        assert_eq!(hold.pause(600.0), EVERY, "somebody talks for long");
     }
 
     #[test]
