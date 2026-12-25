@@ -118,33 +118,123 @@ function escAttr(s: string): string {
 
 // ---------------------------------------------------------------- html preview
 
-/**
- * Policy of the preview document: inline code and the network stay allowed, but files served by
- * the app's asset protocol only from the document's own folder.
- */
-export function previewCsp(baseHref: string): string {
+/** The document's own folder as a source expression with a space before it; empty when it cannot be one. */
+function folderSource(baseHref: string): string {
   // A source expression must not contain ';' or ',' and ends with '/' to match as a prefix.
-  const dir = /^[a-z][a-z0-9+.-]*:\/\/[^\s;,]+\/$/i.test(baseHref) ? " " + baseHref : "";
-  return "default-src 'unsafe-inline' 'unsafe-eval' data: blob: http: https: ws: wss:" + dir;
+  return /^[a-z][a-z0-9+.-]*:\/\/[^\s;,]+\/$/i.test(baseHref) ? " " + baseHref : "";
 }
 
-/** What the preview frame posts to its parent for a web link the person clicked. */
-export const OPEN_MESSAGE_KEY = "tetherOpen";
+/**
+ * Policy of the preview document: inline code and the network stay allowed, but files served by
+ * the app's asset protocol only from the folder the document belongs to.
+ */
+export function previewCsp(folderHref: string): string {
+  return "default-src 'unsafe-inline' 'unsafe-eval' data: blob: http: https: ws: wss:" + folderSource(folderHref);
+}
+
+/** The folder a page belongs to: the one it was given, when the page lies in it, else its own. */
+export function pageFolder(path: string, root: string | undefined): string {
+  const own = path.slice(0, path.lastIndexOf("/")) || "/";
+  const given = root?.replace(/\/+$/, "");
+  return given && (own === given || own.startsWith(given + "/")) && !path.split("/").includes("..") ? given : own;
+}
+
+/** The text without what stands between two marks, in one pass whatever the text is. */
+function without(text: string, from: string, to: string): string {
+  const low = text.toLowerCase();
+  let out = "";
+  for (let at = 0; ; ) {
+    const a = low.indexOf(from, at);
+    if (a < 0) return out + text.slice(at);
+    out += text.slice(at, a);
+    const b = low.indexOf(to, a + from.length);
+    if (b < 0) return out;
+    at = b + to.length;
+  }
+}
+
+/**
+ * Whether a page holds other pages in frames, which stay empty in a preview: they would run without
+ * its policy. `pdf`: PDFs stay empty too, as on Windows. Frames that a script makes are not seen here.
+ */
+export function hasFrames(html: string, pdf: boolean): boolean {
+  const shown = without(without(html, "<!--", "-->"), "<script", "</script");
+  // tag by tag: one expression over the whole text can take seconds on a text made for it
+  for (const piece of shown.split("<")) {
+    const tag = /^(i?frame|embed|object)\s/i.exec(piece)?.[1];
+    const m = tag && /\s(?:src|data)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i.exec(piece.split(">", 1)[0].slice(0, 2000));
+    if (!m) continue;
+    const at = (m[1] ?? m[2] ?? m[3]).trim();
+    if (!at || /^about:/i.test(at)) continue;
+    const ext = extOf(at.replace(/[?#].*$/, ""));
+    if (ext === "pdf" ? pdf : /frame$/i.test(tag) || /^(html?|svg)$/.test(ext)) return true;
+  }
+  return false;
+}
+
+/**
+ * Policy of a project's own page: its inline code and the files of its folder, and no request to the
+ * network but to the two hosts of Google's fonts, which the pages that `docs.py` builds link to.
+ *
+ * It is no wall against a page that wants to say something: a policy covers neither looking up a
+ * host's name (`<link rel=dns-prefetch>`) nor, in most engines, WebRTC. `NO_PEERS` takes that from the
+ * page, though perhaps not from a frame it makes. What it could say is what stands in it and where it
+ * lies; it can read no other file.
+ */
+export function pageCsp(baseHref: string): string {
+  const dir = folderSource(baseHref);
+  return [
+    "default-src 'none'",
+    "script-src 'unsafe-inline'" + dir,
+    "style-src 'unsafe-inline' https://fonts.googleapis.com" + dir,
+    "font-src data: https://fonts.gstatic.com" + dir,
+    "img-src data: blob:" + dir,
+    "media-src data: blob:" + dir,
+    "form-action 'none'",
+    // only some engines know it
+    "webrtc 'block'",
+  ].join("; ");
+}
+
+/** Runs before the page's own scripts: without these no script of it opens a connection past the policy. */
+const NO_PEERS = "['RTCPeerConnection','webkitRTCPeerConnection'].forEach(function(n){delete window[n]});";
 
 /** A URL the preview may hand to the default browser. */
 export function isWebLink(url: unknown): url is string {
   return typeof url === "string" && /^(https?:\/\/|mailto:)/i.test(url);
 }
 
+/** What a person clicked in a preview: a web link, or a link to a file as it is written in the page. */
+export type PageLink = { web: string } | { file: string };
+
+/**
+ * The link a message of the preview frame reports; null for anything else. The page's own scripts can
+ * post to the app too, so only a message with the `key` of the link script counts.
+ */
+export function linkOf(data: unknown, key: string): PageLink | null {
+  const said = data as { tetherLink?: unknown; web?: unknown; href?: unknown } | null;
+  if (!key || !said || typeof said !== "object" || said.tetherLink !== key || typeof said.href !== "string") return null;
+  if (said.web === true) return isWebLink(said.href) ? { web: said.href } : null;
+  const file = said.href.trim();
+  // "" and "?x=1" are the page itself
+  return /^[^?#]/.test(file) ? { file } : null;
+}
+
 /**
  * Link clicks the page itself did not handle. It runs in the bubble phase on window, after the
  * page's own handlers, and leaves alone any click they prevented. In a srcdoc document with a
  * <base>, "#top" resolves against the base and would navigate the frame away, so in-page links
- * move within the document. Web links go to the parent, which opens them in the browser: the
- * app refuses every navigation out of the window, because a load does not say it was a click.
+ * move within the document. Web links go to the parent, which opens them in the browser, and links
+ * to files go there too, which opens them as tabs: the app refuses every navigation of a preview,
+ * because a load does not say it was a click. Any other scheme is left to that refusal.
+ *
+ * The page must not open anything by itself, for an address can carry data out. So a click made by a
+ * script does not count, and the script takes itself out of the document, with its key, before
+ * anything of the page runs. Strict mode keeps the page from reaching it through `caller`.
  */
-const LINK_SCRIPT =
-  "<script>window.addEventListener('click',function(e){if(e.defaultPrevented)return;" +
+const linkScript = (key: string): string =>
+  "<script>(function(k,p){'use strict';document.currentScript.remove();" +
+  "window.addEventListener('click',function(e){if(e.defaultPrevented)return;" +
   "var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;if(!a)return;" +
   "var h=a.getAttribute('href');" +
   "if(h.charAt(0)==='#'){e.preventDefault();" +
@@ -152,28 +242,33 @@ const LINK_SCRIPT =
   "var id=h.slice(1);try{id=decodeURIComponent(id)}catch(_){}" +
   "var t=id?document.getElementById(id)||document.getElementsByName(id)[0]:document.documentElement;" +
   "if(t&&t.scrollIntoView)t.scrollIntoView();return}" +
-  "var u=String(a.href);if(/^(https?:\\/\\/|mailto:)/i.test(u)){e.preventDefault();" +
-  "parent.postMessage({" + OPEN_MESSAGE_KEY + ":u},'*')}})</" +
+  "var u=String(a.href),w=/^(https?:\\/\\/|mailto:)/i.test(u);" +
+  "if(!w&&/^\\s*([a-z][a-z0-9+.-]*:|\\/\\/)/i.test(h))return;" +
+  "e.preventDefault();" +
+  "if(e.isTrusted)p.postMessage({tetherLink:k,web:w,href:w?u:h},'*')})})('" + key + "',parent)</" +
   "script>";
 
 /**
  * The document handed to the preview frame. The policy comes before anything of the file's own,
- * so no element of the file is parsed without it; a leading doctype stays first.
+ * so no element of the file is parsed without it; a leading doctype stays first. `key`: new
+ * for every document, letters, digits and hyphens; see linkOf. `page`: a project's own page, with the
+ * tighter policy and Tether's light or dark. `folderHref`: the folder it belongs to, see pageFolder.
  */
-export function wrapHtml(text: string, theme: "dark" | "light", baseHref: string): string {
-  const csp = '<meta http-equiv="Content-Security-Policy" content="' + escAttr(previewCsp(baseHref)) + '">';
+export function wrapHtml(text: string, theme: "dark" | "light", baseHref: string, key: string, page = false, folderHref = baseHref): string {
+  const csp = '<meta http-equiv="Content-Security-Policy" content="' + escAttr(page ? pageCsp(baseHref) : previewCsp(folderHref)) + '">';
+  const scripts = linkScript(key) + (page ? "<script>" + NO_PEERS + "document.documentElement.setAttribute('data-theme','" + theme + "')</" + "script>" : "");
   const base = '<base href="' + escAttr(baseHref) + '">';
   const doctype = /^\s*<!doctype[^>]*>/i.exec(text)?.[0] ?? "";
   const rest = text.slice(doctype.length);
   if (doctype || /<html(\s[^>]*)?>/i.test(rest)) {
     // The file's own <base href> wins when it has one; the first base element counts.
     const ownBase = /<base\s[^>]*href\s*=/i.test(rest);
-    return doctype + csp + (ownBase ? "" : base) + LINK_SCRIPT + rest;
+    return doctype + csp + (ownBase ? "" : base) + scripts + rest;
   }
   return (
     '<!doctype html><html data-theme="' + theme + '"><head>' + csp + '<meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width, initial-scale=1">' +
-    base + LINK_SCRIPT + "</head><body>" + text + "</body></html>"
+    base + scripts + "</head><body>" + text + "</body></html>"
   );
 }
 

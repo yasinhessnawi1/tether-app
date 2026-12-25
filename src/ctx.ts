@@ -87,9 +87,12 @@ export interface AppCtx {
   moveSession(s: SessionInfo, dir: string): Promise<void>;
   /** Types a task into the prompt of a session, opened first if need be; the person presses Enter. False when it could not be. */
   handTask(s: SessionInfo, text: string): Promise<boolean>;
+  /** The Claude tab in front: its machine, and its session once that is known. Null when none is. */
+  inFront(): { machine: string; session: SessionInfo | null } | null;
   /** The result closes its tab without asking, which ends it. */
   newSession(o: NewSessionOpts): () => void;
-  openFile(machine: string, path: string, opts?: { line?: number }): void;
+  /** `root`: the folder that a web page opened from another one belongs to, see ViewerHost. */
+  openFile(machine: string, path: string, opts?: { line?: number; root?: string }): void;
   /** `command` is typed into the new shell and run. */
   openShell(machine: string, cwd: string, command?: string, key?: string): void;
   /** Is the terminal opened under this `key` still running? */

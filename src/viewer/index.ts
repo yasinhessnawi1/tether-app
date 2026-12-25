@@ -13,6 +13,7 @@ import { createBinaryViewer } from "./binary";
 import { errText, message } from "./ui";
 import { kindOf, type Kind } from "./pure";
 import { mainKey } from "../platform";
+import { projectPage } from "../docs/pure";
 
 function makeViewer(kind: Kind, host: ViewerHost): Viewer {
   switch (kind) {
@@ -40,6 +41,7 @@ interface Tab {
   machine: string;
   path: string;
   name: string;
+  root?: string;
   dirty: boolean;
   tabEl: HTMLElement;
   body: HTMLElement;
@@ -48,12 +50,12 @@ interface Tab {
 }
 
 export interface EditorArea {
-  open(machine: string, path: string, opts?: { line?: number }): Promise<void>;
+  open(machine: string, path: string, opts?: { line?: number; root?: string }): Promise<void>;
   count(): number;
   /** Tabs with unsaved edits; the quit question names them. */
   dirtyCount(): number;
   /** The open files in their order, and which one is in front. */
-  files(): { files: { machine: string; path: string }[]; active: number };
+  files(): { files: { machine: string; path: string; root?: string }[]; active: number };
   /** Close the active tab, asking first when it has unsaved edits. Resolves true when a tab was closed. */
   closeActive(): Promise<boolean>;
 }
@@ -153,6 +155,7 @@ export function mountEditorArea(el: HTMLElement, ctx: AppCtx): EditorArea {
       machine: tab.machine,
       path: tab.path,
       name: tab.name,
+      root: tab.root,
       body: tab.body,
       toolbar: tab.toolbar,
       setDirty: (d) => setDirty(tab, d),
@@ -197,13 +200,15 @@ export function mountEditorArea(el: HTMLElement, ctx: AppCtx): EditorArea {
     return true;
   };
 
-  const create = (machine: string, path: string): Tab => {
+  const create = (machine: string, path: string, root?: string): Tab => {
     const name = basename(path) || path;
+    // every project's page has the same file name
+    const project = projectPage(path);
     const closeBtn = h("button", { class: "ed-tab-close", type: "button", title: "Close", "aria-label": "Close", "data-agent": "each" }, "×");
     const tabEl = h(
       "div",
       { class: "ed-tab", role: "tab", title: machine === "local" ? path : machineName(machine) + ":" + path },
-      h("span", { class: "ed-tab-name" }, name),
+      h("span", { class: "ed-tab-name" }, project ? basename(project.root) + " dashboard" : name),
       h("span", { class: "ed-tab-dot", title: "Unsaved changes" }),
       closeBtn,
     );
@@ -212,6 +217,7 @@ export function mountEditorArea(el: HTMLElement, ctx: AppCtx): EditorArea {
       machine,
       path,
       name,
+      root,
       dirty: false,
       tabEl,
       body: h("div", { class: "ed-body" }),
@@ -271,11 +277,18 @@ export function mountEditorArea(el: HTMLElement, ctx: AppCtx): EditorArea {
       try {
         let tab = tabs.find((t) => t.key === keyOf(machine, path));
         if (!tab) {
-          tab = create(machine, path);
+          tab = create(machine, path, opts?.root);
           activate(tab);
           emitCount();
           build(tab, kindOf(tab.name));
-        } else activate(tab);
+        } else {
+          activate(tab);
+          // it was opened by itself, and now as a part of a bigger page
+          if (opts?.root && tab.root !== opts.root && !tab.dirty) {
+            tab.root = opts.root;
+            build(tab, kindOf(tab.name));
+          }
+        }
         if (opts?.line != null && opts.line > 0) tab.viewer?.gotoLine?.(opts.line);
       } catch (e) {
         console.error("open failed", e);
@@ -288,7 +301,7 @@ export function mountEditorArea(el: HTMLElement, ctx: AppCtx): EditorArea {
     },
     count: () => tabs.length,
     dirtyCount: () => tabs.filter((t) => t.dirty).length,
-    files: () => ({ files: tabs.map(({ machine, path }) => ({ machine, path })), active: active ? tabs.indexOf(active) : -1 }),
+    files: () => ({ files: tabs.map(({ machine, path, root }) => ({ machine, path, root })), active: active ? tabs.indexOf(active) : -1 }),
     closeActive: async () => (active ? close(active) : false),
   };
 }

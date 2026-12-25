@@ -42,7 +42,7 @@ export function restartQuestion(c: { pages: number; persona?: { name: string; an
   return lines.length ? "Restart Tether?\n\nYour sessions keep running. " + lines.join(" ") : null;
 }
 
-export interface OpenFile { machine: string; path: string }
+export interface OpenFile { machine: string; path: string; root?: string }
 export interface Reopen { files: OpenFile[]; active: number }
 
 /** What the version before left for this one; anything odd opens nothing. */
@@ -56,7 +56,7 @@ export function parseReopen(raw: string | null): Reopen {
       !!f && typeof (f as OpenFile).machine === "string" && typeof (f as OpenFile).path === "string" && (f as OpenFile).path !== "";
     if (!v.files.every(ok)) return none;
     const active = typeof v.active === "number" && v.files[v.active] ? v.active : v.files.length - 1;
-    return { files: v.files.map(({ machine, path }) => ({ machine, path })), active };
+    return { files: v.files.map(({ machine, path, root }) => ({ machine, path, ...(typeof root === "string" ? { root } : {}) })), active };
   } catch {
     return none;
   }

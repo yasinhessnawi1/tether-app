@@ -14,7 +14,10 @@ import {
   isPdfMagic,
   kindOf,
   networkRefs,
+  pageCsp,
   parseDelimited,
+  hasFrames,
+  pageFolder,
   previewCsp,
   sameStamp,
   slug,
@@ -24,6 +27,7 @@ import {
   woff2Urls,
   wrapHtml,
   isWebLink,
+  linkOf,
 } from "./pure";
 
 const require = createRequire(import.meta.url);
@@ -210,7 +214,7 @@ describe("fileUrlOf", () => {
 
 describe("wrapHtml", () => {
   const BASE = "asset://localhost//a/b/";
-  const wrap = (t: string) => wrapHtml(t, "dark", BASE);
+  const wrap = (t: string) => wrapHtml(t, "dark", BASE, "k-1");
   const CSP = '<meta http-equiv="Content-Security-Policy"';
   const BASE_TAG = '<base href="' + BASE + '">';
   /** The policy is in the output before any markup of the file itself. */
@@ -283,9 +287,7 @@ describe("wrapHtml", () => {
       const out = wrap(t);
       expect(out).toContain("window.addEventListener('click'");
       expect(out).toContain("if(e.defaultPrevented)return;");
-      expect(out).toContain("tetherOpen:u");
-      // bubble phase: no capture argument
-      expect(out).not.toMatch(/\},true\)<\/script>/);
+      expect(out).toContain("'use strict'");
     }
   });
 
@@ -299,20 +301,22 @@ describe("wrapHtml", () => {
       const scrolled: string[] = [];
       const loc = { hash: "" };
       const win = { addEventListener: (type: string, fn: Handler, capture?: unknown) => listeners.push({ type, fn, capture }) };
+      let removed = 0;
       const doc = {
+        currentScript: { remove: () => removed++ },
         getElementById: (id: string) => (id === "x" ? { scrollIntoView: () => scrolled.push(id) } : null),
         getElementsByName: () => [],
         documentElement: { scrollIntoView: () => scrolled.push("top") },
       };
       const par = { postMessage: (m: unknown) => posted.push(m) };
       new Function("window", "document", "location", "parent", body)(win, doc, loc, par);
-      const click = (href: string, abs: string, prevented = false) => {
+      const click = (href: string, abs: string, prevented = false, isTrusted = true) => {
         let prevent = 0;
         const a = { getAttribute: () => href, href: abs };
-        listeners[0].fn({ defaultPrevented: prevented, target: { closest: () => a }, preventDefault: () => prevent++ });
+        listeners[0].fn({ isTrusted, defaultPrevented: prevented, target: { closest: () => a }, preventDefault: () => prevent++ });
         return prevent;
       };
-      return { listeners, posted, scrolled, loc, click };
+      return { listeners, posted, scrolled, loc, click, removed: () => removed, links: () => posted.map((m) => linkOf(m, "k-1")) };
     };
 
     it("listens in the bubble phase", () => {
@@ -337,9 +341,50 @@ describe("wrapHtml", () => {
       const r = run();
       expect(r.click("https://example.com/a", "https://example.com/a")).toBe(1);
       expect(r.click("mailto:a@b.c", "mailto:a@b.c")).toBe(1);
-      expect(r.click("other.html", BASE + "other.html")).toBe(0);
-      expect(r.posted).toEqual([{ tetherOpen: "https://example.com/a" }, { tetherOpen: "mailto:a@b.c" }]);
+      expect(r.links()).toEqual([{ web: "https://example.com/a" }, { web: "mailto:a@b.c" }]);
     });
+    it("hands a link to a file to the app as it is written", () => {
+      const r = run();
+      for (const h of ["other.html", "../STATE.md#now", "/etc/passwd", "b/c"]) expect(r.click(h, BASE + h), h).toBe(1);
+      expect(r.links()).toEqual([{ file: "other.html" }, { file: "../STATE.md#now" }, { file: "/etc/passwd" }, { file: "b/c" }]);
+    });
+    it("a file link with a web base is a web link", () => {
+      const r = run();
+      expect(r.click("a.html", "https://example.com/a.html")).toBe(1);
+      expect(r.links()).toEqual([{ web: "https://example.com/a.html" }]);
+    });
+    it("a click made by a script opens nothing and leads nowhere", () => {
+      const r = run();
+      expect(r.click("https://example.com/?data", "https://example.com/?data", false, false)).toBe(1);
+      expect(r.click("other.html", BASE + "other.html", false, false)).toBe(1);
+      expect(r.posted).toEqual([]);
+    });
+    it("takes its key out of the document before anything of the page runs", () => {
+      expect(run().removed()).toBe(1);
+      const out = wrap("<html><head><script>own()</script></head></html>");
+      expect(out.split("k-1").length).toBe(2);
+      expect(out.indexOf("k-1")).toBeLessThan(out.indexOf("own()"));
+    });
+    it("leaves every other scheme to the app's guard", () => {
+      const r = run();
+      for (const h of ["javascript:alert(1)", " javascript:alert(1)", "file:///etc/passwd", "asset://localhost/x", "data:text/html,x", "//example.com/x"]) expect(r.click(h, "asset://x/" + h), h).toBe(0);
+      expect(r.posted).toEqual([]);
+    });
+  });
+
+  it("only the link script's own messages count", () => {
+    const said = (o: object) => linkOf({ tetherLink: "k-1", web: false, href: "a.md", ...o }, "k-1");
+    expect(said({})).toEqual({ file: "a.md" });
+    expect(said({ href: " ../a.md " })).toEqual({ file: "../a.md" });
+    expect(said({ tetherLink: "k-2" })).toBeNull();
+    expect(said({ tetherLink: undefined })).toBeNull();
+    expect(said({ href: 7 })).toBeNull();
+    expect(said({ web: true, href: "file:///etc/passwd" })).toBeNull();
+    for (const itself of ["", "?x=1", " "]) expect(said({ href: itself }), itself).toBeNull();
+    for (const bad of [null, "x", 1, { tetherOpen: "https://example.com/" }, { tetherLink: "", web: true, href: "https://example.com/" }]) {
+      expect(linkOf(bad, "k-1")).toBeNull();
+      expect(linkOf(bad, "")).toBeNull(); // no document yet
+    }
   });
 
   it("only web links go to the browser", () => {
@@ -352,7 +397,7 @@ describe("wrapHtml", () => {
   });
 
   it("the base href is escaped as an attribute", () => {
-    const out = wrapHtml("<p>x</p>", "light", 'asset://localhost//a"b/');
+    const out = wrapHtml("<p>x</p>", "light", 'asset://localhost//a"b/', "k-1");
     expect(out).toContain('<base href="asset://localhost//a&quot;b/">');
     expect(out).toContain('data-theme="light"');
   });
@@ -368,6 +413,82 @@ describe("wrapHtml", () => {
     expect(previewCsp("asset://localhost//a b/")).not.toContain("asset:");
     expect(previewCsp("asset://localhost//a;b/")).not.toContain("asset:");
     expect(previewCsp("asset://localhost//a/file.html")).not.toContain("asset:");
+  });
+
+  it("a page that a link led to keeps the folder of the first one", () => {
+    const out = wrapHtml("<p>x</p>", "light", "asset://localhost//r/lcov/src/", "k-1", false, "asset://localhost//r/lcov/");
+    expect(out).toContain('<base href="asset://localhost//r/lcov/src/">');
+    expect(out).toContain(' asset://localhost//r/lcov/">');
+    expect(pageFolder("/r/lcov/src/index.html", "/r/lcov")).toBe("/r/lcov");
+    expect(pageFolder("/r/lcov/index.html", "/r/lcov/")).toBe("/r/lcov");
+    // only a folder it lies in
+    for (const other of [undefined, "", "/r/lcov/s", "/r/other", "/r/lcov/src/deep"]) expect(pageFolder("/r/lcov/src/index.html", other), other).toBe("/r/lcov/src");
+    expect(pageFolder("/r/lcov/../../x.html", "/r/lcov")).toBe("/r/lcov/../..");
+    expect(pageFolder("C:/r/a/b.html", "C:/r")).toBe("C:/r");
+  });
+
+  it("sees the pages a page holds in frames", () => {
+    for (const yes of ['<iframe src="plot.html"></iframe>', "<IFRAME\n width=3 src=plot.html>", "<frame src='a'>", '<iframe src="https://example.com/">', '<object type="image/svg+xml" data="plot.svg?x"></object>', "<embed src=a.htm#b>"]) {
+      expect(hasFrames(yes, false), yes).toBe(true);
+    }
+    for (const no of ["<p>x</p>", "<iframe srcdoc='x'></iframe>", "<iframe src='about:blank'>", "<iframe data-src='a.html'>", '<object data="a.png">', "<!-- <iframe src=a.html> -->", "<script>var s='<iframe src=a.html>'</script>", "<iframes src=a>", '<iframe src="">']) {
+      expect(hasFrames(no, true), no).toBe(false);
+    }
+    expect([hasFrames('<iframe src="a.PDF#page=2">', true), hasFrames('<iframe src="a.PDF#page=2">', false)]).toEqual([true, false]);
+    // a hostile file cannot hold the window
+    const t0 = Date.now();
+    for (const x of ["<!--", "<iframe ", "<script", "<iframe src"]) hasFrames(x.repeat(200_000), true);
+    expect(Date.now() - t0).toBeLessThan(3000);
+  });
+
+  describe("a project's own page", () => {
+    const DIR = "asset://localhost//p/.docs/dashboard/";
+    /** directive -> its sources */
+    const parsed = (csp: string) => new Map(csp.split(";").map((d) => d.trim().split(/\s+/)).map(([name, ...src]) => [name, src]));
+
+    it("reaches nothing but its folder and the two font hosts", () => {
+      const p = parsed(pageCsp(DIR));
+      expect(p.get("default-src")).toEqual(["'none'"]);
+      expect(p.get("form-action")).toEqual(["'none'"]);
+      // what is not named falls under default-src: fetch and sockets, frames, workers, objects
+      expect([...p.keys()].sort()).toEqual(["default-src", "font-src", "form-action", "img-src", "media-src", "script-src", "style-src", "webrtc"]);
+      expect(p.get("webrtc")).toEqual(["'block'"]);
+      const all = [...p.values()].flat();
+      expect(all.filter((s) => /^(https?|wss?):/.test(s)).sort()).toEqual(["https://fonts.googleapis.com", "https://fonts.gstatic.com"]);
+      expect(all).not.toContain("*");
+      expect(all).not.toContain("'unsafe-eval'");
+      expect(p.get("script-src")).toEqual(["'unsafe-inline'", DIR]);
+      expect(all.filter((s) => s.startsWith("asset:")).every((s) => s === DIR)).toBe(true);
+    });
+
+    it("a folder that cannot be a source gives none", () => {
+      for (const bad of ["asset://localhost//a b/", "asset://localhost//a;script-src *;/", "asset://localhost//a,b/"]) expect(pageCsp(bad), bad).not.toContain("asset:");
+    });
+
+    it("has the policy and Tether's colours before its own markup", () => {
+      for (const own of ["<html lang=en><head></head><body>x</body></html>", "<p>x</p>"]) {
+        const out = wrapHtml("<!DOCTYPE html>" + own, "light", DIR, "k-1", true);
+        expect(out.startsWith("<!DOCTYPE html>" + CSP)).toBe(true);
+        expect(out).toContain("default-src &#39;none&#39;");
+        expect(out).not.toContain("unsafe-eval");
+        // a policy does not cover WebRTC everywhere
+        expect(out.indexOf("RTCPeerConnection")).toBeGreaterThan(0);
+        expect(out.indexOf("RTCPeerConnection")).toBeLessThan(out.indexOf(own));
+        const theme = out.indexOf("setAttribute('data-theme','light')");
+        expect(theme).toBeGreaterThan(0);
+        expect(theme).toBeLessThan(out.indexOf(own));
+      }
+      expect(wrap("<html></html>")).not.toContain("setAttribute('data-theme'");
+      expect(wrap("<html></html>")).not.toContain("RTCPeerConnection");
+    });
+
+    it("the script in front of it takes WebRTC away", () => {
+      const out = wrapHtml("<html></html>", "light", DIR, "k-1", true);
+      const own = out.split("<script>")[2].split("</script>")[0];
+      const win: Record<string, unknown> = { RTCPeerConnection: 1, webkitRTCPeerConnection: 1, fetch: 1 };
+      new Function("window", "document", own)(win, { documentElement: { setAttribute: () => undefined } });
+      expect(Object.keys(win)).toEqual(["fetch"]);
+    });
   });
 });
 

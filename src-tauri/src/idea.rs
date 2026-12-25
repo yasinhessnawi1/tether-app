@@ -27,14 +27,25 @@ fn place(home: &Path, config: &Path, folder: &str) -> Result<Place, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{folder}: {e}"))?;
     let mut files = std::fs::read_dir(dir).map_err(|e| format!("{folder}: {e}"))?;
     let fresh = files.all(|f| f.is_ok_and(|f| f.file_name() == ".DS_Store"));
+    Ok(Place { fresh, guide: guide(config)? })
+}
+
+/// Writes the guide into Tether's own folder and says where it is.
+fn guide(config: &Path) -> Result<String, String> {
     let guide = config.join("guide.md");
     std::fs::create_dir_all(config).and_then(|_| std::fs::write(&guide, GUIDE)).map_err(|e| format!("{}: {e}", guide.display()))?;
-    Ok(Place { fresh, guide: guide.text() })
+    Ok(guide.text())
 }
 
 #[tauri::command]
 pub async fn idea_place(folder: String) -> Result<Place, String> {
     tauri::async_runtime::spawn_blocking(move || place(Path::new(&util::home()), &machines::config_dir(), &folder)).await.map_err(|e| e.to_string())?
+}
+
+/// Only the guide, for a project that is there already, wherever it lies. Nothing in it is touched.
+#[tauri::command]
+pub async fn idea_guide() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| guide(&machines::config_dir())).await.map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]
@@ -56,6 +67,8 @@ mod tests {
         for bad in ["/etc/x".to_string(), "dev/x".into(), home.display().to_string(), format!("{}/../x", home.display()), format!("{new}\n")] {
             assert!(at(&bad).is_err(), "{bad:?}");
         }
+        // the guide alone asks for no place
+        assert!(std::fs::read_to_string(guide(&home.join("other")).unwrap()).unwrap().contains("docs.py"));
         std::fs::remove_dir_all(home).unwrap();
     }
 }

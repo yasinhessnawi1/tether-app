@@ -100,6 +100,15 @@ export function resolveRef(dir: string, ref: string): string {
   return normPath(dir.replace(/\/+$/, "") + "/" + r);
 }
 
+/**
+ * The file a link in a page leads to, or null when it lies outside `root`. What the page says is not
+ * trusted: a name with a backslash or a control character is refused, for Windows and terminals read more in it.
+ */
+export function refInside(root: string, dir: string, ref: string): string | null {
+  const to = resolveRef(dir, ref);
+  return !/[\\\x00-\x1f\x7f-\x9f]/.test(to) && to.startsWith(root.replace(/\/+$/, "") + "/") ? to : null;
+}
+
 export function isExternalUrl(u: string): boolean {
   return /^[a-z][a-z0-9+.-]*:/i.test(u) && !/^file:/i.test(u);
 }

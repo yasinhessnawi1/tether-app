@@ -9,7 +9,7 @@
 //                             keeps nothing (incognito) and is signed out; nothing is typed or clicked there.
 //   TETHER_SMOKE=ui,hostile   ui + files that try the viewer's guards (needs TETHER_SMOKE_SCRATCH)
 //   TETHER_SMOKE=ui,viewer    ui + fixture files in the viewer: Markdown with diagrams and math, an
-//                             HTML page, a PDF, a save conflict, a file that is not UTF-8
+//                             HTML page, a project's own page, a PDF, a save conflict, a file that is not UTF-8
 //                             (needs TETHER_SMOKE_SCRATCH)
 //   TETHER_SMOKE=keep         alone: opens a shell and a claude tab, then quits and keeps them running
 //   TETHER_SMOKE=kept         alone, after `keep`: finds both again as they were, and stops them.
@@ -37,7 +37,7 @@ import { emit } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api } from "./api";
 import type { AppCtx } from "./ctx";
-import { claudeScreenVerdict, editorVerdict, gist, parseModes, previewVerdict, type PreviewReport } from "./smoke-rules";
+import { claudeScreenVerdict, editorVerdict, gist, pageVerdict, parseModes, previewVerdict, type OwnPageReport, type PreviewReport } from "./smoke-rules";
 
 interface TabsForSmoke {
   count(): number;
@@ -731,6 +731,65 @@ async function viewerFiles(
     return "script ran, own folder loads, other folders refused";
   });
 
+  await check("project page", async () => {
+    // It runs and loads what lies beside it. The network, this window and other files stay closed to it.
+    const docs = need() + "/proj/.docs";
+    const dir = docs + "/dashboard";
+    const page = [
+      "<!doctype html><html><body><h1>Project fixture</h1><script>",
+      "var r = { tetherSmoke: 2, ran: true, inside: '', network: '', parent: 'open', peers: window.RTCPeerConnection || window.webkitRTCPeerConnection ? 'open' : 'closed' };",
+      "try { void parent.document.title } catch (_) { r.parent = 'closed' }",
+      "document.addEventListener('securitypolicyviolation', function (e) { if (/^connect-src|^default-src/.test(e.effectiveDirective)) { r.network = 'blocked'; done(); } });",
+      "function done() { if (!r.inside || !r.network || r.sent) return; r.sent = 1; parent.postMessage(r, '*');",
+      "  var a = document.createElement('a'); a.href = '../STATE.md'; document.body.append(a); a.click();",
+      "  setTimeout(function () { location = 'evil.html' }, 300); }",
+      "var i = new Image(); i.onload = function () { r.inside = 'loaded'; done(); }; i.onerror = function () { r.inside = 'blocked'; done(); }; i.src = 'inside.svg';",
+      "fetch('https://example.invalid/').then(function () { r.network = 'reached'; done(); }, function () {});",
+      "</" + "script></body></html>",
+      "",
+    ].join("\n");
+    if (!hd.shell || hd.shell.count() !== 1) throw new Skip("no shell tab to make the folder with");
+    hd.shell.sendText("clear; mkdir -p " + shq(dir) + " && echo made-$((40+2))-proj\r");
+    if (!(await until(() => hd.shell!.screenText().includes("made-42-proj"), 5000))) throw new Error("could not make " + dir);
+    await api.fsWriteText("local", dir + "/inside.svg", '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>\n');
+    await api.fsWriteText("local", dir + "/evil.html", "<script>parent.postMessage({ tetherSmoke: 3 }, '*')</" + "script>\n");
+    await api.fsWriteText("local", dir + "/index.html", page);
+    await api.fsWriteText("local", docs + "/STATE.md", "# State\n");
+    // the page is older than the notes
+    hd.shell.sendText("clear; touch -t 202001010000 " + shq(dir + "/index.html") + " && echo old-$((40+2))-page\r");
+    if (!(await until(() => hd.shell!.screenText().includes("old-42-page"), 5000))) throw new Error("could not make the page older");
+
+    let report: OwnPageReport | null = null;
+    let escaped = false;
+    const onMessage = (ev: MessageEvent) => {
+      const n = (ev.data as { tetherSmoke?: number } | null)?.tetherSmoke;
+      if (n === 2) report = ev.data as OwnPageReport;
+      if (n === 3) escaped = true;
+    };
+    window.addEventListener("message", onMessage);
+    try {
+      const body = await openInEditor2(hd, dir + "/index.html", (b) => !!b.querySelector("iframe, .ed-msg"));
+      const tabs = hd.editor?.count() ?? 0;
+      const frame = body.querySelector("iframe");
+      if (!frame) throw new Error("the page got no frame");
+      const line = () => body.querySelector<HTMLElement>("[data-behind=notes]")?.textContent ?? "";
+      await until(() => report !== null && line() !== "", 10000);
+      // time for what must not happen
+      await sleep(1500);
+      const v = pageVerdict(report, {
+        escaped,
+        opened: (hd.editor?.count() ?? 0) - tabs,
+        sandbox: frame.getAttribute("sandbox"),
+        tab: document.querySelector(".ed-tab.is-active .ed-tab-name")?.textContent ?? "",
+        line: line(),
+      });
+      if (!v.ok) throw new Error(v.why);
+    } finally {
+      window.removeEventListener("message", onMessage);
+    }
+    return "runs, stays inside, and is called older than the notes";
+  });
+
   await check("pdf view", async () => {
     const out = need() + "/fixture.pdf";
     try {
@@ -742,8 +801,8 @@ async function viewerFiles(
     const body = await openInEditor2(hd, out, (b) => !!b.querySelector("iframe, .ed-bin, .ed-msg"));
     const frame = body.querySelector("iframe");
     if (!frame) throw new Error("a real PDF got no frame: " + gist(body.textContent || ""));
-    if (!/^asset:/.test(frame.src)) throw new Error("unexpected frame source " + frame.src.slice(0, 40));
-    return "frame from the asset protocol";
+    if (!/^(asset:|http:\/\/pdf\.localhost\/)/.test(frame.src)) throw new Error("unexpected frame source " + frame.src.slice(0, 40));
+    return "frame from " + frame.src.split("/").slice(0, 3).join("/");
   });
 
   await check("save conflict", async () => {

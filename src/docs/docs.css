@@ -12,3 +12,4 @@
 @keyframes docs-blink { to { opacity: 0.25; } }
 @media (prefers-reduced-motion: reduce) { .docs-dot.is-starting { animation: none; outline: 1px solid var(--fg-muted); } }
 .docs-old { color: var(--warn); }
+.docs-none { color: var(--fg-muted); }
