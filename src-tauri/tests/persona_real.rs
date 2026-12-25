@@ -133,12 +133,11 @@ fn it_listens_answers_and_goes_on() {
     let first = one.all.say(&Id::Varde, &one.dir, vec![Part::Typed("Hello".into())], None, move || Ok(accounts)).unwrap();
     let is = one.until("the question about the folder, or the prompt", 60, || Some(one.state()).filter(|s| ["asks", "ready", "works"].contains(s)));
     if is == "asks" {
+        // The mark stands on "No, exit". One line down is "Yes, I trust this folder".
         std::thread::sleep(Duration::from_secs(1));
-        one.all.type_in(&Id::Varde, b"1").unwrap();
-        std::thread::sleep(Duration::from_secs(1));
-        if one.state() == "asks" {
-            one.all.type_in(&Id::Varde, b"\r").unwrap();
-        }
+        one.all.type_in(&Id::Varde, b"\x1b[B").unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        one.all.type_in(&Id::Varde, b"\r").unwrap();
     }
     let t = one.until("the first answer", 60, || one.turns().into_iter().find(|t| t["n"] == first && t["state"] == "over"));
     assert_eq!((&t["end"]["end"], &t["answer"]["text"]), (&json!("answered"), &json!("The scripted answer.")), "{t}");
