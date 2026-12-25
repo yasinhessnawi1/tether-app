@@ -4,7 +4,8 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -14,13 +15,27 @@ use crate::peer::store::write_private;
 use crate::pty::PtyManager;
 use crate::{machines, sessions, ssh, util};
 
+mod accepted;
+pub mod answers;
+pub mod awake;
+pub mod block;
 pub mod bounds;
+pub mod character;
 #[cfg(feature = "gui")]
 pub mod commands;
+#[cfg(unix)]
+pub mod door;
+#[cfg(unix)]
+pub mod hook;
+pub mod list;
 pub mod overview;
 pub mod projects;
 pub mod said;
+#[cfg(unix)]
+pub mod start;
 pub mod tab;
+#[cfg(unix)]
+pub mod tools;
 pub mod who;
 
 pub use who::{Id, ProjectId};
@@ -105,14 +120,34 @@ fn write<T: Serialize>(file: &Path, what: &T) -> Result<(), String> {
     write_private(file, &serde_json::to_vec_pretty(what).map_err(|e| e.to_string())?)
 }
 
-/// One that runs now.
-pub struct Awake {}
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
 
+/// What it takes from the rest of Tether.
+#[cfg_attr(windows, allow(dead_code))]
+struct Means {
+    /// This program, which Claude runs for the hooks and the tools.
+    exe: String,
+    look: Box<dyn Fn() -> overview::Sources + Send + Sync>,
+}
+
+#[cfg_attr(windows, allow(dead_code))]
 struct Inner {
     /// Terminals of its own, which nothing else in Tether has: no list, count, update or paired
     /// device can meet them. So they also have to be ended here, at every way out.
     hidden: PtyManager,
-    awake: Mutex<HashMap<Id, Awake>>,
+    /// Of `starting`, this and `gone`, the ones that are held together are taken in this order.
+    awake: Mutex<HashMap<Id, awake::Awake>>,
+    /// One start at a time.
+    starting: Mutex<()>,
+    /// The terminals of those that ended by themselves, until the next start.
+    gone: Mutex<HashMap<Id, String>>,
+    /// Raised by every end, so that a start under way notices it.
+    ends: AtomicU64,
+    means: OnceLock<Means>,
+    /// What the person agreed to, once it is read.
+    accepted: Mutex<Option<accepted::Accepted>>,
     /// Held from reading a file until it is written again.
     files: Mutex<()>,
     /// The short names on the page.
@@ -125,13 +160,17 @@ pub struct Personas(Arc<Inner>);
 
 impl Personas {
     pub fn new() -> Personas {
-        Personas(Arc::new(Inner { hidden: PtyManager::hidden(), awake: Mutex::default(), files: Mutex::default(), refs: Mutex::default() }))
-    }
-
-    /// Ends whoever is awake. They are never handed to the next Tether, and none comes back by itself.
-    pub fn end_all(&self) {
-        self.0.hidden.kill_all();
-        self.0.awake.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        Personas(Arc::new(Inner {
+            hidden: PtyManager::hidden(),
+            awake: Mutex::default(),
+            starting: Mutex::default(),
+            gone: Mutex::default(),
+            ends: AtomicU64::new(0),
+            means: OnceLock::new(),
+            accepted: Mutex::default(),
+            files: Mutex::default(),
+            refs: Mutex::default(),
+        }))
     }
 
     /// The page is gone; what runs goes on until the next page shows it.
@@ -171,10 +210,10 @@ mod tests {
     #[test]
     fn a_reload_leaves_it_awake_and_the_end_does_not() {
         let all = Personas::new();
-        let id = all.0.hidden.run_sh("exec sleep 1000");
-        all.0.awake.lock().unwrap().insert(Id::Varde, Awake {});
+        let id = all.awake_for_test("exec sleep 1000", "one", Path::new("/"));
         all.detach_all();
         assert_eq!(all.0.hidden.live_here(), [id]);
+        assert_eq!(all.state(&Id::Varde).state, "starts");
         all.end_all();
         assert_eq!(all.0.hidden.live_count(), 0);
         assert!(all.0.awake.lock().unwrap().is_empty());

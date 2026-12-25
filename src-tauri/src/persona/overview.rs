@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::projects::{self, Known, RECENT};
@@ -194,7 +194,7 @@ fn note(project: &Path) -> Option<Note> {
 // ---------------------------------------------------------------- short names
 
 /// What a short name stands for.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Target {
     Session { machine: String, account: String, id: String },
@@ -206,16 +206,21 @@ pub enum Target {
     Note { project: ProjectId, file: String },
 }
 
-/// The short names that were given out in one talk. Nothing else can be named in it.
+/// The answer to every short name that means nothing here.
+pub const UNKNOWN: &str = "unknown ref";
+
+/// The short names that were given out in one talk, each with its project. Nothing else can be named
+/// in it.
 #[derive(Default)]
 pub struct Refs {
-    all: BTreeMap<String, Target>,
+    all: BTreeMap<String, (Target, ProjectId)>,
     given: HashMap<Target, String>,
 }
 
 impl Refs {
-    pub fn give(&mut self, to: Target) -> String {
+    pub fn give(&mut self, to: Target, project: &ProjectId) -> String {
         if let Some(r) = self.given.get(&to) {
+            self.all.insert(r.clone(), (to, project.clone()));
             return r.clone();
         }
         let kind = match to {
@@ -226,17 +231,22 @@ impl Refs {
         // Longer once the short ones become rare.
         let short = (0..20).map(|n| format!("{kind}-{}", super::who::random_hex(if n < 10 { 2 } else { 4 }))).find(|r| !self.all.contains_key(r));
         let r = short.unwrap_or_else(|| format!("{kind}-{}", super::who::random_hex(16)));
-        self.all.insert(r.clone(), to.clone());
+        self.all.insert(r.clone(), (to.clone(), project.clone()));
         self.given.insert(to, r.clone());
         r
     }
 
     pub fn find(&self, r: &str) -> Result<&Target, String> {
-        self.all.get(r).ok_or_else(|| "unknown ref".into())
+        self.all.get(r).map(|(to, _)| to).ok_or_else(|| UNKNOWN.into())
     }
 
-    fn session(&mut self, r: &SessionInfo) -> String {
-        self.give(Target::Session { machine: r.machine.clone(), account: r.config_dir.clone(), id: r.session_id.clone() })
+    /// The same, as long as its project is among `open`: the person may have closed it since.
+    pub fn within(&self, r: &str, open: &[ProjectId]) -> Result<(&Target, &ProjectId), String> {
+        self.all.get(r).filter(|(_, p)| open.contains(p)).map(|(to, p)| (to, p)).ok_or_else(|| UNKNOWN.into())
+    }
+
+    fn session(&mut self, r: &SessionInfo, project: &ProjectId) -> String {
+        self.give(Target::Session { machine: r.machine.clone(), account: r.config_dir.clone(), id: r.session_id.clone() }, project)
     }
 }
 
@@ -298,18 +308,18 @@ pub fn overview(s: &Sources, known: &Known, open: &[ProjectId], refs: &mut Refs,
         }
     }
     for a in &s.asks {
-        let Some((_, waits)) = projects::of(known, HERE, &a.cwd).and_then(|id| of.get_mut(id)) else { continue };
+        let Some((project, (_, waits))) = projects::of(known, HERE, &a.cwd).and_then(|id| Some((id, of.get_mut(id)?))) else { continue };
         let asked = crate::ask::questions(a);
         let (kind, ask) = match asked.is_empty() {
             true => ("permission", format!("May it use {}?", a.tool)),
             false => ("stopping", asked.into_iter().map(|q| q.0).collect::<Vec<_>>().join(" ")),
         };
-        let id = refs.give(Target::Stopping { ask: a.id, tab: a.tab.clone() });
+        let id = refs.give(Target::Stopping { ask: a.id, tab: a.tab.clone() }, project);
         waits.push(Waiting { id, kind, called: None, ask: said::quote(&ask, QUESTION), since: a.at });
     }
     for q in &s.asked {
-        let Some((_, waits)) = projects::of(known, &q.machine, place_of(q)).and_then(|id| of.get_mut(id)) else { continue };
-        let id = refs.give(Target::Question { machine: q.machine.clone(), uid: q.asked.uid, at: q.asked.at });
+        let Some((project, (_, waits))) = projects::of(known, &q.machine, place_of(q)).and_then(|id| Some((id, of.get_mut(id)?))) else { continue };
+        let id = refs.give(Target::Question { machine: q.machine.clone(), uid: q.asked.uid, at: q.asked.at }, project);
         let kind = if q.asked.kind == Kind::Question { "question" } else { "open" };
         waits.push(Waiting { id, kind, called: Some(said::one_line(&q.asked.id, 12)), ask: said::quote(&q.asked.ask, QUESTION), since: q.asked.at });
     }
@@ -356,7 +366,7 @@ fn project(s: &Sources, known: &Known, refs: &mut Refs, id: &ProjectId, rows: &[
     let sessions = shown.iter().map(|r| {
         let until = r.limit.as_ref().and_then(|l| l.resets_at).filter(|t| *t > now);
         bare(json!({
-            "id": refs.session(r),
+            "id": refs.session(r, id),
             "title": said::quote(&r.title, TITLE),
             "account": said::one_line(&r.profile_name, 60),
             "machine": s.machine(&r.machine),
@@ -374,7 +384,7 @@ fn project(s: &Sources, known: &Known, refs: &mut Refs, id: &ProjectId, rows: &[
             })
         };
         bare(json!({
-            "id": refs.give(Target::Note { project: id.clone(), file: n.file.clone() }),
+            "id": refs.give(Target::Note { project: id.clone(), file: n.file.clone() }, id),
             "file": n.file,
             "changed": said::clock(n.changed),
             // A session writes its notes before its last words.
@@ -460,7 +470,7 @@ pub fn stands_still(s: &Sources, known: &Known, open: &[ProjectId], listed: &[Pr
         .filter(|(_, r)| r.updated_at + 2 * HOUR <= now && r.updated_at + 7 * DAY >= now)
         .filter(|(_, r)| !matches!(s.doing(r), "works" | "asks"))
         .filter(|(id, r)| s.broke.contains(&r.session_id) || r.limit.as_ref().and_then(|l| l.resets_at).is_some_and(|t| t <= now) || listed.contains(id))
-        .map(|(id, r)| Still { id: refs.session(r), project: id.clone(), name: said::one_line(&known[id].name, 60), title: said::quote(&r.title, TITLE), since: r.updated_at })
+        .map(|(id, r)| Still { id: refs.session(r, id), project: id.clone(), name: said::one_line(&known[id].name, 60), title: said::quote(&r.title, TITLE), since: r.updated_at })
         .collect();
     all.sort_by_key(|x| std::cmp::Reverse(x.since));
     all
@@ -577,17 +587,20 @@ mod tests {
     fn an_unknown_ref_is_refused() {
         let mut refs = Refs::default();
         let to = |id: &str| Target::Session { machine: HERE.into(), account: "/a".into(), id: id.into() };
-        let r = refs.give(to("one"));
+        let shop = ProjectId::new();
+        let r = refs.give(to("one"), &shop);
         assert!(r.len() == 6 && r.starts_with("s-"), "{r}");
-        assert_eq!(refs.give(to("one")), r, "it keeps its name");
+        assert_eq!(refs.give(to("one"), &shop), r, "it keeps its name");
         assert_eq!(refs.find(&r), Ok(&to("one")));
+        assert_eq!(refs.within(&r, std::slice::from_ref(&shop)), Ok((&to("one"), &shop)));
+        assert_eq!(refs.within(&r, &[ProjectId::new()]), Err("unknown ref".into()), "its project was closed");
         for bad in ["", "s-", "one", "/a", "p-00000000", &r[1..], &r.to_uppercase()] {
             assert_eq!(refs.find(bad), Err("unknown ref".into()), "{bad:?}");
         }
         assert!(Refs::default().find(&r).is_err(), "nor is it known in another talk");
-        let all: HashSet<String> = (0..3000).map(|n| refs.give(to(&n.to_string()))).collect();
+        let all: HashSet<String> = (0..3000).map(|n| refs.give(to(&n.to_string()), &shop)).collect();
         assert_eq!(all.len(), 3000);
-        assert!(refs.give(Target::Note { project: ProjectId::new(), file: "a.md".into() }).starts_with("d-"));
+        assert!(refs.give(Target::Note { project: shop.clone(), file: "a.md".into() }, &shop).starts_with("d-"));
     }
 
     #[test]

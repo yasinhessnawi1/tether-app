@@ -128,7 +128,7 @@ impl Ended {
 
 /// What a person typed, without what a terminal says by itself: where the mouse is, whether it
 /// has the focus, and its answers to a program's questions.
-fn keys(mut b: &[u8]) -> Vec<u8> {
+pub(crate) fn keys(mut b: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     while !b.is_empty() {
         let n = report(b);
@@ -483,7 +483,7 @@ fn write_all(writer: &SharedWriter, data: &[u8]) -> Result<(), String> {
 /// Bytes for the PTY. A binary string carries one byte per character (legacy
 /// mouse reports), which UTF-8 encoding would turn into two above 0x7F.
 #[cfg(any(test, feature = "gui"))]
-fn input_bytes(data: String, binary: bool) -> Vec<u8> {
+pub(crate) fn input_bytes(data: String, binary: bool) -> Vec<u8> {
     if binary {
         data.chars().map(|c| c as u8).collect()
     } else {

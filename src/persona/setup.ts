@@ -90,7 +90,7 @@ export function mountSetup(first: PersonaShown, done: (saved: boolean) => void):
     void (async () => {
       try {
         await api.personaProjects([...draft.open]);
-        await api.personaBounds({ account, name: draft.name.trim(), model, effort });
+        await api.personaBounds({ id: first.id, account, name: draft.name.trim(), model, effort });
         if (still.checked === quiet) await api.personaQuiet("still", !still.checked);
         done(true);
       } catch (e) {
@@ -107,7 +107,7 @@ export function mountSetup(first: PersonaShown, done: (saved: boolean) => void):
     "div",
     { class: "psn-page" },
     h("h2", null, first.setUp ? "Settings" : "An overview of your projects"),
-    h("p", { class: "psn-dim" }, "Choose which account it thinks on later, what it is called, and which projects it may see. Nothing starts yet: until it can talk, this only shows an overview that Tether makes itself, without a model."),
+    h("p", { class: "psn-dim" }, "Choose which account it thinks on, what it is called, and which projects it may see. Nothing starts by itself: until you start it, this only shows an overview that Tether makes without a model."),
     h("h3", null, "Account"),
     accounts,
     h("h3", null, "Name"),

@@ -1,4 +1,4 @@
-import type { PersonaShown, PersonaSession, PersonaStill, PersonaTick, PersonaWait } from "../api";
+import type { PersonaShown, PersonaSession, PersonaState, PersonaStill, PersonaTick, PersonaWait } from "../api";
 
 /** Only what stands in the field at first; the person gives it any name. */
 export const NAME = "Varde";
@@ -89,6 +89,23 @@ export function accountLine(a: PersonaShown["overview"]["accounts"][number]): st
   const used = [a.five_hour != null ? `5 hours ${a.five_hour}%` : "", a.week != null ? `week ${a.week}%` : ""].filter(Boolean);
   return a.name + ": " + (used.join(", ") || "not known");
 }
+
+/** What it does now, in words. */
+export function stateLine(s: PersonaState, name: string): string {
+  const words: Record<PersonaState["state"], string> = {
+    asleep: s.tab === null ? `${name} is asleep.` : `${name} has ended by itself. Its last words stand below.`,
+    starts: `${name} starts.`,
+    asks: `${name} is not ready yet. Claude asks something below.`,
+    noTools: `The tools of ${name} did not start, so it cannot look at anything.`,
+    works: `${name} works.`,
+    ready: `${name} is ready.`,
+  };
+  const used = s.usd == null ? "" : ` This talk has used $${s.usd.toFixed(2)} by list price.`;
+  return words[s.state] + used;
+}
+
+/** The buttons beside it. */
+export const buttonsOf = (s: PersonaState["state"]): { start: boolean; stop: boolean; again: boolean } => ({ start: s === "asleep", stop: s !== "asleep", again: s === "noTools" });
 
 /** The same as long as it would look the same: the time of the look alone changes nothing. */
 export const looks = (s: PersonaShown): string => JSON.stringify({ ...s, overview: { ...s.overview, at: "" } });

@@ -95,15 +95,20 @@ fn save(config: &Path, account: &str, status: &Value) {
     let _ = crate::peer::store::write_private(&path, all.to_string().as_bytes());
 }
 
-/// `tether --status-line`.
-pub fn run() -> i32 {
+/// What Claude tells its status line, as it came and read, after its numbers were saved for the
+/// account, which is the last one.
+pub fn heard() -> Option<(Vec<u8>, Value, String)> {
     let mut said = Vec::new();
-    if std::io::stdin().take(MAX_STATUS).read_to_end(&mut said).is_err() {
-        return 0;
-    }
+    std::io::stdin().take(MAX_STATUS).read_to_end(&mut said).ok()?;
     let status: Value = serde_json::from_slice(&said).unwrap_or(Value::Null);
     let account = std::env::var("CLAUDE_CONFIG_DIR").ok().filter(|d| !d.is_empty()).unwrap_or_else(|| crate::util::home() + "/.claude");
     save(&crate::machines::config_dir(), &account, &status);
+    Some((said, status, account))
+}
+
+/// `tether --status-line`.
+pub fn run() -> i32 {
+    let Some((said, status, account)) = heard() else { return 0 };
     let project = status["workspace"]["project_dir"].as_str().or(status["cwd"].as_str());
     let Some(line) = theirs(Path::new(&account), project.map(Path::new)) else { return 0 };
     let child = Command::new("/bin/sh").arg("-c").arg(line["command"].as_str().unwrap_or("")).stdin(Stdio::piped()).spawn();

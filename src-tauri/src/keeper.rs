@@ -154,7 +154,7 @@ fn expect(from: &mut UnixStream, want: u8) -> Io<()> {
 
 /// The other end runs as the same user.
 #[cfg(target_os = "linux")]
-fn same_user(s: &UnixStream) -> bool {
+pub(crate) fn same_user(s: &UnixStream) -> bool {
     // SAFETY: a plain C struct for which all zeroes is a value.
     let mut who: libc::ucred = unsafe { std::mem::zeroed() };
     let mut size = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
@@ -167,7 +167,7 @@ fn same_user(s: &UnixStream) -> bool {
 
 /// The other end runs as the same user.
 #[cfg(not(target_os = "linux"))]
-fn same_user(s: &UnixStream) -> bool {
+pub(crate) fn same_user(s: &UnixStream) -> bool {
     let (mut uid, mut gid) = (0, 0);
     // SAFETY: two valid out-pointers and an open descriptor.
     unsafe { libc::getpeereid(s.as_raw_fd(), &mut uid, &mut gid) == 0 && uid == libc::geteuid() }

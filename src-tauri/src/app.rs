@@ -189,6 +189,9 @@ fn show_questions(app: &AppHandle) {
         p.wants_you(tab);
         call::say(&words);
     });
+    if let Ok(exe) = std::env::current_exe() {
+        persona::commands::set_up(app, exe.to_string_lossy().into_owned());
+    }
     let ready = std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| {
         notch::start(app).map_err(|e| e.to_string())?;
         asks.listen(&machines::config_dir(), ask::new_key()).map_err(|e| e.to_string())?;
@@ -898,6 +901,13 @@ pub fn run() {
             persona::commands::persona_projects,
             persona::commands::persona_bounds,
             persona::commands::persona_quiet,
+            persona::commands::persona_start,
+            persona::commands::persona_end,
+            persona::commands::persona_state,
+            persona::commands::persona_attach,
+            persona::commands::persona_write,
+            persona::commands::persona_resize,
+            persona::commands::persona_ack,
             update_state,
             update_check,
             update_restart,

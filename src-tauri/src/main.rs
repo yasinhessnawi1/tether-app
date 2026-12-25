@@ -11,6 +11,18 @@ fn main() {
     if args.first().is_some_and(|a| a == "--ask") {
         std::process::exit(tether_lib::ask::run());
     }
+    // The programs of a persona. Each gets the path of its door, as it is.
+    #[cfg(unix)]
+    {
+        let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+        let door = |n: usize| std::path::PathBuf::from(raw.get(n).cloned().unwrap_or_default());
+        match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
+            (Some("--persona-hook"), _) => std::process::exit(tether_lib::persona::hook::run(&door(1))),
+            (Some("--persona-tools"), _) => std::process::exit(tether_lib::persona::tools::run(&door(1))),
+            (Some("--status-line"), Some("persona")) => std::process::exit(tether_lib::persona::hook::status(&door(2))),
+            _ => {}
+        }
+    }
     if args.first().is_some_and(|a| a == "--status-line") {
         std::process::exit(tether_lib::limits::run());
     }

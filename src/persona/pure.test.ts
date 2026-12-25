@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { PersonaShown, PersonaStill, PersonaTick } from "../api";
-import { accountLine, doingWord, draftOf, howLong, kindWord, leftOut, looks, missing, sorted, stillLine, withOwn, type Draft } from "./pure";
+import type { PersonaShown, PersonaState, PersonaStill, PersonaTick } from "../api";
+import { accountLine, buttonsOf, doingWord, draftOf, howLong, kindWord, leftOut, looks, missing, sorted, stateLine, stillLine, withOwn, type Draft } from "./pure";
 
 const HOUR = 3_600_000;
 const tick = (id: string, o: Partial<PersonaTick> = {}): PersonaTick => ({ id, name: id, machine: "this computer", folder: "/w/" + id, open: false, seen: 1, ...o });
@@ -52,6 +52,25 @@ describe("setting up", () => {
     const all = [tick("b", { seen: 5 }), tick("c", { seen: 9 }), tick("a", { seen: 5 })];
     expect(sorted(all).map((p) => p.id)).toEqual(["c", "a", "b"]);
     expect(all[0].id).toBe("b");
+  });
+});
+
+describe("the one that is awake", () => {
+  const at = (state: PersonaState["state"], o: Partial<PersonaState> = {}): PersonaState => ({ state, tab: "persona-1", usd: null, tokens: null, ...o });
+
+  it("says what it does and when the person is needed", () => {
+    expect(stateLine(at("asleep", { tab: null }), "Ada")).toBe("Ada is asleep.");
+    expect(stateLine(at("asleep"), "Ada")).toContain("ended by itself");
+    expect(stateLine(at("starts"), "Ada")).toBe("Ada starts.");
+    expect(stateLine(at("asks"), "Ada")).toContain("not ready yet");
+    expect(stateLine(at("noTools"), "Ada")).toContain("did not start");
+    expect(stateLine(at("ready", { usd: 0.123 }), "Ada")).toBe("Ada is ready. This talk has used $0.12 by list price.");
+  });
+
+  it("can be started only when it is asleep, and stopped at any other time", () => {
+    expect(buttonsOf("asleep")).toEqual({ start: true, stop: false, again: false });
+    expect(buttonsOf("noTools")).toEqual({ start: false, stop: true, again: true });
+    for (const s of ["starts", "asks", "works", "ready"] as const) expect(buttonsOf(s)).toEqual({ start: false, stop: true, again: false });
   });
 });
 

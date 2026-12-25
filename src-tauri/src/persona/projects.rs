@@ -233,7 +233,7 @@ pub(crate) mod tests {
 
             std::fs::write(dir.join("bounds.json"), broken).unwrap();
             assert!(super::super::bounds::load(&dir).unwrap_err().contains("damaged"), "{broken:?}");
-            assert!(super::super::bounds::change(&dir, |b| b.quiet.clear()).is_err());
+            assert!(super::super::bounds::change(&dir, None, |b| b.quiet.clear()).is_err());
             assert_eq!(std::fs::read_to_string(dir.join("bounds.json")).unwrap(), broken);
         }
         std::fs::remove_dir_all(&dir).unwrap();

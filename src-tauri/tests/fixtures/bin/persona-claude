@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Stands in for Claude Code in the tests of a persona. It has no model and asks nobody: it reads the
+same flags, runs the same hooks and starts the same tools as Claude does.
+
+Beside the folder it runs in: `mode` says how it behaves, `todo` what it does once it is up (a JSON
+object on each line, {"prompt": ".."} or {"tool": "..", "args": {}}), and it writes `log`.
+
+Modes: plain, no-tools, slow-tools, trust, limit (every answer ends at one), silent-stop (no hook at
+the end of an answer), block (another hook holds every prompt back)."""
+import json, os, subprocess, sys, termios, threading, time, tty
+
+args = sys.argv[1:]
+if args == ["--version"]:
+    print("2.1.400 (Claude Code)")
+    sys.exit(0)
+
+PLACE = os.path.dirname(os.getcwd())
+
+
+def read(name):
+    try:
+        with open(os.path.join(PLACE, name)) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def log(**what):
+    with open(os.path.join(PLACE, "log"), "a") as f:
+        f.write(json.dumps(what) + "\n")
+
+
+def show(text):
+    sys.stdout.write(text)
+    sys.stdout.flush()
+
+
+def state(name):
+    show("\x1b]7501;state=%s:app=claude\x07" % name)
+
+
+def after(flag):
+    return args[args.index(flag) + 1]
+
+
+mode = read("mode") or "plain"
+settings = json.loads(after("--settings"))
+session = after("--session-id") if "--session-id" in args else after("--resume")
+log(args=args, cwd=os.getcwd(), pid=os.getpid(), account=os.environ.get("CLAUDE_CONFIG_DIR"))
+
+
+def run(command, what):
+    done = subprocess.run(["/bin/sh", "-c", command], input=json.dumps(what), capture_output=True, text=True, start_new_session=True)
+    return done.returncode, done.stdout
+
+
+def hook(event, **more):
+    """True: Claude goes on with it."""
+    ok = True
+    for group in settings["hooks"].get(event, []):
+        for one in group["hooks"]:
+            code, out = run(one["command"], dict(session_id=session, cwd=os.getcwd(), hook_event_name=event, **more))
+            log(hook=event, code=code, out=out)
+            held = '"decision":"block"' in out.replace(" ", "")
+            ok = ok and not held and not (code != 0 and one.get("onFailure") == "block")
+    return ok
+
+
+def status():
+    what = dict(session_id=session, cost={"total_cost_usd": 0.12}, context_window={"total_input_tokens": 18000})
+    code, out = run(settings["statusLine"]["command"], what)
+    log(status=code, out=out)
+
+
+class Tools:
+    def __init__(self):
+        own = json.loads(after("--mcp-config"))["mcpServers"]["persona"]
+        self.runs = subprocess.Popen([own["command"]] + own["args"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.n = 0
+        self.ask("initialize", protocolVersion="2025-06-18", capabilities={}, clientInfo={"name": "stand-in", "version": "1"})
+        self.runs.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+        names = [t["name"] for t in self.ask("tools/list")["result"]["tools"]]
+        log(tools=names, pid=self.runs.pid)
+
+    def ask(self, method, **params):
+        self.n += 1
+        self.runs.stdin.write(json.dumps(dict(jsonrpc="2.0", id=self.n, method=method, params=params)) + "\n")
+        self.runs.stdin.flush()
+        return json.loads(self.runs.stdout.readline())
+
+
+def prompt(text):
+    log(prompt=text)
+    if mode == "block" or not hook("UserPromptSubmit", prompt=text):
+        return state("idle")
+    state("working")
+    if mode == "limit":
+        show("You have hit your limit\r\n")
+        hook("StopFailure", error="rate_limit")
+        return state("idle")
+    show("You said: %s\r\n" % text)
+    hook("MessageDisplay", message="You said")
+    if mode != "silent-stop":
+        hook("Stop", last_assistant_message="You said: " + text)
+    status()
+    state("idle")
+
+
+def typed():
+    """Text up to Enter. In a pasted part a line break is no Enter."""
+    text, pasted = b"", False
+    while True:
+        c = os.read(0, 1)
+        if not c:
+            sys.exit(0)
+        text += c
+        if text.endswith(b"\x1b[200~"):
+            text, pasted = text[:-6], True
+        elif text.endswith(b"\x1b[201~"):
+            text, pasted = text[:-6], False
+        elif c in b"\r\n" and not pasted:
+            return text[:-1].decode("utf-8", "replace")
+
+
+tty.setraw(0, termios.TCSANOW)
+show("\x1b[?2004hStand-in\r\n")
+if mode == "trust":
+    show("Do you trust this folder?\r\n")
+    state("blocked")
+    log(trusted=typed())
+hook("SessionStart", source="startup")
+tools = None
+if mode == "slow-tools":
+
+    def late():
+        time.sleep(1.5)
+        Tools()
+
+    threading.Thread(target=late, daemon=True).start()
+elif mode != "no-tools":
+    tools = Tools()
+state("idle")
+for line in read("todo").splitlines():
+    what = json.loads(line)
+    if "prompt" in what:
+        prompt(what["prompt"])
+    else:
+        log(called=what["tool"], answer=tools.ask("tools/call", name=what["tool"], arguments=what.get("args", {}))["result"])
+log(done=True)
+while True:
+    prompt(typed())

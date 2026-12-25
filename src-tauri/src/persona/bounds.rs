@@ -7,8 +7,9 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::{said, ProjectId};
+use crate::peer::store::write_private;
 
-const FILE: &str = "bounds.json";
+pub const FILE: &str = "bounds.json";
 /// The one line about sessions that stand still.
 pub const STILL: &str = "still";
 /// Kinds of lines that come without being asked for, and that the person can close.
@@ -82,6 +83,10 @@ impl Bounds {
         if self.name.as_ref().is_some_and(|n| n.is_empty() || said::one_line(n, 40) != *n) {
             return Err("A name has 1 to 40 characters, on one line.".into());
         }
+        // Claude would take it for a flag.
+        if self.name.as_ref().is_some_and(|n| n.starts_with('-')) {
+            return Err("A name does not begin with a dash.".into());
+        }
         if !word(&self.model) || !word(&self.effort) {
             return Err("The model and the effort are single words, such as \"fable\" and \"medium\".".into());
         }
@@ -112,13 +117,23 @@ pub fn load(dir: &Path) -> Result<Bounds, String> {
     Ok(bounds)
 }
 
-/// The only way to write it: what the person clicked is changed in what stands there.
-pub fn change<T>(dir: &Path, f: impl FnOnce(&mut Bounds) -> T) -> Result<T, String> {
-    let mut bounds = load(dir)?;
+/// From a text the person agreed to.
+pub fn parse(text: &str) -> Result<Bounds, String> {
+    let bounds: Bounds = serde_json::from_str(text).map_err(|e| format!("What you chose cannot be read: {e}"))?;
+    bounds.sound()?;
+    Ok(bounds)
+}
+
+/// The only way to write it: what the person clicked is changed in `agreed`, what they agreed to
+/// last. Gives the new text, for them to have agreed to.
+pub fn change<T>(dir: &Path, agreed: Option<&str>, f: impl FnOnce(&mut Bounds) -> T) -> Result<(T, String), String> {
+    load(dir)?;
+    let mut bounds = agreed.map_or(Ok(Bounds::default()), parse)?;
     let said = f(&mut bounds);
     bounds.sound()?;
-    super::write(&dir.join(FILE), &bounds)?;
-    Ok(said)
+    let text = serde_json::to_string_pretty(&bounds).map_err(|e| e.to_string())?;
+    write_private(&dir.join(FILE), text.as_bytes())?;
+    Ok((said, text))
 }
 
 #[cfg(test)]
@@ -147,15 +162,15 @@ mod tests {
     fn what_makes_no_sense_is_refused() {
         let dir = temp_dir("persona-sound");
         let forty = "æ".repeat(40);
-        for name in ["", " Varde", "Var\nde", "Var\u{202e}de", &"a".repeat(41)] {
-            assert!(change(&dir, |b| b.name = Some(name.into())).is_err(), "{name:?}");
+        for name in ["", " Varde", "-p", "Var\nde", "Var\u{202e}de", &"a".repeat(41)] {
+            assert!(change(&dir, None, |b| b.name = Some(name.into())).is_err(), "{name:?}");
         }
         for word in ["", "fable --add-dir", "-p", "Fable", &"a".repeat(41)] {
-            assert!(change(&dir, |b| b.model = word.into()).is_err(), "{word:?}");
-            assert!(change(&dir, |b| b.effort = word.into()).is_err(), "{word:?}");
+            assert!(change(&dir, None, |b| b.model = word.into()).is_err(), "{word:?}");
+            assert!(change(&dir, None, |b| b.effort = word.into()).is_err(), "{word:?}");
         }
         assert!(!dir.join(FILE).exists());
-        change(&dir, |b| (b.name, b.model) = (Some(forty.clone()), "claude-fable-5.2".into())).unwrap();
+        change(&dir, None, |b| (b.name, b.model) = (Some(forty.clone()), "claude-fable-5.2".into())).unwrap();
         assert_eq!(load(&dir).unwrap().name, Some(forty));
         // The same when somebody writes it into the file.
         std::fs::write(dir.join(FILE), r#"{"model":"fable; rm x"}"#).unwrap();

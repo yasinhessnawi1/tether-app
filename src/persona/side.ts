@@ -52,7 +52,6 @@ export function side(s: PersonaShown, acts: SideActs): HTMLElement {
     "div",
     { class: "psn-page" },
     h("div", { class: "psn-head" }, h("h2", null, s.bounds?.name ?? ""), h("span", { class: "psn-dim psn-at" }), small("Settings", "settings", acts.settings)),
-    s.whyNot && h("p", { class: "psn-dim" }, s.whyNot),
     line !== null &&
       h(
         "section",

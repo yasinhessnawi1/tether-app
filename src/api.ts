@@ -248,6 +248,16 @@ export interface PersonaShown {
   problem: string | null;
 }
 
+export interface PersonaState {
+  /** asks: Claude itself asks something in its terminal. noTools: its tools did not come. */
+  state: "asleep" | "starts" | "asks" | "noTools" | "works" | "ready";
+  /** Its terminal, also after it ended by itself. */
+  tab: string | null;
+  /** Of this talk, by list price. */
+  usd: number | null;
+  tokens: number | null;
+}
+
 export const api = {
   listMachines: () => invoke<Machine[]>("list_machines").then(named),
   machineAbout: (machine: MachineId) => invoke<About>("machine_about", { machine }),
@@ -399,9 +409,24 @@ export const api = {
   personaShow: (id: PersonaId) => invoke<PersonaShown>("persona_show", { id }),
   /** Ticks exactly these projects. */
   personaProjects: (open: string[]) => invoke<void>("persona_projects", { open }),
-  personaBounds: (b: { account: string; name: string; model: string; effort: string }) => invoke<void>("persona_bounds", b),
+  personaBounds: (b: { id: PersonaId; account: string; name: string; model: string; effort: string }) => invoke<void>("persona_bounds", b),
   /** Closes a kind of line that comes by itself, or opens it again. */
   personaQuiet: (kind: "still", on: boolean) => invoke<void>("persona_quiet", { kind, on }),
+  /** Only at a click of the person. Rejects with the reason in words. */
+  personaStart: (id: PersonaId, cols: number, rows: number) => invoke<void>("persona_start", { id, cols, rows }),
+  personaEnd: (id: PersonaId) => invoke<void>("persona_end", { id }),
+  /** Quick: it looks nowhere else. */
+  personaState: (id: PersonaId) => invoke<PersonaState>("persona_state", { id }),
+  /** Shows its terminal here and says which one it is, for the two calls below the next. */
+  personaAttach: (id: PersonaId, onEvent: (e: PtyEvent) => void): Promise<string> => {
+    const ch = new Channel<PtyEvent>();
+    ch.onmessage = onEvent;
+    return invoke<string>("persona_attach", { id, onEvent: ch });
+  },
+  /** Rejects while Claude itself asks nothing. */
+  personaWrite: (id: PersonaId, data: string, binary: boolean) => invoke<void>("persona_write", { id, data, binary }),
+  personaResize: (tab: string, cols: number, rows: number) => invoke<void>("persona_resize", { tab, cols, rows }),
+  personaAck: (tab: string, bytes: number) => invoke<void>("persona_ack", { tab, bytes }),
   /** Remote Control ids of this machine's sessions: registry files and transcript records. */
   bridgeMap: (machine: MachineId) => invoke<BridgeEntry[]>("bridge_map", { machine }),
   /** Remote Control for the sessions Tether starts under this account (Tether's own settings). */
