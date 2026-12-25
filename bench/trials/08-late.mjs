@@ -3,6 +3,7 @@ import { pause } from "../claude.mjs";
 import { bash, stats } from "../tools.mjs";
 
 export const title = "how late the transcript and the session file are";
+export const minutes = 15;
 
 export async function run(t) {
   const n = 12;
@@ -10,9 +11,13 @@ export async function run(t) {
     rows: [{ text: "First.", tools: [bash("echo one")] }, { text: "Second.", tools: [bash("echo two")] }, { text: "Third." }],
     long: [{ text: "Now it runs.", tools: [bash("sleep 6; echo three")] }, { text: "It ran." }],
     ask: [{ tools: [bash("touch asked.txt")] }, { text: "Well." }],
+    // The file is written in portions, so it matters when the tool comes: at once, after words, a while after them.
+    words: [{ text: "I will.", tools: [bash("touch asked.txt")] }, { text: "Well." }],
+    later: [() => ({ text: "I will.", wait: () => pause(Math.random() * 400), tools: [bash("touch asked.txt")] }), { text: "Well." }],
   });
+  let thinks = 700;
   const asked = [];
-  const s = await t.session(model, { args: ["--permission-mode", "default", "--allowed-tools", "Bash(sleep:*)"], decide: async () => (await pause(700), { hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } } }) });
+  const s = await t.session(model, { args: ["--permission-mode", "default", "--allowed-tools", "Bash(sleep:*)"], decide: async () => (await pause(thinks), { hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } } }) });
   await s.ready();
   for (let i = 0; i < n; i++) {
     const sent = s.note("sent");
@@ -27,6 +32,28 @@ export async function run(t) {
     asked.push(sent);
     await pause(1500);
   }
+  // Is the tool's own row in the file while its prompt is open?
+  const early = async (play, times) => {
+    const rows = [];
+    for (let i = 0; i < times; i++) {
+      const sent = s.note("sent");
+      await s.type(`play:${play}`);
+      await s.after(sent, (e) => e.what === "mod.turn.complete", 60000, "the end of the turn");
+      await pause(700);
+      const of = (what) => s.events.find((e) => e.at >= sent.at && e.what === what);
+      const [asks, yes] = [of("hook"), of("hook.answered")];
+      const has = (type) => s.events.find((e) => e.at >= sent.at && e.what === "row" && JSON.stringify(e.row.message?.content ?? "").includes(`"type":"${type}"`));
+      if (asks && yes) rows.push({ use: (has("tool_use")?.at ?? NaN) - asks.at, result: (has("tool_result")?.at ?? NaN) - yes.at, open: yes.at - asks.at });
+    }
+    const before = rows.filter((r) => r.use < r.open);
+    const after = rows.filter((r) => r.use >= r.open);
+    return { prompts: rows.length, "ms a prompt was open": stats(rows.map((r) => r.open)).median, "the tool's row came while it was open": before.length, "ms from the hook's question to such a row": stats(before.map((r) => r.use)), "ms from the answer to the other rows": stats(after.map((r) => r.use - r.open)), "rows that never came": rows.filter((r) => Number.isNaN(r.use)).length, "results in the file before the answer": rows.filter((r) => r.result < 0).length };
+  };
+  const open = (t.found["the tool's own row while its prompt is open"] = {});
+  for (const [name, play] of [["the tool alone", "ask"], ["words, then the tool", "words"], ["words, the tool up to 0.4 s later", "later"]]) open[name] = await early(play, 40);
+  thinks = 6000;
+  open["the same, open for 6 s"] = await early("later", 12);
+  thinks = 700;
   const long = [];
   for (let i = 0; i < 4; i++) {
     const sent = s.note("sent");

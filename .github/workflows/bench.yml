@@ -9,7 +9,7 @@ on:
         type: string
         required: true
       trials:
-        description: Names from bench/trials; a comma starts a job of its own, a plus joins, mac before a colon is for that system alone; empty is all
+        description: Names from bench/trials; a comma starts a job of its own, a plus joins, mac before a colon is for that system alone; empty is all, in four jobs
         type: string
         default: ""
       claude:
@@ -25,13 +25,16 @@ jobs:
     outputs:
       jobs: ${{ steps.plan.outputs.jobs }}
     steps:
+      - uses: actions/checkout@v5
       - id: plan
         env:
           SYSTEMS: ${{ inputs.systems }}
           TRIALS: ${{ inputs.trials }}
         run: |
           [ "$SYSTEMS" = all ] && SYSTEMS=linux,mac,windows
-          jobs=$(jq -nc --arg s "$SYSTEMS" --arg t "${TRIALS:-all}" '[$t / "," | .[] | (. / ":") as $p
+          # All trials: every file there is, so that none is forgotten. One job would take too long.
+          [ -n "$TRIALS" ] || TRIALS=$(ls bench/trials | sed 's/\.mjs$//' | awk '{ g[NR % 4] = g[NR % 4] (NR > 4 ? "+" : "") $0 } END { print g[0] "," g[1] "," g[2] "," g[3] }')
+          jobs=$(jq -nc --arg s "$SYSTEMS" --arg t "$TRIALS" '[$t / "," | .[] | (. / ":") as $p
             | if ($p | length) == 2 then {system: $p[0], trials: $p[1]} else {system: ($s / ",")[], trials: .} end]')
           echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
   play:
@@ -41,7 +44,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.jobs) }}
     runs-on: ${{ matrix.system == 'mac' && 'macos-15' || matrix.system == 'windows' && 'windows-2025' || 'ubuntu-24.04' }}
-    timeout-minutes: 40
+    timeout-minutes: 50
     env:
       VERSION: ${{ inputs.claude || '2.1.358' }}
     steps:
@@ -72,10 +75,7 @@ jobs:
         shell: bash
         env:
           TRIALS: ${{ matrix.trials }}
-        run: |
-          names=${TRIALS//+/ }
-          [ "$names" = all ] && names=
-          node bench/run.mjs $names
+        run: node bench/run.mjs ${TRIALS//+/ }
       # Many Windows machines have no Git Bash. GitHub's has, so it is put away for one trial.
       - name: The hook without Git Bash
         if: ${{ !cancelled() && matrix.system == 'windows' && contains(matrix.trials, '14-hook') }}

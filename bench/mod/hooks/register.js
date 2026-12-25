@@ -4,6 +4,7 @@
 let door = null // where the bench listens: a socket's path, or http://127.0.0.1:port
 let key = ''
 let gather = 50 // milliseconds that pieces are collected
+let join = false // pieces of one text that wait together go as one
 let unsent = []
 let planned = false
 let listening = false
@@ -18,7 +19,9 @@ function how(rest) {
 }
 
 function note($, what, more) {
-  unsent.push({ what, t: Date.now(), ...more })
+  const last = unsent.at(-1)
+  if (join && what === 'piece' && last?.what === 'piece' && last.kind === more.kind && last.agentId === more.agentId && last.step === more.step && last.text !== undefined) last.text += more.text ?? ''
+  else unsent.push({ what, t: Date.now(), ...more })
   if (planned || !door) return
   planned = true
   $.clock.after(gather, () => send($))
@@ -86,6 +89,7 @@ export function register(on) {
     door = (await $.env.get('BENCH_DOOR')) ?? null
     key = (await $.env.get('BENCH_KEY')) ?? ''
     gather = Number((await $.env.get('BENCH_GATHER')) ?? 50)
+    join = (await $.env.get('BENCH_JOIN')) === '1'
     note($, 'session.start', { e })
     if (door && !listening) {
       listening = true

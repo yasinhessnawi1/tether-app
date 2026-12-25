@@ -27,17 +27,18 @@ function other(dir, name) {
 
 export async function run(t) {
   const model = await t.model({ hello: [{ text: "Hello from the bench.", pieces: 5, gap: 20 }] });
-  const look = async (name, o = {}, { trust = true } = {}) => {
+  const look = async (name, o = {}, { trust = true, refused = false } = {}) => {
     const s = await t.session(model, { args: ["--permission-mode", "default"], ...o });
     const screens = [];
     let fault = null;
-    const came = await s.ready({ within: 25000, trust, seen: (n, text) => screens.push(text) }).catch((e) => ((fault = String(e).slice(0, 1200)), []));
+    const came = await s.ready({ within: 25000, trust, silent: true, seen: (n, text) => screens.push(text) }).catch((e) => ((fault = String(e).slice(0, 1200)), []));
     if (!trust) await pause(2500);
     t.save(`${name.replace(/\W+/g, "-")}.txt`, [...screens, s.screen()].join("\n\n=====\n\n"));
     const start = s.events.find((e) => e.what === "mod.session.start");
     const out = { dialogs: came, "a dialog names the mod": screens.some((x) => /tether-bench|\bmods?\b/i.test(x)), "the mod started": !!start };
     if (start) Object.assign(out, { "ms after the program": start.made - s.started, "after the trust dialog": came.includes("trust") ? start.made > s.events.filter((e) => e.what === "pressed").at(-1).at : undefined });
-    if (fault) Object.assign(out, { fault, exit: s.events.find((e) => e.what === "exit") });
+    // Where an organisation forbids it, a start that ends is the answer and no fault.
+    if (fault) Object.assign(out, { [refused && s.over ? "it did not start" : "fault"]: fault, exit: s.events.find((e) => e.what === "exit") });
     else if (trust) {
       const from = s.note("sent");
       await s.type("play:hello");
@@ -95,9 +96,9 @@ export async function run(t) {
     const managed = (text) => (execFileSync("sudo", ["mkdir", "-p", dir]), execFileSync("sudo", ["tee", file], { input: JSON.stringify(text), stdio: ["pipe", "ignore", "inherit"] }), execFileSync("sudo", ["chmod", "644", file]));
     try {
       managed({ disableSideloadFlags: true });
-      await (await look("disableSideloadFlags, with --plugin-dir")).end();
+      await (await look("disableSideloadFlags, with --plugin-dir", {}, { refused: true })).end();
       const mcp = JSON.stringify({ mcpServers: { room: { command: process.execPath, args: ["-e", ""] } } });
-      await (await look("disableSideloadFlags, with --mcp-config alone", { mod: false, args: ["--permission-mode", "default", "--mcp-config", mcp] })).end();
+      await (await look("disableSideloadFlags, with --mcp-config alone", { mod: false, args: ["--permission-mode", "default", "--mcp-config", mcp] }, { refused: true })).end();
       await (await look("disableSideloadFlags, with neither", { mod: false })).end();
       managed({ allowManagedModsOnly: true });
       await (await look("allowManagedModsOnly, with --plugin-dir")).end();

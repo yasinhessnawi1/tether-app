@@ -272,8 +272,8 @@ export class Session {
     throw new Error(`could not reach ${what}`);
   }
 
-  /** Goes through the first dialogs as a person would, up to the prompt. Tells which came. */
-  async ready({ within = 60000, seen = () => {}, trust = true } = {}) {
+  /** Goes through the first dialogs as a person would, up to the prompt. Tells which came. A mod that does not speak is a fault, except with `silent`. */
+  async ready({ within = 60000, seen = () => {}, trust = true, silent = false } = {}) {
     const came = [];
     const end = Date.now() + within;
     while (Date.now() < end) {
@@ -283,7 +283,7 @@ export class Session {
       if (rests && (this.osc === "idle" || Date.now() - rests > 4000)) {
         this.note("ready", { after: Date.now() - this.started, came });
         // The mod's first request comes a moment later.
-        if (this.mod) await this.until(() => this.door.seen, 5000, "the mod's sign of life").catch(() => {});
+        if (this.mod) await this.until(() => this.door.seen, silent ? 5000 : 15000, "the mod's sign of life").catch((e) => { if (!silent) throw e; });
         return came;
       }
       const now = await this.still(300, 1500);

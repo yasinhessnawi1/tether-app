@@ -16,6 +16,12 @@ console.log(what);
 const base = fs.realpathSync.native(fs.mkdtempSync(path.join(process.platform === "win32" ? os.tmpdir() : "/tmp", "b-")));
 let failed = 0;
 
+/** The cases that a trial could not play and went on without. An answer that is not the wished one is no fault. */
+function faults(found, at = "") {
+  if (!found || typeof found !== "object") return [];
+  return Object.entries(found).flatMap(([k, v]) => (k === "fault" && v ? [`${at || "?"}: ${String(v).split("\n")[0]}`] : faults(v, at ? `${at} / ${k}` : k)));
+}
+
 for (const name of wanted) {
   const trial = await import(`./trials/${name}.mjs`);
   const sessions = [];
@@ -70,6 +76,12 @@ for (const name of wanted) {
     console.log(`  FAULT ${fault}`);
   }
   clearTimeout(limit);
+  const cases = faults(t.found);
+  if (cases.length) {
+    if (!fault) failed += 1;
+    fault = [fault, `${cases.length} cases could not be played:`, ...cases].filter(Boolean).join("\n");
+    console.log(`  FAULT ${fault}`);
+  }
   finish(fault);
   console.log(JSON.stringify(t.found, null, 1));
   for (const s of sessions) await s.end().catch(() => {});

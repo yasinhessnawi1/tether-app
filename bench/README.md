@@ -9,9 +9,10 @@ addresses are blocked after the install, so what works, works without an account
 
     build.yml   bench=linux,mac,windows or all   trials=first,03-send+09-shell   claude=<version>
 
-A comma starts a job of its own, a plus joins, and `mac:first` is for that system alone. Without `trials` all are played in one job. What came of
-them is kept for two weeks as `bench-<system>-<n>`: `found.json` is the answer, beside it are every event
-with its time, the screens and the transcripts.
+A comma starts a job of its own, a plus joins, and `mac:first` is for that system alone. Without `trials`
+every file in `trials/` is played, in four jobs for each system. What came of them is kept for two weeks
+as `bench-<system>-<n>`: `found.json` is the answer, beside it are every event with its time, the screens
+and the transcripts.
 
 | | |
 |---|---|
@@ -22,7 +23,8 @@ with its time, the screens and the transcripts.
 | `trials/` | the questions |
 
 A trial exports `title`, `minutes` and `run(t)`, and puts what it saw in `t.found`. A trial passes when it
-could be played; whether the answer is the wished one is for the reader.
+could be played; whether the answer is the wished one is for the reader. A trial that goes on after a case
+it could not play writes `{ fault }` for that case, and one of them is enough to make the trial fail.
 
 What it cannot see: the very first start (it needs Anthropic's address), anything that belongs to a
 signed-in account, and what a real model would say.
