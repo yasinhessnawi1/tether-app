@@ -24,7 +24,11 @@ let uid = 0;
 const nextId = (p: string) => `ses-${p}-${++uid}`;
 
 function field(label: string, ...children: (Node | null)[]): HTMLElement {
-  return h("div", { class: "ses-field" }, h("label", null, label), ...children);
+  const name = h("label", null, label);
+  const box = h("div", { class: "ses-field" }, name, ...children);
+  const of = box.querySelector<HTMLElement>("input, select, textarea");
+  if (of) name.htmlFor = of.id ||= nextId("field");
+  return box;
 }
 
 function fillSelect(sel: HTMLSelectElement, opts: { value: string; label: string }[], selected?: string): void {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Profile, SessionInfo } from "../api";
-import { DAY_MS, accountGroups, accountKey, accountSlug, archiveWhy, byUse, inTurn, limitNow, limitText, noteLimits, oldCombos, parseAccountLimits, untilText, parseArchiveDays, parseMarks, parseNames, cleanName, withName, resumeCommand, sessionKey, sessionsSignature, shq, splitArgs, sshPollDelay, sshPromptHint } from "./pure";
+import { DAY_MS, accountGroups, accountKey, accountSlug, archiveWhy, byUse, inTurn, limitNow, limitText, noteLimits, oldCombos, parseAccountLimits, untilText, parseArchiveDays, parseMarks, parseNames, cleanName, withName, resumeCommand, sessionKey, sessionsSignature, shq, splitArgs, sshPollDelay, sshPromptHint, stepTo } from "./pure";
 
 describe("names the person gives", () => {
   const s = { sessionId: "a", title: "Fix the login" } as SessionInfo;
@@ -361,4 +361,11 @@ it("a later save is not overtaken by an earlier one", async () => {
 it("combinations kept by an older Tether are read as far as they can be", () => {
   expect(oldCombos('{"local":[["/a","/b","/a"],["/c",3],"x",[]],"devvm":[["/z"]]}')).toEqual([["/a", "/b"], ["/c"], []]);
   for (const raw of ["", "null", "[]", "{", '{"local":3}']) expect(oldCombos(raw)).toEqual([]);
+});
+
+it("the arrow keys go through a list and stop at its ends", () => {
+  const go = (at: number, ...keys: string[]) => keys.map((k) => stepTo(3, at, k));
+  expect(go(-1, "ArrowDown", "ArrowUp")).toEqual([0, 2]);
+  expect(go(1, "ArrowDown", "ArrowUp", "Home", "End", "Enter")).toEqual([2, 0, 0, 2, null]);
+  expect([stepTo(3, 2, "ArrowDown"), stepTo(3, 0, "ArrowUp")]).toEqual([2, 0]);
 });

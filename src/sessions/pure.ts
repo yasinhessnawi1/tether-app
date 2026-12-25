@@ -345,3 +345,9 @@ export function byUse(a: SessionInfo, b: SessionInfo): number {
   const rank = (s: SessionInfo) => (!s.live ? 0 : s.live.status === "waiting" ? 2 : 1);
   return rank(b) - rank(a) || b.updatedAt - a.updatedAt;
 }
+
+/** Where a key leads in a list of `n`; `at` is -1 when nothing there has the keyboard. Null for another key. */
+export function stepTo(n: number, at: number, key: string): number | null {
+  const to = new Map([["ArrowDown", at + 1], ["ArrowUp", at < 0 ? n - 1 : at - 1], ["Home", 0], ["End", n - 1]]).get(key);
+  return to === undefined ? null : Math.max(0, Math.min(n - 1, to));
+}

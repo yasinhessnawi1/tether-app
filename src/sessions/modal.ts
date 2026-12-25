@@ -1,5 +1,6 @@
 import "./sessions.css";
 import { h } from "../dom";
+import { stepTo } from "./pure";
 
 export interface Modal {
   root: HTMLElement;
@@ -17,7 +18,8 @@ export interface ModalOpts {
   onClose?: () => void;
 }
 
-let openCount = 0;
+/** The dialogs that are up, the one on top last. Only that one has the keyboard. */
+const up: HTMLElement[] = [];
 
 /** The Remote tab's web view lies over the page: it steps aside while a dialog is up. */
 function announce(): void {
@@ -26,7 +28,7 @@ function announce(): void {
 
 /** True while a dialog is up: global shortcuts and a second dialog wait for it. */
 export function isModalOpen(): boolean {
-  return openCount > 0;
+  return up.length > 0;
 }
 
 const FOCUSABLE = 'button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])';
@@ -53,6 +55,7 @@ export function openModal(opts: ModalOpts): Modal {
   const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
   const onKey = (e: KeyboardEvent) => {
+    if (up[up.length - 1] !== root) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
@@ -83,14 +86,14 @@ export function openModal(opts: ModalOpts): Modal {
   // a menu or another overlay opened on top keeps it
   const onFocusIn = (e: FocusEvent) => {
     const t = e.target;
-    if (!open || !(t instanceof Element) || root.contains(t)) return;
+    if (up[up.length - 1] !== root || !(t instanceof Element) || root.contains(t)) return;
     if (t.closest('.ses-menu, [role="dialog"], [aria-modal="true"]')) return;
     box.focus();
   };
   function close(): void {
     if (!open) return;
     open = false;
-    openCount--;
+    up.splice(up.indexOf(root), 1);
     announce();
     document.removeEventListener("keydown", onKey, true);
     document.removeEventListener("focusin", onFocusIn, true);
@@ -111,7 +114,7 @@ export function openModal(opts: ModalOpts): Modal {
   });
   document.addEventListener("keydown", onKey, true);
   document.addEventListener("focusin", onFocusIn, true);
-  openCount++;
+  up.push(root);
   document.body.appendChild(root);
   announce();
   box.focus();
@@ -125,14 +128,17 @@ export interface MenuItem {
   separatorBefore?: boolean;
 }
 
-/** A context menu at a screen position; closes on outside click, Escape, blur or scroll. */
+/** A context menu at a screen position; closes on outside click, Escape, blur or scroll. The arrow keys go through it. */
 export function openMenu(x: number, y: number, items: MenuItem[], agent: "ask" | "each" = "each"): () => void {
   const menu = h("div", { class: "ses-menu", role: "menu", "data-agent": agent });
   let open = true;
+  const before = document.activeElement;
   const close = () => {
     if (!open) return;
     open = false;
+    const had = menu.contains(document.activeElement);
     menu.remove();
+    if (had && before instanceof HTMLElement && before.isConnected) before.focus();
     document.removeEventListener("mousedown", onDown, true);
     document.removeEventListener("keydown", onKey, true);
     window.removeEventListener("blur", close);
@@ -146,6 +152,11 @@ export function openMenu(x: number, y: number, items: MenuItem[], agent: "ask" |
       e.preventDefault();
       e.stopPropagation();
       close();
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      e.stopPropagation();
+      const rows = Array.from(menu.querySelectorAll<HTMLElement>("button:not(:disabled)"));
+      rows[stepTo(rows.length, rows.indexOf(document.activeElement as HTMLElement), e.key) ?? 0]?.focus();
     }
   };
   for (const it of items) {
