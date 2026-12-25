@@ -232,7 +232,7 @@ const SAY_AGAIN: u64 = 15;
 const GONE: &str = "moved.away.json";
 const WENT: &str = "This session went to another machine and goes on there. Open it there, or move it back. \
                     To go on here all the same, open it once more; from then on the two go different ways.";
-const PERHAPS: &str = "This session was on its way to another machine when the connection broke, and nobody has said here whether it arrived. \
+const PERHAPS: &str = "This session is on its way to another machine, or was when the connection broke: nobody has said here yet whether it arrived. \
                        Look there first. To go on here, open it once more.";
 const LEFT_BEFORE: &str = "This session went to another machine and goes on there. Move it from there. \
                            To move the one that is still here all the same, start again; from then on the two go different ways.";
