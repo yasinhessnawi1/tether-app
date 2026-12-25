@@ -732,7 +732,7 @@ function start(): void {
           const rec = n.extra as TabRec | null | undefined;
           tabRecs.set(n.key, rec ?? { machine, cwd: n.spec.cwd, session: null, keepWorkspace: false });
         }
-            claudeTabs?.show(kept);
+        claudeTabs?.show(kept);
       } catch (e) {
         ctx.toast("Could not show the terminal: " + errLine(e), "error");
       }

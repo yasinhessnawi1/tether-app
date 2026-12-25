@@ -72,6 +72,8 @@ export interface ClaudeTabs {
   aside(what: () => void, front?: boolean): void;
   /** Brings the tab with this terminal to the front. False: there is none. */
   showPty(id: string): boolean;
+  /** Whether this tab calls the person when it stops; null when there is none. */
+  about(key: string): { calls: boolean } | null;
   /** The claude.ai pages that were open last time, not loaded yet. */
   restorePages(): void;
   /** Close one tab without asking; its process stops. */
@@ -328,6 +330,7 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
     hasPty: (id) => tabs?.hasPty(id) ?? false,
     aside: (what, front) => (tabs ? tabs.aside(what, front) : what()),
     showPty: (id) => tabs?.showPty(id) ?? false,
+    about: (key) => tabs?.about(key) ?? null,
     reattach() {
       tabs?.reattach();
     },
