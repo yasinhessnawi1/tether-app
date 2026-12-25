@@ -217,9 +217,6 @@ fn serve() -> Result<(), String> {
             return Err(e);
         }
     };
-    if changes {
-        update::service_came_up();
-    }
     crate::again::keep(ptys.clone(), crate::again::SERVICE, |news| match news {
         crate::again::News::Back(id) => println!("a session came back in terminal {id}"),
         crate::again::News::Carried(id) => println!("a session at its limit goes on in terminal {id}"),
@@ -255,6 +252,9 @@ fn serve() -> Result<(), String> {
             Ok(()) = told => true,
         }
     });
+    if changes {
+        update::service_stops();
+    }
     crate::again::closing();
     if ptys.live_count() > 0 {
         keeper::leave(&ptys, &exe)?;
@@ -294,6 +294,7 @@ fn place(at: &Path) -> Result<(), String> {
     std::fs::create_dir_all(at).map_err(|e| format!("{}: {e}", at.display()))?;
     let to = at.join("tether.exe");
     update::replace_program(&me, &to)?;
+    update::service_stays();
     println!("Installed tether {} in {}", update::HERE, at.display());
     let dir = config_dir();
     if online_lock(&dir)?.is_some() {
@@ -316,8 +317,14 @@ fn place(at: &Path) -> Result<(), String> {
 /// Returns once a newer version is in the place of `exe`.
 fn keep_new(exe: &Path) {
     std::thread::sleep(update::FIRST_LOOK);
+    let mut first = true;
     loop {
-        match update::look() {
+        let found = update::look();
+        // Only now: one that is gone sooner each time would never get the version that mends it.
+        if std::mem::take(&mut first) {
+            update::service_stays();
+        }
+        match found {
             Ok(Some(new)) => match update::replace_service(&new, exe) {
                 Ok(()) => return println!("updated to {}", new.version),
                 Err(e) => eprintln!("the new version could not be put in place: {e}"),
@@ -462,6 +469,8 @@ fn pair() -> Result<(), String> {
         println!("and only while this command runs.\n");
     };
     let peer = runtime()?.block_on(door.offer(&code, CODE_VALID, show))?;
+    // Again: a window may have taken the place of the service while the code was shown, and be closed by now.
+    ensure_online(&dir).map_err(|e| format!("Paired with {}, but this machine is not online: {e}", peer.name))?;
     println!("Paired with {}. This machine stays online in the background.", peer.name);
     match autostart::when() {
         autostart::When::Never => println!("After a restart of this machine, start it again with: tether serve"),
@@ -654,42 +663,58 @@ fn uninstall(yes: bool, keep_logins: bool) -> Result<(), String> {
             return Err(format!("still signed in: {}. Nothing was deleted. Try again, or leave them signed in with: tether uninstall --keep-logins", left.join(", ")));
         }
     }
-    if !peers.is_empty() {
+    // Something is left for the person to do.
+    let mut by_hand = !peers.is_empty();
+    if by_hand {
         match runtime()?.block_on(tell_peers(&dir, &peers)) {
-            Ok(away) if away.is_empty() => println!("The paired machines know."),
+            Ok(away) if away.is_empty() => {
+                by_hand = false;
+                println!("The paired machines know.");
+            }
             Ok(away) => println!("Not reached: {}. Remove this machine there by hand.", away.join(", ")),
-            Err(e) => println!("The paired machines could not be told: {e}"),
+            Err(e) => println!("The paired machines could not be told: {e}. Remove this machine there by hand."),
         }
     }
     drop((lock, window));
-    let mut left = delete_files(&dir, &[]);
+    // What another process says is only to be read in its log. That goes when all is done.
+    let apart = std::env::var_os(APART).is_some();
+    let mut left = delete_files(&dir, if apart { &[LOG] } else { &[] });
     if let Err(e) = fsops::delete_copies(&fsops::cache_dir()) {
         left.push(format!("{}: {e}", fsops::cache_dir().display()));
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     if cfg!(feature = "gui") {
+        by_hand = true;
         println!("Now delete the app itself: {}", exe.display());
     } else if let Err(e) = delete_program(&exe) {
         left.push(format!("{}: {e}", exe.display()));
     }
     if left.is_empty() {
         println!("Tether is gone from this machine.");
+        if apart && !by_hand {
+            delete_files(&dir, &[]);
+        }
         return Ok(());
     }
     Err(format!("could not delete:\n  {}", left.join("\n  ")))
 }
 
+/// Where the process below writes, in the folder of the settings.
+const LOG: &str = "uninstall.log";
+/// Set for that process.
+const APART: &str = "TETHER_UNINSTALL_APART";
+
 /// This was typed in a terminal of Tether, which ends too, and with it every command in it. So
 /// another process goes on.
 fn uninstall_from_outside(dir: &Path, keep_logins: bool) -> Result<(), String> {
-    let path = dir.join("uninstall.log");
+    let path = dir.join(LOG);
     let failed = |e: std::io::Error| format!("{}: {e}", path.display());
     let log = File::create(&path).map_err(failed)?;
     let mut cmd = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
-    cmd.args(["uninstall", "--yes"]).args(keep_logins.then_some("--keep-logins")).env_remove(crate::ask::TAB);
+    cmd.args(["uninstall", "--yes"]).args(keep_logins.then_some("--keep-logins")).env_remove(crate::ask::TAB).env(APART, "1");
     cmd.current_dir(crate::util::home()).stdin(Stdio::null()).stdout(log.try_clone().map_err(failed)?).stderr(log);
     crate::os::spawn_free(&mut cmd).map_err(failed)?;
-    println!("This terminal ends with the others, and the rest goes on without it. If something cannot be done, it is in {}", path.display());
+    println!("This terminal ends with the others, and the rest goes on without it. What cannot be done, or is left to you, is then in {}. When that file is gone, all is done.", path.display());
     Ok(())
 }
 
@@ -722,11 +747,11 @@ if (-not (Get-ChildItem -LiteralPath $d -Force)) {
 }
 
 /// Only what Tether writes, and the folder when that was all: it may be one the person chose.
-/// A folder of ours in `keep` stays when something is in it.
+/// A file of ours in `keep` stays, and a folder when something is in it.
 fn delete_files(dir: &Path, keep: &[&str]) -> Vec<String> {
     let ours = |n: &str| {
         ["config", "identity", "peers", "far-terminals", "window", "guide", "ask", "room", "lent", "moved", "telegram", "shelf", "running", "running-service", "own-settings"].iter().any(|b| n.strip_prefix(b).is_some_and(|r| r.starts_with('.')))
-            || ["online.lock", "online.txt", "online.ask", "serve.log", "uninstall.log", "autostart.txt"].contains(&n)
+            || ["online.lock", "online.txt", "online.ask", "serve.log", LOG, "autostart.txt"].contains(&n)
             || (n.starts_with("keep-") && (n.ends_with(".sock") || n.ends_with(".json") || n.ends_with(".part")))
     };
     let mut left = Vec::new();
@@ -746,7 +771,8 @@ fn delete_files(dir: &Path, keep: &[&str]) -> Vec<String> {
         let _ = std::fs::remove_dir_all(dir.join("hold"));
     }
     for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        if ours(&f.file_name().to_string_lossy()) {
+        let name = f.file_name().to_string_lossy().into_owned();
+        if ours(&name) && !keep.contains(&name.as_str()) {
             if let Err(e) = std::fs::remove_file(f.path()) {
                 left.push(format!("{}: {e}", f.path().display()));
             }
@@ -904,8 +930,9 @@ mod tests {
             std::fs::create_dir_all(dir.join(d)).unwrap();
             std::fs::write(dir.join(d).join("ask.json"), "x").unwrap();
         }
-        assert!(delete_files(&dir, &["plain"]).is_empty());
+        assert!(delete_files(&dir, &["plain", LOG]).is_empty());
         assert!(dir.join("plain/y/ask.json").exists() && !dir.join("moving").exists());
+        assert!(dir.join(LOG).exists() && !dir.join("config.json").exists());
         assert!(delete_files(&dir, &[]).is_empty());
         let mut stay: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
         stay.sort();

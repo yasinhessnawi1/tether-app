@@ -110,17 +110,37 @@ function Back($what) {
   if ((Version) -ne $was) { Fail "${what}: the bad version is still there" }
   foreach ($i in 1..20) { if (Window) { break }; Start-Sleep 1 }
   if (-not (Window)) { Fail "${what}: the version before is not open" }
-  if ((Get-Content "$conf\update\refused" -ErrorAction SilentlyContinue) -notcontains '99.0.0') { Fail "${what}: it would be tried again" }
+  if ((Get-Content "$conf\update\refused-app" -ErrorAction SilentlyContinue) -notcontains '99.0.0') { Fail "${what}: it would be tried again" }
   Get-Process tether | Stop-Process -Force
   Start-Sleep 1
   Remove-Item "$conf\update" -Recurse -Force
 }
-Get-Process tether -ErrorAction SilentlyContinue | Stop-Process -Force
-Start-Sleep 1
-Remove-Item "$conf\update" -Recurse -Force
-Copy-Item "$t\old\app.exe" $app -Force
-& $app update | Out-Null
-if ((Version) -ne 'tether 99.0.0') { Fail 'tether update, before the way back' }
+function Fresh {
+  Get-Process tether -ErrorAction SilentlyContinue | Stop-Process -Force
+  Start-Sleep 1
+  Remove-Item "$conf\update" -Recurse -Force
+  Copy-Item "$t\old\app.exe" $app -Force
+  & $app update | Out-Null
+  if ((Version) -ne 'tether 99.0.0') { Fail 'tether update, before the way back' }
+}
+# A person who quits it at once is no crash: it stays, nothing opens again, and its next start is watched.
+Fresh
+$quick = Start-Process $app -PassThru -RedirectStandardError "$t\app-quick.log"
+foreach ($i in 1..800) { $quick.Refresh(); if ($quick.HasExited -or $quick.MainWindowHandle -ne 0) { break }; Start-Sleep -Milliseconds 25 }
+[Win]::PostMessage($quick.MainWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+foreach ($i in 1..15) {
+  if ($quick.WaitForExit(3000)) { break }
+  # It may ask first.
+  [Win]::SetForegroundWindow($quick.MainWindowHandle) | Out-Null
+  [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+}
+if (-not $quick.HasExited) { Fail 'it does not quit at once' }
+$shown = Test-Path "$conf\update\shown"
+Write-Host "quit at once, before its page was there: $(-not $shown)"
+Start-Sleep 3
+if ((Version) -ne 'tether 99.0.0' -or (Test-Path "$conf\update\refused-app") -or (Window)) { Fail 'quit at once, it is taken for a bad version' }
+if (-not $shown -and -not (Test-Path "$conf\update\trial")) { Fail 'quit at once, its next start is not watched' }
+Fresh
 $bad = Start-Process $app -PassThru -RedirectStandardError "$t\app-bad.log"
 foreach ($i in 1..200) { if ((Test-Path "$conf\update\running") -or $bad.HasExited) { break }; Start-Sleep -Milliseconds 25 }
 Stop-Process -Id $bad.Id -Force

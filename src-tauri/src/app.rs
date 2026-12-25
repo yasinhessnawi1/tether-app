@@ -216,7 +216,7 @@ fn update_state(app: AppHandle) -> UpdateState {
     let w = window.as_ref();
     UpdateState {
         version: update::HERE,
-        failed: update::ready().and_then(|r| update::failed(&r.version)),
+        failed: update::ready().map_or_else(update::taken_back, |r| update::failed(&r.version)),
         ready: update::ready().map(|r| r.version),
         focused: w.is_some_and(|w| w.is_focused().unwrap_or(true)),
         fullscreen: w.is_some_and(|w| w.is_fullscreen().unwrap_or(true)),
@@ -1014,6 +1014,9 @@ pub fn run() {
         // Every way out that Tauri sees ends here. Stop the children directly instead of
         // leaving it to the hangup that follows when the PTY masters close.
         if let RunEvent::Exit = event {
+            if !smoke_mode() {
+                update::note_started(update::QUIT);
+            }
             again::closing();
             app.state::<persona::Personas>().end_all();
             let ptys = app.state::<pty::PtyManager>();

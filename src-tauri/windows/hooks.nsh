@@ -5,7 +5,7 @@
   ; run, and not when a newer version is put in the place of this one (see below).
   ${If} $UpdateMode <> 1
   ${AndIfNot} ${FileExists} "$EXEDIR\tether.exe"
-    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "This ends every session and terminal that runs in Tether, also one that is at work. It removes the pairings with your other machines and Tether's settings, even when $\"Delete the application data$\" is not ticked.$\r$\n$\r$\nTo put a newer version in the place of this one, press Cancel and start its setup. It keeps everything." /SD IDOK IDOK tether_goes
+    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "This ends every session and terminal that runs in Tether, also one that is at work. It removes the pairings with your other machines and Tether's settings, even when $\"Delete the application data$\" is not ticked. Claude accounts that were signed in here through Tether stay signed in.$\r$\n$\r$\nTo put a newer version in the place of this one, press Cancel and start its setup. It keeps everything." /SD IDOK IDOK tether_goes
       Abort
     tether_goes:
   ${EndIf}

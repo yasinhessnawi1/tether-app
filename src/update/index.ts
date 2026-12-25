@@ -6,6 +6,8 @@ import { errText, isModalOpen } from "../sessions/modal";
 import { mayRestart, parseReopen, restartQuestion, type Reopen } from "./pure";
 
 const LS_REOPEN = "tether.update.reopen";
+/** What was said of a version that was taken back: once, not at every start. */
+const LS_TOLD = "tether.update.told";
 const LOOK_MS = 15_000;
 /** After a restart that did not happen. */
 const PAUSE_MS = 60 * 60_000;
@@ -38,6 +40,10 @@ export function mountUpdates(ctx: AppCtx, host: UpdateHost): Updates {
 
   const show = (s: UpdateState): void => {
     el.style.display = s.ready ? "" : "none";
+    if (!s.ready && s.failed && localStorage.getItem(LS_TOLD) !== s.failed) {
+      localStorage.setItem(LS_TOLD, s.failed);
+      ctx.toast(`Tether ${s.failed}. It is not tried again; the next version is.`, "error");
+    }
     if (!s.ready || told === s.ready) return;
     told = s.ready;
     el.textContent = `Tether ${s.ready} is ready · Restart`;

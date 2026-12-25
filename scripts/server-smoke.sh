@@ -22,6 +22,13 @@ for _ in $(seq 1 60); do
   code=$(sed -n 's/.*Pairing code:  *//p' "$work/pair.log"); [ -z "$code" ] || break; sleep 0.5
 done
 [ -n "$code" ] || fail "no code"
+# As when a window took the place of the service meanwhile and was closed again: nobody is online.
+if [ -z "$sd" ]; then
+  lock=$(find "$work/a" -name online.lock)
+  kill "$(cut -d' ' -f1 "$lock")"
+  for _ in $(seq 1 60); do a status > "$work/status.log"; ! grep -q "not running" "$work/status.log" || break; sleep 0.25; done
+  grep -q "not running" "$work/status.log" || fail "the service does not stop"
+fi
 # It may take a moment until the relay knows the code's address.
 for _ in 1 2 3 4 5; do
   if echo y | b join "$code" > "$work/join.log" 2>&1; then break; fi; sleep 1

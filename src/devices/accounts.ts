@@ -54,7 +54,7 @@ export function openAccountsDialog(ctx: AppCtx, m: Machine): void {
         box.addEventListener("change", pick);
         return h("label", { class: "ses-inline dev-account" }, box, h("span", null, p.name), h("span", { class: "ses-hint" }, p.done ? "already signed in there" : (p.email ?? "")));
       }),
-      h("div", { class: "ses-hint" }, "For each one the sign-in page opens in your browser. If it shows a code, paste it into the terminal here. They are signed out again when you remove the machine or uninstall Tether there."),
+      h("div", { class: "ses-hint" }, "For each one the sign-in page opens in your browser. If it shows a code, paste it into the terminal here. They are signed out again when you remove the machine here, or type tether uninstall there. Removed under Installed apps on Windows, Tether leaves them signed in."),
     );
     modal.footer.replaceChildren(later, go);
     pick();
