@@ -741,7 +741,8 @@ pub fn note_sign_in_impl(machine: &str, env: Option<String>) -> Result<(), Strin
 /// Signs out the accounts that were signed in through Tether, with Claude's own command.
 /// Returns those that are still signed in.
 pub fn sign_out_added(machine: &str) -> Result<Vec<String>, String> {
-    if let Some(r) = peer::ask(machine, "sign_out_added", json!({})) {
+    // One account after the other, each up to half a minute: on a slow machine that adds up.
+    if let Some(r) = peer::ask_within(machine, "sign_out_added", json!({}), Duration::from_secs(5 * 60)) {
         return r;
     }
     let mut left = Vec::new();
