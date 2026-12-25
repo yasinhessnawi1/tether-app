@@ -9,6 +9,10 @@ import { createImageViewer } from "./image";
 import { createPdfViewer } from "./pdfview";
 import { createHtmlViewer } from "./html";
 import { createCsvViewer } from "./csv";
+import { createJsonViewer } from "./json";
+import { createNotebookViewer } from "./notebook";
+import { createMediaViewer } from "./media";
+import { createDocxViewer } from "./docx";
 import { createBinaryViewer } from "./binary";
 import { errText, message } from "./ui";
 import { kindOf, type Kind } from "./pure";
@@ -29,6 +33,15 @@ function makeViewer(kind: Kind, host: ViewerHost): Viewer {
       return createCsvViewer(host);
     case "mermaid":
       return createMermaidViewer(host);
+    case "json":
+      return createJsonViewer(host);
+    case "notebook":
+      return createNotebookViewer(host);
+    case "audio":
+    case "video":
+      return createMediaViewer(host, kind);
+    case "docx":
+      return createDocxViewer(host);
     case "binary":
       return createBinaryViewer(host);
     default:

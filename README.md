@@ -6,8 +6,8 @@ terminals, files and pages.
 - **Every session in one list**, by account or project, across all your Claude accounts and computers. A click opens it in a real terminal, with the right account and folder.
 - **Sessions outlive the window.** Quit or update Tether, and they run on.
 - **Your other computers and servers**: pair them with a code, and their sessions open like your own.
-- **Files beside the session**: Markdown, code, tables, images, PDF.
-- **A project's own page**: when a project keeps notes in `.docs`, its dashboard opens as a tab straight from the file, and says when the notes are newer.
+- **Files beside the session**: Markdown (also saved as a PDF), code, tables, notebooks, JSON, pictures, sound, film, PDF, and the text of Word files. Nothing in a file runs or loads from the web before you say so.
+- **A project's own page**: when a project keeps notes in `.docs`, its dashboard opens as a tab straight from the file, and says when the notes are newer. It is the one page that runs by itself, and it reaches nothing but its folder and Google's fonts.
 - **Pull requests of a whole project**, across its repositories, from everybody. A click opens one, another merges it.
 - **claude.ai pages in tabs**, one sign-in for each account.
 - **At a usage limit**, continue the same session under another account of yours.
@@ -146,11 +146,12 @@ stand-in claude, quit with two terminals running and find them again.
 `ui` does not start claude unless you ask: `TETHER_SMOKE=ui,claude` starts the
 real binary under your login in the home folder (it sends nothing and answers
 no question), and with `TETHER_CLAUDE_BIN` set to a stand-in the claude tab
-runs in plain `ui` mode. `TETHER_SMOKE=ui,hostile` adds two hostile-file
-checks (HTML under a `.pdf` name, Markdown that tries to restyle the app), and
+runs in plain `ui` mode. `TETHER_SMOKE=ui,hostile` adds the hostile-file
+checks (HTML under a `.pdf` name, Markdown that tries to restyle the app or to
+load something, an HTML page that tries to run), and
 `TETHER_SMOKE=ui,viewer` opens fixture files in the viewer (Markdown with
-diagrams and math, an HTML page, a project's own page, a PDF, a save conflict,
-a file that is not UTF-8); `TETHER_SMOKE=ui,remote` opens the Remote tab signed out (it loads
+diagrams and math, an HTML page, a JSON tree, a notebook, a sound, a Word file,
+a project's own page, a PDF, a save conflict, a file that is not UTF-8); `TETHER_SMOKE=ui,remote` opens the Remote tab signed out (it loads
 claude.ai, and only looks). The first two need an empty folder in `TETHER_SMOKE_SCRATCH`. The other
 variables are listed at the top of `src/smoke.ts`.
 

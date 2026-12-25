@@ -34,7 +34,7 @@ pub mod memory;
 pub mod notch;
 #[cfg(feature = "gui")]
 pub mod speech;
-#[cfg(feature = "gui")]
+#[cfg(any(feature = "gui", test))]
 pub mod pdf;
 pub mod os;
 pub mod own;

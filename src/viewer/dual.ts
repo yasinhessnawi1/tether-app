@@ -20,6 +20,8 @@ export interface DualOpts {
   onChanged?(): void;
   /** One line shown above the preview and the source, or an element that is put there as it is. */
   note?: string | HTMLElement;
+  /** Read this much of the file; 2 MB when left out. */
+  maxBytes?: number;
 }
 
 export interface Dual extends Viewer {
@@ -31,7 +33,7 @@ export interface Dual extends Viewer {
   reload(): void;
 }
 
-/** Shared shape of every "Preview | Source" viewer (markdown, html, csv, svg). */
+/** Shared shape of every "Preview | Source" viewer (markdown, html, csv, svg, json, notebook). */
 export function createDual(o: DualOpts): Dual {
   const { host } = o;
   let mode: DualMode = o.first ?? "Preview";
@@ -75,6 +77,7 @@ export function createDual(o: DualOpts): Dual {
 
   const pane = createTextPane(host, {
     banners,
+    maxBytes: o.maxBytes,
     onLoaded: (_text, info) => {
       if (loaded) o.onChanged?.();
       loaded = true;

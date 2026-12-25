@@ -82,3 +82,7 @@ required-features = ["gui"]
 [[example]]
 name = "picture"
 required-features = ["gui"]
+
+[[example]]
+name = "print"
+required-features = ["gui"]

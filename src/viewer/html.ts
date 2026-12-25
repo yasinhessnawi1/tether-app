@@ -1,10 +1,11 @@
+import DOMPurify from "dompurify";
 import { openPath, openUrl } from "@tauri-apps/plugin-opener";
 import { api } from "../api";
 import { h, clear, dirname } from "../dom";
 import type { Viewer, ViewerHost } from "./types";
 import { createDual } from "./dual";
 import { button, errText, refInside } from "./ui";
-import { hasFrames, linkOf, pageFolder, wrapHtml } from "./pure";
+import { calmStyles, doctypeOf, hasFrames, isHtmlDocument, isStill, linkOf, pageFolder, wantsToRun, wrapHtml } from "./pure";
 import { askInFront, pageState, type PageState } from "../docs/page";
 import { projectPage, updateTask } from "../docs/pure";
 import { IS_WINDOWS } from "../platform";
@@ -73,6 +74,28 @@ function projectLine(host: ViewerHost, docs: string): { el: HTMLElement; online:
   return { el, online, look };
 }
 
+/**
+ * The page without its scripts, handlers, frames and jumps to other pages. The policy of the frame
+ * stops them as well; this also takes away what a policy says nothing about, such as a refresh.
+ */
+function still(text: string): string {
+  const root = DOMPurify.sanitize(calmStyles(text), {
+    WHOLE_DOCUMENT: true,
+    RETURN_DOM: true,
+    // The page is alone in its frame: its names cannot get in the way of ours.
+    SANITIZE_DOM: false,
+    ADD_TAGS: ["link", "use", "foreignobject"],
+    ADD_ATTR: ["target"],
+    FORBID_TAGS: ["base", "template"],
+    HTML_INTEGRATION_POINTS: { foreignobject: true, "annotation-xml": true },
+  }) as unknown as HTMLElement;
+  root.querySelectorAll("link").forEach((l) => {
+    if ((l.getAttribute("rel") || "").trim().toLowerCase() !== "stylesheet") l.remove();
+  });
+  if (isHtmlDocument(text)) return doctypeOf(text) + root.outerHTML;
+  return (root.querySelector("head")?.innerHTML ?? "") + (root.querySelector("body")?.innerHTML ?? "");
+}
+
 export function createHtmlViewer(host: ViewerHost): Viewer {
   // A project's own page is shown more strictly than a file somebody previews, and says when it is old.
   const project = projectPage(host.path);
@@ -96,12 +119,22 @@ export function createHtmlViewer(host: ViewerHost): Viewer {
       .catch((e) => host.ctx.toast("Could not open in browser: " + errText(e), "error"));
   };
 
+  /** The person said "Run this page", in this tab. Nothing in the file can say it. A project's own page needs no such word. */
+  let running = false;
   // Links clicked in the preview, as its link script reports them.
   let frame: HTMLIFrameElement | null = null;
   let key = "";
+  /** The page in the frame is a still one. */
+  let isStillPage = false;
+  /** The still page has loaded. */
+  let settled = false;
   let lastOpen = 0;
   const onMessage = (e: MessageEvent): void => {
     if (!frame || e.source !== frame.contentWindow) return;
+    if (isStillPage && isStill(e.data, key)) {
+      settled = true;
+      return;
+    }
     const link = linkOf(e.data, key);
     if (!link) return;
     const now = Date.now();
@@ -117,12 +150,29 @@ export function createHtmlViewer(host: ViewerHost): Viewer {
   };
   window.addEventListener("message", onMessage);
 
+  const runText = h("span", { class: "ed-banner-text" });
+  const runBtn = button("Run this page", () => {
+    running = !running;
+    frame = null; // what the page before still says no longer counts
+    dual.rerender();
+  });
+  const runNote = h("div", { class: "ed-banner ed-banner-ask ed-banner-note", style: { display: "none" } }, runText, runBtn);
+  const note = h("div", null, runNote, here ? null : h("div", { class: "ed-banner ed-banner-note" }, NOT_LOADED), frames, line?.el);
+  const paint = (text: string): void => {
+    runNote.style.display = !project && (running || wantsToRun(text)) ? "" : "none";
+    // A still page has no frames at all, and the line above says how to get the rest.
+    frames.style.display = here && (project || running) && hasFrames(text, IS_WINDOWS || project !== null) ? "" : "none";
+    runText.textContent = running ? "This page is running." : "This page's scripts and the network are off.";
+    runBtn.textContent = running ? "Stop" : "Run this page";
+    runBtn.title = running ? "Show it still again" : "Runs its scripts and lets it use the network, in this tab only";
+  };
+
   const dual = createDual({
     host,
     previewClass: "ed-html",
     // No re-render on a theme change: it would reload the page and lose its state.
     // Only the page itself is fetched from a remote machine, not the files beside it.
-    note: h("div", null, here ? null : h("div", { class: "ed-banner ed-banner-note" }, NOT_LOADED), frames, line?.el),
+    note,
     onLoaded: () => line?.look(),
     actions: [
       button("Reload", () => dual.reload(), "Read the file again and render it"),
@@ -130,18 +180,26 @@ export function createHtmlViewer(host: ViewerHost): Viewer {
       ...(line ? [line.online] : []),
     ],
     async render(text, el) {
+      paint(text);
       const dir = await getDir();
       const f = h("iframe", { class: "ed-frame", title: host.name });
-      // Scripts run, but never with the app's origin: with it, a page could call Tether's commands.
-      f.setAttribute("sandbox", project ? "allow-scripts" : "allow-scripts allow-popups allow-forms allow-modals");
+      const mode = project ? "page" : running ? "run" : "still";
+      // Never with the app's origin: with it, a page could call Tether's commands.
+      f.setAttribute("sandbox", mode === "run" ? "allow-scripts allow-popups allow-forms allow-modals" : "allow-scripts");
       f.setAttribute("referrerpolicy", "no-referrer");
-      key = crypto.randomUUID();
+      const mine = crypto.randomUUID();
       // of another machine only the page itself is here
-      f.srcdoc = wrapHtml(text, host.ctx.theme(), dirUrl(dir), key, project !== null, dirUrl(here ? root : dir));
-      frames.style.display = here && hasFrames(text, IS_WINDOWS || project !== null) ? "" : "none";
+      f.srcdoc = wrapHtml(mode === "still" ? still(text) : text, host.ctx.theme(), dirUrl(dir), mine, mode, dirUrl(here ? root : dir));
+      f.addEventListener("load", () => {
+        // The frame went to another page after all, and that one is not still: back to this one.
+        if (frame === f && isStillPage && settled) dual.rerender();
+      });
       clear(el);
-      el.append(f);
+      key = mine;
+      isStillPage = mode === "still";
+      settled = false;
       frame = f;
+      el.append(f);
     },
   });
   if (line) {

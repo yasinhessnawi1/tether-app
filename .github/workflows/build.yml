@@ -437,6 +437,15 @@ jobs:
       - run: npm install -g "pnpm@10" && pnpm install --frozen-lockfile
       - run: cargo fetch --locked --manifest-path src-tauri/Cargo.toml
       - run: sh scripts/check.sh
+      # Printing with the Mac's web view. A person looks at the PDF: a wrong margin or a lost colour is no error.
+      - run: cargo run --locked --manifest-path src-tauri/Cargo.toml --example print -- "$PWD/print-trial.pdf"
+      - uses: actions/upload-artifact@v5
+        if: ${{ !cancelled() }}
+        with:
+          name: print-trial
+          path: print-trial.pdf
+          if-no-files-found: ignore
+          retention-days: 7
       - run: sh scripts/build-app.sh
       - run: |
           app=$(find src-tauri/target/release/bundle -name Tether.app)

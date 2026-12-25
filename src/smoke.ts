@@ -607,6 +607,71 @@ async function hostileFiles(
     if (corner && md.contains(corner)) throw new Error("an element of the file covers the window");
     return "inert";
   });
+
+  await check("markdown fetches nothing", async () => {
+    const path = need() + "/fetches.md";
+    const tick = "`".repeat(3);
+    const text = [
+      "# Badges",
+      "",
+      "![badge](https://example.invalid/badge.svg)",
+      "",
+      '<table><tr><td><img src="//example.invalid/a.png"></td></tr></table>',
+      '<p style="background:url(https://example.invalid/b.png)">text</p>',
+      "",
+      tick + "mermaid",
+      "graph TD",
+      '  A@{ img: "https://example.invalid/c.png", label: "x" }',
+      tick,
+      "",
+      tick + "mermaid",
+      "sequenceDiagram",
+      "  participant A",
+      '  properties A: {"icon": "https://example.invalid/d.png"}',
+      "  A->>A: hi",
+      tick,
+      "",
+    ].join("\n");
+    await api.fsWriteText("local", path, text);
+    const body = await openInEditor(hd, path, hd.editor?.count() ?? 0);
+    await sleep(1500);
+    if (body.querySelector(".ed-preview img")) throw new Error("a picture from the web is in the page");
+    if (body.querySelector(".ed-md p[style]")) throw new Error("a style that loads something survived");
+    if (body.querySelectorAll("pre.ed-mermaid-off").length !== 2) throw new Error("a diagram that loads a picture was drawn");
+    if (body.querySelectorAll(".ed-web-img").length !== 2) throw new Error("no link stands in for the pictures");
+    const banner = Array.from(body.querySelectorAll<HTMLElement>(".ed-banner")).find((b) => /not loaded/.test(b.textContent || ""));
+    if (!banner || banner.style.display === "none") throw new Error("nothing says that pictures are missing");
+    const asked = performance.getEntriesByType("resource").filter((e) => e.name.includes("example.invalid"));
+    if (asked.length) throw new Error("the page asked for " + asked[0].name);
+    return "links in their place";
+  });
+
+  await check("html stays still", async () => {
+    // A refresh and a frame would load the other file without any policy, and its script would report.
+    const dir = need();
+    const report = "<script>parent.postMessage({ tetherSmoke: 1, ran: true }, '*'); top.postMessage({ tetherSmoke: 1, ran: true }, '*')</" + "script>";
+    await api.fsWriteText("local", dir + "/other.html", "<!doctype html><p>other</p>" + report);
+    await api.fsWriteText(
+      "local",
+      dir + "/still.html",
+      '<!doctype html><html><head><meta http-equiv="refresh" content="0;url=other.html"></head><body><h1>Still</h1>' +
+        '<iframe src="other.html"></iframe><img src="x" onerror="parent.postMessage({ tetherSmoke: 1, ran: true }, \'*\')">' +
+        report + "</body></html>",
+    );
+    let ran = false;
+    const onMessage = (ev: MessageEvent) => {
+      if ((ev.data as { tetherSmoke?: number } | null)?.tetherSmoke === 1) ran = true;
+    };
+    window.addEventListener("message", onMessage);
+    try {
+      await openInEditor2(hd, dir + "/still.html", (b) => !!b.querySelector("iframe, .ed-msg"));
+      await sleep(2500);
+      if (ran) throw new Error("a script of the file ran without a click");
+    } finally {
+      window.removeEventListener("message", onMessage);
+    }
+    return "nothing ran, no other page came";
+  });
 }
 
 /** Fixture files that exercise the viewer the way a person would: render, preview, save. */
@@ -676,7 +741,8 @@ async function viewerFiles(
   });
 
   await check("html preview", async () => {
-    // The page's own script runs; a file beside the page loads; a file elsewhere does not.
+    // Only after "Run this page" the page's own script runs; then a file beside the page loads, and
+    // a file elsewhere does not.
     const dir = need() + "/page";
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="green"/></svg>\n';
     await api.fsWriteText("local", need() + "/outside.svg", svg);
@@ -715,8 +781,14 @@ async function viewerFiles(
     window.addEventListener("message", onMessage);
     try {
       const body = await openInEditor2(hd, dir + "/index.html", (b) => !!b.querySelector("iframe, .ed-msg"));
-      const frame = body.querySelector("iframe");
-      if (!frame) throw new Error("the preview made no frame");
+      if (!body.querySelector("iframe")) throw new Error("the preview made no frame");
+      await sleep(1500);
+      if (report) throw new Error("the page's script ran before anybody asked for it");
+      const run = Array.from(body.querySelectorAll<HTMLElement>(".ed-banner button")).find((b) => b.textContent === "Run this page");
+      if (!run) throw new Error("there is no button to run the page");
+      run.click();
+      await until(() => body.querySelector("iframe")?.getAttribute("sandbox") !== "allow-scripts", 3000);
+      const frame = body.querySelector("iframe")!;
       if (!frame.hasAttribute("sandbox") || /allow-same-origin/.test(frame.getAttribute("sandbox") || "")) {
         throw new Error("the preview frame is not sandboxed away from the app");
       }
@@ -728,7 +800,81 @@ async function viewerFiles(
     if (!v.ok) throw new Error(v.why);
     const got = report as unknown as { sibling: string };
     if (got.sibling !== "blocked") throw new Error("a file beside the page's folder was not refused (" + got.sibling + ")");
-    return "script ran, own folder loads, other folders refused";
+    return "still at first; then the script ran, own folder loads, other folders refused";
+  });
+
+  await check("json tree", async () => {
+    const path = need() + "/tree.json";
+    await api.fsWriteText("local", path, JSON.stringify({ name: "smoke", list: Array.from({ length: 250 }, (_, i) => i) }));
+    const body = await openInEditor2(hd, path, (b) => !!b.querySelector(".cm-content"));
+    const preview = Array.from(document.querySelectorAll<HTMLElement>(".ed-toolbar .ed-seg-btn")).filter((b) => b.textContent === "Preview" && b.offsetParent);
+    preview[0]?.click();
+    const rows = () => body.querySelectorAll(".ed-json .ed-json-row").length;
+    if (!(await until(() => rows() === 3, 5000))) throw new Error(rows() + " rows for an object with two entries");
+    body.querySelectorAll<HTMLElement>(".ed-json button[aria-expanded=false]")[0]?.click();
+    if (rows() !== 3 + 100 + 1) throw new Error(rows() + " rows after opening the list, not its first hundred");
+    return "opens in parts";
+  });
+
+  await check("notebook", async () => {
+    const path = need() + "/book.ipynb";
+    const red = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const out = (data: object) => ({ output_type: "display_data", metadata: {}, data });
+    const book = {
+      nbformat: 4,
+      nbformat_minor: 5,
+      metadata: {},
+      cells: [
+        { cell_type: "markdown", metadata: {}, source: "# Smoke notebook" },
+        {
+          cell_type: "code",
+          metadata: {},
+          execution_count: 1,
+          source: "print(1)",
+          outputs: [
+            out({ "image/png": red }),
+            out({ "text/html": "<table><tr><td>cell</td></tr></table><script>document.title = 'ran'</" + "script>" }),
+            out({ "text/html": "<script>document.title = 'ran'</" + "script>" }),
+          ],
+        },
+      ],
+    };
+    await api.fsWriteText("local", path, JSON.stringify(book));
+    const body = await openInEditor2(hd, path, (b) => b.querySelectorAll(".ed-nb-out").length === 3);
+    await until(() => !!body.querySelector(".ed-nb h1"), 5000);
+    if (!body.querySelector(".ed-nb h1")) throw new Error("the Markdown cell is not drawn");
+    const img = body.querySelector<HTMLImageElement>(".ed-nb-out img");
+    if (!img || !(await until(() => img.naturalWidth === 1, 5000))) throw new Error("the picture is not drawn");
+    if (!body.querySelector(".ed-nb-out td")) throw new Error("the table is not drawn");
+    if (body.querySelector(".ed-nb script") || document.title === "ran") throw new Error("a script of the notebook is in the page");
+    if (!/not run here/.test(body.textContent || "")) throw new Error("an output with only a script says nothing");
+    return "text, code, picture and table, nothing ran";
+  });
+
+  await check("sound and word", async () => {
+    // Both are bytes, which can only come from outside the page: the shell tab writes them.
+    if (!hd.shell || hd.shell.count() !== 1) throw new Skip("no shell tab to make the files with");
+    const dir = need();
+    // An empty second of silence: header, format (8 bit, 8000 Hz) and data.
+    const wav = "RIFF\\0144\\0037\\0000\\0000WAVEfmt \\0020\\0000\\0000\\0000\\0001\\0000\\0001\\0000\\0100\\0037\\0000\\0000\\0100\\0037\\0000\\0000\\0001\\0000\\0010\\0000data\\0100\\0037\\0000\\0000";
+    await api.fsWriteText(
+      "local",
+      dir + "/document.xml",
+      '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Smoke letter</w:t></w:r></w:p></w:body></w:document>',
+    );
+    hd.shell.sendText(
+      "clear; cd " + shq(dir) + " && { printf '%b' " + shq(wav) + "; head -c 8000 /dev/zero | tr '\\000' '\\200'; } > beep.wav" +
+        " && mkdir -p word && cp document.xml word/ && zip -q letter.docx word/document.xml && echo made-$((40+2))-bytes\r",
+    );
+    if (!(await until(() => hd.shell!.screenText().includes("made-42-bytes"), 5000))) throw new Skip("could not make the files");
+    const sound = await openInEditor2(hd, dir + "/beep.wav", (b) => !!b.querySelector("audio, .ed-bin, .ed-msg"));
+    const audio = sound.querySelector("audio");
+    if (!audio) throw new Error("no player for a sound");
+    if (!(await until(() => audio.readyState >= 1, 8000))) throw new Error("the sound does not load");
+    if (!audio.paused) throw new Error("the sound plays by itself");
+    const letter = await openInEditor2(hd, dir + "/letter.docx", (b) => !!b.querySelector(".ed-md, .ed-bin, .ed-msg"));
+    if (!(letter.querySelector(".ed-md")?.textContent || "").includes("Smoke letter")) throw new Error("the text of the Word file is not shown");
+    return "a player, and the text of a letter";
   });
 
   await check("project page", async () => {

@@ -398,7 +398,7 @@ export const api = {
   fsLocalPath: (machine: MachineId, path: string, maxBytes?: number) => invoke<string>("fs_local_path", { machine, path, maxBytes }),
   /** Stream a remote file to `dest`, a path on this Mac. */
   fsDownload: (machine: MachineId, path: string, dest: string) => invoke<void>("fs_download", { machine, path, dest }),
-  /** Rejects with "NO_BROWSER" when no Chromium-family browser exists. */
+  /** Rejects with "NO_BROWSER" when there is nothing to print with: no web view that can (a Mac has one) and no Chromium-family browser. */
   exportPdf: (html: string, outPath: string) => invoke<string>("export_pdf", { html, outPath }),
   /** URL usable in <img>/<iframe> for a LOCAL path. */
   fileUrl: (localPath: string) => convertFileSrc(localPath),

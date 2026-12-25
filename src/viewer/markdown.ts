@@ -10,7 +10,22 @@ import type { Viewer, ViewerHost } from "./types";
 import { createDual } from "./dual";
 import { button, errText, isExternalUrl, message, resolveRef } from "./ui";
 import { exportMarkdownPdf } from "./pdf";
-import { ID_PREFIX, IMAGE_EXT, MD_SANITIZE, extOf, frontMatterToFence, hasMath, slug, stripBom } from "./pure";
+import {
+  ID_PREFIX,
+  IMAGE_EXT,
+  MD_SANITIZE,
+  attrFetches,
+  extOf,
+  frontMatterToFence,
+  hasMath,
+  heldBack,
+  hostOf,
+  isSvgData,
+  isWebSource,
+  mermaidFetches,
+  slug,
+  stripBom,
+} from "./pure";
 
 /** A local copy of an image the document refers to. */
 export interface LocalImage {
@@ -25,6 +40,10 @@ export interface RenderOpts {
   theme: "dark" | "light";
   /** Kept by one viewer between its renders, so an image is fetched once and not on every render. */
   images?: Map<string, Promise<LocalImage>>;
+  /** Load pictures from the web, and draw diagrams that may. Only after the person asked for it: loading one tells its server. */
+  web?: boolean;
+  /** How many pictures from the web were left out, and how many diagrams. */
+  onWeb?(pictures: number, diagrams: number): void;
 }
 
 /** A remote image larger than this is not downloaded for a preview. */
@@ -37,22 +56,56 @@ let mdMath: MD | null = null;
 let mermaidSeq = 0;
 const generation = new WeakMap<HTMLElement, number>();
 
-function build(katexPlugin?: any): MD {
-  const md = new MarkdownIt({
-    html: true,
-    linkify: true,
-    typographer: false,
-    highlight(code: string, lang: string): string {
-      const l = (lang || "").trim().split(/\s+/)[0].toLowerCase();
-      if (!l || l === "mermaid") return "";
-      try {
-        if (hljs.getLanguage(l)) return hljs.highlight(code, { language: l, ignoreIllegals: true }).value;
-      } catch {
-        /* fall through to plain escaping */
-      }
-      return "";
-    },
+/** The code as HTML with its words marked, or "" when the language is not known. */
+export function highlightCode(code: string, lang: string): string {
+  const l = (lang || "").trim().split(/\s+/)[0].toLowerCase();
+  if (!l || l === "mermaid") return "";
+  try {
+    if (hljs.getLanguage(l)) return hljs.highlight(code, { language: l, ignoreIllegals: true }).value;
+  } catch {
+    /* fall through to plain escaping */
+  }
+  return "";
+}
+
+/** HTML of a file, without anything that runs. What would load something is still in it: see `cutWeb`. */
+export function sanitized(html: string): DocumentFragment {
+  return DOMPurify.sanitize(html, MD_SANITIZE as unknown as Parameters<typeof DOMPurify.sanitize>[1]) as unknown as DocumentFragment;
+}
+
+const MAY_FETCH = "[style],[fill],[stroke],[filter],[mask],[clip-path],[cursor],[marker],[marker-start],[marker-mid],[marker-end],[*|href]:not(a)";
+
+/**
+ * Take out what would load something from the web, and return how many pictures that were; a link
+ * stands in for each. The fragment must be as the sanitizer made it: a picture loads as soon as it
+ * becomes part of the page's document, also when it is not shown.
+ */
+export function cutWeb(root: ParentNode, web = false): number {
+  root.querySelectorAll(MAY_FETCH).forEach((el) => {
+    for (const a of Array.from(el.attributes)) {
+      if (attrFetches(el.localName.toLowerCase(), a.name.toLowerCase(), a.value)) el.removeAttributeNode(a);
+    }
   });
+  if (web) return 0;
+  let n = 0;
+  root.querySelectorAll("img").forEach((img) => {
+    const src = img.getAttribute("src") || "";
+    if (!isWebSource(src)) return;
+    n++;
+    const text = img.getAttribute("alt") || basename(src.replace(/[?#].*$/, "")) || "picture";
+    const title = "Picture on " + (hostOf(src) || "the web") + ", not loaded";
+    img.replaceWith(
+      img.closest("a") ? h("span", { class: "ed-web-img", title }, text) : h("a", { class: "ed-web-img", href: src.trim(), title }, text),
+    );
+  });
+  return n;
+}
+
+function build(katexPlugin?: any): MD {
+  const md = new MarkdownIt({ html: true, linkify: true, typographer: false, highlight: highlightCode });
+  // The other pictures inside a document are allowed as they come.
+  const valid = md.validateLink;
+  md.validateLink = (url) => valid(url) || isSvgData(url);
   try {
     md.use(taskLists, { enabled: false, label: false });
   } catch (e) {
@@ -155,7 +208,7 @@ async function resolveImages(imgs: HTMLImageElement[], o: RenderOpts, live: () =
   await Promise.all(Array.from({ length: Math.min(IMAGE_CONCURRENCY, imgs.length) }, worker));
 }
 
-async function renderMermaid(container: HTMLElement, theme: "dark" | "light", gen: number): Promise<void> {
+async function renderMermaid(container: HTMLElement, theme: "dark" | "light", gen: number, web = false): Promise<void> {
   const blocks = Array.from(container.querySelectorAll<HTMLElement>("pre > code.language-mermaid"));
   if (!blocks.length) return;
   let mermaid: any;
@@ -165,6 +218,11 @@ async function renderMermaid(container: HTMLElement, theme: "dark" | "light", ge
       startOnLoad: false,
       theme: theme === "dark" ? "dark" : "default",
       securityLevel: "strict",
+      // What a diagram may not change about itself: the usual list, and what goes into its styles as it is.
+      secure: [
+        "secure", "securityLevel", "startOnLoad", "maxTextSize", "suppressErrorRendering", "maxEdges",
+        "themeCSS", "fontFamily", "altFontFamily", "dompurifyConfig",
+      ],
       fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif",
     });
   } catch (e) {
@@ -175,6 +233,11 @@ async function renderMermaid(container: HTMLElement, theme: "dark" | "light", ge
     if (generation.get(container) !== gen) return;
     const pre = code.parentElement;
     if (!pre) continue;
+    if (!web && mermaidFetches(code.textContent || "")) {
+      pre.classList.add("ed-mermaid-off");
+      pre.title = "Not drawn: it may load something from outside this file";
+      continue;
+    }
     const id = "ed-mmd-" + ++mermaidSeq;
     // What mermaid leaves in the page while measuring. Removed before the result is inserted:
     // the drawn svg carries the same id, and removing by id afterwards would delete the diagram.
@@ -186,9 +249,11 @@ async function renderMermaid(container: HTMLElement, theme: "dark" | "light", ge
       const { svg } = await mermaid.render(id, code.textContent || "");
       sweep();
       if (generation.get(container) !== gen) return;
-      const fig = h("div", { class: "ed-mermaid" });
-      fig.innerHTML = svg;
-      pre.replaceWith(fig);
+      // In a template nothing loads yet, so an address that got through is still cut out here.
+      const drawn = document.createElement("template");
+      drawn.innerHTML = svg;
+      if (!web) cutWeb(drawn.content);
+      pre.replaceWith(h("div", { class: "ed-mermaid" }, drawn.content));
     } catch (e) {
       sweep();
       pre.classList.add("ed-mermaid-error");
@@ -210,7 +275,13 @@ export async function renderMarkdownInto(container: HTMLElement, text: string, o
   const source = stripBom(text);
   const md = await getMd(source);
   const raw = md.render(frontMatterToFence(source));
-  const frag = DOMPurify.sanitize(raw, MD_SANITIZE as unknown as Parameters<typeof DOMPurify.sanitize>[1]) as unknown as DocumentFragment;
+  const frag = sanitized(raw);
+  // These two come first: moving a picture into an element of ours would already load it.
+  const left = cutWeb(frag, o.web);
+  const undrawn = o.web
+    ? 0
+    : Array.from(frag.querySelectorAll("pre > code.language-mermaid")).filter((c) => mermaidFetches(c.textContent || "")).length;
+  const imgs = detachImages(frag, o);
 
   // Task lists need their checkboxes; no other input has a place in a document.
   frag.querySelectorAll("input").forEach((inp) => {
@@ -235,32 +306,30 @@ export async function renderMarkdownInto(container: HTMLElement, text: string, o
     t.replaceWith(wrap);
     wrap.append(t);
   });
-  const imgs = detachImages(frag, o);
   if (!live()) return;
+  o.onWeb?.(left, undrawn);
   const scroll = container.scrollTop;
   clear(container);
   container.append(h("article", { class: "ed-md" }, frag));
   container.scrollTop = scroll;
   const images = resolveImages(imgs, o, live);
-  await renderMermaid(container, o.theme, gen);
+  await renderMermaid(container, o.theme, gen, o.web);
   await images;
 }
 
-/** Render a file that is one mermaid diagram (.mmd, .mermaid). */
-export async function renderMermaidInto(container: HTMLElement, text: string, theme: "dark" | "light"): Promise<void> {
+/** Render a file that is one mermaid diagram (.mmd, .mermaid). `web`: also when it may load something. */
+export async function renderMermaidInto(container: HTMLElement, text: string, theme: "dark" | "light", web: boolean): Promise<void> {
   const gen = (generation.get(container) ?? 0) + 1;
   generation.set(container, gen);
   const code = h("code", { class: "language-mermaid" }, text);
   const pre = h("pre", null, code);
   clear(container);
   container.append(h("article", { class: "ed-md" }, pre));
-  await renderMermaid(container, theme, gen);
-  if (generation.get(container) === gen && pre.classList.contains("ed-mermaid-error")) {
-    container.prepend(message("The diagram could not be drawn", pre.title));
-  }
+  await renderMermaid(container, theme, gen, web);
+  if (generation.get(container) === gen && pre.classList.contains("ed-mermaid-error")) container.prepend(message("The diagram could not be drawn", pre.title));
 }
 
-function installLinks(container: HTMLElement, host: ViewerHost): void {
+export function installLinks(container: HTMLElement, host: ViewerHost): void {
   container.addEventListener("click", (ev) => {
     const a = (ev.target as HTMLElement | null)?.closest?.("a");
     if (!a || !container.contains(a)) return;
@@ -292,6 +361,30 @@ function installLinks(container: HTMLElement, host: ViewerHost): void {
   });
 }
 
+/** The line that says what is held back, with the button for it. The answer counts for one tab. */
+function createWebNote(rerender: () => void): { el: HTMLElement; asked(): boolean; say(pictures: number, diagrams: number): void } {
+  let asked = false;
+  const text = h("span", { class: "ed-banner-text" });
+  const load = button(
+    "Load",
+    () => {
+      asked = true;
+      rerender();
+    },
+    "In this tab only. The servers see that you do",
+  );
+  const el = h("div", { class: "ed-banner ed-banner-ask ed-banner-note", style: { display: "none" } }, text, load);
+  return {
+    el,
+    asked: () => asked,
+    say(pictures, diagrams) {
+      text.textContent = heldBack(pictures, diagrams);
+      load.textContent = pictures ? (diagrams ? "Load and draw" : "Load") : "Draw";
+      el.style.display = pictures || diagrams ? "" : "none";
+    },
+  };
+}
+
 export function createMarkdownViewer(host: ViewerHost): Viewer {
   let exporting = false;
   /** False until the file is loaded, and for a file that is only partly loaded. */
@@ -299,39 +392,48 @@ export function createMarkdownViewer(host: ViewerHost): Viewer {
   const images = new Map<string, Promise<LocalImage>>();
   const paint = (): void => {
     exportBtn.disabled = exporting || !exportable;
-    exportBtn.textContent = exporting ? "Exporting…" : "Export PDF";
+    exportBtn.textContent = exporting ? "Saving…" : "Save as PDF";
   };
   const exportBtn = button(
-    "Export PDF",
+    "Save as PDF",
     () => {
       if (exporting || !exportable) return;
       exporting = true;
       paint();
       exportMarkdownPdf(host.ctx, host.machine, host.path, dual.pane.getText())
-        .catch((e) => host.ctx.toast("PDF export failed: " + errText(e), "error"))
+        .catch((e) => host.ctx.toast("The PDF could not be saved: " + errText(e), "error"))
         .finally(() => {
           exporting = false;
           paint();
         });
     },
-    "Export this document as a PDF",
+    "Save this document as a PDF",
   );
   exportBtn.disabled = true;
+  const web = createWebNote(() => dual.rerender());
   const dual = createDual({
     host,
     previewClass: "ed-md-scroll",
     rerenderOnTheme: true,
     actions: [exportBtn],
+    note: web.el,
     onLoaded: (info) => {
       exportable = !info.truncated;
       exportBtn.title = info.truncated
-        ? "Only the beginning of this file is loaded, so it cannot be exported"
-        : "Export this document as a PDF";
+        ? "Only the beginning of this file is loaded, so it cannot be saved as a PDF"
+        : "Save this document as a PDF";
       paint();
     },
     onChanged: () => images.clear(),
     render: (text, el) =>
-      renderMarkdownInto(el, text, { machine: host.machine, path: host.path, theme: host.ctx.theme(), images }),
+      renderMarkdownInto(el, text, {
+        machine: host.machine,
+        path: host.path,
+        theme: host.ctx.theme(),
+        images,
+        web: web.asked(),
+        onWeb: web.say,
+      }),
   });
   installLinks(dual.previewEl, host);
   return {
@@ -345,10 +447,16 @@ export function createMarkdownViewer(host: ViewerHost): Viewer {
 }
 
 export function createMermaidViewer(host: ViewerHost): Viewer {
-  return createDual({
+  const web = createWebNote(() => dual.rerender());
+  const dual = createDual({
     host,
     previewClass: "ed-md-scroll",
     rerenderOnTheme: true,
-    render: (text, el) => renderMermaidInto(el, text, host.ctx.theme()),
+    note: web.el,
+    render(text, el) {
+      web.say(0, !web.asked() && mermaidFetches(text) ? 1 : 0);
+      return renderMermaidInto(el, text, host.ctx.theme(), web.asked());
+    },
   });
+  return dual;
 }

@@ -3,9 +3,28 @@
 
 // ---------------------------------------------------------------- file kinds
 
-export type Kind = "text" | "markdown" | "image" | "pdf" | "html" | "csv" | "mermaid" | "binary";
+export type Kind =
+  | "text"
+  | "markdown"
+  | "image"
+  | "pdf"
+  | "html"
+  | "csv"
+  | "mermaid"
+  | "json"
+  | "notebook"
+  | "audio"
+  | "video"
+  | "docx"
+  | "binary";
 
-export const IMAGE_EXT: ReadonlySet<string> = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "avif", "svg"]);
+/** What an <img> may show. Which of the later ones it can depends on the system; the rest end on the card. */
+export const IMAGE_EXT: ReadonlySet<string> = new Set(
+  "png jpg jpeg jfif gif apng webp bmp ico avif svg heic heif tif tiff jxl".split(" "),
+);
+const AUDIO_EXT: ReadonlySet<string> = new Set("mp3 m4a aac wav flac ogg oga opus".split(" "));
+const VIDEO_EXT: ReadonlySet<string> = new Set("mp4 m4v mov webm ogv".split(" "));
+const JSON_EXT: ReadonlySet<string> = new Set("json geojson jsonl ndjson".split(" "));
 
 export function extOf(name: string): string {
   const i = name.lastIndexOf(".");
@@ -19,14 +38,70 @@ export function kindOf(name: string): Kind {
   if (IMAGE_EXT.has(e)) return "image";
   if (e === "pdf") return "pdf";
   if (e === "html" || e === "htm") return "html";
-  if (e === "csv" || e === "tsv") return "csv";
+  if (e === "csv" || e === "tsv" || e === "tab") return "csv";
   if (e === "mmd" || e === "mermaid") return "mermaid";
+  if (JSON_EXT.has(e)) return "json";
+  if (e === "ipynb") return "notebook";
+  if (AUDIO_EXT.has(e)) return "audio";
+  if (VIDEO_EXT.has(e)) return "video";
+  if (e === "docx") return "docx";
   return "text";
+}
+
+const WHAT: [string, string][] = [
+  ["doc docx docm dot dotx odt rtf", "Word document"],
+  ["xls xlsx xlsm xlsb ods", "Excel workbook"],
+  ["ppt pptx pptm odp", "PowerPoint presentation"],
+  ["pages", "Pages document"],
+  ["numbers", "Numbers spreadsheet"],
+  ["key", "Keynote presentation"],
+  ["zip gz tgz bz2 xz zst 7z rar tar jar whl", "Archive"],
+  ["dmg iso img vhdx", "Disk image"],
+  ["db sqlite sqlite3 parquet duckdb", "Database"],
+  ["ttf otf woff woff2 ttc", "Font"],
+  ["exe dll so dylib o a wasm class pyc", "Program"],
+  ["psd ai sketch fig xcf", "Design file"],
+  ["mkv avi wmv flv mpg mpeg", "Video"],
+  ["aiff aif wma mid midi", "Sound"],
+];
+
+/** What the card calls a file that cannot be shown. */
+export function whatIs(name: string): string {
+  const e = extOf(name);
+  const k = kindOf(name);
+  if (k === "image") return "Picture";
+  if (k === "audio") return "Sound";
+  if (k === "video") return "Video";
+  return WHAT.find(([exts]) => e !== "" && exts.split(" ").includes(e))?.[1] ?? "Binary file";
 }
 
 /** A PDF starts with this; the asset handler then types the file application/pdf, never text/html. */
 export function isPdfMagic(head: string): boolean {
   return head.startsWith("%PDF-");
+}
+
+/** A list of addresses under the name of a sound or a film: playing it would fetch them. */
+export function isPlaylist(head: string): boolean {
+  return /^[\uFEFF\s]*#EXTM3U/i.test(head);
+}
+
+// ---------------------------------------------------------------- pictures
+
+const ZOOM = [0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8];
+export const ZOOM_MIN = ZOOM[0];
+export const ZOOM_MAX = ZOOM[ZOOM.length - 1];
+
+/** The next step from any size, up (1) or down (-1). */
+export function zoomStep(scale: number, dir: 1 | -1): number {
+  // A size that differs from a step by a rounding error is that step.
+  if (dir > 0) return ZOOM.find((z) => z > scale * 1.001) ?? ZOOM_MAX;
+  return [...ZOOM].reverse().find((z) => z < scale * 0.999) ?? ZOOM_MIN;
+}
+
+/** The size at which a picture fits a space. A small picture is not made larger. */
+export function fitScale(nw: number, nh: number, w: number, h: number): number {
+  if (!(nw > 0 && nh > 0 && w > 0 && h > 0)) return 1;
+  return Math.min(1, w / nw, h / nh);
 }
 
 // ---------------------------------------------------------------- stamps and line endings
@@ -94,15 +169,145 @@ export function slug(s: string): string {
 /** DOMPurify (SANITIZE_NAMED_PROPS) puts this in front of every id, as GitHub does. */
 export const ID_PREFIX = "user-content-";
 
-/** Sanitizer options of the Markdown preview. No forms, no style elements, no image maps. */
+/** Sanitizer options of the Markdown preview. No forms, no style elements, no image maps, nothing but <img> that loads. */
 export const MD_SANITIZE = {
   ADD_TAGS: ["semantics", "annotation"],
   ADD_ATTR: ["encoding", "target", "align"],
-  FORBID_TAGS: ["form", "button", "textarea", "select", "option", "map", "area", "style", "dialog"],
-  FORBID_ATTR: ["action", "formaction", "form", "usemap"],
+  FORBID_TAGS: ["form", "button", "textarea", "select", "option", "map", "area", "style", "dialog", "video", "audio", "source", "track", "picture"],
+  FORBID_ATTR: ["action", "formaction", "form", "usemap", "srcset", "poster", "background"],
   SANITIZE_NAMED_PROPS: true,
   RETURN_DOM_FRAGMENT: true,
 } as const;
+
+// ---------------------------------------------------------------- what would load something
+
+/** `url(#shape)`: a place in the document itself. */
+const OWN_URL = /url\(\s*(["']?)#[^"'()\\]*\1\s*\)/gi;
+
+/** Could this CSS load something? An escape may hide the word, so one is enough. */
+export function styleFetches(css: string): boolean {
+  return /\\|url|image|src\s*\(/i.test(css.replace(OWN_URL, ""));
+}
+
+/** The SVG attributes that take a CSS value. */
+const PAINT = /^(?:fill|stroke|filter|mask|clip-path|cursor|marker(?:-(?:start|mid|end))?)$/;
+
+/** Would this attribute load something? <img src> has its own rule. Names in lower case. */
+export function attrFetches(tag: string, name: string, value: string): boolean {
+  if (name === "style" || PAINT.test(name)) return styleFetches(value);
+  if (name === "href" || name === "xlink:href") return tag !== "a" && !/^\s*(?:#|data:image\/)/i.test(value);
+  return false;
+}
+
+/** The source of a picture that is somewhere on the web, not in the document and not on the disk. */
+export function isWebSource(src: string): boolean {
+  const s = src.trim();
+  return s.startsWith("//") || (/^[a-z][a-z0-9+.-]*:/i.test(s) && !/^(?:file|data):/i.test(s));
+}
+
+/** The server a web address names, or "" when it names none. */
+export function hostOf(url: string): string {
+  const u = url.trim();
+  try {
+    return new URL(u.startsWith("//") ? "https:" + u : u).host;
+  } catch {
+    return "";
+  }
+}
+
+/** A picture written out inside its own address. As <img> an SVG runs nothing and fetches nothing. */
+export function isSvgData(url: string): boolean {
+  return /^data:image\/svg\+xml[;,]/i.test(url.trim());
+}
+
+/** Text with the escapes of CSS, YAML, JSON and HTML read, as far as they can hide a word. */
+function readEscapes(text: string): string {
+  const char = (hex: string): string => {
+    const n = parseInt(hex, 16);
+    return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : "";
+  };
+  const named: Record<string, string> = { lpar: "(", lt: "<", gt: ">", equals: "=" };
+  return text
+    .replace(/&?#x([0-9a-f]{1,6});/gi, (_, x: string) => char(x))
+    .replace(/&?#(\d{1,7});/g, (_, d: string) => char(Number(d).toString(16)))
+    .replace(/[&#](lpar|lt|gt|equals);/gi, (_, n: string) => named[n.toLowerCase()])
+    .replace(/\\\r?\n[ \t]*/g, "")
+    .replace(
+      /\\(?:x([0-9a-f]{2})|u\{?([0-9a-f]{4,6})\}?|U([0-9a-f]{8})|([0-9a-f]{1,6})[ \t]?|(.))/gi,
+      (_, x?: string, u?: string, long?: string, css?: string, c?: string) => c ?? char((x ?? u ?? long ?? css)!),
+    );
+}
+
+/** `url(x)`: words and signs that cannot name a server, as in "fetch url(path)". */
+const HARMLESS_URL = /url\s*\((["']?)[\w\s#.,+-]*\1\)/gi;
+
+/** Stereotypes and generics, `<<use>>` and `List<Image>`, and tags without a value, such as `<br/>`. */
+const HARMLESS_TAG = /<<[\w -]+>>|<\/?[a-z][\w ,.-]*\/?>/gi;
+
+/** Would a tag in this text load something? */
+function tagFetches(text: string): boolean {
+  // Taken out without a gap: `<<b>img src=x>` is a tag to the web view as well.
+  const t = text.replace(HARMLESS_TAG, (m) => (/^<\/?(?:style|script|base)\b/i.test(m) ? m : ""));
+  if (/<(?:img|image|picture|source|video|audio|track|iframe|frame|embed|object|link|use|feimage|input|style|base|script)\b/i.test(t)) return true;
+  // Mermaid writes `List~int~` as `List<int>`.
+  const generic = t.split("~").slice(1, -1);
+  if (generic.some((g) => /^[a-z]/i.test(g) && !g.includes("\n") && /[\s"'/](?:src|srcset|poster|background|data|href)\s*=/i.test(g))) return true;
+  const from = t.search(/<[a-z]/i);
+  return from >= 0 && /[\s"'/](?:src|srcset|poster|background|data)\s*=/i.test(t.slice(from));
+}
+
+/**
+ * Has a shape a picture (`A@{ img: … }`)? The text is YAML, where the key can be written in many
+ * ways, so every "img" counts that is not plainly part of a longer name or a sentence.
+ */
+function shapeFetches(text: string): boolean {
+  const at = text.indexOf("@{");
+  if (at < 0) return false;
+  const rest = text
+    .slice(at)
+    .replace(/\bimg(?=[./-]|[ \t]+[a-z0-9])|[./-]img\b/gi, " ")
+    // A word before it, but not an anchor or a tag of YAML.
+    .replace(/(?:^|[ \t\r\n])[^ \t\r\n&!*?:#%]*[a-z0-9][ \t]+img\b/gi, " ");
+  return /\bimg\b/i.test(rest);
+}
+
+/** Has an actor of a sequence diagram an icon from an address? `@name` is an icon of Mermaid's own. */
+function actorFetches(text: string): boolean {
+  if (!/\bsequenceDiagram\b/i.test(text)) return false;
+  for (const line of text.split("\n")) {
+    const at = line.search(/\bproperties\b/i);
+    if (at < 0 || !line.includes("{", at)) continue;
+    // Markup and escapes could hide the word.
+    if (/[<&\\]|"icon"\s*:/i.test(line.slice(at).replace(/"icon"\s*:\s*"\s*@/gi, ""))) return true;
+  }
+  // `details A: id` reads the same from any element of the page. What follows a colon is a message.
+  const heads = text.replace(/\}%%/g, "}%%\n").replace(/:[^\n;#]*/g, ":");
+  return /(?:^|[\n;]|%%|\bsequenceDiagram|\bend)[^\S\n]*details\b(?![^\S\n]*(?:[<(\-:,]|\n|$))[^\n:]*:/i.test(heads);
+}
+
+/**
+ * Would drawing this diagram load something? Mermaid loads the pictures of shapes and actors and
+ * what its labels and styles name, already while it measures, so this is asked before it sees the text.
+ */
+export function mermaidFetches(text: string): boolean {
+  // Mermaid cuts `%%{…}%%` out wherever it stands. In the middle of a line it could hide any word.
+  if (/[^\s%][ \t]*%%\{/.test(text)) return true;
+  return [text, readEscapes(text)].some(
+    (t) => /url\s*\(|image-set\s*\(|@import/i.test(t.replace(HARMLESS_URL, " ")) || tagFetches(t) || shapeFetches(t) || actorFetches(t),
+  );
+}
+
+/** One line about what is held back until the person asks for it; "" when nothing is. */
+export function heldBack(pictures: number, diagrams: number): string {
+  const p = pictures === 1 ? "One picture from the web is not loaded." : pictures ? pictures + " pictures from the web are not loaded." : "";
+  const d =
+    diagrams === 1
+      ? "One diagram is not drawn: it may load something from the web."
+      : diagrams
+        ? diagrams + " diagrams are not drawn: they may load something from the web."
+        : "";
+  return [p, d].filter(Boolean).join(" ");
+}
 
 // ---------------------------------------------------------------- paths and urls
 
@@ -125,11 +330,20 @@ function folderSource(baseHref: string): string {
 }
 
 /**
- * Policy of the preview document: inline code and the network stay allowed, but files served by
- * the app's asset protocol only from the folder the document belongs to.
+ * Policy of the preview document. With a nonce the page is still: only the script with that nonce
+ * runs, and pictures, fonts and styles come from the document itself or the folder it belongs to.
+ * Without one it runs, on the person's click: inline code and the network are allowed, but files
+ * served by the app's asset protocol still only from that folder.
  */
-export function previewCsp(folderHref: string): string {
-  return "default-src 'unsafe-inline' 'unsafe-eval' data: blob: http: https: ws: wss:" + folderSource(folderHref);
+export function previewCsp(folderHref: string, nonce?: string): string {
+  const dir = folderSource(folderHref);
+  if (nonce) {
+    return (
+      "default-src 'none'; script-src 'nonce-" + nonce + "'; style-src 'unsafe-inline'" + dir +
+      "; img-src data: blob:" + dir + "; font-src data:" + dir + "; media-src data: blob:" + dir + "; form-action 'none'"
+    );
+  }
+  return "default-src 'unsafe-inline' 'unsafe-eval' data: blob: http: https: ws: wss:" + dir;
 }
 
 /** The folder a page belongs to: the one it was given, when the page lies in it, else its own. */
@@ -216,8 +430,8 @@ export function linkOf(data: unknown, key: string): PageLink | null {
   if (!key || !said || typeof said !== "object" || said.tetherLink !== key || typeof said.href !== "string") return null;
   if (said.web === true) return isWebLink(said.href) ? { web: said.href } : null;
   const file = said.href.trim();
-  // "" and "?x=1" are the page itself
-  return /^[^?#]/.test(file) ? { file } : null;
+  // "" and "?x=1" are the page itself, and a file has no scheme but its own
+  return /^[^?#]/.test(file) && !/^(?!file:)[a-z][a-z0-9+.-]*:/i.test(file) ? { file } : null;
 }
 
 /**
@@ -248,21 +462,125 @@ const linkScript = (key: string): string =>
   "if(e.isTrusted)p.postMessage({tetherLink:k,web:w,href:w?u:h},'*')})})('" + key + "',parent)</" +
   "script>";
 
+/** Whether a message is the one a still page posts when it has loaded. Whatever loads in its frame later is another page. */
+export function isStill(data: unknown, key: string): boolean {
+  return !!key && (data as { tetherStill?: unknown } | null)?.tetherStill === key;
+}
+
+/**
+ * The links of a still page: every one is stopped here, and what it means is done by the app. The
+ * web view's own menu would follow a link without a click, and so does a middle click or a drag.
+ */
+function stillLinks(key: string): string {
+  return (
+    "(function(k){function say(m){parent.postMessage(m,'*')}" +
+    "['contextmenu','auxclick','dragstart'].forEach(function(n){window.addEventListener(n,function(e){e.preventDefault()})});" +
+    "window.addEventListener('load',function(){say({tetherStill:k})});" +
+    "window.addEventListener('click',function(e){" +
+    "var a=e.target&&e.target.closest?e.target.closest('a,area'):null;if(!a)return;e.preventDefault();" +
+    "var h=(a.getAttribute('href')||a.getAttribute('xlink:href')||'').trim();if(!h)return;" +
+    "if(h.charAt(0)==='#'){var id=h.slice(1);try{id=decodeURIComponent(id)}catch(_){}" +
+    "var t=id?document.getElementById(id)||document.getElementsByName(id)[0]:document.documentElement;" +
+    "if(t&&t.scrollIntoView)t.scrollIntoView();return}" +
+    "if(h.slice(0,2)==='//')h='https:'+h;" +
+    "say({tetherLink:k,web:/^(https?:\\/\\/|mailto:)/i.test(h),href:h})})})(" + JSON.stringify(key).replace(/</g, "\\u003c") + ")"
+  );
+}
+
+const DOCTYPE = /^\s*<!doctype[^>]*>/i;
+
+/** A whole document, or only a piece of one? */
+export function isHtmlDocument(text: string): boolean {
+  return DOCTYPE.test(text) || /<html[\s>]/i.test(text);
+}
+
+/** Where the tag that starts at `lt` ends, or -1. A ">" inside a quoted value does not end it. */
+function tagEnd(text: string, lt: number): number {
+  for (let i = lt + 1; i < text.length; i++) {
+    if (text[i] === ">") return i + 1;
+    if (text[i] !== "=") continue;
+    let q = i + 1;
+    while (q < text.length && /\s/.test(text[q])) q++;
+    if (text[q] !== '"' && text[q] !== "'") continue;
+    i = text.indexOf(text[q], q + 1);
+    if (i < 0) return -1;
+  }
+  return -1;
+}
+
+/** What these hold is text, whatever it looks like. */
+const RAW_TEXT = /^(?:style|script|title|textarea|xmp|noframes|noembed|iframe)$/i;
+
+/**
+ * The style sheets of a page with every "<" that looks like a tag written as CSS writes it. The
+ * sanitizer drops a whole sheet for one of those, and a picture inside a sheet is full of them.
+ * A "<style>" in a comment, a script or an attribute is not a sheet.
+ */
+export function calmStyles(text: string): string {
+  let out = "";
+  let at = 0; // up to here `out` has it
+  let lt = text.indexOf("<");
+  while (lt >= 0) {
+    let next = lt + 1;
+    if (text.startsWith("<!--", lt)) {
+      // "<!-->" is a whole comment.
+      const end = /-->|--!>/g;
+      end.lastIndex = lt + 2;
+      if (!end.exec(text)) break;
+      next = end.lastIndex;
+    } else if (/[a-z/]/i.test(text[lt + 1] ?? "")) {
+      next = tagEnd(text, lt);
+      if (next < 0) break;
+      const name = /^<([a-z][^\s/>]*)/i.exec(text.slice(lt, lt + 16))?.[1] ?? "";
+      if (RAW_TEXT.test(name)) {
+        const close = new RegExp("</" + name + "(?=[\\s/>])", "gi");
+        close.lastIndex = next;
+        const end = close.exec(text);
+        if (!end) break;
+        if (/^style$/i.test(name)) {
+          out += text.slice(at, next) + text.slice(next, end.index).replace(/<(?=[/\w!])/g, "\\3c ");
+          at = end.index;
+        }
+        next = end.index;
+      }
+    }
+    lt = text.indexOf("<", next);
+  }
+  return out + text.slice(at);
+}
+
+export function doctypeOf(text: string): string {
+  return DOCTYPE.exec(text)?.[0] ?? "";
+}
+
+/** Does the page have something that a still preview leaves out? A guess, for one line above it. */
+export function wantsToRun(text: string): boolean {
+  return (
+    /<script|<iframe|\son[a-z]+\s*=\s*["']/i.test(text) ||
+    /\ssrc\s*=\s*["']?(?:https?:)?\/\/|<link[^<>]*\shref\s*=\s*["']?(?:https?:)?\/\/|url\(\s*["']?https?:|@import\s+["']https?:/i.test(text)
+  );
+}
+
 /**
  * The document handed to the preview frame. The policy comes before anything of the file's own,
  * so no element of the file is parsed without it; a leading doctype stays first. `key`: new
- * for every document, letters, digits and hyphens; see linkOf. `page`: a project's own page, with the
- * tighter policy and Tether's light or dark. `folderHref`: the folder it belongs to, see pageFolder.
+ * for every document, letters, digits and hyphens; see linkOf. `mode`: still, and then `text` must
+ * have been cleaned first; run, when the person said so; or a project's own page, with its own policy
+ * and Tether's light or dark. `folderHref`: the folder it belongs to, see pageFolder.
  */
-export function wrapHtml(text: string, theme: "dark" | "light", baseHref: string, key: string, page = false, folderHref = baseHref): string {
-  const csp = '<meta http-equiv="Content-Security-Policy" content="' + escAttr(page ? pageCsp(baseHref) : previewCsp(folderHref)) + '">';
-  const scripts = linkScript(key) + (page ? "<script>" + NO_PEERS + "document.documentElement.setAttribute('data-theme','" + theme + "')</" + "script>" : "");
+export function wrapHtml(text: string, theme: "dark" | "light", baseHref: string, key: string, mode: "still" | "run" | "page" = "still", folderHref = baseHref): string {
+  const policy = mode === "page" ? pageCsp(baseHref) : previewCsp(folderHref, mode === "still" ? key : undefined);
+  const csp = '<meta http-equiv="Content-Security-Policy" content="' + escAttr(policy) + '">';
+  const scripts =
+    mode === "still"
+      ? '<script nonce="' + escAttr(key) + '">' + stillLinks(key) + "</" + "script>"
+      : linkScript(key) + (mode === "page" ? "<script>" + NO_PEERS + "document.documentElement.setAttribute('data-theme','" + theme + "')</" + "script>" : "");
   const base = '<base href="' + escAttr(baseHref) + '">';
-  const doctype = /^\s*<!doctype[^>]*>/i.exec(text)?.[0] ?? "";
+  const doctype = doctypeOf(text);
   const rest = text.slice(doctype.length);
-  if (doctype || /<html(\s[^>]*)?>/i.test(rest)) {
+  if (isHtmlDocument(text)) {
     // The file's own <base href> wins when it has one; the first base element counts.
-    const ownBase = /<base\s[^>]*href\s*=/i.test(rest);
+    const ownBase = mode !== "still" && /<base\s[^>]*href\s*=/i.test(rest);
     return doctype + csp + (ownBase ? "" : base) + scripts + rest;
   }
   return (
@@ -372,7 +690,39 @@ export function detectDelimiter(text: string, ext: string): string {
   return best;
 }
 
+/** How much of a table is drawn: every cell is an element of the page, so a wide table shows fewer rows. */
+export function tableShape(cols: number): { cols: number; rows: number } {
+  const c = Math.max(1, Math.min(200, cols));
+  return { cols: c, rows: Math.min(2000, Math.floor(60_000 / c)) };
+}
+
 // ---------------------------------------------------------------- pdf export
+
+/** What the message about a saved PDF adds when pictures are missing in it. */
+export function leftOut(large: number, unread: number): string {
+  const say = (n: number, one: string, many: string): string => (n === 1 ? " One picture " + one : n ? " " + n + " pictures " + many : "");
+  const said =
+    say(large, "was too large and is left out.", "were too large and are left out.") +
+    say(unread, "could not be read and is left out.", "could not be read and are left out.");
+  return said && "." + said;
+}
+
+/**
+ * The standalone document that is printed. The policy is the first thing in it: whatever the
+ * Markdown brought along, printing it runs nothing and fetches nothing. The page size has a style
+ * element of its own, because the Mac's web view gets it another way (`pdf.rs` takes it out).
+ */
+export function printDocument(title: string, bodyHtml: string, css: string, mathCss: string): string {
+  return (
+    '<!doctype html>\n<html lang="en">\n<head>\n' +
+    "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:\">\n" +
+    '<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n' +
+    "<title>" + escAttr(title) + "</title>\n" +
+    '<style id="page">@page { size: A4; margin: 18mm 16mm; }</style>\n' +
+    (mathCss ? "<style>" + mathCss + "</style>\n" : "") +
+    "<style>" + css + "</style>\n</head>\n<body>\n<article>\n" + bodyHtml + "\n</article>\n</body>\n</html>\n"
+  );
+}
 
 /**
  * Make a stylesheet self-contained: each @font-face keeps one woff2 source, taken from `data`
