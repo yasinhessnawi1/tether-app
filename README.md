@@ -46,6 +46,20 @@ some company networks block these, and `tether status` says so.
 Mac (Apple silicon): `tether-macos-arm64.tar.gz` holds the app. It is not notarised by Apple, and the
 Windows files are not signed, so Smart App Control refuses them where it is on.
 
+## Remove
+
+On Windows: "Installed apps", Tether, Uninstall. It ends the terminals that Tether runs, tells the paired
+machines, and deletes Tether and its files. These stay:
+
+- Claude Code with its sessions and sign-ins, also those made through Tether.
+- What projects without git were before a move replaced them here: `%APPDATA%\tether\plain`.
+- Tether's window settings and its claude.ai sign-ins, unless you tick "Delete the application data".
+
+A newer version installed over an older one keeps everything.
+
+Linux, and the version without a window: `tether uninstall`. It asks first, also signs out the accounts you signed in
+through Tether (`--keep-logins` leaves them), and deletes what moves replaced.
+
 ## Build
 
 Node 22, pnpm, Rust 1.91 and the `claude` program.

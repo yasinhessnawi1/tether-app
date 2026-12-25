@@ -65,6 +65,14 @@ pub fn is_absolute(p: &str) -> bool {
     p.starts_with('/') || (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/')
 }
 
+/// Whether a file lies in a folder, as Windows sees it: large and small letters are the same.
+#[cfg(any(windows, test))]
+fn lies_in(file: &Path, dir: &Path) -> bool {
+    let parts = |p: &Path| p.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect::<Vec<_>>();
+    let (file, dir) = (parts(file), parts(dir));
+    file.len() > dir.len() && file.starts_with(&dir)
+}
+
 #[cfg(unix)]
 mod imp {
     use super::*;
@@ -163,7 +171,7 @@ mod imp {
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, GetProcessTimes, OpenProcess, TerminateProcess, CREATE_BREAKAWAY_FROM_JOB,
+        GetExitCodeProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, TerminateProcess, CREATE_BREAKAWAY_FROM_JOB,
         CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
         PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
     };
@@ -267,11 +275,13 @@ mod imp {
         Some((steps / 10_000_000) as i64 - 11_644_473_600)
     }
 
-    pub fn parent_pid(pid: u32) -> Option<u32> {
+    /// Every process and its parent.
+    fn processes() -> Vec<(u32, u32)> {
+        let mut found = Vec::new();
         // SAFETY: only takes numbers.
         let all = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
         if all == INVALID_HANDLE_VALUE {
-            return None;
+            return found;
         }
         // SAFETY: a new handle that belongs to nobody else.
         let all = unsafe { OwnedHandle::from_raw_handle(all) };
@@ -281,15 +291,35 @@ mod imp {
         // SAFETY: an open snapshot and an entry that says its size.
         let mut more = unsafe { Process32FirstW(all.as_raw_handle(), &mut e) };
         while more != 0 {
-            if e.th32ProcessID == pid {
-                // Windows keeps the number of a parent that is gone, and gives it out again.
-                let parent = Some(e.th32ParentProcessID).filter(|p| *p > 0)?;
-                return (started_secs(parent)? <= started_secs(pid)?).then_some(parent);
-            }
+            found.push((e.th32ProcessID, e.th32ParentProcessID));
             // SAFETY: as above.
             more = unsafe { Process32NextW(all.as_raw_handle(), &mut e) };
         }
-        None
+        found
+    }
+
+    pub fn parent_pid(pid: u32) -> Option<u32> {
+        let (_, parent) = processes().into_iter().find(|(p, _)| *p == pid)?;
+        // Windows keeps the number of a parent that is gone, and gives it out again.
+        (parent > 0 && started_secs(parent)? <= started_secs(pid)?).then_some(parent)
+    }
+
+    /// The file a process runs. None for one of somebody else.
+    pub fn program_of(pid: u32) -> Option<PathBuf> {
+        use std::os::windows::ffi::OsStringExt;
+        let h = process(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+        let mut name = vec![0u16; 32 * 1024];
+        let mut len = name.len() as u32;
+        // SAFETY: an open handle, and `len` says how much room there is; it comes back as what was written.
+        let ok = unsafe { QueryFullProcessImageNameW(h.as_raw_handle(), 0, name.as_mut_ptr(), &mut len) } != 0;
+        ok.then(|| std::ffi::OsString::from_wide(&name[..len as usize]).into())
+    }
+
+    /// The processes that run a file in this folder.
+    pub fn programs_in(dir: &Path) -> Vec<u32> {
+        let real = |p: PathBuf| canonical(&p).unwrap_or(p);
+        let dir = real(dir.into());
+        processes().into_iter().map(|(pid, _)| pid).filter(|p| program_of(*p).is_some_and(|f| lies_in(&real(f), &dir))).collect()
     }
 
     pub fn terminate(pid: u32) {
@@ -419,6 +449,26 @@ mod tests {
         #[cfg(windows)]
         assert_eq!(native("C:/Users/a"), r"C:\Users\a");
         assert!(is_absolute("/") && is_absolute("C:/") && !is_absolute("C:") && !is_absolute("~/a") && !is_absolute("a/b"));
+    }
+
+    #[test]
+    fn a_file_lies_in_its_folder_and_in_no_other() {
+        let is = |f: &str, d: &str| lies_in(Path::new(f), Path::new(d));
+        assert!(is("/a/Tether/hold/holder-1.exe", "/a/tether/Hold"));
+        for (f, d) in [("/a/hold-2/x.exe", "/a/hold"), ("/a/hold", "/a/hold"), ("/a/x.exe", "/a/hold"), ("/b/a/hold/x.exe", "/a/hold")] {
+            assert!(!is(f, d), "{f} in {d}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_is_known_by_its_file() {
+        let (me, exe) = (std::process::id(), std::env::current_exe().unwrap());
+        assert_eq!(canonical(program_of(me).unwrap()).unwrap(), canonical(&exe).unwrap());
+        assert!(programs_in(exe.parent().unwrap()).contains(&me));
+        let other = temp_dir("programs");
+        assert!(programs_in(&other).is_empty());
+        std::fs::remove_dir_all(&other).unwrap();
     }
 
     #[test]

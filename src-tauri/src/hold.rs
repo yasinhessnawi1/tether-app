@@ -29,6 +29,9 @@ const SECRET: usize = 64;
 const HELLO_WITHIN: Duration = Duration::from_secs(10);
 /// What runs in a terminal gets this long to leave after it was closed.
 const GRACE: Duration = Duration::from_secs(3);
+/// Longer than a holder takes to end what does not listen.
+#[cfg(any(all(windows, feature = "gui"), test))]
+const ENDS_WITHIN: Duration = Duration::from_secs(10);
 /// How long the holder stays after its program ended, to still show how it ended.
 const LINGER: Duration = Duration::from_secs(24 * 3600);
 /// More than any frame that is sent; a wrong length must not ask for all memory.
@@ -697,6 +700,33 @@ pub fn all(dir: &Path) -> Vec<Address> {
     found
 }
 
+/// Ends every terminal in `dir`, for an uninstaller. It asks the holders, as closing a tab does.
+/// What does not listen is ended when it runs from this folder: a number alone proves nothing,
+/// Windows gives it out again.
+#[cfg(any(all(windows, feature = "gui"), test))]
+pub fn end_all(dir: &Path) {
+    for address in all(dir) {
+        std::thread::spawn(move || knock(&address, END));
+    }
+    // Each takes its file away when it is through.
+    let until = Instant::now() + ENDS_WITHIN;
+    while !all(dir).is_empty() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    #[cfg(windows)]
+    for last in [false, true] {
+        let left = crate::os::programs_in(&dir.join("hold"));
+        if left.is_empty() {
+            return;
+        }
+        if last {
+            left.into_iter().for_each(crate::os::terminate);
+        }
+        // A holder that is through still has to leave.
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -716,6 +746,16 @@ pub mod tests {
             rows: 24,
             note: "first".into(),
         }
+    }
+
+    /// A terminal that waits, with its holder in `dir` and no Tether connected. Returns its program.
+    pub fn left_in(dir: &Path) -> u32 {
+        let (tx, rx) = mpsc::channel();
+        let at = dir.to_path_buf();
+        std::thread::spawn(move || hold(shell(ASK), &at, move |said| drop(tx.send(said))));
+        let (held, about) = Held::attach(rx.recv().unwrap().unwrap()).ok().unwrap();
+        held.leave();
+        about.pid.unwrap()
     }
 
     /// Reads until `want` has come, or the end.
