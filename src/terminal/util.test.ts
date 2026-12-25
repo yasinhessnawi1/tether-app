@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { broke, signInUrl,  cleanTitle, resumeArgs, sameSpec, startsOwnSession, clipboardText, fileUriPath, parseStatus, readNote, writeNote, type TabNote } from "./util";
+import { broke, signInUrl,  cleanTitle, resumeArgs, sameSpec, startsOwnSession, clipboardText, fileUriPath, parseStatus, readNote, runsNow, writeNote, type TabNote } from "./util";
 
 describe("cleanTitle", () => {
   it.each([
@@ -142,6 +142,26 @@ describe("tab notes", () => {
     JSON.stringify({ v: 1, ...note, key: 3 }),
     JSON.stringify({ v: 1, ...note, spec: { machine: "local", kind: "claude" } }),
   ])("null for %s", (t) => expect(readNote(t)).toBeNull());
+});
+
+describe("what runs in a terminal now", () => {
+  const was = { machine: "peer:box", kind: "claude" as const, cwd: "/w", envConfigDir: "/a", args: ["--model", "opus"] };
+  // the machine that runs it calls itself local
+  const note = (envConfigDir: string | null, args = ["--resume", "x"]): TabNote => ({ pane: "claude", key: "k", title: "T", spec: { machine: "local", kind: "claude", cwd: "/w2", envConfigDir, args }, account: "Work" });
+  it("is the same program after most replays", () => {
+    expect(runsNow(was, note("/a"), false)).toBeNull();
+    expect(runsNow({ ...was, envConfigDir: undefined }, note(null), false)).toBeNull();
+    expect(runsNow(was, null, true)).toBeNull();
+    expect(runsNow(was, { ...note("/b"), pane: "shell" }, true)).toBeNull();
+  });
+  it("has moved, also while this page did not look", () => {
+    const spec = { machine: "peer:box", kind: "claude", cwd: "/w2", envConfigDir: "/b", args: ["--resume", "x"] };
+    expect(runsNow(was, note("/b"), true)).toEqual({ spec, moved: true });
+    expect(runsNow(was, note("/b"), false)).toEqual({ spec, moved: true });
+  });
+  it("goes on under its own account when the limit is over", () => {
+    expect(runsNow(was, note("/a"), true)).toMatchObject({ moved: false, spec: { machine: "peer:box", envConfigDir: "/a", args: ["--resume", "x"] } });
+  });
 });
 
 it("only Claude's own sign-in page opens by itself", () => {

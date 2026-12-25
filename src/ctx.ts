@@ -1,5 +1,5 @@
 // CONTRACT FILE -- shared app context, created in main.ts and passed to every module.
-import type { PtyInfo, SessionInfo, Profile } from "./api";
+import type { PtyInfo, SessionInfo } from "./api";
 
 export interface Workspace { machine: string; root: string; }
 
@@ -76,11 +76,6 @@ export interface AppEvents {
 export interface AppCtx {
   /** Open/focus a Claude terminal tab for this session and point the file tree at its cwd. */
   openSession(s: SessionInfo): void;
-  /**
-   * Ends a session in a tab of this Mac and goes on with it under this account, without asking and without
-   * taking the front. "later": it works, or something is typed there. "gone": it runs in no tab here.
-   */
-  carryOn(s: SessionInfo, to: Profile, how: string): Promise<"done" | "later" | "gone">;
   /**
    * Ends a session that runs under Tether, here or on a paired machine; asks first unless `agreed`.
    * About one that runs outside Tether it always asks. True once it runs no more.

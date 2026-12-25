@@ -225,6 +225,16 @@ export interface AccountLimit {
 
 export const accountKey = (machine: string, configDir: string): string => machine + ":" + configDir;
 
+/** The combinations of accounts for this computer, as the page kept them until 0.16.0. */
+export function oldCombos(raw: string): string[][] {
+  try {
+    const sets = (JSON.parse(raw) as { local?: unknown } | null)?.local;
+    return Array.isArray(sets) ? sets.filter(Array.isArray).map((s) => [...new Set(s.filter((d): d is string => typeof d === "string"))]) : [];
+  } catch {
+    return [];
+  }
+}
+
 /**
  * The accounts known to be limited, after a scan of one machine. A limit ends at its reset
  * time, or earlier when the session that met it gets an answer under the same account.

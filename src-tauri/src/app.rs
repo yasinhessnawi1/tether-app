@@ -9,7 +9,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
-use crate::{again, ask, call, desk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, pdf, peer, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, switch, telegram, update, util};
+use crate::{again, ask, call, carry, desk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, pdf, peer, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, switch, telegram, update, util};
 
 pub const MAIN_WINDOW: &str = "main";
 const EVENT_CLOSE_TAB: &str = "tether://close-tab";
@@ -793,7 +793,12 @@ pub fn run() {
             if !smoke_mode() {
                 // After the above, which gives sessions the tools of Tether.
                 let h = app.handle().clone();
-                again::keep(app.state::<pty::PtyManager>().inner().clone(), again::WINDOW, move |id| drop(h.emit_to(MAIN_WINDOW, "tether://came-back", id)));
+                again::keep(app.state::<pty::PtyManager>().inner().clone(), again::WINDOW, move |news| match news {
+                    again::News::Back(id) => drop(h.emit_to(MAIN_WINDOW, "tether://came-back", id)),
+                    // Its tab hears it from the terminal itself.
+                    again::News::Carried(_) => {}
+                    again::News::Stuck(why) => drop(h.emit_to(MAIN_WINDOW, "tether://not-carried", why)),
+                });
             }
             warm_up();
             keep_looking(app.handle().clone());
@@ -818,7 +823,6 @@ pub fn run() {
             pty::pty_list,
             pty::pty_attach,
             pty::pty_running,
-            pty::pty_leavable,
             pty::pty_kill_on,
             pty::pty_adopt,
             pty::pty_let_go,
@@ -853,6 +857,8 @@ pub fn run() {
             moving::session_before,
             remote::bridge_map,
             remote::set_remote_control,
+            carry::switch_sets,
+            carry::set_switch_sets,
             remote_view::remote_view_show,
             remote_view::remote_view_place,
             remote_view::remote_view_hide,

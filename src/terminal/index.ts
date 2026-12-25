@@ -7,7 +7,7 @@ import { basename } from "../dom";
 import { machineName } from "../names";
 import { TermTabs, type KeptTab } from "./tabs";
 import { isSubcommand } from "../launch";
-import { resumeArgs } from "./util";
+import { resumeArgs, type TabNote } from "./util";
 
 export { TermView } from "./term";
 
@@ -27,6 +27,8 @@ export interface ClaudeTabInfo {
 }
 
 export interface ClaudeTabsOptions {
+  /** Another program runs in the tab's terminal; `moved`: under another account. What the tab says below its title, if that changes. */
+  onRuns?(key: string, note: TabNote, moved: boolean): string | undefined;
   /** The active tab changed (or was activated again); null when the last tab closed. */
   onActivate?(key: string | null, info: ClaudeTabInfo | null): void;
   /** A tab's claude process ended: by itself (with its code), or because a running tab was closed (null). */
@@ -65,8 +67,6 @@ export interface ClaudeTabs {
   /** Show a terminal that already runs, whoever opened it. */
   show(kept: KeptTab): void;
   hasPty(id: string): boolean;
-  /** The terminal of a tab, and whether it calls the person when it stops. */
-  about(key: string): { pty: string | null; calls: boolean } | null;
   /** Brings the tab with this terminal to the front. False: there is none. */
   showPty(id: string): boolean;
   /** The claude.ai pages that were open last time, not loaded yet. */
@@ -200,6 +200,7 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
           tab && { machine: tab.spec.machine, cwd: tab.spec.cwd, session: (tab.meta as ClaudeTabMeta).session ?? null },
         ),
       onExit: (key, code) => opts.onExit?.(key, code),
+      onRuns: (key, note, moved) => opts.onRuns?.(key, note, moved),
       onBroke: (key, worked, sure) => ctx.emit("tab-broke", { key, worked, sure }),
       onPage: (page) => ctx.emit("page-active", page),
       onPageUrl: (page, url) => ctx.emit("page-url", { page, url }),
@@ -310,7 +311,6 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
       tabs?.show(kept);
     },
     hasPty: (id) => tabs?.hasPty(id) ?? false,
-    about: (key) => tabs?.about(key) ?? null,
     showPty: (id) => tabs?.showPty(id) ?? false,
     reattach() {
       tabs?.reattach();

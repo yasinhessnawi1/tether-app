@@ -1,4 +1,3 @@
-import type { Combos } from "./combos";
 import { api } from "../api";
 import type { Machine, Profile, SessionInfo, Paired } from "../api";
 import { openPairDialog } from "../devices/pair";
@@ -15,9 +14,6 @@ export interface DialogData {
   machines(): Machine[];
   profiles(machine: string): Profile[] | null; // cached, null when not loaded
   sessions(): SessionInfo[];
-  /** between which accounts a session may switch by itself */
-  combos(): Combos;
-  setCombos(c: Combos): void;
   refresh(): Promise<void>; // full refresh of the panel, profiles included
 }
 
@@ -278,6 +274,8 @@ export function openManageDialog(ctx: AppCtx, data: DialogData, initialTab: "acc
   let tab: "accounts" | "machines" = initialTab;
   let machines: Machine[] = data.machines();
   const profs = new Map<string, Profile[] | { error: string } | null>();
+  /** between which accounts sessions may switch by themselves; none for a machine that has not answered */
+  const sets = new Map<string, string[][] | { error: string }>();
   let paired: Paired[] = [];
   let justAdded: { machine: string; name: string; configDir: string } | null = null;
   let seq = 0;
@@ -315,6 +313,14 @@ export function openManageDialog(ctx: AppCtx, data: DialogData, initialTab: "acc
   function loadProfiles(): void {
     const mySeq = ++seq;
     for (const m of machines) {
+      if (switches(m)) {
+        const show = (s: string[][] | { error: string }) => {
+          if (mySeq !== seq || !modal.isOpen()) return;
+          sets.set(m.id, s);
+          if (tab === "accounts") render();
+        };
+        api.switchSets(m.id).then(show, (e) => show({ error: errText(e) }));
+      }
       if (!profs.has(m.id)) profs.set(m.id, data.profiles(m.id));
       api.listProfiles(m.id, true).then(
         (ps) => {
@@ -443,38 +449,50 @@ export function openManageDialog(ctx: AppCtx, data: DialogData, initialTab: "acc
       else if (!ps.length) content.appendChild(h("div", { class: "ses-hint" }, "No accounts found."));
       else {
         for (const p of ps) content.appendChild(profileCard(m, p));
-        if (m.id === "local" && ps.length > 1) content.appendChild(switching(m, ps));
+        if (switches(m) && ps.length > 1) content.appendChild(switching(m, ps));
       }
     }
   }
 
-  /** Sets of accounts that a session may switch between when it meets a limit. */
+  /** Its Tether can let a session go on under another account. */
+  const switches = (m: Machine): boolean => m.id === "local" || m.kind === "peer";
+
+  /** Sets of accounts that a session may switch between when it meets a limit. The machine keeps them. */
   function switching(m: Machine, ps: Profile[]): HTMLElement {
-    const all = data.combos();
-    const sets = all[m.id] ?? [];
-    const save = (next: string[][]) => {
-      data.setCombos({ ...data.combos(), [m.id]: next });
+    const all = sets.get(m.id);
+    const save = async (next: string[][]) => {
+      sets.set(m.id, next);
       render();
+      try {
+        await api.setSwitchSets(m.id, next);
+      } catch (e) {
+        ctx.toast("Could not save the combination: " + errText(e), "error");
+        // two clicks may have crossed: what counts is what the machine has
+        sets.set(m.id, await api.switchSets(m.id).catch((x: unknown) => ({ error: errText(x) })));
+        if (modal.isOpen() && tab === "accounts") render();
+      }
     };
-    const rows = sets.map((set, i) => {
-      const chips = ps.map((p) => {
-        const b = h("button", { class: "ses-chip", type: "button", "aria-pressed": String(set.includes(p.configDir)) }, p.name);
-        b.addEventListener("click", () => save(sets.map((x, j) => (j !== i ? x : x.includes(p.configDir) ? x.filter((d) => d !== p.configDir) : [...x, p.configDir]))));
-        return b;
+    const editor = (all: string[][]): HTMLElement[] => {
+      const rows = all.map((set, i) => {
+        const chips = ps.map((p) => {
+          const b = h("button", { class: "ses-chip", type: "button", "aria-pressed": String(set.includes(p.configDir)) }, p.name);
+          b.addEventListener("click", () => void save(all.map((x, j) => (j !== i ? x : x.includes(p.configDir) ? x.filter((d) => d !== p.configDir) : [...x, p.configDir]))));
+          return b;
+        });
+        const away = h("button", { class: "ses-btn ses-small", type: "button" }, "Remove");
+        away.addEventListener("click", () => void save(all.filter((_, j) => j !== i)));
+        return h("div", { class: "ses-combo" }, h("div", { class: "ses-combo-set", role: "group", "aria-label": "Combination " + (i + 1) }, chips), away, set.filter((d) => ps.some((p) => p.configDir === d)).length < 2 && h("div", { class: "ses-hint" }, "Choose at least two."));
       });
-      const away = h("button", { class: "ses-btn ses-small", type: "button" }, "Remove");
-      away.addEventListener("click", () => save(sets.filter((_, j) => j !== i)));
-      return h("div", { class: "ses-combo" }, h("div", { class: "ses-combo-set", role: "group", "aria-label": "Combination " + (i + 1) }, chips), away, set.filter((d) => ps.some((p) => p.configDir === d)).length < 2 && h("div", { class: "ses-hint" }, "Choose at least two."));
-    });
-    const add = h("button", { class: "ses-btn ses-small", type: "button" }, "Add a combination");
-    add.addEventListener("click", () => save([...sets, []]));
+      const add = h("button", { class: "ses-btn ses-small", type: "button" }, "Add a combination");
+      add.addEventListener("click", () => void save([...all, []]));
+      return [...rows, add];
+    };
     return h(
       "div",
-      { class: "ses-combos" },
+      { class: "ses-combos", "data-agent": "never" },
       h("div", { class: "ses-sec-title" }, "Switch at a limit"),
-      h("div", { class: "ses-hint" }, "When a session in a Tether tab meets a usage limit, it goes on by itself with another account of the same combination. The whole conversation then also belongs to that account. Without a combination no session switches."),
-      rows,
-      add,
+      h("div", { class: "ses-hint" }, "When a session in Tether on this machine meets a usage limit, it goes on by itself with another account of the same combination, also while your other devices sleep. The whole conversation then also belongs to that account. Without a combination no session switches."),
+      all === undefined ? h("div", { class: "ses-hint" }, "Loading...") : Array.isArray(all) ? editor(all) : h("div", { class: "ses-error" }, all.error),
     );
   }
 

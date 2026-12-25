@@ -59,6 +59,8 @@ fn from_event(e: PtyEvent) -> Vec<u8> {
             [b"R".as_slice(), &cols.to_be_bytes(), &rows.to_be_bytes(), &raw(&data)].concat()
         }
         PtyEvent::Taken => b"T".to_vec(),
+        // A Tether before this one skips what it does not know.
+        PtyEvent::Runs { note, anew } => [b"N".as_slice(), &[u8::from(anew)], note.as_bytes()].concat(),
         PtyEvent::Exit { code } => [b"X".as_slice(), code.map(|c| c.to_string()).unwrap_or_default().as_bytes()].concat(),
     }
 }
@@ -69,6 +71,7 @@ fn to_event(m: &[u8]) -> Option<PtyEvent> {
         b'D' => Some(PtyEvent::Data { data: STANDARD.encode(&m[1..]) }),
         b'R' => Some(PtyEvent::Replay { cols: u16_at(1)?, rows: u16_at(3)?, data: STANDARD.encode(m.get(5..)?) }),
         b'T' => Some(PtyEvent::Taken),
+        b'N' => Some(PtyEvent::Runs { anew: *m.get(1)? == 1, note: std::str::from_utf8(&m[2..]).ok()?.into() }),
         b'X' => Some(PtyEvent::Exit { code: std::str::from_utf8(&m[1..]).ok()?.parse().ok() }),
         _ => None,
     }

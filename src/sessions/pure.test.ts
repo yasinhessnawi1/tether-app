@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Profile, SessionInfo } from "../api";
-import { DAY_MS, accountGroups, accountKey, accountSlug, archiveWhy, byUse, limitNow, limitText, noteLimits, parseAccountLimits, untilText, parseArchiveDays, parseMarks, parseNames, cleanName, withName, resumeCommand, sessionKey, sessionsSignature, shq, splitArgs, sshPollDelay, sshPromptHint } from "./pure";
+import { DAY_MS, accountGroups, accountKey, accountSlug, archiveWhy, byUse, limitNow, limitText, noteLimits, oldCombos, parseAccountLimits, untilText, parseArchiveDays, parseMarks, parseNames, cleanName, withName, resumeCommand, sessionKey, sessionsSignature, shq, splitArgs, sshPollDelay, sshPromptHint } from "./pure";
 
 describe("names the person gives", () => {
   const s = { sessionId: "a", title: "Fix the login" } as SessionInfo;
@@ -332,4 +332,9 @@ describe("accountGroups", () => {
     const s = (sessionId: string, updatedAt: number, status?: string) => ({ sessionId, updatedAt, live: status ? { status } : null }) as SessionInfo;
     expect([s("old", 1), s("new", 9), s("busy", 2, "busy"), s("idle", 5, "idle"), s("waits", 1, "waiting")].sort(byUse).map((x) => x.sessionId)).toEqual(["waits", "idle", "busy", "new", "old"]);
   });
+});
+
+it("combinations kept by an older Tether are read as far as they can be", () => {
+  expect(oldCombos('{"local":[["/a","/b","/a"],["/c",3],"x",[]],"devvm":[["/z"]]}')).toEqual([["/a", "/b"], ["/c"], []]);
+  for (const raw of ["", "null", "[]", "{", '{"local":3}']) expect(oldCombos(raw)).toEqual([]);
 });

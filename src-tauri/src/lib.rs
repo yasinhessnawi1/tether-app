@@ -9,6 +9,7 @@ pub mod again;
 pub mod ask;
 pub mod autostart;
 pub mod call;
+pub mod carry;
 pub mod cli;
 pub mod desk;
 pub mod drive;

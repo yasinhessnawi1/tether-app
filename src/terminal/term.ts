@@ -30,6 +30,8 @@ export interface TermViewHooks {
   onPid?(pid: number | null): void;
   /** the spec for 'press Enter to restart'; defaults to the one the view was started with */
   restartSpec?(spec: TermSpec): TermSpec;
+  /** what runs in the terminal, as its description says; the spec to go on with, null when nothing is new */
+  onRuns?(note: string, anew: boolean, spec: TermSpec): TermSpec | null;
   /** what the next page needs to show this terminal again (after a reload or a restart of Tether) */
   note?(spec: TermSpec): string;
 }
@@ -474,6 +476,9 @@ export class TermView {
       } else if (e.kind === "exit") {
         if (gen !== this.gen || this.disposed) return;
         this.safe(() => this.onExit(e.code));
+      } else if (e.kind === "runs") {
+        if (gen !== this.gen || this.disposed) return;
+        this.safe(() => this.runs(e.note, e.anew));
       } else if (e.kind === "taken") {
         if (gen !== this.gen || this.disposed) return;
         this.takenId = this.id ?? attachTo;
@@ -522,17 +527,31 @@ export class TermView {
       this.sentRows = rows;
     }
     this.notify();
-    if (this.hooks.onPid) {
-      api.ptyPid(id).then(
-        (pid) => {
-          if (this.id === id && !this.disposed && typeof pid === "number") this.safe(() => this.hooks.onPid?.(pid));
-        },
-        () => {},
-      );
-    }
+    this.askPid(id);
+    if (this.spec !== spec) this.renote();
     void this.pump();
     this.doFit();
     if (attachTo !== null && !this.replaying) this.nudge();
+  }
+
+  private askPid(id: string): void {
+    if (!this.hooks.onPid) return;
+    api.ptyPid(id).then(
+      (pid) => {
+        if (this.id === id && !this.disposed && typeof pid === "number") this.safe(() => this.hooks.onPid?.(pid));
+      },
+      () => {},
+    );
+  }
+
+  /** Another program may run in the terminal than the one this view knows. */
+  private runs(note: string, anew: boolean): void {
+    const spec = this.spec && this.hooks.onRuns?.(note, anew, this.spec);
+    if (!spec) return;
+    this.spec = spec;
+    if (!this.id) return; // connect() does the rest once it has the id
+    this.askPid(this.id);
+    this.renote();
   }
 
   /** The old output is on screen. */

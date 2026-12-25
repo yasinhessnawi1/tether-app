@@ -9,7 +9,7 @@ import { openMenu } from "../sessions/modal";
 import { isNews, pageLabel, programLabel } from "./label";
 import { TermView, type TermSpec } from "./term";
 import { Usage, inOrder } from "./usage";
-import { broke, cleanTitle, sameSpec, writeNote, type Pane, type ProgramStatus } from "./util";
+import { broke, cleanTitle, sameSpec, readNote, runsNow, writeNote, type Pane, type ProgramStatus, type TabNote } from "./util";
 
 export interface TabMeta {
   key: string;
@@ -62,6 +62,8 @@ export interface TermTabsOptions {
   onClosed?(key: string): void;
   /** The person wants to name the session of this tab. */
   rename?(key: string): void;
+  /** Another program runs in the tab's terminal; `moved`: under another account. What the tab says below its title, if that changes. */
+  onRuns?(key: string, note: TabNote, moved: boolean): string | undefined;
   /** The spec to use for 'press Enter to restart'. */
   restartSpec?(key: string, spec: TermSpec): TermSpec;
 }
@@ -310,12 +312,6 @@ export class TermTabs {
       /* the order they are in */
     }
     this.weigh();
-  }
-
-  /** The terminal of a tab, and whether it calls the person when it stops. */
-  about(key: string): { pty: string | null; calls: boolean } | null {
-    const t = this.tabs.find((x) => x.key === key);
-    return t ? { pty: t.view.ptyId, calls: !!t.meta.calls } : null;
   }
 
   /** Brings the tab with this terminal to the front. False: there is none. */
@@ -649,6 +645,19 @@ export class TermTabs {
         },
         onPid: (pid) => this.call(() => this.opts.onPid?.(tab.key, pid, tab.spec)),
         restartSpec: (s) => this.opts.restartSpec?.(tab.key, s) ?? s,
+        onRuns: (raw, anew, was) => {
+          const n = readNote(raw);
+          const now = runsNow(was, n, anew);
+          if (!n || !now) return null;
+          tab.spec = now.spec;
+          if (anew) tab.since = Date.now();
+          this.call(() => {
+            const subtitle = this.opts.onRuns?.(tab.key, n, now.moved);
+            if (subtitle) tab.meta = { ...tab.meta, subtitle };
+          });
+          this.showTitle(tab);
+          return now.spec;
+        },
         note: (s) =>
           writeNote({
             pane: this.opts.pane,
