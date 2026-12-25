@@ -368,10 +368,10 @@ fn passed(dir: &Path) {
 /// The service could not come online. True: what is in its place now is to be started, which is the
 /// same version once more, and after a second time the one before it. False: this version is no new one.
 pub fn service_failed(exe: &Path) -> bool {
-    failed(&dir(), HERE, exe)
+    fell_short(&dir(), HERE, exe)
 }
 
-fn failed(dir: &Path, here: &str, exe: &Path) -> bool {
+fn fell_short(dir: &Path, here: &str, exe: &Path) -> bool {
     let note = dir.join(SERVICE_TRIAL);
     let first = std::fs::read_to_string(&note).is_ok_and(|t| t.trim() == format!("{here} {BEGAN}"));
     if first && std::fs::write(&note, format!("{here} {ONCE}")).is_ok() {
@@ -646,7 +646,7 @@ fn watch(dir: &Path, app: &Path, new: &Path, version: &str, wait: Duration, open
         let _ = std::fs::remove_file(dir.join(BLANK));
         refuse(dir, version);
         exchange(new, app)?;
-        return Err(format!("{version} ran twice without its page; the version before it is back and comes with the next start"));
+        return Err(format!("{version} ran twice without its page; the version before it is back"));
     }
     refuse(dir, version);
     let back = exchange(new, app);
@@ -915,11 +915,11 @@ mod tests {
         };
         // It said why, twice.
         change();
-        assert!(failed(&d, "9.9.9", &exe));
+        assert!(fell_short(&d, "9.9.9", &exe));
         assert_eq!((now().as_str(), refused(&d).len()), ("new", 0), "it is started once more");
-        assert!(!begins(&d, "9.9.9", &exe) && failed(&d, "9.9.9", &exe));
+        assert!(!begins(&d, "9.9.9", &exe) && fell_short(&d, "9.9.9", &exe));
         assert_eq!((now().as_str(), refused(&d)), ("old", vec!["9.9.9".to_string()]));
-        assert!(!begins(&d, "9.9.8", &exe) && !failed(&d, "9.9.8", &exe), "the old one stays, whatever happens to it");
+        assert!(!begins(&d, "9.9.8", &exe) && !fell_short(&d, "9.9.8", &exe), "the old one stays, whatever happens to it");
         // It was gone without a word, and something started it again. Once is no reason.
         change();
         assert!(!begins(&d, "9.9.9", &exe));
@@ -928,7 +928,7 @@ mod tests {
         assert_eq!((now().as_str(), refused(&d)), ("old", vec!["9.9.9".to_string()]));
         // One of each, and a stop in between does not make the first one undone.
         change();
-        assert!(failed(&d, "9.9.9", &exe) && !begins(&d, "9.9.9", &exe));
+        assert!(fell_short(&d, "9.9.9", &exe) && !begins(&d, "9.9.9", &exe));
         stops(&d, "9.9.9");
         assert!(!begins(&d, "9.9.9", &exe) && begins(&d, "9.9.9", &exe));
         assert_eq!(now(), "old");
@@ -947,7 +947,7 @@ mod tests {
         // It ran for a while: later faults are no reason to go back.
         change();
         passed(&d);
-        assert!(!begins(&d, "9.9.9", &exe) && !failed(&d, "9.9.9", &exe));
+        assert!(!begins(&d, "9.9.9", &exe) && !fell_short(&d, "9.9.9", &exe));
         assert_eq!((now().as_str(), refused(&d).len()), ("new", 0));
         // Another one was installed by hand before it ever started.
         change();
