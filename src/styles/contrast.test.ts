@@ -1,0 +1,135 @@
+import { readFileSync, readdirSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { defaultHighlightStyle } from "@codemirror/language";
+import { HUES } from "../viewer/hues";
+
+const TOKENS = "src/styles/tokens.css";
+const bare = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, "");
+const read = (file: string) => bare(readFileSync(file, "utf8"));
+const files = (end: string) => readdirSync("src", { recursive: true }).map((f) => "src/" + f.replace(/\\/g, "/")).filter((f) => f.endsWith(end));
+
+type Colours = Record<string, string>;
+const blocks = [...read(TOKENS).matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, name, body]) => ({
+  name: name.trim().replace(/\s+/g, " "),
+  vars: Object.fromEntries([...body.matchAll(/--([\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()])) as Colours,
+}));
+const block = (name: string): Colours => {
+  const found = blocks.filter((b) => b.name === name);
+  if (found.length !== 1) throw new Error(found.length + " blocks " + name);
+  return found[0].vars;
+};
+const dark = block(':root, [data-theme="dark"]');
+const light = { ...dark, ...block('[data-theme="light"]') };
+const more = block(':root[data-contrast="more"]');
+const looks: [string, Colours][] = [
+  ["dark", dark],
+  ["light", light],
+  ["dark, more contrast", { ...dark, ...more }],
+  ["light, more contrast", { ...light, ...more, ...block(':root[data-contrast="more"][data-theme="light"]') }],
+];
+
+const value = (all: Colours, name: string): string => {
+  const v = all[name];
+  const to = /^var\(--([\w-]+)\)$/.exec(v ?? "")?.[1];
+  if (to) return value(all, to);
+  if (!/^#[0-9a-f]{6}$/.test(v ?? "")) throw new Error(`--${name} is ${v}`);
+  return v;
+};
+const bright = (hex: string) => {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const contrast = (a: string, b: string) => {
+  const [x, y] = [bright(a), bright(b)].sort((p, q) => q - p);
+  return (x + 0.05) / (y + 0.05);
+};
+
+const GROUNDS = ["bg-elev", "bg", "bg-raised", "bg-input", "bg-hover", "bg-active", "signal-wash"];
+const HUE = ["red", "green", "yellow", "blue", "magenta", "cyan", "white"];
+const TEXT: [string, string[]][] = [
+  ...["fg", "fg-muted", "fg-faint", "accent", "warn", "danger", "ok"].map((t): [string, string[]] => [t, GROUNDS]),
+  ["accent-fg", ["accent"]],
+  ["fill-fg", ["fill", "fill-hover", "danger-fill", "danger-hover"]],
+  ["bg", ["warn"]],
+  ["fg", ["t-select"]],
+  ["t-dim", ["bg"]],
+  ...[...HUE.map((n) => "t-" + n), ...["black", ...HUE].map((n) => "t-bright-" + n)].map((t): [string, string[]] => [t, ["bg"]]),
+  ...["keyword", "string", "number", "name", "type"].map((t): [string, string[]] => ["c-" + t, ["bg", "bg-elev", "bg-hover"]]),
+];
+const SHAPES: [string, string[]][] = [
+  ["edge", GROUNDS],
+  ["signal-line", GROUNDS],
+];
+
+describe("the colours of tokens.css", () => {
+  for (const [name, all] of looks)
+    it("can be read: " + name, () => {
+      const weak: string[] = [];
+      for (const [pairs, least] of [[TEXT, 4.5], [SHAPES, 3]] as const)
+        for (const [on, grounds] of pairs)
+          for (const ground of grounds) {
+            const n = contrast(value(all, on), value(all, ground));
+            if (n < least) weak.push(`${on} on ${ground}: ${n.toFixed(2)}`);
+          }
+      expect(weak).toEqual([]);
+    });
+
+  it("are what the design has measured", () => {
+    // Two pairs from its tables: the formula, and that the right blocks are read.
+    expect(contrast(value(dark, "fg"), value(dark, "bg-active"))).toBeCloseTo(9.23, 1);
+    expect(contrast(value(light, "ok"), value(light, "bg-active"))).toBeCloseTo(4.86, 1);
+  });
+
+  it("have the same names in the light and in the dark, and before", () => {
+    const same = ["shadow", "veil"];
+    const colours = Object.keys(dark).filter((n) => !["paper", "radius", "tab-h", "font-ui", "font-mono"].includes(n));
+    expect(colours.filter((n) => !(n in block('[data-theme="light"]')))).toEqual([]);
+    const before = block(':root[data-colours="before"]');
+    expect(colours.filter((n) => !(n in before) && !["fill-fg", "danger-fill", "danger-hover", ...same].includes(n))).toEqual([]);
+  });
+});
+
+describe("every other file", () => {
+  // The mark at the top of the screen keeps its look until its own step, and a PDF is made for paper.
+  const sheets = files(".css").filter((f) => f !== TOKENS && f !== "src/notch/notch.css");
+  const scripts = files(".ts").filter((f) => !f.endsWith(".test.ts") && !/^src\/smoke/.test(f) && f !== "src/viewer/pdf.ts" && f !== "src/viewer/hues.ts");
+  const all = [...sheets, ...scripts];
+  const lines = (which: string[], wrong: (line: string) => boolean) =>
+    which.flatMap((f) => (f.endsWith(".css") ? read(f) : readFileSync(f, "utf8").replace(/^\s*(\/\/|\*|\/\*).*$/gm, "")).split("\n").filter(wrong).map((l) => f + ": " + l.trim().slice(0, 120)));
+
+  it("has no colour of its own", () => {
+    expect(all.length).toBeGreaterThan(60);
+    const named = /(?:color|background|border|outline|fill|stroke|shadow)[\w-]*["']?\s*:\s*["']?[^;,"']*\b(?:white|black|red|green|blue|gr[ae]y|yellow|orange)\b/i;
+    expect(lines(sheets, (l) => /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|oklch)\(/i.test(l) || named.test(l))).toEqual([]);
+    expect(lines(scripts, (l) => /["'`:\s]#(?:[0-9a-f]{3}|[0-9a-f]{6})\b(?!\w)|\b(?:rgba?|hsla?)\(\s*\d/i.test(l))).toEqual([]);
+  });
+
+  it("names only colours that exist", () => {
+    // A name that nobody has set shows nothing, without a word: a missing one stood in two places.
+    const own = new Set([...Object.keys(dark), ...sheets.flatMap((f) => [...read(f).matchAll(/--([\w-]+):/g)].map((m) => m[1]))]);
+    const byScript = ["depth", "level"];
+    const used = all.flatMap((f) => [...(f.endsWith(".css") ? read(f) : readFileSync(f, "utf8")).matchAll(/var\(--([\w-]+)\)/g)].map((m) => [f, m[1]]));
+    expect(used.filter(([, n]) => !own.has(n) && !byScript.includes(n))).toEqual([]);
+  });
+
+  it("writes nothing smaller than 12 px", () => {
+    const small = (l: string): boolean => {
+      for (const m of l.matchAll(/font(?:-size)?:\s*([^;}]+)/g)) {
+        if (/^max\(12px,/.test(m[1])) continue;
+        const [, n, unit] = /(?:^|\s)([\d.]+)(px|em|rem|%)/.exec(m[1]) ?? [];
+        // Text in the viewer is measured against 15 px.
+        if (n && (unit === "px" ? Number(n) : unit === "%" ? Number(n) * 0.15 : Number(n) * 15) < 12) return true;
+      }
+      return /font-?size["']?\s*[:,]\s*(?:String\()?["']?(?:\d|1[01])(?!\d|\.?\d*em)/i.test(l);
+    };
+    expect([small(".a { font-size: 11px; }"), small(".a { font: 10px/1.4 x; }"), small("fontSize: 11,"), small('fontSize: "11.5px"'), small('"font-size", String(11 * unit)'), small("font-size: 0.7em;")]).toEqual([true, true, true, true, true, true]);
+    expect([small(".a { font: 600 22px x; }"), small("fontSize: 12,"), small('fontSize: "13px"'), small("font-size: 2em;"), small("font: inherit;")]).toEqual([false, false, false, false, false]);
+    expect(lines(all, small)).toEqual([]);
+  });
+
+  it("gives every kind of word in the editor one of the colours of code", () => {
+    const theirs = defaultHighlightStyle.specs.flatMap((s) => ("color" in s ? [String(s.color)] : []));
+    expect(theirs.filter((c) => !(c in HUES))).toEqual([]);
+    expect(Object.values(HUES).filter((n) => !(n.slice(2) in dark))).toEqual([]);
+  });
+});

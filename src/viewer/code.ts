@@ -2,11 +2,11 @@ import { EditorView, basicSetup } from "codemirror";
 import { Compartment, EditorState, Prec, type Extension } from "@codemirror/state";
 import { keymap } from "@codemirror/view";
 import { indentWithTab } from "@codemirror/commands";
-import { LanguageDescription } from "@codemirror/language";
-import { oneDark } from "@codemirror/theme-one-dark";
+import { LanguageDescription, syntaxHighlighting } from "@codemirror/language";
 import { api, type TextFile } from "../api";
 import { h, clear } from "../dom";
 import type { Viewer, ViewerHost } from "./types";
+import { codeStyle } from "./hues";
 import { lineEndings } from "./lines";
 import { button, errText, message, fmtSize } from "./ui";
 import { detectEol, sameStamp, toDiskText, toEditorText, type Eol, type Stamp } from "./pure";
@@ -60,7 +60,12 @@ function themeExt(theme: "dark" | "light"): Extension {
         borderRight: "1px solid var(--border)",
       },
       ".cm-activeLineGutter": { backgroundColor: "var(--bg-hover)" },
-      ".cm-activeLine": { backgroundColor: "var(--bg-hover)" },
+      // see-through, or it hides what is selected in this line
+      ".cm-activeLine": { backgroundColor: "color-mix(in srgb, var(--fg) 5%, transparent)" },
+      ".cm-cursor": { borderLeftColor: "var(--fg)" },
+      "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
+        backgroundColor: "var(--t-select)",
+      },
       ".cm-panels": { backgroundColor: "var(--bg-elev)", color: "var(--fg)" },
       ".cm-panels.cm-panels-top": { borderBottom: "1px solid var(--border)" },
       ".cm-panels.cm-panels-bottom": { borderTop: "1px solid var(--border)" },
@@ -76,18 +81,18 @@ function themeExt(theme: "dark" | "light"): Extension {
         border: "1px solid var(--border)",
       },
       ".cm-tooltip": {
-        backgroundColor: "var(--bg-elev)",
+        backgroundColor: "var(--bg-raised)",
         color: "var(--fg)",
         border: "1px solid var(--border)",
       },
     },
     { dark: theme === "dark" },
   );
-  return theme === "dark" ? [oneDark, Prec.highest(chrome)] : [Prec.highest(chrome)];
+  return [Prec.highest(chrome), syntaxHighlighting(codeStyle)];
 }
 
 const baseTheme = EditorView.theme({
-  "&": { height: "100%", fontSize: "12.5px" },
+  "&": { height: "100%", fontSize: "13px" },
   "&.cm-focused": { outline: "none" },
   ".cm-scroller": { fontFamily: "var(--font-mono)", lineHeight: "1.5", overflow: "auto" },
   ".cm-content": { fontFamily: "var(--font-mono)" },

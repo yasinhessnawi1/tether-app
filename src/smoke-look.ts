@@ -7,6 +7,8 @@
 import { api } from "./api";
 import { type Check, type SmokeHandles, Skip, sleep, until } from "./smoke";
 import { type Box, gist, leftOf } from "./smoke-rules";
+import { CAREFUL_MS } from "./terminal/gate";
+import { as } from "./ui/who";
 
 export interface LookEnv { hand: string | null; pictures: string | null; cwd: string }
 
@@ -64,9 +66,11 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   const keyboardIn = (part: string, when: string) => must(() => typesInto(part), () => when + " the keyboard is not in " + part + " but in " + named(document.activeElement));
   /** What is typed now reaches the session in front. */
   const reaches = async (word: string) => {
+    // Enter does not count at once in a session that has just come to the front.
+    await sleep(CAREFUL_MS + 100);
     await hand("type " + word);
     await key(KEY.enter);
-    await must(() => claude.screenText().includes("GOT:" + word), () => word + " did not reach the session; screen: " + gist(claude.screenText().split("\n").slice(-6).join("\n")));
+    await must(() => claude.screenText().includes("GOT:" + word), () => word + " did not reach the session; screen: " + gist(claude.screenText().trimEnd().split("\n").slice(-6).join("\n")));
   };
   const open = async (title: string) => {
     const n = claude.count();
@@ -76,6 +80,14 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   const dialog = () => shown(".ses-modal").pop() ?? null;
   const dialogTitle = () => dialog()?.querySelector(".ses-modal-title")?.textContent ?? null;
   const noDialog = () => must(() => dialog() === null, () => "the dialog stayed: " + dialogTitle());
+
+  let pictures = 0;
+  const picture = async (name: string): Promise<void> => {
+    for (const t of all(".toast")) t.remove();
+    await sleep(500); // what slides or fades has arrived
+    await api.fsWriteText("local", env.pictures + "/" + name + ".b64", await api.drivePicture());
+    pictures++;
+  };
 
   const LARGE = [1440, 920], SMALL = [900, 592];
   await run("the hand", async () => {
@@ -213,6 +225,144 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     return "3 tabs, the keyboard follows the click";
   });
 
+  /** What the stand-in says of itself, as the real one does. It repeats what it is given. */
+  const says = async (state: string, mark: string | null) => {
+    claude.sendText("\x1b]7501;state=" + state + ":app=x\x07\r");
+    await must(() => mark === null || one(".lay-claude .term-tab-active").classList.contains(mark), () => "no mark for " + state + ": " + one(".lay-claude .term-tab-active").className);
+    await sleep(100);
+  };
+  const line = () => shown(".term-line")[0]?.textContent ?? "";
+  const noKeyboard = () => must(() => !document.activeElement?.closest(".lay-claude, .lay-shell"), () => "the keyboard is in " + named(document.activeElement), 1000);
+
+  await check("who has the keyboard", async () => {
+    // Three ways in which a session brings a tab to the front. Then the person types, and nothing arrives.
+    const s = (await api.listSessions("local")).find((x) => x.title === "Draw the garden map")!;
+    const ways: [string, string, () => void][] = [
+      ["a step that opens a session", 'Opened by "Tests". Click here to type.', () => as({ person: false, name: "Tests" }, () => hd.ctx.openSession(s))],
+      ["a step that presses a tab", 'Opened by "Tests". Click here to type.', () => as({ person: false, name: "Tests" }, () => one(".lay-claude .term-tab", "Draw the garden map").click())],
+      ["one that comes by itself", "Click here to type.", () => hd.ctx.openSession(s)],
+    ];
+    for (const [what, says, go] of ways) {
+      await click(one(".lay-claude .term-tab", "Name the beds"));
+      await reaches("typing");
+      go();
+      await must(() => inFront().includes("Draw the garden map"), what + ": the tab did not come to the front");
+      await sleep(CAREFUL_MS + 100);
+      await noKeyboard();
+      if (line() !== says) throw new Error(what + ": the line says " + JSON.stringify(line()));
+      await hand("type lost");
+      await key(KEY.enter);
+      await sleep(200);
+      if (claude.screenText().includes("lost")) throw new Error(what + ": what was typed arrived there");
+      if (env.pictures && go === ways[0][2]) await picture(hd.ctx.theme() + "-opened-by-a-session");
+      await click(one(".term-line"));
+      await keyboardIn(".lay-claude", what + ": after a click on the line");
+      if (line()) throw new Error(what + ": the line stayed: " + line());
+      await reaches("found");
+    }
+    return ways.length + " ways";
+  });
+
+  await check("the moment after a change", async () => {
+    // A click, and at once a letter and Enter. Tried again when the Mac was too slow for it.
+    const at: { key: string; ms: number }[] = [];
+    let from = 0;
+    const hear = (e: KeyboardEvent) => e.isTrusted && from && at.push({ key: e.key, ms: performance.now() - from });
+    const begin = (e: MouseEvent) => e.isTrusted && (from = performance.now());
+    window.addEventListener("keydown", hear, true);
+    window.addEventListener("click", begin, true);
+    try {
+      const said: string[] = [];
+      for (const [title, state, mark] of [["Name the beds", "idle", null], ["Draw the garden map", "blocked", "term-tab-waits"]] as const) {
+        for (let i = 0; ; i++) {
+          await click(one(".lay-claude .term-tab", title));
+          await sleep(CAREFUL_MS + 100);
+          await says(state, mark);
+          await click(one(".lay-claude .term-tab", "Give every plant its colour"));
+          await sleep(CAREFUL_MS + 100);
+          from = at.length = 0;
+          const lines: string[] = [];
+          const watch = window.setInterval(() => line() && !lines.includes(line()) && lines.push(line()), 20);
+          const r = one(".lay-claude .term-tab", title).getBoundingClientRect();
+          await hand(`click ${Math.round(r.left + r.width / 2)} ${Math.round(r.top + r.height / 2)} ${innerHeight}`, "type z", "key " + KEY.enter);
+          window.clearInterval(watch);
+          const enter = at.find((k) => k.key === "Enter");
+          if (!inFront().includes(title) || !enter) throw new Error("the click or the keys did not come: " + JSON.stringify(at));
+          if (enter.ms >= CAREFUL_MS - 30) {
+            if (i < 6) continue;
+            throw new Error("never typed fast enough to try it: " + JSON.stringify(at));
+          }
+          await sleep(300);
+          const last = claude.screenText().split("\n").map((l) => l.trim()).filter(Boolean).pop() ?? "";
+          if (last === "GOT:z") throw new Error(state + ": Enter counted after " + Math.round(enter.ms) + " ms");
+          if (state === "idle" ? last !== "z" : last === "z") throw new Error(state + ": the letter " + (last === "z" ? "arrived" : "was lost") + "; the last line is " + JSON.stringify(last));
+          if (state === "blocked" && !lines.includes("Listens in a moment")) throw new Error("the line said " + JSON.stringify(lines));
+          await sleep(CAREFUL_MS + 100);
+          await hand("type later", "key " + KEY.enter);
+          // The letter that arrived is still in its line, the Enter that did not count is not.
+          const whole = "GOT:" + (state === "idle" ? "z" : "") + "later";
+          await must(() => claude.screenText().split("\n").some((l) => l.trim() === whole), () => state + ": no " + whole + " a moment later; the screen: " + gist(claude.screenText().trim(), 20));
+          said.push(state + ", Enter after " + Math.round(enter.ms) + " ms");
+          break;
+        }
+        await says("idle", null);
+      }
+      return said.join("; ");
+    } finally {
+      window.removeEventListener("keydown", hear, true);
+      window.removeEventListener("click", begin, true);
+    }
+  });
+
+  await check("a session's request", async () => {
+    // The real way: a program in a terminal asks for the window, and the person is asked.
+    const app = await api.appEnv("TETHER_SMOKE_APP");
+    if (!app) throw new Error("TETHER_SMOKE_APP is not set");
+    await click(one("[data-action=manage]"));
+    await must(() => dialogTitle() === "Accounts & machines", "the dialog did not open");
+    hd.ctx.openShell("local", env.cwd);
+    await must(() => hd.shell!.screenText().trim().length > 0, "the shell printed nothing", 10000);
+    const steps = async (what: string) => {
+      hd.shell!.sendText("clear; '" + app + "' app '" + what + "'; echo steps-$((40+2))\r");
+    };
+    const done = () => must(() => hd.shell!.screenText().includes("steps-42"), () => "the steps did not end; screen: " + gist(hd.shell!.screenText(), 12), 20000);
+    await steps('[{"do":"look","part":"dialog"}]');
+    await done();
+    const told = hd.shell!.screenText().replace(/\s+/g, " ");
+    if (!told.includes("# dialog: Accounts & machines") || !told.includes("not opened by you") || /example\.test/.test(told)) throw new Error("look says of the person's dialog: " + gist(told));
+    await key(KEY.escape);
+    await noDialog();
+
+    const card = () => shown(".drv-ask")[0];
+    await steps('[{"do":"give","session":"Draw the garden map","text":"tide"}]');
+    await must(() => !!card(), "nobody was asked", 10000);
+    const yes = () => one(".drv-ask .ses-primary", "Yes");
+    if (!yes().classList.contains("is-moving")) throw new Error("Yes counts at once");
+    // It moves a little all the time, as when cards come and go: a click is not for it.
+    let n = 0;
+    const move = window.setInterval(() => (card() ? (card().style.marginLeft = (n++ % 2) * 3 + "px") : undefined), 100);
+    await click(yes());
+    await sleep(300);
+    window.clearInterval(move);
+    if (!card()) throw new Error("a click on a moving Yes counted");
+    await sleep(CAREFUL_MS + 200);
+    if (yes().classList.contains("is-moving")) throw new Error("Yes stands and is still dimmed");
+    if (env.pictures) await picture(hd.ctx.theme() + "-request");
+    await click(yes());
+    await must(() => !card(), "the click on Yes did not count");
+    // The stand-in is in no list of what runs, so its text goes to the clipboard and not to its prompt.
+    await must(() => shown(".toast").some((t) => /The task is copied/.test(t.textContent ?? "")), () => "after Yes nothing was done; " + gist(hd.shell!.screenText(), 12), 10000);
+    await done();
+    await click(one(".lay-claude .term-tab", "Draw the garden map"));
+    await keyboardIn(".lay-claude", "after a click on the tab");
+    // A press that is not the person's hides the panel, and they type on where they were.
+    one(".lay-top-actions [title^='Toggle shell']").click();
+    await must(() => !shown(".lay-shell").length, "the panel stayed");
+    await keyboardIn(".lay-claude", "with the panel hidden by somebody else");
+    hd.shell!.closeAll();
+    return "look keeps the person's dialog to itself, and a moving Yes does not count";
+  });
+
   await check("keys of the app", async () => {
     const side = () => shown(".lay-sidebar").length === 1;
     await key(KEY.b, "command");
@@ -224,6 +374,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await must(() => shown(".lay-shell").length === 1 && hd.shell!.count() === 1, "Ctrl+` did not open the terminal panel");
     await must(() => hd.shell!.screenText().trim().length > 0, "the shell printed nothing", 10000);
     await keyboardIn(".lay-shell", "after Ctrl+`");
+    await sleep(CAREFUL_MS + 100);
     await hand("type echo panel-$((40+2))");
     await key(KEY.enter);
     await must(() => hd.shell!.screenText().includes("panel-42"), () => "what was typed did not reach the shell: " + gist(hd.shell!.screenText()));
@@ -435,13 +586,6 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   });
 
   // ---------------------------------------------------------------- pictures
-  let pictures = 0;
-  const picture = async (name: string): Promise<void> => {
-    for (const t of all(".toast")) t.remove();
-    await sleep(500); // what slides or fades has arrived
-    await api.fsWriteText("local", env.pictures + "/" + name + ".b64", await api.drivePicture());
-    pictures++;
-  };
   const view = async (name: string) => (one(".ses-toggle button", name).click(), sleep(300));
   const lower = async (name: string, sel: string) => {
     one(".lay-tab", name).click();
@@ -450,11 +594,25 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   const press = (k: string) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
   const files: [string, string][] = [["file-markdown", "README.md"], ["file-code", "src/beds.js"], ["file-table", "beds.csv"]];
 
+  /** One line of the menu that the theme button opens. */
+  const wants = async (line: string) => {
+    await click(one(".lay-top-actions [title='Light, dark and colours']"));
+    await must(() => shown(".ses-menu").length === 1, "the button opened no menu");
+    await click(one(".ses-menu-item", line));
+    await must(() => !shown(".ses-menu").length, "the menu stayed");
+  };
+  /** Every colour a program can choose, and dimmed text, in the terminal panel. */
+  const paint = async () => {
+    hd.shell!.sendText("clear; for i in 0 1 2 3 4 5 6 7; do printf '\\033[3%dm colour %d \\033[9%dmbright %d \\033[0m\\033[4%dm ground \\033[0m\\n' $i $i $i $i $i; done; printf '\\033[2mdimmed text\\033[0m usual \\033[2;31mdimmed red\\033[0m \\033[38;5;255mnearly white\\033[0m \\033[38;2;255;255;150mpale\\033[0m\\n'\r");
+    await must(() => all(".lay-shell .xterm-dim").length > 0, "nothing was painted");
+    await sleep(300);
+  };
+
   for (const theme of ["light", "dark"]) {
     await check("pictures, " + theme, async () => {
       if (!env.pictures) throw new Skip("TETHER_SMOKE_PICTURES is not set");
       if (!claude.count()) await open("Draw the garden map");
-      if (hd.ctx.theme() !== theme) await click(one(".lay-top-actions [title='Toggle theme']"));
+      if (hd.ctx.theme() !== theme) await wants(theme === "light" ? "Light" : "Dark");
       await must(() => document.documentElement.dataset.theme === theme && hd.ctx.theme() === theme, "the theme did not change");
       const ground = getComputedStyle(one(".lay-claude .xterm-scrollable-element")).backgroundColor;
       const dark = Number(/\d+/.exec(ground)?.[0]) < 128;
@@ -495,6 +653,13 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       hd.ctx.openShell("local", env.cwd);
       await must(() => shown(".lay-shell").length === 1, "no terminal panel");
       await sleep(800);
+      await paint();
+      const dim = all(".lay-shell .xterm-dim").find((e) => /dimmed text/.test(e.textContent ?? ""));
+      const probe = document.body.appendChild(document.createElement("i"));
+      probe.style.color = "var(--t-dim)";
+      const [is, wanted] = [dim && getComputedStyle(dim).color, getComputedStyle(probe).color];
+      probe.remove();
+      if (is !== wanted) throw new Error("dimmed text is " + is + ", not " + wanted);
       await save("terminal-panel");
       hd.shell!.closeAll();
       if (shown(".lay-shell").length) one(".lay-top-actions [title^='Toggle shell']").click();
@@ -514,6 +679,41 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       return n + " pictures";
     });
   }
+
+  await check("the menu of colours", async () => {
+    // Two choices beside light and dark. Both are kept, and both can be taken back.
+    const root = document.documentElement.dataset;
+    const ground = () => getComputedStyle(document.body).backgroundColor;
+    hd.ctx.openShell("local", env.cwd);
+    await must(() => hd.shell!.screenText().trim().length > 0, "the shell printed nothing", 10000);
+    await paint();
+    hd.ctx.openFile("local", env.cwd + "/" + files[1][1]);
+    await must(() => hd.editor!.count() === 1 && !shown(".ed-loading").length, "no file");
+    const usual = ground();
+    for (const theme of ["dark", "light"]) {
+      if (hd.ctx.theme() !== theme) await wants("Light");
+      await wants("Colours of before");
+      if (root.colours !== "before") throw new Error("the colours of before did not come");
+      if (theme === "dark" && ground() === usual) throw new Error("the ground stayed " + usual);
+      if (env.pictures) await picture(theme + "-colours-of-before");
+      await wants("Colours of before");
+      if (root.colours) throw new Error("the colours of before stayed");
+      await wants("More contrast");
+      if (root.contrast !== "more") throw new Error("no more contrast");
+      if (env.pictures) await picture(theme + "-more-contrast");
+      await click(one(".lay-top-actions [title='Light, dark and colours']"));
+      const ticks = shown(".ses-menu-item").filter((e) => e.getAttribute("aria-checked") === "true").map((e) => e.textContent);
+      if (String(ticks) !== [theme === "dark" ? "Dark" : "Light", "More contrast"].join()) throw new Error("ticks at " + ticks);
+      if (env.pictures) await picture(theme + "-menu-of-colours");
+      await key(KEY.escape);
+      await wants("More contrast");
+      if (root.contrast) throw new Error("more contrast stayed");
+    }
+    await wants("Dark");
+    hd.shell!.closeAll();
+    await closeFiles();
+    return "there and back, in light and dark";
+  });
 
   await check("the one to talk to", async () => {
     // By keyboard there and back; set up from nothing. It is not switched on: nothing starts here.
@@ -537,12 +737,11 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await click(save);
     await must(() => shown(".psn-head h2").length === 1 && shown(".psn-project").length > 0, () => "no overview after saving; " + gist(one(".psn-root").textContent ?? ""), 15000);
     if (/tide|bread/i.test(shown(".psn-project").map((e) => e.textContent).join(" "))) throw new Error("a project without a tick is shown by name");
-    const themes = one(".lay-top-actions [title='Toggle theme']");
     if (env.pictures) {
       await picture("dark-persona");
-      await click(themes);
+      await wants("Light");
       await picture("light-persona");
-      await click(themes);
+      await wants("Dark");
       await resize(SMALL);
       await picture("dark-persona-small");
       await resize(LARGE);

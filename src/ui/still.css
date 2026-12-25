@@ -1,0 +1,2 @@
+/* A button that decides and has just come or moved: it does not count yet. */
+.is-moving { opacity: 0.5; }

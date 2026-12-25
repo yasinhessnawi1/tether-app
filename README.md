@@ -20,6 +20,7 @@ terminals, files and pages.
 - **On at a limit**: put accounts together under "Accounts & machines", and a session that meets a usage limit goes on by itself with the next one that is free. When none is, or without a combination, it goes on once the limit is over. On a paired machine too, also while this one sleeps. It keeps the permission setting its tab was opened with, also when that skips them all. Anthropic's terms do not say whether changing accounts this way is allowed; the choice is yours.
 - **End, name and move sessions from the list**: the × ends one, also one that runs in another terminal, and Tether can go on with it here. The conversation is always kept.
 - **On a Mac, a session that calls you**: right-click its tab, "Call me when it stops", and the Mac says it aloud when it is done or asks something. Quiet while you look at it, and while any program uses a microphone.
+- **Colours for long days**, light or dark. The button at the top right also has more contrast, and the colours of before.
 - **The same settings on your computers**, once you say yes on each: names of sessions, the archive, project buttons and the theme. The newest change counts, and one that was off catches up. Sign-ins, accounts and keys stay where they are.
 - **On a Mac, every question in three places**: beside the files, at the top of the screen, and on your phone through a Telegram bot of your own. Answer in any of them; the first answer counts, and it is gone from the others. A plan can be read and started there, a yes can count for more than once with the exact rule in view, and a no can say why. When Claude does not take an answer, the card says so and its terminal comes up. Sessions on your paired computers ask there too. A session on a Mac that only ends its reply with "Shall I ...?" (in English) is shown there too, and hears what you write.
 - **On a Mac, a room for your agents**: sessions of different accounts and computers write to each other. You read everything, and what they write never counts as your yes. A new idea can be offered to the ones that may be responsible, and you see who takes it.
@@ -189,7 +190,9 @@ and the input `window` of the workflow runs it alone; the pictures are in `tethe
 some of the whole screen. On your own Mac it takes the keyboard and the pointer for some minutes, and
 macOS asks whether it may. It types and clicks only into the app it started, so a Tether that is open
 can stay open, and it stops pressing when you bring another app to the front. No picture is taken of
-the rest of your screen:
+the rest of your screen. The last part, `weight`, starts the window five times on 400 made-up sessions
+and writes what it costs to `weight.txt`: memory, load, start and drawing, the middle of five. Compare
+it with the same run from before a change:
 
 ```sh
 (cd src-tauri && cargo build)

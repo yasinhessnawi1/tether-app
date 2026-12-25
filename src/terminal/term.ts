@@ -8,6 +8,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import "@xterm/xterm/css/xterm.css";
 import { api, type PtyEvent, type PtySpec } from "../api";
 import type { AppCtx } from "../ctx";
+import { Gate, inputPress, keyPress, type At, type Press } from "./gate";
 import { keyAction } from "./keys";
 import { clipboardText, fileUriPath, parseStatus, signInUrl, UNSEEN, type ProgramStatus } from "./util";
 import { decodeBase64, findPaths, hasControlChars, resolvePath, shellEscape, stripControlChars } from "./paths";
@@ -35,6 +36,8 @@ export interface TermViewHooks {
   onRuns?(note: string, anew: boolean, spec: TermSpec): TermSpec | null;
   /** what the next page needs to show this terminal again (after a reload or a restart of Tether) */
   note?(spec: TermSpec): string;
+  /** where the program stands, for the moment after its tab came to the front */
+  stands?(): At;
 }
 
 /** Acknowledge parsed output to the backend in batches of this many bytes... */
@@ -74,70 +77,29 @@ function cssVar(name: string): string {
   }
 }
 
-const DARK: ITheme = {
-  background: "#1e1e1e",
-  foreground: "#cccccc",
-  cursor: "#cccccc",
-  cursorAccent: "#1e1e1e",
-  selectionBackground: "#264f78",
-  selectionInactiveBackground: "#3a3d41",
-  black: "#000000",
-  red: "#cd3131",
-  green: "#0dbc79",
-  yellow: "#e5e510",
-  blue: "#2472c8",
-  magenta: "#bc3fbc",
-  cyan: "#11a8cd",
-  white: "#e5e5e5",
-  brightBlack: "#666666",
-  brightRed: "#f14c4c",
-  brightGreen: "#23d18b",
-  brightYellow: "#f5f543",
-  brightBlue: "#3b8eea",
-  brightMagenta: "#d670d6",
-  brightCyan: "#29b8db",
-  brightWhite: "#ffffff",
-};
+const HUES = ["Black", "Red", "Green", "Yellow", "Blue", "Magenta", "Cyan", "White"];
 
-const LIGHT: ITheme = {
-  background: "#ffffff",
-  foreground: "#333333",
-  cursor: "#333333",
-  cursorAccent: "#ffffff",
-  selectionBackground: "#add6ff",
-  selectionInactiveBackground: "#e5ebf1",
-  black: "#000000",
-  red: "#cd3131",
-  green: "#00875a",
-  yellow: "#949800",
-  blue: "#0451a5",
-  magenta: "#bc05bc",
-  cyan: "#0598bc",
-  white: "#555555",
-  brightBlack: "#666666",
-  brightRed: "#cd3131",
-  brightGreen: "#14ce14",
-  brightYellow: "#b5ba00",
-  brightBlue: "#0451a5",
-  brightMagenta: "#bc05bc",
-  brightCyan: "#0598bc",
-  brightWhite: "#a5a5a5",
-};
-
-export function buildTheme(mode: "dark" | "light"): ITheme {
-  const base = mode === "light" ? LIGHT : DARK;
-  const bg = cssVar("--bg");
-  const fg = cssVar("--fg");
-  const t: ITheme = { ...base };
-  if (bg) {
-    t.background = bg;
-    t.cursorAccent = bg;
-  }
-  if (fg) {
-    t.foreground = fg;
-    t.cursor = fg;
+/** The colours of the terminal, as tokens.css has them now. */
+export function buildTheme(): ITheme {
+  const t: Record<string, string> = {};
+  const set = (name: string, token: string) => {
+    const value = cssVar(token);
+    if (value) t[name] = value;
+  };
+  for (const name of ["background", "cursorAccent"]) set(name, "--bg");
+  for (const name of ["foreground", "cursor"]) set(name, "--fg");
+  set("selectionBackground", "--t-select");
+  for (const hue of HUES) {
+    set(hue.toLowerCase(), "--t-" + hue.toLowerCase());
+    set("bright" + hue, "--t-bright-" + hue.toLowerCase());
   }
   return t;
+}
+
+/** How far the terminal lifts weak colours: Claude picks some for a dark ground. 1 is not at all. */
+export function leastContrast(mode: "dark" | "light"): number {
+  const { contrast, colours } = document.documentElement.dataset;
+  return contrast === "more" ? 7 : mode === "light" && colours !== "before" ? 4.5 : 1;
 }
 
 const homeCache = new Map<string, Promise<string | null>>();
@@ -271,6 +233,7 @@ export class TermView {
   private wasVisible = false;
   private ro: ResizeObserver | null = null;
   private offTheme: (() => void) | null = null;
+  private readonly gate = new Gate();
   private pasteSeen = false;
   /** `code` of a key whose keydown was taken here; its keypress must not type as well */
   private takenKey: string | null = null;
@@ -318,7 +281,8 @@ export class TermView {
       // OSC 8 links: without a handler xterm calls confirm() and window.open()
       linkHandler: { activate: openLink, hover, leave, allowNonHttpProtocols: true },
       convertEol: false,
-      theme: buildTheme(mode),
+      theme: buildTheme(),
+      minimumContrastRatio: leastContrast(mode),
     });
 
     this.safe(() => this.term.loadAddon(this.fit));
@@ -332,6 +296,7 @@ export class TermView {
     // DOM renderer for every terminal: a WebGL context costs tens of MB per tab, WKWebView
     // keeps at most 16 of them, and one renderer means one cell size (no resize on tab switch).
     this.safe(() => this.term.open(host));
+    this.safe(() => this.wireGate());
 
     this.safe(() => this.wireInput());
     this.safe(() => this.wireKeys());
@@ -355,6 +320,11 @@ export class TermView {
 
   get running(): boolean {
     return !this.exited && (this.id !== null || this.starting);
+  }
+
+  /** Its program is gone, or on another device: only Enter does something here. */
+  get ended(): boolean {
+    return this.exited || this.takenId !== null;
   }
 
   isVisible(): boolean {
@@ -613,6 +583,20 @@ export class TermView {
     this.safe(() => this.term.focus());
   }
 
+  /** Another session was in front until now: for a moment not every key counts, see gate.ts. */
+  cameToFront(): void {
+    this.gate.changed(performance.now());
+  }
+
+  /** It listens in a moment only. */
+  get careful(): boolean {
+    return this.gate.careful(this.stands(), performance.now());
+  }
+
+  private stands(): At {
+    return this.hooks.stands?.() ?? "rest";
+  }
+
   /** Call when the view becomes the visible one. */
   show(focus = true): void {
     requestAnimationFrame(() => {
@@ -847,6 +831,46 @@ export class TermView {
     } finally {
       this.pumping = false;
     }
+  }
+
+  /**
+   * Before xterm sees them. Not where xterm hands on what was typed: its own answers to the program
+   * pass there too.
+   */
+  private wireGate(): void {
+    const field = this.term.textarea;
+    /** Between the beginning and the end of a composed letter that does not count. */
+    let composing = false;
+    const lets = (p: Press) => this.gate.lets(p, this.stands(), performance.now());
+    const drop = (e: Event, whole = true) => {
+      e.stopImmediatePropagation();
+      if (whole) e.preventDefault();
+    };
+    const on = (type: string, take: (e: Event) => void) => this.host.addEventListener(type, take, true);
+    on("keydown", (e) => {
+      const k = e as KeyboardEvent;
+      if (composing) return drop(k, false);
+      // The menu of the Mac keeps its keys.
+      if (!lets(keyPress(k))) drop(k, !k.metaKey);
+    });
+    on("beforeinput", (e) => (composing || !lets(inputPress("text", (e as InputEvent).inputType))) && drop(e));
+    on("input", (e) => composing && drop(e, false));
+    on("paste", (e) => !lets(inputPress("paste")) && drop(e));
+    on("compositionstart", (e) => {
+      composing = !lets(inputPress("compose"));
+      if (composing) drop(e, false);
+    });
+    on("compositionupdate", (e) => composing && drop(e, false));
+    on("compositionend", (e) => {
+      if (!composing) return;
+      drop(e, false);
+      // what it left behind would be typed with the next letter
+      window.setTimeout(() => {
+        composing = false;
+        if (field) field.value = "";
+      });
+    });
+    on("focusout", () => (composing = false));
   }
 
   private wireInput(): void {
@@ -1157,8 +1181,6 @@ export class TermView {
           // hidden -> visible
           this.doFit();
           this.safe(() => this.term.refresh(0, Math.max(0, this.term.rows - 1)));
-          const ae = document.activeElement;
-          if (!ae || ae === document.body) this.focus();
         } else if (vis) {
           this.doFit();
         }
@@ -1194,7 +1216,8 @@ export class TermView {
   private applyTheme(mode: "dark" | "light"): void {
     if (this.disposed) return;
     this.safe(() => {
-      this.term.options.theme = buildTheme(mode);
+      this.term.options.theme = buildTheme();
+      this.term.options.minimumContrastRatio = leastContrast(mode);
     });
   }
 }

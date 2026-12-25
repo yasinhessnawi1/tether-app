@@ -14,6 +14,8 @@
 //   TETHER_SMOKE=look         alone: views, tabs, dialogs, menus and window sizes with real keys and
 //                             clicks, and pictures of every main screen (smoke-look.ts). Made for
 //                             scripts/window-smoke.sh, which makes the home, the keys and the clicks.
+//   TETHER_SMOKE=weight       alone: start, memory, load and drawing in numbers (smoke-weight.ts). For the
+//                             same script, which starts it five times.
 //   TETHER_SMOKE=keep         alone: opens a shell and a claude tab, then quits and keeps them running
 //   TETHER_SMOKE=kept         alone, after `keep`: finds both again as they were, and stops them.
 //                             Both need a stand-in claude and a fixture home.
@@ -28,7 +30,8 @@
 //                               that is safe only with a stand-in and a fixture home.
 //   TETHER_SMOKE_EXPECT_SESSIONS  exact number of sessions the fixture home holds
 //   TETHER_SMOKE_SCRATCH        empty folder the hostile and viewer files are written to
-//   TETHER_SMOKE_HAND           folder in which `look` asks for keys and clicks
+//   TETHER_SMOKE_HAND           folder in which `look` asks for keys and clicks, and `weight` for memory and load
+//   TETHER_SMOKE_APP            the program itself, for `tether app` in a terminal
 //   TETHER_SMOKE_PICTURES       folder for the pictures of `look`, PNG in base64
 //   TETHER_SMOKE_TERMINALS      open shell tabs until this many terminals exist (for a memory figure)
 //   TETHER_HOLD_MS              keep the window up that long before closing, for a screenshot
@@ -215,6 +218,11 @@ export async function runSmoke(mode: string, hd: SmokeHandles): Promise<void> {
       // The start of the app does not carry it.
       const { look } = await import("./smoke-look");
       await look(hd, check, { hand: await env("TETHER_SMOKE_HAND"), pictures: await env("TETHER_SMOKE_PICTURES"), cwd: (await env("TETHER_SMOKE_CWD")) || home });
+    } else if (modes.weight) {
+      const hand = await env("TETHER_SMOKE_HAND");
+      if (!(await env("TETHER_CLAUDE_BIN")) || !hand || !hd.claude) throw new Error("weight needs a stand-in claude and somebody who looks from outside");
+      const { weight } = await import("./smoke-weight");
+      await weight(hd, check, { hand, cwd: (await env("TETHER_SMOKE_CWD")) || home, rows: Number(expectSessions ?? 0) - 40 });
     } else if (modes.ui) {
       const cwd = (await env("TETHER_SMOKE_CWD")) || home;
       const file = await env("TETHER_SMOKE_FILE");

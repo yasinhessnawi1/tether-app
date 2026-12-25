@@ -101,7 +101,8 @@ function places(part: string | null): [string, HTMLElement][] {
   return part ? all.filter(([n]) => n === part) : all;
 }
 
-export function look(part: string | null): string {
+/** `mine`: this dialog was opened by the session that looks. In any other one stands what is the person's. */
+export function look(part: string | null, mine: (dialog: Element) => boolean): string {
   const some = places(part).filter(([, el]) => !el.closest(PRIVATE));
   if (!some.length) return part === "dialog" ? "No dialog or menu is open." : part ? `There is no part "${part}" on screen.` : "Nothing is on screen.";
   const out: string[] = [];
@@ -114,9 +115,9 @@ export function look(part: string | null): string {
   const walk = (el: HTMLElement, deep: number) => {
     if (el.matches(CLOSED) || !seen(el)) return;
     if (el.matches(PRESS)) {
-      const mine = tier(el) === "never";
-      const secret = (mine && isField(el)) || (el instanceof HTMLInputElement && el.type === "password");
-      put((mine ? "" : `[${numberOf(el)}] `) + `${kind(el)} "${name(el)}"` + (secret ? "" : state(el)) + (mine ? " (the person's alone)" : ""), deep);
+      const theirs = tier(el) === "never";
+      const secret = (theirs && isField(el)) || (el instanceof HTMLInputElement && el.type === "password");
+      put((theirs ? "" : `[${numberOf(el)}] `) + `${kind(el)} "${name(el)}"` + (secret ? "" : state(el)) + (theirs ? " (the person's alone)" : ""), deep);
       for (const b of el.querySelectorAll<HTMLElement>("button")) walk(b, deep + 1);
       return;
     }
@@ -126,7 +127,8 @@ export function look(part: string | null): string {
   };
   for (const [n, el] of some) {
     put(`# ${n}` + (n === "dialog" && el.getAttribute("aria-label") ? `: ${el.getAttribute("aria-label")}` : ""), 0);
-    if (el.matches(PRESS)) walk(el, 1);
+    if (n === "dialog" && !mine(el)) put("It was not opened by you, so what stands in it is not shown.", 1);
+    else if (el.matches(PRESS)) walk(el, 1);
     else {
       if (n === "note") put(tidy(el.textContent ?? ""), 1);
       else for (const c of el.children) if (c instanceof HTMLElement) walk(c, 1);
@@ -142,7 +144,7 @@ function things(): (Thing & { el: HTMLElement })[] {
   return roots.flatMap((r) => [...r.querySelectorAll<HTMLElement>(PRESS)]).filter((el) => seen(el) && !el.closest(CLOSED)).map((el) => ({ el, at: numberOf(el), kind: kind(el), name: name(el) }));
 }
 
-export function find(step: Record<string, unknown>, only?: (el: HTMLElement) => boolean): HTMLElement {
+export function find(step: Record<string, unknown>, mine: (dialog: Element) => boolean, only?: (el: HTMLElement) => boolean): HTMLElement {
   if (step.at !== undefined) {
     const el = byNumber.get(Number(step.at))?.deref();
     if (!el?.isConnected || !seen(el)) throw new Error(`[${String(step.at)}] is not on screen any more. Look again.`);
@@ -152,12 +154,14 @@ export function find(step: Record<string, unknown>, only?: (el: HTMLElement) => 
   }
   if (typeof step.name !== "string" || !step.name.trim()) throw new Error('Say which one: "name", or "at" with its number.');
   const all = things().filter((t) => !only || only(t.el));
+  const over = places("dialog").map(([, d]) => d).pop();
+  const told = !over || mine(over);
   // What is the person's alone comes second: a session means what it can use.
   const usable = byName(all.filter((t) => tier(t.el) !== "never"), step.name);
   const some = usable.length ? usable : byName(all, step.name);
   if (some.length === 1) return some[0].el;
-  if (!some.length) throw new Error(`Nothing on screen is called "${step.name}".` + (all.length ? ` There is: ${listed(all)}` : ""));
-  throw new Error(`Several are called "${step.name}": ${listed(some)}. Use "at".`);
+  if (!some.length) throw new Error(`Nothing on screen is called "${step.name}".` + (all.length && told ? ` There is: ${listed(all)}` : ""));
+  throw new Error(`Several are called "${step.name}"` + (told ? `: ${listed(some)}. Use "at".` : "."));
 }
 
 export const isField = (el: HTMLElement): boolean => el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && !["checkbox", "radio", "button", "submit"].includes(el.type));

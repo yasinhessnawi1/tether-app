@@ -40,6 +40,7 @@ import {
 } from "./pure";
 import type { AccountLimit, ArchiveWhy } from "./pure";
 import { Here } from "../platform";
+import { asNow } from "../ui/who";
 
 type View = "account" | "project" | "recent" | "devices" | "remote" | "archive";
 
@@ -396,6 +397,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       return why;
     };
     try {
+      const go = asNow();
       const runs = !!s.live && sessionKey(s) !== activeKey;
       const ok = agreed || (await ctx.confirm(
         `Continue this session with ${target.name}?\n\n` +
@@ -418,7 +420,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       }
       if (!t.loggedIn) {
         const why = no(`${t.name} is not logged in. Log in in the tab that opens, then choose "Continue with ${t.name}" again.`, "info");
-        await startLogin(ctx, s.machine, t.name, t.envConfigDir);
+        await go(() => startLogin(ctx, s.machine, t.name, t.envConfigDir));
         return why;
       }
       if (runs) {
@@ -431,7 +433,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       // second writer elsewhere. Over ssh the pid cannot be matched to a tab, and the
       // check above already allows only the active tab's own process.
       const live = s.machine === "local" ? s.live : null;
-      ctx.openSession({ ...s, configDir: t.configDir, envConfigDir: t.envConfigDir, profileName: t.name, transcriptPath: path || s.transcriptPath, live });
+      go(() => ctx.openSession({ ...s, configDir: t.configDir, envConfigDir: t.envConfigDir, profileName: t.name, transcriptPath: path || s.transcriptPath, live }));
       void refreshAll(false);
       return null;
     } catch (e) {
@@ -488,8 +490,9 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
   }
 
   async function moveTo(s: SessionInfo): Promise<void> {
+    const go = asNow();
     const dir = await ctx.pickPath("folder", { title: "Move the session to" });
-    if (dir && dir !== s.cwd) await ctx.moveSession(s, dir);
+    if (dir && dir !== s.cwd) await go(() => ctx.moveSession(s, dir));
   }
 
   /** To another machine. One that runs has to end first, so that nothing is written while it travels. */

@@ -6,6 +6,8 @@ import { openIdea } from "../idea/index";
 import type { Lower } from "../layout/layout";
 import { machineName } from "../names";
 import { errText } from "../sessions/modal";
+import { onlyStill } from "../ui/still";
+import { as } from "../ui/who";
 import { HELP, VIEWS, findSessions, plain, sessionLine, wrongStep, type Step, type Tier } from "./pure";
 import { about, find, isField, look, nameOf, privateOnShow, seen, tier } from "./screen";
 
@@ -99,12 +101,14 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
       );
       card.dataset.agent = "never";
       asks.appendChild(card);
+      watch();
     });
     if (yes === null) throw new No("The person did not answer in time. Do not try again at once; go on with something else, or put it on the shelf.");
     if (!yes) throw new No("The person said no.");
   };
   const asks = h("div", { class: "drv-asks" });
   document.body.appendChild(asks);
+  const watch = onlyStill(asks, "button");
 
   const mark = (el: HTMLElement) => {
     el.scrollIntoView({ block: "nearest" });
@@ -131,6 +135,8 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
     throw new Error(`Several sessions fit "${what}". Use the beginning of an id:\n${some.slice(0, 10).map((s) => line(s, dir)).join("\n")}`);
   };
 
+  /** What comes to the front by this was brought there by the session: the keyboard stays where it is. */
+  const by = <T>(who: Who, run: () => T): T => as({ person: false, name: who.title }, run);
   const press = async (who: Who, el: HTMLElement) => {
     if ((el as HTMLButtonElement).disabled) throw new Error(`"${nameOf(el)}" cannot be used now.`);
     if (isField(el)) throw new Error('That is a field. Use "fill".');
@@ -144,7 +150,7 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
     if (gone()) throw new Error("It is not on screen any more. Look again.");
     mark(el);
     pressed = ++count;
-    el.click();
+    by(who, () => el.click());
     await wait(250);
     return `Pressed "${nameOf(el)}".`;
   };
@@ -183,11 +189,12 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
   const front = () => [...document.querySelectorAll<HTMLElement>(".ses-modal, .ses-menu, .ctxmenu")].pop() ?? null;
 
   const run = async (who: Who, s: Step): Promise<string> => {
+    const mine = (dialog: Element) => opened.get(dialog) === who.key;
     switch (s.do) {
       case "help":
         return HELP;
       case "look":
-        return look(typeof s.part === "string" ? s.part : null);
+        return look(typeof s.part === "string" ? s.part : null, mine);
       case "picture": {
         const nothingPrivate = () => {
           if (privateOnShow()) throw new No("Something is on screen that is between the person and Tether alone. There is no picture while it is.");
@@ -216,7 +223,7 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
         return "Shown.";
       }
       case "tab":
-        return press(who, find(s, (el) => el.matches(".term-tab, .ed-tab")));
+        return press(who, find(s, mine, (el) => el.matches(".term-tab, .ed-tab")));
       case "sessions": {
         const [all, dir] = await Promise.all([sessions(), home()]);
         const want = typeof s.find === "string" ? s.find.toLowerCase().split(/\s+/).filter(Boolean) : [];
@@ -230,7 +237,7 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
           // A closed one is started for it.
           if (!x.live) await mayI(who, "each", `open the closed session "${x.title}"`, "Claude starts in a new tab and goes on with that conversation.");
           await quiet();
-          ctx.openSession(x);
+          by(who, () => ctx.openSession(x));
           await wait(400);
           return `Opened "${x.title}".`;
         }
@@ -247,7 +254,7 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
         if (url.protocol !== "https:" && !(url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname))) throw new Error("Only https pages, and pages of this computer.");
         await mayI(who, "ask", "open this page in a tab", url.href);
         await quiet();
-        ctx.emit("page-open", { configDir: "", name: url.host, url: url.href, site: url.href });
+        by(who, () => ctx.emit("page-open", { configDir: "", name: url.host, url: url.href, site: url.href }));
         return "Opened.";
       }
       case "account": {
@@ -257,10 +264,10 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
         await quiet();
         // One that runs in a tab here is closed by the move, and has to be in front for it.
         if (x.live) {
-          ctx.openSession(x);
+          by(who, () => ctx.openSession(x));
           await wait(800);
         }
-        await parts.continueWith(x, to);
+        await by(who, () => parts.continueWith(x, to));
         return `"${x.title}" goes on with "${to}".`;
       }
       case "idea":
@@ -273,12 +280,12 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
         const [x, words] = [await one(text(s, "session")), plain(text(s, "text"))];
         await mayI(who, "ask", `type this into the prompt of "${x.title}", without sending it`, words);
         await quiet();
-        return (await ctx.handTask(x, words)) ? "It stands at the prompt, or in the clipboard when that session is busy. The person sends it." : "It could not be typed there.";
+        return (await by(who, () => ctx.handTask(x, words))) ? "It stands at the prompt, or in the clipboard when that session is busy. The person sends it." : "It could not be typed there.";
       }
       case "press":
-        return press(who, find(s));
+        return press(who, find(s, mine));
       case "menu": {
-        const el = find(s, (e) => !isField(e));
+        const el = find(s, mine, (e) => !isField(e));
         if (tier(el) === "never") throw new No("This is the person's alone.");
         mark(el);
         const r = el.getBoundingClientRect();
@@ -286,10 +293,11 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
         await wait(100);
         const m = front();
         if (!m?.matches(".ses-menu, .ctxmenu")) throw new Error("It has no menu.");
-        return look("dialog");
+        opened.set(m, who.key);
+        return look("dialog", mine);
       }
       case "fill":
-        return fill(who, find(s, isField), typeof s.text === "string" ? plain(s.text) : "");
+        return fill(who, find(s, mine, isField), typeof s.text === "string" ? plain(s.text) : "");
       case "close": {
         const el = front();
         if (!el) return "Nothing is open.";
@@ -303,7 +311,7 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
       case "wait": {
         const ms = Math.min(20_000, Math.max(0, Number(s.ms ?? 20_000) || 0));
         if (typeof s.for !== "string") return await wait(ms), "Waited.";
-        for (const end = Date.now() + ms; Date.now() < end; await wait(250)) if (look(null).toLowerCase().includes(s.for.toLowerCase())) return "It is there.";
+        for (const end = Date.now() + ms; Date.now() < end; await wait(250)) if (look(null, mine).toLowerCase().includes(s.for.toLowerCase())) return "It is there.";
         throw new Error(`"${s.for}" did not appear.`);
       }
       case "call":

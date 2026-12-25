@@ -1,18 +1,18 @@
 .shf-root { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--bg-elev); color: var(--fg); }
 .shf-head { flex: none; display: flex; align-items: center; gap: 4px; height: 30px; padding: 0 10px 0 6px; border-bottom: 1px solid var(--border); }
-.shf-sum { flex: 1 1 auto; min-width: 0; overflow: hidden; text-align: right; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--fg-faint); }
+.shf-sum { flex: 1 1 auto; min-width: 0; overflow: hidden; text-align: right; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--fg-faint); }
 .prs-find.shf-find { flex: none; margin: 6px 8px; }
 .shf-list { flex: 1 1 auto; min-height: 0; overflow: auto; overflow-wrap: anywhere; }
-.shf-title { margin: 0; padding: 9px 10px 4px; font-size: 11px; font-weight: 600; color: var(--fg-faint); }
+.shf-title { margin: 0; padding: 9px 10px 4px; font-size: 12px; font-weight: 600; color: var(--fg-faint); }
 .shf-card, .shf-sent { padding: 9px 10px 8px; border-bottom: 1px solid var(--border); }
-.shf-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 1px 7px; font-size: 11px; color: var(--fg-muted); }
+.shf-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 1px 7px; font-size: 12px; color: var(--fg-muted); }
 .shf-id { flex: none; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--accent); }
 .shf-id.is-stop { color: var(--danger); }
 .shf-card.is-stop { border-left: 2px solid var(--danger); padding-left: 8px; }
 .shf-card[inert] { opacity: 0.55; }
 .shf-card.is-given { border-left-color: var(--border); }
 .shf-what.is-exact { white-space: pre-wrap; }
-.shf-what-now { max-height: 180px; margin: 5px 0 7px; padding: 6px 8px; overflow: auto; border-radius: var(--radius); background: var(--bg-input); font: 11px/1.45 var(--font-mono); white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
+.shf-what-now { max-height: 180px; margin: 5px 0 7px; padding: 6px 8px; overflow: auto; border-radius: var(--radius); background: var(--bg-input); font: 12px/1.45 var(--font-mono); white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
 .shf-own.is-send { flex-wrap: wrap; justify-content: flex-end; margin-top: 6px; }
 .shf-choice[aria-pressed="true"] { border-color: var(--accent); background: var(--bg-hover); }
 .shf-id.is-open { color: var(--warn); }
@@ -24,11 +24,11 @@
 .shf-steps { margin: 0 0 8px; padding-left: 20px; list-style: decimal; line-height: 1.45; color: var(--fg-muted); user-select: text; -webkit-user-select: text; }
 .shf-steps li + li { margin-top: 3px; }
 .shf-choices { display: flex; flex-direction: column; gap: 5px; margin-bottom: 6px; }
-.shf-choice { display: flex; flex-direction: column; gap: 1px; padding: 6px 9px; text-align: left; background: var(--bg-input); color: var(--fg); border: 1px solid var(--border); border-radius: var(--radius); font: inherit; cursor: pointer; }
+.shf-choice { display: flex; flex-direction: column; gap: 1px; padding: 6px 9px; text-align: left; background: var(--bg-input); color: var(--fg); border: 1px solid var(--edge); border-radius: var(--radius); font: inherit; cursor: pointer; }
 .shf-choice:hover { background: var(--bg-hover); }
 .shf-choice.is-best { border-color: var(--accent); }
 .shf-label { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 8px; }
-.shf-label i { font-style: normal; font-size: 11px; color: var(--accent); }
+.shf-label i { font-style: normal; font-size: 12px; color: var(--accent); }
 .shf-what { font-size: 12px; line-height: 1.35; color: var(--fg-muted); }
 .shf-own { display: flex; align-items: flex-end; gap: 5px; }
 .ses-input.shf-text { height: 26px; padding: 4px 7px; line-height: 16px; resize: none; overflow: hidden; }
@@ -38,7 +38,7 @@
 .shf-more > summary:hover, .shf-drop:hover { color: var(--fg); }
 .shf-drop { position: absolute; top: 0; right: 0; padding: 0; background: none; border: 0; font: inherit; color: var(--fg-faint); cursor: pointer; }
 .shf-part { margin-top: 7px; line-height: 1.45; user-select: text; -webkit-user-select: text; }
-.shf-part h4 { margin: 0 0 1px; font-size: 11px; font-weight: 600; color: var(--fg-faint); }
+.shf-part h4 { margin: 0 0 1px; font-size: 12px; font-weight: 600; color: var(--fg-faint); }
 .shf-part p { margin: 0; white-space: pre-wrap; }
 .shf-part ul, .shf-part ol { margin: 0; padding-left: 16px; list-style: disc; }
 .shf-part ol { list-style: decimal; }

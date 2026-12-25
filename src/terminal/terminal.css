@@ -115,9 +115,9 @@
   border-radius: 8px;
   background: var(--warn);
   color: var(--bg);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 600;
-  line-height: 15px;
+  line-height: 16px;
 }
 .term-tab-badge:empty,
 .term-tab-sub:empty {
@@ -125,7 +125,7 @@
 }
 /* looked at, but still there: it steps back */
 .term-tab-active .term-tab-badge {
-  background: color-mix(in srgb, var(--warn) 22%, transparent);
+  background: var(--signal-wash);
   color: var(--warn);
 }
 .term-tab-new {
@@ -140,8 +140,8 @@
   background: none;
   color: var(--warn);
   font: inherit;
-  font-size: 11px;
-  line-height: 17px;
+  font-size: 12px;
+  line-height: 18px;
   cursor: pointer;
 }
 .term-waiting:hover {
@@ -187,7 +187,7 @@
 .term-tab-drag {
   z-index: 2;
   background: var(--bg-active);
-  box-shadow: 0 2px 8px rgb(0 0 0 / 0.35);
+  box-shadow: var(--shadow);
 }
 
 .term-tab-title {
@@ -200,7 +200,7 @@
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--fg-faint);
 }
 
@@ -242,7 +242,7 @@
 }
 .term-tab-close:focus-visible,
 .term-plus:focus-visible {
-  outline: 1px solid var(--accent);
+  outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 
@@ -286,6 +286,44 @@
   background-color: transparent !important;
 }
 
+/* Dimmed text in the usual colour. xterm draws it at half strength, too weak to read; this is stronger than its
+   own rule by one step. Text that is dimmed and coloured stays as it is. */
+.term-host .xterm .xterm-rows .xterm-dim:not([class*="xterm-fg-"]),
+.psn-screen .xterm .xterm-rows .xterm-dim:not([class*="xterm-fg-"]) {
+  color: var(--t-dim);
+}
+
+/* over the terminal: it listens in a moment, or who brought it to the front */
+.term-line {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  z-index: 4;
+  max-width: calc(100% - 40px);
+  transform: translateX(-50%);
+  padding: 4px 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-raised);
+  color: var(--fg-muted);
+  font-size: 12px;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.term-line[hidden] {
+  display: none;
+}
+.term-line.is-hands {
+  border-color: var(--accent);
+  color: var(--fg);
+  cursor: pointer;
+  pointer-events: auto;
+}
+
 /* find bar over a terminal (Cmd+F) */
 .term-find {
   position: absolute;
@@ -298,7 +336,7 @@
   padding: 3px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  background: var(--bg-elev);
+  background: var(--bg-raised);
   font-family: var(--font-ui);
   font-size: 12px;
 }
@@ -306,7 +344,7 @@
   width: 180px;
   height: 22px;
   padding: 0 6px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--edge);
   border-radius: var(--radius);
   background: var(--bg-input);
   color: var(--fg);

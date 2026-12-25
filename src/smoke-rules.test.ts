@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { claudeScreenVerdict, editorVerdict, gist, leftOf, parseModes, pageVerdict, previewVerdict } from "./smoke-rules";
 
 describe("parseModes", () => {
-  const none = { ui: false, claude: false, hostile: false, viewer: false, remote: false, look: false };
+  const none = { ui: false, claude: false, hostile: false, viewer: false, remote: false, look: false, weight: false };
   it.each([
     ["1", false, none],
     ["basic", true, none],
@@ -14,9 +14,10 @@ describe("parseModes", () => {
     [" UI , Hostile ", false, { ...none, ui: true, hostile: true }],
     ["hostile", false, { ...none, ui: true, hostile: true }],
     ["viewer", false, { ...none, ui: true, viewer: true }],
-    ["ui,viewer,hostile,claude", false, { ui: true, claude: true, hostile: true, viewer: true, remote: false, look: false }],
+    ["ui,viewer,hostile,claude", false, { ui: true, claude: true, hostile: true, viewer: true, remote: false, look: false, weight: false }],
     ["ui,remote", false, { ...none, ui: true, remote: true }],
     ["look", true, { ...none, look: true }],
+    ["weight", true, { ...none, weight: true }],
   ])("%j with a stand-in binary: %j", (value, bin, want) => {
     expect(parseModes(value, bin)).toEqual(want);
   });

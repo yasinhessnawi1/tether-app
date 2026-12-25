@@ -4,6 +4,7 @@ import type { AppCtx } from "../ctx";
 import { basename, h, shortPath, slashes } from "../dom";
 import { openForm } from "../docs/form";
 import { errText, openModal } from "../sessions/modal";
+import { asNow } from "../ui/who";
 import { machineName } from "../names";
 import { free } from "../room/pure";
 import { askedStrip } from "./asked";
@@ -194,9 +195,10 @@ function startNew(ctx: AppCtx, idea: string, p: Profile, k: Known, plan: (Plan &
       if (!name) return "Give it a name.";
       const dir = slashes(folder).replace(/^~(?=\/|$)/, () => k.home).replace(/\/+$/, "");
       if (!dir.startsWith(k.home + "/")) return "Choose a folder inside your home folder.";
+      const go = asNow();
       void (async () => {
         const at = await api.ideaPlace(dir);
-        ctx.newSession({ machine: "local", envConfigDir: p.envConfigDir, cwd: dir, title: name, profileName: p.name, args: ["--name", name, "--", leadPrompt(idea, at)] });
+        go(() => ctx.newSession({ machine: "local", envConfigDir: p.envConfigDir, cwd: dir, title: name, profileName: p.name, args: ["--name", name, "--", leadPrompt(idea, at)] }));
         done();
       })().catch((e: unknown) => ctx.toast("Could not start: " + errText(e), "error"));
       return null;

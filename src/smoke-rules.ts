@@ -13,6 +13,8 @@ export interface SmokeModes {
   remote: boolean;
   /** Real keys and clicks, and pictures. Alone, on a made-up home. */
   look: boolean;
+  /** What the window costs, in numbers. Alone, on a made-up home. */
+  weight: boolean;
 }
 
 /**
@@ -31,7 +33,7 @@ export function parseModes(value: string, claudeBinSet: boolean): SmokeModes {
   const hostile = words.includes("hostile");
   const viewer = words.includes("viewer");
   const remote = words.includes("remote");
-  return { ui: ui || claude || hostile || viewer || remote, claude, hostile, viewer, remote, look: words.includes("look") };
+  return { ui: ui || claude || hostile || viewer || remote, claude, hostile, viewer, remote, look: words.includes("look"), weight: words.includes("weight") };
 }
 
 /** Lines Tether or the tab's wrapper script print when the program did not start or has ended. */

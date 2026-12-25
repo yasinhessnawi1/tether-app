@@ -3,12 +3,15 @@ import { listen } from "@tauri-apps/api/event";
 import "../styles/tokens.css";
 import "./notch.css";
 import { clear, h } from "../dom";
+import { onlyStill } from "../ui/still";
 import { answers, details, DOUBT, first, folder, level, linesBelow, meant, putAnswer, questionsOf, isAsk, isOld, isWritten, replyOf, resting, restKey, tail, talkTo, visible, wants, waysOf, where, writtenOf, yesOrNo, type Ask, type Limits, type NotchState, type Put, type Question, type Talk, type Way } from "./pure";
 
 /** A card that has just come cannot be answered yet: the click was meant for what was there before. */
 const CALM_MS = 600;
 
 const root = document.getElementById("notch")!;
+// Drawn anew each time: a button is the same one while it says the same about the same question.
+const watch = onlyStill(root, ".nt-option, .nt-answer, .nt-main", (b) => shown + " " + b.textContent);
 let state: NotchState = { asks: [], waiting: [], put: [], limits: [], talk: null, sessions: [], seen: false };
 let chosen = new Map<string, string[]>();
 let shown = "";
@@ -324,6 +327,7 @@ function draw(): void {
   if (text) text.scrollTop = at[1];
   below();
   page.scrollTop = at[0];
+  watch();
   void invoke("notch_height", { height: Math.ceil(root.getBoundingClientRect().height) }).then(fit);
 }
 window.addEventListener("resize", fit);

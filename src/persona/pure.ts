@@ -154,9 +154,6 @@ export function stateLine(s: PersonaState, name: string, on = true): string {
 /** These show the terminal by themselves: the answer is there, or the reason. */
 export const needsTerminal = (s: PersonaState["state"]): boolean => s === "slow" || s === "asks" || s === "noTools";
 
-/** Somebody writes there, so nothing takes the keyboard away from them. */
-export const inField = (a: { tagName: string; isContentEditable?: boolean } | null): boolean => a !== null && (["INPUT", "TEXTAREA", "SELECT"].includes(a.tagName) || a.isContentEditable === true);
-
 /** Today's count. It decides nothing, so it promises nothing. */
 export const USED_WHAT = "What it has used is shown by list price. With a subscription that is not a bill: it only says how much it weighs on the limits of the account.";
 export const usedLine = (u: PersonaUsed, account: string | null = null): string => [account ? `on ${account}` : "", u.turns || u.usd ? `about $${u.usd.toFixed(2)} today, list price` : ""].filter(Boolean).join(", ");

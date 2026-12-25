@@ -21,7 +21,7 @@ import { asksAccounts, closeOrder, elsewhereText, isBackground, isSubcommand, op
 import type { Pane } from "./launch";
 import { buildLayout } from "./layout/layout";
 import { mountSessionsPanel } from "./sessions/index";
-import { isModalOpen, openModal } from "./sessions/modal";
+import { isModalOpen, openMenu, openModal } from "./sessions/modal";
 import { mountMemory } from "./memory";
 import { mountUpdates, takeReopen } from "./update";
 import { claudeCodeUrl } from "./remote/pure";
@@ -41,7 +41,9 @@ import goOn from "./go-on.txt?raw";
 import { runSmoke, type SmokeHandles } from "./smoke";
 import { followOwn, loadOwn, mine, onOwn, putOwn } from "./own";
 import type { Theme } from "./own/pure";
+import { type Look, keepLook, look, onContrast, putLook } from "./look";
 import { appKeys } from "./platform";
+import { PERSON, answered, as, asNow, watchHands, who } from "./ui/who";
 
 /** The theme of the last start, for the moment before the settings are read. Up to 0.16 it was kept in the other key. */
 const THEME_KEY = "tether.own.theme";
@@ -110,6 +112,8 @@ function start(): void {
   window.addEventListener("unhandledrejection", (e) => {
     void log("error", "unhandled rejection: " + errText(e.reason));
   });
+
+  watchHands();
 
   let theme: Theme = mine().theme ?? initialTheme();
   document.documentElement.dataset.theme = theme;
@@ -411,11 +415,12 @@ function start(): void {
   /** Types into the prompt of a session that waits, and sends nothing. Null, or why it did not. */
   const typeInto = async (s: SessionInfo, text: string): Promise<null | "outside" | "busy" | "failed"> => {
     const now = async () => (await api.listSessions(s.machine)).find((x) => sessionKey(x) === sessionKey(s)) ?? s;
+    const go = asNow();
     try {
       let at = await now();
       if (tabRunning(at) === null) {
         if (at.live) return "outside";
-        await openSession(at);
+        await go(() => openSession(at));
         for (let i = 0; i < 20 && at.live?.status !== "idle"; i++) {
           await new Promise((r) => window.setTimeout(r, 1000));
           at = await now();
@@ -423,9 +428,11 @@ function start(): void {
       }
       const key = tabRunning(at);
       if (key === null || at.live?.status !== "idle") return "busy";
-      claudeTabs?.activate(key);
-      // not sent: something half-written may stand in the prompt
-      ctx.sendToClaude(text);
+      go(() => {
+        claudeTabs?.activate(key);
+        // not sent: something half-written may stand in the prompt
+        ctx.sendToClaude(text);
+      });
       return null;
     } catch (e) {
       ctx.toast("Could not reach the session: " + errLine(e), "error");
@@ -440,6 +447,7 @@ function start(): void {
       return;
     }
     const seq = ++openSeq;
+    const go = asNow();
     // Once something was ended for this one it is opened, whatever was asked for since.
     let ended = false;
     const late = () => !ended && seq !== openSeq;
@@ -478,8 +486,7 @@ function start(): void {
         "This session is open in a tab under " + other + ". Close that tab to open it under " + s.profileName + ".",
       );
       calls = about?.calls || undefined; // the tick goes along to the new tab
-      tabs.activate(rival);
-      if (!(await tabs.requestCloseActive(true))) return;
+      if (!(await go(() => (tabs.activate(rival), tabs.requestCloseActive(true))))) return;
       if (ran) {
         ended = true;
         // It still writes the end of the conversation. One that does not end is asked about in step 5.
@@ -534,7 +541,7 @@ function start(): void {
       if (late()) return;
       const ours = tabRunning(s); // the process that runs it now may be a tab's own
       if (ours !== null) {
-        focusSessionTab(ours, s);
+        go(() => focusSessionTab(ours, s));
         return;
       }
       plan = openPlan(s);
@@ -546,7 +553,7 @@ function start(): void {
       if (late()) return;
       if (host) {
         if (rival !== null) ctx.toast(`"${s.title}" still runs, so it is shown and not opened under ${s.profileName}.`);
-        return ctx.showTerminal(s.machine, host);
+        return go(() => ctx.showTerminal(s.machine, host));
       }
       const bridge = plan.bridgeSessionId;
       const choices = [
@@ -573,12 +580,12 @@ function start(): void {
     // the answers above took time: the session may have got a tab meanwhile
     const meanwhile = tabRunning(s);
     if (meanwhile !== null) {
-      focusSessionTab(meanwhile, s);
+      go(() => focusSessionTab(meanwhile, s));
       return;
     }
     const other = rivalTab(s);
     if (other !== null) {
-      tabs.activate(other);
+      go(() => tabs.activate(other));
       return;
     }
 
@@ -588,7 +595,7 @@ function start(): void {
     // the session's own key may still name a tab that has since moved on to another session
     const openKey = tabs.has(key) ? key + "#" + ++tabSeq : key;
     const put = () => openClaudeTab(spec, { key: openKey, title: s.title, subtitle, say, calls }, { machine: s.machine, cwd, session: s, keepWorkspace: false });
-    if (seq === openSeq) put();
+    if (seq === openSeq) go(put);
     else tabs.aside(put);
   };
 
@@ -715,13 +722,14 @@ function start(): void {
   const showTerminal = async (machine: string, info: PtyInfo, instead?: string): Promise<void> => {
     const note = readNote(info.note);
     if (!note) return;
+    const go = asNow();
     try {
       const n = noteFrom(note, machine, info.id);
       const id = machine === "local" ? info.id : await api.ptyAdopt(machine, info.id, writeNote(n));
       const kept: KeptTab = { id, spec: n.spec, meta: { key: n.key, title: n.title, subtitle: machine === "local" ? n.subtitle : machineName(machine), calls: machine === "local" ? n.calls : undefined } };
       if (n.pane === "shell") {
         layout.setShellVisible(true);
-        shellTabs?.show(kept);
+        go(() => shellTabs?.show(kept));
         return;
       }
       const tabs = claudeTabs;
@@ -731,7 +739,7 @@ function start(): void {
         if (!tabs.hasPty(id)) tabRecs.set(n.key, (n.extra as TabRec | null | undefined) ?? { machine, cwd: n.spec.cwd, session: null, keepWorkspace: false });
         tabs.show(kept);
       };
-      if (instead === undefined) put();
+      if (instead === undefined) go(put);
       else tabs.aside(put, instead === activeClaudeKey);
     } catch (e) {
       ctx.toast("Could not show the terminal: " + errLine(e), "error");
@@ -829,9 +837,9 @@ function start(): void {
       toastStack.appendChild(el);
       if (!seen) setTimeout(() => el.remove(), 4000);
     },
-    confirm,
-    choose,
-    pickPath,
+    confirm: (text, opts) => confirm(text, opts).finally(answered),
+    choose: (text, opts) => choose(text, opts).finally(answered),
+    pickPath: (kind, opts) => pickPath(kind, opts).finally(answered),
     setFileNotice(notice) {
       try {
         fileTree?.setNotice(notice);
@@ -930,6 +938,8 @@ function start(): void {
 
   /** Terminals that already run: the page was reloaded, or the last Tether left them running. */
   const restoreTabs = async (): Promise<void> => {
+    // The person has just opened the window. When they have clicked or typed since, the keyboard stays there.
+    const go = as(PERSON, asNow);
     const kept = { claude: [] as KeptTab[], shell: [] as KeptTab[] };
     for (const p of await api.ptyList()) {
       const n = readNote(p.note);
@@ -949,9 +959,9 @@ function start(): void {
     }
     if (kept.shell.length) {
       layout.setShellVisible(true);
-      shellTabs?.restore(kept.shell, null);
+      go(() => shellTabs?.restore(kept.shell, null));
     }
-    if (kept.claude.length) claudeTabs?.restore(kept.claude, localStorage.getItem(ACTIVE_TAB_KEY));
+    if (kept.claude.length) go(() => claudeTabs?.restore(kept.claude, localStorage.getItem(ACTIVE_TAB_KEY)));
     claudeTabs?.restorePages();
     const again = takeReopen();
     for (const f of again.files) ctx.openFile(f.machine, f.path, { root: f.root });
@@ -1076,10 +1086,28 @@ function start(): void {
     }
     ctx.emit("theme", theme);
   };
-  const toggleTheme = () => {
-    setTheme(theme === "dark" ? "light" : "dark");
-    putOwn([{ kind: "choice", key: "theme", value: theme }]);
+  const chooseTheme = (to: Theme) => {
+    setTheme(to);
+    putOwn([{ kind: "choice", key: "theme", value: to }]);
   };
+  // Until there are settings: all that changes how the window looks is in this menu.
+  const themeMenu = (at: DOMRect) => {
+    const { contrast, before } = look();
+    const change = (to: Partial<Look>) => {
+      keepLook(to);
+      ctx.emit("theme", theme);
+    };
+    openMenu(at.right, at.bottom + 4, [
+      { label: "Light", on: theme === "light", action: () => chooseTheme("light") },
+      { label: "Dark", on: theme === "dark", action: () => chooseTheme("dark") },
+      { label: "More contrast", on: contrast, action: () => change({ contrast: !contrast }), separatorBefore: true },
+      { label: "Colours of before", on: before, action: () => change({ before: !before }) },
+    ]);
+  };
+  onContrast(() => {
+    putLook();
+    ctx.emit("theme", theme);
+  });
   followOwn((text) => ctx.toast(text, "error"));
   onOwn(() => {
     const to = mine().theme;
@@ -1088,10 +1116,11 @@ function start(): void {
 
   const toggleShell = () => {
     if (layout.shellVisible()) {
+      const had = layout.shellEl.contains(document.activeElement);
       layout.setShellVisible(false);
-      // the hidden terminal must not keep the keyboard
-      if (claudeTabs && (claudeTabs.count() > 0 || claudeTabs.fixedInFront())) claudeTabs.focus();
-      else (document.activeElement as HTMLElement | null)?.blur();
+      // The hidden terminal must not keep the keyboard, and one that did not have it takes none away.
+      if (who().person && claudeTabs && (claudeTabs.count() > 0 || claudeTabs.fixedInFront())) claudeTabs.focus();
+      else if (had) (document.activeElement as HTMLElement | null)?.blur();
       return;
     }
     if (!shellTabs) {
@@ -1107,15 +1136,16 @@ function start(): void {
       shellTabs.open(workspace.machine, workspace.root);
       return;
     }
+    const go = asNow();
     api.fsHome("local").then(
       (home) => {
-        if (shellTabs && shellTabs.count() === 0) shellTabs.open("local", home);
+        if (shellTabs && shellTabs.count() === 0) go(() => shellTabs?.open("local", home));
       },
       (e) => ctx.toast("Could not open a shell: " + errLine(e), "error"),
     );
   };
 
-  layout.onToggleTheme(toggleTheme);
+  layout.onTheme(themeMenu);
   layout.onToggleShell(toggleShell);
 
   // ---- closing a tab, quitting -------------------------------------------
@@ -1217,7 +1247,7 @@ function start(): void {
   // a click on the mark at the top of the screen
   listen<string>("tether://show-terminal", (e) => {
     const n = readNote(e.payload);
-    if (n?.pane === "claude") claudeTabs?.activate(n.key);
+    if (n?.pane === "claude") as(PERSON, () => claudeTabs?.activate(n.key));
     else if (n) layout.setShellVisible(true);
   }).catch((e: unknown) => void log("error", "listen show-terminal: " + errText(e)));
   onAppEvent("tether://show-questions", () => layout.showLower("shelf"));
@@ -1227,7 +1257,8 @@ function start(): void {
   onAppEvent("tether://not-back", notBack);
   notBack();
   listen<string>("tether://not-carried", (e) => ctx.toast("A session at its limit could not go on by itself: " + e.payload, "error")).catch((e: unknown) => void log("error", "listen not-carried: " + errText(e)));
-  onAppEvent("tether://close-tab", closeFocusedTab);
+  // from the menu of the Mac, or its key
+  onAppEvent("tether://close-tab", () => as(PERSON, closeFocusedTab));
   onAppEvent("tether://update-ready", () => void updates?.look());
   onAppEvent("tether://update-check", () => void updates?.check());
   onAppEvent("tether://quit-requested", () => {
@@ -1288,6 +1319,7 @@ function start(): void {
 }
 
 async function finish(handles: SmokeHandles): Promise<void> {
+  performance.mark("ready");
   await log("info", "ready");
   await api.updateShown().catch((e: unknown) => log("error", "update: " + errText(e)));
   let mode: string | null = null;
@@ -1304,6 +1336,7 @@ async function finish(handles: SmokeHandles): Promise<void> {
 }
 
 document.documentElement.dataset.theme = initialTheme();
+putLook();
 loadOwn().then(start).catch((e: unknown) => {
   void log("error", "startup failed: " + errText(e));
   const pre = document.createElement("pre");

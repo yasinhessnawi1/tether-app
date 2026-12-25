@@ -7,6 +7,7 @@ import { h, clear, basename, isAbsolute, slashes } from "../dom";
 import { openModal, isModalOpen, errText } from "./modal";
 import { splitArgs, accountSlug, inTurn } from "./pure";
 import { Here, HERE } from "../platform";
+import { asNow } from "../ui/who";
 
 export { splitArgs };
 
@@ -71,10 +72,11 @@ function profileLabel(p: Profile): string {
 }
 
 export async function startLogin(ctx: AppCtx, machine: string, name: string, envConfigDir: string | null): Promise<void> {
+  const go = asNow();
   try {
     const home = await api.fsHome(machine);
     // a login is not a project: the file tree stays where it is
-    ctx.newSession({ machine, envConfigDir, cwd: home, title: "Log in: " + name, args: ["auth", "login"], keepWorkspace: true, profileName: name });
+    go(() => ctx.newSession({ machine, envConfigDir, cwd: home, title: "Log in: " + name, args: ["auth", "login"], keepWorkspace: true, profileName: name }));
   } catch (e) {
     ctx.toast("Could not start log in: " + errText(e), "error");
   }
@@ -208,6 +210,7 @@ export function openNewSessionDialog(
     }
     starting = true;
     startBtn.disabled = true;
+    const go = asNow();
     const forMachine = machine;
     try {
       // Enter can arrive before the accounts have: without this wait the session would
@@ -236,14 +239,14 @@ export function openNewSessionDialog(
       const args = splitArgs(argsIn.value);
       // close first: the new terminal takes the keyboard, and the dialog must not take it back
       modal.close();
-      ctx.newSession({
+      go(() => ctx.newSession({
         machine,
         envConfigDir: prof ? prof.envConfigDir : null,
         cwd,
         title: basename(cwd) || cwd,
         args: args.length ? args : undefined,
         profileName: prof?.name,
-      });
+      }));
     } catch (e) {
       ctx.toast("Could not start the session: " + errText(e), "error");
     } finally {
