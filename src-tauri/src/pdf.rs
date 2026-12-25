@@ -795,6 +795,8 @@ mod tests {
         let fx = Fixture::new("slow");
         // `exec`, so that the kill reaches the sleeping process itself.
         let b = fx.browser("printf '%%PDF-1.4\\nhalf' > \"$out\"; exec sleep 30");
+        // The first call asks the login shell, which has seconds of its own.
+        let _ = util::base_env();
         let t = Instant::now();
         let err = fx.export(&b, 300).unwrap_err();
         assert!(err.starts_with("PDF export timed out"), "{err}");
