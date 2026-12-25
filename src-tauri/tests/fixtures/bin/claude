@@ -59,6 +59,13 @@ echo "FAKE CLAUDE ready"
 while IFS= read -r line; do
   case "$line" in
     /exit) exit 0 ;;
+    "/asks "*)
+      # /asks <tether> <file>: puts the question in the file, as the real one has its hook do.
+      set -- ${line#/asks }
+      printf '\033]7501;state=blocked:kind=permission\007'
+      said=$("$1" --ask < "$2")
+      printf '\033]7501;state=idle\007SAID:%s\n' "$said"
+      ;;
     *) printf 'GOT:%s\n' "$line" ;;
   esac
 done

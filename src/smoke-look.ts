@@ -715,6 +715,55 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     return "there and back, in light and dark";
   });
 
+  await check("cards", async () => {
+    // Real questions, over the real way in. The stand-in prints what its hook was told.
+    if (!env.pictures) throw new Skip("TETHER_SMOKE_PICTURES is not set");
+    const app = await api.appEnv("TETHER_SMOKE_APP");
+    if (!app) throw new Error("TETHER_SMOKE_APP is not set");
+    if (!claude.count()) await open("Draw the garden map");
+    await click(one(".ses-row", "Draw the garden map"));
+    await must(() => inFront().includes("Draw the garden map"), "the session is not in front");
+    await lower("Questions", ".shf-root");
+    const was = env.pictures + "/before.jsonl";
+    await api.fsWriteText("local", was, '{"permissionMode":"auto"}\n');
+    const rule = (ruleContent: string) => ({ type: "addRules", rules: [{ toolName: "Bash", ruleContent }], behavior: "allow", destination: "localSettings" });
+    const steps = Array.from({ length: 14 }, (_, i) => i + 1 + ". Draw row " + (i + 1) + " of the beds, with the colour of its plant");
+    const cards: [string, string, object, object[], string, string][] = [
+      ["command", "Bash", { command: "npm run draw -- --beds north,south --legend --out build/garden-map.svg", description: "Draw the map with both beds" }, [rule("npm run draw *")], "Yes, and always allow this", '"addRules"'],
+      ["edit", "Edit", { file_path: env.cwd + "/src/beds.js", old_string: 'export const beds = ["north", "south"];', new_string: 'export const beds = ["north", "south", "herbs"];' }, [], "Allow once", '"allow"'],
+      ["plan", "ExitPlanMode", { plan: "# The legend\n\n" + steps.join("\n") }, [], "Start, ask me before edits", '"default"'],
+      ["choice", "AskUserQuestion", { questions: [{ question: "Which font for the legend?", header: "Font", multiSelect: false, options: [{ label: "The one of the map", description: "Nothing new to load" }, { label: "A narrow one", description: "Long names fit on one line" }] }] }, [], "A narrow one", '"A narrow one"'],
+    ];
+    const card = () => shown(".shf-card.is-stop")[0];
+    for (const [name, tool, input, offers, press, told] of cards) {
+      const file = env.pictures + "/" + name + ".json";
+      await api.fsWriteText("local", file, JSON.stringify({ session_id: "aaaaaaaa-0000-4000-8000-000000000001", cwd: env.cwd, permission_mode: "default", transcript_path: was, hook_event_name: "PermissionRequest", tool_name: tool, tool_input: input, permission_suggestions: offers }));
+      claude.sendText("/asks " + app + " " + file + "\r");
+      await must(() => !!card(), () => "no card for " + name + "; screen: " + gist(claude.screenText()), 10000);
+      await picture("dark-card-" + name);
+      await wants("Light");
+      await picture("light-card-" + name);
+      await wants("Dark");
+      if (name === "plan") {
+        await resize(SMALL);
+        await picture("dark-card-plan-small");
+        await resize(LARGE);
+      }
+      for (const b of card().querySelectorAll<HTMLElement>("button")) {
+        if (b.scrollWidth > b.clientWidth + 1) throw new Error("cut off on " + name + ": " + b.textContent);
+      }
+      const button = Array.from(card().querySelectorAll<HTMLElement>("button")).find((b) => (b.querySelector(".shf-label") ?? b).textContent === press);
+      if (!button) throw new Error(name + " has no " + press + ", but " + gist(card().textContent ?? ""));
+      button.scrollIntoView({ block: "nearest" });
+      await sleep(CAREFUL_MS + 200);
+      await click(button);
+      await must(() => claude.screenText().replace(/\n/g, "").includes(told) && !card(), () => press + " on " + name + " did not arrive; screen: " + gist(claude.screenText()), 15000);
+      claude.sendText("\r");
+    }
+    await lower("Files", ".ft-row");
+    return cards.length + " questions, asked, shown and answered";
+  });
+
   await check("the one to talk to", async () => {
     // By keyboard there and back; set up from nothing. It is not switched on: nothing starts here.
     if (!claude.count()) await open("Draw the garden map");
