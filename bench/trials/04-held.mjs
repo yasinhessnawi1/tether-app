@@ -117,9 +117,45 @@ export async function run(t) {
     await s.end();
   }
 
+  // The control: the bench must see it when a key does answer. How long does a new prompt take no key?
+  for (const [name, keys] of [["plain Enter", KEYS.enter], ["Ctrl+X Enter", KEYS.send], ["Ctrl+X Enter, the message, twice", KEYS.send]]) {
+    const draft = name.includes("message");
+    let open;
+    let gate;
+    let now;
+    const model = await t.model({ due: [() => ({ text: "I will.", wait: () => gate, tools: [bash(`touch ran-${now}`)] }), { text: "Well." }] });
+    let release = null;
+    const s = await t.session(model, { args: ["--permission-mode", "default"], decide: () => new Promise((yes) => (release = () => yes(no))) });
+    await s.ready();
+    const rows = {};
+    for (const ms of [100, 300, 600, 1000, 2000, 4000]) {
+      now = ms;
+      gate = new Promise((r) => (open = r));
+      release = null;
+      const from = s.note("sent");
+      await s.type(`play:due ${ms}`);
+      await s.after(from, (e) => e.what === "mod.piece" && e.kind === "text", 15000);
+      if (draft) await s.door.order("fill", { text: "a message" });
+      const at = s.note("gate");
+      open();
+      await s.after(at, (e) => e.what === "file" && e.status === "waiting", 5000).catch(() => {});
+      await pause(ms);
+      s.press(keys);
+      if (draft) (await pause(60), s.press(keys));
+      await pause(1200);
+      const ran = fs.existsSync(path.join(s.cwd, `ran-${ms}`));
+      rows[`${ms} ms after the prompt`] = ran ? "answered: the tool ran" : "not answered";
+      t.save(`later-${name.replace(/\W+/g, "-")}-${ms}.txt`, s.screen());
+      if (!ran) release?.();
+      for (let i = 0; i < 2; i++) (await s.until(() => s.file?.status === "idle", 10000).catch(() => {}), await pause(500));
+      await s.door.order("fill", { text: "" }).catch(() => {});
+    }
+    t.found[`how long a new prompt takes no key: ${name}`] = rows;
+    await s.end();
+  }
+
   t.found["Ctrl+X Enter with a message in the box, within 150 ms of the prompt"] = add(await Promise.all([0, 1, 2, 3].map((i) => worker(`draft${i}`, ROUND, KEYS.send, true, 150))));
   t.found["Ctrl+X Enter with an empty box"] = add(await Promise.all([0, 1].map((i) => worker(`empty${i}`, 20, KEYS.send, false, 150))));
-  // The control: the bench must see it when a key does answer.
-  t.found["plain Enter with an empty box (the control)"] = add(await Promise.all([0, 1].map((i) => worker(`plain${i}`, 15, KEYS.enter, false, 150))));
+  t.found["plain Enter with an empty box"] = add(await Promise.all([0, 1].map((i) => worker(`plain${i}`, 15, KEYS.enter, false, 150))));
   t.found["plain Enter with a message in the box"] = add(await Promise.all([0, 1].map((i) => worker(`plaindraft${i}`, 25, KEYS.enter, true, 150))));
 }

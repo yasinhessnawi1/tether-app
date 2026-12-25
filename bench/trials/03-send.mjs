@@ -82,6 +82,7 @@ export async function run(t) {
       t.save(`suggestion-${what === "@" ? "at" : "slash"}-${name.replace(/\W/g, "")}.txt`, open);
       s.press(key);
       await pause(1500);
+      t.save(`suggestion-${what === "@" ? "at" : "slash"}-${name.replace(/\W/g, "")}-after.txt`, s.screen());
       const sent = s.events.find((e) => e.at >= from.at && ((e.what === "mod.prompt.submit" && /look at/.test(e.text)) || e.what === "mod.command.run"));
       t.found[`a suggestion is open after ${what}, ${name}`] = { "suggestion on the screen": on.test(open), sent: !!sent, as: sent?.text ?? sent?.command, "left in the box": (await s.door.order("read").catch(() => ({}))).text };
       s.press(KEYS.esc);

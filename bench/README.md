@@ -9,7 +9,7 @@ addresses are blocked after the install, so what works, works without an account
 
     build.yml   bench=linux,mac,windows or all   trials=first,03-send+09-shell   claude=<version>
 
-A comma starts a job of its own, a plus joins. Without `trials` all are played in one job. What came of
+A comma starts a job of its own, a plus joins, and `mac:first` is for that system alone. Without `trials` all are played in one job. What came of
 them is kept for two weeks as `bench-<system>-<n>`: `found.json` is the answer, beside it are every event
 with its time, the screens and the transcripts.
 

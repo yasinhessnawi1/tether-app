@@ -26,7 +26,7 @@ export function line(s, from, whats) {
 export function witnesses(s, from) {
   const of = (what, word) => s.events.filter((e) => e.at >= from.at && e.what === what).map((e) => `${e.at - from.at} ms ${word(e)}`);
   return {
-    "OSC 7501": of("osc", (e) => e.state + (e.kind ? ` (${e.kind})` : "")),
+    "OSC 7501": of("osc", (e) => e.state + (e.kind ? ` (${e.kind})` : "") + (e.id ? " (a task's own line)" : e.msg ? `: ${e.msg.slice(0, 40)}` : "")),
     "session file": of("file", (e) => e.status + (e.waitingFor ? ` (${e.waitingFor})` : "")),
     mod: of("mod.session.state", (e) => e.status + (e.waitingFor ? ` (${e.waitingFor})` : "")),
   };

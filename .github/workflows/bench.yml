@@ -9,7 +9,7 @@ on:
         type: string
         required: true
       trials:
-        description: Names from bench/trials; a comma starts a job of its own, a plus joins; empty is all
+        description: Names from bench/trials; a comma starts a job of its own, a plus joins, mac before a colon is for that system alone; empty is all
         type: string
         default: ""
       claude:
@@ -23,25 +23,23 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      systems: ${{ steps.plan.outputs.systems }}
-      trials: ${{ steps.plan.outputs.trials }}
+      jobs: ${{ steps.plan.outputs.jobs }}
     steps:
       - id: plan
         env:
           SYSTEMS: ${{ inputs.systems }}
           TRIALS: ${{ inputs.trials }}
         run: |
-          list() { jq -Rc 'split(",")' <<< "$1"; }
           [ "$SYSTEMS" = all ] && SYSTEMS=linux,mac,windows
-          echo "systems=$(list "$SYSTEMS")" >> "$GITHUB_OUTPUT"
-          echo "trials=$(list "${TRIALS:-all}")" >> "$GITHUB_OUTPUT"
+          jobs=$(jq -nc --arg s "$SYSTEMS" --arg t "${TRIALS:-all}" '[$t / "," | .[] | (. / ":") as $p
+            | if ($p | length) == 2 then {system: $p[0], trials: $p[1]} else {system: ($s / ",")[], trials: .} end]')
+          echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
   play:
     needs: plan
     strategy:
       fail-fast: false
       matrix:
-        system: ${{ fromJSON(needs.plan.outputs.systems) }}
-        trials: ${{ fromJSON(needs.plan.outputs.trials) }}
+        include: ${{ fromJSON(needs.plan.outputs.jobs) }}
     runs-on: ${{ matrix.system == 'mac' && 'macos-15' || matrix.system == 'windows' && 'windows-2025' || 'ubuntu-24.04' }}
     timeout-minutes: 40
     env:

@@ -21,7 +21,7 @@ export async function run(t) {
       // Something to rewind, copy and export.
       const first = s.note("sent");
       await s.type("play:hello");
-      await s.idle(await s.after(first, (e) => e.what === "mod.turn.complete", 15000));
+      await s.idle(first);
       await pause(400);
       const before = s.screen();
       const from = s.note("sent");
