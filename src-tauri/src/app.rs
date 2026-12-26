@@ -458,7 +458,7 @@ const DEVICES_MENU: &[Line] = &[
 ];
 const WINDOW_MENU: &[Line] = &[
     Do("projects", "All Projects", "Cmd+Shift+J", ""),
-    Do("room", "Agents' Room…", "", ""),
+    Do("room", "Agents", "", ""),
     Do("memory-map", "Memory Map…", "", ""),
 ];
 

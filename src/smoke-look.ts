@@ -639,7 +639,6 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await click(one(".dev-root button", "Add a machine"));
     }],
     ["phone", "Claude on your phone", viaMenu("Your Phone…")],
-    ["room", "Agents' room", viaMenu("Agents' Room…")],
     ["memory-map", "Memory map", viaMenu("Memory Map…")],
     ["check-the-connections", "Check the connections", viaMenu("Check the Connections…")],
     ["same-settings", "Same settings on my machines", viaMenu("Same Settings…")],
@@ -1372,6 +1371,74 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await must(() => shown(".psn-root").length === 0, "the same key does not lead back");
     await keyboardIn(".lay-claude", "after the way back");
     return "set up, shown and left by keyboard";
+  });
+
+  await check("the agents", async () => {
+    const app = await api.appEnv("TETHER_SMOKE_APP");
+    const [map, colours] = ["Draw the garden map", "Give every plant its colour"];
+    for (const title of [map, colours]) if (!shown(".lay-claude .term-tab").some((e) => e.textContent?.includes(title))) await open(title);
+    let steps = 0;
+    /** What a session does with a tool of Tether. The stand-in has the way of the real one to it. */
+    const uses = async (title: string, name: string, args: object, sees: string) => {
+      await click(one(".lay-claude .term-tab", title));
+      const n = ++steps;
+      claude.sendText("/tool " + app + " " + JSON.stringify({ jsonrpc: "2.0", id: "step-" + n, method: "tools/call", params: { name, arguments: args } }) + "\r");
+      const flat = () => claude.screenText().replace(/\s+/g, "");
+      await must(() => flat().includes("TOLD:") && flat().split('"step-' + n + '"').length > 2 && flat().includes(sees.replace(/\s+/g, "")), () => name + " of " + title + ": " + gist(claude.screenText(), 14), 15000);
+    };
+    await uses(map, "room_write", { text: "The table of beds has a new column: how much sun each bed gets. Read it again before you draw." }, "Nobody was woken");
+    await uses(map, "room_make", { room: "The legend", for: "One legend for the map and the printed page", wakes: true }, "is there");
+    await uses(map, "room_write", { room: "Everyone", to: colours, text: 'I made a room for the legend. Join it when the colours are settled.' }, "Sent to 1");
+    await uses(colours, "room_join", { room: "The legend" }, "You are in");
+    await uses(colours, "room_write", { room: "The legend", text: "Beans are a warm green, kale a blue one.\nNo two greens stand side by side, so the legend can be read in grey too." }, "Sent to 1");
+    await uses(map, "room_write", { room: "The legend", text: "Good. Then I put the legend at the south edge, five lines." }, "Sent to 1");
+
+    const pane = ".agt-root";
+    await wants("Agents");
+    await must(() => shown(pane).length === 1 && shown(".agt-row").length === 2, () => "no rooms: " + gist(all(pane).map((e) => e.textContent).join(" ")));
+    if (!/^Everyone/.test(shown(".agt-row")[0].textContent ?? "") || !shown(".agt-row")[1].classList.contains("is-new")) throw new Error("the list: " + shown(".agt-row").map((e) => e.className + " " + e.textContent).join(" | "));
+    await must(() => /how much sun/.test(one(".agt-talk").textContent ?? ""), "Everyone is empty");
+    await must(() => !!document.activeElement?.closest(pane), () => "the keyboard is in " + named(document.activeElement));
+    await click(one(".agt-row", "The legend"));
+    await must(() => shown(".agt-said").length === 2 && one(".agt-name").textContent === "The legend", () => "the room says " + gist(one(".agt-talk").textContent ?? ""));
+    // The person writes there, by key.
+    const field = one(".agt-write textarea") as HTMLTextAreaElement;
+    await click(field);
+    field.value = "Leave room for a sixth line.";
+    await key(KEY.enter);
+    await must(() => shown(".agt-said.is-mine").length === 1 && field.value === "", () => "it was not sent: " + gist(one(".agt-room").textContent ?? ""));
+    await must(() => !one(".agt-row", "The legend").classList.contains("is-new"), "what is in sight counts as new");
+    const both = async (name: string) => {
+      if (!env.pictures) return;
+      await picture("dark-" + name);
+      await wants("Light");
+      await picture("light-" + name);
+      await wants("Dark");
+    };
+    await both("agents-room");
+    await click(one(".agt-top button", "in it"));
+    await must(() => shown(".agt-people li").length === 2, "the members do not show");
+    await both("agents-members");
+    await sleep(700);
+    await click(one(".agt-people li button", "Take out"));
+    await must(() => shown(".agt-people li").length === 1, () => "it was not taken out: " + gist(one(".agt-room").textContent ?? ""));
+    // Whom the person took out does not come back by itself, and hears why.
+    await uses(shown(".agt-people .agt-who")[0].textContent === map ? colours : map, "room_join", { room: "The legend" }, "has taken you out");
+    await wants("Agents");
+    if (env.pictures) {
+      await click(one(".agt-top button", "in it"));
+      await resize(SMALL);
+      await picture("dark-agents-small");
+      await resize(LARGE);
+    }
+    await click(one(".agt-list button", "New room"));
+    await must(() => dialogTitle() === "New room", "no form for a new room");
+    if (env.pictures) await pictureAsIs("dark-agents-new-room");
+    await key(KEY.escape);
+    await noDialog();
+    await wants("Agents");
+    await must(() => shown(pane).length === 0, "the same line does not lead back");
+    return "two sessions made a room and wrote in it, the person wrote too and took one out";
   });
 
   await check("a session as a page", async () => {

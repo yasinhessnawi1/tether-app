@@ -103,7 +103,7 @@ export function askText(idea: string, by: string | null, why: string, lines: rea
     ...(by ? [`The session "${plain(by, 60)}" filled this in, and it is offered as that session's words, not as yours:`] : []),
     idea,
     ...(why ? [why] : []),
-    "Free in your room, and perhaps responsible:\n" + lines.map((l, i) => `${i + 1}. ${l}`).join("\n"),
+    "Free now, and perhaps responsible:\n" + lines.map((l, i) => `${i + 1}. ${l}`).join("\n"),
     (lines.length > 1 ? "They are asked one after the other, up to two minutes each, until one takes it. That one" : "It has two minutes to take it. If it does, it") +
       " writes it down and begins; you see " + (lines.length > 1 ? "which" : "it") + ", and can say no. Each one asked uses some of its account's limit.",
   ].join("\n\n");
@@ -126,7 +126,7 @@ const LATE: Record<Late, string> = {
   works: ": it works, and hears it at its next step or when its turn ends. To stop it now, press Esc in its tab, and then say here that its prompt is empty.",
   asks: ": it waits for your answer in its tab, and goes on after that. To stop it now, press Esc there.",
   typed: ": something may be typed at its prompt. Look in its tab, and when nothing stands there, say so here.",
-  away: ": it is not in the room any more. Tell it in its own tab.",
+  away: ": it is not open any more, or you keep it out. Tell it in its own tab.",
   soon: ".",
 };
 

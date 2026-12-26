@@ -394,6 +394,7 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
   };
 
   tabs.setFixed({
+    name: "persona",
     button,
     pane,
     shown(front) {
@@ -410,7 +411,7 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
   });
 
   return {
-    toggle: () => (tabs.fixedInFront() ? tabs.leaveFixed() : tabs.showFixed()),
+    toggle: () => (tabs.fixedInFront("persona") ? tabs.leaveFixed() : tabs.showFixed("persona")),
     async busy() {
       const answers = await api.personaState(WHO).then((s) => s.busy, () => false);
       return { name: shown?.bounds?.name ?? (label.textContent || "It"), answers, draft: !!talk?.draft() || add.value.trim() !== "" };

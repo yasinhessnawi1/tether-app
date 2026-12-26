@@ -108,6 +108,15 @@ while IFS= read -r line; do
       said=$("$1" --ask < "$2")
       printf '\033]7501;state=idle\007SAID:%s\n' "$said"
       ;;
+    "/tool "*)
+      # /tool <tether> <line>: one step of a tool of Tether, as the real one asks for it.
+      set -- ${line#/tool }
+      tether=$1
+      line=${line#/tool "$tether" }
+      # The helper says beside it that it is there: it may, before its input ends.
+      said=$({ printf '%s\n' "$line"; sleep 1; } | "$tether" --room)
+      printf 'TOLD:%s\n' "$said"
+      ;;
     "/state "*)
       # /state <word>: what it says in its terminal of what it does.
       printf '\033]7501;state=%s\007' "${line#/state }"

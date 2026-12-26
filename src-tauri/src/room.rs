@@ -317,8 +317,6 @@ pub struct Shown {
     rooms: Vec<Seen>,
     /// Those the person keeps out: by their place here they are let in again.
     out: Vec<Out>,
-    /// What was said last in "Everyone".
-    said: Vec<Said>,
     /// The same as in the first of `rooms`, for ideas.
     waits: bool,
     left: usize,
@@ -531,7 +529,6 @@ impl Room {
         Shown {
             problem,
             members: r.members.iter().map(|(tab, m)| Seat { tab: tab.clone(), name: m.name.clone(), unread: m.unread.len(), rung: m.rung(), quiet: m.unread.iter().all(|w| !w.wakes), held: None }).collect(),
-            said: r.history.page(ALL, &Part::default()).said,
             waits: rooms[0].waits,
             left: rooms[0].left,
             rooms,

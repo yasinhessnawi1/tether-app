@@ -75,7 +75,7 @@ export function openOwnDialog(ctx: AppCtx): void {
           h("li", null, "Light or dark"),
         ),
         h("h4", null, "Stays on each computer"),
-        h("div", { class: "ses-hint" }, "Sign-ins, accounts and how they are put together, Telegram, dev server commands, the room, the persona, the app buttons, the layout of the window, and the archive and buttons of ssh machines. A button whose address seems to hold a key stays too; if it was shared before, it goes away on the others."),
+        h("div", { class: "ses-hint" }, "Sign-ins, accounts and how they are put together, Telegram, dev server commands, the rooms and news of the agents, the persona, the app buttons, the layout of the window, and the archive and buttons of ssh machines. A button whose address seems to hold a key stays too; if it was shared before, it goes away on the others."),
         held.length ? h("div", { class: "ses-hint" }, "Stays for that reason: " + buttons.filter((b) => held.includes(b.id)).map((b) => b.name).join(", ")) : null,
         h("h4", null, "Your machines"),
         where,

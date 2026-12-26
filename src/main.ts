@@ -25,7 +25,7 @@ import type { Pane } from "./launch";
 import { buildLayout } from "./layout/layout";
 import { mountSessionsPanel } from "./sessions/index";
 import { openMind } from "./mind/index";
-import { roomButton } from "./room/index";
+import { mountAgents } from "./agents/index";
 import { isModalOpen, openModal } from "./sessions/modal";
 import { mountMemory } from "./memory";
 import { mountUpdates, takeReopen } from "./update";
@@ -941,6 +941,8 @@ function start(): void {
   );
   if (claudeTabs) talk = mountSwitch(ctx, claudeTabs);
   const persona = guard("persona", layout.claudeEl, () => (claudeTabs ? mountPersona(ctx, claudeTabs, () => layout.showLower("shelf")) : null));
+  // Only a Mac keeps rooms.
+  const agents = guard("agents", layout.claudeEl, () => (claudeTabs && IS_MAC ? mountAgents(ctx, claudeTabs) : null));
   shellTabs = guard("shell", layout.shellEl, () => mountShellTabs(layout.shellEl, ctx));
   guard("apps", layout.appsEl, () => layout.appsEl.appendChild(mountApps(ctx)));
   guard("memory", layout.appsEl, () => mountMemory(ctx, () => sessions?.live() ?? []));
@@ -1369,21 +1371,6 @@ function start(): void {
 
   // ---- commands: the keys and the menu -----------------------------------
 
-  // It is opened from the menu, so what waits there is said in the line for messages.
-  let openRoom: (() => void) | null = null;
-  if (IS_MAC) {
-    const button = roomButton(ctx);
-    openRoom = () => asNow()(() => button.click());
-    const waits = () =>
-      void api.roomShow().then(
-        (r) => ctx.notice("room", r.waits ? { text: "The agents in the room wait for you", button: "Look", title: "They go on when you write or say so.", act: () => openRoom?.() } : null),
-        // the button has said it in the log
-        () => {},
-      );
-    listen("tether://room", waits).catch((e: unknown) => void log("error", "listen room: " + errText(e)));
-    waits();
-  }
-
   const does: Record<CommandId, () => void> = {
     new: () => void openIdea(ctx).catch((e: unknown) => ctx.toast("Could not start: " + errText(e), "error")),
     "new-session": () => document.querySelector<HTMLElement>("[data-action=new-session]")?.click(),
@@ -1421,7 +1408,7 @@ function start(): void {
     "machines-check": () => openCheckDialog(ctx),
     "same-settings": () => openOwnDialog(ctx),
     phone: () => void openPhoneDialog(ctx),
-    room: () => openRoom?.(),
+    room: () => agents?.toggle(),
     "memory-map": () => void openMind(ctx),
     back: () => claudeTabs?.goBack(),
     part: toNextPart,

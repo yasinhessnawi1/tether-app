@@ -122,9 +122,15 @@ export interface PhoneAbout { bot: string | null; person: string | null; whole: 
 export interface MindNote { name: string; path: string; about: string; kind: string; links: string[]; indexed: boolean; made: number; changed: number }
 export interface Mind { account: string; projects: { name: string; notes: MindNote[] }[] }
 
-export interface RoomSaid { /** null: the person */ from: string | null; /** null: everybody */ to: string | null; text: string; at: number }
+export interface RoomSaid { /** a later one has a higher number */ n: number; /** null: the person */ from: string | null; /** null: everybody */ to: string | null; text: string; at: number; /** the person answers this card of the session */ card?: string }
+/** "now": a message wakes a session that rests. "suits": nobody is woken, and it is heard at work. */
+export type RoomManner = "now" | "suits";
+export interface Room { /** 0: Everyone */ id: number; name: string; purpose: string; /** the session that made it */ by: string | null; manner: RoomManner; closed: boolean; /** terminals, and how much of this room each has not read */ members: [string, number][]; /** the agents have used up their messages here, or all rooms stand still */ waits: boolean; /** one was turned away or would be */ calls: boolean; left: number; /** the number of the last message */ last: number; at: number }
+/** Which messages: the newest, or those before or after one. */
+export interface RoomPart { before?: number; after?: number; /** only with this in the text or a name */ find?: string }
+export interface RoomPage { /** oldest first */ said: RoomSaid[]; more: boolean; /** lines of the file that nobody can read any more */ broken: number }
 export type Held = "works" | "asks" | "typed";
-export interface RoomShown { members: { tab: string; name: string; unread: number; /** it was told of them */ rung: boolean; /** why it cannot be told about them now */ held: Held | null }[]; said: RoomSaid[]; /** the agents have used up their messages */ waits: boolean; left: number; /** so many they have each time */ most: number; /** an account in the room is close to its limit */ stop: string | null; /** the room could not be read or saved */ problem: string | null; /** those the person is not done with */ ideas: RoomIdea[]; /** of these, the ones whose no has not been read */ unheard: number[] }
+export interface RoomShown { members: { tab: string; name: string; unread: number; /** it was told of them */ rung: boolean; /** nothing of it wakes: it hears of it when it works next */ quiet: boolean; /** why it cannot be told about them now */ held: Held | null }[]; /** Everyone first */ rooms: Room[]; /** the person keeps these out */ out: { tab: string; name: string; open: boolean }[]; /** of Everyone: the agents have used up their messages */ waits: boolean; left: number; /** so many they have each time */ most: number; /** an account in the room is close to its limit */ stop: string | null; /** the room could not be read or saved */ problem: string | null; /** those the person is not done with */ ideas: RoomIdea[]; /** of these, the ones whose no has not been read */ unheard: number[] }
 /** Something the person typed at "New idea" and offered to sessions in the room, one after the other. */
 export interface RoomIdea { id: number; text: string; /** the session that wrote it; null: the person */ by: string | null; asked: { tab: string; name: string }[]; /** whose turn it is, or who has it */ turn: number; stage: "asking" | "taken" | "refused" | "nobody"; /** "" until the one who took it says where it wrote it down */ answer: string }
 
@@ -479,13 +485,21 @@ export const api = {
   ownAbout: () => invoke<OwnAbout>("own_about"),
   /** What Claude remembers on this computer, per account. */
   mindMap: () => invoke<Mind[]>("mind_map"),
-  /** The room where sessions of different accounts write to each other. */
+  /** The rooms where sessions of different accounts write to each other. Without a room it is Everyone. */
   roomShow: () => invoke<RoomShown>("room_show"),
-  roomJoin: (tab: string) => invoke<void>("room_join", { tab }),
-  roomLeave: (tab: string) => invoke<void>("room_leave", { tab }),
-  /** Also gives the agents their messages back. `to`: a name; null for everybody. */
-  roomSay: (to: string | null, text: string) => invoke<void>("room_say", { to, text }),
-  roomGoOn: () => invoke<void>("room_go_on"),
+  roomPage: (id: number, part: RoomPart) => invoke<RoomPage>("room_page", { id, part }),
+  roomMake: (name: string, purpose: string, manner: RoomManner) => invoke<number>("room_make", { name, purpose, manner }),
+  roomChange: (id: number, purpose: string, manner: RoomManner) => invoke<void>("room_change", { id, purpose, manner }),
+  roomClose: (id: number, closed: boolean) => invoke<void>("room_close", { id, closed }),
+  /** for good, with all that was said in it */
+  roomDelete: (id: number) => invoke<void>("room_delete", { id }),
+  roomJoin: (id: number, tab: string) => invoke<void>("room_join", { id, tab }),
+  /** Out of Everyone is out of all rooms, and it does not come back by itself. */
+  roomLeave: (id: number, tab: string) => invoke<void>("room_leave", { id, tab }),
+  roomLetIn: (tab: string, name: string) => invoke<void>("room_let_in", { tab, name }),
+  /** Also gives the agents their messages back. `to`: a name; null for everybody. `wake`: also where nobody is woken. */
+  roomSay: (id: number, to: string | null, text: string, wake: boolean) => invoke<void>("room_say", { id, to, text, wake }),
+  roomGoOn: (id: number) => invoke<void>("room_go_on", { id }),
   roomMost: (most: number) => invoke<void>("room_most", { most }),
   /** the person says that nothing stands at the prompt of this session */
   roomWake: (tab: string) => invoke<void>("room_wake", { tab }),

@@ -40,6 +40,7 @@ export interface KeptTab {
  * never what a session, a drag or a restart is about.
  */
 export interface Fixed {
+  name: "persona" | "agents";
   button: HTMLElement;
   pane: HTMLElement;
   /** It came to the front, or left it. */
@@ -140,8 +141,9 @@ export class TermTabs {
   private readonly opts: TermTabsOptions;
   private readonly tabs: Tab[] = [];
   private active: Tab | null = null;
-  private fixed: Fixed | null = null;
-  private fixedOn = false;
+  private readonly fixed: Fixed[] = [];
+  /** The one of them that is in front. No tab is active then. */
+  private fixedOn: Fixed | null = null;
   /** The tab that was in front before the fixed place. */
   private before: Tab | null = null;
 
@@ -161,8 +163,8 @@ export class TermTabs {
   private lineTimer = 0;
   private bySelf: boolean;
   private dragged = false;
-  /** What was in front, the newest first; null is the fixed place. */
-  private recent: (Tab | null)[] = [];
+  /** What was in front, the newest first. */
+  private recent: (Tab | Fixed)[] = [];
 
   constructor(el: HTMLElement, ctx: AppCtx, opts: TermTabsOptions) {
     this.ctx = ctx;
@@ -225,10 +227,10 @@ export class TermTabs {
   }
 
   setFixed(f: Fixed): void {
-    this.fixed = f;
+    this.fixed.push(f);
     f.pane.style.display = "none";
     f.button.setAttribute("aria-selected", "false");
-    f.button.addEventListener("click", () => this.showFixed());
+    f.button.addEventListener("click", () => this.showFixed(f.name));
     this.strip.insertBefore(h("div", { class: "term-fixed", role: "tablist" }, f.button), this.stripTabs);
     this.body.appendChild(f.pane);
   }
@@ -246,14 +248,18 @@ export class TermTabs {
   }
 
   /** What was in front before this, whoever changed it; undefined when there was nothing. */
-  private get last(): Tab | null | undefined {
-    return this.recent.find((t) => t !== this.active && (!t || this.tabs.includes(t)));
+  private get last(): Tab | Fixed | undefined {
+    return this.recent.find((t) => t !== this.active && t !== this.fixedOn && this.there(t));
+  }
+
+  private there(t: Tab | Fixed): boolean {
+    return "name" in t || this.tabs.includes(t);
   }
 
   goBack(): void {
     const to = this.last;
-    if (to) this.activate(to);
-    else if (to === null) this.showFixed();
+    if (to && "name" in to) this.showFixed(to.name);
+    else if (to) this.activate(to);
   }
 
   canGoBack(): boolean {
@@ -269,23 +275,27 @@ export class TermTabs {
     this.activeView()?.openFind();
   }
 
-  private cameUp(what: Tab | null): void {
-    this.recent = [what, ...this.recent.filter((t) => t !== what && (!t || this.tabs.includes(t)))];
+  private cameUp(what: Tab | Fixed): void {
+    this.recent = [what, ...this.recent.filter((t) => t !== what && this.there(t))];
   }
 
-  fixedInFront(): boolean {
-    return this.fixedOn;
+  /** Without a name: any of them. */
+  fixedInFront(name?: Fixed["name"]): boolean {
+    return !!this.fixedOn && (!name || this.fixedOn.name === name);
   }
 
-  /** Brings the fixed place to the front. No tab is active then. */
-  showFixed(): void {
-    const f = this.fixed;
+  /** Brings a fixed place to the front. No tab is active then. */
+  showFixed(name: Fixed["name"]): void {
+    const f = this.fixed.find((x) => x.name === name);
     if (!f) return;
-    if (!this.fixedOn) {
-      this.before = this.active;
+    if (this.fixedOn !== f) {
+      // From one to the other: back still leads to the tab.
+      const before = this.fixedOn ? this.before : this.active;
+      this.hideFixed();
+      this.before = before;
       this.active = null;
-      this.cameUp(null);
-      this.fixedOn = true;
+      this.cameUp(f);
+      this.fixedOn = f;
       for (const t of this.tabs) {
         this.markFront(t, false);
         if (t.view instanceof PageView) t.view.hide();
@@ -312,9 +322,9 @@ export class TermTabs {
   }
 
   private hideFixed(): void {
-    const f = this.fixed;
-    if (!f || !this.fixedOn) return;
-    this.fixedOn = false;
+    const f = this.fixedOn;
+    if (!f) return;
+    this.fixedOn = null;
     this.before = null;
     this.markFixed(f, false);
     this.call(() => f.shown(false));
@@ -477,7 +487,7 @@ export class TermTabs {
     const line = this.lineFor;
     what();
     if (fixed && !this.fixedOn) {
-      this.showFixed();
+      this.showFixed(fixed.name);
       if (before && this.tabs.includes(before)) this.before = before;
     }
     if (!front && was && this.active !== was && this.tabs.includes(was)) {
@@ -570,7 +580,7 @@ export class TermTabs {
   /** Keyboard focus to the active terminal. */
   focus(): void {
     if (!this.fixedOn) this.active && this.take(this.active);
-    else if (who().person) this.fixed?.focus();
+    else if (who().person) this.fixedOn.focus();
   }
 
   frontTab(): FrontTab | null {

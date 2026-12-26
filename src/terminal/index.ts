@@ -105,10 +105,11 @@ export interface ClaudeTabs {
   pageInFront(): boolean;
   /** A place before the tabs that is none of them, see `Fixed`. */
   setFixed(f: Fixed): void;
-  showFixed(): void;
+  showFixed(name: Fixed["name"]): void;
   /** Back to the tab that was in front before it. */
   leaveFixed(): void;
-  fixedInFront(): boolean;
+  /** Without a name: any of them. */
+  fixedInFront(name?: Fixed["name"]): boolean;
   /** Take the terminals back from a quit that did not happen. */
   reattach(): void;
 }
@@ -357,9 +358,9 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
     pageCount: () => tabs?.pages().length ?? 0,
     pageInFront: () => tabs?.pageInFront() ?? false,
     setFixed: (f) => tabs?.setFixed(f),
-    showFixed: () => tabs?.showFixed(),
+    showFixed: (name) => tabs?.showFixed(name),
     leaveFixed: () => tabs?.leaveFixed(),
-    fixedInFront: () => tabs?.fixedInFront() ?? false,
+    fixedInFront: (name) => tabs?.fixedInFront(name) ?? false,
     closeKey: (key) => tabs?.closeKey(key),
     restorePages() {
       // loaded only when one is looked at: a start never contacts claude.ai by itself

@@ -82,7 +82,7 @@ export async function openIdea(ctx: AppCtx, given?: { text: string; by: string |
     { class: "idea-form" },
     text,
     h("label", null, "Account ", who),
-    h("div", { class: "ses-hint" }, "A small Claude session looks at the names of your sessions and projects, and says whether this continues one of them. You decide before anything happens. Sessions in your agents' room can be asked too, if you say so."),
+    h("div", { class: "ses-hint" }, "A small Claude session looks at the names of your sessions and projects, and says whether this continues one of them. You decide before anything happens. Your other sessions can be asked too, if you say so."),
     wrong,
     h("div", { class: "docs-form-end" }, direct, cancel, h("button", { class: "ses-btn ses-primary", type: "submit", "data-agent": "ask" }, "Find its place")),
   );
@@ -166,7 +166,7 @@ async function askRoom(ctx: AppCtx, idea: string, by: string | null, p: Profile,
     return [k.free.get(n)!.name, shortPath(s.cwd, k.home), s.profileName, s.machine === "local" ? "" : machineName(s.machine)].filter(Boolean).join(" · ");
   });
   // Neither is the main one: the dialog comes by itself, and an Enter meant for a terminal must not offer anything.
-  const pick = await ctx.choose(askText(idea, by, plan.why, lines), { title: "Ask the room?", choices: [{ id: "new", label: "Start new instead" }, { id: "ask", label: "Ask" }] });
+  const pick = await ctx.choose(askText(idea, by, plan.why, lines), { title: "Ask your sessions?", choices: [{ id: "new", label: "Start new instead" }, { id: "ask", label: "Ask" }] });
   if (pick === "new") return startNew(ctx, idea, p, k, plan, done);
   if (pick !== "ask") return;
   try {

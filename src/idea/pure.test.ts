@@ -70,7 +70,7 @@ describe("an idea that is offered in the room", () => {
     expect(text.startsWith(idea + "\n\nBecause.\n\n")).toBe(true);
     expect(text).toContain("1. Shop · ~/dev/shop · Work\n2. Docs");
     expect(text).toContain("one after the other");
-    expect(askText("a", null, "", ["Shop"])).toContain("a\n\nFree in your room");
+    expect(askText("a", null, "", ["Shop"])).toContain("a\n\nFree now");
     expect(askText("a", null, "", ["Shop"])).not.toContain("one after the other");
   });
   it("says first when a session wrote it", () => {
@@ -86,14 +86,14 @@ describe("an idea that is offered in the room", () => {
     [i({ stage: "refused" }), null, 'Shop is told to leave "a dark mode".', ["show", "place", "forget"]],
     [i({ stage: "nobody", turn: 3 }), null, 'Nobody has taken "a dark mode".', ["place", "forget"]],
   ])("says how it stands %#", (idea, why, text, does) => expect(ideaLine(idea, why)).toEqual({ text, does }));
-  const seat = (o: Partial<RoomShown["members"][0]>) => ({ tab: "1", name: "Shop", unread: 1, rung: false, held: null, ...o });
+  const seat = (o: Partial<RoomShown["members"][0]>) => ({ tab: "1", name: "Shop", unread: 1, rung: false, quiet: false, held: null, ...o });
   it.each([
     ["it was read", { members: [seat({ held: "works" })], unheard: [] }, null],
-    ["it is being read", { members: [seat({ held: "works", rung: true })], unheard: [1] }, null],
+    ["it is being read", { members: [seat({ held: "works", rung: true, quiet: false })], unheard: [1] }, null],
     ["it works", { members: [seat({ held: "works" })], unheard: [1] }, "works"],
     ["it asks", { members: [seat({ held: "asks" })], unheard: [1] }, "asks"],
     ["Esc was pressed while it worked", { members: [seat({ held: "typed" })], unheard: [1] }, "typed"],
-    ["Esc was pressed while it was reading", { members: [seat({ held: "typed", rung: true })], unheard: [1] }, "typed"],
+    ["Esc was pressed while it was reading", { members: [seat({ held: "typed", rung: true, quiet: false })], unheard: [1] }, "typed"],
     ["it is told in a moment", { members: [seat({})], unheard: [1] }, "soon"],
     ["it left the room", { members: [seat({ tab: "2" })], unheard: [1] }, "away"],
   ])("knows why a no was not read: %s", (_, room, why) => expect(late(i({ stage: "refused" }), room)).toBe(why));
