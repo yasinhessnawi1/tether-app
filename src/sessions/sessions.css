@@ -10,7 +10,7 @@
 .ses-icon-btn.ses-spin { opacity: 0.5; }
 /* plain words: at a narrow width or with large text they take a second line */
 .ses-toggle { display: flex; flex-wrap: wrap; margin-top: 0.2rem; }
-.ses-toggle button { white-space: nowrap; height: 2.8rem; padding: 0 0.6rem; background: transparent; color: var(--fg-muted); border: 0; font: inherit; font-size: 1.2rem; cursor: pointer; }
+.ses-toggle button { white-space: nowrap; height: 2.8rem; padding: 0 0.4rem; background: transparent; color: var(--fg-muted); border: 0; font: inherit; font-size: 1.2rem; cursor: pointer; }
 .ses-toggle button:hover { color: var(--fg); }
 .ses-toggle button.ses-on { color: var(--fg); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
 
