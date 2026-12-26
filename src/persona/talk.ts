@@ -96,18 +96,11 @@ export function mountTalk(acts: TalkActs): Talk {
 
   /** What it noted at this message. The sentence of the person comes first: the rest is only what it made of that. */
   const fillNoted = (el: Element, n: number) => {
-    const all = notedAt(shown?.notes ?? [], n, (x) => x === n || rows.has(x));
+    const all = notedAt(shown?.notes ?? [], n);
     const as = JSON.stringify(all);
     if ((el as HTMLElement).dataset.is === as) return;
     (el as HTMLElement).dataset.is = as;
     el.replaceChildren(...all.map((x) => h("div", { class: "psn-became" }, h("span", null, `Noted: “${x.quote}” ${shown?.bounds?.name ?? "It"} took from it: ${x.text}`), calmButton("Undo", () => acts.undo(x.id)))));
-  };
-
-  const fillAllNoted = () => {
-    for (const [n, r] of rows) {
-      const el = r.querySelector(".psn-noted");
-      if (el) fillNoted(el, n);
-    }
   };
 
   const noted = (n: number): HTMLElement => {
@@ -218,8 +211,6 @@ export function mountTalk(acts: TalkActs): Talk {
         else put(t);
       }
     }
-    // Where a note stands hangs on which messages are here.
-    if (e.kind !== "live") fillAllNoted();
     if (stay) toEnd();
     acts.changed(e);
   };
@@ -231,7 +222,6 @@ export function mountTalk(acts: TalkActs): Talk {
       const got = await api.personaTalk(acts.id, before === null || Number.isFinite(before) ? before : null, COUNT);
       const [height, top] = [scroll.scrollHeight, scroll.scrollTop];
       got.turns.forEach(put);
-      fillAllNoted();
       drawDays();
       older.hidden = !got.more;
       if (loaded) return void (scroll.scrollTop = top + scroll.scrollHeight - height);
@@ -360,7 +350,10 @@ export function mountTalk(acts: TalkActs): Talk {
       shown = s;
       if (notes) {
         const stay = atEnd();
-        fillAllNoted();
+        for (const [n, r] of rows) {
+          const el = r.querySelector(".psn-noted");
+          if (el) fillNoted(el, n);
+        }
         if (stay) toEnd();
       }
       none.textContent = emptyLine(s.bounds?.name ?? "It", s.on);

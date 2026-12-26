@@ -1054,29 +1054,6 @@ impl Talk {
         self.turns.values().rev().filter(|e| e.speaker == Speaker::Owner && !e.parts.is_empty())
     }
 
-    /// The message in which the person typed these words, and the whole sentence. A short word is found
-    /// only when it is all of a sentence. Only what reached Claude counts.
-    pub fn typed(&self, words: &str) -> Option<(&Turn, String)> {
-        let flat = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
-        let words = flat(tidy(words).trim_matches(|c: char| c.is_whitespace() || "\"'\u{201c}\u{201d}\u{ab}\u{bb}".contains(c)));
-        let end = |t: &str| t.trim_end_matches(|c: char| c.is_ascii_punctuation()).to_lowercase();
-        if end(&words).is_empty() {
-            return None;
-        }
-        let find = |p: &Part| {
-            let Part::Typed(t) = p else { return None };
-            let text = flat(t);
-            let (low, want) = (text.to_lowercase(), words.to_lowercase());
-            // Only where small letters are as long as the large ones do the places fit.
-            let there = text.find(&words).map(|_| words.clone()).or_else(|| {
-                let at = low.find(&want).filter(|_| low.len() == text.len())?;
-                text.get(at..at + want.len()).map(Into::into)
-            })?;
-            sentence(&text, &there).filter(|s| words.chars().count() >= QUOTE || end(s) == end(&words))
-        };
-        self.theirs().filter(|e| e.sent.is_some()).find_map(|e| Some((e, e.parts.iter().find_map(find)?)))
-    }
-
     /// Takes the words out of these turns. What is left is that there was one. Gives what is to be done
     /// about it. One without an end is taken back too, or an older Tether would offer to send it again.
     pub fn forget(&mut self, gone: impl Fn(&Turn) -> bool) -> Vec<Do> {
@@ -1181,7 +1158,46 @@ fn sentence(text: &str, words: &str) -> Option<String> {
     Some(text[from..to].trim().to_string())
 }
 
+/// Where a sentence stands in a message. Its spaces are counted as one each.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Place {
+    part: usize,
+    from: usize,
+    to: usize,
+}
+
+impl Place {
+    /// Whether they have a letter in common.
+    pub fn meets(&self, o: &Place) -> bool {
+        self.part == o.part && self.from < o.to && o.from < self.to
+    }
+}
+
 impl Turn {
+    /// The whole sentence in which the person typed these words, and its place. A short word is found only
+    /// when it is all of a sentence.
+    pub fn typed(&self, words: &str) -> Option<(String, Place)> {
+        let flat = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        let words = flat(tidy(words).trim_matches(|c: char| c.is_whitespace() || "\"'\u{201c}\u{201d}\u{ab}\u{bb}".contains(c)));
+        let end = |t: &str| t.trim_end_matches(|c: char| c.is_ascii_punctuation()).to_lowercase();
+        if end(&words).is_empty() {
+            return None;
+        }
+        self.parts.iter().enumerate().find_map(|(part, p)| {
+            let Part::Typed(t) = p else { return None };
+            let text = flat(t);
+            let (low, want) = (text.to_lowercase(), words.to_lowercase());
+            // Only where small letters are as long as the large ones do the places fit.
+            let there = text.find(&words).map(|_| words.clone()).or_else(|| {
+                let at = low.find(&want).filter(|_| low.len() == text.len())?;
+                text.get(at..at + want.len()).map(Into::into)
+            })?;
+            let all = sentence(&text, &there).filter(|s| words.chars().count() >= QUOTE || end(s) == end(&words))?;
+            let from = text.find(&all)?;
+            Some((all.clone(), Place { part, from, to: from + all.len() }))
+        })
+    }
+
     /// It is not sent again.
     fn leave(&mut self) {
         if let TurnState::Held(end) = &self.state {

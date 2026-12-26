@@ -522,23 +522,9 @@ mod tests {
             w.says("one", typed("And now?"), shelf::now());
             // Also not with another reading.
             let what = json!({ "quote": what["quote"], "text": "Something else" });
-            assert!(w.all.tool(&ID, &dir, &Default::default(), "note", &what)["why"].as_str().unwrap().contains("forgotten"));
+            assert_eq!(w.all.tool(&ID, &dir, &Default::default(), "note", &what)["ok"], false);
             assert!(w.all.change_note(&ID, &dir, &its, Act::Use).is_err());
         }
-        done(vec![w]);
-    }
-
-    /// The sentence is from an older message, its reading from the one that is forgotten.
-    #[test]
-    fn a_reading_goes_with_the_message_it_was_written_in() {
-        let dir = temp_dir("forget-reading");
-        let w = World::new(&dir);
-        w.turn("Ask me first.", "Yes.", shelf::now() - HOUR);
-        w.says("one", typed("It is about Rhinoceros77"), shelf::now());
-        w.call("note", json!({ "quote": "Ask me first.", "text": "Ask about Rhinoceros77" }));
-        w.all.talk(&ID, &dir, |t| t.stopped("Yes.", shelf::now())).unwrap();
-        assert_eq!(w.forgets().notes, ["Ask about Rhinoceros77"]);
-        assert_eq!(has(&dir), [""; 0]);
         done(vec![w]);
     }
 
