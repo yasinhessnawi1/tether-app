@@ -1,7 +1,7 @@
 // How the window looks: more contrast, the colours of before for as long as they can be chosen, a terminal that
 // stays dark, the size of text, whether anything moves, and whether the theme follows the system. Kept on this
 // device. tokens.css has the colours for each.
-import { putCalm } from "../ui/motion";
+import { putCalm, systemCalm } from "../ui/motion";
 import { MOST_APART, asSize, nextSize, pixels, readSites, type Step } from "./pure";
 
 const KEYS = {
@@ -115,7 +115,7 @@ export function keepSiteSize(site: string, step: Step): number {
 }
 
 /** What the system asks for: it holds, whatever is chosen here. */
-export const systemAsks = () => ({ contrast: !!asks(MORE)?.matches, calm: !!asks("(prefers-reduced-motion: reduce)")?.matches });
+export const systemAsks = () => ({ contrast: !!asks(MORE)?.matches, calm: systemCalm() });
 
 export const systemTheme = (): "dark" | "light" => (asks(LIGHT)?.matches ? "light" : "dark");
 
