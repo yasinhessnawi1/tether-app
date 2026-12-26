@@ -335,6 +335,11 @@ fn read_question(what: &Value) -> Result<Asked, String> {
 const IN_ITS_TAB: &str = "Answered or closed in its tab";
 
 impl Asked {
+    /// What `Shelf::answer` calls it.
+    pub fn uid(&self) -> u64 {
+        self.uid
+    }
+
     /// How it ended, in a few words.
     pub fn ended(&self) -> String {
         match (&self.answer, &self.withdrawn) {
