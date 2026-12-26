@@ -367,10 +367,17 @@ impl Memory {
         for (turn, (_, ids)) in order {
             let side = |side: &str| -> Result<Option<Chunk>, Bad> { Ok(head(&s, &format!("{turn}-{side}"))?.filter(|c| c.is_own(&s))) };
             let (owner, reply) = (side("owner")?, side("reply")?);
+            // What the person took over from somebody else may be a piece by itself.
+            let alone = if owner.is_none() && reply.is_none() { head(&s, &turn)?.filter(|c| c.is_own(&s)) } else { None };
+            let (owner, reply) = match alone {
+                Some(c) if c.source == "user" => (Some(c), None),
+                Some(c) => (None, Some(c)),
+                None => (owner, reply),
+            };
             let Some(any) = owner.as_ref().or(reply.as_ref()) else { continue };
             let hides = reply.as_ref().is_some_and(&closed);
             out.turns.push(Turn {
-                at: turn.rsplit("::t-").next().and_then(|t| t.split('-').next()?.parse().ok()).unwrap_or(0),
+                at: turn.rsplit("::t-").next().and_then(|t| t.split('-').next()?.parse().ok()).or(parse_iso_ms(&any.at)).unwrap_or(0),
                 pasted: any.meta["pasted"].as_str().and_then(|n| n.parse().ok()).unwrap_or(0),
                 owner: owner.map(|c| c.text),
                 reply: reply.filter(|_| !hides).map(|c| c.text),

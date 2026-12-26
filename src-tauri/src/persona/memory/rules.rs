@@ -390,7 +390,9 @@ impl Store<'_> {
             let ids = || e["chunk_ids"].as_array().into_iter().flatten().filter_map(Value::as_str);
             match e["action"].as_str().filter(|_| e["store"] == self.kind) {
                 Some("write" | "rollback") => there.extend(ids().map(String::from)),
-                Some("remove_documents") => ids().for_each(|i| drop(there.remove(i))),
+                Some("remove_documents") => ids().for_each(|i| {
+                    there.remove(i);
+                }),
                 _ => {}
             }
         }

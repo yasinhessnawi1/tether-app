@@ -69,6 +69,31 @@ fn text_of(file: &Path) -> Result<String, String> {
     }
 }
 
+fn key_of(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(dir.join(KEY)).ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty())
+}
+
+/// Two Tethers may begin at once. They need the same one, or each takes the other for a stranger.
+fn make_key(dir: &Path) -> Result<String, String> {
+    let (key, at) = (who::random_hex(32), dir.join(KEY));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    for _ in 0..50 {
+        if let Some(theirs) = key_of(dir) {
+            return Ok(theirs);
+        }
+        match options.open(&at) {
+            Ok(mut file) => return file.write_all(key.as_bytes()).map(|()| key).map_err(|e| e.to_string()),
+            // The other one is about to write it.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Err(_) => break,
+        }
+    }
+    write_private(&at, key.as_bytes()).map(|()| key)
+}
+
 /// Only Tether makes this for a line of this persona.
 pub(super) fn mark(key: &str, who: &str, line: &str) -> String {
     let inner = sha(format!("{key}\n{who}\n{line}").as_bytes());
@@ -97,7 +122,7 @@ pub struct Kept {
 
 impl Kept {
     fn open(dir: &Path, id: &Id) -> Result<Kept, String> {
-        let key = std::fs::read_to_string(dir.join(KEY)).ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+        let key = key_of(dir);
         let mut k = Kept { dir: dir.into(), id: id.clone(), key, by: who::random_hex(4), talk: Talk::default(), foreign: String::new(), unsaved: Vec::new(), cut: false, problem: None, watcher: None };
         let text = text_of(&dir.join(file(id)))?;
         k.cut = !text.is_empty() && !text.ends_with('\n');
@@ -142,8 +167,7 @@ impl Kept {
         if let Some(key) = &self.key {
             return Ok(key.clone());
         }
-        let key = who::random_hex(32);
-        write_private(&self.dir.join(KEY), key.as_bytes())?;
+        let key = make_key(&self.dir)?;
         self.key = Some(key.clone());
         Ok(key)
     }
