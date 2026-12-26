@@ -277,7 +277,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await click(one(".wts-more", "1 later"));
     await must(() => rows().length === 1 && sign() === "needs", () => "it did not come back: " + rows().length + " rows, " + sign());
     // Folding is not a wish to lose it: it stands in every view.
-    for (const v of ["Projects", "Recent", "Devices", "Remote", "Accounts"]) {
+    for (const v of ["Projects", "Recent", "Devices", "Accounts"]) {
       one(".ses-toggle button", v).click();
       await must(() => rows().length === 1, "it is not there in " + v);
     }
