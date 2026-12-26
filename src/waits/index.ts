@@ -101,8 +101,10 @@ export function mountWaits(host: WaitsHost): Waits {
     draw();
   };
 
+  /** As it is now: one that asks again in the same words has the same row, and another mark. */
+  const today = (w: Wait) => waiting.find((x) => x.key === w.key) ?? w;
   const away = (w: Wait) => {
-    store(putAside(later, w, Date.now()));
+    store(putAside(later, today(w), Date.now()));
     look();
   };
   const back = () => {
@@ -115,7 +117,7 @@ export function mountWaits(host: WaitsHost): Waits {
   const menu = (w: Wait, x: number, y: number) => {
     const items: MenuLine[] = [
       { facts: [{ name: w.title, text: w.text, private: true }] },
-      { label: w.key === ROOM ? "Open the room" : "Go to it", agent: "never", action: () => host.open(w) },
+      { label: w.key === ROOM ? "Open the room" : "Go to it", agent: "never", action: () => host.open(today(w)) },
       ...(w.ask ? [{ label: "Show the question", agent: "never" as const, action: () => host.showQuestion(w.ask!) }] : []),
       { label: "Later", agent: "never", disabled: isGone(w), action: () => away(w) },
     ];
@@ -133,7 +135,7 @@ export function mountWaits(host: WaitsHost): Waits {
       h("span", { class: "wts-time" }, relTime(w.at)),
       h("span", { class: "wts-text", title: w.text }, w.text),
     );
-    go.addEventListener("click", () => host.open(w));
+    go.addEventListener("click", () => host.open(today(w)));
     const aside = h("button", { class: "ses-btn ses-small wts-later", type: "button", tabIndex: -1, title: "Leave it for now (L). It comes back when it asks something new.", "aria-label": "Later: " + w.title }, "Later");
     aside.addEventListener("click", () => isGone(w) || away(w));
     const row = h("div", { class: "wts-row", role: "listitem", "data-wait": w.key }, go, aside);
