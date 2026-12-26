@@ -9,7 +9,7 @@ const pty = (id: string, title: string, spec: object = {}): PtyInfo => ({
   shown: true,
   note: writeNote({ pane: "claude", key: id, title, spec: { machine: "local", kind: "claude", cwd: "/w", ...spec } }),
 });
-const room = (r: Partial<RoomShown> = {}): RoomShown => ({ members: [], said: [], waits: false, left: 20, stop: null, problem: null, ideas: [], unheard: [], ...r });
+const room = (r: Partial<RoomShown> = {}): RoomShown => ({ members: [], said: [], waits: false, left: 100, most: 100, stop: null, problem: null, ideas: [], unheard: [], ...r });
 
 describe("seats", () => {
   it("lists the Claude sessions that are open here, members first", () => {

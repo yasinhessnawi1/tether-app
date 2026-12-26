@@ -123,7 +123,7 @@ export interface Mind { account: string; projects: { name: string; notes: MindNo
 
 export interface RoomSaid { /** null: the person */ from: string | null; /** null: everybody */ to: string | null; text: string; at: number }
 export type Held = "works" | "asks" | "typed";
-export interface RoomShown { members: { tab: string; name: string; unread: number; /** it was told of them */ rung: boolean; /** why it cannot be told about them now */ held: Held | null }[]; said: RoomSaid[]; /** the agents have used up their messages */ waits: boolean; left: number; /** an account in the room is close to its limit */ stop: string | null; /** the room could not be read or saved */ problem: string | null; /** those the person is not done with */ ideas: RoomIdea[]; /** of these, the ones whose no has not been read */ unheard: number[] }
+export interface RoomShown { members: { tab: string; name: string; unread: number; /** it was told of them */ rung: boolean; /** why it cannot be told about them now */ held: Held | null }[]; said: RoomSaid[]; /** the agents have used up their messages */ waits: boolean; left: number; /** so many they have each time */ most: number; /** an account in the room is close to its limit */ stop: string | null; /** the room could not be read or saved */ problem: string | null; /** those the person is not done with */ ideas: RoomIdea[]; /** of these, the ones whose no has not been read */ unheard: number[] }
 /** Something the person typed at "New idea" and offered to sessions in the room, one after the other. */
 export interface RoomIdea { id: number; text: string; /** the session that wrote it; null: the person */ by: string | null; asked: { tab: string; name: string }[]; /** whose turn it is, or who has it */ turn: number; stage: "asking" | "taken" | "refused" | "nobody"; /** "" until the one who took it says where it wrote it down */ answer: string }
 
@@ -483,6 +483,7 @@ export const api = {
   /** Also gives the agents their messages back. `to`: a name; null for everybody. */
   roomSay: (to: string | null, text: string) => invoke<void>("room_say", { to, text }),
   roomGoOn: () => invoke<void>("room_go_on"),
+  roomMost: (most: number) => invoke<void>("room_most", { most }),
   /** the person says that nothing stands at the prompt of this session */
   roomWake: (tab: string) => invoke<void>("room_wake", { tab }),
   /** Offers an idea to these sessions, likeliest first; only after the person's own click. `by`: the session that filled it in. Its number. */

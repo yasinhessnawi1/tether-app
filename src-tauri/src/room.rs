@@ -23,8 +23,10 @@ use std::sync::{Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-/// So many messages of agents, and then the person has to say that it goes on.
-pub const CAP: usize = 20;
+/// So many messages of agents, and then the person has to say that it goes on. They may choose another number.
+pub const CAP: usize = 100;
+/// What they may choose. One message to take an idea and one to say where it is written down is the least.
+const CAPS: std::ops::RangeInclusive<usize> = 2..=10_000;
 /// Characters in one message. Longer things belong in a file.
 const MOST: usize = 8000;
 const KEPT: usize = 500;
@@ -135,6 +137,9 @@ struct Inner {
     said: Vec<Said>,
     /// Messages of agents since the person last said something.
     count: usize,
+    /// The number the person chose in the place of `CAP`.
+    #[serde(default)]
+    most: Option<usize>,
     /// Why the room stands still: an account in it is close to its limit.
     #[serde(default)]
     stop: Option<String>,
@@ -155,6 +160,8 @@ pub struct Shown {
     /// The agents have used up their messages.
     waits: bool,
     left: usize,
+    /// So many they have each time.
+    most: usize,
     stop: Option<String>,
     /// The room could not be read or saved.
     problem: Option<String>,
@@ -249,9 +256,10 @@ impl Room {
             problem,
             members: r.members.iter().map(|(tab, m)| Seat { tab: tab.clone(), name: m.name.clone(), unread: m.unread.len(), rung: m.rung, held: None }).collect(),
             said: r.said.clone(),
-            waits: !r.members.is_empty() && (r.count >= CAP || r.stop.is_some()),
+            waits: !r.members.is_empty() && (r.left() == 0 || r.stop.is_some()),
             stop: r.stop.clone(),
-            left: CAP.saturating_sub(r.count),
+            left: r.left(),
+            most: r.most(),
             ideas: r.ideas.iter().filter(|i| !i.closed).cloned().collect(),
             unheard: r.ideas.iter().filter(|i| !i.closed && r.unheard(i)).map(|i| i.id).collect(),
         }
@@ -427,6 +435,17 @@ impl Room {
         self.told();
     }
 
+    /// The person chooses how many messages the agents have each time. What they have written since the
+    /// person last said something counts on.
+    pub fn choose(&self, most: usize) -> Result<(), String> {
+        if !CAPS.contains(&most) {
+            return Err(format!("Choose a number from {} to {}.", CAPS.start(), CAPS.end()));
+        }
+        lock(&self.inner).most = Some(most);
+        self.told();
+        Ok(())
+    }
+
     /// The person offers an idea to these sessions, likeliest first. The agents do not get their
     /// messages back by it, and a room that stands still goes on standing still. `by`: the session
     /// that wrote it, where the person did not.
@@ -438,7 +457,7 @@ impl Room {
             if let Some(stop) = &r.stop {
                 return Err(stop.clone());
             }
-            let left = CAP.saturating_sub(r.count);
+            let left = r.left();
             if left < 2 {
                 return Err("The agents have used up their messages.".into());
             }
@@ -562,6 +581,15 @@ fn stands(stop: &str) -> String {
 }
 
 impl Inner {
+    /// The room's file may have been changed by hand.
+    fn most(&self) -> usize {
+        self.most.filter(|n| CAPS.contains(n)).unwrap_or(CAP)
+    }
+
+    fn left(&self) -> usize {
+        self.most().saturating_sub(self.count)
+    }
+
     fn go_on(&mut self) {
         self.count = 0;
         if let Some(stop) = self.stop.take() {
@@ -777,7 +805,7 @@ impl Inner {
 
     /// The text, and whether something changed.
     fn serve(&mut self, tab: &str, what: &Value) -> Result<(String, bool), String> {
-        let left = CAP.saturating_sub(self.count);
+        let left = self.left();
         match what["op"].as_str() {
             Some("who") => Ok((format!("You are \"{}\". {} Messages left before the person must say that it goes on: {left}.", self.members[tab].name, self.names(Some(tab))), false)),
             Some("read") => {
@@ -1203,6 +1231,11 @@ pub mod commands {
     #[tauri::command]
     pub fn room_go_on(room: State<'_, Arc<Room>>) {
         room.go_on();
+    }
+
+    #[tauri::command]
+    pub fn room_most(room: State<'_, Arc<Room>>, most: usize) -> Result<(), String> {
+        room.choose(most)
     }
 
     /// The person offers what stands at "New idea" to these sessions. `by`: the session that filled
@@ -1759,6 +1792,30 @@ mod tests {
         r.say(None, "go on").unwrap();
         assert_eq!((r.show().waits, r.show().left), (false, CAP));
         assert!(!write(&r, "pty-3", None, "x").1);
+    }
+
+    #[test]
+    fn the_person_chooses_how_many_messages_the_agents_have() {
+        let r = room();
+        assert_eq!((r.show().most, r.show().left), (100, 100));
+        r.choose(3).unwrap();
+        for _ in 0..3 {
+            assert!(!write(&r, "pty-1", None, "x").1);
+        }
+        assert!(write(&r, "pty-1", None, "x").1 && r.show().waits);
+        assert!(r.choose(1).is_err() && r.choose(10_001).is_err() && r.show().most == 3);
+        // More of them let the room go on, and what was written counts.
+        r.choose(5).unwrap();
+        assert_eq!((r.show().waits, r.show().left), (false, 2));
+        r.choose(2).unwrap();
+        assert_eq!((r.show().waits, r.show().left), (true, 0));
+        r.go_on();
+        assert_eq!(r.show().left, 2);
+        // It is kept, and the room of an older Tether has none.
+        let mut kept = serde_json::to_value(&*lock(&r.inner)).unwrap();
+        assert_eq!(serde_json::from_value::<Inner>(kept.clone()).unwrap().most(), 2);
+        kept.as_object_mut().unwrap().remove("most");
+        assert_eq!(serde_json::from_value::<Inner>(kept).unwrap().most(), CAP);
     }
 
     #[test]

@@ -34,6 +34,10 @@ async function openRoom(ctx: AppCtx): Promise<void> {
   const on = h("button", { class: "ses-btn ses-small", type: "button" }, "Let them go on");
   const to = h("select", { class: "ses-select" });
   to.setAttribute("aria-label", "To whom");
+  const most = h("input", { class: "ses-input", type: "number", min: "2", max: "10000", step: "1", required: "" });
+  most.addEventListener("change", () => {
+    if (most.reportValidity()) void attempt(() => api.roomMost(most.valueAsNumber));
+  });
   const text = h("textarea", { class: "ses-input", placeholder: "Write to the room" });
   text.setAttribute("aria-label", "Message");
   const send = h("button", { class: "ses-btn ses-primary", type: "submit" }, "Send");
@@ -47,6 +51,7 @@ async function openRoom(ctx: AppCtx): Promise<void> {
       list,
       said,
       h("div", { class: "room-state" }, how, on),
+      h("label", { class: "room-most ses-hint" }, "Messages they may write before they wait for you", most),
       form,
       wrong,
     ),
@@ -76,6 +81,7 @@ async function openRoom(ctx: AppCtx): Promise<void> {
     if (end) said.scrollTop = said.scrollHeight;
     how.textContent = [state(room), room.problem].filter(Boolean).join(" ");
     on.style.display = room.waits ? "" : "none";
+    if (document.activeElement !== most) most.value = String(room.most);
     const chosen = to.value;
     to.replaceChildren(h("option", { value: "" }, "To all"), ...room.members.map((x) => h("option", { value: x.name }, "To " + x.name)));
     to.value = room.members.some((x) => x.name === chosen) ? chosen : "";
