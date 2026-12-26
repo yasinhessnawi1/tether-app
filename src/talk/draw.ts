@@ -12,6 +12,8 @@ export interface Hands {
   copy(text: string): void;
   /** Claude's words, as far as the page shows them */
   copyWords(text: string): void;
+  /** The person wants to see where this link leads, and to copy that. */
+  address(to: Goes): void;
   /** the whole text of a row that was cut */
   whole(row: Row): void;
   /** what the person has unfolded, by id */
@@ -67,6 +69,13 @@ function words(text: string, hands: Hands): HTMLElement {
     if (to) hands.open(to);
   };
   el.addEventListener("click", press);
+  el.addEventListener("contextmenu", (e) => {
+    const a = (e.target as Element).closest<HTMLElement>("a");
+    const to = a && goes(a.dataset.to ?? "");
+    if (!to) return;
+    e.preventDefault();
+    hands.address(to);
+  });
   el.addEventListener("keydown", (e) => e.key === "Enter" && press(e));
   return el;
 }

@@ -15,7 +15,7 @@ import { card } from "./cards";
 import { draw, type Hands } from "./draw";
 import { Faces } from "./face";
 import { blocks, found, since, stamp, stateWord, unknowns, type Block, type Facts, type Row, type Seen } from "./pure";
-import { isHere, maker, wordsOf, type Goes } from "./text";
+import { isHere, maker, seen, wordsOf, type Goes } from "./text";
 
 const KEY = IS_MAC ? "⌘J" : "Ctrl+Shift+J";
 /** While Claude works its transcript is read this often. */
@@ -58,6 +58,7 @@ export class TalkPage {
   private readonly findIn = h("input", { class: "tk-field", type: "text", placeholder: "Find in this session", "aria-label": "Find in this session" });
   private readonly findSays = h("span", { class: "tk-faint", role: "status" });
   private readonly unfoldAll = h("button", { class: "tk-quiet tk-all", type: "button" }, "Open all steps");
+  private readonly addressBar = h("div", { class: "tk-address", role: "group", "aria-label": "The address of a link", hidden: true });
   /** Over the terminal: why it came up, or the way back. */
   private readonly why = h("div", { class: "tk-why", role: "status", hidden: true });
   private readonly back = h("button", { class: "btn tk-back", type: "button", title: `Show this session as a page (${KEY})` }, "Page ", h("kbd", null, KEY));
@@ -91,6 +92,7 @@ export class TalkPage {
     this.hands = {
       html,
       open: (to) => void this.open(to),
+      address: (to) => this.address(to),
       copy: (t) => void api.clipboardWrite(t).catch((e) => ctx.toast("Could not copy: " + errText(e), "error")),
       copyWords: (t) => this.hands.copy(bare.text(t)),
       whole: (row) => void this.whole(row),
@@ -114,7 +116,7 @@ export class TalkPage {
       "div",
       { class: "tk" },
       h("div", { class: "tk-head" }, this.name, this.where, this.state, this.unfoldAll, toTerminal),
-      h("div", { class: "tk-body" }, this.finder, this.scroller, this.below),
+      h("div", { class: "tk-body" }, this.finder, this.addressBar, this.scroller, this.below),
       h("div", { class: "tk-foot" }, this.cards),
     );
     this.settleCards = onlyStill(this.cards, "button");
@@ -525,6 +527,10 @@ export class TalkPage {
     } else if (main && (e.key === "ArrowUp" || e.key === "ArrowDown") && !field) {
       take();
       this.toSaid(e.key === "ArrowUp" ? -1 : 1);
+    } else if (e.key === "Escape" && !this.addressBar.hidden) {
+      take();
+      this.addressBar.hidden = true;
+      this.focus();
     } else if (e.key === "Escape" && !this.finder.hidden) {
       take();
       this.findClose();
@@ -570,6 +576,22 @@ export class TalkPage {
     this.finder.hidden = true;
     for (const d of this.drawn.values()) d.el.classList.remove("is-found");
     this.focus();
+  }
+
+  /** A link's address, whole, and the way to copy what is shown there. */
+  private address(to: Goes): void {
+    // An address is written in plain letters; a path was refused if anything in it hides.
+    const says = to.to === "web" ? to.url : to.path;
+    const copy = h("button", { class: "tk-quiet", type: "button" }, "Copy address");
+    const shut = h("button", { class: "tk-quiet", type: "button", title: "Close", "aria-label": "Close" }, "×");
+    copy.addEventListener("click", () => {
+      this.hands.copy(says);
+      this.addressBar.hidden = true;
+    });
+    shut.addEventListener("click", () => (this.addressBar.hidden = true));
+    this.addressBar.replaceChildren(h("code", null, seen(says)), copy, shut);
+    this.addressBar.hidden = false;
+    copy.focus();
   }
 
   private async open(to: Goes): Promise<void> {

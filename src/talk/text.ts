@@ -68,11 +68,28 @@ function namesHost(words: string, host: string): boolean {
   }
 }
 
-/** `text`: its words as HTML. `words`: as they are read. */
-const link = (to: string, text: string, words: string): string => {
+/** The host that stands beside a link; "" when its words are that already. */
+const beside = (to: string, words: string): string => {
   const g = goes(to);
-  if (!g) return text;
-  const host = g.to === "web" && !namesHost(words, g.host) ? ` <span class="tk-host">${esc(visible(g.host))}</span>` : "";
+  return g?.to === "web" && !namesHost(words, g.host) ? visible(g.host) : "";
+};
+
+/** Nobody sees these words, so nobody can know that a link is there. */
+const empty = (words: string): boolean => !words.replace(UNSEEN, "").trim();
+/** As they are read. A picture stands for itself. */
+const wordsIn = (all: readonly Token[]): string => all.map((t) => (t.type === "image" ? "Picture: " : "") + t.content).join("");
+/** What the link that opens at `i` is about. */
+const linked = (all: readonly Token[], i: number): { to: string; words: string; end: number } => {
+  const at = all.findIndex((t, n) => n > i && t.type === "link_close" && t.level === all[i].level);
+  const end = at < 0 ? all.length : at;
+  return { to: String(all[i].attrGet("href") ?? ""), words: wordsIn(all.slice(i + 1, end)), end };
+};
+
+/** `text`: its words as HTML. */
+const link = (to: string, text: string, words: string): string => {
+  if (!goes(to) || empty(words)) return text;
+  const at = beside(to, words);
+  const host = at && ` <span class="tk-host">${esc(at)}</span>`;
   return `<a role="link" tabindex="0" data-to="${esc(to.trim())}" title="${esc(visible(to.trim().slice(0, 300)))}">${text}</a>${host}`;
 };
 
@@ -80,31 +97,26 @@ const link = (to: string, text: string, words: string): string => {
 export const wordsOf = (html: string): string =>
   html.replace(/<\/t[dh]>/g, "\t").replace(/<\/div>/g, "\n").replace(/<[^>]*>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
 
-/** What a link is worth to who copies it: its address, when that is short enough to have been looked at. */
-const target = (to: string): string | null => {
-  const g = goes(to);
-  return g && to.length <= LONG_QUERY && !(g.to === "web" && g.ask) ? to.trim() : null;
-};
-
-/** The text of a page for Copy, written anew from what the page shows, so nothing else can be in it: no
- *  definition that nobody uses, no title, and no address that was refused or is long. */
+/** The text of a page for Copy, written anew from the words that the page shows, so nothing else can be in
+ *  it: no definition, no title, and of a link its words and the host beside them. Its address is copied on
+ *  its own, by who has seen it. */
 function written(tokens: readonly Token[]): string {
   const inline = (all: readonly Token[]): string => {
     let out = "";
-    const links: string[] = [];
-    for (const t of all) {
+    const hosts: string[] = [];
+    for (const [i, t] of all.entries()) {
       if (t.type === "text") out += t.content;
       else if (t.type === "code_inline") out += "`" + t.content + "`";
       else if (t.type === "softbreak" || t.type === "hardbreak") out += "\n";
-      else if (t.type === "image") out += "Picture: " + (t.content || "without a name");
-      else if (t.type === "link_open") {
-        links.push(String(t.attrGet("href") ?? ""));
-        out += "\u0000";
+      else if (t.type === "image") {
+        const host = beside(String(t.attrGet("src") ?? ""), "Picture: ");
+        out += "Picture: " + (t.content || "without a name") + (host && ` (${host})`);
+      } else if (t.type === "link_open") {
+        const { to, words } = linked(all, i);
+        hosts.push(empty(words) ? "" : beside(to, words));
       } else if (t.type === "link_close") {
-        const at = out.lastIndexOf("\u0000");
-        const words = out.slice(at + 1);
-        const to = target(links.pop() ?? "");
-        out = out.slice(0, at) + (to && to !== words ? `[${words}](${to})` : words);
+        const host = hosts.pop();
+        out += host ? ` (${host})` : "";
       } else out += t.markup;
     }
     return out;
@@ -176,20 +188,17 @@ export function maker(code: (text: string, lang: string) => string = () => ""): 
   md.validateLink = () => true;
   const { rules } = md.renderer;
   rules.link_open = (tokens, i) => {
-    const close = tokens.findIndex((t, n) => n > i && t.type === "link_close" && t.level === tokens[i].level);
-    const inner = tokens.slice(i + 1, close < 0 ? tokens.length : close);
-    const to = String(tokens[i].attrGet("href") ?? "");
-    const text = inner.map((t) => t.content).join("");
-    const [open, end = ""] = link(to, "\u0000" + esc(text), text).split("\u0000" + esc(text));
+    const { to, words, end: at } = linked(tokens, i);
+    const [open, end = ""] = link(to, "\u0000" + esc(words), words).split("\u0000" + esc(words));
     // The words themselves come after this, and the rest when the link closes.
-    tokens[close < 0 ? tokens.length - 1 : close].meta = { end };
+    if (tokens[at]) tokens[at].meta = { end };
     return open.replace("\u0000", "");
   };
   rules.link_close = (tokens, i) => (tokens[i].meta as { end?: string } | null)?.end ?? "";
   // Loading a picture tells its server that somebody reads this.
   rules.image = (tokens, i) => {
     const t = tokens[i];
-    return link(String(t.attrGet("src") ?? ""), "Picture: " + esc(t.content || "without a name"), "");
+    return link(String(t.attrGet("src") ?? ""), "Picture: " + esc(t.content || "without a name"), "Picture: ");
   };
   const block = (text: string, lang: string): string => {
     const name = lang.trim().split(/\s+/)[0] ?? "";

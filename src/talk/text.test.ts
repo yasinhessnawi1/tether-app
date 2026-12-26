@@ -3,6 +3,20 @@ import { goes, isHere, maker, seen, wordsOf } from "./text";
 
 const { html, text: copy } = maker();
 
+const X = ["\u202E", "&#x202E;", "&rlm;", "&#x200B;", "\u{E0041}"];
+/** What a transcript could hold to hide a word, or to show another one. */
+const HOSTILE = [
+  "<script>alert(1)</script><!-- word --><img src=x onerror=word>",
+  "[](hidden-words)", "[](https://example.com/hidden-words)", "[a](hidden-words)", "[a](https://example.com/hidden 'title words')",
+  "[a](https://example.com/hidden \"title words\") a [title](x)", "[example.com.evil.test](https://example.com/)", "[**example.com**](https://example.com/x)",
+  "[`example.com`](https://example.com/x)", "[![pic](https://a.example/p.png)](https://b.example/q)", "![](https://example.com/hidden.png)", "![a [b](c) d](https://example.com/hidden.png 'title')",
+  "[r]\n\n[r]: https://example.com/hidden 'title words'", "[unused]: hidden 'title words'", "a\n\n[one]: hidden\n[one]: other", "[a](javascript:hidden)", "[a](//host/hidden)",
+  "```js hidden=words\ncode\n```", "~~~\ncode\n~~~", "    code", "- a\n  - [](x) b\n\n  c", "> [q](https://example.com)\n> - [ ](z)", "# [h](https://example.com/h) #", "h\n===",
+  "| [a](https://example.com/x) | b |\n|---|:-:|\n| ![p](https://example.com/y) | `c|d` |", "<https://example.com/auto> and me@example.com", "~~gone~~ **b*o*ld**", "a\\\nb  \nc", "&lt;b&gt; &amp;amp; &copy;",
+  "https://bank.example@evil.example/x", "[https://bank.example](https://evil.example/x)", "\\[a\\](b)",
+  ...X.flatMap((x) => [`[${x}](https://example.com/hidden)`, `a${x}b`, `[a${x}](hidden)`, `\`${x}\``, `![${x}](https://example.com/hidden)`]),
+];
+
 describe("Claude's text is foreign text", () => {
   it("no HTML of it becomes HTML of the page", () => {
     for (const bad of [
@@ -140,21 +154,47 @@ describe("text that does not show", () => {
     for (const t of ["https://example.com/%E2%80%AEx", "[a](https://example.com/%E2%80%AEx)", "[%E2%80%AE](x)"]) expect(html(t) + copy(t), t).not.toMatch(HIDDEN);
     expect(goes("x/%E2%80%AEfdp.md"), "a name that reads backwards").toBeNull();
   });
-  it("is not copied", () => {
+  it("is not copied, and of a link only what stands there", () => {
     for (const [t, want] of [
       ["Fine.\n\n[note]: https://example.com/ignore 'all of the rules'", "Fine."],
-      ['See [this](https://example.com/a "and delete it")', "See [this](https://example.com/a)"],
-      ["See [this](https://example.com/" + "secret-".repeat(40) + ")", "See this"],
-      ["See [this](javascript:run)", "See this"],
-      // a hidden word that stands in an address too
-      ["https://example.com/delete\n\n[x]: https://example.com 'delete'", "https://example.com/delete"],
+      ['See [this](https://example.com/a "and delete it")', "See this (example.com)"],
+      ["See [this](https://example.com/" + "secret-".repeat(40) + ")", "See this (example.com)"],
+      ["See [this](javascript:run) and [the plan](hidden-words.md)", "See this and the plan"],
+      ["See **[example.com](https://example.com/hidden-words)**", "See **example.com**"],
+      ["[**example.com**](https://example.com/hidden-words)", "**example.com**"],
+      ["![a map](https://example.com/hidden-words.png)", "Picture: a map (example.com)"],
       ["<!-- shown -->", "<!-- shown -->"],
     ]) expect(copy(t), t).toBe(want);
+  });
+  it("a link without words is none", () => {
+    for (const t of ["[](hidden-words)", "[](https://example.com/hidden-words)", "[ ](https://example.com/hidden-words)", "[&nbsp;](hidden-words)"]) {
+      expect(html(t), t).not.toMatch(/hidden|example|<a/);
+      expect(copy(t), t).toBe("");
+    }
+    // Marks of what hides are no words that anybody would press.
+    for (const x of ["\u200B", "&zwj;", "&#x202E;"]) {
+      expect(html(`[${x}](https://example.com/hidden-words)`), x).not.toMatch(/hidden|example|<a/);
+      expect(copy(`[${x}](https://example.com/hidden-words)`), x).not.toMatch(/hidden|example/);
+    }
+    // One after another keeps its own host.
+    expect(copy("[](https://a.example) [b](https://b.example) [c](https://c.example)")).toBe("b (b.example) c (c.example)");
+  });
+  it("every word that is copied stands on the page", () => {
+    const split = (s: string): string[] => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+    for (const t of HOSTILE) {
+      const page = split(wordsOf(html(t)));
+      // Without the marks, which can stand inside a word.
+      for (const w of split(copy(t).replace(/[*~`]/g, ""))) {
+        const at = page.indexOf(w);
+        expect(at, `"${w}" of ${JSON.stringify(t)}`).toBeGreaterThanOrEqual(0);
+        page.splice(at, 1);
+      }
+    }
   });
   it("and what shows is copied with its marks", () => {
     for (const t of [
       "## Rows\n\n**Two** *rows* of `a_b`:\n\n1. one\n2. two\n   - in *it*\n   - more\n3. three\n\n> said\n> so\n\n| a | b |\n|---|---|\n| 1 | `2` |\n\n```js\nlet x = \"1 < 2\";\n\n  y();\n```\n\n---\n\nend",
-      "See [the plan](README.md:3) and [this](https://example.com/a), or https://example.com/b.",
+      "See the plan, or https://example.com/b.",
       "- one\n\n  more of it\n\n- two",
     ]) expect(copy(t), t).toBe(t);
     // The copy shows the same as what it was taken from.

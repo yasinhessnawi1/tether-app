@@ -122,6 +122,8 @@
 .tk-acts > .tk-quiet { margin-left: auto; }
 
 .tk-find { position: absolute; top: 8px; right: 20px; z-index: 2; display: flex; align-items: center; gap: 4px; padding: 5px 6px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-raised); box-shadow: var(--shadow); }
+.tk-address { position: absolute; bottom: 12px; left: 24px; right: 24px; z-index: 2; display: flex; align-items: center; gap: 4px; max-width: 680px; margin: 0 auto; padding: 6px 6px 6px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-raised); box-shadow: var(--shadow); }
+.tk-address code { flex: 1; min-width: 0; max-height: 120px; overflow-y: auto; font: 12px/18px var(--font-mono); overflow-wrap: anywhere; }
 .tk-find .tk-field { width: 200px; }
 .tk-find .tk-faint { min-width: 48px; text-align: center; white-space: nowrap; }
 
