@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blocks, changed, emptyText, found, givenTo, lasted, pageNot, patchOf, since, stamp, stateWord, stepLine, summary, unknowns, type Block, type Facts, type Row } from "./pure";
+import { above, blocks, changed, emptyText, found, givenTo, isAway, lasted, pageNot, patchOf, since, stamp, stateWord, stepLine, summary, unknowns, type Block, type Facts, type Row } from "./pure";
 import { maker, wordsOf } from "./text";
 
 const row = (id: string, kind: Row["kind"], more: Partial<Row> = {}): Row => ({ id, at: 0, kind, ...more });
@@ -23,6 +23,24 @@ describe("which tabs have a page", () => {
     expect(emptyText(f({ state: "ended" }))?.terminal).toBe(true);
     // the first words are on their way
     expect(emptyText(f({ state: "answers" }))).toBeNull();
+  });
+});
+
+describe("a line to a paired computer that broke", () => {
+  const ids = (l: Row[]) => l.map((r) => r.id);
+  const had = ["a", "b", "c"].map((id) => row(id, "person"));
+
+  it("costs no row that was read before", () => {
+    expect(ids(above(had, [row("b", "person"), row("d", "claude")]))).toEqual(["a"]);
+    // so much was said meanwhile that something between them is missing
+    expect(above(had, [row("x", "person")])).toEqual([]);
+    expect(above([], had)).toEqual([]);
+  });
+
+  it("is told apart from what a machine says, and named", () => {
+    expect(isAway({ away: "lost" })).toBe(true);
+    expect(isAway({ rows: [] } as never)).toBe(false);
+    expect(stateWord({ state: "answers", away: true } as Facts, 0).text).toBe("No line");
   });
 });
 

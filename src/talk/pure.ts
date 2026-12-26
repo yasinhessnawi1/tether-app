@@ -76,6 +76,14 @@ export interface Seen {
   facts: Facts;
 }
 
+/** What stays of the rows that are here when the end of the conversation comes once more: those before it. */
+export function above(had: readonly Row[], end: readonly Row[]): Row[] {
+  const again = new Set(end.map((r) => r.id));
+  const at = had.findIndex((r) => again.has(r.id));
+  // Nothing in common: something between them would be missing.
+  return at < 0 ? [] : had.slice(0, at);
+}
+
 /** The paired machine that runs the session did not answer. */
 export interface Away { away: string }
 export const isAway = (s: Seen | Away): s is Away => typeof (s as Away).away === "string";

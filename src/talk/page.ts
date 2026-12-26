@@ -16,7 +16,7 @@ import { Box } from "./box";
 import { card } from "./cards";
 import { draw, type Hands } from "./draw";
 import { Faces } from "./face";
-import { blocks, emptyText, found, grown, isAway, isLive, liveRows, since, stamp, stateWord, unknowns, type Block, type Facts, type Live, type Outcome, type Row, type Seen } from "./pure";
+import { above, blocks, emptyText, found, grown, isAway, isLive, liveRows, since, stamp, stateWord, unknowns, type Block, type Facts, type Live, type Outcome, type Row, type Seen } from "./pure";
 import type { Queue, Waiting } from "./queue";
 import { isHere, maker, seen, wordsOf, type Goes } from "./text";
 
@@ -38,6 +38,7 @@ const NEAR = 40;
 const LINE_MS = 3000;
 
 const words = (t: string): string => t.replace(/\s+/g, " ").trim();
+const says = (r: Row, text: string): boolean => r.kind === "person" && words(r.text ?? "") === words(text);
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const text = maker(highlightCode);
 /** Without the colours of code: for what is only looked through. */
@@ -54,8 +55,8 @@ export interface Kept {
   queue: Queue;
   /** what Claude has and has not read yet */
   handed: string[];
-  /** sent while the line broke: it may have arrived */
-  unsure: string | null;
+  /** sent while the line broke: it may have arrived. `knew`: the same words that were said before. */
+  unsure: { text: string; knew: string[] } | null;
   /** the terminal it was seen in last */
   pty: string;
 }
@@ -337,7 +338,7 @@ export class TalkPage {
       if (this.gone) this.ctx.toast(wrong, "error");
     }
     if (out === "unsure") {
-      this.kept.unsure = text;
+      this.kept.unsure = { text, knew: this.rows.filter((r) => says(r, text)).map((r) => r.id) };
       this.lineLost();
     }
     queue.going = false;
@@ -493,19 +494,18 @@ export class TalkPage {
   /** It has arrived after all. */
   private arrived(rows: Row[]): void {
     const { unsure, queue } = this.kept;
-    if (unsure === null || !rows.some((r) => r.kind === "person" && words(r.text ?? "") === words(unsure))) return;
+    if (!unsure || !rows.some((r) => says(r, unsure.text) && !unsure.knew.includes(r.id))) return;
     this.kept.unsure = null;
-    const waited = queue.all.find((w) => w.text === unsure);
+    const waited = queue.all.find((w) => w.text === unsure.text);
     if (waited) queue.take(waited.id);
-    else queue.sent(unsure);
+    else queue.sent(unsure.text);
     this.box.say("");
   }
 
   private take(seen: Seen): void {
-    const knew = this.kept.unsure === null ? null : new Set(this.rows.map((r) => r.id));
     if (seen.again) {
       // The same rows have the same ids, so what is drawn stays where it is.
-      this.rows = [];
+      this.rows = above(this.rows, seen.rows);
       this.live = [];
     }
     if (seen.anew) {
@@ -519,8 +519,7 @@ export class TalkPage {
       this.rows = this.rows.filter((r) => !gone.has(r.id));
     }
     this.rows.push(...seen.rows);
-    // The same words may have been said before.
-    if (knew) this.arrived(seen.rows.filter((r) => !knew.has(r.id)));
+    this.arrived(seen.rows);
     const wrote = this.live.length > 0 || seen.live.length > 0;
     this.live = grown(this.live, seen.live);
     if (seen.facts.state !== "answers") this.kept.handed.length = 0;
@@ -562,8 +561,14 @@ export class TalkPage {
     if (this.paging || !this.earlier || this.gone) return;
     this.paging = true;
     try {
-      const [rows, more] = await api.talkPage(this.pty);
-      if (this.gone) return;
+      const known = new Set(this.rows.map((r) => r.id));
+      let rows: Row[], more: boolean;
+      // After a lost answer it is read from the end once more, and what is here already comes again.
+      do {
+        [rows, more] = await api.talkPage(this.pty);
+        if (this.gone) return;
+        rows = rows.filter((r) => !known.has(r.id));
+      } while (!rows.length && more);
       const from = this.scroller.scrollHeight - this.scroller.scrollTop;
       this.rows = [...rows, ...this.rows];
       this.earlier = more;
