@@ -29,6 +29,8 @@ pub const VIEW: &str = "TETHER_VIEW";
 const HOLD: Duration = Duration::from_secs(240);
 /// Without an open request for so long the mod counts as gone.
 const ALIVE: Duration = Duration::from_secs(10);
+/// So soon it is seen that nobody holds a waiting request any more.
+const HUNG_UP: Duration = Duration::from_secs(1);
 /// So long after an answer all of it stands in the transcript.
 const SETTLED: Duration = Duration::from_secs(1);
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -278,7 +280,8 @@ impl Doors {
     pub fn texts(&self, tab: &str) -> Vec<Text> {
         let Some(d) = self.get(tab) else { return Vec::new() };
         let mut s = lock(&d.state);
-        if s.over.is_some_and(|t| t.elapsed() > SETTLED) {
+        // Over, or the mod has gone between two requests.
+        if s.over.is_some_and(|t| t.elapsed() > SETTLED) || (!s.waits && s.seen.is_some_and(|t| t.elapsed() > ALIVE)) {
             s.texts.clear();
         }
         s.texts.clone()
@@ -316,6 +319,18 @@ pub fn parts(texts: &[Text], has: Option<(u64, usize)>) -> Vec<Part> {
 
 trait Line: Read + Write + Send {
     fn within(&self, time: Option<Duration>);
+    /// To read what is there, and not to wait for more.
+    fn at_once(&self, on: bool) -> std::io::Result<()>;
+}
+
+/// Whoever has asked here is gone.
+fn hung_up(line: &mut dyn Line) -> bool {
+    let read = line.at_once(true).and_then(|_| line.read(&mut [0]));
+    let _ = line.at_once(false);
+    match read {
+        Ok(n) => n == 0,
+        Err(e) => !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted),
+    }
 }
 
 #[cfg(unix)]
@@ -323,11 +338,17 @@ impl Line for UnixStream {
     fn within(&self, time: Option<Duration>) {
         let _ = (self.set_read_timeout(time), self.set_write_timeout(time));
     }
+    fn at_once(&self, on: bool) -> std::io::Result<()> {
+        self.set_nonblocking(on)
+    }
 }
 
 impl Line for TcpStream {
     fn within(&self, time: Option<Duration>) {
         let _ = (self.set_read_timeout(time), self.set_write_timeout(time));
+    }
+    fn at_once(&self, on: bool) -> std::io::Result<()> {
+        self.set_nonblocking(on)
     }
 }
 
@@ -397,7 +418,7 @@ impl Door {
                 Ok(Value::Array(items)) => (200, String::new(), self.hear(&items)),
                 _ => (400, String::new(), false),
             },
-            "/orders" => (200, self.wait_for_order().as_ref().map(Value::to_string).unwrap_or_default(), false),
+            "/orders" => (200, self.wait_for_order(&mut *line).as_ref().map(Value::to_string).unwrap_or_default(), false),
             _ => (404, String::new(), false),
         };
         let said = match &self.keys {
@@ -472,7 +493,7 @@ impl Door {
         shown
     }
 
-    fn wait_for_order(&self) -> Option<Value> {
+    fn wait_for_order(&self, line: &mut dyn Line) -> Option<Value> {
         let end = Instant::now() + HOLD;
         let mut s = lock(&self.state);
         s.turn += 1;
@@ -483,6 +504,12 @@ impl Door {
             if s.turn != mine {
                 return None;
             }
+            // The mod is gone, maybe in the middle of a text. The rest of that comes only in the transcript.
+            if hung_up(line) {
+                (s.waits, s.seen, s.open) = (false, None, None);
+                s.texts.clear();
+                return None;
+            }
             let left = end.saturating_duration_since(Instant::now());
             let order = s.order.take();
             if order.is_some() || left.is_zero() || self.shut.load(Ordering::SeqCst) {
@@ -490,7 +517,7 @@ impl Door {
                 s.seen = Some(Instant::now());
                 return order;
             }
-            s = self.stirred.wait_timeout(s, left).unwrap_or_else(|e| e.into_inner()).0;
+            s = self.stirred.wait_timeout(s, left.min(HUNG_UP)).unwrap_or_else(|e| e.into_inner()).0;
         }
     }
 
@@ -608,15 +635,28 @@ mod tests {
         f
     }
 
-    fn call(place: &Path, raw: &str) -> String {
-        let mut line: Box<dyn Line> = match place.extension().and_then(|e| e.to_str()) {
+    fn reach(place: &Path) -> Box<dyn Line> {
+        match place.extension().and_then(|e| e.to_str()) {
             #[cfg(unix)]
             Some("sock") => Box::new(UnixStream::connect(place).unwrap()),
             _ => {
                 let at: Address = serde_json::from_slice(&std::fs::read(place).unwrap()).unwrap();
                 Box::new(TcpStream::connect((Ipv4Addr::LOCALHOST, at.port)).unwrap())
             }
-        };
+        }
+    }
+
+    /// A request whose answer nobody has read yet.
+    fn asks(place: &Path, path: &str) -> Box<dyn Line> {
+        let mut line = reach(place);
+        let address = std::fs::read(place).ok().and_then(|b| serde_json::from_slice::<Address>(&b).ok());
+        let body = address.map_or(String::new(), |a| seal::Keys::new(&a.key).to_tether.close(path, b""));
+        line.write_all(format!("POST {path} HTTP/1.1\r\ncontent-length: {}\r\n\r\n{body}", body.len()).as_bytes()).unwrap();
+        line
+    }
+
+    fn call(place: &Path, raw: &str) -> String {
+        let mut line = reach(place);
         line.within(Some(Duration::from_secs(20)));
         line.write_all(raw.as_bytes()).unwrap();
         let mut out = String::new();
@@ -716,6 +756,33 @@ mod tests {
         until(|| lock(&doors.get("1").unwrap().state).waits);
         doors.end("1");
         assert!(third.join().unwrap().is_empty(), "it is let go at the end");
+    }
+
+    #[test]
+    fn a_mod_that_ends_in_the_middle_of_a_text_leaves_no_half_of_it() {
+        let f = folder("ends");
+        // By a socket, where there are any, and by a port.
+        for dir in [f.0.clone(), f.0.join("x".repeat(90))] {
+            let doors = Doors::default();
+            let at = doors.open(&dir, "1").unwrap();
+            let line = asks(&at, "/orders");
+            until(|| doors.live("1"));
+            post(&at, json!([{ "what": "piece", "block": "0.0", "text": "A whole one." }, { "what": "end" }, { "what": "piece", "block": "0.1", "text": "Half of" }]));
+            // It is quiet for a while, and still there.
+            std::thread::sleep(HUNG_UP * 2);
+            assert!(doors.live("1") && doors.texts("1").len() == 2);
+            drop(line);
+            until(|| !doors.live("1"));
+            assert!(doors.texts("1").is_empty());
+            // An order for it waits for nobody.
+            assert!(doors.order("1", json!({ "do": "read" }), Duration::from_secs(60)).is_none());
+            // It comes back, and tells the rest.
+            let _line = asks(&at, "/orders");
+            until(|| doors.live("1"));
+            post(&at, json!([{ "what": "piece", "block": "0.1", "text": " it." }]));
+            assert_eq!(doors.texts("1").iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), [" it."]);
+            doors.end("1");
+        }
     }
 
     #[test]
