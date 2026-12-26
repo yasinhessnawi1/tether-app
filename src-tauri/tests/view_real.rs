@@ -122,6 +122,11 @@ fn opened(work: &Path) -> Page {
     let note = json!({ "title": "Work", "spec": { "kind": "claude", "machine": "local", "cwd": spec.cwd, "args": spec.args } }).to_string();
     let ptys = PtyManager::default();
     let tab = ptys.open_unseen(spec, note).unwrap();
+    if cfg!(windows) {
+        // It asks its terminal where the mark stands, and shows nothing before the answer. A window gives it.
+        std::thread::sleep(Duration::from_secs(1));
+        ptys.write(&tab, b"\x1b[1;1R").unwrap();
+    }
     let views = Views::default();
     views.open(&ptys, &tab).unwrap();
     Page { ptys, views, tab, rows: Vec::new(), live: String::new(), since: Instant::now() }
