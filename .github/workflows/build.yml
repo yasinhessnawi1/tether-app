@@ -101,12 +101,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: [ubuntu-24.04, macos-15, windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
-      - run: rustup toolchain install 1.91 --profile minimal && rustup default 1.91
+      - shell: bash
+        run: rustup toolchain install 1.91 --profile minimal && rustup default 1.91
       - uses: actions/cache/restore@v5
         if: ${{ matrix.os == 'ubuntu-24.04' }}
         with:
@@ -115,12 +116,20 @@ jobs:
             src-tauri/target
           key: test-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: test-
-      - run: curl -fsSL https://claude.ai/install.sh | bash
-      - run: |
-          for h in api.anthropic.com claude.ai platform.claude.com console.anthropic.com statsig.anthropic.com mcp-proxy.anthropic.com downloads.claude.ai; do echo "127.0.0.1 $h"; done | sudo tee -a /etc/hosts > /dev/null
+      - if: ${{ matrix.os != 'windows-2025' }}
+        run: curl -fsSL https://claude.ai/install.sh | bash
+      - if: ${{ matrix.os == 'windows-2025' }}
+        run: "& ([scriptblock]::Create((irm https://claude.ai/install.ps1)))"
+      - shell: bash
+        run: |
+          hosts=/etc/hosts; put="sudo tee -a"
+          if [ "$RUNNER_OS" = Windows ]; then hosts=/c/Windows/System32/drivers/etc/hosts; put="tee -a"; fi
+          for h in api.anthropic.com claude.ai platform.claude.com console.anthropic.com statsig.anthropic.com mcp-proxy.anthropic.com downloads.claude.ai; do printf '\n127.0.0.1 %s' "$h"; done | $put "$hosts" > /dev/null
       # The mod by itself: what Claude Code says about it, and its own test.
-      - run: export PATH=$HOME/.local/bin:$PATH HOME=$(mktemp -d); claude plugin validate src-tauri/mod && claude plugin test src-tauri/mod
-      - run: TETHER_REAL_CLAUDE=$HOME/.local/bin/claude cargo test --locked --no-default-features --test persona_real --test view_real --no-fail-fast -- --nocapture
+      - shell: bash
+        run: export PATH=$HOME/.local/bin:$PATH HOME=$(mktemp -d); claude plugin validate mod && claude plugin test mod
+      - shell: bash
+        run: TETHER_REAL_CLAUDE=$(ls "$HOME"/.local/bin/claude* | head -1) cargo test --locked --no-default-features --test persona_real --test view_real --no-fail-fast -- --nocapture
 
   # Types, tests and build of the page.
   page:

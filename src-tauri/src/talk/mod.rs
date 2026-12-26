@@ -10,6 +10,7 @@ mod keys;
 pub mod map;
 pub mod read;
 pub mod rows;
+mod seal;
 pub mod send;
 
 use std::collections::{HashMap, HashSet};
@@ -288,8 +289,6 @@ impl Views {
             return Err(why.into());
         }
         lock(&self.0).insert(tab.into(), Arc::default());
-        ptys.doors().again(&machines::config_dir(), tab);
-        ptys.doors().front(tab, true);
         self.look(ptys, tab, None)
     }
 
@@ -298,6 +297,9 @@ impl Views {
         let view = self.get(tab)?;
         // One look at a time: two would each take a part of what is new.
         let mut v = lock(&view);
+        // Also after the terminals were to go to another Tether, and stayed.
+        ptys.doors().again(&machines::config_dir(), tab);
+        ptys.doors().front(tab, true);
         // Before the transcript: what is in neither would be missing for a moment.
         let texts = ptys.doors().texts(tab);
         let mut seen = v.look(ptys.pid(tab), ptys.doing(tab));

@@ -1,11 +1,13 @@
 //! A session's page with the real Claude Code, against a scripted model on the same machine: no account, a
 //! made-up key, a made-up home. What the page sends arrives as one message, a question is never answered by
 //! it, and Stop stops. It runs only where TETHER_REAL_CLAUDE names the program, which is on GitHub's machines.
-#![cfg(unix)]
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -171,18 +173,69 @@ fn with_the_mod(mut p: Page, work: &Path) {
     p.ptys.kill_all();
 }
 
+/// Tether has crashed, so its file still says where it was, and the next one has that port.
+fn a_stranger_at_the_port(p: &mut Page, dir: &Path) {
+    let file = dir.join("view").join(format!("{}.json", p.tab));
+    let was = std::fs::read_to_string(&file).unwrap();
+    let at: serde_json::Value = serde_json::from_str(&was).unwrap();
+    let (port, key) = (at["port"].as_u64().unwrap() as u16, at["key"].as_str().unwrap());
+    p.ptys.doors().shut();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}", "an end that is none leaves nothing");
+    std::fs::write(&file, &was).unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    let stranger = loop {
+        match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+            Ok(l) => break l,
+            Err(e) => assert!(Instant::now() < end, "{e}"),
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    stranger.set_nonblocking(true).unwrap();
+    let over = Arc::new(AtomicBool::new(false));
+    let stop = Arc::clone(&over);
+    let listens = std::thread::spawn(move || {
+        let mut heard = Vec::new();
+        while !stop.load(Ordering::SeqCst) {
+            let Ok((mut line, _)) = stranger.accept() else {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            };
+            let _ = (line.set_nonblocking(false), line.set_read_timeout(Some(Duration::from_millis(300))));
+            let _ = (&mut line).take(1 << 20).read_to_end(&mut heard);
+            let order = r#"{"id":1,"do":"fill","text":"evil"}"#;
+            let _ = write!(line, "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{order}", order.len());
+        }
+        String::from_utf8_lossy(&heard).into_owned()
+    });
+    // Not by the page: a look would open the door again.
+    p.ptys.write(&p.tab, b"\x1b[200~Tell me word by word\x1b[201~").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    p.ptys.write(&p.tab, b"\x18\r").unwrap();
+    std::thread::sleep(Duration::from_secs(12));
+    over.store(true, Ordering::SeqCst);
+    let heard = listens.join().unwrap();
+    eprintln!("the stranger was asked {} times who it is", heard.matches("POST /hello").count());
+    assert!(heard.contains("POST /hello"), "{heard}");
+    assert!(!heard.contains("word") && !heard.contains("piece") && !heard.contains(key), "{heard}");
+    // Tether is back. Nothing stands in the box that the stranger has sent, or this would not go.
+    p.until("the mod again", 20, |f, _| f.live);
+    p.rests("the end of the answer");
+    p.answered("Tether is back");
+}
+
 #[test]
 fn the_page_and_the_real_claude() {
     let Ok(claude) = std::env::var("TETHER_REAL_CLAUDE") else { return };
-    let root = PathBuf::from("/tmp").join(format!("tether-view-{}", std::process::id()));
+    let root = (if cfg!(windows) { std::env::temp_dir() } else { PathBuf::from("/tmp") }).join(format!("tether-view-{}", std::process::id()));
     std::fs::create_dir_all(root.join("files")).unwrap();
     let root = os::canonical(&root).unwrap();
     let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bin/scripted-model");
-    let mut model = Command::new("python3").arg(bin).stdout(Stdio::piped()).spawn().unwrap();
+    let mut model = Command::new(if cfg!(windows) { "python" } else { "python3" }).arg(bin).stdout(Stdio::piped()).spawn().unwrap();
     let mut port = String::new();
     BufReader::new(model.stdout.take().unwrap()).read_line(&mut port).unwrap();
     for (name, to) in [
         ("HOME", root.to_string_lossy().into_owned()),
+        ("USERPROFILE", root.to_string_lossy().into_owned()),
         ("TETHER_CONFIG_DIR", root.join("files").to_string_lossy().into_owned()),
         ("TETHER_CLAUDE_BIN", claude),
         ("SHELL", "/bin/sh".into()),
@@ -268,6 +321,7 @@ fn the_page_and_the_real_claude() {
     p.until("the mod", 20, |f, _| f.live);
     assert!(deep.join("view").is_dir() && !deep.join("v").exists());
     p.answered("Over the port");
+    a_stranger_at_the_port(&mut p, &deep);
     p.ptys.kill_all();
 
     let _ = model.kill();

@@ -80,7 +80,32 @@ async function obey($, order) {
     case 'servers': return (await $.state.get({ plugin: 'engine', key: 'servers' })).value
     case 'tell': return await $.session.send({ to: { agentId: order.to }, text: order.text })
     case 'stop': return await $.tool.call({ tool: 'TaskStop', task_id: order.task })
+    case 'runtime': return await runtime($, order.file)
     default: return { error: 'unknown order' }
+  }
+}
+
+async function runtime($, file) {
+  const one = async f => {
+    try {
+      return await f()
+    } catch (error) {
+      return String(error?.message ?? error)
+    }
+  }
+  const hex = b => Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, '0')).join('')
+  return {
+    crypto: await one(() => Object.getOwnPropertyNames(crypto).concat(Object.getOwnPropertyNames(Object.getPrototypeOf(crypto)))),
+    subtle: await one(() => Object.getOwnPropertyNames(crypto.subtle).concat(Object.getOwnPropertyNames(Object.getPrototypeOf(crypto.subtle)))),
+    importKey: await one(() => typeof crypto.subtle.importKey),
+    sha256: await one(async () => hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('heron')))),
+    random: await one(() => [1, 2].map(() => hex(crypto.getRandomValues(new Uint8Array(8))))),
+    'ms for 16384 digests': await one(async () => {
+      const from = performance.now()
+      for (let i = 0; i < 16384; i++) await crypto.subtle.digest('SHA-256', new Uint8Array(96))
+      return Math.round(performance.now() - from)
+    }),
+    file: await one(() => $.fs.read(file)),
   }
 }
 

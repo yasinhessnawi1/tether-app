@@ -3,8 +3,8 @@
 //!
 //! Each terminal has a door of its own, so no session can speak for another. On a Mac and on Linux it is a
 //! socket in a folder that only this user can enter; elsewhere, or where that path would be too long, a
-//! port on this computer with a key that only this user can read. A program of the same user could still
-//! come in. So nothing that comes through a door starts anything: it is shown, or it answers what Tether
+//! port on this computer with a key that only this user can read, where nothing goes in the clear and
+//! nothing counts that is not signed (`seal`). A program of the same user could still come in. So nothing that comes through a door starts anything: it is shown, or it answers what Tether
 //! has just asked for the person.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::lock;
+use super::{lock, seal};
 
 /// The variable that says where the door is. Only a path: what may be known stands in the file there.
 pub const VIEW: &str = "TETHER_VIEW";
@@ -31,8 +31,8 @@ const ALIVE: Duration = Duration::from_secs(10);
 /// So long after an answer all of it stands in the transcript.
 const SETTLED: Duration = Duration::from_secs(1);
 const PATIENCE: Duration = Duration::from_secs(5);
-/// JSON of 256 K letters, each written as an escape, and a bit.
-const MAX_BODY: usize = 2 * 1024 * 1024;
+/// 256 K letters as JSON, and as two digits for each byte where the door is a port.
+const MAX_BODY: usize = 4 * 1024 * 1024;
 const MAX_HEAD: u64 = 16 * 1024;
 /// Text that is not in the transcript yet.
 const MAX_LIVE: usize = 256 * 1024;
@@ -81,8 +81,9 @@ struct In {
 struct Door {
     state: Mutex<In>,
     stirred: Condvar,
-    /// Asked from everyone who comes over the network of this computer.
-    key: Option<String>,
+    /// Of a door that is a port.
+    keys: Option<seal::Keys>,
+    port: Option<u16>,
     /// Nobody listens here any more.
     shut: AtomicBool,
     /// The page shows it now.
@@ -132,14 +133,38 @@ fn place_of(dir: &Path, tab: &str) -> PathBuf {
     }
 }
 
+/// A folder that only this user can enter. Whoever could put something there could be taken for Tether.
 fn private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     #[cfg(unix)]
-    std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // Fails for one that is somebody else's.
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        let is = std::fs::symlink_metadata(dir)?;
+        // SAFETY: it only says who this is.
+        if !is.is_dir() || is.uid() != unsafe { libc::geteuid() } || is.mode() & 0o077 != 0 {
+            return Err(std::io::Error::other("its folder is not this user's alone"));
+        }
+    }
     Ok(())
 }
 
-fn listen_at(place: &Path) -> std::io::Result<(Listener, Option<String>)> {
+/// This terminal had a door: a socket, or the file of one, that this user has made.
+fn was_there(place: &Path) -> bool {
+    let Ok(is) = std::fs::symlink_metadata(place) else { return false };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        let kind = if place.extension().is_some_and(|e| e == "sock") { is.file_type().is_socket() } else { is.is_file() };
+        // SAFETY: it only says who this is.
+        kind && is.uid() == unsafe { libc::geteuid() }
+    }
+    #[cfg(not(unix))]
+    is.is_file()
+}
+
+fn listen_at(place: &Path) -> std::io::Result<(Listener, Option<Address>)> {
     if let Some(dir) = place.parent() {
         private_dir(dir)?;
     }
@@ -151,9 +176,9 @@ fn listen_at(place: &Path) -> std::io::Result<(Listener, Option<String>)> {
     }
     let door = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let key = crate::ask::new_key();
-    let at = serde_json::to_string(&Address { port: door.local_addr()?.port(), key: key.clone() })?;
-    crate::peer::store::write_private(place, at.as_bytes()).map_err(std::io::Error::other)?;
-    Ok((Listener::Net(door), Some(key)))
+    let at = Address { port: door.local_addr()?.port(), key };
+    crate::peer::store::write_private(place, serde_json::to_string(&at)?.as_bytes()).map_err(std::io::Error::other)?;
+    Ok((Listener::Net(door), Some(at)))
 }
 
 impl Doors {
@@ -171,8 +196,8 @@ impl Doors {
             return Ok(place.clone());
         }
         let place = place_of(dir, tab);
-        let (listener, key) = listen_at(&place)?;
-        let door = Arc::new(Door { key, ..Door::default() });
+        let (listener, at) = listen_at(&place)?;
+        let door = Arc::new(Door { port: at.as_ref().map(|a| a.port), keys: at.map(|a| seal::Keys::new(&a.key)), ..Door::default() });
         let (all, here, name) = (Arc::downgrade(&self.0), Arc::clone(&door), tab.to_string());
         std::thread::Builder::new().name("view".into()).spawn(move || loop {
             let took = |line: Box<dyn Line>| {
@@ -207,7 +232,7 @@ impl Doors {
 
     /// The door of a session that an earlier Tether has started, if it had one.
     pub fn again(&self, dir: &Path, tab: &str) {
-        if !lock(&self.0.open).contains_key(tab) && std::fs::symlink_metadata(place_of(dir, tab)).is_ok() {
+        if !lock(&self.0.open).contains_key(tab) && was_there(&place_of(dir, tab)) {
             let _ = self.open(dir, tab);
         }
     }
@@ -223,7 +248,8 @@ impl Doors {
         let _ = std::fs::remove_file(place);
     }
 
-    /// The person has switched the pages off. The places stay known, for when they are switched on again.
+    /// The person has switched the pages off, or the terminals go to the next Tether. The places stay
+    /// known, for when a door is opened there again. The port and its key do not: anybody can have it next.
     pub fn shut(&self) {
         for (door, place) in lock(&self.0.open).drain().map(|(_, d)| d) {
             door.leave(&place);
@@ -300,7 +326,6 @@ impl Line for TcpStream {
 
 struct Asked {
     path: String,
-    key: Option<String>,
     body: Vec<u8>,
 }
 
@@ -335,7 +360,7 @@ fn read(line: &mut dyn Line) -> Result<Asked, u16> {
     }
     let mut body = vec![0; size];
     r.read_exact(&mut body).map_err(|_| 400u16)?;
-    Ok(Asked { path, key: head("x-key"), body })
+    Ok(Asked { path, body })
 }
 
 fn answer(line: &mut dyn Line, code: u16, body: &str) -> std::io::Result<()> {
@@ -348,26 +373,31 @@ impl Door {
     /// One request. True: something came that the page shows.
     fn take(&self, mut line: Box<dyn Line>) -> std::io::Result<bool> {
         line.within(Some(PATIENCE));
-        let asked = match read(&mut *line) {
-            Ok(a) if self.key.is_some() && a.key != self.key => return answer(&mut *line, 403, "").map(|_| false),
+        let Asked { path, mut body } = match read(&mut *line) {
             Ok(a) => a,
             Err(code) => return answer(&mut *line, code, "").map(|_| false),
         };
-        match asked.path.as_str() {
-            "/in" => {
-                let Ok(Value::Array(items)) = serde_json::from_slice(&asked.body) else {
-                    return answer(&mut *line, 400, "").map(|_| false);
-                };
-                let shown = self.hear(&items);
-                answer(&mut *line, 200, "").map(|_| shown)
-            }
-            "/orders" => {
-                let order = self.wait_for_order();
-                let said = order.as_ref().map(Value::to_string).unwrap_or_default();
-                answer(&mut *line, 200, &said).map(|_| false)
-            }
-            _ => answer(&mut *line, 404, "").map(|_| false),
+        let mut number = String::new();
+        if let Some(keys) = &self.keys {
+            let Some((text, n)) = std::str::from_utf8(&body).ok().and_then(|b| keys.to_tether.open(&path, b)) else {
+                return answer(&mut *line, 403, "").map(|_| false);
+            };
+            (body, number) = (text, n);
         }
+        let (code, said, shown) = match path.as_str() {
+            "/hello" => (200, "tether".to_string(), false),
+            "/in" => match serde_json::from_slice(&body) {
+                Ok(Value::Array(items)) => (200, String::new(), self.hear(&items)),
+                _ => (400, String::new(), false),
+            },
+            "/orders" => (200, self.wait_for_order().as_ref().map(Value::to_string).unwrap_or_default(), false),
+            _ => (404, String::new(), false),
+        };
+        let said = match &self.keys {
+            Some(keys) if code == 200 => keys.to_mod.close(&format!("{path} {number}"), said.as_bytes()),
+            _ => said,
+        };
+        answer(&mut *line, code, &said).map(|_| shown)
     }
 
     fn hear(&self, items: &[Value]) -> bool {
@@ -495,11 +525,20 @@ impl Door {
 
     fn leave(&self, place: &Path) {
         self.shut.store(true, Ordering::SeqCst);
+        if self.port.is_some() {
+            let _ = crate::peer::store::write_private(place, b"{}");
+        }
         // Whoever waits looks at `shut` under this lock.
         drop(lock(&self.state));
         self.stirred.notify_all();
         // The one that waits for a caller wakes only for a caller.
-        let _ = knock(place);
+        match self.port {
+            Some(port) => drop(TcpStream::connect((Ipv4Addr::LOCALHOST, port))),
+            #[cfg(unix)]
+            None => drop(UnixStream::connect(place)),
+            #[cfg(not(unix))]
+            None => {}
+        }
     }
 }
 
@@ -514,15 +553,6 @@ impl In {
             t.done = true;
         }
     }
-}
-
-fn knock(place: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    if place.extension().is_some_and(|e| e == "sock") {
-        return UnixStream::connect(place).map(drop);
-    }
-    let at: Address = serde_json::from_slice(&std::fs::read(place)?)?;
-    TcpStream::connect((Ipv4Addr::LOCALHOST, at.port)).map(drop)
 }
 
 const MOD: [(&str, &str); 3] = [
@@ -587,13 +617,21 @@ mod tests {
         out
     }
 
-    fn key(place: &Path) -> String {
-        std::fs::read(place).ok().and_then(|b| serde_json::from_slice::<Address>(&b).ok()).map_or(String::new(), |a| format!("X-Key: {}\r\n", a.key))
+    /// As the mod does it, over either way.
+    fn mod_calls(place: &Path, path: &str, body: &str) -> (String, String) {
+        let keys = std::fs::read(place).ok().and_then(|b| serde_json::from_slice::<Address>(&b).ok()).map(|a| seal::Keys::new(&a.key));
+        let body = keys.as_ref().map_or(body.to_string(), |k| k.to_tether.close(path, body.as_bytes()));
+        let out = call(place, &format!("POST {path} HTTP/1.1\r\ncontent-length: {}\r\n\r\n{body}", body.len()));
+        let (head, said) = out.split_once("\r\n\r\n").unwrap_or_default();
+        let said = match &keys {
+            Some(k) if head.contains(" 200 ") => String::from_utf8(k.to_mod.open(&format!("{path} {}", body.split('.').next().unwrap()), said).expect("signed").0).unwrap(),
+            _ => said.into(),
+        };
+        (head.into(), said)
     }
 
     fn post(place: &Path, items: Value) -> String {
-        let body = items.to_string();
-        call(place, &format!("POST /in HTTP/1.1\r\n{}content-length: {}\r\n\r\n{body}", key(place), body.len()))
+        mod_calls(place, "/in", &items.to_string()).0
     }
 
     fn until(f: impl Fn() -> bool) {
@@ -652,14 +690,14 @@ mod tests {
         let doors = Doors::default();
         let at = doors.open(&f.0, "1").unwrap();
         assert!(!doors.live("1") && doors.order("1", json!({ "do": "read" }), Duration::from_secs(9)).is_none(), "nobody is there");
-        let ask = |at: PathBuf| std::thread::spawn(move || call(&at, &format!("GET /orders HTTP/1.1\r\n{}\r\n", key(&at))));
+        let ask = |at: PathBuf| std::thread::spawn(move || mod_calls(&at, "/orders", "").1);
         let (first, d) = (ask(at.clone()), doors.clone());
         until(|| doors.live("1"));
         // the mod asks anew, and the first request is nobody's
         let second = ask(at.clone());
-        assert!(first.join().unwrap().ends_with("\r\n\r\n"));
+        assert!(first.join().unwrap().is_empty());
         let order = std::thread::spawn(move || d.order("1", json!({ "do": "read" }), Duration::from_secs(9)));
-        assert!(second.join().unwrap().ends_with(r#"{"do":"read","id":1}"#));
+        assert_eq!(second.join().unwrap(), r#"{"do":"read","id":1}"#);
         // one that nobody has asked for is not kept
         post(&at, json!([{ "what": "answer", "id": 7, "value": { "text": "no" } }, { "what": "answer", "id": 1, "value": { "text": "yes" } }]));
         assert_eq!(order.join().unwrap(), Some(json!({ "text": "yes" })));
@@ -670,7 +708,7 @@ mod tests {
         let third = ask(at.clone());
         until(|| lock(&doors.get("1").unwrap().state).waits);
         doors.end("1");
-        assert!(third.join().unwrap().ends_with("\r\n\r\n"), "it is let go at the end");
+        assert!(third.join().unwrap().is_empty(), "it is let go at the end");
     }
 
     #[test]
@@ -686,14 +724,19 @@ mod tests {
             assert!(said.starts_with(&format!("HTTP/1.1 {code}")), "{raw:.60}: {said}");
         };
         let piece = r#"[{"what":"piece","block":"0","text":"x"}]"#;
-        no(&format!("POST /in HTTP/1.1\r\ncontent-length: {}\r\n\r\n{piece}", piece.len()), "403");
-        no(&format!("POST /in HTTP/1.1\r\nx-key: wrong\r\ncontent-length: {}\r\n\r\n{piece}", piece.len()), "403");
-        let k = key(&at);
-        no(&format!("POST /in HTTP/1.1\r\n{k}content-length: 99999999\r\n\r\n"), "413");
-        no(&format!("POST /in HTTP/1.1\r\n{k}content-length: -1\r\n\r\n"), "400");
-        no(&format!("POST /in HTTP/1.1\r\n{k}transfer-encoding: chunked\r\n\r\n"), "411");
-        no(&format!("POST /in HTTP/1.1\r\n{k}content-length: 3\r\n\r\n[1,"), "400");
-        no(&format!("GET /secret HTTP/1.1\r\n{k}\r\n"), "404");
+        let send = |path: &str, body: &str| format!("POST {path} HTTP/1.1\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+        no(&send("/in", piece), "403");
+        no(&send("/orders", ""), "403");
+        no(&send("/hello", ""), "403");
+        let keys = seal::Keys::new(&serde_json::from_slice::<Address>(&std::fs::read(&at).unwrap()).unwrap().key);
+        no(&send("/in", &seal::Keys::new("wrong").to_tether.close("/in", piece.as_bytes())), "403");
+        // signed for something else
+        no(&send("/in", &keys.to_tether.close("/orders", piece.as_bytes())), "403");
+        no(&send("/in", &keys.to_tether.close("/in", b"[1,")), "400");
+        no(&send("/secret", &keys.to_tether.close("/secret", b"")), "404");
+        no("POST /in HTTP/1.1\r\ncontent-length: 99999999\r\n\r\n", "413");
+        no("POST /in HTTP/1.1\r\ncontent-length: -1\r\n\r\n", "400");
+        no("POST /in HTTP/1.1\r\ntransfer-encoding: chunked\r\n\r\n", "411");
         assert!(doors.texts("1").is_empty() && !doors.live("1"));
         assert!(post(&at, serde_json::from_str(piece).unwrap()).starts_with("HTTP/1.1 200"));
         assert_eq!(doors.texts("1").len(), 1);
@@ -719,6 +762,51 @@ mod tests {
         assert!(new.submitted("1", |t| t == "y"));
         #[cfg(unix)]
         assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(at.parent().unwrap()).unwrap().permissions()) & 0o777, 0o700);
+    }
+
+    #[test]
+    fn nothing_of_a_port_is_left_behind() {
+        let f = folder("port");
+        let deep = f.0.join("x".repeat(90));
+        let doors = Doors::default();
+        let at = doors.open(&deep, "1").unwrap();
+        let was = std::fs::read_to_string(&at).unwrap();
+        let old: Address = serde_json::from_str(&was).unwrap();
+        doors.shut();
+        assert_eq!(std::fs::read_to_string(&at).unwrap(), "{}");
+        // The port is free for anybody now.
+        until(|| TcpListener::bind((Ipv4Addr::LOCALHOST, old.port)).is_ok());
+        doors.again(&deep, "1");
+        let new: Address = serde_json::from_slice(&std::fs::read(&at).unwrap()).unwrap();
+        assert_ne!(new.key, old.key);
+        assert!(post(&at, json!([])).contains(" 200 "));
+        // What was closed with the old key is nothing here.
+        let body = seal::Keys::new(&old.key).to_tether.close("/in", b"[]");
+        assert!(call(&at, &format!("POST /in HTTP/1.1\r\ncontent-length: {}\r\n\r\n{body}", body.len())).starts_with("HTTP/1.1 403"));
+        doors.end("1");
+        assert!(!at.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_socket_of_this_user_in_a_folder_of_this_user_counts() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = folder("whose");
+        std::fs::create_dir_all(f.0.join("v")).unwrap();
+        std::fs::set_permissions(f.0.join("v"), std::fs::Permissions::from_mode(0o777)).unwrap();
+        // Something else with that name is no door that was there.
+        std::fs::write(socket_of(&f.0, "1"), "").unwrap();
+        std::os::unix::fs::symlink("/tmp", socket_of(&f.0, "2")).unwrap();
+        let doors = Doors::default();
+        doors.again(&f.0, "1");
+        doors.again(&f.0, "2");
+        assert!(doors.get("1").is_none() && doors.get("2").is_none());
+        doors.open(&f.0, "3").unwrap();
+        assert_eq!(std::fs::metadata(f.0.join("v")).unwrap().permissions().mode() & 0o777, 0o700, "nobody else gets in from now on");
+        // A folder that only leads to another one is not taken.
+        let g = folder("leads");
+        std::os::unix::fs::symlink(f.0.join("v"), g.0.join("v")).unwrap();
+        assert!(doors.open(&g.0, "4").is_err());
     }
 
     #[test]

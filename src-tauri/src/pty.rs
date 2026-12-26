@@ -1604,6 +1604,7 @@ impl PtyManager {
     pub fn hand_over(&self) -> Vec<Handed> {
         // First: a page that is let go asks for its terminal again at once.
         self.inner.moving.store(true, Ordering::SeqCst);
+        self.inner.doors.shut();
         // One whose program is being exchanged goes with the new one. No other exchange begins.
         drop(lock(&self.inner.exchange));
         self.detach_all();
@@ -2141,8 +2142,10 @@ impl Inner {
     fn kill(&self, which: impl Fn(&str) -> bool) {
         self.epoch.fetch_add(1, Ordering::SeqCst);
         self.ends.fetch_add(1, Ordering::SeqCst);
-        let drained: Vec<Entry> = lock(&self.entries).extract_if(|id, _| which(id)).map(|(_, e)| e).collect();
-        for entry in drained {
+        let drained: Vec<(String, Entry)> = lock(&self.entries).extract_if(|id, _| which(id)).collect();
+        for (id, entry) in drained {
+            // Here too: nobody waits for the readers when Tether quits.
+            self.doors.end(&id);
             end(entry);
         }
     }
