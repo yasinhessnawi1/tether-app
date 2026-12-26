@@ -27,6 +27,8 @@ export interface Talk {
   shows(key: string): boolean;
   /** Keyboard for the page in front. False: the terminal has it. */
   focus(): boolean;
+  /** Finds in the page in front. False: the terminal is in front. */
+  find(): boolean;
   /** Puts words into the box of the page in front. False: the terminal is in front. */
   put(text: string): boolean;
   end(): void;
@@ -118,7 +120,7 @@ export function mountTalk(ctx: AppCtx, tabs: TalkTabs): Talk {
       if (page === p) page = null;
       if (wanted !== pty) return;
       wanted = null;
-      ctx.toast("No page: " + String(e));
+      ctx.toast("No page: " + String(e), "hint");
     });
   };
   const show = () => {
@@ -164,6 +166,11 @@ export function mountTalk(ctx: AppCtx, tabs: TalkTabs): Talk {
     focus() {
       if (!page?.front) return false;
       page.focus();
+      return true;
+    },
+    find() {
+      if (!page?.front) return false;
+      page.openFind();
       return true;
     },
     put(text) {

@@ -11,6 +11,7 @@ import { byUse } from "../sessions/pure";
 import { errText } from "../sessions/modal";
 import { openMenu, type MenuItem } from "../ui/menu";
 import { setSign, sign } from "../ui/icons";
+import { quoted } from "../ui/messages-pure";
 import { signOf, statusFacts } from "../ui/signs";
 import {
   CLAUDE_CODE_HOME,
@@ -428,7 +429,7 @@ export function mountRemotePane(ctx: AppCtx, data: RemoteData): RemotePane {
     blockedText.textContent = "Not opened here, it is outside claude.ai: " + new URL(blockedUrl).host;
     blockedText.title = blockedUrl;
     blockedEl.style.display = "";
-    if (!active) ctx.toast("Not opened, it is outside claude.ai: " + new URL(blockedUrl).host + ". The link is under Remote.");
+    if (!active) ctx.heard("page claude.ai", "claude.ai: not opened, because it is outside: " + quoted(new URL(blockedUrl).host) + ". The link is under Remote.");
   }).catch((e: unknown) => void api.log("error", "remote-blocked listener: " + errText(e)).catch(() => undefined));
 
   return {

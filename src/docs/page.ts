@@ -63,10 +63,10 @@ async function sum(machine: string, path: string): Promise<string | null> {
  */
 export async function askInFront(ctx: AppCtx, task: string): Promise<void> {
   // a line break in a folder's name would press it for them
-  if (hasControlChars(task)) return ctx.toast("Not sent: the folder name contains control characters", "error");
+  if (hasControlChars(task)) return ctx.toast("Not sent: the folder name contains control characters", "hint");
   const front = ctx.inFront();
-  if (!front) return ctx.toast("Bring a Claude session on " + HERE + " to the front first", "error");
-  if (front.machine !== "local") return ctx.toast("The session in front runs on another machine, and this folder is on " + HERE + ". Bring a session of " + HERE + " to the front first.", "error");
+  if (!front) return ctx.toast("Bring a Claude session on " + HERE + " to the front first", "hint");
+  if (front.machine !== "local") return ctx.toast("The session in front runs on another machine, and this folder is on " + HERE + ". Bring a session of " + HERE + " to the front first.", "hint");
   if (front.session) return void (await ctx.handTask(front.session, task));
   await api.clipboardWrite(task);
   ctx.toast("This session has only just started. The task is copied: paste it when Claude waits for you.");

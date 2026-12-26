@@ -5,15 +5,10 @@ import { h } from "../dom";
 import { errText, openModal } from "../sessions/modal";
 import { counts, KINDS, matches, picture, short, type Dot, type Picture, type Ring } from "./pure";
 import { calm } from "../ui/motion";
+import { asNow } from "../ui/who";
 
 const LOOK_MS = 5000;
 const PLAY_MS = 12_000;
-
-export function mindButton(ctx: AppCtx): HTMLElement {
-  const b = h("button", { class: "ses-btn", type: "button", title: "What Claude remembers, and how it hangs together" }, "Memory map…");
-  b.addEventListener("click", () => void openMind(ctx));
-  return b;
-}
 
 function s<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number>, ...children: Node[]): SVGElementTagNameMap[K] {
   const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
@@ -24,24 +19,26 @@ function s<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, s
 
 const look = (d: Dot) => "mind-dot " + (d.note ? (d.note.kind in KINDS ? "mind-" + d.note.kind : "") : "mind-unwritten");
 
-async function openMind(ctx: AppCtx): Promise<void> {
+/** What Claude remembers, and how it hangs together. */
+export async function openMind(ctx: AppCtx): Promise<void> {
+  const begun = asNow();
   let minds: Mind[];
   try {
     minds = await api.mindMap();
   } catch (e) {
     return ctx.toast(errText(e), "error");
   }
-  if (minds.length === 0) return ctx.toast("Claude has not written down any memories on this computer yet.");
+  if (minds.length === 0) return ctx.toast("Claude has not written down any memories on this computer yet.", "hint");
   const timers: number[] = [];
   let playing = 0;
-  const m = openModal({
+  const m = begun(() => openModal({
     title: "Memory map",
     width: 1040,
     onClose: () => {
       timers.forEach((t) => window.clearInterval(t));
       cancelAnimationFrame(playing);
     },
-  });
+  }));
   m.footer.style.display = "none";
 
   const who = h("select", { class: "ses-select" });

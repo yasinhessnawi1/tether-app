@@ -4,6 +4,7 @@
 // Keys and clicks are real ones: scripts/window-smoke.sh sends them through macOS, and this file
 // only asks for them (TETHER_SMOKE_HAND, a folder). Only for a made-up home: it opens and closes
 // sessions with the stand-in claude. The Remote view is not opened, because it loads claude.ai.
+import { emit } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { type Check, type SmokeHandles, Skip, sleep, until } from "./smoke";
 import { type Box, gist, leftOf } from "./smoke-rules";
@@ -26,7 +27,7 @@ const must = async (what: () => boolean, why: string | (() => string), ms = 5000
 const named = (el: Element | null): string => (el ? el.tagName.toLowerCase() + (el.className ? "." + String(el.className).split(" ").join(".") : "") : "nothing");
 
 // Key codes of a Mac.
-const KEY = { tab: "48", escape: "53", enter: "36", backquote: "50", b: "11", n: "45", w: "13", j: "38", equal: "24", minus: "27", zero: "29", down: "125", up: "126", home: "115", end: "119", q: "12", f: "3" };
+const KEY = { tab: "48", escape: "53", enter: "36", backquote: "50", b: "11", e: "14", l: "37", t: "17", one: "18", two: "19", nine: "25", n: "45", w: "13", j: "38", equal: "24", minus: "27", zero: "29", down: "125", up: "126", home: "115", end: "119", q: "12", f: "3" };
 
 export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<void> {
   const claude = hd.claude!;
@@ -83,7 +84,10 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
 
   let pictures = 0;
   const picture = async (name: string): Promise<void> => {
-    for (const t of all(".toast")) t.remove();
+    hd.hush();
+    await pictureAsIs(name);
+  };
+  const pictureAsIs = async (name: string): Promise<void> => {
     await sleep(500); // what slides or fades has arrived
     await api.fsWriteText("local", env.pictures + "/" + name + ".b64", await api.drivePicture());
     pictures++;
@@ -238,9 +242,9 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     // Three ways in which a session brings a tab to the front. Then the person types, and nothing arrives.
     const s = (await api.listSessions("local")).find((x) => x.title === "Draw the garden map")!;
     const ways: [string, string, () => void][] = [
-      ["a step that opens a session", 'Opened by "Tests". Click here to type.', () => as({ person: false, name: "Tests" }, () => hd.ctx.openSession(s))],
-      ["a step that presses a tab", 'Opened by "Tests". Click here to type.', () => as({ person: false, name: "Tests" }, () => one(".lay-claude .term-tab", "Draw the garden map").click())],
-      ["one that comes by itself", "Click here to type.", () => hd.ctx.openSession(s)],
+      ["a step that opens a session", 'Opened by "Tests". Click here to type, or go back with ⌘L.', () => as({ person: false, name: "Tests" }, () => hd.ctx.openSession(s))],
+      ["a step that presses a tab", 'Opened by "Tests". Click here to type, or go back with ⌘L.', () => as({ person: false, name: "Tests" }, () => one(".lay-claude .term-tab", "Draw the garden map").click())],
+      ["one that comes by itself", "Click here to type, or go back with ⌘L.", () => hd.ctx.openSession(s)],
     ];
     for (const [what, says, go] of ways) {
       await click(one(".lay-claude .term-tab", "Name the beds"));
@@ -255,6 +259,15 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await sleep(200);
       if (claude.screenText().includes("lost")) throw new Error(what + ": what was typed arrived there");
       if (env.pictures && go === ways[0][2]) await picture(hd.ctx.theme() + "-opened-by-a-session");
+      if (go === ways[1][2]) {
+        await key(KEY.l, "command");
+        await must(() => inFront().includes("Name the beds"), what + ": Cmd+L did not go back; in front is " + inFront());
+        await keyboardIn(".lay-claude", "after Cmd+L");
+        await key(KEY.l, "command");
+        await must(() => inFront().includes("Draw the garden map") && !line(), "Cmd+L again did not lead there and to the keyboard");
+        await keyboardIn(".lay-claude", "after Cmd+L again");
+        continue;
+      }
       await click(one(".term-line"));
       await keyboardIn(".lay-claude", what + ": after a click on the line");
       if (line()) throw new Error(what + ": the line stayed: " + line());
@@ -341,6 +354,28 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     if (shown(".ses-menu").length) throw new Error("the menu stayed");
 
     const card = () => shown(".drv-ask")[0];
+    // A dialog that a session opens is its own, also when it comes after a wait.
+    const screen = () => hd.shell!.screenText().replace(/\s+/g, " ");
+    await steps('[{"do":"press","name":"+ New idea or task…"},{"do":"wait","ms":1000},{"do":"look","part":"dialog"},{"do":"fill","name":"What do you want?","text":"tide"},{"do":"close"}]');
+    await done();
+    if (!screen().includes("Find its place") || !screen().includes("Filled") || dialogTitle()) throw new Error("its own dialog says: " + gist(screen(), 12));
+    // The session presses something, and then the person opens a dialog from the menu of the Mac, of which no
+    // key and no click reaches the page. It stays theirs, whether it opens at once or after a wait.
+    for (const [command, title, button] of [["new-session", "New Claude session", "Start"], ["new", "New idea or task", "Find its place"]]) {
+      await steps(`[{"do":"press","name":"Recent"},{"do":"wait","ms":2500},{"do":"look","part":"dialog"},{"do":"press","name":"${button}"}]`);
+      await must(() => /Recent/.test(shown(".ses-toggle [aria-pressed=true], .ses-toggle .ses-on")[0]?.textContent ?? ""), "the session did not press", 10000);
+      await emit("tether://command", command);
+      await must(() => dialogTitle() === title, title + " did not open from the menu");
+      await must(() => !!card(), () => "nobody was asked before it pressed there: " + gist(screen(), 12), 10000);
+      await sleep(CAREFUL_MS + 300);
+      await click(one(".drv-ask button", "No"));
+      await done();
+      if (!screen().includes("not opened by you") || !screen().includes("said no")) throw new Error("of the person's dialog a session reads: " + gist(screen(), 12));
+      await key(KEY.escape);
+      await noDialog();
+      one(".ses-toggle button", "Accounts").click();
+    }
+
     await steps('[{"do":"give","session":"Draw the garden map","text":"tide"}]');
     await must(() => !!card(), "nobody was asked", 10000);
     const yes = () => one(".drv-ask .ses-primary", "Yes");
@@ -358,7 +393,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await click(yes());
     await must(() => !card(), "the click on Yes did not count");
     // The stand-in is in no list of what runs, so its text goes to the clipboard and not to its prompt.
-    await must(() => shown(".toast").some((t) => /The task is copied/.test(t.textContent ?? "")), () => "after Yes nothing was done; " + gist(hd.shell!.screenText(), 12), 10000);
+    await must(() => hd.said().some((t) => t.includes("The task is copied")), () => "after Yes nothing was done; " + gist(hd.shell!.screenText(), 12), 10000);
     await done();
     await click(one(".lay-claude .term-tab", "Draw the garden map"));
     await keyboardIn(".lay-claude", "after a click on the tab");
@@ -388,6 +423,61 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await key(KEY.backquote, "control");
     await must(() => shown(".lay-shell").length === 0, "Ctrl+` did not hide the panel");
     await keyboardIn(".lay-claude", "with the panel hidden again");
+
+    // Each press counts once, although the menu has the same key.
+    const tabs = () => all(".lay-claude .term-tabs .term-tab");
+    const front = () => tabs().findIndex((t) => t.classList.contains("term-tab-active"));
+    const at = async (n: number, what: string) => {
+      await must(() => front() === n, () => what + " led to tab " + (front() + 1) + ", not " + (n + 1));
+      await sleep(300);
+      if (front() !== n) throw new Error(what + " counted twice: tab " + (front() + 1));
+      await keyboardIn(".lay-claude", "after " + what);
+    };
+    if (tabs().length !== 3) throw new Error(tabs().length + " tabs");
+    await key(KEY.one, "command");
+    await at(0, "Cmd+1");
+    await key(KEY.two, "command");
+    await at(1, "Cmd+2");
+    await key(KEY.nine, "command");
+    await at(1, "Cmd+9 without a ninth tab");
+    await key(KEY.tab, "control");
+    await at(2, "Ctrl+Tab");
+    await key(KEY.tab, "control");
+    await at(0, "Ctrl+Tab from the last");
+    await key(KEY.tab, "control", "shift");
+    await at(2, "Ctrl+Shift+Tab");
+    await key(KEY.l, "command");
+    await at(0, "Cmd+L");
+    // Two quick ones are two.
+    await hand(`key ${KEY.l} command`, `key ${KEY.l} command`);
+    await at(0, "Cmd+L twice");
+
+    await key(KEY.t, "command");
+    await must(() => shown(".lay-shell").length === 1, "Cmd+T did not open the panel");
+    await keyboardIn(".lay-shell", "after Cmd+T");
+    for (const [where, what] of [[".lay-claude", "the panel"], [".lay-sidebar", "Claude"], [".lay-shell", "the sidebar"]]) {
+      await key(KEY.e, "command");
+      await must(() => !!document.activeElement?.closest(where), () => "Cmd+E from " + what + " led to " + named(document.activeElement));
+    }
+    await key(KEY.e, "command");
+    await key(KEY.e, "command");
+    await must(() => getComputedStyle(document.activeElement!).outlineStyle === "solid", "nobody sees where the keyboard is in the list");
+    if (env.pictures) {
+      await picture(hd.ctx.theme() + "-keyboard-in-the-list");
+      await key(KEY.e, "command");
+    }
+    await key(KEY.t, "command");
+    await must(() => !shown(".lay-shell").length, "Cmd+T did not hide the panel");
+    await key(KEY.n, "command");
+    await must(() => dialogTitle() === "New idea or task", "Cmd+N opened no dialog");
+    // A dialog has the keyboard: neither the key nor the menu does anything behind it.
+    await key(KEY.b, "command");
+    await key(KEY.two, "command");
+    await sleep(300);
+    if (!side() || front() !== 0) throw new Error("a key of the app worked behind a dialog");
+    await key(KEY.escape);
+    await noDialog();
+    await click(tabs()[2]);
   });
 
   await check("focus after a dialog", async () => {
@@ -423,11 +513,118 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     return "Tab goes through " + places.length + " places and round, Escape gives the keyboard back";
   });
 
+  await check("the line for messages", async () => {
+    hd.hush();
+    const said = () => one(".msg .msg-text").textContent ?? "";
+    const line = () => one(".msg");
+    const spot = () => JSON.stringify(line().getBoundingClientRect());
+    const where = spot();
+    if (said() !== "Messages") throw new Error("the empty line says " + said());
+    hd.ctx.toast("A note of the test");
+    if (said() !== "A note of the test" || shown(".msg-do").length) throw new Error("a note stands there as " + line().textContent);
+    hd.ctx.notice("test", { text: "Something waits", button: "Look", act: () => {} });
+    hd.ctx.toast("The beds could not be saved", "error");
+    hd.ctx.toast("The rows could not be counted", "error");
+    for (const t of ["one", "two"]) hd.ctx.toast("Note " + t);
+    for (let i = 0; i < 3; i++) hd.ctx.heard("page garden.example", 'garden.example: not opened: "http://' + i + '.example"');
+    if (said() !== "The rows could not be counted" || one(".msg-more").textContent !== "4") throw new Error("with two errors and three others the line says " + line().textContent);
+    if (spot() !== where) throw new Error("the line moved from " + where + " to " + spot());
+    // A cross that has just come takes no click that was meant for what stood there.
+    one(".msg-x").click();
+    if (said() !== "The rows could not be counted") throw new Error("the cross counted at once");
+    for (const theme of ["dark", "light"]) {
+      document.documentElement.dataset.theme = theme;
+      if (env.pictures) await pictureAsIs(theme + "-message-error");
+    }
+    await keyboardIn(".lay-claude", "with messages in the line");
+    await click(one(".msg-open"));
+    await must(() => dialogTitle() === "Messages", "the list did not open");
+    const rows = shown(".msg-row").map((r) => r.textContent ?? "");
+    if (rows.length !== 7 || !rows[1].includes("2.example") || !rows[1].includes("3 times") || !rows[5].includes("The beds")) throw new Error("the list has " + JSON.stringify(rows));
+    for (const theme of ["light", "dark"]) {
+      document.documentElement.dataset.theme = theme;
+      if (env.pictures) await pictureAsIs(theme + "-messages");
+    }
+    document.documentElement.dataset.theme = hd.ctx.theme();
+    await key(KEY.escape);
+    await noDialog();
+    await keyboardIn(".lay-claude", "after the list of messages");
+    if (shown(".msg-more")[0]?.textContent !== "1") throw new Error("after the list the line counts " + line().textContent);
+    await sleep(CAREFUL_MS + 200);
+    await click(one(".msg-x"));
+    await must(() => said() === "The beds could not be saved", () => "after the first error comes " + said());
+
+    // Without the sidebar it stands in the top bar, and says the same.
+    await key(KEY.b, "command");
+    await must(() => shown(".lay-top .msg").length === 1 && said() === "The beds could not be saved", "without the sidebar the line is not in the top bar");
+    if (env.pictures) await pictureAsIs(hd.ctx.theme() + "-message-without-sidebar");
+    await sleep(CAREFUL_MS + 200);
+    await click(one(".msg-x"));
+    await must(() => said() === "Something waits" && one(".msg-do").textContent === "Look", () => "without errors the line says " + line().textContent);
+    if (env.pictures) await pictureAsIs(hd.ctx.theme() + "-message-that-lasts");
+    hd.ctx.notice("test", null);
+    if (said() !== "Messages") throw new Error("at last the line says " + said());
+    await key(KEY.b, "command");
+    await must(() => shown(".lay-sidebar .msg").length === 1 && spot() === where, "the line did not come back to its place");
+
+    // In a dialog a hint stands above its buttons.
+    await key(KEY.n, "command", "shift");
+    await must(() => dialogTitle() === "New Claude session", "no dialog");
+    const folder = one('.ses-modal input[type="text"]') as HTMLInputElement;
+    folder.value = "";
+    await click(one(".ses-modal .ses-primary"));
+    await must(() => /Choose a folder/.test(shown(".ses-modal-said")[0]?.textContent ?? ""), "the dialog does not say what is missing");
+    if (env.pictures) await pictureAsIs(hd.ctx.theme() + "-message-in-a-dialog");
+    await key(KEY.escape);
+    await noDialog();
+    hd.hush();
+
+    // A session that waits for a word finds it, also when an error stood in the line the whole time.
+    const app = await api.appEnv("TETHER_SMOKE_APP");
+    if (!app) throw new Error("TETHER_SMOKE_APP is not set");
+    hd.ctx.toast("The beds could not be saved", "error");
+    hd.ctx.openShell("local", env.cwd);
+    await must(() => hd.shell!.screenText().trim().length > 0, "the shell printed nothing", 10000);
+    // Only what the check needs is printed: all that look tells is longer than the panel.
+    let turn = 60;
+    const steps = (what: string, more: string) => hd.shell!.sendText("clear; '" + app + "' app '" + what + "' | grep -E '" + more + "'; echo waited-$((" + ++turn + "+1))-\r");
+    const done = () => must(() => hd.shell!.screenText().includes("waited-" + (turn + 1) + "-"), () => "the steps did not end; screen: " + gist(hd.shell!.screenText(), 12), 20000);
+    steps('[{"do":"toast","text":"I begin"},{"do":"wait","for":"Moved to the attic"}]', "It is|did not");
+    await must(() => shown(".msg-more").length === 1, "the words of the session are not counted", 15000);
+    hd.ctx.toast("Moved to the attic");
+    await done();
+    if (!hd.shell!.screenText().includes("It is there.")) throw new Error("it was not found: " + gist(hd.shell!.screenText(), 12));
+    // What stands in the line is told as a note, and its buttons are the person's.
+    steps('[{"do":"look"}]', "beds could|Close this|in the line");
+    await done();
+    const read = hd.shell!.screenText().split("\n").filter((l) => !l.includes("grep")).join(" ");
+    if (!read.includes("beds could not be saved") || /Close this message|button "The beds/.test(read)) throw new Error("of the line a session reads: " + gist(read, 12));
+    hd.shell!.closeAll();
+    if (shown(".lay-shell").length) one(".lay-top-actions [title^='Toggle shell']").click();
+    hd.hush();
+    await click(one(".lay-claude .term-tab", "Draw the garden map"));
+    return "an error keeps the line, a page has one place in the list, and a step finds what the line did not show";
+  });
+
   const menuEntry = (text: string) => one(".ses-menu-item", text);
-  const viaDevices = (label: string) => async () => {
-    await click(one(".ses-toggle button", "Devices"));
-    await click(one(".dev-root button", label));
+  /** How the lines of the menu bar stand, once the page has told it. */
+  const menuBar = async () => (await sleep(250), api.menuShow([]));
+  const inMenuBar = async (words: string) => {
+    const all = await menuBar();
+    const line = all.find((l) => l.label.toLowerCase() === words.toLowerCase()) ?? all.find((l) => l.label.toLowerCase().startsWith(words.toLowerCase()));
+    if (!line) throw new Error("the menu bar has no " + words + ": " + all.map((l) => l.label).join(", "));
+    return line;
   };
+  /** One line of the menu bar. Nobody can open that here: this is what a press in it sends. */
+  const wants = async (words: string) => {
+    const line = await inMenuBar(words);
+    if (!line.can) throw new Error(words + " is grey in the menu bar");
+    await emit("tether://command", line.id);
+    await sleep(100);
+  };
+  const viaMenu = (words: string) => () => wants(words);
+  // The real one asks the network, and the system may ask the person about that, in front of this window.
+  api.peerCheck = async () => [{ ok: true, text: "This Tether runs", help: "" }, { ok: null, text: "No machine is paired with this one", help: "Add one under Devices." }];
   const dialogs: [string, string, () => Promise<void>][] = [
     ["new-session", "New Claude session", () => click(one("[data-action=new-session]"))],
     ["accounts-and-machines", "Accounts & machines", () => click(one("[data-action=manage]"))],
@@ -437,10 +634,15 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await must(() => shown(".ses-menu").length === 1, "the right click opened no menu");
       await click(menuEntry("Rename"));
     }],
-    ["add-a-machine", "Add a machine", viaDevices("Add a machine")],
-    ["phone", "Claude on your phone", viaDevices("Your phone")],
-    ["room", "Agents' room", viaDevices("Agents' room")],
-    ["memory-map", "Memory map", viaDevices("Memory map")],
+    ["add-a-machine", "Add a machine", async () => {
+      await click(one(".ses-toggle button", "Devices"));
+      await click(one(".dev-root button", "Add a machine"));
+    }],
+    ["phone", "Claude on your phone", viaMenu("Your Phone…")],
+    ["room", "Agents' room", viaMenu("Agents' Room…")],
+    ["memory-map", "Memory map", viaMenu("Memory Map…")],
+    ["check-the-connections", "Check the connections", viaMenu("Check the Connections…")],
+    ["same-settings", "Same settings on my machines", viaMenu("Same Settings…")],
   ];
   await check("dialogs", async () => {
     const afterClick = new Set<string>();
@@ -726,13 +928,6 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   const press = (k: string) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
   const files: [string, string][] = [["file-markdown", "README.md"], ["file-code", "src/beds.js"], ["file-table", "beds.csv"]];
 
-  /** One line of the menu that the theme button opens. */
-  const wants = async (line: string) => {
-    await click(one(".lay-top-actions [title='Light, dark and colours']"));
-    await must(() => shown(".ses-menu").length === 1, "the button opened no menu");
-    await click(one(".ses-menu-item", line));
-    await must(() => !shown(".ses-menu").length, "the menu stayed");
-  };
   /** Every colour a program can choose, and dimmed text, in the terminal panel. */
   const paint = async () => {
     hd.shell!.sendText("clear; for i in 0 1 2 3 4 5 6 7; do printf '\\033[3%dm colour %d \\033[9%dmbright %d \\033[0m\\033[4%dm ground \\033[0m\\n' $i $i $i $i $i; done; printf '\\033[2mdimmed text\\033[0m usual \\033[2;31mdimmed red\\033[0m \\033[38;5;255mnearly white\\033[0m \\033[38;2;255;255;150mpale\\033[0m\\n'\r");
@@ -812,7 +1007,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     });
   }
 
-  await check("the menu of colours", async () => {
+  await check("the choices of the menu bar", async () => {
     // Two choices beside light and dark. Both are kept, and both can be taken back.
     const root = document.documentElement.dataset;
     const ground = () => getComputedStyle(document.body).backgroundColor;
@@ -833,11 +1028,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await wants("More contrast");
       if (root.contrast !== "more") throw new Error("no more contrast");
       if (env.pictures) await picture(theme + "-more-contrast");
-      await click(one(".lay-top-actions [title='Light, dark and colours']"));
-      const ticks = shown(".ses-menu-item").filter((e) => e.getAttribute("aria-checked") === "true").map((e) => e.textContent);
-      if (String(ticks) !== [theme === "dark" ? "Dark" : "Light", "More contrast", "100%"].join()) throw new Error("ticks at " + ticks);
-      if (env.pictures) await picture(theme + "-menu-of-colours");
-      await key(KEY.escape);
+      const ticks = (await menuBar()).filter((l) => l.on && l.id !== "calm").map((l) => l.label);
+      if (String(ticks) !== [theme === "dark" ? "Dark" : "Light", "More Contrast", "100%"].join()) throw new Error("ticks at " + ticks);
       await wants("More contrast");
       if (root.contrast) throw new Error("more contrast stayed");
     }
@@ -888,11 +1080,15 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     if (Math.abs(now - start) > 9) throw new Error("the usual size is not what it was: " + now + ", " + start);
     await keyboardIn(".lay-claude", "after the keys");
     // Nothing moves: one rule for all of it, whatever a sheet says further down.
-    await wants("Nothing moves");
-    one(".lay-top-actions [title='Light, dark and colours']").click();
+    // Where the system asks for it, it holds already, and the line is grey with its tick.
+    const calm = await inMenuBar("Nothing moves");
+    if (!calm.can && !calm.on) throw new Error("Nothing Moves is grey without a tick");
+    if (calm.can) await wants("Nothing moves");
+    await click(one(".ses-row", "Draw the garden map"), "right");
+    await must(() => shown(".ses-menu").length === 1, "the right click opened no menu");
     const moves = getComputedStyle(one(".ses-menu")).animationName;
     await key(KEY.escape);
-    await wants("Nothing moves");
+    if (calm.can) await wants("Nothing moves");
     if (moves !== "none") throw new Error("the menu still fades: " + moves);
     // From the menu, with terminal and files a step larger than the rest.
     for (const theme of ["light", "dark"]) {
@@ -943,6 +1139,79 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     return "asked, told of a change, and told of a terminal that stays dark";
   });
 
+  await check("the menu bar", async () => {
+    if (!claude.count()) await open("Draw the garden map");
+    if (all(".lay-top-actions button").length !== 2) throw new Error("the top bar has " + all(".lay-top-actions button").map((b) => b.title));
+    await view("Devices");
+    const left = shown(".dev-add button").map((b) => b.textContent);
+    if (String(left) !== "Add a machine…") throw new Error("below the devices: " + left);
+    await view("Accounts");
+    const stands = async (words: string, can: boolean, when: string) => {
+      if ((await inMenuBar(words)).can !== can) throw new Error(words + (can ? " is grey " : " is not grey ") + when);
+    };
+    await click(one(".lay-claude .term-tab-active"));
+    await closeFiles();
+
+    // A press turns a tick by itself, also of one that held already. Afterwards it says what is.
+    await wants("Dark");
+    const dark = await inMenuBar("Dark");
+    await api.menuShow([{ id: dark.id, on: false, can: true }]);
+    await wants("Dark");
+    if (!(await inMenuBar("Dark")).on) throw new Error("dark lost its tick");
+    // By a key.
+    await key(KEY.equal, "command");
+    const at = (await menuBar()).filter((l) => l.id.startsWith("size-") && l.on).map((l) => l.label);
+    if (String(at) !== "110%") throw new Error("after Cmd+= the tick is at " + at);
+    await stands("Usual Text Size", true, "at 110%");
+    await wants("Usual Text Size");
+    await stands("Usual Text Size", false, "at 100%");
+    await wants("Cursor Blinks");
+    if (!(await inMenuBar("Cursor Blinks")).on) throw new Error("no tick at the cursor");
+    await wants("Cursor Blinks");
+
+    // Find, in each part.
+    await wants("Find…");
+    await must(() => !!document.activeElement?.closest(".lay-claude .term-find"), () => "find in Claude: the keyboard is in " + named(document.activeElement));
+    await key(KEY.escape);
+    await stands("Save as PDF…", false, "without a file");
+    hd.ctx.openFile("local", env.cwd + "/" + files[1][1]);
+    await must(() => hd.editor!.count() === 1 && shown(".cm-content").length === 1, "no file");
+    await stands("Save as PDF…", false, "for code");
+    await click(one(".cm-content"));
+    await wants("Find…");
+    await must(() => shown(".cm-search").length === 1, "find opened nothing in the file");
+    await key(KEY.escape);
+    await closeFiles();
+    hd.ctx.openFile("local", env.cwd + "/README.md");
+    await must(() => hd.editor!.count() === 1 && !shown(".ed-loading").length, "no document");
+    await stands("Save as PDF…", true, "for a document");
+    await closeFiles();
+
+    const had = hd.shell!.count();
+    await wants("New Terminal");
+    await must(() => hd.shell!.count() === had + 1, "no new terminal");
+    await stands("Close Tab", true, "with a terminal");
+    hd.shell!.closeAll();
+    if (shown(".lay-shell").length) one(".lay-top-actions [title^='Toggle shell']").click();
+
+    // What opens a dialog, and nothing else while it is up.
+    for (const [words, title] of [["Add a Machine…", "Add a machine"], ["New Idea or Task…", "New idea or task"], ["New Session…", "New Claude session"]]) {
+      await wants(words);
+      await must(() => dialogTitle() === title, () => words + " opened " + dialogTitle());
+      const usable = (await menuBar()).filter((l) => l.can).map((l) => l.label);
+      if (usable.length) throw new Error("not grey behind a dialog: " + usable);
+      await key(KEY.escape);
+      await noDialog();
+    }
+    await wants("All Projects");
+    await must(() => shown(".psn-root").length === 1, "All Projects showed nothing");
+    await stands("Close Tab", false, "on the page of all projects");
+    await stands("Find…", false, "on the page of all projects");
+    await wants("All Projects");
+    await must(() => !shown(".psn-root").length, "All Projects stayed");
+    return "two buttons at the top, one below the devices, and " + (await menuBar()).length + " lines";
+  });
+
   await check("size of a web page", async () => {
     // The page says how wide it finds itself. Nothing is put into it: its web view shows it larger.
     if (!env.page) throw new Error("TETHER_SMOKE_PAGE is not set");
@@ -954,14 +1223,40 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     const near = (want: number, when: string) => must(() => Math.abs(inside() - want) <= 2, () => when + ": inside " + inside() + ", not " + Math.round(want), 8000);
     const said = ["inside " + usual];
     // The page has the keyboard. It lets the key go by, and then only the menu of the Mac hears it.
-    const r = one(".lay-claude .term-page").getBoundingClientRect();
-    await hand(`click ${Math.round(r.left + r.width / 2)} ${Math.round(r.top + r.height / 2)} ${innerHeight}`);
-    await must(() => !document.hasFocus(), "the page did not take the keyboard");
+    const intoPage = async () => {
+      await sleep(400);
+      const r = one(".lay-claude .term-page").getBoundingClientRect();
+      await hand(`click ${Math.round(r.left + r.width / 2)} ${Math.round(r.top + r.height / 2)} ${innerHeight}`);
+      await must(() => !document.hasFocus(), "the page did not take the keyboard");
+    };
+    await intoPage();
     await key(KEY.equal, "command", "shift");
     await near(usual / 1.1, "after Cmd and +");
     said.push("Cmd and + " + inside());
     await key(KEY.minus, "command");
     await near(usual, "after Cmd+-");
+    // Only the menu hears these too, and the keyboard comes along.
+    await key(KEY.b, "command");
+    await must(() => !shown(".lay-sidebar").length, "Cmd+B did nothing in a web page");
+    await key(KEY.b, "command");
+    await must(() => shown(".lay-sidebar").length === 1, "Cmd+B did not bring the sidebar back in a web page");
+    await must(() => !document.hasFocus(), "the page lost the keyboard");
+    await key(KEY.e, "command");
+    await must(() => document.hasFocus() && !!document.activeElement?.closest(".lay-sidebar"), () => "Cmd+E in a web page led to " + named(document.activeElement) + ", the window has the keyboard: " + document.hasFocus());
+    const page = inFront();
+    await key(KEY.l, "command");
+    await must(() => inFront() !== page, "Cmd+L did not leave the page");
+    await keyboardIn(".lay-claude", "after Cmd+L from the list");
+    await key(KEY.l, "command");
+    await must(() => inFront() === page, "Cmd+L did not come back to the page");
+    await intoPage();
+    await key(KEY.one, "command");
+    await must(() => all(".lay-claude .term-tabs .term-tab")[0].classList.contains("term-tab-active"), "Cmd+1 did nothing in a web page");
+    await must(() => document.hasFocus() && !!document.activeElement?.closest(".lay-claude"), () => "after Cmd+1 in a web page the keyboard is in " + named(document.activeElement) + ", the window has it: " + document.hasFocus());
+    await key(KEY.l, "command");
+    await must(() => inFront() === page, "Cmd+L did not come back to the page again");
+    await intoPage();
+    said.push("its keys reach the menu");
     // The question at quitting lies in the window, and gets the keyboard that the page had.
     hd.ctx.scriptDialogs(null);
     try {

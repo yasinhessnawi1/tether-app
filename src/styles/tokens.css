@@ -119,7 +119,7 @@
   --c-type: #0a625e;
 }
 
-/* The colours of before, for as long as they can still be chosen (menu of the theme button). They are as
+/* The colours of before, for as long as they can still be chosen (in the menu View). They are as
    they were, weak ones too, so contrast.test.ts leaves them out. */
 :root[data-colours="before"],
 :root[data-colours="before"] [data-theme="dark"] {

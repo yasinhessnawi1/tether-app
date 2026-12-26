@@ -1,7 +1,7 @@
 import "./styles/tokens.css";
 import "./styles/base.css";
-import { atPrompt, besideOf } from "./ui/signs";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { api } from "./api";
 import type { PtyInfo, PtySpec, SessionInfo } from "./api";
@@ -18,12 +18,15 @@ import type {
   Workspace,
 } from "./ctx";
 import { h, basename, shortPath, slashes } from "./dom";
+import { IDS, commandOf, isCommand, nextPart, type CommandId, type Part } from "./commands";
+import { mountMenuBar } from "./menubar";
 import { asksAccounts, closeOrder, elsewhereText, isBackground, isSubcommand, openPlan, quitQuestion, rowIsAll, runBy, tabSubtitle } from "./launch";
 import type { Pane } from "./launch";
 import { buildLayout } from "./layout/layout";
 import { mountSessionsPanel } from "./sessions/index";
+import { openMind } from "./mind/index";
+import { roomButton } from "./room/index";
 import { isModalOpen, openModal } from "./sessions/modal";
-import { openMenu } from "./ui/menu";
 import { mountMemory } from "./memory";
 import { mountUpdates, takeReopen } from "./update";
 import { claudeCodeUrl } from "./remote/pure";
@@ -31,6 +34,11 @@ import { sessionKey, untilEnded, whenQuiet, withName } from "./sessions/pure";
 import { mountFileTree } from "./files/index";
 import { mountPrs } from "./prs/index";
 import { mountShelf } from "./shelf/index";
+import { mountMessages } from "./ui/messages";
+import { openCheckDialog } from "./devices/check";
+import { openPhoneDialog } from "./devices/phone";
+import { openOwnDialog } from "./own/dialog";
+import { openIdea } from "./idea/index";
 import { startDrive } from "./drive/index";
 import { mountClaudeTabs, mountShellTabs } from "./terminal/index";
 import { mountPersona } from "./persona/index";
@@ -44,11 +52,12 @@ import goOn from "./go-on.txt?raw";
 import { runSmoke, type SmokeHandles } from "./smoke";
 import { followOwn, loadOwn, mine, onOwn, putOwn } from "./own";
 import type { Theme } from "./own/pure";
-import { type Look, keepLook, look, onContrast, onSystemTheme, putLook, systemTheme } from "./look";
-import { MOST_APART, Once, SIZES, nextSize, sizeKey, type Step } from "./look/pure";
-import { IS_MAC, appKeys } from "./platform";
+import { type Look, keepLook, look, onContrast, onSystemTheme, putLook, systemAsks, systemTheme } from "./look";
+import { MOST_APART, Once, SIZES, nextSize, type Step } from "./look/pure";
+import { IS_MAC } from "./platform";
 import { sizePage } from "./remote/pages";
-import { PERSON, answered, as, asNow, watchHands, who } from "./ui/who";
+import { atPrompt, besideOf } from "./ui/signs";
+import { PERSON, answered, as, asNow, byMenu, watchHands, who } from "./ui/who";
 
 /** The theme of the last start, for the moment before the settings are read. Up to 0.16 it was kept in the other key. */
 const THEME_KEY = "tether.own.theme";
@@ -72,7 +81,7 @@ interface TabRec {
   login?: boolean;
 }
 
-/** Cmd+W reaches the page as a key event and as a menu event; both within this time are one request. */
+/** Held down, Cmd+W must not close one tab after the other. */
 const CLOSE_REQUEST_GAP_MS = 200;
 /** A session that was told to end may need this long for its last words and its hooks. */
 const END_WAIT_MS = 60_000;
@@ -127,8 +136,7 @@ function start(): void {
   let workspace: Workspace | null = null;
   const homes = new Map<string, string | null>();
 
-  const toastStack = h("div", { class: "toast-stack" });
-  document.body.appendChild(toastStack);
+  const messages = mountMessages(layout.messagesEl);
 
   const updateWorkspaceLabel = () => {
     if (!workspace) {
@@ -391,12 +399,12 @@ function start(): void {
 
   const moveSession = async (s: SessionInfo, dir: string): Promise<void> => {
     if (/[\x00-\x1f\x7f]/.test(dir)) {
-      ctx.toast("The folder's name contains control characters", "error");
+      ctx.toast("The folder's name contains control characters", "hint");
       return;
     }
     const why = await typeInto(s, "/cd " + dir);
-    if (why === "outside") ctx.toast("This session runs outside Tether. Type /cd and the folder there.", "error");
-    else if (why === "busy") ctx.toast("Claude is not ready for a move yet. Try again when it waits for you.", "error");
+    if (why === "outside") ctx.toast("This session runs outside Tether. Type /cd and the folder there.", "hint");
+    else if (why === "busy") ctx.toast("Claude is not ready for a move yet. Try again when it waits for you.", "hint");
     else if (why === null) ctx.toast("Press Enter in the session to move it");
   };
 
@@ -466,7 +474,7 @@ function start(): void {
 
     // 2. Nothing to resume yet (a process that has not written its first record).
     if (!s.transcriptPath) {
-      ctx.toast("This session has not written anything yet");
+      ctx.toast("This session has not written anything yet", "hint");
       return;
     }
 
@@ -485,6 +493,7 @@ function start(): void {
       ran = tabs.isRunning(rival) || !!about?.taken;
       ctx.toast(
         "This session is open in a tab under " + other + ". Close that tab to open it under " + s.profileName + ".",
+        "hint",
       );
       calls = about?.calls || undefined; // the tick goes along to the new tab
       if (!(await go(() => (tabs.activate(rival), tabs.requestCloseActive(true))))) return;
@@ -562,7 +571,8 @@ function start(): void {
         ...(bridge ? [{ id: "web", label: "Open on claude.ai", primary: plan.background }] : []),
         { id: "move", label: "I end it myself", primary: plan.background && !bridge },
       ];
-      const pick = await ctx.choose(elsewhereText(plan, s.machine), { title: "Session running elsewhere", choices });
+      const text = elsewhereText(plan, s.machine);
+      const pick = await go(() => ctx.choose(text, { title: "Session running elsewhere", choices }));
       if (!pick || late()) return;
       if (pick === "web" && bridge) {
         ctx.emit("remote-open", { session: s, bridgeSessionId: bridge });
@@ -690,6 +700,7 @@ function start(): void {
 
   const endSession = async (s: SessionInfo, agreed = false): Promise<boolean> => {
     if (!s.live) return true;
+    const begun = asNow();
     const pid = s.live.pid;
     const ours = tabRunning(s);
     // here a tab counts only when its own process is the one the list means
@@ -697,12 +708,12 @@ function start(): void {
     const host = tab === null ? terminalOf(await api.ptyRunning(s.machine).catch(() => []), { sessionId: s.sessionId, pid }) : null;
     const outside = tab === null && !host;
     if (outside && isBackground(s.live)) {
-      ctx.toast(`"${s.title}" is a background session. End it where you manage it.`, "error");
+      ctx.toast(`"${s.title}" is a background session. End it where you manage it.`, "hint");
       return false;
     }
     if (!agreed || outside) {
       const works = s.live.status === "busy" ? "It is working right now, and that stops. " : besideOf(s.live) ? "Something of it still runs in the background, and that stops. " : "";
-      if (!(await ctx.confirm(`End "${s.title}"?\n\n${outside ? `Another program than Tether started it (pid ${pid}${s.machine === "local" ? "" : " on " + machineName(s.machine)}). ` : ""}${works}The conversation is kept and can be opened again.`, { title: "End session", okLabel: "End", cancelLabel: "Cancel", kind: "warning" }))) return false;
+      if (!(await begun(() => ctx.confirm(`End "${s.title}"?\n\n${outside ? `Another program than Tether started it (pid ${pid}${s.machine === "local" ? "" : " on " + machineName(s.machine)}). ` : ""}${works}The conversation is kept and can be opened again.`, { title: "End session", okLabel: "End", cancelLabel: "Cancel", kind: "warning" })))) return false;
     }
     try {
       if (tab !== null) claudeTabs?.closeKey(tab);
@@ -710,7 +721,8 @@ function start(): void {
       else await api.sessionEnd(s.machine, s.sessionId, pid);
       const left = await hasEnded(s);
       if (left === null) return true;
-      ctx.toast(left === "unknown" ? `Tether could not look whether "${s.title}" has ended.` : `"${s.title}" is still ending. Try again in a moment.`, "error");
+      if (left === "unknown") ctx.toast(`Tether could not look whether "${s.title}" has ended.`, "error");
+      else ctx.toast(`"${s.title}" is still ending. Try again in a moment.`, "hint");
     } catch (e) {
       ctx.toast("Could not end the session: " + errLine(e), "error");
     } finally {
@@ -844,22 +856,16 @@ function start(): void {
     getWorkspace: () => workspace,
     sendToClaude(text: string) {
       if (!claudeTabs || claudeTabs.count() === 0) {
-        ctx.toast("Open a Claude session first", "error");
+        ctx.toast("Open a Claude session first", "hint");
         return;
       }
       layout.ask("claude");
       if (talk?.now()?.put(text)) return;
       claudeTabs.sendText(text);
     },
-    toast(msg, kind = "info", seen) {
-      const el = h("div", { class: "toast" + (kind === "error" ? " toast-error" : ""), title: seen ? "Click to close" : "" }, msg);
-      el.addEventListener("click", () => {
-        el.remove();
-        seen?.();
-      });
-      toastStack.appendChild(el);
-      if (!seen) setTimeout(() => el.remove(), 4000);
-    },
+    toast: messages.say,
+    heard: messages.heard,
+    notice: messages.notice,
     confirm: (text, opts) => confirm(text, opts).finally(answered),
     choose: (text, opts) => choose(text, opts).finally(answered),
     pickPath: (kind, opts) => pickPath(kind, opts).finally(answered),
@@ -937,9 +943,9 @@ function start(): void {
   const persona = guard("persona", layout.claudeEl, () => (claudeTabs ? mountPersona(ctx, claudeTabs, () => layout.showLower("shelf")) : null));
   shellTabs = guard("shell", layout.shellEl, () => mountShellTabs(layout.shellEl, ctx));
   guard("apps", layout.appsEl, () => layout.appsEl.appendChild(mountApps(ctx)));
-  guard("memory", layout.appsEl, () => layout.appsEl.appendChild(mountMemory(ctx, () => sessions?.live() ?? [])));
-  const updates = guard("updates", layout.appsEl, () => {
-    const u = mountUpdates(ctx, {
+  guard("memory", layout.appsEl, () => mountMemory(ctx, () => sessions?.live() ?? []));
+  const updates = guard("updates", layout.appsEl, () =>
+    mountUpdates(ctx, {
       dirty: () => editor?.dirtyCount() ?? 0,
       pages: () => claudeTabs?.pageCount() ?? 0,
       persona: async () => persona?.busy(),
@@ -948,13 +954,12 @@ function start(): void {
         claudeTabs?.reattach();
         shellTabs?.reattach();
       },
-    });
-    layout.appsEl.prepend(u.el);
-    return u;
-  });
+    }),
+  );
   guard("app steps", layout.appsEl, () =>
     startDrive(ctx, {
       showSide: (what) => layout.showLower(what),
+      messages,
       continueWith: (s, account) => (sessions ? sessions.continueWith(s, account) : Promise.reject(new Error("The list of sessions is not there."))),
     }),
   );
@@ -1049,7 +1054,11 @@ function start(): void {
     const bridge = rcSession?.live?.bridgeSessionId;
     if (!bridge) return;
     navigator.clipboard.writeText(claudeCodeUrl(bridge)).then(
-      () => ctx.toast("Copied the claude.ai link"),
+      () => {
+        ctx.toast("Copied the claude.ai link");
+        rcCopy.textContent = "Copied";
+        window.setTimeout(() => (rcCopy.textContent = "Copy"), 1500);
+      },
       (e: unknown) => ctx.toast("Could not copy: " + errLine(e), "error"),
     );
   });
@@ -1096,7 +1105,7 @@ function start(): void {
   ctx.on("rename-tab", (key) => {
     const s = tabRecs.get(key)?.session;
     if (s) ctx.emit("rename-session", s);
-    else ctx.toast("This session is not in the list yet. Write to it first, then name it.");
+    else ctx.toast("This session is not in the list yet. Write to it first, then name it.", "hint");
   });
 
   const setTheme = (to: Theme) => {
@@ -1122,36 +1131,15 @@ function start(): void {
     layout.textChanged();
     ctx.emit("text-size", undefined);
   };
-  const once = new Once();
   /** Larger, smaller, or as usual: of the web page that has the keyboard, else of all. */
-  const changeSize = (step: Step, way: "key" | "menu") => {
-    if (!once.first(way, step, performance.now())) return;
+  const changeSize = (step: Step) => {
     const at = focusedPane();
     if ((at === null || at === "claude") && sizePage(step)) return;
     changeText({ size: nextSize(look().size, step) });
   };
-  // Until there are settings: all that changes how the window looks is in this menu.
-  const themeMenu = (at: DOMRect) => {
-    const { contrast, before, darkTerminal, system, size, apart, blink, calm } = look();
-    const change = (to: Partial<Look>) => {
-      keepLook(to);
-      ctx.emit("theme", theme);
-    };
-    openMenu(at.right, at.bottom + 4, [
-      { label: "As the system", on: system, action: () => chooseTheme(null) },
-      { label: "Light", on: !system && theme === "light", action: () => chooseTheme("light") },
-      { label: "Dark", on: !system && theme === "dark", action: () => chooseTheme("dark") },
-      { label: "More contrast", on: contrast, action: () => change({ contrast: !contrast }), separatorBefore: true },
-      { label: "Terminal always dark", on: darkTerminal, action: () => change({ darkTerminal: !darkTerminal }) },
-      { label: "Colours of before", on: before, action: () => change({ before: !before }) },
-      { label: "Cursor blinks", on: blink, action: () => change({ blink: !blink }) },
-      { label: "Nothing moves", on: calm, action: () => change({ calm: !calm }) },
-      { heading: "Text of terminal, files and web pages" },
-      ...SIZES.map((s) => ({ label: s + "%", on: s === size, action: () => changeText({ size: s }) })),
-      { label: "Terminal and files larger", disabled: apart >= MOST_APART, action: () => changeText({ apart: apart + 1 }), separatorBefore: true },
-      { label: "Terminal and files smaller", disabled: apart <= -MOST_APART, action: () => changeText({ apart: apart - 1 }) },
-      ...(talk ? [{ label: "Sessions as pages…", on: talk.on, action: () => talk?.ask(), separatorBefore: true }] : []),
-    ]);
+  const changeLook = (to: Partial<Look>) => {
+    keepLook(to);
+    ctx.emit("theme", theme);
   };
   onContrast(() => {
     putLook();
@@ -1162,7 +1150,10 @@ function start(): void {
     const to = mine().theme;
     if (!to) return;
     // Chosen on another computer, and later than what this one had.
-    if (look().system) keepLook({ system: false });
+    if (look().system) {
+      keepLook({ system: false });
+      ctx.emit("menu-moved", undefined);
+    }
     if (to !== theme) setTheme(to);
   });
 
@@ -1197,7 +1188,6 @@ function start(): void {
     );
   };
 
-  layout.onTheme(themeMenu);
   layout.onToggleShell(toggleShell);
   layout.onRoom((show) => show === "claude" && claudeTabs?.focus());
 
@@ -1214,29 +1204,87 @@ function start(): void {
     return null;
   };
 
+  /** On the persona's page the next part is its own terminal, and back. */
+  const ownPart = (): HTMLElement | null => {
+    const own = document.activeElement?.closest(".psn-root")?.querySelector<HTMLElement>("[data-key=part]");
+    return own?.offsetParent ? own : null;
+  };
+  const line = () => layout.sessionsEl.querySelector<HTMLElement>('[data-line][tabindex="0"]') ?? layout.sessionsEl.querySelector<HTMLElement>("input");
+  const partAfter = (): Part | null => {
+    const page = !!claudeTabs?.pageInFront();
+    const at = document.activeElement;
+    const part = focusedPane() ?? (at && at !== document.body && layout.sessionsEl.contains(at) ? "sidebar" : null);
+    const seen = (el: HTMLElement | null) => !!el?.offsetParent;
+    return nextPart(
+      [
+        // A web page takes the keyboard with a click only.
+        ...(claudeTabs && !page && (claudeTabs.count() > 0 || claudeTabs.fixedInFront()) && seen(layout.claudeEl) ? (["claude"] as const) : []),
+        ...(editor && editor.count() > 0 && seen(layout.editorEl) ? (["editor"] as const) : []),
+        ...(seen(line()) ? (["sidebar"] as const) : []),
+        ...(shellTabs && shellTabs.count() > 0 && layout.shellVisible() ? (["shell"] as const) : []),
+      ],
+      part,
+    );
+  };
+  /** The keyboard goes on to the next part of the window that is on screen. */
+  const toNextPart = () => {
+    const own = ownPart();
+    if (own) return asNow()(() => own.click());
+    const inPage = !!claudeTabs?.pageInFront() && !document.hasFocus();
+    const next = partAfter();
+    if (!next) return;
+    const go = asNow();
+    // The browser marks what Tab reaches, and not always what a key of ours gives the keyboard to.
+    const reach = (el: HTMLElement | null) => {
+      el?.classList.add("is-reached");
+      el?.addEventListener("blur", () => el.classList.remove("is-reached"), { once: true });
+      el?.focus();
+    };
+    const give = () => (next === "claude" ? claudeTabs?.focus() : next === "editor" ? editor?.focus() : next === "shell" ? shellTabs?.focus() : reach(line()));
+    // The page stays in front, so the window has to take the keyboard from it first.
+    if (inPage) void getCurrentWebview().setFocus().then(() => go(give), (e: unknown) => void log("error", "keyboard from the page: " + errText(e)));
+    else give();
+  };
+  const stepTab = (by: 1 | -1) => {
+    const at = focusedPane();
+    if (at === "shell") shellTabs?.step(by);
+    else if (at === "editor") editor?.step(by);
+    else claudeTabs?.step(by);
+  };
+  const canStep = (): boolean => {
+    const at = focusedPane();
+    return (at === "shell" ? shellTabs?.canStep() : at === "editor" ? (editor?.count() ?? 0) > 1 : claudeTabs?.canStep()) ?? false;
+  };
+  /** What finds in the part in front; null where nothing can. */
+  const finder = (): (() => void) | null => {
+    const at = focusedPane();
+    if (at === "editor") return editor?.find() ?? null;
+    if (at === "shell") return shellTabs?.count() ? () => shellTabs?.find() : null;
+    return claudeTabs?.frontTab() ? () => void (talk?.now()?.find() || claudeTabs?.find()) : null;
+  };
+
+  /** Where a tab would close now. */
+  const toClose = (): Pane | null => {
+    for (const pane of closeOrder(focusedPane())) {
+      // It cannot be closed, and nothing behind it either.
+      if (pane === "claude" && claudeTabs?.fixedInFront()) return null;
+      if (pane === "claude" && claudeTabs && claudeTabs.count() > 0) return pane;
+      if (pane === "editor" && editor && editor.count() > 0) return pane;
+      if (pane === "shell" && shellTabs && shellTabs.count() > 0 && layout.shellVisible()) return pane;
+    }
+    return null;
+  };
+
   let lastCloseAt = 0;
   /** Cmd+W: close the focused tab. Terminal tabs ask while running, editor tabs while unsaved. */
   const closeFocusedTab = () => {
-    if (isModalOpen()) return;
     const now = Date.now();
     if (now - lastCloseAt < CLOSE_REQUEST_GAP_MS) return;
     lastCloseAt = now;
-    for (const pane of closeOrder(focusedPane())) {
-      // It cannot be closed, and nothing behind it either.
-      if (pane === "claude" && claudeTabs?.fixedInFront()) return;
-      if (pane === "claude" && claudeTabs && claudeTabs.count() > 0) {
-        claudeTabs.requestCloseActive();
-        return;
-      }
-      if (pane === "editor" && editor && editor.count() > 0) {
-        void editor.closeActive();
-        return;
-      }
-      if (pane === "shell" && shellTabs && shellTabs.count() > 0 && layout.shellVisible()) {
-        shellTabs.requestCloseActive();
-        return;
-      }
-    }
+    const pane = toClose();
+    if (pane === "claude") void claudeTabs?.requestCloseActive();
+    else if (pane === "editor") void editor?.closeActive();
+    else if (pane === "shell") void shellTabs?.requestCloseActive();
   };
 
   let quitAsking = false;
@@ -1300,24 +1348,162 @@ function start(): void {
   // a click on the mark at the top of the screen
   listen<string>("tether://show-terminal", (e) => {
     const n = readNote(e.payload);
-    if (n?.pane === "claude") as(PERSON, () => claudeTabs?.activate(n.key));
-    else if (n) layout.setShellVisible(true);
+    byMenu(() => (n?.pane === "claude" ? claudeTabs?.activate(n.key) : n && layout.setShellVisible(true)));
   }).catch((e: unknown) => void log("error", "listen show-terminal: " + errText(e)));
-  onAppEvent("tether://show-questions", () => layout.showLower("shelf"));
+  onAppEvent("tether://show-questions", () => byMenu(() => layout.showLower("shelf")));
   listen<string>("tether://came-back", (e) => void restored.then(() => cameBack(e.payload)).catch((x: unknown) => void log("error", "came back: " + errText(x)))).catch((e: unknown) => void log("error", "listen came-back: " + errText(e)));
-  // Each stays until it is clicked away. Also asked for at the start: some are given up before this page is there.
-  const notBack = () => void api.notBack().then((all) => all.forEach((line) => ctx.toast(line, "error", () => {}))).catch((e: unknown) => void log("error", "not back: " + errText(e)));
+  // Also asked for at the start: some are given up before this page is there.
+  const notBack = () => void api.notBack().then((all) => all.forEach((line) => ctx.toast(line, "error"))).catch((e: unknown) => void log("error", "not back: " + errText(e)));
   onAppEvent("tether://not-back", notBack);
   notBack();
   listen<string>("tether://not-carried", (e) => ctx.toast("A session at its limit could not go on by itself: " + e.payload, "error")).catch((e: unknown) => void log("error", "listen not-carried: " + errText(e)));
-  // from the menu of the Mac, or its key
-  onAppEvent("tether://close-tab", () => as(PERSON, closeFocusedTab));
-  listen<Step>("tether://text-size", (e) => changeSize(e.payload, "menu")).catch((e: unknown) => void log("error", "listen text-size: " + errText(e)));
+  // from the menu bar, or its key on a Mac
+  listen<string>("tether://command", ({ payload: id }) => {
+    if (isCommand(id)) run(id, "menu");
+  }).catch((e: unknown) => void log("error", "listen command: " + errText(e)));
   onAppEvent("tether://update-ready", () => void updates?.look());
-  onAppEvent("tether://update-check", () => void updates?.check());
+  onAppEvent("tether://update-check", () => byMenu(() => void updates?.check()));
   onAppEvent("tether://quit-requested", () => {
-    requestQuit().catch((e: unknown) => void log("error", "quit: " + errText(e)));
+    byMenu(requestQuit).catch((e: unknown) => void log("error", "quit: " + errText(e)));
   });
+
+  // ---- commands: the keys and the menu -----------------------------------
+
+  // It is opened from the menu, so what waits there is said in the line for messages.
+  let openRoom: (() => void) | null = null;
+  if (IS_MAC) {
+    const button = roomButton(ctx);
+    openRoom = () => asNow()(() => button.click());
+    const waits = () =>
+      void api.roomShow().then(
+        (r) => ctx.notice("room", r.waits ? { text: "The agents in the room wait for you", button: "Look", title: "They go on when you write or say so.", act: () => openRoom?.() } : null),
+        // the button has said it in the log
+        () => {},
+      );
+    listen("tether://room", waits).catch((e: unknown) => void log("error", "listen room: " + errText(e)));
+    waits();
+  }
+
+  const does: Record<CommandId, () => void> = {
+    new: () => void openIdea(ctx).catch((e: unknown) => ctx.toast("Could not start: " + errText(e), "error")),
+    "new-session": () => document.querySelector<HTMLElement>("[data-action=new-session]")?.click(),
+    "new-terminal": () => ctx.openShell(workspace?.machine ?? "local", workspace?.root ?? "~"),
+    "save-pdf": () => editor?.pdf()?.(),
+    close: closeFocusedTab,
+    find: () => finder()?.(),
+    sidebar: () => layout.toggleSidebar(),
+    panel: toggleShell,
+    // The other face of the session in front. From everywhere else this leads to the persona.
+    face: () => (talk?.now() && claudeTabs?.frontTab() ? talk.now()?.toggle() : persona?.toggle()),
+    projects: () => persona?.toggle(),
+    "text-larger": () => changeSize(1),
+    "text-smaller": () => changeSize(-1),
+    "text-usual": () => changeSize(0),
+    "size-90": () => changeText({ size: 90 }),
+    "size-100": () => changeText({ size: 100 }),
+    "size-110": () => changeText({ size: 110 }),
+    "size-125": () => changeText({ size: 125 }),
+    "size-150": () => changeText({ size: 150 }),
+    "size-175": () => changeText({ size: 175 }),
+    "size-200": () => changeText({ size: 200 }),
+    "files-larger": () => look().apart < MOST_APART && changeText({ apart: look().apart + 1 }),
+    "files-smaller": () => look().apart > -MOST_APART && changeText({ apart: look().apart - 1 }),
+    "theme-system": () => chooseTheme(null),
+    "theme-light": () => chooseTheme("light"),
+    "theme-dark": () => chooseTheme("dark"),
+    contrast: () => changeLook({ contrast: !look().contrast }),
+    "terminal-dark": () => changeLook({ darkTerminal: !look().darkTerminal }),
+    "colours-before": () => changeLook({ before: !look().before }),
+    "cursor-blinks": () => changeLook({ blink: !look().blink }),
+    calm: () => changeLook({ calm: !look().calm }),
+    pages: () => talk?.ask(),
+    "machine-add": () => sessions?.addMachine(),
+    "machines-check": () => openCheckDialog(ctx),
+    "same-settings": () => openOwnDialog(ctx),
+    phone: () => void openPhoneDialog(ctx),
+    room: () => openRoom?.(),
+    "memory-map": () => void openMind(ctx),
+    back: () => claudeTabs?.goBack(),
+    part: toNextPart,
+    "tab-next": () => stepTab(1),
+    "tab-previous": () => stepTab(-1),
+    "tab-1": () => claudeTabs?.goTo(0),
+    "tab-2": () => claudeTabs?.goTo(1),
+    "tab-3": () => claudeTabs?.goTo(2),
+    "tab-4": () => claudeTabs?.goTo(3),
+    "tab-5": () => claudeTabs?.goTo(4),
+    "tab-6": () => claudeTabs?.goTo(5),
+    "tab-7": () => claudeTabs?.goTo(6),
+    "tab-8": () => claudeTabs?.goTo(7),
+    "tab-9": () => claudeTabs?.goTo(8),
+  };
+  /** The ones with a tick, and whether they have it. */
+  const ticks = (): Partial<Record<CommandId, boolean>> => {
+    const { contrast, before, darkTerminal, system, size, blink, calm } = look();
+    const asks = systemAsks();
+    return {
+      "theme-system": system,
+      "theme-light": !system && theme === "light",
+      "theme-dark": !system && theme === "dark",
+      contrast: contrast || asks.contrast,
+      "terminal-dark": darkTerminal,
+      "colours-before": before,
+      "cursor-blinks": blink,
+      calm: calm || asks.calm,
+      pages: talk?.on ?? false,
+      ...Object.fromEntries(SIZES.map((s) => ["size-" + s, s === size])),
+    };
+  };
+  /** Those that could do nothing now. All others always can. */
+  const cannot = (): Partial<Record<CommandId, boolean>> => {
+    const { size, apart } = look();
+    // It may have a size of its own.
+    const page = !!claudeTabs?.pageInFront();
+    const tabs = claudeTabs?.count() ?? 0;
+    return {
+      "new-terminal": !shellTabs,
+      panel: !shellTabs,
+      "save-pdf": !editor?.pdf(),
+      close: !toClose(),
+      find: !finder(),
+      projects: !persona,
+      "text-larger": !page && nextSize(size, 1) === size,
+      "text-smaller": !page && nextSize(size, -1) === size,
+      "text-usual": !page && size === 100,
+      ...systemAsks(),
+      "files-larger": apart >= MOST_APART,
+      "files-smaller": apart <= -MOST_APART,
+      pages: !talk,
+      back: !claudeTabs?.canGoBack(),
+      part: !ownPart() && !partAfter(),
+      "tab-next": !canStep(),
+      "tab-previous": !canStep(),
+      ...Object.fromEntries(IDS.filter((id) => /^tab-\d$/.test(id)).map((id) => [id, Number(id.slice(4)) > tabs])),
+    };
+  };
+  const bar = mountMenuBar(
+    () => {
+      const [on, off] = [ticks(), cannot()];
+      // A dialog has the keyboard, and nothing else is done while it is up.
+      return IDS.map((id) => ({ id, on: on[id] ?? null, can: !isModalOpen() && !off[id] }));
+    },
+    api.menuShow,
+    (e) => void log("error", "menu: " + errText(e)),
+  );
+  for (const ev of ["theme", "text-size", "tab-front", "page-active", "editor-tabs", "menu-moved"] as const) ctx.on(ev, bar.look);
+
+  const once = new Once();
+  /** One press can come both ways, and counts once. */
+  const run = (id: CommandId, way: "key" | "menu") => {
+    // a dialog has the keyboard
+    if (!once.first(way, id, performance.now())) return;
+    const go = () => !isModalOpen() && does[id]();
+    if (way === "menu") {
+      bar.pressed(id);
+      byMenu(go);
+    } else go();
+    bar.look();
+  };
 
   // ---- window-level guards -----------------------------------------------
 
@@ -1326,38 +1512,11 @@ function start(): void {
     (e) => {
       // a dialog has the keyboard
       if (isModalOpen()) return;
-      const key = e.key.toLowerCase();
-      const take = () => {
-        e.preventDefault();
-        e.stopPropagation();
-      };
-      const size = sizeKey(e, IS_MAC);
-      if (size !== null) {
-        take();
-        if (!e.repeat) changeSize(size, "key");
-        return;
-      }
-      if (appKeys(e) && key === "b") {
-        take();
-        layout.toggleSidebar();
-      } else if (appKeys(e) && key === "w") {
-        take();
-        if (!e.repeat) closeFocusedTab();
-      } else if (talk?.now() && appKeys(e) && key === "j" && claudeTabs?.frontTab()) {
-        // The other face of the session in front. From everywhere else the persona has this key.
-        take();
-        if (!e.repeat) talk.now()?.toggle();
-      } else if (persona && ((appKeys(e) && key === "j") || (IS_MAC && talk?.now() && appKeys(e, true) && key === "j"))) {
-        take();
-        if (!e.repeat) persona.toggle();
-      } else if (e.ctrlKey && !e.metaKey && !e.altKey && (e.code === "Backquote" || e.key === "`")) {
-        take();
-        toggleShell();
-      } else if (appKeys(e, true) && key === "n") {
-        take();
-        const btn = document.querySelector<HTMLElement>("[data-action=new-session]");
-        if (btn) btn.click();
-      }
+      const id = commandOf(e, IS_MAC);
+      if (!id) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) run(id, "key");
     },
     true,
   );
@@ -1379,7 +1538,7 @@ function start(): void {
   });
 
   const editorForSmoke = { count: () => (editor ? editor.count() : 0) };
-  void restored.then(() => finish({ ctx, claude: claudeTabs, shell: shellTabs, editor: editorForSmoke }));
+  void restored.then(() => finish({ ctx, claude: claudeTabs, shell: shellTabs, editor: editorForSmoke, hush: messages.empty, said: () => messages.since(0) }));
 }
 
 async function finish(handles: SmokeHandles): Promise<void> {

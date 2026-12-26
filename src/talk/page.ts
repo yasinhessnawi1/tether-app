@@ -283,6 +283,12 @@ export class TalkPage {
     this.soon();
   }
 
+  openFind(): void {
+    this.finder.hidden = false;
+    this.findIn.focus();
+    this.findIn.select();
+  }
+
   /** Words of another part of the window, for the person to send. */
   put(text: string): void {
     this.box.put(text);
@@ -837,9 +843,7 @@ export class TalkPage {
     if (!field) this.held = null;
     if (main && e.key.toLowerCase() === "f") {
       take();
-      this.finder.hidden = false;
-      this.findIn.focus();
-      this.findIn.select();
+      this.openFind();
     } else if (main && (e.key === "ArrowUp" || e.key === "ArrowDown") && !field) {
       take();
       this.toSaid(e.key === "ArrowUp" ? -1 : 1);

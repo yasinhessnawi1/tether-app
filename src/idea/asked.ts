@@ -22,7 +22,7 @@ export function askedStrip(ctx: AppCtx, does: { place(i: RoomIdea): void; forget
     if (step === "ok" || step === "forget") return does.forget(i);
     if (step === "show") {
       const tab = i.asked[i.turn]?.tab;
-      if (!tab || !ctx.showTab(tab)) ctx.toast("Its tab is not open here any more.");
+      if (!tab || !ctx.showTab(tab)) ctx.toast("Its tab is not open here any more.", "hint");
       return;
     }
     if (step === "wake") {

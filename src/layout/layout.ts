@@ -1,5 +1,6 @@
 import { machineName } from "../names";
 import "./layout.css";
+import { keyText } from "../commands";
 import { h } from "../dom";
 import { look, textPixels } from "../look";
 import { IS_MAC } from "../platform";
@@ -107,6 +108,8 @@ export interface Layout {
   setShelfCount(n: number): void;
   /** The foot of the sidebar. */
   appsEl: HTMLElement;
+  /** The line for messages, above the apps; in the top bar while the sidebar is hidden. */
+  messagesEl: HTMLElement;
   editorEl: HTMLElement;
   claudeEl: HTMLElement;
   shellEl: HTMLElement;
@@ -123,7 +126,6 @@ export interface Layout {
   onRoom(cb: (show: Side | "both") => void): void;
   setWorkspaceLabel(machine: string | null, path: string): void;
   onToggleShell(cb: () => void): void;
-  onTheme(cb: (at: DOMRect) => void): void;
 }
 
 export function buildLayout(app: HTMLElement): Layout {
@@ -132,7 +134,6 @@ export function buildLayout(app: HTMLElement): Layout {
   st.shellVisible = false;
   let editorShown = false;
   let toggleShellCb: () => void = () => {};
-  let themeCb: (at: DOMRect) => void = () => {};
   let roomCb: (show: Side | "both") => void = () => {};
   /** Which of the two was asked for last. */
   let last: Side = "claude";
@@ -160,9 +161,8 @@ export function buildLayout(app: HTMLElement): Layout {
   // top bar
   const wsMachine = h("span", { class: "lay-ws-machine lay-hidden" });
   const wsPath = h("span", { class: "lay-ws-path" }, "No workspace");
-  const btnSidebar = iconBtn("side", IS_MAC ? "Toggle sidebar (Cmd+B)" : "Toggle sidebar (Ctrl+Shift+B)");
-  const btnShell = iconBtn("panel", "Toggle shell panel (Ctrl+`)");
-  const btnTheme = iconBtn("theme", "Light, dark and colours");
+  const btnSidebar = iconBtn("side", `Toggle sidebar (${keyText("sidebar", IS_MAC)})`);
+  const btnShell = iconBtn("panel", `Toggle shell panel (${keyText("panel", IS_MAC)} or Ctrl+\`)`);
   const sides = ([["file", "File", "Show the file"], ["both", "Both", "Show them side by side all the same"], ["claude", "Claude", "Show Claude"]] as const).map(([show, label, title]) => {
     const b = h("button", { type: "button", title }, label);
     b.addEventListener("click", () => {
@@ -182,7 +182,7 @@ export function buildLayout(app: HTMLElement): Layout {
     h("span", { class: "lay-brand" }, "Tether"),
     h("div", { class: "lay-ws" }, wsMachine, wsPath),
     pick,
-    h("div", { class: "lay-top-actions" }, btnSidebar, btnShell, btnTheme),
+    h("div", { class: "lay-top-actions" }, btnSidebar, btnShell),
   );
   top.setAttribute("data-tauri-drag-region", "");
   Object.assign(top.dataset, { part: "top", agent: "free" });
@@ -210,7 +210,8 @@ export function buildLayout(app: HTMLElement): Layout {
   (secFiles.firstElementChild as HTMLElement).dataset.agent = "free";
   const splitSide = h("div", { class: "lay-split lay-split-h" });
   const appsEl = h("div", { class: "lay-apps", "data-part": "apps" });
-  const sidebar = h("div", { class: "lay-sidebar" }, secSessions, splitSide, secFiles, appsEl);
+  const messagesEl = h("div");
+  const sidebar = h("div", { class: "lay-sidebar" }, secSessions, splitSide, secFiles, messagesEl, appsEl);
   const splitSidebar = h("div", { class: "lay-split lay-split-v" });
 
   // main area
@@ -256,6 +257,7 @@ export function buildLayout(app: HTMLElement): Layout {
     splitSidebar.classList.toggle("lay-hidden", !side || small);
     main.classList.toggle("lay-hidden", small && side);
     btnSidebar.classList.toggle("is-on", side);
+    if (side !== sidebar.contains(messagesEl)) (side ? appsEl : pick).before(messagesEl);
     const at = document.activeElement;
     if (small && side && at instanceof HTMLElement && main.contains(at)) at.blur();
     secSessions.style.flex = "0 0 " + (st.sessionsFrac * 100).toFixed(2) + "%";
@@ -346,7 +348,6 @@ export function buildLayout(app: HTMLElement): Layout {
   tabShelf.addEventListener("click", () => showLower("shelf"));
   btnSidebar.addEventListener("click", toggleSidebar);
   btnShell.addEventListener("click", () => toggleShellCb());
-  btnTheme.addEventListener("click", () => themeCb(btnTheme.getBoundingClientRect()));
 
   return {
     sessionsEl,
@@ -369,6 +370,7 @@ export function buildLayout(app: HTMLElement): Layout {
       shelfCount.textContent = n ? String(n) : "";
     },
     appsEl,
+    messagesEl,
     editorEl,
     claudeEl,
     shellEl,
@@ -410,9 +412,6 @@ export function buildLayout(app: HTMLElement): Layout {
     },
     onToggleShell(cb) {
       toggleShellCb = cb;
-    },
-    onTheme(cb) {
-      themeCb = cb;
     },
   };
 }

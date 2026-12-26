@@ -31,4 +31,6 @@ export interface Viewer {
   refresh?(): void;
   /** Cmd+S while the editor itself does not have the focus (Preview mode). */
   save?(): void;
+  /** Saves the document as a PDF; null while it cannot be. */
+  pdf?(): (() => void) | null;
 }

@@ -14,7 +14,9 @@ const system = (): MediaQueryList | null => {
   return asked;
 };
 
-export const calm = (): boolean => wanted || system()?.matches === true;
+/** The system asks for it, so it holds whatever the person chose here. */
+export const systemCalm = (): boolean => system()?.matches === true;
+export const calm = (): boolean => wanted || systemCalm();
 
 // On the page only while it holds: a rule for everything is asked for every piece of every line of a terminal.
 const RULE = "*, *::before, *::after { animation: none !important; transition: none !important; }";

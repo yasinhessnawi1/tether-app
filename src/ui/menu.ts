@@ -5,7 +5,7 @@ import { h } from "../dom";
 import { isModalOpen, pageMoved } from "../sessions/modal";
 import { icon } from "./icons";
 import { startsWith, stepIn } from "./menu-pure";
-import { who } from "./who";
+import { madeNow, who } from "./who";
 
 export interface MenuItem {
   label: string;
@@ -59,6 +59,7 @@ function line(it: MenuLine, ticks: boolean): HTMLElement {
 export function openMenu(x: number, y: number, items: MenuLine[], agent: "ask" | "each" = "each"): () => void {
   shut?.();
   const menu = h("div", { class: "ses-menu", role: "menu", "data-agent": agent, tabIndex: -1 });
+  madeNow(menu);
   const before = document.activeElement;
   let typed = "";
   let typedAt = 0;

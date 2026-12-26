@@ -6,8 +6,9 @@ import { openIdea } from "../idea/index";
 import type { Lower } from "../layout/layout";
 import { machineName } from "../names";
 import { errText } from "../sessions/modal";
+import { quoted } from "../ui/messages-pure";
 import { onlyStill } from "../ui/still";
-import { as } from "../ui/who";
+import { as, madeBy } from "../ui/who";
 import { HELP, VIEWS, findSessions, plain, sessionLine, wrongStep, type Step, type Tier } from "./pure";
 import { about, find, isField, look, nameOf, privateOnShow, seen, tier } from "./screen";
 
@@ -25,6 +26,8 @@ interface Wanted { id: number; tab: string; pid: number; title: string; steps: u
 interface Who { key: string; tab: string; title: string; machine: string }
 
 export interface DriveParts {
+  /** What Tether itself has said, also what stands in its line no more. */
+  messages: { mark(): number; since(mark: number): string[] };
   showSide(what: Lower): void;
   continueWith(s: SessionInfo, account: string): Promise<void>;
 }
@@ -55,14 +58,6 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
   const always = new Set<string>();
   let typed = 0;
   window.addEventListener("keydown", (e) => e.isTrusted && (typed = Date.now()), true);
-  /** What came last: something the person did here, or a session's press. Counted, for a clock can show the same time for both. */
-  let count = 0;
-  let hand = 0;
-  let pressed = 0;
-  // A button does its work when it is let go, and a session may press something until then.
-  for (const ev of ["keydown", "pointerdown", "pointerup", "click"]) window.addEventListener(ev, (e) => e.isTrusted && (hand = ++count), true);
-  /** Dialogs that steps of a session opened, and which session. Every other one is the person's. */
-  const opened = new WeakMap<Element, string>();
 
   const quiet = async () => {
     for (const end = Date.now() + QUIET_MOST_MS; Date.now() - typed < QUIET_MS && Date.now() < end; ) await wait(300);
@@ -136,12 +131,15 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
   };
 
   /** What comes to the front by this was brought there by the session: the keyboard stays where it is. */
-  const by = <T>(who: Who, run: () => T): T => as({ person: false, name: who.title }, run);
+  const by = <T>(who: Who, run: () => T): T => as({ person: false, name: who.title, key: who.key }, run);
   const press = async (who: Who, el: HTMLElement) => {
     if ((el as HTMLButtonElement).disabled) throw new Error(`"${nameOf(el)}" cannot be used now.`);
     if (isField(el)) throw new Error('That is a field. Use "fill".');
     const { what, more } = about(el);
-    await mayI(who, tier(el), what, more);
+    // In a dialog or a menu that this session did not open, every press is asked for.
+    const box = el.closest(".ses-modal, .ses-menu");
+    const t = tier(el);
+    await mayI(who, t !== "never" && box && !madeBy(box, who.key) ? "each" : t, what, more);
     // The person's click on the card closes a menu, which was open when they were asked.
     const entry = el.matches(".ses-menu-item");
     const gone = () => !entry && (!el.isConnected || !seen(el));
@@ -149,7 +147,6 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
     await quiet();
     if (gone()) throw new Error("It is not on screen any more. Look again.");
     mark(el);
-    pressed = ++count;
     by(who, () => el.click());
     await wait(250);
     return `Pressed "${nameOf(el)}".`;
@@ -161,7 +158,7 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
     // press that themselves, and may not see what changed. Elsewhere a choice may count at once.
     const box = el.closest(".ses-modal");
     if (tier(el) === "never" || !box) await mayI(who, tier(el), `set "${nameOf(el)}"`, value);
-    else if (opened.get(box) !== who.key) {
+    else if (!madeBy(box, who.key)) {
       await mayI(who, "each", `set "${nameOf(el)}" in "${box.getAttribute("aria-label") ?? "this dialog"}", which you have open`, value);
       await quiet();
       if (!el.isConnected || !seen(el)) throw new Error("It is not on screen any more. Look again.");
@@ -186,10 +183,13 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
   let picture: string | null = null;
   /** A dialog that was open before belongs to whoever opened it. */
   let theirs: HTMLElement | null = null;
+  /** Where the messages were when the steps began. */
+  let began = 0;
   const front = () => [...document.querySelectorAll<HTMLElement>(".ses-modal, .ses-menu")].pop() ?? null;
 
   const run = async (who: Who, s: Step): Promise<string> => {
-    const mine = (dialog: Element) => opened.get(dialog) === who.key;
+    // Only what was opened in its name. Every other dialog is the person's, whoever pressed something last.
+    const mine = (dialog: Element) => madeBy(dialog, who.key);
     switch (s.do) {
       case "help":
         return HELP;
@@ -273,8 +273,7 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
       case "idea":
         if (front()) throw new Error("A dialog is open already.");
         await quiet();
-        pressed = ++count;
-        await openIdea(ctx, { text: plain(text(s, "text")), by: who.title });
+        await by(who, () => openIdea(ctx, { text: plain(text(s, "text")), by: who.title }));
         return 'The dialog is open. Press "Find its place", or "Start new".';
       case "give": {
         const [x, words] = [await one(text(s, "session")), plain(text(s, "text"))];
@@ -293,7 +292,6 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
         await wait(100);
         const m = front();
         if (!m?.matches(".ses-menu")) throw new Error("It has no menu.");
-        opened.set(m, who.key);
         return look("dialog", mine);
       }
       case "fill":
@@ -301,7 +299,7 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
       case "close": {
         const el = front();
         if (!el) return "Nothing is open.";
-        if (el === theirs) await mayI(who, "each", `close "${el.getAttribute("aria-label") ?? "the menu"}"`);
+        if (el === theirs || !mine(el)) await mayI(who, "each", `close "${el.getAttribute("aria-label") ?? "the menu"}"`);
         el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
         await wait(100);
         return el.isConnected ? "It did not close." : "Closed.";
@@ -309,14 +307,17 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
       case "wait": {
         const ms = Math.min(20_000, Math.max(0, Number(s.ms ?? 20_000) || 0));
         if (typeof s.for !== "string") return await wait(ms), "Waited.";
-        for (const end = Date.now() + ms; Date.now() < end; await wait(250)) if (look(null, mine).toLowerCase().includes(s.for.toLowerCase())) return "It is there.";
+        const word = s.for.toLowerCase();
+        // A message can be cut, or have been there and gone.
+        const there = () => look(null, mine).toLowerCase().includes(word) || parts.messages.since(began).some((t) => t.toLowerCase().includes(word));
+        for (const end = Date.now() + ms; Date.now() < end; await wait(250)) if (there()) return "It is there.";
         throw new Error(`"${s.for}" did not appear.`);
       }
       case "call":
         if (who.machine !== "local") throw new Error("Only a session on this computer can call.");
         return api.callSay(who.tab, text(s, "text"));
       case "toast":
-        ctx.toast(who.title + ": " + text(s, "text").slice(0, 300));
+        ctx.heard("session " + who.key, who.title + ": " + quoted(text(s, "text")));
         return "Shown.";
       default:
         throw new Error(`There is no step "${s.do}". See {"do":"help"}.`);
@@ -333,19 +334,15 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
     const who = { key: `${machine}|${w.tab}|${w.pid}`, tab: w.tab, title: w.title.trim() || "A session", machine };
     const out: string[] = [];
     theirs = front();
+    began = parts.messages.mark();
     picture = null;
-    pressed = 0;
     const end = (wrong: boolean) => ({ text: out.join("\n").slice(0, MOST_TEXT) + (picture ? "\n\u0001jpeg:" + picture : ""), wrong });
     for (const [i, s] of w.steps.entries()) {
       const head = w.steps.length > 1 ? `${i + 1}. ` : "";
       try {
         const bad = wrongStep(s);
         if (bad) throw new Error(bad);
-        const was = front();
         out.push(head + (await run(who, s as Step)));
-        const now = front();
-        // It came after this session pressed something, and the person has done nothing since.
-        if (now && now !== was && pressed > hand) opened.set(now, who.key);
       } catch (e) {
         const left = w.steps.length - i - 1;
         out.push(head + (e instanceof No ? e.message : "Failed: " + errText(e)) + (left ? ` The ${left === 1 ? "step" : left + " steps"} after this ${left === 1 ? "was" : "were"} not done.` : ""));

@@ -73,7 +73,7 @@ fn update_on(os: &str) -> &'static str {
     }
 }
 
-const CHECK_THERE: &str = "Check the connections there: under Devices in Tether's window, or in a terminal with tether check.";
+const CHECK_THERE: &str = "Check the connections there: in the menu Devices of Tether's window, or in a terminal with tether check.";
 
 fn this(here: Here, peers: &[Peer]) -> Line {
     const MAC: bool = cfg!(target_os = "macos");
@@ -489,7 +489,7 @@ mod tests {
         assert!(say_away("pc", at(3 * 3600 + 5)).text.contains("last online 3 hours ago"));
         assert!(say_away("pc", at(60)).text.contains("cannot be reached"));
         assert!(say_away("pc", Ok(None)).text.contains("not online"));
-        assert!(say_away("pc", at(60)).help.unwrap().contains("under Devices"));
+        assert!(say_away("pc", at(60)).help.unwrap().contains("menu Devices"));
         assert!(say_away("pc", Err(Trouble::Silent)).help.unwrap().contains("see above"));
         assert_eq!([ago(5), ago(1500), ago(3600), ago(200_000)], ["1 minute", "25 minutes", "1 hour", "2 days"]);
     }

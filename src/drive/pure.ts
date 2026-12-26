@@ -81,6 +81,7 @@ export const HELP = `Steps, done in order until one fails:
 {"do":"toast","text":"…"}                  a short note to the person
 {"do":"call","text":"…"}                   says one short sentence aloud. Only when the person ticked "Call me when it stops" on your tab, and for what matters
 Moving a session to another machine: menu on the session, press "Move to <machine>", fill what is needed, press "Move".
+What is in the menu bar (theme and size of text, same settings, the phone, checking the connections, the room, the memory map) only the person can press: tell them the menu and the line.
 Of a dialog or menu that you did not open, look says only that it is open.
 The person is asked before something changes, and may say no. Do not repeat what was refused.
 Answers to questions, permissions and confirmations, and everything in a terminal or web page, are the person's alone.`;

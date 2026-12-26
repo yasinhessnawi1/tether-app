@@ -9,6 +9,7 @@ import { mainCheckout } from "../docs/pure";
 import { openForm } from "../docs/form";
 import { icon, sign } from "../ui/icons";
 import { openMenu } from "../ui/menu";
+import { asNow } from "../ui/who";
 import {
   NO_FILTER, VIEWS, canMerge, checksWords, counted, isReady, methodWords, obstacle, parseRepos, parseUnfinished, repoName, reviewTask, shown, unfinishedWords, withRepo, withoutRepo,
   type Filter, type Pr,
@@ -364,6 +365,7 @@ export function mountPrs(el: HTMLElement, ctx: AppCtx, onCount: (n: number | nul
 
   reposBtn.addEventListener("click", async () => {
     if (!ws || !key) return;
+    const begun = asNow();
     const { machine } = ws;
     const r = reposBtn.getBoundingClientRect();
     const mine = added()[key] ?? [];
@@ -371,7 +373,7 @@ export function mountPrs(el: HTMLElement, ctx: AppCtx, onCount: (n: number | nul
     // The ones beside the project, unless that is the whole home folder.
     const near = machine === "local" && up && up !== (await api.fsHome(machine)) ? await reposIn(machine, up) : [];
     const known = (x: string) => own.some((o) => o.toLowerCase() === x.toLowerCase()) || orgs.some((o) => x.toLowerCase().startsWith(o.toLowerCase() + "/"));
-    openMenu(r.left, r.bottom + 2, [
+    begun(() => openMenu(r.left, r.bottom + 2, [
       ...near.filter((x) => !known(x)).slice(0, 12).map((x) => ({ label: "Add " + x, action: () => change(withRepo(mine, x)) })),
       {
         label: "Add another repository...",
@@ -390,7 +392,7 @@ export function mountPrs(el: HTMLElement, ctx: AppCtx, onCount: (n: number | nul
           }),
       },
       ...mine.map((x, i) => ({ label: "Remove " + x, separatorBefore: i === 0, action: () => change(withoutRepo(mine, x)) })),
-    ]);
+    ]));
   });
   refreshBtn.addEventListener("click", () => {
     asks = 0;

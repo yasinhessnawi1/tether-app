@@ -3,18 +3,20 @@ import type { AppCtx } from "../ctx";
 import { h } from "../dom";
 import { errText, openModal } from "../sessions/modal";
 import { HERE } from "../platform";
+import { asNow } from "../ui/who";
 import { beforeLine, leftLine, onShelf, proposed, replacedLine, shelfLine } from "./pure";
 
 /** Lays out the files that the last move into this session's folder replaced, and shows them. */
 export async function showBefore(ctx: AppCtx, s: SessionInfo): Promise<void> {
   const b = await api.sessionBefore(s.machine, s.cwd);
-  if (!b) return ctx.toast("No move has replaced files in this folder.");
+  if (!b) return ctx.toast("No move has replaced files in this folder.", "hint");
   ctx.setWorkspace({ machine: s.machine, root: b.path });
   ctx.toast(beforeLine(b));
 }
 
 /** Asks where a session goes, carries it there, and opens it. `moved` puts the one here away. */
 export async function openMove(ctx: AppCtx, s: SessionInfo, to: Machine, moved: () => void): Promise<void> {
+  const begun = asNow();
   const [profiles, home, there, shelf, machines] = await Promise.all([
     api.listProfiles(to.id),
     api.fsHome(s.machine),
@@ -25,9 +27,9 @@ export async function openMove(ctx: AppCtx, s: SessionInfo, to: Machine, moved: 
   const from = s.machine === "local" ? HERE : (machines.find((x) => x.id === s.machine)?.label ?? "the machine it is on");
   const waits = shelfLine(onShelf(shelf, s.sessionId), from);
   const accounts = profiles.filter((p) => p.loggedIn);
-  if (!accounts.length) return ctx.toast("No account is signed in on " + to.label + ".", "error");
+  if (!accounts.length) return ctx.toast("No account is signed in on " + to.label + ".", "hint");
 
-  const m = openModal({ title: "Move to " + to.label, width: 560, agent: "ask" });
+  const m = begun(() => openModal({ title: "Move to " + to.label, width: 560, agent: "ask" }));
   const who = h("select", { class: "ses-select" });
   who.replaceChildren(...accounts.map((p, i) => Object.assign(h("option", null, p.name), { value: String(i) })));
   const same = accounts.findIndex((p) => p.name === s.profileName);

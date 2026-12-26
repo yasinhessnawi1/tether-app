@@ -8,6 +8,8 @@ export interface Who {
   person: boolean;
   /** The session that does it. */
   name?: string;
+  /** Which session it is, for two can have one name. */
+  key?: string;
 }
 
 export const PERSON: Who = { person: true };
@@ -58,6 +60,18 @@ export function asNow(): <T>(run: () => T) => T {
   const began = now();
   return (run) => as(by.person && !stillTheirs(began, answer, now()) ? OTHER : by, run);
 }
+
+/** A press in the menu of the Mac or beside the window: no click or key of it reaches the page, and it is the person's like any other. */
+export function byMenu<T>(run: () => T): T {
+  acts++;
+  return as(PERSON, run);
+}
+
+const makers = new WeakMap<object, Who>();
+/** For a dialog or a menu that opens now: whoever acts has made it. After a wait that is only known inside `asNow()`. */
+export const madeNow = (what: object): void => void makers.set(what, who());
+/** Whether this session made it. What nobody is known for is not its own. */
+export const madeBy = (what: object, key: string): boolean => makers.get(what)?.key === key;
 
 /** The person has answered a dialog that something waited for. */
 export function answered(): void {

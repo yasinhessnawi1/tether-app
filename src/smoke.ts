@@ -62,6 +62,10 @@ export interface SmokeHandles {
   claude: TabsForSmoke | null;
   shell: TabsForSmoke | null;
   editor: { count(): number } | null;
+  /** The line for messages is empty again. */
+  hush(): void;
+  /** What Tether has said since. */
+  said(): string[];
 }
 
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -456,7 +460,7 @@ export async function runSmoke(mode: string, hd: SmokeHandles): Promise<void> {
         const asked: string[] = [];
         hd.ctx.scriptDialogs({ confirm: (text) => (asked.push(text), false) });
         try {
-          await emit("tether://close-tab");
+          await emit("tether://command", "close");
           if (!(await until(() => asked.length > 0, 3000))) throw new Error("no question was asked");
           await sleep(300);
           if (hd.shell.count() !== 1 || hd.shell.runningCount() !== 1) throw new Error("the tab closed although the answer was Cancel");
