@@ -1896,10 +1896,11 @@ fn far_pages(fx: &Fx, mgr: &pty::PtyManager, there: &pty::PtyManager, machine: &
             if lost.load(Ordering::SeqCst) { Err("The connection to the other machine was lost.".into()) } else { said }
         }
     }));
+    let shown = t.id.clone();
     let until = |what: &str, ready: &dyn Fn(&serde_json::Value) -> bool| {
         let end = Instant::now() + Duration::from_secs(15);
         loop {
-            let v = far.look(mgr, &t.id, None).unwrap();
+            let v = far.look(mgr, &shown, None).unwrap();
             if ready(&v) {
                 return v;
             }
