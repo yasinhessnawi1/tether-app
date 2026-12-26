@@ -26,7 +26,7 @@ const must = async (what: () => boolean, why: string | (() => string), ms = 5000
 const named = (el: Element | null): string => (el ? el.tagName.toLowerCase() + (el.className ? "." + String(el.className).split(" ").join(".") : "") : "nothing");
 
 // Key codes of a Mac.
-const KEY = { tab: "48", escape: "53", enter: "36", backquote: "50", b: "11", n: "45", w: "13", j: "38", equal: "24", minus: "27", zero: "29", down: "125", up: "126", home: "115", end: "119", q: "12", f: "3" };
+const KEY = { tab: "48", escape: "53", enter: "36", backquote: "50", b: "11", e: "14", l: "37", t: "17", one: "18", two: "19", nine: "25", n: "45", w: "13", j: "38", equal: "24", minus: "27", zero: "29", down: "125", up: "126", home: "115", end: "119", q: "12", f: "3" };
 
 export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<void> {
   const claude = hd.claude!;
@@ -241,9 +241,9 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     // Three ways in which a session brings a tab to the front. Then the person types, and nothing arrives.
     const s = (await api.listSessions("local")).find((x) => x.title === "Draw the garden map")!;
     const ways: [string, string, () => void][] = [
-      ["a step that opens a session", 'Opened by "Tests". Click here to type.', () => as({ person: false, name: "Tests" }, () => hd.ctx.openSession(s))],
-      ["a step that presses a tab", 'Opened by "Tests". Click here to type.', () => as({ person: false, name: "Tests" }, () => one(".lay-claude .term-tab", "Draw the garden map").click())],
-      ["one that comes by itself", "Click here to type.", () => hd.ctx.openSession(s)],
+      ["a step that opens a session", 'Opened by "Tests". Click here to type, or go back with ⌘L.', () => as({ person: false, name: "Tests" }, () => hd.ctx.openSession(s))],
+      ["a step that presses a tab", 'Opened by "Tests". Click here to type, or go back with ⌘L.', () => as({ person: false, name: "Tests" }, () => one(".lay-claude .term-tab", "Draw the garden map").click())],
+      ["one that comes by itself", "Click here to type, or go back with ⌘L.", () => hd.ctx.openSession(s)],
     ];
     for (const [what, says, go] of ways) {
       await click(one(".lay-claude .term-tab", "Name the beds"));
@@ -258,6 +258,13 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await sleep(200);
       if (claude.screenText().includes("lost")) throw new Error(what + ": what was typed arrived there");
       if (env.pictures && go === ways[0][2]) await picture(hd.ctx.theme() + "-opened-by-a-session");
+      if (go === ways[1][2]) {
+        await key(KEY.l, "command");
+        await must(() => inFront().includes("Name the beds"), what + ": Cmd+L did not go back; in front is " + inFront());
+        await keyboardIn(".lay-claude", "after Cmd+L");
+        await key(KEY.l, "command");
+        await must(() => inFront().includes("Draw the garden map") && !line(), "Cmd+L again did not lead there and to the keyboard");
+      }
       await click(one(".term-line"));
       await keyboardIn(".lay-claude", what + ": after a click on the line");
       if (line()) throw new Error(what + ": the line stayed: " + line());
@@ -391,6 +398,60 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await key(KEY.backquote, "control");
     await must(() => shown(".lay-shell").length === 0, "Ctrl+` did not hide the panel");
     await keyboardIn(".lay-claude", "with the panel hidden again");
+
+    // Each press counts once, although the menu has the same key.
+    const tabs = () => all(".lay-claude .term-tabs .term-tab");
+    const front = () => tabs().findIndex((t) => t.classList.contains("term-tab-active"));
+    const at = async (n: number, what: string) => {
+      await must(() => front() === n, () => what + " led to tab " + (front() + 1) + ", not " + (n + 1));
+      await sleep(300);
+      if (front() !== n) throw new Error(what + " counted twice: tab " + (front() + 1));
+      await keyboardIn(".lay-claude", "after " + what);
+    };
+    if (tabs().length !== 3) throw new Error(tabs().length + " tabs");
+    await key(KEY.one, "command");
+    await at(0, "Cmd+1");
+    await key(KEY.two, "command");
+    await at(1, "Cmd+2");
+    await key(KEY.nine, "command");
+    await at(1, "Cmd+9 without a ninth tab");
+    await key(KEY.tab, "control");
+    await at(2, "Ctrl+Tab");
+    await key(KEY.tab, "control");
+    await at(0, "Ctrl+Tab from the last");
+    await key(KEY.tab, "control", "shift");
+    await at(2, "Ctrl+Shift+Tab");
+    await key(KEY.l, "command");
+    await at(0, "Cmd+L");
+    // Two quick ones are two.
+    await hand(`key ${KEY.l} command`, `key ${KEY.l} command`);
+    await at(0, "Cmd+L twice");
+
+    await key(KEY.t, "command");
+    await must(() => shown(".lay-shell").length === 1, "Cmd+T did not open the panel");
+    await keyboardIn(".lay-shell", "after Cmd+T");
+    for (const [where, what] of [[".lay-claude", "the panel"], [".lay-sidebar", "Claude"], [".lay-shell", "the sidebar"]]) {
+      await key(KEY.e, "command");
+      await must(() => !!document.activeElement?.closest(where), () => "Cmd+E from " + what + " led to " + named(document.activeElement));
+    }
+    if (env.pictures) {
+      await key(KEY.e, "command");
+      await key(KEY.e, "command");
+      await picture(hd.ctx.theme() + "-keyboard-in-the-list");
+      await key(KEY.e, "command");
+    }
+    await key(KEY.t, "command");
+    await must(() => !shown(".lay-shell").length, "Cmd+T did not hide the panel");
+    await key(KEY.n, "command");
+    await must(() => dialogTitle() === "New idea or task", "Cmd+N opened no dialog");
+    // A dialog has the keyboard: neither the key nor the menu does anything behind it.
+    await key(KEY.b, "command");
+    await key(KEY.two, "command");
+    await sleep(300);
+    if (!side() || front() !== 0) throw new Error("a key of the app worked behind a dialog");
+    await key(KEY.escape);
+    await noDialog();
+    await click(tabs()[2]);
   });
 
   await check("focus after a dialog", async () => {
@@ -1043,14 +1104,40 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     const near = (want: number, when: string) => must(() => Math.abs(inside() - want) <= 2, () => when + ": inside " + inside() + ", not " + Math.round(want), 8000);
     const said = ["inside " + usual];
     // The page has the keyboard. It lets the key go by, and then only the menu of the Mac hears it.
-    const r = one(".lay-claude .term-page").getBoundingClientRect();
-    await hand(`click ${Math.round(r.left + r.width / 2)} ${Math.round(r.top + r.height / 2)} ${innerHeight}`);
-    await must(() => !document.hasFocus(), "the page did not take the keyboard");
+    const intoPage = async () => {
+      await sleep(400);
+      const r = one(".lay-claude .term-page").getBoundingClientRect();
+      await hand(`click ${Math.round(r.left + r.width / 2)} ${Math.round(r.top + r.height / 2)} ${innerHeight}`);
+      await must(() => !document.hasFocus(), "the page did not take the keyboard");
+    };
+    await intoPage();
     await key(KEY.equal, "command", "shift");
     await near(usual / 1.1, "after Cmd and +");
     said.push("Cmd and + " + inside());
     await key(KEY.minus, "command");
     await near(usual, "after Cmd+-");
+    // Only the menu hears these too, and the keyboard comes along.
+    await key(KEY.b, "command");
+    await must(() => !shown(".lay-sidebar").length, "Cmd+B did nothing in a web page");
+    await key(KEY.b, "command");
+    await must(() => shown(".lay-sidebar").length === 1, "Cmd+B did not bring the sidebar back in a web page");
+    await must(() => !document.hasFocus(), "the page lost the keyboard");
+    await key(KEY.e, "command");
+    await must(() => document.hasFocus() && !!document.activeElement?.closest(".lay-sidebar"), () => "Cmd+E in a web page led to " + named(document.activeElement) + ", the window has the keyboard: " + document.hasFocus());
+    const page = inFront();
+    await key(KEY.l, "command");
+    await must(() => inFront() !== page, "Cmd+L did not leave the page");
+    await keyboardIn(".lay-claude", "after Cmd+L from the list");
+    await key(KEY.l, "command");
+    await must(() => inFront() === page, "Cmd+L did not come back to the page");
+    await intoPage();
+    await key(KEY.one, "command");
+    await must(() => all(".lay-claude .term-tabs .term-tab")[0].classList.contains("term-tab-active"), "Cmd+1 did nothing in a web page");
+    await must(() => document.hasFocus() && !!document.activeElement?.closest(".lay-claude"), () => "after Cmd+1 in a web page the keyboard is in " + named(document.activeElement) + ", the window has it: " + document.hasFocus());
+    await key(KEY.l, "command");
+    await must(() => inFront() === page, "Cmd+L did not come back to the page again");
+    await intoPage();
+    said.push("its keys reach the menu");
     // The question at quitting lies in the window, and gets the keyboard that the page had.
     hd.ctx.scriptDialogs(null);
     try {
