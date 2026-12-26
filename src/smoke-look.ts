@@ -1256,6 +1256,9 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       window.removeEventListener("keydown", hears, true);
 
       // It works, and more is said while the page is open.
+      // Find has led away from the end, and who reads further up is left there.
+      const below = shown(".tk-below")[0];
+      if (below) await click(below);
       tells("/runs busy");
       await write([says("Print it on one page, please.", 590), uses("t9", "Bash", { command: "npm run print" }, 592)]);
       await must(() => shown(".tk-said").length === 3 && shown(".tk-now").length === 1 && /Working/.test(one(".tk-state").textContent ?? ""), () => "while it works the page shows " + gist(one(".tk-page").innerText.slice(-300)));
