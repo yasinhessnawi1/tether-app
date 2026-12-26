@@ -1385,7 +1385,10 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await must(() => inFront().includes(name) && claude.screenText().includes("FAKE CLAUDE ready"), () => "the row opened nothing; in front is " + inFront(), 10000);
       tells("/runs idle");
       await comes("for one that had ended");
-      await must(() => /And one for the wall/.test(page().innerText), () => "its conversation is not there: " + gist(page().innerText));
+      // Its conversation was there before Claude was, behind the terminal. The page opens at the end all the same.
+      const last = () => shown(".tk-said").filter((e) => /And one for the wall/.test(e.textContent ?? "")).pop();
+      const from = () => (last()?.getBoundingClientRect().top ?? NaN) - one(".tk-page").getBoundingClientRect().top;
+      await must(() => from() > -40 && from() < one(".tk-page").clientHeight, () => "its last message stands " + Math.round(from()) + " points from the top of " + all(".tk-block").length + " blocks, scrolled to " + one(".tk-page").scrollTop + " of " + one(".tk-page").scrollHeight);
       await picture("dark-page-opened-again");
       return "read, found, answered, given way and come back";
     } finally {

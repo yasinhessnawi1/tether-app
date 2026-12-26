@@ -78,6 +78,8 @@ export class TalkPage {
   /** Text comes in blocks: why, and what the person can do about it. */
   private readonly blocky = h("details", { class: "tk-blocks", "data-agent": "never", hidden: true });
   private blockyIs = "";
+  /** It was drawn, and was not in front since. */
+  private unseen = false;
   private readonly below = h("button", { class: "btn tk-below", type: "button", hidden: true, title: "More below", "aria-label": "More below" }, icon("down"));
   private readonly cards = h("div", { class: "tk-cards" });
   private readonly box: Box;
@@ -304,7 +306,7 @@ export class TalkPage {
       if (view) this.focus();
       else (document.activeElement as HTMLElement | null)?.blur();
     }
-    if (changes && view) this.settle();
+    if (changes && view) (this.unseen ? this.openEnd() : this.settle());
   }
 
   private judge(): void {
@@ -661,10 +663,9 @@ export class TalkPage {
     this.settle();
     if (this.first && all.length) {
       this.first = false;
-      this.scroller.scrollTop = this.scroller.scrollHeight;
-      // Its end is in sight together with what the person said last.
-      if (this.room.offsetHeight) this.held = all.filter((b) => b.kind === "said").pop()?.id ?? null;
-      this.settle();
+      // While Claude starts the terminal is in front, and a page that is not there cannot be scrolled.
+      if (this.front) this.openEnd();
+      else this.unseen = true;
     } else if (said && (wasEnd || this.follow)) {
       // What was just said goes to the top, and the answer grows below it.
       this.follow = false;
@@ -713,6 +714,16 @@ export class TalkPage {
     this.state.classList.toggle("is-needed", needs);
     // Read aloud only when it is another word.
     if (this.state.textContent !== word) this.state.textContent = word;
+  }
+
+  /** A page opens at its end. */
+  private openEnd(): void {
+    this.unseen = false;
+    this.settle();
+    this.scroller.scrollTop = this.scroller.scrollHeight;
+    // Its end is in sight together with what the person said last.
+    if (this.room.offsetHeight) this.held = this.blocks().filter((b) => b.kind === "said").pop()?.id ?? null;
+    this.settle();
   }
 
   /** The room under the last message, so that it can stand at the top while the answer is short. */
