@@ -148,6 +148,12 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
             return Err(std::io::Error::other("its folder is not this user's alone"));
         }
     }
+    // What stands in a person's own profile is open to them, the system and its administrators. What a folder
+    // elsewhere lets others read is not known, so there is no door then.
+    #[cfg(windows)]
+    if !dir.canonicalize()?.starts_with(Path::new(&crate::util::home()).canonicalize()?) {
+        return Err(std::io::Error::other("its folder is not in this user's profile"));
+    }
     Ok(())
 }
 
@@ -786,6 +792,14 @@ mod tests {
         assert!(call(&at, &format!("POST /in HTTP/1.1\r\ncontent-length: {}\r\n\r\n{body}", body.len())).starts_with("HTTP/1.1 403"));
         doors.end("1");
         assert!(!at.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn no_door_outside_the_persons_profile() {
+        let f = Folder(PathBuf::from("C:\\Users\\Public").join(format!("td-public-{}", std::process::id())));
+        assert!(Doors::default().open(&f.0, "1").is_err());
+        assert!(!file_of(&f.0, "1").exists());
     }
 
     #[cfg(unix)]

@@ -65,6 +65,8 @@ jobs:
       - env:
           VERSION: ${{ needs.look.outputs.to }}
         run: curl -fsSL https://claude.ai/install.sh | bash -s "$VERSION"
+      # As on the bench: from here on this machine does not find Anthropic.
+      - run: for h in api.anthropic.com claude.ai platform.claude.com console.anthropic.com statsig.anthropic.com mcp-proxy.anthropic.com downloads.claude.ai; do printf '\n127.0.0.1 %s' "$h"; done | sudo tee -a /etc/hosts > /dev/null
       - run: export PATH=$HOME/.local/bin:$PATH HOME=$(mktemp -d); claude plugin validate src-tauri/mod && claude plugin test src-tauri/mod
 
   # This one may write, so it never runs Claude Code and takes over only what has the form of news.

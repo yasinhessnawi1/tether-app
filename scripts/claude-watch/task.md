@@ -21,7 +21,7 @@ Then:
    Never copy one from a real session.
 4. If the bench failed, find out what behaves in another way. Put a brake into `off` for each ability that is
    no longer safe: `{ "ability": "fill", "from": "<version>", "why": "<one sentence>" }`. The abilities are
-   `live`, `state` and `fill`.
+   `live` (text while it is written) and `fill` (sending from the page, all of it).
 5. Raise `version` in the map and write the new `compat/names.json` with `compare.mjs --names`.
 6. Run the checks. Do not weaken one.
 7. Write down what is new, how Tether handles it, and what nobody has tried.

@@ -5,8 +5,8 @@
 //! only what the other one has signed. The two directions have keys of their own, so nothing that was heard
 //! can be sent back as an answer, and an answer counts for one question alone.
 //!
-//! The mod has SHA-256 and random numbers, and nothing more (`bench/trials/16-runtime.mjs`). So this is
-//! HMAC-SHA256, once to make the stream that hides the text, and once more over the result.
+//! The mod has SHA-256 and random numbers, and no way to load a key (`bench/trials/16-runtime.mjs`). So this
+//! is HMAC-SHA256, once to make the stream that hides the text, and once more over the result.
 
 use sha2::{Digest, Sha256};
 

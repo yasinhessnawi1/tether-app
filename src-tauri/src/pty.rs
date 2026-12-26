@@ -1674,6 +1674,7 @@ impl PtyManager {
     pub fn leave_all(&self) {
         // First: a page that is let go asks for its terminal again at once.
         self.inner.moving.store(true, Ordering::SeqCst);
+        self.inner.doors.shut();
         // One whose program is being exchanged goes with the new one. No other exchange begins.
         drop(lock(&self.inner.exchange));
         self.detach_all();
@@ -2099,6 +2100,18 @@ impl PtyManager {
         if let Some(far) = self.inner.far.get() {
             far.keep();
         }
+    }
+
+    /// Its door is a port meanwhile. An ordinary quit leaves neither that nor its key.
+    #[cfg(test)]
+    fn quits_with_a_port<T>(&self, id: &str, quit: impl FnOnce() -> T) -> T {
+        let dir = std::env::temp_dir().join(format!("quits-{}-{}", std::process::id(), "x".repeat(90)));
+        let door = self.doors().open(&dir, id).unwrap();
+        assert!(std::fs::read_to_string(&door).unwrap().contains("port"));
+        let out = quit();
+        assert_eq!(std::fs::read_to_string(&door).unwrap(), "{}");
+        let _ = std::fs::remove_dir_all(&dir);
+        out
     }
 
     #[cfg(test)]
@@ -2920,7 +2933,7 @@ mod tests {
     fn a_waiting_program_still_counts_after_a_handover() {
         let mut run = Run::start("printf '\\033]7501;state=blocked\\007up'; read x");
         run.pump(Duration::from_secs(5), true, |r| r.text().contains("up"));
-        let all = run.mgr.hand_over();
+        let all = run.mgr.quits_with_a_port(&run.id, || run.mgr.hand_over());
         run.mgr = PtyManager::default();
         run.mgr.adopt(all);
         let counts = Arc::new(Mutex::new(Vec::new()));
@@ -3678,7 +3691,7 @@ mod windows_tests {
         run.pump(20, |r| r.text().contains("before"));
         run.mgr.set_note(&run.id, "the note".into());
         let pid = run.mgr.pid(&run.id).unwrap();
-        run.mgr.leave_all();
+        run.mgr.quits_with_a_port(&run.id, || run.mgr.leave_all());
         assert_eq!(run.mgr.live_count(), 0);
 
         let next = PtyManager::default();
