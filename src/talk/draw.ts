@@ -3,7 +3,7 @@
 import { h, type Child } from "../dom";
 import { visible } from "../notch/pure";
 import { HERE } from "../platform";
-import { changed, givenTo, patchOf, stepLine, summary, type Block, type Row, type Step } from "./pure";
+import { changed, givenTo, newKinds, patchOf, stepLine, summary, went, type Block, type Row, type Step } from "./pure";
 import { goes, seen, type Goes } from "./text";
 
 export interface Hands {
@@ -100,11 +100,14 @@ function stepInside(s: Step, hands: Hands): Child[] {
   return out;
 }
 
+/** Its colour is no more than a help: what failed says so in words too. */
+const dot = (steps: readonly Step[]): HTMLElement => h("i", { class: "tk-dot is-" + (went(steps) ?? "none"), "aria-hidden": "true" });
+
 function step(s: Step, hands: Hands): HTMLElement {
   const line = stepLine(s.row);
   const c = changed(s);
   const says = s.result?.failed ? "failed" : c && c.plus + c.minus > 0 ? `+${c.plus} −${c.minus}` : "";
-  return fold("tk-step", s.row.id, hands, [h("span", { class: "tk-what" }, visible(line.what)), h("span", { class: "tk-with" }, visible(line.with)), says && h("em", { class: s.result?.failed ? "is-failed" : "" }, says)], () => stepInside(s, hands));
+  return fold("tk-step", s.row.id, hands, [dot([s]), h("span", { class: "tk-what" }, visible(line.what)), h("span", { class: "tk-with" }, visible(line.with)), says && h("em", { class: s.result?.failed ? "is-failed" : "" }, says)], () => stepInside(s, hands));
 }
 
 const time = (at: number): string => (at ? new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
@@ -112,7 +115,7 @@ const time = (at: number): string => (at ? new Date(at).toLocaleTimeString([], {
 export function draw(b: Block, hands: Hands): HTMLElement {
   if (b.kind === "work") {
     if (b.steps.length === 1) return h("div", { class: "tk-block tk-work is-one" }, step(b.steps[0], hands), b.ms !== null && h("span", { class: "tk-faint" }, summary(b).split(" · ").pop()));
-    return fold("tk-block tk-work", b.id, hands, [summary(b)], () => b.steps.map((s) => step(s, hands)));
+    return fold("tk-block tk-work", b.id, hands, [dot(b.steps), summary(b)], () => b.steps.map((s) => step(s, hands)));
   }
   const { row } = b;
   const text = row.text ?? "";
@@ -132,7 +135,7 @@ export function draw(b: Block, hands: Hands): HTMLElement {
       return all.length ? fold("tk-block tk-compact", b.id, hands, [line], () => all.map((r) => h("div", null, words(r.text ?? "", hands), rest(r, hands)))) : block("tk-compact", line);
     }
     case "unknown":
-      return block("tk-note", h("b", null, "New kind: " + visible(row.name ?? "?")), " Tether does not know it yet. The terminal shows it.");
+      return block("tk-new", "Not shown, because Tether does not know it yet: " + newKinds(b).map(visible).join(", "));
     default:
       if (row.name === "stopped") return block("tk-note is-small", "Stopped");
       return block("tk-note" + (row.failed ? " is-failed" : ""), noteHead(row), plain(text, "is-words"), rest(row, hands));
