@@ -72,7 +72,7 @@ export class TalkPage {
   /** This answer was told to stop. */
   private stopped = false;
   private readonly finder: HTMLElement;
-  private readonly findIn = h("input", { class: "tk-field", type: "text", placeholder: "Find in this session", "aria-label": "Find in this session" });
+  private readonly findIn = h("input", { class: "tk-field", type: "text", placeholder: "Find in this session", "aria-label": "Find in this session", spellcheck: false });
   private readonly findSays = h("span", { class: "tk-faint", role: "status" });
   private readonly unfoldAll = h("button", { class: "tk-quiet tk-all", type: "button" }, "Open all steps");
   private readonly addressBar = h("div", { class: "tk-address", role: "group", "aria-label": "The address of a link", hidden: true });
@@ -172,6 +172,8 @@ export class TalkPage {
     on(this.scroller, "scroll", () => this.scrolled());
     on(this.scroller, "wheel", (e: WheelEvent) => e.deltaY < 0 && (this.follow = false));
     on(this.below, "click", () => this.toEnd());
+    // With a suggestion of the system in it the first Escape would only put that away.
+    for (const a of ["autocomplete", "autocorrect", "autocapitalize"]) this.findIn.setAttribute(a, "off");
     on(this.findIn, "input", () => this.find());
     on(this.findIn, "keydown", (e: KeyboardEvent) => {
       if (e.key === "Enter" && !e.isComposing) this.findStep(e.shiftKey ? -1 : 1);

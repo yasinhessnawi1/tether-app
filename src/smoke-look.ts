@@ -879,6 +879,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
         if (theme === "dark") {
           await click(one(".tk-all"));
           await must(() => shown(".tk-diff").length === 1, "the steps did not open");
+          one(".tk-work").scrollIntoView();
           await picture("dark-page-open");
           await click(one(".tk-all"));
         }
@@ -898,8 +899,12 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await hand("type herbs");
       await must(() => /of 2/.test(one(".tk-find").textContent ?? ""), () => "find says " + one(".tk-find").textContent);
       await picture("dark-page-find");
+      const keys: string[] = [];
+      const hears = (e: KeyboardEvent) => keys.push(e.key + (e.isComposing ? " while composing" : ""));
+      window.addEventListener("keydown", hears, true);
       await key(KEY.escape);
-      await must(() => !shown(".tk-find").length, "Escape left find open");
+      await must(() => !shown(".tk-find").length, () => "Escape left find open; the page heard " + JSON.stringify(keys) + ", the keyboard is in " + named(document.activeElement));
+      window.removeEventListener("keydown", hears, true);
 
       // It works, and more is said while the page is open.
       tells("/runs busy");
