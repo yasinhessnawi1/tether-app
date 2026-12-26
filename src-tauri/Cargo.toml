@@ -57,6 +57,11 @@ required-features = ["gui"]
 path = "tests/hermetic.rs"
 harness = false
 
+[[test]]
+name = "limit"
+path = "tests/limit.rs"
+harness = false
+
 [profile.dev]
 debug = 0
 incremental = true
