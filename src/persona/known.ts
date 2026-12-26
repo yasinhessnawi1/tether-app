@@ -94,8 +94,12 @@ export function mountKnown(acts: KnownActs): Known {
   // ---------------------------------------------------------------- how the person wants it
 
   const change = (n: PersonaNote, what: "keep" | "back" | "use") => void run(async () => {
-      await api.personaNote(acts.id, n.id, what);
-      await look(false);
+      try {
+        await api.personaNote(acts.id, n.id, what);
+      } finally {
+        // Also when it is another one by now: the person sees what stands there.
+        await look(false);
+      }
     });
 
   const note = (n: PersonaNote): HTMLElement => {
@@ -148,7 +152,7 @@ export function mountKnown(acts: KnownActs): Known {
         h(
           "div",
           { class: "psn-sure" },
-          p("Forgotten. Tether has these words nowhere any more."),
+          p("Forgotten. Tether has this message and its answer nowhere any more."),
           goes.transcripts.length > 0 && [p(STAYS_WITH_CLAUDE), paths(goes.transcripts)],
           goes.in_head && [p(IN_HEAD(name)), h("div", { class: "psn-foot" }, anew)],
         ),

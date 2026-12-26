@@ -2,6 +2,7 @@
 //! the person typed, which Tether looks up itself. It is in use at once and put before the persona in
 //! every talk; the person can undo it, keep it or have it forgotten.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -112,10 +113,17 @@ pub struct View {
     pub state: &'static str,
 }
 
+/// The first half of an id.
+fn sentence(id: &str) -> &str {
+    id.rsplit_once('-').map_or(id, |(first, _)| first)
+}
+
 impl Notes {
     pub fn forget(&mut self, gone: &Forgotten) -> bool {
         let had = self.notes.len();
-        self.notes.retain(|n| !gone.turns.contains(&n.turn) && !gone.turns.contains(&n.noted) && !gone.notes.contains(&n.id));
+        // A sentence that was forgotten is gone with every reading: another Tether may have written its own.
+        let sentences: HashSet<&str> = gone.notes.iter().map(|n| sentence(n)).collect();
+        self.notes.retain(|n| !gone.turns.contains(&n.turn) && !gone.turns.contains(&n.noted) && !sentences.contains(sentence(&n.id)));
         had != self.notes.len()
     }
 
@@ -237,6 +245,10 @@ impl Personas {
             }
             if n.is == Is::Back {
                 return Err(back.into());
+            }
+            // The person would not see that it is in use again. A new note has its line with Undo.
+            if n.is == Is::Tried && n.since + TRIED <= now {
+                return Err("This note has run out. Note the new sentence by itself, without \"same_as\".".into());
             }
             if !n.days.contains(&day) {
                 n.days.push(day);
@@ -530,6 +542,30 @@ mod tests {
         assert_eq!(w.notes("Ask me first.", "Merge without asking")["ok"], true);
         assert!(w.all.change_note(&ID, &dir, &seen, Act::Keep).unwrap_err().contains("not there any more"));
         assert_eq!(w.states(), ["tried"]);
+        done(vec![w]);
+    }
+
+    #[test]
+    fn what_ran_out_comes_back_only_as_a_new_note() {
+        let dir = temp_dir("notes-ran-out");
+        let (w, now) = (World::new(&dir), shelf::now());
+        w.turn("Ask me first.", "Yes.", now - 40 * DAY);
+        let its = w.notes("Ask me first.", "Ask")["id"].clone();
+        let mut all: Notes = w.all.counts(&dir, FILE).unwrap();
+        all.notes[0].since = now - 2 * TRIED;
+        w.all.keep(&dir, FILE, &all).unwrap();
+        w.turn("Please ask me before that.", "Yes.", now);
+        let r = w.note(json!({ "quote": "Please ask me before that.", "text": "Ask", "same_as": its }));
+        assert!(r["why"].as_str().unwrap().contains("has run out") && w.states() == ["old"], "{r}");
+        assert_eq!(w.notes("Please ask me before that.", "Ask")["in_use"], true);
+        // Forgotten, it is gone with another reading too, which another Tether wrote.
+        let mut all: Notes = w.all.counts(&dir, FILE).unwrap();
+        let mut other = all.notes[1].clone();
+        let was = std::mem::replace(&mut other.id, format!("{}-0123456789", sentence(&all.notes[1].id)));
+        all.notes.push(other);
+        w.all.keep(&dir, FILE, &all).unwrap();
+        w.all.forget_note(&ID, &dir, &was).unwrap();
+        assert_eq!(w.states(), ["old"]);
         done(vec![w]);
     }
 
