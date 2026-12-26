@@ -7,18 +7,22 @@ use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use base64::Engine;
 use serde_json::json;
 
 use tether_lib::pty::{Doing, PtyManager};
 use tether_lib::talk::rows::{Kind, Row};
 use tether_lib::talk::send::{Do, Outcome};
 use tether_lib::talk::{Facts, State, Views};
-use tether_lib::{os, types::PtySpec};
+use tether_lib::types::{PtyEvent, PtySpec};
+use tether_lib::os;
 
 const KEY: &str = "sk-ant-api03-made-up-for-a-test-0000000000000000000000000000";
+/// Seconds for the long answer: 600 words, each with a pause that a busy Mac makes three times as long.
+const LONG: u64 = 180;
 
 struct Page {
     ptys: PtyManager,
@@ -27,6 +31,8 @@ struct Page {
     rows: Vec<Row>,
     /// what Claude writes now
     live: String,
+    /// what the terminal was sent, as a window would get it
+    screen: Arc<Mutex<String>>,
     since: Instant,
 }
 
@@ -48,13 +54,28 @@ impl Page {
                 eprintln!("{:6.1} s  {what}", self.since.elapsed().as_secs_f32());
                 return facts;
             }
-            assert!(Instant::now() < end, "waited for {what}. {facts:?}, the terminal: {:?}\n{:#?}", self.ptys.doing(&self.tab), self.rows);
+            assert!(Instant::now() < end, "waited for {what}. {facts:?}, the terminal: {:?}\n{:#?}\n{}", self.ptys.doing(&self.tab), self.rows, self.words());
             std::thread::sleep(Duration::from_millis(50));
         }
     }
 
+    /// The words at the end of what the terminal was sent, without what moves and colours them.
+    fn words(&self) -> String {
+        let all = self.screen.lock().unwrap();
+        let mut out = String::new();
+        let mut code = false;
+        for c in all.chars().rev().take(6000).collect::<Vec<_>>().into_iter().rev() {
+            match c {
+                '\u{1b}' => code = true,
+                _ if code => code = !(c.is_ascii_alphabetic() || c == '\u{7}'),
+                _ => out.push(c),
+            }
+        }
+        out.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
     fn rests(&mut self, what: &str) {
-        self.until(what, 60, |f, _| f.state == State::Prompt);
+        self.until(what, LONG, |f, _| f.state == State::Prompt);
     }
 
     fn press(&self, what: Do) -> Outcome {
@@ -90,14 +111,34 @@ fn opened(work: &Path) -> Page {
     let note = json!({ "title": "Work", "spec": { "kind": "claude", "machine": "local", "cwd": spec.cwd, "args": spec.args } }).to_string();
     let ptys = PtyManager::default();
     let tab = ptys.open_unseen(spec, note).unwrap();
+    let screen = Arc::new(Mutex::new(String::new()));
+    let (it, to, name) = (ptys.clone(), Arc::clone(&screen), tab.clone());
+    let (tx, rx) = mpsc::channel();
+    ptys.attach(&tab, Box::new(move |e| drop(tx.send(e)))).unwrap();
+    std::thread::spawn(move || {
+        for e in rx {
+            let (PtyEvent::Data { data } | PtyEvent::Replay { data, .. }) = e else { continue };
+            let bytes = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
+            it.ack(&name, bytes.len() as u64);
+            let text = String::from_utf8_lossy(&bytes);
+            // Windows asks its terminal where the mark stands, and shows nothing before the answer.
+            if cfg!(windows) && text.contains("\u{1b}[6n") {
+                let _ = it.write(&name, b"\x1b[1;1R");
+            }
+            to.lock().unwrap().push_str(&text);
+        }
+    });
     let views = Views::default();
     views.open(&ptys, &tab).unwrap();
-    Page { ptys, views, tab, rows: Vec::new(), live: String::new(), since: Instant::now() }
+    Page { ptys, views, tab, rows: Vec::new(), live: String::new(), screen, since: Instant::now() }
 }
 
 fn trusts(p: &mut Page) {
-    p.until("the question about the folder, or the prompt", 60, |f, _| matches!(f.state, State::Asks | State::Prompt));
-    if p.ptys.doing(&p.tab) == Some(Doing::Asks) || p.look().state == State::Asks {
+    // On Windows Claude tells nobody that it asks this. The page stays away then, and the terminal in front.
+    let screen = Arc::clone(&p.screen);
+    let asks = move || cfg!(windows) && screen.lock().unwrap().contains("Yes,");
+    p.until("the question about the folder, or the prompt", 60, |f, _| matches!(f.state, State::Asks | State::Prompt) || asks());
+    if asks() || p.ptys.doing(&p.tab) == Some(Doing::Asks) || p.look().state == State::Asks {
         assert_ne!(p.say("Not yet"), Outcome::Sent, "it asks whether it may be here");
         // The mark stands on "No, exit". One line down is "Yes, I trust this folder".
         std::thread::sleep(Duration::from_secs(1));
@@ -112,7 +153,7 @@ fn trusts(p: &mut Page) {
         if p.look().state != State::Prompt {
             since = Instant::now();
         }
-        assert!(p.since.elapsed() < Duration::from_secs(120), "it does not come to rest");
+        assert!(p.since.elapsed() < Duration::from_secs(120), "it does not come to rest: {}", p.words());
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -148,7 +189,7 @@ fn with_the_mod(mut p: Page, work: &Path) {
     p.ptys.doors().shut();
     let facts = p.look();
     assert!(!facts.live && p.live.is_empty() && facts.state == State::Answers);
-    p.until("the whole answer from the transcript", 60, |f, rows| f.state == State::Prompt && rows.iter().any(|r| r.kind == Kind::Claude && r.text.contains("word word")));
+    p.until("the whole answer from the transcript", LONG, |f, rows| f.state == State::Prompt && rows.iter().any(|r| r.kind == Kind::Claude && r.text.contains("word word")));
     p.press(Do::Say { text: "Without the link", empty: true, later: false });
     p.until("its answer", 60, |f, rows| f.state == State::Prompt && rows.iter().any(|r| r.kind == Kind::Person && r.text == "Without the link"));
     // Tether is there again, at the same place.
