@@ -265,6 +265,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
         await keyboardIn(".lay-claude", "after Cmd+L");
         await key(KEY.l, "command");
         await must(() => inFront().includes("Draw the garden map") && !line(), "Cmd+L again did not lead there and to the keyboard");
+        await keyboardIn(".lay-claude", "after Cmd+L again");
+        continue;
       }
       await click(one(".term-line"));
       await keyboardIn(".lay-claude", what + ": after a click on the line");
@@ -457,9 +459,10 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await key(KEY.e, "command");
       await must(() => !!document.activeElement?.closest(where), () => "Cmd+E from " + what + " led to " + named(document.activeElement));
     }
+    await key(KEY.e, "command");
+    await key(KEY.e, "command");
+    await must(() => getComputedStyle(document.activeElement!).outlineStyle === "solid", "nobody sees where the keyboard is in the list");
     if (env.pictures) {
-      await key(KEY.e, "command");
-      await key(KEY.e, "command");
       await picture(hd.ctx.theme() + "-keyboard-in-the-list");
       await key(KEY.e, "command");
     }

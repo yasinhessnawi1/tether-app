@@ -18,7 +18,6 @@ import type {
   Workspace,
 } from "./ctx";
 import { h, basename, shortPath, slashes } from "./dom";
-import { openIdea } from "./idea/index";
 import { commandOf, isCommand, nextPart, type CommandId } from "./commands";
 import { asksAccounts, closeOrder, elsewhereText, isBackground, isSubcommand, openPlan, quitQuestion, rowIsAll, runBy, tabSubtitle } from "./launch";
 import type { Pane } from "./launch";
@@ -26,7 +25,6 @@ import { buildLayout } from "./layout/layout";
 import { mountSessionsPanel } from "./sessions/index";
 import { isModalOpen, openModal } from "./sessions/modal";
 import { openMenu } from "./ui/menu";
-import { mountMessages } from "./ui/messages";
 import { mountMemory } from "./memory";
 import { mountUpdates, takeReopen } from "./update";
 import { claudeCodeUrl } from "./remote/pure";
@@ -34,6 +32,8 @@ import { sessionKey, untilEnded, whenQuiet, withName } from "./sessions/pure";
 import { mountFileTree } from "./files/index";
 import { mountPrs } from "./prs/index";
 import { mountShelf } from "./shelf/index";
+import { mountMessages } from "./ui/messages";
+import { openIdea } from "./idea/index";
 import { startDrive } from "./drive/index";
 import { mountClaudeTabs, mountShellTabs } from "./terminal/index";
 import { mountPersona } from "./persona/index";
@@ -1224,7 +1224,13 @@ function start(): void {
     );
     if (!next) return;
     const go = asNow();
-    const give = () => (next === "claude" ? claudeTabs?.focus() : next === "editor" ? editor?.focus() : next === "shell" ? shellTabs?.focus() : line()?.focus());
+    // The browser marks what Tab reaches, and not always what a key of ours gives the keyboard to.
+    const reach = (el: HTMLElement | null) => {
+      el?.classList.add("is-reached");
+      el?.addEventListener("blur", () => el.classList.remove("is-reached"), { once: true });
+      el?.focus();
+    };
+    const give = () => (next === "claude" ? claudeTabs?.focus() : next === "editor" ? editor?.focus() : next === "shell" ? shellTabs?.focus() : reach(line()));
     // The page stays in front, so the window has to take the keyboard from it first.
     if (inPage) void getCurrentWebview().setFocus().then(() => go(give), (e: unknown) => void log("error", "keyboard from the page: " + errText(e)));
     else give();

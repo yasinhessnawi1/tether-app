@@ -30,6 +30,8 @@ export function mountMessages(el: HTMLElement): MessageLine {
   // The person's alone: a session reads what stands here, and presses nothing.
   el.dataset.agent = "never";
   el.append(open);
+  // A click here takes the keyboard from nobody.
+  el.addEventListener("mousedown", (e) => e.preventDefault());
   const aloud = (role: string) => document.body.appendChild(h("div", { class: "msg-aloud", role }));
   const [status, alert] = [aloud("status"), aloud("alert")];
   let button: HTMLButtonElement | null = null;

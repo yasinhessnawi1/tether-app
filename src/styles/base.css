@@ -179,7 +179,8 @@ a:focus-visible,
   .ses-row, .ses-head, .ses-more, .ses-foot, .ses-tab, .ses-toggle button, .ses-menu-item,
   .rem-session, .rem-account, .prs-row, .prs-view, .ft-list, .term-tab, .ed-tab, .ed-seg-btn, .lay-tab,
   .ed-json-row, .psn-root, .ses-badge, .msg-open
-):focus-visible {
+):focus-visible,
+.is-reached:focus {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
