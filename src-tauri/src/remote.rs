@@ -138,6 +138,12 @@ pub fn resumed_id(args: &[String]) -> Option<&str> {
     None
 }
 
+/// The session a program with these arguments begins with, where they name it.
+pub fn started_id(args: &[String]) -> Option<&str> {
+    let named = || args.iter().position(|a| a == "--session-id").and_then(|n| args.get(n + 1)).map(String::as_str);
+    resumed_id(args).or_else(|| named().filter(|_| !is_subcommand(args)))
+}
+
 /// A live process on this Mac that already hosts the session these arguments
 /// resume, and that is not one of Tether's own (`ours`). Remote machines are
 /// checked by the page before it asks to open; here the registry files are on disk.
@@ -525,6 +531,9 @@ mod tests {
         assert_eq!(resumed_id(&v(&["--resume", "--model"])), None);
         assert_eq!(resumed_id(&v(&["attach", ID])), None);
         assert_eq!(resumed_id(&v(&[])), None);
+        for (args, id) in [(&["--resume", ID][..], Some(ID)), (&["--session-id", ID], Some(ID)), (&["--resume", "x", "--fork-session"], None), (&["--session-id"], None), (&["attach", ID], None), (&[], None)] {
+            assert_eq!(started_id(&v(args)), id, "{args:?}");
+        }
     }
 
     #[test]

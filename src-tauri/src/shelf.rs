@@ -796,7 +796,12 @@ fn who(note: &str, pid: u32) -> Option<By> {
     // Its own record knows where it is now, and who, after a /clear.
     let one = std::collections::HashSet::from([pid]);
     let record = crate::sessions::local_registry(&dir).into_iter().find(|e| e.alive && (e.pid == pid || crate::remote::descends_from(e.pid, &one)));
-    let (session, cwd) = record.map_or((None, None), |r| (Some(r.session_id), Some(r.cwd)));
+    // Without one it is what the terminal was started with.
+    let started = || {
+        let args: Vec<String> = n["spec"]["args"].as_array()?.iter().filter_map(Value::as_str).map(String::from).collect();
+        crate::remote::started_id(&args).filter(|id| crate::sessions::is_uuid(id)).map(String::from)
+    };
+    let (session, cwd) = record.map_or_else(|| (started(), None), |r| (Some(r.session_id), Some(r.cwd)));
     let cwd = cwd.filter(|c| !c.is_empty()).or_else(|| n["spec"]["cwd"].as_str().map(String::from)).unwrap_or_default();
     Some(By { pid, born: crate::sessions::proc_start_secs(pid), session, title, account, cwd })
 }

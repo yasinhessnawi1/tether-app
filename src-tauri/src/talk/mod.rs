@@ -110,7 +110,7 @@ struct File {
 }
 
 fn file_of(text: &str) -> Option<File> {
-    let v: Value = serde_json::from_str(text).ok()?;
+    let v = sessions::first_json(text)?;
     let s = |k: &str| v[k].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
     // It becomes a part of a path.
     let session = s("sessionId").filter(|id| sessions::is_uuid(id))?;
@@ -146,13 +146,18 @@ fn find_transcript(file: &std::path::Path, of: &File) -> Option<PathBuf> {
     if near.is_file() {
         return Some(near);
     }
-    sessions::transcripts(&of.session).into_iter().max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+    sessions::transcript(&of.session)
+}
+
+fn args_of(note: &str) -> Vec<String> {
+    let n: Value = serde_json::from_str(note).unwrap_or_default();
+    n["spec"]["args"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect()
 }
 
 /// Why a terminal has no page. None: it has one.
 pub fn unfit(note: &str) -> Option<&'static str> {
     let n: Value = serde_json::from_str(note).unwrap_or_default();
-    let args: Vec<String> = n["spec"]["args"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
+    let args = args_of(note);
     if n["spec"]["kind"] != "claude" || crate::remote::is_subcommand(&args) {
         return Some("No session runs in this tab.");
     }
@@ -168,6 +173,8 @@ pub fn unfit(note: &str) -> Option<&'static str> {
 /// A session that the page shows.
 #[derive(Default)]
 struct View {
+    /// What its terminal was started with. Counts only while Claude's own file names no session.
+    started: Option<String>,
     file: Option<PathBuf>,
     session: Option<String>,
     reader: Option<Reader>,
@@ -221,13 +228,18 @@ impl View {
                 news.anew = self.session.is_some();
                 (self.session, self.reader) = (Some(f.session.clone()), None);
             }
+        } else if self.session.is_none() {
+            self.session = self.started.clone();
         }
         let fresh = news.anew;
         let got = if let Some(r) = &mut self.reader {
             Some(r.more())
         } else {
             // Before the first message there is none.
-            let path = self.file.as_ref().zip(its.as_ref()).and_then(|(file, f)| find_transcript(file, f));
+            let path = match self.file.as_ref().zip(its.as_ref()) {
+                Some((file, f)) => find_transcript(file, f),
+                None => self.session.as_deref().and_then(sessions::transcript),
+            };
             path.map(|path| {
                 Reader::open(path).map(|(r, news)| {
                     self.reader = Some(r);
@@ -288,7 +300,8 @@ impl Views {
         if let Some(why) = unfit(&note) {
             return Err(why.into());
         }
-        lock(&self.0).insert(tab.into(), Arc::default());
+        let started = crate::remote::started_id(&args_of(&note)).filter(|id| sessions::is_uuid(id)).map(String::from);
+        lock(&self.0).insert(tab.into(), Arc::new(Mutex::new(View { started, ..View::default() })));
         self.look(ptys, tab, None)
     }
 
@@ -496,6 +509,8 @@ mod tests {
         assert_eq!((f.session.as_str(), f.waits_for.as_deref(), f.version.as_deref()), (id, Some("dialog open"), Some("2.1.358")));
         // what it waited for once is no news
         assert_eq!(file_of(&json!({ "sessionId": id, "status": "busy", "waitingFor": "input needed" }).to_string()).unwrap().waits_for, None);
+        // one brace too many, as such a file was found
+        assert_eq!(file_of(&format!("{}}}", json!({ "sessionId": id, "cwd": "/w", "status": "busy" }))).unwrap().session, id);
         assert!(file_of(&json!({ "sessionId": "../../x" }).to_string()).is_none() && file_of("half {").is_none());
     }
 
@@ -574,6 +589,15 @@ mod tests {
         says(b, "2", "Anew");
         let s = v.look(None, Some(Doing::Rests));
         assert_eq!((s.rows[0].text.as_str(), s.anew), ("Anew", false));
+        // its file ends in one brace too many: the page is that of a tab that is shown for the first time
+        let whole = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, whole.clone() + "}\n").unwrap();
+        let s = View { file: Some(file.clone()), ..View::default() }.look(None, Some(Doing::Rests));
+        assert_eq!((s.rows[0].text.as_str(), s.facts.session.as_deref(), s.facts.state), ("Anew", Some(b), State::Prompt));
+        // no file names a session: the one its terminal was started with
+        let s = View { started: Some(a.into()), ..View::default() }.look(None, Some(Doing::Rests));
+        assert_eq!((s.facts.session.as_deref(), s.facts.state), (Some(a), State::Prompt));
+        std::fs::write(&file, whole).unwrap();
         // the end: the file is gone, what was said stays
         std::fs::remove_file(&file).unwrap();
         let s = v.look(None, Some(Doing::Ended));
