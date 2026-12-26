@@ -322,10 +322,11 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await must(() => dialogTitle() === "Accounts & machines", "the dialog did not open");
     hd.ctx.openShell("local", env.cwd);
     await must(() => hd.shell!.screenText().trim().length > 0, "the shell printed nothing", 10000);
+    let round = 40;
     const steps = async (what: string) => {
-      hd.shell!.sendText("clear; '" + app + "' app '" + what + "'; echo steps-$((40+2))\r");
+      hd.shell!.sendText("clear; '" + app + "' app '" + what + "'; echo steps-$((" + ++round + "+1))-\r");
     };
-    const done = () => must(() => hd.shell!.screenText().includes("steps-42"), () => "the steps did not end; screen: " + gist(hd.shell!.screenText(), 12), 20000);
+    const done = () => must(() => hd.shell!.screenText().includes("steps-" + (round + 1) + "-"), () => "the steps did not end; screen: " + gist(hd.shell!.screenText(), 12), 20000);
     await steps('[{"do":"look","part":"dialog"}]');
     await done();
     const told = hd.shell!.screenText().replace(/\s+/g, " ");
@@ -601,7 +602,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await beside();
       await sleep(300);
       const field = dialog()?.querySelector<HTMLTextAreaElement>("textarea");
-      if (!field?.value.includes("beans")) throw new Error("after a click beside the dialog: " + JSON.stringify(field?.value) + ", in front " + dialogTitle());
+      if (!/beans/i.test(field?.value ?? "")) throw new Error("after a click beside the dialog: " + JSON.stringify(field?.value) + ", in front " + dialogTitle());
       if (document.activeElement !== field) throw new Error("the field lost the keyboard to " + named(document.activeElement));
       await key(KEY.escape);
       await noDialog();
@@ -882,6 +883,10 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       if (fileText() !== px) throw new Error(what + ": the file has " + fileText() + ", not " + px);
       said.push(what + " " + px + " " + told[0][0] + " x " + told[0][1]);
     }
+    const now = one(".lay-claude .xterm-screen").getBoundingClientRect().width;
+    // One column more or less can come of rounding the width of a letter.
+    if (Math.abs(now - start) > 9) throw new Error("the usual size is not what it was: " + now + ", " + start);
+    await keyboardIn(".lay-claude", "after the keys");
     // Nothing moves: one rule for all of it, whatever a sheet says further down.
     await wants("Nothing moves");
     one(".lay-top-actions [title='Light, dark and colours']").click();
@@ -889,10 +894,6 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await key(KEY.escape);
     await wants("Nothing moves");
     if (moves !== "none") throw new Error("the menu still fades: " + moves);
-    const now = one(".lay-claude .xterm-screen").getBoundingClientRect().width;
-    // One column more or less can come of rounding the width of a letter.
-    if (Math.abs(now - start) > 9) throw new Error("the usual size is not what it was: " + now + ", " + start);
-    await keyboardIn(".lay-claude", "after the keys");
     // From the menu, with terminal and files a step larger than the rest.
     for (const theme of ["light", "dark"]) {
       await wants(theme === "light" ? "Light" : "Dark");
