@@ -42,6 +42,10 @@ on:
         description: With window, a commit to weigh against (weight.txt)
         type: string
         default: ""
+      memory:
+        description: Only the measurement in trial-memory/ - linux, windows, mac or free. Not for merging
+        type: string
+        default: ""
 permissions:
   contents: read
 concurrency:
@@ -55,8 +59,14 @@ defaults:
     working-directory: src-tauri
 
 jobs:
+  memory:
+    if: ${{ inputs.memory }}
+    uses: ./.github/workflows/memory.yml
+    with:
+      systems: ${{ inputs.memory }}
+
   bench:
-    if: ${{ inputs.bench }}
+    if: ${{ !inputs.memory && (inputs.bench) }}
     uses: ./.github/workflows/bench.yml
     with:
       systems: ${{ inputs.bench }}
@@ -64,7 +74,7 @@ jobs:
       claude: ${{ inputs.claude }}
 
   linux-test:
-    if: ${{ !inputs.live && !inputs.window && !inputs.real && !inputs.bench }}
+    if: ${{ !inputs.memory && (!inputs.live && !inputs.window && !inputs.real && !inputs.bench) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -97,7 +107,7 @@ jobs:
   # What no stand-in can show: whether the real, unmodified Claude Code gets on with a hidden terminal.
   # No account, a made-up key, and no way to Anthropic once it is installed.
   persona-real:
-    if: ${{ inputs.real }}
+    if: ${{ !inputs.memory && (inputs.real) }}
     strategy:
       fail-fast: false
       matrix:
@@ -136,7 +146,7 @@ jobs:
 
   # Types, tests and build of the page.
   page:
-    if: ${{ !inputs.live }}
+    if: ${{ !inputs.memory && (!inputs.live) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
@@ -154,7 +164,7 @@ jobs:
 
   # One file that runs on any distribution, whatever C library it has.
   linux-server:
-    if: ${{ !inputs.windows && !inputs.live && !inputs.window && !inputs.real && !inputs.bench }}
+    if: ${{ !inputs.memory && (!inputs.windows && !inputs.live && !inputs.window && !inputs.real && !inputs.bench) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -230,7 +240,7 @@ jobs:
 
   # What the public release gives a new server, with the command from its instructions.
   released:
-    if: ${{ !inputs.windows && !inputs.live && !inputs.window && !inputs.real && !inputs.bench }}
+    if: ${{ !inputs.memory && (!inputs.windows && !inputs.live && !inputs.window && !inputs.real && !inputs.bench) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -242,7 +252,7 @@ jobs:
           test ! -e ~/.local/bin/tether
 
   windows:
-    if: ${{ inputs.windows || github.event_name == 'push' }}
+    if: ${{ !inputs.memory && (inputs.windows || github.event_name == 'push') }}
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
@@ -476,7 +486,7 @@ jobs:
   # The program without a window, as somebody has it who only reaches the computer over ssh,
   # and the app replacing itself. Test builds with a key made here.
   windows-live:
-    if: ${{ inputs.windows || inputs.live || github.event_name == 'push' }}
+    if: ${{ !inputs.memory && (inputs.windows || inputs.live || github.event_name == 'push') }}
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
@@ -541,7 +551,7 @@ jobs:
   # The full check and the app, away from the owner's Mac: a release build needs more memory
   # than that has to spare. On request only, because these minutes count ten times.
   mac-app:
-    if: ${{ inputs.mac || github.event_name == 'push' }}
+    if: ${{ !inputs.memory && (inputs.mac || github.event_name == 'push') }}
     runs-on: macos-15
     timeout-minutes: 45
     defaults:
@@ -596,7 +606,7 @@ jobs:
   # By hand, for work on the window: about fifteen minutes once the cache is there,
   # half of it for weight.txt, what the window costs.
   mac-window:
-    if: ${{ inputs.window && !inputs.mac }}
+    if: ${{ !inputs.memory && (inputs.window && !inputs.mac) }}
     runs-on: macos-15
     timeout-minutes: 45
     defaults:

@@ -1,0 +1,28 @@
+[package]
+name = "trial-memory"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "engine"
+path = "src/main.rs"
+
+# The same program without the memory, to see what the memory adds to its size.
+[[bin]]
+name = "empty"
+path = "src/empty.rs"
+
+[dependencies]
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+
+# As in Tether.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+
+[workspace]

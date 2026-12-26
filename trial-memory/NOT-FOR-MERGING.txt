@@ -1,0 +1,16 @@
+A measurement, not a part of Tether. Nothing here is built, tested or shipped with the app.
+
+It answers one question of the design: should the memory of the personas run on the Python package
+persona-core (MIT, from PyPI), or on the same tables written in Rust. Both sides speak the same
+lines (one JSON in, one out), get the same made-up entries and are measured from outside.
+
+  data.py       made-up entries, 36 planted facts with a question for each (English and Norwegian)
+  table.sql     the table of the design, for both sides
+  py/           persona-core's typed stores on a small SQLite transport
+  rs/           the same rules in Rust, on rusqlite
+  meaning_rs/   what an embedding model costs in Rust
+  drive.py      starts each side, measures, compares
+  rules.json    steps, and what persona-core's own current code answered to them
+
+Run by .github/workflows/memory.yml: gh workflow run build.yml -f memory=linux
+Take this folder, that file and the input "memory" away before anything is merged.

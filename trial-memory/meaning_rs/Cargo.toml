@@ -1,0 +1,17 @@
+[package]
+name = "trial-meaning"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+ort = "=2.0.0-rc.10"
+tokenizers = { version = "0.21", default-features = false, features = ["onig"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+
+[workspace]
