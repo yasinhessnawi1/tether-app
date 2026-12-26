@@ -1,0 +1,443 @@
+//! The file of a memory: opened, looked through, written and searched. An error never carries the
+//! words of SQLite, because those can hold words of a talk.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::types::Value as Sql;
+use rusqlite::{params, params_from_iter, Connection, ErrorCode, OpenFlags, TransactionBehavior};
+use serde_json::{json, Value};
+
+use super::rules::{self, Chunk, How, No, Store, COLUMNS};
+use super::{Bad, Found, Said, Search, Turn};
+use crate::persona::said;
+use crate::sessions::{iso, parse_iso_ms};
+use crate::shelf;
+
+/// What was said, among persona-core's kinds of memory.
+const KIND: &str = "episodic";
+/// A newer Tether may change the table. This one then leaves it alone.
+const VERSION: i64 = 1;
+/// Another Tether may be writing. Claude waits only some seconds for a hook.
+const BUSY: Duration = Duration::from_millis(1000);
+/// So many pieces are looked at to find the best ones.
+const LOOKS: i64 = 300;
+/// How alike the best one is, by words alone. persona-core gives 1 to what also means the same.
+const BEST: f64 = 0.9;
+/// A word of one or two letters says less. The index does not know it.
+const SHORT: f64 = 0.7;
+
+impl From<rusqlite::Error> for Bad {
+    fn from(e: rusqlite::Error) -> Bad {
+        let other = |why: &str| Bad::Other(why.into());
+        match e.sqlite_error_code() {
+            Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => Bad::Damaged,
+            Some(ErrorCode::DiskFull) => other("the disk is full"),
+            Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => other("another program is writing into it"),
+            Some(ErrorCode::ReadOnly | ErrorCode::PermissionDenied | ErrorCode::AuthorizationForStatementDenied) => other("it may not be written"),
+            Some(ErrorCode::CannotOpen) => other("it cannot be opened"),
+            Some(ErrorCode::SystemIoFailure) => other("the disk does not answer as it should"),
+            _ => Bad::Other(format!("error {}", e.sqlite_error().map_or(0, |e| e.extended_code))),
+        }
+    }
+}
+
+impl From<No> for Bad {
+    fn from(e: No) -> Bad {
+        match e {
+            No::Rule(r) => Bad::Other(r.into()),
+            No::Db(e) => e.into(),
+        }
+    }
+}
+
+/// Which file it is, so that another one in its place is noticed. On Windows an open one stays.
+type Which = Option<(u64, u64)>;
+
+fn which(at: &Path) -> Which {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(at).ok().map(|m| (m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    at.exists().then_some((0, 0))
+}
+
+pub struct Memory {
+    pub(super) db: Connection,
+    at: PathBuf,
+    is: Which,
+    who: String,
+    key: String,
+    /// Raised by SQLite when somebody else has written.
+    seen: i64,
+    /// The turns that are in it, as they were then.
+    has: HashSet<(String, usize, bool)>,
+}
+
+fn place(dir: &Path, who: &str) -> PathBuf {
+    dir.join("memory").join(format!("{who}.sqlite"))
+}
+
+/// Files that were damaged and lie beside it.
+pub fn damaged(dir: &Path, who: &str) -> Vec<String> {
+    let begin = format!("{who}-damaged-");
+    let names = std::fs::read_dir(dir.join("memory")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned());
+    let mut all: Vec<String> = names.filter(|n| n.starts_with(&begin) && n.ends_with(".sqlite")).collect();
+    all.sort();
+    all
+}
+
+/// Gives a damaged file another name, one that is free. What SQLite keeps beside it goes along.
+fn put_aside(at: &Path, who: &str) -> Result<(), Bad> {
+    let folder = at.parent().unwrap_or(at);
+    let free = |n: usize| {
+        let name = format!("{who}-damaged-{}{}.sqlite", said::day(shelf::now()), if n > 1 { format!("-{n}") } else { String::new() });
+        Some(folder.join(name)).filter(|p| std::fs::symlink_metadata(p).is_err())
+    };
+    let to = (1..1000).find_map(free).ok_or(Bad::Other("it is damaged, and there are too many damaged ones beside it".into()))?;
+    let beside = |p: &Path, end: &str| PathBuf::from(format!("{}{end}", p.display()));
+    for end in ["-journal", "-wal", "-shm"] {
+        let _ = std::fs::rename(beside(at, end), beside(&to, end));
+    }
+    std::fs::rename(at, &to).map_err(|e| Bad::Other(format!("it is damaged and cannot be put aside: {}", e.kind())))
+}
+
+impl Memory {
+    /// `told`: what the person should know about it.
+    pub fn open(dir: &Path, who: &str, key: &str, told: &mut Vec<String>) -> Result<Memory, Bad> {
+        let at = place(dir, who);
+        for _ in 0..2 {
+            let was = which(&at);
+            match Memory::try_open(dir, &at, who, key, told) {
+                // Somebody else may have put it aside in the meantime.
+                Err(Bad::Damaged) if which(&at) == was => put_aside(&at, who)?,
+                Err(Bad::Damaged) => {}
+                other => return other,
+            }
+        }
+        Err(Bad::Other("it is damaged".into()))
+    }
+
+    fn try_open(dir: &Path, at: &Path, who: &str, key: &str, told: &mut Vec<String>) -> Result<Memory, Bad> {
+        let cannot = |e: std::io::Error| Bad::Other(format!("its file cannot be made: {}", e.kind()));
+        let (folder, file) = (dir.join("memory"), at.exists());
+        let had = folder.exists();
+        std::fs::create_dir_all(&folder).map_err(cannot)?;
+        if !file {
+            let mut new = std::fs::OpenOptions::new();
+            new.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
+            match new.open(at) {
+                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(cannot(e)),
+                _ => {}
+            }
+        }
+        let is = which(at);
+        let mut db = Connection::open_with_flags(at, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        db.busy_timeout(BUSY)?;
+        // What is forgotten is gone from the file at once: overwritten there, and in no second file. The
+        // rest keeps words out of other files, and it small.
+        db.execute_batch("PRAGMA secure_delete=ON; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-1000;")?;
+        db.query_row("PRAGMA journal_mode=DELETE", [], |_| Ok(()))?;
+        if Memory::make(&mut db)? && had && damaged(dir, who).is_empty() {
+            told.push("The file of its memory was taken away or emptied. A new one was filled from the talk.".into());
+        }
+        let sound: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+        if sound != "ok" || db.prepare(&format!("SELECT {COLUMNS} FROM memory_chunks")).is_err() {
+            return Err(Bad::Damaged);
+        }
+        // The index can be made anew from the texts.
+        if db.execute("INSERT INTO memory_words(memory_words, rank) VALUES ('integrity-check', 1)", []).is_err_and(|e| matches!(Bad::from(e), Bad::Damaged)) {
+            db.execute("INSERT INTO memory_words(memory_words) VALUES ('rebuild')", [])?;
+        }
+        let mut m = Memory { db, at: at.into(), is, who: who.into(), key: key.into(), seen: 0, has: HashSet::new() };
+        m.look_through(told)?;
+        Ok(m)
+    }
+
+    /// Makes the tables in an empty file. True: it was empty.
+    fn make(db: &mut Connection) -> Result<bool, Bad> {
+        // Two Tethers may do this at once.
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let tables: i64 = tx.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))?;
+        match (version, tables) {
+            (VERSION, 1..) => return Ok(false),
+            (0, 0) => {}
+            (v, _) if v > VERSION => return Err(Bad::Other("a newer Tether has made it".into())),
+            _ => return Err(Bad::Damaged),
+        }
+        tx.execute_batch(include_str!("table.sql"))?;
+        tx.pragma_update(None, "user_version", VERSION)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    fn data_version(&self) -> Result<i64, Bad> {
+        Ok(self.db.query_row("PRAGMA data_version", [], |r| r.get(0))?)
+    }
+
+    /// Before each use. False: another file lies there, or none, so it has to be opened anew.
+    pub fn ready(&mut self, key: &str, told: &mut Vec<String>) -> Result<bool, Bad> {
+        if which(&self.at) != self.is || self.key != key {
+            return Ok(false);
+        }
+        if self.data_version()? != self.seen {
+            self.look_through(told)?;
+        }
+        Ok(true)
+    }
+
+    /// Somebody else has written, another Tether or any program that runs as the person. Only what has
+    /// Tether's mark stays in it. The rest is put aside in the same file until the person has seen it.
+    fn look_through(&mut self, told: &mut Vec<String>) -> Result<(), Bad> {
+        self.seen = self.data_version()?;
+        self.has.clear();
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let s = Store { db: &tx, who: &self.who, kind: KIND, key: &self.key };
+        let (mut there, mut foreign) = (HashSet::new(), Vec::new());
+        {
+            let mut q = tx.prepare(&format!("SELECT {COLUMNS} FROM memory_chunks WHERE persona_id=? AND kind=?"))?;
+            for c in q.query_map([self.who.as_str(), KIND], Chunk::read)? {
+                let c = c?;
+                let own = c.is_own(&s);
+                there.insert(c.id.clone());
+                if !own {
+                    foreign.push(c);
+                }
+            }
+        }
+        for c in &foreign {
+            let row = json!({ "id": c.id, "logical": c.logical, "text": c.text, "meta": c.meta, "source": c.source, "at": c.at });
+            tx.execute("INSERT INTO memory_foreign (persona_id, row) VALUES (?,?)", [&self.who, &row.to_string()])?;
+            tx.execute("DELETE FROM memory_chunks WHERE n=?", [c.n])?;
+        }
+        let gone: Vec<String> = s.logged()?.into_iter().filter(|id| !there.contains(id)).collect();
+        if !gone.is_empty() {
+            told.push(format!("{} of its memory had been taken out by another program. What the talk still has of it is back.", pieces(gone.len())));
+        }
+        s.sets_aside(gone, "it was gone")?;
+        s.sets_aside(foreign.into_iter().map(|c| c.id).collect(), "not written by Tether")?;
+        s.repair()?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ what is said goes in
+
+    pub fn lacks(&self, t: &Said) -> bool {
+        !self.has.contains(&t.state())
+    }
+
+    /// Each side of a turn once, however often this is called.
+    pub fn save(&mut self, turns: Vec<Said>) -> Result<(), Bad> {
+        if turns.is_empty() {
+            return Ok(());
+        }
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let s = Store { db: &tx, who: &self.who, kind: KIND, key: &self.key };
+        let mut new = Vec::new();
+        for t in turns {
+            let state = t.state();
+            let meta: BTreeMap<&str, String> = [
+                ("session_id", t.session.clone().unwrap_or_default()),
+                ("open", t.open.join(",")),
+                ("about", t.about.clone().unwrap_or_default()),
+                ("pasted", if t.pasted > 0 { t.pasted.to_string() } else { String::new() }),
+            ]
+            .into_iter()
+            .filter(|(_, v)| !v.is_empty())
+            .collect();
+            let id = |side: &str| format!("{}::{KIND}::{}-{side}", self.who, t.key);
+            let chunk = |side: &str, text: &str, source: &str, at: u64| Chunk::new(&id(side), text, json!(meta), source, &iso(at), Some("turn"));
+            if let Some(typed) = &t.typed {
+                let c = chunk("owner", typed, "user", t.at);
+                match head(&s, &c.logical)? {
+                    None => drop(s.once(c)?),
+                    // The person has said since then that a pasted part is their own words. What they took
+                    // over from somebody else stays.
+                    Some(h) if h.text != c.text && h.by == c.by => s.write(vec![c], How { force: false, reason: Some("the person said that these are their words") })?,
+                    Some(_) => {}
+                }
+            }
+            if let Some((at, text)) = &t.reply {
+                let c = chunk("reply", text, "persona_self", *at);
+                if head(&s, &c.logical)?.is_none() {
+                    s.once(c)?;
+                }
+            }
+            new.push(state);
+        }
+        tx.commit()?;
+        self.has.extend(new);
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ and is found again
+
+    /// How many turns there are, and since when.
+    pub fn turns(&self) -> Result<(usize, u64), Bad> {
+        let q = "SELECT count(DISTINCT substr(logical_id, 1, length(logical_id)-6)), min(created_at) FROM memory_chunks WHERE persona_id=? AND kind=? AND superseded_by IS NULL";
+        let (n, since): (i64, Option<String>) = self.db.prepare_cached(q)?.query_row([self.who.as_str(), KIND], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok((n as usize, since.as_deref().and_then(parse_iso_ms).unwrap_or(0)))
+    }
+
+    /// The current pieces that these words find, with how alike they are from 0 to 1.
+    fn alike(&self, q: &Search) -> Result<Vec<(Chunk, f64)>, Bad> {
+        const HERE: &str = "c.persona_id=?1 AND c.kind=?2 AND c.superseded_by IS NULL AND (?3 IS NULL OR (c.created_at >= date(?3,'-1 day') AND c.created_at < date(?4,'+2 day')))";
+        let columns: String = COLUMNS.split(", ").map(|c| format!("c.{c}")).collect::<Vec<_>>().join(", ");
+        let (from, until) = q.days.clone().unzip();
+        let text = |s: &str| Sql::Text(s.into());
+        let args = |last: Sql| vec![text(&self.who), text(KIND), from.clone().map_or(Sql::Null, Sql::Text), until.clone().map_or(Sql::Null, Sql::Text), last];
+        let days = |c: &Chunk| q.days.as_ref().is_none_or(|(a, b)| parse_iso_ms(&c.at).map(said::day).is_some_and(|d| *a <= d && d <= *b));
+        let mut found: HashMap<i64, (Chunk, f64)> = HashMap::new();
+        if q.words.is_empty() && q.short.is_empty() {
+            let sql = format!("SELECT {columns} FROM memory_chunks c WHERE {HERE} ORDER BY c.created_at DESC, c.n DESC LIMIT ?5");
+            for c in self.db.prepare_cached(&sql)?.query_map(params_from_iter(args(Sql::Integer(LOOKS))), Chunk::read)? {
+                let c = c?;
+                found.insert(c.n, (c, BEST));
+            }
+        }
+        if !q.words.is_empty() {
+            let any = q.words.iter().map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(" OR ");
+            let sql = format!("SELECT {columns}, f.r FROM (SELECT c.n n, bm25(memory_words) r FROM memory_words JOIN memory_chunks c ON c.n=memory_words.rowid WHERE memory_words MATCH ?5 AND {HERE} ORDER BY r, c.n LIMIT {LOOKS}) f JOIN memory_chunks c ON c.n=f.n ORDER BY f.r, f.n");
+            let mut best = None;
+            for one in self.db.prepare_cached(&sql)?.query_map(params_from_iter(args(Sql::Text(any))), |r| Ok((Chunk::read(r)?, r.get::<_, f64>(15)?)))? {
+                let (c, rank) = one?;
+                found.insert(c.n, (c, BEST * (rank / *best.get_or_insert(rank))));
+            }
+        }
+        for w in &q.short {
+            // SQLite knows small and capital letters only of these.
+            let like = if w.is_ascii() { format!("%{w}%") } else { "%".into() };
+            let sql = format!("SELECT {columns} FROM memory_chunks c WHERE {HERE} AND c.text LIKE ?5");
+            let mut n = 0;
+            for c in self.db.prepare_cached(&sql)?.query_map(params_from_iter(args(Sql::Text(like))), Chunk::read)? {
+                let c = c?;
+                if n < LOOKS && said::names(&c.text, &[w]) {
+                    n += 1;
+                    let had = found.entry(c.n).or_insert((c, SHORT));
+                    had.1 = had.1.max(SHORT);
+                }
+            }
+        }
+        let s = Store { db: &self.db, who: &self.who, kind: KIND, key: &self.key };
+        Ok(found.into_values().filter(|(c, _)| days(c) && c.is_own(&s)).collect())
+    }
+
+    /// The best turns, each with both sides.
+    pub fn find(&self, q: &Search) -> Result<Found, Bad> {
+        let now = shelf::now();
+        let mut out = Found::default();
+        let closed = |c: &Chunk| c.logical.ends_with("-reply") && c.meta["open"].as_str().is_some_and(|o| o.split(',').any(|p| !q.open.iter().any(|x| x == p)));
+        let mut best: BTreeMap<String, (f64, Vec<String>)> = BTreeMap::new();
+        let mut hidden = HashSet::new();
+        for (c, alike) in self.alike(q)? {
+            let turn = turn_of(&c.logical).to_string();
+            if closed(&c) {
+                hidden.insert(turn);
+                continue;
+            }
+            if q.not_in.as_deref().is_some_and(|s| c.meta["session_id"] == s) {
+                out.here = true;
+                continue;
+            }
+            let last = c.again.as_deref().and_then(parse_iso_ms).or(parse_iso_ms(&c.at)).unwrap_or(0);
+            let hours = now.saturating_sub(last) as f64 / 3_600_000.0;
+            let sum = rules::sum(alike, rules::kept(hours, c.strength), c.meta["importance"].as_str());
+            let e = best.entry(turn).or_insert((sum, Vec::new()));
+            e.0 = e.0.max(sum);
+            e.1.push(c.id);
+        }
+        out.hidden = hidden.iter().filter(|t| !best.contains_key(*t)).count();
+        let mut order: Vec<(String, (f64, Vec<String>))> = best.into_iter().collect();
+        if q.words.is_empty() && q.short.is_empty() {
+            // Only a time was asked for: the newest of it, by the clock.
+            order.reverse();
+        } else {
+            order.sort_by(|a, b| b.1 .0.total_cmp(&a.1 .0).then_with(|| b.0.cmp(&a.0)));
+        }
+        out.more = order.len().saturating_sub(q.most);
+        order.truncate(q.most);
+        let s = Store { db: &self.db, who: &self.who, kind: KIND, key: &self.key };
+        for (turn, (_, ids)) in order {
+            let side = |side: &str| -> Result<Option<Chunk>, Bad> { Ok(head(&s, &format!("{turn}-{side}"))?.filter(|c| c.is_own(&s))) };
+            let (owner, reply) = (side("owner")?, side("reply")?);
+            let Some(any) = owner.as_ref().or(reply.as_ref()) else { continue };
+            let hides = reply.as_ref().is_some_and(&closed);
+            out.turns.push(Turn {
+                at: turn.rsplit("::t-").next().and_then(|t| t.split('-').next()?.parse().ok()).unwrap_or(0),
+                pasted: any.meta["pasted"].as_str().and_then(|n| n.parse().ok()).unwrap_or(0),
+                owner: owner.map(|c| c.text),
+                reply: reply.filter(|_| !hides).map(|c| c.text),
+                hides,
+            });
+            out.ids.extend(ids);
+        }
+        Ok(out)
+    }
+
+    /// These were of use, so they stay longer.
+    pub fn recalled(&mut self, ids: &[String]) -> Result<(), Bad> {
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Store { db: &tx, who: &self.who, kind: KIND, key: &self.key }.recalled(ids, &iso(shelf::now()))?;
+        Ok(tx.commit()?)
+    }
+
+    // ------------------------------------------------------------ what somebody else wrote
+
+    /// One line for each, as they came.
+    pub fn foreign(&self) -> Result<String, Bad> {
+        let mut q = self.db.prepare_cached("SELECT row FROM memory_foreign WHERE persona_id=? ORDER BY n")?;
+        let all = q.query_map([&self.who], |r| Ok(r.get::<_, String>(0)? + "\n"))?.collect::<Result<_, _>>()?;
+        Ok(all)
+    }
+
+    /// The person has seen them. `take`: they count from now on, each as the newest version of what it
+    /// says it is. `still`: they are the ones that were seen.
+    pub fn decide(&mut self, take: bool, still: impl Fn(&str) -> bool) -> Result<bool, Bad> {
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let s = Store { db: &tx, who: &self.who, kind: KIND, key: &self.key };
+        let rows: Vec<String> = tx.prepare("SELECT row FROM memory_foreign WHERE persona_id=? ORDER BY n")?.query_map([&self.who], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        if !still(&rows.iter().map(|r| format!("{r}\n")).collect::<String>()) {
+            return Ok(false);
+        }
+        for row in rows.iter().filter(|_| take) {
+            let v: Value = serde_json::from_str(row).unwrap_or_default();
+            let t = |k: &str| v[k].as_str().unwrap_or_default();
+            // One that is there and says the same needs no second version.
+            if head(&s, t("logical"))?.is_some_and(|h| h.text == t("text")) {
+                continue;
+            }
+            let meta = if v["meta"].is_object() { v["meta"].clone() } else { json!({}) };
+            let at = parse_iso_ms(t("at")).map_or_else(|| iso(shelf::now()), iso);
+            let mut c = Chunk::new(t("id"), t("text"), meta, if t("source") == "persona_self" { "persona_self" } else { "user" }, &at, Some("outside"));
+            c.logical = t("logical").into();
+            if tx.prepare_cached("SELECT 1 FROM memory_chunks WHERE id=? AND logical_id<>?")?.exists([&c.id, &c.logical])? {
+                c.id = format!("{}::{KIND}::outside-{}", self.who, crate::persona::who::random_hex(8));
+            }
+            s.write(vec![c], How { force: false, reason: Some("the person took it over") })?;
+        }
+        tx.execute("DELETE FROM memory_foreign WHERE persona_id=?", params![self.who])?;
+        tx.commit()?;
+        Ok(true)
+    }
+}
+
+/// The version that counts.
+fn head(s: &Store, logical: &str) -> Result<Option<Chunk>, Bad> {
+    Ok(s.select("persona_id=? AND kind=? AND logical_id=? AND superseded_by IS NULL", [s.who, s.kind, logical])?.pop())
+}
+
+/// Both sides have as many letters.
+fn turn_of(logical: &str) -> &str {
+    logical.strip_suffix("-owner").or(logical.strip_suffix("-reply")).unwrap_or(logical)
+}
+
+fn pieces(n: usize) -> String {
+    if n == 1 { "One piece".into() } else { format!("{n} pieces") }
+}

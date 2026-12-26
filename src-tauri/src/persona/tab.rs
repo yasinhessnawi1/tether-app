@@ -139,6 +139,9 @@ impl Personas {
         changed.extend(self.foreign(id, dir).map_err(|e| problem.push(e)).unwrap_or_default());
         let today = budget::today(dir, id, now).map_err(|e| problem.push(e)).unwrap_or_default();
         problem.extend(self.talk_problem(id));
+        let (told, theirs) = self.memory_shown(id, dir);
+        problem.extend(told);
+        changed.extend(theirs);
         let known = self.learnt(dir, &found, home, now).unwrap_or_else(|e| {
             problem.push(e);
             Known::new()

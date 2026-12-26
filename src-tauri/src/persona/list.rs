@@ -421,7 +421,7 @@ mod tests {
         assert!(r.text.contains("Promised for 2026-12-28: Look at the import"));
         assert!(!serde_json::to_string(&o).unwrap().contains("quote") && note.quotes.is_empty());
         // It stands in the block of the next talk as one string under "reported", and nowhere else.
-        let block = crate::persona::block::start(Some(crate::persona::block::Before { note: Some(note), back: Vec::new() }), &json!([]), &[], NOW);
+        let block = crate::persona::block::start(Some(crate::persona::block::Before { note: Some(note), back: Vec::new() }), &json!([]), &[], "", NOW);
         assert_eq!(block.matches("speaker: owner").count(), 1);
         let line = block.lines().find(|l| l.contains("speaker: owner")).unwrap();
         let v: Value = serde_json::from_str(line.trim().strip_prefix("reported: ").unwrap()).unwrap();

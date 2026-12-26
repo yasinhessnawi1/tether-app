@@ -2,7 +2,7 @@
 //! up for the whole file: it is set before the library reads anything, and it holds nothing of the
 //! person's. No Claude is started: a small program stands in for it (tests/fixtures/bin/persona-claude).
 //!
-//!   cargo test --no-default-features --test persona
+//!   cargo test --no-default-features --features memory --test persona
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
@@ -272,7 +272,7 @@ fn stranger(flag: &str, one: &One, said: &str) -> String {
 
 #[test]
 fn a_shell_that_claims_the_tab_is_refused() {
-    let one = one("door", "plain", &[json!({ "tool": "overview" }), json!({ "tool": "close_talk", "args": { "lines": [{ "text": "We chose a name" }] } }), json!({ "prompt": "Hello" })]);
+    let one = one("door", "plain", &[json!({ "tool": "overview" }), json!({ "tool": "close_talk", "args": { "lines": [{ "text": "We chose a name" }] } }), json!({ "tool": "recall", "args": { "words": ["cart"] } }), json!({ "prompt": "Hello" })]);
     one.start().unwrap();
     one.logged("done");
     one.is("ready");
@@ -280,11 +280,12 @@ fn a_shell_that_claims_the_tab_is_refused() {
     let find = |key: &str, is: &str| log.iter().find(|l| l[key] == is).cloned().unwrap_or_else(|| panic!("no {key} {is}: {log:#?}"));
 
     // It gets its tools, and through its hooks what Tether puts before a turn.
-    assert_eq!(one.logged("tools")["tools"], json!(["overview", "read", "list", "close_talk"]));
+    assert_eq!(one.logged("tools")["tools"], json!(["overview", "read", "list", "recall", "close_talk"]));
     let answer = &find("called", "overview")["answer"];
     let found: Value = serde_json::from_str(answer["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!((&answer["isError"], &found["projects"][0]["name"]), (&json!(false), &json!("shop")), "{answer}");
     assert_eq!(find("called", "close_talk")["answer"]["isError"], false);
+    assert!(find("called", "recall")["answer"].to_string().contains("Nothing is kept yet."));
     let put = |event: &str| serde_json::from_str::<Value>(find("hook", event)["out"].as_str().unwrap()).unwrap()["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_string();
     assert!(put("SessionStart").starts_with("tether\n  now: "));
     assert!(put("UserPromptSubmit").starts_with("tether\n  turn: 1\n  speaker: unknown\n"));
@@ -299,9 +300,9 @@ fn a_shell_that_claims_the_tab_is_refused() {
     let args = one.logged("args");
     let args: Vec<&str> = args["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
     let session = args[args.iter().position(|a| *a == "--session-id").unwrap() + 1];
-    let asked = "{\"id\":1,\"method\":\"tools/list\"}\n{\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"overview\",\"arguments\":{}}}\n";
+    let asked = "{\"id\":1,\"method\":\"tools/list\"}\n{\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"overview\",\"arguments\":{}}}\n{\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"recall\",\"arguments\":{\"words\":[\"cart\"]}}}\n";
     let got = stranger("--persona-tools", &one, asked);
-    assert!(got.lines().count() == 2 && got.contains("Tether does not answer.") && got.contains("\"isError\":true") && !got.contains("shop"), "{got}");
+    assert!(got.lines().count() == 3 && got.matches("Tether does not answer.").count() == 2 && got.matches("\"isError\":true").count() == 2 && !got.contains("shop"), "{got}");
     let hook = |event: &str| stranger("--persona-hook", &one, &json!({ "session_id": session, "hook_event_name": event, "prompt": "x" }).to_string());
     let got: Value = serde_json::from_str(&hook("UserPromptSubmit")).unwrap();
     assert_eq!((&got["decision"], &got["reason"]), (&json!("block"), &json!("Tether does not answer.")));

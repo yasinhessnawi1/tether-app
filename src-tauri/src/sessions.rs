@@ -381,8 +381,8 @@ fn summary_of(buf: &[u8]) -> Option<String> {
 
 // ---------------------------------------------------------------- usage limits
 
-/// As Claude writes it, for tests.
-#[cfg(test)]
+/// Ms since the epoch in the form that Claude writes.
+#[cfg(any(test, feature = "memory"))]
 pub(crate) fn iso(ms: u64) -> String {
     let (days, s) = ((ms / 86_400_000) as i64 + 719_468, ms / 1000 % 86_400);
     let (era, of) = (days / 146_097, days % 146_097);

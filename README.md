@@ -60,7 +60,10 @@ What you say to it stands as plain text in two kinds of places, readable by ever
 Tether's own folder, under `persona`, and in Claude's transcript, under `projects` in the folder of each
 account it has been on, or was only started on: Claude needs the transcript there before it starts, also when
 you then say nothing there. Tether does not list that transcript among your sessions, and to delete `persona`
-does not delete it. When a program changes the settings, the projects, the list or the talk in `persona`, that
+does not delete it. Its memory, `persona/memory`, has the same words once more, in a file made to be searched.
+Before you say something it looks there for your words, and it can look for others itself; it finds words, not
+meanings, and says when it finds nothing. When that file is lost or damaged, it is made again from the talk.
+When a program changes the settings, the projects, the list, the talk or the memory in `persona`, that
 counts only after you have seen it and clicked. A program that also forges what Tether keeps there to notice
 this (`accepted.json`, `key`) is not stopped.
 
@@ -261,3 +264,5 @@ installed Tether takes an update again: keep a copy somewhere safe, never in the
 ## Licence
 
 [MIT](LICENSE). The licences of what Tether is built with come with each release.
+The rules by which a persona remembers are those of [persona-core](https://pypi.org/project/persona-core/)
+(MIT), written anew in Rust; `src-tauri/tests/memory` checks them against what persona-core itself does.

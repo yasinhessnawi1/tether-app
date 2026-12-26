@@ -29,6 +29,7 @@ pub mod door;
 #[cfg(unix)]
 pub mod hook;
 pub mod list;
+mod memory;
 pub mod overview;
 pub mod projects;
 pub mod said;
@@ -157,7 +158,9 @@ struct Inner {
     files: Mutex<()>,
     /// The short names, the same on the page and in the talk.
     refs: Mutex<overview::Refs>,
-    /// What is said. Taken alone, or after `awake` or `files`; nothing else is taken while it is held.
+    /// What they remember. Taken alone or after `awake`, and before `talks`.
+    memory: Mutex<HashMap<Id, memory::Held>>,
+    /// What is said. Taken alone, or after `awake`, `files` or `memory`; nothing else is taken while it is held.
     talks: Mutex<HashMap<Id, speak::Kept>>,
     /// What the last look found, and when: before a turn there is no time for another one.
     seen: Mutex<Option<(u64, overview::Sources)>>,
@@ -189,6 +192,7 @@ impl Personas {
             accepted: Mutex::default(),
             files: Mutex::default(),
             refs: Mutex::default(),
+            memory: Mutex::default(),
             talks: Mutex::default(),
             seen: Mutex::default(),
             told: Mutex::default(),

@@ -99,6 +99,7 @@ describe("setting up", () => {
   it("says what somebody else wrote, and what a click does with it", () => {
     const c = { was: null, is: "x", sha: "" };
     expect(changedWords({ ...c, file: "talks/varde.jsonl" })).toMatchObject({ back: "Take these lines out" });
+    expect(changedWords({ ...c, file: "memory/varde.sqlite" })).toMatchObject({ back: "Take these pieces out", what: expect.stringContaining("memory") as string });
     expect(changedWords({ ...c, file: "list.json" })).toMatchObject({ back: "Take the file away", what: expect.stringContaining("Our list") as string });
     expect(changedWords({ ...c, file: "projects.json", was: "y" })).toMatchObject({ back: "Put back what counts" });
   });
