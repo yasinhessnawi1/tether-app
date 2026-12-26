@@ -6,6 +6,8 @@ import { quoted } from "../ui/messages-pure";
 export interface SourceNews {
   /** The main checkout of Tether. */
   folder: string;
+  /** "owner/name" on GitHub. */
+  repository: string;
   /** The newest Claude Code that a checkout here is made for. */
   known: string;
   /** Versions that somebody has begun with here. */
@@ -39,6 +41,6 @@ export function question(n: News, found: SourceNews, account: string): string {
   return [
     `Tether is made for ${madeFor(n, found)}. In ${n.to}: ${count(n.new.length, "new name")}, ${count(n.gone.length, "name")} gone. ${BENCH[n.bench]}`,
     n.lines.length ? "\nFrom its changelog:\n" + n.lines.slice(0, LINES).map(quoted).join("\n") + (more > 0 ? `\nand ${count(more, "more line")}` : "") : "",
-    `\nA session under ${account} would work in a new folder beside ${found.folder}, on a branch of its own. It is told to propose only, and not to push, merge or publish. You read what it made.`,
+    `\nA session under ${account} would work in a new folder beside ${found.folder}, on a branch of its own, from what ${found.repository} on GitHub has now. It is told to propose only, and not to push, merge or publish. You read what it made.`,
   ].filter(Boolean).join("\n");
 }

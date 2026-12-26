@@ -756,6 +756,12 @@ fn failed_in(dir: &Path, version: &str) -> Option<String> {
     (v == version).then(|| why.trim().to_string())
 }
 
+/// Who the releases belong to on GitHub, and Tether's own source beside them.
+#[cfg(any(feature = "gui", test))]
+pub(crate) fn owner() -> &'static str {
+    RELEASES.split('/').nth(3).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
