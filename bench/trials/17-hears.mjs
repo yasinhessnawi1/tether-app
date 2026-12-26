@@ -6,7 +6,7 @@ import { HERE, KEYS, pasted, pause } from "../claude.mjs";
 import { bash, line, stats, witnesses } from "../tools.mjs";
 
 export const title = "word for a session that works or has something running beside it";
-export const minutes = 25;
+export const minutes = 32;
 
 const NEWS = "A message has come for you in the room. Read it with the room_read tool of tether.";
 const manual = ["--permission-mode", "default", "--allowed-tools", "Bash,Agent,mcp__tether"];
@@ -14,7 +14,7 @@ const manual = ["--permission-mode", "default", "--allowed-tools", "Bash,Agent,m
 /** The server and the hooks, as Tether would add them. */
 export function word(root, how = "") {
   fs.mkdirSync(root, { recursive: true });
-  const tool = (event) => [{ hooks: [{ type: "mcp_tool", server: "tether", tool: "hook", timeout: 5, input: { event, agent: "${agent_id}", active: "${stop_hook_active}", last: "${last_assistant_message}", session: "${session_id}" } }] }];
+  const tool = (event) => [{ hooks: [{ type: "mcp_tool", server: "tether", tool: "hook", timeout: 5, input: { event, agent: "${agent_id}", active: "${stop_hook_active}", last: "${last_assistant_message}", session: "${session_id}", tasks: "${background_tasks}", crons: "${session_crons}" } }] }];
   return {
     args: [...manual, ...(how === "none" ? [] : ["--mcp-config", JSON.stringify({ mcpServers: { tether: { command: process.execPath, args: [path.join(HERE, "tools-server.mjs"), root, how] } } })])],
     hooks: (h) => ({ PermissionRequest: [{ hooks: [h] }], PostToolBatch: tool("PostToolBatch"), Stop: tool("Stop") }),
@@ -72,6 +72,32 @@ export async function run(t) {
       return out;
     });
   }
+
+  // What the turn's end and the terminal's own reports say of what runs beside it, while a turn runs and after it.
+  for (const what of ["command", "watcher", "agent"]) await part(`what lists a ${what} beside the prompt`, async () => {
+    const w = word(path.join(t.dir, `word-lists-${what}`));
+    const model = await t.model({
+      ...plays,
+      watcher: [{ tools: [{ name: "Monitor", input: { description: "Watches", command: "sleep 200; echo tick", timeout_ms: 300000 } }] }, { text: "I watch." }],
+      slow: [{ tools: [bash("sleep 4")] }, { text: "Slow and over." }],
+    });
+    const s = await t.session(model, { args: [...w.args.slice(0, 3), "Bash,Agent,Monitor,mcp__tether", ...w.args.slice(4)], hooks: w.hooks });
+    await s.ready();
+    const from = s.note("sent");
+    await s.type(`play:${what}`);
+    await s.after(from, over, 30000, "the end of the turn");
+    await pause(3000);
+    const file = structuredClone(s.file);
+    const again = s.note("second");
+    await s.type("play:slow");
+    await s.after(again, over, 30000, "the second turn");
+    await pause(3000);
+    const osc = s.events.filter((e) => e.at >= from.at && e.what === "osc").map(({ what: _, at, ...e }) => ({ at: at - from.at, ...e }));
+    const out = { "the hook": w.heard().map((h) => ({ ...h, at: h.at - from.at })), osc, file, "after the second turn": s.file, "the second turn began": again.at - from.at };
+    t.save(`lists-${what}.txt`, s.screen());
+    await s.end();
+    return out;
+  });
 
   await part("an agent beside the prompt asks for permission", async () => {
     const model = await t.model(plays);
