@@ -11,7 +11,7 @@ import { sessionSays, wordOf } from "../ui/signs";
 import { askedIdeas, newButton, openIdea } from "../idea";
 import { keyText } from "../commands";
 import { mountWaits } from "../waits/index";
-import { keyOf } from "../waits/pure";
+import { keyOf, ROOM } from "../waits/pure";
 import type { Ask } from "../notch/pure";
 import { size, worthShowing } from "../memory/pure";
 import { openNewSessionDialog, openManageDialog, startLogin } from "./dialogs";
@@ -228,7 +228,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
       return allSessions().filter((s) => want.has(keyOf(s.machine, s.sessionId)) && !silent(s.machine)).map((s) => keyOf(s.machine, s.sessionId));
     },
     open(w) {
-      if (w.key === "room") return ctx.command("room");
+      if (w.key === ROOM) return ctx.command("room");
       // The tab that asks, where there is one; else the session, which gets a tab.
       if (w.tab !== null && ctx.showTab(w.tab)) return;
       const s = allSessions().find((x) => x.machine === w.session?.machine && x.sessionId === w.session.id && x.live) ?? allSessions().find((x) => x.machine === w.session?.machine && x.sessionId === w.session.id);
@@ -1220,7 +1220,8 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
       if (hidden > 0) frag.appendChild(h("div", { class: "ses-note" }, `${hidden} more rows not shown. Collapse a group or search to narrow the list.`));
     }
 
-    if (view !== "archive" && !loading) frag.appendChild(footLine(archived.length));
+    // Also while one machine is still silent: what the others have is within reach.
+    if (view !== "archive" && (!loading || everything.length)) frag.appendChild(footLine(archived.length));
 
     const top = list.scrollTop;
     const row = list.contains(document.activeElement) ? document.activeElement?.closest<HTMLElement>(STOPS) : null;
