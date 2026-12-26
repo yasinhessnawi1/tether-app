@@ -1028,7 +1028,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await wants("More contrast");
       if (root.contrast !== "more") throw new Error("no more contrast");
       if (env.pictures) await picture(theme + "-more-contrast");
-      const ticks = (await menuBar()).filter((l) => l.on).map((l) => l.label);
+      const ticks = (await menuBar()).filter((l) => l.on && l.id !== "calm").map((l) => l.label);
       if (String(ticks) !== [theme === "dark" ? "Dark" : "Light", "More Contrast", "100%"].join()) throw new Error("ticks at " + ticks);
       await wants("More contrast");
       if (root.contrast) throw new Error("more contrast stayed");
@@ -1080,12 +1080,15 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     if (Math.abs(now - start) > 9) throw new Error("the usual size is not what it was: " + now + ", " + start);
     await keyboardIn(".lay-claude", "after the keys");
     // Nothing moves: one rule for all of it, whatever a sheet says further down.
-    await wants("Nothing moves");
+    // Where the system asks for it, it holds already, and the line is grey with its tick.
+    const calm = await inMenuBar("Nothing moves");
+    if (!calm.can && !calm.on) throw new Error("Nothing Moves is grey without a tick");
+    if (calm.can) await wants("Nothing moves");
     await click(one(".ses-row", "Draw the garden map"), "right");
     await must(() => shown(".ses-menu").length === 1, "the right click opened no menu");
     const moves = getComputedStyle(one(".ses-menu")).animationName;
     await key(KEY.escape);
-    await wants("Nothing moves");
+    if (calm.can) await wants("Nothing moves");
     if (moves !== "none") throw new Error("the menu still fades: " + moves);
     // From the menu, with terminal and files a step larger than the rest.
     for (const theme of ["light", "dark"]) {
