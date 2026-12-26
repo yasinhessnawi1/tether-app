@@ -3,7 +3,7 @@
 machine only. It prints its port. "use the list" in a prompt makes it call that tool once, and "who speaks" makes it
 repeat what it was told about that. "word by word" is a long answer, "think first" a late one, and "make the file"
 asks to run a command. "the shelf", "the agent", "the command" and "the steps" do what they say, and what Tether says is to be
-read is read. With a file as its argument it writes down there what it was sent."""
+read is read. "Use tool" with a name and an input uses that tool of Tether. With a file as its argument it writes down there what it was sent."""
 import itertools, json, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -29,12 +29,18 @@ def tether(body, new, names):
     child = "child work" in json.dumps(body["messages"][0])
     if names:
         with open(sys.argv[1], "a") as f:
-            f.write(json.dumps(dict(child=child, new=new)) + "\n")
+            f.write(json.dumps(dict(child=child, other="second-folder" in json.dumps(body), new=new)) + "\n")
     if child and shell:
         return use(shell, command="sleep 3", description="Look")
     for tool in ("room_read", "shelf_read"):
         if tool + " tool" in said and "mcp__tether__" + tool in names:
             return use("mcp__tether__" + tool)
+    if not any(b["type"] == "tool_result" for b in new):
+        # "Use tool <name> <its input>"
+        for text in words(new):
+            if text.startswith("Use tool "):
+                name, given = text[9:].strip().split(" ", 1)
+                return use("mcp__tether__" + name, **json.loads(given))
     last, steps = None, 0
     for m in body["messages"]:
         for b in [dict(type="text", text=m["content"])] if isinstance(m["content"], str) else m["content"]:
