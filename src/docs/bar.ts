@@ -13,11 +13,11 @@ import { NAME_MAX, edited, inRoots, localButtons, localRoots, mountOf, mountsIn,
 import { askInFront, pageState, type PageState } from "./page";
 import { DOCS, board, changedSince, mainCheckout, setUpTask, setUpText, statusFile, updateTask, upwards } from "./pure";
 import { HERE } from "../platform";
+import { icon } from "../ui/icons";
+import { openMenu } from "../ui/menu";
 
 const LS_SEEN = "tether.docs.seen";
 const DAY_MS = 86_400_000;
-
-type Menu = (x: number, y: number, items: { label: string; action: () => void; disabled?: boolean }[]) => void;
 
 interface Found {
   machine: string;
@@ -88,23 +88,23 @@ async function goneRoots(): Promise<string[]> {
 const folders = (n: number) => n + (n === 1 ? " folder that is gone" : " folders that are gone");
 
 /** A page on GitHub, signed in as one of the GitHub accounts at the sidebar's foot. */
-export function openOnGithub(ctx: AppCtx, showMenu: Menu, url: string, e: MouseEvent): void {
+export function openOnGithub(ctx: AppCtx, url: string, e: MouseEvent): void {
   const all = parseApps(localStorage.getItem(LS_APPS)).filter((a) => a.app === "github");
   const go = (a: (typeof all)[number]) => ctx.emit("page-open", { configDir: "", name: entryName(a), url, site: entrySite(a)! });
   if (all.length < 2) return go(all[0] ?? { app: "github", account: "" });
-  showMenu(e.clientX, e.clientY, all.map((a) => ({ label: entryName(a), action: () => go(a) })));
+  openMenu(e.clientX, e.clientY, all.map((a) => ({ label: entryName(a), action: () => go(a) })));
 }
 
 /** One line above the file list: where the project stands, its dashboard, and what is new in `.docs`. */
-export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; update(ws: Workspace | null): void } {
+export function mountDocsBar(ctx: AppCtx): { el: HTMLElement; update(ws: Workspace | null): void } {
   const el = h("div", { class: "docs-bar" });
   el.style.display = "none";
-  const dev = mountDev(ctx, showMenu);
+  const dev = mountDev(ctx);
   let turn = 0;
   let folder = "";
   let lookedFor = "";
 
-  const button = (label: string, title: string, run: (e: MouseEvent) => void) => {
+  const button = (label: string | Node, title: string, run: (e: MouseEvent) => void) => {
     const b = h("button", { class: "ses-btn ses-small", type: "button", title }, label);
     b.addEventListener("click", run);
     return b;
@@ -147,7 +147,7 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
       e.preventDefault();
       const list = row(f);
       const at = list.findIndex((x) => x.id === b.id);
-      showMenu(e.clientX, e.clientY, [
+      openMenu(e.clientX, e.clientY, [
         { label: "Edit...", action: () => edit(f, b) },
         { label: "Move left", disabled: at <= 0, action: () => move(f, b, -1) },
         { label: "Move right", disabled: at >= list.length - 1, action: () => move(f, b, 1) },
@@ -260,7 +260,7 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
         ? [
             button(news.length + " changed", "Pages in .docs that changed since you last opened this list", (e) => {
               const at = (e.currentTarget as HTMLElement).getBoundingClientRect();
-              showMenu(at.left, at.bottom + 2, news.slice(0, 20).map((n) => ({ label: n.name, action: () => ctx.openFile(f.machine, n.path) })));
+              openMenu(at.left, at.bottom + 2, news.slice(0, 20).map((n) => ({ label: n.name, action: () => ctx.openFile(f.machine, n.path) })));
               try {
                 localStorage.setItem(LS_SEEN, JSON.stringify({ ...seenTimes(), [key]: Date.now() }));
               } catch {
@@ -269,10 +269,10 @@ export function mountDocsBar(ctx: AppCtx, showMenu: Menu): { el: HTMLElement; up
             }),
           ]
         : []),
-      ...(f.github ? [button(APPS.github.name, f.github, (e) => openOnGithub(ctx, showMenu, f.github!, e))] : []),
+      ...(f.github ? [button(APPS.github.name, f.github, (e) => openOnGithub(ctx, f.github!, e))] : []),
       ...(f.machine === "local" ? [dev.button(f.root)] : []),
       ...buttons.map((b) => pageButton(f, b)),
-      button("+", "Add a button for a web page of this project", () => edit(f, null)),
+      button(icon("plus"), "Add a button for a web page of this project", () => edit(f, null)),
       ...(old.length && f.machine === "local" ? [button("Remove " + old.length + " old", "The buttons of " + folders(old.length) + ":\n" + old.join("\n"), () => void removeOld())] : []),
     );
     el.style.display = "";

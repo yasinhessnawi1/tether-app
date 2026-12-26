@@ -4,6 +4,7 @@ import type { AppCtx } from "../ctx";
 import { h } from "../dom";
 import { errText, openModal } from "../sessions/modal";
 import { counts, KINDS, matches, picture, short, type Dot, type Picture, type Ring } from "./pure";
+import { calm } from "../ui/motion";
 
 const LOOK_MS = 5000;
 const PLAY_MS = 12_000;
@@ -224,6 +225,7 @@ async function openMind(ctx: AppCtx): Promise<void> {
     playing = 0;
     play.textContent = "Watch it grow";
   };
+  if (calm()) play.style.display = "none"; // the slider beside it shows the same, by hand
   play.addEventListener("click", () => {
     if (playing) return stopPlaying();
     play.textContent = "Stop";

@@ -576,7 +576,7 @@ mod tests {
     }
 
     fn live(status: &str) -> Option<LiveInfo> {
-        Some(LiveInfo { pid: 1, status: status.into(), kind: "interactive".into(), name: None, job_id: None, bridge_session_id: None })
+        Some(LiveInfo { pid: 1, status: status.into(), kind: "interactive".into(), name: None, job_id: None, bridge_session_id: None, status_at: None })
     }
 
     fn ask(id: u64, cwd: &str, tool: &str, input: Value) -> Ask {

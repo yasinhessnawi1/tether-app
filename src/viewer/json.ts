@@ -1,4 +1,5 @@
 import { h, clear } from "../dom";
+import { icon } from "../ui/icons";
 import type { Viewer, ViewerHost } from "./types";
 import { createDual } from "./dual";
 import { readAtOnce, wholeText } from "./disk";
@@ -41,6 +42,7 @@ function row(key: string | null, inList: boolean, v: unknown, depth: number, ope
     head.disabled = true;
     return head;
   }
+  head.prepend(icon("closed"));
   const below = h("div");
   const toggle = (on: boolean): void => {
     head.setAttribute("aria-expanded", String(on));

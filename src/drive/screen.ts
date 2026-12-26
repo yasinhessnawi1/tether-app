@@ -75,7 +75,7 @@ function kind(el: HTMLElement): string {
   if (el instanceof HTMLTextAreaElement) return "field";
   if (el instanceof HTMLInputElement) return el.type === "checkbox" || el.type === "radio" ? el.type : "field";
   if (el.matches('[role="tab"], .ed-tab')) return "tab";
-  if (el.matches(".ses-menu-item, .ctxmenu-item")) return "entry";
+  if (el.matches(".ses-menu-item")) return "entry";
   if (el.matches(".ses-row")) return "session";
   if (el.matches(".prs-row")) return "pull request";
   if (el.matches(".ft-row")) return "file";
@@ -96,7 +96,7 @@ function state(el: HTMLElement): string {
 /** The parts of the window; what lies over it comes last. */
 function places(part: string | null): [string, HTMLElement][] {
   const all = [...document.querySelectorAll<HTMLElement>("[data-part]")].filter(seen).map((el): [string, HTMLElement] => [el.dataset.part!, el]);
-  for (const el of document.querySelectorAll<HTMLElement>(".ses-modal, .ses-menu, .ctxmenu")) all.push(["dialog", el]);
+  for (const el of document.querySelectorAll<HTMLElement>(".ses-modal, .ses-menu")) all.push(["dialog", el]);
   for (const el of document.querySelectorAll<HTMLElement>(".toast")) all.push(["note", el]);
   return part ? all.filter(([n]) => n === part) : all;
 }

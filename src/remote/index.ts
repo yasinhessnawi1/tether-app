@@ -8,7 +8,10 @@ import type { BridgeEntry, Machine, Profile, SessionInfo } from "../api";
 import type { AppCtx, PageInfo, Workspace } from "../ctx";
 import { h } from "../dom";
 import { byUse } from "../sessions/pure";
-import { errText, openMenu, type MenuItem } from "../sessions/modal";
+import { errText } from "../sessions/modal";
+import { openMenu, type MenuItem } from "../ui/menu";
+import { setSign, sign } from "../ui/icons";
+import { signOf, statusFacts } from "../ui/signs";
 import {
   CLAUDE_CODE_HOME,
   PLACES,
@@ -317,7 +320,7 @@ export function mountRemotePane(ctx: AppCtx, data: RemoteData): RemotePane {
           const b = h(
             "button",
             { class: "rem-account", type: "button" },
-            h("span", { class: "ses-dot" }),
+            sign("closed"),
             h("span", { class: "ses-head-label" }, p.name),
             h("span", { class: "ses-head-sub" }, p.email ?? ""),
           );
@@ -342,7 +345,8 @@ export function mountRemotePane(ctx: AppCtx, data: RemoteData): RemotePane {
       const on = dir === account;
       b.classList.toggle("rem-on", on);
       b.setAttribute("aria-pressed", String(on));
-      b.querySelector(".ses-dot")?.classList.toggle("ses-idle", ready.has(dir));
+      const mark = b.querySelector<SVGSVGElement>(".sign");
+      if (mark) setSign(mark, ready.has(dir) ? "ready" : "closed");
       b.title = [p?.name, p?.email, ready.has(dir) ? "Signed in to claude.ai here" : "Not signed in to claude.ai here yet", "Right-click for chats, projects and artifacts"].filter(Boolean).join("\n");
     });
   }
@@ -364,11 +368,11 @@ export function mountRemotePane(ctx: AppCtx, data: RemoteData): RemotePane {
       el.setAttribute("data-sig", sig);
       el.replaceChildren(
         ...mine.map(({ session: s, bridge }) => {
-          const status = s.live?.status;
+          const mark = signOf(statusFacts(s.live?.status));
           const b = h(
             "button",
-            { class: "rem-session", type: "button", title: data.title(s) + "\n" + (status === "waiting" ? "Waiting for you" : status === "busy" ? "Working" : "Running") + " in " + s.cwd },
-            h("span", { class: "ses-dot " + (status === "busy" ? "ses-busy" : status === "waiting" ? "ses-wait" : "ses-idle") }),
+            { class: "rem-session", type: "button", title: data.title(s) + "\n" + (mark === "needs" ? "Waiting for you" : mark === "work" ? "Working" : "Running") + " in " + s.cwd },
+            sign(mark),
             h("span", { class: "ses-title" }, data.title(s)),
             h("span", { class: "ses-row-sub" }, placeText(s)),
           );

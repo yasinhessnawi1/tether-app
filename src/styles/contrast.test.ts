@@ -124,14 +124,22 @@ describe("every other file", () => {
       for (const m of l.matchAll(/font(?:-size)?:\s*([^;}]+)/g)) {
         if (/^max\(12px,/.test(m[1])) continue;
         const [, n, unit] = /(?:^|\s)([\d.]+)(px|em|rem|%)/.exec(m[1]) ?? [];
-        // Text in the viewer is measured against 15 px.
-        if (n && (unit === "px" ? Number(n) : unit === "%" ? Number(n) * 0.15 : Number(n) * 15) < 12) return true;
+        // One rem is 10 px, see base.css. Text in the viewer is measured against 15 px.
+        if (n && Number(n) * { px: 1, rem: 10, em: 15, "%": 0.15 }[unit as "px"] < 11.99) return true;
       }
-      return /font-?size["']?\s*[:,]\s*(?:String\()?["']?(?:\d|1[01])(?!\d|\.?\d*em)/i.test(l);
+      return /font-?size["']?\s*[:,]\s*(?:String\()?["']?(?:\d|1[01])(?!\d|\.?\d*r?em)/i.test(l);
     };
-    expect([small(".a { font-size: 11px; }"), small(".a { font: 10px/1.4 x; }"), small("fontSize: 11,"), small('fontSize: "11.5px"'), small('"font-size", String(11 * unit)'), small("font-size: 0.7em;")]).toEqual([true, true, true, true, true, true]);
-    expect([small(".a { font: 600 22px x; }"), small("fontSize: 12,"), small('fontSize: "13px"'), small("font-size: 2em;"), small("font: inherit;")]).toEqual([false, false, false, false, false]);
-    expect(lines(all, small)).toEqual([]);
+    expect([small(".a { font-size: 11px; }"), small(".a { font: 10px/1.4 x; }"), small("fontSize: 11,"), small('fontSize: "11.5px"'), small('"font-size", String(11 * unit)'), small("font-size: 0.7em;"), small("font-size: 1.1rem;")]).toEqual([true, true, true, true, true, true, true]);
+    expect([small(".a { font: 600 22px x; }"), small("fontSize: 12,"), small('fontSize: "13px"'), small("font-size: 2em;"), small("font: inherit;"), small("font: 1.2rem x;")]).toEqual([false, false, false, false, false, false]);
+    expect(read("src/styles/base.css")).toMatch(/:root \{[^}]*font-size: 10px;/);
+    expect(lines(all, small).filter((l) => l !== "src/styles/base.css: font-size: 10px;")).toEqual([]);
+  });
+
+  it("lets one rule say whether anything moves", () => {
+    // ui/motion.ts asks the system and the person; a sheet that asks by itself knows only half of it.
+    expect(all.filter((f) => f !== "src/ui/motion.ts" && /prefers-reduced-motion/.test(readFileSync(f, "utf8")))).toEqual([]);
+    expect(lines(sheets, (l) => /animation:.*infinite|transition:/.test(l) && !/none !important/.test(l))).toEqual([]);
+    expect(scripts.filter((f) => /\.animate\b/.test(readFileSync(f, "utf8")) && !/\bcalm\(/.test(readFileSync(f, "utf8")))).toEqual([]);
   });
 
   it("gives every kind of word in the editor one of the colours of code", () => {

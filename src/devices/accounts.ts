@@ -11,7 +11,7 @@ const INSTALL = "curl -fsSL https://claude.ai/install.sh | bash";
 /** Choose accounts of this Mac to sign in on another machine, each through Claude's own sign-in. */
 export function openAccountsDialog(ctx: AppCtx, m: Machine): void {
   const name = m.label || m.id;
-  const modal = openModal({ title: "Accounts on " + name, width: 480 });
+  const modal = openModal({ title: "Accounts on " + name, width: 560 });
   const later = h("button", { class: "ses-btn", type: "button" }, "Not now");
   later.addEventListener("click", () => modal.close());
   modal.footer.append(later);

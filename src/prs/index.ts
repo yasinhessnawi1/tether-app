@@ -7,7 +7,8 @@ import { githubPage } from "../apps/pure";
 import { findProject, openOnGithub } from "../docs/bar";
 import { mainCheckout } from "../docs/pure";
 import { openForm } from "../docs/form";
-import { showMenu } from "../files/index";
+import { icon, sign } from "../ui/icons";
+import { openMenu } from "../ui/menu";
 import {
   NO_FILTER, VIEWS, canMerge, checksWords, counted, isReady, methodWords, obstacle, parseRepos, parseUnfinished, repoName, reviewTask, shown, unfinishedWords, withRepo, withoutRepo,
   type Filter, type Pr,
@@ -74,8 +75,8 @@ export function mountPrs(el: HTMLElement, ctx: AppCtx, onCount: (n: number | nul
   const added = () => parseRepos(localStorage.getItem(LS_REPOS));
 
   const summary = h("span", { class: "prs-sum" });
-  const refreshBtn = h("button", { class: "icon-btn", type: "button", title: "Refresh" }, "↻");
-  const reposBtn = h("button", { class: "icon-btn", type: "button", title: "Add or remove repositories" }, "+");
+  const refreshBtn = h("button", { class: "icon-btn", type: "button", title: "Refresh", "aria-label": "Refresh" }, icon("turn"));
+  const reposBtn = h("button", { class: "icon-btn", type: "button", title: "Add or remove repositories", "aria-label": "Add or remove repositories" }, icon("plus"));
   const views = h("div", { class: "prs-views" });
   const repoSel = h("select", { class: "prs-sel", title: "Repository" });
   const authorSel = h("select", { class: "prs-sel", title: "Author" });
@@ -167,10 +168,23 @@ export function mountPrs(el: HTMLElement, ctx: AppCtx, onCount: (n: number | nul
     return b;
   };
 
+  /** How long Undo is still there: a number, for nothing here moves. */
+  const secondsTo = (until: number) => "in " + Math.max(0, Math.ceil((until - Date.now()) / 1000)) + " s";
+  let counting = 0;
+  const count = () => {
+    const all = list.querySelectorAll<HTMLElement>(".prs-wait");
+    for (const el of all) el.textContent = secondsTo(Number(el.dataset.until));
+    if (all.length && !counting) counting = window.setInterval(count, 500);
+    else if (!all.length) {
+      window.clearInterval(counting);
+      counting = 0;
+    }
+  };
+
   const act = (p: Pr): HTMLElement | null => {
     const m = merging.get(p.id);
     if (m?.phase === "waiting") {
-      const wait = h("span", { class: "prs-wait", title: "It is merged when the line is full" }, h("i", { style: { animationDuration: UNDO_MS + "ms", animationDelay: m.until - UNDO_MS - Date.now() + "ms" } }));
+      const wait = h("span", { class: "prs-wait", "data-until": m.until }, secondsTo(m.until));
       return h("span", { class: "prs-act" }, wait, button("Undo", "Do not merge it", () => undo(p)));
     }
     if (m) return h("span", { class: "prs-why" }, m.phase === "merging" ? "Merging…" : "Merged");
@@ -185,12 +199,12 @@ export function mountPrs(el: HTMLElement, ctx: AppCtx, onCount: (n: number | nul
 
   const row = (p: Pr): HTMLElement => {
     const checks = checksWords(p.checks);
-    const open = (e: MouseEvent) => openOnGithub(ctx, showMenu, p.url, e);
+    const open = (e: MouseEvent) => openOnGithub(ctx, p.url, e);
     const asked = p.asked.some((a) => me.includes(a));
     const el = h(
       "div",
       { class: "prs-row" + (p.draft ? " is-draft" : "") + (merging.get(p.id)?.phase === "merged" ? " is-merged" : ""), tabIndex: 0, "data-agent": "free", title: `${p.title}\n${p.repo}#${p.number}: ${p.branch} into ${p.base}` },
-      h("span", { class: "prs-dot is-" + checks.kind, title: checks.text }),
+      h("span", { class: "prs-dot is-" + checks.kind, title: checks.text }, checks.kind === "ok" ? icon("tick") : sign(checks.kind === "bad" ? "error" : checks.kind === "wait" ? "work" : "closed")),
       h(
         "div",
         { class: "prs-main" },
@@ -216,15 +230,13 @@ export function mountPrs(el: HTMLElement, ctx: AppCtx, onCount: (n: number | nul
     });
     el.addEventListener("contextmenu", (e) => {
       e.preventDefault();
-      showMenu(e.clientX, e.clientY, [
+      openMenu(e.clientX, e.clientY, [
         { label: "Open", action: () => open(e) },
         { label: "Open in browser", action: () => void openUrl(p.url).catch((e) => ctx.toast("Could not open the browser: " + wrong(e), "error")) },
         { label: "Ask the session in front to review it", action: () => ctx.sendToClaude(reviewTask(p)) },
-        "sep",
-        { label: "Copy link", action: () => void copy(p.url) },
+        { label: "Copy link", separatorBefore: true, action: () => void copy(p.url) },
         { label: "Copy branch name", action: () => void copy(p.branch) },
-        "sep",
-        { label: "Only " + basename(p.repo), action: () => set({ repo: p.repo }) },
+        { label: "Only " + basename(p.repo), separatorBefore: true, action: () => set({ repo: p.repo }) },
         { label: "Only by " + p.author, action: () => set({ author: p.author }) },
       ]);
     });
@@ -268,6 +280,7 @@ export function mountPrs(el: HTMLElement, ctx: AppCtx, onCount: (n: number | nul
     summary.textContent = has ? `${prs!.length}${more ? "+" : ""} open` + (repos > 1 ? ` in ${repos} repositories` : "") : "";
     summary.title = [...orgs.map((o) => "Every repository of " + o), ...own.filter((r) => !orgs.some((o) => r.toLowerCase().startsWith(o.toLowerCase() + "/")))].join("\n");
     refreshBtn.classList.toggle("is-busy", loading);
+    refreshBtn.setAttribute("aria-busy", String(loading));
     onCount(has ? prs!.length : null);
     if (has) {
       views.replaceChildren(
@@ -285,6 +298,7 @@ export function mountPrs(el: HTMLElement, ctx: AppCtx, onCount: (n: number | nul
     const at = list.contains(document.activeElement) ? document.activeElement : null;
     const id = at?.closest<HTMLElement>(".prs-row")?.dataset.pr;
     list.replaceChildren(...body());
+    count();
     list.scrollTop = top;
     const next = id && [...list.querySelectorAll<HTMLElement>(".prs-row")].find((r) => r.dataset.pr === id);
     if (next) ((at?.localName === "button" && next.querySelector("button")) || next).focus({ preventScroll: true });
@@ -357,7 +371,7 @@ export function mountPrs(el: HTMLElement, ctx: AppCtx, onCount: (n: number | nul
     // The ones beside the project, unless that is the whole home folder.
     const near = machine === "local" && up && up !== (await api.fsHome(machine)) ? await reposIn(machine, up) : [];
     const known = (x: string) => own.some((o) => o.toLowerCase() === x.toLowerCase()) || orgs.some((o) => x.toLowerCase().startsWith(o.toLowerCase() + "/"));
-    showMenu(r.left, r.bottom + 2, [
+    openMenu(r.left, r.bottom + 2, [
       ...near.filter((x) => !known(x)).slice(0, 12).map((x) => ({ label: "Add " + x, action: () => change(withRepo(mine, x)) })),
       {
         label: "Add another repository...",
@@ -375,8 +389,7 @@ export function mountPrs(el: HTMLElement, ctx: AppCtx, onCount: (n: number | nul
             },
           }),
       },
-      ...(mine.length ? (["sep"] as const) : []),
-      ...mine.map((x) => ({ label: "Remove " + x, action: () => change(withoutRepo(mine, x)) })),
+      ...mine.map((x, i) => ({ label: "Remove " + x, separatorBefore: i === 0, action: () => change(withoutRepo(mine, x)) })),
     ]);
   });
   refreshBtn.addEventListener("click", () => {

@@ -82,7 +82,7 @@ export function sessionsSignature(sessions: SessionInfo[]): string {
         s.transcriptPath,
         (s.reachableFrom ?? []).join(","),
         s.limit ? [s.limit.hitAt, s.limit.resetsAt ?? "", s.limit.configDir ?? ""].join("/") : "",
-        l ? [l.pid, l.status, l.kind, l.name ?? "", l.bridgeSessionId ?? ""].join("/") : "",
+        l ? [l.pid, l.status, l.kind, l.name ?? "", l.bridgeSessionId ?? "", l.statusAt ?? ""].join("/") : "",
       ].join("\u0001"),
     );
   }

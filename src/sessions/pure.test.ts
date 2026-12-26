@@ -163,6 +163,7 @@ describe("sessionsSignature", () => {
   it("changes when a running session starts to wait", () => {
     const live = { pid: 7, status: "busy", kind: "interactive", name: null } as NonNullable<SessionInfo["live"]>;
     expect(sessionsSignature([{ ...base, live }])).not.toBe(sessionsSignature([{ ...base, live: { ...live, status: "waiting" } }]));
+    expect(sessionsSignature([{ ...base, live }]), "since when").not.toBe(sessionsSignature([{ ...base, live: { ...live, statusAt: 9 } }]));
   });
   it("changes when Remote Control comes on in a running session", () => {
     const live = { pid: 7, status: "busy", kind: "interactive", name: null, bridgeSessionId: null } as NonNullable<SessionInfo["live"]>;

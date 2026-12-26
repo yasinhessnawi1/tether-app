@@ -1,11 +1,13 @@
 import { api } from "../api";
-import type { AppCtx, PageInfo } from "../ctx";
+import type { AppCtx, PageInfo, TabSays } from "../ctx";
 import { PageView } from "../remote/pages";
 import { pageFor } from "../remote/pure";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { h } from "../dom";
 import { IS_MAC } from "../platform";
-import { openMenu } from "../sessions/modal";
+import { icon, setSign, sign } from "../ui/icons";
+import { openMenu } from "../ui/menu";
+import { programFacts, signOf, wordOf } from "../ui/signs";
 import { as, who, type Who } from "../ui/who";
 import { CAREFUL_MS, standsAt } from "./gate";
 import { isNews, pageLabel, programLabel } from "./label";
@@ -92,10 +94,13 @@ interface Tab {
   titleEl: HTMLElement;
   subEl: HTMLElement;
   badgeEl: HTMLElement;
+  signEl: SVGSVGElement;
   paneEl: HTMLElement;
   termTitle: string;
   titleTimer: number | null;
   status: ProgramStatus | null;
+  /** When the state of `status` began, in ms; 0 for one that is older than this page. */
+  statusAt: number;
   /** It was working when its program ended. */
   worked: boolean;
   /** When its program started here; 0 for one that ran before. */
@@ -109,8 +114,6 @@ const USE_TICK_S = 15;
 const IDLE_S = 120;
 /** A press that moves less than this is a click. */
 const DRAG_FROM = 5;
-
-const slide = (el: HTMLElement, by: number) => el.animate?.([{ transform: `translateX(${by}px)` }, { transform: "none" }], { duration: 160, easing: "ease-out" });
 
 /** Tab strip + stacked terminals. Used for both Claude tabs and shell tabs. */
 export class TermTabs {
@@ -175,7 +178,7 @@ export class TermTabs {
           }
         },
       },
-      "+",
+      icon("plus"),
     );
     this.waiting = h("button", { class: "term-waiting", type: "button", title: "Go to the next tab that waits for you", onClick: () => this.nextWaiting() });
     this.waiting.style.display = "none";
@@ -346,6 +349,7 @@ export class TermTabs {
           const was = tab.badgeEl.textContent ?? "";
           if (this.showTitle(tab)) this.pagesChanged();
           if (this.active !== tab && isNews(was, tab.badgeEl.textContent ?? "")) tabEl.classList.add("term-tab-bell");
+          this.paint(tab);
           this.countWaiting();
         },
         onUrl: (url) => {
@@ -362,11 +366,13 @@ export class TermTabs {
       termTitle: "",
       titleTimer: null,
       status: null,
+      statusAt: 0,
       worked: false,
       since: 0,
     };
     this.tabs.push(tab);
     this.showTitle(tab);
+    this.paint(tab);
     this.wire(tab, closeBtn);
     if (!quiet) {
       this.save(".order", JSON.stringify(this.keys()));
@@ -574,10 +580,8 @@ export class TermTabs {
 
   private arrange(keys: string[], keep = true): void {
     if (keys.join("\n") !== this.keys().join("\n")) {
-      const was = new Map(this.tabs.map((t) => [t, t.tabEl.offsetLeft]));
       this.tabs.sort((a, b) => keys.indexOf(a.key) - keys.indexOf(b.key));
       for (const t of this.tabs) this.stripTabs.appendChild(t.tabEl);
-      for (const [t, left] of was) if (left !== t.tabEl.offsetLeft) slide(t.tabEl, left - t.tabEl.offsetLeft);
       if (keep) this.pagesChanged();
     }
     if (keep) this.save(".order", JSON.stringify(this.keys()));
@@ -624,8 +628,8 @@ export class TermTabs {
       ...(page?.sizes() ?? []),
       { label: "Move to the start", separatorBefore: !!page, disabled: this.tabs[0] === tab, action: () => (this.sortSelf(false), this.arrange([tab.key, ...this.keys().filter((k) => k !== tab.key)])) },
       { label: "Sort by use now", disabled: this.tabs.length < 2, action: () => this.sortByUse() },
-      { label: (this.bySelf ? "✓ " : "") + "Keep sorted by use", action: () => this.sortSelf(!this.bySelf) },
-      ...(this.canCall(tab) ? [{ label: (tab.meta.calls ? "✓ " : "") + "Call me when it stops", action: () => this.setCalls(tab, !tab.meta.calls) }] : []),
+      { label: "Keep sorted by use", on: this.bySelf, action: () => this.sortSelf(!this.bySelf) },
+      ...(this.canCall(tab) ? [{ label: "Call me when it stops", on: !!tab.meta.calls, action: () => this.setCalls(tab, !tab.meta.calls) }] : []),
       ...(this.opts.rename && !page && tab.spec?.args?.[0] !== "auth" ? [{ label: "Rename...", action: () => this.opts.rename?.(tab.key) }] : []),
       { label: "Close", action: () => void this.requestClose(tab) },
     ]);
@@ -676,11 +680,9 @@ export class TermTabs {
         if (prev && left < prev.offsetLeft + prev.offsetWidth / 2) {
           tabEl.after(prev);
           from -= prev.offsetWidth;
-          slide(prev, -tabEl.offsetWidth);
         } else if (next && left + tabEl.offsetWidth > next.offsetLeft + next.offsetWidth / 2) {
           tabEl.before(next);
           from += next.offsetWidth;
-          slide(next, tabEl.offsetWidth);
         } else break;
       }
       tabEl.style.transform = `translateX(${at(e) - from}px)`;
@@ -693,7 +695,6 @@ export class TermTabs {
       const els = Array.from(strip.children);
       this.sortSelf(false);
       this.arrange([...this.tabs].sort((a, b) => els.indexOf(a.tabEl) - els.indexOf(b.tabEl)).map((t) => t.key));
-      slide(tabEl, at(e) - from);
       // the click that ends the drag comes after this
       window.setTimeout(() => (this.dragged = false), 0);
     };
@@ -722,30 +723,33 @@ export class TermTabs {
     }
   }
 
-  private tabButton(meta: TabMeta): Pick<Tab, "tabEl" | "titleEl" | "subEl" | "badgeEl"> & { closeBtn: HTMLElement } {
-    const closeBtn = h("button", { class: "term-tab-close", type: "button", title: "Close", "aria-label": "Close tab", "data-agent": "each" }, "×");
+  private tabButton(meta: TabMeta): Pick<Tab, "tabEl" | "titleEl" | "subEl" | "badgeEl" | "signEl"> & { closeBtn: HTMLElement } {
+    const closeBtn = h("button", { class: "term-tab-close", type: "button", title: "Close", "aria-label": "Close tab", "data-agent": "each" }, icon("x"));
     const titleEl = h("span", { class: "term-tab-title" }, meta.title);
     const subEl = h("span", { class: "term-tab-sub" });
     const badgeEl = h("span", { class: "term-tab-badge" });
+    const signEl = sign("ready");
+    const sound = icon("sound");
+    sound.classList.add("term-tab-sound");
     const tabEl = h(
       "div",
-      { class: "term-tab term-tab-new" + (meta.calls ? " term-tab-calls" : ""), role: "tab" },
-      h("span", { class: "term-tab-dot" }),
+      { class: "term-tab" + (meta.calls ? " term-tab-calls" : ""), role: "tab" },
+      signEl,
       titleEl,
+      sound,
       subEl,
       badgeEl,
       closeBtn,
     );
     this.stripTabs.appendChild(tabEl);
-    tabEl.addEventListener("animationend", (e) => e.target === tabEl && tabEl.classList.remove("term-tab-new"));
-    return { tabEl, titleEl, subEl, badgeEl, closeBtn };
+    return { tabEl, titleEl, subEl, badgeEl, signEl, closeBtn };
   }
 
   private wire(tab: Tab, closeBtn: HTMLElement): void {
     const { tabEl } = tab;
     this.usage.opened(tab.key);
     tabEl.addEventListener("pointerdown", (ev) => {
-      if (ev.button === 0 && !ev.ctrlKey && ev.target !== closeBtn && this.tabs.length > 1) this.drag(tab, ev);
+      if (ev.button === 0 && !ev.ctrlKey && !closeBtn.contains(ev.target as Node) && this.tabs.length > 1) this.drag(tab, ev);
     });
     tabEl.addEventListener("pointerenter", () => this.showTitle(tab));
     tabEl.addEventListener("contextmenu", (ev) => {
@@ -756,7 +760,7 @@ export class TermTabs {
       if (ev.button === 1) ev.preventDefault(); // no autoscroll cursor
     });
     tabEl.addEventListener("click", (ev) => {
-      if (ev.target === closeBtn || this.dragged) return;
+      if (closeBtn.contains(ev.target as Node) || this.dragged) return;
       this.activate(tab);
     });
     tabEl.addEventListener("auxclick", (ev) => {
@@ -791,13 +795,18 @@ export class TermTabs {
           if (!running) {
             if (tab) tab.worked = tab.status?.state === "working";
             this.statusChanged(tab, null);
-          } else if (tab) tab.since = Date.now();
+          } else if (tab) {
+            tab.since = Date.now();
+            this.paint(tab);
+            this.showTitle(tab);
+          }
         },
-        onStatus: (s) => this.statusChanged(tab, s),
+        onStatus: (s, old) => this.statusChanged(tab, s, old),
         onTitle: (raw) => this.titleChanged(tab, raw),
         onBell: () => {
           // a waiting session in a background tab would otherwise look like an idle one
           if (this.active !== tab) tabEl.classList.add("term-tab-bell");
+          this.paint(tab);
           this.countWaiting();
         },
         onExit: (code, unseen) => {
@@ -838,7 +847,7 @@ export class TermTabs {
       this.toast("Could not create terminal: " + String(e));
       return;
     }
-    tab = { key: meta.key, spec, meta, view, ...els, paneEl, termTitle: "", titleTimer: null, status: null, worked: false, since: attachTo === null ? Date.now() : 0 };
+    tab = { key: meta.key, spec, meta, view, ...els, paneEl, termTitle: "", titleTimer: null, status: null, statusAt: 0, worked: false, since: attachTo === null ? Date.now() : 0 };
     this.showTitle(tab);
     this.tabs.push(tab);
 
@@ -860,6 +869,7 @@ export class TermTabs {
   /** The tab is in front of the person: nothing about it is news any more. */
   private seen(tab: Tab): void {
     tab.tabEl.classList.remove("term-tab-bell", "term-tab-done");
+    this.paint(tab);
     tab.view.markSeen();
     this.countWaiting();
   }
@@ -882,13 +892,31 @@ export class TermTabs {
     if (next) this.activate(next);
   }
 
-  /**
-   * The dot shows what the program does as long as it does it; the ring around it and the
-   * "finished" mark are news, and go once the tab is looked at.
-   */
-  private statusChanged(tab: Tab, s: ProgramStatus | null): void {
+  /** What the tab with this key says of itself, for the list. */
+  says(key: string): TabSays | null {
+    const tab = this.tabs.find((t) => t.key === key);
+    if (!tab || !(tab.view instanceof TermView) || !tab.view.running) return null;
+    return { state: tab.status?.state ?? null, since: tab.statusAt, news: this.hasNews(tab) };
+  }
+
+  private hasNews(tab: Tab): boolean {
+    return tab.tabEl.classList.contains("term-tab-done") || tab.tabEl.classList.contains("term-tab-bell");
+  }
+
+  /** The sign shows what the program does as long as it does it. A bell and "finished" are news, and go once the tab is looked at. */
+  private paint(tab: Tab): void {
+    const page = tab.view instanceof PageView;
+    const ended = tab.tabEl.classList.contains("term-tab-exited");
+    const was = tab.signEl.dataset.sign;
+    setSign(tab.signEl, signOf({ ...programFacts(tab.status?.state), finished: this.hasNews(tab), page, ended, runs: !page && !ended }), tab.statusAt > 0);
+    if (was !== tab.signEl.dataset.sign && this.opts.pane === "claude") this.ctx.emit("tab-says", undefined);
+  }
+
+  /** `old`: read again from what the terminal said before this page was there. */
+  private statusChanged(tab: Tab, s: ProgramStatus | null, old = false): void {
     // the first onState comes before `tab` is assigned
     if (!tab) return;
+    if (tab.status?.state !== s?.state) tab.statusAt = old || !s ? 0 : Date.now();
     tab.status = s;
     const cls = tab.tabEl.classList;
     const waits = s?.state === "blocked" || s?.state === "error";
@@ -898,6 +926,7 @@ export class TermTabs {
     if (waits) cls.add("term-tab-bell");
     else if (s) cls.remove("term-tab-bell");
     if (this.active === tab && document.hasFocus()) this.seen(tab);
+    else this.paint(tab);
     this.showTitle(tab);
     this.countWaiting();
   }
@@ -917,19 +946,15 @@ export class TermTabs {
   private showTitle(tab: Tab): boolean {
     const st = tab.status;
     const page = tab.view instanceof PageView ? tab.view.info : null;
-    const { title, sub, badge } = page ? pageLabel(page) : programLabel(tab.meta.name || tab.termTitle || tab.meta.title, tab.meta.subtitle, st);
+    const { title, sub, badge } = page ? pageLabel(page) : programLabel(tab.meta.name || tab.termTitle || tab.meta.title, tab.meta.subtitle, st, tab.tabEl.classList.contains("term-tab-exited"));
     const changed = tab.titleEl.textContent !== title;
-    if (changed) {
-      const first = !tab.titleEl.textContent || tab.tabEl.classList.contains("term-tab-new");
-      tab.titleEl.textContent = title;
-      if (!first) tab.titleEl.animate?.([{ opacity: 0.2 }, { opacity: 1 }], 180);
-    }
+    if (changed) tab.titleEl.textContent = title;
     if (tab.subEl.textContent !== sub) tab.subEl.textContent = sub;
     if (tab.badgeEl.textContent !== badge) tab.badgeEl.textContent = badge;
-    const doing =
-      st?.state === "blocked" ? "Waiting for you" : st?.state === "error" ? "Error" : st?.state === "working" ? "Working" : st?.state === "done" ? "Finished" : "";
+    const said = st?.state === "done" ? "done" : signOf(programFacts(st?.state));
+    const doing = said === "closed" ? "" : wordOf(said, { since: tab.statusAt });
     tab.tabEl.title =
-      (page ? [title, sub].filter(Boolean).join(" — ") + "\n" + page.url.slice(0, 300) : tab.meta.subtitle ? title + " — " + tab.meta.subtitle : title) + (this.usage.share(tab.key, this.keys()) >= 0.01 ? "\n" + Math.round(this.usage.share(tab.key, this.keys()) * 100) + "% of your time in these tabs" : "") + (doing ? "\n" + doing + (st?.msg ? ": " + st.msg : "") : "");
+      (page ? [title, sub].filter(Boolean).join(" — ") + "\n" + page.url.slice(0, 300) : tab.meta.subtitle ? title + " — " + tab.meta.subtitle : title) + (this.usage.share(tab.key, this.keys()) >= 0.01 ? "\n" + Math.round(this.usage.share(tab.key, this.keys()) * 100) + "% of your time in these tabs" : "") + (doing ? "\n" + doing[0].toUpperCase() + doing.slice(1) + (st?.msg ? ": " + st.msg : "") : "");
     return changed;
   }
 

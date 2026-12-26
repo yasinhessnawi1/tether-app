@@ -4,8 +4,10 @@ import { api } from "../api";
 import type { Machine, Profile, SessionInfo } from "../api";
 import type { AppCtx } from "../ctx";
 import { h, relTime, basename, shortPath } from "../dom";
-import { openMenu, openModal, errText } from "./modal";
-import type { MenuItem } from "./modal";
+import { openModal, errText } from "./modal";
+import { drop, icon, sign, type Icon, type Sign } from "../ui/icons";
+import { openMenu, type MenuFacts, type MenuItem, type MenuLine } from "../ui/menu";
+import { sessionSays, wordOf } from "../ui/signs";
 import { ideaButton } from "../idea";
 import { size, worthShowing } from "../memory/pure";
 import { openNewSessionDialog, openManageDialog, startLogin } from "./dialogs";
@@ -39,7 +41,7 @@ import {
   untilText,
 } from "./pure";
 import type { AccountLimit, ArchiveWhy } from "./pure";
-import { Here } from "../platform";
+import { FILE_MANAGER, HERE, Here } from "../platform";
 import { asNow } from "../ui/who";
 
 type View = "account" | "project" | "recent" | "devices" | "remote" | "archive";
@@ -58,9 +60,13 @@ interface MachineState {
   profForceAgain: boolean;
   profAt: number;
   failures: number; // failed scans in a row
+  okAt: number; // when it last answered
   lastAt: number;
   nextAt: number; // earliest unattended scan of an ssh machine
 }
+
+/** `away`: its machine does not answer. */
+interface RowSays { sign: Sign; since: number; away?: boolean }
 
 const LS_VIEW = "tether.ses.view";
 const LS_OPEN = "tether.ses.open";
@@ -78,18 +84,13 @@ const PER_PROJECT = 5;
 const PER_ACCOUNT = 8;
 const RECENT_N = 60;
 const REFRESH_MS = 15000;
+/** What several tabs say of themselves within this time is one redraw. */
+const SAID_MS = 400;
 const CONNECT_RETRY_MS = [4000, 8000, 15000, 30000];
 const PROFILES_MIN_MS = 60000;
 /** What the arrow keys go through in the list. */
 const STOPS = ".ses-row, .ses-head, .ses-more";
 const FRESH_MS = 3 * 24 * 3600 * 1000;
-
-const ICON_PLUS = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>';
-const ICON_REFRESH = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8a5 5 0 1 1-1.5-3.55"/><path d="M13 2.5v3h-3"/></svg>';
-const ICON_ARCHIVE = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="3" rx="0.6"/><path d="M3 6v7h10V6M6.5 8.7h3"/></svg>';
-const ICON_END = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
-const ICON_UNARCHIVE = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9v4h10V9M8 10V3M5.3 5.5 8 2.8l2.7 2.7"/></svg>';
-const ICON_PEOPLE = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5.5" r="2.3"/><path d="M1.8 13c.3-2.4 2-3.8 4.2-3.8s3.9 1.4 4.2 3.8"/><path d="M10.6 3.4a2.2 2.2 0 0 1 0 4.2M12.2 9.6c1.2.5 1.9 1.7 2.1 3.4"/></svg>';
 
 function lsGet(key: string): string | null {
   try {
@@ -156,21 +157,27 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
   let renderQueued = false;
   let lastToast = "";
   let stopId = ""; // the row that Tab reaches
+  /** The sign each session had when it was last drawn. */
+  const signs = new Map<string, Sign>();
+  /** Those of all that run, as the last redraw had them. */
+  let drawnSigns = "";
+  const liveSigns = () => allSessions().filter((s) => s.live).map((s) => saysOf(s).sign).join();
+  /** What the word of a row is by now. */
+  const words = new WeakMap<Element, () => string>();
 
   // ---------------------------------------------------------------- skeleton
   const search = h("input", { class: "ses-search", type: "search", placeholder: "Search sessions" });
   for (const a of ["autocomplete", "autocorrect", "autocapitalize"]) search.setAttribute(a, "off");
   search.setAttribute("spellcheck", "false");
-  const iconBtn = (svg: string, title: string, action: string) => {
-    const b = h("button", { class: "ses-icon-btn", type: "button", title });
-    b.innerHTML = svg;
+  const iconBtn = (of: Icon, title: string, action: string) => {
+    const b = h("button", { class: "ses-icon-btn", type: "button", title }, icon(of));
     b.setAttribute("data-action", action);
     b.setAttribute("aria-label", title);
     return b;
   };
-  const newBtn = iconBtn(ICON_PLUS, "New session", "new-session");
-  const refreshBtn = iconBtn(ICON_REFRESH, "Refresh", "refresh");
-  const manageBtn = iconBtn(ICON_PEOPLE, "Accounts & machines", "manage");
+  const newBtn = iconBtn("plus", "New session", "new-session");
+  const refreshBtn = iconBtn("turn", "Refresh", "refresh");
+  const manageBtn = iconBtn("people", "Accounts & machines", "manage");
   const accountsBtn = h("button", { type: "button", title: "Each account's sessions, on all your machines" }, "Accounts");
   const byProjectBtn = h("button", { type: "button", title: "By machine, account and project" }, "Projects");
   const recentBtn = h("button", { type: "button" }, "Recent");
@@ -181,8 +188,9 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
   const countEl = h("span", { class: "ses-count" });
   const list = h("div", { class: "ses-list", "aria-label": "Sessions" });
   const footLabel = h("span", { class: "ses-head-label" });
+  const footBack = icon("back");
   const footCount = h("span", { class: "ses-head-count" });
-  const footBtn = h("button", { class: "ses-foot", type: "button", "data-agent": "free" }, footLabel, footCount);
+  const footBtn = h("button", { class: "ses-foot", type: "button", "data-agent": "free" }, footBack, footLabel, footCount);
   footBtn.setAttribute("data-action", "archive");
   const root = h(
     "div",
@@ -204,7 +212,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     if (!s) {
       s = {
         sessions: null, error: null, profiles: null, home: null, notes: [], loaded: false, sig: "",
-        inflight: null, rerun: false, profInflight: null, profForceAgain: false, profAt: 0, failures: 0, lastAt: 0, nextAt: 0,
+        inflight: null, rerun: false, profInflight: null, profForceAgain: false, profAt: 0, failures: 0, okAt: 0, lastAt: 0, nextAt: 0,
       };
       state.set(id, s);
     }
@@ -234,7 +242,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     const input = h("input", { class: "ses-input", type: "text", maxlength: "80", spellcheck: "false", "aria-label": "Name" });
     input.value = titleOf(s);
     input.placeholder = s.ownTitle ?? s.title;
-    const m = openModal({ title: "Rename session", width: 420, agent: "ask" });
+    const m = openModal({ title: "Rename session", width: 440, agent: "ask" });
     const cancel = h("button", { class: "ses-btn", type: "button" }, "Cancel");
     cancel.addEventListener("click", () => m.close());
     const form = h("form", { class: "idea-form" }, input, h("div", { class: "ses-hint" }, "The name is Tether's own. Empty brings Claude's name back."), h("div", { class: "ses-modal-footer" }, cancel, h("button", { class: "ses-btn ses-primary", type: "submit" }, "Rename")));
@@ -284,23 +292,23 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     return q.split(/\s+/).every((w) => hay.includes(w));
   };
   const titleOf = (s: SessionInfo) => (s.title || s.lastPrompt || "").trim() || "Session " + s.sessionId.slice(0, 8);
-  const tooltip = (s: SessionInfo): string => {
-    const lines: string[] = [];
-    if (s.lastPrompt) lines.push(s.lastPrompt.length > 400 ? s.lastPrompt.slice(0, 400) + "..." : s.lastPrompt);
-    const lim = limitNow(s, Date.now());
-    if (lim) lines.push("Stopped at the " + limitText(lim, Date.now()));
-    if (s.live) lines.push(`Running: ${s.live.status === "waiting" ? "waiting for you" : s.live.status} (${s.live.kind}, pid ${s.live.pid})`);
-    if (memoryOf(s)) lines.push("Memory: " + size(memoryOf(s)) + ", with everything it started");
-    lines.push("Account: " + (s.profileName || accountName(s.machine, s.configDir)));
+  /** What the menu of a session begins with. */
+  const about = (s: SessionInfo): MenuFacts["facts"] => {
+    const out: MenuFacts["facts"] = [];
+    const add = (name: string, text: string | null | undefined, more = {}) => text && out.push({ name, text, ...more });
     const also = (s.reachableFrom ?? []).filter((d) => d !== s.configDir).map((d) => accountName(s.machine, d));
-    if (also.length) lines.push("Also reachable from: " + also.join(", "));
-    lines.push((s.cwdMissing ? "Folder no longer exists: " : "Folder: ") + shortPath(s.cwd, state.get(s.machine)?.home));
+    add("Account", (s.profileName || accountName(s.machine, s.configDir)) + (also.length ? ", also reachable from " + also.join(", ") : ""));
+    add("Machine", s.machine === "local" ? Here : machineName(s.machine));
+    add("Folder", shortPath(s.cwd, state.get(s.machine)?.home) + (s.cwdMissing ? " (it is gone)" : ""));
+    add("Branch", s.gitBranch);
+    const lim = limitNow(s, Date.now());
+    add("Limit", lim && "Stopped at the " + limitText(lim, Date.now()));
+    add("Memory", memoryOf(s) > 0 ? size(memoryOf(s)) + ", with everything it started" : null);
     const why = archivedWhy(s);
-    if (why) lines.push("Archived: " + (why === "you" ? "by you" : why === "folder" ? "its folder was deleted" : why === "program" ? "a program started it" : "no activity for " + mine().archiveDays + " days"));
-    if (s.gitBranch) lines.push("Branch: " + s.gitBranch);
-    lines.push("Session: " + s.sessionId);
-    lines.push("Transcript: " + s.transcriptPath);
-    return lines.join("\n");
+    add("Archived", why && (why === "you" ? "by you" : why === "folder" ? "its folder was deleted" : why === "program" ? "a program started it" : "no activity for " + mine().archiveDays + " days"));
+    add("Last prompt", s.lastPrompt && (s.lastPrompt.length > 400 ? s.lastPrompt.slice(0, 400) + "…" : s.lastPrompt), { private: true });
+    add("Session", s.sessionId);
+    return out;
   };
 
   // ---------------------------------------------------------------- actions
@@ -451,11 +459,10 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
   }
 
   const othersOf = (s: SessionInfo): Profile[] => (state.get(s.machine)?.profiles ?? []).filter((p) => p.configDir !== s.configDir);
-  const continueItem = (s: SessionInfo, p: Profile, separatorBefore: boolean): MenuItem => {
+  const continueItem = (s: SessionInfo, p: Profile): MenuItem => {
     const l = accountLimit(s.machine, p.configDir);
     return {
       label: "Continue with " + p.name + (!p.loggedIn ? " (not logged in)" : l ? " (" + limitText(l, Date.now()) + ")" : ""),
-      separatorBefore,
       disabled: !s.transcriptPath, // nothing written yet, so nothing to continue
       action: () => void continueWith(s, p),
     };
@@ -465,7 +472,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     const others = othersOf(s);
     const free = others.filter((p) => p.loggedIn && !accountLimit(s.machine, p.configDir));
     if (free.length === 1) void continueWith(s, free[0]);
-    else openMenu(x, y, others.map((p) => continueItem(s, p, false)), "ask");
+    else openMenu(x, y, others.map((p) => continueItem(s, p)), "ask");
   }
 
   /** Open an interactive ssh tab, where ssh can ask its questions; the scans then reuse that connection. */
@@ -502,64 +509,53 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
   }
 
   function sessionMenu(s: SessionInfo, x: number, y: number): void {
-    const items: MenuItem[] = [
+    const kindOf = (id: string) => machines.find((m) => m.id === id)?.kind;
+    const noFolder = !s.cwd ? "it has none" : s.cwdMissing ? "it is gone" : null;
+    const unwritten = s.transcriptPath ? null : "nothing is written yet";
+    /** One that cannot be used now says why. */
+    const item = (label: string, not: string | null | false, action: () => void, more: Partial<MenuItem> = {}): MenuItem => ({ label: label + (not ? ` (${not})` : ""), disabled: !!not, action, ...more });
+    const copy = (what: string, text: string) =>
+      copyText(text).then(
+        () => ctx.toast(what + " copied"),
+        (e) => ctx.toast("Could not copy: " + errText(e), "error"),
+      );
+    const others = othersOf(s);
+    const away = machines.filter((m) => m.id !== s.machine && m.kind !== "ssh" && kindOf(s.machine) !== "ssh");
+    const items: MenuLine[] = [
+      { facts: about(s) },
+      { heading: "This session" },
       { label: "Open", action: () => ctx.openSession(s), agent: s.live ? undefined : "each" },
       { label: "Rename...", action: () => rename(s) },
       ...(s.live ? [{ label: "End session...", action: () => void ctx.endSession(s) }] : []),
-      archivedWhy(s)
-        ? { label: "Move out of the archive", action: () => mark([s], "keep") }
-        : { label: s.live ? "Archive (it is running)" : "Archive", action: () => mark([s], "archive"), disabled: !!s.live },
-      { label: "Open folder in Files", action: () => ctx.setWorkspace({ machine: s.machine, root: s.cwd }), disabled: !s.cwd || !!s.cwdMissing },
-      { label: "Terminal in folder", action: () => ctx.openShell(s.machine, s.cwd), disabled: !s.cwd || !!s.cwdMissing },
-      { label: "Move to another folder...", action: () => void moveTo(s), disabled: s.machine !== "local" || !s.transcriptPath },
-      ...machines
-        .filter((m) => m.id !== s.machine && m.kind !== "ssh" && machines.find((x) => x.id === s.machine)?.kind !== "ssh")
-        .map((m) => ({
-          label: "Move to " + (m.label || m.id) + "..." + (s.live ? " (ends it here first)" : ""),
-          action: () => void moveAway(s, m).catch((e: unknown) => ctx.toast("Could not start: " + errText(e), "error")),
-          disabled: !s.transcriptPath || !s.cwd,
-        })),
-      {
-        label: "Files from before the move",
-        action: () => void showBefore(ctx, s).catch((e: unknown) => ctx.toast("Could not get them: " + errText(e), "error")),
-        disabled: !s.cwd || !!s.cwdMissing || machines.find((m) => m.id === s.machine)?.kind === "ssh",
-      },
-      {
-        label: "New session in this folder",
-        action: () => openNewSessionDialog(ctx, dialogData, { machine: s.machine, configDir: s.configDir, cwd: s.cwd }),
-      },
-      {
-        label: "Copy session id",
-        separatorBefore: true,
-        action: () => {
-          copyText(s.sessionId).then(
-            () => ctx.toast("Session id copied"),
-            (e) => ctx.toast("Could not copy: " + errText(e), "error"),
-          );
-        },
-      },
-      {
-        label: "Copy resume command",
-        action: () => {
-          copyText(resumeCommand(s)).then(
-            () => ctx.toast("Resume command copied"),
-            (e) => ctx.toast("Could not copy: " + errText(e), "error"),
-          );
-        },
-      },
+      archivedWhy(s) ? { label: "Move out of the archive", action: () => mark([s], "keep") } : item("Archive", s.live && "it is running", () => mark([s], "archive")),
+      { heading: "Its folder" },
+      item("Open folder in Files", noFolder, () => ctx.setWorkspace({ machine: s.machine, root: s.cwd })),
+      item("Terminal in folder", noFolder, () => ctx.openShell(s.machine, s.cwd)),
+      { label: "New session in this folder", action: () => openNewSessionDialog(ctx, dialogData, { machine: s.machine, configDir: s.configDir, cwd: s.cwd }) },
+      item("Move to another folder...", s.machine !== "local" ? "only on " + HERE : unwritten, () => void moveTo(s)),
+      item("Files from before the move", noFolder ?? (kindOf(s.machine) === "ssh" && "not over ssh"), () => void showBefore(ctx, s).catch((e: unknown) => ctx.toast("Could not get them: " + errText(e), "error"))),
+      ...(others.length + away.length ? [{ heading: "Go on with" }] : []),
+      ...others.map((p) => continueItem(s, p)),
+      ...away.map((m) =>
+        item("Move to " + (m.label || m.id) + "..." + (s.live ? " (ends it here first)" : ""), noFolder === "it has none" ? "it has no folder" : unwritten, () => void moveAway(s, m).catch((e: unknown) => ctx.toast("Could not start: " + errText(e), "error"))),
+      ),
+      { heading: "Copy" },
+      { label: "Copy session id", action: () => void copy("Session id", s.sessionId) },
+      { label: "Copy resume command", action: () => void copy("Resume command", resumeCommand(s)) },
     ];
-    othersOf(s).forEach((p, i) => items.push(continueItem(s, p, i === 0)));
     if (s.machine === "local") {
-      items.push({
-        label: "Reveal transcript in Finder",
-        separatorBefore: true,
-        disabled: !s.transcriptPath,
-        action: () => {
-          import("@tauri-apps/plugin-opener")
-            .then((m) => m.revealItemInDir(s.transcriptPath))
-            .catch((e) => ctx.toast("Could not reveal the transcript: " + errText(e), "error"));
-        },
-      });
+      items.push(
+        item(
+          "Show transcript in " + FILE_MANAGER,
+          unwritten,
+          () => {
+            import("@tauri-apps/plugin-opener")
+              .then((m) => m.revealItemInDir(s.transcriptPath))
+              .catch((e) => ctx.toast("Could not show the transcript: " + errText(e), "error"));
+          },
+          { separatorBefore: true },
+        ),
+      );
     }
     openMenu(x, y, items, "ask");
   }
@@ -598,11 +594,15 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
 
   /** `under`: the header above it, so that the row does not say it again. */
   function sessionRow(s: SessionInfo, under: "project" | "account" | null): HTMLElement {
-    const status = s.live ? s.live.status : null;
-    const dot = h("span", { class: "ses-dot" + (status == null ? "" : status === "busy" ? " ses-busy" : status === "waiting" ? " ses-wait" : " ses-idle") });
+    const key = sessionKey(s);
+    const said = saysOf(s);
+    const signEl = sign(said.sign);
+    const was = signs.get(key);
+    if (said.sign === "needs" && was !== undefined && was !== "needs") drop(signEl);
+    signs.set(key, said.sign);
     const archived = archivedWhy(s) !== null;
-    const cls = "ses-row" + (under === null ? " ses-flat" : under === "account" ? " ses-under" : "") + (s.cwdMissing ? " ses-missing" : "") + (archived ? " ses-archived" : "");
-    const row = h("div", { class: cls, title: tooltip(s), "data-agent": s.live ? "free" : "each" }, dot, h("span", { class: "ses-title" }, titleOf(s)));
+    const cls = "ses-row" + (under === null ? " ses-flat" : under === "account" ? " ses-under" : "") + (s.cwdMissing ? " ses-missing" : "") + (archived ? " ses-archived" : "") + (said.sign === "needs" ? " is-asking" : "");
+    const row = h("div", { class: cls, "data-agent": s.live ? "free" : "each" }, signEl, h("span", { class: "ses-title" }, titleOf(s)));
     if (under === "account") row.appendChild(h("span", { class: "ses-row-sub" }, placeText(s)));
     // the flat list has no account header, so the row names the account itself
     else if (under === null) {
@@ -626,9 +626,10 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       row.appendChild(b);
     }
     if (worthShowing(memoryOf(s))) row.appendChild(h("span", { class: "ses-badge ses-mem" }, size(memoryOf(s))));
-    row.appendChild(timeEl("ses-time", s.updatedAt, ""));
+    // at a limit the button beside it says until when
+    if (said.sign !== "limit") row.appendChild(wordEl(said, s.updatedAt));
     if (!s.live && sessionKey(s) !== activeKey) {
-      const b = iconBtn(archived ? ICON_UNARCHIVE : ICON_ARCHIVE, archived ? "Move out of the archive" : "Archive", archived ? "unarchive" : "archive-row");
+      const b = iconBtn(archived ? "unarchive" : "archive", archived ? "Move out of the archive" : "Archive", archived ? "unarchive" : "archive-row");
       b.classList.add("ses-row-act");
       b.dataset.agent = "ask";
       b.addEventListener("click", (e) => {
@@ -638,7 +639,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       row.appendChild(b);
     }
     if (s.live) {
-      const b = iconBtn(ICON_END, "End session", "end-row");
+      const b = iconBtn("x", "End session", "end-row");
       b.classList.add("ses-row-act", "ses-row-end");
       b.dataset.agent = "each";
       b.addEventListener("click", (e) => {
@@ -647,7 +648,6 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       });
       row.appendChild(b);
     }
-    const key = sessionKey(s);
     row.setAttribute("data-key", key);
     line(row, "s:" + key);
     row.setAttribute("data-session-id", s.sessionId);
@@ -666,6 +666,25 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     return row;
   }
 
+  /** What a row says of its session now. A machine that has been silent for longer than its usual round is not taken at its last word. */
+  function saysOf(s: SessionInfo): RowSays {
+    const tab = s.live ? ctx.tabSays(s) : null;
+    if (s.live && !tab && silent(s.machine)) return { sign: "closed", since: 0, away: true };
+    return sessionSays(s.live, tab, limitNow(s, Date.now()) !== null);
+  }
+  const silent = (machine: string): boolean => {
+    const m = machines.find((x) => x.id === machine);
+    const ms = state.get(machine);
+    return !!m && !!ms?.error && m.kind !== "local" && Date.now() - ms.okAt > pollDelay(m.kind, 0);
+  };
+  const wordFor = (said: RowSays, used: number) => (said.away ? "not reachable" : wordOf(said.sign, { since: said.since, used }));
+  /** The word of a row; updateTimes() keeps its time true. */
+  function wordEl(said: RowSays, used: number): HTMLElement {
+    const el = h("span", { class: "ses-time" }, wordFor(said, used));
+    words.set(el, () => wordFor(said, used));
+    return el;
+  }
+
   /** A relative time that updateTimes() can advance in place, without a redraw of the list. */
   function timeEl(cls: string, at: number, prefix: string): HTMLElement {
     const el = h("span", { class: cls }, prefix + relTime(at));
@@ -679,10 +698,14 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       const node = el.firstChild;
       if (node && node.nodeValue !== text) node.nodeValue = text;
     });
+    list.querySelectorAll<HTMLElement>(".ses-time").forEach((el) => {
+      const text = words.get(el)?.();
+      if (text !== undefined && el.textContent !== text) el.textContent = text;
+    });
   }
 
   function header(cls: string, key: string, open: boolean, parts: (Node | string | null)[], title?: string, onToggle?: (open: boolean) => void): HTMLElement {
-    const head = h("div", { class: "ses-head " + cls, "data-agent": "free" }, h("span", { class: "ses-chev" }, open ? "▾" : "▸"), ...parts);
+    const head = h("div", { class: "ses-head " + cls, "data-agent": "free" }, icon(open ? "open" : "closed"), ...parts);
     line(head, key).setAttribute("aria-expanded", String(open));
     if (title) head.title = title;
     head.addEventListener("click", () => {
@@ -706,13 +729,14 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     }
     return row;
   }
-  /** "● 3" for running sessions; in the warn colour when one of them waits for the user. */
+  /** How many run, with the sign that matters most among them; in the warn colour when one waits for the person. */
   function liveMark(ss: SessionInfo[], withCount: boolean): HTMLElement | null {
     const liveN = ss.filter((s) => s.live).length;
     if (!liveN) return null;
-    const waitN = ss.filter((s) => s.live?.status === "waiting").length;
+    const all = ss.filter((s) => s.live).map((s) => saysOf(s).sign);
+    const waitN = all.filter((x) => x === "needs").length;
     const title = liveN + " running" + (waitN ? ", " + waitN + " waiting for you" : "");
-    return h("span", { class: "ses-live-n" + (waitN ? " ses-wait-n" : ""), title }, withCount ? "● " + liveN : "●");
+    return h("span", { class: "ses-live-n" + (waitN ? " ses-wait-n" : ""), title }, sign(waitN ? "needs" : all.includes("work") ? "work" : "ready"), withCount ? String(liveN) : null);
   }
 
   const groupsOf = (listed: (s: SessionInfo) => boolean) =>
@@ -859,6 +883,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     }
     const q = filter.trim().toLowerCase();
     const frag = document.createDocumentFragment();
+    drawnSigns = liveSigns();
     limitEnds = Infinity;
     let rows = 0;
     let hidden = 0;
@@ -870,7 +895,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       total += ss.length;
       for (const s of ss) {
         if (s.live) live++;
-        if (s.live?.status === "waiting") waiting++;
+        if (s.live && saysOf(s).sign === "needs") waiting++;
       }
     };
     const loading = !machinesLoaded || machines.some((m) => !state.get(m.id)?.loaded);
@@ -878,7 +903,8 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     const archived = everything.filter((s) => archivedWhy(s) !== null);
     const away = new Set(archived);
     archivedShown = archived.length;
-    footLabel.textContent = view === "archive" ? "‹ Back to sessions" : "Archive";
+    footLabel.textContent = view === "archive" ? "Back to sessions" : "Archive";
+    footBack.style.display = view === "archive" ? "" : "none";
     footCount.textContent = view === "archive" ? "" : String(archived.length);
     footBtn.title = view === "archive" ? "" : "Sessions you archived, whose folder was deleted, or that were quiet for long";
     // a search looks everywhere, so an archived session is never out of reach
@@ -1159,6 +1185,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       ms.failures = error ? ms.failures + 1 : 0;
       ms.nextAt = ms.lastAt + pollDelay(m.kind, ms.failures);
       if (sessions) {
+        ms.okAt = Date.now();
         ms.sessions = sessions; // after an error the last good list stays
         ctx.nameTabs(sessions);
         const next = noteLimits(limits, sessions, Date.now());
@@ -1171,7 +1198,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       }
       ms.error = error;
       if (!error) ms.notes = notes;
-      const sig = (error ? "E" + error : "") + "\u0003" + ms.notes.join("\u0003") + "\u0003" + sessionsSignature(ms.sessions ?? []);
+      const sig = (error ? "E" + error : "") + (silent(m.id) ? "S" : "") + "\u0003" + ms.notes.join("\u0003") + "\u0003" + sessionsSignature(ms.sessions ?? []);
       const first = !ms.loaded;
       ms.loaded = true;
       if (first || sig !== ms.sig) {
@@ -1315,6 +1342,11 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     ctx.on("remote-open", (p) => openOnClaude(p.session, p.bridgeSessionId));
 
     list.addEventListener("keydown", onListKey);
+    // A title that is cut can be read whole; the rest is in the menu of the row.
+    list.addEventListener("pointerover", (e) => {
+      const title = (e.target as Element).closest?.<HTMLElement>(".ses-row > .ses-title");
+      if (title) title.title = title.scrollWidth > title.clientWidth ? (title.textContent ?? "") : "";
+    });
     list.addEventListener("focusin", (e) => {
       const id = (e.target as HTMLElement).dataset.line;
       if (!id) return;
@@ -1343,6 +1375,14 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       const changed = shown(m) !== shown(memory);
       memory = m;
       if (changed) scheduleRender();
+    });
+    let saying = 0;
+    ctx.on("tab-says", () => {
+      saying ||= window.setTimeout(() => {
+        saying = 0;
+        // Many tabs say something every minute; only another sign is worth a redraw.
+        if (liveSigns() !== drawnSigns) scheduleRender();
+      }, SAID_MS);
     });
     ctx.on("rename-session", (s) => rename(s));
     onOwn(() => {

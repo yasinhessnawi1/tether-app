@@ -15,7 +15,7 @@ export function openOwnDialog(ctx: AppCtx): void {
   let about: OwnAbout | null = null;
   let drawn = "";
   // a session must not say yes to this
-  const m = openModal({ title: "Same settings on my machines", width: 520, agent: "never", onClose: () => window.clearInterval(timer) });
+  const m = openModal({ title: "Same settings on my machines", width: 560, agent: "never", onClose: () => window.clearInterval(timer) });
   const wrong = h("div", { class: "ses-hint docs-wrong" });
   const where = h("ul", null);
 

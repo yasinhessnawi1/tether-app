@@ -3,11 +3,9 @@
 .ses-toolbar-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .ses-search { flex: 1; min-width: 0; height: 24px; padding: 0 6px; background: var(--bg-input); color: var(--fg); border: 1px solid var(--edge); border-radius: var(--radius); font: inherit; outline: none; }
 .ses-search:focus, .ses-input:focus, .ses-select:focus { border-color: var(--accent); }
-.ses-icon-btn { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; background: transparent; color: var(--fg-muted); border: 0; border-radius: var(--radius); font: inherit; font-size: 15px; line-height: 1; cursor: pointer; }
+.ses-icon-btn { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; background: transparent; color: var(--fg-muted); border: 0; border-radius: var(--radius); cursor: pointer; }
 .ses-icon-btn:hover { background: var(--bg-hover); color: var(--fg); }
-.ses-icon-btn svg { width: 14px; height: 14px; display: block; }
-.ses-icon-btn.ses-spin svg { animation: ses-rot 0.9s linear infinite; }
-@keyframes ses-rot { to { transform: rotate(360deg); } }
+.ses-icon-btn.ses-spin { opacity: 0.5; }
 .ses-toggle { display: inline-flex; flex: none; border: 1px solid var(--edge); border-radius: var(--radius); overflow: hidden; }
 .ses-toggle button { white-space: nowrap; height: 22px; padding: 0 5px; background: transparent; color: var(--fg-muted); border: 0; font: inherit; font-size: 12px; cursor: pointer; }
 .ses-toggle button + button { border-left: 1px solid var(--edge); }
@@ -22,7 +20,7 @@
 
 .ses-head { display: flex; align-items: center; gap: 4px; height: 24px; padding-right: 8px; cursor: pointer; user-select: none; -webkit-user-select: none; white-space: nowrap; overflow: hidden; }
 .ses-head:hover { background: var(--bg-hover); }
-.ses-chev { flex: none; width: 12px; text-align: center; color: var(--fg-faint); font-size: 12px; }
+.ses-head > .icon { width: 1.4rem; height: 1.4rem; margin: 0 -0.1rem; color: var(--fg-muted); }
 .ses-head-label { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .ses-head-sub { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--fg-faint); font-size: 12px; }
 .ses-head-count { flex: none; margin-left: auto; color: var(--fg-faint); font-size: 12px; }
@@ -36,7 +34,7 @@
 .ses-limit { background: transparent; font-family: inherit; text-transform: none; cursor: pointer; }
 .ses-limit:hover:not(:disabled) { background: var(--bg-active); }
 .ses-limit:disabled { cursor: default; }
-.ses-live-n { flex: none; color: var(--ok); font-size: 12px; font-weight: 400; }
+.ses-live-n { flex: none; display: inline-flex; align-items: center; gap: 0.4rem; color: var(--fg-muted); font-size: 1.2rem; font-weight: 400; }
 .ses-live-n.ses-wait-n { color: var(--warn); }
 
 .ses-row { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px 0 34px; cursor: pointer; white-space: nowrap; overflow: hidden; }
@@ -45,33 +43,20 @@
 .ses-row:hover { background: var(--bg-hover); }
 .ses-row.ses-active { background: var(--bg-active); box-shadow: inset 3px 0 0 var(--accent); }
 .ses-row.ses-active .ses-title { font-weight: 600; }
-.ses-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; border: 1px solid var(--fg-faint); box-sizing: border-box; }
-.ses-dot.ses-idle { background: var(--ok); border-color: var(--ok); }
-/* static marks: a session can be busy for hours, and an endless animation keeps the compositor awake */
-.ses-dot.ses-busy { background: var(--accent); border-color: var(--accent); }
-.ses-dot.ses-wait { background: var(--warn); border-color: var(--warn); border-radius: 1px; transform: rotate(45deg); }
 /* the session's folder is gone */
 .ses-row.ses-missing .ses-title, .ses-row.ses-missing .ses-row-sub, .ses-project.ses-missing .ses-head-label { opacity: 0.5; }
 .ses-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ses-row-sub { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; color: var(--fg-faint); font-size: 12px; }
-.ses-time { flex: none; color: var(--fg-faint); font-size: 12px; font-variant-numeric: tabular-nums; }
+.ses-time { flex: none; color: var(--fg-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.ses-row.is-asking .ses-time { color: var(--warn); }
 .ses-more { height: 24px; padding: 0 8px 0 47px; display: flex; align-items: center; color: var(--fg-faint); font-size: 12px; cursor: pointer; }
 .ses-more.ses-under { padding-left: 35px; }
 .ses-more:hover { color: var(--accent); }
 
-/* context menu */
-.ses-menu { position: fixed; z-index: 10000; min-width: 200px; padding: 4px; background: var(--bg-raised); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); font: 13px var(--font-ui); }
-.ses-menu-item { display: block; width: 100%; height: 24px; padding: 0 10px; text-align: left; background: transparent; color: var(--fg); border: 0; border-radius: 4px; font: inherit; cursor: pointer; white-space: nowrap; }
-.ses-menu-item:hover:not(:disabled), .ses-menu-item:focus-visible { background: var(--fill); color: var(--fill-fg); }
-.ses-menu-item[aria-checked]::before { content: "✓"; display: inline-block; width: 18px; }
-.ses-menu-item[aria-checked="false"]::before { visibility: hidden; }
-.ses-menu-item:disabled { color: var(--fg-faint); cursor: default; }
-.ses-menu-sep { height: 1px; margin: 4px 0; background: var(--border); }
-
 /* modal */
-.ses-modal-backdrop { position: fixed; inset: 0; z-index: 9000; display: flex; align-items: flex-start; justify-content: center; padding-top: 12vh; background: var(--veil); font: 13px var(--font-ui); color: var(--fg); }
+.ses-modal-backdrop { position: fixed; inset: 0; z-index: 9000; display: flex; align-items: flex-start; justify-content: center; padding-top: 12vh; background: var(--veil); font: 13px var(--font-ui); color: var(--fg); animation: ui-fade 120ms ease-out; }
 .ses-modal:focus { outline: none; }
-.ses-modal { display: flex; flex-direction: column; width: 520px; max-width: calc(100vw - 40px); max-height: 76vh; background: var(--bg-raised); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
+.ses-modal { display: flex; flex-direction: column; max-width: calc(100vw - 40px); max-height: 76vh; background: var(--bg-raised); border: 1px solid var(--border); border-radius: 1rem; box-shadow: var(--shadow); overflow: hidden; }
 .ses-modal-head { flex: none; display: flex; align-items: center; height: 36px; padding: 0 6px 0 14px; border-bottom: 1px solid var(--border); }
 .ses-modal-title { flex: 1; font-weight: 600; }
 .ses-modal-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px; }
@@ -83,6 +68,7 @@
 .ses-inline { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .ses-input, .ses-select { flex: 1; min-width: 0; height: 26px; padding: 0 6px; background: var(--bg-input); color: var(--fg); border: 1px solid var(--edge); border-radius: var(--radius); font: inherit; outline: none; box-sizing: border-box; }
 .ses-input.ses-mono { font-family: var(--font-mono); font-size: 12px; }
+.ses-btn > .icon { display: inline-block; width: 1.4rem; height: 1.4rem; vertical-align: -0.25rem; }
 .ses-btn { flex: none; height: 26px; padding: 0 12px; background: var(--bg-input); color: var(--fg); border: 1px solid var(--edge); border-radius: var(--radius); font: inherit; cursor: pointer; white-space: nowrap; }
 .ses-btn:hover:not(:disabled) { background: var(--bg-hover); }
 .ses-btn:disabled { color: var(--fg-faint); cursor: default; }
@@ -90,6 +76,8 @@
 .ses-btn.ses-primary:hover:not(:disabled) { background: var(--fill-hover); }
 .ses-btn.ses-primary:disabled { background: var(--bg-input); color: var(--fg-muted); border-color: var(--border); }
 .ses-btn.ses-danger { color: var(--danger); }
+.ses-btn.ses-fatal { background: var(--danger-fill); color: var(--fill-fg); border-color: var(--danger-fill); }
+.ses-btn.ses-fatal:hover:not(:disabled) { background: var(--danger-hover); }
 .ses-btn.ses-small { height: 22px; padding: 0 8px; font-size: 12px; }
 .ses-hint { color: var(--fg-faint); font-size: 12px; line-height: 1.4; }
 

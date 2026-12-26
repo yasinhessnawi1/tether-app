@@ -3,7 +3,7 @@ import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { api, type SessionInfo } from "../api";
 import type { AppCtx } from "../ctx";
 import { h } from "../dom";
-import { openMenu } from "../sessions/modal";
+import { openMenu } from "../ui/menu";
 import { danger, describe, type Memory } from "./pure";
 
 const LOOK_MS = 10_000;

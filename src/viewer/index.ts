@@ -1,5 +1,6 @@
 import { machineName } from "../names";
 import "./viewer.css";
+import { icon } from "../ui/icons";
 import type { AppCtx } from "../ctx";
 import { h, clear, basename } from "../dom";
 import type { Viewer, ViewerHost } from "./types";
@@ -217,7 +218,7 @@ export function mountEditorArea(el: HTMLElement, ctx: AppCtx): EditorArea {
     const name = basename(path) || path;
     // every project's page has the same file name
     const project = projectPage(path);
-    const closeBtn = h("button", { class: "ed-tab-close", type: "button", title: "Close", "aria-label": "Close", "data-agent": "each" }, "×");
+    const closeBtn = h("button", { class: "ed-tab-close", type: "button", title: "Close", "aria-label": "Close", "data-agent": "each" }, icon("x"));
     const tabEl = h(
       "div",
       { class: "ed-tab", role: "tab", title: machine === "local" ? path : machineName(machine) + ":" + path },

@@ -49,6 +49,7 @@ export interface LiveInfo {
   name: string | null;
   jobId: string | null;         // background sessions only: the id `claude attach` takes
   bridgeSessionId: string | null; // the Remote Control session this process hosts (registry), e.g. "session_01…"
+  statusAt?: number;            // when `status` last changed, ms since the epoch; an older machine does not say it
 }
 
 export interface SessionInfo {

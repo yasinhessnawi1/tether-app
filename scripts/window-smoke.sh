@@ -63,14 +63,14 @@ session() {
   age "$file" "$3"
 }
 age() { touch -t "$(date -v-"$2"M +%Y%m%d%H%M.%S)" "$1"; }
-# runs <account> <folder> <status>: the session made last is live, in a process of ours
+# runs <account> <folder> <status> [<minutes since>]: the session made last is live, in a process of ours
 runs() {
   sleep 3600 & alive="$alive $!"
-  echo "{\"pid\":$!,\"sessionId\":\"$id\",\"cwd\":\"$2\",\"kind\":\"interactive\",\"status\":\"$3\"}" > "$1/sessions/$!.json"
+  echo "{\"pid\":$!,\"sessionId\":\"$id\",\"cwd\":\"$2\",\"kind\":\"interactive\",\"status\":\"$3\"${4:+,\"statusUpdatedAt\":$((($(date +%s) - $4 * 60) * 1000))}}" > "$1/sessions/$!.json"
 }
 session "$main" "$garden" 12 "Draw the garden map"
 session "$main" "$garden" 45 "Give every plant its colour"
-session "$studio" "$tide" 2 "Read the tide table"; runs "$studio" "$tide" waiting
+session "$studio" "$tide" 2 "Read the tide table"; runs "$studio" "$tide" waiting 5
 session "$studio" "$tide" 1 "Check the harbour times"; runs "$studio" "$tide" busy
 session "$main" "$bread" 90 "Sort the bread book by flour"
 cat >> "$file" <<END

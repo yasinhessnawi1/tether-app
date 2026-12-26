@@ -1,7 +1,7 @@
 import "./styles/tokens.css";
 import "./styles/base.css";
 import { listen } from "@tauri-apps/api/event";
-import { ask, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { api } from "./api";
 import type { PtyInfo, PtySpec, SessionInfo } from "./api";
 import { createBus } from "./ctx";
@@ -21,7 +21,8 @@ import { asksAccounts, closeOrder, elsewhereText, isBackground, isSubcommand, op
 import type { Pane } from "./launch";
 import { buildLayout } from "./layout/layout";
 import { mountSessionsPanel } from "./sessions/index";
-import { isModalOpen, openMenu, openModal } from "./sessions/modal";
+import { isModalOpen, openModal } from "./sessions/modal";
+import { openMenu } from "./ui/menu";
 import { mountMemory } from "./memory";
 import { mountUpdates, takeReopen } from "./update";
 import { claudeCodeUrl } from "./remote/pure";
@@ -160,7 +161,7 @@ function start(): void {
 
   // ---- dialogs -----------------------------------------------------------
 
-  // Set in a smoke run: nobody can click a native dialog there, so the script answers.
+  // Set in a smoke run: nobody is there to click, so the script answers.
   let dialogScript: DialogScript | null = null;
 
   const confirm = async (text: string, opts: ConfirmOpts = {}): Promise<boolean> => {
@@ -169,18 +170,10 @@ function start(): void {
       void log("info", "confirm (scripted " + answer + "): " + text.split("\n")[0]);
       return answer;
     }
-    try {
-      return await ask(text, {
-        title: opts.title ?? "Tether",
-        kind: opts.kind ?? "warning",
-        okLabel: opts.okLabel ?? "OK",
-        cancelLabel: opts.cancelLabel ?? "Cancel",
-      });
-    } catch (e) {
-      void log("error", "confirm dialog: " + errText(e));
-      // the dialog plugin is gone; the webview's own confirm is the last resort
-      return window.confirm(text);
-    }
+    const label = opts.okLabel ?? "OK";
+    // Without a title of its own it has the name of the act.
+    const yes = await askPerson(text, { title: opts.title ?? label, choices: [{ id: "yes", label, primary: true, fatal: opts.kind === "warning" }], cancelLabel: opts.cancelLabel });
+    return yes === "yes";
   };
 
   /** A choice between a few actions, in a small dialog of the page's own. */
@@ -190,16 +183,21 @@ function start(): void {
       void log("info", "choose (scripted " + answer + "): " + text.split("\n")[0]);
       return answer && opts.choices.some((c) => c.id === answer) ? answer : null;
     }
-    return await new Promise<string | null>((resolve) => {
+    return askPerson(text, opts);
+  };
+
+  /** In a dialog of Tether's own, which no session can press in. Closing it is the answer null. */
+  const askPerson = (text: string, opts: ChooseOpts): Promise<string | null> =>
+    new Promise<string | null>((resolve) => {
       let answer: string | null = null;
-      const modal = openModal({ title: opts.title ?? "Tether", width: 480, agent: "never", onClose: () => resolve(answer) });
+      const modal = openModal({ title: opts.title ?? "Tether", width: 440, agent: "never", onClose: () => resolve(answer) });
       modal.body.appendChild(h("div", { class: "ses-choose-text" }, text));
-      const cancel = h("button", { class: "ses-btn", type: "button" }, "Cancel");
+      const cancel = h("button", { class: "ses-btn", type: "button" }, opts.cancelLabel ?? "Cancel");
       cancel.addEventListener("click", () => modal.close());
       modal.footer.appendChild(cancel);
       let first: HTMLButtonElement | null = null;
       for (const c of opts.choices) {
-        const b = h("button", { class: "ses-btn" + (c.primary ? " ses-primary" : ""), type: "button" }, c.label);
+        const b = h("button", { class: "ses-btn" + (c.fatal ? " ses-fatal" : c.primary ? " ses-primary" : ""), type: "button" }, c.label);
         b.setAttribute("data-choice", c.id);
         b.addEventListener("click", () => {
           answer = c.id;
@@ -210,7 +208,6 @@ function start(): void {
       }
       first?.focus();
     });
-  };
 
   const pickPath = async (kind: PickPathKind, opts: PickPathOpts = {}): Promise<string | null> => {
     if (dialogScript) {
@@ -625,7 +622,7 @@ function start(): void {
         if (modal.isOpen()) modal.close();
         resolve(ok);
       };
-      const modal = openModal({ title: "Move the session here", width: 480, agent: "never", onClose: () => finish(false) });
+      const modal = openModal({ title: "Move the session here", width: 440, agent: "never", onClose: () => finish(false) });
       modal.body.appendChild(
         h(
           "div",
@@ -754,6 +751,10 @@ function start(): void {
         if (key !== null) claudeTabs?.setName(key, s.ownTitle === undefined ? undefined : s.title);
       }
     },
+    tabSays(s) {
+      const key = tabRunning(s);
+      return key === null ? null : (claudeTabs?.says(key) ?? null);
+    },
     moveSession,
     handTask,
     inFront() {
@@ -850,7 +851,7 @@ function start(): void {
         void log("error", "file notice: " + errText(e));
       }
     },
-    scriptDialogs(script: DialogScript) {
+    scriptDialogs(script: DialogScript | null) {
       dialogScript = script;
     },
     theme: () => theme,
@@ -1109,7 +1110,7 @@ function start(): void {
   };
   // Until there are settings: all that changes how the window looks is in this menu.
   const themeMenu = (at: DOMRect) => {
-    const { contrast, before, darkTerminal, system, size, apart } = look();
+    const { contrast, before, darkTerminal, system, size, apart, blink, calm } = look();
     const change = (to: Partial<Look>) => {
       keepLook(to);
       ctx.emit("theme", theme);
@@ -1121,7 +1122,9 @@ function start(): void {
       { label: "More contrast", on: contrast, action: () => change({ contrast: !contrast }), separatorBefore: true },
       { label: "Terminal always dark", on: darkTerminal, action: () => change({ darkTerminal: !darkTerminal }) },
       { label: "Colours of before", on: before, action: () => change({ before: !before }) },
-      { label: "Text of terminal, files and web pages", disabled: true, action: () => {}, separatorBefore: true },
+      { label: "Cursor blinks", on: blink, action: () => change({ blink: !blink }) },
+      { label: "Nothing moves", on: calm, action: () => change({ calm: !calm }) },
+      { heading: "Text of terminal, files and web pages" },
       ...SIZES.map((s) => ({ label: s + "%", on: s === size, action: () => changeText({ size: s }) })),
       { label: "Terminal and files larger", disabled: apart >= MOST_APART, action: () => changeText({ apart: apart + 1 }), separatorBefore: true },
       { label: "Terminal and files smaller", disabled: apart <= -MOST_APART, action: () => changeText({ apart: apart - 1 }) },
@@ -1254,7 +1257,7 @@ function start(): void {
           return;
         }
       } else if (question) {
-        if (!(await ctx.confirm("Quit Tether?\n\n" + question.text, { title: "Quit Tether", okLabel: "Quit", cancelLabel: "Cancel", kind: "warning" }))) return;
+        if (!(await ctx.confirm(question.text, { title: "Quit Tether?", okLabel: "Quit", cancelLabel: "Cancel", kind: "warning" }))) return;
       }
     } finally {
       quitAsking = false;

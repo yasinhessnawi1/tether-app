@@ -4,7 +4,7 @@ import { Terminal } from "@xterm/xterm";
 import { api, type PtyEvent } from "../api";
 import type { AppCtx } from "../ctx";
 import { decodeBase64 } from "../terminal/paths";
-import { textPixels } from "../look";
+import { look, textPixels } from "../look";
 import { buildTheme, leastContrast, putMode } from "../terminal/term";
 
 const ACK_BATCH = 256 * 1024;
@@ -36,7 +36,7 @@ export function mountScreen(ctx: AppCtx, id: string, say: (e: unknown) => void):
     const t = new Terminal({
       fontFamily: "ui-monospace, Menlo, Monaco, monospace",
       fontSize: textPixels(1),
-      cursorBlink: true,
+      cursorBlink: look().blink,
       scrollback: 5000,
       allowProposedApi: true,
       macOptionIsMeta: false,

@@ -22,11 +22,14 @@ export interface PickPathOpts { title?: string; defaultPath?: string; filters?: 
 /** "folder" and "file" pick something that exists; "save" asks where to write. */
 export type PickPathKind = "folder" | "file" | "save";
 
-export interface Choice { id: string; label: string; primary?: boolean; }
-export interface ChooseOpts { title?: string; choices: Choice[]; }
+export interface Choice { id: string; label: string; primary?: boolean; /** It ends or loses something: its button is red. */ fatal?: boolean; }
+export interface ChooseOpts { title?: string; choices: Choice[]; cancelLabel?: string; }
 
 /** A message in place of the file tree, with buttons. */
 export interface FileNotice { text: string; actions: { id: string; label: string; run(): void }[]; }
+
+/** `state` in the program's own terms; `since` when it began, in ms, or 0 when that is not known. `news`: nobody has looked since it stopped. */
+export interface TabSays { state: string | null; since: number; news: boolean }
 
 /** Answers for confirm, choose and pickPath in a smoke run, where nobody can click a dialog. */
 export interface DialogScript {
@@ -67,6 +70,8 @@ export interface AppEvents {
   "active-session": SessionInfo | null;
   "editor-tabs": number;           // number of open editor tabs (0 => main.ts collapses the editor pane)
   theme: "dark" | "light";
+  /** A tab of a session says something new of itself, see tabSays. */
+  "tab-says": void;
   /** Terminal, files and web pages have another size of text. */
   "text-size": void;
   /** Show this session's claude.ai page: in its account's Remote view when that is set up, else the browser. */
@@ -85,6 +90,8 @@ export interface AppCtx {
   endSession(s: SessionInfo, agreed?: boolean): Promise<boolean>;
   /** The tabs of running sessions show the names the person gave them. */
   nameTabs(all: SessionInfo[]): void;
+  /** What the tab of a running session here says of it, sooner than the registry; null without a tab. */
+  tabSays(s: SessionInfo): TabSays | null;
   /** Claude's own `/cd`, typed into the session's tab; the person presses Enter. */
   moveSession(s: SessionInfo, dir: string): Promise<void>;
   /** Types a task into the prompt of a session, opened first if need be; the person presses Enter. False when it could not be. */
@@ -120,10 +127,10 @@ export interface AppCtx {
   /** Ask for a path; null when cancelled. */
   pickPath(kind: PickPathKind, opts?: PickPathOpts): Promise<string | null>;
   /**
-   * Smoke runs only: from now on confirm and pickPath are answered by `script` and no native dialog is shown.
-   * A question the script does not answer counts as cancelled.
+   * Smoke runs only: from now on confirm and pickPath are answered by `script` and no dialog is shown.
+   * A question the script does not answer counts as cancelled. With null they are shown again.
    */
-  scriptDialogs(script: DialogScript): void;
+  scriptDialogs(script: DialogScript | null): void;
   theme(): "dark" | "light";
   on<K extends keyof AppEvents>(ev: K, cb: (p: AppEvents[K]) => void): () => void;
   emit<K extends keyof AppEvents>(ev: K, p: AppEvents[K]): void;

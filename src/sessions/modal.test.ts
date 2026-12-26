@@ -9,7 +9,9 @@ class El extends EventTarget {
   tabIndex = 0;
   className = "";
   role = "";
+  innerHTML = "";
   setAttribute() {}
+  prepend() {}
   appendChild(c: El) {
     c.parent = this;
     this.children.push(c);
@@ -36,13 +38,18 @@ class El extends EventTarget {
   }
 }
 class Button extends El {}
+class Field extends El {
+  type = "text";
+}
+class Area extends El {}
 const page = Object.assign(new EventTarget(), {
   body: new El(),
   activeElement: null as El | null,
   createElement: (tag: string) => (tag === "button" ? new Button() : new El()),
+  createElementNS: () => new El(),
   createTextNode: () => new El(),
 });
-for (const [k, v] of Object.entries({ document: page, Node: El, Element: El, HTMLElement: El })) vi.stubGlobal(k, v);
+for (const [k, v] of Object.entries({ document: page, Node: El, Element: El, HTMLElement: El, HTMLInputElement: Field, HTMLTextAreaElement: Area })) vi.stubGlobal(k, v);
 afterAll(() => vi.unstubAllGlobals());
 beforeEach(() => (page.activeElement = page.body));
 
@@ -67,4 +74,30 @@ it("only the dialog on top has the keyboard", async () => {
   expect([upper.isOpen(), lower.isOpen(), isModalOpen()]).toEqual([false, true, true]);
   key("Escape");
   expect([lower.isOpen(), isModalOpen()]).toEqual([false, false]);
+});
+
+it("a click beside a dialog closes it, but not what was typed", async () => {
+  const { openModal } = await import("./modal");
+  const beside = (m: { root: HTMLElement }) => m.root.dispatchEvent(new Event("mousedown", { cancelable: true }));
+  // This page has no bubbling, so the dialog hears of a field through an event that says it came from there.
+  const typedIn = (m: { root: HTMLElement }, field: El) => {
+    const e = new Event("input");
+    Object.defineProperty(e, "target", { value: field });
+    (m.root as unknown as El).children[0].dispatchEvent(e);
+  };
+  const empty = openModal({ title: "Rename" });
+  beside(empty);
+  expect(empty.isOpen()).toBe(false);
+
+  const ticked = openModal({ title: "Settings" });
+  typedIn(ticked, Object.assign(new Field(), { type: "checkbox" }));
+  beside(ticked);
+  expect(ticked.isOpen()).toBe(false);
+
+  const typed = openModal({ title: "New idea" });
+  typedIn(typed, new Area());
+  beside(typed);
+  expect(typed.isOpen()).toBe(true);
+  key("Escape");
+  expect(typed.isOpen()).toBe(false);
 });

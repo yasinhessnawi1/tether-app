@@ -26,7 +26,7 @@ export function roomButton(ctx: AppCtx): HTMLElement {
 
 async function openRoom(ctx: AppCtx): Promise<void> {
   let stop: (() => void) | null = null;
-  const m = openModal({ title: "Agents' room", width: 620, agent: "never", onClose: () => stop?.() });
+  const m = openModal({ title: "Agents' room", width: 560, agent: "never", onClose: () => stop?.() });
   m.footer.style.display = "none";
   const list = h("div", { class: "room-seats", role: "group", "aria-label": "Sessions in the room" });
   const said = h("div", { class: "room-said", role: "log", tabindex: "0", "aria-label": "Messages" });

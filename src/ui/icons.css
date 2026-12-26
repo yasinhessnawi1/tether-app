@@ -1,0 +1,13 @@
+/* In rem from here on, with 1rem = 10px (base.css). */
+.ui-sheet { position: absolute; width: 0; height: 0; overflow: hidden; }
+.icon { flex: none; display: block; width: 1.6rem; height: 1.6rem; }
+.sign { flex: none; display: block; width: 1.2rem; height: 1.2rem; color: var(--fg-muted); }
+.sign-needs { color: var(--signal); }
+.sign-error { color: var(--danger); }
+.sign-done { color: var(--fg); }
+/* the one thing that moves by itself, once: a session begins to need the person */
+.sign.is-new { animation: sign-drop 260ms ease-out; }
+@keyframes sign-drop { from { transform: translateY(-0.6rem); } }
+@media (forced-colors: active) {
+  .icon, .sign { forced-color-adjust: none; color: CanvasText; }
+}

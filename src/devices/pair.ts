@@ -15,7 +15,7 @@ export function openPairDialog(ctx: AppCtx, done: (machines: Machine[] | null) =
   const modal = openModal({
     agent: "never",
     title: "Add a machine",
-    width: 480,
+    width: 440,
     onClose: () => {
       if (found) void api.peerAnswer(false, false).catch(() => {});
       void api.peerWithdraw().catch(() => {});

@@ -1,6 +1,7 @@
 // How the window looks: more contrast, the colours of before for as long as they can be chosen, a terminal that
-// stays dark, the size of text, and whether the theme follows the system. Kept on this device. tokens.css has
-// the colours for each.
+// stays dark, the size of text, whether anything moves, and whether the theme follows the system. Kept on this
+// device. tokens.css has the colours for each.
+import { putCalm } from "../ui/motion";
 import { MOST_APART, asSize, nextSize, pixels, readSites, type Step } from "./pure";
 
 const KEYS = {
@@ -8,12 +9,14 @@ const KEYS = {
   before: "tether.look.colours",
   darkTerminal: "tether.look.terminal",
   system: "tether.look.theme",
+  blink: "tether.look.cursor",
+  calm: "tether.look.motion",
   size: "tether.look.size",
   apart: "tether.look.apart",
   sites: "tether.look.sites",
 };
 /** What is kept for one that is on. */
-const ON = { contrast: "more", before: "before", darkTerminal: "dark", system: "system" } as const;
+const ON = { contrast: "more", before: "before", darkTerminal: "dark", system: "system", blink: "blink", calm: "none" } as const;
 
 export interface Look {
   /** The person chose it. When the system asks for it, it holds without. */
@@ -23,6 +26,10 @@ export interface Look {
   darkTerminal: boolean;
   /** The theme changes with the system. Without a choice it is only read when Tether starts. */
   system: boolean;
+  /** The cursor of a terminal blinks. */
+  blink: boolean;
+  /** Nothing fades or drops into place. When the system asks for it, it holds without. */
+  calm: boolean;
   /** Text of terminal, files and web pages, in percent. */
   size: number;
   /** Terminal and files are this many steps larger or smaller than that. */
@@ -62,6 +69,8 @@ const read = (): Look => {
     before: on("before"),
     darkTerminal: on("darkTerminal"),
     system: on("system"),
+    blink: on("blink"),
+    calm: on("calm"),
     size: asSize(kept(KEYS.size) ?? 100),
     apart: Math.abs(apart) <= MOST_APART ? apart : 0,
   };
@@ -72,18 +81,19 @@ export const look = (): Look => (now ??= read());
 
 /** Puts it on the page. Before anything is drawn, and after each change. */
 export function putLook(): void {
-  const { contrast, before } = look();
+  const { contrast, before, calm } = look();
   const root = document.documentElement;
   if (contrast || asks(MORE)?.matches) root.dataset.contrast = "more";
   else delete root.dataset.contrast;
   if (before) root.dataset.colours = "before";
   else delete root.dataset.colours;
+  putCalm(calm);
   root.style.setProperty("--text", textPixels() + "px");
 }
 
 export function keepLook(change: Partial<Look>): void {
   now = { ...look(), ...change };
-  for (const key of ["contrast", "before", "darkTerminal", "system"] as const) keep(KEYS[key], now[key] ? ON[key] : null);
+  for (const key of ["contrast", "before", "darkTerminal", "system", "blink", "calm"] as const) keep(KEYS[key], now[key] ? ON[key] : null);
   keep(KEYS.size, now.size === 100 ? null : String(now.size));
   keep(KEYS.apart, now.apart ? String(now.apart) : null);
   putLook();

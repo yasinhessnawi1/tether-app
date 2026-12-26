@@ -143,7 +143,7 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
     const { what, more } = about(el);
     await mayI(who, tier(el), what, more);
     // The person's click on the card closes a menu, which was open when they were asked.
-    const entry = el.matches(".ses-menu-item, .ctxmenu-item");
+    const entry = el.matches(".ses-menu-item");
     const gone = () => !entry && (!el.isConnected || !seen(el));
     if (gone()) throw new Error("It is not on screen any more. Look again.");
     await quiet();
@@ -186,7 +186,7 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
   let picture: string | null = null;
   /** A dialog that was open before belongs to whoever opened it. */
   let theirs: HTMLElement | null = null;
-  const front = () => [...document.querySelectorAll<HTMLElement>(".ses-modal, .ses-menu, .ctxmenu")].pop() ?? null;
+  const front = () => [...document.querySelectorAll<HTMLElement>(".ses-modal, .ses-menu")].pop() ?? null;
 
   const run = async (who: Who, s: Step): Promise<string> => {
     const mine = (dialog: Element) => opened.get(dialog) === who.key;
@@ -289,10 +289,10 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
         if (tier(el) === "never") throw new No("This is the person's alone.");
         mark(el);
         const r = el.getBoundingClientRect();
-        el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + Math.min(40, r.width / 2), clientY: r.top + r.height / 2 }));
+        by(who, () => el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + Math.min(40, r.width / 2), clientY: r.top + r.height / 2 })));
         await wait(100);
         const m = front();
-        if (!m?.matches(".ses-menu, .ctxmenu")) throw new Error("It has no menu.");
+        if (!m?.matches(".ses-menu")) throw new Error("It has no menu.");
         opened.set(m, who.key);
         return look("dialog", mine);
       }
@@ -303,8 +303,6 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
         if (!el) return "Nothing is open.";
         if (el === theirs) await mayI(who, "each", `close "${el.getAttribute("aria-label") ?? "the menu"}"`);
         el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-        // the menu of files closes on a click beside it
-        if (el.isConnected && el.matches(".ctxmenu")) document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
         await wait(100);
         return el.isConnected ? "It did not close." : "Closed.";
       }

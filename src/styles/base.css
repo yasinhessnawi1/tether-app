@@ -1,6 +1,8 @@
-/* The text of terminal and files; look/index.ts sets it. */
+/* The text of terminal and files; look/index.ts sets it. And what one rem is: new rules are written in it, so
+   that the whole interface can grow later. */
 :root {
   --text: 13px;
+  font-size: 10px;
 }
 
 *,
@@ -163,11 +165,6 @@ button {
   background: var(--bg-active);
   color: var(--fg);
 }
-.icon-btn svg {
-  width: 16px;
-  height: 16px;
-  display: block;
-}
 
 button:focus-visible,
 .btn:focus-visible,
@@ -179,7 +176,7 @@ a:focus-visible,
 }
 /* in lists and strips there is no room around it */
 :is(
-  .ses-row, .ses-head, .ses-more, .ses-foot, .ses-tab, .ses-toggle button, .ses-menu-item, .ctxmenu-item,
+  .ses-row, .ses-head, .ses-more, .ses-foot, .ses-tab, .ses-toggle button, .ses-menu-item,
   .rem-session, .rem-account, .prs-row, .prs-view, .ft-list, .term-tab, .ed-tab, .ed-seg-btn, .lay-tab,
   .ed-json-row, .psn-root, .ses-badge
 ):focus-visible {
@@ -256,46 +253,15 @@ a:focus-visible,
   border-left-color: var(--danger);
 }
 
-/* generic context menu */
-.ctxmenu {
-  position: fixed;
-  z-index: 9999;
-  min-width: 180px;
-  max-width: 320px;
-  padding: 4px;
-  background: var(--bg-raised);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow);
+@keyframes ui-fade {
+  from { opacity: 0; }
 }
-.ctxmenu-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  width: 100%;
-  height: 24px;
-  padding: 0 10px;
-  border-radius: 4px;
-  color: var(--fg);
-  text-align: left;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.ctxmenu-item:hover {
-  background: var(--fill);
-  color: var(--fill-fg);
-}
-.ctxmenu-item.is-disabled,
-.ctxmenu-item:disabled {
-  color: var(--fg-faint);
-  background: none;
-  cursor: default;
-}
-.ctxmenu-sep {
-  height: 1px;
-  margin: 4px 6px;
-  background: var(--border);
+/* Nothing moves: ui/motion.ts says when. The one rule for it, so no other style sheet has one of its own. */
+:root[data-calm] *,
+:root[data-calm] *::before,
+:root[data-calm] *::after {
+  animation: none !important;
+  transition: none !important;
 }
 
 /* Windows with its own few colours: what is chosen cannot be told by its ground there. */
@@ -313,9 +279,6 @@ a:focus-visible,
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }
-  .ses-dot,
-  .term-tab-dot,
-  .prs-dot,
   .docs-dot {
     forced-color-adjust: none;
   }

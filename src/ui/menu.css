@@ -1,0 +1,13 @@
+.ses-menu { position: fixed; z-index: 10000; min-width: 20rem; max-width: min(46rem, calc(100vw - 8px)); max-height: calc(100vh - 8px); overflow-y: auto; overscroll-behavior: contain; padding: 0.4rem; background: var(--bg-raised); border: 1px solid var(--border); border-radius: 1rem; box-shadow: var(--shadow); color: var(--fg); font: 1.3rem var(--font-ui); animation: ui-fade 120ms ease-out; }
+.ses-menu:focus, .ses-menu:focus-visible { outline: none; }
+.ses-menu-item { display: flex; align-items: center; gap: 0.6rem; width: 100%; min-height: 2.6rem; padding: 0 1rem; text-align: left; background: transparent; color: var(--fg); border: 0; border-radius: 0.6rem; font: inherit; cursor: pointer; white-space: nowrap; }
+.ses-menu-item > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ses-menu-item:hover:not(:disabled), .ses-menu-item:focus { background: var(--fill); color: var(--fill-fg); }
+.ses-menu-item:disabled { color: var(--fg-muted); cursor: default; }
+.ses-menu-tick { flex: none; width: 1.6rem; height: 1.6rem; }
+.ses-menu-sep { height: 1px; margin: 0.4rem 0.6rem; background: var(--border); }
+.ses-menu-head { padding: 0.8rem 1rem 0.3rem; color: var(--fg-muted); font-size: 1.2rem; font-weight: 600; }
+.ses-menu-facts { margin: 0 0 0.4rem; padding: 0.4rem 1rem 0.8rem; border-bottom: 1px solid var(--border); font-size: 1.2rem; user-select: text; -webkit-user-select: text; }
+.ses-menu-facts > div { display: flex; gap: 0.8rem; padding: 0.15rem 0; }
+.ses-menu-facts dt { flex: 0 0 7.6rem; color: var(--fg-muted); }
+.ses-menu-facts dd { min-width: 0; margin: 0; max-height: 5.4rem; overflow: hidden; overflow-wrap: anywhere; line-height: 1.8rem; }

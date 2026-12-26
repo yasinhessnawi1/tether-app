@@ -15,6 +15,7 @@ import { keyAction } from "./keys";
 import { clipboardText, fileUriPath, parseStatus, signInUrl, UNSEEN, type ProgramStatus } from "./util";
 import { decodeBase64, findPaths, hasControlChars, resolvePath, shellEscape, stripControlChars } from "./paths";
 import { IS_MAC, IS_WINDOWS, mainKey } from "../platform";
+import { icon, type Icon } from "../ui/icons";
 import { isAbsolute } from "../dom";
 
 export type TermSpec = Omit<PtySpec, "cols" | "rows">;
@@ -26,7 +27,8 @@ export interface TermViewHooks {
   onTitle?(title: string): void;
   onBell?(): void;
   /** the program reported what it is doing (OSC 7501) */
-  onStatus?(status: ProgramStatus): void;
+  /** `old`: said before this page was there, and only read again now */
+  onStatus?(status: ProgramStatus, old: boolean): void;
   /** the process ended by itself (not by dispose) */
   /** `unseen`: on another machine, while it could not be reached. */
   onExit?(code: number | null, unseen: boolean): void;
@@ -282,7 +284,7 @@ export class TermView {
       fontSize: textPixels(),
       // the DOM renderer draws box and block glyphs from the font: taller rows leave gaps
       lineHeight: 1.0,
-      cursorBlink: true,
+      cursorBlink: look().blink,
       scrollback: 5000,
       allowProposedApi: true,
       // Option is a third-level shift: on the Norwegian layout it types @ | \ { } [ ] ~.
@@ -656,12 +658,13 @@ export class TermView {
       input.placeholder = "Find";
       input.spellcheck = false;
       input.setAttribute("aria-label", "Find in terminal");
-      const btn = (label: string, title: string, run: () => void) => {
+      const btn = (of: Icon, title: string, run: () => void) => {
         const b = document.createElement("button");
         b.type = "button";
         b.className = "term-find-btn";
-        b.textContent = label;
+        b.append(icon(of));
         b.title = title;
+        b.setAttribute("aria-label", title);
         b.addEventListener("mousedown", (e) => e.preventDefault()); // keep the input focused
         b.addEventListener("click", run);
         return b;
@@ -670,9 +673,9 @@ export class TermView {
       el.className = "term-find";
       el.append(
         input,
-        btn("↑", "Previous match (Shift+Enter)", () => this.findStep(false)),
-        btn("↓", "Next match (Enter)", () => this.findStep(true)),
-        btn("×", "Close (Escape)", () => this.closeFind()),
+        btn("up", "Previous match (Shift+Enter)", () => this.findStep(false)),
+        btn("down", "Next match (Enter)", () => this.findStep(true)),
+        btn("x", "Close (Escape)", () => this.closeFind()),
       );
       input.addEventListener("input", () => this.findStep(true, true));
       input.addEventListener("keydown", (e) => {
@@ -1004,7 +1007,7 @@ export class TermView {
         return true;
       }
       const status = parseStatus(d);
-      if (status) this.safe(() => this.hooks.onStatus?.(status));
+      if (status) this.safe(() => this.hooks.onStatus?.(status, this.replaying));
       return true;
     });
     // Light or dark, for a program that wants to hear of a change. xterm.js knows neither the mode nor the
@@ -1261,6 +1264,7 @@ export class TermView {
       const mode = putMode(this.host.parentElement ?? this.host, window);
       this.term.options.theme = buildTheme(this.host);
       this.term.options.minimumContrastRatio = leastContrast(mode);
+      this.term.options.cursorBlink = look().blink;
       this.tell(this.ground.is(mode));
     });
   }

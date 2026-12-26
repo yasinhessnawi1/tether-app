@@ -3,6 +3,7 @@ import "./layout.css";
 import { h } from "../dom";
 import { look, textPixels } from "../look";
 import { IS_MAC } from "../platform";
+import { icon, type Icon } from "../ui/icons";
 import { HAND_CLAUDE, HAND_FILE, isSmall, room, type Side } from "./room";
 
 const STORE_KEY = "tether.layout";
@@ -61,16 +62,9 @@ function loadState(): LayoutState {
   }
 }
 
-const ICON_SIDEBAR =
-  '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="1.6" y="2.6" width="12.8" height="10.8" rx="1.6"/><path d="M6 2.6v10.8"/></svg>';
-const ICON_PANEL =
-  '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="1.6" y="2.6" width="12.8" height="10.8" rx="1.6"/><path d="M1.6 9.6h12.8"/></svg>';
-const ICON_THEME =
-  '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><circle cx="8" cy="8" r="5.6"/><path d="M8 2.4a5.6 5.6 0 0 1 0 11.2z" fill="currentColor" stroke="none"/></svg>';
-
-function iconBtn(svg: string, title: string): HTMLButtonElement {
-  const b = h("button", { class: "icon-btn", title, type: "button" });
-  b.innerHTML = svg;
+function iconBtn(of: Icon, title: string): HTMLButtonElement {
+  const b = h("button", { class: "icon-btn", title, "aria-label": title, type: "button" });
+  b.append(icon(of));
   return b;
 }
 
@@ -166,9 +160,9 @@ export function buildLayout(app: HTMLElement): Layout {
   // top bar
   const wsMachine = h("span", { class: "lay-ws-machine lay-hidden" });
   const wsPath = h("span", { class: "lay-ws-path" }, "No workspace");
-  const btnSidebar = iconBtn(ICON_SIDEBAR, IS_MAC ? "Toggle sidebar (Cmd+B)" : "Toggle sidebar (Ctrl+Shift+B)");
-  const btnShell = iconBtn(ICON_PANEL, "Toggle shell panel (Ctrl+`)");
-  const btnTheme = iconBtn(ICON_THEME, "Light, dark and colours");
+  const btnSidebar = iconBtn("side", IS_MAC ? "Toggle sidebar (Cmd+B)" : "Toggle sidebar (Ctrl+Shift+B)");
+  const btnShell = iconBtn("panel", "Toggle shell panel (Ctrl+`)");
+  const btnTheme = iconBtn("theme", "Light, dark and colours");
   const sides = ([["file", "File", "Show the file"], ["both", "Both", "Show them side by side all the same"], ["claude", "Claude", "Show Claude"]] as const).map(([show, label, title]) => {
     const b = h("button", { type: "button", title }, label);
     b.addEventListener("click", () => {

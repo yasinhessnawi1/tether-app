@@ -90,7 +90,7 @@ export function openNewSessionDialog(
   preset?: { machine?: string; configDir?: string; cwd?: string },
 ): void {
   if (isModalOpen()) return; // one dialog at a time
-  const modal = openModal({ title: "New Claude session", width: 520 });
+  const modal = openModal({ title: "New Claude session", width: 560 });
   const machines = data.machines().length ? data.machines() : [{ id: "local", label: Here, kind: "local" as const }];
   const ws = ctx.getWorkspace();
   let machine = preset?.machine ?? ws?.machine ?? "local";
@@ -280,7 +280,7 @@ export function openNewSessionDialog(
 
 export function openManageDialog(ctx: AppCtx, data: DialogData, initialTab: "accounts" | "machines" = "accounts"): void {
   if (isModalOpen()) return; // one dialog at a time
-  const modal = openModal({ title: "Accounts & machines", width: 600 });
+  const modal = openModal({ title: "Accounts & machines", width: 760 });
   let tab: "accounts" | "machines" = initialTab;
   let machines: Machine[] = data.machines();
   const profs = new Map<string, Profile[] | { error: string } | null>();

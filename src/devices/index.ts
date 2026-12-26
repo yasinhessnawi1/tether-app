@@ -3,6 +3,7 @@ import { api, type About, type Machine, type SessionInfo } from "../api";
 import type { AppCtx } from "../ctx";
 import { h, shortPath } from "../dom";
 import { errText } from "../sessions/modal";
+import { setSign, sign } from "../ui/icons";
 import { openAccountsDialog } from "./accounts";
 import { openCheckDialog } from "./check";
 import { mindButton } from "../mind";
@@ -31,7 +32,7 @@ export interface DevicesPane {
 interface Card {
   machine: Machine;
   el: HTMLElement;
-  dot: HTMLElement;
+  mark: SVGSVGElement;
   info: HTMLElement;
   folder: HTMLSelectElement;
   list: HTMLElement;
@@ -65,7 +66,7 @@ export function mountDevicesPane(ctx: AppCtx, data: DevicesData): DevicesPane {
   let timer: number | null = null;
 
   function build(m: Machine): Card {
-    const dot = h("span", { class: "ses-dot" });
+    const mark = sign("closed");
     const info = h("span", { class: "dev-info" });
     const folder = h("select", { class: "ses-select", title: "Where a new terminal or command starts" });
     folder.setAttribute("aria-label", "Folder on " + m.label);
@@ -92,13 +93,13 @@ export function mountDevicesPane(ctx: AppCtx, data: DevicesData): DevicesPane {
     const box = h(
       "section",
       { class: "dev-card" },
-      h("div", { class: "dev-head" }, dot, h("span", { class: "dev-name" }, m.label || m.id), m.kind === "peer" ? accounts : null, info),
+      h("div", { class: "dev-head" }, mark, h("span", { class: "dev-name" }, m.label || m.id), m.kind === "peer" ? accounts : null, info),
       h("div", { class: "dev-row" }, folder, term, claude),
       form,
       list,
     );
     box.setAttribute("data-machine", m.id);
-    return { machine: m, el: box, dot, info, folder, list, about: null, busy: false, sig: "" };
+    return { machine: m, el: box, mark, info, folder, list, about: null, busy: false, sig: "" };
   }
 
   function fillFolders(c: Card): void {
@@ -161,7 +162,7 @@ export function mountDevicesPane(ctx: AppCtx, data: DevicesData): DevicesPane {
     }
     c.busy = false;
     const a = c.about;
-    c.dot.className = "ses-dot" + (error ? "" : " ses-idle");
+    setSign(c.mark, error ? "closed" : "ready");
     c.info.textContent = error
       ? "not reachable"
       : [a ? osName(a.os) : "", a ? "Tether " + a.version : "", a?.direct === true ? "direct" : a?.direct === false ? "through a relay" : ""].filter(Boolean).join(" · ");

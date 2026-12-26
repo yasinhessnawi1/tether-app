@@ -3,7 +3,9 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import type { AppCtx } from "../ctx";
 import { openForm } from "../docs/form";
 import { h } from "../dom";
-import { errText, openMenu } from "../sessions/modal";
+import { errText } from "../sessions/modal";
+import { icon } from "../ui/icons";
+import { openMenu } from "../ui/menu";
 import { APPS, APP_IDS, entryName, entrySite, parseApps, sameEntry, type AppEntry } from "./pure";
 
 export const LS_APPS = "tether.apps";
@@ -42,7 +44,7 @@ export function mountApps(ctx: AppCtx): HTMLElement {
 
   const draw = () => {
     const now = list();
-    const add = h("button", { class: "ses-btn ses-small", type: "button", title: "Add an app" }, "+");
+    const add = h("button", { class: "ses-btn ses-small", type: "button", title: "Add an app", "aria-label": "Add an app" }, icon("plus"));
     add.addEventListener("click", () => {
       const r = add.getBoundingClientRect();
       const left = APP_IDS.map((app) => ({ app, account: "" })).filter((e) => !now.some((x) => sameEntry(x, e)));
@@ -51,7 +53,7 @@ export function mountApps(ctx: AppCtx): HTMLElement {
     el.replaceChildren(
       ...now.map((e) => {
         const tab = entrySite(e) !== null;
-        const b = h("button", { class: "ses-btn ses-small", type: "button", title: entryName(e) + (tab ? "" : " (opens in your browser)") }, entryName(e) + (tab ? "" : " ↗"));
+        const b = h("button", { class: "ses-btn ses-small", type: "button", title: entryName(e) + (tab ? "" : " (opens in your browser)") }, entryName(e), !tab && icon("out"));
         b.addEventListener("click", () => open(e));
         b.addEventListener("contextmenu", (ev) => {
           ev.preventDefault();

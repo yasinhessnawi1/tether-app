@@ -8,7 +8,9 @@ import { h, clear, basename } from "../dom";
 import { mountDocsBar } from "../docs/bar";
 import { DOCS } from "../docs/pure";
 import { capEntries, displayName, hasControlChars, mentionPath, relativeTo, sortEntries, unlisted, workspaceKey } from "./paths";
-import { HERE } from "../platform";
+import { FILE_MANAGER, HERE } from "../platform";
+import { icon } from "../ui/icons";
+import { openMenu, type MenuItem } from "../ui/menu";
 
 interface TreeNode {
   entry: DirEntry;
@@ -34,8 +36,6 @@ export interface ClaudeTarget {
   cwd: string;
 }
 
-export type MenuItem = { label: string; action: () => void } | "sep";
-
 const DIM_NAMES = new Set(["node_modules", "target", ".git", "dist"]);
 const INDENT = 12;
 /** A window that gets focus again refreshes the tree, but not more often than this. */
@@ -45,59 +45,6 @@ const TREE_PATH_TYPE = "application/x-tether-path";
 function errLine(e: unknown): string {
   const s = e instanceof Error ? e.message : typeof e === "string" ? e : JSON.stringify(e);
   return (s || "unknown error").trim();
-}
-
-let openMenu: HTMLElement | null = null;
-function closeMenu(): void {
-  if (openMenu) {
-    openMenu.remove();
-    openMenu = null;
-  }
-}
-
-export function showMenu(x: number, y: number, items: MenuItem[]): void {
-  closeMenu();
-  const menu = h("div", { class: "ctxmenu" });
-  for (const it of items) {
-    if (it === "sep") {
-      menu.appendChild(h("div", { class: "ctxmenu-sep" }));
-      continue;
-    }
-    const b = h("button", { class: "ctxmenu-item", type: "button" }, it.label);
-    b.addEventListener("click", () => {
-      closeMenu();
-      try {
-        it.action();
-      } catch {
-        /* menu actions report their own errors */
-      }
-    });
-    menu.appendChild(b);
-  }
-  menu.addEventListener("contextmenu", (e) => e.preventDefault());
-  document.body.appendChild(menu);
-  const r = menu.getBoundingClientRect();
-  menu.style.left = Math.max(4, Math.min(x, window.innerWidth - r.width - 4)) + "px";
-  menu.style.top = Math.max(4, Math.min(y, window.innerHeight - r.height - 4)) + "px";
-  openMenu = menu;
-}
-
-let menuListeners = false;
-function ensureMenuListeners(): void {
-  if (menuListeners) return;
-  menuListeners = true;
-  window.addEventListener(
-    "pointerdown",
-    (e) => {
-      if (openMenu && !(e.target instanceof Node && openMenu.contains(e.target))) closeMenu();
-    },
-    true,
-  );
-  window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closeMenu();
-  });
-  window.addEventListener("blur", closeMenu);
-  window.addEventListener("resize", closeMenu);
 }
 
 export function mountFileTree(
@@ -130,15 +77,15 @@ export function mountFileTree(
 
   const headName = h("span", { class: "ft-head-name" });
   const headMachine = h("span", { class: "ft-head-machine" });
-  const btnRefresh = h("button", { class: "icon-btn", type: "button", title: "Refresh" }, "↻");
-  const btnTerm = h("button", { class: "icon-btn", type: "button", title: "Terminal here" }, ">_");
+  const btnRefresh = h("button", { class: "icon-btn", type: "button", title: "Refresh", "aria-label": "Refresh" }, icon("turn"));
+  const btnTerm = h("button", { class: "icon-btn", type: "button", title: "Terminal here", "aria-label": "Terminal here" }, icon("term"));
   const head = h("div", { class: "ft-head" }, headName, headMachine, btnRefresh, btnTerm);
   const list = h("div", { class: "ft-list", tabIndex: 0 });
   const empty = h("div", { class: "ft-empty" }, "Open a session to see its files");
   const noticeEl = h("div", { class: "ft-empty ft-notice" });
   noticeEl.style.display = "none";
   let notice: FileNotice | null = null;
-  const docsBar = mountDocsBar(ctx, showMenu);
+  const docsBar = mountDocsBar(ctx);
   const docsWrap = h("div", { class: "ft-docs" }, docsBar.el);
   const root = h("div", { class: "ft-root" }, head, docsWrap, list, empty, noticeEl);
 
@@ -199,7 +146,7 @@ export function mountFileTree(
         title: displayName(e.path),
         "data-agent": "free",
       },
-      h("span", { class: "ft-twist" }, e.isDir ? (isExpanded(n) ? "▾" : "▸") : ""),
+      h("span", { class: "ft-twist" }, e.isDir && icon(isExpanded(n) ? "open" : "closed")),
       h("span", { class: "ft-name" }, displayName(e.name)),
     );
     row.draggable = true;
@@ -220,7 +167,7 @@ export function mountFileTree(
       ev.preventDefault();
       ev.stopPropagation();
       select(e.path);
-      showMenu(ev.clientX, ev.clientY, menuFor(n));
+      openMenu(ev.clientX, ev.clientY, menuFor(n));
     });
     return row;
   };
@@ -442,13 +389,12 @@ export function mountFileTree(
     const items: MenuItem[] = [
       { label: e.isDir ? (isExpanded(n) ? "Collapse" : "Open") : "Open", action: () => activate(n) },
       { label: "Mention in Claude", action: () => mention(e.path) },
-      "sep",
-      { label: "Copy path", action: () => copy(e.path) },
+      { label: "Copy path", separatorBefore: true, action: () => copy(e.path) },
       { label: "Copy relative path", action: () => copy(relPath(e.path)) },
     ];
     if (cur.machine === "local") {
       items.push({
-        label: "Reveal in Finder",
+        label: "Show in " + FILE_MANAGER,
         action: () => {
           revealItemInDir(e.path).catch((err) => ctx.toast("Reveal failed: " + errLine(err), "error"));
         },
@@ -456,9 +402,8 @@ export function mountFileTree(
     } else if (!e.isDir) {
       items.push({ label: "Download to…", action: () => void download(cur.machine, e.path) });
     }
-    items.push("sep");
-    if (e.isDir) items.push({ label: "Open terminal here", action: () => ctx.openShell(cur.machine, e.path) });
-    items.push({ label: "Refresh", action: refresh });
+    if (e.isDir) items.push({ label: "Open terminal here", separatorBefore: true, action: () => ctx.openShell(cur.machine, e.path) });
+    items.push({ label: "Refresh", separatorBefore: !e.isDir, action: refresh });
     return items;
   };
 
@@ -467,7 +412,6 @@ export function mountFileTree(
   };
 
   try {
-    ensureMenuListeners();
     btnRefresh.addEventListener("click", refresh);
     btnTerm.addEventListener("click", () => {
       if (ws) ctx.openShell(ws.machine, ws.root);
@@ -476,11 +420,10 @@ export function mountFileTree(
       ev.preventDefault();
       const cur = ws;
       if (!cur) return;
-      showMenu(ev.clientX, ev.clientY, [
+      openMenu(ev.clientX, ev.clientY, [
         { label: "Open terminal here", action: () => ctx.openShell(cur.machine, cur.root) },
         { label: "Copy path", action: () => copy(cur.root) },
-        "sep",
-        { label: "Refresh", action: refresh },
+        { label: "Refresh", separatorBefore: true, action: refresh },
       ]);
     });
     list.addEventListener("keydown", (ev) => {

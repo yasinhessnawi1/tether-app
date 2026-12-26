@@ -6,7 +6,8 @@ import { api, type ViewRect } from "../api";
 import type { AppCtx, PageInfo } from "../ctx";
 import { keepSiteSize, siteSize } from "../look";
 import { siteName, type Step } from "../look/pure";
-import { coveredByPage, errText, type MenuItem } from "../sessions/modal";
+import { errText } from "../sessions/modal";
+import { covered, type MenuItem } from "../ui/menu";
 import { accountKey, namedTitle, pageTitle, plainTitle } from "./pure";
 
 const POLL_MS = 1000;
@@ -36,7 +37,7 @@ function sync(): void {
       // the view lies over the page, dialogs and menus included: it steps aside for them
       const p = front;
       const r = p?.rect() ?? null;
-      if (!p || !r || coveredByPage(r)) {
+      if (!p || !r || covered(r)) {
         if (placed !== "hidden") await api.remoteViewHide();
         placed = "hidden";
         return;

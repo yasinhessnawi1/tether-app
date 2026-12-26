@@ -26,7 +26,7 @@ const must = async (what: () => boolean, why: string | (() => string), ms = 5000
 const named = (el: Element | null): string => (el ? el.tagName.toLowerCase() + (el.className ? "." + String(el.className).split(" ").join(".") : "") : "nothing");
 
 // Key codes of a Mac.
-const KEY = { tab: "48", escape: "53", enter: "36", backquote: "50", b: "11", n: "45", w: "13", j: "38", equal: "24", minus: "27", zero: "29" };
+const KEY = { tab: "48", escape: "53", enter: "36", backquote: "50", b: "11", n: "45", w: "13", j: "38", equal: "24", minus: "27", zero: "29", down: "125", up: "126", home: "115", end: "119", q: "12" };
 
 export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<void> {
   const claude = hd.claude!;
@@ -416,7 +416,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     return "Tab goes through " + places.length + " places and round, Escape gives the keyboard back";
   });
 
-  const menuEntry = (text: string) => one(".ses-menu-item, .ctxmenu-item", text);
+  const menuEntry = (text: string) => one(".ses-menu-item", text);
   const viaDevices = (label: string) => async () => {
     await click(one(".ses-toggle button", "Devices"));
     await click(one(".dev-root button", label));
@@ -476,7 +476,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       ["a tab", () => one(".lay-claude .term-tab-active"), "Move to the start", "Rename", () => dialogTitle() === "Rename session"],
       ["a file", () => one(".ft-row", "README.md"), "Copy path", "Open", () => hd.editor!.count() === files + 1],
     ];
-    const menus = () => shown(".ses-menu, .ctxmenu");
+    const menus = () => shown(".ses-menu");
     for (const [what, el, entry, press, opened] of places) {
       const start = [inFront(), claude.count(), hd.editor!.count()].join();
       const openMenu = async () => {
@@ -500,16 +500,112 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await openMenu();
       await click(one(".lay-brand"));
       await closed("a click beside it");
-      // No key leads into a menu today, so the entry is given the keyboard here.
+      // By keyboard alone: the first line that can be used, the last, back to the first, and a letter.
       await openMenu();
-      menuEntry(press).focus();
+      const lines = shown(".ses-menu-item").filter((e) => !(e as HTMLButtonElement).disabled);
+      const at = (e: HTMLElement, how: string) => must(() => document.activeElement === e, () => what + ", " + how + ": the keyboard is on " + gist(document.activeElement?.textContent ?? ""));
+      await key(KEY.down);
+      await at(lines[0], "the arrow down");
+      await key(KEY.end);
+      await at(lines[lines.length - 1], "End");
+      await key(KEY.down);
+      await at(lines[0], "round from the end");
+      await key(KEY.up);
+      await at(lines[lines.length - 1], "the arrow up");
+      await key(KEY.home);
+      await at(lines[0], "Home");
+      const letter = press[0].toLowerCase();
+      for (let i = 0; i < lines.length && document.activeElement !== menuEntry(press); i++) {
+        await hand("type " + letter);
+        if (!document.activeElement?.textContent?.toLowerCase().startsWith(letter)) throw new Error(what + ": " + letter + " led to " + document.activeElement?.textContent);
+        await sleep(750); // a letter for itself, not the next one of a word
+      }
       await key(KEY.enter);
       await must(() => opened() && menus().length === 0, "Enter did not press " + press + " in the menu of " + what);
       if (dialog()) await key(KEY.escape);
       await noDialog();
       await closeFiles();
     }
-    return places.length + " menus, each: Escape, a click beside it, Enter on an entry that has the keyboard";
+    return places.length + " menus, each: Escape, a click beside it, arrows, Home, End, a letter and Enter";
+  });
+
+  await check("signs", async () => {
+    // The same sign for the same state, in the list and on the tab, and its time is true.
+    const signIn = (el: HTMLElement) => el.querySelector<SVGElement>(".sign")?.dataset.sign;
+    const word = (el: HTMLElement) => el.querySelector(".ses-time")?.textContent ?? "";
+    const tide = one(".ses-row", "Read the tide table");
+    if (signIn(tide) !== "needs" || !/^asks, \d+m$/.test(word(tide))) throw new Error("the one that waits: " + signIn(tide) + ", " + word(tide));
+    const times = one(".ses-row", "Check the harbour times");
+    // Its registry does not say since when, so no number is made up.
+    if (signIn(times) !== "work" || word(times) !== "working") throw new Error("the one that works: " + signIn(times) + ", " + word(times));
+    const drawn = tide.querySelector(".sign")!.getBoundingClientRect();
+    if (Math.round(drawn.width) !== 12 || Math.round(drawn.height) !== 12) throw new Error("the sign is " + drawn.width + " x " + drawn.height);
+
+    const row = () => one(".ses-row", "Draw the garden map");
+    const tab = () => one(".lay-claude .term-tab", "Draw the garden map");
+    const both = (want: string, said: RegExp) =>
+      must(() => signIn(tab()) === want && signIn(row()) === want && said.test(word(row())), () => "not " + want + ": the tab has " + signIn(tab()) + ", the row " + signIn(row()) + " and " + JSON.stringify(word(row())), 20000);
+    await click(tab());
+    await says("working", "term-tab-busy");
+    await both("work", /^working$/);
+    await says("blocked", "term-tab-waits");
+    await both("needs", /^asks$/);
+    if (env.pictures) await picture(hd.ctx.theme() + "-signs");
+    // It stops while another tab is in front: that is news until somebody looks.
+    claude.sendText("\x1b]7501;state=done:app=x\x07\r");
+    one(".lay-claude .term-tab", "Give every plant its colour").click();
+    await both("done", /^finished$/);
+    await click(tab());
+    await both("ready", /^(now|\d+[mhd])$/);
+    await says("idle", null);
+    return "asks, working, finished, and ready again";
+  });
+
+  await check("questions of Tether", async () => {
+    // Yes and no in its own dialog: the person's alone, Escape is no, and typed words are not lost by a click beside it.
+    hd.ctx.scriptDialogs(null);
+    try {
+      await open("Count the rows");
+      const n = claude.count();
+      const asks = async (title: string) => {
+        await must(() => dialogTitle() === title, () => title + " did not open; there is " + dialogTitle());
+        const box = dialog()!;
+        if (box.dataset.agent !== "never") throw new Error("a session may answer " + title);
+        await must(() => box.contains(document.activeElement), () => title + ": the keyboard is in " + named(document.activeElement));
+      };
+      await sleep(400);
+      await key(KEY.w, "command");
+      await asks("Close tab");
+      if (env.pictures) await picture(hd.ctx.theme() + "-question");
+      await key(KEY.escape);
+      await noDialog();
+      if (claude.count() !== n) throw new Error("Escape closed the tab");
+      await keyboardIn(".lay-claude", "after Escape");
+      await sleep(400);
+      await key(KEY.w, "command");
+      await asks("Close tab");
+      await key(KEY.enter);
+      await must(() => claude.count() === n - 1, "Enter did not close the tab");
+
+      await click(one(".idea-open"));
+      await must(() => dialogTitle() === "New idea or task", "no dialog");
+      const beside = () => hand(`click 12 ${Math.round(innerHeight / 2)} ${innerHeight}`);
+      await hand("type beans");
+      await beside();
+      await sleep(300);
+      const field = dialog()?.querySelector<HTMLTextAreaElement>("textarea");
+      if (field?.value !== "beans") throw new Error("a click beside the dialog lost what was typed");
+      if (document.activeElement !== field) throw new Error("the field lost the keyboard to " + named(document.activeElement));
+      await key(KEY.escape);
+      await noDialog();
+      await click(one(".idea-open"));
+      await must(() => dialogTitle() === "New idea or task", "no dialog again");
+      await beside();
+      await noDialog();
+      return "Close tab by keyboard, and a click beside a dialog with and without words in it";
+    } finally {
+      hd.ctx.scriptDialogs({});
+    }
   });
 
   await check("closing a tab", async () => {
@@ -779,6 +875,13 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       if (fileText() !== px) throw new Error(what + ": the file has " + fileText() + ", not " + px);
       said.push(what + " " + px + " " + told[0][0] + " x " + told[0][1]);
     }
+    // Nothing moves: one rule for all of it, whatever a sheet says further down.
+    await wants("Nothing moves");
+    one(".lay-top-actions [title='Light, dark and colours']").click();
+    const moves = getComputedStyle(one(".ses-menu")).animationName;
+    await key(KEY.escape);
+    await wants("Nothing moves");
+    if (moves !== "none") throw new Error("the menu still fades: " + moves);
     const now = one(".lay-claude .xterm-screen").getBoundingClientRect().width;
     if (Math.abs(now - start) > 1) throw new Error("the usual size is not what it was: " + now + ", " + start);
     await keyboardIn(".lay-claude", "after the keys");
@@ -845,6 +948,18 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     said.push("Cmd and + " + inside());
     await key(KEY.minus, "command");
     await near(usual, "after Cmd+-");
+    // The question at quitting lies in the window, and gets the keyboard that the page had.
+    hd.ctx.scriptDialogs(null);
+    try {
+      await key(KEY.q, "command");
+      await must(() => dialogTitle() === "Quit Tether?", () => "Cmd+Q in a web page asked nothing; there is " + dialogTitle());
+      await key(KEY.escape);
+      await must(() => dialog() === null, () => "Escape did not reach the question; the window has the keyboard: " + document.hasFocus(), 2000);
+    } finally {
+      dialog()?.querySelector<HTMLElement>(".ses-modal-head button")?.click();
+      hd.ctx.scriptDialogs({});
+    }
+    said.push("Escape leaves the question at quitting");
     // It is remembered for the site, and not for the terminals.
     await click(one(".lay-claude .term-tab-active"), "right");
     await click(menuEntry("Larger"));

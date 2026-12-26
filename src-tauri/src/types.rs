@@ -52,6 +52,9 @@ pub struct LiveInfo {
     /// e.g. `session_01…`; the claude.ai URL is `https://claude.ai/code/<id>`.
     #[serde(default)]
     pub bridge_session_id: Option<String>,
+    /// When `status` last changed, in ms since the epoch. An older machine does not say it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

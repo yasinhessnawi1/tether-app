@@ -5,13 +5,12 @@ import { devServer, findPrompt, foundServer, guessServer, localPort, parseServer
 import { openForm } from "./form";
 import { answerFile } from "../idea/pure";
 import { HERE } from "../platform";
+import { openMenu } from "../ui/menu";
 
 export const LS_DEV = "tether.project.dev";
 const LOOK_MS = 4000;
 const START_MS = 120_000;
 const FIND_MS = 15 * 60_000;
-
-type Menu = (x: number, y: number, items: { label: string; action: () => void; disabled?: boolean }[]) => void;
 
 const wait = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
 const servers = () => parseServers(localStorage.getItem(LS_DEV));
@@ -21,7 +20,7 @@ export const siteOf = (root: string, machine = "local") => "project:" + machine 
 const tabKey = (root: string) => "dev:" + root;
 
 /** The Dev button of a project on this Mac: a dot that says whether the server answers, and a click that gets it going. */
-export function mountDev(ctx: AppCtx, showMenu: Menu): { button(root: string): HTMLElement; stop(): void } {
+export function mountDev(ctx: AppCtx): { button(root: string): HTMLElement; stop(): void } {
   const starting = new Set<string>();
   const finding = new Set<string>();
   let timer = 0;
@@ -156,7 +155,7 @@ export function mountDev(ctx: AppCtx, showMenu: Menu): { button(root: string): H
       el.addEventListener("contextmenu", (e) => {
         e.preventDefault();
         const s = servers()[root];
-        showMenu(e.clientX, e.clientY, [
+        openMenu(e.clientX, e.clientY, [
           { label: s ? "Edit..." : "Set up...", action: () => (s ? ask(root, { command: s.command, address: s.url ?? "" }) : void guess(root)) },
           { label: "Let Claude find it", action: () => void find(root) },
           { label: "Stop", disabled: !ctx.hasShell(tabKey(root)), action: () => (ctx.closeShell(tabKey(root)), window.setTimeout(again, 800)) },
