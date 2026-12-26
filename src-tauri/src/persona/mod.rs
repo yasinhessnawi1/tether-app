@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use serde::de::DeserializeOwned;
@@ -28,8 +28,10 @@ pub mod commands;
 pub mod door;
 #[cfg(unix)]
 pub mod hook;
+pub mod forget;
 pub mod list;
 mod memory;
+pub mod notes;
 pub mod overview;
 pub mod projects;
 pub mod said;
@@ -154,13 +156,19 @@ struct Inner {
     means: OnceLock<Means>,
     /// What the person agreed to, once it is read.
     accepted: Mutex<Option<accepted::Accepted>>,
-    /// Held from reading a file until it is written again. Before `talks`, when both are held.
+    /// So many lines about what was forgotten were heeded in it.
+    scrubbed: AtomicUsize,
+    /// What was forgotten, and how its file stood then. Taken last, and nothing else while it is held.
+    forgotten: Mutex<Option<forget::Read>>,
+    /// The wishes of the person as each of them was told last. Taken alone.
+    wished: Mutex<HashMap<Id, String>>,
+    /// Held from reading a file until it is written again. Before `memory` and `talks`, when they are held too.
     files: Mutex<()>,
     /// The short names, the same on the page and in the talk.
     refs: Mutex<overview::Refs>,
-    /// What they remember. Taken alone or after `awake`, and before `talks`.
+    /// What they remember. Taken alone or after `awake` or `files`, and before `talks`.
     memory: Mutex<HashMap<Id, memory::Held>>,
-    /// What is said. Taken alone, or after `awake`, `files` or `memory`; nothing else is taken while it is held.
+    /// What is said. Taken alone, or after `awake`, `files` or `memory`; nothing else but `forgotten` is taken while it is held.
     talks: Mutex<HashMap<Id, speak::Kept>>,
     /// What the last look found, and when: before a turn there is no time for another one.
     seen: Mutex<Option<(u64, overview::Sources)>>,
@@ -190,6 +198,9 @@ impl Personas {
             ends: AtomicU64::new(0),
             means: OnceLock::new(),
             accepted: Mutex::default(),
+            scrubbed: AtomicUsize::new(0),
+            forgotten: Mutex::default(),
+            wished: Mutex::default(),
             files: Mutex::default(),
             refs: Mutex::default(),
             memory: Mutex::default(),

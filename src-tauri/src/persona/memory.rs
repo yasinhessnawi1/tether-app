@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::accepted::{sha, Changed};
-use super::speak::mark;
+use super::speak::name;
 use super::talk::{self, Label, Part, Speaker, TurnState};
 use super::{lock, said, Id, Personas};
 
@@ -24,6 +24,7 @@ mod rules;
 mod store;
 
 use store::Memory;
+pub(super) use store::damaged;
 
 /// Of a file that is shown to the person, in bytes.
 const SHOWN: usize = 200_000;
@@ -63,10 +64,9 @@ pub struct Said {
 
 impl Said {
     fn of(t: &talk::Turn, key: &str, who: &str) -> Said {
-        let all: Vec<&str> = t.parts.iter().map(|p| p.text()).collect();
         let typed: Vec<&str> = t.parts.iter().filter(|p| matches!(p, Part::Typed(_))).map(|p| p.text()).collect();
         Said {
-            key: format!("t-{}-{}", t.at, &mark(key, who, &json!(all).to_string())[..8]),
+            key: name(t.at, &t.parts, key, who),
             at: t.at,
             pasted: t.parts.len() - typed.len(),
             typed: Some(typed.join("\n")).filter(|t| !t.is_empty()),
@@ -282,17 +282,30 @@ impl Personas {
             Some(m) => m,
             none => none.insert(Memory::open(dir, &who, key, &mut held.told)?),
         };
+        // First, or a file that was made anew or put back would still have it.
+        let gone = self.forgotten(dir);
+        m.forget(&gone)?;
         // All of the talk, and not only the last turn: so a talk from before there was a memory comes in, and
         // one that could not be saved.
         let new: Vec<Said> = self.kept(id, dir, |k| k.talk.said().map(|t| Said::of(t, key, &who)).filter(|t| m.lacks(t)).collect()).map_err(Bad::Other)?;
         let count = new.len();
-        (held.problem, held.waits) = match m.save(new) {
+        (held.problem, held.waits) = match m.save(new, || self.forgotten(dir)) {
             Ok(()) => (None, 0),
             Err(Bad::Damaged) => return Err(Bad::Damaged),
             // What is there can be read all the same.
             Err(Bad::Other(why)) => (Some(format!("{} could not be put into its memory: {why}. It is tried again with the next message.", turns(count))), count),
         };
         f(m)
+    }
+
+    /// Whether nothing of what was forgotten is in it, also not in the damaged ones beside it.
+    pub(super) fn memory_forgets(&self, id: &Id, dir: &Path) -> Result<(), String> {
+        if cfg!(not(feature = "memory")) || !dir.join("memory").exists() {
+            return Ok(());
+        }
+        // This may put one aside, so the damaged ones come after it.
+        self.memory(id, dir, |_| Ok(()))?;
+        store::drop_damaged(dir, &id.file()).map_err(|e| format!("a damaged file of the memory could not be deleted: {e}"))
     }
 
     /// A turn is over. When it cannot be saved the talk goes on, and the tab says it.
@@ -428,7 +441,7 @@ fn not_reached(why: &str) -> String {
 }
 
 #[cfg(all(test, feature = "memory"))]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::machines::tests::temp_dir;
     use crate::persona::projects::{self, Known, Project};
@@ -438,28 +451,28 @@ mod tests {
     use crate::shelf;
     use std::path::PathBuf;
 
-    const HOUR: u64 = 3_600_000;
-    const ID: Id = Id::Varde;
+    pub const HOUR: u64 = 3_600_000;
+    pub const ID: Id = Id::Varde;
 
-    fn typed(t: &str) -> Vec<Part> {
+    pub fn typed(t: &str) -> Vec<Part> {
         vec![Part::Typed(t.into())]
     }
 
     /// One Tether on a folder.
-    struct World {
-        all: Personas,
-        dir: PathBuf,
+    pub struct World {
+        pub all: Personas,
+        pub dir: PathBuf,
     }
 
     impl World {
-        fn new(dir: &Path) -> World {
+        pub fn new(dir: &Path) -> World {
             let w = World { all: Personas::new(), dir: dir.into() };
             w.begins("one", &[]);
             w
         }
 
         /// Another conversation.
-        fn begins(&self, session: &str, open: &[ProjectId]) {
+        pub fn begins(&self, session: &str, open: &[ProjectId]) {
             self.all.talk(&ID, &self.dir, |t| {
                 t.begin(session, "/a", "sum", false, 0);
                 t.sees(open, 0);
@@ -468,51 +481,51 @@ mod tests {
         }
 
         /// A message arrives. Its answer is still to come.
-        fn says(&self, session: &str, parts: Vec<Part>, at: u64) -> Label {
+        pub fn says(&self, session: &str, parts: Vec<Part>, at: u64) -> Label {
             self.all.talk(&ID, &self.dir, |t| t.say(parts, None, at)).unwrap().0.unwrap();
             let (_, left) = self.all.talk(&ID, &self.dir, |t| t.tick(session, at, Some(Doing::Rests), true)).unwrap();
             let text = left.into_iter().find_map(|d| if let Do::Hand { text, .. } = d { Some(text) } else { None }).unwrap();
             self.all.talk(&ID, &self.dir, |t| t.prompt(&text, at)).unwrap().0
         }
 
-        fn turn(&self, t: &str, answer: &str, at: u64) {
+        pub fn turn(&self, t: &str, answer: &str, at: u64) {
             self.turn_of(typed(t), answer, at);
         }
 
-        fn turn_of(&self, parts: Vec<Part>, answer: &str, at: u64) {
+        pub fn turn_of(&self, parts: Vec<Part>, answer: &str, at: u64) {
             let session = self.all.kept(&ID, &self.dir, |k| k.talk.session()).unwrap().unwrap();
             self.says(&session, parts, at);
             self.all.talk(&ID, &self.dir, |t| t.stopped(answer, at + 1000)).unwrap();
         }
 
-        fn recall(&self, what: Value) -> Value {
+        pub fn recall(&self, what: Value) -> Value {
             self.all.tool(&ID, &self.dir, &Default::default(), "recall", &what)
         }
 
-        fn finds(&self, word: &str) -> usize {
+        pub fn finds(&self, word: &str) -> usize {
             self.recall(json!({ "words": [word] }))["found"].as_array().map_or(0, Vec::len)
         }
 
-        fn number(&self, sql: &str) -> i64 {
+        pub fn number(&self, sql: &str) -> i64 {
             self.all.memory(&ID, &self.dir, |m| Ok(m.db.query_row(sql, [], |r| r.get(0))?)).unwrap().0
         }
 
-        fn told(&self) -> String {
+        pub fn told(&self) -> String {
             self.all.memory_shown(&ID, &self.dir).0.join(" ")
         }
 
-        fn file(&self) -> PathBuf {
+        pub fn file(&self) -> PathBuf {
             self.dir.join(file(&ID))
         }
 
         /// A program that is not Tether.
-        fn other(&self, sql: &str) {
+        pub fn other(&self, sql: &str) {
             rusqlite::Connection::open(self.file()).unwrap().execute_batch(sql).unwrap();
         }
     }
 
     /// The end of a test. On Windows an open file cannot be deleted.
-    fn done(all: Vec<World>) {
+    pub fn done(all: Vec<World>) {
         let dir = all[0].dir.clone();
         drop(all);
         std::fs::remove_dir_all(dir).unwrap();

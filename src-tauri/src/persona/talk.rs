@@ -2,7 +2,7 @@
 //! starts nothing and writes nothing itself: it says what is to be done, and gets the time from
 //! outside. So every rule about time can be tested without waiting.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -123,6 +123,8 @@ pub struct Turn {
     /// When it reached Claude, and in which conversation.
     pub sent: Option<u64>,
     pub session: Option<String>,
+    /// Every conversation it reached. One that met a limit may have gone to a second one.
+    pub went: Vec<String>,
     pub answer: Option<(u64, String)>,
     /// What the short names in the answer stood for, in words.
     pub names: BTreeMap<String, String>,
@@ -170,6 +172,8 @@ pub enum Line {
         #[serde(default)]
         open: Vec<ProjectId>,
     },
+    /// The person wants a new conversation: Claude does not go on with the last one.
+    Anew { at: u64 },
     /// What it has cost so far, and how long it is.
     Used { at: u64, session: String, usd: Option<f64>, tokens: Option<u64> },
 }
@@ -381,47 +385,98 @@ pub fn why_failed(error: &str, details: &str) -> String {
 
 // ---------------------------------------------------------------- the talk
 
+/// The numbers of the turns, as their lines are read. Two Tethers may have given out the same one, so it
+/// counts together with who wrote it. One that a Tether did not give out itself it has read here before.
+#[derive(Default)]
+struct Numbers {
+    is: HashMap<(String, u64), u64>,
+    last: u64,
+}
+
+impl Numbers {
+    /// None: after a write that failed half-way it stands there twice.
+    fn new(&mut self, by: &str, n: u64) -> Option<u64> {
+        if self.is.contains_key(&(by.into(), n)) {
+            return None;
+        }
+        let new = if (self.last + 1..self.last + 1000).contains(&n) { n } else { self.last + 1 };
+        self.is.insert((by.into(), n), new);
+        self.last = new;
+        Some(new)
+    }
+
+    fn of(&self, by: &str, n: u64) -> u64 {
+        self.is.get(&(by.to_string(), n)).copied().unwrap_or(n)
+    }
+}
+
+/// The lines of a file without the words of some turns. `gone`: whether a turn, by its time and its
+/// parts, is one of them. A turn keeps its line, because the others are counted by it. Gives the lines
+/// that change, by their place.
+pub fn without<'a>(lines: impl Iterator<Item = &'a str>, gone: impl Fn(u64, &[Part]) -> bool) -> BTreeMap<usize, String> {
+    let (mut numbers, mut empty, mut new) = (Numbers::default(), HashSet::new(), BTreeMap::new());
+    for (i, (by, line)) in lines.enumerate().filter_map(|(i, l)| Some((i, read_line(l)?))) {
+        let line = match line {
+            Line::Turn { n, at, speaker, parts, .. } => {
+                let is = numbers.new(&by, n).unwrap_or_else(|| numbers.of(&by, n));
+                if !parts.is_empty() && !gone(at, &parts) {
+                    continue;
+                }
+                empty.insert(is);
+                if parts.is_empty() {
+                    continue;
+                }
+                Line::Turn { n, at, speaker, parts: Vec::new(), about: None }
+            }
+            Line::Answer { n, at, text, names, end } if empty.contains(&numbers.of(&by, n)) && !(text.is_empty() && names.is_empty()) => {
+                Line::Answer { n, at, text: String::new(), names: BTreeMap::new(), end }
+            }
+            _ => continue,
+        };
+        new.extend(written(&by, &line).map(|l| (i, l)));
+    }
+    new
+}
+
+/// A line as it is written down, but for its mark. `{"t":..}` becomes `{"w":..,"t":..}`.
+pub fn written(by: &str, line: &Line) -> Option<String> {
+    serde_json::to_string(line).ok()?.strip_prefix('{').map(|l| format!("{{\"w\":{},{l}", serde_json::json!(by)))
+}
+
 impl Talk {
     /// From its file. A line that is damaged is left out, and nothing that was under way goes out by
     /// itself.
     pub fn load(text: &str) -> Talk {
         let mut t = Talk::default();
-        // Two Tethers may have given out the same number, so it counts together with who wrote it. A
-        // number that this one did not give out itself is one it has read here before.
-        let mut is: HashMap<(String, u64), u64> = HashMap::new();
+        let mut numbers = Numbers::default();
         for (by, line) in text.lines().filter_map(read_line) {
-            let is_now = |is: &HashMap<(String, u64), u64>, n: &u64| is.get(&(by.clone(), *n)).copied().unwrap_or(*n);
             match &line {
                 Line::Turn { n, at, speaker, parts, about } => {
-                    // After a write that failed half-way it stands there twice.
-                    if is.contains_key(&(by.clone(), *n)) {
-                        continue;
-                    }
-                    let new = if (t.number + 1..t.number + 1000).contains(n) { *n } else { t.number + 1 };
-                    is.insert((by.clone(), *n), new);
+                    let Some(new) = numbers.new(&by, *n) else { continue };
                     t.number = new;
-                    t.turns.insert(new, Turn { n: new, at: *at, speaker: *speaker, parts: parts.clone(), about: about.clone(), state: TurnState::Held(failed(NOT_SENT)), sent: None, session: None, answer: None, names: BTreeMap::new(), open: Vec::new(), moved: Vec::new() });
+                    t.turns.insert(new, Turn { n: new, at: *at, speaker: *speaker, parts: parts.clone(), about: about.clone(), state: TurnState::Held(failed(NOT_SENT)), sent: None, session: None, went: Vec::new(), answer: None, names: BTreeMap::new(), open: Vec::new(), moved: Vec::new() });
                 }
                 Line::Sent { n, at, session, speaker } => {
-                    if let Some(e) = t.turns.get_mut(&is_now(&is, n)) {
+                    if let Some(e) = t.turns.get_mut(&numbers.of(&by, *n)) {
                         (e.sent, e.session, e.speaker, e.state) = (Some(*at), Some(session.clone()), *speaker, TurnState::Held(failed(NO_ANSWER)));
+                        e.went.push(session.clone());
                         e.open = t.last.as_ref().filter(|l| l.session == *session).map(|l| l.open.clone()).unwrap_or_default();
                     }
                 }
                 Line::Answer { n, at, text, names, end } => {
-                    if let Some(e) = t.turns.get_mut(&is_now(&is, n)) {
+                    if let Some(e) = t.turns.get_mut(&numbers.of(&by, *n)) {
                         e.answer = Some((*at, text.clone())).filter(|_| !text.is_empty());
                         e.names.clone_from(names);
                         e.state = after(e.speaker, end.clone());
                     }
                 }
                 Line::Own { n, part } => {
-                    if let Some(p) = t.turns.get_mut(&is_now(&is, n)).and_then(|e| e.parts.get_mut(*part)) {
+                    if let Some(p) = t.turns.get_mut(&numbers.of(&by, *n)).and_then(|e| e.parts.get_mut(*part)) {
                         *p = Part::Typed(p.text().into());
                     }
                 }
                 Line::Back { n } => {
-                    let n = is_now(&is, n);
+                    let n = numbers.of(&by, *n);
                     let reached = t.turns.get_mut(&n).filter(|e| e.sent.is_some());
                     match reached {
                         Some(e) => e.leave(),
@@ -429,11 +484,12 @@ impl Talk {
                     }
                 }
                 Line::Moved { n, text, .. } => {
-                    if let Some(e) = t.turns.get_mut(&is_now(&is, n)) {
+                    if let Some(e) = t.turns.get_mut(&numbers.of(&by, *n)) {
                         e.moved.push(text.clone());
                     }
                 }
                 Line::Talk { at, session, account, instructions, open } => t.last = Some(Last::new(t.last.take(), session, account, instructions, open, *at)),
+                Line::Anew { .. } => t.last = None,
                 Line::Used { session, usd, tokens, .. } => {
                     if let Some(l) = t.last.as_mut().filter(|l| l.session == *session) {
                         (l.usd, l.tokens) = (*usd, *tokens);
@@ -444,7 +500,7 @@ impl Talk {
                 l.at = l.at.max(*at);
             }
         }
-        for e in t.turns.values_mut().filter(|e| e.speaker != Speaker::Owner) {
+        for e in t.turns.values_mut().filter(|e| e.speaker != Speaker::Owner || e.parts.is_empty()) {
             e.leave();
         }
         t
@@ -467,7 +523,7 @@ impl Talk {
         self.number += 1;
         let n = self.number;
         self.save(Line::Turn { n, at: now, speaker, parts: parts.clone(), about: about.clone() });
-        self.turns.insert(n, Turn { n, at: now, speaker, parts, about, state: TurnState::Waits, sent: None, session: None, answer: None, names: BTreeMap::new(), open: Vec::new(), moved: Vec::new() });
+        self.turns.insert(n, Turn { n, at: now, speaker, parts, about, state: TurnState::Waits, sent: None, session: None, went: Vec::new(), answer: None, names: BTreeMap::new(), open: Vec::new(), moved: Vec::new() });
         self.todo.push(Do::Tell(n));
         n
     }
@@ -869,6 +925,7 @@ impl Talk {
             }
             if let Some(e) = self.turns.get_mut(&n) {
                 (e.open, e.session) = (open, Some(session.clone()));
+                e.went.push(session.clone());
             }
             let speaker = self.turns[&n].speaker;
             self.save(Line::Sent { n, at: now, session, speaker });
@@ -941,7 +998,8 @@ impl Talk {
 
     fn over(&mut self, x: Now, text: &str, end: End, now: u64) {
         let Some(e) = self.turns.get_mut(&x.n) else { return };
-        let text = if text.trim().is_empty() { x.shown() } else { text.to_string() };
+        // Another Tether has forgotten it meanwhile.
+        let text = if e.parts.is_empty() { String::new() } else if text.trim().is_empty() { x.shown() } else { text.to_string() };
         let text = said::lines(text.trim());
         e.answer = Some((now, text.clone())).filter(|_| !text.is_empty());
         e.state = after(e.speaker, end.clone());
@@ -983,7 +1041,77 @@ impl Talk {
     /// What the person said and Claude got, but not what is under way. For the memory.
     pub fn said(&self) -> impl Iterator<Item = &Turn> {
         let rests = |e: &&Turn| matches!(e.state, TurnState::Held(_) | TurnState::Over(_));
-        self.turns.values().filter(rests).filter(|e| e.speaker == Speaker::Owner && e.sent.is_some())
+        self.turns.values().filter(rests).filter(|e| e.speaker == Speaker::Owner && e.sent.is_some() && !e.parts.is_empty())
+    }
+
+    /// Every message of the person that still has its words, the newest first.
+    pub fn theirs(&self) -> impl Iterator<Item = &Turn> {
+        self.turns.values().rev().filter(|e| e.speaker == Speaker::Owner && !e.parts.is_empty())
+    }
+
+    /// The message in which the person typed these words, and the whole sentence. A short word is found
+    /// only when it is all of a sentence. Only what reached Claude counts.
+    pub fn typed(&self, words: &str) -> Option<(&Turn, String)> {
+        let flat = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        let words = flat(tidy(words).trim_matches(|c: char| c.is_whitespace() || "\"'\u{201c}\u{201d}\u{ab}\u{bb}".contains(c)));
+        let end = |t: &str| t.trim_end_matches(|c: char| c.is_ascii_punctuation()).to_lowercase();
+        if end(&words).is_empty() {
+            return None;
+        }
+        let find = |p: &Part| {
+            let Part::Typed(t) = p else { return None };
+            let text = flat(t);
+            let (low, want) = (text.to_lowercase(), words.to_lowercase());
+            // Only where small letters are as long as the large ones do the places fit.
+            let there = text.find(&words).map(|_| words.clone()).or_else(|| {
+                let at = low.find(&want).filter(|_| low.len() == text.len())?;
+                text.get(at..at + want.len()).map(Into::into)
+            })?;
+            sentence(&text, &there).filter(|s| words.chars().count() >= QUOTE || end(s) == end(&words))
+        };
+        self.theirs().filter(|e| e.sent.is_some()).find_map(|e| Some((e, e.parts.iter().find_map(find)?)))
+    }
+
+    /// Takes the words out of these turns. What is left is that there was one. Gives what is to be done
+    /// about it. One without an end is taken back too, or an older Tether would offer to send it again.
+    pub fn forget(&mut self, gone: impl Fn(&Turn) -> bool) -> Vec<Do> {
+        let mut all = Vec::new();
+        let these: Vec<u64> = self.turns.values().filter(|e| !e.parts.is_empty() && gone(e)).map(|e| e.n).collect();
+        for n in these {
+            let Some(e) = self.turns.get_mut(&n) else { continue };
+            (e.parts, e.answer, e.names, e.about) = (Vec::new(), None, BTreeMap::new(), None);
+            let open = matches!(e.state, TurnState::Waits | TurnState::Held(_));
+            if open {
+                all.push(Do::Save(Line::Back { n }));
+            }
+            if open && e.sent.is_none() {
+                self.turns.remove(&n);
+                all.push(Do::Gone(n));
+                continue;
+            }
+            if e.state == TurnState::Waits {
+                e.state = TurnState::Over(End::Stopped);
+            }
+            e.leave();
+            all.push(Do::Tell(n));
+        }
+        all
+    }
+
+    /// Whether Claude still has a conversation that goes on, or could.
+    pub fn has_one(&self, now: u64) -> bool {
+        self.run.is_some() || self.carry || self.last.as_ref().is_some_and(|l| now < l.at + GOES_ON_WITHIN)
+    }
+
+    /// The next conversation is a new one.
+    pub fn anew(&mut self, now: u64) {
+        (self.last, self.carry) = (None, false);
+        self.save(Line::Anew { at: now });
+    }
+
+    /// The conversation in which the person was answered last, at this time.
+    pub fn session_at(&self, at: u64) -> Option<&str> {
+        self.turns.values().filter(|e| e.sent.is_some_and(|s| s <= at)).max_by_key(|e| e.sent).and_then(|e| e.session.as_deref())
     }
 
     /// The newest `count` turns before the turn `before`, in their order, and whether there are more.
@@ -1000,7 +1128,7 @@ impl Talk {
 
     /// What can be read of the answer to this one so far.
     pub fn live(&self, n: u64) -> Option<String> {
-        self.now.as_ref().filter(|x| x.n == n && !x.pieces.is_empty()).map(Now::shown)
+        self.now.as_ref().filter(|x| x.n == n && !x.pieces.is_empty() && self.turns.get(&n).is_some_and(|e| !e.parts.is_empty())).map(Now::shown)
     }
 
     fn view(&self, e: &Turn) -> View {
