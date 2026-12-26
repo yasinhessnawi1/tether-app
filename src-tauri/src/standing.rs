@@ -91,6 +91,8 @@ pub struct Says {
     /// The terminal, and when it has said something last.
     pub own: Option<State>,
     pub own_at: u64,
+    /// When the terminal went from rest to work last: a turn has begun then. 0: not since it is looked at.
+    pub began: u64,
     /// Claude's own file, and what it waits for.
     pub status: Option<String>,
     pub status_at: u64,
@@ -120,7 +122,9 @@ pub fn stand(s: &Says, now: u64) -> Stand {
     }
     let over = s.end.over.or(s.end.quiet.filter(|t| now >= t + QUIET)).is_some_and(|t| {
         let changed = s.own_at.max(s.status_at);
-        changed <= t + SAME || (!s.damaged && now >= changed + BEGINS)
+        // The end of the turn before says nothing of one that has begun since. The terminal repeats itself at an
+        // end, and the file changes only where a turn begins.
+        (s.own_at <= t + SAME && s.began <= t && s.status_at <= t) || (!s.damaged && now >= changed + BEGINS)
     });
     match (s.own, s.status.as_deref()) {
         (None, Some("waiting")) if matches!(s.waits_for.as_deref(), None | Some("permission prompt" | "input needed")) => is(Doing::Asks, None),
@@ -217,7 +221,7 @@ impl Place {
         let key = if keys && crate::talk::map::sends(its.version.as_deref()) { key() } else { None };
         // One that Claude does not write any more says nothing of now.
         let (status, status_at) = if its.damaged { (None, 0) } else { (its.status, its.status_at) };
-        Seen { says: Says { own: None, own_at: 0, status, status_at, waits_for: its.waits_for, damaged: its.damaged, end: self.end.clone() }, key }
+        Seen { says: Says { own: None, own_at: 0, began: 0, status, status_at, waits_for: its.waits_for, damaged: its.damaged, end: self.end.clone() }, key }
     }
 }
 
@@ -294,7 +298,7 @@ mod tests {
     }
 
     fn says(own: Option<State>, own_at: u64, status: &str, end: End) -> Says {
-        Says { own, own_at, status: Some(status.into()).filter(|s: &String| !s.is_empty()), status_at: 0, waits_for: None, damaged: false, end }
+        Says { own, own_at, began: 0, status: Some(status.into()).filter(|s: &String| !s.is_empty()), status_at: 0, waits_for: None, damaged: false, end }
     }
 
     #[test]
@@ -315,6 +319,9 @@ mod tests {
         // it has begun, and its first line is not written yet
         assert_eq!(is(&says(busy, T + 9000, "busy", done()), 9500), (Some(Works), None));
         assert_eq!(is(&says(busy, T + 9000, "busy", done()), 9000 + BEGINS), (Some(Rests), Some(true)), "none has come");
+        // it began a moment after the last one was over
+        assert_eq!(is(&Says { began: T + 50, ..says(busy, T + 50, "busy", done()) }, 60), (Some(Works), None));
+        assert_eq!(is(&Says { status_at: T + 50, ..says(None, 0, "busy", done()) }, 60), (Some(Works), None));
         // no line ends its turns
         let quiet = || End { quiet: Some(T), ..End::default() };
         assert_eq!(is(&says(busy, T, "busy", quiet()), 9000), (Some(Works), None));

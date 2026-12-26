@@ -226,6 +226,8 @@ struct Line {
     entered: Option<u64>,
     /// When it has said something of itself last. ms since 1970; 0 before.
     said: u64,
+    /// When it went from rest to work last, as it says itself. ms since 1970; 0 before.
+    began: u64,
     /// What `standing` has found out since then, where `state` does not tell.
     stand: Stand,
     /// A menu or a dialog is open there, as Claude's own file says.
@@ -1385,6 +1387,9 @@ impl PtyManager {
                                     l.said = crate::shelf::now();
                                     l.stand = Stand::default();
                                 }
+                                if state == Some(State::Busy) && matches!(l.state, None | Some(State::Idle | State::Failed)) {
+                                    l.began = crate::shelf::now();
+                                }
                                 if state != l.state {
                                     (l.state, l.since) = (state, Some(Instant::now()));
                                 }
@@ -1938,12 +1943,12 @@ impl PtyManager {
             all.retain(|id, _| lock(&self.inner.entries).contains_key(id));
             Arc::clone(all.entry(id.into()).or_default())
         };
-        let (typed, said) = { let l = lock(&line); (l.typed, l.said) };
+        let (typed, said, began) = { let l = lock(&line); (l.typed, l.said, l.began) };
         let mut seen = lock(&place).look(pid, keys);
         let mut l = lock(&line);
         // It has said something meanwhile: that is newer than what was read.
         if l.said == said {
-            (seen.says.own, seen.says.own_at) = (l.state, said);
+            (seen.says.own, seen.says.own_at, seen.says.began) = (l.state, said, began);
             l.becomes(crate::standing::stand(&seen.says, crate::shelf::now()));
         }
         l.dialog = seen.says.status.as_deref() == Some("waiting");
