@@ -127,6 +127,13 @@ export const newKinds = (b: Exclude<Block, Work>): string[] => unknowns([b.row, 
 export const stamp = (b: Block): string =>
   b.kind === "work" ? b.steps.map((s) => s.row.id + (s.result ? "+" : "")).join() + "|" + b.ms : b.id + "|" + (b.out?.length ?? 0) + "|" + (b.row.text?.length ?? 0);
 
+/** How it went, as the terminal has it too: one that failed counts for all, and what has no result yet is open. A thought is neither. */
+export function went(steps: readonly Step[]): "failed" | "open" | "ok" | null {
+  const did = steps.filter((s) => s.row.kind !== "thinking");
+  if (!did.length) return null;
+  return did.some((s) => s.result?.failed) ? "failed" : did.some((s) => !s.result) ? "open" : "ok";
+}
+
 // ---------------------------------------------------------------- work in one line
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");

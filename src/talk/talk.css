@@ -73,6 +73,11 @@
 .tk-work summary:hover, .tk-compact summary:hover { color: var(--fg); }
 .tk-work.is-one { display: flex; align-items: baseline; gap: 10px; }
 .tk-work.is-one > .tk-step { flex: 1; min-width: 0; }
+.tk-dot { display: inline-block; flex: none; box-sizing: border-box; width: 8px; height: 8px; margin-right: 6px; border-radius: 4px; background: var(--ok); }
+.tk-step > summary > .tk-dot { margin-right: 0; }
+.tk-dot.is-failed { background: var(--danger); }
+.tk-dot.is-open { border: 1.5px solid var(--fg-faint); background: none; }
+.tk-dot.is-none { background: none; }
 .tk-work-in { margin: 4px 0 4px 5px; padding-left: 14px; border-left: 1px solid var(--border); }
 .tk-step > summary { display: flex; align-items: baseline; gap: 10px; font: calc(13px * var(--text-scale, 1))/calc(20px * var(--text-scale, 1)) var(--font-ui); }
 .tk-step > summary::-webkit-details-marker { display: none; }
