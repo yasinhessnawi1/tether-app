@@ -79,3 +79,24 @@ pub fn claude(ptys: &PtyManager, title: &str, cwd: &str) -> String {
     let note = json!({ "title": title, "spec": { "kind": "claude", "machine": "local", "cwd": cwd, "args": spec.args } }).to_string();
     ptys.open_unseen(spec, note).unwrap()
 }
+
+/// What Claude has written about its made-up sessions, each line cut: for a test that failed.
+pub fn claudes_files() -> String {
+    let mut out = String::new();
+    let mut dirs = vec![PathBuf::from(tether_lib::util::home()).join(".claude/projects"), PathBuf::from(tether_lib::util::home()).join(".claude/sessions")];
+    while let Some(d) = dirs.pop() {
+        for f in std::fs::read_dir(&d).into_iter().flatten().flatten().map(|e| e.path()) {
+            if f.is_dir() {
+                dirs.push(f);
+            } else if let Ok(text) = std::fs::read_to_string(&f) {
+                out += &format!("-- {} ({} bytes)\n", f.display(), text.len());
+                for l in text.lines() {
+                    let v: serde_json::Value = serde_json::from_str(l).unwrap_or_default();
+                    let start: String = l.chars().take(160).collect();
+                    out += &format!("   {} {} {} bytes: {start}\n", v["type"], v["timestamp"], l.len());
+                }
+            }
+        }
+    }
+    out
+}

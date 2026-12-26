@@ -40,8 +40,10 @@ fn two_real_sessions_meet_in_rooms_and_one_has_news() {
         let from = Instant::now();
         while !f() {
             let now = |t: &str| format!("{:?}, held {:?}", ptys.doing(t), ptys.held(t));
-            let rooms = serde_json::to_string(&room.show()).unwrap();
-            assert!(from.elapsed() < Duration::from_secs(90), "waited for {what}: Shop {}, Tide {}\n{rooms}\n{}", now(&shop), now(&tide), std::fs::read_to_string(&st.log).unwrap_or_default());
+            if from.elapsed() > Duration::from_secs(90) {
+                let rooms = serde_json::to_string(&room.show()).unwrap();
+                panic!("waited for {what}: Shop {}, Tide {}\n{rooms}\n{}\n{}", now(&shop), now(&tide), stage::claudes_files(), std::fs::read_to_string(&st.log).unwrap_or_default());
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
         eprintln!("{:6.1} s  {what}, after {} ms", begun.elapsed().as_secs_f32(), from.elapsed().as_millis());
