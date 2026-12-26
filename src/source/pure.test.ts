@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { offer, question } from "./pure";
+import { madeFor, offer, question } from "./pure";
 
 const news = { from: "2.1.9", to: "2.1.10", new: ["command:/x"], gone: [], lines: ["Added /x"], bench: "passed" };
 const found = (over: object = {}, more: object = {}) => ({ folder: "/work/app", known: "2.1.9", begun: [] as string[], text: JSON.stringify({ ...news, ...over }), ...more });
@@ -13,6 +13,16 @@ describe("the news about Claude Code", () => {
     expect(offer(found({}, { known: "2.1.10" }), null)).toBeNull();
     expect(offer(found({}, { known: "2.2.0" }), null)).toBeNull();
     expect(offer(found({}, { begun: ["2.1.10"] }), null)).toBeNull();
+  });
+
+  it("count from the published Tether where the checkout here lags behind", () => {
+    const old = { known: "2.1.5" };
+    expect(offer(found({ from: "2.1.10" }, old), null)).toBeNull();
+    const n = offer(found({}, old), null)!;
+    expect([n.to, madeFor(n, found({}, old))]).toEqual(["2.1.10", "2.1.9"]);
+    expect(question(n, found({}, old), "Main")).toContain("Tether is made for 2.1.9.");
+    // a branch here may be ahead
+    expect(madeFor(n, found({}, { known: "2.1.12" }))).toBe("2.1.12");
   });
 
   it("are refused in any other form", () => {

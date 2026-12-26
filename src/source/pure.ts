@@ -15,11 +15,14 @@ export interface SourceNews {
 
 const LINES = 8;
 
+/** What Tether is made for: a checkout here may lag behind the published one, which the news were compared with. */
+export const madeFor = (n: News, found: SourceNews): string => (newer(n.from, found.known) ? n.from : found.known);
+
 /** The news that are worth a word; null: none. Throws when they have not the form of news. */
 export function offer(found: SourceNews | null, skipped: string | null): News | null {
   if (!found) return null;
   const n = clean(found.text);
-  const over = skipped === n.to || found.begun.includes(n.to) || !newer(n.to, found.known);
+  const over = skipped === n.to || found.begun.includes(n.to) || !newer(n.to, madeFor(n, found));
   return over ? null : n;
 }
 
@@ -34,7 +37,7 @@ const BENCH = {
 export function question(n: News, found: SourceNews, account: string): string {
   const more = n.lines.length - LINES;
   return [
-    `Tether is made for ${found.known}. In ${n.to}: ${count(n.new.length, "new name")}, ${count(n.gone.length, "name")} gone. ${BENCH[n.bench]}`,
+    `Tether is made for ${madeFor(n, found)}. In ${n.to}: ${count(n.new.length, "new name")}, ${count(n.gone.length, "name")} gone. ${BENCH[n.bench]}`,
     n.lines.length ? "\nFrom its changelog:\n" + n.lines.slice(0, LINES).map(quoted).join("\n") + (more > 0 ? `\nand ${count(more, "more line")}` : "") : "",
     `\nA session under ${account} would work in a new folder beside ${found.folder}, on a branch of its own. It is told to propose only, and not to push, merge or publish. You read what it made.`,
   ].filter(Boolean).join("\n");

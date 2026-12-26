@@ -3,12 +3,16 @@ import { api } from "../api";
 import type { AppCtx } from "../ctx";
 import { machineName } from "../names";
 import { HERE } from "../platform";
-import { parseSeen, Said } from "./pure";
+import { parseSeen, Said, type Warning } from "./pure";
 
 const LS_SEEN = "tether.disk.seen";
 const LOOK_MS = 60_000;
 /** Paired machines are asked at every fifth look. */
 const FAR = 5;
+
+/** The word in the line for messages; null takes it away. */
+export const tell = (ctx: AppCtx, machine: string, w: Warning | null, act: () => void): void =>
+  ctx.notice("disk " + machine, w && { text: w.text, title: w.title, button: "OK", urgent: w.level === 2, act });
 
 /** Says that the disk of this computer or of a paired one fills up: once for each level, until the person has seen it. */
 export function mountDisk(ctx: AppCtx): void {
@@ -36,11 +40,11 @@ export function mountDisk(ctx: AppCtx): void {
   const look = async (machine: string): Promise<void> => {
     const w = said.look(machine, await api.diskLook(machine), machine === "local" ? HERE : machineName(machine));
     keep();
-    ctx.notice("disk " + machine, w && { text: w.text, title: w.title, button: "OK", urgent: w.level === 2, act: () => {
+    tell(ctx, machine, w, () => {
       said.close(machine);
       keep();
-      ctx.notice("disk " + machine, null);
-    } });
+      tell(ctx, machine, null, () => {});
+    });
     const before = called.get(machine);
     called.set(machine, w?.level ?? 0);
     if (w?.level === 2 && before !== 2) await getCurrentWindow().requestUserAttention(UserAttentionType.Informational);

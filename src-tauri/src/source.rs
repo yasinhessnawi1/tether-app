@@ -1,6 +1,6 @@
 //! For whoever works on Tether itself: its own source on this computer, and the news of Claude Code that the
 //! daily look of its repository writes down (`scripts/claude-watch/`). Where no session has ever run in a
-//! checkout of Tether, nothing is asked of the internet and nobody hears of this.
+//! checkout of Tether or in a project directly beside one, nothing is asked of the internet and nobody hears of this.
 //!
 //! What comes from there is foreign text. The page shows it and takes only what has the form of news. The one
 //! thing of it that reaches a command is a version, three numbers.
@@ -22,6 +22,8 @@ const NEWS: &str = "claude-news";
 /// A session that gets Tether ready works on this and the version.
 const BRANCH: &str = "claude-code-";
 const MOST: usize = 200_000;
+/// So many entries of a folder are looked at, no more.
+const NEIGHBOURS: usize = 2000;
 
 #[derive(Debug, Serialize)]
 pub struct Found {
@@ -63,24 +65,70 @@ fn known_in(dir: &Path) -> Option<String> {
     numbers(&map.version).map(|_| map.version)
 }
 
-/// `dirs`: where sessions have worked, the newest first. All worktrees of one checkout count together.
-fn find(dirs: impl Iterator<Item = String>, home: &str) -> Option<Source> {
-    let mut seen = BTreeSet::new();
-    let mut found: Option<Source> = None;
+/// Adds the checkout that `dir` belongs to. The first one found stays; its worktrees count together.
+fn add(found: &mut Option<Source>, dir: &str, main: &str) {
+    let Some(known) = [dir, main].into_iter().filter_map(|d| known_in(Path::new(d))).max_by_key(|v| numbers(v)) else { return };
+    let main = PathBuf::from(main);
+    if !main.join(".git").is_dir() {
+        return;
+    }
+    match found {
+        None => *found = Some(Source { main, known }),
+        Some(f) if f.main == main && numbers(&known) > numbers(&f.known) => f.known = known,
+        Some(_) => {}
+    }
+}
+
+/// macOS asks the person before a program may read here. Nobody should be asked because of this.
+fn asks(path: &Path, home: &Path, mac: bool) -> bool {
+    let first = |rest: &Path| rest.components().next().map(|c| c.as_os_str().to_string_lossy().to_lowercase());
+    mac && (path.starts_with("/Volumes") || path.strip_prefix(home).ok().and_then(first).is_some_and(|f| ["desktop", "documents", "downloads", "library"].contains(&f.as_str())))
+}
+
+/// The folders in `parent`, by name. None of the home folder or above it, and none where macOS would ask.
+fn beside(parent: &Path, home: &Path, mac: bool) -> Vec<PathBuf> {
+    let not = |p: &Path, home: &Path| home.starts_with(p) || asks(p, home, mac);
+    if not(parent, home) {
+        return Vec::new();
+    }
+    // A link may lead there.
+    let Ok(real) = parent.canonicalize() else { return Vec::new() };
+    if not(&real, home) || home.canonicalize().is_ok_and(|h| not(&real, &h)) {
+        return Vec::new();
+    }
+    let all = std::fs::read_dir(parent).into_iter().flatten().flatten().take(NEIGHBOURS);
+    // A link is not followed: `file_type` is of the link itself.
+    let mut dirs: Vec<PathBuf> = all.filter(|f| f.file_type().is_ok_and(|t| t.is_dir())).map(|f| f.path()).collect();
+    dirs.sort();
+    dirs
+}
+
+/// `dirs`: where sessions have worked, the newest first. Where none of them is a checkout of Tether, one that lies
+/// directly beside such a project counts too.
+fn find(dirs: impl Iterator<Item = String>, home: &str, mac: bool) -> Option<Source> {
+    let (mut seen, mut parents, mut found) = (BTreeSet::new(), Vec::new(), None);
+    let at_home = Path::new(home);
     for dir in dirs.filter(|d| !d.is_empty()) {
         if !seen.insert(dir.clone()) {
             continue;
         }
-        let main = crate::shelf::project_of(&dir, home);
-        let Some(known) = [&dir, &main].into_iter().filter_map(|d| known_in(Path::new(d))).max_by_key(|v| numbers(v)) else { continue };
-        let main = PathBuf::from(main);
-        if !main.join(".git").is_dir() {
+        // Whether a file is there may be asked anywhere; to open one may not.
+        if asks(Path::new(&dir), at_home, mac) && !Path::new(&dir).ancestors().any(|d| d.join(TASK).is_file()) {
             continue;
         }
-        match &mut found {
-            None => found = Some(Source { main, known }),
-            Some(f) if f.main == main && numbers(&known) > numbers(&f.known) => f.known = known,
-            Some(_) => {}
+        let main = crate::shelf::project_of(&dir, home);
+        add(&mut found, &dir, &main);
+        if let Some(parent) = Path::new(&main).parent().filter(|p| !parents.iter().any(|q| q == p)) {
+            parents.push(parent.to_path_buf());
+        }
+    }
+    for parent in parents {
+        if found.is_some() {
+            break;
+        }
+        for dir in beside(&parent, at_home, mac).into_iter().filter(|d| d.join(TASK).is_file()) {
+            let dir = dir.text();
+            add(&mut found, &dir, &crate::shelf::project_of(&dir, home));
         }
     }
     found
@@ -89,7 +137,7 @@ fn find(dirs: impl Iterator<Item = String>, home: &str) -> Option<Source> {
 fn here() -> Option<Source> {
     let mut all = crate::sessions::list_sessions_impl("local").ok()?;
     all.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
-    find(all.into_iter().map(|s| s.cwd), &crate::util::home())
+    find(all.into_iter().map(|s| s.cwd), &crate::util::home(), cfg!(target_os = "macos"))
 }
 
 /// "owner/name" of a repository on GitHub.
@@ -221,7 +269,7 @@ mod tests {
         std::fs::create_dir_all(home.join("app/src")).unwrap();
         std::fs::create_dir_all(home.join("other/.git")).unwrap();
         std::fs::write(home.join("app-next/.git"), format!("gitdir: {}\n", at("app/.git/worktrees/next"))).unwrap();
-        let find = |dirs: &[&str]| find(dirs.iter().map(|d| at(d)), &home.text()).map(|s| (s.main.text(), s.known));
+        let find = |dirs: &[&str]| find(dirs.iter().map(|d| at(d)), &home.text(), true).map(|s| (s.main.text(), s.known));
         assert_eq!(find(&["other", "gone"]), None);
         assert_eq!(find(&["no-git"]), None);
         assert_eq!(find(&["other", "no-git", "app/src"]), Some((at("app"), "2.1.9".into())));
@@ -229,6 +277,48 @@ mod tests {
         assert_eq!(find(&["app-next"]), Some((at("app"), "2.1.10".into())));
         std::fs::write(home.join("app").join(MAP), "{\"version\":\"$(id)\"}").unwrap();
         assert_eq!(find(&["app"]), None);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_checkout_beside_a_project_counts_too() {
+        let home = temp_dir("source-beside");
+        let at = |d: &str| home.join(d).text().replace('\\', "/");
+        let project = |d: &str| std::fs::create_dir_all(home.join(d).join(".git")).unwrap();
+        let tether = |d: &str, version: &str| {
+            project(d);
+            checkout(&home.join(d), version);
+        };
+        for d in ["dev/old", "dev/old/src", "Documents/a", "documents-too/a", "far/one/a", "here"] {
+            project(d);
+        }
+        for d in ["Documents/app", "far/app", "far/one/two/app", "app"] {
+            tether(d, "2.1.9");
+        }
+        let find = |dirs: &[&str], mac: bool| find(dirs.iter().map(|d| at(d)), &home.text(), mac).map(|s| (s.main.text().replace('\\', "/"), s.known));
+        let is = |d: &str, version: &str| Some((at(d), version.to_string()));
+        // one deeper or higher, the home folder, and where macOS would ask
+        assert_eq!(find(&["dev/old", "far/one/a", "here", "documents-too/a", "Documents/a"], true), None);
+        assert_eq!(find(&["Documents/a"], false), is("Documents/app", "2.1.9"), "elsewhere nobody asks");
+        assert_eq!(find(&["Documents/app"], true), is("Documents/app", "2.1.9"), "a session has worked in it");
+
+        tether("dev/public", "2.1.10");
+        std::fs::create_dir_all(home.join("dev/public/.git/worktrees/next")).unwrap();
+        checkout(&home.join("dev/zz-next"), "2.1.11");
+        std::fs::write(home.join("dev/zz-next/.git"), format!("gitdir: {}\n", at("dev/public/.git/worktrees/next"))).unwrap();
+        assert_eq!(find(&["here", "dev/old"], true), is("dev/public", "2.1.11"), "with its worktree beside it");
+        assert_eq!(find(&["dev/old/gone"], true), is("dev/public", "2.1.11"));
+        assert_eq!(find(&["dev/old", "app"], true), is("app", "2.1.9"), "where a session has worked comes first");
+        // a link into such a folder
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(home.join("Documents"), home.join("link")).unwrap();
+            assert!(beside(&home.join("link"), &home, true).is_empty());
+            assert_eq!(beside(&home.join("link"), &home, false).len(), 2);
+        }
+        for up in [home.as_path(), home.parent().unwrap(), Path::new("/")] {
+            assert!(beside(up, &home, true).is_empty(), "{}", up.display());
+        }
         std::fs::remove_dir_all(&home).unwrap();
     }
 
