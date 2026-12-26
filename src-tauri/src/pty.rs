@@ -273,8 +273,14 @@ impl Line {
     }
 
     /// `beside`: also when something of it runs in the background, which ends with it.
+    /// A terminal that waits may stand at the menu of a limit. What waits by Claude's own file is a question.
     fn leavable(&self, beside: bool) -> bool {
-        self.ended.is_none() && !self.changing && !self.touched && (beside || self.stand.beside != Some(true)) && matches!(self.turn(), Some(Doing::Rests | Doing::Failed | Doing::Asks))
+        let rests = match self.turn() {
+            Some(Doing::Rests | Doing::Failed) => true,
+            Some(Doing::Asks) => self.state == Some(State::Asks),
+            _ => false,
+        };
+        rests && self.ended.is_none() && !self.changing && !self.touched && (beside || self.stand.beside != Some(true))
     }
 
     /// Nothing more comes. The queue closes, which tells the sender to look at how it ended.
