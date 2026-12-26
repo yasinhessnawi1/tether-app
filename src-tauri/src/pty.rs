@@ -271,7 +271,7 @@ impl Line {
     }
 
     fn leavable(&self) -> bool {
-        self.ended.is_none() && !self.changing && !self.touched && matches!(self.state, Some(State::Idle | State::Failed | State::Asks))
+        self.ended.is_none() && !self.changing && !self.touched && self.stand.beside != Some(true) && matches!(self.state, Some(State::Idle | State::Failed | State::Asks))
     }
 
     /// Nothing more comes. The queue closes, which tells the sender to look at how it ended.
@@ -1147,6 +1147,7 @@ impl PtyManager {
         if self.inner.moving.load(Ordering::SeqCst) {
             return Ok(false);
         }
+        self.look_now(id, false);
         let (line, reaped) = {
             let entries = lock(&self.inner.entries);
             let Some(e) = entries.get(id) else { return Ok(false) };
@@ -1905,9 +1906,13 @@ impl PtyManager {
     /// Whether something runs beside its prompt. None: not known.
     pub fn beside(&self, id: &str) -> Option<bool> {
         let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line))?;
+        // One that rests is not looked at all the while.
+        if matches!(lock(&line).state, Some(State::Idle | State::Failed)) {
+            self.look_now(id, false);
+        }
         let l = lock(&line);
         match l.state {
-            Some(State::Idle | State::Failed) => Some(false),
+            Some(State::Idle | State::Failed) => l.stand.beside.or(Some(false)),
             _ => l.stand.beside,
         }
     }
@@ -1988,8 +1993,10 @@ impl PtyManager {
         self.held_from_news(id).is_none() && self.nudge(id, words)
     }
 
-    /// Its session may be ended and opened again without a loss: it does not work, and nothing was typed.
+    /// Its session may be ended and opened again without a loss: it does not work, nothing of it runs in
+    /// the background, and nothing was typed.
     pub fn leavable(&self, id: &str) -> bool {
+        self.look_now(id, false);
         let Some(line) = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line)) else { return false };
         let l = lock(&line);
         l.leavable()

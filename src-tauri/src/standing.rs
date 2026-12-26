@@ -110,9 +110,11 @@ pub struct Stand {
 
 pub fn stand(s: &Says, now: u64) -> Stand {
     let is = |turn, beside| Stand { turn: Some(turn), beside };
+    // After a second turn the terminal says "done", though a command still runs: measured. The file knows it.
+    let command = Some(s.status.as_deref() == Some("shell"));
     match s.own {
-        Some(State::Idle) => return is(Doing::Rests, Some(false)),
-        Some(State::Failed) => return is(Doing::Failed, Some(false)),
+        Some(State::Idle) => return is(Doing::Rests, command),
+        Some(State::Failed) => return is(Doing::Failed, command),
         Some(State::Asks) => return is(Doing::Asks, None),
         // Working, or something beside it.
         Some(State::Busy) | None => {}
@@ -316,6 +318,7 @@ mod tests {
         use Doing::*;
         for (own, status, turn, beside) in [
             (Some(State::Idle), "busy", Some(Rests), Some(false)),
+            (Some(State::Idle), "shell", Some(Rests), Some(true)),
             (Some(State::Failed), "busy", Some(Failed), Some(false)),
             (Some(State::Asks), "busy", Some(Asks), None),
             (Some(State::Busy), "idle", Some(Works), None),
