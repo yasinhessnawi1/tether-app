@@ -78,7 +78,7 @@ export function mountRooms(ctx: AppCtx, changed: (shown: RoomShown) => void): Pa
   const wrong = h("div", { class: "agt-wrong", role: "alert" });
   const el = h("div", { class: "agt-rooms" }, list, h("section", { class: "agt-room" }, top, people, talk, wrong, form));
   const stands = [onlyStill(people, "button"), onlyStill(top, "button.ses-danger")];
-  new ResizeObserver(() => el.classList.toggle("agt-narrow", el.clientWidth < 720)).observe(el);
+  new ResizeObserver(() => el.clientWidth && el.classList.toggle("agt-narrow", el.clientWidth < 720)).observe(el);
 
   const room = (): Room | undefined => shown?.rooms.find((r) => r.id === id);
   const inSight = () => on && !document.hidden && document.hasFocus();
@@ -262,7 +262,15 @@ export function mountRooms(ctx: AppCtx, changed: (shown: RoomShown) => void): Pa
     else if (r.last > (said[said.length - 1]?.n ?? 0) && !find) await read(said.length ? { after: said[said.length - 1].n } : {});
     saw();
   };
-  const quiet = () => void look().catch((e: unknown) => (on ? say(errText(e)) : void api.log("error", "rooms: " + errText(e))));
+  /** What went wrong while nobody had pressed anything: it goes when it works again. */
+  let fault = "";
+  const quiet = () =>
+    void look().then(() => fault && wrong.textContent === fault && say((fault = "")), (e: unknown) => {
+      if (on) say((fault = errText(e)));
+      else void api.log("error", "rooms: " + errText(e));
+      // The page may be there before Tether has read the rooms.
+      if (!shown) window.setTimeout(quiet, LOOK_MS);
+    });
 
   const say = (what: string) => {
     // It is read aloud each time it is set.

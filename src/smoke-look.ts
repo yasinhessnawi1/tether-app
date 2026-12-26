@@ -1384,8 +1384,11 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       const n = ++steps;
       claude.sendText("/tool " + app + " " + JSON.stringify({ jsonrpc: "2.0", id: "step-" + n, method: "tools/call", params: { name, arguments: args } }) + "\r");
       const flat = () => claude.screenText().replace(/\s+/g, "");
-      await must(() => flat().includes("TOLD:") && flat().split('"step-' + n + '"').length > 2 && flat().includes(sees.replace(/\s+/g, "")), () => name + " of " + title + ": " + gist(claude.screenText(), 14), 15000);
+      await must(() => flat().includes("TOLD:") && flat().split('"step-' + n + '"').length > 2 && flat().includes(sees.replace(/\s+/g, "")), () => name + " of " + title + ": " + gist(claude.screenText().split("\n").slice(-14).join("\n"), 14), 15000);
     };
+    // A session comes in when its tools begin. The stand-in has none until it uses one.
+    await uses(map, "room_who", {}, "You are");
+    await uses(colours, "room_who", {}, map);
     await uses(map, "room_write", { text: "The table of beds has a new column: how much sun each bed gets. Read it again before you draw." }, "Nobody was woken");
     await uses(map, "room_make", { room: "The legend", for: "One legend for the map and the printed page", wakes: true }, "is there");
     await uses(map, "room_write", { room: "Everyone", to: colours, text: 'I made a room for the legend. Join it when the colours are settled.' }, "Sent to 1");
