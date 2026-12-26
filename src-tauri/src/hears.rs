@@ -6,10 +6,17 @@
 //! before an update of Tether does not ask, nor does one of an older
 //! Claude Code. Those are told at their prompt, as is one that rests.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
+
 use serde_json::{json, Value};
 
 use crate::pty::PtyManager;
-use crate::{goahead, room, shelf};
+use crate::ssh::run_with_timeout;
+use crate::{goahead, room, shelf, util};
 
 /// What Claude calls at these moments. It is in no list of tools, and does nothing for who calls it otherwise.
 pub const TOOL: &str = "hook";
@@ -68,6 +75,30 @@ pub fn take(ptys: &PtyManager, tab: Option<&str>, what: &Value, room: impl Fn(&s
     });
     let told = news.filter(|n| !n.is_empty()).map(|n| json!({ "hookSpecificOutput": { "hookEventName": what["event"], "additionalContext": n } }));
     Some((told.unwrap_or_else(|| json!({})).to_string(), false))
+}
+
+/// `claude --version` prints such as "2.1.335 (Claude Code)", and this is the number. Asked once for each
+/// Claude Code that is installed. Also waits for the login shell's environment, so that the start itself
+/// does not.
+pub fn claude_version(account: Option<&str>) -> Result<String, String> {
+    static ASKED: Mutex<Option<HashMap<PathBuf, (SystemTime, String)>>> = Mutex::new(None);
+    let bin = PathBuf::from(util::claude_bin());
+    let changed = std::fs::metadata(&bin).and_then(|m| m.modified()).map_err(|_| "Claude Code was not found on this computer.")?;
+    let env = util::claude_env(account);
+    let mut asked = ASKED.lock().unwrap_or_else(|p| p.into_inner());
+    let asked = asked.get_or_insert_default();
+    if let Some((_, said)) = asked.get(&bin).filter(|(at, _)| *at == changed) {
+        return Ok(said.clone());
+    }
+    let mut cmd = Command::new(&bin);
+    cmd.arg("--version").env_clear().envs(env).current_dir("/");
+    let (ok, out, _) = run_with_timeout(cmd, None, Duration::from_secs(15)).map_err(|e| format!("Claude Code does not start: {e}"))?;
+    if !ok {
+        return Err("Claude Code does not say which version it is.".into());
+    }
+    let said = String::from_utf8_lossy(&out).split_whitespace().next().unwrap_or_default().to_string();
+    asked.insert(bin, (changed, said.clone()));
+    Ok(said)
 }
 
 #[cfg(test)]

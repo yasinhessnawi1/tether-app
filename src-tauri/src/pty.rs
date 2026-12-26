@@ -915,7 +915,7 @@ impl PtyManager {
         let account = spec.env_config_dir.clone();
         let room = self.inner.room.get().filter(|_| local && !lock(&self.inner.refused).contains(&account));
         if let Some(hooks) = asks.as_mut().filter(|_| room.is_some()) {
-            if crate::talk::map::hears(crate::persona::start::claude_version(account.as_deref()).ok().as_deref()) {
+            if crate::talk::map::hears(crate::hears::claude_version(account.as_deref()).ok().as_deref()) {
                 crate::hears::with(hooks);
             }
         }
