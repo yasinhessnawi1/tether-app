@@ -1180,8 +1180,10 @@ fn pages(fx: &Fx) {
     assert_eq!(starts().len(), before + 1, "nothing was started anew for that");
     assert!(!starts().last().unwrap().contains("--plugin-dir"));
 
-    // Not while it works or asks.
+    // Not while it works or asks. A turn is said in the terminal too, and the terminal is believed first.
     for status in ["busy", "waiting dialog open", "shell"] {
+        let own = if status == "busy" { "working" } else { "idle" };
+        mgr.write(&tab, format!("/state {own}\r").as_bytes()).unwrap();
         says(&tab, status);
         page_until(&mgr, &views, &tab, status, |f| f.state != State::Prompt || f.background);
         assert!(views.restart(&mgr, &tab).is_err(), "{status}");
@@ -1956,12 +1958,12 @@ fn far_pages(fx: &Fx, mgr: &pty::PtyManager, there: &pty::PtyManager, machine: &
 
     // Said from here while the line breaks: it arrives once, and nobody says that it did.
     let told = Arc::new(AtomicUsize::new(0));
-    far.listen(mgr, &t.id, { let told = Arc::clone(&told); move || drop(told.fetch_add(1, Ordering::SeqCst)) });
+    far.listen(mgr, &t.id, { let told = Arc::clone(&told); move || { told.fetch_add(1, Ordering::SeqCst); } });
     lost.store(true, Ordering::SeqCst);
     let out = far.press(mgr, &t.id, |tab| Step::Send { tab, text: "Oil the hinge".into(), empty: true, later: false }).unwrap();
     assert_eq!(out, "unsure");
     lost.store(false, Ordering::SeqCst);
-    far.listen(mgr, &t.id, { let told = Arc::clone(&told); move || drop(told.fetch_add(1, Ordering::SeqCst)) });
+    far.listen(mgr, &t.id, { let told = Arc::clone(&told); move || { told.fetch_add(1, Ordering::SeqCst); } });
     // The stand-in only tells and takes no orders, so its session does not count as live.
     until("what is written", &|v| v["live"].as_array().is_some_and(|l| l.iter().any(|p| p["text"].as_str().unwrap().contains("Oil the hinge"))));
     until("the answer", &|v| v["facts"]["state"] == "prompt");

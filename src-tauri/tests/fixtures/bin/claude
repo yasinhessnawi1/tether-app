@@ -108,6 +108,10 @@ while IFS= read -r line; do
       said=$("$1" --ask < "$2")
       printf '\033]7501;state=idle\007SAID:%s\n' "$said"
       ;;
+    "/state "*)
+      # /state <word>: what it says in its terminal of what it does.
+      printf '\033]7501;state=%s\007' "${line#/state }"
+      ;;
     "/runs "*)
       # /runs <status> [what it waits for]: Claude's own file about its process. /runs gone: it is removed.
       is ${line#/runs }
