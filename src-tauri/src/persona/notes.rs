@@ -475,7 +475,7 @@ mod tests {
             assert_eq!(w.notes(&format!("Wish number {i} is this."), "x")["in_use"], true);
         }
         assert_eq!(w.states(), ["tried", "tried", "tried", "tried", "tried", "tried", "tried", "full", "full", "kept", "full"]);
-        assert_eq!(w.start().matches("\"said\"").count(), MOST);
+        assert_eq!(w.start().matches("{\"id\":\"k-").count(), MOST);
         // Long ones: only as many as fit count, and what counts is told whole.
         for i in 0..8 {
             let t = format!("{i} {}", "æ\"".repeat(119));
@@ -483,7 +483,7 @@ mod tests {
             assert_eq!(w.notes(&t, &"\"".repeat(TEXT))["in_use"], true, "{i}");
         }
         let used = w.states().iter().filter(|s| matches!(**s, "tried" | "kept")).count();
-        assert!(used < MOST && w.start().matches("\"said\"").count() == used, "{used}");
+        assert!(used < MOST && w.start().matches("{\"id\":\"k-").count() == used, "{used}");
         done(vec![w]);
     }
 
@@ -562,6 +562,8 @@ mod tests {
         assert!(w.start().contains("harbour") && w.start().contains("Test it twice."));
         w.all.change_bounds(&dir, |b| b.projects_open = open[..1].to_vec()).unwrap();
         let text = w.start();
+        // The talk itself is told too, so only the lines of the notes are looked at.
+        let text: String = text.lines().filter(|l| l.contains("\"said\":")).collect();
         assert!(text.contains("Be brief about it.") && !text.contains("harbour") && !text.contains("Test it twice."), "{text}");
         assert_eq!(w.states(), ["closed", "tried"]);
         assert_eq!(w.note(json!({ "quote": "Test it twice.", "text": "x", "project": open[1] }))["ok"], false);

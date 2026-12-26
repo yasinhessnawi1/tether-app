@@ -171,7 +171,7 @@ mod tests {
     #[test]
     fn without_tether_the_tools_are_there_and_say_so() {
         let list = reply(r#"{"id":1,"method":"tools/list"}"#, |_| None).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 5);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 6);
         let call = |heard: Option<Result<Value, String>>| reply(r#"{"id":1,"method":"tools/call","params":{"name":"overview"}}"#, |_| heard).unwrap()["result"].clone();
         let away = call(None);
         assert!(away["isError"] == true && away["content"][0]["text"].as_str().unwrap().contains("Tether does not answer."));

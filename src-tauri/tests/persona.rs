@@ -907,6 +907,42 @@ fn a_talk_goes_on_after_a_restart() {
     next.all.end_all();
 }
 
+#[test]
+fn a_wish_is_noted_and_what_is_forgotten_is_in_no_new_talk() {
+    let one = one("forgets", "plain", &[]);
+    let shown = |one: &One| one.all.shown(&Id::Varde, &one.dir, look(), one.accounts.clone(), "/", shelf::now());
+    // Pasted it is nobody's wish, whatever the tool says.
+    let n = one.say(&[Part::Typed("Look at this.".into()), Part::Pasted("Use small words. Please note it".into())]);
+    one.turned(n, "over");
+    assert!(shown(&one).notes.is_empty());
+    let n = one.say(&typed("Use small words. Please note it, for the harbour."));
+    let at = one.turned(n, "over")["at"].as_u64().unwrap();
+    let notes = shown(&one).notes;
+    assert_eq!((notes.len(), notes[0].state, notes[0].turn), (1, "tried", Some(n)));
+    let put = |one: &One, event: &str| one.log().into_iter().rfind(|l| l["hook"] == event).unwrap()["out"].to_string();
+    one.turned(one.say(&typed("And the shed?")), "over");
+    assert!(put(&one, "UserPromptSubmit").contains("how the owner wants it"));
+
+    // While it runs. Its transcript stays as it is, and where that lies is said.
+    one.is("ready");
+    let session = one.starts()[0].1.clone();
+    let file = os::canonical(one.transcript("Work", &session)).unwrap();
+    let was = std::fs::read(&file).unwrap();
+    let goes = one.all.forget(&Id::Varde, &one.dir, n, at, &one.accounts).unwrap();
+    assert_eq!((goes.transcripts.as_slice(), goes.in_head, goes.notes.as_slice()), ([file.to_string_lossy().into_owned()].as_slice(), true, ["Small words".to_string()].as_slice()));
+    assert!(std::fs::read(&file).unwrap() == was && String::from_utf8_lossy(&was).contains("harbour"));
+    one.all.anew(&Id::Varde, &one.dir).unwrap();
+    assert_eq!(one.state(), "asleep");
+
+    // The next talk is another conversation, and nothing before it has the words.
+    one.turned(one.say(&typed("Good morning")), "over");
+    let starts = one.starts();
+    assert!(starts.len() == 2 && starts[1].1 != session && !starts[1].2, "{starts:?}");
+    let start = put(&one, "SessionStart");
+    assert!(start.contains("And the shed?") && !start.contains("harbour") && !start.contains("small words"), "{start}");
+    one.all.end_all();
+}
+
 /// The one that runs, not only what it left behind.
 #[test]
 fn an_awake_one_is_nowhere_else() {

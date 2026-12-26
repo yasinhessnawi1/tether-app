@@ -1085,7 +1085,12 @@ impl Talk {
         for n in these {
             let Some(e) = self.turns.get_mut(&n) else { continue };
             (e.parts, e.answer, e.names, e.about) = (Vec::new(), None, BTreeMap::new(), None);
-            let open = matches!(e.state, TurnState::Waits | TurnState::Held(_));
+            // One that is on its way to Claude stays: what arrives has to find it.
+            let open = match e.state {
+                TurnState::Waits | TurnState::Held(_) => true,
+                TurnState::Over(_) => e.sent.is_none(),
+                _ => false,
+            };
             if open {
                 all.push(Do::Save(Line::Back { n }));
             }
