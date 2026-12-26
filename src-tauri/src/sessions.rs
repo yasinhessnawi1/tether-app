@@ -1195,10 +1195,26 @@ pub(crate) fn running_here() -> Vec<(u32, String)> {
 /// Whether this session waits for its person's answer, as Claude writes it down for each process.
 /// None: it says nothing of it. An open menu is no question. With the time since when it is so.
 pub(crate) fn asks_person(session_id: &str) -> Option<(bool, u64)> {
+    asks_in(&own_files(), session_id, pid_alive)
+}
+
+/// Its person has a permission to give or to refuse. A terminal says no more than that it waits, and so
+/// it does at the menu of a limit; this is said of no menu.
+pub(crate) fn permission_open(session_id: &str) -> bool {
+    permission_in(&own_files(), session_id, pid_alive)
+}
+
+fn permission_in(files: &[String], session_id: &str, alive: impl Fn(u32) -> bool) -> bool {
+    files.iter().filter_map(|t| Some(first_json(t)?.0)).any(|v| {
+        v["sessionId"] == session_id && v["status"] == "waiting" && v["waitingFor"] == "permission prompt" && v["pid"].as_u64().is_some_and(|p| alive(p as u32))
+    })
+}
+
+/// What Claude writes down for each of its processes.
+fn own_files() -> Vec<String> {
     let dirs = profiles::profile_dirs("local").unwrap_or_default();
     let files = dirs.iter().filter_map(|d| fs::read_dir(Path::new(&d.dir).join("sessions")).ok()).flatten().flatten();
-    let texts: Vec<String> = files.filter(|f| f.path().extension().is_some_and(|e| e == "json")).filter_map(|f| fs::read_to_string(f.path()).ok()).collect();
-    asks_in(&texts, session_id, pid_alive)
+    files.filter(|f| f.path().extension().is_some_and(|e| e == "json")).filter_map(|f| fs::read_to_string(f.path()).ok()).collect()
 }
 
 fn asks_in(files: &[String], session_id: &str, alive: impl Fn(u32) -> bool) -> Option<(bool, u64)> {
@@ -1948,6 +1964,13 @@ mod tests {
         assert_eq!(asks(&[file(1, "busy", ""), "{".into()]), Some(false));
         assert_eq!(asks(&[file(1, "busy", ""), file(2, "waiting", "")]), Some(true));
         assert_eq!((asks(&[file(9, "waiting", "")]), asks(&[]), asks_in(&[file(1, "waiting", "")], "t", |_| true)), (None, None, None));
+
+        let open = |f: String| permission_in(&[f], "s", |pid| pid != 9);
+        assert!(open(file(1, "waiting", r#","waitingFor":"permission prompt""#)));
+        // The menu of a limit, one that says nothing of itself, one that has gone on, and one that has ended.
+        for f in [file(1, "waiting", r#","waitingFor":"dialog open""#), file(1, "waiting", ""), file(1, "busy", r#","waitingFor":"permission prompt""#), file(9, "waiting", r#","waitingFor":"permission prompt""#)] {
+            assert!(!open(f.clone()), "{f}");
+        }
     }
     use crate::machines::tests::temp_dir;
     use std::io::Write;

@@ -192,7 +192,7 @@ impl Carry {
             self.later.clear();
             self.sets.clone_from(&sets);
         }
-        let can = |(a, go): &(&At, Go)| (*go == Go::Again || !sets.is_empty()) && !self.rests(a, *go, now) && ptys.leavable(a.tab, spent(a.stop.0, now));
+        let can = |(a, go): &(&At, Go)| (*go == Go::Again || !sets.is_empty()) && !self.rests(a, *go, now) && ptys.leavable(a.tab, spent(a.stop.0, now)) && !sessions::permission_open(a.session);
         let wanted: Vec<_> = wanted.into_iter().filter(can).collect();
         // Most of the time there is nothing to do, and then nothing is read.
         if wanted.is_empty() {
