@@ -3059,7 +3059,9 @@ mod tests {
         let text = run.text();
         let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("line-")).collect();
         assert_eq!(lines.len(), 4000);
-        assert!(lines.iter().enumerate().all(|(i, l)| *l == format!("line-{i}")));
+        // Once in a hundred runs a Mac ends one line with "\r\r\n", also without Tether: measured.
+        let wrong = lines.iter().enumerate().find(|(i, l)| l.trim_end_matches('\r') != format!("line-{i}"));
+        assert_eq!(wrong, None);
         assert!(text.ends_with("got-hei\r\n"), "{:?}", &text[text.len() - 40..]);
         // The page that lost it is not told that the program ended.
         assert!(!old.try_iter().any(|e| matches!(e, PtyEvent::Exit { .. })));
