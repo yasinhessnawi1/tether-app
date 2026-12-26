@@ -315,8 +315,9 @@ export function noteActs(n: PersonaNote): { label: string; does: "keep" | "back"
   return [{ label: "Use it again", does: "use" }];
 }
 
-/** The ones that stand under this message, with Undo. */
-export const notedAt = (all: readonly PersonaNote[], n: number): PersonaNote[] => all.filter((x) => x.turn === n && (x.state === "tried" || x.state === "kept"));
+/** The ones in use that stand under this message, with Undo: under the one where it was noted, or else with its sentence. `there`: it is on the page. */
+export const notedAt = (all: readonly PersonaNote[], n: number, there: (n: number) => boolean): PersonaNote[] =>
+  all.filter((x) => x.turns.find(there) === n && (x.state === "tried" || x.state === "kept"));
 
 /** The person had its words forgotten. */
 export const isForgotten = (t: Pick<PersonaTurn, "speaker" | "parts">): boolean => t.speaker === "owner" && !t.parts.length;

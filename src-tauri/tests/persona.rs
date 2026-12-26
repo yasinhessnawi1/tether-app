@@ -918,7 +918,7 @@ fn a_wish_is_noted_and_what_is_forgotten_is_in_no_new_talk() {
     let n = one.say(&typed("Use small words. Please note it, for the harbour."));
     let at = one.turned(n, "over")["at"].as_u64().unwrap();
     let notes = shown(&one).notes;
-    assert_eq!((notes.len(), notes[0].state, notes[0].turn), (1, "tried", Some(n)));
+    assert_eq!((notes.len(), notes[0].state, notes[0].turns.as_slice()), (1, "tried", [n, n].as_slice()));
     let put = |one: &One, event: &str| one.log().into_iter().rfind(|l| l["hook"] == event).unwrap()["out"].to_string();
     one.turned(one.say(&typed("And the shed?")), "over");
     assert!(put(&one, "UserPromptSubmit").contains("how the owner wants it"));

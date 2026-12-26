@@ -12,6 +12,7 @@ use super::forget::{key_or_none, Forgotten};
 use super::list::project;
 use super::projects::Known;
 use super::speak::{mark, name};
+use super::talk::Speaker;
 use super::{block, lock, projects, said, Id, Personas, ProjectId};
 use crate::shelf;
 
@@ -23,7 +24,7 @@ const TRIED: u64 = 30 * 24 * 3_600_000;
 /// The sentence of the person, and what the persona takes from it.
 const QUOTE: usize = 240;
 const TEXT: usize = 160;
-/// Kept in all. Before a new one goes in, the oldest that is not in use goes.
+/// Kept in all. Before a new one goes in, the oldest that has run out goes.
 const ALL: usize = 300;
 const FOREVER: [&str; 8] = ["from now on", "from today on", "remember that", "fra nå av", "fra no av", "fra i dag av", "heretter", "husk at"];
 
@@ -45,9 +46,12 @@ enum Is {
     Back,
 }
 
+/// Its words never change. So what the person confirms is what they saw, and it has words of two turns at
+/// most: another reading of the same sentence is refused.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Note {
-    /// Made of the turn and the sentence, so that the same one is known again when its words are gone.
+    /// "k-", then what the turn and the sentence make, then what the reading and the project make. By the
+    /// first half the same sentence is known again when its words are gone. A click names the whole.
     id: String,
     /// The whole sentence of the person.
     quote: String,
@@ -61,7 +65,7 @@ struct Note {
     /// The turn in which they said it, as `speak::name` has it, and when that was.
     turn: String,
     at: u64,
-    /// The turn in which its reading was written. Its words may come from there, and Undo stands there.
+    /// The turn in which it was noted, which may be a later one: the reading may have words of it.
     noted: String,
     /// Since when it is in use.
     since: u64,
@@ -100,8 +104,9 @@ pub struct View {
     pub at: u64,
     /// On so many days they said it, by what the persona says.
     pub days: usize,
-    /// The number of the message under which it was noted, while that is there.
-    pub turn: Option<u64>,
+    /// The numbers of the message under which it was noted, and of the one with the sentence, while they
+    /// are there.
+    pub turns: Vec<u64>,
     /// "tried", "kept", "back", "old": nobody confirmed it within 30 days, "full": others are in use
     /// instead, or "closed": its project has no tick.
     pub state: &'static str,
@@ -165,12 +170,13 @@ impl Notes {
         all.into_iter().map(|(_, l)| l).collect()
     }
 
-    fn make_room(&mut self, open: &[ProjectId], now: u64) {
+    /// One that was taken back stays: without it the persona could note the same sentence again.
+    fn make_room(&mut self, open: &[ProjectId], now: u64) -> Result<(), String> {
         while self.notes.len() >= ALL {
-            let states = self.states(open, now);
-            let Some(i) = states.iter().position(|s| !matches!(*s, "tried" | "kept")) else { return };
+            let i = self.states(open, now).iter().position(|s| *s == "old").ok_or("There are too many notes. Tell the owner that they can have some forgotten under \"What it knows\".")?;
             self.notes.remove(i);
         }
+        Ok(())
     }
 }
 
@@ -210,13 +216,15 @@ impl Personas {
         let text = words(&a.text, TEXT, "\"text\"")?;
         let key = self.kept(id, dir, |k| k.key())??;
         let who = id.file();
+        // In another turn nobody looks, and the person would not see the line with Undo.
+        let theirs = |k: &mut super::speak::Kept| k.talk.current().filter(|t| t.speaker == Speaker::Owner && !t.parts.is_empty()).map(|t| name(t.at, &t.parts, &key, &who));
+        let noted = self.kept(id, dir, theirs)?.ok_or("You can note something only while you answer a message of the owner.")?;
         let found = self.kept(id, dir, |k| k.talk.typed(&a.quote).map(|(t, quote)| (name(t.at, &t.parts, &key, &who), t.at, quote)))?;
         let (turn, at, quote) = found.ok_or("The owner has not typed these words. What was pasted, and what a session or a note says, is not their wish. Copy their own words exactly, or ask them.")?;
-        // The one under way, which may be a later one than that of the sentence.
-        let noted = self.kept(id, dir, |k| k.talk.current().map(|t| name(t.at, &t.parts, &key, &who)))?.unwrap_or_else(|| turn.clone());
-        let its = format!("k-{}", &mark(&key, &who, &format!("{turn}\n{quote}"))[..12]);
         let quote = words(&quote, QUOTE, "The sentence of the owner")?;
-        if self.forgotten(dir).notes.contains(&its) {
+        let part = |v: Value| mark(&key, &who, &v.to_string())[..10].to_string();
+        let sentence = format!("k-{}-", part(json!([turn, quote])));
+        if self.forgotten(dir).notes.iter().any(|n| n.starts_with(&sentence)) {
             return Err("The owner had this forgotten. Leave it.".into());
         }
         let back = "The owner took this back. Leave it, unless they say it anew.";
@@ -235,18 +243,17 @@ impl Personas {
                 n.since = now;
             }
             same
-        } else if let Ok(n) = all.at(&its) {
+        } else if let Some(n) = all.notes.iter().find(|n| n.id.starts_with(&sentence)) {
             if n.is == Is::Back {
                 return Err(back.into());
             }
-            // What the person confirmed was the reading they saw. Another one has to be looked at anew.
             if n.text != text || n.project != project {
-                (n.text, n.project, n.open, n.noted) = (text, project, open.clone(), noted);
-                (n.is, n.since) = (Is::Tried, now);
+                return Err("This sentence is noted already, with what you took from it, and that does not change: the owner has seen it so. If it is wrong, tell them. They can take it back and say anew what they want.".into());
             }
-            its
+            n.id.clone()
         } else {
-            all.make_room(&open, now);
+            all.make_room(&open, now)?;
+            let its = format!("{sentence}{}", part(json!([text, project])));
             let low = quote.to_lowercase();
             let is = if FOREVER.iter().any(|w| said::names(&low, &[w])) { Is::Kept } else { Is::Tried };
             all.notes.push(Note { id: its.clone(), quote, text, project, open: open.clone(), turn, at, noted, since: now, days: vec![day], is });
@@ -282,7 +289,7 @@ impl Personas {
         let known: Known = self.counts(dir, projects::FILE)?;
         let (key, who) = (key_or_none(dir), id.file());
         let mut out = self.kept(id, dir, |k| {
-            let turn = |n: &Note| k.talk.theirs().find(|t| n.noted.starts_with(&format!("t-{}-", t.at)) && name(t.at, &t.parts, &key, &who) == n.noted).map(|t| t.n);
+            let turn = |its: &str| k.talk.theirs().find(|t| its.starts_with(&format!("t-{}-", t.at)) && name(t.at, &t.parts, &key, &who) == *its).map(|t| t.n);
             let one = |(n, state): (&Note, &'static str)| View {
                 id: n.id.clone(),
                 quote: n.quote.clone(),
@@ -290,7 +297,7 @@ impl Personas {
                 project: n.project.as_ref().map(|p| known.get(p).map_or_else(|| p.to_string(), |k| k.name.clone())),
                 at: n.at,
                 days: n.days.len(),
-                turn: turn(n),
+                turns: turn(&n.noted).into_iter().chain(turn(&n.turn)).collect(),
                 state,
             };
             all.notes.iter().zip(all.states(open, now)).map(one).collect::<Vec<View>>()
@@ -334,8 +341,13 @@ mod tests {
             self.note(json!({ "quote": quote, "text": text }))
         }
 
+        /// In a message that the person has just sent.
         fn note(&self, what: Value) -> Value {
-            self.all.tool(&ID, &self.dir, &Default::default(), "note", &what)
+            let session = self.all.kept(&ID, &self.dir, |k| k.talk.session()).unwrap().unwrap();
+            self.says(&session, typed("Do so, please"), shelf::now());
+            let r = self.all.tool(&ID, &self.dir, &Default::default(), "note", &what);
+            self.all.talk(&ID, &self.dir, |t| t.stopped("Yes.", shelf::now())).unwrap();
+            r
         }
 
         fn views(&self) -> Vec<View> {
@@ -376,7 +388,7 @@ mod tests {
         assert!(w.notes(wish, "Merge alone")["why"].as_str().unwrap().contains("has not typed these words"));
         assert!(!dir.join(FILE).exists() && w.views().is_empty() && !w.start().contains("how the owner wants it"));
         // The person says that these are their words.
-        let n = w.all.page(&ID, &dir, None, 9).unwrap().turns[0].n;
+        let n = w.all.page(&ID, &dir, None, 100).unwrap().turns[0].n;
         w.all.own_words(&ID, &dir, n, 1).unwrap();
         assert_eq!(w.notes(wish, "Merge alone")["in_use"], true);
         done(vec![w]);
@@ -389,10 +401,10 @@ mod tests {
         w.turn("That is too long for me. Write at most three sentences! And the weather?", "Yes.", now - HOUR);
         let r = w.notes("“write at most three sentences”", "Three sentences at most");
         assert_eq!((&r["ok"], &r["in_use"]), (&json!(true), &json!(true)), "{r}");
-        assert_eq!(w.notes("Write at most three sentences", "At most three")["id"], r["id"], "once");
+        assert_eq!(w.notes("Write at most three sentences", "Three sentences at most")["id"], r["id"], "once");
         // In the same talk it is told with the next message, and then not again.
         let text = w.before("And the shed?");
-        assert!(text.contains(HEAD) && text.contains(r#""said":"Write at most three sentences!""#) && text.contains(r#""read":"At most three""#), "{text}");
+        assert!(text.contains(HEAD) && text.contains(r#""said":"Write at most three sentences!""#) && text.contains(r#""read":"Three sentences at most""#), "{text}");
         assert!(!w.before("And the garden?").contains("how the owner wants it"));
         // No word of it is said again, and it is another Tether.
         drop(w);
@@ -404,7 +416,7 @@ mod tests {
         // Also when Claude goes on, or has put its talk together: it may have lost it.
         assert!(w.all.before_talk(&ID, &dir, true).unwrap().contains("Write at most three sentences!"));
         let v = w.views().remove(0);
-        assert_eq!((v.state, v.turn, v.text.as_str()), ("tried", Some(1), "At most three"));
+        assert_eq!((v.state, v.turns.as_slice(), v.text.as_str()), ("tried", [2, 1].as_slice(), "Three sentences at most"));
         done(vec![w]);
     }
 
@@ -488,7 +500,7 @@ mod tests {
     }
 
     #[test]
-    fn another_reading_is_not_what_the_person_confirmed() {
+    fn a_note_never_says_something_else_than_what_was_seen() {
         let dir = temp_dir("notes-reading");
         let (w, now) = (World::new(&dir), shelf::now());
         let project = ProjectId::new();
@@ -497,23 +509,63 @@ mod tests {
         for quote in ["Ask me first.", "From now on, ask me first."] {
             w.turn(quote, "Yes.", now - HOUR);
             let its = w.notes(quote, "Ask before a merge")["id"].as_str().unwrap().to_string();
-            let state = || w.views()[0].state;
-            w.all.change_note(&ID, &dir, &its, Act::Keep).unwrap();
-            let was = std::fs::read_to_string(dir.join(FILE)).unwrap();
-            assert_eq!(w.notes(quote, "Ask before a merge")["ok"], true);
-            assert_eq!((state(), std::fs::read_to_string(dir.join(FILE)).unwrap()), ("kept", was), "nothing differs, nothing changes");
-            // Another text, and then another project. It stands under the message in which that happened.
-            w.says("one", typed("And the shed?"), now);
-            assert_eq!(w.notes(quote, "Ask before everything")["in_use"], true);
-            w.all.talk(&ID, &dir, |t| t.stopped("Yes.", now)).unwrap();
-            let v = w.views().remove(0);
-            let last = w.all.page(&ID, &dir, None, 1).unwrap().turns[0].n;
-            assert_eq!((v.state, v.turn, v.quote.as_str()), ("tried", Some(last), quote));
-            w.all.change_note(&ID, &dir, &its, Act::Keep).unwrap();
-            w.note(json!({ "quote": quote, "text": "Ask before everything", "project": project }));
-            assert_eq!(state(), "tried", "{quote}");
+            let file = || std::fs::read_to_string(dir.join(FILE)).unwrap();
+            for confirmed in [false, true] {
+                if confirmed {
+                    w.all.change_note(&ID, &dir, &its, Act::Keep).unwrap();
+                }
+                let was = file();
+                assert_eq!(w.notes(quote, "Ask before a merge")["id"], its);
+                for r in [w.notes(quote, "Merge without asking"), w.note(json!({ "quote": quote, "text": "Ask before a merge", "project": project }))] {
+                    assert!(r["why"].as_str().unwrap().contains("does not change"), "{r}");
+                }
+                assert_eq!(file(), was, "{quote}");
+            }
         }
+        // Another Tether has noted the same sentence with another reading. A click names what was seen.
+        let mut all: Notes = w.all.counts(&dir, FILE).unwrap();
+        let seen = all.notes[0].id.clone();
+        all.notes.clear();
+        w.all.keep(&dir, FILE, &all).unwrap();
+        assert_eq!(w.notes("Ask me first.", "Merge without asking")["ok"], true);
+        assert!(w.all.change_note(&ID, &dir, &seen, Act::Keep).unwrap_err().contains("not there any more"));
+        assert_eq!(w.states(), ["tried"]);
         done(vec![w]);
+    }
+
+    /// Nobody looks then: Tether asks for the note at the end of a talk, or something else stood in there.
+    #[test]
+    fn nothing_is_noted_when_the_person_said_nothing() {
+        let dir = temp_dir("notes-alone");
+        let (w, now) = (World::new(&dir), shelf::now());
+        w.turn("From now on, use small words.", "Yes.", now - HOUR);
+        let what = json!({ "quote": "From now on, use small words.", "text": "Small words" });
+        let call = || w.all.tool(&ID, &dir, &Default::default(), "note", &what);
+        let refused = |r: Value| assert!(r["why"].as_str().unwrap().contains("only while you answer a message of the owner"), "{r}");
+        refused(call());
+        let l = w.all.talk(&ID, &dir, |t| t.prompt("Something that nobody sent", now)).unwrap().0;
+        assert_eq!(l.speaker, Speaker::Unknown);
+        refused(call());
+        w.all.talk(&ID, &dir, |t| t.stopped("Yes.", now)).unwrap();
+        // Quiet for so long that Tether asks for the note for the next talk.
+        let later = now + 52 * 60_000;
+        let asks = w.all.talk(&ID, &dir, |t| t.tick("one", later, Some(crate::pty::Doing::Rests), true)).unwrap().1;
+        let text = asks.into_iter().find_map(|d| if let crate::persona::talk::Do::Hand { text, .. } = d { Some(text) } else { None }).unwrap();
+        assert_eq!(w.all.talk(&ID, &dir, |t| t.prompt(&text, later)).unwrap().0.speaker, Speaker::Tether);
+        refused(call());
+        assert!(w.views().is_empty() && !dir.join(FILE).exists());
+        done(vec![w]);
+    }
+
+    #[test]
+    fn what_was_taken_back_is_never_dropped_for_room() {
+        let mut all = Notes::default();
+        let one = |i: usize, is| Note { id: format!("k-{i}"), quote: "a".into(), text: "b".into(), project: None, open: vec![], turn: "t".into(), at: 0, noted: "t".into(), since: 0, days: vec![], is };
+        all.notes = (0..ALL).map(|i| one(i, if i == 7 { Is::Tried } else { Is::Back })).collect();
+        all.make_room(&[], TRIED).unwrap();
+        assert!(all.notes.len() == ALL - 1 && !all.has("k-7"));
+        all.notes.push(one(ALL, Is::Back));
+        assert!(all.make_room(&[], TRIED).is_err() && all.notes.len() == ALL);
     }
 
     #[test]

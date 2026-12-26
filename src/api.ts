@@ -292,8 +292,8 @@ export interface PersonaNote {
   project: string | null;
   at: number;
   days: number;
-  /** The message under which it was noted. */
-  turn: number | null;
+  /** The message under which it was noted, then the one with the sentence. */
+  turns: number[];
   /** In use are "tried", which nobody confirmed, and "kept". old: for 30 days nobody confirmed it. full: others are in
       use instead. closed: its project has no tick. */
   state: "tried" | "kept" | "back" | "old" | "full" | "closed";

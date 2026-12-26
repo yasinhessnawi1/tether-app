@@ -510,14 +510,18 @@ mod tests {
     fn a_forgotten_note_does_not_come_back() {
         let dir = temp_dir("forget-note");
         let w = World::new(&dir);
-        w.turn("From now on, call it Rhinoceros77.", "Yes.", shelf::now() - HOUR);
+        w.says("one", typed("From now on, call it Rhinoceros77."), shelf::now() - HOUR);
         let what = json!({ "quote": "From now on, call it Rhinoceros77.", "text": "The name" });
         w.call("note", what.clone());
+        w.all.talk(&ID, &dir, |t| t.stopped("Yes.", shelf::now() - HOUR)).unwrap();
         let its = w.all.known_to(&ID, &dir, "", None, 9).unwrap().notes.remove(0).id;
         w.all.forget_note(&ID, &dir, &its).unwrap();
         assert_eq!(has(&dir), ["varde.jsonl", "varde.sqlite"], "the message stays");
         for w in [&w, &World::new(&dir)] {
             assert!(w.all.known_to(&ID, &dir, "", None, 9).unwrap().notes.is_empty());
+            w.says("one", typed("And now?"), shelf::now());
+            // Also not with another reading.
+            let what = json!({ "quote": what["quote"], "text": "Something else" });
             assert!(w.all.tool(&ID, &dir, &Default::default(), "note", &what)["why"].as_str().unwrap().contains("forgotten"));
             assert!(w.all.change_note(&ID, &dir, &its, Act::Use).is_err());
         }
@@ -530,7 +534,6 @@ mod tests {
         let dir = temp_dir("forget-reading");
         let w = World::new(&dir);
         w.turn("Ask me first.", "Yes.", shelf::now() - HOUR);
-        w.call("note", json!({ "quote": "Ask me first.", "text": "Ask" }));
         w.says("one", typed("It is about Rhinoceros77"), shelf::now());
         w.call("note", json!({ "quote": "Ask me first.", "text": "Ask about Rhinoceros77" }));
         w.all.talk(&ID, &dir, |t| t.stopped("Yes.", shelf::now())).unwrap();
