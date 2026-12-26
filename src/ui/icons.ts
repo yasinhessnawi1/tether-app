@@ -57,6 +57,9 @@ export function icon(name: Icon): SVGSVGElement {
   return el;
 }
 
+/** As text, for the hundreds of buttons in a list: an element that never was in a script's hand weighs less. */
+export const iconText = (name: Icon): string => `<svg class="icon" viewBox="0 0 16 16" aria-hidden="true">${ICONS[name]}</svg>`;
+
 /** The sign of a state. What it means stands beside it in words, or in the title of what it is in. */
 export function sign(name: Sign): HTMLElement {
   const el = document.createElement("span");

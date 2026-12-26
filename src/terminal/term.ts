@@ -10,6 +10,7 @@ import { api, type PtyEvent, type PtySpec } from "../api";
 import type { AppCtx } from "../ctx";
 import { look, textPixels } from "../look";
 import { Ground } from "./ground";
+import { restHidden } from "./rest";
 import { Gate, inputPress, keyPress, type At, type Press } from "./gate";
 import { keyAction } from "./keys";
 import { clipboardText, fileUriPath, parseStatus, signInUrl, UNSEEN, type ProgramStatus } from "./util";
@@ -312,6 +313,7 @@ export class TermView {
     // DOM renderer for every terminal: a WebGL context costs tens of MB per tab, WKWebView
     // keeps at most 16 of them, and one renderer means one cell size (no resize on tab switch).
     this.safe(() => this.term.open(host));
+    this.safe(() => restHidden(this.term));
     this.safe(() => this.wireGate());
 
     this.safe(() => this.wireInput());

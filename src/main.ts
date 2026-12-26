@@ -752,6 +752,8 @@ function start(): void {
       }
     },
     tabSays(s) {
+      // Asked for every row of the list, and only few have a tab.
+      if (!s.live && ![...tabRecs.values()].some((r) => r.session?.sessionId === s.sessionId)) return null;
       const key = tabRunning(s);
       return key === null ? null : (claudeTabs?.says(key) ?? null);
     },

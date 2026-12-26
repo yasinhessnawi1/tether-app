@@ -88,6 +88,22 @@ export async function weight(hd: SmokeHandles, check: Check, env: WeightEnv): Pr
     return [((b - a) / (performance.now() - from)) * 100_000, "% of one processor while ten sessions work"];
   });
 
+  await note("hidden", async () => {
+    const ids = (await api.ptyList()).map((p) => p.id);
+    let drawn = 0;
+    const eye = new MutationObserver((some) => (drawn += some.length));
+    const hidden = Array.from(document.querySelectorAll<HTMLElement>(".term-pane .xterm-rows")).filter((e) => !e.getClientRects().length);
+    if (hidden.length < TABS - 1) throw new Error(hidden.length + " hidden terminals");
+    for (const e of hidden) eye.observe(e, { subtree: true, childList: true });
+    for (const id of ids) await api.ptyWrite(id, "written where nobody looks\r");
+    await sleep(1500);
+    eye.disconnect();
+    // Shown again, a terminal has what came meanwhile.
+    all(".term-tab").find((e) => /Session 0/.test(e.textContent ?? ""))!.click();
+    if (!(await until(() => all(".term-pane .xterm-rows").some((e) => /written where nobody looks/.test(e.textContent ?? "")), 5000))) throw new Error("the terminal shown again is not up to date");
+    return [drawn, "changes drawn in terminals that nobody sees"];
+  });
+
   // The choice to correct weak colours in the light: what it costs, side by side in one page.
   const flood = async (ratio: number): Promise<number> => {
     const el = document.createElement("div");

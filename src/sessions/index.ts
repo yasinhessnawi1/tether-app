@@ -5,7 +5,7 @@ import type { Machine, Profile, SessionInfo } from "../api";
 import type { AppCtx } from "../ctx";
 import { h, relTime, basename, shortPath } from "../dom";
 import { openModal, errText } from "./modal";
-import { drop, icon, sign, type Icon, type Sign } from "../ui/icons";
+import { drop, icon, iconText, sign, type Icon, type Sign } from "../ui/icons";
 import { openMenu, type MenuFacts, type MenuItem, type MenuLine } from "../ui/menu";
 import { sessionSays, wordOf } from "../ui/signs";
 import { ideaButton } from "../idea";
@@ -161,16 +161,17 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
   const signs = new Map<string, Sign>();
   /** Those of all that run, as the last redraw had them. */
   let drawnSigns = "";
-  const liveSigns = () => allSessions().filter((s) => s.live || ctx.tabSays(s)).map((s) => saysOf(s).sign).join();
-  /** What the word of a row is by now. */
-  const words = new WeakMap<Element, () => string>();
+  const liveSigns = () => allSessions().map((s) => saysOf(s).sign).filter((x) => x !== "closed").join();
+  /** The words that say more than when a session was used, and what each is by now. */
+  let words: [HTMLElement, () => string][] = [];
 
   // ---------------------------------------------------------------- skeleton
   const search = h("input", { class: "ses-search", type: "search", placeholder: "Search sessions" });
   for (const a of ["autocomplete", "autocorrect", "autocapitalize"]) search.setAttribute(a, "off");
   search.setAttribute("spellcheck", "false");
   const iconBtn = (of: Icon, title: string, action: string) => {
-    const b = h("button", { class: "ses-icon-btn", type: "button", title }, icon(of));
+    const b = h("button", { class: "ses-icon-btn", type: "button", title });
+    b.innerHTML = iconText(of);
     b.setAttribute("data-action", action);
     b.setAttribute("aria-label", title);
     return b;
@@ -680,8 +681,9 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
   const wordFor = (said: RowSays, used: number) => (said.away ? "not reachable" : wordOf(said.sign, { since: said.since, used }));
   /** The word of a row; updateTimes() keeps its time true. */
   function wordEl(said: RowSays, used: number): HTMLElement {
+    if (said.sign === "closed" && !said.away) return timeEl("ses-time", used, "");
     const el = h("span", { class: "ses-time" }, wordFor(said, used));
-    words.set(el, () => wordFor(said, used));
+    words.push([el, () => wordFor(said, used)]);
     return el;
   }
 
@@ -698,10 +700,10 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       const node = el.firstChild;
       if (node && node.nodeValue !== text) node.nodeValue = text;
     });
-    list.querySelectorAll<HTMLElement>(".ses-time").forEach((el) => {
-      const text = words.get(el)?.();
-      if (text !== undefined && el.textContent !== text) el.textContent = text;
-    });
+    for (const [el, word] of words) {
+      const text = word();
+      if (el.textContent !== text) el.textContent = text;
+    }
   }
 
   function header(cls: string, key: string, open: boolean, parts: (Node | string | null)[], title?: string, onToggle?: (open: boolean) => void): HTMLElement {
@@ -884,6 +886,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     const q = filter.trim().toLowerCase();
     const frag = document.createDocumentFragment();
     drawnSigns = liveSigns();
+    words = [];
     limitEnds = Infinity;
     let rows = 0;
     let hidden = 0;
