@@ -6,6 +6,15 @@ import { nothing, Queue, restored } from "./queue";
 const at = (state: State, broken: string | null = null) => ({ state, broken });
 
 describe("messages that wait", () => {
+  it("sends nothing while the line is down, and keeps it", () => {
+    const q = new Queue(nothing(), () => {});
+    q.write("half a line");
+    q.add("And this");
+    expect(q.next({ ...at("prompt"), away: true })).toBeNull();
+    expect([q.all.length, q.kept.draft, q.held]).toEqual([1, "half a line", false]);
+    expect(q.next(at("prompt"))?.text).toBe("And this");
+  });
+
   it("go one by one, and only when Claude rests at its prompt", () => {
     const q = new Queue(nothing(), () => {});
     q.add("one");

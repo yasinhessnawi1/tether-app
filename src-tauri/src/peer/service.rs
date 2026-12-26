@@ -13,6 +13,8 @@ use crate::pty::PtyManager;
 use crate::{fsops, profiles, remote, sessions, switch};
 
 const HERE: &str = "local";
+/// The parameters are not understood. What was in them is not repeated.
+pub const OTHER_VERSION: &str = "The Tether on the other machine is older or newer than this one. Update both.";
 
 pub struct Local {
     pub ptys: PtyManager,
@@ -69,23 +71,27 @@ impl Service for Local {
             }
             "move_step" => crate::moving::serve(p.0),
             "room_step" => {
-                let step = serde_json::from_value(p.0).map_err(|_| "The Tether on the other machine is older or newer than this one. Update both.")?;
+                let step = serde_json::from_value(p.0).map_err(|_| OTHER_VERSION)?;
                 self.ptys.lent().serve(&self.ptys, step)
             }
             "shelf_step" => {
-                let step = serde_json::from_value(p.0).map_err(|_| "The Tether on the other machine is older or newer than this one. Update both.")?;
+                let step = serde_json::from_value(p.0).map_err(|_| OTHER_VERSION)?;
                 crate::shelf::step(&self.ptys, step)
             }
             "ask_step" => {
-                let step = serde_json::from_value(p.0).map_err(|_| "The Tether on the other machine is older or newer than this one. Update both.")?;
+                let step = serde_json::from_value(p.0).map_err(|_| OTHER_VERSION)?;
                 crate::ask::step(&self.ptys, step)
             }
+            "talk_step" => {
+                let step = serde_json::from_value(p.0).map_err(|_| OTHER_VERSION)?;
+                crate::talk::far::step(&self.ptys, &from.to_string(), step)
+            }
             "drive_step" => {
-                let step = serde_json::from_value(p.0).map_err(|_| "The Tether on the other machine is older or newer than this one. Update both.")?;
+                let step = serde_json::from_value(p.0).map_err(|_| OTHER_VERSION)?;
                 crate::drive::step(&self.ptys, step)
             }
             "own_step" => {
-                let step = serde_json::from_value(p.0).map_err(|_| "The Tether on the other machine is older or newer than this one. Update both.")?;
+                let step = serde_json::from_value(p.0).map_err(|_| OTHER_VERSION)?;
                 reply(crate::own::here().answer(from, step))
             }
             "about" => reply(Ok(super::About::here())),

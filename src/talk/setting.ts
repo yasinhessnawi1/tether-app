@@ -28,6 +28,7 @@ export const SAYS = [
   "A session is shown as a page, in place of its terminal: what you and Claude wrote, the work between it folded to one line, Claude's questions as cards, and a box to write in.",
   `This holds at once for every session in Tether: one that runs already, one that you open again, and a new one. Nothing has to be started anew. The terminal runs on behind the page, unchanged. ${KEY} shows one or the other, and the terminal comes up by itself where the page cannot answer.`,
   "Only one thing depends on when a session began. So that Claude's words appear while they are written, Tether loads a small mod into the Claude Code of each session that starts while this is on. It shows up there in /plugin as tether-view, and passes the conversation to Tether on that computer and nowhere else. In a session from before, each text comes once it is finished; its page offers to start the same session again with the mod.",
+  "Sessions on your paired computers have pages too, once the Tether there is as new as this one. The computer that runs a session reads it, and sends it only here. Over plain ssh a session stays in its terminal.",
   "Tether also reads the conversations that Claude Code keeps here. What you send there it types into the terminal for you. It changes nothing in those files, sends nothing anywhere else, and counts here how often the terminal had to come up, without a word of what was said.",
 ];
 

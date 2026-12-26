@@ -45,6 +45,8 @@ export interface Facts {
   missing: string | null;
   /** why text comes only once it is finished; `restart`: the same session started again would show it live */
   blocks: { why: string; restart: boolean } | null;
+  /** the line to the paired machine that runs it is down; only this page says so */
+  away?: boolean;
 }
 
 /** Why a tab can have no page, for its menu: null when it can, empty when nobody would look for one there. */
@@ -63,7 +65,20 @@ export function emptyText(f: Facts): { text: string; terminal: boolean } | null 
 /** What Claude writes now, from `from` on. */
 export interface Part { id: number; from: number; to: number; text: string }
 
-export interface Seen { rows: Row[]; gone: string[]; anew: boolean; earlier: boolean; live: Part[]; facts: Facts }
+export interface Seen {
+  rows: Row[];
+  gone: string[];
+  anew: boolean;
+  /** An answer was lost: this is the end of the conversation once more, in place of all rows that are here. */
+  again?: boolean;
+  earlier: boolean;
+  live: Part[];
+  facts: Facts;
+}
+
+/** The paired machine that runs the session did not answer. */
+export interface Away { away: string }
+export const isAway = (s: Seen | Away): s is Away => typeof (s as Away).away === "string";
 
 /** A text that is not in the transcript yet. `to` is the backend's own measure of how much of it is here. */
 export interface Live { id: number; to: number; text: string }
@@ -78,7 +93,7 @@ export const liveRows = (all: readonly Live[]): Row[] => all.filter((l) => l.tex
 export const isLive = (id: string): boolean => id.startsWith(LIVE);
 
 /** What came of a message or of Stop, see `talk/send.rs`. */
-export type Outcome = "sent" | "handed" | "stands" | "asks" | "works" | "typed" | "unproven" | "nokey" | "version" | "busy" | "ended" | "stopped" | "back" | "runs";
+export type Outcome = "sent" | "handed" | "stands" | "asks" | "works" | "typed" | "unproven" | "nokey" | "version" | "busy" | "ended" | "stopped" | "back" | "runs" | /** the line broke: it may have arrived */ "unsure";
 
 // ---------------------------------------------------------------- blocks
 
@@ -249,6 +264,7 @@ export function since(all: readonly Block[], last: string | null): { before: str
 // ---------------------------------------------------------------- the head
 
 export function stateWord(f: Facts, cards: number): { text: string; needs: boolean } {
+  if (f.away) return { text: "No line", needs: false };
   switch (f.state) {
     case "starting": return { text: "Starting", needs: false };
     case "answers": return { text: "Working", needs: false };

@@ -7,6 +7,7 @@ import type { AppCtx } from "../ctx";
 import { clear, h, isAbsolute, joinPath } from "../dom";
 import { folder, isWritten, type Ask } from "../notch/pure";
 import { IS_MAC, appKeys, mainKey } from "../platform";
+import { machineName } from "../names";
 import type { FrontTab } from "../terminal/tabs";
 import { onlyStill } from "../ui/still";
 import { who } from "../ui/who";
@@ -15,7 +16,7 @@ import { Box } from "./box";
 import { card } from "./cards";
 import { draw, type Hands } from "./draw";
 import { Faces } from "./face";
-import { blocks, emptyText, found, grown, isLive, liveRows, since, stamp, stateWord, unknowns, type Block, type Facts, type Live, type Outcome, type Row, type Seen } from "./pure";
+import { blocks, emptyText, found, grown, isAway, isLive, liveRows, since, stamp, stateWord, unknowns, type Block, type Facts, type Live, type Outcome, type Row, type Seen } from "./pure";
 import type { Queue, Waiting } from "./queue";
 import { isHere, maker, seen, wordsOf, type Goes } from "./text";
 
@@ -33,6 +34,8 @@ const CALM_MS = 300;
 const DRAW_MS = 100;
 /** So near to the end counts as at the end. */
 const NEAR = 40;
+/** The paired machine did not answer: it is asked again. */
+const LINE_MS = 3000;
 
 const words = (t: string): string => t.replace(/\s+/g, " ").trim();
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -51,6 +54,8 @@ export interface Kept {
   queue: Queue;
   /** what Claude has and has not read yet */
   handed: string[];
+  /** sent while the line broke: it may have arrived */
+  unsure: string | null;
   /** the terminal it was seen in last */
   pty: string;
 }
@@ -216,10 +221,18 @@ export class TalkPage {
 
   /** Reads the session. Rejects when it has no page. */
   async start(): Promise<void> {
-    const seen = await api.talkOpen(this.pty);
-    if (this.gone) return void api.talkClose(this.pty);
-    await this.lookAsks();
-    if (!this.gone) this.take(seen);
+    for (;;) {
+      const seen = await api.talkOpen(this.pty);
+      if (this.gone) return void api.talkClose(this.pty);
+      if (!isAway(seen)) {
+        await this.lookAsks();
+        if (!this.gone) this.take(seen);
+        return;
+      }
+      this.why.textContent = `No line to ${machineName(this.tab.spec.machine)}. The page comes with it.`;
+      this.why.hidden = this.kept.faces.choice === "terminal";
+      await new Promise((r) => (this.timer = window.setTimeout(r, LINE_MS)));
+    }
   }
 
   /** Another tab is in front now, or the page was switched off. */
@@ -315,11 +328,17 @@ export class TalkPage {
     queue.going = true;
     this.box.see(this.facts);
     let out: Outcome;
+    let wrong = "";
     try {
       out = await api.talkSend(this.pty, text, empty, !!waiting);
     } catch (e) {
       out = "ended";
-      this.ctx.toast("The message was not sent: " + errText(e), "error");
+      wrong = "Your message was not sent: " + errText(e);
+      if (this.gone) this.ctx.toast(wrong, "error");
+    }
+    if (out === "unsure") {
+      this.kept.unsure = text;
+      this.lineLost();
     }
     queue.going = false;
     // Also when another tab is in front by now: it must not go a second time.
@@ -358,11 +377,14 @@ export class TalkPage {
       case "version":
         this.box.say("Tether cannot send to this version of Claude Code. It can from 2.1.339 on.", ["Copy the message", () => this.hands.copy(text)], ["Go to the terminal", () => this.toTerminal()]);
         break;
+      case "unsure":
+        this.box.say("The line broke while this was sent, and it may have arrived. It goes from here when the page shows it. If it does not, send it again.");
+        break;
       case "busy":
         this.box.say("Something else is just being said to this session. Try it again.");
         break;
       default:
-        this.box.say("Your message was not sent. This session has ended.");
+        this.box.say(wrong || "Your message was not sent. This session has ended.");
     }
     this.soon();
   }
@@ -375,14 +397,15 @@ export class TalkPage {
 
   /** One key for each answer, whatever becomes of it. */
   private async stop(): Promise<void> {
-    if (this.stopped || this.facts?.state !== "answers") return;
+    if (this.stopped || this.facts?.state !== "answers" || this.facts.away) return;
     this.stopped = true;
     // What waits was meant for after a whole answer.
     this.kept.queue.hold(true);
     this.box.see(this.facts);
     const out = await api.talkStop(this.pty).catch((e): Outcome => (this.ctx.toast("It could not be stopped: " + errText(e), "error"), "ended"));
     if (this.gone) return;
-    if (out === "runs") this.kept.faces.failed("stop did nothing", "Claude still works, although it was told to stop.");
+    if (out === "unsure") this.box.say("The line broke. Look whether it has stopped once it is back.");
+    else if (out === "runs") this.kept.faces.failed("stop did nothing", "Claude still works, although it was told to stop.");
     else if (out === "back") this.box.say("Stopped before Claude had begun, so your message stands in Claude's own box again.", ["Go to the terminal", () => this.toTerminal()]);
     else if (out === "nokey") this.box.say("Your key bindings leave Claude Code no key that stops it.", ["Go to the terminal", () => this.toTerminal()]);
     this.face();
@@ -442,7 +465,9 @@ export class TalkPage {
     const had = this.live[this.live.length - 1];
     try {
       const seen = await api.talkLook(this.pty, had ? [had.id, had.to] : null);
-      if (!this.gone) this.take(seen);
+      if (this.gone) return;
+      if (isAway(seen)) this.lineLost();
+      else this.take(seen);
     } catch (e) {
       if (!this.gone) this.take({ rows: [], gone: [], anew: false, earlier: this.earlier, live: [], facts: { ...this.facts, broken: "The session could not be read: " + errText(e) } });
     } finally {
@@ -454,7 +479,35 @@ export class TalkPage {
     }
   }
 
+  /** What is here stays, nothing can be sent, and it is asked again. */
+  private lineLost(): void {
+    if (!this.facts || this.gone) return;
+    this.facts = { ...this.facts, away: true };
+    this.head();
+    this.box.see(this.facts);
+    this.now.hidden = true;
+    window.clearTimeout(this.timer);
+    this.timer = window.setTimeout(() => void this.look(), LINE_MS);
+  }
+
+  /** It has arrived after all. */
+  private arrived(rows: Row[]): void {
+    const { unsure, queue } = this.kept;
+    if (unsure === null || !rows.some((r) => r.kind === "person" && words(r.text ?? "") === words(unsure))) return;
+    this.kept.unsure = null;
+    const waited = queue.all.find((w) => w.text === unsure);
+    if (waited) queue.take(waited.id);
+    else queue.sent(unsure);
+    this.box.say("");
+  }
+
   private take(seen: Seen): void {
+    const knew = this.kept.unsure === null ? null : new Set(this.rows.map((r) => r.id));
+    if (seen.again) {
+      // The same rows have the same ids, so what is drawn stays where it is.
+      this.rows = [];
+      this.live = [];
+    }
     if (seen.anew) {
       this.rows = [];
       this.first = true;
@@ -466,6 +519,8 @@ export class TalkPage {
       this.rows = this.rows.filter((r) => !gone.has(r.id));
     }
     this.rows.push(...seen.rows);
+    // The same words may have been said before.
+    if (knew) this.arrived(seen.rows.filter((r) => !knew.has(r.id)));
     const wrote = this.live.length > 0 || seen.live.length > 0;
     this.live = grown(this.live, seen.live);
     if (seen.facts.state !== "answers") this.kept.handed.length = 0;
@@ -488,7 +543,7 @@ export class TalkPage {
     const next = this.asks.length ? null : this.kept.queue.next(this.facts);
     if (next) void this.say(next.text, false, next);
     if (this.first) this.render();
-    else if (wrote || seen.rows.length || seen.gone.length || seen.anew || !this.now.hidden || seen.facts.state === "answers") this.renderSoon();
+    else if (wrote || seen.again || seen.rows.length || seen.gone.length || seen.anew || !this.now.hidden || seen.facts.state === "answers") this.renderSoon();
     window.clearTimeout(this.timer);
     const wait = this.every(seen.facts);
     if (wait) this.timer = window.setTimeout(() => void this.look(), wait);
@@ -610,7 +665,7 @@ export class TalkPage {
 
   /** What Claude does now: a word, what runs, and how long. */
   private working(all: Block[]): void {
-    const works = this.facts?.state === "answers";
+    const works = this.facts?.state === "answers" && !this.facts.away;
     this.now.hidden = !works;
     if (!works) return;
     const last = all[all.length - 1];
@@ -641,7 +696,8 @@ export class TalkPage {
     const waiting = this.asks.length;
     const { text: word, needs } = stateWord(f, waiting);
     this.name.textContent = this.tab.title();
-    this.where.textContent = [f.cwd && folder(f.cwd), f.branch, f.model, f.context && Math.round(f.context / 1000) + "k tokens"].filter(Boolean).join(" · ");
+    const at = this.tab.spec.machine;
+    this.where.textContent = [at !== "local" && machineName(at), f.cwd && folder(f.cwd), f.branch, f.model, f.context && Math.round(f.context / 1000) + "k tokens"].filter(Boolean).join(" · ");
     this.where.title = f.cwd ?? "";
     this.state.classList.toggle("is-needed", needs);
     // Read aloud only when it is another word.
@@ -709,7 +765,7 @@ export class TalkPage {
   private async lookAsks(): Promise<void> {
     try {
       // The question at the end of a reply stands in the reply.
-      this.asks = (await api.askShow()).filter((a) => a.tab === this.pty && a.machine === "local" && !isWritten(a));
+      this.asks = (await api.askShow()).filter((a) => a.tab === this.pty && !isWritten(a));
     } catch (e) {
       void api.log("error", "talk, questions: " + errText(e));
     }
@@ -733,7 +789,7 @@ export class TalkPage {
       if (had) this.box.focus();
     }
     shown.forEach((a, n) => {
-      const as = JSON.stringify([a.sent, a.long, a.doubt, a.ways, n, shown.length]);
+      const as = JSON.stringify([a.away, a.sent, a.long, a.doubt, a.ways, n, shown.length]);
       const had = this.drawnCards.get(a.id);
       if (had?.as === as) return;
       const el = card(a, { n: n + 1, all: shown.length }, {
@@ -741,6 +797,8 @@ export class TalkPage {
         failed: (e) => this.ctx.toast("The answer was not taken: " + errText(e), "error"),
         answered: () => void this.lookAsks(),
       });
+      // Its machine does not answer now, and an answer would be lost.
+      el.inert = a.away;
       if (had) had.el.replaceWith(el);
       else this.cards.append(el);
       this.drawnCards.set(a.id, { as, el });
@@ -840,7 +898,7 @@ export class TalkPage {
       const at = isAbsolute(to.path) ? to.path : this.facts?.cwd ? joinPath(this.facts.cwd, to.path) : null;
       // Tether's own viewer, which starts nothing.
       // Once more, on what is really opened: Windows signs in at a computer that is only looked at.
-      if (at && isHere(at)) this.ctx.openFile("local", at, to.line ? { line: to.line } : undefined);
+      if (at && isHere(at)) this.ctx.openFile(this.tab.spec.machine, at, to.line ? { line: to.line } : undefined);
       return;
     }
     if (to.ask && !(await this.ctx.confirm("This address carries a lot with it. Open it?\n\n" + to.url, { okLabel: "Open" }))) return;

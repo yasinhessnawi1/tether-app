@@ -93,12 +93,12 @@ export function mountTalk(ctx: AppCtx, tabs: TalkTabs): Talk {
     if (page && tab && page.tab.pane === tab.pane && page.pty === pty) return;
     page?.end();
     page = null;
-    if (!tab || !pty || none.has(pty) || pty.startsWith("far-")) return;
+    if (!tab || !pty || none.has(pty)) return;
     let k = kept.get(tab.key);
     if (!k) {
       const was = saved[tab.key] as { face?: unknown } | undefined;
       const faces = new Faces(was?.face === "terminal" ? "terminal" : "view", (why) => void api.talkCount(why, []).catch(() => {}));
-      kept.set(tab.key, (k = { faces, last: null, unfolded: new Set(), queue: new Queue(restored(was), save), handed: [], pty }));
+      kept.set(tab.key, (k = { faces, last: null, unfolded: new Set(), unsure: null, queue: new Queue(restored(was), save), handed: [], pty }));
     }
     k.pty = pty;
     const p = new TalkPage(ctx, tab, pty, k);

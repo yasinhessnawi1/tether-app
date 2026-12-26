@@ -71,7 +71,7 @@ export class Queue {
     this.changed();
   }
   /** What goes now by itself. */
-  next(f: Pick<Facts, "state" | "broken"> | null): Waiting | null {
-    return !this.going && !this.kept.held && f?.state === "prompt" && !f.broken ? (this.kept.waiting[0] ?? null) : null;
+  next(f: Pick<Facts, "state" | "broken" | "away"> | null): Waiting | null {
+    return !this.going && !this.kept.held && f?.state === "prompt" && !f.broken && !f.away ? (this.kept.waiting[0] ?? null) : null;
   }
 }

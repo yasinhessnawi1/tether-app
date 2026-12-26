@@ -912,6 +912,7 @@ pub fn run() {
         .manage(std::sync::Arc::new(room::Room::default()))
         .manage(notch::Notch::default())
         .manage(std::sync::Arc::new(talk::Views::default()))
+        .manage(std::sync::Arc::new(talk::far::Far::default()))
         .manage(QuitGuard::default())
         .manage(peer::commands::Pending::default())
         .manage(peer::commands::Shown::default())

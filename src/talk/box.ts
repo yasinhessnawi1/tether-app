@@ -95,7 +95,7 @@ export class Box {
 
   private send(later: boolean): void {
     const text = this.field.value;
-    if (!text.trim() || this.busy || this.facts?.state === "ended") return;
+    if (!text.trim() || this.busy || this.off) return;
     this.say("");
     if (later && this.facts?.state !== "prompt") {
       this.queue.add(text);
@@ -108,19 +108,24 @@ export class Box {
   fit(): void {
     this.field.style.height = "auto";
     this.field.style.height = Math.min(MOST_PX, this.field.scrollHeight) + "px";
-    this.go.disabled = this.busy || !this.field.value.trim() || this.facts?.state === "ended";
+    this.go.disabled = this.busy || !this.field.value.trim() || this.off;
+  }
+
+  /** Nothing can be sent now. What is written stays. */
+  private get off(): boolean {
+    return this.facts?.state === "ended" || !!this.facts?.away;
   }
 
   private draw(): void {
     const s = this.facts?.state;
     const { all, held } = this.queue;
-    const as = JSON.stringify([s, this.facts?.live, this.busy, held, all]);
+    const as = JSON.stringify([s, this.facts?.live, this.facts?.away, this.busy, held, all]);
     if (as === this.shown) return;
     this.shown = as;
-    this.stopIt.hidden = s !== "answers";
+    this.stopIt.hidden = s !== "answers" || !!this.facts?.away;
     const next = s === "answers" && this.facts?.live;
     this.go.textContent = this.busy ? "Sending" : (s === "answers" && !next) || s === "asks" ? "When finished" : "Send";
-    this.hint.textContent = next ? `⏎ Claude reads it next · ${LATER} when finished` : s === "answers" ? `⏎ or ${LATER}: sent when Claude has finished` : s === "asks" ? "Sent after your answer" : s === "ended" ? "This session has ended" : "⇧⏎ for a new line";
+    this.hint.textContent = this.facts?.away ? "No line to the other computer. What you write stays here." : next ? `⏎ Claude reads it next · ${LATER} when finished` : s === "answers" ? `⏎ or ${LATER}: sent when Claude has finished` : s === "asks" ? "Sent after your answer" : s === "ended" ? "This session has ended" : "⇧⏎ for a new line";
     this.list.hidden = !all.length;
     const act = (label: string, title: string, run: () => void) => this.small(label, title, () => {
       run();

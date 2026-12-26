@@ -426,6 +426,8 @@ struct Inner {
     drive: crate::drive::Drive,
     /// Where the sessions here that are shown as pages say what they write.
     doors: crate::talk::door::Doors,
+    /// The sessions of this machine whose pages paired machines show.
+    views: crate::talk::Views,
     /// The terminals were handed over: they are elsewhere for a moment, not gone.
     moving: AtomicBool,
     /// Held while a program is exchanged. In the middle of it there is nothing to hand over.
@@ -984,6 +986,10 @@ impl PtyManager {
     /// Who is told that the session in front has said something, by the name of its terminal.
     pub fn hear_pages(&self, f: impl Fn(&str) + Send + Sync + 'static) {
         self.inner.doors.on_heard(f);
+    }
+
+    pub(crate) fn views(&self) -> &crate::talk::Views {
+        &self.inner.views
     }
 
     pub fn doors(&self) -> &crate::talk::door::Doors {

@@ -6,6 +6,7 @@
 //! passes on what Claude writes while it is written (`door`); any other goes by its transcript.
 
 pub mod door;
+pub mod far;
 mod keys;
 pub mod map;
 pub mod read;
@@ -336,28 +337,57 @@ impl View {
 /// So long what Claude writes about itself may be missing.
 const LOST: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 5 });
 
-/// The sessions that are shown, by terminal.
+/// What a page hears that asks for a session it has not opened, or that was closed.
+pub(crate) const NOT_SHOWN: &str = "this session is not shown";
+
+/// Whose page it is: empty for this window, else the paired machine that shows it. Two of them would each take
+/// a part of what is new.
+fn key(who: &str, tab: &str) -> String {
+    if who.is_empty() { tab.into() } else { format!("{who}\n{tab}") }
+}
+
+/// The sessions that are shown, by who shows them and terminal.
 #[derive(Default)]
 pub struct Views(Mutex<HashMap<String, Arc<Mutex<View>>>>);
 
 impl Views {
-    fn get(&self, tab: &str) -> Result<Arc<Mutex<View>>, String> {
-        lock(&self.0).get(tab).cloned().ok_or_else(|| "this session is not shown".into())
+    fn get(&self, who: &str, tab: &str) -> Result<Arc<Mutex<View>>, String> {
+        lock(&self.0).get(&key(who, tab)).cloned().ok_or_else(|| NOT_SHOWN.into())
+    }
+
+    pub(crate) fn shows(&self, who: &str, tab: &str) -> bool {
+        lock(&self.0).contains_key(&key(who, tab))
     }
 
     /// Shows a session from the end of what was said in it.
     pub fn open(&self, ptys: &PtyManager, tab: &str) -> Result<Seen, String> {
-        let note = ptys.list_here().into_iter().find(|t| t.id == tab).map(|t| t.note).ok_or("this session has ended")?;
+        self.open_for(ptys, "", tab)
+    }
+
+    pub fn open_for(&self, ptys: &PtyManager, who: &str, tab: &str) -> Result<Seen, String> {
+        let note = ptys.note(tab).ok_or("this session has ended")?;
         if let Some(why) = unfit(&note) {
             return Err(why.into());
         }
-        lock(&self.0).insert(tab.into(), Arc::default());
-        self.look(ptys, tab, None)
+        {
+            let mut all = lock(&self.0);
+            // A machine has one page in front. That it left the one before may not have arrived.
+            if !who.is_empty() {
+                let its = key(who, "");
+                all.retain(|k, _| !k.starts_with(&its));
+            }
+            all.insert(key(who, tab), Arc::default());
+        }
+        self.look_for(ptys, who, tab, None)
     }
 
     /// What is new. `has`: the last text the page has of what Claude writes now, and how much of it.
     pub fn look(&self, ptys: &PtyManager, tab: &str, has: Option<(u64, usize)>) -> Result<Seen, String> {
-        let view = self.get(tab)?;
+        self.look_for(ptys, "", tab, has)
+    }
+
+    pub fn look_for(&self, ptys: &PtyManager, who: &str, tab: &str, has: Option<(u64, usize)>) -> Result<Seen, String> {
+        let view = self.get(who, tab)?;
         // One look at a time: two would each take a part of what is new.
         let mut v = lock(&view);
         // Also after the terminals were to go to another Tether, and stayed.
@@ -365,14 +395,18 @@ impl Views {
         ptys.doors().front(tab, true);
         // Before the transcript: what is in neither would be missing for a moment.
         let texts = ptys.doors().texts(tab);
-        let mut seen = v.look(ptys.pid(tab), ptys.doing(tab));
+        let note = ptys.note(tab);
+        // Its terminal is gone altogether.
+        let doing = if note.is_none() { Some(Doing::Ended) } else { ptys.doing(tab) };
+        let mut seen = v.look(ptys.pid(tab), doing);
         let (texts, gone) = unsaid(texts, &v.lately);
+        // Another page of the same session finds the same: what stands in the transcript is of no use to it.
         ptys.doors().drop_texts(tab, &gone);
         if map::live(seen.facts.version.as_deref()) {
             seen.live = door::parts(&texts, has);
             seen.facts.live = ptys.doors().live(tab);
         }
-        if let Some(note) = ptys.note(tab) {
+        if let Some(note) = note {
             let refused = ptys.refuses_mod(&note);
             seen.facts.blocks = blocks_of(seen.facts.version.as_deref(), seen.facts.live, refused, ptys.doors().since(tab), ptys.doing(tab).is_some());
             let resumed = v.session.as_deref().is_some_and(|s| crate::again::resumes(&note, s));
@@ -383,7 +417,11 @@ impl Views {
 
     /// The messages before the first one.
     pub fn before(&self, tab: &str) -> Result<(Vec<Row>, bool), String> {
-        let view = self.get(tab)?;
+        self.before_for("", tab)
+    }
+
+    pub fn before_for(&self, who: &str, tab: &str) -> Result<(Vec<Row>, bool), String> {
+        let view = self.get(who, tab)?;
         let mut v = lock(&view);
         let r = v.reader.as_mut().ok_or("nothing was said yet")?;
         let rows = r.before().map_err(|e| e.to_string())?;
@@ -391,7 +429,11 @@ impl Views {
     }
 
     pub fn whole(&self, tab: &str, row: &str) -> Result<Row, String> {
-        let view = self.get(tab)?;
+        self.whole_for("", tab, row)
+    }
+
+    pub fn whole_for(&self, who: &str, tab: &str, row: &str) -> Result<Row, String> {
+        let view = self.get(who, tab)?;
         let v = lock(&view);
         let r = v.reader.as_ref().ok_or("nothing was said yet")?;
         r.whole(row, WHOLE).map_err(|e| e.to_string())?.ok_or_else(|| "it is no longer in the transcript".into())
@@ -399,12 +441,16 @@ impl Views {
 
     /// Says something to a session, or stops it, for the person who has just pressed for that.
     pub fn press(&self, ptys: &PtyManager, tab: &str, what: send::Do) -> Result<send::Outcome, String> {
-        let note = ptys.list_here().into_iter().find(|t| t.id == tab).map(|t| t.note).ok_or("this session has ended")?;
+        self.press_for(ptys, "", tab, what)
+    }
+
+    pub fn press_for(&self, ptys: &PtyManager, who: &str, tab: &str, what: send::Do) -> Result<send::Outcome, String> {
+        let note = ptys.note(tab).ok_or("this session has ended")?;
         if unfit(&note).is_some() {
             return Err("this session has no page".into());
         }
         // One that is not in front has no view now, but a message may still wait for its end.
-        let known = self.get(tab).ok().and_then(|v| lock(&v).file.clone());
+        let known = self.get(who, tab).ok().and_then(|v| lock(&v).file.clone());
         let file = known.filter(|f| f.is_file()).or_else(|| ptys.pid(tab).and_then(find_file));
         // Before its file is there Claude is still starting.
         Ok(file.map_or(send::Outcome::Works, |f| send::press(ptys, tab, f, what)))
@@ -439,8 +485,16 @@ impl Views {
     }
 
     pub fn close(&self, ptys: &PtyManager, tab: &str) {
-        lock(&self.0).remove(tab);
-        ptys.doors().front(tab, false);
+        self.close_for(ptys, "", tab);
+    }
+
+    pub fn close_for(&self, ptys: &PtyManager, who: &str, tab: &str) {
+        let mut all = lock(&self.0);
+        all.remove(&key(who, tab));
+        let other = format!("\n{tab}");
+        if !all.keys().any(|k| k == tab || k.ends_with(&other)) {
+            ptys.doors().front(tab, false);
+        }
     }
 }
 
@@ -501,8 +555,10 @@ fn count(why: &str, unknown: &[String]) -> Result<(), String> {
 
 #[cfg(feature = "gui")]
 pub mod commands {
+    use super::far::{Far, Step};
     use super::*;
-    use tauri::State as Kept;
+    use crate::peer::term::is_far;
+    use tauri::{Emitter, State as Kept};
 
     const OFF: &str = "sessions are not shown as pages";
 
@@ -529,50 +585,110 @@ pub mod commands {
     }
 
     #[tauri::command]
-    pub async fn talk_open(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, tab: String) -> Result<Seen, String> {
-        let (p, v) = (ptys.inner().clone(), views.inner().clone());
-        away(move || v.open(&p, &tab)).await
+    pub async fn talk_open(app: tauri::AppHandle, ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, far: Kept<'_, Arc<Far>>, tab: String) -> Result<Value, String> {
+        let (p, v, f) = (ptys.inner().clone(), views.inner().clone(), far.inner().clone());
+        away(move || {
+            if !is_far(&tab) {
+                return plain(v.open(&p, &tab));
+            }
+            f.open(&p, &tab).inspect(|seen| listen(&app, &p, &f, &tab, seen))
+        })
+        .await
+    }
+
+    fn plain<T: Serialize>(r: Result<T, String>) -> Result<Value, String> {
+        serde_json::to_value(r?).map_err(|_| "it could not be passed on".into())
+    }
+
+    /// The page hears that something was written there, as it does from a session of this machine.
+    fn listen(app: &tauri::AppHandle, ptys: &PtyManager, far: &Arc<Far>, tab: &str, seen: &Value) {
+        if seen["facts"]["live"] == true {
+            let (app, name) = (app.clone(), tab.to_string());
+            far.listen(ptys, tab, move || drop(app.emit_to(crate::app::MAIN_WINDOW, "tether://talk", &name)));
+        }
     }
 
     #[tauri::command]
-    pub async fn talk_look(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, tab: String, has: Option<(u64, usize)>) -> Result<Seen, String> {
-        let (p, v) = (ptys.inner().clone(), views.inner().clone());
-        away(move || v.look(&p, &tab, has)).await
+    pub async fn talk_look(app: tauri::AppHandle, ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, far: Kept<'_, Arc<Far>>, tab: String, has: Option<(u64, usize)>) -> Result<Value, String> {
+        let (p, v, f) = (ptys.inner().clone(), views.inner().clone(), far.inner().clone());
+        away(move || {
+            if !is_far(&tab) {
+                return plain(v.look(&p, &tab, has));
+            }
+            f.look(&p, &tab, has).inspect(|seen| listen(&app, &p, &f, &tab, seen))
+        })
+        .await
     }
 
     #[tauri::command]
-    pub async fn talk_page(views: Kept<'_, Arc<Views>>, tab: String) -> Result<(Vec<Row>, bool), String> {
-        let v = views.inner().clone();
-        away(move || v.before(&tab)).await
+    pub async fn talk_page(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, far: Kept<'_, Arc<Far>>, tab: String) -> Result<Value, String> {
+        let (p, v, f) = (ptys.inner().clone(), views.inner().clone(), far.inner().clone());
+        away(move || if is_far(&tab) { f.before(&p, &tab) } else { plain(v.before(&tab)) }).await
     }
 
     #[tauri::command]
-    pub async fn talk_row(views: Kept<'_, Arc<Views>>, tab: String, row: String) -> Result<Row, String> {
-        let v = views.inner().clone();
-        away(move || v.whole(&tab, &row)).await
+    pub async fn talk_row(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, far: Kept<'_, Arc<Far>>, tab: String, row: String) -> Result<Value, String> {
+        let (p, v, f) = (ptys.inner().clone(), views.inner().clone(), far.inner().clone());
+        away(move || if is_far(&tab) { f.whole(&p, &tab, row) } else { plain(v.whole(&tab, &row)) }).await
     }
 
     #[tauri::command]
-    pub async fn talk_send(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, tab: String, text: String, empty: bool, later: bool) -> Result<send::Outcome, String> {
-        let (p, v) = (ptys.inner().clone(), views.inner().clone());
-        away(move || if is_on() { v.press(&p, &tab, send::Do::Say { text: &text, empty, later }) } else { Err(OFF.into()) }).await
+    pub async fn talk_send(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, far: Kept<'_, Arc<Far>>, tab: String, text: String, empty: bool, later: bool) -> Result<Value, String> {
+        let (p, v, f) = (ptys.inner().clone(), views.inner().clone(), far.inner().clone());
+        away(move || {
+            if !is_on() {
+                Err(OFF.into())
+            } else if is_far(&tab) {
+                f.press(&p, &tab, |tab| Step::Send { tab, text, empty, later })
+            } else {
+                plain(v.press(&p, &tab, send::Do::Say { text: &text, empty, later }))
+            }
+        })
+        .await
     }
 
     #[tauri::command]
-    pub async fn talk_stop(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, tab: String) -> Result<send::Outcome, String> {
-        let (p, v) = (ptys.inner().clone(), views.inner().clone());
-        away(move || if is_on() { v.press(&p, &tab, send::Do::Stop) } else { Err(OFF.into()) }).await
+    pub async fn talk_stop(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, far: Kept<'_, Arc<Far>>, tab: String) -> Result<Value, String> {
+        let (p, v, f) = (ptys.inner().clone(), views.inner().clone(), far.inner().clone());
+        away(move || {
+            if !is_on() {
+                Err(OFF.into())
+            } else if is_far(&tab) {
+                f.press(&p, &tab, |tab| Step::Stop { tab })
+            } else {
+                plain(v.press(&p, &tab, send::Do::Stop))
+            }
+        })
+        .await
     }
 
     #[tauri::command]
-    pub async fn talk_restart(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, tab: String) -> Result<(), String> {
-        let (p, v) = (ptys.inner().clone(), views.inner().clone());
-        away(move || if is_on() { v.restart(&p, &tab) } else { Err(OFF.into()) }).await
+    pub async fn talk_restart(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, far: Kept<'_, Arc<Far>>, tab: String) -> Result<(), String> {
+        let (p, v, f) = (ptys.inner().clone(), views.inner().clone(), far.inner().clone());
+        away(move || {
+            if !is_on() {
+                Err(OFF.into())
+            } else if is_far(&tab) {
+                f.restart(&p, &tab)
+            } else {
+                v.restart(&p, &tab)
+            }
+        })
+        .await
     }
 
     #[tauri::command]
-    pub fn talk_close(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, tab: String) {
-        views.close(&ptys, &tab);
+    pub async fn talk_close(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, far: Kept<'_, Arc<Far>>, tab: String) -> Result<(), String> {
+        let (p, v, f) = (ptys.inner().clone(), views.inner().clone(), far.inner().clone());
+        away(move || {
+            if is_far(&tab) {
+                f.close(&p, &tab);
+            } else {
+                v.close(&p, &tab);
+            }
+            Ok(())
+        })
+        .await
     }
 
     #[tauri::command]

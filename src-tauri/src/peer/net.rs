@@ -51,7 +51,7 @@ const LISTED_TRIES: u32 = 10;
 const LISTED_PAUSE: Duration = Duration::from_millis(500);
 /// Said by `Net::call` where the other side let the caller in no further.
 pub const REFUSED: &str = "The other machine refused: it is not paired with this one, or allows no control.";
-const NO_CONTROL: &str = "This machine may not control the other one. Pair the two again to change that.";
+pub const NO_CONTROL: &str = "This machine may not control the other one. Pair the two again to change that.";
 
 /// How machines find each other.
 #[derive(Clone)]

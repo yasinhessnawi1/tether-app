@@ -25,7 +25,7 @@ use base64::Engine;
 use tether_lib::types::{PtyEvent, PtySpec, SessionInfo};
 use tether_lib::peer::{self, code::Code, net::{Me, Net, Reach}, service::Local, store::{identity, Peer, Store}};
 use tether_lib::own::{self, Met, Own, Said};
-use tether_lib::talk::{Facts, State, Views};
+use tether_lib::talk::{far::{Far, Step, STEP}, Facts, State, Views};
 use tether_lib::{again, carry, fsops, keeper, machines, moving, pdf, profiles, pty, remote, sessions, ssh, switch, talk, util};
 
 // ---------------------------------------------------------------- fixture
@@ -1864,6 +1864,118 @@ fn remote_pty(fx: &Fx) {
 /// Remote Control ids mapped to where they run: registry files of every local
 /// profile, of every profile and `~/.claude*` dir on an ssh machine, and the
 /// `bridge-session` records of transcripts the scans have read.
+/// A session on a paired machine as a page here: read, written to and started again there. An answer that is
+/// lost costs no row and sends nothing twice, and an older Tether there is a reason and no page.
+fn far_pages(fx: &Fx, mgr: &pty::PtyManager, there: &pty::PtyManager, machine: &str) {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+    let id = "dddddddd-0000-4000-8000-000000000003";
+    let said = format!("{}/projects/{}/{id}.jsonl", fx.main, encode_cwd(&fx.alpha));
+    let line = |uuid: u32, text: &str| format!("{{\"type\":\"user\",\"uuid\":\"eeeeeeee-0000-4000-8000-{uuid:012}\",\"message\":{{\"role\":\"user\",\"content\":\"{text}\"}}}}\n");
+    write(&said, line(1, "Set up the gate"));
+    let idle = Path::new(&fx.home).join(".fake-idle");
+    write(&idle, "");
+    let args = ["--resume", id, "--dangerously-skip-permissions"];
+    let mut t = Term::open(mgr, spec(machine, "claude", &fx.alpha, None, &args)).unwrap();
+    assert!(t.wait_for("FAKE CLAUDE ready", 10.0), "{}", t.text());
+    let tab = (0..50).find_map(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        mgr.far_places().unwrap_or_default().into_iter().find(|(here, ..)| *here == t.id).map(|(.., tab)| tab)
+    }).expect("its terminal is known by the name it has there");
+    // As the window here describes it: by the key of the machine it runs on.
+    there.set_note(&tab, serde_json::json!({ "v": 1, "pane": "claude", "key": "k", "title": "Gate", "spec": { "machine": machine, "kind": "claude", "cwd": fx.alpha, "args": args } }).to_string());
+    let says = |status: &str| there.write(&tab, format!("/runs {status}\r").as_bytes()).unwrap();
+    says("idle");
+
+    let lost = Arc::new(AtomicBool::new(false));
+    let far = Arc::new(Far::by({
+        let lost = Arc::clone(&lost);
+        move |machine: &str, step: Step, wait: Duration| {
+            let said = peer::ask_within(machine, STEP, serde_json::json!(step), wait).unwrap();
+            // It was done there, and nobody here hears of it.
+            if lost.load(Ordering::SeqCst) { Err("The connection to the other machine was lost.".into()) } else { said }
+        }
+    }));
+    let until = |what: &str, ready: &dyn Fn(&serde_json::Value) -> bool| {
+        let end = Instant::now() + Duration::from_secs(15);
+        loop {
+            let v = far.look(mgr, &t.id, None).unwrap();
+            if ready(&v) {
+                return v;
+            }
+            assert!(Instant::now() < end, "{what}: {}", v["facts"]);
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    };
+    let words = |v: &serde_json::Value| v["rows"].as_array().unwrap().iter().filter(|r| r["kind"] == "person").map(|r| r["text"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    std::thread::sleep(Duration::from_millis(400));
+    let first = far.open(mgr, &t.id).unwrap();
+    assert_eq!(words(&first), ["Set up the gate"], "{first}");
+    let v = until("it rests", &|v| v["facts"]["state"] == "prompt" && v["facts"]["version"].is_string());
+    assert_eq!(v["facts"]["blocks"]["restart"], true, "{}", v["facts"]);
+
+    // An answer is lost with a row in it. The next one has the row, and all of the end with it.
+    fs::OpenOptions::new().append(true).open(&said).unwrap().write_all(line(2, "And paint it").replace("\"uuid\"", "\"parentUuid\":\"eeeeeeee-0000-4000-8000-000000000001\",\"uuid\"").as_bytes()).unwrap();
+    lost.store(true, Ordering::SeqCst);
+    let v = far.look(mgr, &t.id, None).unwrap();
+    assert!(v["away"].is_string() && v.get("rows").is_none(), "{v}");
+    assert!(far.look(mgr, &t.id, None).unwrap()["away"].is_string());
+    lost.store(false, Ordering::SeqCst);
+    let v = far.look(mgr, &t.id, None).unwrap();
+    assert_eq!((v["again"].as_bool(), words(&v)), (Some(true), vec!["Set up the gate".to_string(), "And paint it".to_string()]), "{v}");
+    assert!(far.look(mgr, &t.id, None).unwrap().get("again").is_none());
+
+    // Started again from here, with the mod and with what it may do. That machine has pages switched off for itself.
+    assert!(!talk::is_on());
+    far.restart(mgr, &t.id).unwrap();
+    let last = {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let last = claude_log(&fx.home).pop().unwrap().2;
+            if last.contains("--plugin-dir") || Instant::now() > end { break last }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    assert!(last.starts_with(&format!("--resume {id} ")) && last.contains("--dangerously-skip-permissions") && last.contains("--plugin-dir"), "{last}");
+    assert!(there.note(&tab).is_some_and(|n| n.contains("peer:")), "it is still told to be another device's");
+    std::thread::sleep(Duration::from_millis(500));
+    says("idle");
+    until("after the restart", &|v| v["facts"]["state"] == "prompt" && v["facts"]["session"] == id);
+
+    // Said from here while the line breaks: it arrives once, and nobody says that it did.
+    let told = Arc::new(AtomicUsize::new(0));
+    far.listen(mgr, &t.id, { let told = Arc::clone(&told); move || drop(told.fetch_add(1, Ordering::SeqCst)) });
+    lost.store(true, Ordering::SeqCst);
+    let out = far.press(mgr, &t.id, |tab| Step::Send { tab, text: "Oil the hinge".into(), empty: true, later: false }).unwrap();
+    assert_eq!(out, "unsure");
+    lost.store(false, Ordering::SeqCst);
+    far.listen(mgr, &t.id, { let told = Arc::clone(&told); move || drop(told.fetch_add(1, Ordering::SeqCst)) });
+    let v = until("what is written", &|v| v["live"].as_array().is_some_and(|l| l.iter().any(|p| p["text"].as_str().unwrap().contains("Oil the hinge"))));
+    assert_eq!(v["facts"]["live"], true, "{}", v["facts"]);
+    until("the answer", &|v| v["facts"]["state"] == "prompt");
+    assert_eq!(fs::read_to_string(&said).unwrap().matches(r#""content":"Oil the hinge""#).count(), 1);
+    assert!(told.load(Ordering::SeqCst) > 0, "the page here heard that something was written there");
+
+    // Two ages of Tether. What an older one says is a reason, and what it is asked it refuses in plain words.
+    let old = Far::by(|_: &str, _: Step, _: Duration| Err("The Tether on the other machine does not know \"talk_step\". Update it.".into()));
+    let why = old.open(mgr, &t.id).unwrap_err();
+    assert!(why.contains("older") && why.contains("terminal"), "{why}");
+    let e = peer::ask::<serde_json::Value>(machine, STEP, serde_json::json!({ "do": "dance", "tab": "a word of a talk" })).unwrap().unwrap_err();
+    assert!(e.contains("older or newer") && !e.contains("dance") && !e.contains("word"), "{e}");
+
+    // Its end. The conversation stays on the page, and nothing can be sent.
+    says("gone");
+    std::thread::sleep(Duration::from_millis(200));
+    there.kill(&tab).unwrap();
+    until("its end", &|v| v["facts"]["state"] == "ended");
+    assert!(far.press(mgr, &t.id, |tab| Step::Send { tab, text: "Hi".into(), empty: true, later: false }).is_err());
+    far.close(mgr, &t.id);
+    let _ = mgr.kill(&t.id);
+    for f in [s(&idle), said] {
+        fs::remove_file(f).unwrap();
+    }
+}
+
 /// Two Tethers in one process, over a real connection. Both see the same home, so what the
 /// paired one answers must be what this one finds itself.
 fn paired_machine(fx: &Fx) {
@@ -2002,6 +2114,8 @@ fn paired_machine(fx: &Fx) {
     assert!(since.elapsed() < Duration::from_secs(5));
     shell.send("exit\n");
     shell.wait_exit(10.0);
+
+    far_pages(fx, &mgr, &far_mgr, machine);
 
     // Signing in there: only what was signed in through Tether is signed out again.
     let work_env = format!("{}/", fx.work);

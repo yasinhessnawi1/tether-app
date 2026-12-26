@@ -4,7 +4,7 @@ One light window for all your Claude Code sessions: every account, every compute
 terminals, files and pages.
 
 - **Every session in one list**, by account or project, across all your Claude accounts and computers. A click opens it in a real terminal, with the right account and folder.
-- **A session as a page**, if you like that better than a terminal: right-click its tab or its row, "Show as page". What was said, the work folded to one line, questions as cards and a box to write in, for sessions that run already too. The terminal stays behind it, one key away (`⌘J`, elsewhere `Ctrl+Shift+J`).
+- **A session as a page**, if you like that better than a terminal: right-click its tab or its row, "Show as page". What was said, the work folded to one line, questions as cards and a box to write in, for sessions that run already too, and for those on your paired computers. The terminal stays behind it, one key away (`⌘J`, elsewhere `Ctrl+Shift+J`).
 - **Sessions outlive the window.** Quit or update Tether, and they run on.
 - **Your other computers and servers**: pair them with a code, and their sessions open like your own.
 - **Files beside the session**: Markdown (also saved as a PDF), code, tables, notebooks, JSON, pictures, sound, film, PDF, and the text of Word files. Nothing in a file runs or loads from the web before you say so.
@@ -230,7 +230,7 @@ A Tauri v2 app: Rust behind, plain TypeScript in front, xterm.js for the termina
 | `src-tauri/src/peer/` | paired computers, over [iroh](https://github.com/n0-computer/iroh) |
 | `src-tauri/src/own.rs`, `src/own/` | Tether's own settings, and how paired computers keep them the same |
 | `src-tauri/src/ask.rs`, `desk.rs`, `notch.rs` | Claude's questions outside the terminal |
-| `src-tauri/src/talk/`, `src/talk/` | a session as a page: `read.rs` and `rows.rs` read its transcript, `send.rs` is the only place that presses keys for it, `door.rs` and `seal.rs` listen to the mod in `src-tauri/mod/` |
+| `src-tauri/src/talk/`, `src/talk/` | a session as a page: `read.rs` and `rows.rs` read its transcript, `send.rs` is the only place that presses keys for it, `door.rs` and `seal.rs` listen to the mod in `src-tauri/mod/`, `far.rs` asks a paired machine for the page of its session |
 | `compat/claude-code.json` | what Tether knows of Claude Code; `scripts/claude-watch/` compares it with a new version |
 | `src-tauri/src/written.rs`, `goahead.rs` | the question an answer ends with |
 | `src-tauri/src/update.rs` | signed updates |

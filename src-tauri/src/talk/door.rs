@@ -91,6 +91,8 @@ struct Door {
     shut: AtomicBool,
     /// The page shows it now.
     front: AtomicBool,
+    /// How often something has come, for whoever waits for it on another machine.
+    heard: (Mutex<u64>, Condvar),
     /// When the program behind it began, or this Tether.
     since: Mutex<Option<Instant>>,
 }
@@ -218,7 +220,12 @@ impl Doors {
             let took = |line: Box<dyn Line>| {
                 let (all, here, name) = (all.clone(), Arc::clone(&here), name.clone());
                 let _ = std::thread::Builder::new().name("view-one".into()).spawn(move || {
-                    if here.take(line).unwrap_or(false) && here.front.load(Ordering::SeqCst) {
+                    if !here.take(line).unwrap_or(false) {
+                        return;
+                    }
+                    *lock(&here.heard.0) += 1;
+                    here.heard.1.notify_all();
+                    if here.front.load(Ordering::SeqCst) {
                         if let Some(all) = all.upgrade() {
                             if let Some(heard) = all.heard.get() {
                                 heard(&name);
@@ -275,6 +282,22 @@ impl Doors {
         if let Some(d) = self.get(tab) {
             d.front.store(is, Ordering::SeqCst);
         }
+    }
+
+    /// Waits until more than `after` has come here, at most so long. The count; None: it has no door.
+    pub fn until_heard(&self, tab: &str, after: u64, most: Duration) -> Option<u64> {
+        let door = self.get(tab)?;
+        let n = lock(&door.heard.0);
+        if *n == after {
+            let (n, late) = door.heard.1.wait_timeout_while(n, most, |n| *n == after).unwrap_or_else(|e| e.into_inner());
+            if late.timed_out() {
+                return Some(*n);
+            }
+            drop(n);
+            super::far::gather();
+            return Some(*lock(&door.heard.0));
+        }
+        Some(*n)
     }
 
     /// How long this terminal has had its door. None: it has none.
