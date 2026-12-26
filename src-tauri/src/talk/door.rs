@@ -4,8 +4,9 @@
 //! Each terminal has a door of its own, so no session can speak for another. On a Mac and on Linux it is a
 //! socket in a folder that only this user can enter; elsewhere, or where that path would be too long, a
 //! port on this computer with a key that only this user can read, where nothing goes in the clear and
-//! nothing counts that is not signed (`seal`). A program of the same user could still come in. So nothing that comes through a door starts anything: it is shown, or it answers what Tether
-//! has just asked for the person.
+//! nothing counts that is not signed (`seal`). A program of the same user could still come in. So nothing
+//! that comes through a door starts anything: it is shown, or it answers what Tether has just asked for
+//! the person.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
