@@ -1381,10 +1381,12 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       // Ended, its tab closed, and opened again from its row.
       await ends();
       await asPage(one(".ses-row", "Count the rows"), "dark-page-row-menu");
-      await must(() => claude.screenText().includes("FAKE CLAUDE ready"), "the row opened nothing", 10000);
+      // Another tab was in front until now, and that one is ready too.
+      await must(() => inFront().includes(name) && claude.screenText().includes("FAKE CLAUDE ready"), () => "the row opened nothing; in front is " + inFront(), 10000);
       tells("/runs idle");
       await comes("for one that had ended");
-      if (!/It is printed/.test(page().innerText)) throw new Error("its conversation is not there");
+      await must(() => /And one for the wall/.test(page().innerText), () => "its conversation is not there: " + gist(page().innerText));
+      await picture("dark-page-opened-again");
       return "read, found, answered, given way and come back";
     } finally {
       tells("/runs gone");
