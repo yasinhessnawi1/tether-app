@@ -115,6 +115,7 @@ export function mountScreen(ctx: AppCtx, id: string, say: (e: unknown) => void):
     const offTheme = ctx.on("theme", (mode) => requestAnimationFrame(() => {
       t.options.minimumContrastRatio = leastContrast(putMode(el, mode));
       t.options.theme = buildTheme(el);
+      t.options.cursorBlink = look().blink;
     }));
     const offSize = ctx.on("text-size", () => requestAnimationFrame(fitNow));
 
