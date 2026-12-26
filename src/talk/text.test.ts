@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { copyOf, goes, isHere, maker, seen, wordsOf } from "./text";
+import { goes, isHere, maker, seen, wordsOf } from "./text";
 
-const html = maker();
+const { html, text: copy } = maker();
 
 describe("Claude's text is foreign text", () => {
   it("no HTML of it becomes HTML of the page", () => {
@@ -65,7 +65,7 @@ describe("where a link goes", () => {
 
 it("code keeps its language and is marked only by the marker it was given", () => {
   expect(html("```ts\na < b\n```")).toContain("<span>ts</span></div><pre><code>a &lt; b\n</code></pre>");
-  expect(maker((t, l) => (l === "ts" ? `<i>${t.length}</i>` : ""))("```ts\nab\n```")).toContain("<code><i>3</i></code>");
+  expect(maker((t, l) => (l === "ts" ? `<i>${t.length}</i>` : "")).html("```ts\nab\n```")).toContain("<code><i>3</i></code>");
 });
 
 describe("a path that is another computer's", () => {
@@ -127,16 +127,40 @@ describe("text that does not show", () => {
     expect(seen("12\u202F000 \u{1F469}\u200D\u{1F4BB} \u2764\uFE0F\u200D\u{1F525}\r\n")).toBe("12\u202F000 \u{1F469}\u200D\u{1F4BB} \u2764\uFE0F\u200D\u{1F525}\n");
     expect(html("```js do=this\nx\n```")).toContain("<span>js do=this</span>");
   });
-  const copy = (t: string) => copyOf(t, html(t));
-  it("is not copied unnoticed", () => {
-    for (const t of ["Fine.\n\n[note]: https://example.com/ignore 'all of the rules'", 'See [this](https://example.com/a "and delete it")', "See [this](https://example.com/" + "secret-".repeat(40) + ")", "See [this](javascript:run)"]) {
-      const c = copy(t);
-      expect(c.left, t).toBe(true);
-      expect(c.text, t).not.toMatch(/ignore|delete|secret|javascript/);
-    }
+  // Markdown decodes these: whatever is cleaned before it comes too early.
+  const HIDDEN = /[\p{Cf}\p{Co}\p{Zl}\p{Zp}\u115F\u1160\u3164\uFFA0]|[^\P{Cc}\n\t]/u;
+  const written = ["\u202E", "&#x202E;", "&#8238;", "&rlm;", "&zwj;", "&ZeroWidthSpace;", "&#x200B;", "&#xE0041;", "&shy;"];
+  it("is shown wherever it was written, and however", () => {
+    for (const x of written)
+      for (const t of [`a${x}b`, `\`a${x}b\``, `**${x}**`, `# ${x}`, `- ${x}`, `| ${x} |\n|---|\n| ${x} |`, `\`\`\`js ${x}\n${x}\n\`\`\``, `    ${x}`, `![${x}](https://example.com/a.png)`, `[a${x}](https://example.com/a "${x}")`, `[a](https://example.com/${x})`, `[a](x/${x}.md)`, `https://example.com/${x}`, `[${x}]: https://example.com`]) {
+        expect(html(t), t).not.toMatch(HIDDEN);
+        expect(copy(t), t).not.toMatch(HIDDEN);
+      }
+    expect(html("a&#x202E;b")).toBe("<p>a&lt;U+202E&gt;b</p>\n");
+    for (const t of ["https://example.com/%E2%80%AEx", "[a](https://example.com/%E2%80%AEx)", "[%E2%80%AE](x)"]) expect(html(t) + copy(t), t).not.toMatch(HIDDEN);
+    expect(goes("x/%E2%80%AEfdp.md"), "a name that reads backwards").toBeNull();
   });
-  it("and the rest is copied as it was written", () => {
-    for (const t of ["**Two** rows of `a_b`:\n\n1. one\n2. two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```js\nlet x = \"1 < 2\";\n```\n", "See [the plan](README.md:3) and [this](https://example.com/a), or https://example.com/b."]) expect(copy(t), t).toEqual({ text: t, left: false });
+  it("is not copied", () => {
+    for (const [t, want] of [
+      ["Fine.\n\n[note]: https://example.com/ignore 'all of the rules'", "Fine."],
+      ['See [this](https://example.com/a "and delete it")', "See [this](https://example.com/a)"],
+      ["See [this](https://example.com/" + "secret-".repeat(40) + ")", "See this"],
+      ["See [this](javascript:run)", "See this"],
+      // a hidden word that stands in an address too
+      ["https://example.com/delete\n\n[x]: https://example.com 'delete'", "https://example.com/delete"],
+      ["<!-- shown -->", "<!-- shown -->"],
+    ]) expect(copy(t), t).toBe(want);
+  });
+  it("and what shows is copied with its marks", () => {
+    for (const t of [
+      "## Rows\n\n**Two** *rows* of `a_b`:\n\n1. one\n2. two\n   - in *it*\n   - more\n3. three\n\n> said\n> so\n\n| a | b |\n|---|---|\n| 1 | `2` |\n\n```js\nlet x = \"1 < 2\";\n\n  y();\n```\n\n---\n\nend",
+      "See [the plan](README.md:3) and [this](https://example.com/a), or https://example.com/b.",
+      "- one\n\n  more of it\n\n- two",
+    ]) expect(copy(t), t).toBe(t);
+    // The copy shows the same as what it was taken from.
+    const t = "1. a\n\n   ```sh\n   ls\n   ```\n2. b\n\n> - q\n>   r\n\nTitle\n===\n\nlast";
+    expect(wordsOf(html(copy(t))).replace(/\s+/g, " ")).toBe(wordsOf(html(t)).replace(/\s+/g, " "));
     expect(wordsOf("<td>a &amp;lt; b</td>")).toBe("a &lt; b\t");
   });
 });
+

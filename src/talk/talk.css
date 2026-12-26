@@ -44,9 +44,9 @@
 .tk-words h1 { font-size: 18px; }
 .tk-words h2 { font-size: 16px; }
 .tk-words hr { height: 1px; margin: 16px 0; border: 0; background: var(--border); }
-.tk-words a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.tk-words a { unicode-bidi: isolate; color: var(--accent); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .tk-words code { padding: 1px 5px; border-radius: 4px; background: var(--bg-raised); font: 13px/20px var(--font-mono); }
-.tk-host { font-size: 13px; color: var(--fg-faint); }
+.tk-host { unicode-bidi: isolate; font-size: 13px; color: var(--fg-faint); }
 .tk-code { margin: 0 0 14px; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
 .tk-code-head { display: flex; align-items: center; justify-content: space-between; min-height: 26px; padding: 0 2px 0 12px; font-size: 12px; line-height: 20px; color: var(--fg-faint); background: var(--bg-raised); }
 .tk-code-head .tk-quiet { font-size: 12px; }

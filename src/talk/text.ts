@@ -3,6 +3,8 @@
 import MarkdownIt from "markdown-it";
 import { visible } from "../notch/pure";
 
+type Token = ReturnType<InstanceType<typeof MarkdownIt>["parse"]>[number];
+
 const esc = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 /** So much behind the host, or in its name, can carry away what somebody wrote. A long title fits. */
@@ -15,8 +17,9 @@ export type Goes = { to: "web"; url: string; host: string; ask: boolean } | { to
 // Text that runs backwards, and what looks like nothing. In a conversation a space of another width is
 // only a space, and the joiner inside an emoji belongs to it.
 const UNSEEN = /[^\P{Cc}\n\t]|[\p{Cf}\p{Co}\p{Zl}\p{Zp}\u115F\u1160\u3164\uFFA0]/gu;
-/** Foreign text with everything in it that hides, as in "<U+202E>". */
-export const seen = (s: string): string => s.replace(/\r\n?/g, "\n").replace(UNSEEN, (c, at: number, all: string) => (c === "\u200D" && joins(all, at) ? c : visible(c)));
+/** Foreign text with everything in it that hides, as in "<U+202E>". The last step before a text is shown or
+ *  copied, and after everything that decodes it. */
+export const seen = (s: string, mark: (c: string) => string = visible): string => s.replace(/\r\n?/g, "\n").replace(UNSEEN, (c, at: number, all: string) => (c === "\u200D" && joins(all, at) ? c : mark(c)));
 const joins = (s: string, at: number): boolean => /[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F]$/u.test(s.slice(Math.max(0, at - 2), at)) && /^\p{Extended_Pictographic}/u.test(s.slice(at + 1, at + 3));
 
 /** A path of this computer. Windows signs in at a foreign host when a program only looks at "\\host\x",
@@ -25,7 +28,7 @@ export const isHere = (path: string): boolean => !/^\s*[\\/](?:[\\/]|\?\?)/.test
 
 /** `name:` as in a web address, and not a drive, nor "notes.md:12". */
 const hasScheme = (s: string): boolean => /^[a-z][a-z0-9+.-]+:/i.test(s) && !/^[\w-][\w.-]*\.\w+:\d+(?:[-:]\d+)*$/.test(s);
-const leadsAway = (s: string): boolean => /[\u0000-\u001f\u007f-\u009f]/.test(s) || hasScheme(s) || !isHere(s) || s.startsWith("#");
+const leadsAway = (s: string): boolean => /\n/.test(s) || seen(s) !== s || hasScheme(s) || !isHere(s) || s.startsWith("#");
 
 /** Where a link leads; null for one that does nothing. */
 export function goes(raw: string): Goes | null {
@@ -77,28 +80,97 @@ const link = (to: string, text: string, words: string): string => {
 export const wordsOf = (html: string): string =>
   html.replace(/<\/t[dh]>/g, "\t").replace(/<\/div>/g, "\n").replace(/<[^>]*>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
 
-/** What Copy takes: the text as it was written, or only what the page shows of it when it holds more. A
- *  definition nobody uses, a title or a long address could be meant for whom it is pasted to. */
-export function copyOf(text: string, html: string): { text: string; left: boolean } {
-  const shown = wordsOf(html);
-  const split = (s: string): string[] => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-  const has = new Map<string, number>();
-  const targets = [...html.matchAll(/ data-to="([^"]*)"/g)].map((m) => wordsOf(m[1])).filter((to) => {
-    const g = goes(to);
-    return to.length <= LONG_QUERY && !!g && !(g.to === "web" && g.ask);
-  });
-  for (const w of split([shown, ...targets].join(" "))) has.set(w, (has.get(w) ?? 0) + 1);
-  // The number of an entry is drawn by the page and is no word of it.
-  const left = split(seen(text).replace(/^[ \t>]*\d+[.)][ \t]/gm, "")).some((w) => {
-    const n = has.get(w) ?? 0;
-    has.set(w, n - 1);
-    return n < 1;
-  });
-  return left ? { text: shown.trim(), left } : { text: seen(text), left };
+/** What a link is worth to who copies it: its address, when that is short enough to have been looked at. */
+const target = (to: string): string | null => {
+  const g = goes(to);
+  return g && to.length <= LONG_QUERY && !(g.to === "web" && g.ask) ? to.trim() : null;
+};
+
+/** The text of a page for Copy, written anew from what the page shows, so nothing else can be in it: no
+ *  definition that nobody uses, no title, and no address that was refused or is long. */
+function written(tokens: readonly Token[]): string {
+  const inline = (all: readonly Token[]): string => {
+    let out = "";
+    const links: string[] = [];
+    for (const t of all) {
+      if (t.type === "text") out += t.content;
+      else if (t.type === "code_inline") out += "`" + t.content + "`";
+      else if (t.type === "softbreak" || t.type === "hardbreak") out += "\n";
+      else if (t.type === "image") out += "Picture: " + (t.content || "without a name");
+      else if (t.type === "link_open") {
+        links.push(String(t.attrGet("href") ?? ""));
+        out += "\u0000";
+      } else if (t.type === "link_close") {
+        const at = out.lastIndexOf("\u0000");
+        const words = out.slice(at + 1);
+        const to = target(links.pop() ?? "");
+        out = out.slice(0, at) + (to && to !== words ? `[${words}](${to})` : words);
+      } else out += t.markup;
+    }
+    return out;
+  };
+  let out = "";
+  /** What each line inside begins with: a quote, or the room under the mark of an entry. */
+  const before: string[] = [];
+  const counts: (number | null)[] = [];
+  let mark: string | null = null;
+  let cells: string[] | null = null;
+  /** An empty line is due, after a line that began like this. */
+  let due: string | null = null;
+  const put = (text: string, gap: boolean) => {
+    const lead = before.join("");
+    const first = mark === null ? lead : before.slice(0, -1).join("");
+    if (due !== null) {
+      let n = 0;
+      while (n < due.length && due[n] === first[n]) n++;
+      out += first.slice(0, n).trimEnd() + "\n";
+    }
+    text.split("\n").forEach((l, n) => (out += ((n ? lead : first + (mark ?? "")) + l).trimEnd() + "\n"));
+    mark = null;
+    due = gap ? lead : null;
+  };
+  let head = "";
+  for (const [n, t] of tokens.entries()) {
+    const gap = !tokens[n + 1]?.hidden;
+    switch (t.type) {
+      case "heading_open": head = t.markup.startsWith("#") ? t.markup + " " : t.markup === "=" ? "# " : "## "; break;
+      case "inline":
+        if (cells) cells.push(inline(t.children ?? []).replace(/\n/g, " "));
+        else put(head + inline(t.children ?? []), gap);
+        head = "";
+        break;
+      case "fence": case "code_block": put("```" + t.info.trim() + "\n" + t.content.replace(/\n$/, "") + "\n```", true); break;
+      case "hr": put("---", true); break;
+      case "blockquote_open": before.push("> "); break;
+      case "bullet_list_open": counts.push(null); break;
+      case "ordered_list_open": counts.push(Number(t.attrGet("start") ?? 1)); break;
+      case "list_item_open": {
+        const c = counts[counts.length - 1];
+        mark = c === null ? "- " : c + ". ";
+        if (c !== null) counts[counts.length - 1] = c + 1;
+        before.push(" ".repeat(mark.length));
+        break;
+      }
+      case "blockquote_close": case "list_item_close": before.pop(); mark = null; break;
+      case "bullet_list_close": case "ordered_list_close": counts.pop(); if (!counts.length) due ??= ""; break;
+      case "tr_open": cells = []; break;
+      case "tr_close": if (cells) put("| " + cells.join(" | ") + " |", false); cells = null; break;
+      case "thead_close": put("|" + "---|".repeat(tokens.slice(0, n).reduce((c, x) => (x.type === "thead_open" ? 0 : c + (x.type === "th_open" ? 1 : 0)), 0)), false); break;
+      case "table_close": due = before.join(""); break;
+    }
+  }
+  return out.trim();
+}
+
+export interface Maker {
+  /** The text as HTML of the page. */
+  html(text: string): string;
+  /** The same for Copy. */
+  text(text: string): string;
 }
 
 /** `code`: marks the words of a program, as HTML; "" when it does not know the language. */
-export function maker(code: (text: string, lang: string) => string = () => ""): (text: string) => string {
+export function maker(code: (text: string, lang: string) => string = () => ""): Maker {
   const md = new MarkdownIt({ html: false, linkify: true, typographer: false });
   // Which ones lead somewhere is decided above; a refused one would show its marks.
   md.validateLink = () => true;
@@ -128,5 +200,9 @@ export function maker(code: (text: string, lang: string) => string = () => ""): 
   rules.code_block = (tokens, i) => block(tokens[i].content, "");
   rules.table_open = () => '<div class="tk-table"><table>\n';
   rules.table_close = () => "</table></div>\n";
-  return (text) => md.render(seen(text));
+  // Cleaned on the way out, and not before: Markdown turns "&#x202E;" and "%E2%80%AE" into what they mean.
+  return {
+    html: (text) => seen(md.render(text), (c) => esc(visible(c))),
+    text: (text) => seen(written(md.parse(text, {}))),
+  };
 }

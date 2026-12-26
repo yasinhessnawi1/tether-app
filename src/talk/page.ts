@@ -15,7 +15,7 @@ import { card } from "./cards";
 import { draw, type Hands } from "./draw";
 import { Faces } from "./face";
 import { blocks, found, since, stamp, stateWord, unknowns, type Block, type Facts, type Row, type Seen } from "./pure";
-import { copyOf, isHere, maker, wordsOf, type Goes } from "./text";
+import { isHere, maker, wordsOf, type Goes } from "./text";
 
 const KEY = IS_MAC ? "⌘J" : "Ctrl+Shift+J";
 /** While Claude works its transcript is read this often. */
@@ -33,7 +33,7 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
 const text = maker(highlightCode);
 /** Without the colours of code: for what is only looked through. */
 const bare = maker();
-const html = (t: string): DocumentFragment => sanitized(text(t));
+const html = (t: string): DocumentFragment => sanitized(text.html(t));
 
 /** What stays of a page while another tab is in front. */
 export interface Kept {
@@ -92,11 +92,7 @@ export class TalkPage {
       html,
       open: (to) => void this.open(to),
       copy: (t) => void api.clipboardWrite(t).catch((e) => ctx.toast("Could not copy: " + errText(e), "error")),
-      copyWords: (t) => {
-        const c = copyOf(t, bare(t));
-        this.hands.copy(c.text);
-        if (c.left) ctx.toast("Copied as the page shows it. The text holds more than can be seen there, and that was left out.");
-      },
+      copyWords: (t) => this.hands.copy(bare.text(t)),
       whole: (row) => void this.whole(row),
       unfolded: kept.unfolded,
       all: false,
@@ -549,7 +545,7 @@ export class TalkPage {
   }
 
   private find(): void {
-    this.finds = found(this.blocks(), this.findIn.value, (t) => wordsOf(bare(t)));
+    this.finds = found(this.blocks(), this.findIn.value, (t) => wordsOf(bare.html(t)));
     this.findAt = this.finds.length;
     this.findStep(-1);
   }

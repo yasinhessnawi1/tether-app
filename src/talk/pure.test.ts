@@ -110,7 +110,7 @@ it("names of what is not known, once each", () => {
 
 describe("what the page does not show", () => {
   it("is not found", () => {
-    const shows = (t: string) => wordsOf(maker()(t));
+    const shows = (t: string) => wordsOf(maker().html(t));
     const all = blocks([
       row("c", "claude", { text: "Read [this](https://example.com/secret).\n\n[note]: https://example.com 'hidden words'" }),
       row("u", "unknown", { name: "thing", text: "hidden words" }),
