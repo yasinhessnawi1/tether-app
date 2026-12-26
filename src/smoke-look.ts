@@ -585,13 +585,20 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     hd.ctx.toast("The beds could not be saved", "error");
     hd.ctx.openShell("local", env.cwd);
     await must(() => hd.shell!.screenText().trim().length > 0, "the shell printed nothing", 10000);
-    hd.shell!.sendText("clear; '" + app + "' app '" + '[{"do":"toast","text":"I begin"},{"do":"wait","for":"Moved to the attic"},{"do":"look"}]' + "'; echo waited-$((40+2))-\r");
+    // Only what the check needs is printed: all that look tells is longer than the panel.
+    let turn = 60;
+    const steps = (what: string, more: string) => hd.shell!.sendText("clear; '" + app + "' app '" + what + "' | grep -E '" + more + "'; echo waited-$((" + ++turn + "+1))-\r");
+    const done = () => must(() => hd.shell!.screenText().includes("waited-" + (turn + 1) + "-"), () => "the steps did not end; screen: " + gist(hd.shell!.screenText(), 12), 20000);
+    steps('[{"do":"toast","text":"I begin"},{"do":"wait","for":"Moved to the attic"}]', "It is|did not");
     await must(() => shown(".msg-more").length === 1, "the words of the session are not counted", 15000);
     hd.ctx.toast("Moved to the attic");
-    await must(() => hd.shell!.screenText().includes("waited-42-"), () => "the steps did not end; screen: " + gist(hd.shell!.screenText(), 12), 20000);
-    const read = hd.shell!.screenText();
-    if (!read.includes("It is there.")) throw new Error("it was not found: " + gist(read, 12));
-    if (/Close this message/.test(read)) throw new Error("look shows the buttons of the line: " + gist(read, 12));
+    await done();
+    if (!hd.shell!.screenText().includes("It is there.")) throw new Error("it was not found: " + gist(hd.shell!.screenText(), 12));
+    // What stands in the line is told as a note, and its buttons are the person's.
+    steps('[{"do":"look"}]', "beds could|Close this|in the line");
+    await done();
+    const read = hd.shell!.screenText().split("\n").filter((l) => !l.includes("grep")).join(" ");
+    if (!read.includes("beds could not be saved") || /Close this message|button "The beds/.test(read)) throw new Error("of the line a session reads: " + gist(read, 12));
     hd.shell!.closeAll();
     if (shown(".lay-shell").length) one(".lay-top-actions [title^='Toggle shell']").click();
     hd.hush();
