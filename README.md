@@ -21,9 +21,11 @@ terminals, files and pages.
 - **On at a limit**: put accounts together under "Accounts & machines", and a session that meets a usage limit goes on by itself with the next one that is free. When none is, or without a combination, it goes on once the limit is over. On a paired machine too, also while this one sleeps. It keeps the permission setting its tab was opened with, also when that skips them all. Anthropic's terms do not say whether changing accounts this way is allowed; the choice is yours.
 - **End, name and move sessions from the list**: the × ends one, also one that runs in another terminal, and Tether can go on with it here. The conversation is always kept.
 - **One sign for each state**, the same in the list and on the tabs: an amber diamond needs you, a triangle is broken, a disc has finished and you have not looked, a half-filled ring works. Beside it stands since when.
+- **A word before the disk is full**: once when room gets short where Claude writes down your sessions, and once more when it is nearly gone, also for your paired computers. Tether deletes nothing by itself.
 - **On a Mac, a session that calls you**: right-click its tab, "Call me when it stops", and the Mac says it aloud when it is done or asks something. Quiet while you look at it, and while any program uses a microphone.
 - **Colours for long days**, light, dark or as the system. The menu View also has more contrast, a terminal that stays dark, and the colours of before.
 - **The text as large as you need it**: `⌘+`, `⌘−` and `⌘0` (elsewhere `Ctrl`) for terminal, files and web pages. A web page in front keeps a size of its own. Where a file and Claude do not both fit, you choose which one shows.
+- **What needs you, first**: above your sessions stands who waits for an answer, on every computer. A click leads there, and Later puts one aside until it asks something new.
 - **One line for messages**, at the bottom left. A note leaves by itself, an error stays until you close it, and a click shows the last ones.
 - **Keys for the whole window**: `⌘L` goes to the tab before and back, `⌘1` to `⌘9` to a tab, `⌘E` to the next part, `⌘T` to the terminal panel, `⌘N` to a new idea. On a Mac they work in a web page too. Elsewhere it is `Ctrl+Shift` and the letter.
 - **A menu bar that has it all**: how the window looks in View, with a tick at what is on, your machines and your phone in Devices, and in Window the agents and the map of what Claude remembers. What can do nothing now is grey.
@@ -61,7 +63,10 @@ What you say to it stands as plain text in two kinds of places, readable by ever
 Tether's own folder, under `persona`, and in Claude's transcript, under `projects` in the folder of each
 account it has been on, or was only started on: Claude needs the transcript there before it starts, also when
 you then say nothing there. Tether does not list that transcript among your sessions, and to delete `persona`
-does not delete it. When a program changes the settings, the projects, the list or the talk in `persona`, that
+does not delete it. Its memory, `persona/memory`, has the same words once more, in a file made to be searched.
+Before you say something it looks there for your words, and it can look for others itself; it finds words, not
+meanings, and says when it finds nothing. When that file is lost or damaged, it is made again from the talk.
+When a program changes the settings, the projects, the list, the talk or the memory in `persona`, that
 counts only after you have seen it and clicked. A program that also forges what Tether keeps there to notice
 this (`accepted.json`, `key`) is not stopped.
 
@@ -235,7 +240,7 @@ A Tauri v2 app: Rust behind, plain TypeScript in front, xterm.js for the termina
 | `src-tauri/src/own.rs`, `src/own/` | Tether's own settings, and how paired computers keep them the same |
 | `src-tauri/src/ask.rs`, `desk.rs`, `notch.rs` | Claude's questions outside the terminal |
 | `src-tauri/src/talk/`, `src/talk/` | a session as a page: `read.rs` and `rows.rs` read its transcript, `send.rs` is the only place that presses keys for it, `door.rs` and `seal.rs` listen to the mod in `src-tauri/mod/`, `far.rs` asks a paired machine for the page of its session |
-| `compat/claude-code.json` | what Tether knows of Claude Code; `scripts/claude-watch/` compares it with a new version |
+| `compat/claude-code.json` | what Tether knows of Claude Code; `scripts/claude-watch/` compares it with a new version every day. Where the source of Tether is checked out, Tether says so and offers a session that gets it ready |
 | `src-tauri/src/written.rs`, `goahead.rs` | the question an answer ends with |
 | `src-tauri/src/update.rs` | signed updates |
 
@@ -262,3 +267,5 @@ installed Tether takes an update again: keep a copy somewhere safe, never in the
 ## Licence
 
 [MIT](LICENSE). The licences of what Tether is built with come with each release.
+The rules by which a persona remembers are those of [persona-core](https://pypi.org/project/persona-core/)
+(MIT), written anew in Rust; `src-tauri/tests/memory` checks them against what persona-core itself does.

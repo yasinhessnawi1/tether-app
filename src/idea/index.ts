@@ -10,6 +10,7 @@ import { free } from "../room/pure";
 import { askedStrip } from "./asked";
 import { askText, candidates, commonParent, handOver, leadPrompt, parsePlan, projects, slug, sortPrompt, type Plan, answerFile } from "./pure";
 import { HERE } from "../platform";
+import { icon } from "../ui/icons";
 
 const LS_DRAFT = "tether.idea.draft";
 /** The session that wrote the draft, where one did. */
@@ -33,27 +34,35 @@ function forget(ctx: AppCtx, id: number): void {
 
 const wait = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
 
-/** The button for anything new, and what the room does with an idea. A small helper session says where it belongs; the person decides. */
-export function ideaButton(ctx: AppCtx): HTMLElement {
-  const b = h("button", { class: "ses-btn idea-open", type: "button", "data-agent": "free", title: "A feature, a project, a tool, research, a side quest: say what you want, and it goes to the right place" }, "+ New idea or task…");
-  const failed = (e: unknown) => ctx.toast("Could not start: " + errText(e), "error");
-  b.addEventListener("click", () => void openIdea(ctx).catch(failed));
+/** The button for anything new. A small helper session says where it belongs; the person decides. */
+export function newButton(ctx: AppCtx, key: string): HTMLElement {
+  const b = h("button", { class: "ses-btn idea-open", type: "button", "data-agent": "free", title: "A feature, a project, a tool, research, a side quest: say what you want, and it goes to the right place. Or an empty session." }, icon("plus"), h("span", null, "New"), key && h("kbd", null, key));
+  b.addEventListener("click", () => void openIdea(ctx).catch((e: unknown) => ctx.toast("Could not start: " + errText(e), "error")));
+  return b;
+}
+
+/** What the room does with ideas that were given to it. */
+export function askedIdeas(ctx: AppCtx): HTMLElement {
   const strip = askedStrip(ctx, {
     place(i) {
       const go = later.get(i.id);
       if (go) go();
-      else openIdea(ctx, i, () => forget(ctx, i.id)).catch(failed);
+      else openIdea(ctx, i, () => forget(ctx, i.id)).catch((e: unknown) => ctx.toast("Could not start: " + errText(e), "error"));
     },
     forget: (i) => forget(ctx, i.id),
   });
-  return h("div", { class: "idea-place" }, b, strip);
+  return h("div", { class: "idea-place" }, strip);
 }
 
 /** `by`: the session that wrote it, null for the person. `done`: for a text that is kept elsewhere than in the draft. */
 export async function openIdea(ctx: AppCtx, given?: { text: string; by: string | null }, done: Done = clearDraft): Promise<void> {
   const begun = asNow();
   const accounts = (await api.listProfiles("local")).filter((p) => p.loggedIn);
-  if (!accounts.length) return ctx.toast("No account is signed in on " + HERE + ".", "hint");
+  if (!accounts.length) {
+    ctx.toast("No account is signed in on " + HERE + ".", "hint");
+    // Another machine may have one, and the dialog for an empty session leads to signing in.
+    return given ? undefined : begun(() => ctx.command("new-session"));
+  }
   const m = begun(() => openModal({ title: "New idea or task", width: 560 }));
   const text = h("textarea", { class: "ses-input idea-text", placeholder: "Say it in your own words" });
   text.setAttribute("aria-label", "What do you want?");
@@ -76,7 +85,19 @@ export async function openIdea(ctx: AppCtx, given?: { text: string; by: string |
   const wrong = h("div", { class: "ses-hint docs-wrong" });
   const cancel = h("button", { class: "ses-btn", type: "button" }, "Cancel");
   cancel.addEventListener("click", () => m.close());
-  const direct = h("button", { class: "ses-btn docs-form-other", type: "button", title: "Skip the question and start something new" }, "Start new");
+  const direct = h("button", { class: "ses-btn", type: "button", title: "Skip the question and start something new" }, "Start new");
+  const empty = h("button", { class: "ses-btn docs-form-other", type: "button", "data-agent": "free", title: "Choose the account, the machine and the folder yourself" }, "Empty session…");
+  empty.addEventListener("click", () => {
+    m.close(); // what was typed is kept as a draft
+    ctx.command("new-session");
+  });
+  // With nothing to say, the next stop is the session without words.
+  text.addEventListener("keydown", (e) => {
+    if (e.key !== "Tab" || e.shiftKey || e.isComposing || text.value.trim()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    empty.focus();
+  });
   const form = h(
     "form",
     { class: "idea-form" },
@@ -84,7 +105,7 @@ export async function openIdea(ctx: AppCtx, given?: { text: string; by: string |
     h("label", null, "Account ", who),
     h("div", { class: "ses-hint" }, "A small Claude session looks at the names of your sessions and projects, and says whether this continues one of them. You decide before anything happens. Your other sessions can be asked too, if you say so."),
     wrong,
-    h("div", { class: "docs-form-end" }, direct, cancel, h("button", { class: "ses-btn ses-primary", type: "submit", "data-agent": "ask" }, "Find its place")),
+    h("div", { class: "docs-form-end" }, empty, direct, cancel, h("button", { class: "ses-btn ses-primary", type: "submit", "data-agent": "ask" }, "Find its place")),
   );
   const go = (then: (idea: string, p: Profile) => Promise<void>) => {
     const idea = text.value.trim();

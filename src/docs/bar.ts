@@ -13,8 +13,9 @@ import { NAME_MAX, edited, inRoots, localButtons, localRoots, mountOf, mountsIn,
 import { askInFront, pageState, type PageState } from "./page";
 import { DOCS, board, changedSince, mainCheckout, setUpTask, setUpText, statusFile, updateTask, upwards } from "./pure";
 import { HERE } from "../platform";
+import { lineOf, type At, type Entry } from "../ui/fit";
 import { icon } from "../ui/icons";
-import { openMenu } from "../ui/menu";
+import { openMenu, type MenuLine } from "../ui/menu";
 
 const LS_SEEN = "tether.docs.seen";
 const DAY_MS = 86_400_000;
@@ -88,27 +89,38 @@ async function goneRoots(): Promise<string[]> {
 const folders = (n: number) => n + (n === 1 ? " folder that is gone" : " folders that are gone");
 
 /** A page on GitHub, signed in as one of the GitHub accounts at the sidebar's foot. */
-export function openOnGithub(ctx: AppCtx, url: string, e: MouseEvent): void {
+export function openOnGithub(ctx: AppCtx, url: string, e: At): void {
   const all = parseApps(localStorage.getItem(LS_APPS)).filter((a) => a.app === "github");
   const go = (a: (typeof all)[number]) => ctx.emit("page-open", { configDir: "", name: entryName(a), url, site: entrySite(a)! });
   if (all.length < 2) return go(all[0] ?? { app: "github", account: "" });
   openMenu(e.clientX, e.clientY, all.map((a) => ({ label: entryName(a), action: () => go(a) })));
 }
 
-/** One line above the file list: where the project stands, its dashboard, and what is new in `.docs`. */
-export function mountDocsBar(ctx: AppCtx): { el: HTMLElement; update(ws: Workspace | null): void } {
-  const el = h("div", { class: "docs-bar" });
+/**
+ * Two lines about the project in front. `el`, above the file list, is for work on its files: the dev server, its
+ * dashboard, what is new in `.docs`, where it stands. `links` are its pages on the web: the repository and the
+ * person's own. Those stand at the foot of the sidebar with the apps, because that is the one place that is on
+ * screen whatever the rest of the sidebar shows, and all that leads to the web is then in one place. They keep
+ * a line of their own with the project's name: with the apps in one line, the apps would move at every other
+ * project, and nobody would see which "GitHub" is meant.
+ */
+export function mountDocsBar(ctx: AppCtx): { el: HTMLElement; links: HTMLElement; update(ws: Workspace | null): void } {
+  const files = lineOf("docs-bar", "More project buttons", () => []);
+  const el = files.el;
   el.style.display = "none";
+  const lead = h("span", { class: "docs-lead" }, "No project");
+  const links = lineOf("docs-links", "More links of this project", () => (now ? linksMore(now) : []));
+  links.set(lead, []);
   const dev = mountDev(ctx);
   let turn = 0;
   let folder = "";
   let lookedFor = "";
 
-  const button = (label: string | Node, title: string, run: (e: MouseEvent) => void) => {
-    const b = h("button", { class: "ses-btn ses-small", type: "button", title }, label);
-    b.addEventListener("click", run);
-    return b;
-  };
+  const button = (label: string, title: string, open: (at: At) => void, cls = ""): Entry => ({
+    el: h("button", { class: "ses-btn ses-small " + cls, type: "button", title }, label),
+    label,
+    open,
+  });
 
   const place = (f: Found) => f.machine + "|" + f.root;
   const row = (f: Found) => shownFor(mine().buttons, place(f), f.github ?? null);
@@ -140,14 +152,12 @@ export function mountDocsBar(ctx: AppCtx): { el: HTMLElement; update(ws: Workspa
       },
     });
 
-  const pageButton = (f: Found, b: Button) => {
-    const el = button(b.name, b.url, () => ctx.emit("page-open", { configDir: "", name: b.name, url: b.url, site: siteOf(f.root, f.machine) }));
-    el.classList.add("docs-page");
-    el.addEventListener("contextmenu", (e) => {
-      e.preventDefault();
+  const pageButton = (f: Found, b: Button): Entry => ({
+    ...button(b.name, b.url, () => ctx.emit("page-open", { configDir: "", name: b.name, url: b.url, site: siteOf(f.root, f.machine) }), "docs-page"),
+    menu: () => {
       const list = row(f);
       const at = list.findIndex((x) => x.id === b.id);
-      openMenu(e.clientX, e.clientY, [
+      return [
         { label: "Edit...", action: () => edit(f, b) },
         { label: "Move left", disabled: at <= 0, action: () => move(f, b, -1) },
         { label: "Move right", disabled: at >= list.length - 1, action: () => move(f, b, 1) },
@@ -158,10 +168,17 @@ export function mountDocsBar(ctx: AppCtx): { el: HTMLElement; update(ws: Workspa
             if (now === f) draw(f);
           },
         },
-      ]);
-    });
-    return el;
+      ];
+    },
+  });
+  const addLink = (f: Found): Entry => {
+    const el = h("button", { class: "ses-btn ses-small docs-add", type: "button", title: "Add a button for a web page of this project" }, icon("plus"), "Link");
+    return { el, label: "Add a link...", open: () => edit(f, null) };
   };
+  const linksMore = (f: Found): MenuLine[] => [
+    ...(row(f).length ? [{ label: "Add a link...", action: () => edit(f, null) }] : []),
+    ...(old.length && f.machine === "local" ? [{ facts: [{ name: "Gone", text: old.join("\n") }] }, { label: "Remove the buttons of " + folders(old.length), action: () => void removeOld() }] : []),
+  ];
 
   /** The session in front can make what is missing, when the person says so. */
   const offer = async (title: string, text: string, task: () => Promise<string>) => {
@@ -179,11 +196,7 @@ export function mountDocsBar(ctx: AppCtx): { el: HTMLElement; update(ws: Workspa
   /** As a new idea does it: the guide goes into Tether's own folder, and nothing in the project is touched. */
   const setUp = async (f: Found) => setUpTask(f.root, await api.ideaGuide());
 
-  const missing = (label: string, title: string, run: () => void) => {
-    const b = button(label, title, run);
-    b.classList.add("docs-none");
-    return b;
-  };
+  const missing = (label: string, title: string, run: () => void) => button(label, title, run, "docs-none");
 
   let old: string[] = [];
   /** Asked again at the click: a folder that came back keeps its buttons. */
@@ -206,16 +219,14 @@ export function mountDocsBar(ctx: AppCtx): { el: HTMLElement; update(ws: Workspa
   };
 
   /** The project's own page, from its file. The published one only where there is no other. */
-  const dashboardButton = (f: Found): HTMLElement | null => {
+  const dashboardButton = (f: Found): Entry | null => {
     const { page = null, url = null, tool = false, behind = null } = f.page ?? {};
     // a folder that could not be looked at is not a page that is missing
     if (f.dir && !f.page) return null;
     switch (board({ dir: f.dir, page: page !== null, url: url !== null, none: f.none === true })) {
       case "page": {
         const old = behind === "notes";
-        const b = button(old ? "Dashboard (old)" : "Dashboard", old ? "The notes changed after this page was built." : "Open this project's page", () => ctx.openFile(f.machine, page!.path));
-        if (old) b.classList.add("docs-old");
-        return b;
+        return button(old ? "Dashboard (old)" : "Dashboard", old ? "The notes changed after this page was built." : "Open this project's page", () => ctx.openFile(f.machine, page!.path), old ? "docs-old" : "");
       }
       case "online":
         return button("Dashboard", "Open the published page, under the account it belongs to", () => ctx.emit("artifact-open", { url: url! }));
@@ -237,6 +248,10 @@ export function mountDocsBar(ctx: AppCtx): { el: HTMLElement; update(ws: Workspa
 
   let now: Found | null = null;
   let drawn = "";
+  const name = (text: string, title = "") => {
+    lead.textContent = text;
+    lead.title = title;
+  };
   /** What stands there, if anything does: between two projects it is hidden. */
   const redraw = () => {
     if (now && el.style.display !== "none") draw(now);
@@ -253,14 +268,15 @@ export function mountDocsBar(ctx: AppCtx): { el: HTMLElement; update(ws: Workspa
     const news = changedSince(f.files, since);
     const { status } = f;
     const dashboard = dashboardButton(f);
-    el.replaceChildren(
-      ...(status ? [button("Status", "Open " + status.path, () => ctx.openFile(f.machine, status.path))] : []),
+    el.style.display = ""; // first, so that it can be measured
+    // Those that are used most come first: a narrow sidebar has the others under "⋯".
+    files.set(null, [
+      ...(f.machine === "local" ? [dev.button(f.root)] : []),
       ...(dashboard ? [dashboard] : []),
       ...(news.length
         ? [
-            button(news.length + " changed", "Pages in .docs that changed since you last opened this list", (e) => {
-              const at = (e.currentTarget as HTMLElement).getBoundingClientRect();
-              openMenu(at.left, at.bottom + 2, news.slice(0, 20).map((n) => ({ label: n.name, action: () => ctx.openFile(f.machine, n.path) })));
+            button(news.length + " changed", "Pages in .docs that changed since you last opened this list", (at) => {
+              openMenu(at.clientX, at.clientY, news.slice(0, 20).map((n) => ({ label: n.name, action: () => ctx.openFile(f.machine, n.path) })));
               try {
                 localStorage.setItem(LS_SEEN, JSON.stringify({ ...seenTimes(), [key]: Date.now() }));
               } catch {
@@ -269,13 +285,15 @@ export function mountDocsBar(ctx: AppCtx): { el: HTMLElement; update(ws: Workspa
             }),
           ]
         : []),
-      ...(f.github ? [button(APPS.github.name, f.github, (e) => openOnGithub(ctx, f.github!, e))] : []),
-      ...(f.machine === "local" ? [dev.button(f.root)] : []),
+      ...(status ? [button("Status", "Open " + status.path, () => ctx.openFile(f.machine, status.path))] : []),
+    ]);
+    name(basename(f.root), f.root);
+    links.set(lead, [
+      // Not "GitHub": that is the app in the line below, which starts at the person's own page.
+      ...(f.github ? [button("Repo", "This project on " + APPS.github.name + ": " + f.github, (at) => openOnGithub(ctx, f.github!, at))] : []),
       ...buttons.map((b) => pageButton(f, b)),
-      button(icon("plus"), "Add a button for a web page of this project", () => edit(f, null)),
-      ...(old.length && f.machine === "local" ? [button("Remove " + old.length + " old", "The buttons of " + folders(old.length) + ":\n" + old.join("\n"), () => void removeOld())] : []),
-    );
-    el.style.display = "";
+      ...(buttons.length ? [] : [addLink(f)]),
+    ]);
   };
 
   // a button is not replaced under the pointer for nothing
@@ -285,12 +303,15 @@ export function mountDocsBar(ctx: AppCtx): { el: HTMLElement; update(ws: Workspa
 
   return {
     el,
+    links: links.el,
     update(ws) {
       const asked = ++turn;
       const key = ws ? ws.machine + "|" + ws.root : "";
       if (key !== folder) {
         el.style.display = "none"; // never another project's buttons
         now = null;
+        links.set(lead, []);
+        name(ws ? basename(ws.root) || ws.root : "No project", ws?.root);
       }
       folder = key;
       dev.stop();

@@ -44,7 +44,8 @@ pub fn add(exe: &Path) -> Result<(), String> {
         return Ok(());
     }
     on_path(&dir, true)?;
-    std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, BATCH)).map_err(|e| format!("{}: {e}", file.display()))
+    // Whole or not there: one that is there is never written again.
+    crate::peer::store::write_private(&file, BATCH.as_bytes())
 }
 
 /// `tether --no-word`: the uninstaller asks for it.

@@ -1,0 +1,21 @@
+.wts { flex: none; max-height: 50%; overflow-y: auto; background: var(--signal-wash); border-left: 3px solid var(--signal); padding-bottom: 0.4rem; }
+.wts[hidden], .wts [hidden] { display: none; }
+/* only what was put aside: nothing needs the person */
+.wts.is-empty { background: none; border-left-color: transparent; padding-bottom: 0; }
+.wts-title { margin: 0; padding: 0.6rem 0.8rem 0.2rem 0.9rem; font-size: 1.2rem; line-height: 1.6rem; font-weight: 600; }
+.wts-row { position: relative; }
+.wts-go { display: grid; grid-template-columns: 1.2rem 1fr auto; column-gap: 0.8rem; align-items: center; width: 100%; min-height: 4.4rem; padding: 0.3rem 0.8rem 0.3rem 0.9rem; border: 0; background: none; color: var(--fg); font: inherit; text-align: left; cursor: pointer; }
+.wts-go:hover { background: var(--bg-hover); }
+.wts-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.wts-time { font-size: 1.2rem; font-variant-numeric: tabular-nums; }
+.wts-text { grid-column: 2 / 4; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1.2rem; line-height: 1.6rem; }
+.wts-row .wts-later { position: absolute; right: 0.6rem; top: 0.2rem; visibility: hidden; background: var(--bg-raised); }
+.wts-row:hover .wts-later, .wts-row:focus-within .wts-later { visibility: visible; }
+/* answered: grey at once, and gone when nothing moves */
+.wts-row.is-gone .wts-go { color: var(--fg-muted); }
+.wts-row.is-gone .wts-later { display: none; }
+.wts-row.is-gone .wts-name { font-weight: 400; }
+.wts-foot { display: flex; gap: 1.2rem; padding-left: 2.9rem; }
+.wts-foot:empty { display: none; }
+.wts-more { height: 2.4rem; padding: 0; border: 0; background: none; color: var(--fg-muted); font: inherit; font-size: 1.2rem; cursor: pointer; }
+.wts-more:hover { color: var(--fg); }

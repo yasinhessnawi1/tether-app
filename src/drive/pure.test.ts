@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { byName, findSessions, onShow, plain, sessionLine, tierOf } from "./pure";
+import { byName, findSessions, onShow, plain, sessionLine, tierOf, waitText } from "./pure";
 
 const s = (sessionId: string, title: string) => ({ sessionId, title, profileName: "Work", cwd: "/h/me/shop", machine: "local", updatedAt: 1, live: null });
 
@@ -40,6 +40,14 @@ describe("what a session may use", () => {
     // The page and the button to it lie in the pane of a terminal, which is closed to them.
     expect(readFileSync("src/drive/screen.ts", "utf8")).toMatch(/const CLOSED = .*\.term-body/);
     expect(readFileSync("src/terminal/tabs.ts", "utf8")).toContain('this.body = h("div", { class: "term-body" }');
+  });
+
+  it("tells of what waits only the number and the asker's own question", () => {
+    expect(waitText(1, null)).toBe("1 session needs the person.");
+    expect(waitText(3, "May I push?")).toBe("3 sessions need the person. You ask: May I push?");
+    // The queue itself is closed: neither read nor pressed.
+    expect(readFileSync("src/drive/screen.ts", "utf8")).toMatch(/const CLOSED = PRIVATE \+ ", " \+ QUEUE/);
+    expect(readFileSync("src/waits/index.ts", "utf8")).toContain('"aria-label": "Needs you", "data-agent": "never"');
   });
 
   it("asks before a closed session is started", () => {

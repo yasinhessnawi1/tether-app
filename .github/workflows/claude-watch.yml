@@ -1,9 +1,11 @@
 # Looks what is new in Claude Code, and writes it down as news.json on the branch claude-news.
-# By hand only. To let it look every day, add under "on":   schedule: [{ cron: "17 5 * * *" }]
+# Every day, and by hand. Only a run on main writes; on another branch it is a trial.
 # It has no account and no key, asks no model and starts no session.
 name: claude-watch
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * *"
 permissions: {}
 concurrency:
   group: claude-watch
@@ -16,6 +18,7 @@ jobs:
     outputs:
       to: ${{ steps.compare.outputs.to }}
       another: ${{ steps.compare.outputs.another }}
+      had: ${{ steps.compare.outputs.had }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -32,7 +35,15 @@ jobs:
           to=$(node -p 'JSON.parse(require("fs").readFileSync("found.json")).to')
           echo "$to" | grep -qxE '[0-9]+\.[0-9]+\.[0-9]+'
           echo "to=$to" >> "$GITHUB_OUTPUT"
-          [ "$to" = "$(node -p 'require("./compat/claude-code.json").version')" ] || echo "another=yes" >> "$GITHUB_OUTPUT"
+          [ "$to" != "$(node -p 'require("./compat/claude-code.json").version')" ] || exit 0
+          # The bench takes machines of every system. Each version gets it once; by hand it plays again.
+          if [ "$GITHUB_EVENT_NAME" = schedule ] &&
+            curl -fsSL -o old.json "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/claude-news/news.json" &&
+            node scripts/claude-watch/news.mjs old.json had.json; then
+            had=$(TO="$to" node -p 'const n = JSON.parse(require("fs").readFileSync("had.json")); n.to === process.env.TO && n.bench !== "not run" ? n.bench : ""')
+            if [ -n "$had" ]; then echo "had=$had" >> "$GITHUB_OUTPUT"; exit 0; fi
+          fi
+          echo "another=yes" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v5
         with:
           name: found
@@ -72,13 +83,13 @@ jobs:
   # This one may write, so it never runs Claude Code and takes over only what has the form of news.
   write:
     needs: [look, bench, mod]
-    if: ${{ !cancelled() && needs.look.result == 'success' }}
+    if: ${{ !cancelled() && needs.look.result == 'success' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: write
     env:
-      BENCH: ${{ needs.bench.result == 'success' && needs.mod.result == 'success' && 'passed' || needs.bench.result == 'skipped' && 'not run' || 'failed' }}
+      BENCH: ${{ needs.look.outputs.had || needs.bench.result == 'success' && needs.mod.result == 'success' && 'passed' || needs.bench.result == 'skipped' && 'not run' || 'failed' }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5

@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import { describe, expect, it } from "vitest";
-import { compare, names, newer, PAGES, versions } from "./compare.mjs";
+import { compare, names, PAGES, versions } from "./compare.mjs";
+import { clean, newer } from "./form.mjs";
 import { mapWaits, waits } from "./gate.mjs";
-import { clean } from "./news.mjs";
 
 const json = (f) => JSON.parse(fs.readFileSync(f, "utf8"));
 const map = json("compat/claude-code.json");

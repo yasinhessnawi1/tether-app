@@ -178,7 +178,7 @@ a:focus-visible,
 :is(
   .ses-row, .ses-head, .ses-more, .ses-foot, .ses-tab, .ses-toggle button, .ses-menu-item,
   .rem-session, .rem-account, .prs-row, .prs-view, .ft-list, .term-tab, .ed-tab, .ed-seg-btn, .lay-tab,
-  .ed-json-row, .psn-root, .ses-badge, .msg-open
+  .ed-json-row, .psn-root, .ses-badge, .msg-open, .wts-go, .wts-more, .shf-card
 ):focus-visible,
 .is-reached:focus {
   outline: 2px solid var(--accent);

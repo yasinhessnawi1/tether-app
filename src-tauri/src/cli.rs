@@ -228,6 +228,7 @@ fn serve() -> Result<(), String> {
         crate::again::News::Stuck(why) => eprintln!("a session at its limit could not go on by itself: {why}"),
     });
     say("online again");
+    crate::disk::watch();
     println!("tether {}: online as {} with {back} terminals from before", env!("CARGO_PKG_VERSION"), local_label());
     let (tell, told) = tokio::sync::oneshot::channel();
     if changes {
@@ -893,7 +894,7 @@ const STANDS_IN: &str = "window.service";
 const LEAVING: &str = "leaving";
 
 pub(crate) fn stand_in(dir: &Path) {
-    if let Err(e) = std::fs::write(dir.join(STANDS_IN), "") {
+    if let Err(e) = peer::store::write_private(&dir.join(STANDS_IN), b"") {
         eprintln!("the service may not come back after this window: {e}");
     }
 }
@@ -915,7 +916,7 @@ pub fn comes_back(dir: &Path, online: bool) -> bool {
 
 /// Starts the service, which waits until this window is gone.
 pub fn give_back() {
-    if let Err(e) = std::fs::write(config_dir().join(STANDS_IN), LEAVING) {
+    if let Err(e) = peer::store::write_private(&config_dir().join(STANDS_IN), LEAVING.as_bytes()) {
         eprintln!("the service: {e}");
     }
     if autostart::again() {

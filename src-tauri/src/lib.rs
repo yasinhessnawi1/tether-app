@@ -12,6 +12,7 @@ pub mod call;
 pub mod carry;
 pub mod cli;
 pub mod desk;
+pub mod disk;
 pub mod drive;
 #[cfg(feature = "gui")]
 pub mod picture;
@@ -51,6 +52,9 @@ pub mod selftest;
 pub mod sessions;
 pub mod news;
 pub mod shelf;
+#[cfg(any(feature = "gui", test))]
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+pub mod source;
 pub mod ssh;
 pub mod hears;
 pub mod standing;

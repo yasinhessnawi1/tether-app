@@ -5,7 +5,6 @@ import { h } from "../dom";
 import { IS_MAC } from "../platform";
 import type { ClaudeTabs } from "../terminal/index";
 import { sign } from "../ui/icons";
-import { asNow } from "../ui/who";
 import { mountNews } from "./news";
 import { mountRooms, type Part } from "./rooms";
 
@@ -13,9 +12,10 @@ const LS_PART = "tether.agents.part";
 
 /**
  * The tab of the agents: what they have to tell, and on a Mac the rooms where they write to each other. It is the
- * person's alone: no session presses or fills anything in it.
+ * person's alone: no session presses or fills anything in it. `waiting` hears how to come to the room that waits for
+ * the person, or null.
  */
-export function mountAgents(ctx: AppCtx, tabs: ClaudeTabs): { toggle(): void } {
+export function mountAgents(ctx: AppCtx, tabs: ClaudeTabs, waiting: (open: (() => void) | null) => void): { show(): void } {
   const count = h("span", { class: "agt-number", hidden: true });
   const waits = h("span", { class: "agt-waits", hidden: true }, sign("needs"));
   const button = h("button", { class: "term-tab", type: "button", role: "tab", "data-agent": "never" }, h("span", { class: "term-tab-title" }, "Agents"), count, waits);
@@ -37,8 +37,7 @@ export function mountAgents(ctx: AppCtx, tabs: ClaudeTabs): { toggle(): void } {
       const first = r.rooms.find((x) => x.calls);
       calls = !!first;
       mark();
-      const look = (id: number) => asNow()(() => (show("rooms"), rooms.open(id), tabs.showFixed("agents")));
-      ctx.notice("room", first ? { text: "The agents in a room wait for you", button: "Look", title: "They go on when you write or say so.", act: () => look(first.id) } : null);
+      waiting(first ? () => (show("rooms"), rooms.open(first.id), tabs.showFixed("agents")) : null);
     });
     parts.push({ id: "rooms", label: "Rooms", part: rooms });
   }
@@ -81,5 +80,5 @@ export function mountAgents(ctx: AppCtx, tabs: ClaudeTabs): { toggle(): void } {
   mark();
   const pane = h("div", { class: "agt-root", tabIndex: -1, "data-agent": "never" }, bar, parts.map((p) => p.part.el));
   tabs.setFixed({ name: "agents", button, pane, shown: (is) => ((on = is), now.part.shown(is)), focus: () => now.part.focus() });
-  return { toggle: () => (tabs.fixedInFront("agents") ? tabs.leaveFixed() : tabs.showFixed("agents")) };
+  return { show: () => tabs.showFixed("agents") };
 }

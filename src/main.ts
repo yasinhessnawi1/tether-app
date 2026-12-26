@@ -28,6 +28,8 @@ import { openMind } from "./mind/index";
 import { mountAgents } from "./agents/index";
 import { isModalOpen, openModal } from "./sessions/modal";
 import { mountMemory } from "./memory";
+import { mountDisk } from "./disk";
+import { mountSource } from "./source";
 import { mountUpdates, takeReopen } from "./update";
 import { claudeCodeUrl } from "./remote/pure";
 import { sessionKey, untilEnded, whenQuiet, withName } from "./sessions/pure";
@@ -774,6 +776,12 @@ function start(): void {
       const key = tabRunning(s);
       return key === null ? null : (claudeTabs?.says(key) ?? null);
     },
+    asking: () =>
+      (claudeTabs?.asking() ?? []).map(({ key, ...t }) => {
+        const rec = tabRecs.get(key);
+        return { ...t, machine: rec?.machine ?? "local", id: rec?.session?.sessionId ?? null };
+      }),
+    command: (id) => does[id](),
     moveSession,
     handTask,
     inFront() {
@@ -907,17 +915,23 @@ function start(): void {
     }
   };
 
-  sessions = guard("sessions", layout.sessionsEl, () => mountSessionsPanel(layout.sessionsEl, ctx));
+  sessions = guard("sessions", layout.sessionsEl, () => mountSessionsPanel(layout.sessionsEl, ctx, (a) => {
+    layout.showLower("shelf");
+    shelf?.show(a);
+  }));
   fileTree = guard("files", layout.filesEl, () => mountFileTree(layout.filesEl, ctx));
   prs = guard("pull requests", layout.prsEl, () => mountPrs(layout.prsEl, ctx, layout.setPrCount));
-  layout.onLower((what) => prs?.show(what === "prs"));
-  guard("questions", layout.shelfEl, () => mountShelf(layout.shelfEl, ctx, layout.setShelfCount, (tab, keyboard) => {
+  layout.onLower((what) => {
+    prs?.show(what === "prs");
+    sessions?.tall(what === null);
+  });
+  const shelf: ReturnType<typeof mountShelf> | null = guard("questions", layout.shelfEl, () => mountShelf(layout.shelfEl, ctx, layout.setShelfCount, (tab, keyboard) => {
     const tabs = claudeTabs;
     if (keyboard || !tabs) return tabs?.showPty(tab) ?? false;
     let shown = false;
     tabs.aside(() => void (shown = tabs.showPty(tab)), true);
     return shown;
-  }));
+  }, (asks) => sessions?.asks(asks)));
   const askAccountsSoon = whenQuiet(ACCOUNTS_QUIET_MS, (machine) => ctx.emit("sessions-changed", { accounts: true, machine }));
   claudeTabs = guard("claude", layout.claudeEl, () =>
     mountClaudeTabs(layout.claudeEl, ctx, {
@@ -941,10 +955,12 @@ function start(): void {
   );
   if (claudeTabs) talk = mountSwitch(ctx, claudeTabs);
   const persona = guard("persona", layout.claudeEl, () => (claudeTabs ? mountPersona(ctx, claudeTabs, () => layout.showLower("shelf")) : null));
-  const agents = guard("agents", layout.claudeEl, () => (claudeTabs ? mountAgents(ctx, claudeTabs) : null));
+  const agents = guard("agents", layout.claudeEl, () => (claudeTabs ? mountAgents(ctx, claudeTabs, (open) => sessions?.room(open)) : null));
   shellTabs = guard("shell", layout.shellEl, () => mountShellTabs(layout.shellEl, ctx));
-  guard("apps", layout.appsEl, () => layout.appsEl.appendChild(mountApps(ctx)));
+  guard("apps", layout.appsEl, () => layout.appsEl.append(...(fileTree ? [fileTree.links] : []), mountApps(ctx)));
   guard("memory", layout.appsEl, () => mountMemory(ctx, () => sessions?.live() ?? []));
+  guard("disk", layout.appsEl, () => mountDisk(ctx));
+  guard("source", layout.appsEl, () => mountSource(ctx));
   const updates = guard("updates", layout.appsEl, () =>
     mountUpdates(ctx, {
       dirty: () => editor?.dirtyCount() ?? 0,
@@ -1210,7 +1226,7 @@ function start(): void {
     const own = document.activeElement?.closest(".psn-root")?.querySelector<HTMLElement>("[data-key=part]");
     return own?.offsetParent ? own : null;
   };
-  const line = () => layout.sessionsEl.querySelector<HTMLElement>('[data-line][tabindex="0"]') ?? layout.sessionsEl.querySelector<HTMLElement>("input");
+  const line = () => layout.sessionsEl.querySelector<HTMLElement>('[data-line][tabindex="0"]') ?? [...layout.sessionsEl.querySelectorAll<HTMLElement>(".ses-search, .idea-open")].find((el) => el.offsetParent) ?? null;
   const partAfter = (): Part | null => {
     const page = !!claudeTabs?.pageInFront();
     const at = document.activeElement;
@@ -1372,7 +1388,7 @@ function start(): void {
 
   const does: Record<CommandId, () => void> = {
     new: () => void openIdea(ctx).catch((e: unknown) => ctx.toast("Could not start: " + errText(e), "error")),
-    "new-session": () => document.querySelector<HTMLElement>("[data-action=new-session]")?.click(),
+    "new-session": () => sessions?.newSession(),
     "new-terminal": () => ctx.openShell(workspace?.machine ?? "local", workspace?.root ?? "~"),
     "save-pdf": () => editor?.pdf()?.(),
     close: closeFocusedTab,
@@ -1407,7 +1423,7 @@ function start(): void {
     "machines-check": () => openCheckDialog(ctx),
     "same-settings": () => openOwnDialog(ctx),
     phone: () => void openPhoneDialog(ctx),
-    room: () => agents?.toggle(),
+    room: () => agents?.show(),
     "memory-map": () => void openMind(ctx),
     back: () => claudeTabs?.goBack(),
     part: toNextPart,

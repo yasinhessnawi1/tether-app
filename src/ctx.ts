@@ -1,6 +1,8 @@
 // CONTRACT FILE -- shared app context, created in main.ts and passed to every module.
 import type { PtyInfo, SessionInfo } from "./api";
+import type { CommandId } from "./commands";
 import type { Kind, Notice } from "./ui/messages-pure";
+import type { FromTab } from "./waits/pure";
 
 export interface Workspace { machine: string; root: string; }
 
@@ -79,6 +81,8 @@ export interface AppEvents {
   "text-size": void;
   /** The Claude tab in front, by its key; null when a web page is, the persona, or nothing. */
   "tab-front": string | null;
+  /** The terminals of the sessions that the person has put aside with Later. */
+  "tabs-aside": string[];
   /** The program of a Claude tab does something else now, or is another one. */
   "tab-told": string;
   "tab-gone": string;
@@ -102,6 +106,10 @@ export interface AppCtx {
   nameTabs(all: SessionInfo[]): void;
   /** What the tab of a running session here says of it, sooner than the registry; null without a tab. */
   tabSays(s: SessionInfo): TabSays | null;
+  /** The tabs whose program says that it waits, or that something broke. */
+  asking(): FromTab[];
+  /** As its line in the menu bar does it. */
+  command(id: CommandId): void;
   /** Claude's own `/cd`, typed into the session's tab; the person presses Enter. */
   moveSession(s: SessionInfo, dir: string): Promise<void>;
   /** Types a task into the prompt of a session, opened first if need be; the person presses Enter. False when it could not be. */

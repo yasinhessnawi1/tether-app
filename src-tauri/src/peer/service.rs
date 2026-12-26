@@ -99,6 +99,7 @@ impl Service for Local {
                 reply(crate::own::here().answer(from, step))
             }
             "about" => reply(Ok(super::About::here())),
+            "disk" => reply(Ok(crate::disk::here())),
             "pty_list" => reply(Ok(self.ptys.list_here())),
             "pty_kill" => reply(self.ptys.kill(&p.text("id")?)),
             _ => Err(format!("The Tether on the other machine does not know \"{method}\". Update it.")),

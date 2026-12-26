@@ -85,6 +85,10 @@ pub fn take(ptys: &PtyManager, tab: Option<&str>, what: &Value, room: impl Fn(&s
         return None;
     }
     let news = tab.zip(moment(what)).map(|(tab, at)| {
+        // It works, whatever the files say: they may lag, or not be written on a full disk.
+        if at == Moment::Step {
+            ptys.steps(tab);
+        }
         let mut news: Vec<&str> = room(tab, at).into_iter().collect();
         // An answer of the person is for this session alone. One that begins was told of it at its prompt.
         if at != Moment::Begin && ptys.shelf().tells(ptys, tab) {
