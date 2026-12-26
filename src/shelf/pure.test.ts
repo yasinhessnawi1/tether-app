@@ -45,7 +45,7 @@ describe("the shelf", () => {
     expect(onItsWay(item({ answer: answer(8000) }), 9000, 5000)).toBe("Sent in a moment");
     expect(at({ tab: null })).toContain("closed");
     expect(at({ held: "typed" })).toContain("prompt");
-    expect(at({ held: "works" })).toContain("stops");
+    expect(at({ held: "works" })).toContain("next step");
     expect(at({})).toBe("It was told.");
   });
 

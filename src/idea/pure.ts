@@ -123,7 +123,7 @@ export function late(i: RoomIdea, room: Pick<RoomShown, "members" | "unheard">):
 }
 
 const LATE: Record<Late, string> = {
-  works: ": it works, and reads it when it is done. To stop it now, press Esc in its tab, and then say here that its prompt is empty.",
+  works: ": it works, and hears it at its next step or when its turn ends. To stop it now, press Esc in its tab, and then say here that its prompt is empty.",
   asks: ": it waits for your answer in its tab, and goes on after that. To stop it now, press Esc there.",
   typed: ": something may be typed at its prompt. Look in its tab, and when nothing stands there, say so here.",
   away: ": it is not in the room any more. Tell it in its own tab.",

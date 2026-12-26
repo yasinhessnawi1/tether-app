@@ -114,6 +114,8 @@ interface Tab {
   status: ProgramStatus | null;
   /** When the state of `status` began, in ms; 0 for one that is older than this page. */
   statusAt: number;
+  /** Only something in the background works, though it says that it works. */
+  beside: boolean;
   /** It was working when its program ended. */
   worked: boolean;
   /** When its program started here; 0 for one that ran before. */
@@ -410,6 +412,7 @@ export class TermTabs {
       titleTimer: null,
       status: null,
       statusAt: 0,
+      beside: false,
       worked: false,
       since: 0,
     };
@@ -897,7 +900,7 @@ export class TermTabs {
       this.toast("Could not create terminal: " + String(e));
       return;
     }
-    tab = { key: meta.key, spec, meta, view, ...els, paneEl, termTitle: "", titleTimer: null, status: null, statusAt: 0, worked: false, since: attachTo === null ? Date.now() : 0 };
+    tab = { key: meta.key, spec, meta, view, ...els, paneEl, termTitle: "", titleTimer: null, status: null, statusAt: 0, beside: false, worked: false, since: attachTo === null ? Date.now() : 0 };
     this.showTitle(tab);
     this.tabs.push(tab);
 
@@ -946,7 +949,19 @@ export class TermTabs {
   says(key: string): TabSays | null {
     const tab = this.tabs.find((t) => t.key === key);
     if (!tab || !(tab.view instanceof TermView) || !tab.view.running) return null;
-    return { state: tab.status?.state ?? null, since: tab.statusAt, news: this.hasNews(tab) };
+    return { state: this.stateOf(tab), since: tab.statusAt, news: this.hasNews(tab) };
+  }
+
+  private stateOf = (tab: Tab): string | null => (tab.beside && tab.status?.state === "working" ? "idle" : (tab.status?.state ?? null));
+
+  /** As the list of sessions knows it. */
+  setBeside(key: string, beside: boolean): void {
+    const tab = this.tabs.find((t) => t.key === key);
+    if (!tab || tab.beside === beside) return;
+    tab.beside = beside;
+    tab.tabEl.classList.toggle("term-tab-busy", this.stateOf(tab) === "working");
+    this.paint(tab);
+    this.showTitle(tab);
   }
 
   private hasNews(tab: Tab): boolean {
@@ -958,7 +973,7 @@ export class TermTabs {
     const page = tab.view instanceof PageView;
     const ended = tab.tabEl.classList.contains("term-tab-exited");
     const was = tab.signEl.dataset.sign;
-    setSign(tab.signEl, signOf({ ...programFacts(tab.status?.state), finished: this.hasNews(tab), page, ended, runs: !page && !ended }), tab.statusAt > 0);
+    setSign(tab.signEl, signOf({ ...programFacts(this.stateOf(tab)), finished: this.hasNews(tab), page, ended, runs: !page && !ended }), tab.statusAt > 0);
     if (was !== tab.signEl.dataset.sign && this.opts.pane === "claude") this.ctx.emit("tab-says", undefined);
   }
 
@@ -966,11 +981,12 @@ export class TermTabs {
   private statusChanged(tab: Tab, s: ProgramStatus | null, old = false): void {
     // the first onState comes before `tab` is assigned
     if (!tab) return;
+    if (s?.state !== tab.status?.state && s?.state === "working") tab.beside = false;
     if (tab.status?.state !== s?.state) tab.statusAt = old || !s ? 0 : Date.now();
     tab.status = s;
     const cls = tab.tabEl.classList;
     const waits = s?.state === "blocked" || s?.state === "error";
-    cls.toggle("term-tab-busy", s?.state === "working");
+    cls.toggle("term-tab-busy", this.stateOf(tab) === "working");
     cls.toggle("term-tab-waits", waits);
     cls.toggle("term-tab-done", s?.state === "done");
     if (waits) cls.add("term-tab-bell");
@@ -1002,8 +1018,8 @@ export class TermTabs {
     if (changed) tab.titleEl.textContent = title;
     if (tab.subEl.textContent !== sub) tab.subEl.textContent = sub;
     if (tab.badgeEl.textContent !== badge) tab.badgeEl.textContent = badge;
-    const said = st?.state === "done" ? "done" : signOf(programFacts(st?.state));
-    const doing = said === "closed" ? "" : wordOf(said, { since: tab.statusAt });
+    const said = st?.state === "done" ? "done" : signOf(programFacts(this.stateOf(tab)));
+    const doing = tab.beside ? "ready, more in the background" : said === "closed" ? "" : wordOf(said, { since: tab.statusAt });
     tab.tabEl.title =
       (page ? [title, sub].filter(Boolean).join(" — ") + "\n" + page.url.slice(0, 300) : tab.meta.subtitle ? title + " — " + tab.meta.subtitle : title) + (this.usage.share(tab.key, this.keys()) >= 0.01 ? "\n" + Math.round(this.usage.share(tab.key, this.keys()) * 100) + "% of your time in these tabs" : "") + (doing ? "\n" + doing[0].toUpperCase() + doing.slice(1) + (st?.msg ? ": " + st.msg : "") : "");
     return changed;

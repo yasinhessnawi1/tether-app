@@ -29,6 +29,9 @@ const FRESH: Duration = Duration::from_secs(60);
 /// A visit ends after this time when nobody asks anything.
 const VISIT: Duration = Duration::from_secs(20);
 const CALL: Duration = Duration::from_secs(40);
+/// The keeper of a room asks every few seconds for as long as a session is to be told. After this time it does
+/// not want it any more, or is away.
+const WANTED: Duration = Duration::from_secs(20);
 const SOON: Duration = Duration::from_secs(10);
 const AGAIN: Duration = Duration::from_secs(2);
 const AGAIN_LAST: Duration = Duration::from_secs(15);
@@ -103,6 +106,11 @@ struct State {
     ready: BTreeMap<String, u32>,
     taken: BTreeMap<String, Claim>,
     begun: BTreeSet<String>,
+    /// Those that are to hear of news and could not be told yet: since when, and whether also where their
+    /// answer ends with a question to the person.
+    wanted: BTreeMap<String, (Instant, bool)>,
+    /// Those that have heard of it by themselves meanwhile. Their keeper does not know it yet.
+    heard: BTreeSet<String>,
     next: u64,
     open: Vec<Question>,
     /// Fetched, and not answered yet.
@@ -195,6 +203,17 @@ impl Lent {
         lock(&self.0.state).taken.contains_key(tab)
     }
 
+    /// Whether the keeper of its room has something for this session, see `Room::tells`.
+    pub(crate) fn tells(&self, tab: &str, asks: bool) -> bool {
+        let mut s = lock(&self.0.state);
+        let news = s.wanted.get(tab).is_some_and(|(at, anyway)| at.elapsed() < WANTED && (!asks || *anyway)) && s.taken.contains_key(tab);
+        if news {
+            s.wanted.remove(tab);
+            s.heard.insert(tab.into());
+        }
+        news
+    }
+
     /// The same, and it has been here just now. When not, the session is free again.
     pub fn holds(&self, tab: &str) -> bool {
         let mut s = lock(&self.0.state);
@@ -214,6 +233,10 @@ impl Lent {
         let Some((tab, claim)) = tab.and_then(|t| Some((t, s.taken.get(t)?))) else { return (OUTSIDE.into(), true) };
         if claim.seen.elapsed() >= FRESH || s.open.len() >= MOST {
             return (AWAY.into(), true);
+        }
+        if what["op"] == "read" {
+            // What comes after this is news to it again.
+            s.heard.remove(tab);
         }
         s.next += 1;
         let id = s.next;
@@ -308,7 +331,10 @@ impl Lent {
                     .into_iter()
                     .map(|t| {
                         let through = empty || anyway.contains(&t);
-                        let done = if empty {
+                        let heard = lock(&self.0.state).heard.remove(&t);
+                        let done = if heard {
+                            true
+                        } else if empty {
                             ptys.nudge_empty(&t, NEWS)
                         } else if through {
                             ptys.nudge(&t, NEWS)
@@ -317,6 +343,13 @@ impl Lent {
                         };
                         let held = if through { ptys.held(&t) } else { ptys.held_from_news(&t) };
                         let held = if done { None } else { Some(held.unwrap_or(Held::Works)) };
+                        let mut s = lock(&self.0.state);
+                        if done {
+                            s.wanted.remove(&t);
+                        } else {
+                            s.wanted.insert(t.clone(), (Instant::now(), through));
+                        }
+                        drop(s);
                         (t, held)
                     })
                     .collect();
@@ -333,8 +366,12 @@ pub fn open(ptys: &PtyManager, dir: &Path, place: &str, exe: &str) -> std::io::R
     let lent = ptys.lent().clone();
     lent.load(dir);
     crate::shelf::keep_stopped(ptys);
+    crate::standing::watch(ptys.clone());
     let p = ptys.clone();
     ptys.asks().on_room(move |tab, what| {
+        if let Some(answer) = crate::hears::take(&p, tab, what, |t, asks| lent.tells(t, asks)) {
+            return answer;
+        }
         if let Some(answer) = crate::peer::check::take(what).or_else(|| crate::peer::join::take(what)).or_else(|| crate::shelf::take(&p, tab, what)).or_else(|| crate::drive::take(&p, tab, what)) {
             return answer;
         }
@@ -710,6 +747,38 @@ mod tests {
         until(|| lock(&t.lead.0.nudging).is_empty());
         t.lead.nudge(vec![k.clone()]);
         until(|| lock(&t.shown).contains(NEWS));
+    }
+
+    /// Something stands at its prompt, so it is not told there. It hears it at its next step, and the
+    /// keeper of the room, also an older one, learns that when it asks the next time.
+    #[test]
+    fn a_session_there_hears_of_it_by_itself() {
+        let t = two();
+        let k = key(M, &t.tab);
+        t.lead.join(&k, "There").unwrap();
+        t.lead.visit();
+        assert!(!t.far.lent().tells(&t.tab, false), "nobody wants it to hear anything");
+        t.far.typed(&t.tab, b"a draft");
+        t.room.say(None, "to all").unwrap();
+        let nudge = || {
+            until(|| lock(&t.lead.0.nudging).is_empty());
+            t.lead.nudge(vec![k.clone()]);
+            until(|| lock(&t.lead.0.nudging).is_empty());
+        };
+        nudge();
+        assert_eq!(t.lead.held(&k), Some(Held::Typed));
+        assert!(!t.far.lent().tells(&t.tab, true), "its question to the person stands");
+        assert!(t.far.lent().tells(&t.tab, false) && !t.far.lent().tells(&t.tab, false), "once");
+        nudge();
+        assert_eq!(t.lead.held(&k), None);
+        assert!(!t.room.tells(&k, false), "it was told");
+        assert!(!lock(&t.shown).contains(NEWS), "and nothing was typed");
+        assert!(t.far.lent().ask(Some(&t.tab), &op("read", "")).0.contains("to all"));
+        // It has read that. The next one is news to it.
+        t.room.say(Some("There"), "to you").unwrap();
+        nudge();
+        assert_eq!(t.lead.held(&k), Some(Held::Typed));
+        assert!(t.far.lent().tells(&t.tab, true));
     }
 
     #[test]

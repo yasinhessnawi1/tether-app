@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { programFacts, sessionSays, signOf, statusFacts, wordOf, type Facts } from "./signs";
+import { atPrompt, programFacts, sessionSays, signOf, statusFacts, wordOf, type Facts } from "./signs";
 
 describe("the sign of a state", () => {
   const table: [string, Facts, string][] = [
@@ -41,9 +41,10 @@ describe("a session in the list", () => {
     ["a tab that says nothing", [{ status: "busy", statusAt: 7 }, tab(null)], "work", 7],
     ["a tab from before this page", [{ status: "busy", statusAt: 7 }, tab("working", false, 0)], "work", 7],
     ["the same, but the list is behind", [{ status: "idle", statusAt: 7 }, tab("working", false, 0)], "work", 0],
+    ["only something in the background works", [{ status: "shell", statusAt: 7 }, tab("working")], "ready", 7],
     ["at its limit", [{ status: "idle", statusAt: 7 }, null, true], "limit", 7],
   ];
-  for (const [name, args, sign, since] of table) it(name, () => expect(sessionSays(...args)).toEqual({ sign, since }));
+  for (const [name, args, sign, since] of table) it(name, () => expect(sessionSays(...args)).toMatchObject({ sign, since }));
 });
 
 describe("the word beside it", () => {
@@ -64,6 +65,12 @@ describe("the word beside it", () => {
     ["needs", now + 90_000, "asks"],
   ];
   for (const [sign, since, word] of table) it(sign + " " + since + ": " + word, () => expect(wordOf(sign, { since, used: ago(300), now })).toBe(word));
+  it("says that something runs in the background", () => {
+    const { sign, beside } = sessionSays({ status: "shell", statusAt: 7 }, { state: "working", since: 50, news: false });
+    expect(wordOf(sign, { beside, used: ago(300), now })).toBe("ready, more in the background");
+    expect(sessionSays({ status: "shell" }, { state: "blocked", since: 50, news: false })).toEqual({ sign: "needs", since: 50 });
+    expect(["idle", "shell", "busy", "waiting"].map((status) => atPrompt({ status }))).toEqual([true, true, false, false]);
+  });
   it("says when it was used last, for one that does nothing", () => {
     expect(wordOf("ready", { since: ago(1), used: ago(300), now })).toBe("5h");
     expect(wordOf("closed", { used: ago(3000), now })).toBe("2d");

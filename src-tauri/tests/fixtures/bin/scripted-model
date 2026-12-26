@@ -2,8 +2,9 @@
 """A model that says what it was told to: enough of the Messages protocol for Claude Code, on this
 machine only. It prints its port. "use the list" in a prompt makes it call that tool once, and "who speaks" makes it
 repeat what it was told about that. "word by word" is a long answer, "think first" a late one, and "make the file"
-asks to run a command."""
-import itertools, json, time
+asks to run a command. "the shelf", "the agent", "the command" and "the steps" do what they say, and what Tether says is to be
+read is read. With a file as its argument it writes down there what it was sent."""
+import itertools, json, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -20,6 +21,38 @@ def last(body):
     return m["content"] if isinstance(m["content"], str) else "\n".join(words(m["content"]))
 
 
+def tether(body, new, names):
+    """What a session of Tether does here. None: something else is asked."""
+    said = json.dumps(new)
+    shell = next((n for n in ("Bash", "PowerShell") if n in names), None)
+    use = lambda name, **more: dict(type="tool_use", id="toolu_scripted%06d" % next(ids), name=name, input=more)
+    child = "child work" in json.dumps(body["messages"][0])
+    if names:
+        with open(sys.argv[1], "a") as f:
+            f.write(json.dumps(dict(child=child, new=new)) + "\n")
+    if child and shell:
+        return use(shell, command="sleep 3", description="Look")
+    for tool in ("room_read", "shelf_read"):
+        if tool + " tool" in said and "mcp__tether__" + tool in names:
+            return use("mcp__tether__" + tool)
+    last, steps = None, 0
+    for m in body["messages"]:
+        for b in [dict(type="text", text=m["content"])] if isinstance(m["content"], str) else m["content"]:
+            if b["type"] == "text" and m["role"] == "user" and b["text"].lower().startswith(("ask the shelf", "start the ", "do the steps", "tell me")):
+                last, steps = b["text"].lower().strip(), 0
+            steps += b["type"] == "tool_use" and b["name"] == shell
+    if last == "do the steps" and steps < 10:
+        return use(shell, command="sleep 2; echo a step is done", description="A step")
+    if any(b["type"] == "tool_result" for b in new):
+        return None
+    if last == "ask the shelf":
+        return use("mcp__tether__shelf_ask", kind="question", question="Which colour?", options=["Blue", "Red"], recommended="Blue")
+    if last == "start the agent":
+        return use("Agent", description="Looks", prompt="child work", subagent_type="general-purpose", run_in_background=True)
+    if last == "start the command":
+        return use(shell, command="sleep 600", description="Waits", run_in_background=True)
+
+
 def answer(body):
     # Everything since its last answer: what a hook adds may be a message of its own after the prompt.
     new = []
@@ -29,6 +62,9 @@ def answer(body):
         new[:0] = [{"type": "text", "text": m["content"]}] if isinstance(m["content"], str) else m["content"]
     text = "\n".join(words(new))
     names = [t["name"] for t in body.get("tools", [])]
+    own = tether(body, new, names) if len(sys.argv) > 1 else None
+    if own:
+        return own
     if "use the list" in text and "mcp__persona__list" in names:
         return dict(type="tool_use", id="toolu_scripted0001", name="mcp__persona__list", input={"do": "add", "items": [{"text": "Look at the cart"}]})
     shell = next((n for n in ("Bash", "PowerShell") if n in names), None)

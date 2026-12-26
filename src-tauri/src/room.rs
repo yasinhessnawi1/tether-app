@@ -286,6 +286,16 @@ impl Room {
         r.members.get(tab).is_some_and(|m| m.unread.iter().any(|s| s.from.is_none() && s.to.is_some() && !asking(s)))
     }
 
+    /// Whether this session has something to read that it was not told of. It counts as told then. `asks`:
+    /// its answer ends with a question to the person, see `spoken_to`.
+    pub(crate) fn tells(&self, tab: &str, asks: bool) -> bool {
+        let news = self.unread().iter().any(|t| t == tab) && (!asks || self.spoken_to(tab));
+        if news {
+            self.told_of_it(tab);
+        }
+        news
+    }
+
     /// Its program has just begun, perhaps in the place of one that a limit had stopped: whatever that
     /// one was told, this one has to hear that there is something to read.
     pub(crate) fn begins(&self, tab: &str) {
@@ -903,10 +913,14 @@ fn reply(line: &str, ask: impl FnOnce(Value) -> Option<(String, bool)>) -> Optio
                 Some("room_read") => json!("read"),
                 Some("room_write") => json!("write"),
                 Some("tether_app") => json!("app"),
+                Some(crate::hears::TOOL) => json!(crate::hears::TOOL),
                 Some(name @ ("shelf_ask" | "shelf_read" | "shelf_withdraw")) => json!(name),
                 _ => return Some(error(id, -32602, "no such tool")),
             };
+            let hook = what["op"] == crate::hears::TOOL;
             let (text, wrong) = ask(what).unwrap_or(("Tether is not running, so nobody hears this.".into(), true));
+            // Claude shows a failure at each step, and there is nothing in it for the person.
+            let (text, wrong) = if hook && wrong { ("{}".into(), false) } else { (text, wrong) };
             let (text, picture) = crate::drive::split(&text);
             let mut content = vec![json!({ "type": "text", "text": text })];
             content.extend(picture.map(|p| json!({ "type": "image", "data": p, "mimeType": "image/jpeg" })));
@@ -916,6 +930,8 @@ fn reply(line: &str, ask: impl FnOnce(Value) -> Option<(String, bool)>) -> Optio
     };
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
 }
+
+const SILENT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// `tether --room`: ends when Claude closes its input.
 pub fn run(place: Option<&str>) -> i32 {
@@ -932,12 +948,26 @@ pub fn run(place: Option<&str>) -> i32 {
             }
         });
     }
+    // One that does not answer is left alone for a while: each step of the session would wait for it.
+    let mut silent: Option<std::time::Instant> = None;
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
             continue;
         }
-        if let Some(out) = reply(&line, |what| carry(&dir, tab.clone(), what)) {
+        let ask = |what: Value| {
+            let hook = what["op"] == crate::hears::TOOL;
+            if hook && silent.is_some_and(|t| t.elapsed() < SILENT) {
+                return None;
+            }
+            let since = std::time::Instant::now();
+            let heard = carry(&dir, tab.clone(), what);
+            if hook {
+                silent = (heard.is_none() && since.elapsed() >= crate::ask::HOOK_WITHIN).then(std::time::Instant::now);
+            }
+            heard
+        };
+        if let Some(out) = reply(&line, ask) {
             let mut to = std::io::stdout().lock();
             if writeln!(to, "{out}").and_then(|()| to.flush()).is_err() {
                 break;
@@ -1023,6 +1053,11 @@ pub mod commands {
         });
         let (r, p, l) = (Arc::clone(&room), ptys.clone(), lead.clone());
         ptys.asks().on_room(move |tab, what| {
+            // First of all: each step of a session waits for it.
+            let tells = |t: &str, asks: bool| if p.lent().has(t) { p.lent().tells(t, asks) } else { r.tells(t, asks) };
+            if let Some(answer) = crate::hears::take(&p, tab, what, tells) {
+                return answer;
+            }
             if let Some(answer) = crate::peer::check::take(what).or_else(|| crate::shelf::take(&p, tab, what)).or_else(|| crate::drive::take(&p, tab, what)) {
                 return answer;
             }
@@ -1272,6 +1307,22 @@ mod tests {
         assert!(r.ask(Some("pty-2"), &json!({ "op": "read" })).1);
         r.join("pty-2", "New").unwrap();
         assert_eq!(read(&r, "pty-2"), "There is nothing new.");
+    }
+
+    /// What it hears by itself in the middle of its work, see `hears`.
+    #[test]
+    fn a_session_that_heard_of_it_is_not_told_again() {
+        let r = room();
+        assert!(!r.tells("pty-1", false) && !r.tells("pty-9", false), "nothing is there");
+        r.say(None, "to all").unwrap();
+        assert!(!r.tells("pty-1", true), "its question to the person stands");
+        assert!(r.tells("pty-1", false) && !r.tells("pty-1", false), "once");
+        assert_eq!(r.unread(), ["pty-2", "pty-3"]);
+        r.say(Some("Shop"), "to you").unwrap();
+        assert!(r.tells("pty-1", true), "the person's word to it alone");
+        r.limit(vec!["near".into()]);
+        write(&r, "pty-1", None, "more");
+        assert!(!r.tells("pty-2", false), "the room stands still");
     }
 
     /// Going on after a limit exchanges the program. Its seat stays, so `ready` says nothing new.
@@ -1733,6 +1784,14 @@ mod tests {
         assert_eq!(asked("x").unwrap()["error"]["code"], -32700);
         let away = reply(r#"{"id":3,"method":"tools/call","params":{"name":"room_who"}}"#, |_| None).unwrap();
         assert_eq!(away["result"]["isError"], true);
+        // Claude asks this one itself, at each step. It is in no list, and a failure is no news.
+        let step = r#"{"id":4,"method":"tools/call","params":{"name":"hook","arguments":{"event":"PostToolBatch","op":"read"}}}"#;
+        assert_eq!(asked(step).unwrap()["result"]["content"][0]["text"], json!({ "event": "PostToolBatch", "op": "hook" }).to_string());
+        assert!(!list.to_string().contains("\"hook\""));
+        for lost in [None, Some((OUTSIDE.to_string(), true))] {
+            let got = reply(step, |_| lost).unwrap();
+            assert_eq!((&got["result"]["content"][0]["text"], &got["result"]["isError"]), (&json!("{}"), &json!(false)));
+        }
     }
 
     #[test]

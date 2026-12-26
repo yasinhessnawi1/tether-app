@@ -54,6 +54,8 @@ pub struct Sources {
     pub rows: Vec<SessionInfo>,
     /// What the sessions in Tether's own terminals say they do, by session.
     pub doing: HashMap<String, Doing>,
+    /// Those of them that have something running in the background.
+    pub beside: HashSet<String>,
     /// Sessions here whose last answer broke off.
     pub broke: HashSet<String>,
     /// Questions on the shelves that nobody has answered.
@@ -94,17 +96,26 @@ pub fn gather(ptys: &PtyManager, desk: Option<&Desk>) -> Sources {
     not_reached.sort();
     let broke = broken_off(&rows, shelf::now());
     rows.extend(there);
-    let doing = shelf::sessions_of(ptys).into_iter().filter_map(|(tab, by)| Some((by.session?, ptys.doing(&tab)?))).collect();
+    let (mut doing, mut beside) = (HashMap::new(), HashSet::new());
+    for (tab, by) in shelf::sessions_of(ptys) {
+        let (Some(session), Some(does)) = (by.session, ptys.doing(&tab)) else { continue };
+        if ptys.beside(&tab) == Some(true) {
+            beside.insert(session.clone());
+        }
+        doing.insert(session, does);
+    }
     let asked = match desk {
         Some(d) => d.waiting(),
         None => ptys.shelf().all().into_iter().filter(|q| q.waits()).map(|asked| Put { machine: HERE.into(), label: String::new(), asked }).collect(),
     };
     let mut asks = desk.map_or_else(|| ptys.asks().list(), Desk::asks);
     asks.retain(Ask::waits);
-    Sources { rows, doing, broke, asked, asks, limits: limits::all(), notes: HashMap::new(), machines, not_reached }
+    Sources { rows, doing, beside, broke, asked, asks, limits: limits::all(), notes: HashMap::new(), machines, not_reached }
 }
 
 const THIS: &str = "this computer";
+/// Its turn is over, and an agent or a command of it still runs. Such a job is not done.
+const BESIDE: &str = "rests, with work in the background";
 
 /// The end of a transcript is read once for each time it changed.
 fn broken_off(rows: &[SessionInfo], now: u64) -> HashSet<String> {
@@ -291,7 +302,7 @@ impl Sources {
     fn doing(&self, r: &SessionInfo) -> &'static str {
         match self.doing.get(&r.session_id) {
             Some(Doing::Works) => return "works",
-            Some(Doing::Rests) => return "rests",
+            Some(Doing::Rests) => return if self.beside.contains(&r.session_id) { BESIDE } else { "rests" },
             Some(Doing::Asks) => return "asks",
             Some(Doing::Failed) => return "broke off",
             Some(Doing::Ended) | None => {}
@@ -300,6 +311,7 @@ impl Sources {
             Some("busy") => "works",
             Some("waiting") => "asks",
             Some("idle") => "rests",
+            Some("shell") => BESIDE,
             Some(_) => "not known",
             None if self.broke.contains(&r.session_id) => "broke off",
             None => "ended",
@@ -400,7 +412,7 @@ pub fn overview(s: &Sources, known: &Known, open: &[ProjectId], refs: &mut Refs,
 }
 
 fn rank(doing: &str) -> usize {
-    ["asks", "broke off", "works", "rests", "not known"].iter().position(|d| *d == doing).unwrap_or(5)
+    ["asks", "broke off", "works", BESIDE, "rests", "not known"].iter().position(|d| *d == doing).unwrap_or(6)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -463,7 +475,7 @@ fn bare(mut v: Value) -> Value {
 /// then quiet projects as a whole, which are counted; then the same with the others.
 pub fn fit(mut v: Value, most: usize) -> Value {
     let quiet = |p: &Value| {
-        let busy = |s: &Value| matches!(s["doing"].as_str(), Some("works" | "asks" | "broke off"));
+        let busy = |s: &Value| matches!(s["doing"].as_str(), Some("works" | "asks" | "broke off" | BESIDE));
         p["waits"].as_array().is_none_or(|w| w.is_empty()) && !p["sessions"].as_array().is_some_and(|s| s.iter().any(busy))
     };
     let mut long = v.to_string().chars().count();
@@ -509,7 +521,7 @@ pub fn news(s: &Sources, known: &Known, open: &[ProjectId], refs: &mut Refs, sin
     for (id, r) in s.sessions(known, now).filter(|(id, r)| open.contains(id) && r.updated_at > since) {
         let what = match s.doing(r) {
             // Its time changes all the while.
-            "works" | "asks" => continue,
+            "works" | "asks" | BESIDE => continue,
             "broke off" => "broke off",
             _ => "stopped",
         };
@@ -552,7 +564,7 @@ pub fn stands_still(s: &Sources, known: &Known, open: &[ProjectId], listed: &[Pr
         .sessions(known, now)
         .filter(|(id, _)| open.contains(id))
         .filter(|(_, r)| r.updated_at + 2 * HOUR <= now && r.updated_at + 7 * DAY >= now)
-        .filter(|(_, r)| !matches!(s.doing(r), "works" | "asks"))
+        .filter(|(_, r)| !matches!(s.doing(r), "works" | "asks" | BESIDE))
         .filter(|(id, r)| s.broke.contains(&r.session_id) || r.limit.as_ref().and_then(|l| l.resets_at).is_some_and(|t| t <= now) || listed.contains(id))
         .map(|(id, r)| Still { id: refs.session(r, id), project: id.clone(), name: said::one_line(&known[id].name, 60), title: said::quote(&r.title, TITLE), since: r.updated_at })
         .collect();
@@ -638,6 +650,10 @@ mod tests {
         let v = see(&s, &known, &open);
         let shown: Vec<_> = v["projects"][0]["sessions"].as_array().unwrap().iter().map(|x| x["doing"].as_str().unwrap()).collect();
         assert_eq!(shown, ["asks", "broke off", "rests", "rests", "not known"]);
+        s.beside.insert("a".into());
+        assert_eq!(s.doing(&s.rows[0]), BESIDE);
+        s.doing.insert("a".into(), Doing::Works);
+        assert_eq!((s.doing(&s.rows[0]), s.doing(&SessionInfo { live: live("shell"), ..row(HERE, "x", "/w/Shop") })), ("works", BESIDE));
         assert_eq!(v["projects"][0]["more_sessions"], 1);
         assert_eq!(v["projects"][0]["sessions"][0]["machine"], THIS);
         assert!(v["projects"][0].get("notes").is_none() && v["projects"][0]["sessions"][0].get("limit_until").is_none());

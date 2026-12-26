@@ -40,6 +40,8 @@ export interface Facts {
   newer: boolean;
   /** text comes as it is written, and a message can go while Claude works */
   live: boolean;
+  /** nobody confirms that this conversation is the one that runs in the terminal */
+  guessed: boolean;
   broken: string | null;
 }
 
@@ -95,8 +97,14 @@ export function blocks(rows: readonly Row[]): Block[] {
       work = lastWork = null;
       continue;
     }
-    work = null;
     const before = out[out.length - 1];
+    if (row.kind === "unknown") {
+      // One line for all that stand together, and the work around them goes on.
+      if (before?.kind === "unknown") (before.out ??= []).push(row);
+      else out.push({ kind: "unknown", id: row.id, row });
+      continue;
+    }
+    work = null;
     if (row.kind === "output") {
       // What a command printed stands under it.
       if (before?.kind === "ran") (before.out ??= []).push(row);
@@ -108,15 +116,25 @@ export function blocks(rows: readonly Row[]): Block[] {
       continue;
     }
     if (row.kind === "person") lastWork = null;
-    const kind = ({ person: "said", claude: "text", notice: "note", shell: "ran", command: "ran", compact: "compact", unknown: "unknown" } as const)[row.kind];
+    const kind = ({ person: "said", claude: "text", notice: "note", shell: "ran", command: "ran", compact: "compact" } as const)[row.kind];
     out.push({ kind, id: row.id, row });
   }
   return out;
 }
 
+/** What stands in a block of lines nobody knows, each name once. */
+export const newKinds = (b: Exclude<Block, Work>): string[] => unknowns([b.row, ...(b.out ?? [])]);
+
 /** Changes when the block has to be drawn anew. */
 export const stamp = (b: Block): string =>
   b.kind === "work" ? b.steps.map((s) => s.row.id + (s.result ? "+" : "")).join() + "|" + b.ms : b.id + "|" + (b.out?.length ?? 0) + "|" + (b.row.text?.length ?? 0);
+
+/** How it went, as the terminal has it too: one that failed counts for all, and what has no result yet is open. A thought is neither. */
+export function went(steps: readonly Step[]): "failed" | "open" | "ok" | null {
+  const did = steps.filter((s) => s.row.kind !== "thinking");
+  if (!did.length) return null;
+  return did.some((s) => s.result?.failed) ? "failed" : did.some((s) => !s.result) ? "open" : "ok";
+}
 
 // ---------------------------------------------------------------- work in one line
 
@@ -242,6 +260,9 @@ export function stateWord(f: Facts, cards: number): { text: string; needs: boole
   }
 }
 
+/** What to say where the page may show another conversation than its terminal. */
+export const unsure = (f: Facts): string => (f.guessed && f.state !== "starting" && f.state !== "ended" ? "May be an older conversation than the one in the terminal" : "");
+
 /** The names of what this Tether does not know, for the count. */
 export const unknowns = (rows: readonly Row[]): string[] => [...new Set(rows.flatMap((r) => (r.kind === "unknown" && r.name ? [r.name] : [])))];
 
@@ -268,7 +289,7 @@ export function found(all: readonly Block[], words: string, shows: (text: string
     if (b.kind === "work") return b.steps.map(stepShows).join("\n");
     const text = b.row.text ?? "";
     if (b.kind === "text") return shows(text);
-    if (b.kind === "unknown") return b.row.name ?? "";
+    if (b.kind === "unknown") return newKinds(b).join("\n");
     const out = (b.out ?? []).map((o) => (b.kind === "compact" ? shows(o.text ?? "") : (o.text ?? "")));
     return [b.kind === "ran" ? b.row.name : "", b.kind === "compact" && b.row.name === "summary" ? shows(text) : text, ...out].join("\n");
   };

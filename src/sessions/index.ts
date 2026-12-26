@@ -66,7 +66,7 @@ interface MachineState {
 }
 
 /** `away`: its machine does not answer. */
-interface RowSays { sign: Sign; since: number; away?: boolean }
+interface RowSays { sign: Sign; since: number; away?: boolean; beside?: boolean }
 
 const LS_VIEW = "tether.ses.view";
 const LS_OPEN = "tether.ses.open";
@@ -695,7 +695,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     const ms = state.get(machine);
     return !!m && !!ms?.error && m.kind !== "local" && Date.now() - ms.okAt > pollDelay(m.kind, 0);
   };
-  const wordFor = (said: RowSays, used: number) => (said.away ? "not reachable" : wordOf(said.sign, { since: said.since, used }));
+  const wordFor = (said: RowSays, used: number) => (said.away ? "not reachable" : wordOf(said.sign, { since: said.since, used, beside: said.beside }));
   /** The word of a row; updateTimes() keeps its time true. */
   function wordEl(said: RowSays, used: number): HTMLElement {
     if (said.sign === "closed" && !said.away) return timeEl("ses-time", used, "");

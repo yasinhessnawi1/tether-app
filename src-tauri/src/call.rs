@@ -75,10 +75,12 @@ fn plain(s: &str, most: usize) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(most).collect()
 }
 
-fn sentence(name: &str, why: Why) -> String {
+/// `beside`: something of it still runs in the background.
+fn sentence(name: &str, why: Why, beside: bool) -> String {
     let name = plain(name, NAME);
     let name = if name.is_empty() { "A session".into() } else { name };
     match why {
+        Why::Done if beside => format!("{name} has stopped, and something of it still runs in the background."),
         Why::Done => format!("{name} is done."),
         Why::Asks => format!("{name} asks you something."),
         Why::Failed => format!("{name} has stopped on an error."),
@@ -131,7 +133,7 @@ pub fn watch(ptys: PtyManager, looked: impl Fn() -> Option<String> + Send + 'sta
                 let Some(doing) = ptys.doing(&id) else { continue };
                 if let Some(why) = all.entry(id.clone()).or_default().step(doing, front.as_deref() == Some(&id), Instant::now()) {
                     let why = if why == Why::Done && asked(&id) { Why::Asks } else { why };
-                    call(&id, sentence(&name, why));
+                    call(&id, sentence(&name, why, ptys.beside(&id) == Some(true)));
                 }
             }
         }
@@ -289,7 +291,8 @@ mod tests {
         assert_eq!(c.may("pty-1", Some(&note(true)), "The build\nfailed", at).unwrap(), "Shop rate 9: The build failed");
         assert!(c.may("pty-1", Some(&note(true)), "x", at + Duration::from_secs(30)).is_err());
         assert!(c.may("pty-1", Some(&note(true)), "x", at + Duration::from_secs(61)).is_ok());
-        assert_eq!(sentence("Shop", Why::Asks), "Shop asks you something.");
+        assert_eq!(sentence("Shop", Why::Asks, false), "Shop asks you something.");
+        assert_eq!(sentence("Shop", Why::Done, true), "Shop has stopped, and something of it still runs in the background.");
         assert_eq!((ticked(&note(true)).as_deref(), ticked(&note(false))), (Some("Shop [[rate 9]]\u{7}"), None));
         assert_eq!(ticked(r#"{"title":"Shop","spec":{"kind":"claude"}}"#), None, "a note from before there was a tick");
     }

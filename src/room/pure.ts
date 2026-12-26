@@ -20,7 +20,7 @@ export function seats(ptys: PtyInfo[], room: RoomShown): Seat[] {
 /** What a session has not read, and why not. */
 export function unread(s: Seat): string {
   if (!s.unread) return "";
-  const why = { works: "reads it when it is done", asks: "waits for your answer in its tab", typed: "something may be typed at its prompt" };
+  const why = { works: "hears of it at its next step or when its turn ends", asks: "waits for your answer in its tab", typed: "something may be typed at its prompt" };
   return s.unread + " not read" + (s.held ? ", " + why[s.held] : "");
 }
 
@@ -39,7 +39,7 @@ export function free(sessions: readonly Pick<SessionInfo, "machine" | "sessionId
   // one message to take it, one to say where it is written down
   if (room.waits || room.left < 2) return out;
   sessions.forEach((s, i) => {
-    if (s.live?.status !== "idle") return;
+    if (s.live?.status !== "idle" && s.live?.status !== "shell") return;
     const there = ptys.filter((p) => readNote(p.note)?.spec.machine === s.machine);
     const tab = terminalOf(there, { sessionId: s.sessionId, pid: s.live.pid })?.id;
     const m = room.members.find((x) => x.tab === tab);

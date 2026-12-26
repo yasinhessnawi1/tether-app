@@ -25,7 +25,7 @@ enum At {
 }
 
 /// Finds status reports in a byte stream that is cut at arbitrary places.
-pub struct Scanner(At, Option<State>, bool, bool);
+pub struct Scanner(At, Option<State>, bool, bool, bool);
 
 /// What a program said last about itself.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -41,7 +41,7 @@ pub enum State {
 
 impl Default for Scanner {
     fn default() -> Self {
-        Scanner(At::Ground, None, false, false)
+        Scanner(At::Ground, None, false, false, false)
     }
 }
 
@@ -130,11 +130,21 @@ impl Scanner {
         std::mem::take(&mut self.3)
     }
 
+    /// Whether it has said something of itself since this was asked last, new or not.
+    pub fn said(&mut self) -> bool {
+        std::mem::take(&mut self.4)
+    }
+
     /// `7501;state=blocked:app=…`. None for a query or anything that names no state.
     fn report(&mut self, osc: &[u8]) -> Option<bool> {
         let text = std::str::from_utf8(osc.strip_prefix(b"7501;")?).ok()?;
         self.3 |= text == "?";
+        // One of its agents or commands: that is not what the program itself does.
+        if text.split(':').any(|kv| kv.starts_with("id=")) {
+            return None;
+        }
         let state = text.split(':').find_map(|kv| kv.strip_prefix("state="))?;
+        self.4 = true;
         self.1 = Some(match state {
             // Claude says "idle" before its first prompt and "done" after each answer.
             "idle" | "done" => State::Idle,
@@ -207,6 +217,16 @@ mod tests {
         assert_eq!((s.state(), s.worked()), (Some(State::Asks), false));
         assert_eq!(Scanner::last(b"\x1b]7501;state=working\x07text\x1b]7501;state=done\x07more"), Some(State::Idle));
         assert_eq!(Scanner::last(b"text"), None);
+    }
+
+    /// Measured with Claude Code 2.1.358: each agent and command has lines of its own, with its id.
+    #[test]
+    fn what_runs_beside_it_does_not_speak_for_it() {
+        let mut s = Scanner::default();
+        s.feed(b"\x1b]7501;state=done:app=claude-code\x07");
+        assert!(s.said() && !s.said());
+        assert_eq!(s.feed(b"\x1b]7501;state=working:app=claude-code:id=a3ad:title=TG9v\x07\x1b]7501;state=clear:id=a3ad\x07\x1b]7501;id=a:state=blocked\x07"), None);
+        assert_eq!((s.state(), s.worked(), s.said()), (Some(State::Idle), false, false));
     }
 
     #[test]

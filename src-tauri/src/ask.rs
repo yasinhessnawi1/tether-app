@@ -53,6 +53,8 @@ const CONFIRMED: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 7
 const MAX_ASK: u64 = 16 * 1024 * 1024;
 const HELLO_WITHIN: Duration = Duration::from_secs(5);
 const ROOM_WITHIN: Duration = Duration::from_secs(15);
+/// Less than Claude waits, see `hears`.
+pub(crate) const HOOK_WITHIN: Duration = Duration::from_secs(2);
 /// So many open questions are a mistake somewhere.
 pub(crate) const MOST: usize = 64;
 /// As long as a hook may take, in seconds: until the person is back.
@@ -201,6 +203,7 @@ fn hand_over(dir: &Path, tab: Option<String>, hook: Value, room: Option<Value>) 
     let _ = line.set_read_timeout(hello.room.as_ref().map(|w| match w["op"].as_str() {
         Some("app") => crate::drive::ANSWER_WITHIN,
         Some("check" | "join") => crate::peer::check::WITHIN,
+        Some(crate::hears::TOOL) => HOOK_WITHIN,
         _ => ROOM_WITHIN,
     }));
     Some(line)

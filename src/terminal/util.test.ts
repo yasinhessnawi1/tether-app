@@ -121,6 +121,7 @@ describe("parseStatus", () => {
   });
   it("does not trust the message", () => {
     expect(parseStatus("state=working:msg=" + b64("a\x1b[31mb\nc\u202ed"))?.msg).toBe("a [31mb c d");
+    expect(parseStatus("state=working:app=claude-code:id=a3ad:title=TG9v")).toBeNull();
     expect(parseStatus("state=working:msg=%%%")).toEqual({ state: "working", msg: "" });
     expect(parseStatus("state=working:msg=" + b64("x".repeat(500)))?.msg).toHaveLength(201);
   });
