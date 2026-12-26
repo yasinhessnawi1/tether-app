@@ -476,6 +476,8 @@ impl Views {
             note["spec"]["cwd"] = cwd.clone().into();
             spec.cwd = cwd;
         }
+        // A paired machine that opened it here calls this one by its key.
+        spec.machine = "local".into();
         note[RESTARTED] = true.into();
         match ptys.change_with_mod(tab, spec, note.to_string(), || sessions::local_live_pids(session).is_empty()) {
             Ok(true) => Ok(()),
