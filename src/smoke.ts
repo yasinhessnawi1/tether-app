@@ -1259,7 +1259,9 @@ async function smokeKept(hd: SmokeHandles, check: Check): Promise<void> {
   });
   await check("one that ran through the restart as a page", async () => {
     const shown = (sel: string) => [...document.querySelectorAll<HTMLElement>(sel)].filter((e) => e.getClientRects().length > 0);
-    shown(".lay-claude .term-tab")[0].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 60 }));
+    const tab = shown(".lay-claude .term-tab").find((e) => /Kept session/.test(e.textContent ?? ""));
+    if (!tab) throw new Error("its tab is not there, only " + shown(".lay-claude .term-tab").map((e) => e.textContent).join(", "));
+    tab.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 60 }));
     const entry = () => shown(".ses-menu-item").find((e) => /^Show as page/.test(e.textContent ?? ""));
     if (!(await until(() => !!entry(), 3000))) throw new Error("its menu has no entry for it");
     entry()!.click();
