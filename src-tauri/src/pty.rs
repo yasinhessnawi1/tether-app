@@ -273,8 +273,14 @@ impl Line {
     }
 
     /// `beside`: also when something of it runs in the background, which ends with it.
+    /// A terminal that waits may stand at the menu of a limit. What waits by Claude's own file is a question.
     fn leavable(&self, beside: bool) -> bool {
-        self.ended.is_none() && !self.changing && !self.touched && (beside || self.stand.beside != Some(true)) && matches!(self.turn(), Some(Doing::Rests | Doing::Failed | Doing::Asks))
+        let rests = match self.turn() {
+            Some(Doing::Rests | Doing::Failed) => true,
+            Some(Doing::Asks) => self.state == Some(State::Asks),
+            _ => false,
+        };
+        rests && self.ended.is_none() && !self.changing && !self.touched && (beside || self.stand.beside != Some(true))
     }
 
     /// Nothing more comes. The queue closes, which tells the sender to look at how it ended.
@@ -2020,6 +2026,12 @@ impl PtyManager {
         let Some(line) = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line)) else { return false };
         let l = lock(&line);
         l.leavable(beside)
+    }
+
+    /// Whether its terminal itself says what it does. Without that nobody can end it without a risk.
+    pub fn tells(&self, id: &str) -> bool {
+        let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line));
+        line.is_some_and(|l| lock(&l).state.is_some())
     }
 
     /// Whether a turn runs there, see `standing`. None: not known yet, or it is not on this machine.
