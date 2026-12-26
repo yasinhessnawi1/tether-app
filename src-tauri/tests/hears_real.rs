@@ -128,11 +128,6 @@ fn news_reaches_the_real_claude() {
     let spec = PtySpec { machine: "local".into(), kind: "claude".into(), cwd: cwd.clone(), env_config_dir: None, args: Some(args), cols: 120, rows: 40 };
     let note = json!({ "title": "Work", "spec": { "kind": "claude", "machine": "local", "cwd": cwd, "args": spec.args } }).to_string();
     let tab = ptys.open_unseen(spec, note).unwrap();
-    if cfg!(windows) {
-        // It asks its terminal where the mark stands, and shows nothing before the answer.
-        std::thread::sleep(Duration::from_secs(1));
-        ptys.write(&tab, b"\x1b[1;1R").unwrap();
-    }
     let room = Arc::new(Room::default());
     // As the sessions of a paired machine are reached. A window tells its own by the same `nudge` and hook.
     let p = ptys.clone();

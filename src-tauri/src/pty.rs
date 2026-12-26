@@ -1388,6 +1388,8 @@ impl PtyManager {
             .spawn(move || {
                 let mut buf = vec![0u8; READ_CHUNK];
                 let mut scanner = Scanner::default();
+                // A Windows console asks where the cursor is, once, and starts no program before the answer.
+                let mut begins = cfg!(windows);
                 let page = |l: &Line| l.out.as_ref().and_then(|(tx, _)| tx.clone());
                 let first = page(&lock(&line)).filter(|_| clear);
                 if let Some(tx) = first {
@@ -1435,6 +1437,15 @@ impl PtyManager {
                             if scanner.asked() && (hidden || tx.is_none()) {
                                 if let Some(inner) = inner.upgrade() {
                                     let _ = PtyManager { inner }.write(&reader_id, crate::status::UNDERSTOOD);
+                                }
+                            }
+                            if begins && buf[..n].windows(4).any(|w| w == b"\x1b[6n") {
+                                begins = false;
+                                // The page answers it, but not when it finds the question in the history.
+                                if hidden || tx.is_none() {
+                                    if let Some(inner) = inner.upgrade() {
+                                        let _ = PtyManager { inner }.write(&reader_id, b"\x1b[1;1R");
+                                    }
                                 }
                             }
                             if stirs {
@@ -3871,6 +3882,30 @@ mod windows_tests {
 
         fn text(&self) -> String {
             String::from_utf8_lossy(&self.out).into_owned()
+        }
+    }
+
+    /// As after a crash, or when it goes on at a limit while its tab is closed.
+    #[test]
+    fn a_program_that_nobody_shows_begins_all_the_same() {
+        for mgr in [PtyManager::default(), PtyManager::hidden()] {
+            let file = std::env::temp_dir().join(format!("tether-unseen-{}-{}", std::process::id(), mgr.inner.hidden));
+            let _ = std::fs::remove_file(&file);
+            let mut cmd = CommandBuilder::new("cmd.exe");
+            cmd.args(["/d", "/q", "/c", &format!("echo began> {}", file.display())]);
+            cmd.env_clear();
+            for (k, v) in util::base_env() {
+                cmd.env(k, v);
+            }
+            cmd.cwd(util::home());
+            mgr.spawn_for(cmd, size(80, 24), String::new(), Shows::Nobody, Since::Page(0)).unwrap();
+            let began = (0..200).any(|_| {
+                std::thread::sleep(Duration::from_millis(50));
+                std::fs::read_to_string(&file).is_ok_and(|t| t.contains("began"))
+            });
+            assert!(began, "it still waits for somebody to say where the cursor is");
+            mgr.kill_all();
+            let _ = std::fs::remove_file(&file);
         }
     }
 
