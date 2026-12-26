@@ -6,6 +6,11 @@
 // sessions with the stand-in claude. The Remote view is not opened, because it loads claude.ai.
 import { emit } from "@tauri-apps/api/event";
 import { api } from "./api";
+import { tell as tellDisk } from "./disk";
+import { warning } from "./disk/pure";
+import { HERE } from "./platform";
+import * as source from "./source";
+import { offer } from "./source/pure";
 import { type Check, type SmokeHandles, Skip, sleep, until } from "./smoke";
 import { type Box, gist, leftOf } from "./smoke-rules";
 import { CAREFUL_MS } from "./terminal/gate";
@@ -917,6 +922,59 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await click(one(".ed-tab.is-active .ed-tab-close"));
     await must(() => hd.editor!.count() === 0, "the file did not close");
     return said.join("; ");
+  });
+
+  await check("a full disk and a new Claude Code", async () => {
+    hd.hush();
+    const said = () => one(".msg .msg-text").textContent ?? "";
+    const themes = async (name: string) => {
+      for (const theme of ["light", "dark"]) {
+        document.documentElement.dataset.theme = theme;
+        if (env.pictures) await pictureAsIs(theme + "-" + name);
+      }
+      document.documentElement.dataset.theme = hd.ctx.theme();
+    };
+    const whole = () => {
+      const el = one(".msg .msg-text");
+      if (el.scrollWidth > el.clientWidth) throw new Error("the line is too narrow for: " + said());
+    };
+    const GB = 1024 ** 3;
+    let pressed = 0;
+    for (const [level, free, name] of [[1, 4.2, "disk-low"], [2, 0.6, "disk-nearly-full"]] as const) {
+      tellDisk(hd.ctx, "local", warning({ free: free * GB, total: 500 * GB, level }, HERE), () => {
+        pressed++;
+        tellDisk(hd.ctx, "local", null, () => {});
+      });
+      if (!/^Disk .*: (4\.2 GB|614 MB) /.test(said())) throw new Error("the line says " + said());
+      whole();
+      await themes(name);
+      await sleep(CAREFUL_MS + 200);
+      await click(one(".msg-do"));
+      await must(() => pressed === level && said() === "Messages", () => "after OK the line says " + said());
+    }
+
+    const lines = ["Added the command /beds, which draws a map of the garden", "The key Ctrl+G now opens the list of tools", 'The tool "Rake" takes a second folder', "Fixed a session that stopped at the third row"];
+    const news = { from: "2.1.9", to: "2.1.10", new: ["command:/beds", "tool:Rake"], gone: ["setting:oldBeds"], lines, bench: "passed" };
+    const found = { folder: env.cwd, repository: "example-org/tether", known: "2.1.8", begun: false, text: JSON.stringify(news) };
+    const n = offer(found, null)!;
+    let answer: string | null | undefined;
+    hd.ctx.scriptDialogs(null);
+    source.tell(hd.ctx, n, found, () => void source.choose(hd.ctx, n, found, "Main").then((a) => (answer = a)));
+    try {
+      if (said() !== "Claude Code 2.1.10 is out") throw new Error("the line says " + said());
+      whole();
+      await themes("claude-code-is-new");
+      await sleep(CAREFUL_MS + 200);
+      await click(one(".msg-do"));
+      await must(() => dialogTitle() === "Claude Code 2.1.10", "no question came");
+      await themes("dialog-claude-code");
+      await key(KEY.escape);
+      await noDialog();
+      await must(() => answer === null, "Escape was taken for " + answer);
+    } finally {
+      source.untell(hd.ctx);
+      hd.ctx.scriptDialogs({});
+    }
   });
 
   // ---------------------------------------------------------------- pictures

@@ -349,7 +349,7 @@ impl Store {
         let mut order = self.order();
         order.retain(|t| t != tree);
         order.push(tree.into());
-        let _ = std::fs::write(self.git.join("order"), order.join("\n"));
+        let _ = crate::peer::store::write_private(&self.git.join("order"), order.join("\n").as_bytes());
         Ok(())
     }
 
@@ -371,7 +371,7 @@ impl Store {
         for t in all.iter().filter(|t| now.as_deref() != Some(**t) && !stay.iter().any(|s| s == *t)) {
             self.ask(&["update-ref", "-d", &format!("{KNOWN}/{t}")])?;
         }
-        let _ = std::fs::write(self.git.join("order"), stay.join("\n"));
+        let _ = crate::peer::store::write_private(&self.git.join("order"), stay.join("\n").as_bytes());
         // What is young may belong to a move that is still on its way.
         self.ask(&["-c", "pack.threads=1", "-c", "pack.windowMemory=64m", "-c", "core.bigFileThreshold=16m", "gc", "-q", "--prune=1.day.ago"]).map(drop)
     }

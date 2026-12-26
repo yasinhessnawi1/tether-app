@@ -395,7 +395,10 @@ fn hold(start: Start, dir: &Path, tell: impl FnOnce(Result<Address, String>)) {
         let part = file.with_extension("part");
         let _ = std::fs::remove_file(&part);
         let mut f = crate::os::private(std::fs::OpenOptions::new().write(true).create_new(true)).open(&part).map_err(said)?;
-        f.write_all(&serde_json::to_vec(&address).map_err(|e| e.to_string())?).map_err(said)?;
+        f.write_all(&serde_json::to_vec(&address).map_err(|e| e.to_string())?).map_err(|e| {
+            let _ = std::fs::remove_file(&part);
+            said(e)
+        })?;
         drop(f);
         // Last, so that nothing runs that nobody can reach.
         let holder = Holder::open(start).inspect_err(|_| drop(std::fs::remove_file(&part)))?;
@@ -689,7 +692,7 @@ fn program() -> Io<PathBuf> {
         let _ = std::fs::remove_file(old.path());
     }
     let part = dir.join(format!("part-{}", std::process::id()));
-    std::fs::copy(&exe, &part)?;
+    std::fs::copy(&exe, &part).inspect_err(|_| drop(std::fs::remove_file(&part)))?;
     match std::fs::rename(&part, &copy) {
         // Another one was faster.
         Err(_) if copy.is_file() => drop(std::fs::remove_file(&part)),

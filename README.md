@@ -21,6 +21,7 @@ terminals, files and pages.
 - **On at a limit**: put accounts together under "Accounts & machines", and a session that meets a usage limit goes on by itself with the next one that is free. When none is, or without a combination, it goes on once the limit is over. On a paired machine too, also while this one sleeps. It keeps the permission setting its tab was opened with, also when that skips them all. Anthropic's terms do not say whether changing accounts this way is allowed; the choice is yours.
 - **End, name and move sessions from the list**: the × ends one, also one that runs in another terminal, and Tether can go on with it here. The conversation is always kept.
 - **One sign for each state**, the same in the list and on the tabs: an amber diamond needs you, a triangle is broken, a disc has finished and you have not looked, a half-filled ring works. Beside it stands since when.
+- **A word before the disk is full**: once when room gets short where Claude writes down your sessions, and once more when it is nearly gone, also for your paired computers. Tether deletes nothing by itself.
 - **On a Mac, a session that calls you**: right-click its tab, "Call me when it stops", and the Mac says it aloud when it is done or asks something. Quiet while you look at it, and while any program uses a microphone.
 - **Colours for long days**, light, dark or as the system. The menu View also has more contrast, a terminal that stays dark, and the colours of before.
 - **The text as large as you need it**: `⌘+`, `⌘−` and `⌘0` (elsewhere `Ctrl`) for terminal, files and web pages. A web page in front keeps a size of its own. Where a file and Claude do not both fit, you choose which one shows.
@@ -234,7 +235,7 @@ A Tauri v2 app: Rust behind, plain TypeScript in front, xterm.js for the termina
 | `src-tauri/src/own.rs`, `src/own/` | Tether's own settings, and how paired computers keep them the same |
 | `src-tauri/src/ask.rs`, `desk.rs`, `notch.rs` | Claude's questions outside the terminal |
 | `src-tauri/src/talk/`, `src/talk/` | a session as a page: `read.rs` and `rows.rs` read its transcript, `send.rs` is the only place that presses keys for it, `door.rs` and `seal.rs` listen to the mod in `src-tauri/mod/`, `far.rs` asks a paired machine for the page of its session |
-| `compat/claude-code.json` | what Tether knows of Claude Code; `scripts/claude-watch/` compares it with a new version |
+| `compat/claude-code.json` | what Tether knows of Claude Code; `scripts/claude-watch/` compares it with a new version every day. Where the source of Tether is checked out, Tether says so and offers a session that gets it ready |
 | `src-tauri/src/written.rs`, `goahead.rs` | the question an answer ends with |
 | `src-tauri/src/update.rs` | signed updates |
 

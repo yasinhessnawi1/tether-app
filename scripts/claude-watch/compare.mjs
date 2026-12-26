@@ -6,6 +6,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { newer } from "./form.mjs";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "../..");
 /** The files that the workflow puts into the folder, and where they come from. */
@@ -50,13 +51,6 @@ export function names(pages) {
   ];
   return [...new Set(ids)].sort();
 }
-
-const parts = (v) => v.split(".").map(Number);
-export const newer = (a, b) => {
-  const [x, y] = [parts(a), parts(b)];
-  const i = x.findIndex((n, i) => n !== y[i]);
-  return i >= 0 && x[i] > y[i];
-};
 
 /** The changelog by version, newest first. */
 export function versions(changelog) {

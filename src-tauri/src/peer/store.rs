@@ -38,9 +38,12 @@ struct Cached {
     peers: Vec<Peer>,
 }
 
-/// Written whole or not at all, and readable by this user only.
+/// Written whole or not at all, and readable by this user only. On a full disk the file stays as it was.
 pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
+    write_whole(path, |f| std::io::Write::write_all(f, bytes))
+}
+
+fn write_whole(path: &Path, put: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> Result<(), String> {
     let fail = |e: std::io::Error| format!("{}: {e}", path.display());
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(fail)?;
@@ -52,8 +55,24 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut file = options.open(&tmp).map_err(fail)?;
-    file.write_all(bytes).and_then(|_| file.sync_all()).map_err(fail)?;
-    std::fs::rename(&tmp, path).map_err(fail)
+    let written = put(&mut file).and_then(|()| file.sync_all());
+    drop(file);
+    written.and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| {
+        // It would take the little room that is left.
+        let _ = std::fs::remove_file(&tmp);
+        fail(e)
+    })
+}
+
+/// A copy with the rights of `from`. What was in its place stays until all of it is there.
+pub fn copy_whole(from: &Path, to: &Path) -> Result<(), String> {
+    let mut name = to.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".tmp-{}", std::process::id()));
+    let tmp = to.with_file_name(name);
+    std::fs::copy(from, &tmp).and_then(|_| std::fs::rename(&tmp, to)).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", to.display())
+    })
 }
 
 /// The key that is this machine's identity; made on first use. One that cannot be read is
@@ -169,6 +188,28 @@ mod tests {
         b.remove(&one.id).unwrap();
         assert!(!a.may_control_me(&one.id));
         assert!(a.may_control_me(&two.id));
+    }
+
+    #[test]
+    fn a_full_disk_leaves_the_file_as_it_was() {
+        use std::io::Write;
+        let dir = temp_dir("full-disk");
+        let path = dir.join("peers.json");
+        let full = |f: &mut std::fs::File| f.write_all(b"{\"pee").and(Err(std::io::ErrorKind::StorageFull.into()));
+        let all = || std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
+        assert!(write_whole(&path, full).unwrap_err().contains("peers.json"));
+        assert!(all().is_empty(), "half a file: {:?}", all());
+        write_private(&path, b"{\"peers\":[]}").unwrap();
+        assert!(write_whole(&path, full).is_err());
+        assert_eq!((std::fs::read(&path).unwrap(), all()), (b"{\"peers\":[]}".to_vec(), vec!["peers.json".to_string()]));
+
+        // a copy that fails takes nothing away either
+        assert!(copy_whole(&dir.join("gone"), &path).is_err());
+        assert_eq!((std::fs::read(&path).unwrap(), all().len()), (b"{\"peers\":[]}".to_vec(), 1));
+        std::fs::write(dir.join("new"), "new").unwrap();
+        copy_whole(&dir.join("new"), &path).unwrap();
+        assert_eq!((std::fs::read(&path).unwrap(), all().len()), (b"new".to_vec(), 2));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

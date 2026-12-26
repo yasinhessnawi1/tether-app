@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 
 use crate::machines::config_dir;
 use crate::os;
+use crate::peer::store::{copy_whole, write_private};
 
 /// The public half of the release key. A test build can be made with another one.
 const KEY: &str = match option_env!("TETHER_UPDATE_KEY") {
@@ -148,7 +149,8 @@ fn refused(dir: &Path) -> Vec<String> {
 fn refuse(dir: &Path, version: &str) {
     let mut all = refused(dir);
     all.push(version.into());
-    let _ = std::fs::write(dir.join(REFUSED), all.join("\n"));
+    // Emptied, it would forget the others, and they were tried again.
+    let _ = write_private(&dir.join(REFUSED), all.join("\n").as_bytes());
 }
 
 /// The program inside what a release holds for this kind of machine.
@@ -261,7 +263,10 @@ pub fn look() -> Result<Option<Ready>, String> {
 pub fn replace_program(new: &Path, exe: &Path) -> Result<(), String> {
     let fail = |e: std::io::Error| format!("{}: {e}", exe.display());
     let beside = exe.with_file_name(".tether.new");
-    std::fs::copy(new, &beside).map_err(fail)?;
+    std::fs::copy(new, &beside).map_err(|e| {
+        let _ = std::fs::remove_file(&beside);
+        fail(e)
+    })?;
     if !cfg!(windows) {
         return std::fs::rename(&beside, exe).map_err(fail);
     }
@@ -294,9 +299,9 @@ pub fn replace_service(new: &Ready, exe: &Path) -> Result<(), String> {
 }
 
 fn replace_on_trial(dir: &Path, new: &Ready, exe: &Path) -> Result<(), String> {
-    let kept = std::fs::copy(exe, dir.join(SERVICE_BEFORE));
+    let kept = copy_whole(exe, &dir.join(SERVICE_BEFORE));
     replace_program(&new.path, exe)?;
-    if let Err(e) = kept.and_then(|_| std::fs::write(dir.join(SERVICE_TRIAL), &new.version)) {
+    if let Err(e) = kept.and_then(|()| write_private(&dir.join(SERVICE_TRIAL), new.version.as_bytes())) {
         eprintln!("no way back from {}: {e}", new.version);
     }
     Ok(())
@@ -316,11 +321,11 @@ fn begins(dir: &Path, here: &str, exe: &Path) -> bool {
         Some((v, AGAIN)) if v == here => go_back(dir, here, exe),
         // Where it `BEGAN`, nobody has said why it is gone.
         Some((v, BEGAN | ONCE)) if v == here => {
-            let _ = std::fs::write(&note, format!("{here} {AGAIN}"));
+            let _ = write_private(&note, format!("{here} {AGAIN}").as_bytes());
             false
         }
         None if text.trim() == here => {
-            let _ = std::fs::write(&note, format!("{here} {BEGAN}"));
+            let _ = write_private(&note, format!("{here} {BEGAN}").as_bytes());
             false
         }
         // Another one was installed since.
@@ -350,7 +355,7 @@ fn stops(dir: &Path, here: &str) {
         Some((v, AGAIN)) if v == here => format!("{here} {ONCE}"),
         _ => return,
     };
-    let _ = std::fs::write(&note, to);
+    let _ = write_private(&note, to.as_bytes());
 }
 
 /// What the note says after the version: it runs; it was gone too soon once and does not run; it
@@ -374,7 +379,7 @@ pub fn service_failed(exe: &Path) -> bool {
 fn fell_short(dir: &Path, here: &str, exe: &Path) -> bool {
     let note = dir.join(SERVICE_TRIAL);
     let first = std::fs::read_to_string(&note).is_ok_and(|t| t.trim() == format!("{here} {BEGAN}"));
-    if first && std::fs::write(&note, format!("{here} {ONCE}")).is_ok() {
+    if first && write_private(&note, format!("{here} {ONCE}").as_bytes()).is_ok() {
         return true;
     }
     go_back(dir, here, exe)
@@ -566,7 +571,7 @@ fn alive(pid: i32) -> bool {
 /// The new version says that its process runs, then that its page is there, and that it ends as it should.
 pub fn note_started(step: &str) {
     if dir().is_dir() {
-        let _ = std::fs::write(dir().join(step), format!("{HERE} {}", std::process::id()));
+        let _ = write_private(&dir().join(step), format!("{HERE} {}", std::process::id()).as_bytes());
     }
 }
 
@@ -605,7 +610,7 @@ fn swap(dir: &Path, app: &Path, new: &Path, version: &str, wait: Duration, open:
 }
 
 fn next_start_is_watched(dir: &Path, before: &Path, version: &str) {
-    if let Err(e) = std::fs::write(dir.join(TRIAL), format!("{version}\n{}", before.display())) {
+    if let Err(e) = write_private(&dir.join(TRIAL), format!("{version}\n{}", before.display()).as_bytes()) {
         eprintln!("no way back from {version}: {e}");
     }
 }
@@ -639,7 +644,7 @@ fn watch(dir: &Path, app: &Path, new: &Path, version: &str, wait: Duration, open
     if runs || quit {
         let first = !std::fs::read_to_string(dir.join(BLANK)).is_ok_and(|v| v == version);
         if first {
-            std::fs::write(dir.join(BLANK), version).map_err(|e| e.to_string())?;
+            write_private(&dir.join(BLANK), version.as_bytes())?;
             next_start_is_watched(dir, new, version);
             return Err(format!("{version} ran, but its page did not report; its next start is watched"));
         }
@@ -724,7 +729,7 @@ pub fn run_swap(args: &[String]) -> i32 {
         Err(e) => {
             eprintln!("{e}");
             // For the version that is open again: it tells the person, and does not try by itself.
-            let _ = std::fs::write(dir.join("failed"), format!("{version}\n{e}"));
+            let _ = write_private(&dir.join("failed"), format!("{version}\n{e}").as_bytes());
             1
         }
     }
@@ -749,6 +754,12 @@ fn failed_in(dir: &Path, version: &str) -> Option<String> {
     let text = std::fs::read_to_string(dir.join("failed")).ok()?;
     let (v, why) = text.split_once('\n')?;
     (v == version).then(|| why.trim().to_string())
+}
+
+/// Who the releases belong to on GitHub, and Tether's own source beside them.
+#[cfg(any(feature = "gui", test))]
+pub(crate) fn owner() -> &'static str {
+    RELEASES.split('/').nth(3).unwrap_or_default()
 }
 
 #[cfg(test)]
