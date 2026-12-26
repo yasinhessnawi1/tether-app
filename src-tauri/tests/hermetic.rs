@@ -1937,6 +1937,9 @@ fn far_pages(fx: &Fx, mgr: &pty::PtyManager, there: &pty::PtyManager, machine: &
         }
     };
     assert!(last.starts_with(&format!("--resume {id} ")) && last.contains("--dangerously-skip-permissions") && last.contains("--plugin-dir"), "{last}");
+    // The terminal here is still the one of that session, and shows the new program.
+    assert!(t.wait_for("--plugin-dir", 10.0), "{}", t.text());
+    assert!(mgr.far_places().unwrap().iter().any(|(here, _, at)| *here == t.id && *at == tab));
     assert!(there.note(&tab).is_some_and(|n| n.contains("peer:")), "it is still told to be another device's");
     std::thread::sleep(Duration::from_millis(500));
     says("idle");

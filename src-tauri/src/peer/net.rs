@@ -53,6 +53,8 @@ const LISTED_PAUSE: Duration = Duration::from_millis(500);
 pub const UNREACHED: &str = "is not reachable";
 /// Said by `Net::call` where the other side let the caller in no further.
 pub const REFUSED: &str = "The other machine refused: it is not paired with this one, or allows no control.";
+/// Said to one whose rights were taken while it asked.
+pub const NOT_ANY_MORE: &str = "This machine is no longer paired.";
 pub const NO_CONTROL: &str = "This machine may not control the other one. Pair the two again to change that.";
 
 /// How machines find each other.
@@ -397,7 +399,7 @@ impl Net {
     async fn answer(self: Arc<Net>, from: EndpointId, mut tx: SendStream, mut rx: RecvStream) {
         let reply = match wire::recv::<Request>(&mut rx, MAX_REQUEST).await {
             Err(e) => Reply::Err(e),
-            Ok(_) if !self.store.may_control_me(&from) => Reply::Err("This machine is no longer paired.".into()),
+            Ok(_) if !self.store.may_control_me(&from) => Reply::Err(NOT_ANY_MORE.into()),
             Ok(r) if r.method == TERMINAL => match (self.service.terminals(), serde_json::from_value(r.params)) {
                 (Some(mgr), Ok(start)) => return term::serve(mgr, start, tx, rx).await,
                 // As `term::serve` words a refusal.

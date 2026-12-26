@@ -95,7 +95,8 @@ fn got(said: Result<Value, String>) -> Got {
         },
         Err(e) if e.contains(&format!("does not know \"{STEP}\"")) => Got::Not(OLD.into()),
         Err(e) if e == peer::service::OTHER_VERSION => Got::Not(ODD.into()),
-        Err(e) if e == peer::net::REFUSED || e == peer::net::NO_CONTROL => Got::Not(e),
+        // To ask once more would change nothing.
+        Err(e) if [peer::net::REFUSED, peer::net::NO_CONTROL, peer::net::NOT_ANY_MORE, peer::wire::TOO_LARGE].contains(&e.as_str()) => Got::Not(e),
         Err(e) => Got::Away(e),
     }
 }
@@ -299,7 +300,9 @@ mod tests {
         assert_eq!(got(Ok(json!({ "not": "this session has ended" }))), Got::Not("this session has ended".into()));
         assert_eq!(got(Ok(json!([1]))), Got::Not(ODD.into()));
         assert_eq!(got(Err("The connection to the other machine was lost.".into())), Got::Away("The connection to the other machine was lost.".into()));
-        assert_eq!(got(Err(peer::net::REFUSED.into())), Got::Not(peer::net::REFUSED.into()));
+        for e in [peer::net::REFUSED, peer::net::NOT_ANY_MORE, peer::wire::TOO_LARGE] {
+            assert_eq!(got(Err(e.into())), Got::Not(e.into()));
+        }
         // what a Tether from before pages answers
         let Got::Not(why) = got(Err("The Tether on the other machine does not know \"talk_step\". Update it.".into())) else { panic!() };
         assert!(why.contains("older") && why.contains("terminal"), "{why}");

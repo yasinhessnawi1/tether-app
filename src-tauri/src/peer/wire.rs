@@ -5,10 +5,11 @@ use serde::{de::DeserializeOwned, Serialize};
 
 /// Longer than any reply. A length above this is a broken or hostile sender.
 pub const MAX_FRAME: usize = 64 * 1024 * 1024;
+pub const TOO_LARGE: &str = "the answer is too large to send";
 
 pub async fn send_bytes(to: &mut SendStream, bytes: &[u8]) -> Result<(), String> {
     if bytes.len() > MAX_FRAME {
-        return Err("the answer is too large to send".into());
+        return Err(TOO_LARGE.into());
     }
     to.write_all(&(bytes.len() as u32).to_be_bytes()).await.map_err(|e| e.to_string())?;
     to.write_all(bytes).await.map_err(|e| e.to_string())
