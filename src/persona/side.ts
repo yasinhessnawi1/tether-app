@@ -28,7 +28,7 @@ function project(p: PersonaProject, acts: SideActs): HTMLElement {
       h(
         "div",
         { class: "psn-session" },
-        h("div", { class: "psn-what" }, h("div", null, s.title || "Without a title"), h("div", { class: "psn-dim" }, h("b", { class: "psn-doing is-" + s.doing.replace(" ", "-") }, doingWord(s.doing)), `, ${s.account}, ${s.machine}, last work ${s.last_worked}`, s.limit_until && `, at its limit until ${s.limit_until}`)),
+        h("div", { class: "psn-what" }, h("div", null, s.title || "Without a title"), h("div", { class: "psn-dim" }, h("b", { class: "psn-doing is-" + s.doing.split(",")[0].replace(" ", "-") }, doingWord(s.doing)), `, ${s.account}, ${s.machine}, last work ${s.last_worked}`, s.limit_until && `, at its limit until ${s.limit_until}`)),
         small("Open", s.id, () => acts.open(s.id)),
       ),
     ),

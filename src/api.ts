@@ -204,7 +204,7 @@ export interface PersonaSession {
   title: string;
   account: string;
   machine: string;
-  doing: "works" | "rests" | "asks" | "broke off" | "ended" | "not known";
+  doing: "works" | "rests" | "rests, with work in the background" | "asks" | "broke off" | "ended" | "not known";
   last_worked: string;
   limit_until?: string;
 }
