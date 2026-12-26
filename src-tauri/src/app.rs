@@ -1065,6 +1065,7 @@ pub fn run() {
             room::commands::room_leave,
             room::commands::room_say,
             room::commands::room_go_on,
+            room::commands::room_most,
             room::commands::room_wake,
             room::commands::room_offer,
             room::commands::room_idea_no,

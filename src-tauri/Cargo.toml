@@ -1,6 +1,6 @@
 [package]
 name = "tether"
-version = "0.20.1"
+version = "0.20.2"
 description = "Every Claude Code session, on every account and machine, in one window"
 license = "MIT"
 edition = "2021"

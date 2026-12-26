@@ -85,6 +85,7 @@
     "allow-room-leave",
     "allow-room-say",
     "allow-room-go-on",
+    "allow-room-most",
     "allow-room-wake",
     "allow-room-offer",
     "allow-room-idea-no",

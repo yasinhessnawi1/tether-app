@@ -6,6 +6,8 @@
 .room-said { height: 32vh; overflow-y: auto; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; }
 .room-one { margin-bottom: 10px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .room-state { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.room-most { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.room-most input { flex: none; width: 84px; }
 .room-write { display: flex; align-items: flex-end; gap: 8px; }
 .room-write select { flex: 0 1 auto; width: auto; max-width: 180px; }
 .room-write textarea { flex: 1; min-height: 52px; resize: vertical; }

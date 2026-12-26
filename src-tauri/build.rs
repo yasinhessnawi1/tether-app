@@ -81,6 +81,7 @@ const COMMANDS: &[&str] = &[
     "room_leave",
     "room_say",
     "room_go_on",
+    "room_most",
     "room_wake",
     "room_offer",
     "room_idea_no",
