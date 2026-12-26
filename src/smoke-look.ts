@@ -934,6 +934,10 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       }
       document.documentElement.dataset.theme = hd.ctx.theme();
     };
+    const whole = () => {
+      const el = one(".msg .msg-text");
+      if (el.scrollWidth > el.clientWidth) throw new Error("the line is too narrow for: " + said());
+    };
     const GB = 1024 ** 3;
     let pressed = 0;
     for (const [level, free, name] of [[1, 4.2, "disk-low"], [2, 0.6, "disk-nearly-full"]] as const) {
@@ -941,7 +945,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
         pressed++;
         tellDisk(hd.ctx, "local", null, () => {});
       });
-      if (!said().startsWith("The disk of ")) throw new Error("the line says " + said());
+      if (!/^Disk .*: (4\.2 GB|614 MB) /.test(said())) throw new Error("the line says " + said());
+      whole();
       await themes(name);
       await sleep(CAREFUL_MS + 200);
       await click(one(".msg-do"));
@@ -956,7 +961,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     hd.ctx.scriptDialogs(null);
     source.tell(hd.ctx, n, found, () => void source.choose(hd.ctx, n, found, "Main").then((a) => (answer = a)));
     try {
-      if (said() !== "Claude Code 2.1.10 is out, and Tether is made for 2.1.9") throw new Error("the line says " + said());
+      if (said() !== "Claude Code 2.1.10 is out") throw new Error("the line says " + said());
+      whole();
       await themes("claude-code-is-new");
       await sleep(CAREFUL_MS + 200);
       await click(one(".msg-do"));

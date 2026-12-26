@@ -15,8 +15,8 @@ const ID = "claude code is new";
 /** The word in the line for messages. */
 export const tell = (ctx: AppCtx, news: News, found: SourceNews, act: () => void): void =>
   ctx.notice(ID, {
-    text: `Claude Code ${news.to} is out, and Tether is made for ${madeFor(news, found)}`,
-    title: "You see this because the source of Tether is on this computer.",
+    text: `Claude Code ${news.to} is out`,
+    title: `Tether is made for ${madeFor(news, found)}. You see this because the source of Tether is on this computer.`,
     button: "Look…",
     act,
   });

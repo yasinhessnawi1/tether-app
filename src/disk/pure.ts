@@ -8,7 +8,8 @@ export interface Warning { level: 1 | 2; text: string; title: string }
 
 export function warning(d: Disk | null, where: string): Warning | null {
   if (!d || (d.level !== 1 && d.level !== 2)) return null;
-  const text = d.level === 2 ? `The disk of ${where} is nearly full: ${size(d.free)} left` : `The disk of ${where} is getting full: ${size(d.free)} left`;
+  // Short, and the number first: the line is as narrow as the sidebar.
+  const text = d.level === 2 ? `Disk nearly full: ${size(d.free)} on ${where}` : `Disk low: ${size(d.free)} left on ${where}`;
   const title =
     d.level === 2
       ? "Make room now. On a full disk, what Claude writes down gets damaged, and a session can look at rest that is not. Tether deletes nothing by itself."
