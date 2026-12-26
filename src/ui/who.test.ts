@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { CLAIM_MS, OTHER, PERSON, as, asNow, stillTheirs, who, whoIs } from "./who";
+import { CLAIM_MS, OTHER, PERSON, as, asNow, byMenu, madeBy, madeNow, stillTheirs, who, whoIs } from "./who";
 
 const real = (type: string) => ({ type, isTrusted: true });
 const made = (type: string) => ({ type, isTrusted: false });
@@ -37,6 +37,41 @@ describe("who acts", () => {
     await Promise.resolve();
     expect(go(who)).toEqual({ person: false, name: "Tests" });
     expect(mine(who)).toEqual(PERSON);
+  });
+
+  // A session presses, and then the person takes "New" from the menu of the Mac: no key and no click of it
+  // reaches the page. Whose dialog is it, when it opens at once and when it opens after a wait?
+  const session = { person: false, name: "Tests", key: "a" };
+  const open = () => {
+    const dialog = {};
+    madeNow(dialog);
+    return dialog;
+  };
+  const openLater = async () => {
+    const begun = asNow();
+    await Promise.resolve();
+    await Promise.resolve();
+    return begun(open);
+  };
+  it("a dialog belongs to whoever opened it, whatever a session pressed last", async () => {
+    as(session, () => {});
+    expect(madeBy(byMenu(open), "a")).toBe(false);
+    const late = byMenu(openLater);
+    // and once more while the person waits for it
+    const own = as(session, open);
+    expect(madeBy(await late, "a")).toBe(false);
+    expect(madeBy(own, "a")).toBe(true);
+    expect(madeBy(await as(session, openLater), "a")).toBe(true);
+    // Another session of the same name, and one that opens by itself.
+    expect(madeBy(as({ ...session, key: "b" }, open), "a")).toBe(false);
+    expect(madeBy(open(), "a")).toBe(false);
+  });
+
+  it("a press in the menu of the Mac is one more act of the person", async () => {
+    const begun = as(PERSON, asNow);
+    expect(byMenu(who)).toEqual(PERSON);
+    // They went on to something else, so what began before takes no keyboard from it.
+    expect(begun(who)).toEqual(OTHER);
   });
 
   it.each([

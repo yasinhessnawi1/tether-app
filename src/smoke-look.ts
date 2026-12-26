@@ -4,6 +4,7 @@
 // Keys and clicks are real ones: scripts/window-smoke.sh sends them through macOS, and this file
 // only asks for them (TETHER_SMOKE_HAND, a folder). Only for a made-up home: it opens and closes
 // sessions with the stand-in claude. The Remote view is not opened, because it loads claude.ai.
+import { emit } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { type Check, type SmokeHandles, Skip, sleep, until } from "./smoke";
 import { type Box, gist, leftOf } from "./smoke-rules";
@@ -351,6 +352,28 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     if (shown(".ses-menu").length) throw new Error("the menu stayed");
 
     const card = () => shown(".drv-ask")[0];
+    // A dialog that a session opens is its own, also when it comes after a wait.
+    const screen = () => hd.shell!.screenText().replace(/\s+/g, " ");
+    await steps('[{"do":"press","name":"+ New idea or task…"},{"do":"wait","ms":1000},{"do":"look","part":"dialog"},{"do":"fill","name":"What do you want?","text":"tide"},{"do":"close"}]');
+    await done();
+    if (!screen().includes("Find its place") || !screen().includes("Filled") || dialogTitle()) throw new Error("its own dialog says: " + gist(screen(), 12));
+    // The session presses something, and then the person opens a dialog from the menu of the Mac, of which no
+    // key and no click reaches the page. It stays theirs, whether it opens at once or after a wait.
+    for (const [command, title, button] of [["new-session", "New Claude session", "Start"], ["new", "New idea or task", "Find its place"]]) {
+      await steps(`[{"do":"press","name":"Recent"},{"do":"wait","ms":2500},{"do":"look","part":"dialog"},{"do":"press","name":"${button}"}]`);
+      await must(() => /Recent/.test(shown(".ses-toggle [aria-pressed=true], .ses-toggle .ses-on")[0]?.textContent ?? ""), "the session did not press", 10000);
+      await emit("tether://command", command);
+      await must(() => dialogTitle() === title, title + " did not open from the menu");
+      await must(() => !!card(), () => "nobody was asked before it pressed there: " + gist(screen(), 12), 10000);
+      await sleep(CAREFUL_MS + 300);
+      await click(one(".drv-ask button", "No"));
+      await done();
+      if (!screen().includes("not opened by you") || !screen().includes("said no")) throw new Error("of the person's dialog a session reads: " + gist(screen(), 12));
+      await key(KEY.escape);
+      await noDialog();
+      one(".ses-toggle button", "Accounts").click();
+    }
+
     await steps('[{"do":"give","session":"Draw the garden map","text":"tide"}]');
     await must(() => !!card(), "nobody was asked", 10000);
     const yes = () => one(".drv-ask .ses-primary", "Yes");

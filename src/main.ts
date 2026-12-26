@@ -51,7 +51,7 @@ import { type Look, keepLook, look, onContrast, onSystemTheme, putLook, systemTh
 import { MOST_APART, Once, SIZES, nextSize, type Step } from "./look/pure";
 import { IS_MAC } from "./platform";
 import { sizePage } from "./remote/pages";
-import { PERSON, answered, as, asNow, watchHands, who } from "./ui/who";
+import { PERSON, answered, as, asNow, byMenu, watchHands, who } from "./ui/who";
 
 /** The theme of the last start, for the moment before the settings are read. Up to 0.16 it was kept in the other key. */
 const THEME_KEY = "tether.own.theme";
@@ -564,7 +564,8 @@ function start(): void {
         ...(bridge ? [{ id: "web", label: "Open on claude.ai", primary: plan.background }] : []),
         { id: "move", label: "I end it myself", primary: plan.background && !bridge },
       ];
-      const pick = await ctx.choose(elsewhereText(plan, s.machine), { title: "Session running elsewhere", choices });
+      const text = elsewhereText(plan, s.machine);
+      const pick = await go(() => ctx.choose(text, { title: "Session running elsewhere", choices }));
       if (!pick || late()) return;
       if (pick === "web" && bridge) {
         ctx.emit("remote-open", { session: s, bridgeSessionId: bridge });
@@ -692,6 +693,7 @@ function start(): void {
 
   const endSession = async (s: SessionInfo, agreed = false): Promise<boolean> => {
     if (!s.live) return true;
+    const begun = asNow();
     const pid = s.live.pid;
     const ours = tabRunning(s);
     // here a tab counts only when its own process is the one the list means
@@ -704,7 +706,7 @@ function start(): void {
     }
     if (!agreed || outside) {
       const works = s.live.status === "busy" ? "It is working right now, and that stops. " : "";
-      if (!(await ctx.confirm(`End "${s.title}"?\n\n${outside ? `Another program than Tether started it (pid ${pid}${s.machine === "local" ? "" : " on " + machineName(s.machine)}). ` : ""}${works}The conversation is kept and can be opened again.`, { title: "End session", okLabel: "End", cancelLabel: "Cancel", kind: "warning" }))) return false;
+      if (!(await begun(() => ctx.confirm(`End "${s.title}"?\n\n${outside ? `Another program than Tether started it (pid ${pid}${s.machine === "local" ? "" : " on " + machineName(s.machine)}). ` : ""}${works}The conversation is kept and can be opened again.`, { title: "End session", okLabel: "End", cancelLabel: "Cancel", kind: "warning" })))) return false;
     }
     try {
       if (tab !== null) claudeTabs?.closeKey(tab);
@@ -1316,10 +1318,9 @@ function start(): void {
   // a click on the mark at the top of the screen
   listen<string>("tether://show-terminal", (e) => {
     const n = readNote(e.payload);
-    if (n?.pane === "claude") as(PERSON, () => claudeTabs?.activate(n.key));
-    else if (n) layout.setShellVisible(true);
+    byMenu(() => (n?.pane === "claude" ? claudeTabs?.activate(n.key) : n && layout.setShellVisible(true)));
   }).catch((e: unknown) => void log("error", "listen show-terminal: " + errText(e)));
-  onAppEvent("tether://show-questions", () => layout.showLower("shelf"));
+  onAppEvent("tether://show-questions", () => byMenu(() => layout.showLower("shelf")));
   listen<string>("tether://came-back", (e) => void restored.then(() => cameBack(e.payload)).catch((x: unknown) => void log("error", "came back: " + errText(x)))).catch((e: unknown) => void log("error", "listen came-back: " + errText(e)));
   // Also asked for at the start: some are given up before this page is there.
   const notBack = () => void api.notBack().then((all) => all.forEach((line) => ctx.toast(line, "error"))).catch((e: unknown) => void log("error", "not back: " + errText(e)));
@@ -1328,12 +1329,12 @@ function start(): void {
   listen<string>("tether://not-carried", (e) => ctx.toast("A session at its limit could not go on by itself: " + e.payload, "error")).catch((e: unknown) => void log("error", "listen not-carried: " + errText(e)));
   // from the menu of the Mac, or its key
   listen<string>("tether://command", ({ payload: id }) => {
-    if (isCommand(id)) as(PERSON, () => run(id, "menu"));
+    if (isCommand(id)) run(id, "menu");
   }).catch((e: unknown) => void log("error", "listen command: " + errText(e)));
   onAppEvent("tether://update-ready", () => void updates?.look());
-  onAppEvent("tether://update-check", () => void updates?.check());
+  onAppEvent("tether://update-check", () => byMenu(() => void updates?.check()));
   onAppEvent("tether://quit-requested", () => {
-    requestQuit().catch((e: unknown) => void log("error", "quit: " + errText(e)));
+    byMenu(requestQuit).catch((e: unknown) => void log("error", "quit: " + errText(e)));
   });
 
   // ---- commands: the keys and the menu -----------------------------------
@@ -1368,7 +1369,10 @@ function start(): void {
   /** One press can come both ways, and counts once. */
   const run = (id: CommandId, way: "key" | "menu") => {
     // a dialog has the keyboard
-    if (once.first(way, id, performance.now()) && !isModalOpen()) does[id]();
+    if (!once.first(way, id, performance.now())) return;
+    const go = () => !isModalOpen() && does[id]();
+    if (way === "menu") byMenu(go);
+    else go();
   };
 
   // ---- window-level guards -----------------------------------------------

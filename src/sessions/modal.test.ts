@@ -78,6 +78,17 @@ it("only the dialog on top has the keyboard", async () => {
   expect([lower.isOpen(), isModalOpen()]).toEqual([false, false]);
 });
 
+it("a dialog knows whose it is", async () => {
+  const { openModal } = await import("./modal");
+  const { as, byMenu, madeBy } = await import("../ui/who");
+  const mine = (m: { root: HTMLElement }) => madeBy((m.root as unknown as El).children[0], "a");
+  const session = as({ person: false, name: "Tests", key: "a" }, () => openModal({ title: "New idea" }));
+  const person = byMenu(() => openModal({ title: "New idea" }));
+  expect([mine(session), mine(person)]).toEqual([true, false]);
+  person.close();
+  session.close();
+});
+
 it("a click beside a dialog closes it, but not what was typed", async () => {
   const { openModal } = await import("./modal");
   const beside = (m: { root: HTMLElement }) => m.root.dispatchEvent(new Event("mousedown", { cancelable: true }));

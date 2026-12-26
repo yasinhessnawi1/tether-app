@@ -1,6 +1,7 @@
 import "./sessions.css";
 import { h } from "../dom";
 import { icon } from "../ui/icons";
+import { madeNow } from "../ui/who";
 
 export interface Modal {
   root: HTMLElement;
@@ -63,6 +64,7 @@ export function openModal(opts: ModalOpts): Modal {
   box.setAttribute("aria-modal", "true");
   box.setAttribute("aria-label", opts.title);
   if (opts.agent) box.dataset.agent = opts.agent;
+  madeNow(box);
   box.tabIndex = -1;
   box.style.width = (opts.width ?? 560) + "px";
   const root = h("div", { class: "ses-modal-backdrop" }, box);
