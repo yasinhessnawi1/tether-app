@@ -41,7 +41,7 @@ export function mountDev(ctx: AppCtx): { button(root: string): HTMLElement; stop
 
   const start = async (root: string, s: DevServer) => {
     if (starting.has(root)) {
-      ctx.toast("It is starting. Its output is in the terminal below.");
+      ctx.toast("It is starting. Its output is in the terminal below.", "hint");
       return;
     }
     if (await isUp(s)) return openPage(root, s.url!);
@@ -90,14 +90,14 @@ export function mountDev(ctx: AppCtx): { button(root: string): HTMLElement; stop
 
   const find = async (root: string) => {
     if (finding.has(root)) {
-      ctx.toast("Claude is already looking.");
+      ctx.toast("Claude is already looking.", "hint");
       return;
     }
     finding.add(root);
     try {
       const all = await api.listProfiles("local");
       const p = all.find((x) => x.active && x.loggedIn) ?? all.find((x) => x.loggedIn);
-      if (!p) return ctx.toast("No account is signed in on " + HERE + ".", "error");
+      if (!p) return ctx.toast("No account is signed in on " + HERE + ".", "hint");
       const answer = answerFile("tether-dev-" + crypto.randomUUID() + ".json", await api.fsHome("local")).path;
       let ended = false;
       ctx.newSession({

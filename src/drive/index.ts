@@ -6,6 +6,7 @@ import { openIdea } from "../idea/index";
 import type { Lower } from "../layout/layout";
 import { machineName } from "../names";
 import { errText } from "../sessions/modal";
+import { quoted } from "../ui/messages-pure";
 import { onlyStill } from "../ui/still";
 import { as } from "../ui/who";
 import { HELP, VIEWS, findSessions, plain, sessionLine, wrongStep, type Step, type Tier } from "./pure";
@@ -25,6 +26,8 @@ interface Wanted { id: number; tab: string; pid: number; title: string; steps: u
 interface Who { key: string; tab: string; title: string; machine: string }
 
 export interface DriveParts {
+  /** What Tether itself has said, also what stands in its line no more. */
+  messages: { mark(): number; since(mark: number): string[] };
   showSide(what: Lower): void;
   continueWith(s: SessionInfo, account: string): Promise<void>;
 }
@@ -186,6 +189,8 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
   let picture: string | null = null;
   /** A dialog that was open before belongs to whoever opened it. */
   let theirs: HTMLElement | null = null;
+  /** Where the messages were when the steps began. */
+  let began = 0;
   const front = () => [...document.querySelectorAll<HTMLElement>(".ses-modal, .ses-menu")].pop() ?? null;
 
   const run = async (who: Who, s: Step): Promise<string> => {
@@ -309,14 +314,17 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
       case "wait": {
         const ms = Math.min(20_000, Math.max(0, Number(s.ms ?? 20_000) || 0));
         if (typeof s.for !== "string") return await wait(ms), "Waited.";
-        for (const end = Date.now() + ms; Date.now() < end; await wait(250)) if (look(null, mine).toLowerCase().includes(s.for.toLowerCase())) return "It is there.";
+        const word = s.for.toLowerCase();
+        // A message can be cut, or have been there and gone.
+        const there = () => look(null, mine).toLowerCase().includes(word) || parts.messages.since(began).some((t) => t.toLowerCase().includes(word));
+        for (const end = Date.now() + ms; Date.now() < end; await wait(250)) if (there()) return "It is there.";
         throw new Error(`"${s.for}" did not appear.`);
       }
       case "call":
         if (who.machine !== "local") throw new Error("Only a session on this computer can call.");
         return api.callSay(who.tab, text(s, "text"));
       case "toast":
-        ctx.toast(who.title + ": " + text(s, "text").slice(0, 300));
+        ctx.heard("session " + who.key, who.title + ": " + quoted(text(s, "text")));
         return "Shown.";
       default:
         throw new Error(`There is no step "${s.do}". See {"do":"help"}.`);
@@ -333,6 +341,7 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
     const who = { key: `${machine}|${w.tab}|${w.pid}`, tab: w.tab, title: w.title.trim() || "A session", machine };
     const out: string[] = [];
     theirs = front();
+    began = parts.messages.mark();
     picture = null;
     pressed = 0;
     const end = (wrong: boolean) => ({ text: out.join("\n").slice(0, MOST_TEXT) + (picture ? "\n\u0001jpeg:" + picture : ""), wrong });

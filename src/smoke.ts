@@ -62,6 +62,10 @@ export interface SmokeHandles {
   claude: TabsForSmoke | null;
   shell: TabsForSmoke | null;
   editor: { count(): number } | null;
+  /** The line for messages is empty again. */
+  hush(): void;
+  /** What Tether has said since. */
+  said(): string[];
 }
 
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));

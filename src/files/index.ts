@@ -363,7 +363,7 @@ export function mountFileTree(
     const p = mentionPath({ machine: ws.machine, path }, claudeTarget);
     // typed into the terminal as keystrokes: an Enter or Ctrl+C inside a name would act as one
     if (hasControlChars(p)) {
-      ctx.toast("Not sent: the file name contains control characters", "error");
+      ctx.toast("Not sent: the file name contains control characters", "hint");
       return;
     }
     ctx.sendToClaude("@" + p + " ");

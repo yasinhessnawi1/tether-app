@@ -662,7 +662,7 @@ export class TermTabs {
     tab.meta = { ...tab.meta, calls: on || undefined };
     tab.tabEl.classList.toggle("term-tab-calls", on);
     tab.view.renote();
-    if (on) this.toast(`You hear it when "${tab.meta.name || tab.termTitle || tab.meta.title}" stops or asks something.`);
+    if (on) this.ctx.toast(`You hear it when "${tab.meta.name || tab.termTitle || tab.meta.title}" stops or asks something.`);
   }
 
   private sortSelf(on: boolean): void {
@@ -721,6 +721,7 @@ export class TermTabs {
     tabEl.addEventListener("pointercancel", end);
   }
 
+  /** Something went wrong. */
   private toast(msg: string): void {
     try {
       this.ctx.toast(msg, "error");

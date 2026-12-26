@@ -190,7 +190,7 @@ export function createTextPane(host: ViewerHost, opts: TextPaneOpts = {}): TextP
   const save = async (force = false): Promise<boolean> => {
     if (!view || disposed || saving) return false;
     if (readOnly()) {
-      host.ctx.toast((info?.lossy ? "Not UTF-8" : "File is truncated") + ": opened read-only, not saved", "error");
+      host.ctx.toast((info?.lossy ? "Not UTF-8" : "File is truncated") + ": opened read-only, not saved", "hint");
       return false;
     }
     // Nothing to write, unless the file is known to be gone and the user wants it back.

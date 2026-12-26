@@ -52,7 +52,7 @@ export function ideaButton(ctx: AppCtx): HTMLElement {
 /** `by`: the session that wrote it, null for the person. `done`: for a text that is kept elsewhere than in the draft. */
 export async function openIdea(ctx: AppCtx, given?: { text: string; by: string | null }, done: Done = clearDraft): Promise<void> {
   const accounts = (await api.listProfiles("local")).filter((p) => p.loggedIn);
-  if (!accounts.length) return ctx.toast("No account is signed in on " + HERE + ".", "error");
+  if (!accounts.length) return ctx.toast("No account is signed in on " + HERE + ".", "hint");
   const m = openModal({ title: "New idea or task", width: 560 });
   const text = h("textarea", { class: "ses-input idea-text", placeholder: "Say it in your own words" });
   text.setAttribute("aria-label", "What do you want?");

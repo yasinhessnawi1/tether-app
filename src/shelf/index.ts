@@ -227,7 +227,7 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
       const rows = await api.listSessions(machine);
       const s = fits.map((f) => rows.find(f)).find((r) => r);
       if (s) go(() => ctx.openSession(s));
-      else ctx.toast("This session is not in the list any more.", "error");
+      else ctx.toast("This session is not in the list any more.", "hint");
     } catch (e) {
       say(e);
     }

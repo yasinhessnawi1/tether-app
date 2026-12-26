@@ -1,7 +1,5 @@
-import "./update.css";
 import { api, type UpdateState } from "../api";
 import type { AppCtx } from "../ctx";
-import { h } from "../dom";
 import { errText, isModalOpen } from "../sessions/modal";
 import { mayRestart, parseReopen, restartQuestion, type Reopen } from "./pure";
 
@@ -23,7 +21,6 @@ export interface UpdateHost {
 }
 
 export interface Updates {
-  el: HTMLElement;
   /** The person asked in the menu. */
   check(): Promise<void>;
   /** A version may have become ready. */
@@ -31,34 +28,38 @@ export interface Updates {
 }
 
 export function mountUpdates(ctx: AppCtx, host: UpdateHost): Updates {
-  const el = h("button", { class: "upd-ready", type: "button" });
-  el.style.display = "none";
   let used = Date.now();
   let notBefore = 0;
   let going = false;
   let told = "";
+  let ready: { text: string; title: string } | null = null;
+
+  /** In the line for messages, for as long as the version waits. */
+  const put = (): void => ctx.notice("update", ready && { ...ready, button: "Restart", disabled: going, act: () => void asked() });
 
   const show = (s: UpdateState): void => {
-    el.style.display = s.ready ? "" : "none";
+    if (!s.ready && ready) {
+      ready = null;
+      put();
+    }
     if (!s.ready && s.failed && localStorage.getItem(LS_TOLD) !== s.failed) {
       localStorage.setItem(LS_TOLD, s.failed);
       ctx.toast(`Tether ${s.failed}. It is not tried again; the next version is.`, "error");
     }
     if (!s.ready || told === s.ready) return;
     told = s.ready;
-    el.textContent = `Tether ${s.ready} is ready · Restart`;
-    if (s.failed) {
-      ctx.toast(`Tether ${s.ready} could not take over, so ${s.version} runs on. ${s.failed}`, "error");
-      el.title = "It could not take over the last time. Click to try again.";
-      return;
-    }
-    el.title = "Restart now, or leave it: it changes by itself while you are away. Your sessions keep running.";
+    if (s.failed) ctx.toast(`Tether ${s.ready} could not take over, so ${s.version} runs on. ${s.failed}`, "error");
+    ready = {
+      text: `Tether ${s.ready} is ready`,
+      title: s.failed ? "It could not take over the last time. Click to try again." : "Restart now, or leave it: it changes by itself while you are away. Your sessions keep running.",
+    };
+    put();
   };
 
   const restart = async (front: boolean): Promise<void> => {
     if (going) return;
     going = true;
-    el.disabled = true;
+    put();
     try {
       localStorage.setItem(LS_REOPEN, JSON.stringify(host.files()));
       await api.updateRestart(front);
@@ -68,19 +69,17 @@ export function mountUpdates(ctx: AppCtx, host: UpdateHost): Updates {
       host.reattach();
       ctx.toast("The new version could not take over; nothing was stopped: " + errText(e), "error");
       going = false;
-      el.disabled = false;
+      put();
     }
   };
 
-  el.addEventListener("click", () => {
-    void (async () => {
-      const dirty = host.dirty();
-      if (dirty) return ctx.toast(dirty === 1 ? "One file has unsaved edits. Save it first." : `${dirty} files have unsaved edits. Save them first.`, "error");
-      const question = restartQuestion({ pages: host.pages(), persona: await host.persona() });
-      if (question !== null && !(await ctx.confirm(question, { title: "Restart Tether", okLabel: "Restart", cancelLabel: "Cancel" }))) return;
-      await restart(true);
-    })();
-  });
+  const asked = async (): Promise<void> => {
+    const dirty = host.dirty();
+    if (dirty) return ctx.toast(dirty === 1 ? "One file has unsaved edits. Save it first." : `${dirty} files have unsaved edits. Save them first.`, "hint");
+    const question = restartQuestion({ pages: host.pages(), persona: await host.persona() });
+    if (question !== null && !(await ctx.confirm(question, { title: "Restart Tether", okLabel: "Restart", cancelLabel: "Cancel" }))) return;
+    await restart(true);
+  };
 
   const look = async (): Promise<void> => {
     if (going) return;
@@ -97,7 +96,6 @@ export function mountUpdates(ctx: AppCtx, host: UpdateHost): Updates {
   window.setInterval(() => void quietly(), LOOK_MS);
 
   return {
-    el,
     look: quietly,
     async check() {
       try {

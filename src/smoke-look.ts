@@ -83,7 +83,10 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
 
   let pictures = 0;
   const picture = async (name: string): Promise<void> => {
-    for (const t of all(".toast")) t.remove();
+    hd.hush();
+    await pictureAsIs(name);
+  };
+  const pictureAsIs = async (name: string): Promise<void> => {
     await sleep(500); // what slides or fades has arrived
     await api.fsWriteText("local", env.pictures + "/" + name + ".b64", await api.drivePicture());
     pictures++;
@@ -358,7 +361,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await click(yes());
     await must(() => !card(), "the click on Yes did not count");
     // The stand-in is in no list of what runs, so its text goes to the clipboard and not to its prompt.
-    await must(() => shown(".toast").some((t) => /The task is copied/.test(t.textContent ?? "")), () => "after Yes nothing was done; " + gist(hd.shell!.screenText(), 12), 10000);
+    await must(() => hd.said().some((t) => t.includes("The task is copied")), () => "after Yes nothing was done; " + gist(hd.shell!.screenText(), 12), 10000);
     await done();
     await click(one(".lay-claude .term-tab", "Draw the garden map"));
     await keyboardIn(".lay-claude", "after a click on the tab");
@@ -421,6 +424,92 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await keyboardIn(".lay-claude", "after the dialog");
     await reaches("after");
     return "Tab goes through " + places.length + " places and round, Escape gives the keyboard back";
+  });
+
+  await check("the line for messages", async () => {
+    hd.hush();
+    const said = () => one(".msg .msg-text").textContent ?? "";
+    const line = () => one(".msg");
+    const spot = () => JSON.stringify(line().getBoundingClientRect());
+    const where = spot();
+    if (said() !== "Messages") throw new Error("the empty line says " + said());
+    hd.ctx.toast("A note of the test");
+    if (said() !== "A note of the test" || shown(".msg-do").length) throw new Error("a note stands there as " + line().textContent);
+    hd.ctx.notice("test", { text: "Something waits", button: "Look", act: () => {} });
+    hd.ctx.toast("The beds could not be saved", "error");
+    hd.ctx.toast("The rows could not be counted", "error");
+    for (const t of ["one", "two"]) hd.ctx.toast("Note " + t);
+    for (let i = 0; i < 3; i++) hd.ctx.heard("page garden.example", 'garden.example: not opened: "http://' + i + '.example"');
+    if (said() !== "The rows could not be counted" || one(".msg-more").textContent !== "4") throw new Error("with two errors and three others the line says " + line().textContent);
+    if (spot() !== where) throw new Error("the line moved from " + where + " to " + spot());
+    // A cross that has just come takes no click that was meant for what stood there.
+    one(".msg-x").click();
+    if (said() !== "The rows could not be counted") throw new Error("the cross counted at once");
+    for (const theme of ["dark", "light"]) {
+      document.documentElement.dataset.theme = theme;
+      if (env.pictures) await pictureAsIs(theme + "-message-error");
+    }
+    await keyboardIn(".lay-claude", "with messages in the line");
+    await click(one(".msg-open"));
+    await must(() => dialogTitle() === "Messages", "the list did not open");
+    const rows = shown(".msg-row").map((r) => r.textContent ?? "");
+    if (rows.length !== 7 || !rows[1].includes("2.example") || !rows[1].includes("3 times") || !rows[5].includes("The beds")) throw new Error("the list has " + JSON.stringify(rows));
+    for (const theme of ["light", "dark"]) {
+      document.documentElement.dataset.theme = theme;
+      if (env.pictures) await pictureAsIs(theme + "-messages");
+    }
+    document.documentElement.dataset.theme = hd.ctx.theme();
+    await key(KEY.escape);
+    await noDialog();
+    await keyboardIn(".lay-claude", "after the list of messages");
+    if (shown(".msg-more")[0]?.textContent !== "1") throw new Error("after the list the line counts " + line().textContent);
+    await sleep(CAREFUL_MS + 200);
+    await click(one(".msg-x"));
+    await must(() => said() === "The beds could not be saved", () => "after the first error comes " + said());
+
+    // Without the sidebar it stands in the top bar, and says the same.
+    await key(KEY.b, "command");
+    await must(() => shown(".lay-top .msg").length === 1 && said() === "The beds could not be saved", "without the sidebar the line is not in the top bar");
+    if (env.pictures) await pictureAsIs(hd.ctx.theme() + "-message-without-sidebar");
+    await sleep(CAREFUL_MS + 200);
+    await click(one(".msg-x"));
+    await must(() => said() === "Something waits" && one(".msg-do").textContent === "Look", () => "without errors the line says " + line().textContent);
+    if (env.pictures) await pictureAsIs(hd.ctx.theme() + "-message-that-lasts");
+    hd.ctx.notice("test", null);
+    if (said() !== "Messages") throw new Error("at last the line says " + said());
+    await key(KEY.b, "command");
+    await must(() => shown(".lay-sidebar .msg").length === 1 && spot() === where, "the line did not come back to its place");
+
+    // In a dialog a hint stands above its buttons.
+    await key(KEY.n, "command", "shift");
+    await must(() => dialogTitle() === "New Claude session", "no dialog");
+    const folder = one('.ses-modal input[type="text"]') as HTMLInputElement;
+    folder.value = "";
+    await click(one(".ses-modal .ses-primary"));
+    await must(() => /Choose a folder/.test(shown(".ses-modal-said")[0]?.textContent ?? ""), "the dialog does not say what is missing");
+    if (env.pictures) await pictureAsIs(hd.ctx.theme() + "-message-in-a-dialog");
+    await key(KEY.escape);
+    await noDialog();
+    hd.hush();
+
+    // A session that waits for a word finds it, also when an error stood in the line the whole time.
+    const app = await api.appEnv("TETHER_SMOKE_APP");
+    if (!app) throw new Error("TETHER_SMOKE_APP is not set");
+    hd.ctx.toast("The beds could not be saved", "error");
+    hd.ctx.openShell("local", env.cwd);
+    await must(() => hd.shell!.screenText().trim().length > 0, "the shell printed nothing", 10000);
+    hd.shell!.sendText("clear; '" + app + "' app '" + '[{"do":"toast","text":"I begin"},{"do":"wait","for":"Moved to the attic"},{"do":"look"}]' + "'; echo waited-$((40+2))-\r");
+    await must(() => shown(".msg-more").length === 1, "the words of the session are not counted", 15000);
+    hd.ctx.toast("Moved to the attic");
+    await must(() => hd.shell!.screenText().includes("waited-42-"), () => "the steps did not end; screen: " + gist(hd.shell!.screenText(), 12), 20000);
+    const read = hd.shell!.screenText();
+    if (!read.includes("It is there.")) throw new Error("it was not found: " + gist(read, 12));
+    if (/Close this message/.test(read)) throw new Error("look shows the buttons of the line: " + gist(read, 12));
+    hd.shell!.closeAll();
+    if (shown(".lay-shell").length) one(".lay-top-actions [title^='Toggle shell']").click();
+    hd.hush();
+    await click(one(".lay-claude .term-tab", "Draw the garden map"));
+    return "an error keeps the line, a page has one place in the list, and a step finds what the line did not show";
   });
 
   const menuEntry = (text: string) => one(".ses-menu-item", text);

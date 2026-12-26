@@ -1,5 +1,6 @@
 // CONTRACT FILE -- shared app context, created in main.ts and passed to every module.
 import type { PtyInfo, SessionInfo } from "./api";
+import type { Kind, Notice } from "./ui/messages-pure";
 
 export interface Workspace { machine: string; root: string; }
 
@@ -121,8 +122,15 @@ export interface AppCtx {
   getWorkspace(): Workspace | null;
   /** Type text into the active Claude terminal (e.g. "@src/x.ts "). */
   sendToClaude(text: string): void;
-  /** With `seen` it stays until it is clicked, and says so then. */
-  toast(msg: string, kind?: "info" | "error", seen?: () => void): void;
+  /**
+   * In the line for messages. hint: something is missing or cannot be done now. info: a note. error: something
+   * failed; it stays until the person closes it, and `seen` is called then.
+   */
+  toast(msg: string, kind?: Kind, seen?: () => void): void;
+  /** What a page or a session has said or tried, its own words in quotes (`quoted`). `from`: which one, for its one place in the list. */
+  heard(from: string, msg: string): void;
+  /** Something that lasts, with one button, in the same line. Null takes it away. */
+  notice(id: string, what: Omit<Notice, "id"> | null): void;
   /** Ask a yes/no question. Every prompt goes through here, so a scenario test can answer it. */
   confirm(text: string, opts?: ConfirmOpts): Promise<boolean>;
   /** Ask to pick one of several actions; resolves with its id, or null when cancelled. */

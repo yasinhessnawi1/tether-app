@@ -4,8 +4,8 @@ import { byName, listed, onShow, tierOf, type Thing, type Tier } from "./pure";
 const PRESS = 'button, a[href], input, select, textarea, summary, [role="tab"], [role="menuitem"], .ses-row, .ses-head, .prs-row, .ft-row, .ed-tab';
 /** Between the person and Tether alone. No session reads it, presses in it or has a picture of it. */
 const PRIVATE = "[data-private]";
-/** Terminals, files and web pages: what stands in them is not the window's. */
-const CLOSED = PRIVATE + ", .term-body, .ed-content, iframe, webview, script, style, svg";
+/** Terminals, files and web pages: what stands in them is not the window's. The line for messages is told as a note, below. */
+const CLOSED = PRIVATE + ", .msg, .term-body, .ed-content, iframe, webview, script, style, svg";
 const MOST = 30_000;
 const LONGEST = 160;
 

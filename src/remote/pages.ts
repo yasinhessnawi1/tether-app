@@ -8,6 +8,7 @@ import { keepSiteSize, siteSize } from "../look";
 import { siteName, type Step } from "../look/pure";
 import { errText } from "../sessions/modal";
 import { covered, type MenuItem } from "../ui/menu";
+import { quoted } from "../ui/messages-pure";
 import { accountKey, namedTitle, pageTitle, plainTitle } from "./pure";
 
 const POLL_MS = 1000;
@@ -72,7 +73,10 @@ export function startPages(ctx: AppCtx, open: (from: PageInfo, url: string) => v
     if (from) open(from.info, payload[1]);
   }).catch(failed);
   listen<[string, string]>("tether://remote-blocked", ({ payload }) => {
-    if (byLabel.get(payload[0])?.info.site) ctx.toast("Not opened, because it is not a secure page: " + payload[1].slice(0, 120), "error");
+    // A page can try this again and again.
+    const page = byLabel.get(payload[0])?.info;
+    const site = page?.site && (siteName(page.url) || page.name);
+    if (site) ctx.heard("page " + site, site + ": not opened, because it is not a secure page: " + quoted(payload[1].slice(0, 120)));
   }).catch(failed);
   noSize = (why) => ctx.toast("The size of web pages cannot be changed here: " + why, "error");
   ctx.on("text-size", () => front?.fitSize());

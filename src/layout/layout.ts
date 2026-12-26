@@ -107,6 +107,8 @@ export interface Layout {
   setShelfCount(n: number): void;
   /** The foot of the sidebar. */
   appsEl: HTMLElement;
+  /** The line for messages, above the apps; in the top bar while the sidebar is hidden. */
+  messagesEl: HTMLElement;
   editorEl: HTMLElement;
   claudeEl: HTMLElement;
   shellEl: HTMLElement;
@@ -210,7 +212,8 @@ export function buildLayout(app: HTMLElement): Layout {
   (secFiles.firstElementChild as HTMLElement).dataset.agent = "free";
   const splitSide = h("div", { class: "lay-split lay-split-h" });
   const appsEl = h("div", { class: "lay-apps", "data-part": "apps" });
-  const sidebar = h("div", { class: "lay-sidebar" }, secSessions, splitSide, secFiles, appsEl);
+  const messagesEl = h("div");
+  const sidebar = h("div", { class: "lay-sidebar" }, secSessions, splitSide, secFiles, messagesEl, appsEl);
   const splitSidebar = h("div", { class: "lay-split lay-split-v" });
 
   // main area
@@ -256,6 +259,7 @@ export function buildLayout(app: HTMLElement): Layout {
     splitSidebar.classList.toggle("lay-hidden", !side || small);
     main.classList.toggle("lay-hidden", small && side);
     btnSidebar.classList.toggle("is-on", side);
+    if (side !== sidebar.contains(messagesEl)) (side ? appsEl : pick).before(messagesEl);
     const at = document.activeElement;
     if (small && side && at instanceof HTMLElement && main.contains(at)) at.blur();
     secSessions.style.flex = "0 0 " + (st.sessionsFrac * 100).toFixed(2) + "%";
@@ -369,6 +373,7 @@ export function buildLayout(app: HTMLElement): Layout {
       shelfCount.textContent = n ? String(n) : "";
     },
     appsEl,
+    messagesEl,
     editorEl,
     claudeEl,
     shellEl,

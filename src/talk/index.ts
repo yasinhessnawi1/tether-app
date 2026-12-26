@@ -123,7 +123,7 @@ export function mountTalk(ctx: AppCtx, tabs: TalkTabs): Talk {
       const tab = tabs.frontTab();
       if (!tab) return false;
       if (page) (page.toggle(), save());
-      else ctx.toast(none.get(tab.view.ptyId ?? "") ?? "This session has no page. It runs in its terminal.");
+      else ctx.toast(none.get(tab.view.ptyId ?? "") ?? "This session has no page. It runs in its terminal.", "hint");
       return true;
     },
     focus() {

@@ -23,6 +23,7 @@ import { buildLayout } from "./layout/layout";
 import { mountSessionsPanel } from "./sessions/index";
 import { isModalOpen, openModal } from "./sessions/modal";
 import { openMenu } from "./ui/menu";
+import { mountMessages } from "./ui/messages";
 import { mountMemory } from "./memory";
 import { mountUpdates, takeReopen } from "./update";
 import { claudeCodeUrl } from "./remote/pure";
@@ -126,8 +127,7 @@ function start(): void {
   let workspace: Workspace | null = null;
   const homes = new Map<string, string | null>();
 
-  const toastStack = h("div", { class: "toast-stack" });
-  document.body.appendChild(toastStack);
+  const messages = mountMessages(layout.messagesEl);
 
   const updateWorkspaceLabel = () => {
     if (!workspace) {
@@ -389,12 +389,12 @@ function start(): void {
 
   const moveSession = async (s: SessionInfo, dir: string): Promise<void> => {
     if (/[\x00-\x1f\x7f]/.test(dir)) {
-      ctx.toast("The folder's name contains control characters", "error");
+      ctx.toast("The folder's name contains control characters", "hint");
       return;
     }
     const why = await typeInto(s, "/cd " + dir);
-    if (why === "outside") ctx.toast("This session runs outside Tether. Type /cd and the folder there.", "error");
-    else if (why === "busy") ctx.toast("Claude is not ready for a move yet. Try again when it waits for you.", "error");
+    if (why === "outside") ctx.toast("This session runs outside Tether. Type /cd and the folder there.", "hint");
+    else if (why === "busy") ctx.toast("Claude is not ready for a move yet. Try again when it waits for you.", "hint");
     else if (why === null) ctx.toast("Press Enter in the session to move it");
   };
 
@@ -464,7 +464,7 @@ function start(): void {
 
     // 2. Nothing to resume yet (a process that has not written its first record).
     if (!s.transcriptPath) {
-      ctx.toast("This session has not written anything yet");
+      ctx.toast("This session has not written anything yet", "hint");
       return;
     }
 
@@ -483,6 +483,7 @@ function start(): void {
       ran = tabs.isRunning(rival) || !!about?.taken;
       ctx.toast(
         "This session is open in a tab under " + other + ". Close that tab to open it under " + s.profileName + ".",
+        "hint",
       );
       calls = about?.calls || undefined; // the tick goes along to the new tab
       if (!(await go(() => (tabs.activate(rival), tabs.requestCloseActive(true))))) return;
@@ -695,7 +696,7 @@ function start(): void {
     const host = tab === null ? terminalOf(await api.ptyRunning(s.machine).catch(() => []), { sessionId: s.sessionId, pid }) : null;
     const outside = tab === null && !host;
     if (outside && isBackground(s.live)) {
-      ctx.toast(`"${s.title}" is a background session. End it where you manage it.`, "error");
+      ctx.toast(`"${s.title}" is a background session. End it where you manage it.`, "hint");
       return false;
     }
     if (!agreed || outside) {
@@ -708,7 +709,8 @@ function start(): void {
       else await api.sessionEnd(s.machine, s.sessionId, pid);
       const left = await hasEnded(s);
       if (left === null) return true;
-      ctx.toast(left === "unknown" ? `Tether could not look whether "${s.title}" has ended.` : `"${s.title}" is still ending. Try again in a moment.`, "error");
+      if (left === "unknown") ctx.toast(`Tether could not look whether "${s.title}" has ended.`, "error");
+      else ctx.toast(`"${s.title}" is still ending. Try again in a moment.`, "hint");
     } catch (e) {
       ctx.toast("Could not end the session: " + errLine(e), "error");
     } finally {
@@ -830,22 +832,16 @@ function start(): void {
     getWorkspace: () => workspace,
     sendToClaude(text: string) {
       if (!claudeTabs || claudeTabs.count() === 0) {
-        ctx.toast("Open a Claude session first", "error");
+        ctx.toast("Open a Claude session first", "hint");
         return;
       }
       layout.ask("claude");
       if (talk?.now()?.put(text)) return;
       claudeTabs.sendText(text);
     },
-    toast(msg, kind = "info", seen) {
-      const el = h("div", { class: "toast" + (kind === "error" ? " toast-error" : ""), title: seen ? "Click to close" : "" }, msg);
-      el.addEventListener("click", () => {
-        el.remove();
-        seen?.();
-      });
-      toastStack.appendChild(el);
-      if (!seen) setTimeout(() => el.remove(), 4000);
-    },
+    toast: messages.say,
+    heard: messages.heard,
+    notice: messages.notice,
     confirm: (text, opts) => confirm(text, opts).finally(answered),
     choose: (text, opts) => choose(text, opts).finally(answered),
     pickPath: (kind, opts) => pickPath(kind, opts).finally(answered),
@@ -922,9 +918,9 @@ function start(): void {
   const persona = guard("persona", layout.claudeEl, () => (claudeTabs ? mountPersona(ctx, claudeTabs, () => layout.showLower("shelf")) : null));
   shellTabs = guard("shell", layout.shellEl, () => mountShellTabs(layout.shellEl, ctx));
   guard("apps", layout.appsEl, () => layout.appsEl.appendChild(mountApps(ctx)));
-  guard("memory", layout.appsEl, () => layout.appsEl.appendChild(mountMemory(ctx, () => sessions?.live() ?? [])));
-  const updates = guard("updates", layout.appsEl, () => {
-    const u = mountUpdates(ctx, {
+  guard("memory", layout.appsEl, () => mountMemory(ctx, () => sessions?.live() ?? []));
+  const updates = guard("updates", layout.appsEl, () =>
+    mountUpdates(ctx, {
       dirty: () => editor?.dirtyCount() ?? 0,
       pages: () => claudeTabs?.pageCount() ?? 0,
       persona: async () => persona?.busy(),
@@ -933,13 +929,12 @@ function start(): void {
         claudeTabs?.reattach();
         shellTabs?.reattach();
       },
-    });
-    layout.appsEl.prepend(u.el);
-    return u;
-  });
+    }),
+  );
   guard("app steps", layout.appsEl, () =>
     startDrive(ctx, {
       showSide: (what) => layout.showLower(what),
+      messages,
       continueWith: (s, account) => (sessions ? sessions.continueWith(s, account) : Promise.reject(new Error("The list of sessions is not there."))),
     }),
   );
@@ -1034,7 +1029,11 @@ function start(): void {
     const bridge = rcSession?.live?.bridgeSessionId;
     if (!bridge) return;
     navigator.clipboard.writeText(claudeCodeUrl(bridge)).then(
-      () => ctx.toast("Copied the claude.ai link"),
+      () => {
+        ctx.toast("Copied the claude.ai link");
+        rcCopy.textContent = "Copied";
+        window.setTimeout(() => (rcCopy.textContent = "Copy"), 1500);
+      },
       (e: unknown) => ctx.toast("Could not copy: " + errLine(e), "error"),
     );
   });
@@ -1081,7 +1080,7 @@ function start(): void {
   ctx.on("rename-tab", (key) => {
     const s = tabRecs.get(key)?.session;
     if (s) ctx.emit("rename-session", s);
-    else ctx.toast("This session is not in the list yet. Write to it first, then name it.");
+    else ctx.toast("This session is not in the list yet. Write to it first, then name it.", "hint");
   });
 
   const setTheme = (to: Theme) => {
@@ -1290,8 +1289,8 @@ function start(): void {
   }).catch((e: unknown) => void log("error", "listen show-terminal: " + errText(e)));
   onAppEvent("tether://show-questions", () => layout.showLower("shelf"));
   listen<string>("tether://came-back", (e) => void restored.then(() => cameBack(e.payload)).catch((x: unknown) => void log("error", "came back: " + errText(x)))).catch((e: unknown) => void log("error", "listen came-back: " + errText(e)));
-  // Each stays until it is clicked away. Also asked for at the start: some are given up before this page is there.
-  const notBack = () => void api.notBack().then((all) => all.forEach((line) => ctx.toast(line, "error", () => {}))).catch((e: unknown) => void log("error", "not back: " + errText(e)));
+  // Also asked for at the start: some are given up before this page is there.
+  const notBack = () => void api.notBack().then((all) => all.forEach((line) => ctx.toast(line, "error"))).catch((e: unknown) => void log("error", "not back: " + errText(e)));
   onAppEvent("tether://not-back", notBack);
   notBack();
   listen<string>("tether://not-carried", (e) => ctx.toast("A session at its limit could not go on by itself: " + e.payload, "error")).catch((e: unknown) => void log("error", "listen not-carried: " + errText(e)));
@@ -1364,7 +1363,7 @@ function start(): void {
   });
 
   const editorForSmoke = { count: () => (editor ? editor.count() : 0) };
-  void restored.then(() => finish({ ctx, claude: claudeTabs, shell: shellTabs, editor: editorForSmoke }));
+  void restored.then(() => finish({ ctx, claude: claudeTabs, shell: shellTabs, editor: editorForSmoke, hush: messages.empty, said: () => messages.since(0) }));
 }
 
 async function finish(handles: SmokeHandles): Promise<void> {

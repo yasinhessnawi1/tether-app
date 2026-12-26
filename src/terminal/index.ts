@@ -283,8 +283,8 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
     sendText(text) {
       try {
         const r = tabs ? tabs.sendText(text) : "none";
-        if (r === "none") ctx.toast("No Claude session is open.", "info");
-        else if (r === "exited") ctx.toast("The active Claude tab has exited", "info");
+        if (r === "none") ctx.toast("No Claude session is open.", "hint");
+        else if (r === "exited") ctx.toast("The active Claude tab has exited", "hint");
       } catch (e) {
         reportMountError(ctx, "Could not send text to Claude", e);
       }

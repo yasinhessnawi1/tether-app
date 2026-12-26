@@ -221,13 +221,13 @@ export function mountDocsBar(ctx: AppCtx): { el: HTMLElement; update(ws: Workspa
         return button("Dashboard", "Open the published page, under the account it belongs to", () => ctx.emit("artifact-open", { url: url! }));
       case "unbuilt":
         return missing("Dashboard", "The page of this project is not built yet", () => {
-          if (f.machine !== "local") return ctx.toast("The page of this project is not built yet.");
+          if (f.machine !== "local") return ctx.toast("The page of this project is not built yet.", "hint");
           if (tool) void offer("No page yet", "This project has .docs, but its page is not built yet.", async () => updateTask(f.dir, { tool, url: false }));
           else void offer("No page yet", setUpText(true), () => setUp(f));
         });
       case "none":
         return missing("No .docs", "This project has no notes in .docs yet, so it has no page", () => {
-          if (f.machine !== "local") return ctx.toast("This project has no .docs. Tether can ask for one only on " + HERE + ".");
+          if (f.machine !== "local") return ctx.toast("This project has no .docs. Tether can ask for one only on " + HERE + ".", "hint");
           void offer("No .docs in " + basename(f.root), setUpText(false), () => setUp(f));
         });
       default:

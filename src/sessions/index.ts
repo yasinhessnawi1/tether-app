@@ -401,7 +401,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
    * Resolves with why it did not, or null. `agreed`: the person has said yes to it already.
    */
   async function continueWith(s: SessionInfo, target: Profile, agreed = false): Promise<string | null> {
-    const no = (why: string, kind: "info" | "error" = "error") => {
+    const no = (why: string, kind: "hint" | "error" = "error") => {
       ctx.toast(why, kind);
       return why;
     };
@@ -428,7 +428,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
         return no(`The account ${target.name} is no longer listed.`);
       }
       if (!t.loggedIn) {
-        const why = no(`${t.name} is not logged in. Log in in the tab that opens, then choose "Continue with ${t.name}" again.`, "info");
+        const why = no(`${t.name} is not logged in. Log in in the tab that opens, then choose "Continue with ${t.name}" again.`, "hint");
         await go(() => startLogin(ctx, s.machine, t.name, t.envConfigDir));
         return why;
       }

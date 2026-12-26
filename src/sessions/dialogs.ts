@@ -204,7 +204,7 @@ export function openNewSessionDialog(
     if (starting) return;
     const raw = folderIn.value.trim();
     if (!raw) {
-      ctx.toast("Choose a folder for the session.", "error");
+      ctx.toast("Choose a folder for the session.", "hint");
       folderIn.focus();
       return;
     }
@@ -220,7 +220,7 @@ export function openNewSessionDialog(
       let cwd = await expandHome(machine, raw);
       if (cwd.length > 1) cwd = cwd.replace(/\/+$/, "");
       if (!isAbsolute(cwd)) {
-        ctx.toast("Enter the full path of the folder (starting with / or ~/).", "error");
+        ctx.toast("Enter the full path of the folder (starting with / or ~/).", "hint");
         folderIn.focus();
         return;
       }
@@ -230,7 +230,7 @@ export function openNewSessionDialog(
       } catch (e) {
         // claude must not start somewhere else instead
         const why = errText(e);
-        ctx.toast("Folder not found: " + cwd + (/no such file|not found|not a directory|os error 2\b/i.test(why) ? "" : " (" + why + ")"), "error");
+        ctx.toast("Folder not found: " + cwd + (/no such file|not found|not a directory|os error 2\b/i.test(why) ? "" : " (" + why + ")"), "hint");
         if (modal.isOpen()) folderIn.focus();
         return;
       }
@@ -532,12 +532,12 @@ export function openManageDialog(ctx: AppCtx, data: DialogData, initialTab: "acc
       const machine = machineSel.value || "local";
       const configDir = dirIn.value.trim() || defaultDir(name);
       if (!name) {
-        ctx.toast("Give the account a name.", "error");
+        ctx.toast("Give the account a name.", "hint");
         nameIn.focus();
         return;
       }
       if (!configDir) {
-        ctx.toast("Enter a config folder for this account.", "error");
+        ctx.toast("Enter a config folder for this account.", "hint");
         dirIn.focus();
         return;
       }

@@ -31,7 +31,7 @@ async function openMind(ctx: AppCtx): Promise<void> {
   } catch (e) {
     return ctx.toast(errText(e), "error");
   }
-  if (minds.length === 0) return ctx.toast("Claude has not written down any memories on this computer yet.");
+  if (minds.length === 0) return ctx.toast("Claude has not written down any memories on this computer yet.", "hint");
   const timers: number[] = [];
   let playing = 0;
   const m = openModal({

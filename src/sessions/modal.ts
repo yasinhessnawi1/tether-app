@@ -35,6 +35,15 @@ export function isModalOpen(): boolean {
 
 const FOCUSABLE = 'button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])';
 
+/** So long a hint stays in a dialog when nobody tries again. */
+const SAID_MS = 6000;
+const said = new WeakMap<HTMLElement, (text: string, error: boolean) => void>();
+/** In the dialog on top, above its buttons, until the next try. Not in one that only asks yes or no: there it could be taken for a part of the question. */
+export function sayInDialog(text: string, error: boolean): void {
+  const top = up[up.length - 1];
+  if (top) said.get(top)?.(text, error);
+}
+
 /** Something with words in it, so not a tick or a slider. */
 const isText = (t: EventTarget | null): boolean => t instanceof HTMLTextAreaElement || (t instanceof HTMLInputElement && !["checkbox", "radio", "range", "button", "submit"].includes(t.type));
 
@@ -121,6 +130,21 @@ export function openModal(opts: ModalOpts): Modal {
     if (typed) e.preventDefault(); // the field keeps the keyboard
     else close();
   });
+  if (opts.agent !== "never") {
+    const line = h("div", { class: "ses-modal-said" });
+    let gone = 0;
+    const away = () => (clearTimeout(gone), line.remove());
+    // Before the click does its work, which may say the next thing.
+    box.addEventListener("click", (e) => (e.target as Element).closest("button") && away(), true);
+    box.addEventListener("input", away);
+    said.set(root, (text, error) => {
+      away();
+      line.textContent = text;
+      line.classList.toggle("is-error", error);
+      footer.before(line);
+      if (!error) gone = window.setTimeout(away, SAID_MS);
+    });
+  }
   document.addEventListener("keydown", onKey, true);
   document.addEventListener("focusin", onFocusIn, true);
   up.push(root);

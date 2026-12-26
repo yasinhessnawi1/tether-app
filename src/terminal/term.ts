@@ -582,7 +582,7 @@ export class TermView {
     if (this.disposed || !this.running || !paths.length) return;
     // checked before quoting: quotes do not stop a control character from acting as a key
     if (paths.some(hasControlChars)) {
-      this.safe(() => this.ctx.toast("file name contains control characters", "error"));
+      this.safe(() => this.ctx.toast("file name contains control characters", "hint"));
       return;
     }
     this.sendText(paths.map(shellEscape).join(" ") + " ");
@@ -918,7 +918,7 @@ export class TermView {
         ev.stopImmediatePropagation();
         // claude reads the image from this computer's clipboard itself when it gets Ctrl+V, or Alt+V on Windows
         if (this.spec.machine === "local") this.input(IS_WINDOWS ? "\x1bv" : "\x16");
-        else this.ctx.toast("Pasting an image into a session on another machine does not work yet.", "info");
+        else this.ctx.toast("Pasting an image into a session on another machine does not work yet.", "hint");
       },
       true,
     );
@@ -1176,7 +1176,7 @@ export class TermView {
         /* cannot tell */
       }
       if (!exists) {
-        this.ctx.toast("No such file: " + path, "info");
+        this.ctx.toast("No such file: " + path, "hint");
         return;
       }
       this.ctx.openFile(spec.machine, abs, line !== undefined ? { line } : undefined);

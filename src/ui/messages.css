@@ -1,0 +1,28 @@
+/* The one line for messages: in the foot of the sidebar, and in the top bar while that is hidden. It is always
+   there and always as high, so nothing moves when something is said. */
+.msg { flex: none; display: flex; align-items: center; min-width: 0; height: 2.8rem; padding-right: 0.8rem; border-top: 1px solid var(--border); color: var(--fg-muted); font-size: 1.2rem; }
+.lay-top > .msg { flex: 0 1 36rem; padding: 0; border: 0; }
+.msg-open { flex: 1; display: flex; align-items: center; gap: 0.6rem; min-width: 0; height: 100%; padding: 0 0.8rem 0 1.2rem; text-align: left; }
+.msg-open:hover { background: var(--bg-hover); color: var(--fg); }
+.msg-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg.is-said .msg-text { color: var(--fg); }
+.msg.is-error .msg-text { color: var(--danger); }
+.msg-times, .msg-more { flex: none; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+.msg-more { margin-left: auto; }
+.msg-do { flex: none; }
+.msg-x { display: inline-flex; align-items: center; justify-content: center; width: 2.4rem; height: 2.4rem; border-radius: var(--radius); }
+.msg-x:hover { background: var(--bg-hover); color: var(--fg); }
+
+.msg-list { display: flex; flex-direction: column; }
+.msg-row { display: flex; align-items: flex-start; gap: 0.8rem; padding: 0.8rem 0; border-top: 1px solid var(--border); line-height: 2rem; }
+.msg-row:first-child { border-top: 0; }
+.msg-row > .sign { margin-top: 0.4rem; }
+.msg-row > div { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.msg-row > .msg-times { font-size: 1.2rem; }
+
+/* What is said while a dialog is up stands in the dialog, where the button is that it is about. */
+.ses-modal-said { flex: none; padding: 0.8rem 1.4rem; border-top: 1px solid var(--border); line-height: 1.8rem; overflow-wrap: anywhere; }
+.ses-modal-said.is-error { color: var(--danger); }
+
+/* Only for those who hear the window. */
+.msg-aloud { position: fixed; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
