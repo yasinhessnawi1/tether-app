@@ -28,6 +28,8 @@ const SAME: u64 = 1500;
 const BEGINS: u64 = 20_000;
 /// The last words stand there, and no line ends the turn: the person may have switched that line off.
 const QUIET: u64 = 10_000;
+/// So late a full disk may be seen.
+const LATE: u64 = 5000;
 
 /// What the end of a transcript says. Times are ms since 1970.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -105,6 +107,8 @@ pub struct Says {
     pub waits_for: Option<String>,
     /// Claude's own file is damaged, so another conversation may run there than the one that was read.
     pub damaged: bool,
+    /// From when to when there was no room on the disk of the transcript.
+    pub full: Option<(u64, u64)>,
     pub end: End,
 }
 
@@ -113,6 +117,26 @@ pub struct Says {
 pub struct Stand {
     pub turn: Option<Doing>,
     pub beside: Option<bool>,
+}
+
+/// The disk was full when something last happened there: nothing of that was written, so what stands in the
+/// files proves no rest. It is not known then, and a terminal that says it works is believed.
+fn blind(s: &Says) -> bool {
+    let wrote = [s.end.over, s.end.quiet, s.end.said, Some(s.status_at)].into_iter().flatten().max().unwrap_or(0);
+    s.full.is_some_and(|(from, to)| match s.own {
+        // Only the files could tell, and they have said nothing since.
+        None => to >= wrote,
+        Some(_) => s.own_at > wrote + SAME && s.own_at + LATE >= from && s.own_at <= to + LATE,
+    })
+}
+
+/// The time without room, seen again `now`. One that was over long ago is another one.
+fn still_full(had: Option<(u64, u64)>, now: u64) -> (u64, u64) {
+    (had.filter(|(_, to)| to + BEGINS >= now).map_or(now, |(from, _)| from), now)
+}
+
+fn no_room(transcript: &std::path::Path) -> bool {
+    transcript.parent().and_then(crate::disk::room).is_some_and(|r| r.is_none())
 }
 
 pub fn stand(s: &Says, now: u64) -> Stand {
@@ -125,6 +149,9 @@ pub fn stand(s: &Says, now: u64) -> Stand {
         Some(State::Asks) => return is(Doing::Asks, None),
         // Working, or something beside it.
         Some(State::Busy) | None => {}
+    }
+    if blind(s) {
+        return Stand::default();
     }
     let over = s.end.over.or(s.end.quiet.filter(|t| now >= t + QUIET)).is_some_and(|t| {
         let changed = s.own_at.max(s.status_at);
@@ -150,6 +177,9 @@ pub fn stand(s: &Says, now: u64) -> Stand {
 /// For the list of sessions, also those outside Tether: Claude's own file says "busy" while an agent works in the
 /// background, though the session stands at its prompt. When its turn was over; None: a turn runs.
 pub fn rests_since(status_at: u64, transcript: &std::path::Path) -> Option<u64> {
+    if no_room(transcript) {
+        return None;
+    }
     let end = end_of(&crate::sessions::tail_from(transcript, TAIL).ok()?);
     let at = end.over.or(end.quiet);
     let says = Says { status: Some("busy".into()), status_at, end, ..Says::default() };
@@ -167,6 +197,7 @@ pub struct Place {
     sought: Option<Instant>,
     read: Option<(u64, Option<SystemTime>)>,
     end: End,
+    full: Option<(u64, u64)>,
 }
 
 /// What a look has brought.
@@ -221,6 +252,9 @@ impl Place {
                 self.end = crate::sessions::tail_from(script, TAIL).map(|b| end_of(&b)).unwrap_or_default();
                 self.read = stamp;
             }
+            if no_room(script) {
+                self.full = Some(still_full(self.full, crate::shelf::now()));
+            }
         }
         let key = || {
             let config = file.parent()?.parent()?;
@@ -229,7 +263,7 @@ impl Place {
         let key = if keys && crate::talk::map::sends(its.version.as_deref()) { key() } else { None };
         // One that Claude does not write any more says nothing of now.
         let (status, status_at) = if its.damaged { (None, 0) } else { (its.status, its.status_at) };
-        Seen { says: Says { own: None, own_at: 0, began: 0, status, status_at, waits_for: its.waits_for, damaged: its.damaged, end: self.end.clone() }, key }
+        Seen { says: Says { own: None, own_at: 0, began: 0, status, status_at, waits_for: its.waits_for, damaged: its.damaged, full: self.full, end: self.end.clone() }, key }
     }
 }
 
@@ -313,7 +347,7 @@ mod tests {
     }
 
     fn says(own: Option<State>, own_at: u64, status: &str, end: End) -> Says {
-        Says { own, own_at, began: 0, status: Some(status.into()).filter(|s: &String| !s.is_empty()), status_at: 0, waits_for: None, damaged: false, end }
+        Says { own, own_at, began: 0, status: Some(status.into()).filter(|s: &String| !s.is_empty()), status_at: 0, waits_for: None, damaged: false, full: None, end }
     }
 
     #[test]
@@ -347,6 +381,30 @@ mod tests {
         let quiet = || End { quiet: Some(T), ..End::default() };
         assert_eq!(is(&says(busy, T, "busy", quiet()), 9000), (Some(Works), None));
         assert_eq!(is(&says(busy, T, "busy", quiet()), 10_000), (Some(Rests), Some(true)));
+    }
+
+    #[test]
+    fn on_a_full_disk_the_files_prove_no_rest() {
+        use Doing::*;
+        let busy = Some(State::Busy);
+        let done = || End { over: Some(T), said: Some(T - 5000), ..End::default() };
+        let is = |s: Says, full: (u64, u64), later: u64| stand(&Says { full: Some((T + full.0, T + full.1)), ..s }, T + later);
+        let rests = Stand { turn: Some(Rests), beside: Some(true) };
+        let hour = 3_600_000;
+        // agents run beside the prompt, and the terminal has said again that it works
+        assert_eq!(is(says(busy, T + 9000, "busy", done()), (5000, hour), hour), Stand::default(), "a turn may have begun");
+        assert_eq!(is(says(busy, T + 9000, "shell", done()), (5000, hour), hour), Stand::default(), "its file stands still too");
+        assert_eq!(is(says(busy, T + 9000, "busy", done()), (11_000, hour), hour), Stand::default(), "it was seen a little late");
+        // it rested before the disk was full, or said it when there was room again
+        assert_eq!(is(says(busy, T + 13, "busy", done()), (5000, hour), hour), rests);
+        assert_eq!(is(says(busy, T + 9000, "busy", done()), (60_000, hour), hour), rests);
+        assert_eq!(is(says(busy, T + hour, "busy", done()), (5000, 60_000), 2 * hour), rests);
+        // written since
+        assert_eq!(is(Says { status_at: T + 9000, ..says(busy, T + 9000, "shell", done()) }, (5000, 9500), hour), rests);
+        // Windows: only the files could tell
+        assert_eq!(is(says(None, 0, "idle", done()), (5000, 9000), hour), Stand::default());
+        assert_eq!(is(Says { status_at: T + 10_000, ..says(None, 0, "idle", done()) }, (5000, 9000), hour).turn, Some(Rests));
+        assert_eq!((still_full(None, 70_000), still_full(Some((5, 60_000)), 70_000), still_full(Some((5, 9)), 70_000)), ((70_000, 70_000), (5, 70_000), (70_000, 70_000)));
     }
 
     #[test]

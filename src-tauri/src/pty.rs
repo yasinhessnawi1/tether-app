@@ -2083,6 +2083,13 @@ impl PtyManager {
         l.turn()
     }
 
+    /// The session itself has just made a step, so a turn runs. `standing` hears of it here, where no file says it.
+    pub(crate) fn steps(&self, id: &str) {
+        if let Some(e) = lock(&self.inner.entries).get(id) {
+            lock(&e.line).began = crate::shelf::now();
+        }
+    }
+
     /// It counts as waiting for the person until they look at it.
     pub fn wants_you(&self, id: &str) {
         if let Some(e) = lock(&self.inner.entries).get(id) {

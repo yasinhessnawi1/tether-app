@@ -582,8 +582,7 @@ fn count(why: &str, unknown: &[String]) -> Result<(), String> {
     let _one = lock(&ONE);
     let path = machines::config_dir().join(COUNTS);
     let all = count_in(&std::fs::read_to_string(&path).unwrap_or_default(), why, unknown);
-    std::fs::create_dir_all(machines::config_dir()).map_err(|e| e.to_string())?;
-    std::fs::write(&path, all.to_string()).map_err(|e| e.to_string())
+    crate::peer::store::write_private(&path, all.to_string().as_bytes())
 }
 
 #[cfg(feature = "gui")]

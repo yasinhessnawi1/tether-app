@@ -33,7 +33,7 @@ fn place(home: &Path, config: &Path, folder: &str) -> Result<Place, String> {
 /// Writes the guide into Tether's own folder and says where it is.
 fn guide(config: &Path) -> Result<String, String> {
     let guide = config.join("guide.md");
-    std::fs::create_dir_all(config).and_then(|_| std::fs::write(&guide, GUIDE)).map_err(|e| format!("{}: {e}", guide.display()))?;
+    crate::peer::store::write_private(&guide, GUIDE.as_bytes())?;
     Ok(guide.text())
 }
 

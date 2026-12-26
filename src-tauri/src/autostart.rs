@@ -73,7 +73,7 @@ pub fn start(exe: &Path) -> bool {
         return false;
     }
     let Some(path) = unit_path() else { return false };
-    let written = path.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::write(&path, unit(exe)).is_ok();
+    let written = crate::peer::store::write_private(&path, unit(exe).as_bytes()).is_ok();
     // Without lingering it would end with the last login, and wait for the next one after a restart.
     let _ = Command::new("loginctl").arg("enable-linger").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
     if written && systemctl(&["daemon-reload"]) && systemctl(&["enable", "--now", UNIT]) {
@@ -180,7 +180,7 @@ Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' 
 
     pub fn start(exe: &Path) -> bool {
         let Some(how) = powershell(START, exe) else { return false };
-        let _ = std::fs::write(mark(), &how);
+        let _ = crate::peer::store::write_private(&mark(), how.as_bytes());
         how == "task" || how == "signin"
     }
 

@@ -9,7 +9,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
-use crate::{again, ask, call, carry, cli, desk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, own, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, standing, switch, talk, telegram, update, util, written};
+use crate::{again, ask, call, carry, cli, desk, disk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, own, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, standing, switch, talk, telegram, update, util, written};
 
 pub const MAIN_WINDOW: &str = "main";
 /// What a line of the menu does, by its id in src/commands.ts.
@@ -345,8 +345,7 @@ fn note_frame(window: &tauri::Window) {
 fn save_frame() {
     let frame = *FRAME.lock().unwrap_or_else(|e| e.into_inner());
     if let (false, Some(f)) = (smoke_mode(), frame) {
-        let _ = std::fs::create_dir_all(machines::config_dir());
-        let _ = std::fs::write(frame_file(), serde_json::to_vec(&f).unwrap_or_default());
+        let _ = serde_json::to_vec(&f).map(|b| peer::store::write_private(&frame_file(), &b));
     }
 }
 
@@ -953,7 +952,7 @@ fn only_one() -> Option<std::fs::File> {
     for _ in 0..20 {
         match file.try_lock() {
             Ok(()) => {
-                let _ = std::fs::write(dir.join("window.pid"), std::process::id().to_string());
+                let _ = peer::store::write_private(&dir.join("window.pid"), std::process::id().to_string().as_bytes());
                 return Some(file);
             }
             Err(std::fs::TryLockError::WouldBlock) => {}
@@ -1251,6 +1250,7 @@ pub fn run() {
             telegram::commands::telegram_show_whole,
             telegram::commands::telegram_forget,
             memory::memory_look,
+            disk::disk_look,
             persona::commands::persona_show,
             persona::commands::persona_projects,
             persona::commands::persona_bounds,

@@ -488,14 +488,14 @@ fn here(on: &Machine, step: Step) -> Result<Value, String> {
                 if let Some(up) = to.parent() {
                     std::fs::create_dir_all(up).map_err(at(up))?;
                 }
-                std::fs::copy(&f.path, &to).map_err(at(&to))?;
+                peer::store::copy_whole(Path::new(&f.path), &to)?;
             }
             for name in names {
                 let to = dir.join(plain_name(&name)?);
                 if let Some(up) = to.parent() {
                     std::fs::create_dir_all(up).map_err(at(up))?;
                 }
-                std::fs::copy(from.join(&name), &to).map_err(at(&to))?;
+                peer::store::copy_whole(&from.join(&name), &to)?;
             }
             out(())
         }

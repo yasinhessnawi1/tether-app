@@ -28,6 +28,7 @@ import { openMind } from "./mind/index";
 import { roomButton } from "./room/index";
 import { isModalOpen, openModal } from "./sessions/modal";
 import { mountMemory } from "./memory";
+import { mountDisk } from "./disk";
 import { mountUpdates, takeReopen } from "./update";
 import { claudeCodeUrl } from "./remote/pure";
 import { sessionKey, untilEnded, whenQuiet, withName } from "./sessions/pure";
@@ -944,6 +945,7 @@ function start(): void {
   shellTabs = guard("shell", layout.shellEl, () => mountShellTabs(layout.shellEl, ctx));
   guard("apps", layout.appsEl, () => layout.appsEl.appendChild(mountApps(ctx)));
   guard("memory", layout.appsEl, () => mountMemory(ctx, () => sessions?.live() ?? []));
+  guard("disk", layout.appsEl, () => mountDisk(ctx));
   const updates = guard("updates", layout.appsEl, () =>
     mountUpdates(ctx, {
       dirty: () => editor?.dirtyCount() ?? 0,

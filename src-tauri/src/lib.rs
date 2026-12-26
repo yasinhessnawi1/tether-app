@@ -12,6 +12,7 @@ pub mod call;
 pub mod carry;
 pub mod cli;
 pub mod desk;
+pub mod disk;
 pub mod drive;
 #[cfg(feature = "gui")]
 pub mod picture;

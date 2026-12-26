@@ -114,6 +114,7 @@
     "allow-telegram-show-whole",
     "allow-telegram-forget",
     "allow-memory-look",
+    "allow-disk-look",
     "allow-persona-show",
     "allow-persona-projects",
     "allow-persona-bounds",

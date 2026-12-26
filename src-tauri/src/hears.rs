@@ -63,6 +63,10 @@ pub fn take(ptys: &PtyManager, tab: Option<&str>, what: &Value, room: impl Fn(&s
         return None;
     }
     let news = tab.zip(moment(what)).map(|(tab, asks)| {
+        // It works, whatever the files say: they may lag, or not be written on a full disk.
+        if what["event"] == STEP {
+            ptys.steps(tab);
+        }
         let mut news = Vec::new();
         if room(tab, asks) {
             news.push(room::NEWS);

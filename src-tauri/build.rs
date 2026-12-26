@@ -109,6 +109,7 @@ const COMMANDS: &[&str] = &[
     "telegram_show_whole",
     "telegram_forget",
     "memory_look",
+    "disk_look",
     "persona_show",
     "persona_projects",
     "persona_bounds",
