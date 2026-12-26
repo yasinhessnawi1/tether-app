@@ -23,6 +23,7 @@ fn two_real_sessions_meet_in_rooms_and_one_has_news() {
     room.load(&files);
     ptys.shelf().open(&ptys, files.join(tether_lib::shelf::FILE));
     ptys.news().load(files.join(tether_lib::news::FILE));
+    tether_lib::standing::watch(ptys.clone());
     host::open(&room, &ptys, "mac".into(), |_, _, _| Err("no other machine".into()), || ());
     let exe = env!("CARGO_BIN_EXE_tether");
     ptys.asks().listen(&files.join(lent::PLACE), "key-for-a-test".into()).unwrap();
