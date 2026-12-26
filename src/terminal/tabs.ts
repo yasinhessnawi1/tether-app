@@ -986,6 +986,7 @@ export class TermTabs {
     }
     this.call(() => this.opts.onPage?.(null));
     this.call(() => this.opts.onActivate?.(tab.key, { spec: tab.spec, meta: tab.meta }));
+    if (by.person && !how.quiet) this.call(() => this.opts.focusPage?.());
   }
 
   private requestClose(tab: Tab, end = false): Promise<boolean> {
