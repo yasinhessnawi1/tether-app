@@ -150,7 +150,7 @@ fn news_reaches_the_real_claude() {
     s.until("its turn is over and the agent works", 60, |s| s.rests() && s.ptys.beside(&s.tab) == Some(true));
     // Nothing changes while it is looked at, and nobody would lose the agent.
     std::thread::sleep(Duration::from_secs(3));
-    assert!(s.rests() && !s.ptys.leavable(&s.tab), "{:?}", s.ptys.doing(&s.tab));
+    assert!(s.rests() && !s.ptys.leavable(&s.tab, false) && s.ptys.leavable(&s.tab, true), "{:?}", s.ptys.doing(&s.tab));
     let took = s.hears("a word beside a background agent", "first word", 60);
     assert!(took < Duration::from_secs(20), "{took:?}");
     s.until("the prompt again", 60, Session::rests);

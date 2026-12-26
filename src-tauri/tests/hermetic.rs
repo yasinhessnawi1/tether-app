@@ -946,7 +946,7 @@ fn carries_on(fx: &Fx) {
     };
     let rests = || {
         let end = Instant::now() + Duration::from_secs(10);
-        while !mgr.leavable(&tab) {
+        while !mgr.leavable(&tab, false) {
             assert!(Instant::now() < end, "it never rests");
             std::thread::sleep(Duration::from_millis(50));
         }

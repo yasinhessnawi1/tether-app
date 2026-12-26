@@ -272,8 +272,9 @@ impl Line {
         self.ended.is_none() && (matches!(self.state, None | Some(State::Busy)) || self.dialog || (self.touched && self.entered.is_some()))
     }
 
-    fn leavable(&self) -> bool {
-        self.ended.is_none() && !self.changing && !self.touched && self.stand.beside != Some(true) && matches!(self.state, Some(State::Idle | State::Failed | State::Asks))
+    /// `beside`: also when something of it runs in the background, which ends with it.
+    fn leavable(&self, beside: bool) -> bool {
+        self.ended.is_none() && !self.changing && !self.touched && (beside || self.stand.beside != Some(true)) && matches!(self.turn(), Some(Doing::Rests | Doing::Failed | Doing::Asks))
     }
 
     /// Nothing more comes. The queue closes, which tells the sender to look at how it ended.
@@ -1160,7 +1161,8 @@ impl PtyManager {
             let Some(e) = entries.get(id) else { return Ok(false) };
             {
                 let mut l = lock(&e.line);
-                if !l.leavable() {
+                // Whoever asks for this has weighed what runs beside it.
+                if !l.leavable(true) {
                     return Ok(false);
                 }
                 l.changing = true;
@@ -2011,13 +2013,13 @@ impl PtyManager {
         self.held_from_news(id).is_none() && self.nudge(id, words)
     }
 
-    /// Its session may be ended and opened again without a loss: it does not work, nothing of it runs in
-    /// the background, and nothing was typed.
-    pub fn leavable(&self, id: &str) -> bool {
+    /// Its session may be ended and opened again without a loss: it does not work, nothing was typed, and
+    /// nothing of it runs in the background, unless that may end (`beside`).
+    pub fn leavable(&self, id: &str, beside: bool) -> bool {
         self.look_now(id, false);
         let Some(line) = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line)) else { return false };
         let l = lock(&line);
-        l.leavable()
+        l.leavable(beside)
     }
 
     /// Whether a turn runs there, see `standing`. None: not known yet, or it is not on this machine.
@@ -2810,7 +2812,7 @@ mod tests {
         row(over());
         mgr.look_now(&id, false);
         assert_eq!((mgr.doing(&id), mgr.beside(&id), mgr.held(&id)), (Some(Doing::Rests), Some(true), None));
-        assert!(!mgr.leavable(&id), "the agent would be lost");
+        assert!(!mgr.leavable(&id, false) && mgr.leavable(&id, true), "the agent would be lost");
         assert_eq!(mgr.held_from_news(&id), Some(Held::Works), "its last answer may ask something");
         mgr.rests_long(&id);
         // A draft is not sent along.
@@ -2895,7 +2897,7 @@ mod tests {
         r.pump(Duration::from_secs(5), true, |r| r.text().contains("again"));
         r.mgr.typed(&r.id, b"\x1b");
         assert_eq!(r.mgr.held(&r.id), Some(Held::Typed));
-        assert!(!r.mgr.leavable(&r.id), "what was typed would be lost");
+        assert!(!r.mgr.leavable(&r.id, true), "what was typed would be lost");
         assert!(!r.mgr.nudge(&r.id, "two"));
         assert!(r.mgr.nudge_empty(&r.id, "two"), "the person says that nothing stands there");
         r.pump(Duration::from_secs(5), true, |r| r.text().contains("then-"));
@@ -3442,10 +3444,10 @@ mod tests {
         r.pump(Duration::from_secs(5), true, |r| r.text().contains("sent"));
         // Nothing proves yet that the Enter was taken: the words may still stand there.
         assert_eq!(r.mgr.held(&r.id), Some(Held::Typed));
-        assert!(!r.mgr.nudge(&r.id, "two") && !r.mgr.leavable(&r.id));
+        assert!(!r.mgr.nudge(&r.id, "two") && !r.mgr.leavable(&r.id, true));
         r.mgr.write(&r.id, b"\r").unwrap();
         r.pump(Duration::from_secs(5), true, |r| r.text().contains("over"));
-        assert!(r.mgr.held(&r.id).is_none() && r.mgr.leavable(&r.id));
+        assert!(r.mgr.held(&r.id).is_none() && r.mgr.leavable(&r.id, false));
     }
 
     #[test]
