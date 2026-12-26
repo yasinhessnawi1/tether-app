@@ -79,9 +79,9 @@ impl Session {
         self.heard().iter().any(|l| l.contains(text) && !l.contains("\"child\": true"))
     }
 
-    /// The person writes to all, and the session has read it.
+    /// The person writes to all and wakes them, and the session has read it.
     fn hears(&self, what: &str, text: &str, secs: u64) -> Duration {
-        self.room.say(None, text).unwrap();
+        self.room.say(0, None, text, true).unwrap();
         self.until(what, secs, |s| s.heard().iter().any(|l| l.contains("from_the_person") && l.contains(text)))
     }
 }

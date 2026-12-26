@@ -175,7 +175,7 @@ fn show_questions(app: &AppHandle) {
     let Some(bot) = bot else { return desk.watch() };
     let h = app.clone();
     bot.on_change(move || drop(h.emit_to(MAIN_WINDOW, "tether://telegram", ())));
-    app.state::<std::sync::Arc<room::Room>>().load(machines::config_dir().join("room.json"));
+    app.state::<std::sync::Arc<room::Room>>().load(&machines::config_dir());
     shelf::keep_stopped(&ptys);
     ptys.shelf().open(&ptys, machines::config_dir().join(shelf::FILE));
     let asks = ptys.asks().clone();
@@ -1223,6 +1223,12 @@ pub fn run() {
             room::commands::room_join,
             room::commands::room_leave,
             room::commands::room_say,
+            room::commands::room_let_in,
+            room::commands::room_page,
+            room::commands::room_make,
+            room::commands::room_change,
+            room::commands::room_close,
+            room::commands::room_delete,
             room::commands::room_go_on,
             room::commands::room_most,
             room::commands::room_wake,
