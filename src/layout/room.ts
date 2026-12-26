@@ -42,5 +42,5 @@ export function room({ work, text, hand, both, last }: { work: number; text: num
 export const isSmall = (width: number, size: number): boolean => width * 100 < SMALL * size;
 
 /** Below this height of the sidebar its lower part folds by itself. */
-const LOW = 420;
+const LOW = 600;
 export const isLow = (height: number, size: number): boolean => height * 100 < LOW * size;

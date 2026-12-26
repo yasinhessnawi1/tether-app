@@ -1184,6 +1184,10 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await save("small-with-file");
       await closeFiles();
       await save("small");
+      // A low window folds the lower part by itself, so that the sessions stay in sight.
+      const box = one(".lay-section-sessions").getBoundingClientRect();
+      const seen = shown(".ses-row").filter((r) => r.getBoundingClientRect().bottom <= box.bottom).length;
+      if (seen < 3) throw new Error("only " + seen + " sessions are in sight in a small window");
       await resize(LARGE);
       return n + " pictures";
     });

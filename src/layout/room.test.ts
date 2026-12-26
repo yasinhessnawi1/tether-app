@@ -60,7 +60,9 @@ test("a small window is one under 900 px, and earlier with large text", () => {
 });
 
 test("folds the lower part of a low sidebar, sooner with large text", () => {
-  expect(isLow(419, 100)).toBe(true);
-  expect(isLow(420, 100)).toBe(false);
-  expect(isLow(600, 150)).toBe(true);
+  // A window of 900 x 592 leaves 528: with both parts no session would be in sight.
+  expect(isLow(528, 100)).toBe(true);
+  expect(isLow(599, 100)).toBe(true);
+  expect(isLow(600, 100)).toBe(false);
+  expect(isLow(800, 150)).toBe(true);
 });
