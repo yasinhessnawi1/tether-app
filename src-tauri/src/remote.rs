@@ -67,7 +67,7 @@ fn flag_name(arg: &str) -> &str {
 }
 
 /// `claude <args>` runs a subcommand (`auth login`, `attach <id>`), not a conversation.
-fn is_subcommand(args: &[String]) -> bool {
+pub(crate) fn is_subcommand(args: &[String]) -> bool {
     args.first().is_some_and(|a| !a.starts_with('-'))
 }
 

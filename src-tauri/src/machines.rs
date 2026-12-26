@@ -52,6 +52,9 @@ pub struct AppConfig {
     /// has put them together: sets of config folders. Without one no session switches.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub switching: Vec<Vec<String>>,
+    /// Sessions on this computer can be shown as a page beside their terminal, see `talk`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub session_view: bool,
 }
 
 pub fn config_path() -> PathBuf {

@@ -58,6 +58,7 @@ pub mod moving;
 pub mod parcel;
 pub mod plain;
 pub mod room;
+pub mod talk;
 pub mod telegram;
 pub mod tty;
 pub mod types;

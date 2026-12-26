@@ -1,0 +1,441 @@
+//! A transcript, read as it grows. Only read: what Claude writes there is Claude's.
+//!
+//! A long one opens from its end, and what came before is read when the person scrolls up to it.
+
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use super::rows::{self, Row, Says, LONGEST};
+
+/// So many messages of the person are read at first, and with each step back.
+const TURNS: usize = 60;
+/// The first look at the end of a transcript, and the most that is read for one step back.
+const FIRST: u64 = 1024 * 1024;
+const FARTHEST: u64 = 32 * 1024 * 1024;
+/// The most that is read of what is new in one go.
+const STEP: u64 = 8 * 1024 * 1024;
+/// A line that has grown to this without an end is none.
+const NO_LINE: u64 = 64 * 1024 * 1024;
+
+/// What a look at the file has brought.
+#[derive(Debug, Default, PartialEq)]
+pub struct News {
+    pub rows: Vec<Row>,
+    /// Rows that are no longer part of the conversation, because the person went back before them.
+    pub gone: Vec<String>,
+    /// The file was begun anew: everything shown so far is void.
+    pub anew: bool,
+}
+
+/// Where each line hangs, in the order they came.
+#[derive(Default)]
+struct Chain {
+    parent: HashMap<String, Option<String>>,
+    /// Lines with the rows they became.
+    lines: Vec<(String, Vec<String>)>,
+}
+
+impl Chain {
+    fn add(&mut self, line: &rows::Line) {
+        self.parent.insert(line.id.clone(), line.parent.clone());
+        self.lines.push((line.id.clone(), line.rows.iter().map(|r| r.id.clone()).collect()));
+    }
+
+    /// The person wrote on from `parent`: what hangs below it is over. Its rows are returned and forgotten.
+    fn back_to(&mut self, parent: &str, from_earlier: bool) -> Vec<String> {
+        // It stands before what was read: all of this came after it.
+        let all = !self.parent.contains_key(parent);
+        if all && !from_earlier {
+            return Vec::new();
+        }
+        let mut below: HashSet<String> = HashSet::new();
+        for (id, _) in &self.lines {
+            let up = self.parent.get(id).and_then(|p| p.as_deref());
+            if all || up.is_some_and(|p| p == parent || below.contains(p)) {
+                below.insert(id.clone());
+            }
+        }
+        if below.is_empty() {
+            return Vec::new();
+        }
+        let mut gone = Vec::new();
+        self.lines.retain_mut(|(id, rows)| {
+            let stays = !below.contains(id);
+            if !stays {
+                gone.append(rows);
+            }
+            stays
+        });
+        self.parent.retain(|id, _| !below.contains(id));
+        gone
+    }
+}
+
+pub struct Reader {
+    pub path: PathBuf,
+    /// Up to here everything was read.
+    at: u64,
+    /// From here on; 0 when nothing stands before it.
+    start: u64,
+    chain: Chain,
+    /// The first line hangs here, when the person wrote it.
+    hangs: Option<String>,
+    pub says: Says,
+    /// Complete lines that could not be read, and those that could.
+    bad: usize,
+    good: usize,
+}
+
+/// The complete lines of `bytes`, each with its offset, and how long they are together.
+fn lines(bytes: &[u8]) -> (Vec<(usize, &[u8])>, usize) {
+    let mut all = Vec::new();
+    let mut from = 0;
+    while let Some(n) = bytes[from..].iter().position(|b| *b == b'\n') {
+        all.push((from, &bytes[from..from + n]));
+        from += n + 1;
+    }
+    (all, from)
+}
+
+fn part(path: &Path, from: u64, to: u64) -> std::io::Result<Vec<u8>> {
+    let mut f = File::open(path)?;
+    f.seek(SeekFrom::Start(from))?;
+    let mut b = Vec::new();
+    f.take(to.saturating_sub(from)).read_to_end(&mut b)?;
+    Ok(b)
+}
+
+/// The person began an answer with this line. Without reading the whole of it.
+fn begins(line: &[u8]) -> bool {
+    // Most lines are results and answers, and some of them are megabytes.
+    let has = |word: &[u8]| line.windows(word.len()).any(|w| w == word);
+    if !has(b"\"user\"") || has(b"\"tool_result\"") {
+        return false;
+    }
+    serde_json::from_slice::<Value>(line).ok().and_then(|v| rows::line(&v, 64)).is_some_and(|l| l.begins)
+}
+
+/// The piece that ends at `end` and holds so many messages of the person, from the first of them on.
+fn window(path: &Path, end: u64) -> std::io::Result<(u64, Vec<u8>)> {
+    let mut size = FIRST;
+    loop {
+        let from = end.saturating_sub(size);
+        let mut b = part(path, from, end)?;
+        let starts: Vec<usize> = {
+            let (all, _) = lines(&b);
+            // The first one may have been cut.
+            let skip = usize::from(from > 0);
+            all.into_iter().skip(skip).filter(|(_, l)| begins(l)).map(|(at, _)| at).collect()
+        };
+        if from == 0 && starts.len() <= TURNS {
+            return Ok((0, b));
+        }
+        if starts.len() >= TURNS || size >= FARTHEST {
+            // One answer longer than all this: from its first whole line on.
+            let cut = starts.len().checked_sub(TURNS).map(|n| starts[n]).or(starts.first().copied());
+            let cut = cut.or_else(|| b.iter().position(|c| *c == b'\n').map(|n| n + 1)).unwrap_or(0);
+            return Ok((from + cut as u64, b.split_off(cut)));
+        }
+        size *= 4;
+    }
+}
+
+impl Reader {
+    /// Reads the end of the transcript.
+    pub fn open(path: PathBuf) -> std::io::Result<(Reader, News)> {
+        let end = std::fs::metadata(&path)?.len();
+        let (start, bytes) = window(&path, end)?;
+        let mut r = Reader { path, at: start, start, chain: Chain::default(), hangs: None, says: Says::default(), bad: 0, good: 0 };
+        let news = r.take(&bytes);
+        Ok((r, news))
+    }
+
+    /// Something stands before what was read.
+    pub fn earlier(&self) -> bool {
+        self.start > 0
+    }
+
+    /// Nothing in this file is what a transcript was until now.
+    pub fn broken(&self) -> bool {
+        self.bad > self.good
+    }
+
+    fn take(&mut self, bytes: &[u8]) -> News {
+        let (all, whole) = lines(bytes);
+        let mut news = News::default();
+        for (_, text) in all {
+            if text.iter().all(u8::is_ascii_whitespace) {
+                continue;
+            }
+            let Ok(v) = serde_json::from_slice::<Value>(text) else {
+                self.bad += 1;
+                continue;
+            };
+            self.good += 1;
+            // Beside the conversation, and the newest word on it.
+            if v["type"] == "permission-mode" {
+                self.says.mode = v["permissionMode"].as_str().map(String::from).or(self.says.mode.take());
+            }
+            let Some(line) = rows::line(&v, LONGEST) else { continue };
+            if self.chain.parent.contains_key(&line.id) {
+                continue;
+            }
+            if let (true, Some(parent)) = (line.begins, &line.parent) {
+                let gone = self.chain.back_to(parent, self.start > 0);
+                news.rows.retain(|r| !gone.contains(&r.id));
+                news.gone.extend(gone);
+            }
+            if self.chain.lines.is_empty() {
+                self.hangs = line.parent.clone().filter(|_| line.begins);
+            }
+            self.chain.add(&line);
+            let Says { model, context, mode, branch } = line.says;
+            self.says = Says { model: model.or(self.says.model.take()), context: context.or(self.says.context), mode: mode.or(self.says.mode.take()), branch: branch.or(self.says.branch.take()) };
+            if line.rows.iter().any(|r| r.kind == rows::Kind::Compact) {
+                self.says.context = None;
+            }
+            news.rows.extend(line.rows);
+        }
+        self.at += whole as u64;
+        news
+    }
+
+    /// What was written since. A line that is not finished waits for the next look.
+    pub fn more(&mut self) -> std::io::Result<News> {
+        let len = std::fs::metadata(&self.path)?.len();
+        if len < self.at {
+            let (new, mut news) = Reader::open(self.path.clone())?;
+            *self = new;
+            news.anew = true;
+            return Ok(news);
+        }
+        if len == self.at {
+            return Ok(News::default());
+        }
+        let mut step = STEP;
+        loop {
+            let bytes = part(&self.path, self.at, len.min(self.at + step))?;
+            if bytes.contains(&b'\n') || self.at + step >= len {
+                return Ok(self.take(&bytes));
+            }
+            if step >= NO_LINE {
+                self.at += step;
+                self.bad += 1;
+                return Ok(News::default());
+            }
+            step *= 2;
+        }
+    }
+
+    /// The messages before the first one that is shown.
+    pub fn before(&mut self) -> std::io::Result<Vec<Row>> {
+        if self.start == 0 {
+            return Ok(Vec::new());
+        }
+        let (start, bytes) = window(&self.path, self.start)?;
+        let mut r = Reader { path: self.path.clone(), at: start, start, chain: Chain::default(), hangs: None, says: Says::default(), bad: 0, good: 0 };
+        let mut news = r.take(&bytes);
+        if let Some(parent) = &self.hangs {
+            let gone = r.chain.back_to(parent, false);
+            news.rows.retain(|x| !gone.contains(&x.id));
+        }
+        self.hangs = r.hangs;
+        self.start = start;
+        // The person may go back to one of these too.
+        r.chain.lines.append(&mut self.chain.lines);
+        self.chain.lines = r.chain.lines;
+        self.chain.parent.extend(r.chain.parent);
+        Ok(news.rows)
+    }
+
+    /// One row with its whole text, up to `most` bytes.
+    pub fn whole(&self, id: &str, most: usize) -> std::io::Result<Option<Row>> {
+        let line_id = id.split('.').next().unwrap_or(id);
+        let word = format!("\"uuid\":\"{line_id}\"");
+        let bytes = part(&self.path, self.start, self.at)?;
+        for (_, text) in lines(&bytes).0 {
+            if text.windows(word.len()).any(|w| w == word.as_bytes()) {
+                let line = serde_json::from_slice::<Value>(text).ok().and_then(|v| rows::line(&v, most));
+                if let Some(row) = line.filter(|l| l.id == line_id).and_then(|l| l.rows.into_iter().find(|r| r.id == id)) {
+                    return Ok(Some(row));
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::rows::Kind;
+    use super::*;
+    use serde_json::json;
+    use std::io::Write;
+
+    struct Made {
+        dir: PathBuf,
+        path: PathBuf,
+    }
+
+    impl Drop for Made {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn made(name: &str) -> Made {
+        let dir = std::env::temp_dir().join(format!("tether-talk-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Made { path: dir.join("t.jsonl"), dir }
+    }
+
+    impl Made {
+        fn write(&self, text: &str) {
+            std::fs::OpenOptions::new().create(true).append(true).open(&self.path).unwrap().write_all(text.as_bytes()).unwrap();
+        }
+        fn put(&self, all: &[String]) {
+            self.write(&all.iter().map(|l| format!("{l}\n")).collect::<String>());
+        }
+    }
+
+    fn person(id: &str, parent: Option<&str>, text: &str) -> String {
+        json!({ "type": "user", "uuid": id, "parentUuid": parent, "origin": { "kind": "human" }, "message": { "content": text } }).to_string()
+    }
+    fn claude(id: &str, parent: &str, text: &str) -> String {
+        json!({ "type": "assistant", "uuid": id, "parentUuid": parent, "message": { "model": "m", "usage": { "input_tokens": 5 }, "content": [{ "type": "text", "text": text }] } }).to_string()
+    }
+    fn tool(id: &str, parent: &str, call: &str) -> String {
+        json!({ "type": "assistant", "uuid": id, "parentUuid": parent, "message": { "content": [{ "type": "tool_use", "id": call, "name": "Bash", "input": {} }] } }).to_string()
+    }
+    fn result(id: &str, parent: &str, call: &str) -> String {
+        json!({ "type": "user", "uuid": id, "parentUuid": parent, "message": { "content": [{ "type": "tool_result", "tool_use_id": call, "content": "ok" }] } }).to_string()
+    }
+    fn ids(rows: &[Row]) -> Vec<&str> {
+        rows.iter().map(|r| r.id.as_str()).collect()
+    }
+
+    #[test]
+    fn it_grows_and_a_half_line_waits() {
+        let m = made("grows");
+        m.put(&[person("a", None, "Hi"), json!({ "type": "mode" }).to_string()]);
+        let (mut r, news) = Reader::open(m.path.clone()).unwrap();
+        assert_eq!((ids(&news.rows), r.earlier()), (vec!["a"], false));
+        let line = claude("b", "a", "Hello å");
+        // cut in the middle of a character
+        let cut = line.len() - line.bytes().rev().position(|b| b == 0xc3).unwrap();
+        std::fs::OpenOptions::new().append(true).open(&m.path).unwrap().write_all(&line.as_bytes()[..cut]).unwrap();
+        assert_eq!(r.more().unwrap(), News::default());
+        std::fs::OpenOptions::new().append(true).open(&m.path).unwrap().write_all(&line.as_bytes()[cut..]).unwrap();
+        m.write("\n");
+        let news = r.more().unwrap();
+        assert_eq!((ids(&news.rows), news.rows[0].text.as_str(), r.says.context), (vec!["b"], "Hello å", Some(5)));
+        assert_eq!(r.more().unwrap(), News::default());
+    }
+
+    #[test]
+    fn going_back_takes_away_what_came_after() {
+        let m = made("back");
+        m.put(&[person("a", None, "1"), claude("b", "a", "2"), person("c", Some("b"), "3"), claude("d", "c", "4")]);
+        let (mut r, _) = Reader::open(m.path.clone()).unwrap();
+        m.put(&[person("e", Some("b"), "3 again"), claude("f", "e", "5")]);
+        let news = r.more().unwrap();
+        assert_eq!((ids(&news.rows), news.gone), (vec!["e", "f"], vec!["c".to_string(), "d".into()]));
+        // and all of it at once
+        let (_, news) = Reader::open(m.path.clone()).unwrap();
+        assert_eq!(ids(&news.rows), ["a", "b", "e", "f"]);
+    }
+
+    #[test]
+    fn tools_that_ran_side_by_side_all_stay() {
+        let m = made("side");
+        m.put(&[person("a", None, "1"), tool("t1", "a", "x"), tool("t2", "t1", "y"), result("r1", "t1", "x"), result("r2", "t2", "y"), claude("b", "r1", "done"), person("c", Some("b"), "next")]);
+        let (_, news) = Reader::open(m.path.clone()).unwrap();
+        assert_eq!((ids(&news.rows), news.gone.len()), (vec!["a", "t1", "t2", "r1", "r2", "b", "c"], 0));
+    }
+
+    #[test]
+    fn a_compacted_conversation_goes_on() {
+        let m = made("compact");
+        m.put(&[person("a", None, "1"), claude("b", "a", "2")]);
+        m.put(&[json!({ "type": "system", "subtype": "compact_boundary", "uuid": "c", "parentUuid": null, "logicalParentUuid": "b", "compactMetadata": { "preTokens": 900, "postTokens": 30 } }).to_string()]);
+        m.put(&[person("d", Some("c"), "3")]);
+        let (r, news) = Reader::open(m.path.clone()).unwrap();
+        assert_eq!((ids(&news.rows), r.says.context), (vec!["a", "b", "c", "d"], None));
+        assert_eq!(news.rows[2].more, Some(json!({ "before": 900, "after": 30 })));
+    }
+
+    #[test]
+    fn a_long_one_opens_from_its_end_and_goes_back_to_its_start() {
+        let m = made("long");
+        let filler = "x".repeat(20_000);
+        let mut all = Vec::new();
+        for n in 0..400 {
+            let before = (n > 0).then(|| format!("c{}", n - 1));
+            all.push(person(&format!("p{n}"), before.as_deref(), "go"));
+            all.push(claude(&format!("c{n}"), &format!("p{n}"), &filler));
+        }
+        m.put(&all);
+        assert!(std::fs::metadata(&m.path).unwrap().len() > 7_000_000);
+        let (mut r, news) = Reader::open(m.path.clone()).unwrap();
+        let mut seen: Vec<String> = news.rows.iter().map(|x| x.id.clone()).collect();
+        assert_eq!((seen.len(), seen[0].as_str(), r.earlier()), (TURNS * 2, "p340", true));
+        let mut steps = 0;
+        while r.earlier() {
+            let mut more: Vec<String> = r.before().unwrap().iter().map(|x| x.id.clone()).collect();
+            assert!(!more.is_empty());
+            more.append(&mut seen);
+            seen = more;
+            steps += 1;
+        }
+        let want: Vec<String> = (0..400).flat_map(|n| [format!("p{n}"), format!("c{n}")]).collect();
+        assert_eq!((seen == want, steps), (true, 6));
+        // back to a message that was read later than the end
+        m.put(&[person("z", Some("c1"), "other way")]);
+        assert_eq!(r.more().unwrap().gone.len(), 796);
+    }
+
+    #[test]
+    fn going_back_to_before_the_window() {
+        let m = made("far-back");
+        let all: Vec<String> = (0..80).flat_map(|n| [person(&format!("p{n}"), (n > 0).then(|| format!("c{}", n - 1)).as_deref(), "go"), claude(&format!("c{n}"), &format!("p{n}"), "ok")]).collect();
+        m.put(&all);
+        let (mut r, news) = Reader::open(m.path.clone()).unwrap();
+        assert_eq!((news.rows.len(), r.earlier()), (120, true));
+        m.put(&[person("z", Some("c3"), "other way")]);
+        assert_eq!(r.more().unwrap().gone.len(), 120);
+        assert_eq!(ids(&r.before().unwrap()), ["p0", "c0", "p1", "c1", "p2", "c2", "p3", "c3"]);
+    }
+
+    #[test]
+    fn a_file_that_begins_anew_and_one_that_is_none() {
+        let m = made("anew");
+        m.put(&[person("a", None, "1"), claude("b", "a", "2")]);
+        let (mut r, _) = Reader::open(m.path.clone()).unwrap();
+        std::fs::write(&m.path, person("z", None, "n") + "\n").unwrap();
+        let news = r.more().unwrap();
+        assert_eq!((ids(&news.rows), news.anew), (vec!["z"], true));
+        // one bad line is left out, a file of them is no transcript
+        m.write("{half\n");
+        assert!(r.more().unwrap().rows.is_empty() && !r.broken());
+        m.write("nonsense\n\u{0}\u{1}\n");
+        assert!(r.more().unwrap().rows.is_empty() && r.broken());
+        std::fs::remove_file(&m.path).unwrap();
+        assert!(r.more().is_err());
+    }
+
+    #[test]
+    fn a_cut_text_can_be_had_whole() {
+        let m = made("whole");
+        let long = "word ".repeat(30_000);
+        m.put(&[person("a", None, &long), claude("b", "a", "ok")]);
+        let (r, news) = Reader::open(m.path.clone()).unwrap();
+        assert_eq!((news.rows[0].kind, news.rows[0].whole), (Kind::Person, long.len()));
+        assert_eq!(r.whole("a", 10_000_000).unwrap().unwrap().text, long);
+        assert!(r.whole("nobody", 1000).unwrap().is_none());
+    }
+}

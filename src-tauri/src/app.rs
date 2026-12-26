@@ -9,7 +9,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
-use crate::{again, ask, call, carry, cli, desk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, own, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, switch, telegram, update, util, written};
+use crate::{again, ask, call, carry, cli, desk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, own, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, switch, talk, telegram, update, util, written};
 
 pub const MAIN_WINDOW: &str = "main";
 const EVENT_CLOSE_TAB: &str = "tether://close-tab";
@@ -893,6 +893,7 @@ pub fn run() {
         .manage(persona::Personas::new())
         .manage(std::sync::Arc::new(room::Room::default()))
         .manage(notch::Notch::default())
+        .manage(std::sync::Arc::new(talk::Views::default()))
         .manage(QuitGuard::default())
         .manage(peer::commands::Pending::default())
         .manage(peer::commands::Shown::default())
@@ -1044,6 +1045,14 @@ pub fn run() {
             shelf::shelf_step,
             ask::commands::ask_show,
             ask::commands::ask_answer,
+            talk::commands::talk_on,
+            talk::commands::talk_switch,
+            talk::commands::talk_open,
+            talk::commands::talk_look,
+            talk::commands::talk_page,
+            talk::commands::talk_row,
+            talk::commands::talk_close,
+            talk::commands::talk_count,
             call::call_say,
             drive::drive_step,
             picture::drive_picture,
