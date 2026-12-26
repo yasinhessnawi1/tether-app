@@ -137,4 +137,45 @@ export async function weight(hd: SmokeHandles, check: Check, env: WeightEnv): Pr
 
   hd.claude!.closeAll();
   await until(() => hd.claude!.count() === 0, 5000);
+
+  // Last, so that the numbers above are of a window without it: one long session, as a terminal and then as a page.
+  const one = async (sel: string, words = ""): Promise<HTMLElement> => {
+    const it = () => all(sel).find((e) => (e.textContent ?? "").includes(words));
+    if (!(await until(() => !!it(), 10_000))) throw new Error("not on screen: " + sel + " " + words);
+    return it()!;
+  };
+  await note("page", async () => {
+    (await one(".ses-row", "Weigh the harvest")).click();
+    if (!(await until(() => hd.claude!.screenText().includes("FAKE CLAUDE ready"), 10_000))) throw new Error("the session did not open");
+    const lines: string[] = [];
+    let before: string | null = null;
+    for (let i = 0; i < 1000; i++) {
+      for (const type of ["user", "assistant"]) {
+        const uuid = type + "-" + i;
+        const content = type === "user" ? "And row " + i + "?" : [{ type: "text", text: "Row **" + i + "** has `beans`.\n\n" + "It was weighed twice, and both were the same. ".repeat(80) }];
+        lines.push(JSON.stringify({ type, uuid, parentUuid: before, timestamp: new Date().toISOString(), isSidechain: false, cwd: env.cwd, message: { role: type, content } }));
+        before = uuid;
+      }
+    }
+    await api.fsWriteText("local", env.hand + "/long.jsonl", lines.join("\n") + "\n");
+    hd.claude!.sendText("/writes " + env.hand + "/long.jsonl\r");
+    hd.claude!.sendText("/runs idle\r");
+    await sleep(3000);
+    const [without] = await outside();
+    (await one(".lay-top-actions [title='Light, dark and colours']")).click();
+    (await one(".ses-menu-item", "Sessions as pages")).click();
+    (await one(".ses-modal .ses-primary", "Switch on")).click();
+    if (!(await until(() => all(".tk-text").length > 20, 10_000))) throw new Error("the page did not come");
+    await sleep(3000);
+    const [mb, a] = await outside();
+    const from = performance.now();
+    await sleep(10_000);
+    const [, b] = await outside();
+    const rests = ((b - a) / (performance.now() - from)) * 100_000;
+    return [mb - without, "MB more with a session of " + Math.round(lines.join("\n").length / 1e6) + " MB as a page, which takes " + rests.toFixed(1) + " % of one processor at rest"];
+  });
+  // The next start begins without it.
+  await api.talkSwitch(false);
+  hd.claude!.closeAll();
+  await until(() => hd.claude!.count() === 0, 5000);
 }

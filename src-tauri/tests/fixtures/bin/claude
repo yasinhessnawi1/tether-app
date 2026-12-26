@@ -70,7 +70,6 @@ is() {
 writes() {
   case "${TETHER_VIEW-}" in
     *.sock) set -- "$1" --unix-socket "$TETHER_VIEW" http://tether/in ;;
-    *.json) set -- "$1" -H "x-key: $(sed 's/.*"key":"\([^"]*\)".*/\1/' "$TETHER_VIEW")" "http://127.0.0.1:$(sed 's/.*"port":\([0-9]*\).*/\1/' "$TETHER_VIEW")/in" ;;
     *) return ;;
   esac
   body="[{\"what\":\"piece\",\"block\":\"$turns\",\"text\":\"$1\"}]"
