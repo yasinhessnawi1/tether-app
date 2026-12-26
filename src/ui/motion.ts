@@ -1,5 +1,5 @@
 // Whether anything may move. The system can ask for calm, and so can the person. Every animation in a script asks
-// here. Those of the style sheets are switched off by one rule in base.css, which reads what is put on the page.
+// here. Those of the style sheets are switched off by one rule for all of them.
 let wanted = false;
 let asked: MediaQueryList | null | undefined;
 
@@ -16,8 +16,19 @@ const system = (): MediaQueryList | null => {
 
 export const calm = (): boolean => wanted || system()?.matches === true;
 
+// On the page only while it holds: a rule for everything is asked for every piece of every line of a terminal.
+const RULE = "*, *::before, *::after { animation: none !important; transition: none !important; }";
+let rule: HTMLStyleElement | null = null;
 function put(): void {
-  document.documentElement.toggleAttribute("data-calm", calm());
+  if (calm() === !!rule) return;
+  if (rule) {
+    rule.remove();
+    rule = null;
+  } else {
+    rule = document.createElement("style");
+    rule.textContent = RULE;
+    document.head.append(rule);
+  }
 }
 
 /** `person`: they want it whatever the system says. */

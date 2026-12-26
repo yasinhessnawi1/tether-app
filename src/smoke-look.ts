@@ -123,7 +123,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   };
   const closeFiles = async () => {
     for (let n = hd.editor!.count(); n; n = hd.editor!.count()) {
-      one(".ed-tab.is-active .ed-tab-close").click();
+      document.querySelector<HTMLElement>(".ed-tab.is-active .ed-tab-close")!.click(); // also where Claude hides it
       await must(() => hd.editor!.count() < n, "a file did not close");
     }
   };
@@ -899,10 +899,15 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await wants(theme === "light" ? "Light" : "Dark");
       await wants("150%");
       if (env.pictures) await picture(theme + "-text-150");
+      // This large they do not fit side by side any more: Claude was asked for last, now the file is.
+      if (shown(".cm-content").length) throw new Error("at 150% the file still stands beside Claude");
+      await click(one(".lay-room button", "File"));
+      if (env.pictures) await picture(theme + "-text-150-file");
       await wants("Terminal and files larger");
       if (fileText() !== "23px") throw new Error("150% and a step more give " + fileText());
       await wants("Terminal and files smaller");
       await wants("100%");
+      await click(one(".lay-claude .term-tab-active"));
     }
     await must(() => fileText() === "13px", "the size did not come back");
     return said.join("; ");

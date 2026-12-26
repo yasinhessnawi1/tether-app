@@ -256,13 +256,6 @@ a:focus-visible,
 @keyframes ui-fade {
   from { opacity: 0; }
 }
-/* Nothing moves: ui/motion.ts says when. The one rule for it, so no other style sheet has one of its own. */
-:root[data-calm] *,
-:root[data-calm] *::before,
-:root[data-calm] *::after {
-  animation: none !important;
-  transition: none !important;
-}
 
 /* Windows with its own few colours: what is chosen cannot be told by its ground there. */
 @media (forced-colors: active) {
