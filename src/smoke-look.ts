@@ -895,7 +895,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       // Find, by keyboard.
       await click(one(".tk-said"));
       await key(KEY.f, "command");
-      await must(() => shown(".tk-find").length === 1, "Cmd+F opened no find");
+      await must(() => shown(".tk-find").length === 1, () => "Cmd+F opened no find; the keyboard is in " + named(document.activeElement));
       await hand("type herbs");
       await must(() => /of 2/.test(one(".tk-find").textContent ?? ""), () => "find says " + one(".tk-find").textContent);
       await picture("dark-page-find");

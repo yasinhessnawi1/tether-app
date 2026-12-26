@@ -171,7 +171,12 @@ export class TalkPage {
       // Keys for the terminal, and not for the window or by a session.
       if (e.isTrusted && !e.metaKey && !["Shift", "Control", "Alt", "Meta", "CapsLock"].includes(e.key) && !appKeys(e)) this.kept.faces.typed();
     }, true);
-    on(this.scroller, "scroll", () => this.scrolled());
+    on(this.scroller, "scroll", () => {
+      // Moved by something else, for example to what the keyboard has reached: not to be taken back.
+      const held = this.held && this.drawn.get(this.held)?.el;
+      if (held && Math.abs(this.scroller.scrollTop - held.offsetTop + 16) > 2) this.held = null;
+      this.scrolled();
+    });
     on(this.scroller, "wheel", (e: WheelEvent) => {
       this.held = null;
       if (e.deltaY < 0) this.follow = false;
@@ -542,6 +547,9 @@ export class TalkPage {
     if (this.first && all.length) {
       this.first = false;
       this.scroller.scrollTop = this.scroller.scrollHeight;
+      // Its end is in sight together with what the person said last.
+      if (this.room.offsetHeight) this.held = all.filter((b) => b.kind === "said").pop()?.id ?? null;
+      this.settle();
     } else if (said && (wasEnd || this.follow)) {
       // What was just said goes to the top, and the answer grows below it.
       this.follow = false;
