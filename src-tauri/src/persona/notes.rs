@@ -558,8 +558,8 @@ mod tests {
             "Then see e.g. the shed - one - two",
             "Hi there.",
         ];
-        for forget in [false, true] {
-            w.noted_in(said, now, |w| {
+        for (forget, at) in [(false, now - HOUR), (true, now)] {
+            w.noted_in(said, at, |w| {
                 let r = w.tool(&json!({ "quote": tries[0], "text": "Small words" }));
                 let its = r["id"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
                 let no = if forget { w.all.forget_note(&ID, &dir, &its) } else { w.all.change_note(&ID, &dir, &its, Act::Back) };
