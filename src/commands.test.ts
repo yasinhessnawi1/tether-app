@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { COMMANDS, RESERVED, commandOf, isCommand, keyText, nextPart, stepped, type CommandId, type Part } from "./commands";
+import { SIZES } from "./look/pure";
 import { keyAction } from "./terminal/keys";
 
 const all = Object.entries(COMMANDS) as [CommandId, { mac: string[]; other: string[] }][];
@@ -21,7 +22,7 @@ describe("the keys", () => {
     for (const [id, c] of all) {
       for (const k of c[at]) {
         expect([k, commandOf(press(k), mac)]).toEqual([k, id]);
-        for (const kind of ["claude", "shell"] as const) for (const hasSelection of [false, true]) expect([k, keyAction(press(k), { kind, hasSelection, mac }).do]).toEqual([k, "pass"]);
+        for (const kind of ["claude", "shell"] as const) for (const hasSelection of [false, true]) expect([k, keyAction(press(k), { kind, hasSelection, mac }).do]).toEqual([k, id === "find" ? "find" : "pass"]);
       }
     }
     for (const c of RESERVED) expect(commandOf(press(c[at][0]), mac)).toBeNull();
@@ -41,7 +42,8 @@ describe("the keys", () => {
     ["AltGr", press("Ctrl+Alt+Shift+E"), false, null],
     ["Ctrl and a letter is the program's", press("Ctrl+L"), false, null],
     ["also on a Mac", press("Ctrl+E"), true, null],
-    ["saving, finding, clearing, copying", press("Cmd+S"), true, null],
+    ["saving, clearing, copying", press("Cmd+S"), true, null],
+    ["finding with Ctrl is the program's, or the file's", press("Ctrl+F"), false, null],
     ["Claude's undo", press("Ctrl+Shift+Minus", { key: "_" }), false, null],
     ["Tab alone", press("Tab"), true, null],
   ])("%s", (_what, e, mac, id) => expect(commandOf(e, mac)).toBe(id));
@@ -51,13 +53,19 @@ describe("the keys", () => {
   });
 });
 
-describe("the menu of a Mac", () => {
+describe("the menu bar", () => {
   const rust = readFileSync("src-tauri/src/app.rs", "utf8");
-  const lines = [...rust.matchAll(/^ {4}\("([a-z0-9-]+)", "([^"]+)", "([^"]+)"\),$/gm)].map((m) => m.slice(1));
+  const lines = [...rust.matchAll(/^ +(?:Do\("([a-z0-9-]+)", "([^"]+)", "([^"]*)", "([^"]*)"\)|Tick\("([a-z0-9-]+)", "([^"]+)"\)),$/gm)].map((m) => (m[1] ? m.slice(1, 5) : [m[5], m[6], "", ""]));
 
-  it("has every command once, with the same key", () => {
-    expect(lines.map(([id, , key]) => [id, key]).sort()).toEqual(all.map(([id, c]) => [id, c.mac[0]]).sort());
+  it("has every command once, with its first key", () => {
+    // Plus, minus and the usual size are known by what they type, and only the menu of a Mac needs a key for them.
+    const other = (id: string, first?: string) => ({ "text-larger": "Ctrl++", "text-smaller": "Ctrl+-", "text-usual": "Ctrl+0" })[id] ?? first ?? "";
+    expect(lines.map(([id, , mac, elsewhere]) => [id, mac, elsewhere]).sort()).toEqual(all.map(([id, c]) => [id, c.mac[0] ?? "", other(id, c.other[0])]).sort());
     expect(lines.every(([id, label]) => isCommand(id) && !!label)).toBe(true);
+  });
+
+  it("has each size of text", () => {
+    expect(lines.map(([id]) => id).filter((id) => id.startsWith("size-"))).toEqual(SIZES.map((s) => "size-" + s));
   });
 });
 

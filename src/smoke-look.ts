@@ -607,10 +607,22 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   });
 
   const menuEntry = (text: string) => one(".ses-menu-item", text);
-  const viaDevices = (label: string) => async () => {
-    await click(one(".ses-toggle button", "Devices"));
-    await click(one(".dev-root button", label));
+  /** How the lines of the menu bar stand, once the page has told it. */
+  const menuBar = async () => (await sleep(250), api.menuShow([]));
+  const inMenuBar = async (words: string) => {
+    const all = await menuBar();
+    const line = all.find((l) => l.label.toLowerCase() === words.toLowerCase()) ?? all.find((l) => l.label.toLowerCase().startsWith(words.toLowerCase()));
+    if (!line) throw new Error("the menu bar has no " + words + ": " + all.map((l) => l.label).join(", "));
+    return line;
   };
+  /** One line of the menu bar. Nobody can open that here: this is what a press in it sends. */
+  const wants = async (words: string) => {
+    const line = await inMenuBar(words);
+    if (!line.can) throw new Error(words + " is grey in the menu bar");
+    await emit("tether://command", line.id);
+    await sleep(100);
+  };
+  const viaMenu = (words: string) => () => wants(words);
   const dialogs: [string, string, () => Promise<void>][] = [
     ["new-session", "New Claude session", () => click(one("[data-action=new-session]"))],
     ["accounts-and-machines", "Accounts & machines", () => click(one("[data-action=manage]"))],
@@ -620,10 +632,15 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await must(() => shown(".ses-menu").length === 1, "the right click opened no menu");
       await click(menuEntry("Rename"));
     }],
-    ["add-a-machine", "Add a machine", viaDevices("Add a machine")],
-    ["phone", "Claude on your phone", viaDevices("Your phone")],
-    ["room", "Agents' room", viaDevices("Agents' room")],
-    ["memory-map", "Memory map", viaDevices("Memory map")],
+    ["add-a-machine", "Add a machine", async () => {
+      await click(one(".ses-toggle button", "Devices"));
+      await click(one(".dev-root button", "Add a machine"));
+    }],
+    ["phone", "Claude on your phone", viaMenu("Your Phone…")],
+    ["room", "Agents' room", viaMenu("Agents' Room…")],
+    ["memory-map", "Memory map", viaMenu("Memory Map…")],
+    ["check-the-connections", "Check the connections", viaMenu("Check the Connections…")],
+    ["same-settings", "Same settings on my machines", viaMenu("Same Settings…")],
   ];
   await check("dialogs", async () => {
     const afterClick = new Set<string>();
@@ -909,13 +926,6 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   const press = (k: string) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
   const files: [string, string][] = [["file-markdown", "README.md"], ["file-code", "src/beds.js"], ["file-table", "beds.csv"]];
 
-  /** One line of the menu that the theme button opens. */
-  const wants = async (line: string) => {
-    await click(one(".lay-top-actions [title='Light, dark and colours']"));
-    await must(() => shown(".ses-menu").length === 1, "the button opened no menu");
-    await click(one(".ses-menu-item", line));
-    await must(() => !shown(".ses-menu").length, "the menu stayed");
-  };
   /** Every colour a program can choose, and dimmed text, in the terminal panel. */
   const paint = async () => {
     hd.shell!.sendText("clear; for i in 0 1 2 3 4 5 6 7; do printf '\\033[3%dm colour %d \\033[9%dmbright %d \\033[0m\\033[4%dm ground \\033[0m\\n' $i $i $i $i $i; done; printf '\\033[2mdimmed text\\033[0m usual \\033[2;31mdimmed red\\033[0m \\033[38;5;255mnearly white\\033[0m \\033[38;2;255;255;150mpale\\033[0m\\n'\r");
@@ -995,7 +1005,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     });
   }
 
-  await check("the menu of colours", async () => {
+  await check("the choices of the menu bar", async () => {
     // Two choices beside light and dark. Both are kept, and both can be taken back.
     const root = document.documentElement.dataset;
     const ground = () => getComputedStyle(document.body).backgroundColor;
@@ -1016,11 +1026,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await wants("More contrast");
       if (root.contrast !== "more") throw new Error("no more contrast");
       if (env.pictures) await picture(theme + "-more-contrast");
-      await click(one(".lay-top-actions [title='Light, dark and colours']"));
-      const ticks = shown(".ses-menu-item").filter((e) => e.getAttribute("aria-checked") === "true").map((e) => e.textContent);
-      if (String(ticks) !== [theme === "dark" ? "Dark" : "Light", "More contrast", "100%"].join()) throw new Error("ticks at " + ticks);
-      if (env.pictures) await picture(theme + "-menu-of-colours");
-      await key(KEY.escape);
+      const ticks = (await menuBar()).filter((l) => l.on).map((l) => l.label);
+      if (String(ticks) !== [theme === "dark" ? "Dark" : "Light", "More Contrast", "100%"].join()) throw new Error("ticks at " + ticks);
       await wants("More contrast");
       if (root.contrast) throw new Error("more contrast stayed");
     }
@@ -1072,7 +1079,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await keyboardIn(".lay-claude", "after the keys");
     // Nothing moves: one rule for all of it, whatever a sheet says further down.
     await wants("Nothing moves");
-    one(".lay-top-actions [title='Light, dark and colours']").click();
+    await click(one(".ses-row", "Draw the garden map"), "right");
+    await must(() => shown(".ses-menu").length === 1, "the right click opened no menu");
     const moves = getComputedStyle(one(".ses-menu")).animationName;
     await key(KEY.escape);
     await wants("Nothing moves");
@@ -1124,6 +1132,79 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await wants("Dark");
     hd.shell!.closeAll();
     return "asked, told of a change, and told of a terminal that stays dark";
+  });
+
+  await check("the menu bar", async () => {
+    if (!claude.count()) await open("Draw the garden map");
+    if (all(".lay-top-actions button").length !== 2) throw new Error("the top bar has " + all(".lay-top-actions button").map((b) => b.title));
+    await view("Devices");
+    const left = shown(".dev-add button").map((b) => b.textContent);
+    if (String(left) !== "Add a machine…") throw new Error("below the devices: " + left);
+    await view("Accounts");
+    const stands = async (words: string, can: boolean, when: string) => {
+      if ((await inMenuBar(words)).can !== can) throw new Error(words + (can ? " is grey " : " is not grey ") + when);
+    };
+    await click(one(".lay-claude .term-tab-active"));
+    await closeFiles();
+
+    // A press turns a tick by itself, also of one that held already. Afterwards it says what is.
+    await wants("Dark");
+    const dark = await inMenuBar("Dark");
+    await api.menuShow([{ id: dark.id, on: false, can: true }]);
+    await wants("Dark");
+    if (!(await inMenuBar("Dark")).on) throw new Error("dark lost its tick");
+    // By a key.
+    await key(KEY.equal, "command");
+    const at = (await menuBar()).filter((l) => l.id.startsWith("size-") && l.on).map((l) => l.label);
+    if (String(at) !== "110%") throw new Error("after Cmd+= the tick is at " + at);
+    await stands("Usual Text Size", true, "at 110%");
+    await wants("Usual Text Size");
+    await stands("Usual Text Size", false, "at 100%");
+    await wants("Cursor Blinks");
+    if (!(await inMenuBar("Cursor Blinks")).on) throw new Error("no tick at the cursor");
+    await wants("Cursor Blinks");
+
+    // Find, in each part.
+    await wants("Find…");
+    await must(() => !!document.activeElement?.closest(".lay-claude .term-find"), () => "find in Claude: the keyboard is in " + named(document.activeElement));
+    await key(KEY.escape);
+    await stands("Save as PDF…", false, "without a file");
+    hd.ctx.openFile("local", env.cwd + "/" + files[1][1]);
+    await must(() => hd.editor!.count() === 1 && shown(".cm-content").length === 1, "no file");
+    await stands("Save as PDF…", false, "for code");
+    await click(one(".cm-content"));
+    await wants("Find…");
+    await must(() => shown(".cm-search").length === 1, "find opened nothing in the file");
+    await key(KEY.escape);
+    await closeFiles();
+    hd.ctx.openFile("local", env.cwd + "/README.md");
+    await must(() => hd.editor!.count() === 1 && !shown(".ed-loading").length, "no document");
+    await stands("Save as PDF…", true, "for a document");
+    await closeFiles();
+
+    const had = hd.shell!.count();
+    await wants("New Terminal");
+    await must(() => hd.shell!.count() === had + 1, "no new terminal");
+    await stands("Close Tab", true, "with a terminal");
+    hd.shell!.closeAll();
+    if (shown(".lay-shell").length) one(".lay-top-actions [title^='Toggle shell']").click();
+
+    // What opens a dialog, and nothing else while it is up.
+    for (const [words, title] of [["Add a Machine…", "Add a machine"], ["New Idea or Task…", "New idea or task"], ["New Session…", "New Claude session"]]) {
+      await wants(words);
+      await must(() => dialogTitle() === title, () => words + " opened " + dialogTitle());
+      const usable = (await menuBar()).filter((l) => l.can).map((l) => l.label);
+      if (usable.length) throw new Error("not grey behind a dialog: " + usable);
+      await key(KEY.escape);
+      await noDialog();
+    }
+    await wants("All Projects");
+    await must(() => shown(".psn-root").length === 1, "All Projects showed nothing");
+    await stands("Close Tab", false, "on the page of all projects");
+    await stands("Find…", false, "on the page of all projects");
+    await wants("All Projects");
+    await must(() => !shown(".psn-root").length, "All Projects stayed");
+    return "two buttons at the top, one below the devices, and " + (await menuBar()).length + " lines";
   });
 
   await check("size of a web page", async () => {

@@ -16,6 +16,7 @@
     "allow-app-exit",
     "allow-app-quit-claim",
     "allow-app-quit-keep",
+    "allow-menu-show",
     "allow-list-machines",
     "allow-add-machine",
     "allow-remove-machine",

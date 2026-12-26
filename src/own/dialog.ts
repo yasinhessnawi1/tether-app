@@ -34,7 +34,7 @@ export function openOwnDialog(ctx: AppCtx): void {
     button.disabled = true;
     try {
       await api.ownShare(on);
-      if (on && first) ctx.toast("Say yes on your other computers too: Devices, Same settings…");
+      if (on && first) ctx.toast("Say yes on your other computers too: Same Settings… in the menu Devices.");
     } catch (e) {
       ctx.toast("This could not be saved: " + errText(e), "error");
       button.disabled = false;

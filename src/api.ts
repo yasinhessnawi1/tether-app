@@ -4,6 +4,7 @@ import type { Pr } from "./prs/pure";
 import type { Outcome, Row, Seen } from "./talk/pure";
 import type { Memory } from "./memory/pure";
 import type { Change, Entries, Old, OwnAbout } from "./own/pure";
+import type { MenuState } from "./menubar";
 import { learnNames } from "./names";
 import { IS_WINDOWS } from "./platform";
 import { invoke, Channel, convertFileSrc } from "@tauri-apps/api/core";
@@ -446,6 +447,8 @@ export const api = {
   appQuitClaim: () => invoke<boolean>("app_quit_claim"),
   /** Quits and leaves the terminals running for the next Tether. Rejects when that failed; then nothing ended. */
   appQuitKeep: () => invoke<void>("app_quit_keep"),
+  /** Puts these lines of the menu bar as they are now, and says how all of them stand then. */
+  menuShow: (lines: MenuState[]) => invoke<(MenuState & { label: string })[]>("menu_show", { lines }),
   /** The memory these session processes use, with all they started, and the largest programs. */
   memoryLook: (sessions: number[]) => invoke<Memory>("memory_look", { sessions }),
   /** Makes the folder for something new if it is not there. `guide`: how its notes are made. */

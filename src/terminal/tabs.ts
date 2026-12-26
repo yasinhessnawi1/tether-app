@@ -180,6 +180,8 @@ export class TermTabs {
     new ResizeObserver(() => {
       if (!this.fixedOn) this.active?.tabEl.scrollIntoView({ block: "nearest", inline: "nearest" });
     }).observe(this.stripTabs);
+    // Another tab in front, one more or one less.
+    new MutationObserver(() => ctx.emit("menu-moved", undefined)).observe(this.stripTabs, { childList: true, subtree: true, attributeFilter: ["aria-selected"] });
     const plus = h(
       "button",
       {
@@ -248,6 +250,19 @@ export class TermTabs {
     const to = this.last;
     if (to) this.activate(to);
     else if (to === null) this.showFixed();
+  }
+
+  canGoBack(): boolean {
+    return this.last !== undefined;
+  }
+
+  canStep(): boolean {
+    return this.tabs.length > (this.active ? 1 : 0);
+  }
+
+  /** The find bar of the terminal in front. A web page has none. */
+  find(): void {
+    this.activeView()?.openFind();
   }
 
   private cameUp(what: Tab | null): void {

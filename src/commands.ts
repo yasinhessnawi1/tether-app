@@ -1,5 +1,5 @@
-// What the keys do, in one table. On a Mac all of it stands in the menu too (src-tauri/src/app.rs, with the same
-// ids), because a web page in front keeps the keys to itself. No page in here, so that it can be tested as a table.
+// What the keys and the menu bar do, in one table. All of it stands in the menu (src-tauri/src/app.rs, with the same
+// ids); on a Mac with its keys, because a web page in front keeps the keys to itself. No page in here, so that it can be tested as a table.
 import { sizeKey } from "./look/pure";
 
 interface Keys { key: string; code: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }
@@ -7,12 +7,18 @@ interface Keys { key: string; code: string; metaKey: boolean; ctrlKey: boolean; 
 /** Elsewhere than on a Mac programs in a terminal own Ctrl and a letter, so there it is Ctrl+Shift, and Shift tells no two apart. */
 const both = (k: string): { mac: string[]; other: string[] } => ({ mac: ["Cmd+" + k], other: ["Ctrl+Shift+" + k] });
 const place = (n: number) => both(String(n));
+/** In the menu only. */
+const none: { mac: string[]; other: string[] } = { mac: [], other: [] };
 
 /** The first key of each is the one that is named, and on a Mac the one of the menu. */
 export const COMMANDS = {
   new: { mac: ["Cmd+N"], other: [] },
   "new-session": { mac: ["Cmd+Shift+N"], other: ["Ctrl+Shift+N"] },
+  "new-terminal": none,
+  "save-pdf": none,
   close: both("W"),
+  /** Also the terminal's and the page's own key: here it finds in the part in front, wherever the keyboard is. */
+  find: both("F"),
   sidebar: both("B"),
   panel: { mac: ["Cmd+T", "Ctrl+Backquote"], other: ["Ctrl+Shift+T", "Ctrl+Backquote"] },
   face: both("J"),
@@ -21,6 +27,30 @@ export const COMMANDS = {
   "text-larger": { mac: ["Cmd+NumpadAdd"], other: [] },
   "text-smaller": { mac: ["Cmd+Minus"], other: [] },
   "text-usual": { mac: ["Cmd+0"], other: [] },
+  "size-90": none,
+  "size-100": none,
+  "size-110": none,
+  "size-125": none,
+  "size-150": none,
+  "size-175": none,
+  "size-200": none,
+  "files-larger": none,
+  "files-smaller": none,
+  "theme-system": none,
+  "theme-light": none,
+  "theme-dark": none,
+  contrast: none,
+  "terminal-dark": none,
+  "colours-before": none,
+  "cursor-blinks": none,
+  calm: none,
+  pages: none,
+  "machine-add": none,
+  "machines-check": none,
+  "same-settings": none,
+  phone: none,
+  room: none,
+  "memory-map": none,
   back: both("L"),
   part: both("E"),
   "tab-next": { mac: ["Ctrl+Tab"], other: ["Ctrl+Tab"] },
@@ -37,7 +67,7 @@ export const COMMANDS = {
 } satisfies Record<string, { mac: string[]; other: string[] }>;
 
 export type CommandId = keyof typeof COMMANDS;
-const IDS = Object.keys(COMMANDS) as CommandId[];
+export const IDS = Object.keys(COMMANDS) as CommandId[];
 export const isCommand = (id: string): id is CommandId => Object.hasOwn(COMMANDS, id);
 
 /** For what comes later: go to anything, the settings, and read or terminal. Nothing else may take them. */

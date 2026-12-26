@@ -73,6 +73,8 @@ export interface AppEvents {
   theme: "dark" | "light";
   /** A tab of a session says something new of itself, see tabSays. */
   "tab-says": void;
+  /** What the menu bar can do, or has a tick at, may be something else now. */
+  "menu-moved": void;
   /** Terminal, files and web pages have another size of text. */
   "text-size": void;
   /** The Claude tab in front, by its key; null when a web page is, the persona, or nothing. */

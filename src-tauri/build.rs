@@ -11,6 +11,7 @@ const COMMANDS: &[&str] = &[
     "app_exit",
     "app_quit_claim",
     "app_quit_keep",
+    "menu_show",
     "list_machines",
     "add_machine",
     "remove_machine",

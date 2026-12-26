@@ -281,6 +281,7 @@ export function createTextPane(host: ViewerHost, opts: TextPaneOpts = {}): TextP
     if (!view) {
       clear(cmHost);
       view = new EditorView({ parent: cmHost, state: makeState(text) });
+      host.ctx.emit("menu-moved", undefined);
     } else if (view.state.doc.toString() !== text || view.state.readOnly !== readOnly()) {
       const v = view;
       const top = v.scrollDOM.scrollTop;

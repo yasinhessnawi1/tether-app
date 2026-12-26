@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu, WINDOW_SUBMENU_ID};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, MenuItemKind, PredefinedMenuItem, Submenu, WINDOW_SUBMENU_ID};
 use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
@@ -370,57 +370,174 @@ fn within_reach(window: &tauri::Window) -> bool {
 // Menu
 // ---------------------------------------------------------------------------
 
-/// Every command with its key: a web page in front keeps the keys to itself, and only the menu hears them then.
-/// src/commands.ts has the same ones, and its test reads them here. An empty id is a line between two groups.
-#[cfg(target_os = "macos")]
-const FILE_MENU: &[(&str, &str, &str)] = &[
-    ("new", "New Idea or Task…", "Cmd+N"),
-    ("new-session", "New Session…", "Cmd+Shift+N"),
-    ("", "", ""),
-    ("close", "Close Tab", "Cmd+W"),
+/// A line of the menu bar. `Do` and `Tick` have the id of a command in src/commands.ts, whose test reads them here.
+enum Line {
+    /// Id, words, the key on a Mac, and the one elsewhere.
+    Do(&'static str, &'static str, &'static str, &'static str),
+    /// Something that is on or off; the page says which, see `menu_show`.
+    Tick(&'static str, &'static str),
+    Sub(&'static str, &'static [Line]),
+    Gap,
+}
+use Line::{Do, Gap, Sub, Tick};
+
+/// Only a Mac has them.
+const ON_A_MAC: &[&str] = &["phone", "room"];
+
+const FILE_MENU: &[Line] = &[
+    Do("new", "New Idea or Task…", "Cmd+N", ""),
+    Do("new-session", "New Session…", "Cmd+Shift+N", "Ctrl+Shift+N"),
+    Do("new-terminal", "New Terminal", "", ""),
+    Gap,
+    Do("save-pdf", "Save as PDF…", "", ""),
+    Gap,
+    Do("close", "Close Tab", "Cmd+W", "Ctrl+Shift+W"),
 ];
-#[cfg(target_os = "macos")]
-const VIEW_MENU: &[(&str, &str, &str)] = &[
-    ("sidebar", "Sidebar", "Cmd+B"),
-    ("panel", "Terminal Panel", "Cmd+T"),
-    ("face", "Session as Page, or All Projects", "Cmd+J"),
-    ("projects", "All Projects", "Cmd+Shift+J"),
-    ("", "", ""),
+const EDIT_MENU: &[Line] = &[
+    Do("find", "Find…", "Cmd+F", "Ctrl+Shift+F"),
+];
+const VIEW_MENU: &[Line] = &[
+    Do("sidebar", "Sidebar", "Cmd+B", "Ctrl+Shift+B"),
+    Do("panel", "Terminal Panel", "Cmd+T", "Ctrl+Shift+T"),
+    Do("face", "Session as Page, or All Projects", "Cmd+J", "Ctrl+Shift+J"),
+    Gap,
+    Tick("theme-system", "As the System"),
+    Tick("theme-light", "Light"),
+    Tick("theme-dark", "Dark"),
+    Gap,
+    Tick("contrast", "More Contrast"),
+    Tick("terminal-dark", "Terminal Always Dark"),
+    Tick("colours-before", "Colours of Before"),
+    Tick("cursor-blinks", "Cursor Blinks"),
+    Tick("calm", "Nothing Moves"),
+    Gap,
     // By what the keys type, wherever they lie: "NumpadAdd" is the sign "+" here.
-    ("text-larger", "Larger Text", "Cmd+NumpadAdd"),
-    ("text-smaller", "Smaller Text", "Cmd+Minus"),
-    ("text-usual", "Usual Text Size", "Cmd+0"),
+    Do("text-larger", "Larger Text", "Cmd+NumpadAdd", "Ctrl++"),
+    Do("text-smaller", "Smaller Text", "Cmd+Minus", "Ctrl+-"),
+    Do("text-usual", "Usual Text Size", "Cmd+0", "Ctrl+0"),
+    Sub(
+        "Text Size",
+        &[
+            Tick("size-90", "90%"),
+            Tick("size-100", "100%"),
+            Tick("size-110", "110%"),
+            Tick("size-125", "125%"),
+            Tick("size-150", "150%"),
+            Tick("size-175", "175%"),
+            Tick("size-200", "200%"),
+            Gap,
+            Do("files-larger", "Terminal and Files Larger", "", ""),
+            Do("files-smaller", "Terminal and Files Smaller", "", ""),
+        ],
+    ),
+    Gap,
+    Tick("pages", "Sessions as Pages…"),
 ];
-#[cfg(target_os = "macos")]
-const GO_MENU: &[(&str, &str, &str)] = &[
-    ("back", "Tab Before, and Back", "Cmd+L"),
-    ("part", "Next Part of the Window", "Cmd+E"),
-    ("", "", ""),
-    ("tab-next", "Next Tab", "Ctrl+Tab"),
-    ("tab-previous", "Previous Tab", "Ctrl+Shift+Tab"),
-    ("", "", ""),
-    ("tab-1", "Tab 1", "Cmd+1"),
-    ("tab-2", "Tab 2", "Cmd+2"),
-    ("tab-3", "Tab 3", "Cmd+3"),
-    ("tab-4", "Tab 4", "Cmd+4"),
-    ("tab-5", "Tab 5", "Cmd+5"),
-    ("tab-6", "Tab 6", "Cmd+6"),
-    ("tab-7", "Tab 7", "Cmd+7"),
-    ("tab-8", "Tab 8", "Cmd+8"),
-    ("tab-9", "Tab 9", "Cmd+9"),
+const GO_MENU: &[Line] = &[
+    Do("back", "Tab Before, and Back", "Cmd+L", "Ctrl+Shift+L"),
+    Do("part", "Next Part of the Window", "Cmd+E", "Ctrl+Shift+E"),
+    Gap,
+    Do("tab-next", "Next Tab", "Ctrl+Tab", "Ctrl+Tab"),
+    Do("tab-previous", "Previous Tab", "Ctrl+Shift+Tab", "Ctrl+Shift+Tab"),
+    Gap,
+    Do("tab-1", "Tab 1", "Cmd+1", "Ctrl+Shift+1"),
+    Do("tab-2", "Tab 2", "Cmd+2", "Ctrl+Shift+2"),
+    Do("tab-3", "Tab 3", "Cmd+3", "Ctrl+Shift+3"),
+    Do("tab-4", "Tab 4", "Cmd+4", "Ctrl+Shift+4"),
+    Do("tab-5", "Tab 5", "Cmd+5", "Ctrl+Shift+5"),
+    Do("tab-6", "Tab 6", "Cmd+6", "Ctrl+Shift+6"),
+    Do("tab-7", "Tab 7", "Cmd+7", "Ctrl+Shift+7"),
+    Do("tab-8", "Tab 8", "Cmd+8", "Ctrl+Shift+8"),
+    Do("tab-9", "Tab 9", "Cmd+9", "Ctrl+Shift+9"),
+];
+const DEVICES_MENU: &[Line] = &[
+    Do("machine-add", "Add a Machine…", "", ""),
+    Do("machines-check", "Check the Connections…", "", ""),
+    Do("same-settings", "Same Settings…", "", ""),
+    Do("phone", "Your Phone…", "", ""),
+];
+const WINDOW_MENU: &[Line] = &[
+    Do("projects", "All Projects", "Cmd+Shift+J", ""),
+    Do("room", "Agents' Room…", "", ""),
+    Do("memory-map", "Memory Map…", "", ""),
 ];
 
-#[cfg(target_os = "macos")]
-fn commands(app: &AppHandle, title: &str, lines: &[(&str, &str, &str)]) -> tauri::Result<Submenu<tauri::Wry>> {
-    let menu = Submenu::new(app, title, true)?;
-    for (id, label, keys) in lines {
-        if id.is_empty() {
-            menu.append(&PredefinedMenuItem::separator(app)?)?;
-        } else {
-            menu.append(&MenuItem::with_id(app, format!("{MENU_COMMAND}{id}"), label, true, Some(keys))?)?;
+/// On a Mac every key is in the menu too: a web page in front keeps the keys to itself, and only the menu hears them
+/// then. Elsewhere no line has one, for the menu's keys come before the terminal there, and Ctrl+C must stop a
+/// program. Windows writes behind a tab what the page listens to; written there, it catches nothing.
+fn commands(app: &AppHandle, menu: &Submenu<tauri::Wry>, lines: &[Line]) -> tauri::Result<()> {
+    let id = |id: &str| format!("{MENU_COMMAND}{id}");
+    for line in lines {
+        match line {
+            Do(name, ..) if !cfg!(target_os = "macos") && ON_A_MAC.contains(name) => {}
+            Do(name, label, mac, other) => {
+                let words = if cfg!(windows) && !other.is_empty() { format!("{label}\t{other}") } else { label.to_string() };
+                let key = (cfg!(target_os = "macos") && !mac.is_empty()).then_some(*mac);
+                menu.append(&MenuItem::with_id(app, id(name), words, true, key)?)?;
+            }
+            Tick(name, label) => menu.append(&CheckMenuItem::with_id(app, id(name), label, true, false, None::<&str>)?)?,
+            Sub(title, lines) => {
+                let sub = Submenu::new(app, title, true)?;
+                commands(app, &sub, lines)?;
+                menu.append(&sub)?;
+            }
+            Gap => menu.append(&PredefinedMenuItem::separator(app)?)?,
         }
     }
+    Ok(())
+}
+
+fn submenu(app: &AppHandle, title: &str, lines: &[Line]) -> tauri::Result<Submenu<tauri::Wry>> {
+    let menu = Submenu::new(app, title, true)?;
+    commands(app, &menu, lines)?;
     Ok(menu)
+}
+
+/// How a line of the menu stands: `on` has a tick, and what is not `can` is greyed out.
+#[derive(serde::Deserialize, serde::Serialize)]
+struct MenuState {
+    id: String,
+    on: Option<bool>,
+    can: bool,
+    #[serde(default)]
+    label: String,
+}
+
+/// Puts these lines as they are now, and says how all of them stand then.
+#[tauri::command]
+fn menu_show(app: AppHandle, lines: Vec<MenuState>) -> Result<Vec<MenuState>, String> {
+    fn go(items: Vec<MenuItemKind<tauri::Wry>>, want: &[MenuState], all: &mut Vec<MenuState>) -> tauri::Result<()> {
+        for item in items {
+            if let MenuItemKind::Submenu(sub) = &item {
+                go(sub.items()?, want, all)?;
+                continue;
+            }
+            let Some(id) = item.id().as_ref().strip_prefix(MENU_COMMAND).map(str::to_string) else { continue };
+            let to = want.iter().find(|w| w.id == id);
+            match &item {
+                MenuItemKind::MenuItem(i) => {
+                    if let Some(to) = to {
+                        i.set_enabled(to.can)?;
+                    }
+                    all.push(MenuState { id, on: None, can: i.is_enabled()?, label: i.text()? });
+                }
+                MenuItemKind::Check(i) => {
+                    if let Some(to) = to {
+                        i.set_enabled(to.can)?;
+                        i.set_checked(to.on == Some(true))?;
+                    }
+                    all.push(MenuState { id, on: Some(i.is_checked()?), can: i.is_enabled()?, label: i.text()? });
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    let mut all = Vec::new();
+    if let Some(menu) = app.menu() {
+        menu.items().and_then(|items| go(items, &lines, &mut all)).map_err(|e| e.to_string())?;
+    }
+    Ok(all)
 }
 
 /// Tauri's default menu with two items replaced. Cmd+W must close a tab, not the only
@@ -445,16 +562,25 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &PredefinedMenuItem::copy(app, None)?,
             &PredefinedMenuItem::paste(app, None)?,
             &PredefinedMenuItem::select_all(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
         ],
     )?;
+    #[cfg(not(target_os = "macos"))]
+    let edit = Submenu::new(app, "Edit", true)?;
+    commands(app, &edit, EDIT_MENU)?;
     // No Close Window here either: it would take Cmd+W back.
     let window = Submenu::with_id_and_items(
         app,
         WINDOW_SUBMENU_ID,
         "Window",
         true,
-        &[&PredefinedMenuItem::minimize(app, None)?, &PredefinedMenuItem::maximize(app, None)?],
+        &[&PredefinedMenuItem::minimize(app, None)?, &PredefinedMenuItem::maximize(app, None)?, &PredefinedMenuItem::separator(app)?],
     )?;
+    commands(app, &window, WINDOW_MENU)?;
+    let file = submenu(app, "File", FILE_MENU)?;
+    let view = submenu(app, "View", VIEW_MENU)?;
+    let go = submenu(app, "Go", GO_MENU)?;
+    let devices = submenu(app, "Devices", DEVICES_MENU)?;
 
     #[cfg(target_os = "macos")]
     {
@@ -482,17 +608,13 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
                 &quit,
             ],
         )?;
-        let file = commands(app, "File", FILE_MENU)?;
-        let view = commands(app, "View", VIEW_MENU)?;
         view.append_items(&[&PredefinedMenuItem::separator(app)?, &PredefinedMenuItem::fullscreen(app, None)?])?;
-        let go = commands(app, "Go", GO_MENU)?;
-        Menu::with_items(app, &[&app_menu, &file, &edit, &view, &go, &window])
+        Menu::with_items(app, &[&app_menu, &file, &edit, &view, &go, &devices, &window])
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let close_tab = MenuItem::with_id(app, format!("{MENU_COMMAND}close"), "Close Tab", true, None::<&str>)?;
-        let file = Submenu::with_items(app, "File", true, &[&close_tab, &look, &PredefinedMenuItem::separator(app)?, &quit])?;
-        Menu::with_items(app, &[&file, &window])
+        file.append_items(&[&PredefinedMenuItem::separator(app)?, &look, &PredefinedMenuItem::separator(app)?, &quit])?;
+        Menu::with_items(app, &[&file, &edit, &view, &go, &devices, &window])
     }
 }
 
@@ -1030,6 +1152,7 @@ pub fn run() {
             app_exit,
             app_quit_claim,
             app_quit_keep,
+            menu_show,
             machines::list_machines,
             machines::add_machine,
             machines::remove_machine,

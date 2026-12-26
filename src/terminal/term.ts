@@ -651,7 +651,7 @@ export class TermView {
   // --------------------------------------------------------------- find
 
   /** The find bar over this terminal's output, scrollback included. Escape closes it. */
-  private openFind(): void {
+  openFind(): void {
     if (this.disposed) return;
     if (!this.findBar) {
       const input = document.createElement("input");

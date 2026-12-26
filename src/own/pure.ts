@@ -129,7 +129,7 @@ export function stateText(m: OwnMachine, on: boolean, now: number): string {
   if (!on) return "can take part";
   switch (m.state) {
     case "together": return "the same, " + untilText(m.at, now);
-    case "waits": return "waits for your yes there: Devices, Same settings…";
+    case "waits": return "waits for your yes there: Same Settings… in the menu Devices";
     case "old": return "needs a newer Tether";
     case "away": return (m.why || "not reachable.").replace(/[^.]$/, "$&.") + " It catches up when it is back.";
     default: return "not asked yet";

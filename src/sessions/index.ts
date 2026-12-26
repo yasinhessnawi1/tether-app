@@ -125,7 +125,7 @@ async function copyText(text: string): Promise<void> {
   if (!ok) throw new Error("clipboard unavailable");
 }
 
-export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): Promise<void>; /** Goes on with a session under the account of this name; the person has agreed. */ continueWith(s: SessionInfo, account: string): Promise<void>; /** Those that run on this Mac. */ live(): SessionInfo[] } {
+export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): Promise<void>; /** Goes on with a session under the account of this name; the person has agreed. */ continueWith(s: SessionInfo, account: string): Promise<void>; /** Those that run on this Mac. */ live(): SessionInfo[]; addMachine(): void } {
   let memory: Record<string, number> = {};
   const memoryOf = (s: SessionInfo) => (s.live && s.machine === "local" ? (memory[s.live.pid] ?? 0) : 0);
   let machines: Machine[] = [];
@@ -328,11 +328,12 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     title: titleOf,
     menu: sessionMenu,
   });
+  const addMachine = () => openPairDialog(ctx, () => void refreshAll(true));
   const devices = mountDevicesPane(ctx, {
     machines: () => machines,
     sessions: (m) => state.get(m)?.sessions ?? [],
     newSession: (machine, cwd) => openNewSessionDialog(ctx, dialogData, { machine, cwd }),
-    addMachine: () => openPairDialog(ctx, () => void refreshAll(true)),
+    addMachine,
   });
   let listView: View = view; // where "back from Remote" goes
   const setView = (v: View) => {
@@ -1456,6 +1457,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       const why = await continueWith(s, p, true);
       if (why) throw new Error(why);
     },
+    addMachine,
     refresh: () => refreshAll(true), live: () => (state.get("local")?.sessions ?? []).filter((s) => s.live),
   };
 }

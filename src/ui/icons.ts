@@ -5,7 +5,6 @@ import "./icons.css";
 const ICONS = {
   side: '<rect x="1.8" y="2.8" width="12.4" height="10.4" rx="2"/><path d="M6.2 2.8v10.4"/>',
   panel: '<rect x="1.8" y="2.8" width="12.4" height="10.4" rx="2"/><path d="M1.8 9.4h12.4"/>',
-  theme: '<circle cx="8" cy="8" r="5.6"/><path d="M8 2.4a5.6 5.6 0 0 1 0 11.2z" fill="currentColor" stroke="none"/>',
   plus: '<path d="M8 3v10M3 8h10"/>',
   x: '<path d="m4.5 4.5 7 7M11.5 4.5l-7 7"/>',
   up: '<path d="M8 13V3M4 7l4-4 4 4"/>',

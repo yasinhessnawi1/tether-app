@@ -26,6 +26,7 @@ export function mountSwitch(ctx: AppCtx, tabs: TalkTabs): TalkSwitch {
   let on = false;
   let talk: Talk | null = null;
   const follow = async () => {
+    ctx.emit("menu-moved", undefined);
     if (on === !!talk) return;
     if (!on) {
       talk?.end();

@@ -10,12 +10,6 @@ import { asNow } from "../ui/who";
 const LOOK_MS = 5000;
 const PLAY_MS = 12_000;
 
-export function mindButton(ctx: AppCtx): HTMLElement {
-  const b = h("button", { class: "ses-btn", type: "button", title: "What Claude remembers, and how it hangs together" }, "Memory map…");
-  b.addEventListener("click", () => void openMind(ctx));
-  return b;
-}
-
 function s<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number>, ...children: Node[]): SVGElementTagNameMap[K] {
   const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
   for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
@@ -25,7 +19,8 @@ function s<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, s
 
 const look = (d: Dot) => "mind-dot " + (d.note ? (d.note.kind in KINDS ? "mind-" + d.note.kind : "") : "mind-unwritten");
 
-async function openMind(ctx: AppCtx): Promise<void> {
+/** What Claude remembers, and how it hangs together. */
+export async function openMind(ctx: AppCtx): Promise<void> {
   const begun = asNow();
   let minds: Mind[];
   try {

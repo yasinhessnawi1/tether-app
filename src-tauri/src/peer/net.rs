@@ -33,7 +33,7 @@ const KEEP_ALIVE: Duration = Duration::from_secs(5);
 pub const SERVERS_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 15 });
 pub const CUT_OFF: &str = "This machine cannot reach the servers through which machines find each other (iroh.link). \
                            It may be offline, or its network may block them. To see which, check the connections: \
-                           under Devices in Tether's window, or in a terminal with tether check";
+                           in the menu Devices of Tether's window, or in a terminal with tether check";
 /// How long the other side gets for each step of a pairing that waits for no person.
 const STEP_WAIT: Duration = Duration::from_secs(20);
 /// Callers without the code, after which it is withdrawn.
@@ -614,7 +614,7 @@ impl Net {
         if shown {
             "Connecting to the other machine failed. This code was shown, but nobody answers on it now. \
              Show a new code there. If that fails too, check the connections on both machines: \
-             under Devices in Tether's window, or in a terminal with tether check"
+             in the menu Devices of Tether's window, or in a terminal with tether check"
         } else {
             "Finding the other machine failed. No machine shows this code. Compare it with the other screen; \
              a code works for 10 minutes, and only while it is shown."
@@ -665,7 +665,7 @@ impl Door {
         }
         ready();
         // How far anybody came, for the end of the time.
-        let mut last = "and no machine came with it. Check the connections on the other one: under Devices in Tether's window, or in a terminal with tether check".to_string();
+        let mut last = "and no machine came with it. Check the connections on the other one: in the menu Devices of Tether's window, or in a terminal with tether check".to_string();
         let result = tokio::time::timeout(valid, async {
             let mut wrong = 0;
             while let Some(incoming) = door.accept().await {

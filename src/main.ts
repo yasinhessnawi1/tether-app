@@ -18,13 +18,15 @@ import type {
   Workspace,
 } from "./ctx";
 import { h, basename, shortPath, slashes } from "./dom";
-import { commandOf, isCommand, nextPart, type CommandId } from "./commands";
+import { IDS, commandOf, isCommand, nextPart, type CommandId, type Part } from "./commands";
+import { mountMenuBar } from "./menubar";
 import { asksAccounts, closeOrder, elsewhereText, isBackground, isSubcommand, openPlan, quitQuestion, rowIsAll, runBy, tabSubtitle } from "./launch";
 import type { Pane } from "./launch";
 import { buildLayout } from "./layout/layout";
 import { mountSessionsPanel } from "./sessions/index";
+import { openMind } from "./mind/index";
+import { roomButton } from "./room/index";
 import { isModalOpen, openModal } from "./sessions/modal";
-import { openMenu } from "./ui/menu";
 import { mountMemory } from "./memory";
 import { mountUpdates, takeReopen } from "./update";
 import { claudeCodeUrl } from "./remote/pure";
@@ -33,6 +35,9 @@ import { mountFileTree } from "./files/index";
 import { mountPrs } from "./prs/index";
 import { mountShelf } from "./shelf/index";
 import { mountMessages } from "./ui/messages";
+import { openCheckDialog } from "./devices/check";
+import { openPhoneDialog } from "./devices/phone";
+import { openOwnDialog } from "./own/dialog";
 import { openIdea } from "./idea/index";
 import { startDrive } from "./drive/index";
 import { mountClaudeTabs, mountShellTabs } from "./terminal/index";
@@ -1119,28 +1124,9 @@ function start(): void {
     if ((at === null || at === "claude") && sizePage(step)) return;
     changeText({ size: nextSize(look().size, step) });
   };
-  // Until there are settings: all that changes how the window looks is in this menu.
-  const themeMenu = (at: DOMRect) => {
-    const { contrast, before, darkTerminal, system, size, apart, blink, calm } = look();
-    const change = (to: Partial<Look>) => {
-      keepLook(to);
-      ctx.emit("theme", theme);
-    };
-    openMenu(at.right, at.bottom + 4, [
-      { label: "As the system", on: system, action: () => chooseTheme(null) },
-      { label: "Light", on: !system && theme === "light", action: () => chooseTheme("light") },
-      { label: "Dark", on: !system && theme === "dark", action: () => chooseTheme("dark") },
-      { label: "More contrast", on: contrast, action: () => change({ contrast: !contrast }), separatorBefore: true },
-      { label: "Terminal always dark", on: darkTerminal, action: () => change({ darkTerminal: !darkTerminal }) },
-      { label: "Colours of before", on: before, action: () => change({ before: !before }) },
-      { label: "Cursor blinks", on: blink, action: () => change({ blink: !blink }) },
-      { label: "Nothing moves", on: calm, action: () => change({ calm: !calm }) },
-      { heading: "Text of terminal, files and web pages" },
-      ...SIZES.map((s) => ({ label: s + "%", on: s === size, action: () => changeText({ size: s }) })),
-      { label: "Terminal and files larger", disabled: apart >= MOST_APART, action: () => changeText({ apart: apart + 1 }), separatorBefore: true },
-      { label: "Terminal and files smaller", disabled: apart <= -MOST_APART, action: () => changeText({ apart: apart - 1 }) },
-      ...(talk ? [{ label: "Sessions as pages…", on: talk.on, action: () => talk?.ask(), separatorBefore: true }] : []),
-    ]);
+  const changeLook = (to: Partial<Look>) => {
+    keepLook(to);
+    ctx.emit("theme", theme);
   };
   onContrast(() => {
     putLook();
@@ -1151,7 +1137,10 @@ function start(): void {
     const to = mine().theme;
     if (!to) return;
     // Chosen on another computer, and later than what this one had.
-    if (look().system) keepLook({ system: false });
+    if (look().system) {
+      keepLook({ system: false });
+      ctx.emit("menu-moved", undefined);
+    }
     if (to !== theme) setTheme(to);
   });
 
@@ -1186,7 +1175,6 @@ function start(): void {
     );
   };
 
-  layout.onTheme(themeMenu);
   layout.onToggleShell(toggleShell);
   layout.onRoom((show) => show === "claude" && claudeTabs?.focus());
 
@@ -1203,18 +1191,18 @@ function start(): void {
     return null;
   };
 
-  /** The keyboard goes on to the next part of the window that is on screen. */
-  const toNextPart = () => {
-    // On the persona's page it leads to its own terminal and back.
+  /** On the persona's page the next part is its own terminal, and back. */
+  const ownPart = (): HTMLElement | null => {
     const own = document.activeElement?.closest(".psn-root")?.querySelector<HTMLElement>("[data-key=part]");
-    if (own?.offsetParent) return asNow()(() => own.click());
+    return own?.offsetParent ? own : null;
+  };
+  const line = () => layout.sessionsEl.querySelector<HTMLElement>('[data-line][tabindex="0"]') ?? layout.sessionsEl.querySelector<HTMLElement>("input");
+  const partAfter = (): Part | null => {
     const page = !!claudeTabs?.pageInFront();
-    const inPage = page && !document.hasFocus();
-    const line = () => layout.sessionsEl.querySelector<HTMLElement>('[data-line][tabindex="0"]') ?? layout.sessionsEl.querySelector<HTMLElement>("input");
     const at = document.activeElement;
     const part = focusedPane() ?? (at && at !== document.body && layout.sessionsEl.contains(at) ? "sidebar" : null);
     const seen = (el: HTMLElement | null) => !!el?.offsetParent;
-    const next = nextPart(
+    return nextPart(
       [
         // A web page takes the keyboard with a click only.
         ...(claudeTabs && !page && (claudeTabs.count() > 0 || claudeTabs.fixedInFront()) && seen(layout.claudeEl) ? (["claude"] as const) : []),
@@ -1224,6 +1212,13 @@ function start(): void {
       ],
       part,
     );
+  };
+  /** The keyboard goes on to the next part of the window that is on screen. */
+  const toNextPart = () => {
+    const own = ownPart();
+    if (own) return asNow()(() => own.click());
+    const inPage = !!claudeTabs?.pageInFront() && !document.hasFocus();
+    const next = partAfter();
     if (!next) return;
     const go = asNow();
     // The browser marks what Tab reaches, and not always what a key of ours gives the keyboard to.
@@ -1243,6 +1238,29 @@ function start(): void {
     else if (at === "editor") editor?.step(by);
     else claudeTabs?.step(by);
   };
+  const canStep = (): boolean => {
+    const at = focusedPane();
+    return (at === "shell" ? shellTabs?.canStep() : at === "editor" ? (editor?.count() ?? 0) > 1 : claudeTabs?.canStep()) ?? false;
+  };
+  /** What finds in the part in front; null where nothing can. */
+  const finder = (): (() => void) | null => {
+    const at = focusedPane();
+    if (at === "editor") return editor?.find() ?? null;
+    if (at === "shell") return shellTabs?.count() ? () => shellTabs?.find() : null;
+    return claudeTabs?.frontTab() ? () => void (talk?.now()?.find() || claudeTabs?.find()) : null;
+  };
+
+  /** Where a tab would close now. */
+  const toClose = (): Pane | null => {
+    for (const pane of closeOrder(focusedPane())) {
+      // It cannot be closed, and nothing behind it either.
+      if (pane === "claude" && claudeTabs?.fixedInFront()) return null;
+      if (pane === "claude" && claudeTabs && claudeTabs.count() > 0) return pane;
+      if (pane === "editor" && editor && editor.count() > 0) return pane;
+      if (pane === "shell" && shellTabs && shellTabs.count() > 0 && layout.shellVisible()) return pane;
+    }
+    return null;
+  };
 
   let lastCloseAt = 0;
   /** Cmd+W: close the focused tab. Terminal tabs ask while running, editor tabs while unsaved. */
@@ -1250,22 +1268,10 @@ function start(): void {
     const now = Date.now();
     if (now - lastCloseAt < CLOSE_REQUEST_GAP_MS) return;
     lastCloseAt = now;
-    for (const pane of closeOrder(focusedPane())) {
-      // It cannot be closed, and nothing behind it either.
-      if (pane === "claude" && claudeTabs?.fixedInFront()) return;
-      if (pane === "claude" && claudeTabs && claudeTabs.count() > 0) {
-        claudeTabs.requestCloseActive();
-        return;
-      }
-      if (pane === "editor" && editor && editor.count() > 0) {
-        void editor.closeActive();
-        return;
-      }
-      if (pane === "shell" && shellTabs && shellTabs.count() > 0 && layout.shellVisible()) {
-        shellTabs.requestCloseActive();
-        return;
-      }
-    }
+    const pane = toClose();
+    if (pane === "claude") void claudeTabs?.requestCloseActive();
+    else if (pane === "editor") void editor?.closeActive();
+    else if (pane === "shell") void shellTabs?.requestCloseActive();
   };
 
   let quitAsking = false;
@@ -1338,7 +1344,7 @@ function start(): void {
   onAppEvent("tether://not-back", notBack);
   notBack();
   listen<string>("tether://not-carried", (e) => ctx.toast("A session at its limit could not go on by itself: " + e.payload, "error")).catch((e: unknown) => void log("error", "listen not-carried: " + errText(e)));
-  // from the menu of the Mac, or its key
+  // from the menu bar, or its key on a Mac
   listen<string>("tether://command", ({ payload: id }) => {
     if (isCommand(id)) run(id, "menu");
   }).catch((e: unknown) => void log("error", "listen command: " + errText(e)));
@@ -1350,10 +1356,28 @@ function start(): void {
 
   // ---- commands: the keys and the menu -----------------------------------
 
+  // It is opened from the menu, so what waits there is said in the line for messages.
+  let openRoom: (() => void) | null = null;
+  if (IS_MAC) {
+    const button = roomButton(ctx);
+    openRoom = () => asNow()(() => button.click());
+    const waits = () =>
+      void api.roomShow().then(
+        (r) => ctx.notice("room", r.waits ? { text: "The agents in the room wait for you", button: "Look", title: "They go on when you write or say so.", act: () => openRoom?.() } : null),
+        // the button has said it in the log
+        () => {},
+      );
+    listen("tether://room", waits).catch((e: unknown) => void log("error", "listen room: " + errText(e)));
+    waits();
+  }
+
   const does: Record<CommandId, () => void> = {
     new: () => void openIdea(ctx).catch((e: unknown) => ctx.toast("Could not start: " + errText(e), "error")),
     "new-session": () => document.querySelector<HTMLElement>("[data-action=new-session]")?.click(),
+    "new-terminal": () => ctx.openShell(workspace?.machine ?? "local", workspace?.root ?? "~"),
+    "save-pdf": () => editor?.pdf()?.(),
     close: closeFocusedTab,
+    find: () => finder()?.(),
     sidebar: () => layout.toggleSidebar(),
     panel: toggleShell,
     // The other face of the session in front. From everywhere else this leads to the persona.
@@ -1362,6 +1386,30 @@ function start(): void {
     "text-larger": () => changeSize(1),
     "text-smaller": () => changeSize(-1),
     "text-usual": () => changeSize(0),
+    "size-90": () => changeText({ size: 90 }),
+    "size-100": () => changeText({ size: 100 }),
+    "size-110": () => changeText({ size: 110 }),
+    "size-125": () => changeText({ size: 125 }),
+    "size-150": () => changeText({ size: 150 }),
+    "size-175": () => changeText({ size: 175 }),
+    "size-200": () => changeText({ size: 200 }),
+    "files-larger": () => look().apart < MOST_APART && changeText({ apart: look().apart + 1 }),
+    "files-smaller": () => look().apart > -MOST_APART && changeText({ apart: look().apart - 1 }),
+    "theme-system": () => chooseTheme(null),
+    "theme-light": () => chooseTheme("light"),
+    "theme-dark": () => chooseTheme("dark"),
+    contrast: () => changeLook({ contrast: !look().contrast }),
+    "terminal-dark": () => changeLook({ darkTerminal: !look().darkTerminal }),
+    "colours-before": () => changeLook({ before: !look().before }),
+    "cursor-blinks": () => changeLook({ blink: !look().blink }),
+    calm: () => changeLook({ calm: !look().calm }),
+    pages: () => talk?.ask(),
+    "machine-add": () => sessions?.addMachine(),
+    "machines-check": () => openCheckDialog(ctx),
+    "same-settings": () => openOwnDialog(ctx),
+    phone: () => void openPhoneDialog(ctx),
+    room: () => openRoom?.(),
+    "memory-map": () => void openMind(ctx),
     back: () => claudeTabs?.goBack(),
     part: toNextPart,
     "tab-next": () => stepTab(1),
@@ -1376,14 +1424,70 @@ function start(): void {
     "tab-8": () => claudeTabs?.goTo(7),
     "tab-9": () => claudeTabs?.goTo(8),
   };
+  /** The ones with a tick, and whether they have it. */
+  const ticks = (): Partial<Record<CommandId, boolean>> => {
+    const { contrast, before, darkTerminal, system, size, blink, calm } = look();
+    return {
+      "theme-system": system,
+      "theme-light": !system && theme === "light",
+      "theme-dark": !system && theme === "dark",
+      contrast,
+      "terminal-dark": darkTerminal,
+      "colours-before": before,
+      "cursor-blinks": blink,
+      calm,
+      pages: talk?.on ?? false,
+      ...Object.fromEntries(SIZES.map((s) => ["size-" + s, s === size])),
+    };
+  };
+  /** Those that could do nothing now. All others always can. */
+  const cannot = (): Partial<Record<CommandId, boolean>> => {
+    const { size, apart } = look();
+    // It may have a size of its own.
+    const page = !!claudeTabs?.pageInFront();
+    const tabs = claudeTabs?.count() ?? 0;
+    return {
+      "new-terminal": !shellTabs,
+      panel: !shellTabs,
+      "save-pdf": !editor?.pdf(),
+      close: !toClose(),
+      find: !finder(),
+      projects: !persona,
+      "text-larger": !page && nextSize(size, 1) === size,
+      "text-smaller": !page && nextSize(size, -1) === size,
+      "text-usual": !page && size === 100,
+      "files-larger": apart >= MOST_APART,
+      "files-smaller": apart <= -MOST_APART,
+      pages: !talk,
+      back: !claudeTabs?.canGoBack(),
+      part: !ownPart() && !partAfter(),
+      "tab-next": !canStep(),
+      "tab-previous": !canStep(),
+      ...Object.fromEntries(IDS.filter((id) => /^tab-\d$/.test(id)).map((id) => [id, Number(id.slice(4)) > tabs])),
+    };
+  };
+  const bar = mountMenuBar(
+    () => {
+      const [on, off] = [ticks(), cannot()];
+      // A dialog has the keyboard, and nothing else is done while it is up.
+      return IDS.map((id) => ({ id, on: on[id] ?? null, can: !isModalOpen() && !off[id] }));
+    },
+    api.menuShow,
+    (e) => void log("error", "menu: " + errText(e)),
+  );
+  for (const ev of ["theme", "text-size", "tab-front", "page-active", "editor-tabs", "menu-moved"] as const) ctx.on(ev, bar.look);
+
   const once = new Once();
   /** One press can come both ways, and counts once. */
   const run = (id: CommandId, way: "key" | "menu") => {
     // a dialog has the keyboard
     if (!once.first(way, id, performance.now())) return;
     const go = () => !isModalOpen() && does[id]();
-    if (way === "menu") byMenu(go);
-    else go();
+    if (way === "menu") {
+      bar.pressed(id);
+      byMenu(go);
+    } else go();
+    bar.look();
   };
 
   // ---- window-level guards -----------------------------------------------

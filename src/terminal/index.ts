@@ -73,6 +73,10 @@ export interface ClaudeTabs {
   step(by: 1 | -1): void;
   goTo(at: number): void;
   goBack(): void;
+  canGoBack(): boolean;
+  canStep(): boolean;
+  /** Finds in the terminal in front. */
+  find(): void;
   runningCount(): number;
   runs(id: string): boolean;
   focus(): void;
@@ -117,6 +121,8 @@ export interface ShellTabs {
   closeAll(): void;
   requestCloseActive(): Promise<boolean>;
   step(by: 1 | -1): void;
+  canStep(): boolean;
+  find(): void;
   runningCount(): number;
   runs(id: string): boolean;
   focus(): void;
@@ -328,6 +334,9 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
     step: (by) => tabs?.step(by),
     goTo: (at) => tabs?.goTo(at),
     goBack: () => tabs?.goBack(),
+    canGoBack: () => tabs?.canGoBack() ?? false,
+    canStep: () => tabs?.canStep() ?? false,
+    find: () => tabs?.find(),
     requestCloseActive(end) {
       return tabs ? tabs.requestCloseActive(end) : Promise.resolve(false);
     },
@@ -432,6 +441,8 @@ export function mountShellTabs(el: HTMLElement, ctx: AppCtx): ShellTabs {
       tabs?.closeAll();
     },
     step: (by) => tabs?.step(by),
+    canStep: () => tabs?.canStep() ?? false,
+    find: () => tabs?.find(),
     requestCloseActive() {
       return tabs ? tabs.requestCloseActive() : Promise.resolve(false);
     },

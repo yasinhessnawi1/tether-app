@@ -402,11 +402,13 @@ export function createMarkdownViewer(host: ViewerHost): Viewer {
   const paint = (): void => {
     exportBtn.disabled = exporting || !exportable;
     exportBtn.textContent = exporting ? "Saving…" : "Save as PDF";
+    host.ctx.emit("menu-moved", undefined);
   };
+  const canExport = () => !exporting && exportable;
   const exportBtn = button(
     "Save as PDF",
     () => {
-      if (exporting || !exportable) return;
+      if (!canExport()) return;
       exporting = true;
       paint();
       exportMarkdownPdf(host.ctx, host.machine, host.path, dual.pane.getText())
@@ -447,6 +449,7 @@ export function createMarkdownViewer(host: ViewerHost): Viewer {
   installLinks(dual.previewEl, host);
   return {
     ...dual,
+    pdf: () => (canExport() ? () => exportBtn.click() : null),
     refresh() {
       // Coming back to the tab: the next render looks at the images again.
       images.clear();

@@ -21,10 +21,11 @@ terminals, files and pages.
 - **End, name and move sessions from the list**: the × ends one, also one that runs in another terminal, and Tether can go on with it here. The conversation is always kept.
 - **One sign for each state**, the same in the list and on the tabs: an amber diamond needs you, a triangle is broken, a disc has finished and you have not looked, a half-filled ring works. Beside it stands since when.
 - **On a Mac, a session that calls you**: right-click its tab, "Call me when it stops", and the Mac says it aloud when it is done or asks something. Quiet while you look at it, and while any program uses a microphone.
-- **Colours for long days**, light, dark or as the system. The button at the top right also has more contrast, a terminal that stays dark, and the colours of before.
+- **Colours for long days**, light, dark or as the system. The menu View also has more contrast, a terminal that stays dark, and the colours of before.
 - **The text as large as you need it**: `⌘+`, `⌘−` and `⌘0` (elsewhere `Ctrl`) for terminal, files and web pages. A web page in front keeps a size of its own. Where a file and Claude do not both fit, you choose which one shows.
 - **One line for messages**, at the bottom left. A note leaves by itself, an error stays until you close it, and a click shows the last ones.
-- **Keys for the whole window**: `⌘L` goes to the tab before and back, `⌘1` to `⌘9` to a tab, `⌘E` to the next part, `⌘T` to the terminal panel, `⌘N` to a new idea. On a Mac all of them are in the menu, and work in a web page too. Elsewhere it is `Ctrl+Shift` and the letter; the menu there does not have them.
+- **Keys for the whole window**: `⌘L` goes to the tab before and back, `⌘1` to `⌘9` to a tab, `⌘E` to the next part, `⌘T` to the terminal panel, `⌘N` to a new idea. On a Mac they work in a web page too. Elsewhere it is `Ctrl+Shift` and the letter.
+- **A menu bar that has it all**: how the window looks in View, with a tick at what is on, your machines and your phone in Devices, and in Window the agents' room and the map of what Claude remembers. What can do nothing now is grey.
 - **The same settings on your computers**, once you say yes on each: names of sessions, the archive, project buttons and the theme. The newest change counts, and one that was off catches up. Sign-ins, accounts and keys stay where they are.
 - **On a Mac, every question in three places**: beside the files, at the top of the screen, and on your phone through a Telegram bot of your own. Answer in any of them; the first answer counts, and it is gone from the others. A plan can be read and started there, a yes can count for more than once with the exact rule in view, and a no can say why. When Claude does not take an answer, the card says so and its terminal comes up. Sessions on your paired computers ask there too. A session on a Mac that only ends its reply with "Shall I ...?" (in English) is shown there too, and hears what you write.
 - **On a Mac, a room for your agents**: sessions of different accounts and computers write to each other. You read everything, and what they write never counts as your yes. A new idea can be offered to the ones that may be responsible, and you see who takes it.
@@ -80,8 +81,8 @@ Then `tether pair` shows a code for "Add a machine" in Tether on your own comput
 The two may be on different networks. Both networks must allow HTTPS to `dns.iroh.link` and `*.relay.n0.iroh.link`;
 some company networks block these, and then only their IT can allow it.
 
-Where a pairing or a connection does not work, `tether check` in a terminal, or "Check the connections" under
-Devices, goes through it step by step: this Tether, the two servers, and each paired machine. It says what works,
+Where a pairing or a connection does not work, `tether check` in a terminal, or "Check the Connections" in
+the menu Devices, goes through it step by step: this Tether, the two servers, and each paired machine. It says what works,
 what does not and what you can do. Its text holds no keys, codes or addresses, only the names of your machines, so you can send it on.
 On a machine with both a window and `tether pair`'s service, the window takes the service's place while it is open, and
 the service comes back when it closes. Sessions that other machines opened there run on through both.

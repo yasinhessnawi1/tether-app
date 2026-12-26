@@ -126,7 +126,6 @@ export interface Layout {
   onRoom(cb: (show: Side | "both") => void): void;
   setWorkspaceLabel(machine: string | null, path: string): void;
   onToggleShell(cb: () => void): void;
-  onTheme(cb: (at: DOMRect) => void): void;
 }
 
 export function buildLayout(app: HTMLElement): Layout {
@@ -135,7 +134,6 @@ export function buildLayout(app: HTMLElement): Layout {
   st.shellVisible = false;
   let editorShown = false;
   let toggleShellCb: () => void = () => {};
-  let themeCb: (at: DOMRect) => void = () => {};
   let roomCb: (show: Side | "both") => void = () => {};
   /** Which of the two was asked for last. */
   let last: Side = "claude";
@@ -165,7 +163,6 @@ export function buildLayout(app: HTMLElement): Layout {
   const wsPath = h("span", { class: "lay-ws-path" }, "No workspace");
   const btnSidebar = iconBtn("side", `Toggle sidebar (${keyText("sidebar", IS_MAC)})`);
   const btnShell = iconBtn("panel", `Toggle shell panel (${keyText("panel", IS_MAC)} or Ctrl+\`)`);
-  const btnTheme = iconBtn("theme", "Light, dark and colours");
   const sides = ([["file", "File", "Show the file"], ["both", "Both", "Show them side by side all the same"], ["claude", "Claude", "Show Claude"]] as const).map(([show, label, title]) => {
     const b = h("button", { type: "button", title }, label);
     b.addEventListener("click", () => {
@@ -185,7 +182,7 @@ export function buildLayout(app: HTMLElement): Layout {
     h("span", { class: "lay-brand" }, "Tether"),
     h("div", { class: "lay-ws" }, wsMachine, wsPath),
     pick,
-    h("div", { class: "lay-top-actions" }, btnSidebar, btnShell, btnTheme),
+    h("div", { class: "lay-top-actions" }, btnSidebar, btnShell),
   );
   top.setAttribute("data-tauri-drag-region", "");
   Object.assign(top.dataset, { part: "top", agent: "free" });
@@ -351,7 +348,6 @@ export function buildLayout(app: HTMLElement): Layout {
   tabShelf.addEventListener("click", () => showLower("shelf"));
   btnSidebar.addEventListener("click", toggleSidebar);
   btnShell.addEventListener("click", () => toggleShellCb());
-  btnTheme.addEventListener("click", () => themeCb(btnTheme.getBoundingClientRect()));
 
   return {
     sessionsEl,
@@ -416,9 +412,6 @@ export function buildLayout(app: HTMLElement): Layout {
     },
     onToggleShell(cb) {
       toggleShellCb = cb;
-    },
-    onTheme(cb) {
-      themeCb = cb;
     },
   };
 }

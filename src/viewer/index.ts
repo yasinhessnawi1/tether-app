@@ -1,3 +1,5 @@
+import { openSearchPanel } from "@codemirror/search";
+import { EditorView } from "@codemirror/view";
 import { stepped } from "../commands";
 import { machineName } from "../names";
 import "./viewer.css";
@@ -75,6 +77,10 @@ export interface EditorArea {
   closeActive(): Promise<boolean>;
   /** The next file, or the one before, round and round. */
   step(by: 1 | -1): void;
+  /** Finds in the text of the file in front; null when it shows none. */
+  find(): (() => void) | null;
+  /** Saves the file in front as a PDF; null when it cannot be. */
+  pdf(): (() => void) | null;
   /** The keyboard goes to the file in front. */
   focus(): void;
 }
@@ -138,6 +144,7 @@ export function mountEditorArea(el: HTMLElement, ctx: AppCtx): EditorArea {
     }
     empty.style.display = tabs.length ? "none" : "";
     bar.style.display = tabs.length ? "" : "none";
+    ctx.emit("menu-moved", undefined);
     if (tab) {
       try {
         tab.tabEl.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -299,6 +306,12 @@ export function mountEditorArea(el: HTMLElement, ctx: AppCtx): EditorArea {
 
   return {
     focus,
+    find() {
+      const text = active?.body.querySelector<HTMLElement>(".cm-editor");
+      const view = text?.offsetParent ? EditorView.findFromDOM(text) : null;
+      return view && (() => void openSearchPanel(view));
+    },
+    pdf: () => active?.viewer?.pdf?.() ?? null,
     step(by) {
       const next = tabs[stepped(tabs.length, active ? tabs.indexOf(active) : -1, by)];
       if (!next || next === active) return;

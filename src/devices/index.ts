@@ -5,13 +5,8 @@ import { h, shortPath } from "../dom";
 import { errText } from "../sessions/modal";
 import { setSign, sign } from "../ui/icons";
 import { openAccountsDialog } from "./accounts";
-import { openCheckDialog } from "./check";
-import { mindButton } from "../mind";
-import { roomButton } from "../room";
 import { openOwnDialog } from "../own/dialog";
 import { askingText } from "../own/pure";
-import { openPhoneDialog } from "./phone";
-import { IS_MAC } from "../platform";
 import { describe, osName, recentFolders, type Running } from "./pure";
 
 export interface DevicesData {
@@ -49,20 +44,14 @@ export function mountDevicesPane(ctx: AppCtx, data: DevicesData): DevicesPane {
   const holder = h("div", null);
   const add = h("button", { class: "ses-btn", type: "button" }, "Add a machine…");
   add.addEventListener("click", () => data.addMachine());
-  const check = h("button", { class: "ses-btn", type: "button", title: "What works between this computer and the others, and what does not" }, "Check the connections…");
-  check.addEventListener("click", () => openCheckDialog(ctx));
-  const phone = h("button", { class: "ses-btn", type: "button", title: "Claude's questions in Telegram, when you are away" }, "Your phone…");
-  phone.addEventListener("click", () => void openPhoneDialog(ctx));
-  const same = h("button", { class: "ses-btn", type: "button", title: "Names, archive, project buttons and theme, the same on your computers" }, "Same settings…");
-  same.addEventListener("click", () => openOwnDialog(ctx));
   const join = h("button", { class: "ses-btn ses-small", type: "button" }, "Join…");
   join.addEventListener("click", () => openOwnDialog(ctx));
-  const not = h("button", { class: "ses-btn ses-small", type: "button", title: "It is not offered again. Same settings… below stays." }, "Not here");
+  const not = h("button", { class: "ses-btn ses-small", type: "button", title: "It is not offered again. Same Settings… in the menu Devices stays." }, "Not here");
   not.addEventListener("click", () => void api.ownShare(false).then(lookForOffer, (e: unknown) => ctx.toast("This could not be saved: " + errText(e), "error")));
   const who = h("span", null);
   const offer = h("div", { class: "own-offer" }, who, join, not);
   offer.style.display = "none";
-  const el = h("div", { class: "dev-root" }, holder, offer, h("div", { class: "dev-add" }, add, check, same, IS_MAC ? phone : null, IS_MAC ? roomButton(ctx) : null, mindButton(ctx)));
+  const el = h("div", { class: "dev-root" }, holder, offer, h("div", { class: "dev-add" }, add));
   let timer: number | null = null;
 
   function build(m: Machine): Card {
