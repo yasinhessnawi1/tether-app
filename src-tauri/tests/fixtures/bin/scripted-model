@@ -31,8 +31,10 @@ def answer(body):
     names = [t["name"] for t in body.get("tools", [])]
     if "use the list" in text and "mcp__persona__list" in names:
         return dict(type="tool_use", id="toolu_scripted0001", name="mcp__persona__list", input={"do": "add", "items": [{"text": "Look at the cart"}]})
-    if "make the file" in text and "Bash" in names:
-        return dict(type="tool_use", id="toolu_scripted0002", name="Bash", input={"command": "touch made-by-the-model", "description": "Make it"})
+    shell = next((n for n in ("Bash", "PowerShell") if n in names), None)
+    if "make the file" in text and shell:
+        make = "touch" if shell == "Bash" else "New-Item"
+        return dict(type="tool_use", id="toolu_scripted0002", name=shell, input={"command": make + " made-by-the-model", "description": "Make it"})
     if "who speaks" in text:
         said = [l.strip() for l in text.split("\n") if l.strip().startswith(("speaker:", "[pasted ", "[end of pasted ")) or "pasted_content" in l]
         return dict(type="text", text="\n".join(["marked: %s" % ("<pasted_content" in text)] + said))

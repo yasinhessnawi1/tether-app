@@ -247,6 +247,8 @@ fn the_page_and_the_real_claude() {
         ("USERPROFILE", root.to_string_lossy().into_owned()),
         ("TETHER_CONFIG_DIR", root.join("files").to_string_lossy().into_owned()),
         ("TETHER_CLAUDE_BIN", claude),
+        // On Windows a terminal lives in a Tether of its own, and this test is none.
+        ("TETHER_HOLDER", env!("CARGO_BIN_EXE_tether").into()),
         ("SHELL", "/bin/sh".into()),
         ("ANTHROPIC_BASE_URL", format!("http://127.0.0.1:{}", port.trim())),
         ("ANTHROPIC_API_KEY", KEY.into()),

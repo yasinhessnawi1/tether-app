@@ -129,7 +129,10 @@ jobs:
       - shell: bash
         run: export PATH=$HOME/.local/bin:$PATH HOME=$(mktemp -d); claude plugin validate mod && claude plugin test mod
       - shell: bash
-        run: TETHER_REAL_CLAUDE=$(ls "$HOME"/.local/bin/claude* | head -1) cargo test --locked --no-default-features --test persona_real --test view_real --no-fail-fast -- --nocapture
+        run: |
+          claude=$(ls "$HOME"/.local/bin/claude* | head -1)
+          [ "$RUNNER_OS" != Windows ] || claude=$(cygpath -w "$claude")
+          TETHER_REAL_CLAUDE=$claude cargo test --locked --no-default-features --test persona_real --test view_real --no-fail-fast -- --nocapture
 
   # Types, tests and build of the page.
   page:
