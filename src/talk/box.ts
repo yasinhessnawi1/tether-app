@@ -112,12 +112,13 @@ export class Box {
   private draw(): void {
     const s = this.facts?.state;
     const { all, held } = this.queue;
-    const as = JSON.stringify([s, this.busy, held, all]);
+    const as = JSON.stringify([s, this.facts?.live, this.busy, held, all]);
     if (as === this.shown) return;
     this.shown = as;
     this.stopIt.hidden = s !== "answers";
-    this.go.textContent = this.busy ? "Sending" : s === "answers" || s === "asks" ? "When finished" : "Send";
-    this.hint.textContent = s === "answers" ? `⏎ or ${LATER}: sent when Claude has finished` : s === "asks" ? "Sent after your answer" : s === "ended" ? "This session has ended" : "⇧⏎ for a new line";
+    const next = s === "answers" && this.facts?.live;
+    this.go.textContent = this.busy ? "Sending" : (s === "answers" && !next) || s === "asks" ? "When finished" : "Send";
+    this.hint.textContent = next ? `⏎ Claude reads it next · ${LATER} when finished` : s === "answers" ? `⏎ or ${LATER}: sent when Claude has finished` : s === "asks" ? "Sent after your answer" : s === "ended" ? "This session has ended" : "⇧⏎ for a new line";
     this.list.hidden = !all.length;
     const act = (label: string, title: string, run: () => void) => this.small(label, title, () => {
       run();

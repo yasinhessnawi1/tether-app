@@ -110,6 +110,16 @@ pub fn claude_argv(args: &[String], rc_on: bool, asks: Option<serde_json::Value>
     out
 }
 
+/// The same with Tether's ear in the session (`mod`), for one that can be shown as a page. A session that
+/// got none of Tether's settings gets no mod either.
+pub fn with_mod(mut args: Vec<String>, folder: &std::path::Path) -> Vec<String> {
+    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    if !is_subcommand(&args) && !args[..end].iter().any(|a| ONE_SHOT.contains(&flag_name(a))) {
+        args.splice(end..end, ["--plugin-dir".to_string(), folder.to_string_lossy().into_owned()]);
+    }
+    args
+}
+
 /// The id a `--resume` in these arguments brings back, unless it is a fork
 /// (`--fork-session` continues under a new id and leaves the original alone).
 pub fn resumed_id(args: &[String]) -> Option<&str> {
@@ -491,6 +501,16 @@ mod tests {
             let j: serde_json::Value = serde_json::from_str(&args[5]).unwrap();
             assert_eq!(j["permissions"], json!({ "allow": ["mcp__tether"] }));
             assert!(j["hooks"].is_null() && j["remoteControlAtStartup"].as_bool().unwrap_or(false) == rc);
+        }
+    }
+
+    #[test]
+    fn a_session_with_a_page_gets_the_mod() {
+        let ear = std::path::Path::new("/t/mod/1");
+        assert_eq!(with_mod(v(&["--resume", ID]), ear), v(&["--resume", ID, "--plugin-dir", "/t/mod/1"]));
+        assert_eq!(with_mod(v(&["--name", "x", "--", "--version"]), ear), v(&["--name", "x", "--plugin-dir", "/t/mod/1", "--", "--version"]));
+        for args in [v(&["auth", "login"]), v(&["-p", "x"]), v(&["--version"])] {
+            assert_eq!(with_mod(args.clone(), ear), args);
         }
     }
 

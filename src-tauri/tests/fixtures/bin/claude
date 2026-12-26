@@ -66,6 +66,17 @@ is() {
   printf '{"pid":%s,"sessionId":"%s","cwd":"%s","kind":"interactive","status":"%s","waitingFor":"%s"}' "$$" "$id" "$PWD" "$s" "$*" > "$at.new"
   mv "$at.new" "$at"
 }
+# writes <text>: as the mod says what is written, while it is written
+writes() {
+  case "${TETHER_VIEW-}" in
+    *.sock) set -- "$1" --unix-socket "$TETHER_VIEW" http://tether/in ;;
+    *.json) set -- "$1" -H "x-key: $(sed 's/.*"key":"\([^"]*\)".*/\1/' "$TETHER_VIEW")" "http://127.0.0.1:$(sed 's/.*"port":\([0-9]*\).*/\1/' "$TETHER_VIEW")/in" ;;
+    *) return ;;
+  esac
+  body="[{\"what\":\"piece\",\"block\":\"$turns\",\"text\":\"$1\"}]"
+  shift
+  curl -s -m 2 -d "$body" "$@" > /dev/null
+}
 turns=0
 while IFS= read -r line; do
   case "$line" in
@@ -76,8 +87,13 @@ while IFS= read -r line; do
       printf '\033]7501;state=working\007'
       is busy
       printf '{"type":"user","uuid":"cccccccc-0000-4000-8000-%012d","timestamp":"%s","message":{"role":"user","content":"%s"}}\n' "$turns" "$now" "$text" >> "$transcript"
-      sleep 3
+      sleep 1
+      writes "Done: "
+      sleep 1
+      writes "$text"
+      sleep 4
       printf '{"type":"assistant","uuid":"dddddddd-0000-4000-8000-%012d","timestamp":"%s","message":{"role":"assistant","content":[{"type":"text","text":"Done: %s"}]}}\n' "$turns" "$now" "$text" >> "$transcript"
+      [ -n "${TETHER_VIEW-}" ] && writes '"},{"what":"end"},{"what":"over","x":"'
       is idle
       printf '\033]7501;state=idle\007'
       continue

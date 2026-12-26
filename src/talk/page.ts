@@ -15,7 +15,7 @@ import { Box } from "./box";
 import { card } from "./cards";
 import { draw, type Hands } from "./draw";
 import { Faces } from "./face";
-import { blocks, found, since, stamp, stateWord, unknowns, type Block, type Facts, type Outcome, type Row, type Seen } from "./pure";
+import { blocks, found, grown, isLive, liveRows, since, stamp, stateWord, unknowns, type Block, type Facts, type Live, type Outcome, type Row, type Seen } from "./pure";
 import type { Queue, Waiting } from "./queue";
 import { isHere, maker, seen, wordsOf, type Goes } from "./text";
 
@@ -26,11 +26,15 @@ const LOOK_MS = 1000;
 const SLOW_MS = 2000;
 /** Claude's own file says it a moment after the terminal does. */
 const AFTER_MS = [250, 1200];
+/** With the mod Claude's words are fetched this often, and once more when it is quiet: a row takes a moment. */
+const STIR_MS = 80;
+const CALM_MS = 300;
 /** Drawn at most ten times a second. */
 const DRAW_MS = 100;
 /** So near to the end counts as at the end. */
 const NEAR = 40;
 
+const words = (t: string): string => t.replace(/\s+/g, " ").trim();
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const text = maker(highlightCode);
 /** Without the colours of code: for what is only looked through. */
@@ -45,6 +49,8 @@ export interface Kept {
   unfolded: Set<string>;
   /** what they have written and not sent */
   queue: Queue;
+  /** what Claude has and has not read yet */
+  handed: string[];
   /** the terminal it was seen in last */
   pty: string;
 }
@@ -75,6 +81,10 @@ export class TalkPage {
   private readonly back = h("button", { class: "btn tk-back", type: "button", title: `Show this session as a page (${KEY})` }, "Page ", h("kbd", null, KEY));
 
   private rows: Row[] = [];
+  /** What Claude writes now. */
+  private live: Live[] = [];
+  private stirTimer = 0;
+  private calmTimer = 0;
   private facts: Facts | null = null;
   private earlier = false;
   private asks: Ask[] = [];
@@ -97,6 +107,8 @@ export class TalkPage {
   private readonly told = new Set<string>();
   private readonly offs: (() => void)[] = [];
   private readonly hands: Hands;
+  /** For what still grows: code gets its colours when it is whole. */
+  private readonly plainHands: Hands;
   private readonly settleCards: () => void;
 
   constructor(private readonly ctx: AppCtx, readonly tab: FrontTab, readonly pty: string, private readonly kept: Kept) {
@@ -110,6 +122,7 @@ export class TalkPage {
       unfolded: kept.unfolded,
       all: false,
     };
+    this.plainHands = { ...this.hands, html: (t) => sanitized(bare.html(t)) };
     this.box = new Box(kept.queue, { send: (t) => void this.say(t), stop: () => void this.stop() }, () => this.settleSoon());
     const toTerminal = h("button", { class: "tk-quiet", type: "button", title: `The same session in its terminal (${KEY})` }, "Terminal ", h("kbd", null, KEY));
     toTerminal.addEventListener("click", () => this.toggle());
@@ -169,6 +182,14 @@ export class TalkPage {
     this.offs.push(() => size.disconnect());
     // After it is gone the listener may still be on its way.
     void listen("tether://asks", () => void this.lookAsks()).then((off) => (this.gone ? off() : this.offs.push(off)));
+    void listen<string>("tether://talk", (e) => e.payload === this.pty && this.stir()).then((off) => (this.gone ? off() : this.offs.push(off)));
+  }
+
+  /** Claude writes. */
+  private stir(): void {
+    this.stirTimer ||= window.setTimeout(() => ((this.stirTimer = 0), void this.look()), STIR_MS);
+    window.clearTimeout(this.calmTimer);
+    this.calmTimer = window.setTimeout(() => void this.look(), CALM_MS);
   }
 
   /** Reads the session. Rejects when it has no page. */
@@ -183,8 +204,8 @@ export class TalkPage {
   end(): void {
     if (this.gone) return;
     this.gone = true;
-    if (!this.first) this.kept.last = this.blocks().pop()?.id ?? null;
-    for (const t of [this.timer, this.faceTimer, this.drawTimer, ...this.after]) window.clearTimeout(t);
+    if (!this.first) this.kept.last = this.blocks().filter((b) => !isLive(b.id)).pop()?.id ?? null;
+    for (const t of [this.stirTimer, this.calmTimer, this.timer, this.faceTimer, this.drawTimer, ...this.after]) window.clearTimeout(t);
     for (const off of this.offs) off();
     clear(this.cards);
     this.settleCards();
@@ -257,26 +278,30 @@ export class TalkPage {
     const { queue } = this.kept;
     if (queue.going || this.gone) return;
     // It goes when Claude has finished, behind those that are there already.
-    if (!waiting && (this.facts?.state === "answers" || this.facts?.state === "asks")) return this.later(text);
+    // With the mod it goes at once, and Claude reads it next. A command waits for the prompt all the same.
+    const next = this.facts?.state === "answers" && this.facts.live && !/^\s*[/!]/.test(text);
+    if (!waiting && !next && (this.facts?.state === "answers" || this.facts?.state === "asks")) return this.later(text);
     queue.going = true;
     this.box.see(this.facts);
     let out: Outcome;
     try {
-      out = await api.talkSend(this.pty, text, empty);
+      out = await api.talkSend(this.pty, text, empty, !!waiting);
     } catch (e) {
       out = "ended";
       this.ctx.toast("The message was not sent: " + errText(e), "error");
     }
     queue.going = false;
     // Also when another tab is in front by now: it must not go a second time.
-    if (out === "sent" || out === "stands") {
+    if (out === "sent" || out === "handed" || out === "stands") {
       if (waiting) queue.take(waiting.id);
       else queue.sent(text);
     } else if (waiting && out !== "works" && out !== "asks") queue.hold(true);
+    if (out === "handed") this.kept.handed.push(text);
     if (this.gone) return;
     this.box.see(this.facts);
     switch (out) {
       case "sent":
+      case "handed":
         break;
       case "stands":
         // A command shows in the terminal what it does, and Enter is the person's.
@@ -349,11 +374,12 @@ export class TalkPage {
     if (this.gone || !this.facts || document.hidden) return;
     if (this.looking) return void (this.again = true);
     this.looking = true;
+    const had = this.live[this.live.length - 1];
     try {
-      const seen = await api.talkLook(this.pty);
+      const seen = await api.talkLook(this.pty, had ? [had.id, had.to] : null);
       if (!this.gone) this.take(seen);
     } catch (e) {
-      if (!this.gone) this.take({ rows: [], gone: [], anew: false, earlier: this.earlier, facts: { ...this.facts, broken: "The session could not be read: " + errText(e) } });
+      if (!this.gone) this.take({ rows: [], gone: [], anew: false, earlier: this.earlier, live: [], facts: { ...this.facts, broken: "The session could not be read: " + errText(e) } });
     } finally {
       this.looking = false;
       if (this.again && !this.gone) {
@@ -375,6 +401,13 @@ export class TalkPage {
       this.rows = this.rows.filter((r) => !gone.has(r.id));
     }
     this.rows.push(...seen.rows);
+    const wrote = this.live.length > 0 || seen.live.length > 0;
+    this.live = grown(this.live, seen.live);
+    if (seen.facts.state !== "answers") this.kept.handed.length = 0;
+    else for (const r of seen.rows) {
+      const at = r.kind === "person" ? this.kept.handed.findIndex((t) => words(t) === words(r.text ?? "")) : -1;
+      if (at >= 0) this.kept.handed.splice(at, 1);
+    }
     this.earlier = seen.earlier;
     this.facts = seen.facts;
     const names = unknowns(seen.rows).filter((n) => !this.told.has(n));
@@ -389,7 +422,7 @@ export class TalkPage {
     const next = this.asks.length ? null : this.kept.queue.next(this.facts);
     if (next) void this.say(next.text, false, next);
     if (this.first) this.render();
-    else if (seen.rows.length || seen.gone.length || seen.anew || !this.now.hidden || seen.facts.state === "answers") this.renderSoon();
+    else if (wrote || seen.rows.length || seen.gone.length || seen.anew || !this.now.hidden || seen.facts.state === "answers") this.renderSoon();
     window.clearTimeout(this.timer);
     const wait = this.every(seen.facts);
     if (wait) this.timer = window.setTimeout(() => void this.look(), wait);
@@ -443,7 +476,7 @@ export class TalkPage {
   private madeOf: Row[] | null = null;
   private madeN = -1;
   private blocks(): Block[] {
-    if (!this.made || this.madeOf !== this.rows || this.madeN !== this.rows.length) [this.made, this.madeOf, this.madeN] = [blocks(this.rows), this.rows, this.rows.length];
+    if (!this.made || this.madeOf !== this.rows || this.madeN !== this.rows.length) [this.made, this.madeOf, this.madeN] = [blocks([...this.rows, ...liveRows(this.live)]), this.rows, this.rows.length];
     return this.made;
   }
 
@@ -474,7 +507,7 @@ export class TalkPage {
       const had = this.drawn.get(b.id);
       let el = had?.el;
       if (!el || had!.as !== as) {
-        const made = draw(b, this.hands);
+        const made = draw(b, isLive(b.id) ? this.plainHands : this.hands);
         made.dataset.id = b.id;
         if (el) {
           if (next === el) next = made;
@@ -515,7 +548,10 @@ export class TalkPage {
     const s = began ? Math.max(0, Math.round((Date.now() - began) / 1000)) : 0;
     const time = !began ? "" : s < 60 ? s + " s" : Math.floor(s / 60) + " min " + (s % 60) + " s";
     clear(this.now);
-    this.now.append(h("b", null, "Working"), h("span", null, [step && "runs " + (step.row.name ?? ""), time].filter(Boolean).join(" · ")));
+    this.now.append(
+      h("div", { class: "tk-now-line" }, h("b", null, "Working"), h("span", null, [step && "runs " + (step.row.name ?? ""), time].filter(Boolean).join(" · "))),
+      ...this.kept.handed.map((t) => h("div", { class: "tk-next" }, h("span", null, "Claude reads this next"), h("div", null, t))),
+    );
   }
 
   private head(): void {

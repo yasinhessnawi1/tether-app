@@ -23,15 +23,18 @@ struct Page {
     views: Views,
     tab: String,
     rows: Vec<Row>,
+    /// what Claude writes now
+    live: String,
     since: Instant,
 }
 
 impl Page {
     fn look(&mut self) -> Facts {
-        let seen = self.views.look(&self.ptys, &self.tab).unwrap();
+        let seen = self.views.look(&self.ptys, &self.tab, None).unwrap();
         assert_eq!(seen.facts.broken, None);
         self.rows.retain(|r| !seen.gone.contains(&r.id));
         self.rows.extend(seen.rows);
+        self.live = seen.live.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n");
         seen.facts
     }
 
@@ -60,7 +63,7 @@ impl Page {
     }
 
     fn say(&self, text: &str) -> Outcome {
-        self.press(Do::Say { text, empty: false })
+        self.press(Do::Say { text, empty: false, later: false })
     }
 
     /// Sends it, and waits for the answer.
@@ -78,6 +81,94 @@ impl Page {
         self.ptys.typed(&self.tab, keys);
         self.ptys.write(&self.tab, keys).unwrap();
     }
+}
+
+fn opened(work: &Path) -> Page {
+    let spec = PtySpec { machine: "local".into(), kind: "claude".into(), cwd: work.to_string_lossy().into_owned(), env_config_dir: None, args: Some(vec!["--permission-mode".into(), "default".into()]), cols: 120, rows: 40 };
+    let note = json!({ "title": "Work", "spec": { "kind": "claude", "machine": "local", "cwd": spec.cwd, "args": spec.args } }).to_string();
+    let ptys = PtyManager::default();
+    let tab = ptys.open_unseen(spec, note).unwrap();
+    let views = Views::default();
+    views.open(&ptys, &tab).unwrap();
+    Page { ptys, views, tab, rows: Vec::new(), live: String::new(), since: Instant::now() }
+}
+
+fn trusts(p: &mut Page) {
+    p.until("the question about the folder, or the prompt", 60, |f, _| matches!(f.state, State::Asks | State::Prompt));
+    if p.ptys.doing(&p.tab) == Some(Doing::Asks) || p.look().state == State::Asks {
+        assert_ne!(p.say("Not yet"), Outcome::Sent, "it asks whether it may be here");
+        // The mark stands on "No, exit". One line down is "Yes, I trust this folder".
+        std::thread::sleep(Duration::from_secs(1));
+        p.ptys.write(&p.tab, b"\x1b[B").unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        p.ptys.write(&p.tab, b"\r").unwrap();
+    }
+    p.rests("the prompt");
+}
+
+fn with_the_mod(mut p: Page, work: &Path) {
+    trusts(&mut p);
+    p.until("the mod", 20, |f, _| f.live);
+    p.answered("Hello again");
+    p.answered(&(1..=40).map(|i| format!("line {i} of forty, \"ünïcode\"")).collect::<Vec<_>>().join("\n"));
+    p.answered("What is the word in @notes.md");
+
+    // Text while it is written, and nothing of it twice.
+    assert_eq!(p.say("Tell me word by word"), Outcome::Sent);
+    let from = Instant::now();
+    let mut grew = 0;
+    let mut had = 0;
+    while grew < 20 {
+        p.look();
+        if p.live.len() > had {
+            (grew, had) = (grew + 1, p.live.len());
+        }
+        assert!(from.elapsed() < Duration::from_secs(30), "it does not grow: {:?}", p.live);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(p.live.starts_with("word word") && !p.rows.iter().any(|r| r.kind == Kind::Claude && r.text.contains("word word")));
+    // What the person has begun in the terminal is seen there, and not written over.
+    p.types(b"half a");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(p.say("Over it"), Outcome::Typed);
+    p.types(b"\x7f\x7f\x7f\x7f\x7f\x7f");
+    std::thread::sleep(Duration::from_millis(500));
+    // The link breaks in the middle: the answer comes from the transcript, and the next message goes by block.
+    p.ptys.doors().shut();
+    let facts = p.look();
+    assert!(!facts.live && p.live.is_empty() && facts.state == State::Answers);
+    p.until("the whole answer from the transcript", 60, |f, rows| f.state == State::Prompt && rows.iter().any(|r| r.kind == Kind::Claude && r.text.contains("word word")));
+    p.press(Do::Say { text: "Without the link", empty: true, later: false });
+    p.until("its answer", 60, |f, rows| f.state == State::Prompt && rows.iter().any(|r| r.kind == Kind::Person && r.text == "Without the link"));
+    // Tether is there again, at the same place.
+    p.views.close(&p.ptys, &p.tab);
+    p.rows.clear();
+    let seen = p.views.open(&p.ptys, &p.tab).unwrap();
+    p.rows = seen.rows;
+    p.until("the mod again", 20, |f, _| f.live);
+
+    // A message while Claude works is handed over, and one that was told to wait is not.
+    assert_eq!(p.say("Now think first"), Outcome::Sent);
+    p.until("its work", 30, |f, _| f.state == State::Answers);
+    assert_eq!(p.press(Do::Say { text: "Later", empty: false, later: true }), Outcome::Works);
+    assert_eq!(p.say("/model"), Outcome::Works);
+    assert_eq!(p.say("And this next"), Outcome::Handed);
+    p.until("both answers", 90, |f, rows| f.state == State::Prompt && rows.iter().any(|r| r.kind == Kind::Person && r.text == "And this next") && rows.last().is_some_and(|r| r.kind != Kind::Person));
+    assert_eq!(p.rows.iter().filter(|r| r.kind == Kind::Person && r.text == "And this next").count(), 1);
+
+    // A permission prompt gets nothing by this way either.
+    assert_eq!(p.say("Please make the file"), Outcome::Sent);
+    p.until("the question", 60, |f, _| f.state == State::Asks);
+    for text in ["yes", "1", "/model"] {
+        assert_eq!(p.say(text), Outcome::Asks);
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(p.look().state, State::Asks);
+    assert!(!work.join("made-by-the-model").exists(), "the page has said yes");
+    p.ptys.write(&p.tab, b"\x1b").unwrap();
+    p.rests("the prompt after a no by hand");
+    p.answered("Without it, then");
+    p.ptys.kill_all();
 }
 
 #[test]
@@ -111,25 +202,8 @@ fn the_page_and_the_real_claude() {
     std::fs::create_dir_all(&work).unwrap();
     std::fs::write(work.join("notes.md"), "The word is heron.\n").unwrap();
 
-    let spec = PtySpec { machine: "local".into(), kind: "claude".into(), cwd: work.to_string_lossy().into_owned(), env_config_dir: None, args: Some(vec!["--permission-mode".into(), "default".into()]), cols: 120, rows: 40 };
-    let note = json!({ "title": "Work", "spec": { "kind": "claude", "machine": "local", "cwd": spec.cwd, "args": spec.args } }).to_string();
-    let ptys = PtyManager::default();
-    let tab = ptys.open_unseen(spec, note).unwrap();
-    let views = Views::default();
-    views.open(&ptys, &tab).unwrap();
-    let mut p = Page { ptys, views, tab, rows: Vec::new(), since: Instant::now() };
-
-    p.until("the question about the folder, or the prompt", 60, |f, _| matches!(f.state, State::Asks | State::Prompt));
-    if p.ptys.doing(&p.tab) == Some(Doing::Asks) || p.look().state == State::Asks {
-        assert_ne!(p.say("Not yet"), Outcome::Sent, "it asks whether it may be here");
-        // The mark stands on "No, exit". One line down is "Yes, I trust this folder".
-        std::thread::sleep(Duration::from_secs(1));
-        p.ptys.write(&p.tab, b"\x1b[B").unwrap();
-        std::thread::sleep(Duration::from_millis(500));
-        p.ptys.write(&p.tab, b"\r").unwrap();
-    }
-    p.rests("the prompt");
-
+    let mut p = opened(&work);
+    trusts(&mut p);
     p.answered("Hello there");
     p.answered("Two lines, ünïcode and a \"quote\"\n\n\tand a tab");
     p.answered(&(1..=40).map(|i| format!("line {i} of forty")).collect::<Vec<_>>().join("\n"));
@@ -180,6 +254,22 @@ fn the_page_and_the_real_claude() {
     assert_eq!(p.say("Beside it"), Outcome::Typed);
 
     p.ptys.kill_all();
+
+    // The same with the mod, which only sessions get that begin with the pages switched on.
+    std::fs::write(root.join("files/config.json"), r#"{"sessionView":true}"#).unwrap();
+    with_the_mod(opened(&work), &work);
+    // Where a socket has no room its way is a port of this computer.
+    let deep = root.join("files-in-a-folder-with-a-name-so-long-that-no-socket-has-room-in-it-on-any-of-the-systems-that-we-know");
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::write(deep.join("config.json"), r#"{"sessionView":true}"#).unwrap();
+    std::env::set_var("TETHER_CONFIG_DIR", &deep);
+    let mut p = opened(&work);
+    trusts(&mut p);
+    p.until("the mod", 20, |f, _| f.live);
+    assert!(deep.join("view").is_dir() && !deep.join("v").exists());
+    p.answered("Over the port");
+    p.ptys.kill_all();
+
     let _ = model.kill();
     let _ = model.wait();
     let _ = std::fs::remove_dir_all(&root);

@@ -937,6 +937,8 @@ pub fn run() {
                 }
                 notch::refresh(&handle);
             });
+            let handle = app.handle().clone();
+            app.state::<pty::PtyManager>().hear_pages(move |tab| drop(handle.emit_to(MAIN_WINDOW, "tether://talk", tab)));
             if let Some(w) = app.get_window(MAIN_WINDOW).filter(|w| !within_reach(w)) {
                 let _ = w.center();
             }

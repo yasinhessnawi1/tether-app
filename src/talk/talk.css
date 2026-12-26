@@ -87,7 +87,10 @@
 .tk-diff div { padding: 0 10px; white-space: pre-wrap; }
 .tk-diff .is-new { background: color-mix(in srgb, var(--ok) 10%, var(--bg)); }
 .tk-diff .is-gone { background: color-mix(in srgb, var(--danger) 9%, var(--bg)); }
-.tk-now { display: flex; gap: 10px; align-items: baseline; font-size: 13px; line-height: 20px; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+.tk-now-line { display: flex; gap: 10px; align-items: baseline; }
+.tk-next { margin-top: 12px; padding: 8px 14px; border: 1px solid var(--border); border-radius: 8px; }
+.tk-next > div { font-size: 15px; line-height: 24px; color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }
+.tk-now { font-size: 13px; line-height: 20px; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
 .tk-now b { font-weight: 600; color: var(--fg); }
 .tk-ran .tk-line { font: 13px/20px var(--font-mono); color: var(--fg-muted); }
 .tk-note { padding: 10px 14px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; line-height: 20px; color: var(--fg-muted); }

@@ -18,15 +18,20 @@ const PASTE_MS: u64 = 150;
 const PROOF_MS: u64 = 5000;
 const STOP_MS: u64 = 2000;
 const LOOK_MS: u64 = 50;
+const QUICK_MS: u64 = 10;
+/// So long the mod may take for an answer.
+const ORDER_MS: u64 = 1500;
 /// Something else is being said to this session.
 const TURN_MS: u64 = 5000;
 
-/// What came of it. All but `Sent` and `Stands` leave the message with the person.
+/// What came of it. All but `Sent`, `Handed` and `Stands` leave the message with the person.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Outcome {
-    /// It stands in the transcript.
+    /// Claude has it.
     Sent,
+    /// Claude has it, and reads it after what it does now. It cannot be taken back.
+    Handed,
     /// It stands in Claude's box, and Enter is the person's.
     Stands,
     /// Claude asks something first.
@@ -62,9 +67,24 @@ trait World {
     fn press(&mut self, keys: &[u8]) -> bool;
     /// This message is new in the transcript.
     fn has(&mut self, text: &str) -> bool;
+    /// What stands in Claude's box, from the mod. None: it does not say.
+    fn box_text(&mut self) -> Option<String>;
+    /// Has the mod put this into the box, in place of what stands there.
+    fn fill(&mut self, text: &str) -> Fill;
+    /// The mod has seen this message go from the box to Claude.
+    fn submitted(&mut self, text: &str) -> bool;
     /// Claude has said something since the person's last message.
     fn answered(&mut self) -> bool;
     fn wait(&mut self, ms: u64);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fill {
+    Done,
+    /// A dialog has the keys.
+    Dialog,
+    /// It may stand there, or not.
+    Unknown,
 }
 
 /// Whether something may be put into Claude's box now.
@@ -73,6 +93,10 @@ fn free(w: &mut impl World) -> Result<(), Outcome> {
         State::Ended => Err(Outcome::Ended),
         State::Asks => Err(Outcome::Asks),
         State::Prompt | State::Failed if w.at_prompt() => {
+            // Whoever sees the box knows better than a guess from the keys.
+            if let Some(text) = w.box_text() {
+                w.touch(!text.is_empty());
+            }
             if w.touched() {
                 return Err(Outcome::Typed);
             }
@@ -84,6 +108,47 @@ fn free(w: &mut impl World) -> Result<(), Outcome> {
 
 fn paste(text: &str) -> Vec<u8> {
     format!("\x1b[200~{text}\x1b[201~").into_bytes()
+}
+
+/// Sends a message with the help of the mod, also while Claude works. None: the mod does not answer, and
+/// nothing was done. `later`: the person wants it to wait until Claude has finished.
+fn live(w: &mut impl World, text: &str, key: &[u8], later: bool) -> Option<Outcome> {
+    let works = match w.state() {
+        State::Ended => return Some(Outcome::Ended),
+        State::Asks => return Some(Outcome::Asks),
+        State::Starting => return Some(Outcome::Works),
+        State::Answers if later => return Some(Outcome::Works),
+        s => s == State::Answers,
+    };
+    if !w.box_text()?.is_empty() {
+        w.touch(true);
+        return Some(Outcome::Typed);
+    }
+    w.touch(true);
+    match w.fill(text) {
+        Fill::Done => {}
+        Fill::Dialog => {
+            w.touch(false);
+            return Some(Outcome::Asks);
+        }
+        Fill::Unknown => return Some(Outcome::Unproven),
+    }
+    match w.state() {
+        State::Ended => return Some(Outcome::Ended),
+        State::Asks => return Some(Outcome::Unproven),
+        _ => {}
+    }
+    if !w.press(key) {
+        return Some(Outcome::Ended);
+    }
+    for _ in 0..PROOF_MS / QUICK_MS {
+        if w.submitted(text) {
+            w.touch(false);
+            return Some(if works { Outcome::Handed } else { Outcome::Sent });
+        }
+        w.wait(QUICK_MS);
+    }
+    Some(Outcome::Unproven)
 }
 
 /// Sends a message as the person's own. The proof is its row in the transcript.
@@ -243,6 +308,25 @@ impl World for Here<'_> {
         new.split(|b| *b == b'\n').any(is)
     }
 
+    fn box_text(&mut self) -> Option<String> {
+        let said = self.ptys.doors().order(self.tab, serde_json::json!({ "do": "read" }), Duration::from_millis(ORDER_MS))?;
+        said["text"].as_str().map(String::from)
+    }
+
+    fn fill(&mut self, text: &str) -> Fill {
+        self.ptys.doors().forget_submitted(self.tab);
+        let said = self.ptys.doors().order(self.tab, serde_json::json!({ "do": "fill", "text": text }), Duration::from_millis(ORDER_MS)).unwrap_or_default();
+        match (said["isFilled"].as_bool(), said["refusal"].as_str()) {
+            (Some(true), _) => Fill::Done,
+            (_, Some("dialog")) => Fill::Dialog,
+            _ => Fill::Unknown,
+        }
+    }
+
+    fn submitted(&mut self, text: &str) -> bool {
+        self.ptys.doors().submitted(self.tab, |t| same(t, text))
+    }
+
     fn answered(&mut self) -> bool {
         use rows::Kind::*;
         let Some((path, _)) = self.script() else { return false };
@@ -259,8 +343,8 @@ impl World for Here<'_> {
 /// What the person asked for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Do<'a> {
-    /// `empty`: they have looked, and nothing stands in Claude's box.
-    Say { text: &'a str, empty: bool },
+    /// `empty`: they have looked, and nothing stands in Claude's box. `later`: not while Claude works.
+    Say { text: &'a str, empty: bool, later: bool },
     Stop,
 }
 
@@ -282,7 +366,7 @@ pub fn press(ptys: &PtyManager, tab: &str, file: PathBuf, what: Do) -> Outcome {
     w.script = super::find_transcript(&w.file, &its).and_then(|p| std::fs::metadata(&p).ok().map(|m| (p, m.len())));
     match what {
         Do::Stop => keys.stop.map_or(Outcome::NoKey, |k| stop(&mut w, &k)),
-        Do::Say { text, empty } => {
+        Do::Say { text, empty, later } => {
             let text = crate::pty::pasteable(text);
             let text = text.trim();
             if text.is_empty() {
@@ -295,7 +379,7 @@ pub fn press(ptys: &PtyManager, tab: &str, file: PathBuf, what: Do) -> Outcome {
             if text.starts_with(['/', '!']) {
                 return hand(&mut w, text);
             }
-            keys.send.map_or(Outcome::NoKey, |k| message(&mut w, text, &k))
+            keys.send.map_or(Outcome::NoKey, |k| live(&mut w, text, &k, later).unwrap_or_else(|| message(&mut w, text, &k)))
         }
     }
 }
@@ -319,6 +403,11 @@ mod tests {
         pressed: Vec<(u64, Vec<u8>)>,
         /// the key ends what runs, so much later
         stops: Option<u64>,
+        /// the mod is there, and this stands in the box
+        boxed: Option<String>,
+        fill: Option<Fill>,
+        /// the message goes so much after the key
+        goes: Option<u64>,
     }
 
     impl World for Play {
@@ -345,6 +434,20 @@ mod tests {
         }
         fn has(&mut self, _: &str) -> bool {
             self.row.is_some_and(|at| self.now >= at)
+        }
+        fn box_text(&mut self) -> Option<String> {
+            self.boxed.clone()
+        }
+        fn fill(&mut self, text: &str) -> Fill {
+            let out = self.fill.unwrap_or(Fill::Done);
+            self.now += 20;
+            if out == Fill::Done {
+                self.boxed = Some(text.into());
+            }
+            out
+        }
+        fn submitted(&mut self, text: &str) -> bool {
+            self.boxed.as_deref() == Some(text) && self.goes.zip(self.pressed.last()).is_some_and(|(after, (at, _))| self.now >= at + after)
         }
         fn answered(&mut self) -> bool {
             self.answered
@@ -403,6 +506,53 @@ mod tests {
         // the row may take its time
         let mut p = Play { row: Some(4800), ..Play::default() };
         assert_eq!(message(&mut p, "x", KEY), Outcome::Sent);
+    }
+
+    fn with_mod() -> Play {
+        Play { boxed: Some(String::new()), goes: Some(30), ..Play::default() }
+    }
+
+    #[test]
+    fn with_the_mod_a_message_goes_also_while_claude_works() {
+        for (state, want) in [(State::Prompt, Outcome::Sent), (State::Failed, Outcome::Sent), (State::Answers, Outcome::Handed)] {
+            // what was guessed from keys does not count where the box is seen
+            let mut p = Play { states: vec![(0, state)], touched: true, ..with_mod() };
+            assert_eq!(live(&mut p, "one\ntwo", KEY, false), Some(want));
+            assert_eq!((p.pressed, p.touched), (vec![(20, KEY.to_vec())], false));
+        }
+        for (state, want) in [(State::Asks, Outcome::Asks), (State::Starting, Outcome::Works), (State::Ended, Outcome::Ended)] {
+            let mut p = Play { states: vec![(0, state)], ..with_mod() };
+            assert_eq!((live(&mut p, "x", KEY, false), p.pressed.len(), p.boxed.as_deref()), (Some(want), 0, Some("")));
+        }
+        let mut p = Play { states: vec![(0, State::Answers)], ..with_mod() };
+        assert_eq!((live(&mut p, "x", KEY, true), p.pressed.len(), p.boxed.as_deref()), (Some(Outcome::Works), 0, Some("")), "it was told to wait");
+        // it does not answer: by block, as if it had never been there
+        let mut p = Play::default();
+        assert_eq!((live(&mut p, "x", KEY, false), p.pressed.len(), p.touched), (None, 0, false));
+    }
+
+    #[test]
+    fn what_the_person_has_typed_there_is_not_replaced() {
+        let mut p = Play { boxed: Some("half a".into()), ..with_mod() };
+        assert_eq!((live(&mut p, "x", KEY, false), hand(&mut p, "/x"), p.pressed.len(), p.boxed.as_deref()), (Some(Outcome::Typed), Outcome::Typed, 0, Some("half a")));
+        let mut p = Play { touched: true, ..with_mod() };
+        assert_eq!(hand(&mut p, "/x"), Outcome::Stands);
+    }
+
+    #[test]
+    fn with_the_mod_too_no_key_goes_after_a_question() {
+        for at in 0..=200 {
+            let mut p = Play { states: vec![(0, State::Answers), (at, State::Asks)], ..with_mod() };
+            let out = live(&mut p, "x", KEY, false);
+            assert!(p.pressed.iter().all(|(t, _)| *t < at) && keys(&p) <= 1, "at {at}");
+            assert_eq!(out, Some(if at == 0 { Outcome::Asks } else if at <= 20 { Outcome::Unproven } else { Outcome::Handed }), "at {at}");
+        }
+        let mut p = Play { fill: Some(Fill::Dialog), ..with_mod() };
+        assert_eq!((live(&mut p, "x", KEY, false), p.pressed.len(), p.touched), (Some(Outcome::Asks), 0, false));
+        let mut p = Play { fill: Some(Fill::Unknown), ..with_mod() };
+        assert_eq!((live(&mut p, "x", KEY, false), p.pressed.len(), p.touched), (Some(Outcome::Unproven), 0, true));
+        let mut p = Play { goes: None, ..with_mod() };
+        assert_eq!((live(&mut p, "x", KEY, false), keys(&p), p.touched), (Some(Outcome::Unproven), 1, true));
     }
 
     #[test]

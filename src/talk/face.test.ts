@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { CARD_MS, Faces, LINES, type Cards } from "./face";
 import type { Facts } from "./pure";
 
-const facts = (f: Partial<Facts>): Facts => ({ state: "prompt", background: false, waitsFor: null, card: null, session: "s", cwd: null, branch: null, model: null, context: null, mode: null, version: null, newer: false, broken: null, ...f });
+const facts = (f: Partial<Facts>): Facts => ({ state: "prompt", background: false, waitsFor: null, card: null, session: "s", cwd: null, branch: null, model: null, context: null, mode: null, version: null, newer: false, live: false, broken: null, ...f });
 const NONE: Cards = { here: false, ignored: false };
 const CARD: Cards = { here: true, ignored: false };
 

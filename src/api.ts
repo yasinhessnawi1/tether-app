@@ -498,15 +498,15 @@ export const api = {
   talkSwitch: (on: boolean) => invoke<void>("talk_switch", { on }),
   /** The end of what was said in the session of this terminal. Rejects with the reason when it has no page. */
   talkOpen: (tab: string) => invoke<Seen>("talk_open", { tab }),
-  /** What is new since the last look. */
-  talkLook: (tab: string) => invoke<Seen>("talk_look", { tab }),
+  /** What is new since the last look. `has`: the last text that Claude writes now, and how much of it is here. */
+  talkLook: (tab: string, has: [number, number] | null) => invoke<Seen>("talk_look", { tab, has }),
   /** What stands before the first row, and whether there is still more. */
   talkPage: (tab: string) => invoke<[Row[], boolean]>("talk_page", { tab }),
   /** A row that was cut, whole. */
   talkRow: (tab: string, row: string) => invoke<Row>("talk_row", { tab, row }),
   /** Says something to the session, for the person who has just pressed for it. `empty`: they have looked,
-   *  and nothing stands in Claude's own box. */
-  talkSend: (tab: string, text: string, empty: boolean) => invoke<Outcome>("talk_send", { tab, text, empty }),
+   *  and nothing stands in Claude's own box. `later`: not while Claude works. */
+  talkSend: (tab: string, text: string, empty: boolean, later: boolean) => invoke<Outcome>("talk_send", { tab, text, empty, later }),
   talkStop: (tab: string) => invoke<Outcome>("talk_stop", { tab }),
   talkClose: (tab: string) => invoke<void>("talk_close", { tab }),
   /** Counts why the terminal came up, and the names of what is not known. Never words of a session. */

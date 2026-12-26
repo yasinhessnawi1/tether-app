@@ -38,13 +38,30 @@ export interface Facts {
   mode: string | null;
   version: string | null;
   newer: boolean;
+  /** text comes as it is written, and a message can go while Claude works */
+  live: boolean;
   broken: string | null;
 }
 
-export interface Seen { rows: Row[]; gone: string[]; anew: boolean; earlier: boolean; facts: Facts }
+/** What Claude writes now, from `from` on. */
+export interface Part { id: number; from: number; to: number; text: string }
+
+export interface Seen { rows: Row[]; gone: string[]; anew: boolean; earlier: boolean; live: Part[]; facts: Facts }
+
+/** A text that is not in the transcript yet. `to` is the backend's own measure of how much of it is here. */
+export interface Live { id: number; to: number; text: string }
+
+/** The texts as they are now. One that is no longer among the parts stands in the transcript. */
+export const grown = (had: readonly Live[], parts: readonly Part[]): Live[] =>
+  parts.map((p) => ({ id: p.id, to: p.to, text: (p.from ? (had.find((l) => l.id === p.id)?.text ?? "") : "") + p.text }));
+
+const LIVE = "live-";
+/** They are drawn as what they will be: Claude's words, in the order of the page. */
+export const liveRows = (all: readonly Live[]): Row[] => all.filter((l) => l.text.trim()).map((l) => ({ id: LIVE + l.id, at: 0, kind: "claude", text: l.text }));
+export const isLive = (id: string): boolean => id.startsWith(LIVE);
 
 /** What came of a message or of Stop, see `talk/send.rs`. */
-export type Outcome = "sent" | "stands" | "asks" | "works" | "typed" | "unproven" | "nokey" | "busy" | "ended" | "stopped" | "back" | "runs";
+export type Outcome = "sent" | "handed" | "stands" | "asks" | "works" | "typed" | "unproven" | "nokey" | "busy" | "ended" | "stopped" | "back" | "runs";
 
 // ---------------------------------------------------------------- blocks
 

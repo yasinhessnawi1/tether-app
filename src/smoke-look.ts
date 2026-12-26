@@ -925,6 +925,10 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await click(one(".tk-note-line button", "It is empty, send"));
       await said2("Print two copies");
       if (field().value) throw new Error("the box still holds " + field().value);
+      // It is there while it is written, and once it stands in the transcript it is there once.
+      const claudes = () => shown(".tk-text").filter((e) => /^Done: Print two copies/.test(e.textContent ?? ""));
+      await must(() => claudes().some((e) => e.dataset.id?.startsWith("live-")), () => "nothing was seen while it was written; " + page().innerText.slice(-200), 9000);
+      await picture("dark-page-while-it-writes");
       // The next one waits until this answer is over, and then goes by itself.
       await must(() => shown(".tk-box .btn").some((b) => b.textContent === "Stop"), "there is no Stop while it works");
       await hand("type And one for the wall");
@@ -932,7 +936,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await must(() => shown(".tk-wait").length === 1, () => "nothing waits; the box says " + one(".tk-box").textContent);
       await picture("dark-page-waiting");
       await said2("And one for the wall");
-      await must(() => !shown(".tk-wait").length && /Done: And one for the wall/.test(page().innerText), "the answer to the second one did not come", 9000);
+      await must(() => !shown(".tk-wait").length && /Done: And one for the wall/.test(page().innerText), "the answer to the second one did not come", 14000);
+      if (claudes().length !== 1 || claudes()[0].dataset.id?.startsWith("live-")) throw new Error("the answer stands there " + claudes().length + " times");
       if (claude.screenText().includes("GOT:Print")) throw new Error("the message went by plain Enter");
       // A command stands in the terminal, with the keyboard there, and Enter is the person's.
       await click(field());

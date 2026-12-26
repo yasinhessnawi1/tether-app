@@ -17,7 +17,8 @@ const KEY = IS_MAC ? "Cmd+J" : "Ctrl+Shift+J";
 const SAYS = [
   "A session on this computer is shown as a page, in place of its terminal: what you and Claude wrote, the work between it folded to one line, Claude's questions as cards, and a box to write in.",
   `The terminal runs on behind it, unchanged. ${KEY} shows one or the other, and the terminal comes up by itself where the page cannot answer.`,
-  "For this Tether reads the conversations that Claude Code keeps on this computer. What you send there it types into the terminal for you. It changes nothing in those files, sends nothing anywhere else, and counts here how often the terminal had to come up, without a word of what was said.",
+  "So that Claude's words appear while they are written, Tether loads a small mod into the Claude Code of each session that starts while this is on. It shows up there in /plugin as tether-view, and passes the conversation to Tether on this computer and nowhere else. Sessions that run already are shown without it, each text once it is finished.",
+  "Tether also reads the conversations that Claude Code keeps here. What you send there it types into the terminal for you. It changes nothing in those files, sends nothing anywhere else, and counts here how often the terminal had to come up, without a word of what was said.",
   "Sessions on other computers stay in their terminal.",
 ];
 

@@ -424,6 +424,8 @@ struct Inner {
     shelf: crate::shelf::Shelf,
     /// What they want of the window.
     drive: crate::drive::Drive,
+    /// Where the sessions here that are shown as pages say what they write.
+    doors: crate::talk::door::Doors,
     /// The terminals were handed over: they are elsewhere for a moment, not gone.
     moving: AtomicBool,
     /// Held while a program is exchanged. In the middle of it there is nothing to hand over.
@@ -759,6 +761,8 @@ fn signing_in(entries: &Entries, env: &str) -> bool {
 struct Start {
     cmd: CommandBuilder,
     plain: Option<Plain>,
+    /// It has the mod, so it is given a door, see `talk::door`.
+    view: bool,
 }
 
 /// The same start without the tools of Tether, for an account whose organization refuses them.
@@ -769,7 +773,7 @@ struct Plain {
 
 impl From<CommandBuilder> for Start {
     fn from(cmd: CommandBuilder) -> Start {
-        Start { cmd, plain: None }
+        Start { cmd, plain: None, view: false }
     }
 }
 
@@ -778,7 +782,7 @@ impl From<CommandBuilder> for Start {
 fn refused_tools(ended: &Ended, shown: &[u8]) -> bool {
     let letters: Vec<u8> = shown[shown.len().saturating_sub(4096)..].iter().copied().filter(u8::is_ascii_alphabetic).collect();
     let says = |word: &[u8]| letters.windows(word.len()).any(|w| w == word);
-    ended.code == Some(1) && says(b"mcpconfig") && says(b"disableSideloadFlags")
+    ended.code == Some(1) && (says(b"mcpconfig") || says(b"plugindir")) && says(b"disableSideloadFlags")
 }
 
 /// Holds the place of a session until its terminal stands in the table.
@@ -877,14 +881,23 @@ impl PtyManager {
             let account = spec.env_config_dir.clone().unwrap_or_else(|| crate::util::home() + "/.claude");
             crate::limits::status_line(exe, crate::limits::theirs(Path::new(&account), Some(Path::new(&spec.cwd))))
         });
-        let mut with = |room: Option<&str>| {
-            spec.args = Some(remote::claude_argv(&args, rc, asks.clone(), room, status.clone()));
+        // Only for sessions that are shown as pages, and not where the person gave settings of their own.
+        let ear = (local && cfg.session_view && !lock(&self.inner.refused).contains(&account) && !args.iter().any(|a| a == "--settings" || a.starts_with("--settings=")))
+            .then(|| crate::talk::door::unpacked(&machines::config_dir()).map_err(|e| eprintln!("tether: the mod could not be written: {e}")).ok())
+            .flatten();
+        let mut with = |room: Option<&str>, ear: Option<&Path>| {
+            let argv = remote::claude_argv(&args, rc, asks.clone(), room, status.clone());
+            spec.args = Some(match ear {
+                Some(ear) => remote::with_mod(argv, ear),
+                None => argv,
+            });
             let cmd = build_command(&spec)?;
             Ok::<_, String>((cmd, spec.args.clone()))
         };
-        let (cmd, given) = with(room.map(String::as_str))?;
-        let (plain, bare) = if room.is_some() { with(None)? } else { return Ok(cmd.into()) };
-        Ok(Start { cmd, plain: (bare != given).then_some(Plain { account, cmd: plain }) })
+        let (cmd, given) = with(room.map(String::as_str), ear.as_deref())?;
+        let view = given.iter().flatten().any(|a| a == "--plugin-dir") && ear.is_some();
+        let (plain, bare) = if room.is_some() || view { with(None, None)? } else { return Ok(cmd.into()) };
+        Ok(Start { cmd, plain: (bare != given).then_some(Plain { account, cmd: plain }), view })
     }
 
     fn place(&self, spec: &PtySpec) -> Result<Option<Resuming>, String> {
@@ -963,6 +976,15 @@ impl PtyManager {
         remote::descends_from(pid, &started)
     }
 
+    /// Who is told that the session in front has said something, by the name of its terminal.
+    pub fn hear_pages(&self, f: impl Fn(&str) + Send + Sync + 'static) {
+        self.inner.doors.on_heard(f);
+    }
+
+    pub fn doors(&self) -> &crate::talk::door::Doors {
+        &self.inner.doors
+    }
+
     fn spawn(
         &self,
         cmd: impl Into<Start>,
@@ -1037,8 +1059,17 @@ impl PtyManager {
     }
 
     fn start(&self, id: &str, cmd: impl Into<Start>, size: PtySize, note: String, shows: Shows, since: Option<Since>) -> Result<Option<Page>, String> {
-        let Start { mut cmd, plain } = cmd.into();
+        let Start { mut cmd, plain, view } = cmd.into();
         cmd.env(crate::ask::TAB, id);
+        if view {
+            // Without a door the mod says nothing, and the page goes by the transcript.
+            match self.inner.doors.open(&machines::config_dir(), id) {
+                Ok(at) => cmd.env(crate::talk::door::VIEW, at),
+                Err(e) => eprintln!("tether: no door for a page: {e}"),
+            }
+        } else {
+            self.inner.doors.end(id);
+        }
         let seat = if matches!(shows, Shows::Same(_)) { self.seat(id) } else { None };
         let (master, pid, child) = tty::start(cmd, size, id, &note, seat)?;
         let handed = Handed {
@@ -1347,10 +1378,14 @@ impl PtyManager {
                     std::thread::spawn(move || PtyManager { inner }.start_plain(&reader_id, plain, &line));
                     return;
                 }
-                if !l.changing {
+                let over = !l.changing;
+                if over {
                     l.close(ended);
                 }
                 drop(l);
+                if let Some(inner) = terminals.upgrade().filter(|_| over) {
+                    inner.doors.end(&reader_id);
+                }
                 if let Some((env, entries)) = signs_in {
                     // Not here: it takes seconds, and whoever hands the terminals over waits for this thread.
                     std::thread::spawn(move || profiles::sign_in_over(&env, || signing_in(&entries, &env)));
@@ -3184,6 +3219,7 @@ mod tests {
         let refuses = |code: u8| Start {
             cmd: sh(&format!("printf '\\033[31m--mcp-config is disabled by your organization, see (disableSide\\r\\nloadFlags)'; exit {code}")),
             plain: Some(Plain { account: Some("/work".into()), cmd: sh("echo plain; read x; exit 5") }),
+            view: false,
         };
         let mut run = Run::start("exit 0");
         let mut start = |cmd: Start| {

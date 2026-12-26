@@ -1,0 +1,1 @@
+{ "description": "Passes the conversation to Tether on this computer", "modules": ["./register.js"] }

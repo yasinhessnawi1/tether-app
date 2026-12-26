@@ -2,15 +2,17 @@
 //!
 //! Off until the person switches it on. Nothing here runs by itself: the page asks while it shows a
 //! session, and each look reads what is new. Claude's files are only read, and only `send` writes to a
-//! terminal, when the person has pressed for it.
+//! terminal, when the person has pressed for it. A session that began while this was on has a mod that
+//! passes on what Claude writes while it is written (`door`); any other goes by its transcript.
 
+pub mod door;
 mod keys;
 pub mod map;
 pub mod read;
 pub mod rows;
 pub mod send;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -71,6 +73,8 @@ pub struct Facts {
     pub version: Option<String>,
     /// This Claude Code is newer than the one Tether was made for.
     pub newer: bool,
+    /// The mod is there: text comes as it is written, and a message can go while Claude works.
+    pub live: bool,
     /// Why nothing can be read, if so.
     pub broken: Option<String>,
 }
@@ -166,6 +170,22 @@ struct View {
     file: Option<PathBuf>,
     session: Option<String>,
     reader: Option<Reader>,
+    /// What Claude has said last, as the transcript has it. A text can come through the door after it.
+    lately: Vec<Row>,
+}
+
+/// This text stands in the transcript now. The row may be cut, and the text may lack its beginning.
+fn stands_in(text: &door::Text, row: &Row) -> bool {
+    let (t, r) = (text.text.trim(), row.text.trim());
+    text.done && (t.is_empty() || r.ends_with(t) || (row.whole.is_some() && t.starts_with(r.trim_end_matches('…'))))
+}
+
+/// What no transcript has yet, and what of the rest can go.
+fn unsaid(texts: Vec<door::Text>, lately: &[Row]) -> (Vec<door::Text>, HashSet<u64>) {
+    // They come in order: what stands before one that is there is there too.
+    let known = texts.iter().rposition(|t| t.done && lately.iter().any(|r| stands_in(t, r))).map_or(0, |n| n + 1);
+    let gone = texts[..known].iter().map(|t| t.id).collect();
+    (texts.into_iter().skip(known).collect(), gone)
 }
 
 #[derive(Debug, Serialize)]
@@ -177,6 +197,8 @@ pub struct Seen {
     pub anew: bool,
     /// There is more before the first row.
     pub earlier: bool,
+    /// What Claude writes now, as much of it as the page does not have.
+    pub live: Vec<door::Part>,
     pub facts: Facts,
 }
 
@@ -238,9 +260,15 @@ impl View {
             mode: says.mode,
             newer: its.version.as_deref().is_some_and(map::newer),
             version: its.version,
+            live: false,
             broken,
         };
-        Seen { rows: news.rows, gone: news.gone, anew: news.anew, earlier: r.is_some_and(Reader::earlier), facts }
+        if news.anew {
+            self.lately.clear();
+        }
+        self.lately.extend(news.rows.iter().filter(|r| r.kind == rows::Kind::Claude).cloned());
+        self.lately.drain(..self.lately.len().saturating_sub(8));
+        Seen { rows: news.rows, gone: news.gone, anew: news.anew, earlier: r.is_some_and(Reader::earlier), live: Vec::new(), facts }
     }
 }
 
@@ -260,14 +288,24 @@ impl Views {
             return Err(why.into());
         }
         lock(&self.0).insert(tab.into(), Arc::default());
-        self.look(ptys, tab)
+        ptys.doors().again(&machines::config_dir(), tab);
+        ptys.doors().front(tab, true);
+        self.look(ptys, tab, None)
     }
 
-    pub fn look(&self, ptys: &PtyManager, tab: &str) -> Result<Seen, String> {
+    /// What is new. `has`: the last text the page has of what Claude writes now, and how much of it.
+    pub fn look(&self, ptys: &PtyManager, tab: &str, has: Option<(u64, usize)>) -> Result<Seen, String> {
         let view = self.get(tab)?;
         // One look at a time: two would each take a part of what is new.
         let mut v = lock(&view);
-        Ok(v.look(ptys.pid(tab), ptys.doing(tab)))
+        // Before the transcript: what is in neither would be missing for a moment.
+        let texts = ptys.doors().texts(tab);
+        let mut seen = v.look(ptys.pid(tab), ptys.doing(tab));
+        let (texts, gone) = unsaid(texts, &v.lately);
+        ptys.doors().drop_texts(tab, &gone);
+        seen.live = door::parts(&texts, has);
+        seen.facts.live = ptys.doors().live(tab);
+        Ok(seen)
     }
 
     /// The messages before the first one.
@@ -299,8 +337,9 @@ impl Views {
         Ok(file.map_or(send::Outcome::Works, |f| send::press(ptys, tab, f, what)))
     }
 
-    pub fn close(&self, tab: &str) {
+    pub fn close(&self, ptys: &PtyManager, tab: &str) {
         lock(&self.0).remove(tab);
+        ptys.doors().front(tab, false);
     }
 }
 
@@ -355,8 +394,16 @@ pub mod commands {
     }
 
     #[tauri::command]
-    pub async fn talk_switch(on: bool) -> Result<(), String> {
-        away(move || switch(on)).await
+    pub async fn talk_switch(ptys: Kept<'_, PtyManager>, on: bool) -> Result<(), String> {
+        let p = ptys.inner().clone();
+        away(move || {
+            switch(on)?;
+            if !on {
+                p.doors().shut();
+            }
+            Ok(())
+        })
+        .await
     }
 
     #[tauri::command]
@@ -366,9 +413,9 @@ pub mod commands {
     }
 
     #[tauri::command]
-    pub async fn talk_look(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, tab: String) -> Result<Seen, String> {
+    pub async fn talk_look(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, tab: String, has: Option<(u64, usize)>) -> Result<Seen, String> {
         let (p, v) = (ptys.inner().clone(), views.inner().clone());
-        away(move || v.look(&p, &tab)).await
+        away(move || v.look(&p, &tab, has)).await
     }
 
     #[tauri::command]
@@ -384,9 +431,9 @@ pub mod commands {
     }
 
     #[tauri::command]
-    pub async fn talk_send(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, tab: String, text: String, empty: bool) -> Result<send::Outcome, String> {
+    pub async fn talk_send(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, tab: String, text: String, empty: bool, later: bool) -> Result<send::Outcome, String> {
         let (p, v) = (ptys.inner().clone(), views.inner().clone());
-        away(move || if is_on() { v.press(&p, &tab, send::Do::Say { text: &text, empty }) } else { Err(OFF.into()) }).await
+        away(move || if is_on() { v.press(&p, &tab, send::Do::Say { text: &text, empty, later }) } else { Err(OFF.into()) }).await
     }
 
     #[tauri::command]
@@ -396,8 +443,8 @@ pub mod commands {
     }
 
     #[tauri::command]
-    pub fn talk_close(views: Kept<'_, Arc<Views>>, tab: String) {
-        views.close(&tab);
+    pub fn talk_close(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, tab: String) {
+        views.close(&ptys, &tab);
     }
 
     #[tauri::command]
@@ -474,6 +521,21 @@ mod tests {
             assert!(unfit(&note(spec.clone())).is_some(), "{spec}");
         }
         assert!(unfit("no note").is_some());
+    }
+
+    #[test]
+    fn a_text_stands_on_the_page_once() {
+        let row = |text: &str, whole| Row { whole, ..rows::line(&json!({ "type": "assistant", "uuid": "a", "timestamp": "2026-01-01T00:00:00Z", "message": { "role": "assistant", "content": [{ "type": "text", "text": text }] } }), WHOLE).unwrap().rows.remove(0) };
+        let text = |id, text: &str, done| door::Text { id, text: text.into(), done };
+        let ids = |(left, gone): (Vec<door::Text>, HashSet<u64>)| (left.iter().map(|t| t.id).collect::<Vec<_>>(), gone.len());
+        let all = || vec![text(1, "First.", true), text(2, "Second, longer.", true), text(3, "Sec", false)];
+        assert_eq!(ids(unsaid(all(), &[])), (vec![1, 2, 3], 0));
+        assert_eq!(ids(unsaid(all(), &[row("First.", 0)])), (vec![2, 3], 1));
+        // what grows stays, whatever it looks like now
+        assert_eq!(ids(unsaid(all(), &[row("Second, longer.", 0)])), (vec![3], 2));
+        // it was heard from the middle on, and one that the page has cut
+        assert_eq!(ids(unsaid(vec![text(1, "d of it.", true)], &[row("The end of it.", 0)])), (vec![], 1));
+        assert_eq!(ids(unsaid(vec![text(1, "A long one", true)], &[row("A long", 10)])), (vec![], 1));
     }
 
     #[test]
