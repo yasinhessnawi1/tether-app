@@ -3,7 +3,7 @@
 import { h, type Child } from "../dom";
 import { visible } from "../notch/pure";
 import { HERE } from "../platform";
-import { changed, givenTo, patchOf, stepLine, summary, type Block, type Row, type Step } from "./pure";
+import { changed, givenTo, newKinds, patchOf, stepLine, summary, type Block, type Row, type Step } from "./pure";
 import { goes, seen, type Goes } from "./text";
 
 export interface Hands {
@@ -132,7 +132,7 @@ export function draw(b: Block, hands: Hands): HTMLElement {
       return all.length ? fold("tk-block tk-compact", b.id, hands, [line], () => all.map((r) => h("div", null, words(r.text ?? "", hands), rest(r, hands)))) : block("tk-compact", line);
     }
     case "unknown":
-      return block("tk-note", h("b", null, "New kind: " + visible(row.name ?? "?")), " Tether does not know it yet. The terminal shows it.");
+      return block("tk-new", "Not shown, because Tether does not know it yet: " + newKinds(b).map(visible).join(", "));
     default:
       if (row.name === "stopped") return block("tk-note is-small", "Stopped");
       return block("tk-note" + (row.failed ? " is-failed" : ""), noteHead(row), plain(text, "is-words"), rest(row, hands));

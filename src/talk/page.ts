@@ -8,6 +8,7 @@ import { clear, h, isAbsolute, joinPath } from "../dom";
 import { folder, isWritten, type Ask } from "../notch/pure";
 import { IS_MAC, appKeys, mainKey } from "../platform";
 import type { FrontTab } from "../terminal/tabs";
+import { icon } from "../ui/icons";
 import { onlyStill } from "../ui/still";
 import { who } from "../ui/who";
 import { highlightCode, sanitized } from "../viewer/markdown";
@@ -66,7 +67,7 @@ export class TalkPage {
   private readonly now = h("div", { class: "tk-now", hidden: true });
   private readonly room = h("div", { "aria-hidden": "true" });
   private readonly scroller: HTMLElement;
-  private readonly below = h("button", { class: "btn tk-below", type: "button", hidden: true }, "More below");
+  private readonly below = h("button", { class: "btn tk-below", type: "button", hidden: true, title: "More below", "aria-label": "More below" }, icon("down"));
   private readonly cards = h("div", { class: "tk-cards" });
   private readonly box: Box;
   /** This answer was told to stop. */

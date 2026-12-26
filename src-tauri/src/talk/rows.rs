@@ -317,6 +317,13 @@ impl Making {
                     row.call = b["id"].as_str().map(String::from);
                     row.more = Some(cut_all(&b["input"], most / 4));
                 }
+                // What a tool of Anthropic's own servers gave back, which has no line of its own.
+                "advisor_tool_result" | "web_search_tool_result" | "web_fetch_tool_result" => {
+                    let c = &b["content"];
+                    let row = self.put(Kind::Result, &plain(c["text"].as_str().or(c.as_str()).unwrap_or("")));
+                    row.call = b["tool_use_id"].as_str().map(String::from);
+                    row.failed = c["type"].as_str().is_some_and(|t| t.ends_with("_error"));
+                }
                 other => self.unknown(format!("assistant/{other}")),
             }
         }
@@ -392,7 +399,7 @@ pub fn line(v: &Value, most: usize) -> Option<Line> {
                         m.put(Kind::Output, plain(text).trim());
                     }
                 }
-                sub @ ("informational" | "api_error" | "away_summary") => {
+                sub @ ("informational" | "api_error" | "away_summary" | "bridge_status") => {
                     let text = v["content"].as_str().or(v["error"]["message"].as_str()).unwrap_or("");
                     if !text.trim().is_empty() {
                         let row = m.put(Kind::Notice, plain(text).trim());
@@ -412,6 +419,16 @@ pub fn line(v: &Value, most: usize) -> Option<Line> {
                     let a = &v["attachment"];
                     let from = a["origin"]["kind"].as_str().or(if a["humanTurn"] == true { Some("human") } else { origin });
                     m.person(&a["prompt"], from);
+                }
+                sub @ ("hook_non_blocking_error" | "hook_cancelled" | "max_turns_reached") => {
+                    let a = &v["attachment"];
+                    let hook = a["hookName"].as_str().unwrap_or("?");
+                    let text = match sub {
+                        "max_turns_reached" => format!("Stopped after {} steps, the most it was allowed", a["maxTurns"].as_u64().unwrap_or(0)),
+                        "hook_cancelled" => format!("A hook ({hook}) {}", if a["timedOut"] == true { "took too long and was stopped" } else { "was stopped" }),
+                        _ => format!("A hook ({hook}) failed: {}", a["stderr"].as_str().and_then(|e| e.lines().find(|l| !l.trim().is_empty())).unwrap_or("it did not say why")),
+                    };
+                    m.put(Kind::Notice, plain(&text).trim()).name = Some("note".into());
                 }
                 sub => {
                     if !map::knows_row(&format!("attachment/{sub}")) {
@@ -528,8 +545,25 @@ mod tests {
             let l = of(v);
             assert_eq!((first(&l), l.rows[0].name.as_deref()), ((Kind::Unknown, ""), Some(name)));
         }
-        assert!(of(json!({ "type": "attachment", "attachment": { "type": "date" } })).rows.is_empty());
+        for quiet in ["date", "async_hook_response", "task_status", "output_style"] {
+            assert!(of(json!({ "type": "attachment", "attachment": { "type": quiet, "stdout": "x" } })).rows.is_empty(), "{quiet}");
+        }
         assert!(line(&json!({ "type": "last-prompt" }), LONGEST).is_none());
+    }
+
+    #[test]
+    fn a_hook_that_fails_is_told_in_one_line() {
+        let says = |a: Value| of(json!({ "type": "attachment", "attachment": a })).rows[0].text.clone().unwrap();
+        assert_eq!(says(json!({ "type": "hook_non_blocking_error", "hookName": "Stop", "stderr": "\n\u001b[31mno such file\nmore" })), "A hook (Stop) failed: no such file");
+        assert_eq!(says(json!({ "type": "hook_non_blocking_error" })), "A hook (?) failed: it did not say why");
+        assert_eq!(says(json!({ "type": "hook_cancelled", "hookName": "PostToolUse:Bash", "timedOut": true })), "A hook (PostToolUse:Bash) took too long and was stopped");
+        assert_eq!(says(json!({ "type": "max_turns_reached", "maxTurns": 45 })), "Stopped after 45 steps, the most it was allowed");
+    }
+
+    #[test]
+    fn what_a_server_tool_gave_belongs_to_its_call() {
+        let l = of(json!({ "type": "assistant", "message": { "content": [{ "type": "server_tool_use", "id": "s1", "name": "advisor", "input": {} }, { "type": "advisor_tool_result", "tool_use_id": "s1", "content": { "type": "advisor_result", "text": "Look twice" } }] } }));
+        assert_eq!((l.rows[0].kind, l.rows[1].kind, l.rows[1].call.as_deref(), l.rows[1].text.as_deref(), l.rows[1].failed), (Kind::Tool, Kind::Result, Some("s1"), Some("Look twice"), false));
     }
 
     #[test]

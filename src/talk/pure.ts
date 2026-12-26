@@ -95,8 +95,14 @@ export function blocks(rows: readonly Row[]): Block[] {
       work = lastWork = null;
       continue;
     }
-    work = null;
     const before = out[out.length - 1];
+    if (row.kind === "unknown") {
+      // One line for all that stand together, and the work around them goes on.
+      if (before?.kind === "unknown") (before.out ??= []).push(row);
+      else out.push({ kind: "unknown", id: row.id, row });
+      continue;
+    }
+    work = null;
     if (row.kind === "output") {
       // What a command printed stands under it.
       if (before?.kind === "ran") (before.out ??= []).push(row);
@@ -108,11 +114,14 @@ export function blocks(rows: readonly Row[]): Block[] {
       continue;
     }
     if (row.kind === "person") lastWork = null;
-    const kind = ({ person: "said", claude: "text", notice: "note", shell: "ran", command: "ran", compact: "compact", unknown: "unknown" } as const)[row.kind];
+    const kind = ({ person: "said", claude: "text", notice: "note", shell: "ran", command: "ran", compact: "compact" } as const)[row.kind];
     out.push({ kind, id: row.id, row });
   }
   return out;
 }
+
+/** What stands in a block of lines nobody knows, each name once. */
+export const newKinds = (b: Exclude<Block, Work>): string[] => unknowns([b.row, ...(b.out ?? [])]);
 
 /** Changes when the block has to be drawn anew. */
 export const stamp = (b: Block): string =>
@@ -268,7 +277,7 @@ export function found(all: readonly Block[], words: string, shows: (text: string
     if (b.kind === "work") return b.steps.map(stepShows).join("\n");
     const text = b.row.text ?? "";
     if (b.kind === "text") return shows(text);
-    if (b.kind === "unknown") return b.row.name ?? "";
+    if (b.kind === "unknown") return newKinds(b).join("\n");
     const out = (b.out ?? []).map((o) => (b.kind === "compact" ? shows(o.text ?? "") : (o.text ?? "")));
     return [b.kind === "ran" ? b.row.name : "", b.kind === "compact" && b.row.name === "summary" ? shows(text) : text, ...out].join("\n");
   };
