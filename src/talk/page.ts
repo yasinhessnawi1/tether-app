@@ -93,6 +93,8 @@ export class TalkPage {
   private sinceLine: { before: string; text: string } | null = null;
   private first = true;
   private follow = false;
+  /** The message of the person that stands at the top until they move the page. */
+  private held: string | null = null;
   private gone = false;
   private looking = false;
   private again = false;
@@ -170,7 +172,11 @@ export class TalkPage {
       if (e.isTrusted && !e.metaKey && !["Shift", "Control", "Alt", "Meta", "CapsLock"].includes(e.key) && !appKeys(e)) this.kept.faces.typed();
     }, true);
     on(this.scroller, "scroll", () => this.scrolled());
-    on(this.scroller, "wheel", (e: WheelEvent) => e.deltaY < 0 && (this.follow = false));
+    on(this.scroller, "wheel", (e: WheelEvent) => {
+      this.held = null;
+      if (e.deltaY < 0) this.follow = false;
+    });
+    on(this.scroller, "mousedown", () => (this.held = null));
     on(this.below, "click", () => this.toEnd());
     // With a suggestion of the system in it the first Escape would only put that away.
     for (const a of ["autocomplete", "autocorrect", "autocapitalize"]) this.findIn.setAttribute(a, "off");
@@ -181,6 +187,8 @@ export class TalkPage {
     on(document, "visibilitychange", () => !document.hidden && this.soon());
     const size = new ResizeObserver(() => this.settle());
     size.observe(this.scroller);
+    // What comes into sight gets its real height only then.
+    size.observe(this.col);
     this.offs.push(() => size.disconnect());
     // After it is gone the listener may still be on its way.
     void listen("tether://asks", () => void this.lookAsks()).then((off) => (this.gone ? off() : this.offs.push(off)));
@@ -537,7 +545,8 @@ export class TalkPage {
     } else if (said && (wasEnd || this.follow)) {
       // What was just said goes to the top, and the answer grows below it.
       this.follow = false;
-      this.scroller.scrollTop = said.offsetTop - 16;
+      this.held = said.dataset.id!;
+      this.settle();
     } else if (this.follow) this.scroller.scrollTop = this.scroller.scrollHeight;
     this.scrolled();
   }
@@ -578,6 +587,8 @@ export class TalkPage {
     const end = this.now.hidden ? this.col.offsetTop + this.col.offsetHeight : this.now.offsetTop + this.now.offsetHeight;
     const need = said ? this.scroller.clientHeight - (end - said.offsetTop) - 24 : 0;
     this.room.style.height = Math.max(0, need) + "px";
+    const held = this.held && this.drawn.get(this.held)?.el;
+    if (held) this.scroller.scrollTop = held.offsetTop - 16;
     this.scrolled();
   }
 
@@ -598,6 +609,7 @@ export class TalkPage {
 
   private toEnd(): void {
     this.follow = true;
+    this.held = null;
     this.scroller.scrollTop = this.scroller.scrollHeight;
     this.scrolled();
   }
@@ -664,6 +676,7 @@ export class TalkPage {
     const take = () => (e.preventDefault(), e.stopPropagation());
     const main = appKeys(e) || (mainKey(e) && !e.shiftKey && !e.altKey);
     const field = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+    if (!field) this.held = null;
     if (main && e.key.toLowerCase() === "f") {
       take();
       this.finder.hidden = false;
@@ -694,6 +707,7 @@ export class TalkPage {
     const all = [...this.col.querySelectorAll<HTMLElement>(":scope > .tk-said")];
     const to = by < 0 ? all.filter((e) => e.offsetTop < top - 2).pop() : all.find((e) => e.offsetTop > top + 2);
     this.follow = false;
+    this.held = null;
     if (to) this.scroller.scrollTop = to.offsetTop - 16;
     else if (by > 0) this.toEnd();
   }
@@ -717,6 +731,7 @@ export class TalkPage {
     if (el instanceof HTMLDetailsElement) el.open = true;
     el.classList.add("is-found");
     this.follow = false;
+    this.held = null;
     this.scroller.scrollTop = el.offsetTop - this.scroller.clientHeight / 3;
   }
 
