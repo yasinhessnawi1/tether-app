@@ -128,6 +128,10 @@ fn answer(db: &mut Connection, q: &Value) -> rusqlite::Result<Value> {
             let one = |who: &str, src: &str| Chunk::new(&format!("{P}::episodic::t-{}-{who}", q["turn"]), s(who), json!({}), src, &t, Some("turn"));
             json!({ "new": Store { db, who: P, kind: "episodic" }.once(&[one("owner", "user"), one("persona", "persona_self")])? })
         }
+        "forget" => {
+            let ids: Vec<String> = q["ids"].as_array().unwrap().iter().map(|i| format!("{P}::episodic::{}", i.as_str().unwrap())).collect();
+            json!({ "gone": Store { db, who: P, kind: "episodic" }.forget(&ids).is_ok() })
+        }
         "recall" => {
             let k = q["k"].as_u64().unwrap_or(8) as usize;
             json!({ "ids": recall(db, s("text"), how, q["rank"].as_str().unwrap_or("old"), k)?.into_iter().map(|h| h.id).collect::<Vec<_>>() })

@@ -1,6 +1,6 @@
 """Starts each side as a program of its own, measures it from outside and compares the answers.
 
-python drive.py speed|find|rules  name=command ...     (a command's parts are parted by |)"""
+python drive.py speed|find|rules|forget  name=command ...     (a command's parts are parted by |)"""
 
 import json
 import os
@@ -130,6 +130,29 @@ def find(sides):
             say("same_answers", entries=count, the_same=sum(a == b for a, b in pairs), of=len(pairs))
 
 
+def forget(sides):
+    """How often a made-up word, and its first three letters as the index keeps them, stand in the raw bytes of the
+    file and of what lies beside it: before it is said, while it is known, and after it is forgotten."""
+    for count in (1000, 20000):
+        for name, command in sides.items():
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+                file, _ = loaded(command, count, d)
+
+                def seen():
+                    raw = {f.name: f.read_bytes() for f in Path(d).glob("m.sqlite*")}
+                    return {n: [b.count(b"qzxjvwkq"), b.count(b"qzx")] for n, b in raw.items()}
+
+                s = Side(command, file)
+                before = seen()
+                for i in range(60):
+                    s.ask(op="save", turn=1000 + i, owner="The secret word is qzxjvwkq." if i in (5, 30) else f"The map, please {i}", persona="Fine. " * 20)
+                known = seen()
+                s.ask(op="forget", ids=["t-1005-owner", "t-1030-owner"])
+                after = seen()
+                s.end()
+                say("forget", side=name, entries=count, before=before, known=known, after=after, closed=seen())
+
+
 def rules(sides):
     wanted = json.loads((HERE / "rules.json").read_text(encoding="utf-8"))
     for name, command in sides.items():
@@ -145,4 +168,4 @@ def rules(sides):
 
 
 if __name__ == "__main__":
-    {"speed": speed, "find": find, "rules": rules}[sys.argv[1]]({n: c.split("|") for n, c in (a.split("=", 1) for a in sys.argv[2:])})
+    {"speed": speed, "find": find, "rules": rules, "forget": forget}[sys.argv[1]]({n: c.split("|") for n, c in (a.split("=", 1) for a in sys.argv[2:])})
