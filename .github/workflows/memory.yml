@@ -31,14 +31,14 @@ jobs:
         run: |
           s=$SECONDS; cargo build --release --manifest-path rs/Cargo.toml
           echo "MEMORY build {\"seconds\": $((SECONDS - s))}"
-          for b in engine empty; do f=$(ls rs/target/release/$b rs/target/release/$b.exe 2>/dev/null | head -1); echo "MEMORY size {\"rust\": \"$b\", \"bytes\": $(wc -c < "$f")}"; done
+          for b in engine empty; do f=$(ls rs/target/release/$b rs/target/release/$b.exe 2>/dev/null | head -1 || true); echo "MEMORY size {\"rust\": \"$b\", \"bytes\": $(wc -c < "$f")}"; done
       - name: The Python side, with nothing but the nine packages
         run: |
           pipx install uv || pip install uv
           export UV_PYTHON_INSTALL_DIR=$PWD/engine/python UV_CACHE_DIR=$PWD/uvcache
           s=$SECONDS
           uv python install 3.12.12 && uv venv --python 3.12.12 engine/venv
-          [ "$RUNNER_OS" = Windows ] && more="colorama win32-setctime" || more=""
+          [ "$RUNNER_OS" = Windows ] && more="colorama win32-setctime tzdata" || more=""
           uv pip install --python engine/venv --no-deps persona-core==1.2.1 pydantic==2.12.5 pydantic-core==2.41.5 annotated-types==0.7.0 typing-extensions==4.15.0 typing-inspection==0.4.2 pydantic-settings==2.12.0 python-dotenv==1.2.1 pyyaml==6.0.3 loguru==0.7.3 $more
           echo "MEMORY install {\"seconds\": $((SECONDS - s))}"
           echo "MEMORY size {\"python_kb\": $(du -sk engine/python | cut -f1), \"venv_kb\": $(du -sk engine/venv | cut -f1), \"download_python_and_wheels_kb\": $(du -sk uvcache | cut -f1), \"uv_kb\": $(du -skL "$(command -v uv)" | cut -f1)}"
@@ -57,30 +57,30 @@ jobs:
   meaning:
     if: ${{ inputs.systems != 'mac' && inputs.systems != 'windows' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
         working-directory: trial-memory
     steps:
       - uses: actions/checkout@v5
-      - name: The model
+      - name: The models
         run: |
-          mkdir model && cd model
-          from=https://huggingface.co/Xenova/multilingual-e5-small/resolve/main
-          curl -fsSLo model.onnx $from/onnx/model_quantized.onnx && curl -fsSLo tokenizer.json $from/tokenizer.json
-          echo "MEMORY size {\"model\": $(wc -c < model.onnx), \"tokenizer\": $(wc -c < tokenizer.json)}"; sha256sum *
+          get() { mkdir $1; curl -fsSLo $1/model.onnx https://huggingface.co/$2/resolve/main/onnx/$3.onnx; curl -fsSLo $1/tokenizer.json https://huggingface.co/$2/resolve/main/tokenizer.json; echo "MEMORY size {\"model\": \"$1\", \"bytes\": $(wc -c < $1/model.onnx), \"tokenizer\": $(wc -c < $1/tokenizer.json)}"; }
+          get e5_small Xenova/multilingual-e5-small model_quantized
+          get e5_small_full Xenova/multilingual-e5-small model
+          get minilm Xenova/paraphrase-multilingual-MiniLM-L12-v2 model_quantized
       - name: In Python
         if: ${{ !cancelled() }}
         run: |
           python3 -m venv v && v/bin/pip -q install --no-deps onnxruntime==1.23.2 numpy tokenizers==0.22.1 flatbuffers protobuf packaging sympy mpmath coloredlogs humanfriendly psutil huggingface-hub
           echo "MEMORY size {\"onnxruntime_numpy_tokenizers_kb\": $(du -skc v/lib/python3*/site-packages/{onnxruntime,numpy,numpy.libs,tokenizers} | tail -1 | cut -f1)}"
-          v/bin/python meaning.py model 1000
-          v/bin/python meaning.py model 20000
+          rustup toolchain install 1.91 --profile minimal && rustup default 1.91
+          cargo build --release --manifest-path rs/Cargo.toml
+          for n in 1000 20000; do for m in e5_small minilm e5_small_full; do v/bin/python meaning.py $m $n rs/target/release/engine; done; done
       - name: In Rust
         if: ${{ !cancelled() }}
         run: |
-          rustup toolchain install 1.91 --profile minimal && rustup default 1.91
           cargo build --release --manifest-path meaning_rs/Cargo.toml
           echo "MEMORY size {\"rust_with_a_model\": $(wc -c < meaning_rs/target/release/trial-meaning)}"
-          meaning_rs/target/release/trial-meaning model
+          meaning_rs/target/release/trial-meaning e5_small
