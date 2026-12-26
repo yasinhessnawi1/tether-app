@@ -1,7 +1,9 @@
 import { machineName } from "../names";
 import "./layout.css";
 import { h } from "../dom";
+import { look, textPixels } from "../look";
 import { IS_MAC } from "../platform";
+import { HAND_CLAUDE, HAND_FILE, isSmall, room, type Side } from "./room";
 
 const STORE_KEY = "tether.layout";
 
@@ -11,7 +13,8 @@ interface LayoutState {
   sidebarW: number;
   sidebarVisible: boolean;
   sessionsFrac: number; // share of the sidebar height taken by SESSIONS
-  claudeFrac: number; // share of the editor+claude row taken by Claude while the editor is visible
+  claudeFrac: number | null; // share of the row that the person gave Claude beside a file; null: the rule of room.ts
+  both: boolean; // side by side also where the rule would show one at a time
   shellH: number;
   shellVisible: boolean;
   /** What the lower part of the sidebar shows. */
@@ -22,11 +25,17 @@ const DEFAULTS: LayoutState = {
   sidebarW: 300,
   sidebarVisible: true,
   sessionsFrac: 0.55,
-  claudeFrac: 0.46,
+  claudeFrac: null,
+  both: false,
   shellH: 240,
   shellVisible: false,
   lower: "files",
 };
+
+/** What stood here for a splitter that nobody had moved, up to 0.19. */
+const NEVER_MOVED = 0.46;
+/** Of the window's width, at most. */
+const SIDEBAR_MOST = 0.4;
 
 function num(v: unknown, fallback: number, min: number, max: number): number {
   return typeof v === "number" && isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
@@ -41,7 +50,8 @@ function loadState(): LayoutState {
       sidebarW: num(p.sidebarW, DEFAULTS.sidebarW, 160, 900),
       sidebarVisible: typeof p.sidebarVisible === "boolean" ? p.sidebarVisible : true,
       sessionsFrac: num(p.sessionsFrac, DEFAULTS.sessionsFrac, 0.1, 0.9),
-      claudeFrac: num(p.claudeFrac, DEFAULTS.claudeFrac, 0.1, 0.9),
+      claudeFrac: typeof p.claudeFrac === "number" && p.claudeFrac !== NEVER_MOVED ? num(p.claudeFrac, NEVER_MOVED, 0.1, 0.9) : null,
+      both: p.both === true,
       shellH: num(p.shellH, DEFAULTS.shellH, 80, 2000),
       shellVisible: typeof p.shellVisible === "boolean" ? p.shellVisible : false,
       lower: p.lower === "prs" || p.lower === "shelf" ? p.lower : "files",
@@ -111,6 +121,12 @@ export interface Layout {
   shellVisible(): boolean;
   setEditorVisible(v: boolean): void;
   editorVisible(): boolean;
+  /** The person asked for this one. Where only one fits, it shows; in a small window the sidebar makes room for it. */
+  ask(side: Side): void;
+  /** The text of terminal and files has another size. */
+  textChanged(): void;
+  /** The person pressed File, Both or Claude. */
+  onRoom(cb: (show: Side | "both") => void): void;
   setWorkspaceLabel(machine: string | null, path: string): void;
   onToggleShell(cb: () => void): void;
   onTheme(cb: (at: DOMRect) => void): void;
@@ -123,6 +139,12 @@ export function buildLayout(app: HTMLElement): Layout {
   let editorShown = false;
   let toggleShellCb: () => void = () => {};
   let themeCb: (at: DOMRect) => void = () => {};
+  let roomCb: (show: Side | "both") => void = () => {};
+  /** Which of the two was asked for last. */
+  let last: Side = "claude";
+  /** In a small window: the sidebar fills it, or the work does. */
+  let small = false;
+  let sideOpen = false;
 
   const save = () => {
     try {
@@ -147,11 +169,25 @@ export function buildLayout(app: HTMLElement): Layout {
   const btnSidebar = iconBtn(ICON_SIDEBAR, IS_MAC ? "Toggle sidebar (Cmd+B)" : "Toggle sidebar (Ctrl+Shift+B)");
   const btnShell = iconBtn(ICON_PANEL, "Toggle shell panel (Ctrl+`)");
   const btnTheme = iconBtn(ICON_THEME, "Light, dark and colours");
+  const sides = ([["file", "File", "Show the file"], ["both", "Both", "Show them side by side all the same"], ["claude", "Claude", "Show Claude"]] as const).map(([show, label, title]) => {
+    const b = h("button", { type: "button", title }, label);
+    b.addEventListener("click", () => {
+      st.both = show === "both";
+      if (show !== "both") last = show;
+      apply();
+      save();
+      roomCb(show);
+    });
+    return [show, b] as const;
+  });
+  /** There while a file and Claude do not fit side by side. */
+  const pick = h("div", { class: "lay-room lay-hidden", role: "group", "aria-label": "File and Claude" }, ...sides.map(([, b]) => b));
   const top = h(
     "div",
     { class: "lay-top" },
     h("span", { class: "lay-brand" }, "Tether"),
     h("div", { class: "lay-ws" }, wsMachine, wsPath),
+    pick,
     h("div", { class: "lay-top-actions" }, btnSidebar, btnShell, btnTheme),
   );
   top.setAttribute("data-tauri-drag-region", "");
@@ -197,15 +233,38 @@ export function buildLayout(app: HTMLElement): Layout {
   app.textContent = "";
   app.appendChild(root);
 
+  const sidebarShown = () => (small ? sideOpen : st.sidebarVisible);
+  /** Who gets how much of the row, by its width now. */
+  const share = () => {
+    const work = row.clientWidth;
+    const r = room({ work, text: textPixels(), hand: st.claudeFrac, both: st.both, last });
+    const show = editorShown ? r.show : "claude";
+    editorPane.classList.toggle("lay-hidden", show === "claude");
+    splitEditor.classList.toggle("lay-hidden", show !== "both");
+    claudePane.classList.toggle("lay-hidden", show === "file");
+    claudePane.style.flex = show === "both" ? "0 0 " + Math.round(r.claude) + "px" : "1 1 auto";
+    pick.classList.toggle("lay-hidden", !editorShown || !r.tight);
+    for (const [what, b] of sides) b.setAttribute("aria-pressed", String(what === show));
+    root.dataset.room = small ? "small" : show === "both" || !editorShown ? "wide" : "one";
+    // What is hidden must not go on getting what is typed.
+    const at = document.activeElement;
+    if (at instanceof HTMLElement && ((show === "claude" && editorPane.contains(at)) || (show === "file" && claudePane.contains(at)))) at.blur();
+  };
   const apply = () => {
+    if (small !== isSmall(root.clientWidth, look().size)) {
+      small = !small;
+      sideOpen = false;
+      root.dataset.room = small ? "small" : "wide";
+    }
+    const side = sidebarShown();
     sidebar.style.width = st.sidebarW + "px";
-    sidebar.classList.toggle("lay-hidden", !st.sidebarVisible);
-    splitSidebar.classList.toggle("lay-hidden", !st.sidebarVisible);
-    btnSidebar.classList.toggle("is-on", st.sidebarVisible);
+    sidebar.classList.toggle("lay-hidden", !side);
+    splitSidebar.classList.toggle("lay-hidden", !side || small);
+    main.classList.toggle("lay-hidden", small && side);
+    btnSidebar.classList.toggle("is-on", side);
+    const at = document.activeElement;
+    if (small && side && at instanceof HTMLElement && main.contains(at)) at.blur();
     secSessions.style.flex = "0 0 " + (st.sessionsFrac * 100).toFixed(2) + "%";
-    editorPane.classList.toggle("lay-hidden", !editorShown);
-    splitEditor.classList.toggle("lay-hidden", !editorShown);
-    claudePane.style.flex = editorShown ? "0 0 " + (st.claudeFrac * 100).toFixed(2) + "%" : "1 1 auto";
     for (const [what, tab, el] of [["files", tabFiles, filesEl], ["prs", tabPrs, prsEl], ["shelf", tabShelf, shelfEl]] as const) {
       const on = st.lower === what;
       el.classList.toggle("lay-hidden", !on);
@@ -216,14 +275,18 @@ export function buildLayout(app: HTMLElement): Layout {
     shellPane.classList.toggle("lay-hidden", !st.shellVisible);
     splitShell.classList.toggle("lay-hidden", !st.shellVisible);
     btnShell.classList.toggle("is-on", st.shellVisible);
+    share();
   };
   apply();
+  // The window, the sidebar: whatever changes the width. While it is dragged this is all that is done.
+  new ResizeObserver(() => (small !== isSmall(root.clientWidth, look().size) ? apply() : share())).observe(row);
+  new ResizeObserver(() => small !== isSmall(root.clientWidth, look().size) && apply()).observe(root);
 
   drag(
     splitSidebar,
     (e) => {
       const left = body.getBoundingClientRect().left;
-      const max = Math.max(200, body.clientWidth - 420);
+      const max = Math.max(200, body.clientWidth * SIDEBAR_MOST);
       st.sidebarW = Math.round(Math.min(max, Math.max(180, e.clientX - left)));
       sidebar.style.width = st.sidebarW + "px";
     },
@@ -244,14 +307,21 @@ export function buildLayout(app: HTMLElement): Layout {
     (e) => {
       const r = row.getBoundingClientRect();
       if (r.width <= 0) return;
-      const minClaude = Math.min(380, r.width - 120);
-      const maxClaude = Math.max(minClaude, r.width - 160);
+      const minClaude = Math.min(HAND_CLAUDE, r.width - 120);
+      const maxClaude = Math.max(minClaude, r.width - HAND_FILE);
       const w = Math.min(maxClaude, Math.max(minClaude, r.right - e.clientX));
       st.claudeFrac = Math.min(0.9, Math.max(0.1, w / r.width));
-      claudePane.style.flex = "0 0 " + (st.claudeFrac * 100).toFixed(2) + "%";
+      share();
     },
     save,
   );
+  splitEditor.title = "Drag to share the room. Double click: Tether shares it.";
+  splitEditor.addEventListener("dblclick", () => {
+    st.claudeFrac = null;
+    st.both = false;
+    apply();
+    save();
+  });
   drag(
     splitShell,
     (e) => {
@@ -264,7 +334,8 @@ export function buildLayout(app: HTMLElement): Layout {
   );
 
   const toggleSidebar = () => {
-    st.sidebarVisible = !st.sidebarVisible;
+    if (small) sideOpen = !sideOpen;
+    else st.sidebarVisible = !st.sidebarVisible;
     apply();
     save();
   };
@@ -293,7 +364,7 @@ export function buildLayout(app: HTMLElement): Layout {
       cb(st.lower);
     },
     showLower(what) {
-      if (!st.sidebarVisible) toggleSidebar();
+      if (!sidebarShown()) toggleSidebar();
       showLower(what);
     },
     lower: () => st.lower,
@@ -311,6 +382,7 @@ export function buildLayout(app: HTMLElement): Layout {
     setShellVisible(v) {
       if (st.shellVisible === v) return;
       st.shellVisible = v;
+      if (v) sideOpen = false;
       apply();
       save();
     },
@@ -321,6 +393,15 @@ export function buildLayout(app: HTMLElement): Layout {
       apply();
     },
     editorVisible: () => editorShown,
+    ask(side) {
+      last = side;
+      sideOpen = false;
+      apply();
+    },
+    textChanged: apply,
+    onRoom(cb) {
+      roomCb = cb;
+    },
     setWorkspaceLabel(machine, path) {
       if (machine === null) {
         wsMachine.classList.add("lay-hidden");

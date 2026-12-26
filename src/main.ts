@@ -41,8 +41,10 @@ import goOn from "./go-on.txt?raw";
 import { runSmoke, type SmokeHandles } from "./smoke";
 import { followOwn, loadOwn, mine, onOwn, putOwn } from "./own";
 import type { Theme } from "./own/pure";
-import { type Look, keepLook, look, onContrast, putLook } from "./look";
-import { appKeys } from "./platform";
+import { type Look, keepLook, look, onContrast, onSystemTheme, putLook, systemTheme } from "./look";
+import { MOST_APART, Once, SIZES, nextSize, sizeKey, type Step } from "./look/pure";
+import { IS_MAC, appKeys } from "./platform";
+import { sizePage } from "./remote/pages";
 import { PERSON, answered, as, asNow, watchHands, who } from "./ui/who";
 
 /** The theme of the last start, for the moment before the settings are read. Up to 0.16 it was kept in the other key. */
@@ -91,17 +93,14 @@ function log(level: "info" | "warn" | "error", message: string): Promise<void> {
 }
 
 function initialTheme(): Theme {
+  if (look().system) return systemTheme();
   try {
     const t = localStorage.getItem(THEME_KEY) ?? localStorage.getItem(OLD_THEME_KEY);
     if (t === "dark" || t === "light") return t;
   } catch {
     /* ignore */
   }
-  try {
-    return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
-  } catch {
-    return "dark";
-  }
+  return systemTheme();
 }
 
 function start(): void {
@@ -253,6 +252,7 @@ function start(): void {
     info: { machine: string; cwd: string; session: SessionInfo | null } | null,
   ): void => {
     pruneTabRecs();
+    if (who().person) layout.ask("claude");
     activeClaudeKey = key;
     try {
       if (key !== null) localStorage.setItem(ACTIVE_TAB_KEY, key);
@@ -790,6 +790,8 @@ function start(): void {
         if (!editor || editor.count() === 0) layout.setEditorVisible(false);
       };
       layout.setEditorVisible(true);
+      // Where only one of the two fits, a session does not take the other away.
+      if (!who().name) layout.ask("file");
       loadEditor()
         .then((ed) => ed.open(machine, path, opts))
         .then(settle, (e: unknown) => {
@@ -826,6 +828,7 @@ function start(): void {
         ctx.toast("Open a Claude session first", "error");
         return;
       }
+      layout.ask("claude");
       claudeTabs.sendText(text);
     },
     toast(msg, kind = "info", seen) {
@@ -1083,22 +1086,45 @@ function start(): void {
     }
     ctx.emit("theme", theme);
   };
-  const chooseTheme = (to: Theme) => {
-    setTheme(to);
+  /** null: as the system has it, now and whenever it changes. */
+  const chooseTheme = (to: Theme | null) => {
+    keepLook({ system: to === null });
+    setTheme(to ?? systemTheme());
     putOwn([{ kind: "choice", key: "theme", value: to }]);
+  };
+  onSystemTheme(() => look().system && setTheme(systemTheme()));
+
+  const changeText = (to: Partial<Look>) => {
+    keepLook(to);
+    layout.textChanged();
+    ctx.emit("text-size", undefined);
+  };
+  const once = new Once();
+  /** Larger, smaller, or as usual: of the web page that has the keyboard, else of all. */
+  const changeSize = (step: Step, way: "key" | "menu") => {
+    if (!once.first(way, step, performance.now())) return;
+    const at = focusedPane();
+    if ((at === null || at === "claude") && sizePage(step)) return;
+    changeText({ size: nextSize(look().size, step) });
   };
   // Until there are settings: all that changes how the window looks is in this menu.
   const themeMenu = (at: DOMRect) => {
-    const { contrast, before } = look();
+    const { contrast, before, darkTerminal, system, size, apart } = look();
     const change = (to: Partial<Look>) => {
       keepLook(to);
       ctx.emit("theme", theme);
     };
     openMenu(at.right, at.bottom + 4, [
-      { label: "Light", on: theme === "light", action: () => chooseTheme("light") },
-      { label: "Dark", on: theme === "dark", action: () => chooseTheme("dark") },
+      { label: "As the system", on: system, action: () => chooseTheme(null) },
+      { label: "Light", on: !system && theme === "light", action: () => chooseTheme("light") },
+      { label: "Dark", on: !system && theme === "dark", action: () => chooseTheme("dark") },
       { label: "More contrast", on: contrast, action: () => change({ contrast: !contrast }), separatorBefore: true },
+      { label: "Terminal always dark", on: darkTerminal, action: () => change({ darkTerminal: !darkTerminal }) },
       { label: "Colours of before", on: before, action: () => change({ before: !before }) },
+      { label: "Text of terminal, files and web pages", disabled: true, action: () => {}, separatorBefore: true },
+      ...SIZES.map((s) => ({ label: s + "%", on: s === size, action: () => changeText({ size: s }) })),
+      { label: "Terminal and files larger", disabled: apart >= MOST_APART, action: () => changeText({ apart: apart + 1 }), separatorBefore: true },
+      { label: "Terminal and files smaller", disabled: apart <= -MOST_APART, action: () => changeText({ apart: apart - 1 }) },
     ]);
   };
   onContrast(() => {
@@ -1108,7 +1134,10 @@ function start(): void {
   followOwn((text) => ctx.toast(text, "error"));
   onOwn(() => {
     const to = mine().theme;
-    if (to && to !== theme) setTheme(to);
+    if (!to) return;
+    // Chosen on another computer, and later than what this one had.
+    if (look().system) keepLook({ system: false });
+    if (to !== theme) setTheme(to);
   });
 
   const toggleShell = () => {
@@ -1144,6 +1173,7 @@ function start(): void {
 
   layout.onTheme(themeMenu);
   layout.onToggleShell(toggleShell);
+  layout.onRoom((show) => show === "claude" && claudeTabs?.focus());
 
   // ---- closing a tab, quitting -------------------------------------------
 
@@ -1256,6 +1286,7 @@ function start(): void {
   listen<string>("tether://not-carried", (e) => ctx.toast("A session at its limit could not go on by itself: " + e.payload, "error")).catch((e: unknown) => void log("error", "listen not-carried: " + errText(e)));
   // from the menu of the Mac, or its key
   onAppEvent("tether://close-tab", () => as(PERSON, closeFocusedTab));
+  listen<Step>("tether://text-size", (e) => changeSize(e.payload, "menu")).catch((e: unknown) => void log("error", "listen text-size: " + errText(e)));
   onAppEvent("tether://update-ready", () => void updates?.look());
   onAppEvent("tether://update-check", () => void updates?.check());
   onAppEvent("tether://quit-requested", () => {
@@ -1274,6 +1305,12 @@ function start(): void {
         e.preventDefault();
         e.stopPropagation();
       };
+      const size = sizeKey(e, IS_MAC);
+      if (size !== null) {
+        take();
+        if (!e.repeat) changeSize(size, "key");
+        return;
+      }
       if (appKeys(e) && key === "b") {
         take();
         layout.toggleSidebar();

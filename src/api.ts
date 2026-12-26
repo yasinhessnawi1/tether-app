@@ -572,5 +572,7 @@ export const api = {
   remoteViewClose: (account: string, tab: string) => invoke<void>("remote_view_close", { account, tab }),
   /** The view's current URL, or null when the tab has no view yet. */
   remoteViewUrl: (account: string, tab: string) => invoke<string | null>("remote_view_url", { account, tab }),
+  /** Its page larger or smaller; 1 is the page's own size. */
+  remoteViewZoom: (account: string, tab: string, size: number) => invoke<void>("remote_view_zoom", { account, tab, size }),
   remoteViewNavigate: (account: string, tab: string, url: string) => invoke<void>("remote_view_navigate", { account, tab, url }),
 };

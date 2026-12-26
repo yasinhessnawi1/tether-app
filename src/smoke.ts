@@ -32,6 +32,7 @@
 //   TETHER_SMOKE_SCRATCH        empty folder the hostile and viewer files are written to
 //   TETHER_SMOKE_HAND           folder in which `look` asks for keys and clicks, and `weight` for memory and load
 //   TETHER_SMOKE_APP            the program itself, for `tether app` in a terminal
+//   TETHER_SMOKE_PAGE           a web page on this computer whose title is "inside <its width>"
 //   TETHER_SMOKE_PICTURES       folder for the pictures of `look`, PNG in base64
 //   TETHER_SMOKE_TERMINALS      open shell tabs until this many terminals exist (for a memory figure)
 //   TETHER_HOLD_MS              keep the window up that long before closing, for a screenshot
@@ -217,7 +218,7 @@ export async function runSmoke(mode: string, hd: SmokeHandles): Promise<void> {
       if (!(await env("TETHER_CLAUDE_BIN")) || !hd.claude || !hd.shell || !hd.editor) throw new Error("look needs a stand-in claude and every panel");
       // The start of the app does not carry it.
       const { look } = await import("./smoke-look");
-      await look(hd, check, { hand: await env("TETHER_SMOKE_HAND"), pictures: await env("TETHER_SMOKE_PICTURES"), cwd: (await env("TETHER_SMOKE_CWD")) || home });
+      await look(hd, check, { hand: await env("TETHER_SMOKE_HAND"), pictures: await env("TETHER_SMOKE_PICTURES"), cwd: (await env("TETHER_SMOKE_CWD")) || home, page: await env("TETHER_SMOKE_PAGE") });
     } else if (modes.weight) {
       const hand = await env("TETHER_SMOKE_HAND");
       if (!(await env("TETHER_CLAUDE_BIN")) || !hand || !hd.claude) throw new Error("weight needs a stand-in claude and somebody who looks from outside");

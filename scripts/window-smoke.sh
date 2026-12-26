@@ -90,6 +90,9 @@ note colours feedback "One colour for each plant" "Never two greens side by side
 note beds project "The beds lie north and south" "Drawn from one table. See [[colours]] and [[legend]]."
 printf -- '- [Colours](colours.md)\n- [Beds](beds.md)\n' > "$notes/MEMORY.md"
 echo "made-up home: $n sessions"
+# A web page for a tab. Its title says how wide it finds itself, which its size on screen changes.
+mkdir "$fx/web"
+printf '<!doctype html><title>page</title><body style="font:16px sans-serif"><h1>A page of the garden</h1><p>Beans, kale and herbs.</p><script>const say = () => (document.title = "inside " + innerWidth); addEventListener("resize", say); say();</script>' > "$fx/web/index.html"
 
 # ---------------------------------------------------------------- the runs
 # run <name> <checks> <last line> [name=value...]: one start of the window
@@ -162,7 +165,9 @@ for r in $runs; do
       if [ -n "${GITHUB_ACTIONS:-}" ]; then
         (i=0; while sleep 10; do i=$((i + 1)); screencapture -x "$out/screen-$i.png"; done) & alive="$alive $!"
       fi
-      run look look "$passed" TETHER_SMOKE_HAND="$fx/hand" TETHER_SMOKE_PICTURES="$fx/scratch" TETHER_SMOKE_TIMEOUT_MS=420000
+      port=$((20000 + $$ % 20000))
+      python3 -m http.server $port --bind 127.0.0.1 --directory "$fx/web" > "$out/web.log" 2>&1 & alive="$alive $!"
+      run look look "$passed" TETHER_SMOKE_PAGE="http://127.0.0.1:$port/" TETHER_SMOKE_HAND="$fx/hand" TETHER_SMOKE_PICTURES="$fx/scratch" TETHER_SMOKE_TIMEOUT_MS=600000
       # Everything can run here: what is skipped was not looked at.
       if grep ' skipped (' "$out/look.log"; then echo "look: something was left out"; bad=1; fi
       made=0

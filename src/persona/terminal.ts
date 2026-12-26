@@ -4,7 +4,8 @@ import { Terminal } from "@xterm/xterm";
 import { api, type PtyEvent } from "../api";
 import type { AppCtx } from "../ctx";
 import { decodeBase64 } from "../terminal/paths";
-import { buildTheme, leastContrast } from "../terminal/term";
+import { textPixels } from "../look";
+import { buildTheme, leastContrast, putMode } from "../terminal/term";
 
 const ACK_BATCH = 256 * 1024;
 const ACK_IDLE_MS = 50;
@@ -34,15 +35,15 @@ export function mountScreen(ctx: AppCtx, id: string, say: (e: unknown) => void):
   const open = (tab: string) => {
     const t = new Terminal({
       fontFamily: "ui-monospace, Menlo, Monaco, monospace",
-      fontSize: 12,
+      fontSize: textPixels(1),
       cursorBlink: true,
       scrollback: 5000,
       allowProposedApi: true,
       macOptionIsMeta: false,
       // What stands here may come from a session: a link in it opens nothing.
       linkHandler: { activate: () => {} },
-      theme: buildTheme(),
-      minimumContrastRatio: leastContrast(ctx.theme()),
+      minimumContrastRatio: leastContrast(putMode(el, ctx.theme())),
+      theme: buildTheme(el),
     });
     const fit = new FitAddon();
     t.loadAddon(fit);
@@ -77,6 +78,7 @@ export function mountScreen(ctx: AppCtx, id: string, say: (e: unknown) => void):
     };
     const fitNow = () => {
       if (gone || replaying || el.offsetParent === null) return;
+      if (t.options.fontSize !== textPixels(1)) t.options.fontSize = textPixels(1);
       fit.fit();
       if (size !== t.cols + " " + t.rows) void resize(t.cols, t.rows);
     };
@@ -111,9 +113,10 @@ export function mountScreen(ctx: AppCtx, id: string, say: (e: unknown) => void):
     const watch = new ResizeObserver(() => requestAnimationFrame(fitNow));
     watch.observe(el);
     const offTheme = ctx.on("theme", (mode) => requestAnimationFrame(() => {
-      t.options.theme = buildTheme();
-      t.options.minimumContrastRatio = leastContrast(mode);
+      t.options.minimumContrastRatio = leastContrast(putMode(el, mode));
+      t.options.theme = buildTheme(el);
     }));
+    const offSize = ctx.on("text-size", () => requestAnimationFrame(fitNow));
 
     api.personaAttach(id, onEvent).then(
       (is) => {
@@ -127,6 +130,7 @@ export function mountScreen(ctx: AppCtx, id: string, say: (e: unknown) => void):
       gone = true;
       watch.disconnect();
       offTheme();
+      offSize();
       t.dispose();
       term = null;
     };

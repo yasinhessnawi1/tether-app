@@ -21,7 +21,10 @@ export interface ModalOpts {
 /** The dialogs that are up, the one on top last. Only that one has the keyboard. */
 const up: HTMLElement[] = [];
 
-/** The Remote tab's web view lies over the page: it steps aside while a dialog is up. */
+/** Where the menu lies that is open. */
+let menuAt: DOMRect | null = null;
+
+/** The web view of a tab lies over the page: it steps aside while a dialog is up, or a menu that it would cover. */
 function announce(): void {
   document.dispatchEvent(new Event("tether:modal"));
 }
@@ -29,6 +32,12 @@ function announce(): void {
 /** True while a dialog is up: global shortcuts and a second dialog wait for it. */
 export function isModalOpen(): boolean {
   return up.length > 0;
+}
+
+/** Something of the page has to be seen here, where a web view would lie over it. */
+export function coveredByPage(at: { x: number; y: number; width: number; height: number }): boolean {
+  const m = menuAt;
+  return isModalOpen() || (m !== null && m.left < at.x + at.width && m.right > at.x && m.top < at.y + at.height && m.bottom > at.y);
 }
 
 const FOCUSABLE = 'button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])';
@@ -142,6 +151,8 @@ export function openMenu(x: number, y: number, items: MenuItem[], agent: "ask" |
     open = false;
     const had = menu.contains(document.activeElement);
     menu.remove();
+    menuAt = null;
+    announce();
     if (had && before instanceof HTMLElement && before.isConnected) before.focus();
     document.removeEventListener("mousedown", onDown, true);
     document.removeEventListener("keydown", onKey, true);
@@ -188,6 +199,8 @@ export function openMenu(x: number, y: number, items: MenuItem[], agent: "ask" |
   const top = Math.max(4, Math.min(y, window.innerHeight - r.height - 4));
   menu.style.left = left + "px";
   menu.style.top = top + "px";
+  menuAt = new DOMRect(left, top, r.width, r.height);
+  announce();
   document.addEventListener("mousedown", onDown, true);
   document.addEventListener("keydown", onKey, true);
   window.addEventListener("blur", close);

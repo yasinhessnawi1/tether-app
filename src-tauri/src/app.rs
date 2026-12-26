@@ -16,6 +16,9 @@ const EVENT_CLOSE_TAB: &str = "tether://close-tab";
 const EVENT_QUIT_REQUESTED: &str = "tether://quit-requested";
 const MENU_CLOSE_TAB: &str = "tether-close-tab";
 const MENU_QUIT: &str = "tether-quit";
+/// The size of text, from the View menu of a Mac: 1 larger, -1 smaller, 0 as usual.
+const EVENT_TEXT_SIZE: &str = "tether://text-size";
+const MENU_TEXT_SIZE: [(&str, i8); 3] = [("tether-text-larger", 1), ("tether-text-smaller", -1), ("tether-text-usual", 0)];
 const EVENT_UPDATE_READY: &str = "tether://update-ready";
 const EVENT_UPDATE_CHECK: &str = "tether://update-check";
 const MENU_UPDATE: &str = "tether-update";
@@ -429,7 +432,21 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             ],
         )?;
         let file = Submenu::with_items(app, "File", true, &[&close_tab])?;
-        let view = Submenu::with_items(app, "View", true, &[&PredefinedMenuItem::fullscreen(app, None)?])?;
+        // By what the keys type, wherever they lie: "NumpadAdd" is the sign "+" here. A web page in front
+        // keeps its keys to itself, and only the menu hears them then.
+        let [larger, smaller, usual] = MENU_TEXT_SIZE.map(|(id, _)| id);
+        let view = Submenu::with_items(
+            app,
+            "View",
+            true,
+            &[
+                &MenuItem::with_id(app, larger, "Larger Text", true, Some("Cmd+NumpadAdd"))?,
+                &MenuItem::with_id(app, smaller, "Smaller Text", true, Some("Cmd+Minus"))?,
+                &MenuItem::with_id(app, usual, "Usual Text Size", true, Some("Cmd+0"))?,
+                &PredefinedMenuItem::separator(app)?,
+                &PredefinedMenuItem::fullscreen(app, None)?,
+            ],
+        )?;
         Menu::with_items(app, &[&app_menu, &file, &edit, &view, &window])
     }
     #[cfg(not(target_os = "macos"))]
@@ -903,7 +920,11 @@ pub fn run() {
             }
             MENU_UPDATE => drop(app.emit(EVENT_UPDATE_CHECK, ())),
             MENU_QUIT => request_quit(app),
-            _ => {}
+            id => {
+                if let Some((_, step)) = MENU_TEXT_SIZE.iter().find(|(m, _)| *m == id) {
+                    let _ = app.emit(EVENT_TEXT_SIZE, step);
+                }
+            }
         })
         .on_window_event(|window, event| {
             if window.label() != MAIN_WINDOW {
@@ -1026,6 +1047,7 @@ pub fn run() {
             remote_view::remote_view_close,
             remote_view::remote_view_url,
             remote_view::remote_view_navigate,
+            remote_view::remote_view_zoom,
             remote_view::local_port_open,
             idea::idea_place,
             idea::idea_guide,

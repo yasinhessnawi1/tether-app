@@ -4,7 +4,8 @@
 //! so every account stays signed in side by side. Tether never reads, exports
 //! or injects into these web views: it adds no script of its own to them, never
 //! evaluates one in them, and never reads their cookies, storage or page. It
-//! reads only the current URL and the title, and tells the view where to go.
+//! reads only the current URL and the title, tells the view where to go, and
+//! how large to show its page, with the web view's own zoom.
 //!
 //! Navigation: every https page and frame loads, whatever its host. claude.ai's
 //! sign-in runs hCaptcha and other checks in frames on their own hosts, and an
@@ -463,6 +464,24 @@ pub async fn remote_view_navigate(app: AppHandle, account: String, tab: String, 
     w.navigate(url).map_err(|e| e.to_string())
 }
 
+/// Shows a tab's page larger or smaller: 1 is its own size.
+#[tauri::command]
+pub async fn remote_view_zoom(app: AppHandle, account: String, tab: String, size: f64) -> Result<(), String> {
+    match app.get_webview(&label_for(&account, &tab)) {
+        Some(w) => w.set_zoom(sane_zoom(size)).map_err(|e| e.to_string()),
+        None => Ok(()),
+    }
+}
+
+/// Never so small or so large that nothing can be found any more.
+fn sane_zoom(size: f64) -> f64 {
+    if size.is_finite() {
+        size.clamp(0.5, 3.0)
+    } else {
+        1.0
+    }
+}
+
 /// Does a server on this computer listen on `port`? It connects and hangs up; nothing is sent.
 fn port_open(port: u16) -> bool {
     use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
@@ -526,6 +545,13 @@ mod tests {
         assert_eq!(page_inset(900.0, 0.0), 0.0);
         assert_eq!(page_inset(872.0, 900.0), 0.0);
         assert_eq!(page_inset(900.0, 500.0), 0.0);
+    }
+
+    #[test]
+    fn a_page_is_never_shown_too_small_or_too_large_to_use() {
+        for (asked, shown) in [(1.0, 1.0), (1.25, 1.25), (0.9, 0.9), (0.0, 0.5), (-2.0, 0.5), (50.0, 3.0), (f64::NAN, 1.0), (f64::INFINITY, 1.0)] {
+            assert_eq!(sane_zoom(asked), shown, "{asked}");
+        }
     }
 
     #[test]

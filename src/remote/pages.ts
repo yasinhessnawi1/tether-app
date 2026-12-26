@@ -4,7 +4,9 @@
 import { listen } from "@tauri-apps/api/event";
 import { api, type ViewRect } from "../api";
 import type { AppCtx, PageInfo } from "../ctx";
-import { errText, isModalOpen } from "../sessions/modal";
+import { keepSiteSize, siteSize } from "../look";
+import { siteName, type Step } from "../look/pure";
+import { coveredByPage, errText, type MenuItem } from "../sessions/modal";
 import { accountKey, namedTitle, pageTitle, plainTitle } from "./pure";
 
 const POLL_MS = 1000;
@@ -31,10 +33,10 @@ function enqueue(run: () => Promise<void>, failed: (e: unknown) => void): void {
 function sync(): void {
   enqueue(
     async () => {
-      // the view lies over the page, dialogs included: it steps aside for them
-      const p = isModalOpen() ? null : front;
+      // the view lies over the page, dialogs and menus included: it steps aside for them
+      const p = front;
       const r = p?.rect() ?? null;
-      if (!p || !r) {
+      if (!p || !r || coveredByPage(r)) {
         if (placed !== "hidden") await api.remoteViewHide();
         placed = "hidden";
         return;
@@ -49,6 +51,14 @@ function sync(): void {
   );
 }
 
+/** Another size for the site in front. False when no page is there to be seen. */
+export function sizePage(step: Step): boolean {
+  if (!front?.rect()) return false;
+  front.size(step);
+  return true;
+}
+
+let noSize: (why: string) => void = () => {};
 let started = false;
 /** Once per page load. `open` gets a link of claude.ai's own that asks for a new tab. */
 export function startPages(ctx: AppCtx, open: (from: PageInfo, url: string) => void): void {
@@ -63,6 +73,8 @@ export function startPages(ctx: AppCtx, open: (from: PageInfo, url: string) => v
   listen<[string, string]>("tether://remote-blocked", ({ payload }) => {
     if (byLabel.get(payload[0])?.info.site) ctx.toast("Not opened, because it is not a secure page: " + payload[1].slice(0, 120), "error");
   }).catch(failed);
+  noSize = (why) => ctx.toast("The size of web pages cannot be changed here: " + why, "error");
+  ctx.on("text-size", () => front?.fitSize());
   window.addEventListener("resize", sync);
   document.addEventListener("tether:modal", sync);
   ctx.on("page-go", (url) => front?.go(url));
@@ -75,6 +87,8 @@ export class PageView {
   readonly ptyId = null;
   readonly taken = false;
   private timer = 0;
+  /** The size its page is shown at, in percent; a view starts with the page's own. */
+  private shownAt = 100;
   private readonly resized: ResizeObserver | null = null;
 
   constructor(
@@ -102,7 +116,35 @@ export class PageView {
     front = this;
     this.host.textContent = "";
     sync();
+    this.fitSize();
     this.poll();
+  }
+
+  size(step: Step): void {
+    keepSiteSize(siteName(this.info.url), step);
+    this.fitSize();
+  }
+
+  /** The size of its site, which a link may have changed. */
+  fitSize(): void {
+    enqueue(
+      async () => {
+        const size = siteSize(siteName(this.info.url));
+        if (size === this.shownAt || front !== this) return;
+        this.shownAt = size;
+        await api.remoteViewZoom(this.account, this.info.id, size / 100);
+      },
+      (e) => noSize(errText(e)),
+    );
+  }
+
+  /** For the menu of its tab. */
+  sizes(): MenuItem[] {
+    return [
+      { label: "Larger", action: () => this.size(1), separatorBefore: true },
+      { label: "Smaller", action: () => this.size(-1) },
+      { label: "100%", on: siteSize(siteName(this.info.url)) === 100, action: () => this.size(0) },
+    ];
   }
 
   hide(): void {
@@ -145,7 +187,9 @@ export class PageView {
     api
       .remoteViewUrl(this.account, this.info.id)
       .then((u) => {
-        if (front === this && u) this.hooks.onUrl(u);
+        if (front !== this || !u) return;
+        this.hooks.onUrl(u);
+        this.fitSize();
       })
       .catch(() => undefined)
       .then(() => {

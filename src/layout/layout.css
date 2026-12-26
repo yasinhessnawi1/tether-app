@@ -59,6 +59,34 @@
   height: 24px;
 }
 
+.lay-room {
+  flex: none;
+  display: flex;
+  height: 24px;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.lay-room button {
+  padding: 0 9px;
+  color: var(--fg-muted);
+  font-size: 12px;
+}
+.lay-room button + button {
+  border-left: 1px solid var(--edge);
+}
+.lay-room button:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+.lay-room button[aria-pressed="true"] {
+  background: var(--bg-active);
+  color: var(--fg);
+}
+.lay-room button:focus-visible {
+  outline-offset: -2px;
+}
+
 .lay-body {
   flex: 1 1 auto;
   min-height: 0;
@@ -72,9 +100,14 @@
   flex-direction: column;
   min-width: 0;
   /* a width saved on a larger window must leave room for the panes */
-  max-width: calc(100% - 420px);
+  max-width: 40%;
   background: var(--bg-elev);
   overflow: hidden;
+}
+/* A small window: the sidebar or the work. It fills the window and does not lie over it, where a web page in a tab would cover it. */
+[data-room="small"] .lay-sidebar {
+  flex: 1 1 auto;
+  max-width: none;
 }
 .lay-section {
   display: flex;
@@ -133,7 +166,7 @@
 }
 .lay-claude {
   flex: 1 1 auto;
-  min-width: 380px;
+  min-width: 0;
   position: relative;
   overflow: hidden;
 }

@@ -1,3 +1,8 @@
+/* The text of terminal and files; look/index.ts sets it. */
+:root {
+  --text: 13px;
+}
+
 *,
 *::before,
 *::after {

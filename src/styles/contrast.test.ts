@@ -20,7 +20,7 @@ const block = (name: string): Colours => {
 };
 const dark = block(':root, [data-theme="dark"]');
 const light = { ...dark, ...block('[data-theme="light"]') };
-const more = block(':root[data-contrast="more"]');
+const more = block(':root[data-contrast="more"], :root[data-contrast="more"] [data-theme="dark"]');
 const looks: [string, Colours][] = [
   ["dark", dark],
   ["light", light],
@@ -84,9 +84,16 @@ describe("the colours of tokens.css", () => {
     const same = ["shadow", "veil"];
     const colours = Object.keys(dark).filter((n) => !["paper", "radius", "tab-h", "font-ui", "font-mono"].includes(n));
     expect(colours.filter((n) => !(n in block('[data-theme="light"]')))).toEqual([]);
-    const before = block(':root[data-colours="before"]');
+    const before = block(':root[data-colours="before"], :root[data-colours="before"] [data-theme="dark"]');
     expect(colours.filter((n) => !(n in before) && !["fill-fg", "danger-fill", "danger-hover", ...same].includes(n))).toEqual([]);
   });
+});
+
+it("a dark terminal in a light window has every colour of the dark", () => {
+  // Rules for :root alone would leave it those of the light window, or the dark ones without the choice.
+  const names = blocks.map((b) => b.name).filter((n) => /data-(contrast|colours)/.test(n) && !n.includes('[data-theme="light"]'));
+  expect(names.length).toBe(2);
+  expect(names.filter((n) => !/^(\S+), \1 \[data-theme="dark"\]$/.test(n))).toEqual([]);
 });
 
 describe("every other file", () => {

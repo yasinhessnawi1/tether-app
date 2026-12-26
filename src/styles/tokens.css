@@ -1,6 +1,6 @@
 /* Every colour of the app stands here, and nowhere else: contrast.test.ts reads this file, computes what
    stands on what, and fails where text gets less than 4.5 or an outline or a sign less than 3.
-   A part of the window can be dark in a light window: data-theme on that part. */
+   A part of the window can be dark in a light window: data-theme on that part, as the terminal does. */
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
@@ -121,7 +121,8 @@
 
 /* The colours of before, for as long as they can still be chosen (menu of the theme button). They are as
    they were, weak ones too, so contrast.test.ts leaves them out. */
-:root[data-colours="before"] {
+:root[data-colours="before"],
+:root[data-colours="before"] [data-theme="dark"] {
   --bg: #1e1f22;
   --bg-elev: #25262a;
   --bg-raised: #25262a;
@@ -213,8 +214,9 @@
   --c-type: #008855;
 }
 
-/* More contrast: the system asks for it, or the person (look.ts sets it for both). */
-:root[data-contrast="more"] {
+/* More contrast: the system asks for it, or the person (look/index.ts sets it for both). */
+:root[data-contrast="more"],
+:root[data-contrast="more"] [data-theme="dark"] {
   --fg: #f7f5f0;
   --fg-muted: #d3d0c9;
   --fg-faint: var(--fg-muted);

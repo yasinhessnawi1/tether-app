@@ -10,7 +10,7 @@ import { type Box, gist, leftOf } from "./smoke-rules";
 import { CAREFUL_MS } from "./terminal/gate";
 import { as } from "./ui/who";
 
-export interface LookEnv { hand: string | null; pictures: string | null; cwd: string }
+export interface LookEnv { hand: string | null; pictures: string | null; cwd: string; page: string | null }
 
 const all = (sel: string): HTMLElement[] => Array.from(document.querySelectorAll<HTMLElement>(sel));
 const seen = (el: Element): boolean => el.getClientRects().length > 0;
@@ -26,7 +26,7 @@ const must = async (what: () => boolean, why: string | (() => string), ms = 5000
 const named = (el: Element | null): string => (el ? el.tagName.toLowerCase() + (el.className ? "." + String(el.className).split(" ").join(".") : "") : "nothing");
 
 // Key codes of a Mac.
-const KEY = { tab: "48", escape: "53", enter: "36", backquote: "50", b: "11", n: "45", w: "13", j: "38" };
+const KEY = { tab: "48", escape: "53", enter: "36", backquote: "50", b: "11", n: "45", w: "13", j: "38", equal: "24", minus: "27", zero: "29" };
 
 export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<void> {
   const claude = hd.claude!;
@@ -540,12 +540,15 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     for (let p = el.parentElement; p; p = p.parentElement) if (getComputedStyle(p).overflow !== "visible") all.push(p.getBoundingClientRect());
     return all;
   };
+  /** Which of the two show beside the sidebar. */
+  const sides = () => (hd.editor!.count() && shown(".lay-editor").length ? "file " : "") + (shown(".lay-claude").length ? "claude" : "");
   /** Everything that must be there in any window can be seen and is not covered. */
   const reachable = (): string => {
     const cut: string[] = [];
-    const need = [".lay-top-actions .icon-btn", ".idea-open", ".ses-toolbar button", ".ses-foot", ".lay-tab", ".lay-claude .term-tab-active", ".lay-claude .term-plus"];
-    // In a small window the buttons of a file take the place of its tab today.
-    if (hd.editor!.count() && innerWidth >= LARGE[0]) need.push(".ed-tab.is-active");
+    const need = [".lay-top-actions .icon-btn", ".idea-open", ".ses-toolbar button", ".ses-foot", ".lay-tab"];
+    if (/claude/.test(sides())) need.push(".lay-claude .term-tab-active", ".lay-claude .term-plus");
+    if (/file/.test(sides())) need.push(".ed-tab.is-active");
+    if (sides() === "file " || (hd.editor!.count() && sides() === "claude")) need.push(".lay-room button");
     for (const sel of need) {
       if (!shown(sel).length) throw new Error("gone: " + sel);
       for (const el of shown(sel)) {
@@ -563,6 +566,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       }
     }
     if (document.documentElement.scrollWidth > innerWidth) throw new Error("the page is wider than the window");
+    if (!/claude/.test(sides())) return innerWidth + " x " + innerHeight + ": the file alone";
     const screen = one(".lay-claude .xterm-screen").getBoundingClientRect();
     const pane = one(".lay-claude .term-pane").getBoundingClientRect();
     if (screen.right > pane.right + 1 || screen.bottom > pane.bottom + 1) throw new Error("the terminal is larger than its place");
@@ -576,9 +580,33 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     said.push(reachable());
     hd.ctx.openFile("local", env.cwd + "/README.md");
     await must(() => hd.editor!.count() === 1 && shown(".ed-tab.is-active").length === 1, "the file did not open");
+    // One at a time: the one asked for last, by opening it, on the switch, or by going to a session.
+    const shows = (want: string, when: string) => must(() => sides() === want, () => when + " " + (sides() || "nothing") + " shows, not " + want);
+    const pressed = () => shown(".lay-room button").filter((b) => b.getAttribute("aria-pressed") === "true").map((b) => b.textContent).join();
+    await shows("file ", "after opening a file");
     await sleep(600);
     said.push("with a file " + reachable());
+    await click(one(".ses-row", "Draw the garden map"));
+    await shows("claude", "after a click on a session");
+    await keyboardIn(".lay-claude", "after a click on a session");
+    await sleep(600);
+    said.push("with Claude " + reachable());
+    await click(one(".lay-room button", "File"));
+    await shows("file ", "after File");
+    if (document.activeElement?.closest(".lay-claude")) throw new Error("the hidden terminal kept the keyboard");
+    await click(one(".lay-room button", "Claude"));
+    await shows("claude", "after Claude");
+    await keyboardIn(".lay-claude", "after Claude");
+    await click(one(".lay-room button", "Both"));
+    await shows("file claude", "after Both");
+    if (pressed() !== "Both") throw new Error("marked on the switch: " + pressed());
+    if (env.pictures) await picture(hd.ctx.theme() + "-small-side-by-side");
+    // A double click on the splitter gives the rule back.
+    one(".lay-row > .lay-split").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    await must(() => !/ claude/.test(sides()), "the rule did not come back");
     await resize(LARGE);
+    await shows("file claude", "in the large window");
+    if (shown(".lay-room").length) throw new Error("the switch stands there although both fit");
     said.push("with a file " + reachable());
     await click(one(".ed-tab.is-active .ed-tab-close"));
     await must(() => hd.editor!.count() === 0, "the file did not close");
@@ -703,7 +731,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       if (env.pictures) await picture(theme + "-more-contrast");
       await click(one(".lay-top-actions [title='Light, dark and colours']"));
       const ticks = shown(".ses-menu-item").filter((e) => e.getAttribute("aria-checked") === "true").map((e) => e.textContent);
-      if (String(ticks) !== [theme === "dark" ? "Dark" : "Light", "More contrast"].join()) throw new Error("ticks at " + ticks);
+      if (String(ticks) !== [theme === "dark" ? "Dark" : "Light", "More contrast", "100%"].join()) throw new Error("ticks at " + ticks);
       if (env.pictures) await picture(theme + "-menu-of-colours");
       await key(KEY.escape);
       await wants("More contrast");
@@ -713,6 +741,127 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     hd.shell!.closeAll();
     await closeFiles();
     return "there and back, in light and dark";
+  });
+
+  /** What the terminals are told about their size while something is done. */
+  const sizes = async (what: () => Promise<unknown>): Promise<[number, number][]> => {
+    const told: [number, number][] = [];
+    const was = api.ptyResize;
+    api.ptyResize = (id, cols, rows) => (told.push([cols, rows]), was(id, cols, rows));
+    try {
+      await what();
+      await sleep(600);
+    } finally {
+      api.ptyResize = was;
+    }
+    return told;
+  };
+  const fileText = () => getComputedStyle(one(".cm-content")).fontSize;
+
+  await check("text size", async () => {
+    if (!claude.count()) await open("Draw the garden map");
+    hd.ctx.openFile("local", env.cwd + "/" + files[1][1]);
+    await must(() => hd.editor!.count() === 1 && shown(".cm-content").length === 1, "no file");
+    await click(one(".lay-claude .term-tab-active"));
+    await sleep(500);
+    const start = one(".lay-claude .xterm-screen").getBoundingClientRect().width;
+    const said: string[] = [];
+    // One press is one change for the program, also where Claude's place changes with it, and also when the menu
+    // of the Mac hears the key as well.
+    for (const [what, press, px] of [
+      ["Cmd+=", () => key(KEY.equal, "command"), "14px"],
+      ["Cmd+=, again", () => key(KEY.equal, "command"), "16px"],
+      ["Cmd+-", () => key(KEY.minus, "command"), "14px"],
+      ["Cmd+0", () => key(KEY.zero, "command"), "13px"],
+    ] as const) {
+      const told = await sizes(press);
+      if (told.length !== 1) throw new Error(what + ": the terminal was fitted " + told.length + " times: " + JSON.stringify(told));
+      if (fileText() !== px) throw new Error(what + ": the file has " + fileText() + ", not " + px);
+      said.push(what + " " + px + " " + told[0][0] + " x " + told[0][1]);
+    }
+    const now = one(".lay-claude .xterm-screen").getBoundingClientRect().width;
+    if (Math.abs(now - start) > 1) throw new Error("the usual size is not what it was: " + now + ", " + start);
+    await keyboardIn(".lay-claude", "after the keys");
+    // From the menu, with terminal and files a step larger than the rest.
+    for (const theme of ["light", "dark"]) {
+      await wants(theme === "light" ? "Light" : "Dark");
+      await wants("150%");
+      if (env.pictures) await picture(theme + "-text-150");
+      await wants("Terminal and files larger");
+      if (fileText() !== "23px") throw new Error("150% and a step more give " + fileText());
+      await wants("Terminal and files smaller");
+      await wants("100%");
+    }
+    await must(() => fileText() === "13px", "the size did not come back");
+    return said.join("; ");
+  });
+
+  await check("theme for a program", async () => {
+    // As a program does that adapts to its ground: it asks, and wants to hear of a change.
+    await wants("Dark");
+    hd.ctx.openShell("local", env.cwd);
+    await must(() => hd.shell!.screenText().trim().length > 0, "the shell printed nothing", 10000);
+    await sleep(300);
+    hd.shell!.sendText("clear; stty -echo -icanon; printf '\\033[?2031h\\033[?996n'; for i in 1 2 3; do IFS= read -r -d n a; echo \"heard-$i ${a##*;}\"; done; printf '\\033[?2031l'; stty echo icanon\r");
+    const heard = (i: number, what: string) => must(() => new RegExp("heard-" + i + " " + what).test(hd.shell!.screenText()), () => "not told " + i + " " + what + ": " + gist(hd.shell!.screenText()));
+    await heard(1, "1");
+    await wants("Light");
+    await heard(2, "2");
+    await wants("Terminal always dark");
+    await heard(3, "1");
+    const ground = (sel: string) => Number(/\d+/.exec(getComputedStyle(one(sel)).backgroundColor)?.[0]);
+    if (ground(".lay-claude .term-pane") > 128 || ground(".lay-claude .xterm-scrollable-element") > 128) throw new Error("the terminal is light");
+    if (ground(".lay-sidebar") < 128) throw new Error("the window is dark");
+    if (env.pictures) await picture("light-terminal-always-dark");
+    await wants("More contrast");
+    if (getComputedStyle(one(".lay-claude .term-pane")).getPropertyValue("--fg").trim() !== "#f7f5f0") throw new Error("the dark terminal has the text of the light window");
+    await wants("More contrast");
+    await wants("Terminal always dark");
+    if (ground(".lay-claude .term-pane") < 128) throw new Error("the terminal stayed dark");
+    // As the system: whatever that is here, the theme is what it says.
+    await wants("As the system");
+    if (hd.ctx.theme() !== (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark")) throw new Error("not as the system: " + hd.ctx.theme());
+    await wants("Dark");
+    hd.shell!.closeAll();
+    return "asked, told of a change, and told of a terminal that stays dark";
+  });
+
+  await check("size of a web page", async () => {
+    // The page says how wide it finds itself. Nothing is put into it: its web view shows it larger.
+    if (!env.page) throw new Error("TETHER_SMOKE_PAGE is not set");
+    const n = claude.count();
+    hd.ctx.emit("page-open", { configDir: "", name: "Garden", url: env.page, site: "smoke", fresh: true });
+    const inside = () => Number(/inside (\d+)/.exec(inFront())?.[1]);
+    await must(() => claude.count() === n + 1 && inside() > 0, () => "the page did not come: " + inFront(), 15000);
+    const usual = inside();
+    const near = (want: number, when: string) => must(() => Math.abs(inside() - want) <= 2, () => when + ": inside " + inside() + ", not " + Math.round(want), 8000);
+    const said = ["inside " + usual];
+    // The page has the keyboard. It lets the key go by, and then only the menu of the Mac hears it.
+    const r = one(".lay-claude .term-page").getBoundingClientRect();
+    await hand(`click ${Math.round(r.left + r.width / 2)} ${Math.round(r.top + r.height / 2)} ${innerHeight}`);
+    await must(() => !document.hasFocus(), "the page did not take the keyboard");
+    await key(KEY.equal, "command", "shift");
+    await near(usual / 1.1, "after Cmd and +");
+    said.push("Cmd and + " + inside());
+    await key(KEY.minus, "command");
+    await near(usual, "after Cmd+-");
+    // It is remembered for the site, and not for the terminals.
+    await click(one(".lay-claude .term-tab-active"), "right");
+    await click(menuEntry("Larger"));
+    await near(usual / 1.1, "after Larger in the menu of the tab");
+    await key(KEY.w, "command");
+    await must(() => claude.count() === n, "the page did not close");
+    if (one(".lay-claude .xterm-rows").style.fontSize && getComputedStyle(one(".lay-claude .xterm-rows")).fontSize !== "13px") throw new Error("the terminal changed with the page");
+    hd.ctx.emit("page-open", { configDir: "", name: "Garden", url: env.page, site: "smoke", fresh: true });
+    await must(() => inside() > 0, "the page did not come again", 15000);
+    await near(usual / 1.1, "opened again");
+    said.push("opened again " + inside());
+    await click(one(".lay-claude .term-tab-active"), "right");
+    await click(menuEntry("100%"));
+    await near(usual, "after 100%");
+    await key(KEY.w, "command");
+    await must(() => claude.count() === n, "the page did not close again");
+    return said.join(", ");
   });
 
   await check("cards", async () => {

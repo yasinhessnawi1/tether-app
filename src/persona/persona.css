@@ -8,7 +8,7 @@
 .psn-root ::placeholder { color: var(--fg-muted); }
 .psn-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 20px; border-bottom: 1px solid var(--border); }
 .psn-bar[hidden], .psn-bar > [hidden], .psn-screen[hidden] { display: none; }
-.psn-screen { flex: 1 1 45%; min-height: 120px; padding: 6px 0 2px 10px; box-sizing: border-box; overflow: hidden; border-bottom: 1px solid var(--border); }
+.psn-screen { flex: 1 1 45%; min-height: 120px; padding: 6px 0 2px 10px; box-sizing: border-box; overflow: hidden; border-bottom: 1px solid var(--border); background: var(--bg); }
 .psn-screen .xterm { height: 100%; }
 .psn-screen .xterm-viewport { background-color: transparent !important; }
 .psn-main { flex: 1 1 auto; min-height: 0; display: flex; }

@@ -621,7 +621,8 @@ export class TermTabs {
             { label: "Open in browser", action: () => void openUrl(info.url).catch((e) => this.ctx.toast("Could not open the browser: " + String(e), "error")) },
           ]
         : []),
-      { label: "Move to the start", disabled: this.tabs[0] === tab, action: () => (this.sortSelf(false), this.arrange([tab.key, ...this.keys().filter((k) => k !== tab.key)])) },
+      ...(page?.sizes() ?? []),
+      { label: "Move to the start", separatorBefore: !!page, disabled: this.tabs[0] === tab, action: () => (this.sortSelf(false), this.arrange([tab.key, ...this.keys().filter((k) => k !== tab.key)])) },
       { label: "Sort by use now", disabled: this.tabs.length < 2, action: () => this.sortByUse() },
       { label: (this.bySelf ? "✓ " : "") + "Keep sorted by use", action: () => this.sortSelf(!this.bySelf) },
       ...(this.canCall(tab) ? [{ label: (tab.meta.calls ? "✓ " : "") + "Call me when it stops", action: () => this.setCalls(tab, !tab.meta.calls) }] : []),

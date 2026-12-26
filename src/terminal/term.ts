@@ -8,6 +8,8 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import "@xterm/xterm/css/xterm.css";
 import { api, type PtyEvent, type PtySpec } from "../api";
 import type { AppCtx } from "../ctx";
+import { look, textPixels } from "../look";
+import { Ground } from "./ground";
 import { Gate, inputPress, keyPress, type At, type Press } from "./gate";
 import { keyAction } from "./keys";
 import { clipboardText, fileUriPath, parseStatus, signInUrl, UNSEEN, type ProgramStatus } from "./util";
@@ -52,10 +54,10 @@ const MAX_WRAP_ROWS = 10;
 
 // Modes a process that died uncleanly can leave on: alternate screen (1047, which unlike 1049
 // does not restore a cursor saved at 0,0), mouse reporting, focus events, bracketed paste,
-// synchronized output, application cursor keys and keypad, hidden cursor, colours.
+// synchronized output, application cursor keys and keypad, hidden cursor, colours, the notice of a new ground.
 // Scrollback is kept, which term.reset() would not do.
 const MODE_RESET =
-  "\x1b[?1047l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1006l\x1b[?2004l\x1b[?2026l\x1b[?1l\x1b>\x1b[?25h\x1b[0m";
+  "\x1b[?2031l\x1b[?1047l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1006l\x1b[?2004l\x1b[?2026l\x1b[?1l\x1b>\x1b[?25h\x1b[0m";
 
 /** One started process: output is acknowledged against its PTY id, also after it is superseded. */
 interface Run {
@@ -69,9 +71,9 @@ interface Chunk {
   binary: boolean;
 }
 
-function cssVar(name: string): string {
+function cssVar(name: string, on: HTMLElement = document.documentElement): string {
   try {
-    return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    return getComputedStyle(on).getPropertyValue(name).trim();
   } catch {
     return "";
   }
@@ -79,11 +81,20 @@ function cssVar(name: string): string {
 
 const HUES = ["Black", "Red", "Green", "Yellow", "Blue", "Magenta", "Cyan", "White"];
 
-/** The colours of the terminal, as tokens.css has them now. */
-export function buildTheme(): ITheme {
+type Mode = "dark" | "light";
+
+/** Light or dark for a terminal in `el`, which can stay dark in a light window. */
+export function putMode(el: HTMLElement, window: Mode): Mode {
+  if (look().darkTerminal) el.dataset.theme = "dark";
+  else delete el.dataset.theme;
+  return look().darkTerminal ? "dark" : window;
+}
+
+/** The colours of a terminal in `el`, as tokens.css has them there now. */
+export function buildTheme(el: HTMLElement): ITheme {
   const t: Record<string, string> = {};
   const set = (name: string, token: string) => {
-    const value = cssVar(token);
+    const value = cssVar(token, el);
     if (value) t[name] = value;
   };
   for (const name of ["background", "cursorAccent"]) set(name, "--bg");
@@ -97,7 +108,7 @@ export function buildTheme(): ITheme {
 }
 
 /** How far the terminal lifts weak colours: Claude picks some for a dark ground. 1 is not at all. */
-export function leastContrast(mode: "dark" | "light"): number {
+export function leastContrast(mode: Mode): number {
   const { contrast, colours } = document.documentElement.dataset;
   return contrast === "more" ? 7 : mode === "light" && colours !== "before" ? 4.5 : 1;
 }
@@ -234,6 +245,7 @@ export class TermView {
   private ro: ResizeObserver | null = null;
   private offTheme: (() => void) | null = null;
   private readonly gate = new Gate();
+  private readonly ground: Ground;
   private pasteSeen = false;
   /** `code` of a key whose keydown was taken here; its keypress must not type as well */
   private takenKey: string | null = null;
@@ -246,12 +258,14 @@ export class TermView {
     this.ctx = ctx;
     this.hooks = hooks;
 
-    let mode: "dark" | "light" = "dark";
+    let mode: Mode = "dark";
     try {
       mode = ctx.theme();
     } catch {
       /* default dark */
     }
+    mode = putMode(host.parentElement ?? host, mode);
+    this.ground = new Ground(mode);
     const mono = cssVar("--font-mono") || "Menlo, Monaco, monospace";
     // a plain click only focuses the pane; links need Cmd, and wireLinkClicks() opens them
     const openLink = () => {};
@@ -265,7 +279,7 @@ export class TermView {
     this.term = new Terminal({
       // "SF Mono" by name resolves to Menlo in WKWebView; ui-monospace is the real one
       fontFamily: /ui-monospace/.test(mono) ? mono : "ui-monospace, " + mono,
-      fontSize: 13,
+      fontSize: textPixels(),
       // the DOM renderer draws box and block glyphs from the font: taller rows leave gaps
       lineHeight: 1.0,
       cursorBlink: true,
@@ -281,7 +295,7 @@ export class TermView {
       // OSC 8 links: without a handler xterm calls confirm() and window.open()
       linkHandler: { activate: openLink, hover, leave, allowNonHttpProtocols: true },
       convertEol: false,
-      theme: buildTheme(),
+      theme: buildTheme(host),
       minimumContrastRatio: leastContrast(mode),
     });
 
@@ -311,6 +325,9 @@ export class TermView {
         // tokens may settle one frame after the attribute flips
         requestAnimationFrame(() => this.applyTheme(t));
       });
+      const offSize = this.ctx.on("text-size", () => this.fitSoon());
+      const offTheme = this.offTheme;
+      this.offTheme = () => (offTheme(), offSize());
     });
     liveViews.add(this);
     wireNativeDrop();
@@ -382,6 +399,7 @@ export class TermView {
     this.id = null;
     this.takenId = null;
     this.writeErrShown = false;
+    this.ground.forget();
     this.notify();
 
     let cols = 100;
@@ -528,6 +546,7 @@ export class TermView {
   /** The old output is on screen. */
   private replayed(): void {
     this.replaying = false;
+    this.tell(this.ground.again());
     this.doFit();
     if (this.id) this.nudge(); // else connect() does it once it has the id
   }
@@ -988,6 +1007,20 @@ export class TermView {
       if (status) this.safe(() => this.hooks.onStatus?.(status));
       return true;
     });
+    // Light or dark, for a program that wants to hear of a change. xterm.js knows neither the mode nor the
+    // question; it goes on with the other modes that stand in the same sequence.
+    for (const final of ["h", "l"]) {
+      p.registerCsiHandler({ prefix: "?", final }, (modes) => {
+        this.ground.set(modes, final === "h");
+        return false;
+      });
+    }
+    p.registerCsiHandler({ prefix: "?", intermediates: "$", final: "p" }, (modes) => this.tell(this.ground.known(modes)));
+    p.registerCsiHandler({ prefix: "?", final: "n" }, (what) => this.tell(this.ground.asked(what)));
+    p.registerEscHandler({ final: "c" }, () => {
+      this.ground.forget();
+      return false;
+    });
     // Writing only: a request to read the clipboard is never answered.
     p.registerOscHandler(52, (d) => {
       const text = this.replaying ? null : clipboardText(d);
@@ -999,6 +1032,12 @@ export class TermView {
       }
       return true;
     });
+  }
+
+  /** True when there was something to say. */
+  private tell(answer: string | null): boolean {
+    if (answer !== null) this.input(answer);
+    return answer !== null;
   }
 
   private openUri(uri: string): void {
@@ -1171,23 +1210,26 @@ export class TermView {
 
   private wireResize(): void {
     if (typeof ResizeObserver === "undefined") return;
-    this.ro = new ResizeObserver(() => {
-      if (this.resizeTimer !== null) clearTimeout(this.resizeTimer);
-      this.resizeTimer = window.setTimeout(() => {
-        this.resizeTimer = null;
-        if (this.disposed) return;
-        const vis = this.isVisible();
-        if (vis && !this.wasVisible) {
-          // hidden -> visible
-          this.doFit();
-          this.safe(() => this.term.refresh(0, Math.max(0, this.term.rows - 1)));
-        } else if (vis) {
-          this.doFit();
-        }
-        this.wasVisible = vis;
-      }, 60);
-    });
+    this.ro = new ResizeObserver(() => this.fitSoon());
     this.ro.observe(this.host);
+  }
+
+  /** Another place or another size of text: both at once are one change for the program. */
+  private fitSoon(): void {
+    if (this.resizeTimer !== null) clearTimeout(this.resizeTimer);
+    this.resizeTimer = window.setTimeout(() => {
+      this.resizeTimer = null;
+      if (this.disposed) return;
+      const vis = this.isVisible();
+      if (vis) {
+        // Only here: xterm cannot measure letters that are not on screen.
+        this.safe(() => this.term.options.fontSize !== textPixels() && (this.term.options.fontSize = textPixels()));
+        this.doFit();
+        // hidden -> visible
+        if (!this.wasVisible) this.safe(() => this.term.refresh(0, Math.max(0, this.term.rows - 1)));
+      }
+      this.wasVisible = vis;
+    }, 60);
   }
 
   private doFit(): void {
@@ -1213,11 +1255,13 @@ export class TermView {
     }
   }
 
-  private applyTheme(mode: "dark" | "light"): void {
+  private applyTheme(window: Mode): void {
     if (this.disposed) return;
     this.safe(() => {
-      this.term.options.theme = buildTheme();
+      const mode = putMode(this.host.parentElement ?? this.host, window);
+      this.term.options.theme = buildTheme(this.host);
       this.term.options.minimumContrastRatio = leastContrast(mode);
+      this.tell(this.ground.is(mode));
     });
   }
 }

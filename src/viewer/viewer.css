@@ -1,4 +1,5 @@
-/* Editor area: tab strip, per-tab toolbar, viewers. Colors come from the app tokens only. */
+/* Editor area: tab strip, per-tab toolbar, viewers. Colors come from the app tokens only. What a file says
+   has the size of --text, 13 px without a choice; the bars around it keep theirs. */
 .ed-root { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--bg); color: var(--fg); font-family: var(--font-ui); font-size: 13px; min-width: 0; }
 .ed-bar { display: flex; align-items: stretch; flex: 0 0 var(--tab-h); height: var(--tab-h); background: var(--bg-elev); border-bottom: 1px solid var(--border); min-width: 0; }
 .ed-tabs { display: flex; flex: 1 1 auto; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
@@ -70,7 +71,7 @@
 audio.ed-player { width: min(560px, 100%); }
 
 /* json tree */
-.ed-json { padding: 8px 0 32px; font-family: var(--font-mono); font-size: 12px; line-height: 1.6; user-select: text; -webkit-user-select: text; }
+.ed-json { padding: 8px 0 32px; font-family: var(--font-mono); font-size: max(12px, var(--text) - 1px); line-height: 1.6; user-select: text; -webkit-user-select: text; }
 .ed-json-row { display: block; width: 100%; padding: 0 12px 0 calc(24px + var(--depth) * 16px); border: 0; background: none; color: var(--fg); font: inherit; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ed-json-row:hover { background: var(--bg-hover); }
 button.ed-json-row { position: relative; cursor: pointer; }
@@ -84,14 +85,14 @@ button.ed-json-row[aria-expanded="true"]::before { content: "▾"; }
 /* notebooks */
 .ed-nb { padding: 20px 24px 64px; }
 .ed-nb-cell { display: flex; gap: 10px; max-width: 980px; margin: 0 auto 14px; }
-.ed-nb-count { flex: 0 0 44px; padding-top: 12px; color: var(--fg-faint); font-family: var(--font-mono); font-size: 12px; text-align: right; user-select: none; -webkit-user-select: none; }
+.ed-nb-count { flex: 0 0 44px; padding-top: 12px; color: var(--fg-faint); font-family: var(--font-mono); font-size: max(12px, var(--text) - 1px); text-align: right; user-select: none; -webkit-user-select: none; }
 .ed-nb-main { flex: 1 1 auto; min-width: 0; }
 .ed-nb .ed-md { max-width: none; margin: 0; padding: 0; }
 .ed-nb-out { margin-top: 8px; }
 .ed-nb .ed-nb-out pre { background: none; border-color: transparent; padding: 0 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ed-nb .ed-nb-out pre.is-error { border-color: var(--danger); padding: 10px 14px; }
 .ed-nb-out img { max-width: 100%; height: auto; background: var(--paper); border-radius: 4px; }
-.ed-nb-note { color: var(--fg-muted); font-size: 12px; }
+.ed-nb-note { color: var(--fg-muted); font-size: max(12px, var(--text) - 1px); }
 
 /* text of a Word document */
 .ed-docx-note { display: flex; align-items: center; gap: 10px; }
@@ -100,7 +101,7 @@ button.ed-json-row[aria-expanded="true"]::before { content: "▾"; }
 .ed-md .ed-docx-text { white-space: pre-wrap; }
 
 /* csv */
-.ed-csv { font-family: var(--font-mono); font-size: 12px; }
+.ed-csv { font-family: var(--font-mono); font-size: max(12px, var(--text) - 1px); }
 .ed-csv-table { border-collapse: separate; border-spacing: 0; }
 .ed-csv-table th, .ed-csv-table td { padding: 3px 10px; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); white-space: nowrap; max-width: 420px; overflow: hidden; text-overflow: ellipsis; text-align: left; user-select: text; -webkit-user-select: text; }
 .ed-csv-table thead th { position: sticky; top: 0; z-index: 1; background: var(--bg-elev); color: var(--fg); font-weight: 600; }
@@ -120,7 +121,7 @@ button.ed-json-row[aria-expanded="true"]::before { content: "▾"; }
 
 /* markdown preview, GitHub-like. `contain` keeps whatever a document positions or paints inside the article. */
 .ed-md-scroll { background: var(--bg); }
-.ed-md { contain: content; max-width: 860px; margin: 0 auto; padding: 28px 32px 64px; font-family: var(--font-ui); font-size: 15px; line-height: 1.6; color: var(--fg); word-wrap: break-word; user-select: text; -webkit-user-select: text; }
+.ed-md { contain: content; max-width: 860px; margin: 0 auto; padding: 28px 32px 64px; font-family: var(--font-ui); font-size: max(12px, var(--text) + 2px); line-height: 1.6; color: var(--fg); word-wrap: break-word; user-select: text; -webkit-user-select: text; }
 .ed-md > *:first-child { margin-top: 0 !important; }
 .ed-md > *:last-child { margin-bottom: 0 !important; }
 .ed-md h1, .ed-md h2, .ed-md h3, .ed-md h4, .ed-md h5, .ed-md h6 { margin: 24px 0 14px; font-weight: 600; line-height: 1.25; color: var(--fg); }
@@ -152,7 +153,7 @@ button.ed-json-row[aria-expanded="true"]::before { content: "▾"; }
 .ed-md code, .ed-md kbd, .ed-md pre { font-family: var(--font-mono); }
 .ed-md code { font-size: max(12px, 0.85em); padding: 0.15em 0.4em; border-radius: 4px; background: var(--bg-elev); border: 1px solid var(--border); }
 .ed-md kbd { font-size: max(12px, 0.8em); padding: 0.1em 0.45em; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; background: var(--bg-elev); }
-.ed-md pre { margin: 0 0 14px; padding: 12px 14px; overflow: auto; font-size: 13px; line-height: 1.5; background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius); tab-size: 2; }
+.ed-md pre { margin: 0 0 14px; padding: 12px 14px; overflow: auto; font-size: var(--text); line-height: 1.5; background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius); tab-size: 2; }
 .ed-md pre code { padding: 0; border: 0; border-radius: 0; background: transparent; font-size: inherit; white-space: pre; }
 .ed-md pre.ed-mermaid-error { border-color: var(--danger); }
 .ed-md .ed-table-wrap { overflow-x: auto; margin: 0 0 14px; }

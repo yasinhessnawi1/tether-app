@@ -92,7 +92,7 @@ function themeExt(theme: "dark" | "light"): Extension {
 }
 
 const baseTheme = EditorView.theme({
-  "&": { height: "100%", fontSize: "13px" },
+  "&": { height: "100%", fontSize: "var(--text)" },
   "&.cm-focused": { outline: "none" },
   ".cm-scroller": { fontFamily: "var(--font-mono)", lineHeight: "1.5", overflow: "auto" },
   ".cm-content": { fontFamily: "var(--font-mono)" },
@@ -394,6 +394,8 @@ export function createTextPane(host: ViewerHost, opts: TextPaneOpts = {}): TextP
     }
   });
 
+  const offSize = host.ctx.on("text-size", () => view?.requestMeasure());
+
   const fail = (title: string, msg: string): false => {
     failed = true;
     clear(cmHost);
@@ -445,6 +447,7 @@ export function createTextPane(host: ViewerHost, opts: TextPaneOpts = {}): TextP
     dispose() {
       disposed = true;
       offTheme();
+      offSize();
       notice.remove();
       conflict.remove();
       try {

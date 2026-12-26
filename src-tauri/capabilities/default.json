@@ -73,6 +73,7 @@
     "allow-remote-view-close",
     "allow-remote-view-url",
     "allow-remote-view-navigate",
+    "allow-remote-view-zoom",
     "allow-local-port-open",
     "allow-idea-place",
     "allow-idea-guide",
