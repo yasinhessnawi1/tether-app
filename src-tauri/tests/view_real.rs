@@ -113,7 +113,7 @@ fn the_page_and_the_real_claude() {
 
     let spec = PtySpec { machine: "local".into(), kind: "claude".into(), cwd: work.to_string_lossy().into_owned(), env_config_dir: None, args: Some(vec!["--permission-mode".into(), "default".into()]), cols: 120, rows: 40 };
     let note = json!({ "title": "Work", "spec": { "kind": "claude", "machine": "local", "cwd": spec.cwd, "args": spec.args } }).to_string();
-    let ptys = PtyManager::hidden();
+    let ptys = PtyManager::default();
     let tab = ptys.open_unseen(spec, note).unwrap();
     let views = Views::default();
     views.open(&ptys, &tab).unwrap();
