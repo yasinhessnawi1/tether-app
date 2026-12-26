@@ -50,7 +50,7 @@ jobs:
           py="python=$PWD/engine/venv/$bin/python$x|py/engine.py"; rs="rust=rs/target/release/engine$x"
           [ "$RUNNER_OS" != Windows ] || py="python=$(cygpath -w "$PWD/engine/venv/Scripts/python.exe")|py/engine.py"
           harness/$bin/python$x drive.py rules "$rs" "$py"
-          harness/$bin/python$x drive.py speed "$rs" "$py"
+          harness/$bin/python$x drive.py speed "$rs" "rust_one_file=rs/target/release/engine$x|delete" "$py"
           harness/$bin/python$x drive.py find "$rs" "$py"
 
   # One system is enough to see what a model for meaning finds and costs.

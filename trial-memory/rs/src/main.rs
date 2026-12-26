@@ -161,8 +161,11 @@ fn answer(db: &mut Connection, q: &Value) -> rusqlite::Result<Value> {
 }
 
 fn main() {
-    let mut db = Connection::open(std::env::args().nth(1).expect("a file")).unwrap();
-    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA secure_delete=ON;").unwrap();
+    // `engine [delete] <file>`: with "delete" nothing that is forgotten stays in a second file.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut db = Connection::open(args.last().expect("a file")).unwrap();
+    let journal = if args.len() > 1 { "DELETE" } else { "WAL" };
+    db.execute_batch(&format!("PRAGMA journal_mode={journal}; PRAGMA secure_delete=ON;")).unwrap();
     let there = db.query_row("SELECT 1 FROM sqlite_master WHERE name='memory_chunks'", [], |_| Ok(())).optional().unwrap();
     if there.is_none() {
         db.execute_batch(include_str!("../../table.sql")).unwrap();
