@@ -624,13 +624,14 @@ impl Shelf {
 
     /// A conversation that was branched or resumed as a copy has another id, and carries over what was said
     /// before. So where the one that asked is not open, its answer goes to the open one that has the very
-    /// question in its own transcript, and to no other. True while one has no transcript yet.
-    fn inherit(&self, here: &[(String, By)], transcript: impl Fn(&str) -> Option<PathBuf>) -> bool {
-        let alone = |q: &&Asked| q.answer.is_some() && !q.heard && q.by.session.is_some() && !here.iter().any(|(_, w)| q.of(w));
+    /// question in its own transcript, and to no other. True while one has no transcript yet. `heir`: only for
+    /// this one, which looks at its shelf, and also what has no answer yet: it would think that it is gone.
+    fn inherit(&self, here: &[(String, By)], heir: Option<&By>, transcript: impl Fn(&str) -> Option<PathBuf>) -> bool {
+        let alone = |q: &&Asked| (q.answer.is_some() || heir.is_some()) && q.withdrawn.is_none() && !q.heard && q.by.session.is_some() && !here.iter().any(|(_, w)| q.of(w));
         let alone: Vec<Asked> = self.with(|d| (d.all.iter().filter(alone).cloned().collect(), false));
         let mut young = false;
         for q in alone {
-            for (_, who) in here {
+            for (_, who) in here.iter().filter(|(_, w)| heir.is_none_or(|h| h.pid == w.pid)) {
                 // Only one that is sure, see `confirmed`.
                 let Some(session) = &who.session else { continue };
                 let key = (q.uid, session.clone());
@@ -670,7 +671,7 @@ impl Shelf {
         }
         let Some(there) = ptys.list_settled() else { return true };
         let here = sessions_in(there);
-        let young = self.inherit(&here, |session| crate::sessions::transcript(session));
+        let young = self.inherit(&here, None, |session| crate::sessions::transcript(session));
         let (now, mut left) = self.waiting(&here, crate::shelf::now());
         left |= young;
         for (tab, pid) in now {
@@ -921,7 +922,13 @@ pub fn take(ptys: &PtyManager, tab: Option<&str>, what: &Value) -> Option<(Strin
     }
     let me = tab.and_then(|t| by_tab(ptys, t));
     Some(match me {
-        Some(me) => ptys.shelf().serve(&me, what, now()),
+        Some(me) => {
+            // While Tether starts, the one that asked may only not be there yet.
+            if let Some(there) = ptys.list_settled().filter(|_| op != "shelf_ask") {
+                ptys.shelf().inherit(&sessions_in(there), Some(&me), |session| crate::sessions::transcript(session));
+            }
+            ptys.shelf().serve(&me, what, now())
+        }
         None => ("Tether does not know this session, so it has no shelf. Ask in your reply instead.".into(), true),
     })
 }
@@ -1113,7 +1120,6 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let s = Shelf::default();
         ask(&s, &by(1, "a"), "Blue?");
-        s.answer(1, yes()).unwrap();
         let at = s.all()[0].at;
         let row = |t: i64, name: &str, kind: &str| {
             let mut v = json!({ "type": kind, "timestamp": crate::sessions::iso(at.saturating_add_signed(t)), "message": { "content": [{ "type": "tool_use", "name": name, "input": { "kind": "question", "question": " Blue? " } }] } });
@@ -1126,15 +1132,26 @@ mod tests {
         let unsure = By { session: None, ..by(4, "") };
         let here = [("pty-1".to_string(), by(3, "c")), ("pty-2".to_string(), by(2, "b")), ("pty-3".to_string(), unsure)];
         [2, 3, 4].into_iter().for_each(|p| s.ready(p));
-        assert!(s.inherit(&here, find), "it has no transcript before its first message");
+        // It has no answer yet, and waits for whoever has the question when that one looks.
+        std::fs::write(&mine, row(-10, call, "assistant")).unwrap();
+        for (heir, whose) in [(None, "a"), (Some(&here[0].1), "a"), (Some(&here[1].1), "b")] {
+            s.inherit(&here, heir, find);
+            assert_eq!(s.all()[0].by.session.as_deref(), Some(whose));
+        }
+        assert_eq!(read(&s, &by(2, "b"), later())["still_waiting"][0]["question"], "Blue?");
+        std::fs::remove_file(&mine).unwrap();
+        s.with(|d| ((), { d.all[0].by = by(1, "a"); true }));
+        lock(&s.0.looked).clear();
+        s.answer(1, yes()).unwrap();
+        assert!(s.inherit(&here, None, find), "it has no transcript before its first message");
         assert_eq!(s.waiting(&here, later()).0, []);
         std::fs::write(&mine, row(-10, call, "assistant")).unwrap();
         lock(&s.0.looked).clear();
         // The one that asked is open: it is for that one.
         let both = [here[1].clone(), ("pty-4".to_string(), by(9, "a"))];
-        assert!(!s.inherit(&both, find));
+        assert!(!s.inherit(&both, None, find));
         assert_eq!(s.all()[0].by.session.as_deref(), Some("a"));
-        assert!(!s.inherit(&here, find));
+        assert!(!s.inherit(&here, None, find));
         assert_eq!(s.waiting(&here, later()).0, [("pty-2".to_string(), 2)]);
         assert_eq!(read(&s, &by(3, "c"), later())["answers_from_the_person"], json!([]));
         assert_eq!(read(&s, &by(2, "b"), later())["answers_from_the_person"][0]["answer"], "Yes");
