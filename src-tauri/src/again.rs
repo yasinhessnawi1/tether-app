@@ -416,7 +416,8 @@ fn seen(ptys: &PtyManager, before: &HashMap<String, Running>, at: u64) -> Option
             t.id.clone(),
             Running {
                 tab: t.id,
-                works: doing.map_or(old.is_some_and(|o| o.works), |d| matches!(d, Doing::Works | Doing::Failed)),
+                // What runs beside its prompt would be lost with it, and so counts as work.
+                works: ptys.beside(&t.id) == Some(true) || doing.map_or(old.is_some_and(|o| o.works), |d| matches!(d, Doing::Works | Doing::Failed)),
                 tries: old.filter(|_| !steady).map_or(0, |o| o.tries),
                 since: old.map_or(at, |o| o.since),
                 session,

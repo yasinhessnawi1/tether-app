@@ -554,9 +554,13 @@ pub(crate) fn tail_of(session_id: &str) -> std::io::Result<Vec<u8>> {
 }
 
 fn tail_at(transcript: &Path) -> std::io::Result<Vec<u8>> {
+    tail_from(transcript, 262_144)
+}
+
+pub(crate) fn tail_from(transcript: &Path, most: u64) -> std::io::Result<Vec<u8>> {
     let mut f = fs::File::open(transcript)?;
     let len = f.metadata()?.len();
-    f.seek(SeekFrom::Start(len.saturating_sub(262_144)))?;
+    f.seek(SeekFrom::Start(len.saturating_sub(most)))?;
     let mut b = Vec::new();
     f.read_to_end(&mut b)?;
     Ok(b)

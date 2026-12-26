@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use super::{keys, rows, State, WHOLE};
-use crate::pty::{PtyManager, Turn};
+use crate::pty::{Doing, PtyManager, Turn};
 
 /// A key that comes with a paste is taken for a part of it.
 const PASTE_MS: u64 = 150;
@@ -60,7 +60,7 @@ pub enum Outcome {
 trait World {
     /// From the terminal's word and Claude's file, read now.
     fn state(&mut self) -> State;
-    /// Claude's own file says that it is at its prompt. Only then may a key go without the live link.
+    /// Somebody says that it is at its prompt. Only then may a key go without the live link.
     fn at_prompt(&mut self) -> bool;
     /// Something may stand in Claude's box.
     fn touched(&mut self) -> bool;
@@ -271,12 +271,14 @@ impl Here<'_> {
 
 impl World for Here<'_> {
     fn state(&mut self) -> State {
-        let status = self.its().and_then(|f| f.status);
-        super::state_of(self.ptys.doing(self.tab), status.as_deref()).0
+        self.ptys.look_now(self.tab, false);
+        let terminal = self.ptys.doing(self.tab);
+        let status = self.its().filter(|f| !f.damaged || terminal.is_none()).and_then(|f| f.status);
+        super::state_of(terminal, status.as_deref())
     }
 
     fn at_prompt(&mut self) -> bool {
-        matches!(self.its().and_then(|f| f.status).as_deref(), Some("idle" | "shell"))
+        matches!(self.ptys.doing(self.tab), Some(Doing::Rests | Doing::Failed)) || matches!(self.its().and_then(|f| f.status).as_deref(), Some("idle" | "shell"))
     }
 
     fn touched(&mut self) -> bool {

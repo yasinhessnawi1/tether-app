@@ -39,7 +39,7 @@ export function free(sessions: readonly Pick<SessionInfo, "machine" | "sessionId
   // one message to take it, one to say where it is written down
   if (room.waits || room.left < 2) return out;
   sessions.forEach((s, i) => {
-    if (s.live?.status !== "idle") return;
+    if (s.live?.status !== "idle" && s.live?.status !== "shell") return;
     const there = ptys.filter((p) => readNote(p.note)?.spec.machine === s.machine);
     const tab = terminalOf(there, { sessionId: s.sessionId, pid: s.live.pid })?.id;
     const m = room.members.find((x) => x.tab === tab);

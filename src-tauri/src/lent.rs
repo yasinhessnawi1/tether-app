@@ -333,6 +333,7 @@ pub fn open(ptys: &PtyManager, dir: &Path, place: &str, exe: &str) -> std::io::R
     let lent = ptys.lent().clone();
     lent.load(dir);
     crate::shelf::keep_stopped(ptys);
+    crate::standing::watch(ptys.clone());
     let p = ptys.clone();
     ptys.asks().on_room(move |tab, what| {
         if let Some(answer) = crate::peer::check::take(what).or_else(|| crate::peer::join::take(what)).or_else(|| crate::shelf::take(&p, tab, what)).or_else(|| crate::drive::take(&p, tab, what)) {

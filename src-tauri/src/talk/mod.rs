@@ -6,7 +6,7 @@
 //! passes on what Claude writes while it is written (`door`); any other goes by its transcript.
 
 pub mod door;
-mod keys;
+pub(crate) mod keys;
 pub mod map;
 pub mod read;
 pub mod rows;
@@ -82,45 +82,46 @@ pub struct Facts {
     pub broken: Option<String>,
 }
 
-/// The terminal's own word and Claude's file. The file lags a moment behind, and knows more.
-fn state_of(terminal: Option<Doing>, status: Option<&str>) -> (State, bool) {
+/// What `standing` says, and Claude's file where that one knows more: a menu the person has opened, and the
+/// first moment. That the file says "busy" is no turn: it goes on saying so beside a prompt.
+fn state_of(terminal: Option<Doing>, status: Option<&str>) -> State {
     use State::*;
-    let state = match (terminal, status) {
+    match (terminal, status) {
         (Some(Doing::Ended), _) => Ended,
         // Who says that it asks is right, whoever else has not noticed yet.
         (Some(Doing::Asks), _) | (_, Some("waiting")) => Asks,
-        // The terminal calls it work when only a command in the background runs.
         (_, Some("shell")) => Prompt,
-        (_, Some("busy")) | (Some(Doing::Works), _) => Answers,
+        (Some(Doing::Works), _) => Answers,
         (Some(Doing::Failed), _) => Failed,
         (Some(Doing::Rests), _) | (None, Some("idle")) => Prompt,
-        // A word nobody knows: not free, and no question that is known.
+        // Busy, or a word nobody knows: not free, and no question that is known.
         (None, Some(_)) => Answers,
         (None, None) => Starting,
-    };
-    (state, status == Some("shell"))
+    }
 }
 
 /// What Claude writes down about a process of its own.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct File {
-    session: String,
-    cwd: String,
-    status: Option<String>,
-    waits_for: Option<String>,
-    version: Option<String>,
+pub(crate) struct File {
+    pub session: String,
+    pub cwd: String,
+    pub status: Option<String>,
+    /// Since when, in ms since 1970; 0 when it does not say.
+    pub status_at: u64,
+    pub waits_for: Option<String>,
+    pub version: Option<String>,
     /// The file is damaged: Claude does not write it any more, and another conversation may run by now.
-    damaged: bool,
+    pub damaged: bool,
 }
 
-fn file_of(text: &str) -> Option<File> {
+pub(crate) fn file_of(text: &str) -> Option<File> {
     let (v, whole) = sessions::first_json(text)?;
     let s = |k: &str| v[k].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
     // It becomes a part of a path.
     let session = s("sessionId").filter(|id| sessions::is_uuid(id))?;
     let status = s("status");
     let waits_for = s("waitingFor").filter(|_| status.as_deref() == Some("waiting"));
-    Some(File { session, cwd: crate::os::slashes(&s("cwd").unwrap_or_default()), status, waits_for, version: s("version"), damaged: !whole })
+    Some(File { session, cwd: crate::os::slashes(&s("cwd").unwrap_or_default()), status, status_at: v["statusUpdatedAt"].as_u64().unwrap_or(0), waits_for, version: s("version"), damaged: !whole })
 }
 
 /// Which of Claude's processes is the one in this terminal: one that is not started by another of them.
@@ -134,7 +135,7 @@ fn under(pid: u32, root: u32) -> bool {
 }
 
 /// Claude's own file for the process in this terminal.
-fn find_file(root: u32) -> Option<PathBuf> {
+pub(crate) fn find_file(root: u32) -> Option<PathBuf> {
     for d in crate::profiles::profile_dirs("local").unwrap_or_default() {
         if let Some(pid) = topmost(root, &sessions::local_registry(&d.dir), under) {
             return Some(PathBuf::from(&d.dir).join("sessions").join(format!("{pid}.json")));
@@ -144,7 +145,7 @@ fn find_file(root: u32) -> Option<PathBuf> {
 }
 
 /// The transcript of a session: where its folder says, or wherever it is.
-fn find_transcript(file: &std::path::Path, of: &File) -> Option<PathBuf> {
+pub(crate) fn find_transcript(file: &std::path::Path, of: &File) -> Option<PathBuf> {
     let name = format!("{}.jsonl", of.session);
     let near = file.parent()?.parent()?.join("projects").join(sessions::encode_cwd(&of.cwd)).join(&name);
     if near.is_file() {
@@ -262,7 +263,10 @@ impl View {
             broken = Some("This transcript is written in a way that Tether does not know.".into());
         }
         let says = r.map(|r| r.says.clone()).unwrap_or_default();
-        let (state, background) = state_of(terminal, its.as_ref().and_then(|f| f.status.as_deref()));
+        // A damaged file is not written any more: what it says of now is old.
+        let status = its.as_ref().filter(|f| !f.damaged || terminal.is_none()).and_then(|f| f.status.as_deref());
+        let state = state_of(terminal, status);
+        let background = status == Some("shell");
         let guessed = self.session.is_some() && terminal != Some(Doing::Ended) && its.as_ref().is_none_or(|f| f.damaged);
         let its = its.unwrap_or_default();
         let facts = Facts {
@@ -328,6 +332,7 @@ impl Views {
             seen.live = door::parts(&texts, has);
             seen.facts.live = ptys.doors().live(tab);
         }
+        seen.facts.background |= ptys.beside(tab) == Some(true);
         Ok(seen)
     }
 
@@ -493,7 +498,8 @@ mod tests {
             (Some(Doing::Asks), None, Asks),
             // the file is a moment behind
             (Some(Doing::Works), Some("idle"), Answers),
-            (Some(Doing::Rests), Some("busy"), Answers),
+            // or was not written any more, or an agent runs beside the prompt
+            (Some(Doing::Rests), Some("busy"), Prompt),
             // a command in the background
             (Some(Doing::Works), Some("shell"), Prompt),
             (Some(Doing::Failed), Some("idle"), Failed),
@@ -503,9 +509,8 @@ mod tests {
             (None, Some("something new"), Answers),
             (Some(Doing::Ended), Some("busy"), Ended),
         ] {
-            assert_eq!(state_of(terminal, file).0, want, "{terminal:?} {file:?}");
+            assert_eq!(state_of(terminal, file), want, "{terminal:?} {file:?}");
         }
-        assert!(state_of(None, Some("shell")).1 && !state_of(None, Some("busy")).1);
     }
 
     #[test]
