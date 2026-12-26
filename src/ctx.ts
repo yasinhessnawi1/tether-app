@@ -74,6 +74,11 @@ export interface AppEvents {
   "tab-says": void;
   /** Terminal, files and web pages have another size of text. */
   "text-size": void;
+  /** The Claude tab in front, by its key; null when a web page is, the persona, or nothing. */
+  "tab-front": string | null;
+  /** The program of a Claude tab does something else now, or is another one. */
+  "tab-told": string;
+  "tab-gone": string;
   /** Show this session's claude.ai page: in its account's Remote view when that is set up, else the browser. */
   /** Show a Claude artifact in the Remote view of the account that can see it. */
   "artifact-open": { url: string };

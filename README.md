@@ -127,6 +127,9 @@ The full check runs on a made-up home folder with stand-ins for `claude`, `ssh` 
 reads no Claude folder of yours, starts no real `claude` and contacts no host. A push to `main` runs it
 on GitHub, and there Windows and a Linux server are also installed, paired, updated and removed for real.
 
+The input `real` of the workflow plays the pages of sessions (`tests/view_real.rs`) and the persona with the
+real Claude Code on GitHub's machines, against a scripted model, without an account.
+
 ### Self test
 
 ```sh
@@ -226,6 +229,8 @@ A Tauri v2 app: Rust behind, plain TypeScript in front, xterm.js for the termina
 | `src-tauri/src/peer/` | paired computers, over [iroh](https://github.com/n0-computer/iroh) |
 | `src-tauri/src/own.rs`, `src/own/` | Tether's own settings, and how paired computers keep them the same |
 | `src-tauri/src/ask.rs`, `desk.rs`, `notch.rs` | Claude's questions outside the terminal |
+| `src-tauri/src/talk/`, `src/talk/` | a session as a page: `read.rs` and `rows.rs` read its transcript, `send.rs` is the only place that presses keys for it, `door.rs` and `seal.rs` listen to the mod in `src-tauri/mod/` |
+| `compat/claude-code.json` | what Tether knows of Claude Code; `scripts/claude-watch/` compares it with a new version |
 | `src-tauri/src/written.rs`, `goahead.rs` | the question an answer ends with |
 | `src-tauri/src/update.rs` | signed updates |
 

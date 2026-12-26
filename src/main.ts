@@ -33,6 +33,7 @@ import { mountShelf } from "./shelf/index";
 import { startDrive } from "./drive/index";
 import { mountClaudeTabs, mountShellTabs } from "./terminal/index";
 import { mountPersona } from "./persona/index";
+import { mountSwitch, type TalkSwitch } from "./talk/setting";
 import { mountApps } from "./apps/index";
 import type { KeptTab } from "./terminal/tabs";
 import { FrontBefore, keptMeta, readNote, writeNote, type TabNote } from "./terminal/util";
@@ -158,6 +159,7 @@ function start(): void {
   let editor: EditorArea | null = null;
   let claudeTabs: ReturnType<typeof mountClaudeTabs> | null = null;
   let shellTabs: ReturnType<typeof mountShellTabs> | null = null;
+  let talk: TalkSwitch | null = null;
 
   // ---- dialogs -----------------------------------------------------------
 
@@ -832,6 +834,7 @@ function start(): void {
         return;
       }
       layout.ask("claude");
+      if (talk?.now()?.put(text)) return;
       claudeTabs.sendText(text);
     },
     toast(msg, kind = "info", seen) {
@@ -912,8 +915,10 @@ function start(): void {
       onSession: onClaudeSession,
       onRuns: onCarried,
       extra: (key) => tabRecs.get(key) ?? null,
+      focusPage: () => talk?.now()?.focus() ?? false,
     }),
   );
+  if (claudeTabs) talk = mountSwitch(ctx, claudeTabs);
   const persona = guard("persona", layout.claudeEl, () => (claudeTabs ? mountPersona(ctx, claudeTabs, () => layout.showLower("shelf")) : null));
   shellTabs = guard("shell", layout.shellEl, () => mountShellTabs(layout.shellEl, ctx));
   guard("apps", layout.appsEl, () => layout.appsEl.appendChild(mountApps(ctx)));
@@ -1130,6 +1135,7 @@ function start(): void {
       ...SIZES.map((s) => ({ label: s + "%", on: s === size, action: () => changeText({ size: s }) })),
       { label: "Terminal and files larger", disabled: apart >= MOST_APART, action: () => changeText({ apart: apart + 1 }), separatorBefore: true },
       { label: "Terminal and files smaller", disabled: apart <= -MOST_APART, action: () => changeText({ apart: apart - 1 }) },
+      ...(talk ? [{ label: "Sessions as pages…", on: talk.on, action: () => talk?.ask(), separatorBefore: true }] : []),
     ]);
   };
   onContrast(() => {
@@ -1322,7 +1328,11 @@ function start(): void {
       } else if (appKeys(e) && key === "w") {
         take();
         if (!e.repeat) closeFocusedTab();
-      } else if (persona && appKeys(e) && key === "j") {
+      } else if (talk?.now() && appKeys(e) && key === "j" && claudeTabs?.frontTab()) {
+        // The other face of the session in front. From everywhere else the persona has this key.
+        take();
+        if (!e.repeat) talk.now()?.toggle();
+      } else if (persona && ((appKeys(e) && key === "j") || (IS_MAC && talk?.now() && appKeys(e, true) && key === "j"))) {
         take();
         if (!e.repeat) persona.toggle();
       } else if (e.ctrlKey && !e.metaKey && !e.altKey && (e.code === "Backquote" || e.key === "`")) {

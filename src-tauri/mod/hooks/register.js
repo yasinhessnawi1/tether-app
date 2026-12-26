@@ -1,0 +1,217 @@
+// Tether's ear in a session it shows as a page. It passes on what Claude writes while it is written, and
+// puts into Claude's box what the person sends there. It changes nothing, decides nothing, and never
+// waits for Tether. See src/talk/door.rs in Tether for the other end.
+
+const GATHER = 50 // ms that pieces are collected
+const AGAIN = 3000 // ms until Tether is tried again when it does not answer
+const MOST = 256 * 1024 // letters that wait for it; more is dropped, and stands in the transcript
+
+let place = null // a socket, or a file that says port and key
+let link = null // to that port: only after the other end has proved that it is Tether
+let unsent = []
+let size = 0
+let planned = false
+let sending = false
+let away = false
+let listening = false
+
+const net = () => !!place?.endsWith('.json')
+
+// A socket stands in a folder of this user alone. A port is anybody's once Tether has gone. So the key never
+// goes there, nobody without it can read what does, and nothing counts that Tether has not signed. The other
+// end of this is src/talk/seal.rs.
+const letters = new TextEncoder()
+const hex = b => Array.from(b, x => x.toString(16).padStart(2, '0')).join('')
+const bytes = h => Uint8Array.from(h.match(/../g) ?? [], x => parseInt(x, 16))
+
+async function sha(...parts) {
+  const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0))
+  let at = 0
+  for (const p of parts) {
+    all.set(p, at)
+    at += p.length
+  }
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', all))
+}
+
+async function hmac(key, text) {
+  const block = new Uint8Array(64)
+  block.set(key.length > 64 ? await sha(key) : key)
+  return sha(block.map(b => b ^ 0x5c), await sha(block.map(b => b ^ 0x36), letters.encode(text)))
+}
+
+async function hide(key, nonce, text) {
+  const out = Uint8Array.from(text)
+  for (let at = 0; at < out.length; at += 32) {
+    const stream = await hmac(key, `${nonce} ${at / 32}`)
+    for (let i = 0; i < 32 && at + i < out.length; i++) out[at + i] ^= stream[i]
+  }
+  return out
+}
+
+async function way(key, name) {
+  const of = what => hmac(letters.encode(key), `${name} ${what}`)
+  return { hides: await of('hides'), signs: await of('signs') }
+}
+
+async function close(way, about, text) {
+  const nonce = hex(crypto.getRandomValues(new Uint8Array(16)))
+  const said = `${nonce}.${hex(await hide(way.hides, nonce, letters.encode(text)))}`
+  return { nonce, closed: `${said}.${hex(await hmac(way.signs, `${about}\n${said}`))}` }
+}
+
+async function open(way, about, closed) {
+  const [nonce, body, sign] = closed.split('.')
+  if (!sign || sign !== hex(await hmac(way.signs, `${about}\n${nonce}.${body}`))) throw new Error('not Tether')
+  return new TextDecoder().decode(await hide(way.hides, nonce, bytes(body)))
+}
+
+async function closely($, to, path, text, more) {
+  const { nonce, closed } = await close(to.there, path, text)
+  // Nobody sends this on to another place either.
+  const answer = await $.http.fetch(`http://127.0.0.1:${to.port}${path}`, { ...more, method: 'POST', body: closed, redirect: 'manual' })
+  if (!answer.ok) throw new Error('refused')
+  return open(to.back, `${path} ${nonce}`, answer.text)
+}
+
+// The text that comes back. Throws when it was not Tether that answered.
+async function ask($, path, text, more) {
+  if (!net()) {
+    const answer = await $.http.fetch('http://tether' + path, { ...more, method: 'POST', body: text, socketPath: place })
+    if (!answer.ok) throw new Error('refused')
+    return answer.text
+  }
+  try {
+    if (!link) {
+      const { port, key } = JSON.parse(await $.fs.read(place))
+      if (!Number.isInteger(port) || typeof key !== 'string' || key.length < 32) throw new Error('nobody is there')
+      const to = { port, there: await way(key, 'mod to tether'), back: await way(key, 'tether to mod') }
+      // Before the first word: who is there?
+      if ((await closely($, to, '/hello', '')) !== 'tether') throw new Error('not Tether')
+      link = to
+    }
+    return await closely($, link, path, text, more)
+  } catch (error) {
+    link = null
+    throw error
+  }
+}
+
+function note($, what, more) {
+  if (!place) return
+  const last = unsent.at(-1)
+  const length = more?.text?.length ?? 0
+  if (size + length > MOST) {
+    unsent = [{ what: 'gap' }, ...unsent.filter(n => n.what !== 'piece' && n.what !== 'gap')].slice(-200)
+    size = 0
+    if (what === 'piece') return plan($)
+  }
+  size += length
+  if (what === 'piece' && last?.what === 'piece' && last.block === more.block) last.text += more.text
+  else unsent.push({ what, ...more })
+  plan($)
+}
+
+function plan($) {
+  if (planned || away || sending) return
+  planned = true
+  $.clock.after(GATHER, () => send($))
+}
+
+// One at a time: two could arrive the other way round.
+async function send($) {
+  planned = false
+  if (sending) return
+  sending = true
+  if (unsent.length && !away) await post($)
+  sending = false
+  if (unsent.length) plan($)
+}
+
+async function post($) {
+  const items = unsent
+  unsent = []
+  size = 0
+  try {
+    await ask($, '/in', JSON.stringify(items))
+  } catch {
+    away = true
+    // What is said meanwhile stands in the transcript.
+    unsent = [{ what: 'gap' }, ...items.filter(n => n.what !== 'piece' && n.what !== 'gap'), ...unsent].slice(-200)
+    $.clock.after(AGAIN, () => {
+      away = false
+      plan($)
+    })
+  }
+}
+
+// One waiting request is always open. Tether answers it with an order or, in time, with nothing.
+async function listen($) {
+  let wait = 1
+  try {
+    const said = await ask($, '/orders', '', { timeoutMs: 300000 })
+    if (said) {
+      const order = JSON.parse(said)
+      let value
+      try {
+        value = await obey($, order)
+      } catch (error) {
+        value = { error: String(error?.message ?? error) }
+      }
+      note($, 'answer', { id: order.id, value })
+      // The person waits for this one.
+      await send($)
+    }
+  } catch {
+    wait = AGAIN
+  }
+  $.clock.after(wait, () => listen($))
+}
+
+async function obey($, order) {
+  switch (order.do) {
+    case 'fill': return await $.prompt.fill({ text: order.text, mode: 'replace' })
+    case 'read': return await $.prompt.read()
+    default: return { error: 'unknown order' }
+  }
+}
+
+export function register(on) {
+  on('session.start', async ($, e, next) => {
+    place = (await $.env.get('TETHER_VIEW')) || null
+    if (place && !listening) {
+      listening = true
+      $.clock.after(1, () => listen($))
+    }
+    return next(e)
+  })
+  on('turn.step', async function* ($, e, next) {
+    const beneath = next(e)
+    // What agents write stands in their own transcripts.
+    const mine = place && !e.agentId
+    let block = null
+    for await (const piece of beneath) {
+      if (mine && piece.kind !== 'engine') {
+        const of = piece.kind === 'text' ? `${e.index}.${piece.index}` : null
+        if (block !== null && block !== of) note($, 'end')
+        block = of
+        if (of) note($, 'piece', { block: of, text: piece.text })
+      }
+      yield piece
+    }
+    if (block !== null) note($, 'end')
+    return await beneath.result
+  })
+  on('session.append', async ($, e, next) => {
+    if (!e.agentId) note($, 'row')
+    return next(e)
+  })
+  on('turn.complete', async ($, e, next) => {
+    if (!e.agentId) note($, 'over')
+    return next(e)
+  })
+  on('prompt.submit', async ($, e, next) => {
+    note($, 'submit', { text: e.text })
+    return next(e)
+  })
+}

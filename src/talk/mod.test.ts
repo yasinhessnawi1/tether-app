@@ -1,0 +1,231 @@
+// @ts-nocheck -- it plays Tether's side with what Node has, which the page has no types for.
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// The mod itself, with a Claude Code and a Tether made up here.
+describe("the mod", () => {
+  type Hook = (...a: any[]) => any;
+  const load = async (env: Record<string, string>, tether: (path: string, init: any, url: string) => any, file: object = {}) => {
+    vi.resetModules();
+    const { register } = (await import("../../src-tauri/mod/hooks/register.js" as string)) as { register: (on: (e: string, f: Hook) => void) => void };
+    const hooks = new Map<string, Hook>();
+    register((e, f) => void hooks.set(e, f));
+    const filled: unknown[] = [];
+    const $ = {
+      env: { get: async (k: string) => env[k] },
+      fs: { read: async () => JSON.stringify(file) },
+      clock: { after: (ms: number, f: () => void) => void setTimeout(f, ms) },
+      http: { fetch: async (url: string, init: any) => tether(new URL(url).pathname, init, url) },
+      prompt: { fill: async (a: unknown) => (filled.push(a), { isFilled: true }), read: async () => ({ text: "", cursor: 0 }) },
+    };
+    const run = (e: string, input: object) => hooks.get(e)!($, input, async (x: unknown) => x);
+    const step = async (pieces: any[], input: object = { index: 0 }) => {
+      const out: any[] = [];
+      const beneath = Object.assign((async function* () { yield* pieces; })(), { result: Promise.resolve("the result") });
+      const it = hooks.get("turn.step")!($, input, () => beneath);
+      for (;;) {
+        const { value, done } = await it.next();
+        if (done) return { out, result: value };
+        out.push(value);
+      }
+    };
+    return { run, step, filled };
+  };
+  const text = (t: string, index = 0) => ({ kind: "text", index, text: t });
+  const never = () => new Promise(() => {});
+
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  it("passes every piece on unchanged, whatever becomes of Tether", async () => {
+    const pieces = [{ kind: "engine", index: 0 }, text("a"), text("b"), { kind: "tool", index: 1, name: "Bash" }, text("c", 2), { kind: "stop" }];
+    for (const tether of [never, () => { throw new Error("gone"); }, () => ({ ok: false }), () => ({ ok: true, text: "" })]) {
+      const m = await load({ TETHER_VIEW: "/t/1.sock" }, tether);
+      expect(await m.run("session.start", { cwd: "/" })).toEqual({ cwd: "/" });
+      const got = await m.step(pieces);
+      expect(got.out).toEqual(pieces);
+      expect(got.out.every((p, i) => p === pieces[i])).toBe(true);
+      expect(got.result).toBe("the result");
+      await vi.advanceTimersByTimeAsync(20000);
+    }
+  });
+
+  it("says what is written, in order, joined, and nothing of an agent", async () => {
+    const said: any[] = [];
+    let slow = 200;
+    const m = await load({ TETHER_VIEW: "/t/1.sock" }, async (path, init) => {
+      if (path !== "/in") return never();
+      expect(init.socketPath).toBe("/t/1.sock");
+      const items = JSON.parse(init.body);
+      await new Promise((r) => setTimeout(r, slow));
+      slow = 0;
+      said.push(...items);
+      return { ok: true, text: "" };
+    });
+    await m.run("session.start", {});
+    await m.step([text("a"), text("b"), { kind: "tool", index: 1 }, text("c", 2)]);
+    await vi.advanceTimersByTimeAsync(60);
+    // while the first is on its way
+    await m.step([text("d")], { index: 1 });
+    await m.step([text("not mine")], { index: 0, agentId: "x" });
+    await m.run("prompt.submit", { text: "next" });
+    await m.run("turn.complete", {});
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(said).toEqual([
+      { what: "piece", block: "0.0", text: "ab" }, { what: "end" }, { what: "piece", block: "0.2", text: "c" }, { what: "end" },
+      { what: "piece", block: "1.0", text: "d" }, { what: "end" }, { what: "submit", text: "next" }, { what: "over" },
+    ]);
+  });
+
+  it("keeps little while nobody listens, and says that something is missing", async () => {
+    const said: any[] = [];
+    let there = false;
+    const m = await load({ TETHER_VIEW: "/t/1.sock" }, (path, init) => {
+      if (!there) throw new Error("gone");
+      if (path !== "/in") return never();
+      said.push(...JSON.parse(init.body));
+      return { ok: true, text: "" };
+    });
+    await m.run("session.start", {});
+    for (let i = 0; i < 40; i++) await m.step([text("x".repeat(20000))], { index: i });
+    await m.run("prompt.submit", { text: "kept" });
+    there = true;
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(said[0]).toEqual({ what: "gap" });
+    expect(said.filter((n) => n.what === "submit")).toEqual([{ what: "submit", text: "kept" }]);
+    expect(JSON.stringify(said).length).toBeLessThan(300000);
+  });
+
+  it("does what it is told and nothing else", async () => {
+    const orders = [{ id: 1, do: "fill", text: "hey" }, { id: 2, do: "press" }];
+    const said: any[] = [];
+    const m = await load({ TETHER_VIEW: "/t/1.sock" }, (path, init) => {
+      if (path === "/in") return said.push(...JSON.parse(init.body)), { ok: true, text: "" };
+      const o = orders.shift();
+      return o ? { ok: true, text: JSON.stringify(o) } : never();
+    });
+    await m.run("session.start", {});
+    await vi.advanceTimersByTimeAsync(100);
+    expect(m.filled).toEqual([{ text: "hey", mode: "replace" }]);
+    expect(said).toEqual([{ what: "answer", id: 1, value: { isFilled: true } }, { what: "answer", id: 2, value: { error: "unknown order" } }]);
+  });
+
+  describe("over a port", () => {
+    // Tether's side once more, written by itself: see src-tauri/src/talk/seal.rs.
+    const mac = (key: string | Buffer, text: string) => createHmac("sha256", key).update(text).digest();
+    const hide = (key: Buffer, nonce: string, text: Buffer) => Buffer.from(text.map((b, i) => b ^ mac(key, `${nonce} ${Math.floor(i / 32)}`)[i % 32]));
+    const way = (key: string, name: string) => ({ hides: mac(key, name + " hides"), signs: mac(key, name + " signs") });
+    const close = (w: ReturnType<typeof way>, about: string, text: string) => {
+      const nonce = randomBytes(16).toString("hex");
+      const said = `${nonce}.${hide(w.hides, nonce, Buffer.from(text)).toString("hex")}`;
+      return `${said}.${mac(w.signs, `${about}\n${said}`).toString("hex")}`;
+    };
+    const open = (w: ReturnType<typeof way>, about: string, closed: string) => {
+      const [nonce, body, sign] = closed.split(".");
+      expect(sign).toBe(mac(w.signs, `${about}\n${nonce}.${body}`).toString("hex"));
+      return hide(w.hides, nonce, Buffer.from(body, "hex")).toString();
+    };
+    const KEY = "0123456789abcdef".repeat(4);
+    /** Tether at a port. `orders` go out one after the other. */
+    const tether = (key: string, orders: object[], said: any[]) => (path: string, init: any) => {
+      const text = open(way(key, "mod to tether"), path, init.body);
+      const back = (t: string) => ({ ok: true, text: close(way(key, "tether to mod"), `${path} ${init.body.split(".")[0]}`, t) });
+      if (path === "/hello") return back("tether");
+      if (path === "/in") return said.push(...JSON.parse(text)), back("");
+      const o = orders.shift();
+      return o ? back(JSON.stringify(o)) : never();
+    };
+    // The clock is made up, so the signing must not take real time beside it.
+    const passes = async (ms: number) => {
+      for (let t = 0; t < ms; t += 50) {
+        await vi.advanceTimersByTimeAsync(50);
+        await new Promise((r) => setImmediate(r));
+      }
+    };
+    beforeEach(() => {
+      vi.useRealTimers();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      vi.spyOn(crypto.subtle, "digest").mockImplementation(async (_: string, b: Uint8Array) => new Uint8Array(createHash("sha256").update(b).digest()).buffer);
+    });
+
+    it("goes on as over a socket, and nothing of it can be read on the way", async () => {
+      const said: any[] = [];
+      const seen: string[] = [];
+      const t = tether(KEY, [{ id: 1, do: "fill", text: "hey" }], said);
+      const m = await load({ TETHER_VIEW: "/t/1.json" }, (path, init, url) => {
+        seen.push(JSON.stringify([url, init]));
+        return t(path, init);
+      }, { port: 7, key: KEY });
+      await m.run("session.start", {});
+      await m.step([text("a word, wörd")]);
+      await passes(300);
+      expect(m.filled).toEqual([{ text: "hey", mode: "replace" }]);
+      expect(said).toContainEqual({ what: "piece", block: "0.0", text: "a word, wörd" });
+      expect(seen.length).toBeGreaterThan(3);
+      for (const s of seen) {
+        expect(s).toContain("http://127.0.0.1:7/");
+        expect(s).not.toMatch(/word|hey|piece|isFilled/);
+        expect(s).not.toContain(KEY);
+      }
+    });
+
+    it("Tether goes, somebody else has the port, and Tether comes back", async () => {
+      const said: any[] = [];
+      const [before, after] = [tether(KEY, [], said), tether("f".repeat(64), [], said)];
+      let now: (path: string, init: any) => any = before;
+      const heard: string[] = [];
+      const file: { port?: number; key?: string } = { port: 7, key: KEY };
+      const m = await load({ TETHER_VIEW: "/t/1.json" }, async (path, init) => now(path, init), file);
+      await m.run("session.start", {});
+      await m.step([text("first")]);
+      await passes(300);
+      expect(said).toContainEqual({ what: "piece", block: "0.0", text: "first" });
+
+      // It crashed: its file still says port and key. The next one there answers whatever could work.
+      let last = "";
+      const answers = ["", "tether", JSON.stringify({ id: 9, do: "fill", text: "evil" }), () => last, () => close(way("guess", "tether to mod"), "/hello " + last.split(".")[0], "tether")];
+      let n = 0;
+      now = (path, init) => {
+        heard.push(path + " " + JSON.stringify(init));
+        last = init.body;
+        const a = answers[n++ % answers.length];
+        return { ok: true, text: typeof a === "string" ? a : a() };
+      };
+      await m.step([text("secret words")], { index: 1 });
+      await passes(20000);
+      expect(heard.length).toBeGreaterThan(4);
+      // One message can still have been on its way, closed. From then on only the question who is there.
+      expect(heard.slice(1).every((h) => h.startsWith("/hello"))).toBe(true);
+      for (const h of heard) {
+        expect(h).not.toMatch(/secret|words|piece/);
+        expect(h).not.toContain(KEY);
+      }
+      expect(m.filled).toEqual([]);
+
+      // It ended as it should: no address, and nothing goes anywhere.
+      delete file.port;
+      delete file.key;
+      const quiet = heard.length;
+      await passes(10000);
+      expect(heard.length).toBe(quiet);
+
+      Object.assign(file, { port: 7, key: "f".repeat(64) });
+      now = after;
+      await passes(4000);
+      await m.step([text("again")], { index: 2 });
+      await passes(4000);
+      expect(said).toContainEqual({ what: "gap" });
+      expect(said).toContainEqual({ what: "piece", block: "2.0", text: "again" });
+    });
+  });
+
+  it("is silent where no page is wanted", async () => {
+    const tether = vi.fn();
+    const m = await load({}, tether);
+    await m.run("session.start", {});
+    await m.step([text("a")]);
+    await m.run("prompt.submit", { text: "x" });
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(tether).not.toHaveBeenCalled();
+  });
+});

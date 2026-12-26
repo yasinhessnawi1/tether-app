@@ -26,7 +26,7 @@ const must = async (what: () => boolean, why: string | (() => string), ms = 5000
 const named = (el: Element | null): string => (el ? el.tagName.toLowerCase() + (el.className ? "." + String(el.className).split(" ").join(".") : "") : "nothing");
 
 // Key codes of a Mac.
-const KEY = { tab: "48", escape: "53", enter: "36", backquote: "50", b: "11", n: "45", w: "13", j: "38", equal: "24", minus: "27", zero: "29", down: "125", up: "126", home: "115", end: "119", q: "12" };
+const KEY = { tab: "48", escape: "53", enter: "36", backquote: "50", b: "11", n: "45", w: "13", j: "38", equal: "24", minus: "27", zero: "29", down: "125", up: "126", home: "115", end: "119", q: "12", f: "3" };
 
 export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<void> {
   const claude = hd.claude!;
@@ -1077,6 +1077,252 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await must(() => shown(".psn-root").length === 0, "the same key does not lead back");
     await keyboardIn(".lay-claude", "after the way back");
     return "set up, shown and left by keyboard";
+  });
+
+  await check("a session as a page", async () => {
+    if (!env.pictures) throw new Skip("TETHER_SMOKE_PICTURES is not set");
+    const app = await api.appEnv("TETHER_SMOKE_APP");
+    const page = () => shown(".tk")[0];
+    const why = () => shown(".tk-why")[0]?.textContent ?? "";
+    const comes = (what: string, ms = 5000) => must(() => !!page(), () => what + ": no page; the line says " + JSON.stringify(why()), ms);
+    const goesAway = (what: string, ms = 6000) => must(() => !page() && shown(".lay-claude .xterm-screen").length === 1, () => what + ": the page stayed", ms);
+    const tells = (line: string) => claude.sendText(line + "\r");
+    if (all(".tk").length) throw new Error("there is a page although nobody asked for it");
+    await wants("Sessions as pages");
+    await must(() => dialogTitle() === "Sessions as pages", "the menu did not open the setting");
+    await picture("dark-page-setting");
+    await click(one(".ses-modal .ses-primary", "Switch on"));
+    await noDialog();
+    try {
+      await open("Count the rows");
+      await must(() => /Claude is starting/.test(why()), () => "before Claude is ready the line says " + JSON.stringify(why()));
+
+      // What stands in a transcript is foreign: none of it may run, load or lead somewhere by itself.
+      const at = (s: number) => new Date(Date.now() - 600000 + s * 1000).toISOString();
+      let n = 0;
+      let parent: string | null = null;
+      const row = (type: string, more: object, s: number) => {
+        const uuid = "bbbbbbbb-0000-4000-8000-" + String(++n).padStart(12, "0");
+        const line = JSON.stringify({ type, uuid, parentUuid: parent, timestamp: at(s), isSidechain: false, cwd: env.cwd, gitBranch: "main", ...more });
+        parent = uuid;
+        return line;
+      };
+      const says = (text: string, s: number) => row("user", { message: { role: "user", content: text } }, s);
+      const answers = (content: object, s: number) => row("assistant", { message: { role: "assistant", model: "claude-made-up-1", content: [content], usage: { input_tokens: 21000, cache_read_input_tokens: 40000, output_tokens: 300 } } }, s);
+      const uses = (id: string, name: string, input: object, s: number) => answers({ type: "tool_use", id, name, input }, s);
+      const gives = (id: string, content: string, result: object, s: number) => row("user", { message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content }] }, toolUseResult: result }, s);
+      const said = [
+        says("How many rows are in the table? And <b>please</b> look at the beds too.", 0),
+        answers({ type: "thinking", thinking: "The table is small. I count it, and look at the file." }, 2),
+        uses("t1", "Bash", { command: "wc -l beds.csv", description: "Count the rows" }, 3),
+        gives("t1", "       3 beds.csv", { stdout: "       3 beds.csv", stderr: "" }, 4),
+        uses("t2", "Read", { file_path: env.cwd + "/src/beds.js" }, 5),
+        gives("t2", 'export const beds = ["north", "south"];', {}, 6),
+        uses("t3", "Edit", { file_path: env.cwd + "/src/beds.js", old_string: "a", new_string: "b" }, 7),
+        gives("t3", "changed", { structuredPatch: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 2, lines: ['-export const beds = ["north", "south"];', '+export const beds = ["north", "south", "herbs"];', "+export const rows = 2;"] }] }, 8),
+        answers({ type: "text", text: "There are **two rows** under the head of `beds.csv`:\n\n| Bed | Plant | Row |\n|---|---|--:|\n| North | Beans | 3 |\n| South | Kale | 5 |\n\nThe herbs are now in the list too:\n\n```js\n// all beds\nexport const beds = [\"north\", \"south\", \"herbs\"];\n```\n\nMore about it in [the plan](README.md:3) and on [this page](https://example.test/beds)." }, 9),
+        row("system", { subtype: "turn_duration", durationMs: 9000 }, 9),
+        says("Now something from a page I found.", 60),
+        answers({ type: "text", text: 'It says:\n\n<img src=x onerror="document.body.dataset.bad=1"><script>document.body.dataset.bad=1</script><iframe src="https://example.test"></iframe>\n\n![a plan](https://example.test/plan.png) and [press here](javascript:document.body.dataset.bad=1)' }, 61),
+      ];
+      const write = async (lines: string[]) => {
+        const file = env.pictures + "/said.jsonl";
+        await api.fsWriteText("local", file, lines.join("\n") + "\n");
+        tells("/writes " + file);
+        await sleep(200);
+      };
+      await write(said);
+      tells("/runs idle");
+      await comes("after the start");
+      await must(() => shown(".tk-said").length === 2 && shown(".tk-text").length === 2, () => "the page shows " + gist(page().innerText));
+      if (page().querySelector("img, script, iframe, .tk a[href]") || document.body.dataset.bad) throw new Error("foreign text became more than text");
+      if (!/Read 1 file, ran 1 command, changed 1 file · \+2 −1 · 9 s/.test(one(".tk-work summary").textContent ?? "")) throw new Error("the work says " + one(".tk-work summary").textContent);
+      const size = () => one(".lay-claude .xterm-screen").getBoundingClientRect().width;
+
+      // The keyboard: the page takes none of what is typed, and one key leads to the terminal and back.
+      await click(one(".lay-claude .term-tab", "Count the rows"));
+      await must(() => !!document.activeElement?.closest(".tk"), () => "after a click on the tab the keyboard is in " + named(document.activeElement));
+      await key(KEY.j, "command");
+      await goesAway("Cmd+J");
+      await keyboardIn(".lay-claude", "after Cmd+J");
+      const wide = size();
+      await reaches("typed");
+      await key(KEY.j, "command");
+      await comes("Cmd+J again");
+      if (!document.activeElement?.closest(".tk")) throw new Error("back on the page the keyboard is in " + named(document.activeElement));
+
+      for (const theme of ["dark", "light"]) {
+        if (hd.ctx.theme() !== theme) await wants("Light");
+        await picture(theme + "-page");
+        if (theme === "dark") {
+          await click(one(".tk-all"));
+          await must(() => shown(".tk-diff").length === 1, "the steps did not open");
+          one(".tk-work").scrollIntoView();
+          await picture("dark-page-open");
+          await click(one(".tk-all"));
+        }
+      }
+      await picture("light-page-foreign-text");
+      await resize(SMALL);
+      const cut = [...page().querySelectorAll<HTMLElement>("*")].find((e) => seen(e) && e.getBoundingClientRect().right > page().getBoundingClientRect().right + 1 && !e.closest(".tk-table, pre"));
+      if (cut) throw new Error("wider than the small window: " + named(cut));
+      await picture("light-page-small");
+      await resize(LARGE);
+      // The page has the size of text that terminal and files have, and Claude's box grows with it.
+      const letters = () => getComputedStyle(one(".tk-text")).fontSize + " " + getComputedStyle(one(".tk-write")).fontSize;
+      const usual = letters();
+      if (usual !== "15px 15px") throw new Error("the page has letters of " + usual);
+      await wants("150%");
+      await must(() => parseFloat(letters()) > 20 && one(".tk-write").offsetHeight >= 40, () => "at 150% the page has letters of " + letters());
+      await picture("light-page-text-150");
+      await wants("100%");
+      await must(() => letters() === usual, () => "back at 100% the page has letters of " + letters());
+      await wants("Dark");
+
+      // Find, by keyboard.
+      await click(one(".tk-said"));
+      await key(KEY.f, "command");
+      await must(() => shown(".tk-find").length === 1, () => "Cmd+F opened no find; the keyboard is in " + named(document.activeElement));
+      await hand("type herbs");
+      await must(() => /of 2/.test(one(".tk-find").textContent ?? ""), () => "find says " + one(".tk-find").textContent);
+      await picture("dark-page-find");
+      const keys: string[] = [];
+      const hears = (e: KeyboardEvent) => keys.push(e.key + (e.isComposing ? " while composing" : ""));
+      window.addEventListener("keydown", hears, true);
+      await key(KEY.escape);
+      await must(() => !shown(".tk-find").length, () => "Escape left find open; the page heard " + JSON.stringify(keys) + ", the keyboard is in " + named(document.activeElement));
+      window.removeEventListener("keydown", hears, true);
+
+      // It works, and more is said while the page is open.
+      tells("/runs busy");
+      await write([says("Print it on one page, please.", 590), uses("t9", "Bash", { command: "npm run print" }, 592)]);
+      await must(() => shown(".tk-said").length === 3 && shown(".tk-now").length === 1 && /Working/.test(one(".tk-state").textContent ?? ""), () => "while it works the page shows " + gist(one(".tk-page").innerText.slice(-300)));
+      const top = shown(".tk-said")[2].getBoundingClientRect().top - one(".tk-page").getBoundingClientRect().top;
+      if (Math.abs(top - 16) > 3) throw new Error("the new message stands " + Math.round(top) + " points from the top");
+      await picture("dark-page-working");
+      await write([gives("t9", "printed", {}, 594), answers({ type: "text", text: "It is printed." }, 595)]);
+      tells("/runs idle");
+      await must(() => shown(".tk-now").length === 0 && /It is printed/.test(page().innerText), "the answer did not come");
+
+      // Written on the page: it arrives as one message, and the box is empty.
+      const said2 = (text: string) => must(() => shown(".tk-said").some((e) => (e.textContent ?? "").endsWith(text)), () => text + " is not on the page; the box says " + JSON.stringify(one(".tk-box").textContent) + ", the line " + JSON.stringify(why()), 9000);
+      const field = () => one(".tk-write") as HTMLTextAreaElement;
+      await click(field());
+      await hand("type Print two copies");
+      await picture("dark-page-writing");
+      await key(KEY.enter);
+      // What the test typed into the terminal could still stand there: the person is asked.
+      await must(() => shown(".tk-note-line").length === 1, "nothing was asked about Claude's own box");
+      await picture("dark-page-something-there");
+      await click(one(".tk-note-line button", "It is empty, send"));
+      await said2("Print two copies");
+      if (field().value) throw new Error("the box still holds " + field().value);
+      if (document.activeElement !== field()) throw new Error("after the button the keyboard is in " + named(document.activeElement));
+      // It is there while it is written, and once it stands in the transcript it is there once.
+      const claudes = () => shown(".tk-text").filter((e) => /^Done: Print two copies/.test(e.textContent ?? ""));
+      await must(() => claudes().some((e) => e.dataset.id?.startsWith("live-")), () => "nothing was seen while it was written; " + page().innerText.slice(-200), 9000);
+      await picture("dark-page-while-it-writes");
+      // The next one waits until this answer is over, and then goes by itself.
+      await must(() => shown(".tk-box .btn").some((b) => b.textContent === "Stop"), "there is no Stop while it works");
+      await hand("type And one for the wall");
+      await key(KEY.enter);
+      await must(() => shown(".tk-wait").length === 1, () => "nothing waits; the box says " + one(".tk-box").textContent);
+      await picture("dark-page-waiting");
+      await said2("And one for the wall");
+      await must(() => !shown(".tk-wait").length && /Done: And one for the wall/.test(page().innerText), "the answer to the second one did not come", 14000);
+      if (claudes().length !== 1 || claudes()[0].dataset.id?.startsWith("live-")) throw new Error("the answer stands there " + claudes().length + " times");
+      if (claude.screenText().includes("GOT:Print")) throw new Error("the message went by plain Enter");
+      // What is read above may still be the text as it is written. A command said now would wait, and take no keyboard.
+      await must(() => !shown(".tk-box .btn").some((b) => b.textContent === "Stop"), "the second answer did not end", 14000);
+      // A command stands in the terminal, with the keyboard there, and Enter is the person's.
+      await click(field());
+      await hand("type /model");
+      await key(KEY.enter);
+      await goesAway("a command");
+      await keyboardIn(".lay-claude", "with a command");
+      if (/GOT:.*\/model/.test(claude.screenText())) throw new Error("the command was sent");
+      await sleep(CAREFUL_MS + 100);
+      await key(KEY.enter);
+      await must(() => /GOT:.*\/model/.test(claude.screenText()), () => "the command does not stand there; " + gist(claude.screenText()));
+      await key(KEY.j, "command");
+      await comes("after the command");
+
+      // A question that a card can answer. The answer goes back over the hook.
+      const ask = env.pictures + "/page-ask.json";
+      const was = env.pictures + "/page-before.jsonl";
+      await api.fsWriteText("local", was, '{"permissionMode":"default"}\n');
+      await api.fsWriteText("local", ask, JSON.stringify({ session_id: "aaaaaaaa-0000-4000-8000-000000000008", cwd: env.cwd, permission_mode: "default", transcript_path: was, hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: "npm run draw -- --legend", description: "Draw it" }, permission_suggestions: [] }));
+      tells("/asks " + app + " " + ask);
+      const card = () => shown(".tk-card")[0];
+      await must(() => !!card() && !!page(), () => "no card on the page; the line says " + JSON.stringify(why()), 10000);
+      const yes = () => one(".tk-card .btn-primary", "Allow once");
+      if (!yes().classList.contains("is-moving")) throw new Error("Allow once counts at once");
+      await picture("dark-page-card");
+      await wants("Light");
+      await picture("light-page-card");
+      await wants("Dark");
+      await sleep(CAREFUL_MS + 200);
+      if (!page()) throw new Error("the terminal came up although there is a card");
+      await click(yes());
+      await must(() => claude.screenText().replace(/\n/g, "").includes('SAID:{"hookSpecificOutput"') && !card(), () => "the answer did not arrive; screen: " + gist(claude.screenText()), 15000);
+
+      // A plan stands there word for word, with what a page made of it would swallow.
+      await api.fsWriteText("local", ask, JSON.stringify({ session_id: "aaaaaaaa-0000-4000-8000-000000000008", cwd: env.cwd, permission_mode: "plan", transcript_path: was, hook_event_name: "PermissionRequest", tool_name: "ExitPlanMode", tool_input: { plan: "# The legend\n\n" + Array.from({ length: 24 }, (_, i) => i + 1 + ". Draw row " + (i + 1)).join("\n") + "\n\n[x]: https://example.test 'swallowed words'\n<!-- unseen words -->" }, permission_suggestions: [] }));
+      tells("/asks " + app + " " + ask);
+      await must(() => !!card(), "no card for the plan", 10000);
+      if (!/swallowed words/.test(card().textContent ?? "") || !/unseen words/.test(card().textContent ?? "")) throw new Error("the plan is not there word for word");
+      await must(() => /more lines? below/.test(one(".tk-more").textContent ?? ""), "nothing says that the plan goes on");
+      const inSight = (size: string) => {
+        const ends = (e: HTMLElement) => e.getBoundingClientRect().bottom;
+        const out = ends(one(".tk-box")) > ends(page()) + 1 ? one(".tk-box") : [...page().querySelectorAll<HTMLElement>(".tk-card .btn")].find((e) => ends(e) > ends(one(".tk-cards")) + 1);
+        if (out) throw new Error("in the " + size + " window the plan pushes out of sight: " + named(out));
+      };
+      inSight("large");
+      await picture("dark-page-plan");
+      await resize(SMALL);
+      inSight("small");
+      await picture("dark-page-plan-small");
+      await resize(LARGE);
+      await sleep(CAREFUL_MS + 200);
+      await click(one(".tk-card .btn", "Start, ask me before edits"));
+      await must(() => !card(), "the plan was not answered", 15000);
+
+      // Another session's step sees that there is a page, and nothing of what is in it.
+      hd.ctx.openShell("local", env.cwd);
+      await must(() => hd.shell!.screenText().trim().length > 0, "the shell printed nothing", 10000);
+      hd.shell!.sendText("clear; '" + app + "' app '[{\"do\":\"look\"}]'; echo steps-$((40+2))\r");
+      await must(() => hd.shell!.screenText().includes("steps-42"), "the steps did not end", 20000);
+      if (/two rows|It is printed|Open all steps/.test(hd.shell!.screenText())) throw new Error("another session can read the page: " + gist(hd.shell!.screenText(), 20));
+      hd.shell!.closeAll();
+      if (shown(".lay-shell").length) one(".lay-top-actions [title^='Toggle shell']").click();
+      await click(one(".lay-claude .term-tab", "Count the rows"));
+
+      // A dialog that no card can answer: the terminal by itself, and the keyboard only for who asks for it.
+      await comes("before the dialog");
+      tells("/runs waiting dialog open");
+      await goesAway("with a dialog open");
+      await must(() => /cannot show/.test(why()), () => "the line says " + JSON.stringify(why()));
+      if (Math.abs(size() - wide) > 1) throw new Error("the terminal changed its size: " + wide + ", now " + size());
+      await noKeyboard();
+      await hand("type lost");
+      await sleep(200);
+      if (claude.screenText().includes("lost")) throw new Error("what was typed for the page arrived in the terminal");
+      await picture("dark-page-gives-way");
+      await key(KEY.j, "command");
+      await keyboardIn(".lay-claude", "after the key");
+      tells("/runs idle");
+      await comes("when the dialog is over");
+      return "read, found, answered, given way and come back";
+    } finally {
+      tells("/runs gone");
+      if (shown(".lay-shell").length) one(".lay-top-actions [title^='Toggle shell']").click();
+      if (hd.ctx.theme() !== "dark") await wants("Dark");
+      await wants("Sessions as pages");
+      await must(() => dialogTitle() === "Sessions as pages", "the setting did not open again");
+      await click(one(".ses-modal .ses-primary", "Switch off"));
+      await noDialog();
+      await must(() => !all(".tk").length, "switched off, the page stayed");
+    }
   });
 
   await check("many tabs", async () => {

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """A model that says what it was told to: enough of the Messages protocol for Claude Code, on this
 machine only. It prints its port. "use the list" in a prompt makes it call that tool once, and "who speaks" makes it
-repeat what it was told about that."""
-import itertools, json
+repeat what it was told about that. "word by word" is a long answer, "think first" a late one, and "make the file"
+asks to run a command."""
+import itertools, json, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -12,6 +13,11 @@ ids = itertools.count(1)
 
 def words(content):
     return [b["text"] for b in content if b["type"] == "text"]
+
+
+def last(body):
+    m = body["messages"][-1]
+    return m["content"] if isinstance(m["content"], str) else "\n".join(words(m["content"]))
 
 
 def answer(body):
@@ -25,6 +31,10 @@ def answer(body):
     names = [t["name"] for t in body.get("tools", [])]
     if "use the list" in text and "mcp__persona__list" in names:
         return dict(type="tool_use", id="toolu_scripted0001", name="mcp__persona__list", input={"do": "add", "items": [{"text": "Look at the cart"}]})
+    shell = next((n for n in ("Bash", "PowerShell") if n in names), None)
+    if "make the file" in text and shell:
+        make = "touch" if shell == "Bash" else "New-Item"
+        return dict(type="tool_use", id="toolu_scripted0002", name=shell, input={"command": make + " made-by-the-model", "description": "Make it"})
     if "who speaks" in text:
         said = [l.strip() for l in text.split("\n") if l.strip().startswith(("speaker:", "[pasted ", "[end of pasted ")) or "pasted_content" in l]
         return dict(type="text", text="\n".join(["marked: %s" % ("<pasted_content" in text)] + said))
@@ -46,6 +56,30 @@ class Model(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def slowly(self, body):
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.send_header("connection", "close")
+        self.end_headers()
+
+        def say(kind, **more):
+            self.wfile.write(("event: %s\ndata: %s\n\n" % (kind, json.dumps(dict(type=kind, **more)))).encode())
+            self.wfile.flush()
+
+        usage = dict(input_tokens=100, output_tokens=20, cache_creation_input_tokens=0, cache_read_input_tokens=0)
+        try:
+            say("message_start", message=dict(id="msg_scripted%04d" % next(ids), type="message", role="assistant", model=body.get("model"), content=[], stop_reason=None, stop_sequence=None, usage=usage))
+            say("content_block_start", index=0, content_block=dict(type="text", text=""))
+            for _ in range(600):
+                say("content_block_delta", index=0, delta=dict(type="text_delta", text="word "))
+                time.sleep(0.05)
+            say("content_block_stop", index=0)
+            say("message_delta", delta=dict(stop_reason="end_turn", stop_sequence=None), usage=dict(output_tokens=600))
+            say("message_stop")
+        except OSError:
+            pass  # stopped
+
     def do_HEAD(self):
         self.send("application/json", b"")
 
@@ -59,6 +93,11 @@ class Model(BaseHTTPRequestHandler):
         if not self.path.startswith("/v1/messages"):
             return self.send("application/json", b"{}")
         block = answer(body)
+        slow = body.get("stream") and block["type"] == "text" and last(body)
+        if slow and "think first" in slow:
+            time.sleep(15)
+        if slow and "word by word" in slow:
+            return self.slowly(body)
         stop = "tool_use" if block["type"] == "tool_use" else "end_turn"
         usage = dict(input_tokens=100, output_tokens=20, cache_creation_input_tokens=0, cache_read_input_tokens=0)
         whole = dict(id="msg_scripted%04d" % next(ids), type="message", role="assistant", model=body.get("model"), content=[block], stop_reason=stop, stop_sequence=None, usage=usage)

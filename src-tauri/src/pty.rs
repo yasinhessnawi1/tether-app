@@ -218,6 +218,10 @@ struct Line {
     left: u64,
     /// Words are on their way to its prompt, and the Enter that sends them is not pressed yet.
     saying: bool,
+    /// How often the person has typed something.
+    typed: u64,
+    /// When the person last pressed Enter at a prompt, if nothing was typed since. ms since 1970.
+    entered: Option<u64>,
 }
 
 impl Line {
@@ -250,6 +254,35 @@ struct Saying(Arc<Mutex<Line>>);
 impl Drop for Saying {
     fn drop(&mut self) {
         lock(&self.0).saying = false;
+    }
+}
+
+/// The only one who may press keys at this prompt now, see `talk::send`.
+pub struct Turn {
+    line: Arc<Mutex<Line>>,
+    /// What the person had typed when this began.
+    typed: u64,
+    _saying: Saying,
+}
+
+impl Turn {
+    /// Something may stand at the prompt.
+    pub fn touched(&self) -> bool {
+        lock(&self.line).touched
+    }
+
+    /// The last thing the person did there was Enter, at this time. What it sent is no longer there.
+    pub fn entered(&self) -> Option<u64> {
+        lock(&self.line).entered
+    }
+
+    /// Something stands there now, and only `false` takes that back. Also over an update.
+    pub fn touch(&self, stands: bool) {
+        let mut l = lock(&self.line);
+        // What the person has typed meanwhile stands there whatever became of ours.
+        if stands || l.typed == self.typed {
+            (l.touched, l.sent, l.entered) = (stands, false, None);
+        }
     }
 }
 
@@ -391,6 +424,8 @@ struct Inner {
     shelf: crate::shelf::Shelf,
     /// What they want of the window.
     drive: crate::drive::Drive,
+    /// Where the sessions here that are shown as pages say what they write.
+    doors: crate::talk::door::Doors,
     /// The terminals were handed over: they are elsewhere for a moment, not gone.
     moving: AtomicBool,
     /// Held while a program is exchanged. In the middle of it there is nothing to hand over.
@@ -726,6 +761,8 @@ fn signing_in(entries: &Entries, env: &str) -> bool {
 struct Start {
     cmd: CommandBuilder,
     plain: Option<Plain>,
+    /// It has the mod, so it is given a door, see `talk::door`.
+    view: bool,
 }
 
 /// The same start without the tools of Tether, for an account whose organization refuses them.
@@ -736,7 +773,7 @@ struct Plain {
 
 impl From<CommandBuilder> for Start {
     fn from(cmd: CommandBuilder) -> Start {
-        Start { cmd, plain: None }
+        Start { cmd, plain: None, view: false }
     }
 }
 
@@ -745,7 +782,7 @@ impl From<CommandBuilder> for Start {
 fn refused_tools(ended: &Ended, shown: &[u8]) -> bool {
     let letters: Vec<u8> = shown[shown.len().saturating_sub(4096)..].iter().copied().filter(u8::is_ascii_alphabetic).collect();
     let says = |word: &[u8]| letters.windows(word.len()).any(|w| w == word);
-    ended.code == Some(1) && says(b"mcpconfig") && says(b"disableSideloadFlags")
+    ended.code == Some(1) && (says(b"mcpconfig") || says(b"plugindir")) && says(b"disableSideloadFlags")
 }
 
 /// Holds the place of a session until its terminal stands in the table.
@@ -844,14 +881,23 @@ impl PtyManager {
             let account = spec.env_config_dir.clone().unwrap_or_else(|| crate::util::home() + "/.claude");
             crate::limits::status_line(exe, crate::limits::theirs(Path::new(&account), Some(Path::new(&spec.cwd))))
         });
-        let mut with = |room: Option<&str>| {
-            spec.args = Some(remote::claude_argv(&args, rc, asks.clone(), room, status.clone()));
+        // Only for sessions that are shown as pages, and not where the person gave settings of their own.
+        let ear = (local && cfg.session_view && !lock(&self.inner.refused).contains(&account) && !args.iter().any(|a| a == "--settings" || a.starts_with("--settings=")))
+            .then(|| crate::talk::door::unpacked(&machines::config_dir()).map_err(|e| eprintln!("tether: the mod could not be written: {e}")).ok())
+            .flatten();
+        let mut with = |room: Option<&str>, ear: Option<&Path>| {
+            let argv = remote::claude_argv(&args, rc, asks.clone(), room, status.clone());
+            spec.args = Some(match ear {
+                Some(ear) => remote::with_mod(argv, ear),
+                None => argv,
+            });
             let cmd = build_command(&spec)?;
             Ok::<_, String>((cmd, spec.args.clone()))
         };
-        let (cmd, given) = with(room.map(String::as_str))?;
-        let (plain, bare) = if room.is_some() { with(None)? } else { return Ok(cmd.into()) };
-        Ok(Start { cmd, plain: (bare != given).then_some(Plain { account, cmd: plain }) })
+        let (cmd, given) = with(room.map(String::as_str), ear.as_deref())?;
+        let view = given.iter().flatten().any(|a| a == "--plugin-dir") && ear.is_some();
+        let (plain, bare) = if room.is_some() || view { with(None, None)? } else { return Ok(cmd.into()) };
+        Ok(Start { cmd, plain: (bare != given).then_some(Plain { account, cmd: plain }), view })
     }
 
     fn place(&self, spec: &PtySpec) -> Result<Option<Resuming>, String> {
@@ -930,6 +976,15 @@ impl PtyManager {
         remote::descends_from(pid, &started)
     }
 
+    /// Who is told that the session in front has said something, by the name of its terminal.
+    pub fn hear_pages(&self, f: impl Fn(&str) + Send + Sync + 'static) {
+        self.inner.doors.on_heard(f);
+    }
+
+    pub fn doors(&self) -> &crate::talk::door::Doors {
+        &self.inner.doors
+    }
+
     fn spawn(
         &self,
         cmd: impl Into<Start>,
@@ -1004,8 +1059,17 @@ impl PtyManager {
     }
 
     fn start(&self, id: &str, cmd: impl Into<Start>, size: PtySize, note: String, shows: Shows, since: Option<Since>) -> Result<Option<Page>, String> {
-        let Start { mut cmd, plain } = cmd.into();
+        let Start { mut cmd, plain, view } = cmd.into();
         cmd.env(crate::ask::TAB, id);
+        if view {
+            // Without a door the mod says nothing, and the page goes by the transcript.
+            match self.inner.doors.open(&machines::config_dir(), id) {
+                Ok(at) => cmd.env(crate::talk::door::VIEW, at),
+                Err(e) => eprintln!("tether: no door for a page: {e}"),
+            }
+        } else {
+            self.inner.doors.end(id);
+        }
         let seat = if matches!(shows, Shows::Same(_)) { self.seat(id) } else { None };
         let (master, pid, child) = tty::start(cmd, size, id, &note, seat)?;
         let handed = Handed {
@@ -1314,10 +1378,14 @@ impl PtyManager {
                     std::thread::spawn(move || PtyManager { inner }.start_plain(&reader_id, plain, &line));
                     return;
                 }
-                if !l.changing {
+                let over = !l.changing;
+                if over {
                     l.close(ended);
                 }
                 drop(l);
+                if let Some(inner) = terminals.upgrade().filter(|_| over) {
+                    inner.doors.end(&reader_id);
+                }
                 if let Some((env, entries)) = signs_in {
                     // Not here: it takes seconds, and whoever hands the terminals over waits for this thread.
                     std::thread::spawn(move || profiles::sign_in_over(&env, || signing_in(&entries, &env)));
@@ -1536,6 +1604,7 @@ impl PtyManager {
     pub fn hand_over(&self) -> Vec<Handed> {
         // First: a page that is let go asks for its terminal again at once.
         self.inner.moving.store(true, Ordering::SeqCst);
+        self.inner.doors.shut();
         // One whose program is being exchanged goes with the new one. No other exchange begins.
         drop(lock(&self.inner.exchange));
         self.detach_all();
@@ -1605,6 +1674,7 @@ impl PtyManager {
     pub fn leave_all(&self) {
         // First: a page that is let go asks for its terminal again at once.
         self.inner.moving.store(true, Ordering::SeqCst);
+        self.inner.doors.shut();
         // One whose program is being exchanged goes with the new one. No other exchange begins.
         drop(lock(&self.inner.exchange));
         self.detach_all();
@@ -1862,7 +1932,25 @@ impl PtyManager {
             // Enter while it works or asks something does not send what stands at the prompt.
             l.sent = l.at_prompt() && keys.ends_with(b"\r") && !keys.ends_with(b"\x1b\r");
             l.touched = true;
+            l.typed += 1;
+            l.entered = l.sent.then(crate::shelf::now);
         }
+    }
+
+    /// None: there is no such terminal here. The inner one: something else is being said there.
+    pub fn turn(&self, id: &str) -> Option<Option<Turn>> {
+        let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line))?;
+        let typed = {
+            let mut l = lock(&line);
+            if l.ended.is_some() {
+                return None;
+            }
+            if l.changing || std::mem::replace(&mut l.saying, true) {
+                return Some(None);
+            }
+            l.typed
+        };
+        Some(Some(Turn { _saying: Saying(Arc::clone(&line)), line, typed }))
     }
 
     fn say_and(&self, id: &str, words: &str, pause: impl FnOnce()) -> Result<bool, String> {
@@ -2014,6 +2102,18 @@ impl PtyManager {
         }
     }
 
+    /// Its door is a port meanwhile. An ordinary quit leaves neither that nor its key.
+    #[cfg(test)]
+    fn quits_with_a_port<T>(&self, id: &str, quit: impl FnOnce() -> T) -> T {
+        let dir = std::env::temp_dir().join(format!("quits-{}-{}", std::process::id(), "x".repeat(90)));
+        let door = self.doors().open(&dir, id).unwrap();
+        assert!(std::fs::read_to_string(&door).unwrap().contains("port"));
+        let out = quit();
+        assert_eq!(std::fs::read_to_string(&door).unwrap(), "{}");
+        let _ = std::fs::remove_dir_all(&dir);
+        out
+    }
+
     #[cfg(test)]
     pub(crate) fn rests_long(&self, id: &str) {
         lock(&lock(&self.inner.entries)[id].line).since = None;
@@ -2055,8 +2155,10 @@ impl Inner {
     fn kill(&self, which: impl Fn(&str) -> bool) {
         self.epoch.fetch_add(1, Ordering::SeqCst);
         self.ends.fetch_add(1, Ordering::SeqCst);
-        let drained: Vec<Entry> = lock(&self.entries).extract_if(|id, _| which(id)).map(|(_, e)| e).collect();
-        for entry in drained {
+        let drained: Vec<(String, Entry)> = lock(&self.entries).extract_if(|id, _| which(id)).collect();
+        for (id, entry) in drained {
+            // Here too: nobody waits for the readers when Tether quits.
+            self.doors.end(&id);
             end(entry);
         }
     }
@@ -2486,6 +2588,32 @@ mod tests {
     }
 
     #[test]
+    fn one_turn_at_a_time_and_a_draft_of_the_person_stays_marked() {
+        let mgr = PtyManager::hidden();
+        let id = mgr.run_sh("printf '\\033]7501;state=idle\\007'; exec sleep 1000");
+        let end = Instant::now() + Duration::from_secs(10);
+        while mgr.doing(&id) != Some(Doing::Rests) {
+            assert!(Instant::now() < end, "it said nothing");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let t = mgr.turn(&id).unwrap().unwrap();
+        assert!(!t.touched());
+        t.touch(true);
+        assert!(mgr.turn(&id).unwrap().is_none(), "somebody has the turn");
+        assert_eq!((mgr.held(&id), mgr.nudge(&id, "news")), (Some(Held::Typed), false));
+        t.touch(false);
+        assert_eq!((mgr.held(&id), mgr.nudge(&id, "news")), (None, false), "still not between a paste and its key");
+        t.touch(true);
+        mgr.typed(&id, b"a");
+        t.touch(false);
+        assert!(t.touched(), "the person's own letter stands there");
+        drop(t);
+        assert!(mgr.turn(&id).unwrap().is_some());
+        assert!(mgr.turn("none").is_none());
+        mgr.kill_all();
+    }
+
+    #[test]
     fn only_what_a_person_types_counts() {
         for own in ["\x1b[I", "\x1b[O", "\x1b[<35;10;20M", "\x1b[<0;1;1m", "\x1b[M #!", "\x1b[12;40R", "\x1b[?62;4c", "\x1b[?0u", "\x1b[?2026;2$y", "\x1b]11;rgb:1e/1f/22\x07", "\x1b]11;rgb:1e/1f/22\x1b\\", "\x1b[I\x1b[<35;1;1M"] {
             assert!(keys(own.as_bytes()).is_empty(), "{own:?}");
@@ -2805,7 +2933,7 @@ mod tests {
     fn a_waiting_program_still_counts_after_a_handover() {
         let mut run = Run::start("printf '\\033]7501;state=blocked\\007up'; read x");
         run.pump(Duration::from_secs(5), true, |r| r.text().contains("up"));
-        let all = run.mgr.hand_over();
+        let all = run.mgr.quits_with_a_port(&run.id, || run.mgr.hand_over());
         run.mgr = PtyManager::default();
         run.mgr.adopt(all);
         let counts = Arc::new(Mutex::new(Vec::new()));
@@ -3107,6 +3235,7 @@ mod tests {
         let refuses = |code: u8| Start {
             cmd: sh(&format!("printf '\\033[31m--mcp-config is disabled by your organization, see (disableSide\\r\\nloadFlags)'; exit {code}")),
             plain: Some(Plain { account: Some("/work".into()), cmd: sh("echo plain; read x; exit 5") }),
+            view: false,
         };
         let mut run = Run::start("exit 0");
         let mut start = |cmd: Start| {
@@ -3562,7 +3691,7 @@ mod windows_tests {
         run.pump(20, |r| r.text().contains("before"));
         run.mgr.set_note(&run.id, "the note".into());
         let pid = run.mgr.pid(&run.id).unwrap();
-        run.mgr.leave_all();
+        run.mgr.quits_with_a_port(&run.id, || run.mgr.leave_all());
         assert_eq!(run.mgr.live_count(), 0);
 
         let next = PtyManager::default();

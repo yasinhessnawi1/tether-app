@@ -1177,7 +1177,7 @@ pub(crate) fn has_conversation(session_id: &str) -> bool {
     transcripts(session_id).iter().any(|p| fs::metadata(p).is_ok_and(|m| m.len() > 0))
 }
 
-fn transcripts(session_id: &str) -> Vec<std::path::PathBuf> {
+pub(crate) fn transcripts(session_id: &str) -> Vec<std::path::PathBuf> {
     let file = format!("{session_id}.jsonl");
     let projects = |d: &ProfileDir| fs::read_dir(Path::new(&d.dir).join("projects")).into_iter().flatten().flatten();
     profiles::profile_dirs("local").unwrap_or_default().iter().flat_map(projects).map(|p| p.path().join(&file)).filter(|p| p.exists()).collect()

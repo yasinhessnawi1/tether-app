@@ -167,7 +167,7 @@ for r in $runs; do
       fi
       port=$((20000 + $$ % 20000))
       python3 -m http.server $port --bind 127.0.0.1 --directory "$fx/web" > "$out/web.log" 2>&1 & alive="$alive $!"
-      run look look "$passed" TETHER_SMOKE_PAGE="http://127.0.0.1:$port/" TETHER_SMOKE_HAND="$fx/hand" TETHER_SMOKE_PICTURES="$fx/scratch" TETHER_SMOKE_TIMEOUT_MS=600000
+      run look look "$passed" TETHER_SMOKE_PAGE="http://127.0.0.1:$port/" TETHER_SMOKE_HAND="$fx/hand" TETHER_SMOKE_PICTURES="$fx/scratch" TETHER_SMOKE_TIMEOUT_MS=780000
       # Everything can run here: what is skipped was not looked at.
       if grep ' skipped (' "$out/look.log"; then echo "look: something was left out"; bad=1; fi
       made=0
@@ -182,6 +182,8 @@ for r in $runs; do
       now=$app
       weigh() {
         rm -f "$fx"/hand/*
+        # The long session of the start before this one is short again.
+        find "$main/projects" -size +1000k | while read -r f; do head -2 "$f" > "$fx/w"; cat "$fx/w" > "$f"; age "$f" 101; done
         ps -axo pid=,comm= | awk '/WebKit.WebContent/ { print $1 }' > "$fx/before"
         run "$1" weight "$passed" TETHER_SMOKE_HAND="$fx/hand"
         app=$now
@@ -197,7 +199,7 @@ for r in $runs; do
         for v in ${TETHER_BEFORE:+before} weight; do
         [ "$v" = weight ] || echo "before:"
         [ -z "${TETHER_BEFORE:-}" ] || [ "$v" = before ] || echo "now:"
-        for w in start redraw memory load hidden lines lines-corrected correction; do
+        for w in start redraw memory load hidden lines lines-corrected correction page; do
           sed -n "s/.*smoke: weight $w ok (\\([-0-9.]*\\) \\(.*\\))\$/\\1 \\2/p" "$out/$v"-?.log | sort -n > "$fx/w"
           echo "$w: $(sed -n 3p "$fx/w") [$(cut -d' ' -f1 "$fx/w" | tr '\n' ' ')]"
         done

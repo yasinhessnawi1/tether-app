@@ -1,0 +1,790 @@
+// One session as a page, in the same pane as its terminal. It reads while it is in front, and nothing
+// it shows is ever answered, sent or opened without the person's own click.
+import { listen } from "@tauri-apps/api/event";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { api } from "../api";
+import type { AppCtx } from "../ctx";
+import { clear, h, isAbsolute, joinPath } from "../dom";
+import { folder, isWritten, type Ask } from "../notch/pure";
+import { IS_MAC, appKeys, mainKey } from "../platform";
+import type { FrontTab } from "../terminal/tabs";
+import { onlyStill } from "../ui/still";
+import { who } from "../ui/who";
+import { highlightCode, sanitized } from "../viewer/markdown";
+import { Box } from "./box";
+import { card } from "./cards";
+import { draw, type Hands } from "./draw";
+import { Faces } from "./face";
+import { blocks, found, grown, isLive, liveRows, since, stamp, stateWord, unknowns, type Block, type Facts, type Live, type Outcome, type Row, type Seen } from "./pure";
+import type { Queue, Waiting } from "./queue";
+import { isHere, maker, seen, wordsOf, type Goes } from "./text";
+
+const KEY = IS_MAC ? "⌘J" : "Ctrl+Shift+J";
+/** While Claude works its transcript is read this often. */
+const LOOK_MS = 1000;
+/** And while it rests. */
+const SLOW_MS = 2000;
+/** Claude's own file says it a moment after the terminal does. */
+const AFTER_MS = [250, 1200];
+/** With the mod Claude's words are fetched this often, and once more when it is quiet: a row takes a moment. */
+const STIR_MS = 80;
+const CALM_MS = 300;
+/** Drawn at most ten times a second. */
+const DRAW_MS = 100;
+/** So near to the end counts as at the end. */
+const NEAR = 40;
+
+const words = (t: string): string => t.replace(/\s+/g, " ").trim();
+const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+const text = maker(highlightCode);
+/** Without the colours of code: for what is only looked through. */
+const bare = maker();
+const html = (t: string): DocumentFragment => sanitized(text.html(t));
+
+/** What stays of a page while another tab is in front. */
+export interface Kept {
+  faces: Faces;
+  /** the last block when the person left */
+  last: string | null;
+  unfolded: Set<string>;
+  /** what they have written and not sent */
+  queue: Queue;
+  /** what Claude has and has not read yet */
+  handed: string[];
+  /** the terminal it was seen in last */
+  pty: string;
+}
+
+export const LOST = "Nothing says that your message arrived. Look whether it stands in Claude's box here.";
+
+export class TalkPage {
+  readonly el: HTMLElement;
+  private readonly name = h("strong");
+  private readonly where = h("span", { class: "tk-where" });
+  private readonly state = h("span", { class: "tk-state", role: "status" });
+  private readonly col = h("div", { class: "tk-col" });
+  private readonly now = h("div", { class: "tk-now", hidden: true });
+  private readonly room = h("div", { "aria-hidden": "true" });
+  private readonly scroller: HTMLElement;
+  private readonly below = h("button", { class: "btn tk-below", type: "button", hidden: true }, "More below");
+  private readonly cards = h("div", { class: "tk-cards" });
+  private readonly box: Box;
+  /** This answer was told to stop. */
+  private stopped = false;
+  private readonly finder: HTMLElement;
+  private readonly findIn = h("input", { class: "tk-field", type: "text", placeholder: "Find in this session", "aria-label": "Find in this session", spellcheck: false });
+  private readonly findSays = h("span", { class: "tk-faint", role: "status" });
+  private readonly unfoldAll = h("button", { class: "tk-quiet tk-all", type: "button" }, "Open all steps");
+  private readonly addressBar = h("div", { class: "tk-address", role: "group", "aria-label": "The address of a link", hidden: true });
+  /** Over the terminal: why it came up, or the way back. */
+  private readonly why = h("div", { class: "tk-why", role: "status", hidden: true });
+  private readonly back = h("button", { class: "btn tk-back", type: "button", title: `Show this session as a page (${KEY})` }, "Page ", h("kbd", null, KEY));
+
+  private rows: Row[] = [];
+  /** What Claude writes now. */
+  private live: Live[] = [];
+  private stirTimer = 0;
+  private calmTimer = 0;
+  private facts: Facts | null = null;
+  private earlier = false;
+  private asks: Ask[] = [];
+  private readonly drawnCards = new Map<number, { as: string; el: HTMLElement }>();
+  private readonly drawn = new Map<string, { as: string; el: HTMLElement }>();
+  private sinceLine: { before: string; text: string } | null = null;
+  private first = true;
+  private follow = false;
+  /** The message of the person that stands at the top until they move the page. */
+  private held: string | null = null;
+  private heldAt = 0;
+  private gone = false;
+  private looking = false;
+  private again = false;
+  private timer = 0;
+  private faceTimer = 0;
+  private drawTimer = 0;
+  private after: number[] = [];
+  private paging = false;
+  private finds: string[] = [];
+  private findAt = -1;
+  private all = false;
+  private readonly told = new Set<string>();
+  private readonly offs: (() => void)[] = [];
+  private readonly hands: Hands;
+  /** For what still grows: code gets its colours when it is whole. */
+  private readonly plainHands: Hands;
+  private readonly settleCards: () => void;
+
+  constructor(private readonly ctx: AppCtx, readonly tab: FrontTab, readonly pty: string, private readonly kept: Kept) {
+    this.hands = {
+      html,
+      open: (to) => void this.open(to),
+      address: (to) => this.address(to),
+      copy: (t) => void api.clipboardWrite(t).catch((e) => ctx.toast("Could not copy: " + errText(e), "error")),
+      copyWords: (t) => this.hands.copy(bare.text(t)),
+      whole: (row) => void this.whole(row),
+      unfolded: kept.unfolded,
+      all: false,
+    };
+    this.plainHands = { ...this.hands, html: (t) => sanitized(bare.html(t)) };
+    this.box = new Box(kept.queue, { send: (t) => void this.say(t), stop: () => void this.stop() }, () => this.settleSoon());
+    const toTerminal = h("button", { class: "tk-quiet", type: "button", title: `The same session in its terminal (${KEY})` }, "Terminal ", h("kbd", null, KEY));
+    toTerminal.addEventListener("click", () => this.toggle());
+    this.unfoldAll.addEventListener("click", () => this.setAll(!this.all));
+    const step = (by: number) => {
+      const b = h("button", { class: "tk-quiet", type: "button", title: by > 0 ? "Next" : "Previous", "aria-label": by > 0 ? "Next" : "Previous" }, by > 0 ? "↓" : "↑");
+      b.addEventListener("click", () => this.findStep(by));
+      return b;
+    };
+    const shut = h("button", { class: "tk-quiet", type: "button", title: "Close", "aria-label": "Close find" }, "×");
+    shut.addEventListener("click", () => this.findClose());
+    this.finder = h("div", { class: "tk-find", hidden: true }, this.findIn, this.findSays, step(-1), step(1), shut);
+    this.scroller = h("div", { class: "tk-page selectable", tabIndex: 0, role: "log", "aria-label": "What was said in this session" }, this.col, this.now, this.room);
+    this.scroller.setAttribute("aria-live", "off");
+    this.el = h(
+      "div",
+      { class: "tk" },
+      h("div", { class: "tk-head" }, this.name, this.where, this.state, this.unfoldAll, toTerminal),
+      h("div", { class: "tk-body" }, this.finder, this.addressBar, this.scroller, this.below),
+      h("div", { class: "tk-foot" }, this.cards, this.box.el),
+    );
+    this.settleCards = onlyStill(this.cards, "button");
+    this.back.addEventListener("click", () => this.toggle());
+    this.why.addEventListener("click", (e) => {
+      // This one is the person's: it gives the terminal the keyboard.
+      if (e.isTrusted && this.kept.faces.now().asks) this.toggle();
+    });
+    this.listenTo();
+    tab.pane.append(this.el, this.why, this.back);
+    // It was read before: the terminal does not show up for the moment until the first look.
+    if (kept.last !== null) {
+      this.face();
+      if (this.front && who().person) this.focus();
+    }
+  }
+
+  private listenTo(): void {
+    const on = (el: EventTarget, kind: string, f: (e: any) => void, capture = false) => {
+      el.addEventListener(kind, f, capture);
+      this.offs.push(() => el.removeEventListener(kind, f, capture));
+    };
+    on(this.tab.pane, "keydown", (e: KeyboardEvent) => {
+      if (this.el.contains(e.target as Node)) return this.key(e);
+      // Keys for the terminal, and not for the window or by a session.
+      if (e.isTrusted && !e.metaKey && !["Shift", "Control", "Alt", "Meta", "CapsLock"].includes(e.key) && !appKeys(e)) this.kept.faces.typed();
+    }, true);
+    on(this.scroller, "scroll", () => {
+      // Moved by something else, for example to what the keyboard has reached: not to be taken back.
+      if (Math.abs(this.scroller.scrollTop - this.heldAt) > 2) this.held = null;
+      this.scrolled();
+    });
+    on(this.scroller, "wheel", (e: WheelEvent) => {
+      this.held = null;
+      if (e.deltaY < 0) this.follow = false;
+    });
+    on(this.scroller, "mousedown", () => (this.held = null));
+    on(this.below, "click", () => this.toEnd());
+    // With a suggestion of the system in it the first Escape would only put that away.
+    for (const a of ["autocomplete", "autocorrect", "autocapitalize"]) this.findIn.setAttribute(a, "off");
+    on(this.findIn, "input", () => this.find());
+    on(this.findIn, "keydown", (e: KeyboardEvent) => {
+      if (e.key === "Enter" && !e.isComposing) this.findStep(e.shiftKey ? -1 : 1);
+    });
+    on(document, "visibilitychange", () => !document.hidden && this.soon());
+    this.offs.push(this.ctx.on("text-size", () => this.box.fit()));
+    const size = new ResizeObserver(() => this.settle());
+    size.observe(this.scroller);
+    // What comes into sight gets its real height only then.
+    size.observe(this.col);
+    this.offs.push(() => size.disconnect());
+    // After it is gone the listener may still be on its way.
+    void listen("tether://asks", () => void this.lookAsks()).then((off) => (this.gone ? off() : this.offs.push(off)));
+    void listen<string>("tether://talk", (e) => e.payload === this.pty && this.stir()).then((off) => (this.gone ? off() : this.offs.push(off)));
+  }
+
+  /** Claude writes. */
+  private stir(): void {
+    this.stirTimer ||= window.setTimeout(() => ((this.stirTimer = 0), void this.look()), STIR_MS);
+    window.clearTimeout(this.calmTimer);
+    this.calmTimer = window.setTimeout(() => void this.look(), CALM_MS);
+  }
+
+  /** Reads the session. Rejects when it has no page. */
+  async start(): Promise<void> {
+    const seen = await api.talkOpen(this.pty);
+    if (this.gone) return void api.talkClose(this.pty);
+    await this.lookAsks();
+    if (!this.gone) this.take(seen);
+  }
+
+  /** Another tab is in front now, or the page was switched off. */
+  end(): void {
+    if (this.gone) return;
+    this.gone = true;
+    if (!this.first) this.kept.last = this.blocks().filter((b) => !isLive(b.id)).pop()?.id ?? null;
+    for (const t of [this.stirTimer, this.calmTimer, this.timer, this.faceTimer, this.drawTimer, ...this.after]) window.clearTimeout(t);
+    for (const off of this.offs) off();
+    clear(this.cards);
+    this.settleCards();
+    this.tab.pane.classList.remove("tk-front");
+    for (const el of [this.el, this.why, this.back]) el.remove();
+    void api.talkClose(this.pty).catch(() => {});
+  }
+
+  // -------------------------------------------------------------- the two faces
+
+  get front(): boolean {
+    return this.tab.pane.classList.contains("tk-front");
+  }
+
+  /** The other face, for the person who wants it. */
+  toggle(): void {
+    const keyboard = this.kept.faces.toggle();
+    this.face();
+    if (keyboard) this.tab.view.focus();
+    else {
+      this.focus();
+      this.soon();
+    }
+  }
+
+  focus(): void {
+    this.box.focus();
+  }
+
+  /** Words of another part of the window, for the person to send. */
+  put(text: string): void {
+    this.box.put(text);
+    this.focus();
+  }
+
+  private face(): void {
+    const { face, why, asks } = this.kept.faces.now();
+    const view = face === "view";
+    const had = this.tab.pane.contains(document.activeElement);
+    const changes = view !== this.front;
+    this.tab.pane.classList.toggle("tk-front", view);
+    this.why.hidden = view || !why;
+    this.why.classList.toggle("is-asking", asks);
+    if (why) {
+      const says = why + (asks ? ` Click into the terminal or press ${KEY} to answer.` : "");
+      if (this.why.textContent !== says) this.why.textContent = says;
+    }
+    if (changes && had) {
+      // The keyboard goes along to the page. It never goes along to a terminal that came up by itself.
+      if (view) this.focus();
+      else (document.activeElement as HTMLElement | null)?.blur();
+    }
+    if (changes && view) this.settle();
+  }
+
+  private judge(): void {
+    if (!this.facts) return;
+    const now = performance.now();
+    this.kept.faces.see(this.facts, { here: this.asks.some((a) => !a.ignored), ignored: this.asks.some((a) => a.ignored) }, now);
+    this.face();
+    window.clearTimeout(this.faceTimer);
+    const next = this.kept.faces.next(now);
+    if (next !== null) this.faceTimer = window.setTimeout(() => this.soon(), next + 20);
+  }
+
+  // -------------------------------------------------------------- writing
+
+  /** Sends what the person has just sent, or `waiting`, one of those that they have told to go later. */
+  private async say(text: string, empty = false, waiting?: Waiting): Promise<void> {
+    const { queue } = this.kept;
+    if (queue.going || this.gone) return;
+    // It goes when Claude has finished, behind those that are there already.
+    // With the mod it goes at once, and Claude reads it next. A command waits for the prompt all the same.
+    const next = this.facts?.state === "answers" && this.facts.live && !/^\s*[/!]/.test(text);
+    if (!waiting && !next && (this.facts?.state === "answers" || this.facts?.state === "asks")) return this.later(text);
+    queue.going = true;
+    this.box.see(this.facts);
+    let out: Outcome;
+    try {
+      out = await api.talkSend(this.pty, text, empty, !!waiting);
+    } catch (e) {
+      out = "ended";
+      this.ctx.toast("The message was not sent: " + errText(e), "error");
+    }
+    queue.going = false;
+    // Also when another tab is in front by now: it must not go a second time.
+    if (out === "sent" || out === "handed" || out === "stands") {
+      if (waiting) queue.take(waiting.id);
+      else queue.sent(text);
+    } else if (waiting && out !== "works" && out !== "asks") queue.hold(true);
+    if (out === "handed") this.kept.handed.push(text);
+    if (this.gone) return;
+    this.box.see(this.facts);
+    switch (out) {
+      case "sent":
+      case "handed":
+        break;
+      case "stands":
+        // A command shows in the terminal what it does, and Enter is the person's.
+        this.kept.faces.terminal();
+        this.face();
+        // One that waited has come by itself, and takes no keyboard.
+        if (!waiting) this.tab.view.focus();
+        break;
+      case "works":
+      case "asks":
+        if (!waiting) this.later(text);
+        break;
+      case "typed":
+        this.box.say("Something may stand in Claude's own box, and would go along.", ["Look in the terminal", () => this.toTerminal()], ["It is empty, send", () => void this.say(text, true, waiting)]);
+        break;
+      case "unproven":
+        this.kept.faces.failed("no proof", LOST);
+        this.face();
+        break;
+      case "nokey":
+        this.box.say("Your key bindings leave Claude Code no key that Tether could send with.", ["Copy the message", () => this.hands.copy(text)], ["Go to the terminal", () => this.toTerminal()]);
+        break;
+      case "version":
+        this.box.say("Tether cannot send to this version of Claude Code. It can from 2.1.339 on.", ["Copy the message", () => this.hands.copy(text)], ["Go to the terminal", () => this.toTerminal()]);
+        break;
+      case "busy":
+        this.box.say("Something else is just being said to this session. Try it again.");
+        break;
+      default:
+        this.box.say("Your message was not sent. This session has ended.");
+    }
+    this.soon();
+  }
+
+  private later(text: string): void {
+    this.kept.queue.add(text);
+    this.kept.queue.sent(text);
+    this.box.see(this.facts);
+  }
+
+  /** One key for each answer, whatever becomes of it. */
+  private async stop(): Promise<void> {
+    if (this.stopped || this.facts?.state !== "answers") return;
+    this.stopped = true;
+    // What waits was meant for after a whole answer.
+    this.kept.queue.hold(true);
+    this.box.see(this.facts);
+    const out = await api.talkStop(this.pty).catch((e): Outcome => (this.ctx.toast("It could not be stopped: " + errText(e), "error"), "ended"));
+    if (this.gone) return;
+    if (out === "runs") this.kept.faces.failed("stop did nothing", "Claude still works, although it was told to stop.");
+    else if (out === "back") this.box.say("Stopped before Claude had begun, so your message stands in Claude's own box again.", ["Go to the terminal", () => this.toTerminal()]);
+    else if (out === "nokey") this.box.say("Your key bindings leave Claude Code no key that stops it.", ["Go to the terminal", () => this.toTerminal()]);
+    this.face();
+    this.soon();
+  }
+
+  private toTerminal(): void {
+    this.kept.faces.terminal();
+    this.face();
+    this.tab.view.focus();
+  }
+
+  // -------------------------------------------------------------- reading
+
+  /** Something has happened in this session. */
+  soon(): void {
+    for (const t of this.after) window.clearTimeout(t);
+    void this.look();
+    this.after = AFTER_MS.map((ms) => window.setTimeout(() => void this.look(), ms));
+  }
+
+  private async look(): Promise<void> {
+    if (this.gone || !this.facts || document.hidden) return;
+    if (this.looking) return void (this.again = true);
+    this.looking = true;
+    const had = this.live[this.live.length - 1];
+    try {
+      const seen = await api.talkLook(this.pty, had ? [had.id, had.to] : null);
+      if (!this.gone) this.take(seen);
+    } catch (e) {
+      if (!this.gone) this.take({ rows: [], gone: [], anew: false, earlier: this.earlier, live: [], facts: { ...this.facts, broken: "The session could not be read: " + errText(e) } });
+    } finally {
+      this.looking = false;
+      if (this.again && !this.gone) {
+        this.again = false;
+        void this.look();
+      }
+    }
+  }
+
+  private take(seen: Seen): void {
+    if (seen.anew) {
+      this.rows = [];
+      this.first = true;
+      this.kept.last = null;
+      this.kept.unfolded.clear();
+    }
+    if (seen.gone.length) {
+      const gone = new Set(seen.gone);
+      this.rows = this.rows.filter((r) => !gone.has(r.id));
+    }
+    this.rows.push(...seen.rows);
+    const wrote = this.live.length > 0 || seen.live.length > 0;
+    this.live = grown(this.live, seen.live);
+    if (seen.facts.state !== "answers") this.kept.handed.length = 0;
+    else for (const r of seen.rows) {
+      const at = r.kind === "person" ? this.kept.handed.findIndex((t) => words(t) === words(r.text ?? "")) : -1;
+      if (at >= 0) this.kept.handed.splice(at, 1);
+    }
+    this.earlier = seen.earlier;
+    this.facts = seen.facts;
+    const names = unknowns(seen.rows).filter((n) => !this.told.has(n));
+    if (names.length) {
+      for (const n of names) this.told.add(n);
+      void api.talkCount("", names).catch(() => {});
+    }
+    this.judge();
+    this.head();
+    if (seen.facts.state !== "answers") this.stopped = false;
+    this.box.see(this.facts);
+    const next = this.asks.length ? null : this.kept.queue.next(this.facts);
+    if (next) void this.say(next.text, false, next);
+    if (this.first) this.render();
+    else if (wrote || seen.rows.length || seen.gone.length || seen.anew || !this.now.hidden || seen.facts.state === "answers") this.renderSoon();
+    window.clearTimeout(this.timer);
+    const wait = this.every(seen.facts);
+    if (wait) this.timer = window.setTimeout(() => void this.look(), wait);
+  }
+
+  /** How long until the next look by itself; 0: only when something happens. */
+  private every(f: Facts): number {
+    if (f.state !== "ended" && this.kept.queue.all.length && !this.kept.queue.held) return LOOK_MS;
+    // Who has chosen the terminal wants nothing of this.
+    if (f.state === "ended" || this.kept.faces.choice === "terminal") return 0;
+    // At rest too: a dialog that opens stands only in Claude's own file, and the terminal says nothing of it.
+    return f.state === "prompt" || f.state === "failed" ? SLOW_MS : LOOK_MS;
+  }
+
+  private async before(): Promise<void> {
+    if (this.paging || !this.earlier || this.gone) return;
+    this.paging = true;
+    try {
+      const [rows, more] = await api.talkPage(this.pty);
+      if (this.gone) return;
+      const from = this.scroller.scrollHeight - this.scroller.scrollTop;
+      this.rows = [...rows, ...this.rows];
+      this.earlier = more;
+      this.render();
+      // What the person reads stays where it is.
+      this.scroller.scrollTop = this.scroller.scrollHeight - from;
+    } catch (e) {
+      this.earlier = false;
+      void api.log("error", "talk, earlier: " + errText(e));
+    } finally {
+      this.paging = false;
+    }
+  }
+
+  private async whole(row: Row): Promise<void> {
+    try {
+      const all = await api.talkRow(this.pty, row.id);
+      const at = this.rows.findIndex((r) => r.id === row.id);
+      if (this.gone || at < 0) return;
+      this.rows[at] = all;
+      for (const b of this.blocks()) if (b.kind === "work" ? b.steps.some((s) => s.row.id === row.id || s.result?.id === row.id) : b.id === row.id || b.out?.some((o) => o.id === row.id)) this.drawn.delete(b.id);
+      this.render();
+    } catch (e) {
+      this.ctx.toast("Could not read all of it: " + errText(e), "error");
+    }
+  }
+
+  // -------------------------------------------------------------- drawing
+
+  private made: Block[] | null = null;
+  private madeOf: Row[] | null = null;
+  private madeN = -1;
+  private blocks(): Block[] {
+    if (!this.made || this.madeOf !== this.rows || this.madeN !== this.rows.length) [this.made, this.madeOf, this.madeN] = [blocks([...this.rows, ...liveRows(this.live)]), this.rows, this.rows.length];
+    return this.made;
+  }
+
+  private renderSoon(): void {
+    if (!this.drawTimer) this.drawTimer = window.setTimeout(() => ((this.drawTimer = 0), this.gone || this.render()), DRAW_MS);
+  }
+
+  private render(): void {
+    this.made = null;
+    const all = this.blocks();
+    const wasEnd = this.atEnd();
+    if (this.first && all.length) this.sinceLine = since(all, this.kept.last);
+    const want = new Set(all.map((b) => b.id));
+    for (const [id, d] of this.drawn) if (!want.has(id)) (d.el.remove(), this.drawn.delete(id));
+    let said: HTMLElement | null = null;
+    let next = this.col.firstElementChild;
+    const put = (el: HTMLElement) => {
+      if (next === el) next = el.nextElementSibling;
+      else this.col.insertBefore(el, next);
+    };
+    for (const old of this.col.querySelectorAll(":scope > .tk-since")) {
+      if (old === next) next = old.nextElementSibling;
+      old.remove();
+    }
+    for (const b of all) {
+      if (this.sinceLine?.before === b.id) put(h("div", { class: "tk-since" }, this.sinceLine.text));
+      const as = stamp(b);
+      const had = this.drawn.get(b.id);
+      let el = had?.el;
+      if (!el || had!.as !== as) {
+        const made = draw(b, isLive(b.id) ? this.plainHands : this.hands);
+        made.dataset.id = b.id;
+        if (el) {
+          if (next === el) next = made;
+          el.replaceWith(made);
+        } else if (b.kind === "said" && !this.first) said = made;
+        el = made;
+        this.drawn.set(b.id, { as, el });
+      }
+      put(el);
+    }
+    // Whatever stands behind is of no block any more.
+    while (next) {
+      const rest: Element = next;
+      next = next.nextElementSibling;
+      rest.remove();
+    }
+    this.working(all);
+    this.settle();
+    if (this.first && all.length) {
+      this.first = false;
+      this.scroller.scrollTop = this.scroller.scrollHeight;
+      // Its end is in sight together with what the person said last.
+      if (this.room.offsetHeight) this.held = all.filter((b) => b.kind === "said").pop()?.id ?? null;
+      this.settle();
+    } else if (said && (wasEnd || this.follow)) {
+      // What was just said goes to the top, and the answer grows below it.
+      this.follow = false;
+      this.held = said.dataset.id!;
+      this.settle();
+    } else if (this.follow) this.scroller.scrollTop = this.scroller.scrollHeight;
+    this.scrolled();
+  }
+
+  /** What Claude does now: a word, what runs, and how long. */
+  private working(all: Block[]): void {
+    const works = this.facts?.state === "answers";
+    this.now.hidden = !works;
+    if (!works) return;
+    const last = all[all.length - 1];
+    const step = last?.kind === "work" ? last.steps.filter((s) => s.row.kind === "tool" && !s.result).pop() : undefined;
+    const began = [...this.rows].reverse().find((r) => r.kind === "person")?.at ?? 0;
+    const s = began ? Math.max(0, Math.round((Date.now() - began) / 1000)) : 0;
+    const time = !began ? "" : s < 60 ? s + " s" : Math.floor(s / 60) + " min " + (s % 60) + " s";
+    clear(this.now);
+    this.now.append(
+      h("div", { class: "tk-now-line" }, h("b", null, "Working"), h("span", null, [step && "runs " + (step.row.name ?? ""), time].filter(Boolean).join(" · "))),
+      ...this.kept.handed.map((t) => h("div", { class: "tk-next" }, h("span", null, "Claude reads this next"), h("div", null, t))),
+    );
+  }
+
+  private head(): void {
+    const f = this.facts!;
+    const waiting = this.asks.length;
+    const { text: word, needs } = stateWord(f, waiting);
+    this.name.textContent = this.tab.title();
+    this.where.textContent = [f.cwd && folder(f.cwd), f.branch, f.model, f.context && Math.round(f.context / 1000) + "k tokens"].filter(Boolean).join(" · ");
+    this.where.title = f.cwd ?? "";
+    this.state.classList.toggle("is-needed", needs);
+    // Read aloud only when it is another word.
+    if (this.state.textContent !== word) this.state.textContent = word;
+  }
+
+  /** The room under the last message, so that it can stand at the top while the answer is short. */
+  private settle(): void {
+    if (this.gone || !this.front) return;
+    const said = [...this.col.children].reverse().find((e) => e.classList.contains("tk-said")) as HTMLElement | undefined;
+    const end = this.now.hidden ? this.col.offsetTop + this.col.offsetHeight : this.now.offsetTop + this.now.offsetHeight;
+    const need = said ? this.scroller.clientHeight - (end - said.offsetTop) - 24 : 0;
+    this.room.style.height = Math.max(0, need) + "px";
+    const held = this.held && this.drawn.get(this.held)?.el;
+    if (held) {
+      this.scroller.scrollTop = held.offsetTop - 16;
+      this.heldAt = this.scroller.scrollTop;
+    }
+    this.scrolled();
+  }
+
+  /** The box has grown or shrunk. */
+  private settleSoon(): void {
+    window.requestAnimationFrame(() => this.settle());
+  }
+
+  private atEnd(): boolean {
+    const s = this.scroller;
+    return s.scrollHeight - s.scrollTop - s.clientHeight - this.room.offsetHeight < NEAR;
+  }
+
+  private scrolled(): void {
+    this.below.hidden = this.atEnd();
+    if (this.earlier && !this.first && this.front && this.scroller.scrollTop < 600) void this.before();
+  }
+
+  private toEnd(): void {
+    this.follow = true;
+    this.held = null;
+    this.scroller.scrollTop = this.scroller.scrollHeight;
+    this.scrolled();
+  }
+
+  private setAll(on: boolean): void {
+    this.hands.all = this.all = on;
+    this.unfoldAll.textContent = on ? "Fold all steps" : "Open all steps";
+    if (!on) this.kept.unfolded.clear();
+    this.redraw();
+  }
+
+  /** Everything anew, with the same thing under the eyes. */
+  private redraw(): void {
+    const at = [...this.drawn.values()].find((d) => d.el.offsetTop + d.el.offsetHeight > this.scroller.scrollTop)?.el;
+    const id = at?.dataset.id;
+    const off = at ? at.offsetTop - this.scroller.scrollTop : 0;
+    this.drawn.clear();
+    clear(this.col);
+    this.render();
+    const now = id ? this.drawn.get(id)?.el : undefined;
+    if (now) this.scroller.scrollTop = now.offsetTop - off;
+  }
+
+  // -------------------------------------------------------------- cards
+
+  private async lookAsks(): Promise<void> {
+    try {
+      // The question at the end of a reply stands in the reply.
+      this.asks = (await api.askShow()).filter((a) => a.tab === this.pty && a.machine === "local" && !isWritten(a));
+    } catch (e) {
+      void api.log("error", "talk, questions: " + errText(e));
+    }
+    if (this.gone) return;
+    this.drawCards();
+    if (this.facts) {
+      this.head();
+      this.judge();
+      this.soon();
+    }
+  }
+
+  private drawCards(): void {
+    const shown = this.asks.filter((a) => !a.ignored);
+    for (const [id, d] of this.drawnCards) {
+      if (shown.some((a) => a.id === id)) continue;
+      const had = d.el.contains(document.activeElement);
+      d.el.remove();
+      this.drawnCards.delete(id);
+      // The button that was pressed is gone, and the person writes on.
+      if (had) this.box.focus();
+    }
+    shown.forEach((a, n) => {
+      const as = JSON.stringify([a.sent, a.long, a.doubt, a.ways, n, shown.length]);
+      const had = this.drawnCards.get(a.id);
+      if (had?.as === as) return;
+      const el = card(a, { n: n + 1, all: shown.length }, {
+        terminal: () => this.toTerminal(),
+        failed: (e) => this.ctx.toast("The answer was not taken: " + errText(e), "error"),
+        answered: () => void this.lookAsks(),
+      });
+      if (had) had.el.replaceWith(el);
+      else this.cards.append(el);
+      this.drawnCards.set(a.id, { as, el });
+    });
+    this.settleCards();
+  }
+
+  // -------------------------------------------------------------- keys, find, links
+
+  private key(e: KeyboardEvent): void {
+    const take = () => (e.preventDefault(), e.stopPropagation());
+    const main = appKeys(e) || (mainKey(e) && !e.shiftKey && !e.altKey);
+    const field = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+    if (!field) this.held = null;
+    if (main && e.key.toLowerCase() === "f") {
+      take();
+      this.finder.hidden = false;
+      this.findIn.focus();
+      this.findIn.select();
+    } else if (main && (e.key === "ArrowUp" || e.key === "ArrowDown") && !field) {
+      take();
+      this.toSaid(e.key === "ArrowUp" ? -1 : 1);
+    } else if (e.key === "Escape" && !this.addressBar.hidden) {
+      take();
+      this.addressBar.hidden = true;
+      this.focus();
+    } else if (e.key === "Escape" && !this.finder.hidden) {
+      take();
+      this.findClose();
+    } else if (e.key === "Escape" && !e.isComposing && this.facts?.state === "answers" && !(e.target as Element).closest(".tk-card")) {
+      take();
+      if (!e.repeat) void this.stop();
+    } else if (e.key === "End" && !field) {
+      take();
+      this.toEnd();
+    }
+  }
+
+  /** The person's message before or after the one that stands at the top. */
+  private toSaid(by: number): void {
+    const top = this.scroller.scrollTop + 17;
+    const all = [...this.col.querySelectorAll<HTMLElement>(":scope > .tk-said")];
+    const to = by < 0 ? all.filter((e) => e.offsetTop < top - 2).pop() : all.find((e) => e.offsetTop > top + 2);
+    this.follow = false;
+    this.held = null;
+    if (to) this.scroller.scrollTop = to.offsetTop - 16;
+    else if (by > 0) this.toEnd();
+  }
+
+  private find(): void {
+    this.finds = found(this.blocks(), this.findIn.value, (t) => wordsOf(bare.html(t)));
+    this.findAt = this.finds.length;
+    this.findStep(-1);
+  }
+
+  private findStep(by: number): void {
+    const n = this.finds.length;
+    for (const d of this.drawn.values()) d.el.classList.remove("is-found");
+    this.findSays.textContent = !this.findIn.value.trim() ? "" : !n ? (this.earlier ? "Not in what is loaded" : "Not found") : "";
+    if (!n) return;
+    this.findAt = (this.findAt + by + n) % n;
+    this.findSays.textContent = `${this.findAt + 1} of ${n}`;
+    const el = this.drawn.get(this.finds[this.findAt])?.el;
+    if (!el) return;
+    // What is folded opens where the words are.
+    if (el instanceof HTMLDetailsElement) el.open = true;
+    el.classList.add("is-found");
+    this.follow = false;
+    this.held = null;
+    this.scroller.scrollTop = el.offsetTop - this.scroller.clientHeight / 3;
+  }
+
+  private findClose(): void {
+    this.finder.hidden = true;
+    for (const d of this.drawn.values()) d.el.classList.remove("is-found");
+    this.focus();
+  }
+
+  /** A link's address, whole, and the way to copy what is shown there. */
+  private address(to: Goes): void {
+    // An address is written in plain letters; a path was refused if anything in it hides.
+    const says = to.to === "web" ? to.url : to.path;
+    const copy = h("button", { class: "tk-quiet", type: "button" }, "Copy address");
+    const shut = h("button", { class: "tk-quiet", type: "button", title: "Close", "aria-label": "Close" }, "×");
+    copy.addEventListener("click", () => {
+      this.hands.copy(says);
+      this.addressBar.hidden = true;
+    });
+    shut.addEventListener("click", () => (this.addressBar.hidden = true));
+    this.addressBar.replaceChildren(h("code", null, seen(says)), copy, shut);
+    this.addressBar.hidden = false;
+    copy.focus();
+  }
+
+  private async open(to: Goes): Promise<void> {
+    if (to.to === "file") {
+      const at = isAbsolute(to.path) ? to.path : this.facts?.cwd ? joinPath(this.facts.cwd, to.path) : null;
+      // Tether's own viewer, which starts nothing.
+      // Once more, on what is really opened: Windows signs in at a computer that is only looked at.
+      if (at && isHere(at)) this.ctx.openFile("local", at, to.line ? { line: to.line } : undefined);
+      return;
+    }
+    if (to.ask && !(await this.ctx.confirm("This address carries a lot with it. Open it?\n\n" + to.url, { okLabel: "Open" }))) return;
+    await openUrl(to.url).catch((e) => this.ctx.toast("Could not open the browser: " + errText(e), "error"));
+  }
+}

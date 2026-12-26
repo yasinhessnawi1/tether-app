@@ -1,0 +1,102 @@
+# Looks what is new in Claude Code, and writes it down as news.json on the branch claude-news.
+# By hand only. To let it look every day, add under "on":   schedule: [{ cron: "17 5 * * *" }]
+# It has no account and no key, asks no model and starts no session.
+name: claude-watch
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: claude-watch
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      to: ${{ steps.compare.outputs.to }}
+      another: ${{ steps.compare.outputs.another }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - id: compare
+        run: |
+          mkdir pages
+          node -e 'import("./scripts/claude-watch/compare.mjs").then((m) => Object.entries(m.PAGES).forEach((p) => console.log(p.join(" "))))' |
+            while read -r file url; do curl -fsSL --retry 3 -o "pages/$file" "$url"; done
+          node scripts/claude-watch/compare.mjs pages found.json
+          to=$(node -p 'JSON.parse(require("fs").readFileSync("found.json")).to')
+          echo "$to" | grep -qxE '[0-9]+\.[0-9]+\.[0-9]+'
+          echo "to=$to" >> "$GITHUB_OUTPUT"
+          [ "$to" = "$(node -p 'require("./compat/claude-code.json").version')" ] || echo "another=yes" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: found
+          path: found.json
+          retention-days: 14
+
+  # Names do not show that something behaves in another way. The real program does.
+  bench:
+    needs: look
+    if: ${{ needs.look.outputs.another }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/bench.yml
+    with:
+      systems: all
+      claude: ${{ needs.look.outputs.to }}
+
+  # The mod of the sessions shown as pages: does that Claude Code still take it, and pass every piece on?
+  mod:
+    needs: look
+    if: ${{ needs.look.outputs.another }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - env:
+          VERSION: ${{ needs.look.outputs.to }}
+        run: curl -fsSL https://claude.ai/install.sh | bash -s "$VERSION"
+      # As on the bench: from here on this machine does not find Anthropic.
+      - run: for h in api.anthropic.com claude.ai platform.claude.com console.anthropic.com statsig.anthropic.com mcp-proxy.anthropic.com downloads.claude.ai; do printf '\n127.0.0.1 %s' "$h"; done | sudo tee -a /etc/hosts > /dev/null
+      - run: export PATH=$HOME/.local/bin:$PATH HOME=$(mktemp -d); claude plugin validate src-tauri/mod && claude plugin test src-tauri/mod
+
+  # This one may write, so it never runs Claude Code and takes over only what has the form of news.
+  write:
+    needs: [look, bench, mod]
+    if: ${{ !cancelled() && needs.look.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      BENCH: ${{ needs.bench.result == 'success' && needs.mod.result == 'success' && 'passed' || needs.bench.result == 'skipped' && 'not run' || 'failed' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v5
+        with:
+          name: found
+          path: foreign
+      - run: |
+          node -e 'const fs = require("fs"); fs.writeFileSync("found.json", JSON.stringify({ ...JSON.parse(fs.readFileSync("foreign/found.json", "utf8")), bench: process.env.BENCH }))'
+          node scripts/claude-watch/news.mjs found.json "$RUNNER_TEMP/news.json"
+          git config user.name "claude-watch"
+          git config user.email "claude-watch@users.noreply.github.com"
+          git checkout -q --orphan claude-news
+          git rm -rqf .
+          git clean -fdxq
+          cp "$RUNNER_TEMP/news.json" news.json
+          git add news.json
+          git commit -q -m "What is new in Claude Code"
+          git push -qf origin claude-news

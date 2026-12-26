@@ -1,0 +1,160 @@
+/* A session as a page. It lies in the pane of its terminal, and one of the two is not displayed. */
+.term-pane.tk-front > .term-host,
+.term-pane:not(.tk-front) > .tk,
+.term-pane.tk-front > .tk-back { display: none; }
+
+.tk { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--bg); color: var(--fg); container-type: inline-size; }
+.tk [hidden] { display: none; }
+.tk-head { flex: none; display: flex; align-items: center; gap: 12px; min-height: 36px; padding: 0 8px 0 16px; border-bottom: 1px solid var(--border); font-size: calc(13px * var(--text-scale, 1)); }
+.tk-head strong { flex: 0 1 auto; min-width: 60px; overflow: hidden; text-overflow: ellipsis; font-weight: 600; white-space: nowrap; }
+.tk-where { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-muted); }
+.tk-state { flex: none; margin-left: auto; white-space: nowrap; color: var(--fg-muted); }
+.tk-state.is-needed { font-weight: 600; color: var(--warn); }
+.tk-quiet { flex: none; padding: 3px 8px; border: 0; border-radius: var(--radius); background: none; font: inherit; font-size: calc(13px * var(--text-scale, 1)); color: var(--fg-muted); white-space: nowrap; cursor: pointer; }
+.tk-quiet:hover { background: var(--bg-hover); color: var(--fg); }
+.tk kbd, .tk-back kbd { font: inherit; font-size: calc(12px * var(--text-scale, 1)); color: var(--fg-faint); }
+.tk-faint { font-size: calc(12px * var(--text-scale, 1)); color: var(--fg-faint); }
+
+.tk-body { position: relative; flex: 1; min-height: 0; display: flex; }
+.tk-page { position: relative; flex: 1; min-width: 0; overflow-y: scroll; padding: 24px 24px 16px; outline: 0; }
+.tk-page:focus-visible { box-shadow: inset 0 0 0 1px var(--accent); }
+.tk-col, .tk-now { max-width: calc(680px * var(--text-scale, 1)); margin: 0 auto; }
+.tk-below { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); background: var(--bg-raised); box-shadow: var(--shadow); }
+
+/* The talk. What is far from the screen is not laid out. */
+.tk-block { margin-bottom: 14px; font-size: calc(15px * var(--text-scale, 1)); line-height: calc(24px * var(--text-scale, 1)); overflow-wrap: anywhere; content-visibility: auto; contain-intrinsic-size: auto 60px; }
+.tk-said { margin: 28px 0 14px; padding: 10px 14px; border-radius: 8px; background: var(--bg-raised); white-space: pre-wrap; }
+.tk-col > .tk-said:first-child { margin-top: 0; }
+.tk-said time { float: right; margin-left: 12px; font-size: calc(12px * var(--text-scale, 1)); color: var(--fg-faint); }
+.tk-block.is-found { outline: 2px solid var(--accent); outline-offset: 6px; border-radius: 2px; }
+.tk-under { height: calc(20px * var(--text-scale, 1)); margin-top: -8px; opacity: 0; }
+.tk-under .tk-quiet { margin-left: -8px; padding: 0 8px; font-size: calc(12px * var(--text-scale, 1)); }
+.tk-text:hover .tk-under, .tk-under:focus-within { opacity: 1; }
+.tk-since { display: flex; align-items: center; gap: 10px; margin: 0 0 20px; font-size: calc(12px * var(--text-scale, 1)); color: var(--accent); }
+.tk-since::before, .tk-since::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+
+.tk-words p, .tk-words ul, .tk-words ol, .tk-words blockquote { margin: 0 0 12px; }
+.tk-words ul, .tk-words ol { padding-left: 24px; }
+.tk-words ul { list-style: disc; }
+.tk-words ol { list-style: decimal; }
+.tk-words li + li { margin-top: 3px; }
+.tk-words li > p { margin-bottom: 4px; }
+.tk-words blockquote { padding-left: 14px; border-left: 2px solid var(--border); color: var(--fg-muted); }
+.tk-words h1, .tk-words h2, .tk-words h3, .tk-words h4, .tk-words h5, .tk-words h6 { margin: 18px 0 8px; font-size: calc(15px * var(--text-scale, 1)); font-weight: 600; }
+.tk-words h1 { font-size: calc(18px * var(--text-scale, 1)); }
+.tk-words h2 { font-size: calc(16px * var(--text-scale, 1)); }
+.tk-words hr { height: 1px; margin: 16px 0; border: 0; background: var(--border); }
+.tk-words a { unicode-bidi: isolate; color: var(--accent); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.tk-words code { padding: 1px 5px; border-radius: 4px; background: var(--bg-raised); font: calc(13px * var(--text-scale, 1))/calc(20px * var(--text-scale, 1)) var(--font-mono); }
+.tk-host { unicode-bidi: isolate; font-size: calc(13px * var(--text-scale, 1)); color: var(--fg-faint); }
+.tk-code { margin: 0 0 14px; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.tk-code-head { display: flex; align-items: center; justify-content: space-between; min-height: 26px; padding: 0 2px 0 12px; font-size: calc(12px * var(--text-scale, 1)); line-height: calc(20px * var(--text-scale, 1)); color: var(--fg-faint); background: var(--bg-raised); }
+.tk-code-head .tk-quiet { font-size: calc(12px * var(--text-scale, 1)); }
+.tk-code pre { margin: 0; padding: 10px 12px; overflow-x: auto; }
+.tk-code pre code { padding: 0; background: none; white-space: pre; overflow-wrap: normal; }
+.tk-table { margin: 0 0 14px; overflow-x: auto; }
+.tk-table table { border-collapse: collapse; font-size: calc(14px * var(--text-scale, 1)); line-height: calc(20px * var(--text-scale, 1)); font-variant-numeric: tabular-nums; }
+.tk-table th, .tk-table td { padding: 6px 20px 6px 0; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; overflow-wrap: normal; }
+.tk-table th { font-weight: 600; color: var(--fg-muted); }
+.tk .hljs-comment, .tk .hljs-quote { color: var(--fg-muted); font-style: italic; }
+.tk .hljs-keyword, .tk .hljs-selector-tag, .tk .hljs-literal, .tk .hljs-operator { color: var(--c-keyword); }
+.tk .hljs-string, .tk .hljs-regexp { color: var(--c-string); }
+.tk .hljs-number { color: var(--c-number); }
+.tk .hljs-title, .tk .hljs-attr, .tk .hljs-name { color: var(--c-name); }
+.tk .hljs-type, .tk .hljs-built_in { color: var(--c-type); }
+.tk .hljs-deletion { color: var(--danger); }
+.tk .hljs-addition { color: var(--ok); }
+
+/* Work: one line that opens */
+.tk-work, .tk-compact { font-size: calc(13px * var(--text-scale, 1)); line-height: calc(20px * var(--text-scale, 1)); color: var(--fg-muted); }
+.tk-work summary, .tk-compact summary { padding: 3px 0; border-radius: 4px; cursor: pointer; }
+.tk-work summary:hover, .tk-compact summary:hover { color: var(--fg); }
+.tk-work.is-one { display: flex; align-items: baseline; gap: 10px; }
+.tk-work.is-one > .tk-step { flex: 1; min-width: 0; }
+.tk-work-in { margin: 4px 0 4px 5px; padding-left: 14px; border-left: 1px solid var(--border); }
+.tk-step > summary { display: flex; align-items: baseline; gap: 10px; font: calc(13px * var(--text-scale, 1))/calc(20px * var(--text-scale, 1)) var(--font-ui); }
+.tk-step > summary::-webkit-details-marker { display: none; }
+.tk-what { flex: 0 0 72px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-faint); }
+.tk-with { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: calc(12px * var(--text-scale, 1))/calc(20px * var(--text-scale, 1)) var(--font-mono); color: var(--fg); }
+.tk-step em { flex: none; font-style: normal; font-variant-numeric: tabular-nums; color: var(--fg-faint); }
+.tk-step em.is-failed { color: var(--danger); }
+.tk-step-in { margin: 4px 0 10px; }
+.tk-pre { max-height: 320px; margin: 0 0 6px; padding: 8px 10px; overflow: auto; border-radius: 6px; background: var(--bg-raised); font: calc(12px * var(--text-scale, 1))/calc(18px * var(--text-scale, 1)) var(--font-mono); color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }
+.tk-pre.is-asked { background: none; padding: 0 0 4px; }
+.tk-pre.is-failed { color: var(--danger); }
+.tk-pre.is-words { max-height: none; padding: 0; background: none; font: calc(13px * var(--text-scale, 1))/calc(20px * var(--text-scale, 1)) var(--font-ui); }
+.tk-diff { max-height: 420px; margin: 0 0 6px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; font: calc(12px * var(--text-scale, 1))/calc(20px * var(--text-scale, 1)) var(--font-mono); color: var(--fg); }
+.tk-diff div { padding: 0 10px; white-space: pre-wrap; }
+.tk-diff .is-new { background: color-mix(in srgb, var(--ok) 10%, var(--bg)); }
+.tk-diff .is-gone { background: color-mix(in srgb, var(--danger) 9%, var(--bg)); }
+.tk-now-line { display: flex; gap: 10px; align-items: baseline; }
+.tk-next { margin-top: 12px; padding: 8px 14px; border: 1px solid var(--border); border-radius: 8px; }
+.tk-next > div { font-size: calc(15px * var(--text-scale, 1)); line-height: calc(24px * var(--text-scale, 1)); color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }
+.tk-now { font-size: calc(13px * var(--text-scale, 1)); line-height: calc(20px * var(--text-scale, 1)); color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+.tk-now b { font-weight: 600; color: var(--fg); }
+.tk-ran .tk-line { font: calc(13px * var(--text-scale, 1))/calc(20px * var(--text-scale, 1)) var(--font-mono); color: var(--fg-muted); }
+.tk-note { padding: 10px 14px; border: 1px solid var(--border); border-radius: 8px; font-size: calc(13px * var(--text-scale, 1)); line-height: calc(20px * var(--text-scale, 1)); color: var(--fg-muted); }
+.tk-note b { font-weight: 600; color: var(--fg); }
+.tk-note.is-failed { border-color: var(--danger); }
+.tk-note.is-small { width: max-content; padding: 0; border: 0; }
+
+/* Under the page */
+/* 10px more on the right, where the page has its scrollbar: the box stands under the talk. */
+.tk-foot { flex: none; display: flex; flex-direction: column; max-height: 85%; padding: 0 34px 0 24px; }
+/* A long card scrolls. The box never leaves the window for it. */
+.tk-cards { flex: 0 1 auto; width: 100%; min-height: 0; max-width: calc(680px * var(--text-scale, 1)); margin: 0 auto; overflow-y: auto; }
+.tk-card { margin: 8px 0 12px; padding: 14px 16px; border: 1px solid var(--signal-line); border-radius: 8px; background: var(--signal-wash); font-size: calc(13px * var(--text-scale, 1)); line-height: calc(20px * var(--text-scale, 1)); }
+.tk-card[inert] { opacity: 0.55; }
+.tk-card.is-sent { border-color: var(--border); background: var(--bg-raised); }
+.tk-card h2 { margin: 0 0 6px; font-size: calc(14px * var(--text-scale, 1)); font-weight: 600; }
+.tk-card h2 small, .tk-of { font-size: calc(12px * var(--text-scale, 1)); font-weight: 400; color: var(--fg-muted); }
+.tk-of { float: right; }
+.tk-card p { margin: 0 0 8px; color: var(--fg-muted); }
+.tk-card p.tk-ask { color: var(--fg); }
+.tk-card p.tk-warn { color: var(--warn); }
+.tk-card .tk-pre { max-height: min(300px, 30vh - 45px); font-size: calc(13px * var(--text-scale, 1)); line-height: calc(20px * var(--text-scale, 1)); background: var(--bg); }
+.tk-card p.tk-more { margin: -2px 0 8px; font-size: calc(12px * var(--text-scale, 1)); }
+.tk-more:empty { display: none; }
+.tk-choice { display: flex; gap: 10px; width: 100%; margin-bottom: 6px; padding: 7px 12px; border: 1px solid var(--edge); border-radius: 6px; background: var(--bg-input); font: inherit; color: var(--fg); text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.tk-choice:hover { background: var(--bg-hover); }
+.tk-choice[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.tk-choice small { display: block; font-size: calc(12px * var(--text-scale, 1)); color: var(--fg-muted); white-space: pre-wrap; }
+.tk-field { width: 100%; min-width: 0; height: calc(28px * max(1, var(--text-scale, 1))); padding: 4px 10px; border: 1px solid var(--edge); border-radius: 6px; background: var(--bg-input); font: inherit; font-size: calc(13px * var(--text-scale, 1)); color: var(--fg); }
+.tk-field::placeholder { color: var(--fg-faint); opacity: 1; }
+.tk-question + .tk-question { margin-top: 12px; }
+.tk-own { display: flex; gap: 8px; margin-bottom: 8px; }
+.tk-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.tk-acts > .tk-quiet { margin-left: auto; }
+
+/* The box */
+.tk-box { flex: none; width: 100%; max-width: calc(680px * var(--text-scale, 1)); margin: 0 auto; padding: 6px 0 14px; }
+.tk-field-box { border: 1px solid var(--edge); border-radius: 8px; background: var(--bg-input); }
+.tk-field-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.tk-write { display: block; width: 100%; min-height: 42px; padding: 10px 14px 4px; border: 0; outline: 0; resize: none; background: none; font: calc(15px * var(--text-scale, 1))/calc(24px * var(--text-scale, 1)) var(--font-ui); color: var(--fg); }
+.tk-write::placeholder { color: var(--fg-faint); opacity: 1; }
+.tk-box-foot { display: flex; align-items: center; gap: 8px; padding: 0 8px 8px 14px; }
+.tk-box-foot > .tk-faint { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tk-note-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 4px 0 8px; font-size: calc(13px * var(--text-scale, 1)); line-height: calc(20px * var(--text-scale, 1)); color: var(--warn); }
+.tk-waiting { margin-bottom: 8px; padding: 6px 6px 6px 14px; border-radius: 8px; background: var(--bg-raised); font-size: calc(13px * var(--text-scale, 1)); line-height: calc(20px * var(--text-scale, 1)); }
+.tk-waiting-head { display: flex; align-items: center; justify-content: space-between; min-height: 26px; color: var(--fg-muted); }
+.tk-wait { display: flex; align-items: center; gap: 2px; }
+.tk-wait > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.tk-find { position: absolute; top: 8px; right: 20px; z-index: 2; display: flex; align-items: center; gap: 4px; padding: 5px 6px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-raised); box-shadow: var(--shadow); }
+.tk-address { position: absolute; bottom: 12px; left: 24px; right: 24px; z-index: 2; display: flex; align-items: center; gap: 4px; max-width: calc(680px * var(--text-scale, 1)); margin: 0 auto; padding: 6px 6px 6px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-raised); box-shadow: var(--shadow); }
+.tk-address code { flex: 1; min-width: 0; max-height: 120px; overflow-y: auto; font: calc(12px * var(--text-scale, 1))/calc(18px * var(--text-scale, 1)) var(--font-mono); overflow-wrap: anywhere; }
+.tk-find .tk-field { width: 200px; }
+.tk-find .tk-faint { min-width: 48px; text-align: center; white-space: nowrap; }
+
+/* Over the terminal: it keeps its size, or Claude would draw everything anew. */
+.tk-why { position: absolute; top: 8px; left: 50%; z-index: 4; max-width: calc(100% - 40px); padding: 6px 14px; transform: translateX(-50%); border: 1px solid var(--border); border-radius: 6px; background: var(--bg-raised); box-shadow: var(--shadow); font-size: calc(13px * var(--text-scale, 1)); line-height: calc(18px * var(--text-scale, 1)); color: var(--fg); pointer-events: none; }
+.tk-why.is-asking { border-color: var(--signal-line); background: var(--signal-wash); cursor: pointer; pointer-events: auto; }
+.tk-why[hidden] { display: none; }
+.tk-back { position: absolute; top: 8px; right: 18px; z-index: 4; background: var(--bg-raised); opacity: 0; }
+.term-pane:hover > .tk-back, .tk-back:focus-visible { opacity: 1; }
+
+@container (max-width: 640px) {
+  .tk-where, .tk-all { display: none; }
+  .tk-page { padding: 16px 14px 12px; }
+  .tk-foot { padding: 0 24px 0 14px; }
+}

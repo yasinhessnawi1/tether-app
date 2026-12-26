@@ -89,6 +89,8 @@ export function putLook(): void {
   else delete root.dataset.colours;
   putCalm(calm);
   root.style.setProperty("--text", textPixels() + "px");
+  // For the page of a session, which has texts of more than one size.
+  root.style.setProperty("--text-scale", String(textPixels() / 13));
 }
 
 export function keepLook(change: Partial<Look>): void {

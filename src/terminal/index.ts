@@ -5,7 +5,7 @@ import { startPages } from "../remote/pages";
 import { keptPage } from "../remote/pure";
 import { basename } from "../dom";
 import { machineName } from "../names";
-import { TermTabs, type Fixed, type KeptTab } from "./tabs";
+import { TermTabs, type Fixed, type FrontTab, type KeptTab } from "./tabs";
 import { isSubcommand } from "../launch";
 import { asNow } from "../ui/who";
 import { resumeArgs, type TabNote } from "./util";
@@ -36,6 +36,8 @@ export interface ClaudeTabsOptions {
   onExit?(key: string, code: number | null): void;
   /** What the next page should get back with this tab. */
   extra?(key: string): unknown;
+  /** See `TermTabsOptions`. */
+  focusPage?(): boolean;
   /** The session list shows a local tab's process running this session (after /clear or /resume, another one). */
   onSession?(key: string, s: SessionInfo): void;
 }
@@ -77,6 +79,8 @@ export interface ClaudeTabs {
   aside(what: () => void, front?: boolean): void;
   /** Brings the tab with this terminal to the front. False: there is none. */
   showPty(id: string): boolean;
+  /** The terminal in front, see `FrontTab`. */
+  frontTab(): FrontTab | null;
   /** Whether this tab calls the person when it stops, and whether another device shows it now; null when there is none. */
   about(key: string): { calls: boolean; taken: boolean } | null;
   /** The claude.ai pages that were open last time, not loaded yet. */
@@ -212,11 +216,15 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
       onPlus: () => {
         document.querySelector("[data-action=new-session]")?.dispatchEvent(new MouseEvent("click"));
       },
-      onActivate: (key, tab) =>
+      onActivate: (key, tab) => {
         opts.onActivate?.(
           key,
           tab && { machine: tab.spec.machine, cwd: tab.spec.cwd, session: (tab.meta as ClaudeTabMeta).session ?? null },
-        ),
+        );
+        ctx.emit("tab-front", key);
+      },
+      onStatus: (key) => ctx.emit("tab-told", key),
+      focusPage: () => opts.focusPage?.() ?? false,
       onExit: (key, code) => opts.onExit?.(key, code),
       onRuns: (key, note, moved) => opts.onRuns?.(key, note, moved),
       onBroke: (key, worked, sure, unseen) => ctx.emit("tab-broke", { key, worked, sure, unseen }),
@@ -232,6 +240,7 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
       },
       onPid: (key, pid, spec) => {
         forgetPid(key);
+        ctx.emit("tab-told", key);
         if (pid === null || spec.machine !== "local") return;
         pidOfKey.set(key, pid);
         keyOfPid.set(pid, key);
@@ -248,6 +257,7 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
         forgetPid(key);
         sessionOfKey.delete(key);
         bridgeOfKey.delete(key);
+        ctx.emit("tab-gone", key);
       },
       restartSpec: (key, spec) => {
         const id = sessionOfKey.get(key);
@@ -339,6 +349,7 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
     aside: (what, front) => (tabs ? tabs.aside(what, front) : what()),
     showPty: (id) => tabs?.showPty(id) ?? false,
     about: (key) => tabs?.about(key) ?? null,
+    frontTab: () => tabs?.frontTab() ?? null,
     reattach() {
       tabs?.reattach();
     },
