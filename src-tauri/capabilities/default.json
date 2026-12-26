@@ -97,6 +97,8 @@
     "allow-talk-look",
     "allow-talk-page",
     "allow-talk-row",
+    "allow-talk-send",
+    "allow-talk-stop",
     "allow-talk-close",
     "allow-talk-count",
     "allow-call-say",

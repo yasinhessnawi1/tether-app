@@ -109,6 +109,11 @@ fn part(path: &Path, from: u64, to: u64) -> std::io::Result<Vec<u8>> {
     Ok(b)
 }
 
+/// What has come since the file was so long.
+pub(super) fn tail(path: &Path, from: u64) -> std::io::Result<Vec<u8>> {
+    part(path, from, from + STEP)
+}
+
 /// The person began an answer with this line. Without reading the whole of it.
 fn begins(line: &[u8]) -> bool {
     // Most lines are results and answers, and some of them are megabytes.

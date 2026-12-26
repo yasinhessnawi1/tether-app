@@ -15,9 +15,9 @@ export interface TalkSwitch {
 
 const KEY = IS_MAC ? "Cmd+J" : "Ctrl+Shift+J";
 const SAYS = [
-  "A session on this computer is shown as a page to read, in place of its terminal: what you and Claude wrote, the work between it folded to one line, and Claude's questions as cards.",
+  "A session on this computer is shown as a page, in place of its terminal: what you and Claude wrote, the work between it folded to one line, Claude's questions as cards, and a box to write in.",
   `The terminal runs on behind it, unchanged. ${KEY} shows one or the other, and the terminal comes up by itself where the page cannot answer.`,
-  "For this Tether reads the conversations that Claude Code keeps on this computer. It changes nothing in them, sends nothing anywhere, and counts here how often the terminal had to come up, without a word of what was said.",
+  "For this Tether reads the conversations that Claude Code keeps on this computer. What you send there it types into the terminal for you. It changes nothing in those files, sends nothing anywhere else, and counts here how often the terminal had to come up, without a word of what was said.",
   "Sessions on other computers stay in their terminal.",
 ];
 

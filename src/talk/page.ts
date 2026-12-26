@@ -11,10 +11,12 @@ import type { FrontTab } from "../terminal/tabs";
 import { onlyStill } from "../ui/still";
 import { who } from "../ui/who";
 import { highlightCode, sanitized } from "../viewer/markdown";
+import { Box } from "./box";
 import { card } from "./cards";
 import { draw, type Hands } from "./draw";
 import { Faces } from "./face";
-import { blocks, found, since, stamp, stateWord, unknowns, type Block, type Facts, type Row, type Seen } from "./pure";
+import { blocks, found, since, stamp, stateWord, unknowns, type Block, type Facts, type Outcome, type Row, type Seen } from "./pure";
+import type { Queue, Waiting } from "./queue";
 import { isHere, maker, seen, wordsOf, type Goes } from "./text";
 
 const KEY = IS_MAC ? "⌘J" : "Ctrl+Shift+J";
@@ -41,7 +43,13 @@ export interface Kept {
   /** the last block when the person left */
   last: string | null;
   unfolded: Set<string>;
+  /** what they have written and not sent */
+  queue: Queue;
+  /** the terminal it was seen in last */
+  pty: string;
 }
+
+export const LOST = "Nothing says that your message arrived. Look whether it stands in Claude's box here.";
 
 export class TalkPage {
   readonly el: HTMLElement;
@@ -54,6 +62,9 @@ export class TalkPage {
   private readonly scroller: HTMLElement;
   private readonly below = h("button", { class: "btn tk-below", type: "button", hidden: true }, "More below");
   private readonly cards = h("div", { class: "tk-cards" });
+  private readonly box: Box;
+  /** This answer was told to stop. */
+  private stopped = false;
   private readonly finder: HTMLElement;
   private readonly findIn = h("input", { class: "tk-field", type: "text", placeholder: "Find in this session", "aria-label": "Find in this session" });
   private readonly findSays = h("span", { class: "tk-faint", role: "status" });
@@ -99,6 +110,7 @@ export class TalkPage {
       unfolded: kept.unfolded,
       all: false,
     };
+    this.box = new Box(kept.queue, { send: (t) => void this.say(t), stop: () => void this.stop() }, () => this.settleSoon());
     const toTerminal = h("button", { class: "tk-quiet", type: "button", title: `The same session in its terminal (${KEY})` }, "Terminal ", h("kbd", null, KEY));
     toTerminal.addEventListener("click", () => this.toggle());
     this.unfoldAll.addEventListener("click", () => this.setAll(!this.all));
@@ -117,7 +129,7 @@ export class TalkPage {
       { class: "tk" },
       h("div", { class: "tk-head" }, this.name, this.where, this.state, this.unfoldAll, toTerminal),
       h("div", { class: "tk-body" }, this.finder, this.addressBar, this.scroller, this.below),
-      h("div", { class: "tk-foot" }, this.cards),
+      h("div", { class: "tk-foot" }, this.cards, this.box.el),
     );
     this.settleCards = onlyStill(this.cards, "button");
     this.back.addEventListener("click", () => this.toggle());
@@ -198,14 +210,14 @@ export class TalkPage {
     }
   }
 
-  /** What was put to the session by something else in the window stands in its terminal. */
-  terminal(): void {
-    this.kept.faces.terminal();
-    this.face();
+  focus(): void {
+    this.box.focus();
   }
 
-  focus(): void {
-    this.scroller.focus({ preventScroll: true });
+  /** Words of another part of the window, for the person to send. */
+  put(text: string): void {
+    this.box.put(text);
+    this.focus();
   }
 
   private face(): void {
@@ -236,6 +248,92 @@ export class TalkPage {
     window.clearTimeout(this.faceTimer);
     const next = this.kept.faces.next(now);
     if (next !== null) this.faceTimer = window.setTimeout(() => this.soon(), next + 20);
+  }
+
+  // -------------------------------------------------------------- writing
+
+  /** Sends what the person has just sent, or `waiting`, one of those that they have told to go later. */
+  private async say(text: string, empty = false, waiting?: Waiting): Promise<void> {
+    const { queue } = this.kept;
+    if (queue.going || this.gone) return;
+    // It goes when Claude has finished, behind those that are there already.
+    if (!waiting && (this.facts?.state === "answers" || this.facts?.state === "asks")) return this.later(text);
+    queue.going = true;
+    this.box.see(this.facts);
+    let out: Outcome;
+    try {
+      out = await api.talkSend(this.pty, text, empty);
+    } catch (e) {
+      out = "ended";
+      this.ctx.toast("The message was not sent: " + errText(e), "error");
+    }
+    queue.going = false;
+    // Also when another tab is in front by now: it must not go a second time.
+    if (out === "sent" || out === "stands") {
+      if (waiting) queue.take(waiting.id);
+      else queue.sent(text);
+    } else if (waiting && out !== "works" && out !== "asks") queue.hold(true);
+    if (this.gone) return;
+    this.box.see(this.facts);
+    switch (out) {
+      case "sent":
+        break;
+      case "stands":
+        // A command shows in the terminal what it does, and Enter is the person's.
+        this.kept.faces.terminal();
+        this.face();
+        // One that waited has come by itself, and takes no keyboard.
+        if (!waiting) this.tab.view.focus();
+        break;
+      case "works":
+      case "asks":
+        if (!waiting) this.later(text);
+        break;
+      case "typed":
+        this.box.say("Something may stand in Claude's own box, and would go along.", ["Look in the terminal", () => this.toTerminal()], ["It is empty, send", () => void this.say(text, true, waiting)]);
+        break;
+      case "unproven":
+        this.kept.faces.failed("no proof", LOST);
+        this.face();
+        break;
+      case "nokey":
+        this.box.say("Your key bindings leave Claude Code no key that Tether could send with.", ["Copy the message", () => this.hands.copy(text)], ["Go to the terminal", () => this.toTerminal()]);
+        break;
+      case "busy":
+        this.box.say("Something else is just being said to this session. Try it again.");
+        break;
+      default:
+        this.box.say("Your message was not sent. This session has ended.");
+    }
+    this.soon();
+  }
+
+  private later(text: string): void {
+    this.kept.queue.add(text);
+    this.kept.queue.sent(text);
+    this.box.see(this.facts);
+  }
+
+  /** One key for each answer, whatever becomes of it. */
+  private async stop(): Promise<void> {
+    if (this.stopped || this.facts?.state !== "answers") return;
+    this.stopped = true;
+    // What waits was meant for after a whole answer.
+    this.kept.queue.hold(true);
+    this.box.see(this.facts);
+    const out = await api.talkStop(this.pty).catch((e): Outcome => (this.ctx.toast("It could not be stopped: " + errText(e), "error"), "ended"));
+    if (this.gone) return;
+    if (out === "runs") this.kept.faces.failed("stop did nothing", "Claude still works, although it was told to stop.");
+    else if (out === "back") this.box.say("Stopped before Claude had begun, so your message stands in Claude's own box again.", ["Go to the terminal", () => this.toTerminal()]);
+    else if (out === "nokey") this.box.say("Your key bindings leave Claude Code no key that stops it.", ["Go to the terminal", () => this.toTerminal()]);
+    this.face();
+    this.soon();
+  }
+
+  private toTerminal(): void {
+    this.kept.faces.terminal();
+    this.face();
+    this.tab.view.focus();
   }
 
   // -------------------------------------------------------------- reading
@@ -286,6 +384,10 @@ export class TalkPage {
     }
     this.judge();
     this.head();
+    if (seen.facts.state !== "answers") this.stopped = false;
+    this.box.see(this.facts);
+    const next = this.asks.length ? null : this.kept.queue.next(this.facts);
+    if (next) void this.say(next.text, false, next);
     if (this.first) this.render();
     else if (seen.rows.length || seen.gone.length || seen.anew || !this.now.hidden || seen.facts.state === "answers") this.renderSoon();
     window.clearTimeout(this.timer);
@@ -295,6 +397,7 @@ export class TalkPage {
 
   /** How long until the next look by itself; 0: only when something happens. */
   private every(f: Facts): number {
+    if (f.state !== "ended" && this.kept.queue.all.length && !this.kept.queue.held) return LOOK_MS;
     // Who has chosen the terminal wants nothing of this.
     if (f.state === "ended" || this.kept.faces.choice === "terminal") return 0;
     if (f.state !== "prompt" && f.state !== "failed") return LOOK_MS;
@@ -437,6 +540,11 @@ export class TalkPage {
     this.scrolled();
   }
 
+  /** The box has grown or shrunk. */
+  private settleSoon(): void {
+    window.requestAnimationFrame(() => this.settle());
+  }
+
   private atEnd(): boolean {
     const s = this.scroller;
     return s.scrollHeight - s.scrollTop - s.clientHeight - this.room.offsetHeight < NEAR;
@@ -498,11 +606,7 @@ export class TalkPage {
       const had = this.drawnCards.get(a.id);
       if (had?.as === as) return;
       const el = card(a, { n: n + 1, all: shown.length }, {
-        terminal: () => {
-          this.kept.faces.terminal();
-          this.face();
-          this.tab.view.focus();
-        },
+        terminal: () => this.toTerminal(),
         failed: (e) => this.ctx.toast("The answer was not taken: " + errText(e), "error"),
         answered: () => void this.lookAsks(),
       });
@@ -534,6 +638,9 @@ export class TalkPage {
     } else if (e.key === "Escape" && !this.finder.hidden) {
       take();
       this.findClose();
+    } else if (e.key === "Escape" && !e.isComposing && this.facts?.state === "answers" && !(e.target as Element).closest(".tk-card")) {
+      take();
+      if (!e.repeat) void this.stop();
     } else if (e.key === "End" && !field) {
       take();
       this.toEnd();

@@ -912,6 +912,41 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       tells("/runs idle");
       await must(() => shown(".tk-now").length === 0 && /It is printed/.test(page().innerText), "the answer did not come");
 
+      // Written on the page: it arrives as one message, and the box is empty.
+      const said2 = (text: string) => must(() => shown(".tk-said").some((e) => (e.textContent ?? "").endsWith(text)), () => text + " is not on the page; the box says " + JSON.stringify(one(".tk-box").textContent) + ", the line " + JSON.stringify(why()), 9000);
+      const field = () => one(".tk-write") as HTMLTextAreaElement;
+      await click(field());
+      await hand("type Print two copies");
+      await picture("dark-page-writing");
+      await key(KEY.enter);
+      // What the test typed into the terminal could still stand there: the person is asked.
+      await must(() => shown(".tk-note-line").length === 1, "nothing was asked about Claude's own box");
+      await picture("dark-page-something-there");
+      await click(one(".tk-note-line button", "It is empty, send"));
+      await said2("Print two copies");
+      if (field().value) throw new Error("the box still holds " + field().value);
+      // The next one waits until this answer is over, and then goes by itself.
+      await must(() => shown(".tk-box .btn").some((b) => b.textContent === "Stop"), "there is no Stop while it works");
+      await hand("type And one for the wall");
+      await key(KEY.enter);
+      await must(() => shown(".tk-wait").length === 1, () => "nothing waits; the box says " + one(".tk-box").textContent);
+      await picture("dark-page-waiting");
+      await said2("And one for the wall");
+      await must(() => !shown(".tk-wait").length && /Done: And one for the wall/.test(page().innerText), "the answer to the second one did not come", 9000);
+      if (claude.screenText().includes("GOT:Print")) throw new Error("the message went by plain Enter");
+      // A command stands in the terminal, with the keyboard there, and Enter is the person's.
+      await click(field());
+      await hand("type /model");
+      await key(KEY.enter);
+      await goesAway("a command");
+      await keyboardIn(".lay-claude", "with a command");
+      if (/GOT:.*\/model/.test(claude.screenText())) throw new Error("the command was sent");
+      await sleep(CAREFUL_MS + 100);
+      await key(KEY.enter);
+      await must(() => /GOT:.*\/model/.test(claude.screenText()), () => "the command does not stand there; " + gist(claude.screenText()));
+      await key(KEY.j, "command");
+      await comes("after the command");
+
       // A question that a card can answer. The answer goes back over the hook.
       const ask = env.pictures + "/page-ask.json";
       const was = env.pictures + "/page-before.jsonl";

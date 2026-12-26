@@ -1,0 +1,186 @@
+//! A session's page with the real Claude Code, against a scripted model on the same machine: no account, a
+//! made-up key, a made-up home. What the page sends arrives as one message, a question is never answered by
+//! it, and Stop stops. It runs only where TETHER_REAL_CLAUDE names the program, which is on GitHub's machines.
+#![cfg(unix)]
+
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+
+use tether_lib::pty::{Doing, PtyManager};
+use tether_lib::talk::rows::{Kind, Row};
+use tether_lib::talk::send::{Do, Outcome};
+use tether_lib::talk::{Facts, State, Views};
+use tether_lib::{os, types::PtySpec};
+
+const KEY: &str = "sk-ant-api03-made-up-for-a-test-0000000000000000000000000000";
+
+struct Page {
+    ptys: PtyManager,
+    views: Views,
+    tab: String,
+    rows: Vec<Row>,
+    since: Instant,
+}
+
+impl Page {
+    fn look(&mut self) -> Facts {
+        let seen = self.views.look(&self.ptys, &self.tab).unwrap();
+        assert_eq!(seen.facts.broken, None);
+        self.rows.retain(|r| !seen.gone.contains(&r.id));
+        self.rows.extend(seen.rows);
+        seen.facts
+    }
+
+    fn until(&mut self, what: &str, secs: u64, f: impl Fn(&Facts, &[Row]) -> bool) -> Facts {
+        let end = Instant::now() + Duration::from_secs(secs);
+        loop {
+            let facts = self.look();
+            if f(&facts, &self.rows) {
+                eprintln!("{:6.1} s  {what}", self.since.elapsed().as_secs_f32());
+                return facts;
+            }
+            assert!(Instant::now() < end, "waited for {what}. {facts:?}, the terminal: {:?}\n{:#?}", self.ptys.doing(&self.tab), self.rows);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn rests(&mut self, what: &str) {
+        self.until(what, 60, |f, _| f.state == State::Prompt);
+    }
+
+    fn press(&self, what: Do) -> Outcome {
+        let from = Instant::now();
+        let out = self.views.press(&self.ptys, &self.tab, what).unwrap();
+        eprintln!("{:6.1} s  {:?} after {} ms", self.since.elapsed().as_secs_f32(), out, from.elapsed().as_millis());
+        out
+    }
+
+    fn say(&self, text: &str) -> Outcome {
+        self.press(Do::Say { text, empty: false })
+    }
+
+    /// Sends it, and waits for the answer.
+    fn answered(&mut self, text: &str) {
+        assert_eq!(self.say(text), Outcome::Sent, "{text}");
+        let same = |a: &str| a.split_whitespace().eq(text.split_whitespace());
+        self.until("the answer", 60, |f, rows| {
+            let at = rows.iter().rposition(|r| r.kind == Kind::Person && same(&r.text));
+            f.state == State::Prompt && at.is_some_and(|at| rows[at..].iter().any(|r| r.kind == Kind::Claude))
+        });
+        assert_eq!(self.rows.iter().filter(|r| r.kind == Kind::Person && same(&r.text)).count(), 1, "once: {text}");
+    }
+
+    fn types(&self, keys: &[u8]) {
+        self.ptys.typed(&self.tab, keys);
+        self.ptys.write(&self.tab, keys).unwrap();
+    }
+}
+
+#[test]
+fn the_page_and_the_real_claude() {
+    let Ok(claude) = std::env::var("TETHER_REAL_CLAUDE") else { return };
+    let root = PathBuf::from("/tmp").join(format!("tether-view-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("files")).unwrap();
+    let root = os::canonical(&root).unwrap();
+    let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bin/scripted-model");
+    let mut model = Command::new("python3").arg(bin).stdout(Stdio::piped()).spawn().unwrap();
+    let mut port = String::new();
+    BufReader::new(model.stdout.take().unwrap()).read_line(&mut port).unwrap();
+    for (name, to) in [
+        ("HOME", root.to_string_lossy().into_owned()),
+        ("TETHER_CONFIG_DIR", root.join("files").to_string_lossy().into_owned()),
+        ("TETHER_CLAUDE_BIN", claude),
+        ("SHELL", "/bin/sh".into()),
+        ("ANTHROPIC_BASE_URL", format!("http://127.0.0.1:{}", port.trim())),
+        ("ANTHROPIC_API_KEY", KEY.into()),
+        ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1".into()),
+        ("DISABLE_AUTOUPDATER", "1".into()),
+    ] {
+        std::env::set_var(name, to);
+    }
+    for (name, _) in std::env::vars().filter(|(k, _)| k == "CI" || k == "CLAUDE_CONFIG_DIR" || k.starts_with("GITHUB_") || k.starts_with("RUNNER_")) {
+        std::env::remove_var(name);
+    }
+    let state = json!({ "hasCompletedOnboarding": true, "theme": "dark", "customApiKeyResponses": { "approved": [KEY[KEY.len() - 20..]], "rejected": [] } });
+    std::fs::write(root.join(".claude.json"), state.to_string()).unwrap();
+    let work = root.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("notes.md"), "The word is heron.\n").unwrap();
+
+    let spec = PtySpec { machine: "local".into(), kind: "claude".into(), cwd: work.to_string_lossy().into_owned(), env_config_dir: None, args: Some(vec!["--permission-mode".into(), "default".into()]), cols: 120, rows: 40 };
+    let note = json!({ "title": "Work", "spec": { "kind": "claude", "machine": "local", "cwd": spec.cwd, "args": spec.args } }).to_string();
+    let ptys = PtyManager::hidden();
+    let tab = ptys.open_unseen(spec, note).unwrap();
+    let views = Views::default();
+    views.open(&ptys, &tab).unwrap();
+    let mut p = Page { ptys, views, tab, rows: Vec::new(), since: Instant::now() };
+
+    p.until("the question about the folder, or the prompt", 60, |f, _| matches!(f.state, State::Asks | State::Prompt));
+    if p.ptys.doing(&p.tab) == Some(Doing::Asks) || p.look().state == State::Asks {
+        assert_ne!(p.say("Not yet"), Outcome::Sent, "it asks whether it may be here");
+        // The mark stands on "No, exit". One line down is "Yes, I trust this folder".
+        std::thread::sleep(Duration::from_secs(1));
+        p.ptys.write(&p.tab, b"\x1b[B").unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        p.ptys.write(&p.tab, b"\r").unwrap();
+    }
+    p.rests("the prompt");
+
+    p.answered("Hello there");
+    p.answered("Two lines, ünïcode and a \"quote\"\n\n\tand a tab");
+    p.answered(&(1..=40).map(|i| format!("line {i} of forty")).collect::<Vec<_>>().join("\n"));
+    p.answered(&"a long sentence without any end ".repeat(60));
+    p.answered("What is the word in @notes.md");
+
+    // While it answers nothing is pressed for a message, and Stop stops it.
+    assert_eq!(p.say("Tell me word by word"), Outcome::Sent);
+    p.until("the first words", 30, |f, _| f.state == State::Answers);
+    assert_eq!(p.say("Too early"), Outcome::Works);
+    std::thread::sleep(Duration::from_secs(3));
+    let stopped = p.press(Do::Stop);
+    assert!(matches!(stopped, Outcome::Stopped | Outcome::Back), "{stopped:?}");
+    p.rests("the prompt after Stop");
+    assert_eq!(stopped, Outcome::Stopped, "it had begun to speak: {:#?}", p.rows);
+    p.answered("And on");
+
+    // A command stands there until the person presses Enter. Then the box counts as empty again.
+    assert_eq!(p.say("/context"), Outcome::Stands);
+    std::thread::sleep(Duration::from_secs(1));
+    p.look();
+    assert!(!p.rows.iter().any(|r| r.kind == Kind::Command && r.name.as_deref() == Some("/context")), "{:#?}", p.rows);
+    assert_eq!(p.say("Not beside it"), Outcome::Typed);
+    p.types(b"\r");
+    p.until("what the command printed", 30, |f, rows| f.state == State::Prompt && rows.iter().any(|r| r.kind == Kind::Command));
+    p.answered("After the command");
+
+    // A permission prompt: nothing goes there, and it is not answered.
+    assert_eq!(p.say("Please make the file"), Outcome::Sent);
+    p.until("the question", 60, |f, _| f.state == State::Asks);
+    for text in ["yes", "1", "/model", "!ls"] {
+        assert_eq!(p.say(text), Outcome::Asks);
+    }
+    assert_eq!(p.press(Do::Stop), Outcome::Asks);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(p.look().state, State::Asks);
+    assert!(!work.join("made-by-the-model").exists(), "the page has said yes");
+    p.ptys.write(&p.tab, b"\x1b").unwrap();
+    p.rests("the prompt after a no by hand");
+    p.answered("Without it, then");
+
+    // Stopped before the first word: Claude puts the message back, and nothing more goes until it is gone.
+    assert_eq!(p.say("Now think first"), Outcome::Sent);
+    p.until("its work", 30, |f, _| f.state == State::Answers);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(p.press(Do::Stop), Outcome::Back);
+    p.rests("the prompt with the message in it");
+    assert_eq!(p.say("Beside it"), Outcome::Typed);
+
+    p.ptys.kill_all();
+    let _ = model.kill();
+    let _ = model.wait();
+    let _ = std::fs::remove_dir_all(&root);
+}

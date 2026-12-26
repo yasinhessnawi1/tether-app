@@ -828,8 +828,7 @@ function start(): void {
         ctx.toast("Open a Claude session first", "error");
         return;
       }
-      // It has to be seen where it lands.
-      talk?.now()?.terminal();
+      if (talk?.now()?.put(text)) return;
       claudeTabs.sendText(text);
     },
     toast(msg, kind = "info", seen) {

@@ -121,6 +121,20 @@
 .tk-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .tk-acts > .tk-quiet { margin-left: auto; }
 
+/* The box */
+.tk-box { max-width: 680px; margin: 0 auto; padding: 6px 0 14px; }
+.tk-field-box { border: 1px solid var(--edge); border-radius: 8px; background: var(--bg-input); }
+.tk-field-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.tk-write { display: block; width: 100%; min-height: 42px; padding: 10px 14px 4px; border: 0; outline: 0; resize: none; background: none; font: 15px/24px var(--font-ui); color: var(--fg); }
+.tk-write::placeholder { color: var(--fg-faint); opacity: 1; }
+.tk-box-foot { display: flex; align-items: center; gap: 8px; padding: 0 8px 8px 14px; }
+.tk-box-foot > .tk-faint { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tk-note-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 4px 0 8px; font-size: 13px; line-height: 20px; color: var(--warn); }
+.tk-waiting { margin-bottom: 8px; padding: 6px 6px 6px 14px; border-radius: 8px; background: var(--bg-raised); font-size: 13px; line-height: 20px; }
+.tk-waiting-head { display: flex; align-items: center; justify-content: space-between; min-height: 26px; color: var(--fg-muted); }
+.tk-wait { display: flex; align-items: center; gap: 2px; }
+.tk-wait > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 .tk-find { position: absolute; top: 8px; right: 20px; z-index: 2; display: flex; align-items: center; gap: 4px; padding: 5px 6px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-raised); box-shadow: var(--shadow); }
 .tk-address { position: absolute; bottom: 12px; left: 24px; right: 24px; z-index: 2; display: flex; align-items: center; gap: 4px; max-width: 680px; margin: 0 auto; padding: 6px 6px 6px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-raised); box-shadow: var(--shadow); }
 .tk-address code { flex: 1; min-width: 0; max-height: 120px; overflow-y: auto; font: 12px/18px var(--font-mono); overflow-wrap: anywhere; }

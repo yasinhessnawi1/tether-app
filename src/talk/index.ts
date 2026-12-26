@@ -5,7 +5,13 @@ import { api } from "../api";
 import type { AppCtx } from "../ctx";
 import type { FrontTab } from "../terminal/tabs";
 import { Faces } from "./face";
-import { TalkPage, type Kept } from "./page";
+import { LOST, TalkPage, type Kept } from "./page";
+import { Queue, restored } from "./queue";
+
+/** Drafts and what waits, by tab. */
+const KEEP = "tether.talk";
+/** So often one that is not in front is asked whether it takes what waits for it. */
+const ASIDE_MS = 2000;
 
 export interface TalkTabs {
   /** The session in front; null for a web page, the persona, or nothing. */
@@ -17,8 +23,8 @@ export interface Talk {
   toggle(): boolean;
   /** Keyboard for the page in front. False: the terminal has it. */
   focus(): boolean;
-  /** Something types into the terminal for the person: it has to be seen. */
-  terminal(): void;
+  /** Puts words into the box of the page in front. False: the terminal is in front. */
+  put(text: string): boolean;
   end(): void;
 }
 
@@ -27,6 +33,53 @@ export function mountTalk(ctx: AppCtx, tabs: TalkTabs): Talk {
   /** Why a terminal has no page. */
   const none = new Map<string, string>();
   let page: TalkPage | null = null;
+  let saved: Record<string, unknown> = {};
+  try {
+    saved = Object(JSON.parse(localStorage.getItem(KEEP) ?? "{}"));
+  } catch {
+    /* nothing was kept */
+  }
+  let saving = 0;
+  const save = () => {
+    saving ||= window.setTimeout(() => {
+      saving = 0;
+      for (const [key, k] of kept) {
+        if (k.queue.kept.draft || k.queue.all.length || k.faces.choice === "terminal") saved[key] = { ...k.queue.kept, face: k.faces.choice };
+        else delete saved[key];
+      }
+      try {
+        localStorage.setItem(KEEP, JSON.stringify(saved));
+      } catch {
+        /* the page works without */
+      }
+    }, 500);
+  };
+
+  /** What waits goes also while the person is with another session. */
+  let telling = false;
+  const aside = window.setInterval(() => {
+    if (telling) return;
+    for (const [key, k] of kept) {
+      const next = page?.tab.key === key ? null : k.queue.next({ state: "prompt", broken: null });
+      if (!next) continue;
+      telling = k.queue.going = true;
+      // The backend looks what the session does, and refuses while it works or asks.
+      void api.talkSend(k.pty, next.text, false).then((out) => {
+        k.queue.going = false;
+        if (out === "sent") k.queue.take(next.id);
+        else if (out === "stands") {
+          // It stands in the terminal, where the person finds it.
+          k.queue.take(next.id);
+          k.faces.terminal();
+        } else if (out !== "works" && out !== "asks" && out !== "busy") k.queue.hold(true);
+        if (out === "unproven") k.faces.failed("no proof", LOST);
+      }, () => {
+        k.queue.going = false;
+        k.queue.hold(true);
+      }).finally(() => (telling = false));
+      return;
+    }
+  }, ASIDE_MS);
 
   const change = () => {
     const tab = tabs.frontTab();
@@ -36,7 +89,12 @@ export function mountTalk(ctx: AppCtx, tabs: TalkTabs): Talk {
     page = null;
     if (!tab || !pty || none.has(pty) || pty.startsWith("far-")) return;
     let k = kept.get(tab.key);
-    if (!k) kept.set(tab.key, (k = { faces: new Faces("view", (why) => void api.talkCount(why, []).catch(() => {})), last: null, unfolded: new Set() }));
+    if (!k) {
+      const was = saved[tab.key] as { face?: unknown } | undefined;
+      const faces = new Faces(was?.face === "terminal" ? "terminal" : "view", (why) => void api.talkCount(why, []).catch(() => {}));
+      kept.set(tab.key, (k = { faces, last: null, unfolded: new Set(), queue: new Queue(restored(was), save), pty }));
+    }
+    k.pty = pty;
     const p = new TalkPage(ctx, tab, pty, k);
     page = p;
     p.start().catch((e: unknown) => {
@@ -53,6 +111,8 @@ export function mountTalk(ctx: AppCtx, tabs: TalkTabs): Talk {
     }),
     ctx.on("tab-gone", (key) => {
       kept.delete(key);
+      delete saved[key];
+      save();
       if (page?.tab.key === key) (page.end(), (page = null));
     }),
   ];
@@ -62,7 +122,7 @@ export function mountTalk(ctx: AppCtx, tabs: TalkTabs): Talk {
     toggle() {
       const tab = tabs.frontTab();
       if (!tab) return false;
-      if (page) page.toggle();
+      if (page) (page.toggle(), save());
       else ctx.toast(none.get(tab.view.ptyId ?? "") ?? "This session has no page. It runs in its terminal.");
       return true;
     },
@@ -71,8 +131,13 @@ export function mountTalk(ctx: AppCtx, tabs: TalkTabs): Talk {
       page.focus();
       return true;
     },
-    terminal: () => page?.terminal(),
+    put(text) {
+      if (!page?.front) return false;
+      page.put(text);
+      return true;
+    },
     end() {
+      window.clearInterval(aside);
       for (const off of offs) off();
       page?.end();
       page = null;

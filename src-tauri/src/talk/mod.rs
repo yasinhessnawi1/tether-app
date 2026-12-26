@@ -1,11 +1,14 @@
 //! A session as a page beside its terminal: what was said, from the transcript, and what Claude does now.
 //!
 //! Off until the person switches it on. Nothing here runs by itself: the page asks while it shows a
-//! session, and each look reads what is new. Nothing here writes, neither to a terminal nor to Claude's files.
+//! session, and each look reads what is new. Claude's files are only read, and only `send` writes to a
+//! terminal, when the person has pressed for it.
 
+mod keys;
 pub mod map;
 pub mod read;
 pub mod rows;
+pub mod send;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -283,6 +286,19 @@ impl Views {
         r.whole(row, WHOLE).map_err(|e| e.to_string())?.ok_or_else(|| "it is no longer in the transcript".into())
     }
 
+    /// Says something to a session, or stops it, for the person who has just pressed for that.
+    pub fn press(&self, ptys: &PtyManager, tab: &str, what: send::Do) -> Result<send::Outcome, String> {
+        let note = ptys.list_here().into_iter().find(|t| t.id == tab).map(|t| t.note).ok_or("this session has ended")?;
+        if unfit(&note).is_some() {
+            return Err("this session has no page".into());
+        }
+        // One that is not in front has no view now, but a message may still wait for its end.
+        let known = self.get(tab).ok().and_then(|v| lock(&v).file.clone());
+        let file = known.filter(|f| f.is_file()).or_else(|| ptys.pid(tab).and_then(find_file));
+        // Before its file is there Claude is still starting.
+        Ok(file.map_or(send::Outcome::Works, |f| send::press(ptys, tab, f, what)))
+    }
+
     pub fn close(&self, tab: &str) {
         lock(&self.0).remove(tab);
     }
@@ -327,6 +343,8 @@ pub mod commands {
     use super::*;
     use tauri::State as Kept;
 
+    const OFF: &str = "sessions are not shown as pages";
+
     async fn away<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
         tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
     }
@@ -363,6 +381,18 @@ pub mod commands {
     pub async fn talk_row(views: Kept<'_, Arc<Views>>, tab: String, row: String) -> Result<Row, String> {
         let v = views.inner().clone();
         away(move || v.whole(&tab, &row)).await
+    }
+
+    #[tauri::command]
+    pub async fn talk_send(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, tab: String, text: String, empty: bool) -> Result<send::Outcome, String> {
+        let (p, v) = (ptys.inner().clone(), views.inner().clone());
+        away(move || if is_on() { v.press(&p, &tab, send::Do::Say { text: &text, empty }) } else { Err(OFF.into()) }).await
+    }
+
+    #[tauri::command]
+    pub async fn talk_stop(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, tab: String) -> Result<send::Outcome, String> {
+        let (p, v) = (ptys.inner().clone(), views.inner().clone());
+        away(move || if is_on() { v.press(&p, &tab, send::Do::Stop) } else { Err(OFF.into()) }).await
     }
 
     #[tauri::command]

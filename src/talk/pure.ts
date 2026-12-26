@@ -43,6 +43,9 @@ export interface Facts {
 
 export interface Seen { rows: Row[]; gone: string[]; anew: boolean; earlier: boolean; facts: Facts }
 
+/** What came of a message or of Stop, see `talk/send.rs`. */
+export type Outcome = "sent" | "stands" | "asks" | "works" | "typed" | "unproven" | "nokey" | "busy" | "ended" | "stopped" | "back" | "runs";
+
 // ---------------------------------------------------------------- blocks
 
 /** One call of a tool with what came of it. */

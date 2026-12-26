@@ -218,6 +218,10 @@ struct Line {
     left: u64,
     /// Words are on their way to its prompt, and the Enter that sends them is not pressed yet.
     saying: bool,
+    /// How often the person has typed something.
+    typed: u64,
+    /// When the person last pressed Enter at a prompt, if nothing was typed since. ms since 1970.
+    entered: Option<u64>,
 }
 
 impl Line {
@@ -250,6 +254,35 @@ struct Saying(Arc<Mutex<Line>>);
 impl Drop for Saying {
     fn drop(&mut self) {
         lock(&self.0).saying = false;
+    }
+}
+
+/// The only one who may press keys at this prompt now, see `talk::send`.
+pub struct Turn {
+    line: Arc<Mutex<Line>>,
+    /// What the person had typed when this began.
+    typed: u64,
+    _saying: Saying,
+}
+
+impl Turn {
+    /// Something may stand at the prompt.
+    pub fn touched(&self) -> bool {
+        lock(&self.line).touched
+    }
+
+    /// The last thing the person did there was Enter, at this time. What it sent is no longer there.
+    pub fn entered(&self) -> Option<u64> {
+        lock(&self.line).entered
+    }
+
+    /// Something stands there now, and only `false` takes that back. Also over an update.
+    pub fn touch(&self, stands: bool) {
+        let mut l = lock(&self.line);
+        // What the person has typed meanwhile stands there whatever became of ours.
+        if stands || l.typed == self.typed {
+            (l.touched, l.sent, l.entered) = (stands, false, None);
+        }
     }
 }
 
@@ -1862,7 +1895,25 @@ impl PtyManager {
             // Enter while it works or asks something does not send what stands at the prompt.
             l.sent = l.at_prompt() && keys.ends_with(b"\r") && !keys.ends_with(b"\x1b\r");
             l.touched = true;
+            l.typed += 1;
+            l.entered = l.sent.then(crate::shelf::now);
         }
+    }
+
+    /// None: there is no such terminal here. The inner one: something else is being said there.
+    pub fn turn(&self, id: &str) -> Option<Option<Turn>> {
+        let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line))?;
+        let typed = {
+            let mut l = lock(&line);
+            if l.ended.is_some() {
+                return None;
+            }
+            if l.changing || std::mem::replace(&mut l.saying, true) {
+                return Some(None);
+            }
+            l.typed
+        };
+        Some(Some(Turn { _saying: Saying(Arc::clone(&line)), line, typed }))
     }
 
     fn say_and(&self, id: &str, words: &str, pause: impl FnOnce()) -> Result<bool, String> {
@@ -2483,6 +2534,32 @@ mod tests {
         let mut r = Run::start(asks);
         r.pump(Duration::from_secs(1), true, |_| false);
         assert_eq!(r.mgr.doing(&r.id), None);
+    }
+
+    #[test]
+    fn one_turn_at_a_time_and_a_draft_of_the_person_stays_marked() {
+        let mgr = PtyManager::hidden();
+        let id = mgr.run_sh("printf '\\033]7501;state=idle\\007'; exec sleep 1000");
+        let end = Instant::now() + Duration::from_secs(10);
+        while mgr.doing(&id) != Some(Doing::Rests) {
+            assert!(Instant::now() < end, "it said nothing");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let t = mgr.turn(&id).unwrap().unwrap();
+        assert!(!t.touched());
+        t.touch(true);
+        assert!(mgr.turn(&id).unwrap().is_none(), "somebody has the turn");
+        assert_eq!((mgr.held(&id), mgr.nudge(&id, "news")), (Some(Held::Typed), false));
+        t.touch(false);
+        assert_eq!((mgr.held(&id), mgr.nudge(&id, "news")), (None, false), "still not between a paste and its key");
+        t.touch(true);
+        mgr.typed(&id, b"a");
+        t.touch(false);
+        assert!(t.touched(), "the person's own letter stands there");
+        drop(t);
+        assert!(mgr.turn(&id).unwrap().is_some());
+        assert!(mgr.turn("none").is_none());
+        mgr.kill_all();
     }
 
     #[test]

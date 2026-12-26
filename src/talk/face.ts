@@ -39,6 +39,8 @@ export class Faces {
   private asking: number | null = null;
   /** The person went back to the page although Claude asks there: once is enough. */
   private passed: Reason | null = null;
+  /** Something the page did has not worked out. It stays until the person has been in the terminal. */
+  private failure: Faces["auto"] = null;
   /** The person has the keyboard in a terminal that came up by itself. */
   private hands = false;
 
@@ -70,6 +72,7 @@ export class Faces {
 
   private wants(f: Facts, cards: Cards, now: number): Faces["auto"] {
     if (f.broken) return { reason: "broken", line: f.broken, asks: false };
+    if (this.failure) return this.failure;
     if (f.state === "starting") return { reason: "starting", line: LINES.starting, asks: false };
     if (f.state !== "asks") return null;
     if (cards.ignored) return { reason: "card ignored", line: LINES.ignored, asks: true };
@@ -103,7 +106,8 @@ export class Faces {
       return true;
     }
     this.chosen = "view";
-    this.passed = this.auto?.reason ?? null;
+    this.passed = this.failure ? null : (this.auto?.reason ?? null);
+    this.failure = null;
     this.auto = null;
     this.hands = false;
     return false;
@@ -112,6 +116,14 @@ export class Faces {
   /** The person types in the terminal: it does not go away under their hands. What Claude asks at its start is over for good. */
   typed(): void {
     if (this.auto && this.auto.reason !== "starting") this.chosen = "terminal";
+  }
+
+  /** Only the terminal can say what became of something. */
+  failed(reason: Reason, line: string): void {
+    this.failure = { reason, line, asks: true };
+    this.auto = this.failure;
+    this.hands = false;
+    if (this.chosen === "view") this.counted(reason);
   }
 
   /** Something needs the terminal now, and the person asked for that. */

@@ -1051,6 +1051,8 @@ pub fn run() {
             talk::commands::talk_look,
             talk::commands::talk_page,
             talk::commands::talk_row,
+            talk::commands::talk_send,
+            talk::commands::talk_stop,
             talk::commands::talk_close,
             talk::commands::talk_count,
             call::call_say,

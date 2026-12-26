@@ -1,7 +1,7 @@
 // CONTRACT FILE -- the only place the frontend talks to the Rust backend.
 import type { Ask } from "./notch/pure";
 import type { Pr } from "./prs/pure";
-import type { Row, Seen } from "./talk/pure";
+import type { Outcome, Row, Seen } from "./talk/pure";
 import type { Memory } from "./memory/pure";
 import type { Change, Entries, Old, OwnAbout } from "./own/pure";
 import { learnNames } from "./names";
@@ -504,6 +504,10 @@ export const api = {
   talkPage: (tab: string) => invoke<[Row[], boolean]>("talk_page", { tab }),
   /** A row that was cut, whole. */
   talkRow: (tab: string, row: string) => invoke<Row>("talk_row", { tab, row }),
+  /** Says something to the session, for the person who has just pressed for it. `empty`: they have looked,
+   *  and nothing stands in Claude's own box. */
+  talkSend: (tab: string, text: string, empty: boolean) => invoke<Outcome>("talk_send", { tab, text, empty }),
+  talkStop: (tab: string) => invoke<Outcome>("talk_stop", { tab }),
   talkClose: (tab: string) => invoke<void>("talk_close", { tab }),
   /** Counts why the terminal came up, and the names of what is not known. Never words of a session. */
   talkCount: (why: string, unknown: string[]) => invoke<void>("talk_count", { why, unknown }),

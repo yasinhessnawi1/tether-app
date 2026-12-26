@@ -56,7 +56,33 @@ echo "colorterm=${COLORTERM-} term=${TERM-} program=${TERM_PROGRAM-}"
 echo "FAKE CLAUDE ready"
 # It says of itself that it rests at its prompt, as the real one does.
 [ -f "$HOME/.fake-idle" ] && printf '\033]7501;state=idle\007'
+esc=$(printf '\033') send=$(printf '\030')
+transcript="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(printf %s "$PWD" | sed 's/[^A-Za-z0-9]/-/g')/$id.jsonl"
+# is <status> [what it waits for]: Claude's own file about its process
+is() {
+  s=$1 at=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$$.json
+  shift
+  if [ "$s" = gone ]; then rm -f "$at"; return; fi
+  printf '{"pid":%s,"sessionId":"%s","cwd":"%s","kind":"interactive","status":"%s","waitingFor":"%s"}' "$$" "$id" "$PWD" "$s" "$*" > "$at.new"
+  mv "$at.new" "$at"
+}
+turns=0
 while IFS= read -r line; do
+  case "$line" in
+    "$esc[200~"*"$esc[201~$send")
+      # A paste, and Ctrl+X Enter: a message. It is said, worked on, and answered.
+      text=${line#"$esc[200~"} text=${text%"$esc[201~$send"} turns=$((turns + 1))
+      now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      printf '\033]7501;state=working\007'
+      is busy
+      printf '{"type":"user","uuid":"cccccccc-0000-4000-8000-%012d","timestamp":"%s","message":{"role":"user","content":"%s"}}\n' "$turns" "$now" "$text" >> "$transcript"
+      sleep 3
+      printf '{"type":"assistant","uuid":"dddddddd-0000-4000-8000-%012d","timestamp":"%s","message":{"role":"assistant","content":[{"type":"text","text":"Done: %s"}]}}\n' "$turns" "$now" "$text" >> "$transcript"
+      is idle
+      printf '\033]7501;state=idle\007'
+      continue
+      ;;
+  esac
   case "$line" in
     /exit) exit 0 ;;
     "/asks "*)
@@ -68,17 +94,11 @@ while IFS= read -r line; do
       ;;
     "/runs "*)
       # /runs <status> [what it waits for]: Claude's own file about its process. /runs gone: it is removed.
-      set -- ${line#/runs }
-      s=$1 at=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$$.json
-      shift
-      if [ "$s" = gone ]; then rm -f "$at"; else
-        printf '{"pid":%s,"sessionId":"%s","cwd":"%s","kind":"interactive","status":"%s","waitingFor":"%s"}' "$$" "$id" "$PWD" "$s" "$*" > "$at.new"
-        mv "$at.new" "$at"
-      fi
+      is ${line#/runs }
       ;;
     "/writes "*)
       # /writes <file>: these lines are said in its transcript.
-      cat "${line#/writes }" >> "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(printf %s "$PWD" | sed 's/[^A-Za-z0-9]/-/g')/$id.jsonl"
+      cat "${line#/writes }" >> "$transcript"
       ;;
     *) printf 'GOT:%s\n' "$line" ;;
   esac
