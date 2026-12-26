@@ -20,7 +20,7 @@ export function seats(ptys: PtyInfo[], room: RoomShown): Seat[] {
 /** What a session has not read, and why not. */
 export function unread(s: Seat): string {
   if (!s.unread) return "";
-  const why = { works: "reads it when it is done", asks: "waits for your answer in its tab", typed: "something may be typed at its prompt" };
+  const why = { works: "hears of it at its next step or when its turn ends", asks: "waits for your answer in its tab", typed: "something may be typed at its prompt" };
   return s.unread + " not read" + (s.held ? ", " + why[s.held] : "");
 }
 

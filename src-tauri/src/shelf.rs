@@ -631,6 +631,22 @@ impl Shelf {
         left
     }
 
+    /// Whether an answer waits for the session in this terminal that it was not told of. It counts as told then.
+    pub(crate) fn tells(&self, ptys: &PtyManager, tab: &str) -> bool {
+        let Some(pid) = ptys.pid(tab) else { return false };
+        let at = now();
+        // Which session it is takes a look at files, and most of the time there is nothing for anybody.
+        if !self.with(|d| (d.ready.contains(&pid) && !d.rung.contains(&pid) && d.all.iter().any(|q| q.news(at)), false)) {
+            return false;
+        }
+        let Some(who) = by_tab(ptys, tab) else { return false };
+        let news = !self.waiting(&[(tab.to_string(), who)], at).0.is_empty();
+        if news {
+            self.with(|d| ((), d.rung.insert(pid)));
+        }
+        news
+    }
+
     /// The person says that nothing stands at the prompt of the session that asked this.
     pub fn wake(&self, ptys: &PtyManager, uid: u64) -> Result<(), String> {
         let asked = self.with(|d| (d.all.iter().find(|q| q.uid == uid).cloned(), false)).ok_or("This question is not here any more.")?;

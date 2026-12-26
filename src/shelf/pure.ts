@@ -89,7 +89,7 @@ export function onItsWay(q: Shelved, now: number, undoMs: number): string {
   if (!q.tab) return "Its session is closed. It reads this when you open it again.";
   if (q.held === "typed") return "Something may stand at its prompt, so it was not told.";
   if (q.held === "asks") return "It waits for another answer of yours first.";
-  if (q.held === "works") return "It works now, and hears this when it stops.";
+  if (q.held === "works") return "It works now, and hears this at its next step or when its turn ends.";
   return "It was told.";
 }
 

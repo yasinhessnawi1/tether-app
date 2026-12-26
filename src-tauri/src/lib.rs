@@ -51,6 +51,7 @@ pub mod selftest;
 pub mod sessions;
 pub mod shelf;
 pub mod ssh;
+pub mod hears;
 pub mod standing;
 pub mod status;
 pub mod switch;

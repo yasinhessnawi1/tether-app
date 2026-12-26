@@ -12,7 +12,7 @@ use crate::profiles::{self, ProfileDir};
 use crate::sessions::{self, RegistryEntry};
 use crate::{peer, ssh};
 use crate::types::BridgeEntry;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::HashSet;
 
 /// What `--settings` gets: Remote Control for this one process, without any
@@ -97,6 +97,10 @@ pub fn claude_argv(args: &[String], rc_on: bool, asks: Option<serde_json::Value>
     if let Some(room) = room.filter(|_| !args.iter().any(|a| flag_name(a) == "--mcp-config" || a == "--strict-mcp-config")) {
         more.extend(["--mcp-config".to_string(), room.to_string()]);
         // What is the person's alone, Tether itself keeps from these tools.
+        // The tools of the room answer these, and nothing else does.
+        if let (Some(hooks), Value::Object(more)) = (settings.get_mut("hooks").and_then(Value::as_object_mut), crate::hears::hooks()) {
+            hooks.extend(more);
+        }
         settings["permissions"] = json!({ "allow": [format!("mcp__{}", crate::room::NAME)] });
     }
     if settings == json!({}) {
@@ -488,7 +492,8 @@ mod tests {
             assert_eq!((&args[..3], args[4].as_str(), args.len()), (&v(&["--resume", ID, "--mcp-config"])[..], "--settings", 6));
             assert_eq!(serde_json::from_str::<serde_json::Value>(&args[3]).unwrap(), crate::room::server("/t", None));
             let j: serde_json::Value = serde_json::from_str(&args[5]).unwrap();
-            assert_eq!(j["hooks"], hooks(None).unwrap());
+            assert_eq!(j["hooks"]["PermissionRequest"], hooks(None).unwrap()["PermissionRequest"]);
+            assert_eq!((&j["hooks"]["Stop"], &j["hooks"]["PostToolBatch"]), (&crate::hears::hooks()["Stop"], &crate::hears::hooks()["PostToolBatch"]));
             assert_eq!(j["remoteControlAtStartup"].as_bool().unwrap_or(false), rc);
         }
         assert_eq!(claude_argv(&v(&["auth", "login"]), true, hooks(None), Some(&room), None), v(&["auth", "login"]));
@@ -496,6 +501,7 @@ mod tests {
         assert_eq!((args[6].as_str(), args[7].as_str(), args.len()), ("--", "--settings are what I ask about", 8), "the prompt stays last");
         let args = claude_argv(&v(&["--strict-mcp-config", "--", "p"]), false, hooks(None), Some(&room), None);
         assert_eq!((args[1].as_str(), args.len()), ("--settings", 5), "it was to have no other tools");
+        assert!(!args[2].contains("mcp_tool"), "without the tools nobody would answer");
         // A server has no status line to save, and its questions go to its own place.
         let args = claude_argv(&v(&["--resume", ID]), false, hooks(Some("lent")), None, None);
         let j: serde_json::Value = serde_json::from_str(&args[3]).unwrap();
