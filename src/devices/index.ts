@@ -32,7 +32,7 @@ export interface DevicesPane {
 interface Card {
   machine: Machine;
   el: HTMLElement;
-  mark: SVGSVGElement;
+  mark: HTMLElement;
   info: HTMLElement;
   folder: HTMLSelectElement;
   list: HTMLElement;

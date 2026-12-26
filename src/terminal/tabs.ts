@@ -94,7 +94,7 @@ interface Tab {
   titleEl: HTMLElement;
   subEl: HTMLElement;
   badgeEl: HTMLElement;
-  signEl: SVGSVGElement;
+  signEl: HTMLElement;
   paneEl: HTMLElement;
   termTitle: string;
   titleTimer: number | null;

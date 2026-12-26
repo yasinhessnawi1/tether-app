@@ -1,5 +1,5 @@
-// The drawings of the interface: icons on a grid of 16 with a round line of 1.5, signs on one of 12. They stand
-// once on the page, and each use points there: a list can have hundreds. They take the colour of the text.
+// The drawings of the interface: icons on a grid of 16 with a round line of 1.5, signs on one of 12.
+// They take the colour of the text.
 import "./icons.css";
 
 const ICONS = {
@@ -37,50 +37,47 @@ export type Icon = keyof typeof ICONS;
 export type Sign = keyof typeof SIGNS;
 
 const NS = "http://www.w3.org/2000/svg";
-let there = false;
-function sheet(): void {
-  if (there) return;
-  there = true;
-  const all = document.createElementNS(NS, "svg");
-  all.setAttribute("class", "ui-sheet");
-  all.setAttribute("aria-hidden", "true");
-  const symbols = (some: Record<string, string>, before: string, box: string) =>
-    Object.entries(some).map(([name, lines]) => `<symbol id="${before}${name}" ${box}>${lines}</symbol>`).join("");
-  all.innerHTML =
-    symbols(ICONS, "i-", 'viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"') + symbols(SIGNS, "s-", 'viewBox="0 0 12 12"');
-  document.body.prepend(all);
+const made = new Map<string, SVGSVGElement>();
+/** Read once and copied from then on: a list has hundreds. A shared <symbol> with <use> costs WebKit far more. */
+function drawing(lines: string, size: number): SVGSVGElement {
+  let el = made.get(lines);
+  if (!el) {
+    el = document.createElementNS(NS, "svg");
+    el.setAttribute("viewBox", `0 0 ${size} ${size}`);
+    el.setAttribute("aria-hidden", "true");
+    el.innerHTML = lines;
+    made.set(lines, el);
+  }
+  return el.cloneNode(true) as SVGSVGElement;
 }
 
-function drawing(cls: string, of: string): SVGSVGElement {
-  sheet();
-  const el = document.createElementNS(NS, "svg");
-  el.setAttribute("class", cls);
-  el.setAttribute("aria-hidden", "true");
-  const use = document.createElementNS(NS, "use");
-  use.setAttribute("href", of);
-  el.appendChild(use);
+export function icon(name: Icon): SVGSVGElement {
+  const el = drawing(ICONS[name], 16);
+  el.setAttribute("class", "icon");
   return el;
 }
-
-export const icon = (name: Icon): SVGSVGElement => drawing("icon", "#i-" + name);
 
 /** The sign of a state. What it means stands beside it in words, or in the title of what it is in. */
-export function sign(name: Sign): SVGSVGElement {
-  const el = drawing("sign sign-" + name, "#s-" + name);
-  el.dataset.sign = name;
+export function sign(name: Sign): HTMLElement {
+  const el = document.createElement("span");
+  put(el, name);
   return el;
+}
+/** Most sessions of the list are closed: those have only the room for a sign. */
+function put(el: HTMLElement, name: Sign): void {
+  el.dataset.sign = name;
+  el.className = "sign sign-" + name;
+  el.replaceChildren(...(SIGNS[name] ? [drawing(SIGNS[name], 12)] : []));
 }
 
 const DROP_MS = 260;
 /** Another state. `fresh`: it began now and is not only read now, so one that starts to need the person drops into place. */
-export function setSign(el: SVGSVGElement, name: Sign, fresh = false): void {
+export function setSign(el: HTMLElement, name: Sign, fresh = false): void {
   if (el.dataset.sign === name) return;
-  el.dataset.sign = name;
-  el.setAttribute("class", "sign sign-" + name);
-  el.firstElementChild?.setAttribute("href", "#s-" + name);
+  put(el, name);
   if (fresh && name === "needs") drop(el);
 }
-export function drop(el: SVGSVGElement): void {
+export function drop(el: HTMLElement): void {
   el.classList.add("is-new");
   // Not left there: moved to another place in the list, it would drop again.
   window.setTimeout(() => el.classList.remove("is-new"), DROP_MS + 100);

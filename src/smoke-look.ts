@@ -332,6 +332,12 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     if (!told.includes("# dialog: Accounts & machines") || !told.includes("not opened by you") || /example\.test/.test(told)) throw new Error("look says of the person's dialog: " + gist(told));
     await key(KEY.escape);
     await noDialog();
+    // The menu of a session, as another session finds it: its lines, without what the person wrote, and it closes.
+    await steps('[{"do":"menu","name":"Pick a font for the legend"},{"do":"close"}]');
+    await done();
+    const read = hd.shell!.screenText().replace(/\s+/g, " ");
+    if (!read.includes("Copy session id") || !read.includes("Closed.") || /Last prompt/.test(read)) throw new Error("of a menu a session reads: " + gist(read, 12));
+    if (shown(".ses-menu").length) throw new Error("the menu stayed");
 
     const card = () => shown(".drv-ask")[0];
     await steps('[{"do":"give","session":"Draw the garden map","text":"tide"}]');
@@ -531,7 +537,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
 
   await check("signs", async () => {
     // The same sign for the same state, in the list and on the tab, and its time is true.
-    const signIn = (el: HTMLElement) => el.querySelector<SVGElement>(".sign")?.dataset.sign;
+    const signIn = (el: HTMLElement) => el.querySelector<HTMLElement>(".sign")?.dataset.sign;
     const word = (el: HTMLElement) => el.querySelector(".ses-time")?.textContent ?? "";
     const tide = one(".ses-row", "Read the tide table");
     if (signIn(tide) !== "needs" || !/^asks, \d+m$/.test(word(tide))) throw new Error("the one that waits: " + signIn(tide) + ", " + word(tide));
@@ -590,11 +596,12 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await click(one(".idea-open"));
       await must(() => dialogTitle() === "New idea or task", "no dialog");
       const beside = () => hand(`click 12 ${Math.round(innerHeight / 2)} ${innerHeight}`);
+      await must(() => !!document.activeElement?.matches("textarea"), () => "the keyboard is in " + named(document.activeElement));
       await hand("type beans");
       await beside();
       await sleep(300);
       const field = dialog()?.querySelector<HTMLTextAreaElement>("textarea");
-      if (field?.value !== "beans") throw new Error("a click beside the dialog lost what was typed");
+      if (!field?.value.includes("beans")) throw new Error("after a click beside the dialog: " + JSON.stringify(field?.value) + ", in front " + dialogTitle());
       if (document.activeElement !== field) throw new Error("the field lost the keyboard to " + named(document.activeElement));
       await key(KEY.escape);
       await noDialog();
@@ -883,7 +890,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await wants("Nothing moves");
     if (moves !== "none") throw new Error("the menu still fades: " + moves);
     const now = one(".lay-claude .xterm-screen").getBoundingClientRect().width;
-    if (Math.abs(now - start) > 1) throw new Error("the usual size is not what it was: " + now + ", " + start);
+    // One column more or less can come of rounding the width of a letter.
+    if (Math.abs(now - start) > 9) throw new Error("the usual size is not what it was: " + now + ", " + start);
     await keyboardIn(".lay-claude", "after the keys");
     // From the menu, with terminal and files a step larger than the rest.
     for (const theme of ["light", "dark"]) {

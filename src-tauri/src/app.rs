@@ -525,7 +525,8 @@ fn request_quit(app: &AppHandle) {
         st.requested += 1;
         st.requested
     };
-    if app.get_webview_window(MAIN_WINDOW).is_none() {
+    // The page, not the "webview window": that one is gone for Tauri as soon as a web page in a tab lies in the window too.
+    if app.get_webview(MAIN_WINDOW).is_none() {
         return quit_without_page(app, request);
     }
     let _ = app.emit(EVENT_QUIT_REQUESTED, ());
@@ -563,7 +564,7 @@ fn quit_without_page(app: &AppHandle, request: u64) {
     let run_on = if others_run_on() { ptys.live_here().len().saturating_sub(ptys.live_own().len()) } else { 0 };
     let running = ptys.live_count().saturating_sub(run_on);
     eprintln!("quit: the page did not answer; {running} terminal session(s) running");
-    let window = app.get_webview_window(MAIN_WINDOW);
+    let window = app.get_window(MAIN_WINDOW);
     // Without a page there are no editors, so nothing unsaved can be lost.
     if window.is_none() && running == 0 {
         return app.exit(0);

@@ -44,7 +44,7 @@ export function sessionSays(live: { status: string; statusAt?: number } | null, 
   const knows = !!tab?.state && signOf(byTab) !== "closed";
   // Quiet in its tab, but the registry says that it waits: better once too often than never.
   const facts = knows ? byTab : { asks: byList.asks, working: byList.working && !tab?.state };
-  const sign = signOf({ ...facts, runs: !!live, finished: tab?.news, limited });
+  const sign = signOf({ ...facts, runs: !!live || !!tab, finished: tab?.news, limited });
   return { sign, since: knows ? (tab?.since || (signOf(byList) === sign && live?.statusAt) || 0) : (live?.statusAt ?? 0) };
 }
 

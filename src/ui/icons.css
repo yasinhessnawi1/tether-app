@@ -1,7 +1,7 @@
 /* In rem from here on, with 1rem = 10px (base.css). */
-.ui-sheet { position: absolute; width: 0; height: 0; overflow: hidden; }
-.icon { flex: none; display: block; width: 1.6rem; height: 1.6rem; }
+.icon { flex: none; display: block; width: 1.6rem; height: 1.6rem; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .sign { flex: none; display: block; width: 1.2rem; height: 1.2rem; color: var(--fg-muted); }
+.sign > svg { display: block; width: 100%; height: 100%; }
 .sign-needs { color: var(--signal); }
 .sign-error { color: var(--danger); }
 .sign-done { color: var(--fg); }

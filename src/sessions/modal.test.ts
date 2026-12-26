@@ -11,7 +11,9 @@ class El extends EventTarget {
   role = "";
   innerHTML = "";
   setAttribute() {}
-  prepend() {}
+  cloneNode() {
+    return new El();
+  }
   appendChild(c: El) {
     c.parent = this;
     this.children.push(c);

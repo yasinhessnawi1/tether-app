@@ -345,7 +345,7 @@ export async function runSmoke(mode: string, hd: SmokeHandles): Promise<void> {
         };
         await report("working", "term-tab-busy");
         await report("blocked:msg=" + btoa("approve it"), "term-tab-waits");
-        if (!tab().title.endsWith("Waiting for you: approve it")) throw new Error("tooltip: " + JSON.stringify(tab().title));
+        if (!tab().title.endsWith("Asks: approve it")) throw new Error("tooltip: " + JSON.stringify(tab().title));
         hd.shell.sendText("printf '\\033]7501;state=clear\\007'\r");
         if (!(await until(() => !/term-tab-(busy|waits|done)/.test(tab().className), 3000))) throw new Error("the mark stayed: " + tab().className);
       });

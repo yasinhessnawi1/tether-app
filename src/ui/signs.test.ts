@@ -31,6 +31,7 @@ describe("a session in the list", () => {
   const table: [string, Parameters<typeof sessionSays>, string, number][] = [
     ["closed", [null, null], "closed", 0],
     ["runs elsewhere", [{ status: "busy", statusAt: 7 }, null], "work", 7],
+    ["just started in a tab, not in the registry yet", [null, tab("working")], "work", 50],
     ["on an older machine", [{ status: "busy" }, null], "work", 0],
     ["its tab knows it sooner", [{ status: "idle", statusAt: 7 }, tab("blocked")], "needs", 50],
     ["it has stopped, says its tab", [{ status: "busy", statusAt: 7 }, tab("idle")], "ready", 7],

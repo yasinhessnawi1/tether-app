@@ -345,7 +345,7 @@ export function mountRemotePane(ctx: AppCtx, data: RemoteData): RemotePane {
       const on = dir === account;
       b.classList.toggle("rem-on", on);
       b.setAttribute("aria-pressed", String(on));
-      const mark = b.querySelector<SVGSVGElement>(".sign");
+      const mark = b.querySelector<HTMLElement>(".sign");
       if (mark) setSign(mark, ready.has(dir) ? "ready" : "closed");
       b.title = [p?.name, p?.email, ready.has(dir) ? "Signed in to claude.ai here" : "Not signed in to claude.ai here yet", "Right-click for chats, projects and artifacts"].filter(Boolean).join("\n");
     });

@@ -161,7 +161,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
   const signs = new Map<string, Sign>();
   /** Those of all that run, as the last redraw had them. */
   let drawnSigns = "";
-  const liveSigns = () => allSessions().filter((s) => s.live).map((s) => saysOf(s).sign).join();
+  const liveSigns = () => allSessions().filter((s) => s.live || ctx.tabSays(s)).map((s) => saysOf(s).sign).join();
   /** What the word of a row is by now. */
   const words = new WeakMap<Element, () => string>();
 
@@ -668,7 +668,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
 
   /** What a row says of its session now. A machine that has been silent for longer than its usual round is not taken at its last word. */
   function saysOf(s: SessionInfo): RowSays {
-    const tab = s.live ? ctx.tabSays(s) : null;
+    const tab = ctx.tabSays(s); // one that has just started is not in the registry yet
     if (s.live && !tab && silent(s.machine)) return { sign: "closed", since: 0, away: true };
     return sessionSays(s.live, tab, limitNow(s, Date.now()) !== null);
   }
