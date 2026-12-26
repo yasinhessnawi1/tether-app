@@ -106,6 +106,15 @@ fn trusts(p: &mut Page) {
         p.ptys.write(&p.tab, b"\r").unwrap();
     }
     p.rests("the prompt");
+    // While Claude Code starts, what it says of itself goes to and fro for a moment. The page keeps a message then.
+    let mut since = Instant::now();
+    while since.elapsed() < Duration::from_secs(1) {
+        if p.look().state != State::Prompt {
+            since = Instant::now();
+        }
+        assert!(p.since.elapsed() < Duration::from_secs(120), "it does not come to rest");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn with_the_mod(mut p: Page, work: &Path) {

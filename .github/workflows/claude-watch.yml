@@ -50,16 +50,33 @@ jobs:
       systems: all
       claude: ${{ needs.look.outputs.to }}
 
+  # The mod of the sessions shown as pages: does that Claude Code still take it, and pass every piece on?
+  mod:
+    needs: look
+    if: ${{ needs.look.outputs.another }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - env:
+          VERSION: ${{ needs.look.outputs.to }}
+        run: curl -fsSL https://claude.ai/install.sh | bash -s "$VERSION"
+      - run: export PATH=$HOME/.local/bin:$PATH HOME=$(mktemp -d); claude plugin validate src-tauri/mod && claude plugin test src-tauri/mod
+
   # This one may write, so it never runs Claude Code and takes over only what has the form of news.
   write:
-    needs: [look, bench]
+    needs: [look, bench, mod]
     if: ${{ !cancelled() && needs.look.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: write
     env:
-      BENCH: ${{ needs.bench.result == 'success' && 'passed' || needs.bench.result == 'skipped' && 'not run' || 'failed' }}
+      BENCH: ${{ needs.bench.result == 'success' && needs.mod.result == 'success' && 'passed' || needs.bench.result == 'skipped' && 'not run' || 'failed' }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
