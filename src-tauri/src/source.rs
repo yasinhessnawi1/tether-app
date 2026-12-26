@@ -349,7 +349,7 @@ mod tests {
         for (path, is) in [("//host/share/a", true), (r"\\host\share\a", true), (r"\\?\UNC\host\share", true), (r"\\?\C:\code", false), ("/srv/code", false), ("C:/code", false)] {
             assert_eq!(far(Path::new(path)), is, "{path}");
         }
-        for up in [home.as_path(), home.parent().unwrap(), Path::new("/"), Path::new("//host/share")] {
+        for up in [home.as_path(), home.parent().unwrap(), home.ancestors().last().unwrap(), Path::new("//host/share")] {
             assert!(beside(up, &home, true).is_empty(), "{}", up.display());
         }
         #[cfg(unix)]
