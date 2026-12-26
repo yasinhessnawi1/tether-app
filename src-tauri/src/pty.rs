@@ -2755,11 +2755,7 @@ mod tests {
             use std::io::Write;
             writeln!(std::fs::OpenOptions::new().create(true).append(true).open(&script).unwrap(), "{v}").unwrap();
         };
-        let time = || {
-            let s = crate::shelf::now() as i64;
-            let c = std::process::Command::new("date").args(if cfg!(target_os = "macos") { vec!["-u".into(), "-r".into(), (s / 1000).to_string(), "+%Y-%m-%dT%H:%M:%S".to_string()] } else { vec!["-u".into(), "-d".into(), format!("@{}", s / 1000), "+%Y-%m-%dT%H:%M:%S".to_string()] }).output().unwrap();
-            format!("{}.{:03}Z", String::from_utf8(c.stdout).unwrap().trim(), s % 1000)
-        };
+        let time = || crate::sessions::iso(crate::shelf::now());
         let person = |n: u32, text: &str| serde_json::json!({ "type": "user", "uuid": format!("p{n}"), "timestamp": time(), "message": { "role": "user", "content": text } });
         let over = || serde_json::json!({ "type": "system", "subtype": "turn_duration", "uuid": "o", "timestamp": time(), "pendingBackgroundAgentCount": 1 });
 

@@ -381,6 +381,18 @@ fn summary_of(buf: &[u8]) -> Option<String> {
 
 // ---------------------------------------------------------------- usage limits
 
+/// As Claude writes it, for tests.
+#[cfg(test)]
+pub(crate) fn iso(ms: u64) -> String {
+    let (days, s) = ((ms / 86_400_000) as i64 + 719_468, ms / 1000 % 86_400);
+    let (era, of) = (days / 146_097, days % 146_097);
+    let year = (of - of / 1460 + of / 36_524 - of / 146_096) / 365;
+    let day = of - (365 * year + year / 4 - year / 100);
+    let m = (5 * day + 2) / 153;
+    let month = if m < 10 { m + 3 } else { m - 9 };
+    format!("{:04}-{month:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z", year + era * 400 + i64::from(month <= 2), day - (153 * m + 2) / 5 + 1, s / 3600, s / 60 % 60, s % 60, ms % 1000)
+}
+
 /// Ms since the epoch of "2026-12-12T09:08:07.123Z", the form of a record's timestamp.
 pub(crate) fn parse_iso_ms(s: &str) -> Option<u64> {
     let b = s.as_bytes();

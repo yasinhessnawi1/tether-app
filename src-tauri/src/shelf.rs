@@ -7,7 +7,8 @@
 //! The shelf lies on the machine where the session runs, so it is there while no window is. An
 //! answer comes from a window alone: the tools of a session can ask, look and withdraw.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc::RecvTimeoutError, Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
@@ -29,6 +30,8 @@ const UNREAD_MS: u64 = 30 * 24 * 3600 * 1000;
 const LOOK: Duration = Duration::from_millis(500);
 /// How often a session that has not read its answer yet is tried again.
 const RING: Duration = Duration::from_secs(2);
+/// How often one is looked for that has no transcript yet: there is none before its first message.
+const YOUNG: Duration = Duration::from_secs(10);
 /// The most that goes to another machine at once. The rest comes with the next answer.
 const MOST_SENT: usize = 512 * 1024;
 /// Waiting ones of one session. More are a loop somewhere.
@@ -168,6 +171,8 @@ struct Inner {
     file: Mutex<Option<PathBuf>>,
     changed: Mutex<Vec<OnChange>>,
     problem: Mutex<Option<String>>,
+    /// Which conversation was looked at for which question, see `inherit`. When, where it had none yet.
+    looked: Mutex<HashMap<(u64, String), Option<Instant>>>,
     /// Counts the changes, for those who wait for one.
     news: (Mutex<u64>, Condvar),
 }
@@ -612,6 +617,46 @@ impl Shelf {
         })
     }
 
+    /// A conversation that was branched or resumed as a copy has another id, and carries over what was said
+    /// before. So where the one that asked is not open, its answer goes to the open one that has the very
+    /// question in its own transcript, and to no other. True while one has no transcript yet.
+    fn inherit(&self, here: &[(String, By)], transcript: impl Fn(&str) -> Option<PathBuf>) -> bool {
+        let alone = |q: &&Asked| q.answer.is_some() && !q.heard && q.by.session.is_some() && !here.iter().any(|(_, w)| q.of(w));
+        let alone: Vec<Asked> = self.with(|d| (d.all.iter().filter(alone).cloned().collect(), false));
+        let mut young = false;
+        for q in alone {
+            for (_, who) in here {
+                // Only one that is sure, see `confirmed`.
+                let Some(session) = &who.session else { continue };
+                let key = (q.uid, session.clone());
+                match lock(&self.0.looked).get(&key) {
+                    Some(None) => continue,
+                    Some(Some(at)) if at.elapsed() < YOUNG => {
+                        young = true;
+                        continue;
+                    }
+                    _ => {}
+                }
+                let Some(file) = transcript(session) else {
+                    lock(&self.0.looked).insert(key, Some(Instant::now()));
+                    young = true;
+                    continue;
+                };
+                lock(&self.0.looked).insert(key, None);
+                if std::fs::File::open(file).is_ok_and(|f| asked_in(BufReader::new(f), &q)) {
+                    self.with(|d| {
+                        let it = d.all.iter_mut().find(|o| o.uid == q.uid && o.at == q.at);
+                        let there = it.is_some();
+                        it.into_iter().for_each(|o| o.by = who.clone());
+                        ((), there)
+                    });
+                    break;
+                }
+            }
+        }
+        young
+    }
+
     /// Tells each session with news, once. True while somebody is still to be told.
     fn ring(&self, ptys: &PtyManager) -> bool {
         let unheard = self.with(|d| (d.all.iter().any(|q| q.answer.is_some() && !q.heard), false));
@@ -620,7 +665,9 @@ impl Shelf {
         }
         let Some(there) = ptys.list_settled() else { return true };
         let here = sessions_in(there);
+        let young = self.inherit(&here, |session| crate::sessions::transcript(session));
         let (now, mut left) = self.waiting(&here, crate::shelf::now());
+        left |= young;
         for (tab, pid) in now {
             if ptys.nudge(&tab, NEWS) {
                 self.with(|d| ((), d.rung.insert(pid)));
@@ -785,6 +832,17 @@ impl Data {
         self.rung.clear();
         Ok(())
     }
+}
+
+/// Whether this conversation has put the question on the shelf, or one that it came from.
+fn asked_in(transcript: impl BufRead, q: &Asked) -> bool {
+    let tool = format!("mcp__{}__shelf_ask", crate::room::NAME);
+    // The call is written just before the question is taken.
+    let then = |v: &Value| v["timestamp"].as_str().and_then(crate::sessions::parse_iso_ms).is_some_and(|t| t <= q.at + 5_000 && q.at <= t + 600_000);
+    let is = |b: &Value| b["type"] == "tool_use" && b["name"] == tool.as_str() && line(&b["input"]["question"], "question", LINE).is_ok_and(|a| a == q.ask);
+    transcript.split(b'\n').map_while(Result::ok).filter(|l| l.windows(9).any(|w| w == b"shelf_ask")).any(|l| {
+        serde_json::from_slice::<Value>(&l).is_ok_and(|v| v["type"] == "assistant" && then(&v) && v["message"]["content"].as_array().is_some_and(|c| c.iter().any(is)))
+    })
 }
 
 /// The terminal its session runs in, and why that cannot be told of the answer now.
@@ -1041,6 +1099,41 @@ mod tests {
         assert_eq!(read(&s, &by(9, "new"), later())["still_waiting"][0]["id"], "Q2");
         let stranger = By { born: Some(2), ..by(9, "new") };
         assert_eq!(read(&s, &stranger, later())["still_waiting"], json!([]), "the number of a process came back");
+    }
+
+    /// `b` was branched from `a`, `c` is another conversation in the same project that even asks the same.
+    #[test]
+    fn an_answer_goes_to_the_conversation_that_came_from_the_one_that_asked() {
+        let dir = std::env::temp_dir().join(format!("tether-inherit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Shelf::default();
+        ask(&s, &by(1, "a"), "Blue?");
+        s.answer(1, yes()).unwrap();
+        let at = s.all()[0].at;
+        let row = |t: i64, name: &str, kind: &str| {
+            let mut v = json!({ "type": kind, "timestamp": crate::sessions::iso(at.saturating_add_signed(t)), "message": { "content": [{ "type": "tool_use", "name": name, "input": { "kind": "question", "question": " Blue? " } }] } });
+            v["forkedFrom"] = json!({ "sessionId": "a" });
+            format!("{v}\n")
+        };
+        let (mine, call) = (dir.join("b"), "mcp__tether__shelf_ask");
+        std::fs::write(dir.join("c"), row(-3_600_000, call, "assistant") + &row(-10, "Bash", "assistant") + &row(-10, call, "user") + "{\"shelf_ask\n").unwrap();
+        let find = |id: &str| Some(dir.join(id)).filter(|p| p.is_file());
+        let unsure = By { session: None, ..by(4, "") };
+        let here = [("pty-1".to_string(), by(3, "c")), ("pty-2".to_string(), by(2, "b")), ("pty-3".to_string(), unsure)];
+        [2, 3, 4].into_iter().for_each(|p| s.ready(p));
+        assert!(s.inherit(&here, find), "it has no transcript before its first message");
+        assert_eq!(s.waiting(&here, later()).0, []);
+        std::fs::write(&mine, row(-10, call, "assistant")).unwrap();
+        lock(&s.0.looked).clear();
+        // The one that asked is open: it is for that one.
+        let both = [here[1].clone(), ("pty-4".to_string(), by(9, "a"))];
+        assert!(!s.inherit(&both, find));
+        assert_eq!(s.all()[0].by.session.as_deref(), Some("a"));
+        assert!(!s.inherit(&here, find));
+        assert_eq!(s.waiting(&here, later()).0, [("pty-2".to_string(), 2)]);
+        assert_eq!(read(&s, &by(3, "c"), later())["answers_from_the_person"], json!([]));
+        assert_eq!(read(&s, &by(2, "b"), later())["answers_from_the_person"][0]["answer"], "Yes");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
