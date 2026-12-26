@@ -124,7 +124,8 @@ impl Memory {
     fn try_open(dir: &Path, at: &Path, who: &str, key: &str, told: &mut Vec<String>) -> Result<Memory, Bad> {
         let cannot = |e: std::io::Error| Bad::Other(format!("its file cannot be made: {}", e.kind()));
         let (folder, file) = (dir.join("memory"), at.exists());
-        let had = folder.exists();
+        // It says that there was one. Another Tether may be making the first at this moment.
+        let made = folder.join(format!("{who}.made"));
         std::fs::create_dir_all(&folder).map_err(cannot)?;
         if !file {
             let mut new = std::fs::OpenOptions::new();
@@ -143,8 +144,11 @@ impl Memory {
         // rest keeps words out of other files, and it small.
         db.execute_batch("PRAGMA secure_delete=ON; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-1000;")?;
         db.query_row("PRAGMA journal_mode=DELETE", [], |_| Ok(()))?;
-        if Memory::make(&mut db)? && had && damaged(dir, who).is_empty() {
+        if Memory::make(&mut db)? && made.exists() && damaged(dir, who).is_empty() {
             told.push("The file of its memory was taken away or emptied. A new one was filled from the talk.".into());
+        }
+        if !made.exists() {
+            let _ = std::fs::write(&made, "");
         }
         let sound: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
         if sound != "ok" || db.prepare(&format!("SELECT {COLUMNS} FROM memory_chunks")).is_err() {

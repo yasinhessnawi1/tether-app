@@ -574,8 +574,8 @@ mod tests {
         w.turn("My code is Rhinoceros77", "I will not repeat Rhinoceros77.", now);
         let has = || {
             let names = std::fs::read_dir(dir.join("memory")).unwrap().flatten().map(|e| e.path()).collect::<Vec<_>>();
-            assert_eq!(names, [w.file()], "nothing lies beside it");
-            let all = std::fs::read(&names[0]).unwrap();
+            assert!(names.iter().all(|n| *n == w.file() || n.ends_with("varde.made")), "nothing lies beside it: {names:?}");
+            let all = std::fs::read(w.file()).unwrap();
             // The index has it in pieces of three small letters.
             all.to_ascii_lowercase().windows(12).any(|w| w == b"rhinoceros77") || all.windows(3).any(|w| w == b"rhi")
         };
