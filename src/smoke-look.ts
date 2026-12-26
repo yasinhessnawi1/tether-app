@@ -945,6 +945,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await must(() => !shown(".tk-wait").length && /Done: And one for the wall/.test(page().innerText), "the answer to the second one did not come", 14000);
       if (claudes().length !== 1 || claudes()[0].dataset.id?.startsWith("live-")) throw new Error("the answer stands there " + claudes().length + " times");
       if (claude.screenText().includes("GOT:Print")) throw new Error("the message went by plain Enter");
+      // What is read above may still be the text as it is written. A command said now would wait, and take no keyboard.
+      await must(() => !shown(".tk-box .btn").some((b) => b.textContent === "Stop"), "the second answer did not end", 14000);
       // A command stands in the terminal, with the keyboard there, and Enter is the person's.
       await click(field());
       await hand("type /model");
