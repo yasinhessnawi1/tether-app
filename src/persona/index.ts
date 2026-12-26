@@ -2,7 +2,7 @@ import "./persona.css";
 import { api, type PersonaChanged, type PersonaEvent, type PersonaShown, type PersonaState } from "../api";
 import type { AppCtx } from "../ctx";
 import { clear, h } from "../dom";
-import { appKeys, IS_MAC } from "../platform";
+import { IS_MAC } from "../platform";
 import { startLogin } from "../sessions/dialogs";
 import { errText } from "../sessions/modal";
 import type { ClaudeTabs } from "../terminal/index";
@@ -65,7 +65,7 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
   /** Accounts on which Claude asks something first. */
   const asks = h("span", { class: "psn-asks" });
   let asksAs = "";
-  // For the keys of the window: this one stays here while it is on screen.
+  // The key of the window for its next part presses this one, while the keyboard is on this page.
   terminal.dataset.key = "part";
   terminal.title = `The real terminal it runs in (${IS_MAC ? "Cmd+E" : "Ctrl+Shift+E"})`;
   const toggle = h("input", { type: "checkbox", role: "switch" });
@@ -392,13 +392,6 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
     }
     await look();
   };
-
-  pane.addEventListener("keydown", (e) => {
-    if (e.repeat || !appKeys(e) || e.key.toLowerCase() !== "e" || terminal.hidden || bar.hidden) return;
-    e.preventDefault();
-    e.stopPropagation();
-    toTerminal();
-  }, true);
 
   tabs.setFixed({
     button,

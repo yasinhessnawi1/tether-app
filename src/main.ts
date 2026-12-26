@@ -1203,6 +1203,9 @@ function start(): void {
 
   /** The keyboard goes on to the next part of the window that is on screen. */
   const toNextPart = () => {
+    // On the persona's page it leads to its own terminal and back.
+    const own = document.activeElement?.closest(".psn-root")?.querySelector<HTMLElement>("[data-key=part]");
+    if (own?.offsetParent) return asNow()(() => own.click());
     const page = !!claudeTabs?.pageInFront();
     const inPage = page && !document.hasFocus();
     const line = () => layout.sessionsEl.querySelector<HTMLElement>('[data-line][tabindex="0"]') ?? layout.sessionsEl.querySelector<HTMLElement>("input");
@@ -1384,9 +1387,6 @@ function start(): void {
       if (isModalOpen()) return;
       const id = commandOf(e, IS_MAC);
       if (!id) return;
-      // The persona has this key for its own terminal.
-      const own = id === "part" && (e.target as Element).closest?.(".psn-root")?.querySelector<HTMLElement>("[data-key=part]");
-      if (own && own.offsetParent) return void once.first("key", id, performance.now());
       e.preventDefault();
       e.stopPropagation();
       if (!e.repeat) run(id, "key");
