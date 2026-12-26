@@ -553,8 +553,8 @@ mod tests {
 
     #[test]
     fn a_hook_that_fails_is_told_in_one_line() {
-        let says = |a: Value| of(json!({ "type": "attachment", "attachment": a })).rows[0].text.clone().unwrap();
-        assert_eq!(says(json!({ "type": "hook_non_blocking_error", "hookName": "Stop", "stderr": "\n\u001b[31mno such file\nmore" })), "A hook (Stop) failed: no such file");
+        let says = |a: Value| of(json!({ "type": "attachment", "attachment": a })).rows[0].text.clone();
+        assert_eq!(says(json!({ "type": "hook_non_blocking_error", "hookName": "Stop", "stderr": "\n\u{1b}[31mno such file\nmore" })), "A hook (Stop) failed: no such file");
         assert_eq!(says(json!({ "type": "hook_non_blocking_error" })), "A hook (?) failed: it did not say why");
         assert_eq!(says(json!({ "type": "hook_cancelled", "hookName": "PostToolUse:Bash", "timedOut": true })), "A hook (PostToolUse:Bash) took too long and was stopped");
         assert_eq!(says(json!({ "type": "max_turns_reached", "maxTurns": 45 })), "Stopped after 45 steps, the most it was allowed");
@@ -563,7 +563,7 @@ mod tests {
     #[test]
     fn what_a_server_tool_gave_belongs_to_its_call() {
         let l = of(json!({ "type": "assistant", "message": { "content": [{ "type": "server_tool_use", "id": "s1", "name": "advisor", "input": {} }, { "type": "advisor_tool_result", "tool_use_id": "s1", "content": { "type": "advisor_result", "text": "Look twice" } }] } }));
-        assert_eq!((l.rows[0].kind, l.rows[1].kind, l.rows[1].call.as_deref(), l.rows[1].text.as_deref(), l.rows[1].failed), (Kind::Tool, Kind::Result, Some("s1"), Some("Look twice"), false));
+        assert_eq!((l.rows[0].kind, l.rows[1].kind, l.rows[1].call.as_deref(), l.rows[1].text.as_str(), l.rows[1].failed), (Kind::Tool, Kind::Result, Some("s1"), "Look twice", false));
     }
 
     #[test]
