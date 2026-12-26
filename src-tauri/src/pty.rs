@@ -2086,7 +2086,9 @@ impl PtyManager {
     /// The session itself has just made a step, so a turn runs. `standing` hears of it here, where no file says it.
     pub(crate) fn steps(&self, id: &str) {
         if let Some(e) = lock(&self.inner.entries).get(id) {
-            lock(&e.line).began = crate::shelf::now();
+            // The word of it takes a moment, and must not come after the end of the same turn.
+            let mut line = lock(&e.line);
+            line.began = line.began.max(crate::shelf::now().saturating_sub(1500));
         }
     }
 

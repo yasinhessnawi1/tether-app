@@ -41,8 +41,9 @@ export function mountDisk(ctx: AppCtx): void {
       keep();
       ctx.notice("disk " + machine, null);
     } });
-    if (w?.level === 2 && called.get(machine) !== 2) await getCurrentWindow().requestUserAttention(UserAttentionType.Informational);
+    const before = called.get(machine);
     called.set(machine, w?.level ?? 0);
+    if (w?.level === 2 && before !== 2) await getCurrentWindow().requestUserAttention(UserAttentionType.Informational);
   };
 
   const again = async (): Promise<void> => {
