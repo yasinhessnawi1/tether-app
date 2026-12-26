@@ -305,8 +305,10 @@ impl Views {
         let mut seen = v.look(ptys.pid(tab), ptys.doing(tab));
         let (texts, gone) = unsaid(texts, &v.lately);
         ptys.doors().drop_texts(tab, &gone);
-        seen.live = door::parts(&texts, has);
-        seen.facts.live = ptys.doors().live(tab);
+        if map::live(seen.facts.version.as_deref()) {
+            seen.live = door::parts(&texts, has);
+            seen.facts.live = ptys.doors().live(tab);
+        }
         Ok(seen)
     }
 

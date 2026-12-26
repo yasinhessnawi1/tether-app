@@ -324,6 +324,9 @@ export class TalkPage {
       case "nokey":
         this.box.say("Your key bindings leave Claude Code no key that Tether could send with.", ["Copy the message", () => this.hands.copy(text)], ["Go to the terminal", () => this.toTerminal()]);
         break;
+      case "version":
+        this.box.say("Tether cannot send to this version of Claude Code. It can from 2.1.339 on.", ["Copy the message", () => this.hands.copy(text)], ["Go to the terminal", () => this.toTerminal()]);
+        break;
       case "busy":
         this.box.say("Something else is just being said to this session. Try it again.");
         break;

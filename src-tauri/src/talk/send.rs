@@ -44,6 +44,8 @@ pub enum Outcome {
     Unproven,
     /// The person's bindings leave no key that sends, or stops.
     NoKey,
+    /// This Claude Code is too old for it, or it was found to be no longer safe.
+    Version,
     /// Something else is being said to the session.
     Busy,
     Ended,
@@ -374,6 +376,9 @@ pub fn press(ptys: &PtyManager, tab: &str, file: PathBuf, what: Do) -> Outcome {
             }
             if empty {
                 w.touch(false);
+            }
+            if !super::map::sends(its.version.as_deref()) {
+                return Outcome::Version;
             }
             // Claude would run it, and nothing tells here how that ended.
             if text.starts_with(['/', '!']) {

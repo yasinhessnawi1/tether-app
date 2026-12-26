@@ -61,7 +61,7 @@ export const liveRows = (all: readonly Live[]): Row[] => all.filter((l) => l.tex
 export const isLive = (id: string): boolean => id.startsWith(LIVE);
 
 /** What came of a message or of Stop, see `talk/send.rs`. */
-export type Outcome = "sent" | "handed" | "stands" | "asks" | "works" | "typed" | "unproven" | "nokey" | "busy" | "ended" | "stopped" | "back" | "runs";
+export type Outcome = "sent" | "handed" | "stands" | "asks" | "works" | "typed" | "unproven" | "nokey" | "version" | "busy" | "ended" | "stopped" | "back" | "runs";
 
 // ---------------------------------------------------------------- blocks
 

@@ -63,7 +63,7 @@ is() {
   s=$1 at=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$$.json
   shift
   if [ "$s" = gone ]; then rm -f "$at"; return; fi
-  printf '{"pid":%s,"sessionId":"%s","cwd":"%s","kind":"interactive","status":"%s","waitingFor":"%s"}' "$$" "$id" "$PWD" "$s" "$*" > "$at.new"
+  printf '{"pid":%s,"sessionId":"%s","cwd":"%s","kind":"interactive","status":"%s","waitingFor":"%s","version":"2.1.358"}' "$$" "$id" "$PWD" "$s" "$*" > "$at.new"
   mv "$at.new" "$at"
 }
 # writes <text>: as the mod says what is written, while it is written
