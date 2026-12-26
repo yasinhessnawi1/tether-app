@@ -3,13 +3,15 @@
 import { h, type Child } from "../dom";
 import { visible } from "../notch/pure";
 import { HERE } from "../platform";
-import { changed, patchOf, stepLine, summary, type Block, type Row, type Step } from "./pure";
-import { goes, type Goes } from "./text";
+import { changed, givenTo, patchOf, stepLine, summary, type Block, type Row, type Step } from "./pure";
+import { goes, seen, type Goes } from "./text";
 
 export interface Hands {
   html(text: string): DocumentFragment;
   open(to: Goes): void;
   copy(text: string): void;
+  /** Claude's words, as far as the page shows them */
+  copyWords(text: string): void;
   /** the whole text of a row that was cut */
   whole(row: Row): void;
   /** what the person has unfolded, by id */
@@ -51,7 +53,7 @@ function fold(cls: string, id: string, hands: Hands, head: Child[], inside: () =
 const size = (bytes: number): string => (bytes < 1_000_000 ? Math.round(bytes / 1000) + " KB" : (bytes / 1_000_000).toFixed(1) + " MB");
 const rest = (row: Row, hands: Hands): Child => !!row.whole && button(`Show all of it (${size(row.whole)})`, "This is the beginning", () => hands.whole(row));
 const pictures = (row: Row): Child => !!row.pictures && h("div", { class: "tk-faint" }, row.pictures === 1 ? "1 picture" : row.pictures + " pictures");
-const plain = (text: string, cls = ""): HTMLElement => h("pre", { class: ("tk-pre " + cls).trim() }, text);
+const plain = (text: string, cls = ""): HTMLElement => h("pre", { class: ("tk-pre " + cls).trim() }, seen(text));
 
 /** Claude's words. A click on a link asks `goes` again: only that decides. */
 function words(text: string, hands: Hands): HTMLElement {
@@ -71,19 +73,18 @@ function words(text: string, hands: Hands): HTMLElement {
 
 function diff(step: Step): Child[] {
   return patchOf(step.result).map((p) =>
-    h("div", { class: "tk-diff" }, p.lines.map((l) => h("div", { class: l[0] === "+" ? "is-new" : l[0] === "-" ? "is-gone" : "" }, l || " "))),
+    h("div", { class: "tk-diff" }, p.lines.map((l) => h("div", { class: l[0] === "+" ? "is-new" : l[0] === "-" ? "is-gone" : "" }, seen(l) || " "))),
   );
 }
 
 function stepInside(s: Step, hands: Hands): Child[] {
   const { row, result } = s;
   if (row.kind === "thinking") return [plain(row.text ?? "", "is-words"), rest(row, hands)];
-  const input = row.kind === "tool" ? (row.more ?? {}) : {};
+  const given = givenTo(row);
   const out: Child[] = [];
+  if (given) out.push(plain(given, "is-asked"));
   const change = row.shape === "change" ? diff(s) : [];
   if (change.length) out.push(...change, result?.more?.patchCut === true && h("div", { class: "tk-faint" }, "The change goes on. The file has all of it."));
-  else if (row.shape === "command" && typeof input.command === "string") out.push(plain(input.command, "is-asked"));
-  else if (Object.keys(input).length) out.push(plain(Object.entries(input).map(([k, v]) => k + ": " + (typeof v === "string" ? v : JSON.stringify(v, null, 1))).join("\n"), "is-asked"));
   if (!result) out.push(h("div", { class: "tk-faint" }, "No result yet"));
   else if (!change.length || result.failed) out.push(result.text ? plain(result.text, result.failed ? "is-failed" : "") : !result.pictures && h("div", { class: "tk-faint" }, "It printed nothing"));
   if (result) out.push(pictures(result), rest(result, hands));
@@ -109,11 +110,11 @@ export function draw(b: Block, hands: Hands): HTMLElement {
   const block = (cls: string, ...inside: Child[]) => h("div", { class: "tk-block " + cls }, inside);
   switch (b.kind) {
     case "said":
-      return block("tk-said", row.at > 0 && h("time", null, time(row.at)), text, pictures(row), rest(row, hands));
+      return block("tk-said", row.at > 0 && h("time", null, time(row.at)), seen(text), pictures(row), rest(row, hands));
     case "text":
-      return block("tk-text", words(text, hands), rest(row, hands), h("div", { class: "tk-under" }, button("Copy", "Copy this text as it was written", () => hands.copy(text))));
+      return block("tk-text", words(text, hands), rest(row, hands), h("div", { class: "tk-under" }, button("Copy", "Copy this text", () => hands.copyWords(text))));
     case "ran":
-      return block("tk-ran", h("div", { class: "tk-line" }, row.kind === "shell" ? "! " + text : [row.name, " ", text]), (b.out ?? []).map((o) => plain(o.text ?? "", o.failed ? "is-failed" : "")));
+      return block("tk-ran", h("div", { class: "tk-line" }, seen(row.kind === "shell" ? "! " + text : row.name + " " + text)), (b.out ?? []).map((o) => plain(o.text ?? "", o.failed ? "is-failed" : "")));
     case "compact": {
       const n = (k: string) => (typeof row.more?.[k] === "number" ? Math.round((row.more[k] as number) / 1000) + "k" : null);
       const [from, to] = [n("before"), n("after")];

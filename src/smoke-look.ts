@@ -931,6 +931,17 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await click(yes());
       await must(() => claude.screenText().replace(/\n/g, "").includes('SAID:{"hookSpecificOutput"') && !card(), () => "the answer did not arrive; screen: " + gist(claude.screenText()), 15000);
 
+      // A plan stands there word for word, with what a page made of it would swallow.
+      await api.fsWriteText("local", ask, JSON.stringify({ session_id: "aaaaaaaa-0000-4000-8000-000000000008", cwd: env.cwd, permission_mode: "plan", transcript_path: was, hook_event_name: "PermissionRequest", tool_name: "ExitPlanMode", tool_input: { plan: "# The legend\n\n" + Array.from({ length: 24 }, (_, i) => i + 1 + ". Draw row " + (i + 1)).join("\n") + "\n\n[x]: https://example.test 'swallowed words'\n<!-- unseen words -->" }, permission_suggestions: [] }));
+      tells("/asks " + app + " " + ask);
+      await must(() => !!card(), "no card for the plan", 10000);
+      if (!/swallowed words/.test(card().textContent ?? "") || !/unseen words/.test(card().textContent ?? "")) throw new Error("the plan is not there word for word");
+      await must(() => /more lines? below/.test(one(".tk-more").textContent ?? ""), "nothing says that the plan goes on");
+      await picture("dark-page-plan");
+      await sleep(CAREFUL_MS + 200);
+      await click(one(".tk-card .btn", "Start, ask me before edits"));
+      await must(() => !card(), "the plan was not answered", 15000);
+
       // Another session's step sees that there is a page, and nothing of what is in it.
       hd.ctx.openShell("local", env.cwd);
       await must(() => hd.shell!.screenText().trim().length > 0, "the shell printed nothing", 10000);

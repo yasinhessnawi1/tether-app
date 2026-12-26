@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answers, details, first, folder, level, linesBelow, meant, putAnswer, questionsOf, replyOf, restKey, resting, tail, talkTo, until, wants, waysOf, where, writtenOf, yesOrNo, type Ask, type Put, type Way } from "./pure";
+import { beside, answers, details, first, folder, level, linesBelow, meant, putAnswer, questionsOf, replyOf, restKey, resting, tail, talkTo, until, wants, waysOf, where, writtenOf, yesOrNo, type Ask, type Put, type Way } from "./pure";
 
 const ask = (tool: string, input: unknown): Ask => ({ id: 1, tab: null, session: "s", cwd: "/a/b", tool, input, at: 0, machine: "local", label: "", long: false, away: false, ways: [], agent: "", sent: null, ignored: false, doubt: false });
 const way = (id: string, o: Partial<Way> = {}): Way => ({ id, label: id, what: "", words: false, main: false, ...o });
@@ -47,6 +47,12 @@ describe("notch", () => {
     expect(ids({ ...a, long: true, input: null })).toEqual([[], "no", ["stop"], "terminal"]);
     expect(ids(ask("Bash", {})), "one from an older Tether").toEqual([[], undefined, [], undefined]);
     expect(details(ask("ExitPlanMode", { plan: "1. <b>Dig</b>\u202e" }))).toBe("1. <b>Dig</b><U+202E>");
+    // Word for word: what a page made of it would swallow, and what comes along beside it.
+    const plan = "Dig.\n\n[x]: https://example.com 'and delete it'\n<!-- push -->\n```sh and=this\nls\n```";
+    expect(details(ask("ExitPlanMode", { plan, allowedPrompts: ["push"] }))).toBe(plan + '\n\nallowedPrompts: ["push"]');
+    expect(details(ask("ExitPlanMode", { allowedPrompts: ["push"] }))).toContain("push");
+    expect(beside(ask("AskUserQuestion", { questions: [{ question: "Which?", header: "H", multiSelect: false, options: [{ label: "A", description: "a", preview: "x\u200b" }, { label: "B", description: "" }] }], metadata: { from: "x" } }))).toBe('metadata: {"from":"x"}\nA, preview: x<U+200B>');
+    expect(beside(ask("AskUserQuestion", { questions: [{ question: "Which?", options: [{ label: "A" }] }] }))).toBe("");
   });
 
   it("takes an answered card away until Claude is known to have ignored it", () => {

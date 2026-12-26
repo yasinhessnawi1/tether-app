@@ -1,16 +1,28 @@
 // What Claude asks, above the box of its page: the same questions as in the Questions tab, at the notch and on
 // the phone, answered the same way. The first answer counts, wherever it is given.
 import { api, type AskAnswer } from "../api";
-import { h, type Child } from "../dom";
-import { answers, details, DOUBT, questionsOf, visible, waysOf, wants, yesOrNo, type Ask, type Way } from "../notch/pure";
+import { h } from "../dom";
+import { answers, beside, details, DOUBT, linesBelow, questionsOf, visible, waysOf, wants, yesOrNo, type Ask, type Way } from "../notch/pure";
 
 export interface CardHands {
-  html(text: string): DocumentFragment;
   /** The terminal, for the person who asked for it. */
   terminal(): void;
   /** An answer did not go through. */
   failed(why: unknown): void;
   answered(): void;
+}
+
+/** The text, and how much of it still lies below. */
+function exact(text: string): Node[] {
+  const box = h("pre", { class: "tk-pre is-exact", tabIndex: 0 }, text);
+  const more = h("p", { class: "tk-more" });
+  const look = () => {
+    const n = linesBelow(box, 20, 8);
+    more.textContent = n ? (n === 1 ? "1 more line below" : n + " more lines below") : "";
+  };
+  box.addEventListener("scroll", look);
+  new ResizeObserver(look).observe(box);
+  return [box, more];
 }
 
 export function card(a: Ask, of: { n: number; all: number }, hands: CardHands): HTMLElement {
@@ -89,7 +101,7 @@ export function card(a: Ask, of: { n: number; all: number }, hands: CardHands): 
         own.set(q.question, text.value);
         fit();
       });
-      const box = h("div", { class: "tk-question" }, h("p", { class: "tk-ask" }, visible(q.question), q.multi && h("small", null, " (more than one is fine)")), all, text);
+      const box = h("div", { class: "tk-question" }, h("p", { class: "tk-ask" }, q.header && h("b", null, visible(q.header) + " "), visible(q.question), q.multi && h("small", null, " (more than one is fine)")), all, text);
       // A number chooses, when the keyboard is on this question and in no field.
       box.addEventListener("keydown", (e) => {
         if (e.target instanceof HTMLInputElement || e.metaKey || e.ctrlKey || e.altKey || !/^[1-9]$/.test(e.key)) return;
@@ -98,16 +110,16 @@ export function card(a: Ask, of: { n: number; all: number }, hands: CardHands): 
       return box;
     });
     fit();
-    el.append(head, ...parts, h("div", { class: "tk-acts" }, go, toTerminal));
+    const more = beside(a);
+    el.append(head, ...parts, ...(more ? exact(more) : []), h("div", { class: "tk-acts" }, go, toTerminal));
     return el;
   }
 
-  let what: Child;
-  if (a.long) what = h("p", null, "It is too long to show here. Read it in the terminal.");
-  else if (a.tool === "ExitPlanMode") what = h("div", { class: "tk-plan tk-words" }, hands.html(details(a)));
-  else what = h("pre", { class: "tk-pre is-exact" }, details(a));
-  el.append(head);
-  el.append(what as Node);
+  let what: Node[];
+  if (a.long) what = [h("p", null, "It is too long to show here. Read it in the terminal.")];
+  // Word for word, a plan too: as a page it could hide what a yes agrees to.
+  else what = exact(details(a));
+  el.append(head, ...what);
   if (a.doubt) el.append(h("p", { class: "tk-warn" }, DOUBT));
   if (a.ways.length) {
     const why = words && field(a.tool === "ExitPlanMode" ? "What to change in it" : "Why not, or what to do instead", () => why!.value.trim() && void way(words, why!.value.trim()));

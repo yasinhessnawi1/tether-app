@@ -29,6 +29,25 @@ export function questionsOf(a: Ask): Question[] | null {
   return out.every((q) => q.question && q.options.length && q.options.every((o) => o.label)) ? out : null;
 }
 
+/** What a question carries that its choices do not show, such as a preview; "" for most. */
+export function beside(a: Ask): string {
+  const { questions, ...others } = obj(a.input);
+  const left: string[] = [];
+  const add = (of: string, rest: Record<string, unknown>) => {
+    for (const [k, v] of Object.entries(rest)) if (v !== undefined && v !== null && v !== "") left.push((of && of + ", ") + k + ": " + (typeof v === "string" ? v : JSON.stringify(v)));
+  };
+  add("", others);
+  for (const q of Array.isArray(questions) ? questions : []) {
+    const { question, header: _header, options, multiSelect: _multi, ...rest } = obj(q);
+    add(str(question), rest);
+    for (const o of Array.isArray(options) ? options : []) {
+      const { label, description: _description, ...more } = obj(o);
+      add(str(label), more);
+    }
+  }
+  return visible(left.join("\n"));
+}
+
 const WRITTEN = "WrittenQuestion";
 
 /** The question a session ended its reply with. It takes own words only, which are typed at its prompt. */
@@ -125,7 +144,7 @@ function whole(a: Ask): string {
   if ((a.tool === "Bash" || a.tool === "PowerShell") && str(i.command)) return str(i.command) + more("command", "description");
   if (a.tool === "Edit" && str(i.file_path)) return str(i.file_path) + "\n\n- " + lines(i.old_string) + "\n+ " + lines(i.new_string) + (i.replace_all === true ? "\n\n(everywhere in the file)" : "") + more("file_path", "old_string", "new_string", "replace_all");
   if (a.tool === "Write" && str(i.file_path)) return str(i.file_path) + "\n\n" + str(i.content) + more("file_path", "content");
-  if (a.tool === "ExitPlanMode") return str(i.plan);
+  if (a.tool === "ExitPlanMode" && str(i.plan)) return str(i.plan) + more("plan");
   return JSON.stringify(i, null, 2);
 }
 

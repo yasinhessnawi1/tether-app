@@ -15,7 +15,7 @@ import { card } from "./cards";
 import { draw, type Hands } from "./draw";
 import { Faces } from "./face";
 import { blocks, found, since, stamp, stateWord, unknowns, type Block, type Facts, type Row, type Seen } from "./pure";
-import { maker, type Goes } from "./text";
+import { copyOf, isHere, maker, wordsOf, type Goes } from "./text";
 
 const KEY = IS_MAC ? "⌘J" : "Ctrl+Shift+J";
 /** While Claude works its transcript is read this often. */
@@ -31,6 +31,8 @@ const NEAR = 40;
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const text = maker(highlightCode);
+/** Without the colours of code: for what is only looked through. */
+const bare = maker();
 const html = (t: string): DocumentFragment => sanitized(text(t));
 
 /** What stays of a page while another tab is in front. */
@@ -90,6 +92,11 @@ export class TalkPage {
       html,
       open: (to) => void this.open(to),
       copy: (t) => void api.clipboardWrite(t).catch((e) => ctx.toast("Could not copy: " + errText(e), "error")),
+      copyWords: (t) => {
+        const c = copyOf(t, bare(t));
+        this.hands.copy(c.text);
+        if (c.left) ctx.toast("Copied as the page shows it. The text holds more than can be seen there, and that was left out.");
+      },
       whole: (row) => void this.whole(row),
       unfolded: kept.unfolded,
       all: false,
@@ -493,7 +500,6 @@ export class TalkPage {
       const had = this.drawnCards.get(a.id);
       if (had?.as === as) return;
       const el = card(a, { n: n + 1, all: shown.length }, {
-        html,
         terminal: () => {
           this.kept.faces.terminal();
           this.face();
@@ -543,7 +549,7 @@ export class TalkPage {
   }
 
   private find(): void {
-    this.finds = found(this.blocks(), this.findIn.value);
+    this.finds = found(this.blocks(), this.findIn.value, (t) => wordsOf(bare(t)));
     this.findAt = this.finds.length;
     this.findStep(-1);
   }
@@ -574,7 +580,8 @@ export class TalkPage {
     if (to.to === "file") {
       const at = isAbsolute(to.path) ? to.path : this.facts?.cwd ? joinPath(this.facts.cwd, to.path) : null;
       // Tether's own viewer, which starts nothing.
-      if (at) this.ctx.openFile("local", at, to.line ? { line: to.line } : undefined);
+      // Once more, on what is really opened: Windows signs in at a computer that is only looked at.
+      if (at && isHere(at)) this.ctx.openFile("local", at, to.line ? { line: to.line } : undefined);
       return;
     }
     if (to.ask && !(await this.ctx.confirm("This address carries a lot with it. Open it?\n\n" + to.url, { okLabel: "Open" }))) return;

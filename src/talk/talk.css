@@ -107,8 +107,9 @@
 .tk-card p { margin: 0 0 8px; color: var(--fg-muted); }
 .tk-card p.tk-ask { color: var(--fg); }
 .tk-card p.tk-warn { color: var(--warn); }
-.tk-card .tk-pre { max-height: 240px; font-size: 13px; line-height: 20px; background: var(--bg); }
-.tk-plan { max-height: 340px; margin-bottom: 8px; overflow-y: auto; font-size: 15px; line-height: 24px; color: var(--fg); }
+.tk-card .tk-pre { max-height: 300px; font-size: 13px; line-height: 20px; background: var(--bg); }
+.tk-card p.tk-more { margin: -2px 0 8px; font-size: 12px; }
+.tk-more:empty { display: none; }
 .tk-choice { display: flex; gap: 10px; width: 100%; margin-bottom: 6px; padding: 7px 12px; border: 1px solid var(--edge); border-radius: 6px; background: var(--bg-input); font: inherit; color: var(--fg); text-align: left; overflow-wrap: anywhere; cursor: pointer; }
 .tk-choice:hover { background: var(--bg-hover); }
 .tk-choice[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }

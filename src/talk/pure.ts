@@ -227,10 +227,30 @@ export const unknowns = (rows: readonly Row[]): string[] => [...new Set(rows.fla
 
 // ---------------------------------------------------------------- find
 
-/** The blocks that hold these words, in the order of the page. */
-export function found(all: readonly Block[], words: string): string[] {
+/** What was given to a tool, as its step shows it. Nothing of it is left out: who reads a step has seen it. */
+export function givenTo(row: Row): string {
+  if (row.kind !== "tool") return "";
+  const all = Object.entries(row.more ?? {});
+  const line = ([k, v]: [string, unknown]) => k + ": " + (typeof v === "string" ? v : JSON.stringify(v, null, 1));
+  const command = row.shape === "command" ? row.more?.command : null;
+  if (typeof command !== "string") return all.map(line).join("\n");
+  return [command, ...all.filter(([k]) => k !== "command").map(line)].join("\n");
+}
+
+const stepShows = (s: Step): string => [Object.values(stepLine(s.row)).join(" "), s.row.kind === "thinking" ? s.row.text : givenTo(s.row), s.result?.text, ...patchOf(s.result).flatMap((p) => p.lines)].filter(Boolean).join("\n");
+
+/** The blocks that show these words, in the order of the page. `shows`: what Claude's text is on the page.
+ *  What the page does not show is not found either, or it would point at nothing. */
+export function found(all: readonly Block[], words: string, shows: (text: string) => string): string[] {
   const w = words.trim().toLowerCase();
   if (!w) return [];
-  const has = (r: Row | null | undefined): boolean => !!r && [r.text, r.name, r.more ? JSON.stringify(r.more) : ""].some((t) => t?.toLowerCase().includes(w));
-  return all.filter((b) => (b.kind === "work" ? b.steps.some((s) => has(s.row) || has(s.result)) : has(b.row) || b.out?.some(has))).map((b) => b.id);
+  const of = (b: Block): string => {
+    if (b.kind === "work") return b.steps.map(stepShows).join("\n");
+    const text = b.row.text ?? "";
+    if (b.kind === "text") return shows(text);
+    if (b.kind === "unknown") return b.row.name ?? "";
+    const out = (b.out ?? []).map((o) => (b.kind === "compact" ? shows(o.text ?? "") : (o.text ?? "")));
+    return [b.kind === "ran" ? b.row.name : "", b.kind === "compact" && b.row.name === "summary" ? shows(text) : text, ...out].join("\n");
+  };
+  return all.filter((b) => of(b).toLowerCase().includes(w)).map((b) => b.id);
 }

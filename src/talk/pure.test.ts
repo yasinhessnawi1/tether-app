@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { blocks, changed, found, lasted, patchOf, since, stamp, stateWord, stepLine, summary, unknowns, type Block, type Facts, type Row } from "./pure";
+import { blocks, changed, found, givenTo, lasted, patchOf, since, stamp, stateWord, stepLine, summary, unknowns, type Block, type Facts, type Row } from "./pure";
+import { maker, wordsOf } from "./text";
 
 const row = (id: string, kind: Row["kind"], more: Partial<Row> = {}): Row => ({ id, at: 0, kind, ...more });
 const tool = (id: string, name: string, shape: string, input: Record<string, unknown> = {}): Row => row(id, "tool", { name, shape, call: "c" + id, more: input });
@@ -92,7 +93,8 @@ describe("since you looked", () => {
 
 it("find looks into folded work too", () => {
   const all = blocks([row("p", "person", { text: "Look at ALPHA" }), tool("1", "Bash", "command", { command: "echo alpha" }), row("c", "claude", { text: "beta" })]);
-  expect([found(all, " alpha "), found(all, "beta"), found(all, " "), found(all, "x")]).toEqual([["p", "1"], ["c"], [], []]);
+  const find = (w: string) => found(all, w, (t) => t);
+  expect([find(" alpha "), find("beta"), find(" "), find("x")]).toEqual([["p", "1"], ["c"], [], []]);
 });
 
 it("the state is a word", () => {
@@ -104,4 +106,21 @@ it("the state is a word", () => {
 
 it("names of what is not known, once each", () => {
   expect(unknowns([row("a", "unknown", { name: "x" }), row("b", "unknown", { name: "x" }), row("c", "claude")])).toEqual(["x"]);
+});
+
+describe("what the page does not show", () => {
+  it("is not found", () => {
+    const shows = (t: string) => wordsOf(maker()(t));
+    const all = blocks([
+      row("c", "claude", { text: "Read [this](https://example.com/secret).\n\n[note]: https://example.com 'hidden words'" }),
+      row("u", "unknown", { name: "thing", text: "hidden words" }),
+      tool("1", "Edit", "change", { file_path: "/a" }),
+      result("r", "1", { more: { structuredPatch: [{ lines: ["+new"] }], originalFile: "hidden words" } }),
+    ]);
+    expect([found(all, "hidden", shows), found(all, "secret", shows), found(all, "this", shows), found(all, "+new", shows)]).toEqual([[], [], ["c"], ["1"]]);
+  });
+  it("is nothing that a tool was given", () => {
+    const said = givenTo(tool("1", "Bash", "command", { command: "ls", description: "Lists", dangerouslyDisableSandbox: true }));
+    expect(said).toBe("ls\ndescription: Lists\ndangerouslyDisableSandbox: true");
+  });
 });
