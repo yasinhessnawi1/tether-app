@@ -123,8 +123,9 @@ async function send($) {
   planned = false
   if (sending) return
   sending = true
-  while (unsent.length && !away) await post($)
+  if (unsent.length && !away) await post($)
   sending = false
+  if (unsent.length) plan($)
 }
 
 async function post($) {
