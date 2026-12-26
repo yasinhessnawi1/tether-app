@@ -325,6 +325,8 @@ impl Views {
         ptys.doors().front(tab, true);
         // Before the transcript: what is in neither would be missing for a moment.
         let texts = ptys.doors().texts(tab);
+        // As new as the rows below it, also on Windows, where the terminal says nothing of itself.
+        ptys.look_if_unclear(tab);
         let mut seen = v.look(ptys.pid(tab), ptys.doing(tab));
         let (texts, gone) = unsaid(texts, &v.lately);
         ptys.doors().drop_texts(tab, &gone);

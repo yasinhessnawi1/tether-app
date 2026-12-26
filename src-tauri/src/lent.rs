@@ -771,7 +771,7 @@ mod tests {
         assert!(t.far.lent().tells(&t.tab, false) && !t.far.lent().tells(&t.tab, false), "once");
         nudge();
         assert_eq!(t.lead.held(&k), None);
-        assert!(!t.room.ring(|_| false), "it was told");
+        assert!(!t.room.tells(&k, false), "it was told");
         assert!(!lock(&t.shown).contains(NEWS), "and nothing was typed");
         assert!(t.far.lent().ask(Some(&t.tab), &op("read", "")).0.contains("to all"));
         // It has read that. The next one is news to it.

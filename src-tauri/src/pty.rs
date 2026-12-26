@@ -1934,6 +1934,14 @@ impl PtyManager {
         (!self.inner.moving.load(Ordering::SeqCst)).then_some(all)
     }
 
+    /// The same for one of them, for who shows it: not only when `standing::watch` comes by.
+    pub(crate) fn look_if_unclear(&self, id: &str) {
+        let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line));
+        if line.is_some_and(|l| lock(&l).unclear()) {
+            self.look_now(id, false);
+        }
+    }
+
     /// Finds out what a session does, from all who say something about it. `keys`: returns the key that
     /// sends what stands in its box and never answers a question.
     pub(crate) fn look_now(&self, id: &str, keys: bool) -> Option<Vec<u8>> {
