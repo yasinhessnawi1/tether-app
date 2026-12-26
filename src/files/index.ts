@@ -11,6 +11,7 @@ import { capEntries, displayName, hasControlChars, mentionPath, relativeTo, sort
 import { FILE_MANAGER, HERE } from "../platform";
 import { icon } from "../ui/icons";
 import { openMenu, type MenuItem } from "../ui/menu";
+import { startsWith } from "../ui/menu-pure";
 
 interface TreeNode {
   entry: DirEntry;
@@ -51,6 +52,8 @@ export function mountFileTree(
   el: HTMLElement,
   ctx: AppCtx,
 ): {
+  /** The pages of the project on the web, for the foot of the sidebar. */
+  links: HTMLElement;
   setRoot(ws: Workspace): void;
   refresh(): void;
   /** The active Claude tab changed; null when there is none. */
@@ -80,7 +83,7 @@ export function mountFileTree(
   const btnRefresh = h("button", { class: "icon-btn", type: "button", title: "Refresh", "aria-label": "Refresh" }, icon("turn"));
   const btnTerm = h("button", { class: "icon-btn", type: "button", title: "Terminal here", "aria-label": "Terminal here" }, icon("term"));
   const head = h("div", { class: "ft-head" }, headName, headMachine, btnRefresh, btnTerm);
-  const list = h("div", { class: "ft-list", tabIndex: 0 });
+  const list = h("div", { class: "ft-list", tabIndex: 0, role: "tree", "aria-label": "Files" });
   const empty = h("div", { class: "ft-empty" }, "Open a session to see its files");
   const noticeEl = h("div", { class: "ft-empty ft-notice" });
   noticeEl.style.display = "none";
@@ -122,11 +125,19 @@ export function mountFileTree(
   const moreNote = (depth: number) =>
     note(depth, "More entries not shown (the first " + FS_LIST_LIMIT.toLocaleString("en-US") + " are listed)", false);
 
+  /** The list keeps the keyboard, and says which of its rows is meant. */
+  const mark = (row: HTMLElement | undefined, on: boolean) => {
+    if (!row) return;
+    row.classList.toggle("is-selected", on);
+    row.setAttribute("aria-selected", String(on));
+    if (on) list.setAttribute("aria-activedescendant", row.id);
+  };
+  let rowId = 0;
   const select = (path: string | null) => {
     if (mem.selected === path) return;
-    if (mem.selected !== null) rowEls.get(mem.selected)?.classList.remove("is-selected");
+    if (mem.selected !== null) mark(rowEls.get(mem.selected), false);
     mem.selected = path;
-    if (path !== null) rowEls.get(path)?.classList.add("is-selected");
+    if (path !== null) mark(rowEls.get(path), true);
   };
 
   const renderRow = (n: TreeNode): HTMLElement => {
@@ -140,8 +151,10 @@ export function mountFileTree(
           "ft-row" +
           (e.isDir ? " is-dir" : "") +
           (dim ? " is-dim" : "") +
-          (docs ? " is-docs" : "") +
-          (mem.selected === e.path ? " is-selected" : ""),
+          (docs ? " is-docs" : ""),
+        id: "ft-" + ++rowId,
+        role: "treeitem",
+        "aria-level": String(n.depth + 1),
         style: { paddingLeft: 8 + n.depth * INDENT + "px" },
         title: displayName(e.path),
         "data-agent": "free",
@@ -149,6 +162,8 @@ export function mountFileTree(
       h("span", { class: "ft-twist" }, e.isDir && icon(isExpanded(n) ? "open" : "closed")),
       h("span", { class: "ft-name" }, displayName(e.name)),
     );
+    if (e.isDir) row.setAttribute("aria-expanded", String(isExpanded(n)));
+    if (mem.selected === e.path) mark(row, true);
     row.draggable = true;
     row.dataset.path = e.path;
     row.addEventListener("dragstart", (ev) => {
@@ -426,7 +441,10 @@ export function mountFileTree(
         { label: "Refresh", separatorBefore: true, action: refresh },
       ]);
     });
+    let typed = "";
+    let typedAt = 0;
     list.addEventListener("keydown", (ev) => {
+      if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.isComposing) return;
       const rows = visible();
       if (rows.length === 0) return;
       const i = rows.findIndex((n) => n.entry.path === mem.selected);
@@ -437,7 +455,15 @@ export function mountFileTree(
       else if (ev.key === "Enter" && cur) activate(cur);
       else if (ev.key === "ArrowRight" && cur && cur.entry.isDir && !isExpanded(cur)) toggle(cur);
       else if (ev.key === "ArrowLeft" && cur && cur.entry.isDir && isExpanded(cur)) toggle(cur);
-      else handled = false;
+      else if (ev.key === "Home") select(rows[0].entry.path);
+      else if (ev.key === "End") select(rows[rows.length - 1].entry.path);
+      else if (ev.key.length === 1 && (ev.key !== " " || (typed && ev.timeStamp - typedAt < 700))) {
+        // The beginning of a name, as in a menu.
+        typed = ev.timeStamp - typedAt < 700 ? typed + ev.key : ev.key;
+        typedAt = ev.timeStamp;
+        const to = startsWith(rows.map((n) => n.entry.name), i, typed);
+        if (to !== null) select(rows[to].entry.path);
+      } else handled = false;
       if (!handled) return;
       ev.preventDefault();
       scrollToSelected();
@@ -478,6 +504,7 @@ export function mountFileTree(
   }
 
   return {
+    links: docsBar.links,
     setRoot(next: Workspace) {
       try {
         ws = { machine: next.machine, root: next.root };

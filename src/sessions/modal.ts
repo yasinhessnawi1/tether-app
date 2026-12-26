@@ -1,6 +1,7 @@
 import "./sessions.css";
 import { h } from "../dom";
 import { icon } from "../ui/icons";
+import { refocus } from "../ui/refocus";
 import { madeNow } from "../ui/who";
 
 export interface Modal {
@@ -117,7 +118,7 @@ export function openModal(opts: ModalOpts): Modal {
     const hadFocus = !cur || cur === document.body || root.contains(cur);
     root.remove();
     // give the keyboard back, unless something else (a new terminal tab) already took it
-    if (hadFocus && before && before.isConnected) before.focus();
+    if (hadFocus) refocus(before);
     try {
       opts.onClose?.();
     } catch {

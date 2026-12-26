@@ -32,7 +32,7 @@ const must = async (what: () => boolean, why: string | (() => string), ms = 5000
 const named = (el: Element | null): string => (el ? el.tagName.toLowerCase() + (el.className ? "." + String(el.className).split(" ").join(".") : "") : "nothing");
 
 // Key codes of a Mac.
-const KEY = { tab: "48", escape: "53", enter: "36", backquote: "50", b: "11", e: "14", l: "37", t: "17", one: "18", two: "19", nine: "25", n: "45", w: "13", j: "38", equal: "24", minus: "27", zero: "29", down: "125", up: "126", home: "115", end: "119", q: "12", f: "3" };
+const KEY = { tab: "48", escape: "53", enter: "36", backquote: "50", b: "11", e: "14", l: "37", t: "17", one: "18", two: "19", nine: "25", n: "45", w: "13", j: "38", equal: "24", minus: "27", zero: "29", down: "125", up: "126", home: "115", end: "119", q: "12", f: "3", left: "123", right: "124", f10: "109" };
 
 export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<void> {
   const claude = hd.claude!;
@@ -146,6 +146,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       for (let i = 0; i < 3 && dialog(); i++) dialog()!.querySelector<HTMLElement>(".ses-modal-head button")?.click();
       if (!shown(".lay-sidebar").length) one(".lay-top-actions [title^='Toggle sidebar']").click();
       if (shown(".lay-shell").length) one(".lay-top-actions [title^='Toggle shell']").click();
+      shown("[data-action=search-end]")[0]?.click();
       one(".ses-toggle button", "Accounts").click();
       await closeFiles();
       if (innerWidth < LARGE[0]) await resize(LARGE);
@@ -179,16 +180,113 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
 
   await check("search", async () => {
     const rows = shown(".ses-row").length;
-    await click(one(".ses-search"));
+    if (shown(".ses-search").length) throw new Error("the field stands there before anybody looks for something");
+    await click(one("[data-action=search]"));
+    await must(() => !!document.activeElement?.matches(".ses-search"), () => "the field has no keyboard: " + named(document.activeElement));
     await hand("type tide");
     await must(() => shown(".ses-row").length > 0 && shown(".ses-row").length < rows, () => shown(".ses-row").length + " rows for tide");
     const found = shown(".ses-row").length;
     const field = one(".ses-search") as HTMLInputElement;
     if (field.value !== "tide") throw new Error("the field holds " + JSON.stringify(field.value));
-    field.value = "";
-    field.dispatchEvent(new Event("input", { bubbles: true }));
-    await must(() => shown(".ses-row").length === rows, "the rows did not come back");
-    return found + " found";
+    if (env.pictures) await picture(hd.ctx.theme() + "-search");
+    await key(KEY.escape);
+    await must(() => shown(".ses-row").length === rows && !shown(".ses-search").length, "Escape did not end the search");
+    await must(() => !!document.activeElement?.matches("[data-action=search]"), () => "after Escape the keyboard is on " + named(document.activeElement));
+    // Letters typed in the list are a search too.
+    one(".ses-row").focus();
+    await hand("type harb");
+    await must(() => (shown(".ses-search")[0] as HTMLInputElement | undefined)?.value === "harb", () => "typed in the list, the field holds " + JSON.stringify((shown(".ses-search")[0] as HTMLInputElement | undefined)?.value));
+    await must(() => shown(".ses-row").length === 1, () => shown(".ses-row").length + " rows for harb");
+    await key(KEY.down);
+    await must(() => !!document.activeElement?.matches("[data-line]"), () => "the arrow down led to " + named(document.activeElement));
+    // Words that nothing matches can be used for something new.
+    await click(one(".ses-search"));
+    await hand("type xyz");
+    await must(() => shown(".ses-empty button").length > 0, "nothing found, and nothing offered");
+    await click(one(".ses-empty button", "New with these words"));
+    await must(() => /xyz/.test(dialog()?.querySelector("textarea")?.value ?? ""), () => "the words did not come along; there is " + dialogTitle());
+    await key(KEY.escape);
+    await noDialog();
+    return found + " found, by the button and by typing in the list";
+  });
+
+  await check("the list by keyboard", async () => {
+    const on = (e: () => HTMLElement, how: string) => must(() => document.activeElement === e(), () => how + ": the keyboard is on " + gist(document.activeElement?.textContent ?? "") + " " + named(document.activeElement));
+    const row = () => one(".ses-row", "Draw the garden map");
+    // The heading that stands above it.
+    const head = () => shown(".ses-list [data-line]").filter((e) => e.matches(".ses-head") && e.compareDocumentPosition(row()) & Node.DOCUMENT_POSITION_FOLLOWING).pop()!;
+    row().focus();
+    const name = head().dataset.line!;
+    const again = () => shown(".ses-head").find((e) => e.dataset.line === name)!;
+    await key(KEY.right);
+    await must(() => shown(".ses-menu").length === 1, "the arrow right opened no menu");
+    await key(KEY.escape);
+    await on(row, "after the menu");
+    await key(KEY.left);
+    await on(again, "the arrow left");
+    const rows = shown(".ses-row").length;
+    await key(KEY.left);
+    await must(() => shown(".ses-row").length < rows, "the arrow left did not fold");
+    await on(again, "after folding");
+    await key(KEY.right);
+    await must(() => shown(".ses-row").length === rows, "the arrow right did not open");
+    await key(KEY.right);
+    await must(() => !!document.activeElement?.matches(".ses-row"), "the arrow right did not go in");
+    await key(KEY.end);
+    await on(() => one(".ses-foot"), "End");
+    await key(KEY.enter);
+    await must(() => shown(".ses-arch-set").length > 0 && /Back/.test(one(".ses-foot").textContent ?? ""), "Enter did not open the archive");
+    await on(() => one(".ses-foot"), "in the archive");
+    await key(KEY.enter);
+    await must(() => /Archive/.test(one(".ses-foot").textContent ?? ""), "Enter did not lead back");
+    return "arrows, End, Enter, and the keyboard stays where it was after each redraw";
+  });
+
+  await check("something new", async () => {
+    // An empty session is two keys away, and the dialog gives the keyboard back.
+    await click(one(".idea-open"));
+    await must(() => dialogTitle() === "New idea or task" && !!document.activeElement?.matches("textarea"), () => "no dialog; there is " + dialogTitle());
+    const text = dialog()!.querySelector("textarea")!;
+    if (text.value) throw new Error("the field holds " + JSON.stringify(text.value));
+    await key(KEY.tab);
+    await must(() => document.activeElement?.textContent === "Empty session…", () => "Tab led to " + named(document.activeElement));
+    await key(KEY.enter);
+    await must(() => dialogTitle() === "New Claude session", () => "Enter opened " + dialogTitle());
+    await key(KEY.escape);
+    await noDialog();
+    // What else belongs to the sidebar, and what of it a session may use.
+    await click(one("[data-action=more]"));
+    const lines = shown(".ses-menu-item").map((e) => e.textContent + " " + e.dataset.agent);
+    const want = ["Refresh free", "Accounts & machines... free", "Messages never", "Your phone... never", "Agents' room... never", "Memory map... never"];
+    if (lines.join() !== want.join()) throw new Error("under More: " + lines.join());
+    if (env.pictures) await picture(hd.ctx.theme() + "-more");
+    await key(KEY.escape);
+    return "by New, Tab, Enter; More has " + lines.length + " lines";
+  });
+
+  await check("needs you", async () => {
+    const sign = () => one(".ses-row", "Read the tide table").querySelector<HTMLElement>(".sign")?.dataset.sign;
+    const rows = () => shown(".wts-row");
+    await must(() => rows().length === 1 && /Read the tide table/.test(rows()[0].textContent ?? ""), () => "the queue has " + gist(rows().map((r) => r.textContent).join("; ")));
+    if (one(".wts").dataset.agent !== "never") throw new Error("a session may press in it");
+    if (env.pictures) await picture(hd.ctx.theme() + "-needs-you");
+    // By keyboard from the list, and aside with one letter.
+    one(".ses-list [data-line]").focus();
+    await key(KEY.home);
+    await key(KEY.up);
+    await must(() => !!document.activeElement?.matches(".wts-go"), () => "the arrow up from the list led to " + named(document.activeElement));
+    await hand("type l");
+    await must(() => !rows().length && sign() === "later", () => "after Later: " + rows().length + " rows, and the sign in the list is " + sign());
+    await must(() => !!document.activeElement?.matches(".ses-list [data-line]"), () => "the keyboard went to " + named(document.activeElement));
+    if (env.pictures) await picture(hd.ctx.theme() + "-later");
+    await click(one(".wts-more", "1 later"));
+    await must(() => rows().length === 1 && sign() === "needs", () => "it did not come back: " + rows().length + " rows, " + sign());
+    // Folding is not a wish to lose it: it stands in every view.
+    for (const v of ["Projects", "Recent", "Devices", "Accounts"]) {
+      one(".ses-toggle button", v).click();
+      await must(() => rows().length === 1, "it is not there in " + v);
+    }
+    return "one, put aside and brought back";
   });
 
   await check("lower part", async () => {
@@ -203,6 +301,18 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await must(there, () => name + " did not show: " + gist(one("[data-part=side]").innerText), 10000);
       if (!one(".lay-tab.is-on").textContent?.startsWith(name)) throw new Error(name + " is not marked");
     }
+    // The open one folds the part, and so does the arrow. The links stay in sight.
+    const body = () => shown("[data-part=side] .ft-row").length > 0;
+    await click(one(".lay-tab", "Files"));
+    await must(() => !body(), "the open tab did not fold the part");
+    if (!shown(".docs-links button").length || !shown(".apps-row button").length) throw new Error("the links are gone with it");
+    if (env.pictures) await picture(hd.ctx.theme() + "-folded");
+    await click(one(".lay-tab", "Files"));
+    await must(body, "the tab did not open the part");
+    await click(one(".lay-fold"));
+    await must(() => !body(), "the arrow did not fold the part");
+    await click(one(".lay-fold"));
+    await must(body, "the arrow did not open the part");
     const n = hd.editor!.count();
     await click(one(".ft-row", "README.md"));
     await must(() => hd.editor!.count() === n + 1, "the file did not open");
@@ -336,7 +446,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     // The real way: a program in a terminal asks for the window, and the person is asked.
     const app = await api.appEnv("TETHER_SMOKE_APP");
     if (!app) throw new Error("TETHER_SMOKE_APP is not set");
-    await click(one("[data-action=manage]"));
+    await click(one("[data-action=more]"));
+    await click(one(".ses-menu-item", "Accounts & machines"));
     await must(() => dialogTitle() === "Accounts & machines", "the dialog did not open");
     hd.ctx.openShell("local", env.cwd);
     await must(() => hd.shell!.screenText().trim().length > 0, "the shell printed nothing", 10000);
@@ -361,7 +472,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     const card = () => shown(".drv-ask")[0];
     // A dialog that a session opens is its own, also when it comes after a wait.
     const screen = () => hd.shell!.screenText().replace(/\s+/g, " ");
-    await steps('[{"do":"press","name":"+ New idea or task…"},{"do":"wait","ms":1000},{"do":"look","part":"dialog"},{"do":"fill","name":"What do you want?","text":"tide"},{"do":"close"}]');
+    await steps('[{"do":"press","name":"New"},{"do":"wait","ms":1000},{"do":"look","part":"dialog"},{"do":"fill","name":"What do you want?","text":"tide"},{"do":"close"}]');
     await done();
     if (!screen().includes("Find its place") || !screen().includes("Filled") || dialogTitle()) throw new Error("its own dialog says: " + gist(screen(), 12));
     // The session presses something, and then the person opens a dialog from the menu of the Mac, of which no
@@ -631,8 +742,15 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   // The real one asks the network, and the system may ask the person about that, in front of this window.
   api.peerCheck = async () => [{ ok: true, text: "This Tether runs", help: "" }, { ok: null, text: "No machine is paired with this one", help: "Add one under Devices." }];
   const dialogs: [string, string, () => Promise<void>][] = [
-    ["new-session", "New Claude session", () => click(one("[data-action=new-session]"))],
-    ["accounts-and-machines", "Accounts & machines", () => click(one("[data-action=manage]"))],
+    ["new-session", "New Claude session", async () => {
+      await click(one(".idea-open"));
+      await must(() => dialogTitle() === "New idea or task", "New opened no dialog");
+      await click(one(".ses-modal button", "Empty session"));
+    }],
+    ["accounts-and-machines", "Accounts & machines", async () => {
+      await click(one("[data-action=more]"));
+      await click(menuEntry("Accounts & machines"));
+    }],
     ["new-idea", "New idea or task", () => click(one(".idea-open"))],
     ["rename", "Rename session", async () => {
       await click(one(".ses-row", "Draw the garden map"), "right");
@@ -765,6 +883,11 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await says("blocked", "term-tab-waits");
     await both("needs", /^asks$/);
     if (env.pictures) await picture(hd.ctx.theme() + "-signs");
+    // The queue leads to the tab that asks.
+    one(".lay-claude .term-tab", "Give every plant its colour").click();
+    await must(() => shown(".wts-row").some((r) => /Draw the garden map/.test(r.textContent ?? "")), "the queue does not have it");
+    await click(one(".wts-row", "Draw the garden map").querySelector<HTMLElement>(".wts-go")!);
+    await must(() => inFront().includes("Draw the garden map"), () => "the row led to " + inFront());
     // It stops while another tab is in front: that is news until somebody looks.
     claude.sendText("\x1b]7501;state=done:app=x\x07\r");
     one(".lay-claude .term-tab", "Give every plant its colour").click();
@@ -856,7 +979,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   /** Everything that must be there in any window can be seen and is not covered. */
   const reachable = (): string => {
     const cut: string[] = [];
-    const need = [".lay-top-actions .icon-btn", ".idea-open", ".ses-toolbar button", ".ses-foot", ".lay-tab"];
+    const need = [".lay-top-actions .icon-btn", ".idea-open", ".ses-toolbar button", ".lay-tab", ".lay-fold", ".docs-links button", ".apps-row button"];
     if (/claude/.test(sides())) need.push(".lay-claude .term-tab-active", ".lay-claude .term-plus");
     if (/file/.test(sides())) need.push(".ed-tab.is-active");
     if (sides() === "file " || (hd.editor!.count() && sides() === "claude")) need.push(".lay-room button");
@@ -883,7 +1006,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     if (screen.right > pane.right + 1 || screen.bottom > pane.bottom + 1) throw new Error("the terminal is larger than its place");
     const cell = one(".lay-claude .xterm-rows > div").getBoundingClientRect().height;
     if (pane.height - screen.height > 3 * cell) throw new Error("the terminal did not grow with its place");
-    return innerWidth + " x " + innerHeight + ": terminal " + Math.round(screen.width) + " x " + Math.round(screen.height) + ", " + shown(".ses-row").filter((e) => e.getBoundingClientRect().bottom < one(".ses-foot").getBoundingClientRect().top).length + " sessions in sight" + cut.map((c) => ", " + c).join("");
+    return innerWidth + " x " + innerHeight + ": terminal " + Math.round(screen.width) + " x " + Math.round(screen.height) + ", " + shown(".ses-row").filter((e) => e.getBoundingClientRect().bottom <= one(".ses-list").getBoundingClientRect().bottom).length + " sessions in sight" + cut.map((c) => ", " + c).join("");
   };
   await check("small and large window", async () => {
     const said = [reachable()];
@@ -980,7 +1103,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   // ---------------------------------------------------------------- pictures
   const view = async (name: string) => (one(".ses-toggle button", name).click(), sleep(300));
   const lower = async (name: string, sel: string) => {
-    one(".lay-tab", name).click();
+    // One that is open would fold.
+    if (!shown(sel).length) one(".lay-tab", name).click();
     await must(() => shown(sel).length > 0, name + " did not show", 10000);
   };
   const press = (k: string) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
@@ -1371,6 +1495,13 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await api.fsWriteText("local", file, JSON.stringify({ session_id: "aaaaaaaa-0000-4000-8000-000000000001", cwd: env.cwd, permission_mode: "default", transcript_path: was, hook_event_name: "PermissionRequest", tool_name: tool, tool_input: input, permission_suggestions: offers }));
       claude.sendText("/asks " + app + " " + file + "\r");
       await must(() => !!card(), () => "no card for " + name + "; screen: " + gist(claude.screenText()), 10000);
+      if (name === "command") {
+        // Under "Needs you" it stands first, and leads to its card. It answers nothing.
+        await must(() => /Draw the garden map/.test(shown(".wts-row")[0]?.textContent ?? ""), () => "the queue begins with " + shown(".wts-row")[0]?.textContent);
+        await click(shown(".wts-row")[0], "right");
+        await click(menuEntry("Show the question"));
+        await must(() => document.activeElement === card(), () => "the keyboard is on " + named(document.activeElement));
+      }
       await picture("dark-card-" + name);
       await wants("Light");
       await picture("light-card-" + name);

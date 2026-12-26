@@ -25,6 +25,7 @@ terminals, files and pages.
 - **On a Mac, a session that calls you**: right-click its tab, "Call me when it stops", and the Mac says it aloud when it is done or asks something. Quiet while you look at it, and while any program uses a microphone.
 - **Colours for long days**, light, dark or as the system. The menu View also has more contrast, a terminal that stays dark, and the colours of before.
 - **The text as large as you need it**: `⌘+`, `⌘−` and `⌘0` (elsewhere `Ctrl`) for terminal, files and web pages. A web page in front keeps a size of its own. Where a file and Claude do not both fit, you choose which one shows.
+- **What needs you, first**: above your sessions stands who waits for an answer, on every computer. A click leads there, and Later puts one aside until it asks something new.
 - **One line for messages**, at the bottom left. A note leaves by itself, an error stays until you close it, and a click shows the last ones.
 - **Keys for the whole window**: `⌘L` goes to the tab before and back, `⌘1` to `⌘9` to a tab, `⌘E` to the next part, `⌘T` to the terminal panel, `⌘N` to a new idea. On a Mac they work in a web page too. Elsewhere it is `Ctrl+Shift` and the letter.
 - **A menu bar that has it all**: how the window looks in View, with a tick at what is on, your machines and your phone in Devices, and in Window the agents' room and the map of what Claude remembers. What can do nothing now is grey.

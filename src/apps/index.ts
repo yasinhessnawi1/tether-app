@@ -5,14 +5,13 @@ import { openForm } from "../docs/form";
 import { h } from "../dom";
 import { errText } from "../sessions/modal";
 import { icon } from "../ui/icons";
-import { openMenu } from "../ui/menu";
+import { lineOf, type Entry } from "../ui/fit";
 import { APPS, APP_IDS, entryName, entrySite, parseApps, sameEntry, type AppEntry } from "./pure";
 
 export const LS_APPS = "tether.apps";
 
-/** The row of apps at the foot of the sidebar: real pages in tabs, or in the browser. */
+/** The person's apps, the same at every project: real pages in tabs, or in the browser. The links of the project in front stand in the line above, see docs/bar.ts. */
 export function mountApps(ctx: AppCtx): HTMLElement {
-  const el = h("div", { class: "apps-row" });
   const list = () => parseApps(localStorage.getItem(LS_APPS));
   const save = (next: AppEntry[]) => {
     localStorage.setItem(LS_APPS, JSON.stringify(next));
@@ -42,36 +41,29 @@ export function mountApps(ctx: AppCtx): HTMLElement {
       },
     });
 
-  const draw = () => {
-    const now = list();
-    const add = h("button", { class: "ses-btn ses-small", type: "button", title: "Add an app", "aria-label": "Add an app" }, icon("plus"));
-    add.addEventListener("click", () => {
-      const r = add.getBoundingClientRect();
-      const left = APP_IDS.map((app) => ({ app, account: "" })).filter((e) => !now.some((x) => sameEntry(x, e)));
-      openMenu(r.left, r.top - 8, left.map((e) => ({ label: entryName(e), action: () => save([...list(), e]) })));
-    });
-    el.replaceChildren(
-      ...now.map((e) => {
-        const tab = entrySite(e) !== null;
-        const b = h("button", { class: "ses-btn ses-small", type: "button", title: entryName(e) + (tab ? "" : " (opens in your browser)") }, entryName(e), !tab && icon("out"));
-        b.addEventListener("click", () => open(e));
-        b.addEventListener("contextmenu", (ev) => {
-          ev.preventDefault();
-          openMenu(ev.clientX, ev.clientY, [
-            ...(tab
-              ? [
-                  { label: "Open in browser", action: () => browser(APPS[e.app].url) },
-                  { label: "Add another account...", action: () => another(e) },
-                ]
-              : []),
-            { label: "Remove button", action: () => save(list().filter((x) => !sameEntry(x, e))) },
-          ]);
-        });
-        return b;
-      }),
-      ...(APP_IDS.some((app) => !now.some((x) => x.app === app && !x.account)) ? [add] : []),
-    );
+  const line = lineOf("apps-row", "More apps", () =>
+    APP_IDS.map((app) => ({ app, account: "" }))
+      .filter((e) => !list().some((x) => sameEntry(x, e)))
+      .map((e) => ({ label: "Add " + entryName(e), action: () => save([...list(), e]) })),
+  );
+  const entry = (e: AppEntry): Entry => {
+    const tab = entrySite(e) !== null;
+    return {
+      el: h("button", { class: "ses-btn ses-small", type: "button", title: entryName(e) + (tab ? "" : " (opens in your browser)") }, entryName(e), !tab && icon("out")),
+      label: entryName(e) + (tab ? "" : " (in your browser)"),
+      open: () => open(e),
+      menu: () => [
+        ...(tab
+          ? [
+              { label: "Open in browser", action: () => browser(APPS[e.app].url) },
+              { label: "Add another account...", action: () => another(e) },
+            ]
+          : []),
+        { label: "Remove button", action: () => save(list().filter((x) => !sameEntry(x, e))) },
+      ],
+    };
   };
+  const draw = () => line.set(null, list().map(entry));
   draw();
-  return el;
+  return line.el;
 }

@@ -8,7 +8,11 @@ import { openModal, errText } from "./modal";
 import { drop, icon, iconText, sign, type Icon, type Sign } from "../ui/icons";
 import { openMenu, type MenuFacts, type MenuItem, type MenuLine } from "../ui/menu";
 import { sessionSays, wordOf } from "../ui/signs";
-import { ideaButton } from "../idea";
+import { askedIdeas, newButton, openIdea } from "../idea";
+import { keyText } from "../commands";
+import { mountWaits } from "../waits/index";
+import { keyOf, ROOM } from "../waits/pure";
+import type { Ask } from "../notch/pure";
 import { size, worthShowing } from "../memory/pure";
 import { openNewSessionDialog, openManageDialog, startLogin } from "./dialogs";
 import type { DialogData } from "./dialogs";
@@ -41,8 +45,8 @@ import {
   untilText,
 } from "./pure";
 import type { AccountLimit, ArchiveWhy } from "./pure";
-import { FILE_MANAGER, HERE, Here } from "../platform";
-import { asNow } from "../ui/who";
+import { FILE_MANAGER, HERE, Here, IS_MAC } from "../platform";
+import { asNow, who } from "../ui/who";
 
 type View = "account" | "project" | "recent" | "devices" | "remote" | "archive";
 
@@ -82,6 +86,8 @@ const ARCHIVE_GROUPS: [ArchiveWhy, string][] = [
 const MAX_ROWS = 400;
 const PER_PROJECT = 5;
 const PER_ACCOUNT = 8;
+/** With the lower part of the sidebar folded there is room for more. */
+const PER_ACCOUNT_TALL = 16;
 const RECENT_N = 60;
 const REFRESH_MS = 15000;
 /** What several tabs say of themselves within this time is one redraw. */
@@ -89,7 +95,7 @@ const SAID_MS = 400;
 const CONNECT_RETRY_MS = [4000, 8000, 15000, 30000];
 const PROFILES_MIN_MS = 60000;
 /** What the arrow keys go through in the list. */
-const STOPS = ".ses-row, .ses-head, .ses-more";
+const STOPS = ".ses-row, .ses-head, .ses-more, .ses-foot";
 const FRESH_MS = 3 * 24 * 3600 * 1000;
 
 function lsGet(key: string): string | null {
@@ -125,7 +131,8 @@ async function copyText(text: string): Promise<void> {
   if (!ok) throw new Error("clipboard unavailable");
 }
 
-export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): Promise<void>; /** Goes on with a session under the account of this name; the person has agreed. */ continueWith(s: SessionInfo, account: string): Promise<void>; /** Those that run on this Mac. */ live(): SessionInfo[]; addMachine(): void } {
+/** `showQuestion`: its card under Questions. */
+export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (a: Ask) => void): { /** The dialog for an empty session. */ newSession(): void; /** Claude's questions, as Questions has them. */ asks(all: Ask[]): void; /** The agents' room waits for the person. */ room(waits: boolean): void; /** The lower part of the sidebar is folded, so there is room. */ tall(on: boolean): void; refresh(): Promise<void>; /** Goes on with a session under the account of this name; the person has agreed. */ continueWith(s: SessionInfo, account: string): Promise<void>; /** Those that run on this Mac. */ live(): SessionInfo[]; addMachine(): void } {
   let memory: Record<string, number> = {};
   const memoryOf = (s: SessionInfo) => (s.live && s.machine === "local" ? (memory[s.live.pid] ?? 0) : 0);
   let machines: Machine[] = [];
@@ -147,6 +154,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     openState = {};
   }
   const showAll = new Set<string>();
+  let perAccount = PER_ACCOUNT;
   let limits = parseAccountLimits(lsGet(LS_LIMITS));
   let limitEnds = Infinity; // when the first limit the list shows is over
   let archivedShown = 0; // how many the last redraw counted
@@ -166,7 +174,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
   let words: [HTMLElement, () => string][] = [];
 
   // ---------------------------------------------------------------- skeleton
-  const search = h("input", { class: "ses-search", type: "search", placeholder: "Search sessions" });
+  const search = h("input", { class: "ses-search", type: "search", placeholder: "Search sessions", "aria-label": "Search sessions" });
   for (const a of ["autocomplete", "autocorrect", "autocapitalize"]) search.setAttribute(a, "off");
   search.setAttribute("spellcheck", "false");
   const iconBtn = (of: Icon, title: string, action: string) => {
@@ -176,9 +184,11 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     b.setAttribute("aria-label", title);
     return b;
   };
-  const newBtn = iconBtn("plus", "New session", "new-session");
-  const refreshBtn = iconBtn("turn", "Refresh", "refresh");
-  const manageBtn = iconBtn("people", "Accounts & machines", "manage");
+  const findBtn = iconBtn("find", "Search sessions", "search");
+  const moreBtn = iconBtn("more", "More of the sidebar: refresh, accounts, machines, messages", "more");
+  moreBtn.setAttribute("aria-label", "More of the sidebar");
+  moreBtn.setAttribute("aria-haspopup", "menu");
+  const findEnd = iconBtn("x", "End the search (Esc)", "search-end");
   const accountsBtn = h("button", { type: "button", title: "Each account's sessions, on all your machines" }, "Accounts");
   const byProjectBtn = h("button", { type: "button", title: "By machine, account and project" }, "Projects");
   const recentBtn = h("button", { type: "button" }, "Recent");
@@ -186,25 +196,64 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
   devicesBtn.setAttribute("data-action", "devices");
   const remoteBtn = h("button", { type: "button", title: "Every Remote Control and cloud session of an account, on claude.ai" }, "Remote");
   remoteBtn.setAttribute("data-action", "remote");
-  const countEl = h("span", { class: "ses-count" });
+  const views: [View, HTMLButtonElement, string][] = [["account", accountsBtn, accountsBtn.title], ["project", byProjectBtn, byProjectBtn.title], ["recent", recentBtn, "The sessions you used last"], ["devices", devicesBtn, devicesBtn.title], ["remote", remoteBtn, remoteBtn.title]];
   const list = h("div", { class: "ses-list", "aria-label": "Sessions" });
-  const footLabel = h("span", { class: "ses-head-label" });
-  const footBack = icon("back");
-  const footCount = h("span", { class: "ses-head-count" });
-  const footBtn = h("button", { class: "ses-foot", type: "button", "data-agent": "free" }, footBack, footLabel, footCount);
-  footBtn.setAttribute("data-action", "archive");
+  /** The archive: the last line of the list. In the archive the first one leads back. */
+  function footLine(archived: number): HTMLElement {
+    const back = view === "archive";
+    const b = h(
+      "div",
+      { class: "ses-foot", "data-agent": "free", "data-action": "archive", title: back ? "" : "Sessions you archived, whose folder was deleted, or that were quiet for long" },
+      icon(back ? "back" : "closed"),
+      h("span", { class: "ses-head-label" }, back ? "Back to sessions" : "Archive"),
+      h("span", { class: "ses-head-count" }, back ? "" : String(archived)),
+    );
+    b.addEventListener("click", () => setView(back ? listView : "archive"));
+    line(b, "archive").setAttribute("aria-level", "1");
+    return b;
+  }
+  const toolLine = h("div", { class: "ses-toolbar-row" }, newButton(ctx, keyText("new", IS_MAC)), findBtn, moreBtn, search, findEnd);
+  const waits = mountWaits({
+    list: () =>
+      allSessions().flatMap((s) => {
+        if (!s.live) return [];
+        const says = rawSays(s);
+        if (says.sign !== "needs" && says.sign !== "error") return [];
+        const p = profileOf(s.machine, s.configDir);
+        return [{ machine: s.machine, id: s.sessionId, title: titleOf(s), error: says.sign === "error", since: s.live.status === "waiting" ? (s.live.statusAt ?? 0) : 0, signedOut: p && !p.loggedIn ? p.name : null }];
+      }),
+    tabs: () => ctx.asking(),
+    known(keys) {
+      const want = new Set(keys);
+      return allSessions().filter((s) => want.has(keyOf(s.machine, s.sessionId)) && !silent(s.machine)).map((s) => keyOf(s.machine, s.sessionId));
+    },
+    open(w) {
+      if (w.key === ROOM) return ctx.command("room");
+      // The tab that asks, where there is one; else the session, which gets a tab.
+      if (w.tab !== null && ctx.showTab(w.tab)) return;
+      const s = allSessions().find((x) => x.machine === w.session?.machine && x.sessionId === w.session.id && x.live) ?? allSessions().find((x) => x.machine === w.session?.machine && x.sessionId === w.session.id);
+      if (s) ctx.openSession(s);
+      else ctx.toast("This session is not in the list any more.", "hint");
+    },
+    showQuestion,
+    moved(tabs) {
+      ctx.emit("tabs-aside", tabs);
+      scheduleRender();
+    },
+    below: () => (lines().find((r) => r.tabIndex === 0) ?? lines()[0])?.focus(),
+  });
   const root = h(
     "div",
     { class: "ses-root" },
-    ideaButton(ctx),
     h(
       "div",
       { class: "ses-toolbar", "data-agent": "free" },
-      h("div", { class: "ses-toolbar-row" }, search, newBtn, refreshBtn, manageBtn),
-      h("div", { class: "ses-toolbar-row" }, h("div", { class: "ses-toggle" }, accountsBtn, byProjectBtn, recentBtn, devicesBtn, remoteBtn), countEl),
+      toolLine,
+      h("div", { class: "ses-toggle", role: "group", "aria-label": "View" }, views.map(([, b]) => b)),
     ),
+    askedIdeas(ctx),
+    waits.el,
     list,
-    footBtn,
   );
 
   // ---------------------------------------------------------------- helpers
@@ -335,6 +384,26 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     newSession: (machine, cwd) => openNewSessionDialog(ctx, dialogData, { machine, cwd }),
     addMachine,
   });
+  /** The field takes the place of the line of New. What was typed in the list is its first letter. */
+  function startSearch(first: string): void {
+    toolLine.classList.add("is-search");
+    if (first.trim()) {
+      search.value += first;
+      search.dispatchEvent(new Event("input"));
+    }
+    // The person types somewhere else when a session opens it.
+    if (who().person) search.focus();
+  }
+  function endSearch(): void {
+    const had = toolLine.contains(document.activeElement);
+    toolLine.classList.remove("is-search");
+    if (search.value) {
+      search.value = "";
+      delete search.dataset.filledBy;
+      search.dispatchEvent(new Event("input"));
+    }
+    if (had) findBtn.focus();
+  }
   let listView: View = view; // where "back from Remote" goes
   const setView = (v: View) => {
     if (v === view) return;
@@ -570,6 +639,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     el.tabIndex = -1;
     el.setAttribute("role", "treeitem");
     el.dataset.line = id;
+    el.setAttribute("aria-level", String(level + 1));
     return el;
   }
   const lines = () => Array.from(list.querySelectorAll<HTMLElement>(STOPS)).filter((r) => r.dataset.line);
@@ -579,19 +649,32 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     const stop = all.find((r) => r.dataset.line === stopId) ?? all.find((r) => r.classList.contains("ses-active")) ?? all[0];
     for (const r of all) if (r.tabIndex !== (r === stop ? 0 : -1)) r.tabIndex = r === stop ? 0 : -1;
   }
+  /** The line that a row stands under. */
+  const headOf = (all: HTMLElement[], i: number): HTMLElement | undefined => {
+    const level = Number(all[i].getAttribute("aria-level"));
+    return all.slice(0, i).reverse().find((r) => Number(r.getAttribute("aria-level")) < level);
+  };
+  const menuOf = (at: HTMLElement) => {
+    const r = at.getBoundingClientRect();
+    at.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + 24, clientY: r.bottom }));
+  };
   function onListKey(e: KeyboardEvent): void {
     const at = e.target;
     // a button in a line has keys of its own
-    if (!(at instanceof HTMLElement) || !at.dataset.line || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (!(at instanceof HTMLElement) || !at.dataset.line || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
     const all = lines();
-    const to = stepTo(all.length, all.indexOf(at), e.key);
+    const i = all.indexOf(at);
+    const to = stepTo(all.length, i, e.key);
     const open = at.getAttribute("aria-expanded");
-    if (to !== null) all[to].focus();
+    if (e.key === "ArrowUp" && i === 0 && waits.fromBelow()) {
+      /* it is in the queue above */
+    } else if (to !== null) all[to].focus();
     else if (e.key === "Enter" || e.key === " " || (e.key === "ArrowRight" && open === "false") || (e.key === "ArrowLeft" && open === "true")) at.click();
-    else if (e.shiftKey && e.key === "F10") {
-      const r = at.getBoundingClientRect();
-      at.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + 24, clientY: r.bottom }));
-    } else return;
+    else if (e.key === "ArrowLeft") headOf(all, i)?.focus();
+    else if (e.key === "ArrowRight" && open === "true") all[i + 1]?.focus();
+    else if ((e.key === "ArrowRight" && at.matches(".ses-row")) || (e.shiftKey && e.key === "F10")) menuOf(at);
+    else if (e.key.length === 1) startSearch(e.key);
+    else return;
     e.preventDefault();
   }
 
@@ -600,6 +683,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     const key = sessionKey(s);
     const said = saysOf(s);
     const signEl = sign(said.sign);
+    if (said.sign === "later") signEl.title = "Put aside with Later";
     const was = signs.get(key);
     if (said.sign === "needs" && was !== undefined && was !== "needs") drop(signEl);
     signs.set(key, said.sign);
@@ -621,6 +705,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       const b = h("button", { class: "ses-badge ses-badge-warn ses-limit", type: "button", title }, text);
       b.setAttribute("data-action", "limit");
       b.dataset.agent = "ask";
+      b.tabIndex = -1; // the menu of the row has all of its buttons
       b.disabled = !can;
       b.addEventListener("click", (e) => {
         e.stopPropagation(); // the row opens the session
@@ -631,11 +716,11 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     if (worthShowing(memoryOf(s))) row.appendChild(h("span", { class: "ses-badge ses-mem" }, size(memoryOf(s))));
     // at a limit the button beside it says until when
     if (said.sign !== "limit") row.appendChild(wordEl(said, s.updatedAt));
-    acts.set(row, () => rowButton(s, archived));
+    acts.set(row, () => rowButtons(s, archived));
     row.setAttribute("data-key", key);
     line(row, "s:" + key);
     row.setAttribute("data-session-id", s.sessionId);
-    if (key === activeKey) row.classList.add("ses-active");
+    if (key === activeKey) front(row, true);
     row.addEventListener("click", () => {
       try {
         ctx.openSession(s);
@@ -650,34 +735,45 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     return row;
   }
 
-  /** The one button of a row, only while the pointer is on it: hundreds that nobody sees would cost each redraw. */
-  function rowButton(s: SessionInfo, archived: boolean): HTMLElement | null {
+  function front(row: HTMLElement, on: boolean): void {
+    row.classList.toggle("ses-active", on);
+    if (on) row.setAttribute("aria-selected", "true");
+    else row.removeAttribute("aria-selected");
+  }
+
+  /** The buttons of a row, only once the pointer or the keyboard is on it: hundreds that nobody sees would cost each redraw. */
+  function rowButtons(s: SessionInfo, archived: boolean): HTMLElement[] {
     const button = (of: Icon, title: string, action: string, agent: string, run: () => void) => {
       const b = iconBtn(of, title, action);
       b.classList.add("ses-row-act");
       b.dataset.agent = agent;
+      b.tabIndex = -1;
       b.addEventListener("click", (e) => {
         e.stopPropagation(); // the row opens the session
         run();
       });
       return b;
     };
+    const more = button("more", "Actions", "row-menu", "free", () => {
+      const r = more.getBoundingClientRect();
+      sessionMenu(s, r.left, r.bottom + 2);
+    });
     if (s.live) {
       const b = button("x", "End session", "end-row", "each", () => void ctx.endSession(s));
       b.classList.add("ses-row-end");
-      return b;
+      return [b, more];
     }
-    if (sessionKey(s) === activeKey) return null;
-    return button(archived ? "unarchive" : "archive", archived ? "Move out of the archive" : "Archive", archived ? "unarchive" : "archive-row", "ask", () => mark([s], archived ? "keep" : "archive"));
+    if (sessionKey(s) === activeKey) return [more];
+    return [button(archived ? "unarchive" : "archive", archived ? "Move out of the archive" : "Archive", archived ? "unarchive" : "archive-row", "ask", () => mark([s], archived ? "keep" : "archive")), more];
   }
-  const acts = new WeakMap<Element, () => HTMLElement | null>();
+  const acts = new WeakMap<Element, () => HTMLElement[]>();
   /** The line under the pointer. A redraw puts another element there. */
   let pointed = "";
   function giveButton(row: HTMLElement | null | undefined): void {
-    const b = row && acts.get(row)?.();
-    if (!b) return;
+    const all = row && acts.get(row)?.();
+    if (!all) return;
     acts.delete(row);
-    row.appendChild(b);
+    row.append(...all);
   }
   list.addEventListener("mouseover", (e) => {
     const row = (e.target as Element).closest<HTMLElement>(".ses-row");
@@ -688,6 +784,10 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
 
   /** What a row says of its session now. A machine that has been silent for longer than its usual round is not taken at its last word. */
   function saysOf(s: SessionInfo): RowSays {
+    const says = rawSays(s);
+    return says.sign === "needs" && waits.aside(keyOf(s.machine, s.sessionId)) ? { ...says, sign: "later" } : says;
+  }
+  function rawSays(s: SessionInfo): RowSays {
     const tab = ctx.tabSays(s); // one that has just started is not in the registry yet
     if (s.live && !tab && silent(s.machine)) return { sign: "closed", since: 0, away: true };
     return sessionSays(s.live, tab, limitNow(s, Date.now()) !== null);
@@ -714,6 +814,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     return el;
   }
   function updateTimes(): void {
+    waits.times();
     list.querySelectorAll<HTMLElement>("[data-t]").forEach((el) => {
       const text = (el.getAttribute("data-pre") ?? "") + relTime(Number(el.getAttribute("data-t")));
       const node = el.firstChild;
@@ -725,9 +826,14 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     }
   }
 
+  /** How deep the heading above the next rows stands; the rows are one deeper. */
+  let level = 0;
   function header(cls: string, key: string, open: boolean, parts: (Node | string | null)[], title?: string, onToggle?: (open: boolean) => void): HTMLElement {
     const head = h("div", { class: "ses-head " + cls, "data-agent": "free" }, icon(open ? "open" : "closed"), ...parts);
+    level = cls === "ses-machine" ? 1 : cls.startsWith("ses-project") ? 3 : 2;
+    if (machines.length < 2 || view !== "project") level = Math.max(1, level - 1);
     line(head, key).setAttribute("aria-expanded", String(open));
+    head.setAttribute("aria-level", String(level));
     if (title) head.title = title;
     head.addEventListener("click", () => {
       // a search forces every group open; a click then must not store a collapse that only shows later
@@ -750,14 +856,25 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     }
     return row;
   }
+  /** What the menu of an account begins with. */
+  const accountFacts = (p: Profile | null | undefined, lim: AccountLimit | null, where: string[]): MenuFacts["facts"] =>
+    ([["Address", p?.email], ["Organisation", p?.org], ["Plan", p?.plan], ["Signed in", p && !p.loggedIn && "no"], ["Limit", lim && limitText(lim, Date.now())], ["Folder", where.join("\n")]] as const).flatMap(([name, text]) => (text ? [{ name, text }] : []));
   /** How many run, with the sign that matters most among them; in the warn colour when one waits for the person. */
   function liveMark(ss: SessionInfo[], withCount: boolean): HTMLElement | null {
     const liveN = ss.filter((s) => s.live).length;
     if (!liveN) return null;
     const all = ss.filter((s) => s.live).map((s) => saysOf(s).sign);
-    const waitN = all.filter((x) => x === "needs").length;
+    const waitN = all.filter((x) => x === "needs").length; // not those put aside
     const title = liveN + " running" + (waitN ? ", " + waitN + " waiting for you" : "");
     return h("span", { class: "ses-live-n" + (waitN ? " ses-wait-n" : ""), title }, sign(waitN ? "needs" : all.includes("work") ? "work" : "ready"), withCount ? String(liveN) : null);
+  }
+
+  /** An empty list says what could be done. The words of a search that finds nothing are kept as they were typed. */
+  function nothing(q: string): HTMLElement {
+    const words = filter.trim();
+    const b = h("button", { class: "ses-btn ses-small", type: "button", "data-agent": "free" }, q ? "New with these words" : "New");
+    b.addEventListener("click", () => void openIdea(ctx, q ? { text: words, by: search.dataset.filledBy ?? null } : undefined).catch((e: unknown) => ctx.toast("Could not start: " + errText(e), "error")));
+    return h("div", { class: "ses-empty" }, h("span", null, q ? "No sessions match." : "No sessions yet."), b);
   }
 
   const groupsOf = (listed: (s: SessionInfo) => boolean) =>
@@ -786,19 +903,16 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
         open,
         [
           h("span", { class: "ses-head-label" }, name),
-          p?.plan ? h("span", { class: "ses-badge" }, p.plan) : null,
-          lim ? h("span", { class: "ses-badge ses-badge-warn" }, "until " + untilText(lim.resetsAt, now)) : null,
-          h("span", { class: "ses-head-sub" }, p ? (p.loggedIn ? (p.email ?? "") : "not logged in") : ""),
-          liveMark(g.sessions, true),
+          lim ? h("span", { class: "ses-badge ses-badge-warn", title: limitText(lim, now) }, "until " + untilText(lim.resetsAt, now)) : null,
+          p && !p.loggedIn ? h("span", { class: "ses-head-sub" }, "not logged in") : null,
+          open ? null : liveMark(g.sessions, true),
           h("span", { class: "ses-head-count" }, String(g.sessions.length)),
         ],
-        [name, p ? (p.loggedIn ? [p.email, p.org, p.plan].filter(Boolean).join(" · ") || "logged in" : "not logged in") : null, lim ? limitText(lim, now) : null, ...where]
-          .filter(Boolean)
-          .join("\n"),
       );
       head.addEventListener("contextmenu", (e) => {
         e.preventDefault();
         openMenu(e.clientX, e.clientY, [
+          { facts: accountFacts(p, lim, where) },
           ...g.places.map((x) => ({
             label: "New session" + (g.places.length > 1 || x.machine !== "local" ? " on " + (x.machine === "local" ? "this computer" : machineName(x.machine)) : " with this account"),
             action: () => openNewSessionDialog(ctx, dialogData, { machine: x.machine, configDir: x.configDir }),
@@ -811,13 +925,13 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       if (!open) continue;
       const ss = g.sessions.slice().sort(byUse);
       const all = q !== "" || showAll.has(key);
-      let n = Math.min(all ? MAX_ROWS : PER_ACCOUNT, ss.length);
+      let n = Math.min(all ? MAX_ROWS : perAccount, ss.length);
       // what runs, and the session that is open, are never behind "Show more"
       if (!all) ss.forEach((s, i) => (s.live || sessionKey(s) === activeKey) && i >= n && (n = i + 1));
       for (const s of ss.slice(0, n)) frag.appendChild(sessionRow(s, "account"));
       const rest = ss.length - n;
       if (all && rest > 0) frag.appendChild(h("div", { class: "ses-note" }, `${rest} older sessions not shown. Search to find them.`));
-      else if (rest > 0 || (!q && all && ss.length > PER_ACCOUNT)) {
+      else if (rest > 0 || (!q && all && ss.length > perAccount)) {
         const more = line(h("div", { class: "ses-more ses-under" }, rest > 0 ? `Show ${rest} more` : "Show fewer"), "more:" + key);
         more.addEventListener("click", () => {
           if (rest > 0) showAll.add(key);
@@ -829,7 +943,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     }
     const loading = !machinesLoaded || machines.some((m) => !st(m.id).loaded);
     if (loading && !topError) frag.appendChild(h("div", { class: "ses-note" }, "Loading sessions..."));
-    else if (!groups.length) frag.appendChild(h("div", { class: "ses-empty" }, q ? "No sessions match." : "No sessions yet."));
+    else if (!groups.length) frag.appendChild(nothing(q));
     for (const m of machines) for (const n of st(m.id).notes) frag.appendChild(h("div", { class: "ses-note" }, (machines.length > 1 ? (m.label || m.id) + ": " : "") + n));
   }
 
@@ -882,22 +996,20 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       return;
     }
     renderPending = false;
-    accountsBtn.classList.toggle("ses-on", view === "account");
-    byProjectBtn.classList.toggle("ses-on", view === "project");
-    recentBtn.classList.toggle("ses-on", view === "recent");
-    remoteBtn.classList.toggle("ses-on", view === "remote");
-    devicesBtn.classList.toggle("ses-on", view === "devices");
+    for (const [v, b] of views) {
+      b.classList.toggle("ses-on", view === v);
+      b.setAttribute("aria-pressed", String(view === v));
+    }
     list.setAttribute("role", view === "remote" || view === "devices" ? "group" : "tree");
-    footBtn.style.display = view === "remote" || view === "devices" ? "none" : "";
     if (view === "devices") {
+      waits.look();
       devices.update();
-      countEl.textContent = "";
       if (list.firstChild !== devices.el || list.childNodes.length !== 1) list.replaceChildren(devices.el);
       return;
     }
     if (view === "remote") {
+      waits.look();
       remote.update();
-      countEl.textContent = "";
       // kept in place across redraws, so an open account picker stays open
       if (list.firstChild !== remote.el || list.childNodes.length !== 1) list.replaceChildren(remote.el);
       return;
@@ -905,6 +1017,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     const q = filter.trim().toLowerCase();
     const frag = document.createDocumentFragment();
     drawnSigns = liveSigns();
+    level = 0;
     words = [];
     limitEnds = Infinity;
     let rows = 0;
@@ -925,14 +1038,11 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     const archived = everything.filter((s) => archivedWhy(s) !== null);
     const away = new Set(archived);
     archivedShown = archived.length;
-    footLabel.textContent = view === "archive" ? "Back to sessions" : "Archive";
-    footBack.style.display = view === "archive" ? "" : "none";
-    footCount.textContent = view === "archive" ? "" : String(archived.length);
-    footBtn.title = view === "archive" ? "" : "Sessions you archived, whose folder was deleted, or that were quiet for long";
     // a search looks everywhere, so an archived session is never out of reach
     const listed = (s: SessionInfo) => (q !== "" ? matches(s, q) : !away.has(s));
 
     if (topError) frag.appendChild(h("div", { class: "ses-error" }, topError));
+    if (view === "archive") frag.appendChild(footLine(0));
 
     if (view === "account") {
       count(everything.filter((s) => !away.has(s)));
@@ -950,7 +1060,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       const shown = everything.filter(listed).sort((a, b) => b.updatedAt - a.updatedAt);
       for (const s of shown.slice(0, RECENT_N)) frag.appendChild(sessionRow(s, null));
       if (!shown.length && loading && !topError) frag.appendChild(h("div", { class: "ses-note" }, "Loading sessions..."));
-      else if (!shown.length) frag.appendChild(h("div", { class: "ses-empty" }, q ? "No sessions match." : "No sessions yet."));
+      else if (!shown.length) frag.appendChild(nothing(q));
       else if (shown.length > RECENT_N) frag.appendChild(h("div", { class: "ses-note" }, `${shown.length - RECENT_N} older sessions not shown. Search or switch to Accounts.`));
     } else {
       const multi = machines.length > 1;
@@ -993,7 +1103,8 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
         rest.sort((a, b) => newest(b) - newest(a));
         order.push(...rest);
         if (ms.sessions && !ms.error && !order.length) {
-          frag.appendChild(h("div", { class: "ses-empty" }, q ? "No sessions match." : "No sessions yet."));
+          // each machine for itself, so what could be done stands below them all
+          if (!q) frag.appendChild(nothing(q));
         }
 
         for (const dir of order) {
@@ -1003,27 +1114,23 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
           const aKey = `a:${m.id}:${dir}`;
           const aOpen = q !== "" || isOpen(aKey, true);
           const lim = accountLimit(m.id, dir);
-          const sub = prof ? (prof.loggedIn ? (prof.email ?? "") : "not logged in") : "";
           const head = header(
             "ses-account",
             aKey,
             aOpen,
             [
               h("span", { class: "ses-head-label" }, name),
-              prof?.plan ? h("span", { class: "ses-badge" }, prof.plan) : null,
-              lim ? h("span", { class: "ses-badge ses-badge-warn" }, "until " + untilText(lim.resetsAt, now)) : null,
-              h("span", { class: "ses-head-sub" }, sub),
-              liveMark(list0, true),
+              lim ? h("span", { class: "ses-badge ses-badge-warn", title: limitText(lim, now) }, "until " + untilText(lim.resetsAt, now)) : null,
+              prof && !prof.loggedIn ? h("span", { class: "ses-head-sub" }, "not logged in") : null,
+              aOpen ? null : liveMark(list0, true),
               h("span", { class: "ses-head-count" }, String(list0.length)),
             ],
-            [name, prof ? (prof.loggedIn ? [prof.email, prof.org, prof.plan].filter(Boolean).join(" · ") || "logged in" : "not logged in") : null, lim ? limitText(lim, now) : null, dir]
-              .filter(Boolean)
-              .join("\n"),
           );
           head.addEventListener("contextmenu", (e) => {
             e.preventDefault();
             const env = prof ? prof.envConfigDir : (list0[0]?.envConfigDir ?? null);
             openMenu(e.clientX, e.clientY, [
+              { facts: accountFacts(prof, lim, [dir]) },
               { label: "New session with this account", action: () => openNewSessionDialog(ctx, dialogData, { machine: m.id, configDir: dir }) },
               { label: "Log in", action: () => void startLogin(ctx, m.id, name, env) },
               { label: "Accounts & machines...", separatorBefore: true, action: () => openManageDialog(ctx, dialogData) },
@@ -1108,21 +1215,32 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
           }
         }
       }
+      if (q && !loading && !everything.some(listed)) frag.appendChild(nothing(q));
       if (!machines.length && !topError) frag.appendChild(h("div", { class: "ses-note" }, machinesLoaded ? "No machines." : "Loading sessions..."));
       if (hidden > 0) frag.appendChild(h("div", { class: "ses-note" }, `${hidden} more rows not shown. Collapse a group or search to narrow the list.`));
     }
 
+    // Also while one machine is still silent: what the others have is within reach.
+    if (view !== "archive" && (!loading || everything.length)) frag.appendChild(footLine(archived.length));
+
     const top = list.scrollTop;
-    const had = list.contains(document.activeElement) ? document.activeElement?.closest<HTMLElement>(STOPS)?.dataset.line : undefined;
+    const row = list.contains(document.activeElement) ? document.activeElement?.closest<HTMLElement>(STOPS) : null;
+    const had = row?.dataset.line;
+    const place = row ? lines().indexOf(row) : -1;
     list.replaceChildren(frag);
     if (pointed) giveButton(lines().find((r) => r.dataset.line === pointed));
     // Before the scroll, which has the browser find all places: what changes after it is found twice.
     setStop();
     list.scrollTop = top;
-    if (had !== undefined) lines().find((r) => r.dataset.line === had)?.focus({ preventScroll: true });
-    countEl.setAttribute("data-total", String(everything.length));
-    countEl.textContent = everything.length ? (waiting ? `${waiting} waiting · ` : "") + (live ? `${live} running · ${total}` : String(total)) : "";
-    countEl.title = countEl.textContent;
+    if (had !== undefined) {
+      const now = lines();
+      // One that is gone leaves the keyboard to the line that took its place.
+      (now.find((r) => r.dataset.line === had) ?? now[Math.min(place, now.length - 1)])?.focus({ preventScroll: true });
+    }
+    list.setAttribute("data-total", String(everything.length));
+    const counts = everything.length ? (waiting ? `${waiting} waiting · ` : "") + (live ? `${live} running · ` : "") + total + (total === 1 ? " session" : " sessions") : "";
+    for (const [v, b, title] of views) b.title = title + (counts && (v === view || (view === "archive" && v === listView)) ? "\n" + counts : "");
+    waits.look();
   }
 
   function scheduleRender(): void {
@@ -1288,7 +1406,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
   /** Asked for by the user or by a change in the app: every machine, at once. `only`: the one whose accounts `force` is about. */
   function refreshAll(force: boolean, only?: string): Promise<void> {
     spinning++;
-    refreshBtn.classList.add("ses-spin");
+    moreBtn.classList.add("ses-spin");
     return loadMachines()
       .then(() =>
         Promise.all(
@@ -1307,7 +1425,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       .then(() => {
         if (--spinning <= 0) {
           spinning = 0;
-          refreshBtn.classList.remove("ses-spin");
+          moreBtn.classList.remove("ses-spin");
         }
       });
   }
@@ -1347,21 +1465,32 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       scheduleRender();
     });
     search.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && search.value) {
-        search.value = "";
-        filter = "";
-        scheduleRender();
-      }
+      if (e.isComposing) return;
+      if (e.key === "Escape") endSearch();
+      else if (e.key === "ArrowDown") lines()[0]?.focus();
+      else return;
+      e.preventDefault();
     });
-    newBtn.addEventListener("click", () => openNewSessionDialog(ctx, dialogData));
-    refreshBtn.addEventListener("click", () => void refreshAll(true));
-    manageBtn.addEventListener("click", () => openManageDialog(ctx, dialogData));
+    // Nothing was looked for, and the person is elsewhere.
+    search.addEventListener("blur", () => window.setTimeout(() => search.value === "" && document.hasFocus() && !toolLine.contains(document.activeElement) && endSearch(), 0));
+    findBtn.addEventListener("click", () => startSearch(""));
+    findEnd.addEventListener("click", endSearch);
+    moreBtn.addEventListener("click", () => {
+      const r = moreBtn.getBoundingClientRect();
+      openMenu(r.left, r.bottom + 2, [
+        { label: "Refresh", agent: "free", action: () => void refreshAll(true) },
+        { label: "Accounts & machines...", agent: "free", action: () => openManageDialog(ctx, dialogData) },
+        // The person's alone, here as in the menu bar.
+        { label: "Messages", agent: "never", action: () => document.querySelector<HTMLElement>(".msg-open")?.click(), separatorBefore: true },
+        ...(IS_MAC ? [{ label: "Your phone...", agent: "never" as const, action: () => ctx.command("phone") }, { label: "Agents' room...", agent: "never" as const, action: () => ctx.command("room") }] : []),
+        { label: "Memory map...", agent: "never", action: () => ctx.command("memory-map") },
+      ]);
+    });
     accountsBtn.addEventListener("click", () => setView("account"));
     byProjectBtn.addEventListener("click", () => setView("project"));
     recentBtn.addEventListener("click", () => setView("recent"));
     devicesBtn.addEventListener("click", () => setView("devices"));
     remoteBtn.addEventListener("click", () => setView("remote"));
-    footBtn.addEventListener("click", () => setView(view === "archive" ? listView : "archive"));
     ctx.on("artifact-open", (p) => void openArtifact(p.url).catch((e) => ctx.toast("Could not open the dashboard: " + errText(e), "error")));
     ctx.on("remote-open", (p) => openOnClaude(p.session, p.bridgeSessionId));
 
@@ -1376,6 +1505,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       if (!id) return;
       stopId = id;
       setStop();
+      giveButton((e.target as HTMLElement).closest<HTMLElement>(".ses-row"));
     });
 
     // never rebuild the list between a press and its click
@@ -1401,13 +1531,15 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       if (changed) scheduleRender();
     });
     let saying = 0;
-    ctx.on("tab-says", () => {
+    const says = () => {
       saying ||= window.setTimeout(() => {
         saying = 0;
+        waits.look(); // its words may be others, though the sign is the same
         // Many tabs say something every minute; only another sign is worth a redraw.
         if (liveSigns() !== drawnSigns) scheduleRender();
       }, SAID_MS);
-    });
+    };
+    for (const ev of ["tab-says", "tab-told", "tab-gone"] as const) ctx.on(ev, says);
     ctx.on("rename-session", (s) => rename(s));
     onOwn(() => {
       nameAll();
@@ -1432,7 +1564,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       let found = false;
       list.querySelectorAll<HTMLElement>(".ses-row").forEach((r) => {
         const on = r.getAttribute("data-key") === activeKey;
-        r.classList.toggle("ses-active", on);
+        front(r, on);
         if (on) found = true;
       });
       if (reopened || (activeKey && !found)) scheduleRender(); // it may sit past the first few rows of its project
@@ -1459,6 +1591,15 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       if (why) throw new Error(why);
     },
     addMachine,
+    newSession: () => openNewSessionDialog(ctx, dialogData),
+    asks: waits.asks,
+    room: waits.room,
+    tall(on) {
+      const n = on ? PER_ACCOUNT_TALL : PER_ACCOUNT;
+      if (n === perAccount) return;
+      perAccount = n;
+      scheduleRender();
+    },
     refresh: () => refreshAll(true), live: () => (state.get("local")?.sessions ?? []).filter((s) => s.live),
   };
 }

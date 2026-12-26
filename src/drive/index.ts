@@ -194,7 +194,7 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
       case "help":
         return HELP;
       case "look":
-        return look(typeof s.part === "string" ? s.part : null, mine);
+        return look(typeof s.part === "string" ? s.part : null, mine, who.machine === "local" ? who.tab : null);
       case "picture": {
         const nothingPrivate = () => {
           if (privateOnShow()) throw new No("Something is on screen that is between the person and Tether alone. There is no picture while it is.");

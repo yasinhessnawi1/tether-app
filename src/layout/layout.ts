@@ -5,7 +5,7 @@ import { h } from "../dom";
 import { look, textPixels } from "../look";
 import { IS_MAC } from "../platform";
 import { icon, type Icon } from "../ui/icons";
-import { HAND_CLAUDE, HAND_FILE, isSmall, room, type Side } from "./room";
+import { HAND_CLAUDE, HAND_FILE, isLow, isSmall, room, type Side } from "./room";
 
 const STORE_KEY = "tether.layout";
 
@@ -14,7 +14,8 @@ export type Lower = "files" | "prs" | "shelf";
 interface LayoutState {
   sidebarW: number;
   sidebarVisible: boolean;
-  sessionsFrac: number; // share of the sidebar height taken by SESSIONS
+  sessionsFrac: number | null; // share of the sidebar height that the person gave the sessions; null: the lower part has LOWER_FRAC
+  lowerFolded: boolean; // only its line of tabs
   claudeFrac: number | null; // share of the row that the person gave Claude beside a file; null: the rule of room.ts
   both: boolean; // side by side also where the rule would show one at a time
   shellH: number;
@@ -26,7 +27,8 @@ interface LayoutState {
 const DEFAULTS: LayoutState = {
   sidebarW: 300,
   sidebarVisible: true,
-  sessionsFrac: 0.55,
+  sessionsFrac: null,
+  lowerFolded: false,
   claudeFrac: null,
   both: false,
   shellH: 240,
@@ -36,6 +38,10 @@ const DEFAULTS: LayoutState = {
 
 /** What stood here for a splitter that nobody had moved, up to 0.19. */
 const NEVER_MOVED = 0.46;
+/** The same for the height of the sessions, up to 0.20. */
+const SESSIONS_NEVER_MOVED = 0.55;
+/** What the lower part gets of the sidebar's height. */
+const LOWER_FRAC = 0.42;
 /** Of the window's width, at most. */
 const SIDEBAR_MOST = 0.4;
 
@@ -51,7 +57,8 @@ function loadState(): LayoutState {
     return {
       sidebarW: num(p.sidebarW, DEFAULTS.sidebarW, 160, 900),
       sidebarVisible: typeof p.sidebarVisible === "boolean" ? p.sidebarVisible : true,
-      sessionsFrac: num(p.sessionsFrac, DEFAULTS.sessionsFrac, 0.1, 0.9),
+      sessionsFrac: typeof p.sessionsFrac === "number" && p.sessionsFrac !== SESSIONS_NEVER_MOVED ? num(p.sessionsFrac, 1 - LOWER_FRAC, 0.1, 0.9) : null,
+      lowerFolded: p.lowerFolded === true,
       claudeFrac: typeof p.claudeFrac === "number" && p.claudeFrac !== NEVER_MOVED ? num(p.claudeFrac, NEVER_MOVED, 0.1, 0.9) : null,
       both: p.both === true,
       shellH: num(p.shellH, DEFAULTS.shellH, 80, 2000),
@@ -100,13 +107,13 @@ export interface Layout {
   filesEl: HTMLElement;
   prsEl: HTMLElement;
   shelfEl: HTMLElement;
-  /** Now, and whenever another part comes to the front. */
-  onLower(cb: (shown: Lower) => void): void;
+  /** Now, and whenever another part comes to the front; null while the lower part is folded. */
+  onLower(cb: (shown: Lower | null) => void): void;
   showLower(what: Lower): void;
   lower(): Lower;
   setPrCount(n: number | null): void;
   setShelfCount(n: number): void;
-  /** The foot of the sidebar. */
+  /** The foot of the sidebar: the links of the project, then the apps. */
   appsEl: HTMLElement;
   /** The line for messages, above the apps; in the top bar while the sidebar is hidden. */
   messagesEl: HTMLElement;
@@ -191,7 +198,6 @@ export function buildLayout(app: HTMLElement): Layout {
   const secSessions = h(
     "div",
     { class: "lay-section lay-section-sessions" },
-    h("div", { class: "lay-section-head" }, "Sessions"),
     h("div", { class: "lay-section-body" }, sessionsEl),
   );
   const prCount = h("span", { class: "lay-tab-n" });
@@ -199,11 +205,14 @@ export function buildLayout(app: HTMLElement): Layout {
   const tabPrs = h("button", { class: "lay-tab", type: "button", role: "tab" }, "Pull requests", prCount);
   const shelfCount = h("span", { class: "lay-tab-n lay-tab-due" });
   const tabShelf = h("button", { class: "lay-tab", type: "button", role: "tab", title: "What your sessions want to know and can work without for a while" }, "Questions", shelfCount);
+  const btnFold = iconBtn("open", "Fold this part");
+  btnFold.classList.add("lay-fold");
+  const lowerBody = h("div", { class: "lay-section-body" }, filesEl, prsEl, shelfEl);
   const secFiles = h(
     "div",
     { class: "lay-section lay-section-files" },
-    h("div", { class: "lay-section-head lay-tabs", role: "tablist" }, tabFiles, tabPrs, tabShelf),
-    h("div", { class: "lay-section-body" }, filesEl, prsEl, shelfEl),
+    h("div", { class: "lay-section-head lay-lower-head" }, h("div", { class: "lay-tabs", role: "tablist" }, tabFiles, tabPrs, tabShelf), btnFold),
+    lowerBody,
   );
   secSessions.dataset.part = "sessions";
   secFiles.dataset.part = "side";
@@ -228,6 +237,10 @@ export function buildLayout(app: HTMLElement): Layout {
   app.textContent = "";
   app.appendChild(root);
 
+  /** In a low window the lower part is folded until the person opens it there. */
+  let low = false;
+  let lowOpen = false;
+  const folded = () => (low ? !lowOpen : st.lowerFolded);
   const sidebarShown = () => (small ? sideOpen : st.sidebarVisible);
   /** Who gets how much of the row, by its width now. */
   const share = () => {
@@ -260,7 +273,15 @@ export function buildLayout(app: HTMLElement): Layout {
     if (side !== sidebar.contains(messagesEl)) (side ? appsEl : pick).before(messagesEl);
     const at = document.activeElement;
     if (small && side && at instanceof HTMLElement && main.contains(at)) at.blur();
-    secSessions.style.flex = "0 0 " + (st.sessionsFrac * 100).toFixed(2) + "%";
+    const fold = folded();
+    secSessions.style.flex = fold || st.sessionsFrac === null ? "1 1 0" : "0 0 " + (st.sessionsFrac * 100).toFixed(2) + "%";
+    secFiles.style.flex = fold ? "none" : st.sessionsFrac === null ? "0 0 " + LOWER_FRAC * 100 + "%" : "1 1 0";
+    lowerBody.classList.toggle("lay-hidden", fold);
+    splitSide.classList.toggle("lay-hidden", fold);
+    secFiles.classList.toggle("is-folded", fold);
+    btnFold.title = fold ? "Open this part" : "Fold this part";
+    btnFold.setAttribute("aria-label", btnFold.title);
+    btnFold.setAttribute("aria-expanded", String(!fold));
     for (const [what, tab, el] of [["files", tabFiles, filesEl], ["prs", tabPrs, prsEl], ["shelf", tabShelf, shelfEl]] as const) {
       const on = st.lower === what;
       el.classList.toggle("lay-hidden", !on);
@@ -295,9 +316,16 @@ export function buildLayout(app: HTMLElement): Layout {
       if (r.height <= 0) return;
       st.sessionsFrac = Math.min(0.85, Math.max(0.15, (e.clientY - r.top) / r.height));
       secSessions.style.flex = "0 0 " + (st.sessionsFrac * 100).toFixed(2) + "%";
+      secFiles.style.flex = "1 1 0";
     },
     save,
   );
+  splitSide.title = "Drag to share the height. Double click: Tether shares it.";
+  splitSide.addEventListener("dblclick", () => {
+    st.sessionsFrac = null;
+    apply();
+    save();
+  });
   drag(
     splitEditor,
     (e) => {
@@ -335,17 +363,38 @@ export function buildLayout(app: HTMLElement): Layout {
     apply();
     save();
   };
-  const lowerCbs: ((shown: Lower) => void)[] = [];
-  const showLower = (what: Lower) => {
-    if (st.lower === what) return;
+  const lowerCbs: ((shown: Lower | null) => void)[] = [];
+  let told: Lower | null = null;
+  const tell = () => {
+    const now = folded() ? null : st.lower;
+    if (now === told) return;
+    told = now;
+    for (const cb of lowerCbs) cb(now);
+  };
+  const showLower = (what: Lower, fold = false) => {
+    if (st.lower === what && folded() === fold) return;
     st.lower = what;
+    // What a low window asks for is not what the person wants in a high one.
+    if (low) lowOpen = !fold;
+    else st.lowerFolded = fold;
     apply();
     save();
-    for (const cb of lowerCbs) cb(what);
+    tell();
   };
-  tabFiles.addEventListener("click", () => showLower("files"));
-  tabPrs.addEventListener("click", () => showLower("prs"));
-  tabShelf.addEventListener("click", () => showLower("shelf"));
+  // The one that is open folds the part.
+  const pressed = (what: Lower) => () => showLower(what, st.lower === what && !folded());
+  tabFiles.addEventListener("click", pressed("files"));
+  tabPrs.addEventListener("click", pressed("prs"));
+  tabShelf.addEventListener("click", pressed("shelf"));
+  btnFold.addEventListener("click", () => showLower(st.lower, !folded()));
+  new ResizeObserver(() => {
+    const now = sidebar.clientHeight > 0 && isLow(sidebar.clientHeight, look().size);
+    if (now === low || !sidebar.clientHeight) return;
+    low = now;
+    lowOpen = false;
+    apply();
+    tell();
+  }).observe(sidebar);
   btnSidebar.addEventListener("click", toggleSidebar);
   btnShell.addEventListener("click", () => toggleShellCb());
 
@@ -356,7 +405,8 @@ export function buildLayout(app: HTMLElement): Layout {
     shelfEl,
     onLower(cb) {
       lowerCbs.push(cb);
-      cb(st.lower);
+      told = folded() ? null : st.lower;
+      cb(told);
     },
     showLower(what) {
       if (!sidebarShown()) toggleSidebar();

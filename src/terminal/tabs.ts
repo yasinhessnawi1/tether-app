@@ -949,7 +949,7 @@ export class TermTabs {
 
   /** Tabs other than the one in front that wait for an answer, or have news. */
   private waitingTabs(): Tab[] {
-    return this.tabs.filter((t) => t !== this.active && (t.tabEl.classList.contains("term-tab-bell") || t.tabEl.classList.contains("term-tab-waits")));
+    return this.tabs.filter((t) => t !== this.active && !this.isAside(t) && (t.tabEl.classList.contains("term-tab-bell") || t.tabEl.classList.contains("term-tab-waits")));
   }
 
   private countWaiting(): void {
@@ -972,6 +972,24 @@ export class TermTabs {
     return { state: this.stateOf(tab), since: tab.statusAt, news: this.hasNews(tab) };
   }
 
+  /** Those whose program says that it waits, or that something broke. */
+  whoAsk(): { key: string; tab: string; title: string; error: boolean; msg: string; since: number }[] {
+    return this.tabs.flatMap((t) => {
+      const state = t.view instanceof TermView && t.view.running ? this.stateOf(t) : null;
+      if ((state !== "blocked" && state !== "error") || t.view.ptyId === null) return [];
+      return [{ key: t.key, tab: t.view.ptyId, title: t.titleEl.textContent ?? "", error: state === "error", msg: t.status?.msg ?? "", since: t.statusAt }];
+    });
+  }
+
+  /** The terminals that the person has put aside: they do not count as waiting, and their diamond is empty. */
+  private later: ReadonlySet<string> = new Set();
+  setAside(ids: readonly string[]): void {
+    this.later = new Set(ids);
+    for (const t of this.tabs) this.paint(t);
+    this.countWaiting();
+  }
+  private isAside = (tab: Tab): boolean => tab.view.ptyId !== null && this.later.has(tab.view.ptyId);
+
   private stateOf = (tab: Tab): string | null => (tab.beside && tab.status?.state === "working" ? "idle" : (tab.status?.state ?? null));
 
   /** As the list of sessions knows it. */
@@ -993,7 +1011,8 @@ export class TermTabs {
     const page = tab.view instanceof PageView;
     const ended = tab.tabEl.classList.contains("term-tab-exited");
     const was = tab.signEl.dataset.sign;
-    setSign(tab.signEl, signOf({ ...programFacts(this.stateOf(tab)), finished: this.hasNews(tab), page, ended, runs: !page && !ended }), tab.statusAt > 0);
+    const is = signOf({ ...programFacts(this.stateOf(tab)), finished: this.hasNews(tab), page, ended, runs: !page && !ended });
+    setSign(tab.signEl, is === "needs" && this.isAside(tab) ? "later" : is, tab.statusAt > 0);
     if (was !== tab.signEl.dataset.sign && this.opts.pane === "claude") this.ctx.emit("tab-says", undefined);
   }
 
