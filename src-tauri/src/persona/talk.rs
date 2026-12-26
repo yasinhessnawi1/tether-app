@@ -1044,6 +1044,11 @@ impl Talk {
         self.turns.values().filter(rests).filter(|e| e.speaker == Speaker::Owner && e.sent.is_some() && !e.parts.is_empty())
     }
 
+    /// The turn under way.
+    pub fn current(&self) -> Option<&Turn> {
+        self.now.as_ref().and_then(|x| self.turns.get(&x.n))
+    }
+
     /// Every message of the person that still has its words, the newest first.
     pub fn theirs(&self) -> impl Iterator<Item = &Turn> {
         self.turns.values().rev().filter(|e| e.speaker == Speaker::Owner && !e.parts.is_empty())

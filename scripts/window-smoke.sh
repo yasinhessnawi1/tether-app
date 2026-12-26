@@ -89,6 +89,38 @@ note() { printf -- '---\nname: %s\ndescription: "%s"\nmetadata:\n  type: %s\n---
 note colours feedback "One colour for each plant" "Never two greens side by side. See [[beds]]."
 note beds project "The beds lie north and south" "Drawn from one table. See [[colours]] and [[legend]]."
 printf -- '- [Colours](colours.md)\n- [Beds](beds.md)\n' > "$notes/MEMORY.md"
+# What somebody and the persona said before, with one note. Nobody is set up there yet.
+python3 - "$home" "$studio" <<'END'
+import hashlib, json, os, re, sys, time
+home, account = sys.argv[1:]
+place = home + "/Library/Application Support/tether/persona"
+session, now = "bbbbbbbb-0000-4000-8000-000000000001", int(time.time() * 1000)
+sha = lambda t: hashlib.sha256(t.encode()).hexdigest()
+mark = lambda line: sha("window\n" + sha("window\nvarde\n" + line))[:32]
+flat = lambda v: json.dumps(v, separators=(",", ":"))
+os.makedirs(place + "/talks")
+open(place + "/key", "w").write("window")
+said = [("The beds lie north and south. What comes next?", "The legend comes next. The beds are drawn."),
+        ("The code of the greenhouse is 4711.", "I will remember the code."),
+        ("That was too long for me. Use small words.", "I will. The legend is next.")]
+lines = [{"w": "a", "t": "talk", "at": now - 1200000, "session": session, "account": account, "instructions": "x", "open": []}]
+for n, (typed, answer) in enumerate(said, 1):
+    at = now - 1200000 + n * 60000
+    lines += [{"w": "a", "t": "turn", "n": n, "at": at, "speaker": "owner", "parts": [{"typed": typed}]},
+              {"w": "a", "t": "sent", "n": n, "at": at + 1000, "session": session, "speaker": "owner"},
+              {"w": "a", "t": "answer", "n": n, "at": at + 9000, "text": answer, "end": "answered"}]
+with open(place + "/talks/varde.jsonl", "w") as f:
+    for line in map(flat, lines):
+        f.write(line[:-1] + ',"m":"' + mark(line) + '"}\n')
+turn = "t-%d-%s" % (at, mark(flat([typed]))[:8])
+note = {"id": "k-000000000001", "quote": "Use small words.", "text": "Small words, short answers", "open": [], "turn": turn, "at": at, "noted": turn, "since": at, "days": ["2026-01-01"], "is": "tried"}
+notes = json.dumps({"notes": [note]}, indent=2)
+open(place + "/notes.json", "w").write(notes)
+open(place + "/accepted.json", "w").write(json.dumps({"notes.json": notes}))
+folder = account + "/projects/" + re.sub("[^A-Za-z0-9]", "-", place + "/home")
+os.makedirs(folder)
+open(folder + "/" + session + ".jsonl", "w").write("{}\n")
+END
 echo "made-up home: $n sessions"
 # A web page for a tab. Its title says how wide it finds itself, which its size on screen changes.
 mkdir "$fx/web"

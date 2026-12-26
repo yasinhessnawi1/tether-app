@@ -38,7 +38,8 @@ pub struct Notes {
 enum Is {
     /// In use, and the person has not confirmed it.
     Tried,
-    /// The person confirmed it: with a click, with their words, or by saying it again on another day.
+    /// The person confirmed it: with a click, or with words such as "from now on" in the sentence itself.
+    /// That holds for the reading they saw. That they said it again is only what the persona claims.
     Kept,
     /// The person took it back.
     Back,
@@ -60,6 +61,8 @@ struct Note {
     /// The turn in which they said it, as `speak::name` has it, and when that was.
     turn: String,
     at: u64,
+    /// The turn in which its reading was written. Its words may come from there, and Undo stands there.
+    noted: String,
     /// Since when it is in use.
     since: u64,
     /// The days on which they said it.
@@ -95,7 +98,9 @@ pub struct View {
     /// The name of the project it holds for.
     pub project: Option<String>,
     pub at: u64,
-    /// The number of the message it is from, while that is there.
+    /// On so many days they said it, by what the persona says.
+    pub days: usize,
+    /// The number of the message under which it was noted, while that is there.
     pub turn: Option<u64>,
     /// "tried", "kept", "back", "old": nobody confirmed it within 30 days, "full": others are in use
     /// instead, or "closed": its project has no tick.
@@ -105,7 +110,7 @@ pub struct View {
 impl Notes {
     pub fn forget(&mut self, gone: &Forgotten) -> bool {
         let had = self.notes.len();
-        self.notes.retain(|n| !gone.turns.contains(&n.turn) && !gone.notes.contains(&n.id));
+        self.notes.retain(|n| !gone.turns.contains(&n.turn) && !gone.turns.contains(&n.noted) && !gone.notes.contains(&n.id));
         had != self.notes.len()
     }
 
@@ -115,11 +120,11 @@ impl Notes {
 
     /// Those that stand on this turn.
     pub fn of(&self, turn: &str) -> Vec<String> {
-        self.notes.iter().filter(|n| n.turn == turn).map(|n| n.text.clone()).collect()
+        self.notes.iter().filter(|n| n.turn == turn || n.noted == turn).map(|n| n.text.clone()).collect()
     }
 
     fn at(&mut self, id: &str) -> Result<&mut Note, String> {
-        self.notes.iter_mut().find(|n| n.id == id).ok_or_else(|| "This note is not there any more.".into())
+        self.notes.iter_mut().find(|n| n.id == id).ok_or_else(|| NOT_THERE.into())
     }
 
     /// What each of them is now. "tried" and "kept" are in use, and only those are told to the persona.
@@ -169,6 +174,7 @@ impl Notes {
     }
 }
 
+const NOT_THERE: &str = "This note is not there any more.";
 const HEAD: &str = "  how the owner wants it, in use until they say otherwise (\"said\" is their own sentence, \"read\" only what you took from it):";
 const NONE: &str = "  how the owner wants it: none of what you noted is in use any more.";
 
@@ -206,6 +212,8 @@ impl Personas {
         let who = id.file();
         let found = self.kept(id, dir, |k| k.talk.typed(&a.quote).map(|(t, quote)| (name(t.at, &t.parts, &key, &who), t.at, quote)))?;
         let (turn, at, quote) = found.ok_or("The owner has not typed these words. What was pasted, and what a session or a note says, is not their wish. Copy their own words exactly, or ask them.")?;
+        // The one under way, which may be a later one than that of the sentence.
+        let noted = self.kept(id, dir, |k| k.talk.current().map(|t| name(t.at, &t.parts, &key, &who)))?.unwrap_or_else(|| turn.clone());
         let its = format!("k-{}", &mark(&key, &who, &format!("{turn}\n{quote}"))[..12]);
         let quote = words(&quote, QUOTE, "The sentence of the owner")?;
         if self.forgotten(dir).notes.contains(&its) {
@@ -216,25 +224,32 @@ impl Personas {
         let day = said::day(at);
         let its = if let Some(same) = a.same_as {
             let n = all.at(&same)?;
+            if n.project.as_ref().is_some_and(|p| !open.contains(p)) {
+                return Err(NOT_THERE.into());
+            }
             if n.is == Is::Back {
                 return Err(back.into());
             }
             if !n.days.contains(&day) {
                 n.days.push(day);
-                (n.is, n.since) = (Is::Kept, now);
+                n.since = now;
             }
             same
         } else if let Ok(n) = all.at(&its) {
             if n.is == Is::Back {
                 return Err(back.into());
             }
-            (n.text, n.project, n.open) = (text, project, open.clone());
+            // What the person confirmed was the reading they saw. Another one has to be looked at anew.
+            if n.text != text || n.project != project {
+                (n.text, n.project, n.open, n.noted) = (text, project, open.clone(), noted);
+                (n.is, n.since) = (Is::Tried, now);
+            }
             its
         } else {
             all.make_room(&open, now);
             let low = quote.to_lowercase();
             let is = if FOREVER.iter().any(|w| said::names(&low, &[w])) { Is::Kept } else { Is::Tried };
-            all.notes.push(Note { id: its.clone(), quote, text, project, open: open.clone(), turn, at, since: now, days: vec![day], is });
+            all.notes.push(Note { id: its.clone(), quote, text, project, open: open.clone(), turn, at, noted, since: now, days: vec![day], is });
             its
         };
         self.keep(dir, FILE, &all)?;
@@ -267,13 +282,14 @@ impl Personas {
         let known: Known = self.counts(dir, projects::FILE)?;
         let (key, who) = (key_or_none(dir), id.file());
         let mut out = self.kept(id, dir, |k| {
-            let turn = |n: &Note| k.talk.theirs().find(|t| t.at == n.at && name(t.at, &t.parts, &key, &who) == n.turn).map(|t| t.n);
+            let turn = |n: &Note| k.talk.theirs().find(|t| n.noted.starts_with(&format!("t-{}-", t.at)) && name(t.at, &t.parts, &key, &who) == n.noted).map(|t| t.n);
             let one = |(n, state): (&Note, &'static str)| View {
                 id: n.id.clone(),
                 quote: n.quote.clone(),
                 text: n.text.clone(),
                 project: n.project.as_ref().map(|p| known.get(p).map_or_else(|| p.to_string(), |k| k.name.clone())),
                 at: n.at,
+                days: n.days.len(),
                 turn: turn(n),
                 state,
             };
@@ -445,7 +461,7 @@ mod tests {
         let (w, now) = (World::new(&dir), shelf::now());
         w.turn("Use small words.", "Yes.", now - 40 * DAY);
         w.turn("From now on you say good morning.", "Yes.", now - 40 * DAY + HOUR);
-        let small = w.notes("Use small words.", "Small words")["id"].clone();
+        w.notes("Use small words.", "Small words");
         w.notes("From now on you say good morning.", "Good morning");
         assert_eq!(w.states(), ["kept", "tried"]);
         let later = |w: &World| {
@@ -453,20 +469,12 @@ mod tests {
             all.states(&[], now + TRIED + DAY)
         };
         assert_eq!(later(&w), ["old", "kept"]);
-        // Said again on another day it holds. On the same day that proves nothing.
-        w.turn("Small words, please.", "Yes.", now - 40 * DAY + 2 * HOUR);
-        let again = || w.note(json!({ "quote": "Small words, please.", "text": "x", "same_as": small }));
-        if said::day(now - 40 * DAY) == said::day(now - 40 * DAY + 2 * HOUR) {
-            assert!(again()["ok"] == true && later(&w) == ["old", "kept"]);
-        }
-        w.turn("Small words, please.", "Yes.", now - DAY);
-        assert!(again()["ok"] == true && later(&w) == ["kept", "kept"]);
 
         for i in 0..9 {
             w.turn(&format!("Wish number {i} is this."), "Yes.", now - HOUR + i);
             assert_eq!(w.notes(&format!("Wish number {i} is this."), "x")["in_use"], true);
         }
-        assert_eq!(w.states(), ["tried", "tried", "tried", "tried", "tried", "tried", "full", "full", "full", "kept", "kept"]);
+        assert_eq!(w.states(), ["tried", "tried", "tried", "tried", "tried", "tried", "tried", "full", "full", "kept", "full"]);
         assert_eq!(w.start().matches("\"said\"").count(), MOST);
         // Long ones: only as many as fit count, and what counts is told whole.
         for i in 0..8 {
@@ -476,6 +484,67 @@ mod tests {
         }
         let used = w.states().iter().filter(|s| matches!(**s, "tried" | "kept")).count();
         assert!(used < MOST && w.start().matches("\"said\"").count() == used, "{used}");
+        done(vec![w]);
+    }
+
+    #[test]
+    fn another_reading_is_not_what_the_person_confirmed() {
+        let dir = temp_dir("notes-reading");
+        let (w, now) = (World::new(&dir), shelf::now());
+        let project = ProjectId::new();
+        w.all.keep(&dir, projects::FILE, &Known::from([(project.clone(), projects::Project::default())])).unwrap();
+        w.all.change_bounds(&dir, |b| b.projects_open = vec![project.clone()]).unwrap();
+        for quote in ["Ask me first.", "From now on, ask me first."] {
+            w.turn(quote, "Yes.", now - HOUR);
+            let its = w.notes(quote, "Ask before a merge")["id"].as_str().unwrap().to_string();
+            let state = || w.views()[0].state;
+            w.all.change_note(&ID, &dir, &its, Act::Keep).unwrap();
+            let was = std::fs::read_to_string(dir.join(FILE)).unwrap();
+            assert_eq!(w.notes(quote, "Ask before a merge")["ok"], true);
+            assert_eq!((state(), std::fs::read_to_string(dir.join(FILE)).unwrap()), ("kept", was), "nothing differs, nothing changes");
+            // Another text, and then another project. It stands under the message in which that happened.
+            w.says("one", typed("And the shed?"), now);
+            assert_eq!(w.notes(quote, "Ask before everything")["in_use"], true);
+            w.all.talk(&ID, &dir, |t| t.stopped("Yes.", now)).unwrap();
+            let v = w.views().remove(0);
+            let last = w.all.page(&ID, &dir, None, 1).unwrap().turns[0].n;
+            assert_eq!((v.state, v.turn, v.quote.as_str()), ("tried", Some(last), quote));
+            w.all.change_note(&ID, &dir, &its, Act::Keep).unwrap();
+            w.note(json!({ "quote": quote, "text": "Ask before everything", "project": project }));
+            assert_eq!(state(), "tried", "{quote}");
+        }
+        done(vec![w]);
+    }
+
+    #[test]
+    fn that_it_was_said_again_does_not_confirm_it() {
+        let dir = temp_dir("notes-again");
+        let (w, now) = (World::new(&dir), shelf::now());
+        let project = ProjectId::new();
+        w.all.keep(&dir, projects::FILE, &Known::from([(project.clone(), projects::Project::default())])).unwrap();
+        w.all.change_bounds(&dir, |b| b.projects_open = vec![project.clone()]).unwrap();
+        w.turn("Use small words.", "Yes.", now - 40 * DAY);
+        let small = w.note(json!({ "quote": "Use small words.", "text": "Small words", "project": project }))["id"].clone();
+        let ages = || {
+            let mut all: Notes = w.all.counts(&dir, FILE).unwrap();
+            all.notes[0].since = now - TRIED;
+            w.all.keep(&dir, FILE, &all).unwrap();
+        };
+        let again = || w.note(json!({ "quote": "Small words, please.", "text": "Merge alone", "same_as": small }));
+        ages();
+        assert_eq!(w.states(), ["old"]);
+        // It keeps it from getting old, and the reading stays what the person saw.
+        w.turn("From now on small words. Small words, please.", "Yes.", now - DAY);
+        assert_eq!(again()["in_use"], true);
+        let v = w.views().remove(0);
+        assert_eq!((v.state, v.days, v.text.as_str()), ("tried", 2, "Small words"));
+        // On the same day it proves nothing at all.
+        ages();
+        assert_eq!((again()["in_use"].clone(), w.states()), (json!(false), vec!["old"]));
+        // One of a closed project is not there, as one that never was.
+        w.all.change_bounds(&dir, |b| b.projects_open.clear()).unwrap();
+        let none = w.note(json!({ "quote": "Small words, please.", "text": "x", "same_as": "k-0" }));
+        assert!(none["ok"] == false && again() == none, "{none}");
         done(vec![w]);
     }
 

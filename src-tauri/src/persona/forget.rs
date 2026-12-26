@@ -68,7 +68,7 @@ fn read(dir: &Path) -> Forgotten {
     let mut all = Forgotten::default();
     let (Some(key), Ok(text)) = (key_of(dir), std::fs::read_to_string(dir.join(FILE))) else { return all };
     for line in text.lines() {
-        let Some((sum, line)) = line.split_once(' ').filter(|(sum, l)| mark(&key, FILE, l) == *sum) else { continue };
+        let Some((_, line)) = line.split_once(' ').filter(|(sum, l)| mark(&key, FILE, l) == *sum) else { continue };
         let Ok(l) = serde_json::from_str::<Line>(line) else { continue };
         all.turns.extend(l.turn);
         all.notes.extend(l.note);
@@ -521,6 +521,21 @@ mod tests {
             assert!(w.all.tool(&ID, &dir, &Default::default(), "note", &what)["why"].as_str().unwrap().contains("forgotten"));
             assert!(w.all.change_note(&ID, &dir, &its, Act::Use).is_err());
         }
+        done(vec![w]);
+    }
+
+    /// The sentence is from an older message, its reading from the one that is forgotten.
+    #[test]
+    fn a_reading_goes_with_the_message_it_was_written_in() {
+        let dir = temp_dir("forget-reading");
+        let w = World::new(&dir);
+        w.turn("Ask me first.", "Yes.", shelf::now() - HOUR);
+        w.call("note", json!({ "quote": "Ask me first.", "text": "Ask" }));
+        w.says("one", typed("It is about Rhinoceros77"), shelf::now());
+        w.call("note", json!({ "quote": "Ask me first.", "text": "Ask about Rhinoceros77" }));
+        w.all.talk(&ID, &dir, |t| t.stopped("Yes.", shelf::now())).unwrap();
+        assert_eq!(w.forgets().notes, ["Ask about Rhinoceros77"]);
+        assert_eq!(has(&dir), [""; 0]);
         done(vec![w]);
     }
 

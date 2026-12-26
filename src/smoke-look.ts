@@ -1426,10 +1426,62 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await picture("dark-persona-small");
       await resize(LARGE);
     }
+    // A talk from before lies in the made-up home, with what it noted.
+    const button = (text: string, within: string) => shown(within + " button").find((b) => b.textContent === text) as HTMLButtonElement | undefined;
+    const press = async (text: string, within: string) => {
+      await must(() => !!button(text, within), () => `no button "${text}"; there is ` + gist(shown(within).map((e) => e.textContent).join(" ")));
+      button(text, within)!.scrollIntoView({ block: "nearest" });
+      // It does not take a click that was meant for what stood there before.
+      await sleep(700);
+      await click(button(text, within)!);
+    };
+    const talkText = () => shown(".psn-talk").map((e) => e.textContent).join(" ");
+    await must(() => /Noted: “Use small words\.”/.test(talkText()), () => "it does not say what it noted: " + gist(talkText()));
+    await press("Undo", ".psn-turn");
+    await must(() => !/Noted: “Use small words/.test(talkText()), "the note stays after Undo");
+    await press("What it knows", ".psn-head");
+    const known = () => shown(".psn-known").map((e) => e.textContent).join(" ");
+    await must(() => /You took it back/.test(known()) && /greenhouse is 4711/.test(known()), () => "it does not show what it knows: " + gist(known()));
+    if (env.pictures) {
+      await picture("dark-persona-knows");
+      await wants("Light");
+      await picture("light-persona-knows");
+      await wants("Dark");
+      await resize(SMALL);
+      await picture("dark-persona-knows-small");
+      await resize(LARGE);
+    }
+    const code = () => shown(".psn-knows").find((e) => /4711/.test(e.textContent ?? ""));
+    const forget = Array.from(code()!.querySelectorAll("button")).find((b) => b.textContent === "Forget")!;
+    forget.scrollIntoView({ block: "center" });
+    await sleep(700);
+    await click(forget);
+    await must(() => shown(".psn-sure").length === 1 && /Claude's own record/.test(known()) && /\.jsonl/.test(known()), () => "it does not ask, or does not say where Claude has it: " + gist(known()));
+    // Escape leaves it. Then by keyboard to the end.
+    await key(KEY.escape);
+    await must(() => shown(".psn-sure").length === 0 && !!code(), "Escape does not leave it");
+    await sleep(700);
+    await click(Array.from(code()!.querySelectorAll("button")).find((b) => b.textContent === "Forget")!);
+    await must(() => shown(".psn-sure").length === 1, "it does not ask again");
+    shown(".psn-sure")[0].scrollIntoView({ block: "center" });
+    if (env.pictures) await picture("dark-persona-forget");
+    await press("Forget it", ".psn-sure");
+    await must(() => /nowhere any more/.test(known()) && !/4711/.test(shown(".psn-root").map((e) => e.textContent).join(" ")), () => "it is still there: " + gist(shown(".psn-root").map((e) => e.textContent).join(" ")));
+    await must(() => /You had this message forgotten/.test(talkText()), "the talk does not say that there was one");
+    if (env.pictures) {
+      await picture("dark-persona-forgotten");
+      await wants("Light");
+      await picture("light-persona-forgotten");
+      await wants("Dark");
+    }
+    await press("Begin a new talk", ".psn-sure");
+    await must(() => /The next message begins a new talk/.test(known()), () => "no new talk: " + gist(known()));
+    await key(KEY.escape);
+    await must(() => shown(".psn-known").length === 0 && shown(".psn-project").length > 0, "Escape does not lead back to the side");
     await key(KEY.j, "command");
     await must(() => shown(".psn-root").length === 0, "the same key does not lead back");
     await keyboardIn(".lay-claude", "after the way back");
-    return "set up, shown and left by keyboard";
+    return "set up, shown, one message forgotten, and left by keyboard";
   });
 
   await check("a session as a page", async () => {
