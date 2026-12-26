@@ -339,14 +339,14 @@ export class TalkPage {
     }
     if (out === "unsure") {
       this.kept.unsure = { text, knew: this.rows.filter((r) => says(r, text)).map((r) => r.id) };
-      this.lineLost();
     }
+    if (out === "unsure" || out === "line") this.lineLost();
     queue.going = false;
     // Also when another tab is in front by now: it must not go a second time.
     if (out === "sent" || out === "handed" || out === "stands") {
       if (waiting) queue.take(waiting.id);
       else queue.sent(text);
-    } else if (waiting && out !== "works" && out !== "asks") queue.hold(true);
+    } else if (waiting && out !== "works" && out !== "asks" && out !== "line") queue.hold(true);
     if (out === "handed") this.kept.handed.push(text);
     if (this.gone) return;
     this.box.see(this.facts);
@@ -381,6 +381,10 @@ export class TalkPage {
       case "unsure":
         this.box.say("The line broke while this was sent, and it may have arrived. It goes from here when the page shows it. If it does not, send it again.");
         break;
+      case "line":
+        // One that waited goes when the line is back.
+        if (!waiting) this.box.say("There is no line to the other computer. Your message was not sent.");
+        break;
       case "busy":
         this.box.say("Something else is just being said to this session. Try it again.");
         break;
@@ -406,6 +410,7 @@ export class TalkPage {
     const out = await api.talkStop(this.pty).catch((e): Outcome => (this.ctx.toast("It could not be stopped: " + errText(e), "error"), "ended"));
     if (this.gone) return;
     if (out === "unsure") this.box.say("The line broke. Look whether it has stopped once it is back.");
+    else if (out === "line") this.lineLost();
     else if (out === "runs") this.kept.faces.failed("stop did nothing", "Claude still works, although it was told to stop.");
     else if (out === "back") this.box.say("Stopped before Claude had begun, so your message stands in Claude's own box again.", ["Go to the terminal", () => this.toTerminal()]);
     else if (out === "nokey") this.box.say("Your key bindings leave Claude Code no key that stops it.", ["Go to the terminal", () => this.toTerminal()]);

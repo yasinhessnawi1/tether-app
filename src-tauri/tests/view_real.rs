@@ -227,6 +227,30 @@ fn with_the_mod(mut p: Page, work: &Path) {
     p.ptys.kill_all();
 }
 
+/// A session from before the pages were switched on gets the mod by a restart, and is the same one after it.
+#[cfg(unix)]
+fn started_again(mut p: Page, root: &Path) {
+    trusts(&mut p);
+    p.answered("Hello from before");
+    let was = p.look();
+    assert!(!was.live && was.blocks.as_ref().is_some_and(|b| b.restart), "{was:?}");
+    p.types(b"half a");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(p.views.restart(&p.ptys, &p.tab).is_err(), "what stands in the box would be lost");
+    p.types(b"\x7f\x7f\x7f\x7f\x7f\x7f");
+    // By a message that goes over it Tether knows again that the box is empty.
+    p.goes("And one more", true);
+    std::fs::write(root.join("files/config.json"), r#"{"sessionView":true}"#).unwrap();
+    p.views.restart(&p.ptys, &p.tab).unwrap();
+    let now = p.until("the mod after the restart", 60, |f, _| f.live && f.state == State::Prompt);
+    assert_eq!(now.session, was.session, "the same conversation");
+    p.answered("And after it");
+    for text in ["Hello from before", "And one more", "And after it"] {
+        assert_eq!(p.rows.iter().filter(|r| r.kind == Kind::Person && r.text == text).count(), 1, "{text}");
+    }
+    p.ptys.kill_all();
+}
+
 /// Tether has crashed, so its file still says where it was, and the next one has that port.
 fn a_stranger_at_the_port(p: &mut Page, dir: &Path) {
     let file = dir.join("view").join(format!("{}.json", p.tab));
@@ -365,6 +389,8 @@ fn the_page_and_the_real_claude() {
     assert_eq!(p.say("Beside it"), Outcome::Typed);
 
     p.ptys.kill_all();
+    #[cfg(unix)]
+    started_again(opened(&work), &root);
 
     // The same with the mod, which only sessions get that begin with the pages switched on.
     std::fs::write(root.join("files/config.json"), r#"{"sessionView":true}"#).unwrap();

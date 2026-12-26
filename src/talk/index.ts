@@ -63,9 +63,13 @@ export function mountTalk(ctx: AppCtx, tabs: TalkTabs): Talk {
 
   /** What waits goes also while the person is with another session. */
   let telling = false;
+  let round = 0;
   const aside = window.setInterval(() => {
     if (telling) return;
-    for (const [key, k] of kept) {
+    // From another one each time: one that works long, or whose computer is away, keeps no other waiting.
+    const all = [...kept];
+    const from = ++round % Math.max(1, all.length);
+    for (const [key, k] of [...all.slice(from), ...all.slice(0, from)]) {
       const next = page?.tab.key === key ? null : k.queue.next({ state: "prompt", broken: null });
       if (!next) continue;
       telling = k.queue.going = true;
@@ -77,7 +81,8 @@ export function mountTalk(ctx: AppCtx, tabs: TalkTabs): Talk {
           // It stands in the terminal, where the person finds it.
           k.queue.take(next.id);
           k.faces.terminal();
-        } else if (out !== "works" && out !== "asks" && out !== "busy") k.queue.hold(true);
+        } else if (out !== "works" && out !== "asks" && out !== "busy" && out !== "line") k.queue.hold(true);
+        if (out === "unsure") ctx.toast("The line broke while a message that waited was sent. It may have arrived: look before you send it again.", "error");
         if (out === "unproven") k.faces.failed("no proof", LOST);
       }, () => {
         k.queue.going = false;

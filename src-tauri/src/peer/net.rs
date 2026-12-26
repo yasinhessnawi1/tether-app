@@ -49,6 +49,8 @@ const SWEEP: Duration = Duration::from_secs(2);
 /// How often the name service is asked for a record that must be there soon, and the pause between.
 const LISTED_TRIES: u32 = 10;
 const LISTED_PAUSE: Duration = Duration::from_millis(500);
+/// In what `Net::call` says when it could not even ask.
+pub const UNREACHED: &str = "is not reachable";
 /// Said by `Net::call` where the other side let the caller in no further.
 pub const REFUSED: &str = "The other machine refused: it is not paired with this one, or allows no control.";
 pub const NO_CONTROL: &str = "This machine may not control the other one. Pair the two again to change that.";
@@ -428,8 +430,8 @@ impl Net {
             return Ok(c.clone());
         }
         let name = self.store.get(&id).map(|p| p.name).unwrap_or_else(|| "The machine".into());
-        let conn = within(CONNECT_WAIT, &format!("{name} is not reachable. It may be off, asleep or offline."), async {
-            self.endpoint.connect(id, ALPN).await.map_err(|e| format!("{name} is not reachable: {e}"))
+        let conn = within(CONNECT_WAIT, &format!("{name} {UNREACHED}. It may be off, asleep or offline."), async {
+            self.endpoint.connect(id, ALPN).await.map_err(|e| format!("{name} {UNREACHED}: {e}"))
         })
         .await?;
         // Two callers may have connected at once: the later connection is the one that stays.

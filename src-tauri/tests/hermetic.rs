@@ -1956,6 +1956,10 @@ fn far_pages(fx: &Fx, mgr: &pty::PtyManager, there: &pty::PtyManager, machine: &
     assert_eq!(fs::read_to_string(&said).unwrap().matches(r#""content":"Oil the hinge""#).count(), 1);
     assert!(told.load(Ordering::SeqCst) > 0, "the page here heard that something was written there");
 
+    // Nothing was sent where there is no line at all, and that is said.
+    let none = Far::by(|_: &str, _: Step, _: Duration| Err(format!("Desk {}: timed out", peer::net::UNREACHED)));
+    assert_eq!(none.press(mgr, &t.id, |tab| Step::Stop { tab }).unwrap(), "line");
+
     // Two ages of Tether. What an older one says is a reason, and what it is asked it refuses in plain words.
     let old = Far::by(|_: &str, _: Step, _: Duration| Err("The Tether on the other machine does not know \"talk_step\". Update it.".into()));
     let why = old.open(mgr, &t.id).unwrap_err();

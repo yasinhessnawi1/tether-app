@@ -212,10 +212,12 @@ impl Far {
         if v["id"].is_string() && v["kind"].is_string() { Ok(v) } else { Err(ODD.into()) }
     }
 
-    /// Once, whatever becomes of it: "unsure" when the line broke, and then it may have arrived.
+    /// Once, whatever becomes of it: "line" when it could not be asked, and "unsure" when the line broke
+    /// after that, because then it may have arrived.
     pub fn press(&self, ptys: &PtyManager, tab: &str, step: impl FnOnce(String) -> Step) -> Result<Value, String> {
         match self.ask(ptys, tab, step, LONG) {
             Got::Is(v) if v.is_string() => Ok(v),
+            Got::Away(why) if why == NO_LINE || why.contains(peer::net::UNREACHED) => Ok("line".into()),
             Got::Is(_) | Got::Away(_) => Ok("unsure".into()),
             Got::Not(why) => Err(why),
         }
@@ -225,6 +227,7 @@ impl Far {
         match self.ask(ptys, tab, |tab| Step::Restart { tab }, LONG) {
             Got::Is(_) => Ok(()),
             Got::Not(why) => Err(why),
+            Got::Away(why) if why == NO_LINE || why.contains(peer::net::UNREACHED) => Err(NO_LINE.into()),
             Got::Away(_) => Err("The line to the other computer broke. Look in the terminal whether it was restarted.".into()),
         }
     }
