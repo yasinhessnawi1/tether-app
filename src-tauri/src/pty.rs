@@ -911,9 +911,14 @@ impl PtyManager {
         // On another machine the helper would look for a Tether there.
         let local = ssh::is_local(&spec.machine);
         let hook = self.inner.ask_hook.get().filter(|_| local);
-        let asks = hook.map(|(exe, place)| crate::ask::hooks(exe, place.as_deref()));
+        let mut asks = hook.map(|(exe, place)| crate::ask::hooks(exe, place.as_deref()));
         let account = spec.env_config_dir.clone();
         let room = self.inner.room.get().filter(|_| local && !lock(&self.inner.refused).contains(&account));
+        if let Some(hooks) = asks.as_mut().filter(|_| room.is_some()) {
+            if crate::talk::map::hears(crate::persona::start::claude_version(account.as_deref()).ok().as_deref()) {
+                crate::hears::with(hooks);
+            }
+        }
         // Claude runs it in a shell, and on Windows that may be one of several. Only where the
         // limits are shown: a Tether without a place of its own is a Mac's.
         let status = hook.filter(|(_, place)| cfg!(unix) && place.is_none()).map(|(exe, _)| {

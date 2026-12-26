@@ -1,9 +1,10 @@
 //! How a session hears of news without a key pressed: between two steps of a turn, and at its end.
 //!
-//! Claude asks the tools of Tether at these moments (`hooks`), in the program that runs beside each session
+//! Claude asks the tools of Tether at these moments (`with`), in the program that runs beside each session
 //! anyway, so it costs a few milliseconds. What it hears is only that there is something to read. Nothing
 //! that stands at the prompt is touched, and nothing is answered for the person. A session that has begun
-//! before an update of Tether does not ask, and is told at its prompt, as is one that rests.
+//! before an update of Tether does not ask, nor does one of an older
+//! Claude Code. Those are told at their prompt, as is one that rests.
 
 use serde_json::{json, Value};
 
@@ -17,13 +18,19 @@ const WITHIN: u32 = 5;
 const STEP: &str = "PostToolBatch";
 const END: &str = "Stop";
 
-/// The part of `claude --settings` for it.
-pub fn hooks() -> Value {
-    let ask = |event: &str| {
+/// Puts them beside the hooks that Tether gives a session already, for `claude --settings`. Only for a Claude
+/// Code that knows them, see `talk::map::hears`.
+pub fn with(hooks: &mut Value) {
+    for event in [STEP, END] {
         let input = json!({ "event": event, "agent": "${agent_id}", "active": "${stop_hook_active}", "last": "${last_assistant_message}" });
-        json!([{ "hooks": [{ "type": "mcp_tool", "server": room::NAME, "tool": TOOL, "timeout": WITHIN, "input": input }] }])
-    };
-    json!({ STEP: ask(STEP), END: ask(END) })
+        hooks[event] = json!([{ "hooks": [{ "type": "mcp_tool", "server": room::NAME, "tool": TOOL, "timeout": WITHIN, "input": input }] }]);
+    }
+}
+
+pub fn without(hooks: &mut Value) {
+    if let Some(all) = hooks.as_object_mut() {
+        all.retain(|event, _| event != STEP && event != END);
+    }
 }
 
 /// Whether this is a moment to say something, and whether the answer that ends here asks the person something.

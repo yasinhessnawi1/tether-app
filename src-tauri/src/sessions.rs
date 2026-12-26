@@ -1420,6 +1420,13 @@ fn local_with_limits(machine: &str, dirs: &[ProfileDir]) -> (Vec<SessionInfo>, V
     let live = local_live(dirs);
     let (mut rows, limits) = assemble_with(machine, dirs, items, live);
     mark_missing_folders(&mut rows);
+    for r in &mut rows {
+        let Some(live) = r.live.as_mut().filter(|l| l.status == "busy" && !r.transcript_path.is_empty()) else { continue };
+        // Claude's own word for a session at its prompt with a command beside it. Every reader knows it.
+        if let Some(since) = crate::standing::rests_since(live.status_at.unwrap_or(0), Path::new(&r.transcript_path)) {
+            (live.status, live.status_at) = ("shell".into(), Some(since));
+        }
+    }
     (rows, limits)
 }
 

@@ -1,5 +1,6 @@
 import "./styles/tokens.css";
 import "./styles/base.css";
+import { atPrompt, besideOf } from "./ui/signs";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { api } from "./api";
@@ -420,13 +421,13 @@ function start(): void {
       if (tabRunning(at) === null) {
         if (at.live) return "outside";
         await go(() => openSession(at));
-        for (let i = 0; i < 20 && at.live?.status !== "idle"; i++) {
+        for (let i = 0; i < 20 && !atPrompt(at.live); i++) {
           await new Promise((r) => window.setTimeout(r, 1000));
           at = await now();
         }
       }
       const key = tabRunning(at);
-      if (key === null || at.live?.status !== "idle") return "busy";
+      if (key === null || !atPrompt(at.live)) return "busy";
       go(() => {
         claudeTabs?.activate(key);
         // not sent: something half-written may stand in the prompt
@@ -566,7 +567,7 @@ function start(): void {
         ctx.emit("remote-open", { session: s, bridgeSessionId: bridge });
         return;
       }
-      const worked = s.live?.status === "busy";
+      const worked = s.live?.status === "busy" || besideOf(s.live);
       if (pick === "end") {
         await api.sessionEnd(s.machine, s.sessionId, plan.pid);
         ended = true;
@@ -699,7 +700,7 @@ function start(): void {
       return false;
     }
     if (!agreed || outside) {
-      const works = s.live.status === "busy" ? "It is working right now, and that stops. " : "";
+      const works = s.live.status === "busy" ? "It is working right now, and that stops. " : besideOf(s.live) ? "Something of it still runs in the background, and that stops. " : "";
       if (!(await ctx.confirm(`End "${s.title}"?\n\n${outside ? `Another program than Tether started it (pid ${pid}${s.machine === "local" ? "" : " on " + machineName(s.machine)}). ` : ""}${works}The conversation is kept and can be opened again.`, { title: "End session", okLabel: "End", cancelLabel: "Cancel", kind: "warning" }))) return false;
     }
     try {
@@ -751,6 +752,7 @@ function start(): void {
       for (const s of all) {
         const key = s.live ? tabRunning(s) : null;
         if (key !== null) claudeTabs?.setName(key, s.ownTitle === undefined ? undefined : s.title);
+        if (key !== null) claudeTabs?.setBeside(key, besideOf(s.live));
       }
     },
     tabSays(s) {

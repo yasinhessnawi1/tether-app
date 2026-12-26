@@ -12,7 +12,7 @@ use crate::profiles::{self, ProfileDir};
 use crate::sessions::{self, RegistryEntry};
 use crate::{peer, ssh};
 use crate::types::BridgeEntry;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::collections::HashSet;
 
 /// What `--settings` gets: Remote Control for this one process, without any
@@ -97,11 +97,10 @@ pub fn claude_argv(args: &[String], rc_on: bool, asks: Option<serde_json::Value>
     if let Some(room) = room.filter(|_| !args.iter().any(|a| flag_name(a) == "--mcp-config" || a == "--strict-mcp-config")) {
         more.extend(["--mcp-config".to_string(), room.to_string()]);
         // What is the person's alone, Tether itself keeps from these tools.
-        // The tools of the room answer these, and nothing else does.
-        if let (Some(hooks), Value::Object(more)) = (settings.get_mut("hooks").and_then(Value::as_object_mut), crate::hears::hooks()) {
-            hooks.extend(more);
-        }
         settings["permissions"] = json!({ "allow": [format!("mcp__{}", crate::room::NAME)] });
+    } else if let Some(hooks) = settings.get_mut("hooks") {
+        // The tools of the room answer these, and nothing else does.
+        crate::hears::without(hooks);
     }
     if settings == json!({}) {
         return out;
@@ -486,14 +485,17 @@ mod tests {
     #[test]
     fn questions_come_along_with_and_without_remote_control() {
         let room = crate::room::server("/t", None).to_string();
-        let hooks = |place| Some(crate::ask::hooks("/t", place));
+        let hooks = |place| {
+            let mut all = crate::ask::hooks("/t", place);
+            crate::hears::with(&mut all);
+            Some(all)
+        };
         for rc in [true, false] {
             let args = claude_argv(&v(&["--resume", ID]), rc, hooks(None), Some(&room), None);
             assert_eq!((&args[..3], args[4].as_str(), args.len()), (&v(&["--resume", ID, "--mcp-config"])[..], "--settings", 6));
             assert_eq!(serde_json::from_str::<serde_json::Value>(&args[3]).unwrap(), crate::room::server("/t", None));
             let j: serde_json::Value = serde_json::from_str(&args[5]).unwrap();
-            assert_eq!(j["hooks"]["PermissionRequest"], hooks(None).unwrap()["PermissionRequest"]);
-            assert_eq!((&j["hooks"]["Stop"], &j["hooks"]["PostToolBatch"]), (&crate::hears::hooks()["Stop"], &crate::hears::hooks()["PostToolBatch"]));
+            assert_eq!(j["hooks"], hooks(None).unwrap());
             assert_eq!(j["remoteControlAtStartup"].as_bool().unwrap_or(false), rc);
         }
         assert_eq!(claude_argv(&v(&["auth", "login"]), true, hooks(None), Some(&room), None), v(&["auth", "login"]));
@@ -505,7 +507,7 @@ mod tests {
         // A server has no status line to save, and its questions go to its own place.
         let args = claude_argv(&v(&["--resume", ID]), false, hooks(Some("lent")), None, None);
         let j: serde_json::Value = serde_json::from_str(&args[3]).unwrap();
-        assert_eq!(j, json!({ "hooks": hooks(Some("lent")).unwrap() }));
+        assert_eq!(j, json!({ "hooks": crate::ask::hooks("/t", Some("lent")) }), "without the tools of the room nobody would answer the others");
         // Without a way for questions, sessions can still be in the room.
         for rc in [true, false] {
             let args = claude_argv(&v(&["--resume", ID]), rc, None, Some("{r}"), None);

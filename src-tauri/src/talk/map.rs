@@ -26,6 +26,7 @@ struct Since {
     #[serde(rename = "mod")]
     live: String,
     send_while_working: String,
+    hooks_of_tools: String,
 }
 
 #[derive(Deserialize)]
@@ -85,6 +86,12 @@ pub fn sends(version: Option<&str>) -> bool {
     allows(&map().since.send_while_working, &map().off, "fill", version)
 }
 
+/// It takes the hooks of `hears`. An older one says that its settings are damaged, asks the person about it
+/// before anything else, and takes none of them.
+pub fn hears(version: Option<&str>) -> bool {
+    allows(&map().since.hooks_of_tools, &map().off, "hears", version)
+}
+
 /// This Claude Code is newer than the one the map was made for.
 pub fn newer(version: &str) -> bool {
     numbers(version) > numbers(&map().version)
@@ -106,6 +113,7 @@ mod tests {
     fn what_a_version_can_do() {
         assert!(live(Some("2.1.333")) && !live(Some("2.1.99")) && !live(None));
         assert!(sends(Some("2.1.339")) && !sends(Some("2.1.338")) && !sends(None));
+        assert!(hears(Some("2.1.358")) && !hears(Some("2.1.100")) && !hears(None));
         let off = [Off { ability: "fill".into(), from: "3.0.0".into() }];
         let can = |ability: &str, v: &str| allows("2.0.0", &off, ability, Some(v));
         assert!(can("fill", "2.9.9") && !can("fill", "3.0.0") && !can("fill", "3.1.0") && can("live", "3.1.0"));

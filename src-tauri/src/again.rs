@@ -412,12 +412,13 @@ fn seen(ptys: &PtyManager, before: &HashMap<String, Running>, at: u64) -> Option
         let Some(session) = session.or_else(|| was.map(|w| w.session.clone())) else { continue };
         let old = was.filter(|w| w.session == session);
         let steady = old.is_some_and(|o| at.saturating_sub(o.since) > STEADY);
+        // What runs beside its prompt would be lost with it, and so counts as work.
+        let beside = ptys.beside(&t.id) == Some(true);
         out.insert(
             t.id.clone(),
             Running {
                 tab: t.id,
-                // What runs beside its prompt would be lost with it, and so counts as work.
-                works: ptys.beside(&t.id) == Some(true) || doing.map_or(old.is_some_and(|o| o.works), |d| matches!(d, Doing::Works | Doing::Failed)),
+                works: beside || doing.map_or(old.is_some_and(|o| o.works), |d| matches!(d, Doing::Works | Doing::Failed)),
                 tries: old.filter(|_| !steady).map_or(0, |o| o.tries),
                 since: old.map_or(at, |o| o.since),
                 session,

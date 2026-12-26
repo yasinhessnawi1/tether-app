@@ -14,7 +14,6 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::Value;
 
 use crate::pty::{Doing, PtyManager};
-use crate::shelf::now;
 use crate::status::State;
 use crate::talk::rows::{self, Kind};
 
@@ -136,6 +135,15 @@ pub fn stand(s: &Says, now: u64) -> Stand {
     }
 }
 
+/// For the list of sessions, also those outside Tether: Claude's own file says "busy" while an agent works in the
+/// background, though the session stands at its prompt. When its turn was over; None: a turn runs.
+pub fn rests_since(status_at: u64, transcript: &std::path::Path) -> Option<u64> {
+    let end = end_of(&crate::sessions::tail_from(transcript, TAIL).ok()?);
+    let at = end.over.or(end.quiet);
+    let says = Says { status: Some("busy".into()), status_at, end, ..Says::default() };
+    at.filter(|_| stand(&says, crate::shelf::now()).turn == Some(Doing::Rests))
+}
+
 /// Where to look for the session in one terminal, and what was read there.
 #[derive(Default)]
 pub struct Place {
@@ -254,7 +262,7 @@ mod tests {
 
     #[test]
     fn a_line_ends_each_turn() {
-        let some = |s| Some(T + s * 1000);
+        let some = |s: u64| Some(T + s * 1000);
         assert_eq!(end(&[person(1, "go"), claude(2, "end_turn"), over(3), json!({ "type": "mode" })]), End { over: some(3), quiet: None, said: some(1) });
         assert_eq!(end(&[over(3), person(4, "and?")]), End { over: None, quiet: None, said: some(4) });
         assert_eq!(end(&[person(1, "go"), claude(2, "tool_use")]).quiet, None);
@@ -311,6 +319,18 @@ mod tests {
         let quiet = || End { quiet: Some(T), ..End::default() };
         assert_eq!(is(&says(busy, T, "busy", quiet()), 9000), (Some(Works), None));
         assert_eq!(is(&says(busy, T, "busy", quiet()), 10_000), (Some(Rests), Some(true)));
+    }
+
+    #[test]
+    fn the_list_tells_a_turn_from_work_beside_the_prompt() {
+        let file = std::env::temp_dir().join(format!("tether-rests-{}", std::process::id()));
+        let put = |all: &[Value]| std::fs::write(&file, all.iter().map(|v| v.to_string() + "\n").collect::<String>()).unwrap();
+        put(&[person(1, "go"), over(3)]);
+        assert_eq!(rests_since(T + 1000, &file), Some(T + 3000));
+        put(&[person(1, "go"), over(3), person(4, "and?")]);
+        assert_eq!(rests_since(T + 1000, &file), None);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(rests_since(0, &file), None);
     }
 
     #[test]

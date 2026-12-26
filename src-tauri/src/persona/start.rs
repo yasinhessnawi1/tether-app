@@ -66,7 +66,7 @@ pub fn argv(new: bool, session: &str, name: &str, bounds: &Bounds, exe: &str, so
     out
 }
 
-/// `said`: what `claude --version` prints, such as "2.1.335 (Claude Code)".
+/// `said`: such as "2.1.335".
 fn new_enough(said: &str) -> Result<(), String> {
     let first = said.split_whitespace().next().unwrap_or_default();
     let numbers: Vec<u32> = first.split('.').map_while(|n| n.split('-').next()?.parse().ok()).collect();
@@ -77,17 +77,22 @@ fn new_enough(said: &str) -> Result<(), String> {
     Err(format!("Claude Code {first} is too old for a persona. It needs {}.{}.{} or later.", SINCE[0], SINCE[1], SINCE[2]))
 }
 
-/// Asked once for each Claude Code that is installed. Also waits for the login shell's environment,
-/// so that the start itself does not.
 pub fn claude_is_new_enough(account: Option<&str>) -> Result<(), String> {
-    static ASKED: Mutex<Option<HashMap<PathBuf, (SystemTime, Result<(), String>)>>> = Mutex::new(None);
+    new_enough(&claude_version(account)?)
+}
+
+/// `claude --version` prints such as "2.1.335 (Claude Code)", and this is the number. Asked once for each
+/// Claude Code that is installed. Also waits for the login shell's environment, so that the start itself
+/// does not.
+pub fn claude_version(account: Option<&str>) -> Result<String, String> {
+    static ASKED: Mutex<Option<HashMap<PathBuf, (SystemTime, String)>>> = Mutex::new(None);
     let bin = PathBuf::from(util::claude_bin());
     let changed = std::fs::metadata(&bin).and_then(|m| m.modified()).map_err(|_| "Claude Code was not found on this computer.")?;
     let env = util::claude_env(account);
     let mut asked = lock(&ASKED);
     let asked = asked.get_or_insert_default();
     if let Some((_, said)) = asked.get(&bin).filter(|(at, _)| *at == changed) {
-        return said.clone();
+        return Ok(said.clone());
     }
     let mut cmd = Command::new(&bin);
     cmd.arg("--version").env_clear().envs(env).current_dir("/");
@@ -95,9 +100,9 @@ pub fn claude_is_new_enough(account: Option<&str>) -> Result<(), String> {
     if !ok {
         return Err("Claude Code does not say which version it is.".into());
     }
-    let said = new_enough(&String::from_utf8_lossy(&out));
+    let said = String::from_utf8_lossy(&out).split_whitespace().next().unwrap_or_default().to_string();
     asked.insert(bin, (changed, said.clone()));
-    said
+    Ok(said)
 }
 
 /// Its folder has nothing in it. A file there would be read as instructions, so it is named and left.

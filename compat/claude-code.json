@@ -1,6 +1,6 @@
 {
  "version": "2.1.358",
- "since": {"mod":"2.1.333","sendWhileWorking":"2.1.339"},
+ "since": {"mod":"2.1.333","sendWhileWorking":"2.1.339","hooksOfTools":"2.1.358"},
  "off": [],
  "entries": [
   {"id":"command:/access","way":"terminal"},
