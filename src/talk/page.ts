@@ -22,7 +22,7 @@ import { isHere, maker, seen, wordsOf, type Goes } from "./text";
 const KEY = IS_MAC ? "⌘J" : "Ctrl+Shift+J";
 /** While Claude works its transcript is read this often. */
 const LOOK_MS = 1000;
-/** Where the terminal does not say when something happens, and beside work in the background. */
+/** And while it rests. */
 const SLOW_MS = 2000;
 /** Claude's own file says it a moment after the terminal does. */
 const AFTER_MS = [250, 1200];
@@ -451,8 +451,8 @@ export class TalkPage {
     if (f.state !== "ended" && this.kept.queue.all.length && !this.kept.queue.held) return LOOK_MS;
     // Who has chosen the terminal wants nothing of this.
     if (f.state === "ended" || this.kept.faces.choice === "terminal") return 0;
-    if (f.state !== "prompt" && f.state !== "failed") return LOOK_MS;
-    return f.background || !this.tab.says() ? SLOW_MS : 0;
+    // At rest too: a dialog that opens stands only in Claude's own file, and the terminal says nothing of it.
+    return f.state === "prompt" || f.state === "failed" ? SLOW_MS : LOOK_MS;
   }
 
   private async before(): Promise<void> {

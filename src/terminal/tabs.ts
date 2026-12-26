@@ -50,8 +50,6 @@ export interface FrontTab {
   view: TermView;
   pane: HTMLElement;
   title(): string;
-  /** Its program tells what it does. On Windows none does. */
-  says(): boolean;
 }
 
 export interface TermTabsOptions {
@@ -519,7 +517,7 @@ export class TermTabs {
   frontTab(): FrontTab | null {
     const t = this.active;
     if (!t || !(t.view instanceof TermView)) return null;
-    return { key: t.key, view: t.view, pane: t.paneEl, title: () => t.titleEl.textContent ?? "", says: () => t.status !== null };
+    return { key: t.key, view: t.view, pane: t.paneEl, title: () => t.titleEl.textContent ?? "" };
   }
 
   /** The keyboard goes to this terminal when the person did this, and nowhere when somebody else did. */

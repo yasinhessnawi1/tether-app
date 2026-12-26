@@ -100,8 +100,9 @@
 
 /* Under the page */
 /* 10px more on the right, where the page has its scrollbar: the box stands under the talk. */
-.tk-foot { flex: none; max-height: 60%; overflow-y: auto; padding: 0 34px 0 24px; }
-.tk-cards { max-width: 680px; margin: 0 auto; }
+.tk-foot { flex: none; display: flex; flex-direction: column; max-height: 85%; padding: 0 34px 0 24px; }
+/* A long card scrolls. The box never leaves the window for it. */
+.tk-cards { flex: 0 1 auto; width: 100%; min-height: 0; max-width: 680px; margin: 0 auto; overflow-y: auto; }
 .tk-card { margin: 8px 0 12px; padding: 14px 16px; border: 1px solid var(--signal-line); border-radius: 8px; background: var(--signal-wash); font-size: 13px; line-height: 20px; }
 .tk-card[inert] { opacity: 0.55; }
 .tk-card.is-sent { border-color: var(--border); background: var(--bg-raised); }
@@ -111,7 +112,7 @@
 .tk-card p { margin: 0 0 8px; color: var(--fg-muted); }
 .tk-card p.tk-ask { color: var(--fg); }
 .tk-card p.tk-warn { color: var(--warn); }
-.tk-card .tk-pre { max-height: 300px; font-size: 13px; line-height: 20px; background: var(--bg); }
+.tk-card .tk-pre { max-height: min(300px, 30vh - 45px); font-size: 13px; line-height: 20px; background: var(--bg); }
 .tk-card p.tk-more { margin: -2px 0 8px; font-size: 12px; }
 .tk-more:empty { display: none; }
 .tk-choice { display: flex; gap: 10px; width: 100%; margin-bottom: 6px; padding: 7px 12px; border: 1px solid var(--edge); border-radius: 6px; background: var(--bg-input); font: inherit; color: var(--fg); text-align: left; overflow-wrap: anywhere; cursor: pointer; }
@@ -126,7 +127,7 @@
 .tk-acts > .tk-quiet { margin-left: auto; }
 
 /* The box */
-.tk-box { max-width: 680px; margin: 0 auto; padding: 6px 0 14px; }
+.tk-box { flex: none; width: 100%; max-width: 680px; margin: 0 auto; padding: 6px 0 14px; }
 .tk-field-box { border: 1px solid var(--edge); border-radius: 8px; background: var(--bg-input); }
 .tk-field-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .tk-write { display: block; width: 100%; min-height: 42px; padding: 10px 14px 4px; border: 0; outline: 0; resize: none; background: none; font: 15px/24px var(--font-ui); color: var(--fg); }

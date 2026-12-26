@@ -985,7 +985,17 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await must(() => !!card(), "no card for the plan", 10000);
       if (!/swallowed words/.test(card().textContent ?? "") || !/unseen words/.test(card().textContent ?? "")) throw new Error("the plan is not there word for word");
       await must(() => /more lines? below/.test(one(".tk-more").textContent ?? ""), "nothing says that the plan goes on");
+      const inSight = (size: string) => {
+        const ends = (e: HTMLElement) => e.getBoundingClientRect().bottom;
+        const out = ends(one(".tk-box")) > ends(page()) + 1 ? one(".tk-box") : [...page().querySelectorAll<HTMLElement>(".tk-card .btn")].find((e) => ends(e) > ends(one(".tk-cards")) + 1);
+        if (out) throw new Error("in the " + size + " window the plan pushes out of sight: " + named(out));
+      };
+      inSight("large");
       await picture("dark-page-plan");
+      await resize(SMALL);
+      inSight("small");
+      await picture("dark-page-plan-small");
+      await resize(LARGE);
       await sleep(CAREFUL_MS + 200);
       await click(one(".tk-card .btn", "Start, ask me before edits"));
       await must(() => !card(), "the plan was not answered", 15000);
