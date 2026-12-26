@@ -2501,7 +2501,7 @@ fn main() {
     enter(&fx);
 
     type Group = (&'static str, fn(&Fx));
-    let groups: [Group; 21] = [
+    let groups: [Group; 22] = [
         ("local_profiles", local_profiles),
         ("login_rules", login_rules),
         ("local_sessions", local_sessions),
