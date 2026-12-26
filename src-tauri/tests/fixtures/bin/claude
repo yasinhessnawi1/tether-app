@@ -44,9 +44,9 @@ esac
 
 # The terminal UI: a banner that only a started program prints, then an echo loop.
 echo "FAKE CLAUDE args=[$*]"
-prev=
+prev= id=
 for a in "$@"; do
-  [ "$prev" = "--resume" ] && echo "FAKE CLAUDE resume $a"
+  [ "$prev" = "--resume" ] && echo "FAKE CLAUDE resume $a" && id=$a
   prev=$a
 done
 echo "config=${CLAUDE_CONFIG_DIR-<unset>}"
@@ -65,6 +65,20 @@ while IFS= read -r line; do
       printf '\033]7501;state=blocked:kind=permission\007'
       said=$("$1" --ask < "$2")
       printf '\033]7501;state=idle\007SAID:%s\n' "$said"
+      ;;
+    "/runs "*)
+      # /runs <status> [what it waits for]: Claude's own file about its process. /runs gone: it is removed.
+      set -- ${line#/runs }
+      s=$1 at=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$$.json
+      shift
+      if [ "$s" = gone ]; then rm -f "$at"; else
+        printf '{"pid":%s,"sessionId":"%s","cwd":"%s","kind":"interactive","status":"%s","waitingFor":"%s"}' "$$" "$id" "$PWD" "$s" "$*" > "$at.new"
+        mv "$at.new" "$at"
+      fi
+      ;;
+    "/writes "*)
+      # /writes <file>: these lines are said in its transcript.
+      cat "${line#/writes }" >> "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(printf %s "$PWD" | sed 's/[^A-Za-z0-9]/-/g')/$id.jsonl"
       ;;
     *) printf 'GOT:%s\n' "$line" ;;
   esac

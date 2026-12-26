@@ -44,6 +44,16 @@ export interface Fixed {
   focus(): void;
 }
 
+/** A terminal in front, for the page that lies in its pane. */
+export interface FrontTab {
+  key: string;
+  view: TermView;
+  pane: HTMLElement;
+  title(): string;
+  /** Its program tells what it does. On Windows none does. */
+  says(): boolean;
+}
+
 export interface TermTabsOptions {
   /** Which strip this is, so that a kept terminal finds its way back. */
   pane: Pane;
@@ -70,6 +80,10 @@ export interface TermTabsOptions {
   onExit?(key: string, code: number | null): void;
   /** The pid of the tab's process once known; null when that process is gone. */
   onPid?(key: string, pid: number | null, spec: TermSpec): void;
+  /** The program of the tab says that it does something else now. */
+  onStatus?(key: string): void;
+  /** The page over the terminal in front takes the keyboard. False: there is none. */
+  focusPage?(): boolean;
   /** The tab shows a new title taken from the terminal. */
   onTitle?(key: string): void;
   /** The tab is gone. */
@@ -502,9 +516,15 @@ export class TermTabs {
     else if (who().person) this.fixed?.focus();
   }
 
+  frontTab(): FrontTab | null {
+    const t = this.active;
+    if (!t || !(t.view instanceof TermView)) return null;
+    return { key: t.key, view: t.view, pane: t.paneEl, title: () => t.titleEl.textContent ?? "", says: () => t.status !== null };
+  }
+
   /** The keyboard goes to this terminal when the person did this, and nowhere when somebody else did. */
   private take(tab: Tab): void {
-    if (who().person) tab.view.focus();
+    if (who().person && !(tab === this.active && this.opts.focusPage?.())) tab.view.focus();
   }
 
   /** What is not in front any more must not go on getting what is typed. */
@@ -898,6 +918,7 @@ export class TermTabs {
     else if (s) cls.remove("term-tab-bell");
     if (this.active === tab && document.hasFocus()) this.seen(tab);
     this.showTitle(tab);
+    this.call(() => this.opts.onStatus?.(tab.key));
     this.countWaiting();
   }
 

@@ -1,0 +1,236 @@
+// What a session's page shows, worked out without a page, so that it can be tested as a table.
+
+export type Kind = "person" | "claude" | "thinking" | "tool" | "result" | "shell" | "command" | "output" | "notice" | "compact" | "turn" | "unknown";
+
+/** One row as the backend reads it from the transcript, see `talk/rows.rs`. */
+export interface Row {
+  id: string;
+  /** ms since 1970; 0 when it is not known */
+  at: number;
+  kind: Kind;
+  text?: string;
+  name?: string;
+  /** how a tool is shown */
+  shape?: string;
+  /** joins a tool and its result */
+  call?: string;
+  more?: Record<string, unknown> | null;
+  failed?: boolean;
+  pictures?: number;
+  /** how long the text is when it was cut */
+  whole?: number;
+}
+
+export type State = "starting" | "prompt" | "answers" | "asks" | "failed" | "ended";
+
+export interface Facts {
+  state: State;
+  /** a command runs on beside the prompt */
+  background: boolean;
+  waitsFor: string | null;
+  /** a card can answer what it waits for; null: Claude does not say what it is */
+  card: boolean | null;
+  session: string | null;
+  cwd: string | null;
+  branch: string | null;
+  model: string | null;
+  context: number | null;
+  mode: string | null;
+  version: string | null;
+  newer: boolean;
+  broken: string | null;
+}
+
+export interface Seen { rows: Row[]; gone: string[]; anew: boolean; earlier: boolean; facts: Facts }
+
+// ---------------------------------------------------------------- blocks
+
+/** One call of a tool with what came of it. */
+export interface Step { row: Row; result: Row | null }
+export interface Work { kind: "work"; id: string; steps: Step[]; ms: number | null }
+export type Block = { kind: "said" | "text" | "note" | "ran" | "compact" | "unknown"; id: string; row: Row; out?: Row[] } | Work;
+
+/** The rows as the blocks of a page. Work between two texts is one block. */
+export function blocks(rows: readonly Row[]): Block[] {
+  const results = new Map<string, Row>();
+  for (const r of rows) if (r.kind === "result" && r.call) results.set(r.call, r);
+  const calls = new Set(rows.flatMap((r) => (r.kind === "tool" && r.call ? [r.call] : [])));
+  const out: Block[] = [];
+  let work: Work | null = null;
+  /** The last work of the answer that is being read: its time belongs there. */
+  let lastWork = null as Work | null;
+  for (const row of rows) {
+    if (row.kind === "tool" || row.kind === "thinking" || (row.kind === "result" && !calls.has(row.call ?? ""))) {
+      if (!work) {
+        work = lastWork = { kind: "work", id: row.id, steps: [], ms: null };
+        out.push(work);
+      }
+      work.steps.push(row.kind === "result" ? { row, result: row } : { row, result: (row.call && results.get(row.call)) || null });
+      continue;
+    }
+    if (row.kind === "result") continue;
+    if (row.kind === "turn") {
+      const ms = row.more?.ms;
+      if (lastWork && typeof ms === "number") lastWork.ms = ms;
+      work = lastWork = null;
+      continue;
+    }
+    work = null;
+    const before = out[out.length - 1];
+    if (row.kind === "output") {
+      // What a command printed stands under it.
+      if (before?.kind === "ran") (before.out ??= []).push(row);
+      else out.push({ kind: "note", id: row.id, row });
+      continue;
+    }
+    if (row.kind === "compact" && row.name === "summary" && before?.kind === "compact") {
+      (before.out ??= []).push(row);
+      continue;
+    }
+    if (row.kind === "person") lastWork = null;
+    const kind = ({ person: "said", claude: "text", notice: "note", shell: "ran", command: "ran", compact: "compact", unknown: "unknown" } as const)[row.kind];
+    out.push({ kind, id: row.id, row });
+  }
+  return out;
+}
+
+/** Changes when the block has to be drawn anew. */
+export const stamp = (b: Block): string =>
+  b.kind === "work" ? b.steps.map((s) => s.row.id + (s.result ? "+" : "")).join() + "|" + b.ms : b.id + "|" + (b.out?.length ?? 0) + "|" + (b.row.text?.length ?? 0);
+
+// ---------------------------------------------------------------- work in one line
+
+const str = (v: unknown): string => (typeof v === "string" ? v : "");
+const count = (n: number, one: string, many = one + "s"): string => n + " " + (n === 1 ? one : many);
+
+interface Patch { oldStart?: number; newStart?: number; lines?: unknown }
+
+/** The parts of a change, as Claude wrote them down. */
+export function patchOf(result: Row | null): { from: number; lines: string[] }[] {
+  const all = result?.more?.structuredPatch;
+  if (!Array.isArray(all)) return [];
+  return all.map((p: Patch) => ({ from: Number(p?.newStart) || 1, lines: Array.isArray(p?.lines) ? p.lines.filter((l): l is string => typeof l === "string") : [] }));
+}
+
+export function changed(step: Step): { file: string; plus: number; minus: number } | null {
+  if (step.row.shape !== "change" || !step.result || step.result.failed) return null;
+  const input = step.row.more ?? {};
+  const file = str(input.file_path) || str(input.notebook_path);
+  const lines = patchOf(step.result).flatMap((p) => p.lines);
+  // A new file has no parts: all of it is new.
+  if (!lines.length && str(input.content)) return { file, plus: str(input.content).replace(/\n$/, "").split("\n").length, minus: 0 };
+  return { file, plus: lines.filter((l) => l[0] === "+").length, minus: lines.filter((l) => l[0] === "-").length };
+}
+
+export function lasted(ms: number): string {
+  const s = Math.round(ms / 1000);
+  if (s < 60) return s + " s";
+  const m = Math.round(s / 60);
+  return m < 60 ? m + " min" : Math.floor(m / 60) + " h" + (m % 60 ? " " + (m % 60) + " min" : "");
+}
+
+/** "Read 6 files, ran 2 commands, changed 2 files · +31 −6 · 2 min" */
+export function summary(b: Work): string {
+  const files = new Set<string>();
+  const changes = new Set<string>();
+  let commands = 0, web = 0, agents = 0, others = 0, thought = 0, plus = 0, minus = 0, failed = 0;
+  for (const s of b.steps) {
+    const input = s.row.more ?? {};
+    if (s.result?.failed) failed++;
+    if (s.row.kind === "thinking") thought++;
+    else if (s.row.shape === "command") commands++;
+    else if (s.row.shape === "file") files.add(str(input.file_path) || str(input.pattern) || s.row.id);
+    else if (s.row.shape === "web") web++;
+    else if (s.row.shape === "agent") agents++;
+    else if (s.row.shape === "change") {
+      const c = changed(s);
+      if (c) {
+        changes.add(c.file);
+        plus += c.plus;
+        minus += c.minus;
+      } else others++;
+    } else others++;
+  }
+  const parts = [
+    files.size && "read " + count(files.size, "file"),
+    commands && "ran " + count(commands, "command"),
+    changes.size && "changed " + count(changes.size, "file"),
+    web && "looked " + (web === 1 ? "once" : web + " times") + " on the web",
+    agents && "gave work to " + count(agents, "agent"),
+    others && count(others, parts0(b) ? "step" : "other step"),
+    thought && b.steps.length === thought && "thought",
+  ].filter(Boolean) as string[];
+  const text = parts.join(", ");
+  return [text[0]?.toUpperCase() + text.slice(1), plus + minus > 0 && `+${plus} −${minus}`, failed && failed + " failed", b.ms !== null && lasted(b.ms)].filter(Boolean).join(" · ");
+}
+/** Nothing in it has a name of its own. */
+const parts0 = (b: Work): boolean => !b.steps.some((s) => ["command", "file", "change", "web", "agent"].includes(s.row.shape ?? ""));
+
+const MCP = /^mcp__(.+?)__(.+)$/;
+const oneLine = (s: string): string => s.replace(/\s+/g, " ").trim();
+
+/** A step in one line: what was done, and with what. */
+export function stepLine(row: Row): { what: string; with: string } {
+  const i = row.more ?? {};
+  if (row.kind === "thinking") return { what: "Thought", with: oneLine(row.text ?? "").slice(0, 200) };
+  const name = row.name ?? "";
+  const m = MCP.exec(name);
+  const file = str(i.file_path) || str(i.notebook_path) || str(i.path);
+  const known: Record<string, { what: string; with: string }> = {
+    Read: { what: "Read", with: file },
+    Glob: { what: "Looked for", with: str(i.pattern) },
+    Grep: { what: "Searched", with: str(i.pattern) + (str(i.path) ? " in " + str(i.path) : "") },
+    Write: { what: "Wrote", with: file },
+    Edit: { what: "Changed", with: file },
+    NotebookEdit: { what: "Changed", with: file },
+    WebFetch: { what: "Opened", with: str(i.url) },
+    WebSearch: { what: "Searched", with: str(i.query) },
+    AskUserQuestion: { what: "Asked", with: Array.isArray(i.questions) ? i.questions.map((q) => str((q as Record<string, unknown> | null)?.question)).join(" ") : "" },
+    ExitPlanMode: { what: "Planned", with: oneLine(str(i.plan)).slice(0, 200) },
+  };
+  if (Object.prototype.hasOwnProperty.call(known, name)) return known[name];
+  if (row.shape === "command") return { what: "Ran", with: str(i.command) };
+  if (row.shape === "agent") return { what: name === "Skill" ? "Skill" : "Agent", with: str(i.description) || str(i.skill) || str(i.name) || oneLine(str(i.prompt)).slice(0, 200) };
+  const first = Object.values(i).find((v): v is string => typeof v === "string" && v !== "");
+  return { what: m ? m[1].replace(/_/g, " ") : name || "Result", with: (m ? m[2].replace(/_/g, " ") + " " : "") + oneLine(first ?? "").slice(0, 200) };
+}
+
+// ---------------------------------------------------------------- since you looked
+
+/** What came after a block that was the last when the person left. */
+export function since(all: readonly Block[], last: string | null): { before: string; text: string } | null {
+  const at = last === null ? -1 : all.findIndex((b) => b.id === last);
+  const rest = at < 0 ? [] : all.slice(at + 1);
+  if (!rest.length) return null;
+  const answers = rest.filter((b) => b.kind === "text").length;
+  const files = new Set(rest.flatMap((b) => (b.kind === "work" ? b.steps.flatMap((s) => changed(s)?.file ?? []) : []))).size;
+  const questions = rest.flatMap((b) => (b.kind === "work" ? b.steps.filter((s) => s.row.name === "AskUserQuestion") : [])).length;
+  const parts = [answers && count(answers, "message"), files && count(files, "changed file"), questions && count(questions, "question")].filter(Boolean);
+  return { before: rest[0].id, text: "Since you looked" + (parts.length ? ": " + parts.join(", ") : "") };
+}
+
+// ---------------------------------------------------------------- the head
+
+export function stateWord(f: Facts, cards: number): { text: string; needs: boolean } {
+  switch (f.state) {
+    case "starting": return { text: "Starting", needs: false };
+    case "answers": return { text: "Working", needs: false };
+    case "asks": return { text: cards ? "Needs you" : "Needs you in the terminal", needs: true };
+    case "failed": return { text: "Broke off", needs: true };
+    case "ended": return { text: "Ended", needs: false };
+    default: return { text: f.background ? "Ready, something runs beside it" : "Ready", needs: false };
+  }
+}
+
+/** The names of what this Tether does not know, for the count. */
+export const unknowns = (rows: readonly Row[]): string[] => [...new Set(rows.flatMap((r) => (r.kind === "unknown" && r.name ? [r.name] : [])))];
+
+// ---------------------------------------------------------------- find
+
+/** The blocks that hold these words, in the order of the page. */
+export function found(all: readonly Block[], words: string): string[] {
+  const w = words.trim().toLowerCase();
+  if (!w) return [];
+  const has = (r: Row | null | undefined): boolean => !!r && [r.text, r.name, r.more ? JSON.stringify(r.more) : ""].some((t) => t?.toLowerCase().includes(w));
+  return all.filter((b) => (b.kind === "work" ? b.steps.some((s) => has(s.row) || has(s.result)) : has(b.row) || b.out?.some(has))).map((b) => b.id);
+}

@@ -1,6 +1,7 @@
 // CONTRACT FILE -- the only place the frontend talks to the Rust backend.
 import type { Ask } from "./notch/pure";
 import type { Pr } from "./prs/pure";
+import type { Row, Seen } from "./talk/pure";
 import type { Memory } from "./memory/pure";
 import type { Change, Entries, Old, OwnAbout } from "./own/pure";
 import { learnNames } from "./names";
@@ -492,6 +493,20 @@ export const api = {
   shelfShow: (machine: MachineId) => invoke<{ all: Shelved[]; problem: string | null }>("shelf_step", { machine, what: { do: "show" } }),
   /** `at`: when the question was asked, so that it is this one that is answered. */
   shelfAnswer: (machine: MachineId, uid: number, at: number, answer: Omit<ShelfAnswer, "at">) => invoke<void>("shelf_step", { machine, what: { do: "answer", uid, at, answer } }),
+  /** Whether sessions are shown as pages. */
+  talkOn: () => invoke<boolean>("talk_on"),
+  talkSwitch: (on: boolean) => invoke<void>("talk_switch", { on }),
+  /** The end of what was said in the session of this terminal. Rejects with the reason when it has no page. */
+  talkOpen: (tab: string) => invoke<Seen>("talk_open", { tab }),
+  /** What is new since the last look. */
+  talkLook: (tab: string) => invoke<Seen>("talk_look", { tab }),
+  /** What stands before the first row, and whether there is still more. */
+  talkPage: (tab: string) => invoke<[Row[], boolean]>("talk_page", { tab }),
+  /** A row that was cut, whole. */
+  talkRow: (tab: string, row: string) => invoke<Row>("talk_row", { tab, row }),
+  talkClose: (tab: string) => invoke<void>("talk_close", { tab }),
+  /** Counts why the terminal came up, and the names of what is not known. Never words of a session. */
+  talkCount: (why: string, unknown: string[]) => invoke<void>("talk_count", { why, unknown }),
   /** What stops a session on this machine now. */
   askShow: () => invoke<Ask[]>("ask_show"),
   askAnswer: (id: number, answer: AskAnswer) => invoke<void>("ask_answer", { id, answer }),

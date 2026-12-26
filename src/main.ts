@@ -32,6 +32,7 @@ import { mountShelf } from "./shelf/index";
 import { startDrive } from "./drive/index";
 import { mountClaudeTabs, mountShellTabs } from "./terminal/index";
 import { mountPersona } from "./persona/index";
+import { mountSwitch, type TalkSwitch } from "./talk/setting";
 import { mountApps } from "./apps/index";
 import type { KeptTab } from "./terminal/tabs";
 import { FrontBefore, keptMeta, readNote, writeNote, type TabNote } from "./terminal/util";
@@ -42,7 +43,7 @@ import { runSmoke, type SmokeHandles } from "./smoke";
 import { followOwn, loadOwn, mine, onOwn, putOwn } from "./own";
 import type { Theme } from "./own/pure";
 import { type Look, keepLook, look, onContrast, putLook } from "./look";
-import { appKeys } from "./platform";
+import { IS_MAC, appKeys } from "./platform";
 import { PERSON, answered, as, asNow, watchHands, who } from "./ui/who";
 
 /** The theme of the last start, for the moment before the settings are read. Up to 0.16 it was kept in the other key. */
@@ -158,6 +159,7 @@ function start(): void {
   let editor: EditorArea | null = null;
   let claudeTabs: ReturnType<typeof mountClaudeTabs> | null = null;
   let shellTabs: ReturnType<typeof mountShellTabs> | null = null;
+  let talk: TalkSwitch | null = null;
 
   // ---- dialogs -----------------------------------------------------------
 
@@ -826,6 +828,8 @@ function start(): void {
         ctx.toast("Open a Claude session first", "error");
         return;
       }
+      // It has to be seen where it lands.
+      talk?.now()?.terminal();
       claudeTabs.sendText(text);
     },
     toast(msg, kind = "info", seen) {
@@ -906,8 +910,10 @@ function start(): void {
       onSession: onClaudeSession,
       onRuns: onCarried,
       extra: (key) => tabRecs.get(key) ?? null,
+      focusPage: () => talk?.now()?.focus() ?? false,
     }),
   );
+  if (claudeTabs) talk = mountSwitch(ctx, claudeTabs);
   const persona = guard("persona", layout.claudeEl, () => (claudeTabs ? mountPersona(ctx, claudeTabs, () => layout.showLower("shelf")) : null));
   shellTabs = guard("shell", layout.shellEl, () => mountShellTabs(layout.shellEl, ctx));
   guard("apps", layout.appsEl, () => layout.appsEl.appendChild(mountApps(ctx)));
@@ -1099,6 +1105,7 @@ function start(): void {
       { label: "Dark", on: theme === "dark", action: () => chooseTheme("dark") },
       { label: "More contrast", on: contrast, action: () => change({ contrast: !contrast }), separatorBefore: true },
       { label: "Colours of before", on: before, action: () => change({ before: !before }) },
+      ...(talk ? [{ label: "Sessions as pages…", on: talk.on, action: () => talk?.ask(), separatorBefore: true }] : []),
     ]);
   };
   onContrast(() => {
@@ -1280,7 +1287,11 @@ function start(): void {
       } else if (appKeys(e) && key === "w") {
         take();
         if (!e.repeat) closeFocusedTab();
-      } else if (persona && appKeys(e) && key === "j") {
+      } else if (talk?.now() && appKeys(e) && key === "j" && claudeTabs?.frontTab()) {
+        // The other face of the session in front. From everywhere else the persona has this key.
+        take();
+        if (!e.repeat) talk.now()?.toggle();
+      } else if (persona && ((appKeys(e) && key === "j") || (IS_MAC && talk?.now() && appKeys(e, true) && key === "j"))) {
         take();
         if (!e.repeat) persona.toggle();
       } else if (e.ctrlKey && !e.metaKey && !e.altKey && (e.code === "Backquote" || e.key === "`")) {

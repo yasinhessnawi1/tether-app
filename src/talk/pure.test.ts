@@ -1,0 +1,107 @@
+import { describe, expect, it } from "vitest";
+import { blocks, changed, found, lasted, patchOf, since, stamp, stateWord, stepLine, summary, unknowns, type Block, type Facts, type Row } from "./pure";
+
+const row = (id: string, kind: Row["kind"], more: Partial<Row> = {}): Row => ({ id, at: 0, kind, ...more });
+const tool = (id: string, name: string, shape: string, input: Record<string, unknown> = {}): Row => row(id, "tool", { name, shape, call: "c" + id, more: input });
+const result = (id: string, of: string, more: Partial<Row> = {}): Row => row(id, "result", { call: "c" + of, ...more });
+const work = (b: Block) => b as Extract<Block, { kind: "work" }>;
+
+describe("blocks", () => {
+  const talk = [
+    row("p", "person", { text: "Go" }),
+    row("t", "thinking", { text: "Hm" }),
+    tool("1", "Read", "file", { file_path: "/a" }),
+    tool("2", "Read", "file", { file_path: "/b" }),
+    result("r2", "2"),
+    result("r1", "1"),
+    row("c", "claude", { text: "I change it" }),
+    tool("3", "Edit", "change", { file_path: "/a" }),
+    result("r3", "3", { more: { structuredPatch: [{ newStart: 4, lines: [" x", "-a", "+b", "+c"] }] } }),
+    tool("4", "Bash", "command", { command: "make" }),
+    row("e", "turn", { more: { ms: 125_000 } }),
+  ];
+
+  it("fold the work between two texts, and join results to their tools", () => {
+    const all = blocks(talk);
+    expect(all.map((b) => [b.kind, b.id])).toEqual([["said", "p"], ["work", "t"], ["text", "c"], ["work", "3"]]);
+    expect(work(all[1]).steps.map((s) => s.result?.id)).toEqual([undefined, "r1", "r2"]);
+    expect(summary(work(all[1]))).toBe("Read 2 files");
+    expect(summary(work(all[3]))).toBe("Ran 1 command, changed 1 file · +2 −1 · 2 min");
+  });
+
+  it("are drawn anew only when something has come to them", () => {
+    const before = blocks(talk.slice(0, 5)).map(stamp);
+    const after = blocks(talk).map(stamp);
+    expect([after[0] === before[0], after[1] === before[1]]).toEqual([true, false]);
+    expect(blocks([...talk, row("p2", "person")]).map(stamp).slice(0, 4)).toEqual(after);
+  });
+
+  it("put what a command printed under it", () => {
+    const all = blocks([row("a", "command", { name: "/effort", text: "high" }), row("b", "output", { text: "Set" }), row("c", "shell", { text: "ls" }), row("d", "output", { text: "x" }), row("e", "output", { text: "y" })]);
+    expect(all.map((b) => [b.kind, b.kind === "work" ? 0 : b.out?.length])).toEqual([["ran", 1], ["ran", 2]]);
+  });
+
+  it("keep what stands alone", () => {
+    expect(blocks([result("r", "gone"), row("o", "output"), row("u", "unknown", { name: "x" })]).map((b) => b.kind)).toEqual(["work", "note", "unknown"]);
+    const compact = blocks([row("a", "compact", { name: "boundary" }), row("b", "compact", { name: "summary", text: "all" })]);
+    expect([compact.length, compact[0].kind === "compact" && compact[0].out?.length]).toEqual([1, 1]);
+  });
+
+  it("have a drawing for every kind", () => {
+    const kinds: Row["kind"][] = ["person", "claude", "thinking", "tool", "result", "shell", "command", "output", "notice", "compact", "unknown"];
+    for (const k of kinds) expect(blocks([row("x", k)]).map((b) => !!b.kind)).toEqual([true]);
+    expect(blocks([row("x", "turn")])).toEqual([]);
+  });
+});
+
+describe("work in one line", () => {
+  const of = (...steps: Row[]) => summary(work(blocks(steps)[0]));
+  it("says what was done", () => {
+    expect(of(row("t", "thinking"))).toBe("Thought");
+    expect(of(tool("1", "TodoWrite", "list"))).toBe("1 step");
+    expect(of(tool("1", "Bash", "command"), tool("2", "mcp__a__b", "general"), tool("3", "WebFetch", "web"), tool("4", "Agent", "agent"))).toBe("Ran 1 command, looked once on the web, gave work to 1 agent, 1 other step");
+    expect(of(tool("1", "Bash", "command"), result("r", "1", { failed: true }))).toBe("Ran 1 command · 1 failed");
+  });
+  it("counts a new file whole, and a refused change not at all", () => {
+    const write = tool("1", "Write", "change", { file_path: "/n", content: "a\nb\n" });
+    expect(changed({ row: write, result: result("r", "1", { more: { structuredPatch: [] } }) })).toEqual({ file: "/n", plus: 2, minus: 0 });
+    expect(changed({ row: write, result: result("r", "1", { failed: true }) })).toBeNull();
+    expect(changed({ row: write, result: null })).toBeNull();
+  });
+  it("takes odd shapes", () => {
+    expect(patchOf(result("r", "1", { more: { structuredPatch: [null, { lines: "x" }, { lines: ["+a", 3] }] } })).map((p) => p.lines)).toEqual([[], [], ["+a"]]);
+    expect(stepLine(row("t", "tool", { name: "Read", more: null }))).toEqual({ what: "Read", with: "" });
+    expect(stepLine(tool("1", "constructor", "general", { a: "b" }))).toEqual({ what: "constructor", with: "b" });
+    expect(stepLine(tool("1", "mcp__my_files__read_one", "general", { path: "x\ny" }))).toEqual({ what: "my files", with: "read one x y" });
+    expect(stepLine(tool("1", "PowerShell", "command", { command: "dir" }))).toEqual({ what: "Ran", with: "dir" });
+  });
+  it("tells time in words", () => {
+    expect([400, 59_000, 61_000, 3_600_000, 5_400_000].map(lasted)).toEqual(["0 s", "59 s", "1 min", "1 h", "1 h 30 min"]);
+  });
+});
+
+describe("since you looked", () => {
+  const all = blocks([row("p", "person"), row("a", "claude"), tool("1", "Edit", "change", { file_path: "/a" }), result("r", "1", { more: { structuredPatch: [{ lines: ["+x"] }] } }), row("b", "claude")]);
+  it("counts what came", () => {
+    expect(since(all, "a")).toEqual({ before: "1", text: "Since you looked: 1 message, 1 changed file" });
+  });
+  it("says nothing when nothing came, or when the place is gone", () => {
+    expect([since(all, "b"), since(all, null), since(all, "gone")]).toEqual([null, null, null]);
+  });
+});
+
+it("find looks into folded work too", () => {
+  const all = blocks([row("p", "person", { text: "Look at ALPHA" }), tool("1", "Bash", "command", { command: "echo alpha" }), row("c", "claude", { text: "beta" })]);
+  expect([found(all, " alpha "), found(all, "beta"), found(all, " "), found(all, "x")]).toEqual([["p", "1"], ["c"], [], []]);
+});
+
+it("the state is a word", () => {
+  const f = { state: "asks", background: false } as Facts;
+  expect(stateWord(f, 1)).toEqual({ text: "Needs you", needs: true });
+  expect(stateWord(f, 0).text).toBe("Needs you in the terminal");
+  expect(stateWord({ ...f, state: "prompt", background: true }, 0).text).toBe("Ready, something runs beside it");
+});
+
+it("names of what is not known, once each", () => {
+  expect(unknowns([row("a", "unknown", { name: "x" }), row("b", "unknown", { name: "x" }), row("c", "claude")])).toEqual(["x"]);
+});
