@@ -64,6 +64,8 @@ export async function weight(hd: SmokeHandles, check: Check, env: WeightEnv): Pr
   });
 
   // The number above goes in steps of a frame, and a little more work can cost a whole one. These do not.
+  // The clock of the page knows whole ms only, so they are the mean of the middle half.
+  const mean = (some: number[]) => [...some].sort((a, b) => a - b).slice(5, 15).reduce((a, b) => a + b, 0) / 10;
   const work: number[] = [], place: number[] = [], paint: number[] = [];
   for (let i = 0; i < 40; i++) {
     const head = all(".ses-account").find((e) => /Studio/.test(e.textContent ?? ""))!;
@@ -83,9 +85,9 @@ export async function weight(hd: SmokeHandles, check: Check, env: WeightEnv): Pr
     if (i % 2) paint.push(performance.now() - c);
     await frame();
   }
-  await note("rows", async () => [middle(work), "ms to make the 400 rows"]);
-  await note("places", async () => [middle(place), "ms to style them and find their places"]);
-  await note("paint", async () => [middle(paint), "ms to draw them"]);
+  await note("rows", async () => [mean(work), "ms to make the 400 rows"]);
+  await note("places", async () => [mean(place), "ms to style them and find their places"]);
+  await note("paint", async () => [mean(paint), "ms to draw them"]);
 
   await check("weight tabs", async () => {
     for (let i = 0; i < TABS; i++) hd.ctx.newSession({ machine: "local", envConfigDir: null, cwd: env.cwd, title: "Session " + i });
