@@ -199,9 +199,12 @@ impl Doors {
     pub fn open(&self, dir: &Path, tab: &str) -> std::io::Result<PathBuf> {
         let mut open = lock(&self.0.open);
         if let Some((door, place)) = open.get(tab) {
-            // Another program runs there now.
+            // Another program runs there now. The counts go on: a request or an answer of the one before it
+            // would be taken for one of this.
             let mut s = lock(&door.state);
-            *s = In { made: s.made, ..In::default() };
+            *s = In { made: s.made, turn: s.turn + 1, asked: s.asked, ..In::default() };
+            drop(s);
+            door.stirred.notify_all();
             return Ok(place.clone());
         }
         let place = place_of(dir, tab);
@@ -729,6 +732,27 @@ mod tests {
         assert_eq!(doors.texts("1").iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["two"]);
         doors.end("1");
         assert!(!a.exists() && b.exists() && !doors.live("1"));
+    }
+
+    #[test]
+    fn a_request_of_the_program_before_is_not_taken_for_one_of_the_next() {
+        let f = folder("next");
+        let doors = Doors::default();
+        let at = doors.open(&f.0, "1").unwrap();
+        let ask = |at: PathBuf| std::thread::spawn(move || mod_calls(&at, "/orders", "").1);
+        let old = ask(at.clone());
+        until(|| doors.live("1"));
+        assert_eq!(doors.open(&f.0, "1").unwrap(), at);
+        assert!(old.join().unwrap().is_empty(), "it is let go");
+        assert!(!doors.live("1"), "the next one has not come yet");
+        let new = ask(at.clone());
+        until(|| doors.live("1"));
+        let d = doors.clone();
+        let order = std::thread::spawn(move || d.order("1", json!({ "do": "read" }), Duration::from_secs(9)));
+        let id = serde_json::from_str::<Value>(&new.join().unwrap()).unwrap()["id"].clone();
+        post(&at, json!([{ "what": "answer", "id": id, "value": 5 }]));
+        assert_eq!(order.join().unwrap(), Some(json!(5)));
+        doors.end("1");
     }
 
     #[test]
