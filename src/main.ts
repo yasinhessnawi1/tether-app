@@ -380,10 +380,11 @@ function start(): void {
       learnRemoteSoon(key, rec);
       if (activeClaudeKey === key) ctx.emit("active-session", rec.session);
     }
+    ctx.emit("sessions-changed", null);
+    if (n.restarted) return undefined;
     const title = (now && rec.session?.title) ?? n.title;
     const on = rec.machine === "local" ? "" : " on " + machineName(rec.machine);
     ctx.toast(moved ? `"${title}" met a usage limit${on} and goes on with ${n.account ?? "another account"}.` : `The limit is over: "${title}" goes on.`);
-    ctx.emit("sessions-changed", null);
     return n.account && tabSubtitle(rec.machine, n.account, "");
   };
 
@@ -772,6 +773,17 @@ function start(): void {
         ctx.toast("Could not open the session: " + errLine(e), "error");
       });
     },
+    async showPage(s: SessionInfo) {
+      try {
+        if (!(await talk?.sure())) return;
+        await openSession(s);
+        const key = tabRunning(s);
+        if (key !== null && claudeTabs?.frontTab()?.key === key) await talk?.show();
+      } catch (e) {
+        void log("error", "showPage: " + errText(e));
+        ctx.toast("Could not open the session: " + errLine(e), "error");
+      }
+    },
     newSession(o: NewSessionOpts) {
       const folder = basename(o.cwd) || o.cwd;
       const key = "new:" + Date.now() + ":" + ++tabSeq;
@@ -916,6 +928,7 @@ function start(): void {
       onRuns: onCarried,
       extra: (key) => tabRecs.get(key) ?? null,
       focusPage: () => talk?.now()?.focus() ?? false,
+      entries: (key, spec) => talk?.entry(key, spec, () => claudeTabs?.activate(key)) ?? [],
     }),
   );
   if (claudeTabs) talk = mountSwitch(ctx, claudeTabs);

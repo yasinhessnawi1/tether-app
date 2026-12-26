@@ -4,6 +4,7 @@ One light window for all your Claude Code sessions: every account, every compute
 terminals, files and pages.
 
 - **Every session in one list**, by account or project, across all your Claude accounts and computers. A click opens it in a real terminal, with the right account and folder.
+- **A session as a page**, if you like that better than a terminal: right-click its tab or its row, "Show as page". What was said, the work folded to one line, questions as cards and a box to write in, for sessions that run already too. The terminal stays behind it, one key away (`⌘J`, elsewhere `Ctrl+Shift+J`).
 - **Sessions outlive the window.** Quit or update Tether, and they run on.
 - **Your other computers and servers**: pair them with a code, and their sessions open like your own.
 - **Files beside the session**: Markdown (also saved as a PDF), code, tables, notebooks, JSON, pictures, sound, film, PDF, and the text of Word files. Nothing in a file runs or loads from the web before you say so.

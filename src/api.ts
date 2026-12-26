@@ -509,6 +509,8 @@ export const api = {
    *  and nothing stands in Claude's own box. `later`: not while Claude works. */
   talkSend: (tab: string, text: string, empty: boolean, later: boolean) => invoke<Outcome>("talk_send", { tab, text, empty, later }),
   talkStop: (tab: string) => invoke<Outcome>("talk_stop", { tab }),
+  /** Ends the program of a session that rests and resumes the session with what shows its text live. */
+  talkRestart: (tab: string) => invoke<void>("talk_restart", { tab }),
   talkClose: (tab: string) => invoke<void>("talk_close", { tab }),
   /** Counts why the terminal came up, and the names of what is not known. Never words of a session. */
   talkCount: (why: string, unknown: string[]) => invoke<void>("talk_count", { why, unknown }),

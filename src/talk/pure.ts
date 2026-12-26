@@ -41,6 +41,23 @@ export interface Facts {
   /** text comes as it is written, and a message can go while Claude works */
   live: boolean;
   broken: string | null;
+  /** why nothing of what was said is here, although it should be */
+  missing: string | null;
+  /** why text comes only once it is finished; `restart`: the same session started again would show it live */
+  blocks: { why: string; restart: boolean } | null;
+}
+
+/** Why a tab can have no page, for its menu: null when it can, empty when nobody would look for one there. */
+export function pageNot(spec: { machine: string; args?: string[] } | undefined): string | null {
+  if (!spec || spec.args?.[0] === "auth") return "";
+  return spec.machine === "local" || spec.machine.startsWith("peer:") ? null : "not over ssh";
+}
+
+/** What stands on a page without a word of a conversation. Null: it is on its way. */
+export function emptyText(f: Facts): { text: string; terminal: boolean } | null {
+  if (f.missing) return { text: "Tether cannot find this conversation. " + f.missing, terminal: true };
+  if (f.state === "prompt" || f.state === "failed") return { text: "Nothing was said in this session yet.", terminal: false };
+  return f.state === "ended" ? { text: "Nothing of this session is here. It has ended.", terminal: true } : null;
 }
 
 /** What Claude writes now, from `from` on. */

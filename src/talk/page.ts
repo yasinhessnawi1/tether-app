@@ -15,7 +15,7 @@ import { Box } from "./box";
 import { card } from "./cards";
 import { draw, type Hands } from "./draw";
 import { Faces } from "./face";
-import { blocks, found, grown, isLive, liveRows, since, stamp, stateWord, unknowns, type Block, type Facts, type Live, type Outcome, type Row, type Seen } from "./pure";
+import { blocks, emptyText, found, grown, isLive, liveRows, since, stamp, stateWord, unknowns, type Block, type Facts, type Live, type Outcome, type Row, type Seen } from "./pure";
 import type { Queue, Waiting } from "./queue";
 import { isHere, maker, seen, wordsOf, type Goes } from "./text";
 
@@ -66,6 +66,11 @@ export class TalkPage {
   private readonly now = h("div", { class: "tk-now", hidden: true });
   private readonly room = h("div", { "aria-hidden": "true" });
   private readonly scroller: HTMLElement;
+  /** In place of a conversation: why there is none. */
+  private readonly none = h("div", { class: "tk-empty", role: "status", hidden: true });
+  /** Text comes in blocks: why, and what the person can do about it. */
+  private readonly blocky = h("details", { class: "tk-blocks", "data-agent": "never", hidden: true });
+  private blockyIs = "";
   private readonly below = h("button", { class: "btn tk-below", type: "button", hidden: true }, "More below");
   private readonly cards = h("div", { class: "tk-cards" });
   private readonly box: Box;
@@ -138,12 +143,13 @@ export class TalkPage {
     const shut = h("button", { class: "tk-quiet", type: "button", title: "Close", "aria-label": "Close find" }, "×");
     shut.addEventListener("click", () => this.findClose());
     this.finder = h("div", { class: "tk-find", hidden: true }, this.findIn, this.findSays, step(-1), step(1), shut);
-    this.scroller = h("div", { class: "tk-page selectable", tabIndex: 0, role: "log", "aria-label": "What was said in this session" }, this.col, this.now, this.room);
+    this.scroller = h("div", { class: "tk-page selectable", tabIndex: 0, role: "log", "aria-label": "What was said in this session" }, this.none, this.col, this.now, this.room);
     this.scroller.setAttribute("aria-live", "off");
     this.el = h(
       "div",
       { class: "tk" },
       h("div", { class: "tk-head" }, this.name, this.where, this.state, this.unfoldAll, toTerminal),
+      this.blocky,
       h("div", { class: "tk-body" }, this.finder, this.addressBar, this.scroller, this.below),
       h("div", { class: "tk-foot" }, this.cards, this.box.el),
     );
@@ -249,6 +255,15 @@ export class TalkPage {
 
   focus(): void {
     this.box.focus();
+  }
+
+  /** The person has asked for the page. */
+  shown(): void {
+    // Before the first look the terminal stays in front.
+    if (!this.facts) return;
+    this.face();
+    if (this.front) this.focus();
+    this.soon();
   }
 
   /** Words of another part of the window, for the person to send. */
@@ -374,6 +389,37 @@ export class TalkPage {
     this.soon();
   }
 
+  /** The same session once more, with what shows its text live. Only by the person's own press. */
+  private async restart(go: HTMLButtonElement): Promise<void> {
+    go.disabled = true;
+    go.textContent = "Restarting";
+    const why = await api.talkRestart(this.pty).then(() => "", errText);
+    if (this.gone) return;
+    this.blockyIs = "";
+    this.drawBlocky();
+    if (why) this.box.say("Not restarted. " + why, ["Go to the terminal", () => this.toTerminal()]);
+    this.soon();
+  }
+
+  private drawBlocky(): void {
+    const b = this.facts?.blocks ?? null;
+    const rests = this.facts?.state === "prompt" || this.facts?.state === "failed";
+    const as = JSON.stringify([b, rests]);
+    if (as === this.blockyIs) return;
+    this.blockyIs = as;
+    this.blocky.hidden = !b;
+    if (!b) return void (this.blocky.open = false);
+    const go = h("button", { class: "btn", type: "button", disabled: !rests }, "Restart for live text");
+    go.addEventListener("click", (e) => {
+      if (e.isTrusted) void this.restart(go);
+    });
+    this.blocky.replaceChildren(
+      h("summary", null, "Text comes in blocks"),
+      h("p", null, b.why + " Each text is here once it is finished."),
+      ...(b.restart ? [h("p", null, "A restart ends Claude here and resumes the same session at once, with the same rights. Nothing of the conversation is lost." + (rests ? "" : " It can be done when Claude has finished.")), go] : []),
+    );
+  }
+
   private toTerminal(): void {
     this.kept.faces.terminal();
     this.face();
@@ -436,6 +482,7 @@ export class TalkPage {
     }
     this.judge();
     this.head();
+    this.drawBlocky();
     if (seen.facts.state !== "answers") this.stopped = false;
     this.box.see(this.facts);
     const next = this.asks.length ? null : this.kept.queue.next(this.facts);
@@ -544,6 +591,7 @@ export class TalkPage {
       rest.remove();
     }
     this.working(all);
+    this.empty(all);
     this.settle();
     if (this.first && all.length) {
       this.first = false;
@@ -575,6 +623,17 @@ export class TalkPage {
       h("div", { class: "tk-now-line" }, h("b", null, "Working"), h("span", null, [step && "runs " + (step.row.name ?? ""), time].filter(Boolean).join(" · "))),
       ...this.kept.handed.map((t) => h("div", { class: "tk-next" }, h("span", null, "Claude reads this next"), h("div", null, t))),
     );
+  }
+
+  /** A page is never blank without a word about it. */
+  private empty(all: Block[]): void {
+    const e = all.length ? null : emptyText(this.facts!);
+    this.none.hidden = !e;
+    if (!e) return void this.none.replaceChildren();
+    if (this.none.firstElementChild?.textContent === e.text) return;
+    const go = h("button", { class: "btn", type: "button" }, "Go to the terminal");
+    go.addEventListener("click", () => this.toTerminal());
+    this.none.replaceChildren(h("p", null, e.text), ...(e.terminal ? [go] : []));
   }
 
   private head(): void {

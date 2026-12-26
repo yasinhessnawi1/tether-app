@@ -1,11 +1,30 @@
 import { describe, expect, it } from "vitest";
-import { blocks, changed, found, givenTo, lasted, patchOf, since, stamp, stateWord, stepLine, summary, unknowns, type Block, type Facts, type Row } from "./pure";
+import { blocks, changed, emptyText, found, givenTo, lasted, pageNot, patchOf, since, stamp, stateWord, stepLine, summary, unknowns, type Block, type Facts, type Row } from "./pure";
 import { maker, wordsOf } from "./text";
 
 const row = (id: string, kind: Row["kind"], more: Partial<Row> = {}): Row => ({ id, at: 0, kind, ...more });
 const tool = (id: string, name: string, shape: string, input: Record<string, unknown> = {}): Row => row(id, "tool", { name, shape, call: "c" + id, more: input });
 const result = (id: string, of: string, more: Partial<Row> = {}): Row => row(id, "result", { call: "c" + of, ...more });
 const work = (b: Block) => b as Extract<Block, { kind: "work" }>;
+
+describe("which tabs have a page", () => {
+  it("every session, and the others say why not", () => {
+    expect(pageNot({ machine: "local", args: ["--resume", "x"] })).toBeNull();
+    expect(pageNot({ machine: "peer:ab" })).toBeNull();
+    expect(pageNot({ machine: "box" })).toBe("not over ssh");
+    expect(pageNot({ machine: "local", args: ["auth", "login"] })).toBe("");
+    expect(pageNot(undefined)).toBe("");
+  });
+
+  it("is never blank without a word", () => {
+    const f = (more: Partial<Facts>) => ({ state: "prompt", missing: null, ...more }) as Facts;
+    expect(emptyText(f({ state: "answers", missing: "Its file is not there." }))).toEqual({ text: "Tether cannot find this conversation. Its file is not there.", terminal: true });
+    expect(emptyText(f({}))?.text).toContain("Nothing was said");
+    expect(emptyText(f({ state: "ended" }))?.terminal).toBe(true);
+    // the first words are on their way
+    expect(emptyText(f({ state: "answers" }))).toBeNull();
+  });
+});
 
 describe("blocks", () => {
   const talk = [

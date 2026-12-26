@@ -6,7 +6,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { h } from "../dom";
 import { IS_MAC } from "../platform";
 import { icon, setSign, sign } from "../ui/icons";
-import { openMenu } from "../ui/menu";
+import { openMenu, type MenuItem } from "../ui/menu";
 import { programFacts, signOf, wordOf } from "../ui/signs";
 import { as, who, type Who } from "../ui/who";
 import { CAREFUL_MS, standsAt } from "./gate";
@@ -51,6 +51,8 @@ export interface FrontTab {
   key: string;
   view: TermView;
   pane: HTMLElement;
+  /** what runs there, and where */
+  spec: TermSpec;
   title(): string;
 }
 
@@ -90,6 +92,8 @@ export interface TermTabsOptions {
   onClosed?(key: string): void;
   /** The person wants to name the session of this tab. */
   rename?(key: string): void;
+  /** More entries for the menu of this tab. */
+  entries?(key: string, spec: TermSpec): MenuItem[];
   /** Another program runs in the tab's terminal; `moved`: under another account. What the tab says below its title, if that changes. */
   onRuns?(key: string, note: TabNote, moved: boolean): string | undefined;
   /** The spec to use for 'press Enter to restart'. */
@@ -523,7 +527,7 @@ export class TermTabs {
   frontTab(): FrontTab | null {
     const t = this.active;
     if (!t || !(t.view instanceof TermView)) return null;
-    return { key: t.key, view: t.view, pane: t.paneEl, title: () => t.titleEl.textContent ?? "" };
+    return { key: t.key, view: t.view, pane: t.paneEl, spec: t.spec, title: () => t.titleEl.textContent ?? "" };
   }
 
   /** The keyboard goes to this terminal when the person did this, and nowhere when somebody else did. */
@@ -644,6 +648,7 @@ export class TermTabs {
           ]
         : []),
       ...(page?.sizes() ?? []),
+      ...((!page && tab.spec && this.opts.entries?.(tab.key, tab.spec)) || []),
       { label: "Move to the start", separatorBefore: !!page, disabled: this.tabs[0] === tab, action: () => (this.sortSelf(false), this.arrange([tab.key, ...this.keys().filter((k) => k !== tab.key)])) },
       { label: "Sort by use now", disabled: this.tabs.length < 2, action: () => this.sortByUse() },
       { label: "Keep sorted by use", on: this.bySelf, action: () => this.sortSelf(!this.bySelf) },

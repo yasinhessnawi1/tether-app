@@ -1222,6 +1222,9 @@ async function sessionRows(
 
 export type Check = (name: string, run: () => Promise<string | void>) => Promise<void>;
 
+/** A session of the made-up home. */
+const KEPT = "aaaaaaaa-0000-4000-8000-000000000001";
+
 async function smokeKeep(hd: SmokeHandles, check: Check): Promise<void> {
   const cwd = (await api.appEnv("TETHER_SMOKE_CWD")) || (await api.fsHome("local"));
   await check("something to keep", async () => {
@@ -1231,7 +1234,7 @@ async function smokeKeep(hd: SmokeHandles, check: Check): Promise<void> {
     if (!(await until(() => hd.shell!.screenText().trim().length > 0, 10000))) throw new Error("the shell printed nothing");
     hd.shell.sendText("kept=yes; echo before-$((40+2))\r");
     if (!(await until(() => hd.shell!.screenText().includes("before-42"), 10000))) throw new Error("no output; screen: " + gist(hd.shell.screenText()));
-    hd.ctx.newSession({ machine: "local", envConfigDir: null, cwd, title: "Kept session", profileName: "Main" });
+    hd.ctx.newSession({ machine: "local", envConfigDir: null, cwd, title: "Kept session", profileName: "Main", args: ["--resume", KEPT] });
     if (!(await until(() => hd.claude!.screenText().includes("FAKE CLAUDE ready"), 10000))) throw new Error("claude did not start; screen: " + gist(hd.claude.screenText()));
     // It goes on after the quit, with nobody there.
     hd.shell.sendText("(sleep 4; echo while-away) &\r");
@@ -1253,6 +1256,23 @@ async function smokeKept(hd: SmokeHandles, check: Check): Promise<void> {
     if (hd.claude.screenText().split("FAKE CLAUDE ready").length !== 2) throw new Error("it was started again");
     const tab = document.querySelector(".lay-claude .term-tab, .term-tab");
     return tab?.textContent ?? "";
+  });
+  await check("one that ran through the restart as a page", async () => {
+    const shown = (sel: string) => [...document.querySelectorAll<HTMLElement>(sel)].filter((e) => e.getClientRects().length > 0);
+    shown(".lay-claude .term-tab")[0].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 60 }));
+    const entry = () => shown(".ses-menu-item").find((e) => /^Show as page/.test(e.textContent ?? ""));
+    if (!(await until(() => !!entry(), 3000))) throw new Error("its menu has no entry for it");
+    entry()!.click();
+    const on = () => shown(".ses-modal .ses-primary").find((b) => b.textContent === "Switch on");
+    if (!(await until(() => !!on(), 3000))) throw new Error("the entry did not lead to the switch");
+    on()!.click();
+    hd.claude!.sendText("/runs idle\r");
+    const is = await until(() => shown(".tk").length === 1, 8000);
+    const why = shown(".tk-why")[0]?.textContent ?? shown(".tk-wrong")[0]?.textContent ?? "nothing";
+    hd.claude!.sendText("/runs gone\r");
+    await api.talkSwitch(false);
+    if (!is) throw new Error("no page: " + why);
+    if (hd.claude!.screenText().split("FAKE CLAUDE ready").length !== 2) throw new Error("it was started again for that");
   });
   hd.claude?.closeAll();
   hd.shell?.closeAll();

@@ -126,6 +126,11 @@ export class Faces {
     if (this.chosen === "view") this.counted(reason);
   }
 
+  /** The person asks for the page. */
+  page(): void {
+    this.chosen = "view";
+  }
+
   /** Something needs the terminal now, and the person asked for that. */
   terminal(): void {
     this.chosen = "terminal";

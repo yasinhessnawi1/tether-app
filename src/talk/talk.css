@@ -15,6 +15,14 @@
 .tk kbd, .tk-back kbd { font: inherit; font-size: calc(12px * var(--text-scale, 1)); color: var(--fg-faint); }
 .tk-faint { font-size: calc(12px * var(--text-scale, 1)); color: var(--fg-faint); }
 
+.tk-blocks { flex: none; padding: 4px 16px; border-bottom: 1px solid var(--border); font-size: calc(12px * var(--text-scale, 1)); line-height: calc(18px * var(--text-scale, 1)); color: var(--fg-muted); }
+.tk-blocks summary { width: max-content; cursor: pointer; }
+.tk-blocks summary:hover { color: var(--fg); }
+.tk-blocks p { max-width: calc(680px * var(--text-scale, 1)); margin: 4px 0 6px; }
+.tk-blocks .btn { margin: 2px 0 6px; }
+.tk-empty { max-width: calc(680px * var(--text-scale, 1)); margin: 0 auto 16px; font-size: calc(15px * var(--text-scale, 1)); line-height: calc(24px * var(--text-scale, 1)); color: var(--fg-muted); overflow-wrap: anywhere; }
+.tk-empty p { margin: 0 0 10px; }
+
 .tk-body { position: relative; flex: 1; min-height: 0; display: flex; }
 .tk-page { position: relative; flex: 1; min-width: 0; overflow-y: scroll; padding: 24px 24px 16px; outline: 0; }
 .tk-page:focus-visible { box-shadow: inset 0 0 0 1px var(--accent); }

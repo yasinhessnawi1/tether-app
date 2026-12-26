@@ -21,6 +21,10 @@ export interface TalkTabs {
 export interface Talk {
   /** The key. False: what is in front has no page, and never will. */
   toggle(): boolean;
+  /** The page of the session in front, whatever was chosen for it before. It says why when there is none. */
+  show(): void;
+  /** This tab shows its page now. */
+  shows(key: string): boolean;
   /** Keyboard for the page in front. False: the terminal has it. */
   focus(): boolean;
   /** Puts words into the box of the page in front. False: the terminal is in front. */
@@ -33,6 +37,8 @@ export function mountTalk(ctx: AppCtx, tabs: TalkTabs): Talk {
   /** Why a terminal has no page. */
   const none = new Map<string, string>();
   let page: TalkPage | null = null;
+  /** The terminal whose page the person has asked for: they hear why there is none. */
+  let wanted: string | null = null;
   let saved: Record<string, unknown> = {};
   try {
     saved = Object(JSON.parse(localStorage.getItem(KEEP) ?? "{}"));
@@ -97,11 +103,33 @@ export function mountTalk(ctx: AppCtx, tabs: TalkTabs): Talk {
     k.pty = pty;
     const p = new TalkPage(ctx, tab, pty, k);
     page = p;
-    p.start().catch((e: unknown) => {
+    p.start().then(() => {
+      if (wanted !== pty) return;
+      wanted = null;
+      if (p.front) p.focus();
+    }, (e: unknown) => {
       none.set(pty, String(e));
       p.end();
       if (page === p) page = null;
+      if (wanted !== pty) return;
+      wanted = null;
+      ctx.toast("No page: " + String(e));
     });
+  };
+  const show = () => {
+    const tab = tabs.frontTab();
+    if (!tab) return;
+    const pty = tab.view.ptyId;
+    const was = saved[tab.key] as { face?: unknown } | undefined;
+    if (was) was.face = "view";
+    // What failed once may work now.
+    if (pty) none.delete(pty);
+    wanted = pty;
+    const k = kept.get(tab.key);
+    k?.faces.page();
+    change();
+    page?.shown();
+    save();
   };
   const offs = [
     ctx.on("tab-front", change),
@@ -123,9 +151,11 @@ export function mountTalk(ctx: AppCtx, tabs: TalkTabs): Talk {
       const tab = tabs.frontTab();
       if (!tab) return false;
       if (page) (page.toggle(), save());
-      else ctx.toast(none.get(tab.view.ptyId ?? "") ?? "This session has no page. It runs in its terminal.");
+      else show();
       return true;
     },
+    show,
+    shows: (key) => page?.tab.key === key && page.front,
     focus() {
       if (!page?.front) return false;
       page.focus();

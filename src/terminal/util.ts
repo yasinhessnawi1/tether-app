@@ -184,6 +184,8 @@ export interface TabNote {
   calls?: boolean;
   /** The name of the account a session has moved to by itself, see carry.rs. */
   account?: string;
+  /** Its program was exchanged for its page, see talk/mod.rs, and not because of a limit. */
+  restarted?: boolean;
 }
 
 /**

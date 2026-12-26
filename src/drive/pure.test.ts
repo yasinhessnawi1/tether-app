@@ -29,7 +29,21 @@ describe("what a session may use", () => {
     expect(shelf).toContain("own(stopCard(a))");
   });
 
+  it("never switches pages on, never restarts for them, and neither reads nor presses in one", () => {
+    const setting = readFileSync("src/talk/setting.ts", "utf8");
+    expect(setting.match(/openModal\(\{[^\n]*/g)).toEqual([expect.stringContaining('agent: "never"')]);
+    expect(setting.match(/api\.talkSwitch\(/g)).toHaveLength(2);
+    const page = readFileSync("src/talk/page.ts", "utf8");
+    expect(page).toContain('{ class: "tk-blocks", "data-agent": "never", hidden: true }');
+    expect(page).toContain("if (e.isTrusted) void this.restart(go);");
+    expect(page.match(/this\.restart\(/g)).toHaveLength(1);
+    // The page and the button to it lie in the pane of a terminal, which is closed to them.
+    expect(readFileSync("src/drive/screen.ts", "utf8")).toMatch(/const CLOSED = .*\.term-body/);
+    expect(readFileSync("src/terminal/tabs.ts", "utf8")).toContain('this.body = h("div", { class: "term-body" }');
+  });
+
   it("asks before a closed session is started", () => {
+    expect(readFileSync("src/sessions/index.ts", "utf8")).toContain('ctx.showPage(s), { agent: s.live ? undefined : "each" }');
     expect(readFileSync("src/sessions/index.ts", "utf8")).toContain('"data-agent": s.live ? "free" : "each"');
   });
 

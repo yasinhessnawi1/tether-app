@@ -7,7 +7,9 @@ import { basename } from "../dom";
 import { machineName } from "../names";
 import { TermTabs, type Fixed, type FrontTab, type KeptTab } from "./tabs";
 import { isSubcommand } from "../launch";
+import type { MenuItem } from "../ui/menu";
 import { asNow } from "../ui/who";
+import type { TermSpec } from "./term";
 import { resumeArgs, type TabNote } from "./util";
 
 export { TermView } from "./term";
@@ -38,6 +40,7 @@ export interface ClaudeTabsOptions {
   extra?(key: string): unknown;
   /** See `TermTabsOptions`. */
   focusPage?(): boolean;
+  entries?(key: string, spec: TermSpec): MenuItem[];
   /** The session list shows a local tab's process running this session (after /clear or /resume, another one). */
   onSession?(key: string, s: SessionInfo): void;
 }
@@ -225,6 +228,7 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
       },
       onStatus: (key) => ctx.emit("tab-told", key),
       focusPage: () => opts.focusPage?.() ?? false,
+      entries: (key, spec) => opts.entries?.(key, spec) ?? [],
       onExit: (key, code) => opts.onExit?.(key, code),
       onRuns: (key, note, moved) => opts.onRuns?.(key, note, moved),
       onBroke: (key, worked, sure, unseen) => ctx.emit("tab-broke", { key, worked, sure, unseen }),

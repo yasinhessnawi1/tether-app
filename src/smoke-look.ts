@@ -1090,12 +1090,52 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     if (all(".tk").length) throw new Error("there is a page although nobody asked for it");
     await wants("Sessions as pages");
     await must(() => dialogTitle() === "Sessions as pages", "the menu did not open the setting");
+    await key(KEY.escape);
+    await noDialog();
+    /** The entry in the menu of a tab or a row. */
+    const asPage = async (el: HTMLElement, name: string) => {
+      await click(el, "right");
+      await must(() => shown(".ses-menu-item").some((e) => /^Show as page/.test(e.textContent ?? "")), () => "the menu says " + shown(".ses-menu-item").map((e) => e.textContent).join(", "));
+      if (name) await picture(name);
+      await click(one(".ses-menu-item", "Show as page"));
+    };
+    // It runs before pages are switched on, and nothing is started for its page.
+    await open("Count the rows");
+    const tab = () => one(".lay-claude .term-tab", "Count the rows");
+    const begun = () => claude.screenText().split("FAKE CLAUDE ready").length - 1;
+    await asPage(tab(), "dark-page-tab-menu");
+    await must(() => dialogTitle() === "Sessions as pages", "the entry did not lead to the switch");
     await picture("dark-page-setting");
     await click(one(".ses-modal .ses-primary", "Switch on"));
     await noDialog();
     try {
-      await open("Count the rows");
       await must(() => /Claude is starting/.test(why()), () => "before Claude is ready the line says " + JSON.stringify(why()));
+      tells("/runs idle");
+      await comes("for a session that ran before");
+      if (begun() !== 1) throw new Error("it was started again");
+      await must(() => /Nothing was said/.test(shown(".tk-empty")[0]?.textContent ?? ""), () => "a page without words says " + JSON.stringify(page().innerText));
+      await picture("dark-page-empty");
+      // Its words come in blocks. The restart waits for what may stand in Claude's box.
+      const blocky = () => shown(".tk-blocks")[0];
+      await must(() => !!blocky(), "nothing says that text comes in blocks");
+      await click(one(".tk-blocks summary"));
+      await picture("dark-page-blocks");
+      await click(one(".tk-blocks .btn", "Restart for live text"));
+      await must(() => /Not restarted\. .*own box/.test(shown(".tk-note-line")[0]?.textContent ?? ""), () => "the restart says " + JSON.stringify(one(".tk-box").textContent));
+      if (begun() !== 1) throw new Error("it was restarted over what stood there");
+      await click(one(".tk-write"));
+      await hand("type Before the restart");
+      await key(KEY.enter);
+      await click(one(".tk-note-line button", "It is empty, send"));
+      await must(() => shown(".tk-text").some((e) => /Before the restart/.test(e.textContent ?? "")) && /Ready/.test(one(".tk-state").textContent ?? ""), () => "no answer: " + page().innerText, 14000);
+      if (!blocky().hasAttribute("open")) await click(one(".tk-blocks summary"));
+      await click(one(".tk-blocks .btn", "Restart for live text"));
+      await must(() => begun() === 1 && /--plugin-dir/.test(claude.screenText().replace(/\n/g, "")), () => "it was not restarted with the mod: " + gist(claude.screenText()), 15000);
+      if (!claude.screenText().replace(/\n/g, "").includes("--resume aaaaaaaa")) throw new Error("another session was started");
+      if (all(".toast").some((t) => /limit/.test(t.textContent ?? ""))) throw new Error("it says something of a limit");
+      tells("/runs idle");
+      await must(() => !!page() && !blocky() && shown(".tk-text").length === 1, () => "after the restart: " + (page()?.innerText ?? why()), 9000);
+      await picture("dark-page-restarted");
 
       // What stands in a transcript is foreign: none of it may run, load or lead somewhere by itself.
       const at = (s: number) => new Date(Date.now() - 600000 + s * 1000).toISOString();
@@ -1312,6 +1352,18 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await keyboardIn(".lay-claude", "after the key");
       tells("/runs idle");
       await comes("when the dialog is over");
+
+      // Ended, its tab closed, and opened again from its row.
+      tells("/runs gone");
+      tells("/exit");
+      await must(() => tab().classList.contains("term-tab-exited"), "it did not end");
+      await click(tab().querySelector<HTMLElement>(".term-tab-close")!);
+      await must(() => !shown(".lay-claude .term-tab").some((e) => /Count the rows/.test(e.textContent ?? "")), "its tab stayed");
+      await asPage(one(".ses-row", "Count the rows"), "dark-page-row-menu");
+      await must(() => claude.screenText().includes("FAKE CLAUDE ready"), "the row opened nothing", 10000);
+      tells("/runs idle");
+      await comes("for one that had ended");
+      if (!/It is printed/.test(page().innerText)) throw new Error("its conversation is not there");
       return "read, found, answered, given way and come back";
     } finally {
       tells("/runs gone");

@@ -88,6 +88,8 @@ export interface AppEvents {
 export interface AppCtx {
   /** Open/focus a Claude terminal tab for this session and point the file tree at its cwd. */
   openSession(s: SessionInfo): void;
+  /** The same, and then as a page. Where pages are off the person is asked first. */
+  showPage(s: SessionInfo): Promise<void>;
   /**
    * Ends a session that runs under Tether, here or on a paired machine; asks first unless `agreed`.
    * About one that runs outside Tether it always asks. True once it runs no more.

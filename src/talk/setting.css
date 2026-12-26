@@ -1,0 +1,6 @@
+/* The way to a session's page while pages are off. It lies over the terminal, and shows with the mouse. */
+.tk-offer { position: absolute; top: 8px; right: 18px; z-index: 4; background: var(--bg-raised); opacity: 0; }
+.term-pane:hover > .tk-offer, .tk-offer:focus-visible { opacity: 1; }
+.tk-offer[hidden] { display: none; }
+.tk-wrong { color: var(--danger); }
+.tk-wrong:empty { display: none; }

@@ -526,6 +526,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
       { facts: about(s) },
       { heading: "This session" },
       { label: "Open", action: () => ctx.openSession(s), agent: s.live ? undefined : "each" },
+      item("Show as page", kindOf(s.machine) === "ssh" && "not over ssh", () => void ctx.showPage(s), { agent: s.live ? undefined : "each" }),
       { label: "Rename...", action: () => rename(s) },
       ...(s.live ? [{ label: "End session...", action: () => void ctx.endSession(s) }] : []),
       archivedWhy(s) ? { label: "Move out of the archive", action: () => mark([s], "keep") } : item("Archive", s.live && "it is running", () => mark([s], "archive")),
