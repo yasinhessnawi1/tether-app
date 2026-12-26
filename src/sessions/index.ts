@@ -575,7 +575,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
   function setStop(): void {
     const all = lines();
     const stop = all.find((r) => r.dataset.line === stopId) ?? all.find((r) => r.classList.contains("ses-active")) ?? all[0];
-    for (const r of all) r.tabIndex = r === stop ? 0 : -1;
+    for (const r of all) if (r.tabIndex !== (r === stop ? 0 : -1)) r.tabIndex = r === stop ? 0 : -1;
   }
   function onListKey(e: KeyboardEvent): void {
     const at = e.target;
@@ -629,26 +629,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     if (worthShowing(memoryOf(s))) row.appendChild(h("span", { class: "ses-badge ses-mem" }, size(memoryOf(s))));
     // at a limit the button beside it says until when
     if (said.sign !== "limit") row.appendChild(wordEl(said, s.updatedAt));
-    if (!s.live && sessionKey(s) !== activeKey) {
-      const b = iconBtn(archived ? "unarchive" : "archive", archived ? "Move out of the archive" : "Archive", archived ? "unarchive" : "archive-row");
-      b.classList.add("ses-row-act");
-      b.dataset.agent = "ask";
-      b.addEventListener("click", (e) => {
-        e.stopPropagation(); // the row opens the session
-        mark([s], archived ? "keep" : "archive");
-      });
-      row.appendChild(b);
-    }
-    if (s.live) {
-      const b = iconBtn("x", "End session", "end-row");
-      b.classList.add("ses-row-act", "ses-row-end");
-      b.dataset.agent = "each";
-      b.addEventListener("click", (e) => {
-        e.stopPropagation(); // the row opens the session
-        void ctx.endSession(s);
-      });
-      row.appendChild(b);
-    }
+    acts.set(row, () => rowButton(s, archived));
     row.setAttribute("data-key", key);
     line(row, "s:" + key);
     row.setAttribute("data-session-id", s.sessionId);
@@ -666,6 +647,42 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     });
     return row;
   }
+
+  /** The one button of a row, only while the pointer is on it: hundreds that nobody sees would cost each redraw. */
+  function rowButton(s: SessionInfo, archived: boolean): HTMLElement | null {
+    const button = (of: Icon, title: string, action: string, agent: string, run: () => void) => {
+      const b = iconBtn(of, title, action);
+      b.classList.add("ses-row-act");
+      b.dataset.agent = agent;
+      b.addEventListener("click", (e) => {
+        e.stopPropagation(); // the row opens the session
+        run();
+      });
+      return b;
+    };
+    if (s.live) {
+      const b = button("x", "End session", "end-row", "each", () => void ctx.endSession(s));
+      b.classList.add("ses-row-end");
+      return b;
+    }
+    if (sessionKey(s) === activeKey) return null;
+    return button(archived ? "unarchive" : "archive", archived ? "Move out of the archive" : "Archive", archived ? "unarchive" : "archive-row", "ask", () => mark([s], archived ? "keep" : "archive"));
+  }
+  const acts = new WeakMap<Element, () => HTMLElement | null>();
+  /** The line under the pointer. A redraw puts another element there. */
+  let pointed = "";
+  function giveButton(row: HTMLElement | null | undefined): void {
+    const b = row && acts.get(row)?.();
+    if (!b) return;
+    acts.delete(row);
+    row.appendChild(b);
+  }
+  list.addEventListener("mouseover", (e) => {
+    const row = (e.target as Element).closest<HTMLElement>(".ses-row");
+    pointed = row?.dataset.line ?? "";
+    giveButton(row);
+  });
+  list.addEventListener("mouseleave", () => (pointed = ""));
 
   /** What a row says of its session now. A machine that has been silent for longer than its usual round is not taken at its last word. */
   function saysOf(s: SessionInfo): RowSays {
@@ -1096,8 +1113,10 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx): { refresh(): P
     const top = list.scrollTop;
     const had = list.contains(document.activeElement) ? document.activeElement?.closest<HTMLElement>(STOPS)?.dataset.line : undefined;
     list.replaceChildren(frag);
-    list.scrollTop = top;
+    if (pointed) giveButton(lines().find((r) => r.dataset.line === pointed));
+    // Before the scroll, which has the browser find all places: what changes after it is found twice.
     setStop();
+    list.scrollTop = top;
     if (had !== undefined) lines().find((r) => r.dataset.line === had)?.focus({ preventScroll: true });
     countEl.setAttribute("data-total", String(everything.length));
     countEl.textContent = everything.length ? (waiting ? `${waiting} waiting · ` : "") + (live ? `${live} running · ${total}` : String(total)) : "";
