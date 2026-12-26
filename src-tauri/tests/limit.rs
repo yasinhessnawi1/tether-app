@@ -68,6 +68,14 @@ impl Tab<'_> {
         carry.round(self.ptys, &[carry::At { tab: &self.id, session: self.session, note: &note, stop }], (MET + 20) * 1000)
     }
 
+    /// A Windows terminal asks where the mark stands, and begins nothing before the answer. A page gives it.
+    fn answers(&self) {
+        if cfg!(windows) {
+            std::thread::sleep(Duration::from_secs(1));
+            self.ptys.write(&self.id, b"\x1b[1;1R").unwrap();
+        }
+    }
+
     fn until(&self, what: &str, f: impl Fn() -> bool) {
         let from = Instant::now();
         while !f() {
@@ -114,11 +122,7 @@ fn main() {
         let spec = PtySpec { machine: "local".into(), kind: "claude".into(), cwd: cwd.clone(), env_config_dir: Some(text(&one)), args: Some(args.clone()), cols: 80, rows: 24 };
         let note = json!({ "title": "Long", "spec": { "machine": "local", "kind": "claude", "cwd": cwd, "envConfigDir": text(&one), "args": args } });
         let tab = Tab { ptys: &ptys, id: ptys.open_unseen(spec, note.to_string()).unwrap(), session };
-        if cfg!(windows) {
-            // It asks its terminal where the mark stands, and shows nothing before the answer.
-            std::thread::sleep(Duration::from_secs(1));
-            ptys.write(&tab.id, b"\x1b[1;1R").unwrap();
-        }
+        tab.answers();
         tab.until("it rests, by its file", || ptys.leavable(&tab.id, false));
         assert!(!ptys.tells(&tab.id) && ptys.doing(&tab.id) == Some(Doing::Rests), "its terminal says nothing");
         tab
@@ -142,6 +146,7 @@ fn main() {
     says(&one, was, GOES, &cwd, "idle", None);
     let done = goes.round(&mut carry).expect("it goes on");
     assert!(done.tab == goes.id && done.failed.is_none(), "{:?}", done.failed);
+    goes.answers();
     goes.until("it is started", || starts().len() == 3);
     let last = starts().pop().unwrap();
     assert_eq!((last[0].as_str(), os::canonical(Path::new(last[1].as_str().unwrap())).unwrap()), (Some(GOES), os::canonical(&two).unwrap()));
