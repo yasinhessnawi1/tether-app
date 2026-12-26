@@ -8,7 +8,7 @@
 //! Who is believed: the terminal, where it says that the session rests or asks; then Claude's own file and
 //! the end of the transcript. A damaged file says nothing here: Claude does not write it any more.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
@@ -22,6 +22,9 @@ const LOOK: Duration = Duration::from_secs(1);
 const SEEK: Duration = Duration::from_secs(5);
 /// So much of the end of a transcript is read. A longer line belongs to a turn that runs.
 const TAIL: u64 = 128 * 1024;
+/// And so much where a turn is over and what the person said is not in there: Claude writes down all that it was
+/// told after the first message, in one line of more than 140 KB.
+const FAR: u64 = 1024 * 1024;
 /// A report this close to the end of a turn is about that end.
 const SAME: u64 = 1500;
 /// So long the first line of a turn may take to come: hooks of the person run before it.
@@ -89,6 +92,16 @@ pub fn end_of(tail: &[u8]) -> End {
         }
     }
     end
+}
+
+/// The end of this transcript. Further back only once a turn is over: until the next one that is read once.
+fn end_in(script: &Path) -> End {
+    let read = |most| crate::sessions::tail_from(script, most).map(|b| end_of(&b)).unwrap_or_default();
+    let end = read(TAIL);
+    if end.said.is_some() || (end.over.is_none() && end.quiet.is_none()) {
+        return end;
+    }
+    End { said: read(FAR).said, ..end }
 }
 
 /// What all of them say.
@@ -218,7 +231,7 @@ impl Place {
         if let Some((_, script)) = &self.script {
             let stamp = std::fs::metadata(script).ok().map(|m| (m.len(), m.modified().ok()));
             if stamp.is_some() && stamp != self.read {
-                self.end = crate::sessions::tail_from(script, TAIL).map(|b| end_of(&b)).unwrap_or_default();
+                self.end = end_in(script);
                 self.read = stamp;
             }
         }
@@ -296,6 +309,20 @@ mod tests {
             line[key] = json!(n);
             assert_eq!(end(&[line]).alone, alone, "{key} {n}");
         }
+    }
+
+    #[test]
+    fn a_long_line_after_the_first_message_does_not_hide_it() {
+        let file = std::env::temp_dir().join(format!("tether-standing-{}.jsonl", std::process::id()));
+        let long = json!({ "type": "attachment", "timestamp": at(2), "attachment": { "type": "prompt_snapshot", "systemPrompt": ["x".repeat(TAIL as usize + 5000)] } });
+        let write = |all: &[Value]| std::fs::write(&file, all.iter().map(|v| v.to_string() + "\n").collect::<String>()).unwrap();
+        write(&[person(1, "go"), long.clone(), claude(3, "end_turn"), over(4)]);
+        let end = end_in(&file);
+        assert_eq!((end.said, end.over), (Some(T + 1000), Some(T + 4000)));
+        assert!(arrived(Some(T + 900), &end) && !arrived(Some(T + 1100), &end));
+        write(&[person(1, "go"), long, claude(3, "tool_use")]);
+        assert_eq!(end_in(&file).said, None, "not while it works");
+        let _ = std::fs::remove_file(file);
     }
 
     #[test]
