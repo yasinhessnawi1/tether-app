@@ -1,0 +1,41 @@
+// What the news about Claude Code say to whoever has the source of Tether. Without page or backend, so it can
+// be table-tested. The news are foreign text: they are shown as somebody's words and go nowhere else.
+import { clean, newer, type News } from "../../scripts/claude-watch/form.mjs";
+import { quoted } from "../ui/messages-pure";
+
+export interface SourceNews {
+  /** The main checkout of Tether. */
+  folder: string;
+  /** The newest Claude Code that a checkout here is made for. */
+  known: string;
+  /** Versions that somebody has begun with here. */
+  begun: string[];
+  text: string;
+}
+
+const LINES = 8;
+
+/** The news that are worth a word; null: none. Throws when they have not the form of news. */
+export function offer(found: SourceNews | null, skipped: string | null): News | null {
+  if (!found) return null;
+  const n = clean(found.text);
+  const over = skipped === n.to || found.begun.includes(n.to) || !newer(n.to, found.known);
+  return over ? null : n;
+}
+
+const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+const BENCH = {
+  passed: "The tests of Tether passed with it.",
+  failed: "The tests of Tether failed with it.",
+  "not run": "The tests of Tether have not run with it.",
+};
+
+/** The question to the person: what is known, and what a yes does. */
+export function question(n: News, found: SourceNews, account: string): string {
+  const more = n.lines.length - LINES;
+  return [
+    `Tether is made for ${found.known}. In ${n.to}: ${count(n.new.length, "new name")}, ${count(n.gone.length, "name")} gone. ${BENCH[n.bench]}`,
+    n.lines.length ? "\nFrom its changelog:\n" + n.lines.slice(0, LINES).map(quoted).join("\n") + (more > 0 ? `\nand ${count(more, "more line")}` : "") : "",
+    `\nA session under ${account} would work in a new folder beside ${found.folder}, on a branch of its own. It is told to propose only, and not to push, merge or publish. You read what it made.`,
+  ].filter(Boolean).join("\n");
+}

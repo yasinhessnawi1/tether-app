@@ -4,6 +4,7 @@ import type { Pr } from "./prs/pure";
 import type { Away, Outcome, Row, Seen } from "./talk/pure";
 import type { Memory } from "./memory/pure";
 import type { Disk } from "./disk/pure";
+import type { SourceNews } from "./source/pure";
 import type { Change, Entries, Old, OwnAbout } from "./own/pure";
 import type { MenuState } from "./menubar";
 import { learnNames } from "./names";
@@ -454,6 +455,10 @@ export const api = {
   memoryLook: (sessions: number[]) => invoke<Memory>("memory_look", { sessions }),
   /** How full the disk with Claude's or Tether's files is; null where that is not known. */
   diskLook: (machine: MachineId) => invoke<Disk | null>("disk_look", { machine }),
+  /** News of Claude Code for whoever has the source of Tether here; null for everybody else, who is not even asked for. */
+  sourceNews: () => invoke<SourceNews | null>("source_news"),
+  /** A new worktree and branch for that version. Only on the person's click. Returns its folder. */
+  sourceBegin: (version: string) => invoke<string>("source_begin", { version }),
   /** Makes the folder for something new if it is not there. `guide`: how its notes are made. */
   prsList: (repos: string[]) => invoke<{ prs: Pr[]; me: string[]; orgs: string[]; more: boolean; problems: string[] }>("prs_list", { repos }),
   prsMerge: (pr: { account: string; id: string; head: string; base: string; state: string; method: string }) => invoke<void>("prs_merge", { pr }),

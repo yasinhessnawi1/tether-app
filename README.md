@@ -235,7 +235,7 @@ A Tauri v2 app: Rust behind, plain TypeScript in front, xterm.js for the termina
 | `src-tauri/src/own.rs`, `src/own/` | Tether's own settings, and how paired computers keep them the same |
 | `src-tauri/src/ask.rs`, `desk.rs`, `notch.rs` | Claude's questions outside the terminal |
 | `src-tauri/src/talk/`, `src/talk/` | a session as a page: `read.rs` and `rows.rs` read its transcript, `send.rs` is the only place that presses keys for it, `door.rs` and `seal.rs` listen to the mod in `src-tauri/mod/`, `far.rs` asks a paired machine for the page of its session |
-| `compat/claude-code.json` | what Tether knows of Claude Code; `scripts/claude-watch/` compares it with a new version |
+| `compat/claude-code.json` | what Tether knows of Claude Code; `scripts/claude-watch/` compares it with a new version every day. Where the source of Tether is checked out, Tether says so and offers a session that gets it ready |
 | `src-tauri/src/written.rs`, `goahead.rs` | the question an answer ends with |
 | `src-tauri/src/update.rs` | signed updates |
 

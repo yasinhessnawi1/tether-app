@@ -51,6 +51,9 @@ pub mod replay;
 pub mod selftest;
 pub mod sessions;
 pub mod shelf;
+#[cfg(any(feature = "gui", test))]
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+pub mod source;
 pub mod ssh;
 pub mod hears;
 pub mod standing;

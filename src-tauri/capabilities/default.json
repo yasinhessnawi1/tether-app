@@ -115,6 +115,8 @@
     "allow-telegram-forget",
     "allow-memory-look",
     "allow-disk-look",
+    "allow-source-news",
+    "allow-source-begin",
     "allow-persona-show",
     "allow-persona-projects",
     "allow-persona-bounds",

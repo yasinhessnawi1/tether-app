@@ -110,6 +110,8 @@ const COMMANDS: &[&str] = &[
     "telegram_forget",
     "memory_look",
     "disk_look",
+    "source_news",
+    "source_begin",
     "persona_show",
     "persona_projects",
     "persona_bounds",
