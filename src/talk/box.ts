@@ -30,8 +30,9 @@ export class Box {
     this.field.value = queue.kept.draft;
     this.field.addEventListener("input", () => this.keep());
     this.field.addEventListener("keydown", (e) => this.key(e));
-    this.go.addEventListener("click", () => this.send(false));
-    this.stopIt.addEventListener("click", () => hands.stop());
+    // A button that goes away with its press leaves the keyboard here.
+    this.go.addEventListener("click", () => (this.focus(), this.send(false)));
+    this.stopIt.addEventListener("click", () => (this.focus(), hands.stop()));
     this.el = h("div", { class: "tk-box", "data-agent": "never" }, this.list, this.note, h("div", { class: "tk-field-box" }, this.field, h("div", { class: "tk-box-foot" }, this.hint, this.stopIt, this.go)));
     queue.box = (text) => {
       this.field.value = text;
@@ -74,7 +75,7 @@ export class Box {
 
   private small(label: string, title: string, run: () => void): HTMLElement {
     const b = h("button", { class: "tk-quiet", type: "button", title, "data-agent": "never" }, label);
-    b.addEventListener("click", run);
+    b.addEventListener("click", () => (this.focus(), run()));
     return b;
   }
 

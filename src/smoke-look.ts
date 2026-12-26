@@ -930,6 +930,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await click(one(".tk-note-line button", "It is empty, send"));
       await said2("Print two copies");
       if (field().value) throw new Error("the box still holds " + field().value);
+      if (document.activeElement !== field()) throw new Error("after the button the keyboard is in " + named(document.activeElement));
       // It is there while it is written, and once it stands in the transcript it is there once.
       const claudes = () => shown(".tk-text").filter((e) => /^Done: Print two copies/.test(e.textContent ?? ""));
       await must(() => claudes().some((e) => e.dataset.id?.startsWith("live-")), () => "nothing was seen while it was written; " + page().innerText.slice(-200), 9000);

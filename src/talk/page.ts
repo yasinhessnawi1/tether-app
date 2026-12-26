@@ -95,6 +95,7 @@ export class TalkPage {
   private follow = false;
   /** The message of the person that stands at the top until they move the page. */
   private held: string | null = null;
+  private heldAt = 0;
   private gone = false;
   private looking = false;
   private again = false;
@@ -173,8 +174,7 @@ export class TalkPage {
     }, true);
     on(this.scroller, "scroll", () => {
       // Moved by something else, for example to what the keyboard has reached: not to be taken back.
-      const held = this.held && this.drawn.get(this.held)?.el;
-      if (held && Math.abs(this.scroller.scrollTop - held.offsetTop + 16) > 2) this.held = null;
+      if (Math.abs(this.scroller.scrollTop - this.heldAt) > 2) this.held = null;
       this.scrolled();
     });
     on(this.scroller, "wheel", (e: WheelEvent) => {
@@ -596,7 +596,10 @@ export class TalkPage {
     const need = said ? this.scroller.clientHeight - (end - said.offsetTop) - 24 : 0;
     this.room.style.height = Math.max(0, need) + "px";
     const held = this.held && this.drawn.get(this.held)?.el;
-    if (held) this.scroller.scrollTop = held.offsetTop - 16;
+    if (held) {
+      this.scroller.scrollTop = held.offsetTop - 16;
+      this.heldAt = this.scroller.scrollTop;
+    }
     this.scrolled();
   }
 
@@ -661,7 +664,14 @@ export class TalkPage {
 
   private drawCards(): void {
     const shown = this.asks.filter((a) => !a.ignored);
-    for (const [id, d] of this.drawnCards) if (!shown.some((a) => a.id === id)) (d.el.remove(), this.drawnCards.delete(id));
+    for (const [id, d] of this.drawnCards) {
+      if (shown.some((a) => a.id === id)) continue;
+      const had = d.el.contains(document.activeElement);
+      d.el.remove();
+      this.drawnCards.delete(id);
+      // The button that was pressed is gone, and the person writes on.
+      if (had) this.box.focus();
+    }
     shown.forEach((a, n) => {
       const as = JSON.stringify([a.sent, a.long, a.doubt, a.ways, n, shown.length]);
       const had = this.drawnCards.get(a.id);
