@@ -1,3 +1,4 @@
+import { stepped } from "../commands";
 import { machineName } from "../names";
 import "./viewer.css";
 import { icon } from "../ui/icons";
@@ -72,6 +73,10 @@ export interface EditorArea {
   files(): { files: { machine: string; path: string; root?: string }[]; active: number };
   /** Close the active tab, asking first when it has unsaved edits. Resolves true when a tab was closed. */
   closeActive(): Promise<boolean>;
+  /** The next file, or the one before, round and round. */
+  step(by: 1 | -1): void;
+  /** The keyboard goes to the file in front. */
+  focus(): void;
 }
 
 let submitGuard = false;
@@ -221,7 +226,7 @@ export function mountEditorArea(el: HTMLElement, ctx: AppCtx): EditorArea {
     const closeBtn = h("button", { class: "ed-tab-close", type: "button", title: "Close", "aria-label": "Close", "data-agent": "each" }, icon("x"));
     const tabEl = h(
       "div",
-      { class: "ed-tab", role: "tab", title: machine === "local" ? path : machineName(machine) + ":" + path },
+      { class: "ed-tab", role: "tab", tabIndex: -1, title: machine === "local" ? path : machineName(machine) + ":" + path },
       h("span", { class: "ed-tab-name" }, project ? basename(project.root) + " dashboard" : name),
       h("span", { class: "ed-tab-dot", title: "Unsaved changes" }),
       closeBtn,
@@ -286,7 +291,20 @@ export function mountEditorArea(el: HTMLElement, ctx: AppCtx): EditorArea {
     }
   });
 
+  const focus = (): void => {
+    const text = active?.body.querySelector<HTMLElement>(".cm-content");
+    // A picture or a read page takes no keys: its tab has them.
+    (text?.offsetParent ? text : active?.tabEl)?.focus();
+  };
+
   return {
+    focus,
+    step(by) {
+      const next = tabs[stepped(tabs.length, active ? tabs.indexOf(active) : -1, by)];
+      if (!next || next === active) return;
+      activate(next);
+      focus();
+    },
     async open(machine, path, opts) {
       try {
         let tab = tabs.find((t) => t.key === keyOf(machine, path));

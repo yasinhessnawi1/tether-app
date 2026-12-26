@@ -12,13 +12,11 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, Me
 use crate::{again, ask, call, carry, cli, desk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, own, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, switch, talk, telegram, update, util, written};
 
 pub const MAIN_WINDOW: &str = "main";
-const EVENT_CLOSE_TAB: &str = "tether://close-tab";
+/// What a line of the menu does, by its id in src/commands.ts.
+const EVENT_COMMAND: &str = "tether://command";
+const MENU_COMMAND: &str = "tether-do-";
 const EVENT_QUIT_REQUESTED: &str = "tether://quit-requested";
-const MENU_CLOSE_TAB: &str = "tether-close-tab";
 const MENU_QUIT: &str = "tether-quit";
-/// The size of text, from the View menu of a Mac: 1 larger, -1 smaller, 0 as usual.
-const EVENT_TEXT_SIZE: &str = "tether://text-size";
-const MENU_TEXT_SIZE: [(&str, i8); 3] = [("tether-text-larger", 1), ("tether-text-smaller", -1), ("tether-text-usual", 0)];
 const EVENT_UPDATE_READY: &str = "tether://update-ready";
 const EVENT_UPDATE_CHECK: &str = "tether://update-check";
 const MENU_UPDATE: &str = "tether-update";
@@ -371,11 +369,63 @@ fn within_reach(window: &tauri::Window) -> bool {
 // Menu
 // ---------------------------------------------------------------------------
 
+/// Every command with its key: a web page in front keeps the keys to itself, and only the menu hears them then.
+/// src/commands.ts has the same ones, and its test reads them here. An empty id is a line between two groups.
+#[cfg(target_os = "macos")]
+const FILE_MENU: &[(&str, &str, &str)] = &[
+    ("new", "New Idea or Task…", "Cmd+N"),
+    ("new-session", "New Session…", "Cmd+Shift+N"),
+    ("", "", ""),
+    ("close", "Close Tab", "Cmd+W"),
+];
+#[cfg(target_os = "macos")]
+const VIEW_MENU: &[(&str, &str, &str)] = &[
+    ("sidebar", "Sidebar", "Cmd+B"),
+    ("panel", "Terminal Panel", "Cmd+T"),
+    ("face", "Session as Page, or All Projects", "Cmd+J"),
+    ("projects", "All Projects", "Cmd+Shift+J"),
+    ("", "", ""),
+    // By what the keys type, wherever they lie: "NumpadAdd" is the sign "+" here.
+    ("text-larger", "Larger Text", "Cmd+NumpadAdd"),
+    ("text-smaller", "Smaller Text", "Cmd+Minus"),
+    ("text-usual", "Usual Text Size", "Cmd+0"),
+];
+#[cfg(target_os = "macos")]
+const GO_MENU: &[(&str, &str, &str)] = &[
+    ("back", "Tab Before, and Back", "Cmd+L"),
+    ("part", "Next Part of the Window", "Cmd+E"),
+    ("", "", ""),
+    ("tab-next", "Next Tab", "Ctrl+Tab"),
+    ("tab-previous", "Previous Tab", "Ctrl+Shift+Tab"),
+    ("", "", ""),
+    ("tab-1", "Tab 1", "Cmd+1"),
+    ("tab-2", "Tab 2", "Cmd+2"),
+    ("tab-3", "Tab 3", "Cmd+3"),
+    ("tab-4", "Tab 4", "Cmd+4"),
+    ("tab-5", "Tab 5", "Cmd+5"),
+    ("tab-6", "Tab 6", "Cmd+6"),
+    ("tab-7", "Tab 7", "Cmd+7"),
+    ("tab-8", "Tab 8", "Cmd+8"),
+    ("tab-9", "Tab 9", "Cmd+9"),
+];
+
+#[cfg(target_os = "macos")]
+fn commands(app: &AppHandle, title: &str, lines: &[(&str, &str, &str)]) -> tauri::Result<Submenu<tauri::Wry>> {
+    let menu = Submenu::new(app, title, true)?;
+    for (id, label, keys) in lines {
+        if id.is_empty() {
+            menu.append(&PredefinedMenuItem::separator(app)?)?;
+        } else {
+            menu.append(&MenuItem::with_id(app, format!("{MENU_COMMAND}{id}"), label, true, Some(keys))?)?;
+        }
+    }
+    Ok(menu)
+}
+
 /// Tauri's default menu with two items replaced. Cmd+W must close a tab, not the only
 /// window, and the predefined Quit calls `terminate:`, which no handler can stop.
 /// The Edit items stay: they are what makes Cmd+C/V/X/A/Z work inside the webview.
 fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
-    let close_tab = MenuItem::with_id(app, MENU_CLOSE_TAB, "Close Tab", true, cfg!(target_os = "macos").then_some("Cmd+W"))?;
     let quit = MenuItem::with_id(app, MENU_QUIT, "Quit Tether", true, Some(if cfg!(target_os = "macos") { "Cmd+Q" } else { "Ctrl+Shift+Q" }))?;
 
     let look = MenuItem::with_id(app, MENU_UPDATE, "Check for Updates…", true, None::<&str>)?;
@@ -431,26 +481,15 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
                 &quit,
             ],
         )?;
-        let file = Submenu::with_items(app, "File", true, &[&close_tab])?;
-        // By what the keys type, wherever they lie: "NumpadAdd" is the sign "+" here. A web page in front
-        // keeps its keys to itself, and only the menu hears them then.
-        let [larger, smaller, usual] = MENU_TEXT_SIZE.map(|(id, _)| id);
-        let view = Submenu::with_items(
-            app,
-            "View",
-            true,
-            &[
-                &MenuItem::with_id(app, larger, "Larger Text", true, Some("Cmd+NumpadAdd"))?,
-                &MenuItem::with_id(app, smaller, "Smaller Text", true, Some("Cmd+Minus"))?,
-                &MenuItem::with_id(app, usual, "Usual Text Size", true, Some("Cmd+0"))?,
-                &PredefinedMenuItem::separator(app)?,
-                &PredefinedMenuItem::fullscreen(app, None)?,
-            ],
-        )?;
-        Menu::with_items(app, &[&app_menu, &file, &edit, &view, &window])
+        let file = commands(app, "File", FILE_MENU)?;
+        let view = commands(app, "View", VIEW_MENU)?;
+        view.append_items(&[&PredefinedMenuItem::separator(app)?, &PredefinedMenuItem::fullscreen(app, None)?])?;
+        let go = commands(app, "Go", GO_MENU)?;
+        Menu::with_items(app, &[&app_menu, &file, &edit, &view, &go, &window])
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let close_tab = MenuItem::with_id(app, format!("{MENU_COMMAND}close"), "Close Tab", true, None::<&str>)?;
         let file = Submenu::with_items(app, "File", true, &[&close_tab, &look, &PredefinedMenuItem::separator(app)?, &quit])?;
         Menu::with_items(app, &[&file, &window])
     }
@@ -917,14 +956,11 @@ pub fn run() {
         .manage(peer::commands::Shown::default())
         .menu(build_menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            MENU_CLOSE_TAB => {
-                let _ = app.emit(EVENT_CLOSE_TAB, ());
-            }
             MENU_UPDATE => drop(app.emit(EVENT_UPDATE_CHECK, ())),
             MENU_QUIT => request_quit(app),
             id => {
-                if let Some((_, step)) = MENU_TEXT_SIZE.iter().find(|(m, _)| *m == id) {
-                    let _ = app.emit(EVENT_TEXT_SIZE, step);
+                if let Some(command) = id.strip_prefix(MENU_COMMAND) {
+                    let _ = app.emit(EVENT_COMMAND, command);
                 }
             }
         })

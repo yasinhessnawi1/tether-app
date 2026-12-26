@@ -65,6 +65,8 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
   /** Accounts on which Claude asks something first. */
   const asks = h("span", { class: "psn-asks" });
   let asksAs = "";
+  // For the keys of the window: this one stays here while it is on screen.
+  terminal.dataset.key = "part";
   terminal.title = `The real terminal it runs in (${IS_MAC ? "Cmd+E" : "Ctrl+Shift+E"})`;
   const toggle = h("input", { type: "checkbox", role: "switch" });
   const bar = h("div", { class: "psn-bar", hidden: true }, now, used, asks, retry, sleep, terminal, h("label", { class: "psn-switch" }, toggle, "On"));

@@ -1,0 +1,80 @@
+// What the keys do, in one table. On a Mac all of it stands in the menu too (src-tauri/src/app.rs, with the same
+// ids), because a web page in front keeps the keys to itself. No page in here, so that it can be tested as a table.
+import { sizeKey } from "./look/pure";
+
+interface Keys { key: string; code: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }
+
+/** Elsewhere than on a Mac programs in a terminal own Ctrl and a letter, so there it is Ctrl+Shift, and Shift tells no two apart. */
+const both = (k: string): { mac: string[]; other: string[] } => ({ mac: ["Cmd+" + k], other: ["Ctrl+Shift+" + k] });
+const place = (n: number) => both(String(n));
+
+/** The first key of each is the one that is named, and on a Mac the one of the menu. */
+export const COMMANDS = {
+  new: { mac: ["Cmd+N"], other: [] },
+  "new-session": { mac: ["Cmd+Shift+N"], other: ["Ctrl+Shift+N"] },
+  close: both("W"),
+  sidebar: both("B"),
+  panel: { mac: ["Cmd+T", "Ctrl+Backquote"], other: ["Ctrl+Shift+T", "Ctrl+Backquote"] },
+  face: both("J"),
+  projects: { mac: ["Cmd+Shift+J"], other: [] },
+  // By what they type and not by where they lie, so sizeKey() knows them. The menu writes them this way.
+  "text-larger": { mac: ["Cmd+NumpadAdd"], other: [] },
+  "text-smaller": { mac: ["Cmd+Minus"], other: [] },
+  "text-usual": { mac: ["Cmd+0"], other: [] },
+  back: both("L"),
+  part: both("E"),
+  "tab-next": { mac: ["Ctrl+Tab"], other: ["Ctrl+Tab"] },
+  "tab-previous": { mac: ["Ctrl+Shift+Tab"], other: ["Ctrl+Shift+Tab"] },
+  "tab-1": place(1),
+  "tab-2": place(2),
+  "tab-3": place(3),
+  "tab-4": place(4),
+  "tab-5": place(5),
+  "tab-6": place(6),
+  "tab-7": place(7),
+  "tab-8": place(8),
+  "tab-9": place(9),
+} satisfies Record<string, { mac: string[]; other: string[] }>;
+
+export type CommandId = keyof typeof COMMANDS;
+const IDS = Object.keys(COMMANDS) as CommandId[];
+export const isCommand = (id: string): id is CommandId => Object.hasOwn(COMMANDS, id);
+
+/** For what comes later: go to anything, the settings, and read or terminal. Nothing else may take them. */
+export const RESERVED = [both("P"), both(","), both("I")];
+
+/** Letters by what they type, digits by where they lie: on some keyboards they type something else, and with Shift on all. */
+function fits(e: Keys, written: string): boolean {
+  const mods = written.split("+");
+  const k = mods.pop()!;
+  if (e.altKey || e.metaKey !== mods.includes("Cmd") || e.ctrlKey !== mods.includes("Ctrl") || e.shiftKey !== mods.includes("Shift")) return false;
+  if (/^\d$/.test(k)) return e.code === "Digit" + k;
+  if (k === "Backquote") return e.code === k || e.key === "`";
+  return e.key.toLowerCase() === k.toLowerCase();
+}
+
+export function commandOf(e: Keys, mac: boolean): CommandId | null {
+  const size = sizeKey(e, mac);
+  if (size !== null) return size === 1 ? "text-larger" : size ? "text-smaller" : "text-usual";
+  // Shift with the backquote was always taken too.
+  if (e.ctrlKey && !e.metaKey && !e.altKey && (e.code === "Backquote" || e.key === "`")) return "panel";
+  return IDS.find((id) => COMMANDS[id][mac ? "mac" : "other"].some((k) => fits(e, k))) ?? null;
+}
+
+/** As it is written for the person: "⌘L", "Ctrl+Shift+L". Empty: it has no key there. */
+export function keyText(id: CommandId, mac: boolean): string {
+  const k: string = COMMANDS[id][mac ? "mac" : "other"][0] ?? "";
+  return mac ? k.replace("Cmd+", "⌘").replace("Shift+", "⇧") : k;
+}
+
+export type Part = "claude" | "editor" | "sidebar" | "shell";
+const PARTS: Part[] = ["claude", "editor", "sidebar", "shell"];
+/** The next part of the window that is on screen, round and round; null when there is no other. */
+export function nextPart(shown: readonly Part[], now: Part | null): Part | null {
+  const from = now ? PARTS.indexOf(now) : -1;
+  const next = [...PARTS.slice(from + 1), ...PARTS.slice(0, from + 1)].find((p) => shown.includes(p));
+  return next && next !== now ? next : null;
+}
+
+/** Which one of `count` comes `by` places after `at`, round and round. Nothing in front (-1): the first, or the last. */
+export const stepped = (count: number, at: number, by: 1 | -1): number => (count ? (at < 0 ? (by > 0 ? 0 : count - 1) : (at + by + count) % count) : -1);

@@ -67,6 +67,10 @@ export interface ClaudeTabs {
    * `end`: a program that another device has taken over ends too, and asks first as well.
    */
   requestCloseActive(end?: boolean): Promise<boolean>;
+  /** The next tab, or the one before; the one at a place, from 0; the one that was in front before. */
+  step(by: 1 | -1): void;
+  goTo(at: number): void;
+  goBack(): void;
   runningCount(): number;
   runs(id: string): boolean;
   focus(): void;
@@ -110,6 +114,7 @@ export interface ShellTabs {
   screenText(): string;
   closeAll(): void;
   requestCloseActive(): Promise<boolean>;
+  step(by: 1 | -1): void;
   runningCount(): number;
   runs(id: string): boolean;
   focus(): void;
@@ -317,6 +322,9 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
     sessionOf(key) {
       return sessionOfKey.get(key) ?? null;
     },
+    step: (by) => tabs?.step(by),
+    goTo: (at) => tabs?.goTo(at),
+    goBack: () => tabs?.goBack(),
     requestCloseActive(end) {
       return tabs ? tabs.requestCloseActive(end) : Promise.resolve(false);
     },
@@ -420,6 +428,7 @@ export function mountShellTabs(el: HTMLElement, ctx: AppCtx): ShellTabs {
     closeAll() {
       tabs?.closeAll();
     },
+    step: (by) => tabs?.step(by),
     requestCloseActive() {
       return tabs ? tabs.requestCloseActive() : Promise.resolve(false);
     },

@@ -1,6 +1,7 @@
 import "./styles/tokens.css";
 import "./styles/base.css";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { api } from "./api";
 import type { PtyInfo, PtySpec, SessionInfo } from "./api";
@@ -17,6 +18,8 @@ import type {
   Workspace,
 } from "./ctx";
 import { h, basename, shortPath, slashes } from "./dom";
+import { openIdea } from "./idea/index";
+import { commandOf, isCommand, nextPart, type CommandId } from "./commands";
 import { asksAccounts, closeOrder, elsewhereText, isBackground, isSubcommand, openPlan, quitQuestion, rowIsAll, runBy, tabSubtitle } from "./launch";
 import type { Pane } from "./launch";
 import { buildLayout } from "./layout/layout";
@@ -45,8 +48,8 @@ import { runSmoke, type SmokeHandles } from "./smoke";
 import { followOwn, loadOwn, mine, onOwn, putOwn } from "./own";
 import type { Theme } from "./own/pure";
 import { type Look, keepLook, look, onContrast, onSystemTheme, putLook, systemTheme } from "./look";
-import { MOST_APART, Once, SIZES, nextSize, sizeKey, type Step } from "./look/pure";
-import { IS_MAC, appKeys } from "./platform";
+import { MOST_APART, Once, SIZES, nextSize, type Step } from "./look/pure";
+import { IS_MAC } from "./platform";
 import { sizePage } from "./remote/pages";
 import { PERSON, answered, as, asNow, watchHands, who } from "./ui/who";
 
@@ -72,7 +75,7 @@ interface TabRec {
   login?: boolean;
 }
 
-/** Cmd+W reaches the page as a key event and as a menu event; both within this time are one request. */
+/** Held down, Cmd+W must not close one tab after the other. */
 const CLOSE_REQUEST_GAP_MS = 200;
 /** A session that was told to end may need this long for its last words and its hooks. */
 const END_WAIT_MS = 60_000;
@@ -1106,10 +1109,8 @@ function start(): void {
     layout.textChanged();
     ctx.emit("text-size", undefined);
   };
-  const once = new Once();
   /** Larger, smaller, or as usual: of the web page that has the keyboard, else of all. */
-  const changeSize = (step: Step, way: "key" | "menu") => {
-    if (!once.first(way, step, performance.now())) return;
+  const changeSize = (step: Step) => {
     const at = focusedPane();
     if ((at === null || at === "claude") && sizePage(step)) return;
     changeText({ size: nextSize(look().size, step) });
@@ -1198,10 +1199,41 @@ function start(): void {
     return null;
   };
 
+  /** The keyboard goes on to the next part of the window that is on screen. */
+  const toNextPart = () => {
+    const page = !!claudeTabs?.pageInFront();
+    const inPage = page && !document.hasFocus();
+    const line = () => layout.sessionsEl.querySelector<HTMLElement>('[data-line][tabindex="0"]') ?? layout.sessionsEl.querySelector<HTMLElement>("input");
+    const at = document.activeElement;
+    const part = focusedPane() ?? (at && at !== document.body && layout.sessionsEl.contains(at) ? "sidebar" : null);
+    const seen = (el: HTMLElement | null) => !!el?.offsetParent;
+    const next = nextPart(
+      [
+        // A web page takes the keyboard with a click only.
+        ...(claudeTabs && !page && (claudeTabs.count() > 0 || claudeTabs.fixedInFront()) && seen(layout.claudeEl) ? (["claude"] as const) : []),
+        ...(editor && editor.count() > 0 && seen(layout.editorEl) ? (["editor"] as const) : []),
+        ...(seen(line()) ? (["sidebar"] as const) : []),
+        ...(shellTabs && shellTabs.count() > 0 && layout.shellVisible() ? (["shell"] as const) : []),
+      ],
+      part,
+    );
+    if (!next) return;
+    const go = asNow();
+    const give = () => (next === "claude" ? claudeTabs?.focus() : next === "editor" ? editor?.focus() : next === "shell" ? shellTabs?.focus() : line()?.focus());
+    // The page stays in front, so the window has to take the keyboard from it first.
+    if (inPage) void getCurrentWebview().setFocus().then(() => go(give), (e: unknown) => void log("error", "keyboard from the page: " + errText(e)));
+    else give();
+  };
+  const stepTab = (by: 1 | -1) => {
+    const at = focusedPane();
+    if (at === "shell") shellTabs?.step(by);
+    else if (at === "editor") editor?.step(by);
+    else claudeTabs?.step(by);
+  };
+
   let lastCloseAt = 0;
   /** Cmd+W: close the focused tab. Terminal tabs ask while running, editor tabs while unsaved. */
   const closeFocusedTab = () => {
-    if (isModalOpen()) return;
     const now = Date.now();
     if (now - lastCloseAt < CLOSE_REQUEST_GAP_MS) return;
     lastCloseAt = now;
@@ -1295,13 +1327,49 @@ function start(): void {
   notBack();
   listen<string>("tether://not-carried", (e) => ctx.toast("A session at its limit could not go on by itself: " + e.payload, "error")).catch((e: unknown) => void log("error", "listen not-carried: " + errText(e)));
   // from the menu of the Mac, or its key
-  onAppEvent("tether://close-tab", () => as(PERSON, closeFocusedTab));
-  listen<Step>("tether://text-size", (e) => changeSize(e.payload, "menu")).catch((e: unknown) => void log("error", "listen text-size: " + errText(e)));
+  listen<string>("tether://command", ({ payload: id }) => {
+    if (isCommand(id)) as(PERSON, () => run(id, "menu"));
+  }).catch((e: unknown) => void log("error", "listen command: " + errText(e)));
   onAppEvent("tether://update-ready", () => void updates?.look());
   onAppEvent("tether://update-check", () => void updates?.check());
   onAppEvent("tether://quit-requested", () => {
     requestQuit().catch((e: unknown) => void log("error", "quit: " + errText(e)));
   });
+
+  // ---- commands: the keys and the menu -----------------------------------
+
+  const does: Record<CommandId, () => void> = {
+    new: () => void openIdea(ctx).catch((e: unknown) => ctx.toast("Could not start: " + errText(e), "error")),
+    "new-session": () => document.querySelector<HTMLElement>("[data-action=new-session]")?.click(),
+    close: closeFocusedTab,
+    sidebar: () => layout.toggleSidebar(),
+    panel: toggleShell,
+    // The other face of the session in front. From everywhere else this leads to the persona.
+    face: () => (talk?.now() && claudeTabs?.frontTab() ? talk.now()?.toggle() : persona?.toggle()),
+    projects: () => persona?.toggle(),
+    "text-larger": () => changeSize(1),
+    "text-smaller": () => changeSize(-1),
+    "text-usual": () => changeSize(0),
+    back: () => claudeTabs?.goBack(),
+    part: toNextPart,
+    "tab-next": () => stepTab(1),
+    "tab-previous": () => stepTab(-1),
+    "tab-1": () => claudeTabs?.goTo(0),
+    "tab-2": () => claudeTabs?.goTo(1),
+    "tab-3": () => claudeTabs?.goTo(2),
+    "tab-4": () => claudeTabs?.goTo(3),
+    "tab-5": () => claudeTabs?.goTo(4),
+    "tab-6": () => claudeTabs?.goTo(5),
+    "tab-7": () => claudeTabs?.goTo(6),
+    "tab-8": () => claudeTabs?.goTo(7),
+    "tab-9": () => claudeTabs?.goTo(8),
+  };
+  const once = new Once();
+  /** One press can come both ways, and counts once. */
+  const run = (id: CommandId, way: "key" | "menu") => {
+    // a dialog has the keyboard
+    if (once.first(way, id, performance.now()) && !isModalOpen()) does[id]();
+  };
 
   // ---- window-level guards -----------------------------------------------
 
@@ -1310,38 +1378,14 @@ function start(): void {
     (e) => {
       // a dialog has the keyboard
       if (isModalOpen()) return;
-      const key = e.key.toLowerCase();
-      const take = () => {
-        e.preventDefault();
-        e.stopPropagation();
-      };
-      const size = sizeKey(e, IS_MAC);
-      if (size !== null) {
-        take();
-        if (!e.repeat) changeSize(size, "key");
-        return;
-      }
-      if (appKeys(e) && key === "b") {
-        take();
-        layout.toggleSidebar();
-      } else if (appKeys(e) && key === "w") {
-        take();
-        if (!e.repeat) closeFocusedTab();
-      } else if (talk?.now() && appKeys(e) && key === "j" && claudeTabs?.frontTab()) {
-        // The other face of the session in front. From everywhere else the persona has this key.
-        take();
-        if (!e.repeat) talk.now()?.toggle();
-      } else if (persona && ((appKeys(e) && key === "j") || (IS_MAC && talk?.now() && appKeys(e, true) && key === "j"))) {
-        take();
-        if (!e.repeat) persona.toggle();
-      } else if (e.ctrlKey && !e.metaKey && !e.altKey && (e.code === "Backquote" || e.key === "`")) {
-        take();
-        toggleShell();
-      } else if (appKeys(e, true) && key === "n") {
-        take();
-        const btn = document.querySelector<HTMLElement>("[data-action=new-session]");
-        if (btn) btn.click();
-      }
+      const id = commandOf(e, IS_MAC);
+      if (!id) return;
+      // The persona has this key for its own terminal.
+      const own = id === "part" && (e.target as Element).closest?.(".psn-root")?.querySelector<HTMLElement>("[data-key=part]");
+      if (own && own.offsetParent) return void once.first("key", id, performance.now());
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) run(id, "key");
     },
     true,
   );

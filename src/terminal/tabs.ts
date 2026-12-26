@@ -1,4 +1,5 @@
 import { api } from "../api";
+import { keyText, stepped } from "../commands";
 import type { AppCtx, PageInfo, TabSays } from "../ctx";
 import { PageView } from "../remote/pages";
 import { pageFor } from "../remote/pure";
@@ -154,6 +155,8 @@ export class TermTabs {
   private lineTimer = 0;
   private bySelf: boolean;
   private dragged = false;
+  /** What was in front, the newest first; null is the fixed place. */
+  private recent: (Tab | null)[] = [];
 
   constructor(el: HTMLElement, ctx: AppCtx, opts: TermTabsOptions) {
     this.ctx = ctx;
@@ -222,6 +225,33 @@ export class TermTabs {
     this.body.appendChild(f.pane);
   }
 
+  /** The next tab, or the one before, round and round. */
+  step(by: 1 | -1): void {
+    this.goTo(stepped(this.tabs.length, this.active ? this.tabs.indexOf(this.active) : -1, by));
+  }
+
+  /** The tab at this place, from 0. */
+  goTo(at: number): void {
+    const tab = this.tabs[at];
+    if (tab && tab !== this.active) this.activate(tab);
+    else if (tab) this.take(tab);
+  }
+
+  /** What was in front before this, whoever changed it; undefined when there was nothing. */
+  private get last(): Tab | null | undefined {
+    return this.recent.find((t) => t !== this.active && (!t || this.tabs.includes(t)));
+  }
+
+  goBack(): void {
+    const to = this.last;
+    if (to) this.activate(to);
+    else if (to === null) this.showFixed();
+  }
+
+  private cameUp(what: Tab | null): void {
+    this.recent = [what, ...this.recent.filter((t) => t !== what && (!t || this.tabs.includes(t)))];
+  }
+
   fixedInFront(): boolean {
     return this.fixedOn;
   }
@@ -233,6 +263,7 @@ export class TermTabs {
     if (!this.fixedOn) {
       this.before = this.active;
       this.active = null;
+      this.cameUp(null);
       this.fixedOn = true;
       for (const t of this.tabs) {
         this.markFront(t, false);
@@ -542,7 +573,7 @@ export class TermTabs {
     this.lineFor = what;
     this.line.hidden = !what;
     this.line.classList.toggle("is-hands", what === "hands");
-    if (what) this.line.textContent = what === "moment" ? "Listens in a moment" : (by?.name ? `Opened by "${by.name}". ` : "") + "Click here to type.";
+    if (what) this.line.textContent = what === "moment" ? "Listens in a moment" : (by?.name ? `Opened by "${by.name}". ` : "") + "Click here to type" + (this.last !== undefined && this.opts.pane === "claude" ? `, or go back with ${keyText("back", IS_MAC)}.` : ".");
     if (what === "moment") this.lineTimer = window.setTimeout(() => this.say(null), CAREFUL_MS);
   }
 
@@ -984,6 +1015,7 @@ export class TermTabs {
     const other = this.active !== tab;
     this.hideFixed();
     this.active = tab;
+    this.cameUp(tab);
     for (const t of this.tabs) {
       const on = t === tab;
       this.markFront(t, on);

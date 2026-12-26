@@ -7,6 +7,7 @@
     "core:default",
     "core:window:allow-close",
     "core:window:allow-request-user-attention",
+    "core:webview:allow-set-webview-focus",
     "dialog:default",
     "opener:default",
     { "identifier": "opener:allow-open-path", "allow": [{ "path": "**" }] },

@@ -1,5 +1,6 @@
 import { machineName } from "../names";
 import "./layout.css";
+import { keyText } from "../commands";
 import { h } from "../dom";
 import { look, textPixels } from "../look";
 import { IS_MAC } from "../platform";
@@ -162,8 +163,8 @@ export function buildLayout(app: HTMLElement): Layout {
   // top bar
   const wsMachine = h("span", { class: "lay-ws-machine lay-hidden" });
   const wsPath = h("span", { class: "lay-ws-path" }, "No workspace");
-  const btnSidebar = iconBtn("side", IS_MAC ? "Toggle sidebar (Cmd+B)" : "Toggle sidebar (Ctrl+Shift+B)");
-  const btnShell = iconBtn("panel", "Toggle shell panel (Ctrl+`)");
+  const btnSidebar = iconBtn("side", `Toggle sidebar (${keyText("sidebar", IS_MAC)})`);
+  const btnShell = iconBtn("panel", `Toggle shell panel (${keyText("panel", IS_MAC)} or Ctrl+\`)`);
   const btnTheme = iconBtn("theme", "Light, dark and colours");
   const sides = ([["file", "File", "Show the file"], ["both", "Both", "Show them side by side all the same"], ["claude", "Claude", "Show Claude"]] as const).map(([show, label, title]) => {
     const b = h("button", { type: "button", title }, label);
