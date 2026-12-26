@@ -199,7 +199,7 @@ for r in $runs; do
         for v in ${TETHER_BEFORE:+before} weight; do
         [ "$v" = weight ] || echo "before:"
         [ -z "${TETHER_BEFORE:-}" ] || [ "$v" = before ] || echo "now:"
-        for w in start redraw memory load hidden lines lines-corrected correction page; do
+        for w in start redraw rows places paint memory load hidden lines lines-corrected correction page; do
           sed -n "s/.*smoke: weight $w ok (\\([-0-9.]*\\) \\(.*\\))\$/\\1 \\2/p" "$out/$v"-?.log | sort -n > "$fx/w"
           echo "$w: $(sed -n 3p "$fx/w") [$(cut -d' ' -f1 "$fx/w" | tr '\n' ' ')]"
         done

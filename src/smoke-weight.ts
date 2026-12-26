@@ -63,6 +63,30 @@ export async function weight(hd: SmokeHandles, check: Check, env: WeightEnv): Pr
     return [middle(took), "ms for the list with 400 rows"];
   });
 
+  // The number above goes in steps of a frame, and a little more work can cost a whole one. These do not.
+  const work: number[] = [], place: number[] = [], paint: number[] = [];
+  for (let i = 0; i < 40; i++) {
+    const head = all(".ses-account").find((e) => /Studio/.test(e.textContent ?? ""))!;
+    const list = document.querySelector<HTMLElement>(".ses-list")!;
+    const a = performance.now();
+    head.click();
+    const b = performance.now();
+    list.offsetHeight;
+    if (i % 2) work.push(b - a), place.push(performance.now() - b);
+    const c = await frame();
+    // What waits in the queue comes once the frame is drawn.
+    await new Promise<void>((r) => {
+      const { port1, port2 } = new MessageChannel();
+      port1.onmessage = () => r();
+      port2.postMessage(0);
+    });
+    if (i % 2) paint.push(performance.now() - c);
+    await frame();
+  }
+  await note("rows", async () => [middle(work), "ms to make the 400 rows"]);
+  await note("places", async () => [middle(place), "ms to style them and find their places"]);
+  await note("paint", async () => [middle(paint), "ms to draw them"]);
+
   await check("weight tabs", async () => {
     for (let i = 0; i < TABS; i++) hd.ctx.newSession({ machine: "local", envConfigDir: null, cwd: env.cwd, title: "Session " + i });
     if (!(await until(() => hd.claude!.count() === TABS && hd.claude!.runningCount() === TABS, 20_000))) throw new Error("the tabs did not start");
