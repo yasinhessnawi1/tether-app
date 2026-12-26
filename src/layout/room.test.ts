@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { isSmall, room } from "./room";
+import { isLow, isSmall, room } from "./room";
 
 const auto = { hand: null, both: false, last: "claude" } as const;
 const columns = (claude: number, text: number) => Math.floor((claude - 24) / (0.618 * text));
@@ -57,4 +57,10 @@ test("a width set by hand wins, as far as both can still be used", () => {
 test("a small window is one under 900 px, and earlier with large text", () => {
   const rows: [number, number, boolean][] = [[900, 100, false], [899, 100, true], [900, 90, false], [990, 110, false], [989, 110, true], [1440, 150, false], [1440, 175, true], [1800, 200, false]];
   for (const [width, size, small] of rows) expect(isSmall(width, size), width + " at " + size).toBe(small);
+});
+
+test("folds the lower part of a low sidebar, sooner with large text", () => {
+  expect(isLow(419, 100)).toBe(true);
+  expect(isLow(420, 100)).toBe(false);
+  expect(isLow(600, 150)).toBe(true);
 });

@@ -238,7 +238,8 @@ export async function runSmoke(mode: string, hd: SmokeHandles): Promise<void> {
       await check("session list", async () => {
         // The count is filled in once the sessions are loaded. Rows depend on which
         // groups the saved view has open, so they say nothing about the list working.
-        const text = () => document.querySelector(".ses-count")?.textContent?.trim() ?? "";
+        const total = () => Number(document.querySelector(".ses-list")?.getAttribute("data-total") ?? 0);
+        const text = () => (total() ? (document.querySelector<HTMLElement>(".ses-toggle .ses-on")?.title.split("\n").pop() ?? "") : "");
         // An ssh machine that cannot be reached is a fact about the network, not the code:
         // its row has a Connect button. Every other error row counts.
         const rows = () => Array.from(document.querySelectorAll(".ses-error"));
@@ -255,9 +256,8 @@ export async function runSmoke(mode: string, hd: SmokeHandles): Promise<void> {
         if (errors()) throw new Error("the panel shows an error: " + errors());
         for (const e of rows().filter(isRemote)) await api.log("info", "smoke: remote machine not reachable: " + (e.textContent?.trim() ?? ""));
         const t = text();
-        const total = document.querySelector(".ses-count")?.getAttribute("data-total");
-        if (expectSessions !== null && total !== expectSessions) {
-          throw new Error("the panel holds " + total + " sessions, expected " + expectSessions);
+        if (expectSessions !== null && String(total()) !== expectSessions) {
+          throw new Error("the panel holds " + total() + " sessions, expected " + expectSessions);
         }
         const foot = document.querySelector<HTMLElement>(".ses-foot");
         return t + " shown, " + (foot?.querySelector(".ses-head-count")?.textContent ?? "?") + " archived";
@@ -265,7 +265,7 @@ export async function runSmoke(mode: string, hd: SmokeHandles): Promise<void> {
 
       await check("archive", async () => {
         const foot = document.querySelector<HTMLElement>(".ses-foot");
-        if (!foot) throw new Error("there is no Archive button");
+        if (!foot) throw new Error("there is no line for the archive");
         const n = Number(foot.querySelector(".ses-head-count")?.textContent);
         foot.click();
         try {
@@ -282,7 +282,8 @@ export async function runSmoke(mode: string, hd: SmokeHandles): Promise<void> {
           }
           return n + " sessions" + (row ? ", one moved out" : "");
         } finally {
-          foot.click();
+          // The list is drawn anew, and this line with it.
+          document.querySelector<HTMLElement>(".ses-foot")?.click();
         }
       });
 

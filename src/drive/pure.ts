@@ -31,6 +31,9 @@ export function byName<T extends { name: string }>(all: readonly T[], name: stri
   return [];
 }
 
+/** What `look` says of "Needs you": how many there are, and what the session that looks asks itself. Never what others ask. */
+export const waitText = (n: number, own: string | null): string => (n === 1 ? "1 session needs" : n + " sessions need") + " the person." + (own ? " You ask: " + own : "");
+
 export const listed = (all: readonly Thing[]): string => all.slice(0, 12).map((t) => `[${t.at}] ${t.kind} "${t.name}"`).join(", ") + (all.length > 12 ? ", …" : "");
 
 export interface Row { sessionId: string; title: string; profileName: string; cwd: string; machine: string; updatedAt: number; live?: { status: string } | null }
@@ -73,13 +76,15 @@ export const HELP = `Steps, done in order until one fails:
 {"do":"account","session":"Fix login","to":"Work"}   goes on with this session under another account
 {"do":"idea","text":"…"}                   the New idea dialog with this text; press "Find its place" next
 {"do":"give","session":"Fix login","text":"…"}       types into a session's prompt. The person sends it.
-{"do":"press","name":"Refresh"}            a button, tab, row or link; or "at": its number from look
+{"do":"press","name":"Recent"}             a button, tab, row or link; or "at": its number from look
 {"do":"menu","name":"Fix login"}           the right-click menu of a session, tab, file or pull request; press an entry next
 {"do":"fill","name":"Folder","text":"…"}   a field or a list of choices
 {"do":"close"}                             the menu or dialog in front
 {"do":"wait","for":"Moved to"}             until this text is in the window; or "ms", at most 20000
 {"do":"toast","text":"…"}                  a short note to the person
 {"do":"call","text":"…"}                   says one short sentence aloud. Only when the person ticked "Call me when it stops" on your tab, and for what matters
+Searching the list: press "Search sessions", then fill "Search sessions".
+Refresh, and Accounts & machines: press "More of the sidebar", then the line. An empty session: press "New", then "Empty session…". A web page of the project or an app that does not fit in its line: "More links of this project", "More apps".
 Moving a session to another machine: menu on the session, press "Move to <machine>", fill what is needed, press "Move".
 What is in the menu bar (theme and size of text, same settings, the phone, checking the connections, the room, the memory map) only the person can press: tell them the menu and the line.
 Of a dialog or menu that you did not open, look says only that it is open.

@@ -1,4 +1,6 @@
-.docs-bar { flex: none; display: flex; flex-wrap: wrap; gap: 4px; padding: 5px 8px; border-bottom: 1px solid var(--border); }
+.docs-bar { border-bottom: 1px solid var(--border); height: 3.2rem; }
+.docs-lead { flex: 0 1 auto !important; max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-muted); font-size: 1.2rem; font-weight: 600; }
+.docs-add { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--fg-muted); }
 .ft-row.is-docs .ft-name { color: var(--fg); font-weight: 600; }
 .docs-page { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .docs-form { display: flex; flex-direction: column; gap: 10px; }

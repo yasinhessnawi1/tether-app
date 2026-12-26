@@ -74,7 +74,7 @@ export function askedStrip(ctx: AppCtx, does: { place(i: RoomIdea): void; forget
       const was = stages?.get(i.id);
       if (was === i.stage) continue;
       if (i.stage === "taken") ctx.toast(`${i.asked[i.turn]?.name ?? "A session"} takes your idea.`);
-      if (i.stage === "nobody" && !stopped.delete(i.id)) ctx.toast('Nobody in the room took your idea. It waits under "New idea or task".');
+      if (i.stage === "nobody" && !stopped.delete(i.id)) ctx.toast('Nobody in the room took your idea. It waits below "New".');
     }
     stages = new Map(room.ideas.map((i) => [i.id, i.stage]));
     draw(room);

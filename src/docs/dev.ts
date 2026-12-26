@@ -5,7 +5,7 @@ import { devServer, findPrompt, foundServer, guessServer, localPort, parseServer
 import { openForm } from "./form";
 import { answerFile } from "../idea/pure";
 import { HERE } from "../platform";
-import { openMenu } from "../ui/menu";
+import type { Entry } from "../ui/fit";
 
 export const LS_DEV = "tether.project.dev";
 const LOOK_MS = 4000;
@@ -20,7 +20,7 @@ export const siteOf = (root: string, machine = "local") => "project:" + machine 
 const tabKey = (root: string) => "dev:" + root;
 
 /** The Dev button of a project on this Mac: a dot that says whether the server answers, and a click that gets it going. */
-export function mountDev(ctx: AppCtx): { button(root: string): HTMLElement; stop(): void } {
+export function mountDev(ctx: AppCtx): { button(root: string): Entry; stop(): void } {
   const starting = new Set<string>();
   const finding = new Set<string>();
   let timer = 0;
@@ -148,22 +148,21 @@ export function mountDev(ctx: AppCtx): { button(root: string): HTMLElement; stop
       };
       const again = () => void look();
       refresh = again;
-      el.addEventListener("click", () => {
+      const open = () => {
         const s = servers()[root];
         void (s ? start(root, s) : guess(root));
-      });
-      el.addEventListener("contextmenu", (e) => {
-        e.preventDefault();
+      };
+      const menu = () => {
         const s = servers()[root];
-        openMenu(e.clientX, e.clientY, [
+        return [
           { label: s ? "Edit..." : "Set up...", action: () => (s ? ask(root, { command: s.command, address: s.url ?? "" }) : void guess(root)) },
           { label: "Let Claude find it", action: () => void find(root) },
           { label: "Stop", disabled: !ctx.hasShell(tabKey(root)), action: () => (ctx.closeShell(tabKey(root)), window.setTimeout(again, 800)) },
           { label: "Forget the command", disabled: !s, action: () => save(root, null) },
-        ]);
-      });
+        ];
+      };
       again();
-      return el;
+      return { el, label: "Dev", open, menu };
     },
   };
 }

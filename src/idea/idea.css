@@ -1,4 +1,6 @@
-.idea-open { display: block; width: calc(100% - 16px); margin: 8px 8px 2px; padding: 5px 8px; text-align: left; }
+.idea-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 0.6rem; height: 2.8rem; padding: 0 1rem; text-align: left; }
+.idea-open > .icon { display: block; vertical-align: 0; }
+.idea-open kbd { margin-left: auto; font: inherit; font-size: 1.2rem; color: var(--fg-muted); }
 .idea-text { width: 100%; min-height: 110px; box-sizing: border-box; resize: vertical; font: inherit; line-height: 1.45; }
 .idea-form { display: flex; flex-direction: column; gap: 10px; }
 .idea-place { flex: none; }

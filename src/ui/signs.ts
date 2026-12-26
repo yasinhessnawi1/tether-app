@@ -72,6 +72,7 @@ export function wordOf(sign: Sign, { since = 0, used = 0, now = Date.now(), besi
   const minutes = since > 0 && now - since >= 60_000 ? relTime(since, now) : "";
   switch (sign) {
     case "needs":
+    case "later":
       return minutes ? "asks, " + minutes : "asks";
     case "error":
       return minutes ? "error, " + minutes : "error";

@@ -5,6 +5,7 @@ import { h } from "../dom";
 import { isModalOpen, pageMoved } from "../sessions/modal";
 import { icon } from "./icons";
 import { startsWith, stepIn } from "./menu-pure";
+import { refocus } from "./refocus";
 import { madeNow, who } from "./who";
 
 export interface MenuItem {
@@ -14,8 +15,8 @@ export interface MenuItem {
   separatorBefore?: boolean;
   /** A choice, and whether it holds: it gets a tick. */
   on?: boolean;
-  /** A session needs a yes each time for this entry, whatever holds for the menu. */
-  agent?: "each";
+  /** What a session may do with this entry, whatever holds for the menu, see drive/pure. */
+  agent?: "free" | "each" | "never";
 }
 /** What the lines below it are about. */
 export interface MenuHeading {
@@ -70,7 +71,7 @@ export function openMenu(x: number, y: number, items: MenuLine[], agent: "ask" |
     const had = menu.contains(document.activeElement);
     menu.remove();
     pageMoved();
-    if (had && before instanceof HTMLElement && before.isConnected) before.focus();
+    if (had) refocus(before);
     document.removeEventListener("mousedown", onDown, true);
     document.removeEventListener("keydown", onKey, true);
     window.removeEventListener("blur", close);

@@ -19,7 +19,7 @@ const FAR_LATER_MS = 120_000;
 interface Far { all: Item[]; next: number; look: () => Promise<void> }
 
 /** What sessions put aside for the person, here and on paired machines. */
-export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) => void, openTab: (tab: string, keyboard: boolean) => boolean): void {
+export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) => void, openTab: (tab: string, keyboard: boolean) => boolean, heard: (asks: Ask[]) => void): { /** Brings the card of this question in sight. */ show(a: Ask): void } {
   const places = new Map<string, Far>();
   let asks: Ask[] = [];
   /** Those that were answered in this window, and those whose terminal was brought up. */
@@ -446,6 +446,7 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
   const lookAsks = inTurn(async () => {
     try {
       asks = await api.askShow();
+      heard(asks);
       for (const all of [mine, brought]) for (const id of all) if (!asks.some((a) => a.id === id)) all.delete(id);
       for (const a of asks) if (a.ignored && !brought.has(a.id)) bring(a);
     } catch (e) {
@@ -480,5 +481,17 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
   window.setInterval(() => void round().catch(() => {}), 3000);
   void round().catch((e: unknown) => void api.log("error", "questions: " + errText(e)));
   draw();
+  return {
+    show(a) {
+      past = false;
+      draw();
+      const card = drawn.get("ask " + a.id)?.el;
+      if (!card) return ctx.toast("This question is not asked any more.", "hint");
+      card.scrollIntoView({ block: "nearest" });
+      // The keyboard goes to the card and not into it: no key answers anything yet.
+      card.tabIndex = -1;
+      card.focus({ preventScroll: true });
+    },
+  };
 }
 

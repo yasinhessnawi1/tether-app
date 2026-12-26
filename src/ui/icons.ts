@@ -19,10 +19,14 @@ const ICONS = {
   sound: '<path d="M2.5 6.2h2.3L8 3.5v9L4.8 9.8H2.5ZM10.5 6a3 3 0 0 1 0 4M12.3 4.2a5.5 5.5 0 0 1 0 7.6"/>',
   archive: '<rect x="2" y="3" width="12" height="3" rx=".6"/><path d="M3 6v7h10V6M6.5 8.7h3"/>',
   unarchive: '<path d="M3 9v4h10V9M8 10V3M5.3 5.5 8 2.8l2.7 2.7"/>',
+  find: '<circle cx="7" cy="7" r="4"/><path d="m10 10 3.5 3.5"/>',
+  more: '<path d="M3.5 8h.01M8 8h.01M12.5 8h.01" stroke-width="2.4"/>',
   people: '<circle cx="6" cy="5.5" r="2.3"/><path d="M1.8 13c.3-2.4 2-3.8 4.2-3.8s3.9 1.4 4.2 3.8M10.6 3.4a2.2 2.2 0 0 1 0 4.2M12.2 9.6c1.2.5 1.9 1.7 2.1 3.4"/>',
 };
 const SIGNS = {
   needs: '<path d="M6 .9 11.1 6 6 11.1 .9 6Z" fill="currentColor" stroke-width="1.1" stroke-linejoin="round" style="stroke:var(--signal-line)"/>',
+  /** it asks, and the person has put it aside */
+  later: '<path d="M6 1.2 10.8 6 6 10.8 1.2 6Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>',
   error: '<path d="M6 1.2 11.3 10.6H.7Z" fill="currentColor"/>',
   done: '<circle cx="6" cy="6" r="4.6" fill="currentColor"/>',
   work: '<circle cx="6" cy="6" r="4.4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M1.6 6A4.4 4.4 0 0 0 10.4 6Z" fill="currentColor"/>',

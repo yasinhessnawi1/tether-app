@@ -58,6 +58,8 @@ export interface ClaudeTabs {
   /** Whether only something in the background works there. */
   setBeside(key: string, beside: boolean): void;
   says(key: string): TabSays | null;
+  /** The tabs whose program says that it waits, or that something broke. */
+  asking(): ReturnType<TermTabs["whoAsk"]>;
   isRunning(key: string): boolean;
   /** The same session again in the tab whose program broke, told `say` first. */
   revive(key: string, say: string | null): void;
@@ -230,7 +232,7 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
       confirmText: "Close this tab? The Claude session stops (it can be resumed later).",
       plusTitle: "New session",
       onPlus: () => {
-        document.querySelector("[data-action=new-session]")?.dispatchEvent(new MouseEvent("click"));
+        ctx.command("new-session");
       },
       onActivate: (key, tab) => {
         opts.onActivate?.(
@@ -281,6 +283,7 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
         return id && !isSubcommand(spec.args) ? { ...spec, args: resumeArgs(spec.args, id) } : spec;
       },
     });
+    ctx.on("tabs-aside", (ids) => tabs?.setAside(ids));
     ctx.on("sessions-changed", learnSoon);
     const strip = tabs;
     ctx.on("page-open", (want) => strip.openPage(want));
@@ -318,6 +321,7 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
     setName: (key, name) => tabs?.setName(key, name),
     setBeside: (key, beside) => tabs?.setBeside(key, beside),
     says: (key) => tabs?.says(key) ?? null,
+    asking: () => tabs?.whoAsk() ?? [],
     isRunning: (key) => tabs?.isRunning(key) ?? false,
     revive: (key, say) => tabs?.revive(key, say),
     renote(key) {

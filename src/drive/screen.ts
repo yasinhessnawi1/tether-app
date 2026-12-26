@@ -1,11 +1,14 @@
 // The window as text, and things in it by number or name.
-import { byName, listed, onShow, tierOf, type Thing, type Tier } from "./pure";
+import { ownQuestion } from "../waits/index";
+import { byName, listed, onShow, tierOf, waitText, type Thing, type Tier } from "./pure";
 
-const PRESS = 'button, a[href], input, select, textarea, summary, [role="tab"], [role="menuitem"], .ses-row, .ses-head, .prs-row, .ft-row, .ed-tab';
+const PRESS = 'button, a[href], input, select, textarea, summary, [role="tab"], [role="menuitem"], .ses-row, .ses-head, .prs-row, .ft-row, .ed-tab, .ses-foot';
 /** Between the person and Tether alone. No session reads it, presses in it or has a picture of it. */
 const PRIVATE = "[data-private]";
+/** What all sessions ask the person. One is told only how many there are, and what it asks itself. */
+const QUEUE = ".wts";
 /** Terminals, files and web pages: what stands in them is not the window's. The line for messages is told as a note, below. */
-const CLOSED = PRIVATE + ", .msg, .term-body, .ed-content, iframe, webview, script, style, svg";
+const CLOSED = PRIVATE + ", " + QUEUE + ", .msg, .term-body, .ed-content, iframe, webview, script, style, svg";
 const MOST = 30_000;
 const LONGEST = 160;
 
@@ -79,7 +82,7 @@ function kind(el: HTMLElement): string {
   if (el.matches(".ses-row")) return "session";
   if (el.matches(".prs-row")) return "pull request";
   if (el.matches(".ft-row")) return "file";
-  if (el.matches(".ses-head, summary")) return "heading";
+  if (el.matches(".ses-head, .ses-foot, summary")) return "heading";
   return el.matches("a[href]") ? "link" : "button";
 }
 
@@ -101,8 +104,8 @@ function places(part: string | null): [string, HTMLElement][] {
   return part ? all.filter(([n]) => n === part) : all;
 }
 
-/** `mine`: this dialog was opened by the session that looks. In any other one stands what is the person's. */
-export function look(part: string | null, mine: (dialog: Element) => boolean): string {
+/** `mine`: this dialog was opened by the session that looks. In any other one stands what is the person's. `tab`: its terminal here. */
+export function look(part: string | null, mine: (dialog: Element) => boolean, tab: string | null = null): string {
   const some = places(part).filter(([, el]) => !el.closest(PRIVATE));
   if (!some.length) return part === "dialog" ? "No dialog or menu is open." : part ? `There is no part "${part}" on screen.` : "Nothing is on screen.";
   const out: string[] = [];
@@ -113,6 +116,7 @@ export function look(part: string | null, mine: (dialog: Element) => boolean): s
     out.push(size > MOST ? "… and more. Look at one part." : "  ".repeat(Math.min(deep, 6)) + t);
   };
   const walk = (el: HTMLElement, deep: number) => {
+    if (el.matches(QUEUE) && seen(el)) return put(waitText(Number(el.dataset.count ?? 0), tab === null ? null : ownQuestion(tab)), deep);
     if (el.matches(CLOSED) || !seen(el)) return;
     if (el.matches(PRESS)) {
       const theirs = tier(el) === "never";
