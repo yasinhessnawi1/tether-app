@@ -939,7 +939,7 @@ fn a_wish_is_noted_and_what_is_forgotten_is_in_no_new_talk() {
     let starts = one.starts();
     assert!(starts.len() == 2 && starts[1].1 != session && !starts[1].2, "{starts:?}");
     let start = put(&one, "SessionStart");
-    assert!(start.contains("And the shed?") && !start.contains("harbour") && !start.contains("small words"), "{start}");
+    assert!(start.contains("And the shed?") && !start.contains("harbour") && !start.contains("how the owner wants it"), "{start}");
     one.all.end_all();
 }
 
