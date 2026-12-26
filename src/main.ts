@@ -52,7 +52,7 @@ import goOn from "./go-on.txt?raw";
 import { runSmoke, type SmokeHandles } from "./smoke";
 import { followOwn, loadOwn, mine, onOwn, putOwn } from "./own";
 import type { Theme } from "./own/pure";
-import { type Look, keepLook, look, onContrast, onSystemTheme, putLook, systemTheme } from "./look";
+import { type Look, keepLook, look, onContrast, onSystemTheme, putLook, systemAsks, systemTheme } from "./look";
 import { MOST_APART, Once, SIZES, nextSize, type Step } from "./look/pure";
 import { IS_MAC } from "./platform";
 import { sizePage } from "./remote/pages";
@@ -1427,15 +1427,16 @@ function start(): void {
   /** The ones with a tick, and whether they have it. */
   const ticks = (): Partial<Record<CommandId, boolean>> => {
     const { contrast, before, darkTerminal, system, size, blink, calm } = look();
+    const asks = systemAsks();
     return {
       "theme-system": system,
       "theme-light": !system && theme === "light",
       "theme-dark": !system && theme === "dark",
-      contrast,
+      contrast: contrast || asks.contrast,
       "terminal-dark": darkTerminal,
       "colours-before": before,
       "cursor-blinks": blink,
-      calm,
+      calm: calm || asks.calm,
       pages: talk?.on ?? false,
       ...Object.fromEntries(SIZES.map((s) => ["size-" + s, s === size])),
     };
@@ -1456,6 +1457,7 @@ function start(): void {
       "text-larger": !page && nextSize(size, 1) === size,
       "text-smaller": !page && nextSize(size, -1) === size,
       "text-usual": !page && size === 100,
+      ...systemAsks(),
       "files-larger": apart >= MOST_APART,
       "files-smaller": apart <= -MOST_APART,
       pages: !talk,

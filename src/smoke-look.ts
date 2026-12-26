@@ -623,6 +623,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await sleep(100);
   };
   const viaMenu = (words: string) => () => wants(words);
+  // The real one asks the network, and the system may ask the person about that, in front of this window.
+  api.peerCheck = async () => [{ ok: true, text: "This Tether runs", help: "" }, { ok: null, text: "No machine is paired with this one", help: "Add one under Devices." }];
   const dialogs: [string, string, () => Promise<void>][] = [
     ["new-session", "New Claude session", () => click(one("[data-action=new-session]"))],
     ["accounts-and-machines", "Accounts & machines", () => click(one("[data-action=manage]"))],

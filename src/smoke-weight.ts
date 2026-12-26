@@ -1,5 +1,6 @@
 // What the window costs: numbers for scripts/window-smoke.sh, which starts it five times on 400 made-up
 // sessions and takes the middle one. A new look is measured with the same numbers before and after.
+import { emit } from "@tauri-apps/api/event";
 import { Terminal } from "@xterm/xterm";
 import { api } from "./api";
 import { type Check, type SmokeHandles, sleep, until } from "./smoke";
@@ -204,8 +205,7 @@ export async function weight(hd: SmokeHandles, check: Check, env: WeightEnv): Pr
     hd.claude!.sendText("/runs idle\r");
     await sleep(3000);
     const [without] = await outside();
-    (await one(".lay-top-actions [title='Light, dark and colours']")).click();
-    (await one(".ses-menu-item", "Sessions as pages")).click();
+    await emit("tether://command", "pages");
     (await one(".ses-modal .ses-primary", "Switch on")).click();
     if (!(await until(() => all(".tk-text").length > 20, 10_000))) throw new Error("the page did not come");
     await sleep(3000);

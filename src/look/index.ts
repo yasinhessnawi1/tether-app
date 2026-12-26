@@ -114,6 +114,9 @@ export function keepSiteSize(site: string, step: Step): number {
   return size;
 }
 
+/** What the system asks for: it holds, whatever is chosen here. */
+export const systemAsks = () => ({ contrast: !!asks(MORE)?.matches, calm: !!asks("(prefers-reduced-motion: reduce)")?.matches });
+
 export const systemTheme = (): "dark" | "light" => (asks(LIGHT)?.matches ? "light" : "dark");
 
 /** The system began or stopped to ask for more contrast. */
