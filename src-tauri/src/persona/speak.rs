@@ -69,6 +69,37 @@ fn text_of(file: &Path) -> Result<String, String> {
     }
 }
 
+fn key_of(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(dir.join(KEY)).ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty())
+}
+
+/// Two Tethers may begin at once. They need the same one, or each takes the other for a stranger.
+fn make_key(dir: &Path) -> Result<String, String> {
+    let (key, at) = (who::random_hex(32), dir.join(KEY));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    for _ in 0..50 {
+        if let Some(theirs) = key_of(dir) {
+            return Ok(theirs);
+        }
+        match options.open(&at) {
+            Ok(mut file) => return file.write_all(key.as_bytes()).map(|()| key).map_err(|e| e.to_string()),
+            // The other one is about to write it.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Err(_) => break,
+        }
+    }
+    write_private(&at, key.as_bytes()).map(|()| key)
+}
+
+/// Only Tether makes this for a line of this persona.
+pub(super) fn mark(key: &str, who: &str, line: &str) -> String {
+    let inner = sha(format!("{key}\n{who}\n{line}").as_bytes());
+    sha(format!("{key}\n{inner}").as_bytes())[..32].into()
+}
+
 /// A talk with its file. While Tether runs, what it holds in memory counts and not the file: every
 /// session could write into that one. So each line has a mark that only Tether makes, and the others
 /// count for nothing until the person has seen them.
@@ -91,7 +122,7 @@ pub struct Kept {
 
 impl Kept {
     fn open(dir: &Path, id: &Id) -> Result<Kept, String> {
-        let key = std::fs::read_to_string(dir.join(KEY)).ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+        let key = key_of(dir);
         let mut k = Kept { dir: dir.into(), id: id.clone(), key, by: who::random_hex(4), talk: Talk::default(), foreign: String::new(), unsaved: Vec::new(), cut: false, problem: None, watcher: None };
         let text = text_of(&dir.join(file(id)))?;
         k.cut = !text.is_empty() && !text.ends_with('\n');
@@ -107,9 +138,7 @@ impl Kept {
     }
 
     fn mark(&self, line: &str) -> Option<String> {
-        let key = self.key.as_ref()?;
-        let inner = sha(format!("{key}\n{}\n{line}", self.id.file()).as_bytes());
-        Some(sha(format!("{key}\n{inner}").as_bytes())[..32].into())
+        Some(mark(self.key.as_ref()?, &self.id.file(), line))
     }
 
     /// The line with its mark at the end.
@@ -133,12 +162,18 @@ impl Kept {
         self.cut = done.is_err();
     }
 
-    fn write(&mut self) -> Result<(), String> {
-        if self.key.is_none() {
-            let key = who::random_hex(32);
-            write_private(&self.dir.join(KEY), key.as_bytes())?;
-            self.key = Some(key);
+    /// What it marks with. The first time it is made.
+    pub(super) fn key(&mut self) -> Result<String, String> {
+        if let Some(key) = &self.key {
+            return Ok(key.clone());
         }
+        let key = make_key(&self.dir)?;
+        self.key = Some(key.clone());
+        Ok(key)
+    }
+
+    fn write(&mut self) -> Result<(), String> {
+        self.key()?;
         let mut text = String::from(if self.cut { "\n" } else { "" });
         text.extend(self.unsaved.iter().filter_map(|l| self.marked(l)));
         let at = self.dir.join(file(&self.id));
@@ -262,6 +297,7 @@ impl Personas {
         left.retain(|d| *d != Do::Answered);
         if turns > 0 {
             self.count(id, dir, Used { usd: 0.0, turns });
+            self.remember(id, dir);
         }
         Ok((out, left))
     }
@@ -432,13 +468,14 @@ impl Personas {
         let (known, open, list) = self.open_list(id, dir);
         let projects: Vec<(String, String)> = open.iter().filter_map(|p| Some((p.to_string(), said::one_line(&known.get(p)?.name, 60)))).collect();
         let note = if goes_on { None } else { self.last_note(id, dir) };
+        let memory = self.memory_line(id, dir);
         let now = shelf::now();
         self.kept(id, dir, |k| {
             // What it said while a project was open to it that is closed now may be about that one.
             let all = |t: &talk::Turn| t.open.iter().all(|p| open.contains(p));
             let back = k.talk.back().take(20).cloned().map(|t| if all(&t) { t } else { talk::Turn { answer: None, ..t } });
             let before = (!goes_on).then(|| Before { note, back: back.collect() });
-            block::start(before, &list, &projects, now)
+            block::start(before, &list, &projects, &memory, now)
         })
     }
 
@@ -453,7 +490,7 @@ impl Personas {
     pub(super) fn before_turn(&self, id: &Id, dir: &Path, l: &Label) -> String {
         let (known, open, list) = self.open_list(id, dir);
         let now = shelf::now();
-        let mut around = Around { about: about(l, &known, &open), list, ..Around::default() };
+        let mut around = Around { about: about(l, &known, &open), memory: self.remembered(id, dir, l), list, ..Around::default() };
         if let Some((at, found)) = lock(&self.0.seen).as_ref().filter(|(at, _)| at + FRESH > now) {
             let mut told = lock(&self.0.told);
             // From the last look on that it was told of, and not from its last turn: that look was older.
@@ -660,6 +697,7 @@ mod tests {
         // The answer of another machine may be older than the look it came with.
         look(vec![ask(1, before + 1000), ask(2, now - 40_000), ask(3, now - 45_000)], now - 5_000);
         assert_eq!(turn(4, now - 6_000), 1);
+        drop(all);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -687,6 +725,7 @@ mod tests {
             let block = all.before_talk(&Id::Varde, &dir, false).unwrap();
             assert_eq!((block.matches("Question").count(), block.matches("Answer").count()), (2, answers), "{block}");
         }
+        drop(all);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

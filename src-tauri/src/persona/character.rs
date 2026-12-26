@@ -85,7 +85,7 @@ mod tests {
             assert!(text.contains(part.as_str()), "{part}");
         }
         // Nothing is promised that this Tether does not have.
-        for never in ["keeper", "recall", "act,", "look_into", "merge when"] {
+        for never in ["keeper", "act,", "look_into", "merge when"] {
             assert!(!text.contains(never), "{never}");
         }
         assert!(text.contains("You cannot act in sessions yet.") && text.contains("Your memory of these talks is kept by Tether."));

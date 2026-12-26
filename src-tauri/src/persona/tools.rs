@@ -47,6 +47,15 @@ pub fn list() -> Value {
             }), &[])
         },
         {
+            "name": "recall",
+            "description": "Looks through everything the owner and you have said to each other, in every talk and on every account. It finds words, not meanings: give the words that may have been used then, other words for the same, and all of it in each language you two use. \"owner\" is what the owner typed then, \"you\" what you answered. What was said then may not hold any more. To find nothing is no proof that it was never said.",
+            "inputSchema": of(json!({
+                "words": { "type": "array", "maxItems": 20, "items": text("One word, such as invoice, and another one: faktura.") },
+                "from": text("Only from this day on, as 2026-12-31. With days and no words you get what was said then."),
+                "until": text("Only until this day.")
+            }), &[])
+        },
+        {
             "name": "close_talk",
             "description": "Leaves yourself a note for the next talk. Only when Tether asks for it, near the end. Write it for somebody who knows nothing of this talk. At most 1,200 characters in all.",
             "inputSchema": of(json!({
@@ -130,7 +139,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_four_tools_speak_the_protocol() {
+    fn the_five_tools_speak_the_protocol() {
         let asked = std::cell::RefCell::new(Vec::new());
         let say = |l: &str| reply(l, |w| { asked.borrow_mut().push(w); Some(Ok(json!({ "ok": true }))) });
         let hello = say(r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#).unwrap();
@@ -139,7 +148,7 @@ mod tests {
         assert!(asked.borrow().is_empty(), "it is not ready before Claude has asked for the tools");
         let list = say(r#"{"id":"a","method":"tools/list"}"#).unwrap();
         let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["overview", "read", "list", "close_talk"]);
+        assert_eq!(names, ["overview", "read", "list", "recall", "close_talk"]);
         assert_eq!(*asked.borrow(), [json!({ "op": "list" })]);
         let call = say(r#"{"id":2,"method":"tools/call","params":{"name":"read","arguments":{"what":"note","id":"d-1","op":"list"}}}"#).unwrap();
         assert_eq!((&call["result"]["isError"], &call["result"]["content"][0]["text"]), (&json!(false), &json!(r#"{"ok":true}"#)));
@@ -152,7 +161,7 @@ mod tests {
     #[test]
     fn without_tether_the_tools_are_there_and_say_so() {
         let list = reply(r#"{"id":1,"method":"tools/list"}"#, |_| None).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 4);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 5);
         let call = |heard: Option<Result<Value, String>>| reply(r#"{"id":1,"method":"tools/call","params":{"name":"overview"}}"#, |_| heard).unwrap()["result"].clone();
         let away = call(None);
         assert!(away["isError"] == true && away["content"][0]["text"].as_str().unwrap().contains("Tether does not answer."));

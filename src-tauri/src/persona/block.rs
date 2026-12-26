@@ -22,6 +22,8 @@ const NEWS: usize = 8;
 const LINE: usize = 150;
 const SHORT_LIST: usize = 700;
 const FEW: usize = 200;
+/// One turn of an earlier talk.
+const REMEMBERED: usize = 1300;
 
 fn text(s: &str) -> String {
     json!(s).to_string()
@@ -90,12 +92,13 @@ pub struct Before {
 }
 
 /// Once, before the first turn. `before`: only for a new talk; one that goes on knows it. `projects`:
-/// the ones with a tick, by id and name.
-pub fn start(before: Option<Before>, list: &Value, projects: &[(String, String)], now: u64) -> String {
+/// the ones with a tick, by id and name. `memory`: what is kept of the talks before.
+pub fn start(before: Option<Before>, list: &Value, projects: &[(String, String)], memory: &str, now: u64) -> String {
     let mut out = vec!["tether".to_string(), format!("  now: {}", said::clock(now)), MAY.into()];
     let named = projects.iter().map(|(id, name)| format!("{} [{id}]", text(name)));
     out.extend(joined("  projects open to you:", named, PROJECTS));
     out.extend(our_list(list, LIST));
+    out.push(cut(memory.into(), 2 * FEW));
     if let Some(b) = before {
         let turns = last_turns(b.back.iter());
         if !turns.is_empty() {
@@ -118,6 +121,8 @@ pub struct Around {
     /// None: nobody has looked lately.
     pub news: Option<Vec<String>>,
     pub list: Value,
+    /// What was found of earlier talks, or that nothing was.
+    pub memory: Vec<String>,
     pub not_reached: Vec<String>,
 }
 
@@ -152,6 +157,7 @@ pub fn turn(l: &Label, a: &Around, now: u64) -> String {
         }
     }
     out.extend(our_list(&a.list, SHORT_LIST));
+    out.extend(a.memory.iter().map(|m| cut(m.clone(), REMEMBERED)));
     out.extend(joined("  not reached:", a.not_reached.iter().cloned(), FEW));
     out.join("\n")
 }
@@ -188,11 +194,11 @@ mod tests {
 
     #[test]
     fn a_turn_says_what_is_new() {
-        let all = |news| turn(&label(Speaker::Owner, vec![Part::Typed("a".into())]), &Around { news, about: Some("\"Shop\" [p-0000000a]".into()), list: items(1, 1), not_reached: vec!["Server".into()] }, NOW);
+        let all = |news| turn(&label(Speaker::Owner, vec![Part::Typed("a".into())]), &Around { news, about: Some("\"Shop\" [p-0000000a]".into()), list: items(1, 1), memory: vec!["  memory: nothing is kept yet".into()], not_reached: vec!["Server".into()] }, NOW);
         let text = all(Some(vec!["one".into()]));
         assert!(text.starts_with("tether\n  turn: 214\n  speaker: owner (typed)\n  now: "), "{text}");
         assert!(text.contains("  about: \"Shop\" [p-0000000a]\n") && text.contains("  new since your last turn:\n    one\n"), "{text}");
-        assert!(text.ends_with("  on our list: w-1 \"\\\"\" (added by you)\n  not reached: Server"), "{text}");
+        assert!(text.ends_with("  on our list: w-1 \"\\\"\" (added by you)\n  memory: nothing is kept yet\n  not reached: Server"), "{text}");
         assert!(all(None).contains("nobody has looked") && all(Some(vec![])).contains("last turn: nothing"));
         let first = turn(&Label { before: None, ..label(Speaker::Owner, vec![]) }, &Around::default(), NOW);
         assert!(!first.contains("new since"));
@@ -201,16 +207,16 @@ mod tests {
     #[test]
     fn the_blocks_keep_their_length() {
         let long = "\"".repeat(400);
-        let around = Around { about: Some(long.clone()), news: Some(vec![long.clone(); 40]), list: items(50, 120), not_reached: vec![long.clone(); 9] };
+        let around = Around { about: Some(long.clone()), news: Some(vec![long.clone(); 40]), list: items(50, 120), memory: vec![long.repeat(9); 5], not_reached: vec![long.clone(); 9] };
         let text = turn(&label(Speaker::Owner, vec![Part::Typed(long.clone()), Part::Pasted(long.clone())]), &around, NOW);
-        assert!(text.chars().count() <= 3000, "{}", text.chars().count());
+        assert!(text.chars().count() <= 9800, "{}", text.chars().count());
         assert!(text.contains("32 more.") && text.contains(" more\n"));
 
-        let one = |n| Turn { n, at: NOW, speaker: Speaker::Owner, parts: vec![Part::Typed("\n\"".repeat(9000)), Part::Pasted("SECRET".into())], about: None, state: super::super::talk::TurnState::Over(End::Answered), sent: Some(NOW), answer: Some((NOW, "\\".repeat(9000))), names: Default::default(), open: Vec::new(), moved: Vec::new() };
+        let one = |n| Turn { n, at: NOW, speaker: Speaker::Owner, parts: vec![Part::Typed("\n\"".repeat(9000)), Part::Pasted("SECRET".into())], about: None, state: super::super::talk::TurnState::Over(End::Answered), sent: Some(NOW), session: None, answer: Some((NOW, "\\".repeat(9000))), names: Default::default(), open: Vec::new(), moved: Vec::new() };
         let turns: Vec<Turn> = (0..9).map(one).collect();
         let note = Note { reported: Reported { from: "your own note at the end of the last talk".into(), at: said::clock(NOW), text: "\"".repeat(1600), cut: true }, quotes: vec![("\"".repeat(200), NOW); 3] };
         let projects = vec![("p-0000000a".to_string(), "\"".repeat(60)); 40];
-        let text = start(Some(Before { note: Some(note), back: turns }), &items(50, 120), &projects, NOW);
+        let text = start(Some(Before { note: Some(note), back: turns }), &items(50, 120), &projects, &long, NOW);
         assert!(text.chars().count() <= 9000, "{}", text.chars().count());
         assert!(!text.contains("SECRET") && text.contains("\"pasted_parts\":1"));
         for line in text.lines().filter(|l| l.trim_start().starts_with('{')) {
@@ -227,8 +233,8 @@ mod tests {
         t.prompt(&text, NOW);
         t.stopped("Yes.", NOW);
         let projects = vec![("p-0000000a".to_string(), "Shop".to_string())];
-        let new = start(Some(Before { note: None, back: t.back().cloned().collect() }), &items(1, 1), &projects, NOW);
-        let on = start(None, &items(1, 1), &projects, NOW);
+        let new = start(Some(Before { note: None, back: t.back().cloned().collect() }), &items(1, 1), &projects, "", NOW);
+        let on = start(None, &items(1, 1), &projects, "", NOW);
         assert!(new.contains("Shall we call it Ada?") && new.contains("\"you\":\"Yes.\""), "{new}");
         assert!(!on.contains("Ada") && on.contains("projects open to you: \"Shop\" [p-0000000a]") && on.contains("on our list:"), "{on}");
     }

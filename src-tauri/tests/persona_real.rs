@@ -152,6 +152,11 @@ fn it_listens_answers_and_goes_on() {
     let shown = one.all.shown(&Id::Varde, &one.dir, look(), one.accounts.clone(), &root.to_string_lossy(), shelf::now());
     assert!(serde_json::to_string(&shown).unwrap().contains("Look at the cart"), "the list has it");
 
+    // And it looks up what was said.
+    let t = one.answered("Please look back");
+    let told = t["answer"]["text"].as_str().unwrap_or_default();
+    assert!(told.contains("Please use the list") && told.contains("It is on the list."), "{t}");
+
     // After a while Claude Code marks what is pasted, and Tether pastes everything. It stays the person's.
     let long = "A line of a longer message, as people write them.\n".repeat(30);
     let mut more = vec![long.trim_end().to_string()];
@@ -188,7 +193,7 @@ fn it_listens_answers_and_goes_on() {
     let t = one.answered("Are you there?");
     assert_eq!((&t["end"]["end"], &t["answer"]["text"]), (&json!("answered"), &json!("The scripted answer.")), "{t}");
     let all = one.turns();
-    assert!(all.len() == 3 + more.len() + pasted.len() && all.iter().all(|t| t["speaker"] == "owner"), "{all:#?}");
+    assert!(all.len() == 4 + more.len() + pasted.len() && all.iter().all(|t| t["speaker"] == "owner"), "{all:#?}");
     one.all.end_all();
     let _ = model.kill();
     let _ = model.wait();

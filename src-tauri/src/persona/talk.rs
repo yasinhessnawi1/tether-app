@@ -60,7 +60,7 @@ pub enum Part {
 }
 
 impl Part {
-    fn text(&self) -> &str {
+    pub fn text(&self) -> &str {
         let (Part::Typed(t) | Part::Pasted(t)) = self;
         t
     }
@@ -120,8 +120,9 @@ pub struct Turn {
     pub parts: Vec<Part>,
     pub about: Option<ProjectId>,
     pub state: TurnState,
-    /// When it reached Claude.
+    /// When it reached Claude, and in which conversation.
     pub sent: Option<u64>,
+    pub session: Option<String>,
     pub answer: Option<(u64, String)>,
     /// What the short names in the answer stood for, in words.
     pub names: BTreeMap<String, String>,
@@ -399,11 +400,11 @@ impl Talk {
                     let new = if (t.number + 1..t.number + 1000).contains(n) { *n } else { t.number + 1 };
                     is.insert((by.clone(), *n), new);
                     t.number = new;
-                    t.turns.insert(new, Turn { n: new, at: *at, speaker: *speaker, parts: parts.clone(), about: about.clone(), state: TurnState::Held(failed(NOT_SENT)), sent: None, answer: None, names: BTreeMap::new(), open: Vec::new(), moved: Vec::new() });
+                    t.turns.insert(new, Turn { n: new, at: *at, speaker: *speaker, parts: parts.clone(), about: about.clone(), state: TurnState::Held(failed(NOT_SENT)), sent: None, session: None, answer: None, names: BTreeMap::new(), open: Vec::new(), moved: Vec::new() });
                 }
                 Line::Sent { n, at, session, speaker } => {
                     if let Some(e) = t.turns.get_mut(&is_now(&is, n)) {
-                        (e.sent, e.speaker, e.state) = (Some(*at), *speaker, TurnState::Held(failed(NO_ANSWER)));
+                        (e.sent, e.session, e.speaker, e.state) = (Some(*at), Some(session.clone()), *speaker, TurnState::Held(failed(NO_ANSWER)));
                         e.open = t.last.as_ref().filter(|l| l.session == *session).map(|l| l.open.clone()).unwrap_or_default();
                     }
                 }
@@ -466,7 +467,7 @@ impl Talk {
         self.number += 1;
         let n = self.number;
         self.save(Line::Turn { n, at: now, speaker, parts: parts.clone(), about: about.clone() });
-        self.turns.insert(n, Turn { n, at: now, speaker, parts, about, state: TurnState::Waits, sent: None, answer: None, names: BTreeMap::new(), open: Vec::new(), moved: Vec::new() });
+        self.turns.insert(n, Turn { n, at: now, speaker, parts, about, state: TurnState::Waits, sent: None, session: None, answer: None, names: BTreeMap::new(), open: Vec::new(), moved: Vec::new() });
         self.todo.push(Do::Tell(n));
         n
     }
@@ -647,6 +648,12 @@ impl Talk {
         if let Some(run) = &mut self.run {
             run.up = true;
         }
+    }
+
+    /// The conversation of the process that runs.
+    #[cfg(test)]
+    pub fn session(&self) -> Option<String> {
+        self.run.as_ref().map(|r| r.session.clone())
     }
 
     /// Nothing has been said in this process yet.
@@ -861,7 +868,7 @@ impl Talk {
                 self.talks(now);
             }
             if let Some(e) = self.turns.get_mut(&n) {
-                e.open = open;
+                (e.open, e.session) = (open, Some(session.clone()));
             }
             let speaker = self.turns[&n].speaker;
             self.save(Line::Sent { n, at: now, session, speaker });
@@ -971,6 +978,12 @@ impl Talk {
     /// The last turns before the one under way, the newest first.
     pub fn back(&self) -> impl Iterator<Item = &Turn> {
         self.turns.values().rev().filter(|e| e.sent.is_some() && e.answer.is_some() && e.speaker != Speaker::Tether)
+    }
+
+    /// What the person said and Claude got, but not what is under way. For the memory.
+    pub fn said(&self) -> impl Iterator<Item = &Turn> {
+        let rests = |e: &&Turn| matches!(e.state, TurnState::Held(_) | TurnState::Over(_));
+        self.turns.values().filter(rests).filter(|e| e.speaker == Speaker::Owner && e.sent.is_some())
     }
 
     /// The newest `count` turns before the turn `before`, in their order, and whether there are more.

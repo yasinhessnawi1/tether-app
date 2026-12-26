@@ -32,6 +32,7 @@ sha2 = "0.10"
 iroh = "1.7"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "io-util", "macros", "signal"] }
 argon2 = "0.5"
+rusqlite = { version = "0.37", features = ["bundled"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = { version = "0.6", optional = true }
@@ -45,7 +46,9 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage
 [features]
 default = ["gui", "custom-protocol"]
 # The window. Without it (`--no-default-features`) the program is for servers.
-gui = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener", "dep:objc2", "dep:block2", "dep:webview2-com", "dep:windows"]
+gui = ["memory", "dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener", "dep:objc2", "dep:block2", "dep:webview2-com", "dep:windows"]
+# What a persona remembers, in a file of SQLite, which is built in. Servers have no persona.
+memory = ["dep:rusqlite"]
 # Serve the embedded frontend (../dist) instead of a dev server.
 custom-protocol = ["tauri?/custom-protocol"]
 

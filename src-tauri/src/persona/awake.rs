@@ -283,6 +283,8 @@ impl Personas {
         }
         let rooms = self.rooms(&ticked);
         let was = self.was_on(id, dir);
+        // A long talk may have to go into it first, and its hook does not wait for that long.
+        self.remember(id, dir);
         let wanted = lock(&self.0.marks).wanted.clone();
         // Where the person wants to answer something it goes also when others have more room.
         let there = wanted.and_then(|w| rooms.iter().position(|r| r.dir == w && r.takes()));
@@ -926,7 +928,7 @@ impl Personas {
 fn tools_change(name: &str, args: &Value) -> bool {
     match name {
         "list" => !args["do"].is_null(),
-        "overview" | "read" => false,
+        "overview" | "read" | "recall" => false,
         _ => true,
     }
 }
@@ -954,7 +956,7 @@ mod tests {
 
     #[test]
     fn only_a_change_is_not_done_twice() {
-        for (name, args, is) in [("overview", json!({}), false), ("read", json!({ "id": "s-1" }), false), ("list", json!({}), false), ("list", json!({ "do": "add" }), true), ("close_talk", json!({}), true), ("act", json!({}), true)] {
+        for (name, args, is) in [("overview", json!({}), false), ("read", json!({ "id": "s-1" }), false), ("list", json!({}), false), ("recall", json!({ "words": ["cart"] }), false), ("list", json!({ "do": "add" }), true), ("close_talk", json!({}), true), ("act", json!({}), true)] {
             assert_eq!(tools_change(name, &args), is, "{name} {args}");
         }
     }
