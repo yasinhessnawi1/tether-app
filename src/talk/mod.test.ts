@@ -1,5 +1,5 @@
 // @ts-nocheck -- it plays Tether's side with what Node has, which the page has no types for.
-import { createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The mod itself, with a Claude Code and a Tether made up here.
@@ -135,14 +135,18 @@ describe("the mod", () => {
       const o = orders.shift();
       return o ? back(JSON.stringify(o)) : never();
     };
-    // What is signed takes a turn of the real clock.
+    // The clock is made up, so the signing must not take real time beside it.
     const passes = async (ms: number) => {
       for (let t = 0; t < ms; t += 50) {
         await vi.advanceTimersByTimeAsync(50);
-        for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setImmediate(r));
       }
     };
-    beforeEach(() => void (vi.useRealTimers(), vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })));
+    beforeEach(() => {
+      vi.useRealTimers();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      vi.spyOn(crypto.subtle, "digest").mockImplementation(async (_: string, b: Uint8Array) => new Uint8Array(createHash("sha256").update(b).digest()).buffer);
+    });
 
     it("goes on as over a socket, and nothing of it can be read on the way", async () => {
       const said: any[] = [];

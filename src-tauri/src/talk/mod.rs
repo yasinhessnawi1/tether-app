@@ -178,7 +178,7 @@ struct View {
 /// This text stands in the transcript now. The row may be cut, and the text may lack its beginning.
 fn stands_in(text: &door::Text, row: &Row) -> bool {
     let (t, r) = (text.text.trim(), row.text.trim());
-    text.done && (t.is_empty() || r.ends_with(t) || (row.whole.is_some() && t.starts_with(r.trim_end_matches('…'))))
+    text.done && (t.is_empty() || r.ends_with(t) || (row.whole > 0 && t.starts_with(r)))
 }
 
 /// What no transcript has yet, and what of the rest can go.
