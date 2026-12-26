@@ -102,7 +102,12 @@ impl Page {
 
     /// Sends it, and waits for the answer.
     fn answered(&mut self, text: &str) {
-        assert_eq!(self.say(text), Outcome::Sent, "{text}");
+        self.goes(text, false);
+    }
+
+    /// `empty`: the person says that nothing stands in Claude's box.
+    fn goes(&mut self, text: &str, empty: bool) {
+        assert_eq!(self.press(Do::Say { text, empty, later: false }), Outcome::Sent, "{text}");
         let same = |a: &str| a.split_whitespace().eq(text.split_whitespace());
         self.until("the answer", 60, |f, rows| {
             let at = rows.iter().rposition(|r| r.kind == Kind::Person && same(&r.text));
@@ -334,7 +339,8 @@ fn the_page_and_the_real_claude() {
     assert_eq!(p.say("Not beside it"), Outcome::Typed);
     p.types(b"\r");
     p.until("what the command printed", 30, |f, rows| f.state == State::Prompt && rows.iter().any(|r| r.kind == Kind::Command));
-    p.answered("After the command");
+    // On Windows Claude does not say when it is at its prompt, so nobody knows what the person's Enter did.
+    p.goes("After the command", cfg!(windows));
 
     // A permission prompt: nothing goes there, and it is not answered.
     assert_eq!(p.say("Please make the file"), Outcome::Sent);
