@@ -34,18 +34,27 @@ export function signOf(f: Facts): Sign {
 /** What the registry of Claude Code says of a session that runs. */
 export const statusFacts = (status: string | null | undefined): Facts => (status ? { runs: true, asks: status === "waiting", working: status === "busy" } : {});
 
+/** At its prompt while agents or commands of it still run. The registry says "shell" for a command, and Tether for all of them. */
+export const besideOf = (live: { status: string } | null | undefined): boolean => live?.status === "shell";
+
+/** It takes what is typed. */
+export const atPrompt = (live: { status: string } | null | undefined): boolean => live?.status === "idle" || besideOf(live);
+
 /** What a program in a tab says of itself, as far as it is about now: "done" is news, and the tab knows whether it was seen. */
 export const programFacts = (state: string | null | undefined): Facts => ({ asks: state === "blocked", broken: state === "error", working: state === "working" });
 
 /** A session in the list, by the registry and by its tab here, if it has one. The tab hears of a change at once, the registry is read every few seconds. */
-export function sessionSays(live: { status: string; statusAt?: number } | null, tab: { state: string | null; since: number; news: boolean } | null, limited = false): { sign: Sign; since: number } {
+export function sessionSays(live: { status: string; statusAt?: number } | null, tab: { state: string | null; since: number; news: boolean } | null, limited = false): { sign: Sign; since: number; beside?: true } {
   const byList = statusFacts(live?.status);
   const byTab = programFacts(tab?.state);
-  const knows = !!tab?.state && signOf(byTab) !== "closed";
+  // A tab says "working" also while only something in the background works.
+  const beside = besideOf(live) && (!tab?.state || !!byTab.working || signOf(byTab) === "closed");
+  const knows = !!tab?.state && signOf(byTab) !== "closed" && !beside;
   // Quiet in its tab, but the registry says that it waits: better once too often than never.
   const facts = knows ? byTab : { asks: byList.asks, working: byList.working && !tab?.state };
+  const more = beside ? { beside } as const : {};
   const sign = signOf({ ...facts, runs: !!live || !!tab, finished: tab?.news, limited });
-  return { sign, since: knows ? (tab?.since || (signOf(byList) === sign && live?.statusAt) || 0) : (live?.statusAt ?? 0) };
+  return { ...more, sign, since: knows ? (tab?.since || (signOf(byList) === sign && live?.statusAt) || 0) : (live?.statusAt ?? 0) };
 }
 
 export interface Said {
@@ -54,10 +63,12 @@ export interface Said {
   /** When something was last written there. */
   used?: number;
   now?: number;
+  /** Something of it runs in the background. */
+  beside?: boolean;
 }
 
 /** The word beside the sign. It has a time only where the time is known: a sign that stands still must not look stuck. */
-export function wordOf(sign: Sign, { since = 0, used = 0, now = Date.now() }: Said): string {
+export function wordOf(sign: Sign, { since = 0, used = 0, now = Date.now(), beside = false }: Said): string {
   const minutes = since > 0 && now - since >= 60_000 ? relTime(since, now) : "";
   switch (sign) {
     case "needs":
@@ -75,6 +86,7 @@ export function wordOf(sign: Sign, { since = 0, used = 0, now = Date.now() }: Sa
     case "page":
       return "";
     default:
+      if (beside) return "ready, more in the background";
       return used > 0 ? relTime(used, now) : "";
   }
 }

@@ -55,6 +55,8 @@ export interface ClaudeTabs {
   /** What `extra` says about this tab has changed. */
   renote(key: string): void;
   setName(key: string, name: string | undefined): void;
+  /** Whether only something in the background works there. */
+  setBeside(key: string, beside: boolean): void;
   says(key: string): TabSays | null;
   isRunning(key: string): boolean;
   /** The same session again in the tab whose program broke, told `say` first. */
@@ -303,6 +305,7 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
       tabs?.closeAll();
     },
     setName: (key, name) => tabs?.setName(key, name),
+    setBeside: (key, beside) => tabs?.setBeside(key, beside),
     says: (key) => tabs?.says(key) ?? null,
     isRunning: (key) => tabs?.isRunning(key) ?? false,
     revive: (key, say) => tabs?.revive(key, say),

@@ -90,6 +90,7 @@ export const signedOut = (s: Pick<PersonaShown, "accounts">, on: ReadonlySet<str
 const DOING: Record<PersonaSession["doing"], string> = {
   works: "Works",
   rests: "Rests",
+  "rests, with work in the background": "Rests, more in the background",
   asks: "Asks you",
   "broke off": "Broke off",
   ended: "Ended",

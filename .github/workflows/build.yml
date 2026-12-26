@@ -132,7 +132,7 @@ jobs:
         run: |
           claude=$(ls "$HOME"/.local/bin/claude* | head -1)
           [ "$RUNNER_OS" != Windows ] || claude=$(cygpath -w "$claude")
-          TETHER_REAL_CLAUDE=$claude cargo test --locked --no-default-features --test persona_real --test view_real --no-fail-fast -- --nocapture
+          TETHER_REAL_CLAUDE=$claude cargo test --locked --no-default-features --test persona_real --test view_real --test hears_real --no-fail-fast -- --nocapture
 
   # Types, tests and build of the page.
   page:

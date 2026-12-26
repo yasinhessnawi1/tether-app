@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { above, blocks, changed, emptyText, found, givenTo, isAway, lasted, pageNot, patchOf, since, stamp, stateWord, stepLine, summary, unknowns, type Block, type Facts, type Row } from "./pure";
+import { above, blocks, changed, emptyText, found, givenTo, isAway, lasted, newKinds, pageNot, patchOf, since, stamp, stateWord, stepLine, summary, unknowns, unsure, went, type Block, type Facts, type Row } from "./pure";
 import { maker, wordsOf } from "./text";
 
 const row = (id: string, kind: Row["kind"], more: Partial<Row> = {}): Row => ({ id, at: 0, kind, ...more });
@@ -134,11 +134,27 @@ it("find looks into folded work too", () => {
   expect([find(" alpha "), find("beta"), find(" "), find("x")]).toEqual([["p", "1"], ["c"], [], []]);
 });
 
+it("work is as good as its worst step", () => {
+  const did = (failed?: boolean) => ({ row: tool("1", "Bash", "command"), result: failed === undefined ? null : result("r", "1", { failed }) });
+  const thought = { row: row("t", "thinking"), result: null };
+  expect([[did(false)], [did(false), did(true), did()], [did(false), did()], [did(false), thought], [thought]].map(went)).toEqual(["ok", "failed", "open", "ok", null]);
+});
+
+it("lines nobody knows stand together, and do not cut the work", () => {
+  const u = (id: string, name: string) => row(id, "unknown", { name });
+  const all = blocks([tool("1", "Bash", "command"), u("a", "x"), tool("2", "Bash", "command"), u("b", "x"), u("c", "y"), row("t", "claude", { text: "Done" }), u("d", "x")]);
+  expect(all.map((b) => (b.kind === "work" ? b.steps.length : b.kind === "unknown" ? newKinds(b) : b.kind))).toEqual([2, ["x", "y"], "text", ["x"]]);
+});
+
 it("the state is a word", () => {
   const f = { state: "asks", background: false } as Facts;
   expect(stateWord(f, 1)).toEqual({ text: "Needs you", needs: true });
   expect(stateWord(f, 0).text).toBe("Needs you in the terminal");
   expect(stateWord({ ...f, state: "prompt", background: true }, 0).text).toBe("Ready, something runs beside it");
+  expect(unsure({ ...f, guessed: true })).toContain("older conversation");
+  // a paired computer whose Tether does not say it
+  expect(unsure({ ...f, guessed: undefined } as unknown as Facts)).toBe("");
+  expect(unsure({ ...f, guessed: false }) + unsure({ ...f, state: "starting", guessed: true })).toBe("");
 });
 
 it("names of what is not known, once each", () => {

@@ -325,6 +325,8 @@ mod tests {
         // facts that this one does not know go through to the page
         let mut more = seen("prompt");
         more["facts"]["beside"] = json!({ "agents": 2 });
+        // and one from before `guessed` says nothing of it
+        more["facts"]["guessed"] = true.into();
         assert!(sound(&more));
         for bad in [seen("resting"), json!({}), json!({ "rows": "x" }), { let mut v = seen("prompt"); v["rows"][0]["id"] = 4.into(); v }] {
             assert!(!sound(&bad), "{bad}");

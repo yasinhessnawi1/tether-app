@@ -9,7 +9,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
-use crate::{again, ask, call, carry, cli, desk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, own, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, switch, talk, telegram, update, util, written};
+use crate::{again, ask, call, carry, cli, desk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, own, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, standing, switch, talk, telegram, update, util, written};
 
 pub const MAIN_WINDOW: &str = "main";
 const EVENT_CLOSE_TAB: &str = "tether://close-tab";
@@ -186,6 +186,7 @@ fn show_questions(app: &AppHandle) {
     let away = written::Away::open(&machines::config_dir());
     let a = away.clone();
     asks.on_away(move |ask| a.add(ask));
+    standing::watch(ptys.inner().clone());
     written::watch(ptys.inner().clone(), asks.clone(), away);
     // Not before the shelf is there: what it sent earlier would count as gone.
     bot.start();

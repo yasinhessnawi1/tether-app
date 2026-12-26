@@ -130,6 +130,8 @@ export function parseStatus(data: string): ProgramStatus | null {
     const eq = kv.indexOf("=");
     if (eq > 0) f.set(kv.slice(0, eq), kv.slice(eq + 1));
   }
+  // An agent or a command of its own: what those do is not what the session does.
+  if (f.has("id")) return null;
   const state = f.get("state") ?? "";
   if (!STATES.includes(state)) return null;
   const msg = (base64Text(f.get("msg") ?? "") ?? "").replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, " ").trim();

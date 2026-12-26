@@ -9,6 +9,7 @@ import { folder, isWritten, type Ask } from "../notch/pure";
 import { IS_MAC, appKeys, mainKey } from "../platform";
 import { machineName } from "../names";
 import type { FrontTab } from "../terminal/tabs";
+import { icon } from "../ui/icons";
 import { onlyStill } from "../ui/still";
 import { who } from "../ui/who";
 import { highlightCode, sanitized } from "../viewer/markdown";
@@ -16,7 +17,7 @@ import { Box } from "./box";
 import { card } from "./cards";
 import { draw, type Hands } from "./draw";
 import { Faces } from "./face";
-import { above, blocks, emptyText, found, grown, isAway, isLive, liveRows, since, stamp, stateWord, unknowns, type Block, type Facts, type Live, type Outcome, type Row, type Seen } from "./pure";
+import { above, blocks, emptyText, found, grown, isAway, isLive, liveRows, since, stamp, stateWord, unknowns, unsure, type Block, type Facts, type Live, type Outcome, type Row, type Seen } from "./pure";
 import type { Queue, Waiting } from "./queue";
 import { isHere, maker, seen, wordsOf, type Goes } from "./text";
 
@@ -77,7 +78,7 @@ export class TalkPage {
   /** Text comes in blocks: why, and what the person can do about it. */
   private readonly blocky = h("details", { class: "tk-blocks", "data-agent": "never", hidden: true });
   private blockyIs = "";
-  private readonly below = h("button", { class: "btn tk-below", type: "button", hidden: true }, "More below");
+  private readonly below = h("button", { class: "btn tk-below", type: "button", hidden: true, title: "More below", "aria-label": "More below" }, icon("down"));
   private readonly cards = h("div", { class: "tk-cards" });
   private readonly box: Box;
   /** This answer was told to stop. */
@@ -498,12 +499,12 @@ export class TalkPage {
 
   /** It has arrived after all. */
   private arrived(rows: Row[]): void {
-    const { unsure, queue } = this.kept;
-    if (!unsure || !rows.some((r) => says(r, unsure.text) && !unsure.knew.includes(r.id))) return;
+    const { unsure: sent, queue } = this.kept;
+    if (!sent || !rows.some((r) => says(r, sent.text) && !sent.knew.includes(r.id))) return;
     this.kept.unsure = null;
-    const waited = queue.all.find((w) => w.text === unsure.text);
+    const waited = queue.all.find((w) => w.text === sent.text);
     if (waited) queue.take(waited.id);
-    else queue.sent(unsure.text);
+    else queue.sent(sent.text);
     this.box.say("");
   }
 
@@ -707,8 +708,8 @@ export class TalkPage {
     const { text: word, needs } = stateWord(f, waiting);
     this.name.textContent = this.tab.title();
     const at = this.tab.spec.machine;
-    this.where.textContent = [at !== "local" && machineName(at), f.cwd && folder(f.cwd), f.branch, f.model, f.context && Math.round(f.context / 1000) + "k tokens"].filter(Boolean).join(" · ");
-    this.where.title = f.cwd ?? "";
+    this.where.textContent = [unsure(f), at !== "local" && machineName(at), f.cwd && folder(f.cwd), f.branch, f.model, f.context && Math.round(f.context / 1000) + "k tokens"].filter(Boolean).join(" · ");
+    this.where.title = unsure(f) ? "Claude's own note of this session cannot be read. What you send goes to the terminal, whatever conversation runs there." : (f.cwd ?? "");
     this.state.classList.toggle("is-needed", needs);
     // Read aloud only when it is another word.
     if (this.state.textContent !== word) this.state.textContent = word;

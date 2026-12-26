@@ -27,13 +27,15 @@
 .tk-page { position: relative; flex: 1; min-width: 0; overflow-y: scroll; padding: 24px 24px 16px; outline: 0; }
 .tk-page:focus-visible { box-shadow: inset 0 0 0 1px var(--accent); }
 .tk-col, .tk-now { max-width: calc(680px * var(--text-scale, 1)); margin: 0 auto; }
-.tk-below { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); background: var(--bg-raised); box-shadow: var(--shadow); }
+/* Beside the talk, where it covers no word. */
+.tk-below { position: absolute; right: 10px; bottom: 12px; display: flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border-radius: 12px; background: var(--bg-raised); }
 
 /* The talk. What is far from the screen is not laid out. */
 .tk-block { margin-bottom: 14px; font-size: calc(15px * var(--text-scale, 1)); line-height: calc(24px * var(--text-scale, 1)); overflow-wrap: anywhere; content-visibility: auto; contain-intrinsic-size: auto 60px; }
 .tk-said { margin: 28px 0 14px; padding: 10px 14px; border-radius: 8px; background: var(--bg-raised); white-space: pre-wrap; }
 .tk-col > .tk-said:first-child { margin-top: 0; }
 .tk-said time { float: right; margin-left: 12px; font-size: calc(12px * var(--text-scale, 1)); color: var(--fg-faint); }
+.tk-new { font-size: calc(12px * var(--text-scale, 1)); line-height: calc(18px * var(--text-scale, 1)); color: var(--fg-faint); }
 .tk-block.is-found { outline: 2px solid var(--accent); outline-offset: 6px; border-radius: 2px; }
 .tk-under { height: calc(20px * var(--text-scale, 1)); margin-top: -8px; opacity: 0; }
 .tk-under .tk-quiet { margin-left: -8px; padding: 0 8px; font-size: calc(12px * var(--text-scale, 1)); }
@@ -79,6 +81,11 @@
 .tk-work summary:hover, .tk-compact summary:hover { color: var(--fg); }
 .tk-work.is-one { display: flex; align-items: baseline; gap: 10px; }
 .tk-work.is-one > .tk-step { flex: 1; min-width: 0; }
+.tk-dot { display: inline-block; flex: none; box-sizing: border-box; width: 8px; height: 8px; margin-right: 6px; border-radius: 4px; background: var(--ok); }
+.tk-step > summary > .tk-dot { margin-right: 0; }
+.tk-dot.is-failed { background: var(--danger); }
+.tk-dot.is-open { border: 1.5px solid var(--fg-faint); background: none; }
+.tk-dot.is-none { background: none; }
 .tk-work-in { margin: 4px 0 4px 5px; padding-left: 14px; border-left: 1px solid var(--border); }
 .tk-step > summary { display: flex; align-items: baseline; gap: 10px; font: calc(13px * var(--text-scale, 1))/calc(20px * var(--text-scale, 1)) var(--font-ui); }
 .tk-step > summary::-webkit-details-marker { display: none; }

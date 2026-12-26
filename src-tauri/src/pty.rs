@@ -17,6 +17,7 @@ use crate::peer::term::{is_far, FarTerms};
 use crate::replay::History;
 use crate::tty::{self, Reader, Stop, Tty, Writer};
 use crate::types::{PtyEvent, PtyInfo, PtySpec};
+use crate::standing::Stand;
 use crate::status::{Scanner, State, Waiting};
 use crate::{machines, os, peer, profiles, remote, ssh, util};
 
@@ -220,23 +221,59 @@ struct Line {
     saying: bool,
     /// How often the person has typed something.
     typed: u64,
-    /// When the person last pressed Enter at a prompt, if nothing was typed since. ms since 1970.
+    /// When the person last pressed Enter, if nothing was typed since. ms since 1970. What stood there is
+    /// gone once something of theirs has arrived after it, see `standing::arrived`.
     entered: Option<u64>,
+    /// When it has said something of itself last. ms since 1970; 0 before.
+    said: u64,
+    /// When it went from rest to work last, as it says itself. ms since 1970; 0 before.
+    began: u64,
+    /// What `standing` has found out since then, where `state` does not tell.
+    stand: Stand,
+    /// A menu or a dialog is open there, as Claude's own file says.
+    dialog: bool,
 }
 
 impl Line {
     /// Words and Enter go to its prompt, and to nothing else.
     fn at_prompt(&self) -> bool {
-        !self.changing && matches!(self.state, Some(State::Idle | State::Failed))
+        !self.changing && matches!(self.turn(), Some(Doing::Rests | Doing::Failed))
+    }
+
+    /// Whether a turn runs, and not whether anything does. None: not known.
+    fn turn(&self) -> Option<Doing> {
+        if self.ended.is_some() {
+            return Some(Doing::Ended);
+        }
+        match self.state {
+            Some(State::Idle) => Some(Doing::Rests),
+            Some(State::Asks) => Some(Doing::Asks),
+            Some(State::Failed) => Some(Doing::Failed),
+            Some(State::Busy) => self.stand.turn.or(Some(Doing::Works)),
+            None => self.stand.turn,
+        }
+    }
+
+    fn becomes(&mut self, stand: Stand) {
+        let before = self.turn();
+        self.stand = stand;
+        if self.turn() != before {
+            self.since = Some(Instant::now());
+        }
     }
 
     /// As `at_prompt`, and nothing stands there.
     fn empty(&self) -> bool {
-        self.at_prompt() && !self.touched && self.ended.is_none()
+        self.at_prompt() && !self.touched && !self.dialog && self.ended.is_none()
+    }
+
+    /// Its terminal does not tell what it does, or whether its box is empty.
+    fn unclear(&self) -> bool {
+        self.ended.is_none() && (matches!(self.state, None | Some(State::Busy)) || self.dialog || (self.touched && self.entered.is_some()))
     }
 
     fn leavable(&self) -> bool {
-        self.ended.is_none() && !self.changing && !self.touched && matches!(self.state, Some(State::Idle | State::Failed | State::Asks))
+        self.ended.is_none() && !self.changing && !self.touched && self.stand.beside != Some(true) && matches!(self.state, Some(State::Idle | State::Failed | State::Asks))
     }
 
     /// Nothing more comes. The queue closes, which tells the sender to look at how it ended.
@@ -377,6 +414,8 @@ pub struct Handed {
     state: Option<State>,
     #[serde(default)]
     touched: bool,
+    #[serde(default)]
+    entered: Option<u64>,
     ended: Option<Ended>,
     #[serde(skip)]
     pub history: Vec<u8>,
@@ -428,6 +467,8 @@ struct Inner {
     doors: crate::talk::door::Doors,
     /// The sessions of this machine whose pages paired machines show.
     views: crate::talk::Views,
+    /// Where to look for the session in each of them, see `standing`.
+    places: Mutex<HashMap<String, Arc<Mutex<crate::standing::Place>>>>,
     /// The terminals were handed over: they are elsewhere for a moment, not gone.
     moving: AtomicBool,
     /// Held while a program is exchanged. In the middle of it there is nothing to hand over.
@@ -879,9 +920,14 @@ impl PtyManager {
         // On another machine the helper would look for a Tether there.
         let local = ssh::is_local(&spec.machine);
         let hook = self.inner.ask_hook.get().filter(|_| local);
-        let asks = hook.map(|(exe, place)| crate::ask::hooks(exe, place.as_deref()));
+        let mut asks = hook.map(|(exe, place)| crate::ask::hooks(exe, place.as_deref()));
         let account = spec.env_config_dir.clone();
         let room = self.inner.room.get().filter(|_| local && !lock(&self.inner.refused).contains(&account));
+        if let Some(hooks) = asks.as_mut().filter(|_| room.is_some()) {
+            if crate::talk::map::hears(crate::hears::claude_version(account.as_deref()).ok().as_deref()) {
+                crate::hears::with(hooks);
+            }
+        }
         // Claude runs it in a shell, and on Windows that may be one of several. Only where the
         // limits are shown: a Tether without a place of its own is a Mac's.
         let status = hook.filter(|(_, place)| cfg!(unix) && place.is_none()).map(|(exe, _)| {
@@ -1094,6 +1140,7 @@ impl PtyManager {
             waits: false,
             state: None,
             touched: false,
+            entered: None,
             ended: None,
             history: Vec::new(),
             master: Some(master),
@@ -1127,6 +1174,7 @@ impl PtyManager {
         if self.inner.moving.load(Ordering::SeqCst) {
             return Ok(false);
         }
+        self.look_now(id, false);
         let (line, reaped) = {
             let entries = lock(&self.inner.entries);
             let Some(e) = entries.get(id) else { return Ok(false) };
@@ -1214,11 +1262,11 @@ impl PtyManager {
     /// Puts a terminal in the table and starts reading it. With a page, output goes there
     /// from the first byte on; without one it is kept until a page attaches.
     fn install(&self, h: Handed, leader: Option<Leader>, shows: Shows, since: Option<Since>, plain: Option<Plain>) -> Result<Option<Page>, String> {
-        let Handed { id, pid, seat, cols, rows, note, waits, state, touched, ended, history, master, .. } = h;
+        let Handed { id, pid, seat, cols, rows, note, waits, state, touched, entered, ended, history, master, .. } = h;
         let master = master.ok_or("the terminal came without its descriptor")?;
         let (writer, (reader, stop)) = (master.writer()?, master.reader(pid)?);
 
-        let mut line = Line { waits, state, touched, ended, since: Some(Instant::now()), ..Line::default() };
+        let mut line = Line { waits, state, touched, entered, ended, since: Some(Instant::now()), ..Line::default() };
         line.history.push(&history);
         let line = Arc::new(Mutex::new(line));
         let reaped = Arc::new(Mutex::new(leader.is_none()));
@@ -1355,6 +1403,13 @@ impl PtyManager {
                                 let left = l.state == Some(State::Asks) && (worked || state != l.state);
                                 l.left += u64::from(left);
                                 stirs = left || state != l.state;
+                                if scanner.said() {
+                                    l.said = crate::shelf::now();
+                                    l.stand = Stand::default();
+                                }
+                                if state == Some(State::Busy) && matches!(l.state, Some(State::Idle | State::Failed)) {
+                                    l.began = crate::shelf::now();
+                                }
                                 if state != l.state {
                                     (l.state, l.since) = (state, Some(Instant::now()));
                                 }
@@ -1660,6 +1715,7 @@ impl PtyManager {
                     waits: l.waits,
                     state: l.state,
                     touched: l.touched,
+                    entered: l.entered,
                     ended: l.ended.clone(),
                     history: l.history.replay(),
                     master: Some(e.master),
@@ -1739,6 +1795,7 @@ impl PtyManager {
                 state,
                 // Not known after a crash, and from a holder of an older Tether: a draft may stand there.
                 touched: about.touched.unwrap_or(true),
+                entered: None,
                 ended: about.ended,
                 history,
                 master: Some(master),
@@ -1871,6 +1928,8 @@ impl PtyManager {
 
     /// Tells a session something without the person: only where nothing stands in the way.
     pub fn nudge(&self, id: &str, words: &str) -> bool {
+        self.look_now(id, false);
+        self.box_is_empty(id);
         self.put(id, &one_line(words), true, before_enter) == Ok(true)
     }
 
@@ -1878,11 +1937,87 @@ impl PtyManager {
     pub fn held(&self, id: &str) -> Option<Held> {
         let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line))?;
         let l = lock(&line);
-        match l.state {
-            Some(State::Asks) => Some(Held::Asks),
-            Some(State::Idle | State::Failed) => l.touched.then_some(Held::Typed),
+        match l.turn() {
+            Some(Doing::Asks) => Some(Held::Asks),
+            Some(Doing::Rests | Doing::Failed) => (l.touched || l.dialog).then_some(Held::Typed),
             _ => Some(Held::Works),
         }
+    }
+
+    /// Whether something runs beside its prompt. None: not known.
+    pub fn beside(&self, id: &str) -> Option<bool> {
+        let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line))?;
+        // One that rests is not looked at all the while.
+        if matches!(lock(&line).state, Some(State::Idle | State::Failed)) {
+            self.look_now(id, false);
+        }
+        let l = lock(&line);
+        match l.state {
+            Some(State::Idle | State::Failed) => l.stand.beside.or(Some(false)),
+            _ => l.stand.beside,
+        }
+    }
+
+    /// The Claude sessions here whose terminal does not tell what they do, or whether their box is empty.
+    /// None as in `list_settled`.
+    pub(crate) fn unclear(&self) -> Option<Vec<String>> {
+        let all = lock(&self.inner.entries).iter().filter(|(_, e)| claude_title(&e.note).is_some() && lock(&e.line).unclear()).map(|(id, _)| id.clone()).collect();
+        (!self.inner.moving.load(Ordering::SeqCst)).then_some(all)
+    }
+
+    /// The same for one of them, for who shows it: not only when `standing::watch` comes by.
+    pub(crate) fn look_if_unclear(&self, id: &str) {
+        let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line));
+        if line.is_some_and(|l| lock(&l).unclear()) {
+            self.look_now(id, false);
+        }
+    }
+
+    /// Finds out what a session does, from all who say something about it. `keys`: returns the key that
+    /// sends what stands in its box and never answers a question.
+    pub(crate) fn look_now(&self, id: &str, keys: bool) -> Option<Vec<u8>> {
+        let (line, pid) = lock(&self.inner.entries).get(id).filter(|e| claude_title(&e.note).is_some()).map(|e| (Arc::clone(&e.line), e.pid))?;
+        let place = {
+            let mut all = lock(&self.inner.places);
+            all.retain(|id, _| lock(&self.inner.entries).contains_key(id));
+            Arc::clone(all.entry(id.into()).or_default())
+        };
+        let (typed, said, began) = { let l = lock(&line); (l.typed, l.said, l.began) };
+        let mut seen = lock(&place).look(pid, keys);
+        let mut l = lock(&line);
+        // It has said something meanwhile: that is newer than what was read.
+        if l.said == said {
+            (seen.says.own, seen.says.own_at, seen.says.began) = (l.state, said, began);
+            l.becomes(crate::standing::stand(&seen.says, crate::shelf::now()));
+        }
+        l.dialog = seen.says.status.as_deref() == Some("waiting");
+        if l.touched && !l.dialog && l.typed == typed && crate::standing::arrived(l.entered, &seen.says.end) {
+            (l.touched, l.sent, l.entered) = (false, false, None);
+        }
+        seen.key
+    }
+
+    /// Whether the box of this session is empty, from the one who sees it: the ear that a session has that
+    /// is shown as a page. It clears what was only guessed from the keys.
+    fn box_is_empty(&self, id: &str) -> bool {
+        let Some(line) = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line)) else { return false };
+        let typed = {
+            let l = lock(&line);
+            if !l.touched || l.dialog || !l.at_prompt() {
+                return !l.touched;
+            }
+            l.typed
+        };
+        if !self.inner.doors.live(id) {
+            return false;
+        }
+        let said = self.inner.doors.order(id, serde_json::json!({ "do": "read" }), Duration::from_millis(1500));
+        let empty = said.is_some_and(|v| v["text"].as_str() == Some(""));
+        let mut l = lock(&line);
+        if empty && l.typed == typed {
+            (l.touched, l.sent, l.entered) = (false, false, None);
+        }
+        !l.touched
     }
 
     /// What keeps news of others from this session. A question at the end of its answer does too: once
@@ -1898,7 +2033,7 @@ impl PtyManager {
         // It has only just come to rest, and nobody has looked yet whether it asks something.
         let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line))?;
         let l = lock(&line);
-        let new = l.state == Some(State::Idle) && l.since.is_some_and(|at| at.elapsed() < crate::written::LOOKED);
+        let new = l.turn() == Some(Doing::Rests) && l.since.is_some_and(|at| at.elapsed() < crate::written::LOOKED);
         new.then_some(Held::Works)
     }
 
@@ -1907,26 +2042,26 @@ impl PtyManager {
         self.held_from_news(id).is_none() && self.nudge(id, words)
     }
 
-    /// Its session may be ended and opened again without a loss: it does not work, and nothing was typed.
+    /// Its session may be ended and opened again without a loss: it does not work, nothing of it runs in
+    /// the background, and nothing was typed.
     pub fn leavable(&self, id: &str) -> bool {
+        self.look_now(id, false);
         let Some(line) = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line)) else { return false };
         let l = lock(&line);
         l.leavable()
     }
 
-    /// None: it has said nothing about itself yet, or is not on this machine.
+    /// Whether its terminal itself says what it does. Without that nobody can end it without a risk.
+    pub fn tells(&self, id: &str) -> bool {
+        let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line));
+        line.is_some_and(|l| lock(&l).state.is_some())
+    }
+
+    /// Whether a turn runs there, see `standing`. None: not known yet, or it is not on this machine.
     pub fn doing(&self, id: &str) -> Option<Doing> {
         let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line))?;
         let l = lock(&line);
-        if l.ended.is_some() {
-            return Some(Doing::Ended);
-        }
-        Some(match l.state? {
-            State::Busy => Doing::Works,
-            State::Idle => Doing::Rests,
-            State::Asks => Doing::Asks,
-            State::Failed => Doing::Failed,
-        })
+        l.turn()
     }
 
     /// It counts as waiting for the person until they look at it.
@@ -1942,7 +2077,7 @@ impl PtyManager {
         if self.held(id) == Some(Held::Typed) {
             if let Some(e) = lock(&self.inner.entries).get(id) {
                 let mut l = lock(&e.line);
-                (l.touched, l.sent) = (false, false);
+                (l.touched, l.sent, l.entered) = (false, false, None);
             }
         }
         self.nudge(id, words)
@@ -1960,11 +2095,12 @@ impl PtyManager {
                 // An answer to what it asks: at the prompt stands what stood there before.
                 return;
             }
-            // Enter while it works or asks something does not send what stands at the prompt.
-            l.sent = l.at_prompt() && keys.ends_with(b"\r") && !keys.ends_with(b"\x1b\r");
+            let enter = keys.ends_with(b"\r") && !keys.ends_with(b"\x1b\r");
+            // Enter while it works sends what stands there only later, or not at all.
+            l.sent = l.at_prompt() && enter;
             l.touched = true;
             l.typed += 1;
-            l.entered = l.sent.then(crate::shelf::now);
+            l.entered = enter.then(crate::shelf::now);
         }
     }
 
@@ -2009,8 +2145,16 @@ impl PtyManager {
         }
         let line = || lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line));
         let to = line().ok_or("this session has ended")?;
+        // At rest, Enter sends. Beside work in the background a question of an agent may come up at any
+        // moment, and there only a key that says yes to nothing may be pressed.
+        let key = self.look_now(id, true);
+        let (rests, typed);
         let _saying = {
             let mut l = lock(&to);
+            (rests, typed) = (matches!(l.state, Some(State::Idle | State::Failed)), l.typed);
+            if empty && !rests && key.is_none() {
+                return Err("this session cannot be told anything while something runs beside it".into());
+            }
             if l.state == Some(State::Asks) {
                 return Err("this session waits for an answer first".into());
             }
@@ -2026,18 +2170,22 @@ impl PtyManager {
         pause();
         // A session that works may open a dialog any moment, and Enter would say yes to it.
         // And a draft that stands there would go along.
-        let free = line().is_some_and(|l| {
+        let sends = line().and_then(|l| {
             let mut l = lock(&l);
-            let free = l.empty();
+            let own = !l.touched && l.typed == typed && l.ended.is_none() && !l.changing && l.state != Some(State::Asks);
+            let sends = match l.state {
+                Some(State::Idle | State::Failed) => l.empty().then(|| b"\r".to_vec()),
+                // Its turn is over, or it was and something from the background has just begun one: then it
+                // reads this next.
+                _ => key.filter(|_| own && (rests || l.at_prompt() || empty)),
+            };
             // The words stand there now. With Enter they are gone once it works, and not before;
             // without it, that is the person's.
-            (l.touched, l.sent) = (true, free);
-            free
+            (l.touched, l.sent, l.entered) = (true, sends.is_some(), sends.as_ref().map(|_| crate::shelf::now()));
+            sends
         });
-        if !free {
-            return Ok(false);
-        }
-        self.write(id, b"\r")?;
+        let Some(sends) = sends else { return Ok(false) };
+        self.write(id, &sends)?;
         Ok(true)
     }
 
@@ -2642,6 +2790,82 @@ mod tests {
         assert!(mgr.turn(&id).unwrap().is_some());
         assert!(mgr.turn("none").is_none());
         mgr.kill_all();
+    }
+
+    /// A session whose turn is over while an agent works on: its terminal and its file say "working" all
+    /// the while. One is told by a key that answers no question, and what was sent stands there no more.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_with_work_in_the_background_is_told_at_its_prompt() {
+        let root = std::env::temp_dir().join(format!("tether-beside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let session = "0b0f6c1e-7a52-4d0e-9a51-3f0a8f0e1c11";
+        let (file, script) = (root.join("sessions/7.json"), root.join(format!("projects/-w/{session}.jsonl")));
+        for f in [&file, &script] {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        }
+        // One brace too many, as such a file was found.
+        std::fs::write(&file, format!("{}}}", serde_json::json!({ "sessionId": session, "cwd": "/w", "status": "busy", "version": "2.1.358" }))).unwrap();
+        let row = |v: serde_json::Value| {
+            use std::io::Write;
+            writeln!(std::fs::OpenOptions::new().create(true).append(true).open(&script).unwrap(), "{v}").unwrap();
+        };
+        let time = || crate::sessions::iso(crate::shelf::now());
+        let person = |n: u32, text: &str| serde_json::json!({ "type": "user", "uuid": format!("p{n}"), "timestamp": time(), "message": { "role": "user", "content": text } });
+        let over = || serde_json::json!({ "type": "system", "subtype": "turn_duration", "uuid": "o", "timestamp": time(), "pendingBackgroundAgentCount": 1 });
+
+        let mgr = PtyManager::default();
+        let spec: PtySpec = serde_json::from_value(serde_json::json!({ "machine": "local", "kind": "shell", "cwd": "/", "cols": 200, "rows": 24 })).unwrap();
+        let note = serde_json::json!({ "title": "Shop", "spec": { "kind": "claude", "cwd": "/w" } }).to_string();
+        let shown = Arc::new(Mutex::new(String::new()));
+        let s = Arc::clone(&shown);
+        let id = mgr.open(spec, note, Box::new(move |e| {
+            if let PtyEvent::Data { data } = e {
+                use base64::Engine;
+                lock(&s).push_str(&String::from_utf8_lossy(&base64::engine::general_purpose::STANDARD.decode(data).unwrap()));
+            }
+        })).unwrap();
+        let until = |what: &dyn Fn() -> bool, name: &str| {
+            for _ in 0..400 {
+                if what() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("{name}: {:?}", lock(&shown));
+        };
+        mgr.write(&id, b"stty raw -echo; printf '\\033]7501;state=working:app=claude-code\\007'; exec od -An -c -v\r").unwrap();
+        until(&|| mgr.doing(&id) == Some(Doing::Works), "it works");
+        lock(&mgr.inner.places).insert(id.clone(), Arc::new(Mutex::new(crate::standing::Place::at(mgr.pid(&id), file.clone()))));
+        row(person(1, "go"));
+        mgr.look_now(&id, false);
+        assert_eq!((mgr.doing(&id), mgr.held(&id), mgr.nudge(&id, "too early")), (Some(Doing::Works), Some(Held::Works), false), "a turn runs");
+        // What the person typed while it worked, and sent.
+        mgr.typed(&id, b"and that\r");
+        std::thread::sleep(Duration::from_millis(5));
+        row(serde_json::json!({ "type": "attachment", "uuid": "q", "timestamp": time(), "attachment": { "type": "queued_command", "prompt": "and that", "humanTurn": true } }));
+        row(over());
+        mgr.look_now(&id, false);
+        assert_eq!((mgr.doing(&id), mgr.beside(&id), mgr.held(&id)), (Some(Doing::Rests), Some(true), None));
+        assert!(!mgr.leavable(&id), "the agent would be lost");
+        assert_eq!(mgr.held_from_news(&id), Some(Held::Works), "its last answer may ask something");
+        mgr.rests_long(&id);
+        // A draft is not sent along.
+        mgr.typed(&id, b"h");
+        assert_eq!((mgr.held(&id), mgr.nudge(&id, "news")), (Some(Held::Typed), false));
+        assert!(mgr.nudge_empty(&id, "news"));
+        // `od` shows what is pressed, 16 at a time.
+        mgr.write(&id, b"................").unwrap();
+        let keys = |s: &str| s.split_whitespace().collect::<String>();
+        until(&|| keys(&lock(&shown)).contains("news033[201~030\\r"), "Ctrl+X Enter, and not Enter alone");
+        assert_eq!(mgr.held(&id), Some(Held::Typed), "nothing says yet that it went");
+        std::thread::sleep(Duration::from_millis(5));
+        row(person(2, "news"));
+        row(over());
+        mgr.look_now(&id, false);
+        assert_eq!(mgr.held(&id), None);
+        mgr.kill_all();
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

@@ -1913,6 +1913,14 @@ fn far_pages(fx: &Fx, mgr: &pty::PtyManager, there: &pty::PtyManager, machine: &
     assert_eq!(words(&first), ["Set up the gate"], "{first}");
     let v = until("it rests", &|v| v["facts"]["state"] == "prompt" && v["facts"]["version"].is_string());
     assert_eq!(v["facts"]["blocks"]["restart"], true, "{}", v["facts"]);
+    assert_eq!(v["facts"]["guessed"], false, "{}", v["facts"]);
+
+    // Work beside the prompt there is no turn here: that machine says it, in its own words.
+    says("shell");
+    until("a command beside its prompt", &|v| v["facts"]["state"] == "prompt" && v["facts"]["background"] == true);
+    assert!(far.restart(mgr, &t.id).unwrap_err().contains("background"));
+    says("idle");
+    until("the command is over", &|v| v["facts"]["background"] == false);
 
     // An answer is lost with a row in it. The next one has the row, and all of the end with it.
     fs::OpenOptions::new().append(true).open(&said).unwrap().write_all(line(2, "And paint it").replace("\"uuid\"", "\"parentUuid\":\"eeeeeeee-0000-4000-8000-000000000001\",\"uuid\"").as_bytes()).unwrap();

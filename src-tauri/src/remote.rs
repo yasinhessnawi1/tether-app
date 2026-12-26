@@ -98,6 +98,9 @@ pub fn claude_argv(args: &[String], rc_on: bool, asks: Option<serde_json::Value>
         more.extend(["--mcp-config".to_string(), room.to_string()]);
         // What is the person's alone, Tether itself keeps from these tools.
         settings["permissions"] = json!({ "allow": [format!("mcp__{}", crate::room::NAME)] });
+    } else if let Some(hooks) = settings.get_mut("hooks") {
+        // The tools of the room answer these, and nothing else does.
+        crate::hears::without(hooks);
     }
     if settings == json!({}) {
         return out;
@@ -136,6 +139,12 @@ pub fn resumed_id(args: &[String]) -> Option<&str> {
         }
     }
     None
+}
+
+/// The session a program with these arguments begins with, where they name it.
+pub fn started_id(args: &[String]) -> Option<&str> {
+    let named = || args.iter().position(|a| a == "--session-id").and_then(|n| args.get(n + 1)).map(String::as_str);
+    resumed_id(args).or_else(|| named().filter(|_| !is_subcommand(args)))
 }
 
 /// A live process on this Mac that already hosts the session these arguments
@@ -476,7 +485,11 @@ mod tests {
     #[test]
     fn questions_come_along_with_and_without_remote_control() {
         let room = crate::room::server("/t", None).to_string();
-        let hooks = |place| Some(crate::ask::hooks("/t", place));
+        let hooks = |place| {
+            let mut all = crate::ask::hooks("/t", place);
+            crate::hears::with(&mut all);
+            Some(all)
+        };
         for rc in [true, false] {
             let args = claude_argv(&v(&["--resume", ID]), rc, hooks(None), Some(&room), None);
             assert_eq!((&args[..3], args[4].as_str(), args.len()), (&v(&["--resume", ID, "--mcp-config"])[..], "--settings", 6));
@@ -490,10 +503,11 @@ mod tests {
         assert_eq!((args[6].as_str(), args[7].as_str(), args.len()), ("--", "--settings are what I ask about", 8), "the prompt stays last");
         let args = claude_argv(&v(&["--strict-mcp-config", "--", "p"]), false, hooks(None), Some(&room), None);
         assert_eq!((args[1].as_str(), args.len()), ("--settings", 5), "it was to have no other tools");
+        assert!(!args[2].contains("mcp_tool"), "without the tools nobody would answer");
         // A server has no status line to save, and its questions go to its own place.
         let args = claude_argv(&v(&["--resume", ID]), false, hooks(Some("lent")), None, None);
         let j: serde_json::Value = serde_json::from_str(&args[3]).unwrap();
-        assert_eq!(j, json!({ "hooks": hooks(Some("lent")).unwrap() }));
+        assert_eq!(j, json!({ "hooks": crate::ask::hooks("/t", Some("lent")) }), "without the tools of the room nobody would answer the others");
         // Without a way for questions, sessions can still be in the room.
         for rc in [true, false] {
             let args = claude_argv(&v(&["--resume", ID]), rc, None, Some("{r}"), None);
@@ -525,6 +539,9 @@ mod tests {
         assert_eq!(resumed_id(&v(&["--resume", "--model"])), None);
         assert_eq!(resumed_id(&v(&["attach", ID])), None);
         assert_eq!(resumed_id(&v(&[])), None);
+        for (args, id) in [(&["--resume", ID][..], Some(ID)), (&["--session-id", ID], Some(ID)), (&["--resume", "x", "--fork-session"], None), (&["--session-id"], None), (&["attach", ID], None), (&[], None)] {
+            assert_eq!(started_id(&v(args)), id, "{args:?}");
+        }
     }
 
     #[test]
