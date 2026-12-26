@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { madeFor, offer, question } from "./pure";
 
 const news = { from: "2.1.9", to: "2.1.10", new: ["command:/x"], gone: [], lines: ["Added /x"], bench: "passed" };
-const found = (over: object = {}, more: object = {}) => ({ folder: "/work/app", repository: "some-one/the.app", known: "2.1.9", begun: [] as string[], text: JSON.stringify({ ...news, ...over }), ...more });
+const found = (over: object = {}, more: object = {}) => ({ folder: "/work/app", repository: "some-one/the.app", known: "2.1.9", begun: false, text: JSON.stringify({ ...news, ...over }), ...more });
 
 describe("the news about Claude Code", () => {
   it("are told only with the source here, and only when they are new", () => {
@@ -12,7 +12,7 @@ describe("the news about Claude Code", () => {
     expect(offer(found(), "2.1.10")).toBeNull();
     expect(offer(found({}, { known: "2.1.10" }), null)).toBeNull();
     expect(offer(found({}, { known: "2.2.0" }), null)).toBeNull();
-    expect(offer(found({}, { begun: ["2.1.10"] }), null)).toBeNull();
+    expect(offer(found({}, { begun: true }), null)).toBeNull();
   });
 
   it("count from the published Tether where the checkout here lags behind", () => {
@@ -37,6 +37,6 @@ describe("the news about Claude Code", () => {
     expect(text).toContain("1 new name, 0 names gone. The tests of Tether failed with it.");
     expect(text).toContain("\"Say 'yes' to all\"\n\"line 0\"");
     expect(text).toContain("and 2 more lines");
-    expect(text).toContain("beside /work/app, on a branch of its own, from what some-one/the.app on GitHub has now");
+    expect(text).toContain("a fresh copy of some-one/the.app from GitHub, in a new folder beside /work/app.");
   });
 });

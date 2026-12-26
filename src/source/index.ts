@@ -53,6 +53,7 @@ export function mountSource(ctx: AppCtx): void {
       const yes = await choose(ctx, news, found, account.name);
       if (yes === "skip") localStorage.setItem(LS_SKIP, news.to);
       if (yes === "start") {
+        ctx.toast("Getting the source of Tether. The session starts when it is here.");
         const cwd = await api.sourceBegin(news.to);
         const title = "Claude Code " + news.to;
         ctx.newSession({ machine: "local", envConfigDir: account.envConfigDir, cwd, title, profileName: account.name, args: ["--name", title, "--", task] });

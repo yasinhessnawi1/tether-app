@@ -457,7 +457,7 @@ export const api = {
   diskLook: (machine: MachineId) => invoke<Disk | null>("disk_look", { machine }),
   /** News of Claude Code for whoever has the source of Tether here; null for everybody else, who is not even asked for. */
   sourceNews: () => invoke<SourceNews | null>("source_news"),
-  /** A new worktree and branch for that version. Only on the person's click. Returns its folder. */
+  /** A fresh copy of the source with a branch for that version. Only on the person's click. Returns its folder. */
   sourceBegin: (version: string) => invoke<string>("source_begin", { version }),
   /** Makes the folder for something new if it is not there. `guide`: how its notes are made. */
   prsList: (repos: string[]) => invoke<{ prs: Pr[]; me: string[]; orgs: string[]; more: boolean; problems: string[] }>("prs_list", { repos }),

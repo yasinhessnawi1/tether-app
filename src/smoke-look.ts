@@ -950,7 +950,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
 
     const lines = ["Added the command /beds, which draws a map of the garden", "The key Ctrl+G now opens the list of tools", 'The tool "Rake" takes a second folder', "Fixed a session that stopped at the third row"];
     const news = { from: "2.1.9", to: "2.1.10", new: ["command:/beds", "tool:Rake"], gone: ["setting:oldBeds"], lines, bench: "passed" };
-    const found = { folder: env.cwd, repository: "example-org/tether", known: "2.1.8", begun: [], text: JSON.stringify(news) };
+    const found = { folder: env.cwd, repository: "example-org/tether", known: "2.1.8", begun: false, text: JSON.stringify(news) };
     const n = offer(found, null)!;
     let answer: string | null | undefined;
     hd.ctx.scriptDialogs(null);
