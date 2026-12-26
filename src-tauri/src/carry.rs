@@ -267,6 +267,9 @@ fn first_in(free: &[String], all: &[Profile]) -> Option<Account> {
 /// What the session is started with, and the description of its tab then.
 fn under(a: &At, go: Go, s: &SessionInfo, to: &Account, path: &str) -> Option<(PtySpec, String)> {
     let (mut spec, mut note) = again::resumed(a.note, a.session)?;
+    if let Some(n) = note.as_object_mut() {
+        n.remove(crate::talk::RESTARTED);
+    }
     spec.cwd = s.cwd.clone();
     spec.env_config_dir = to.env.clone();
     note["spec"]["cwd"] = json!(s.cwd);

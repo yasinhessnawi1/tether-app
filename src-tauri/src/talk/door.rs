@@ -91,6 +91,8 @@ struct Door {
     shut: AtomicBool,
     /// The page shows it now.
     front: AtomicBool,
+    /// When the program behind it began, or this Tether.
+    since: Mutex<Option<Instant>>,
 }
 
 type Heard = Box<dyn Fn(&str) + Send + Sync>;
@@ -204,12 +206,13 @@ impl Doors {
             let mut s = lock(&door.state);
             *s = In { made: s.made, turn: s.turn + 1, asked: s.asked, ..In::default() };
             drop(s);
+            *lock(&door.since) = Some(Instant::now());
             door.stirred.notify_all();
             return Ok(place.clone());
         }
         let place = place_of(dir, tab);
         let (listener, at) = listen_at(&place)?;
-        let door = Arc::new(Door { port: at.as_ref().map(|a| a.port), keys: at.map(|a| seal::Keys::new(&a.key)), ..Door::default() });
+        let door = Arc::new(Door { port: at.as_ref().map(|a| a.port), keys: at.map(|a| seal::Keys::new(&a.key)), since: Mutex::new(Some(Instant::now())), ..Door::default() });
         let (all, here, name) = (Arc::downgrade(&self.0), Arc::clone(&door), tab.to_string());
         std::thread::Builder::new().name("view".into()).spawn(move || loop {
             let took = |line: Box<dyn Line>| {
@@ -272,6 +275,11 @@ impl Doors {
         if let Some(d) = self.get(tab) {
             d.front.store(is, Ordering::SeqCst);
         }
+    }
+
+    /// How long this terminal has had its door. None: it has none.
+    pub fn since(&self, tab: &str) -> Option<Duration> {
+        self.get(tab).and_then(|d| lock(&d.since).map(|t| t.elapsed()))
     }
 
     /// The mod is there.

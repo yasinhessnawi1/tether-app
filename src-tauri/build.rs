@@ -96,6 +96,7 @@ const COMMANDS: &[&str] = &[
     "talk_row",
     "talk_send",
     "talk_stop",
+    "talk_restart",
     "talk_close",
     "talk_count",
     "call_say",

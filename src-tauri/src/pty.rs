@@ -856,7 +856,12 @@ impl PtyManager {
     /// session that a process Tether did not start runs on this Mac is refused,
     /// whatever the page asked for. Then Remote Control, unless the account has
     /// it switched off in Tether's settings.
-    fn command(&self, mut spec: PtySpec) -> Result<Start, String> {
+    fn command(&self, spec: PtySpec) -> Result<Start, String> {
+        self.command_for(spec, machines::load_config_or_default().session_view)
+    }
+
+    /// `view`: with the mod for its page.
+    fn command_for(&self, mut spec: PtySpec, view: bool) -> Result<Start, String> {
         if spec.kind != "claude" {
             return build_command(&spec).map(Start::from);
         }
@@ -882,7 +887,7 @@ impl PtyManager {
             crate::limits::status_line(exe, crate::limits::theirs(Path::new(&account), Some(Path::new(&spec.cwd))))
         });
         // Only for sessions that are shown as pages, and not where the person gave settings of their own.
-        let ear = (local && cfg.session_view && !lock(&self.inner.refused).contains(&account) && !args.iter().any(|a| a == "--settings" || a.starts_with("--settings=")))
+        let ear = (local && view && !lock(&self.inner.refused).contains(&account) && !args.iter().any(|a| a == "--settings" || a.starts_with("--settings=")))
             .then(|| crate::talk::door::unpacked(&machines::config_dir()).map_err(|e| eprintln!("tether: the mod could not be written: {e}")).ok())
             .flatten();
         let mut with = |room: Option<&str>, ear: Option<&Path>| {
@@ -1094,11 +1099,20 @@ impl PtyManager {
     /// shows the terminal keeps it, and sees the new one on a clear screen. False: it could not be
     /// left after all, or the person closed it meanwhile. `gone`: nothing of the old one is left.
     pub fn change(&self, id: &str, spec: PtySpec, note: String, gone: impl Fn() -> bool) -> Result<bool, String> {
+        self.change_for(id, spec, note, gone, machines::load_config_or_default().session_view)
+    }
+
+    /// The same for the page of this session, which the person looks at.
+    pub fn change_with_mod(&self, id: &str, spec: PtySpec, note: String, gone: impl Fn() -> bool) -> Result<bool, String> {
+        self.change_for(id, spec, note, gone, true)
+    }
+
+    fn change_for(&self, id: &str, spec: PtySpec, note: String, gone: impl Fn() -> bool, view: bool) -> Result<bool, String> {
         self.may_open(&spec)?;
         // Between the old program and the new one nothing of the session runs, and a click opens no second one.
         let Ok(_place) = self.hold(&spec.machine, spec.args.as_deref().unwrap_or_default()) else { return Ok(false) };
         // First: these can wait seconds for the login environment.
-        let cmd = self.command(spec)?;
+        let cmd = self.command_for(spec, view)?;
         self.change_to(id, cmd, note, gone)
     }
 
@@ -1556,6 +1570,17 @@ impl PtyManager {
             .collect();
         all.sort_by_key(|i| number(&i.id));
         all
+    }
+
+    /// The description of a terminal of this machine.
+    pub fn note(&self, id: &str) -> Option<String> {
+        lock(&self.inner.entries).get(id).map(|e| e.note.clone())
+    }
+
+    /// Claude has refused what Tether loads into it, under the account of this tab.
+    pub fn refuses_mod(&self, note: &str) -> bool {
+        let n: serde_json::Value = serde_json::from_str(note).unwrap_or_default();
+        lock(&self.inner.refused).contains(&n["spec"]["envConfigDir"].as_str().map(String::from))
     }
 
     /// What runs on `machine` under Tether.

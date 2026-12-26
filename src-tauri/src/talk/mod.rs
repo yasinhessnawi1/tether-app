@@ -2,7 +2,7 @@
 //!
 //! Off until the person switches it on. Nothing here runs by itself: the page asks while it shows a
 //! session, and each look reads what is new. Claude's files are only read, and only `send` writes to a
-//! terminal, when the person has pressed for it. A session that began while this was on has a mod that
+//! terminal, when the person has pressed for it. Every session of this machine has a page, whenever it began. A session that began while this was on has a mod that
 //! passes on what Claude writes while it is written (`door`); any other goes by its transcript.
 
 pub mod door;
@@ -16,6 +16,7 @@ pub mod send;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -37,7 +38,7 @@ pub fn is_on() -> bool {
     machines::load_config_or_default().session_view
 }
 
-fn switch(on: bool) -> Result<(), String> {
+pub fn switch(on: bool) -> Result<(), String> {
     machines::update_config(|cfg| Ok((std::mem::replace(&mut cfg.session_view, on) != on, ())))
 }
 
@@ -78,6 +79,43 @@ pub struct Facts {
     pub live: bool,
     /// Why nothing can be read, if so.
     pub broken: Option<String>,
+    /// Why the page of a session has nothing of what was said in it, if it should have.
+    pub missing: Option<String>,
+    /// Why text comes only once it is finished, if so.
+    pub blocks: Option<Blocks>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Blocks {
+    pub why: String,
+    /// The same session started again would show its text live.
+    pub restart: bool,
+}
+
+/// The mod needs so long to say that it is there, and Claude to write down what it does.
+const COMES: Duration = Duration::from_secs(15);
+
+/// `since`: how long this session has had a door for the mod. None: it began without one.
+/// `tells`: its terminal says when it rests.
+fn blocks_of(version: Option<&str>, live: bool, refused: bool, since: Option<Duration>, tells: bool) -> Option<Blocks> {
+    // Before Claude has said which one it is nobody knows.
+    let version = version.filter(|_| !live)?;
+    let (why, restart) = if !map::live(Some(version)) {
+        (format!("Tether cannot show text while it is written with this version of Claude Code ({version})."), false)
+    } else if refused {
+        ("Claude Code refuses the mod of Tether under this account. An organisation can set that.".into(), false)
+    } else {
+        match since {
+            Some(t) if t < COMES => return None,
+            Some(_) => ("The mod of Tether does not answer in this session.".into(), true),
+            None => ("This session started without the mod of Tether, which passes Claude's words on while they are written.".into(), true),
+        }
+    };
+    if restart && !tells {
+        // On Windows, where nobody can end it without a risk.
+        return Some(Blocks { why: format!("{why} Its terminal does not say when it rests, so Tether does not restart it: close its tab and open the same session again."), restart: false });
+    }
+    Some(Blocks { why, restart })
 }
 
 /// The terminal's own word and Claude's file. The file lags a moment behind, and knows more.
@@ -156,8 +194,9 @@ pub fn unfit(note: &str) -> Option<&'static str> {
     if n["spec"]["kind"] != "claude" || crate::remote::is_subcommand(&args) {
         return Some("No session runs in this tab.");
     }
-    if n["spec"]["machine"].as_str().is_some_and(|m| m != "local") {
-        return Some("This session runs on another computer. The view shows sessions on this one.");
+    // A paired machine that opened it here calls this one by its key.
+    if n["spec"]["machine"].as_str().is_some_and(|m| m != "local" && crate::peer::id_of(m).is_none()) {
+        return Some("This session runs over ssh. A page needs Tether on that computer: pair the two, and open it there.");
     }
     if args.iter().any(|a| a == "--settings" || a.starts_with("--settings=")) {
         return Some("This session was started with settings of its own, so its questions come only in the terminal.");
@@ -173,6 +212,8 @@ struct View {
     reader: Option<Reader>,
     /// What Claude has said last, as the transcript has it. A text can come through the door after it.
     lately: Vec<Row>,
+    /// Since when there is something to show, and it cannot be found.
+    lost: Option<Instant>,
 }
 
 /// This text stands in the transcript now. The row may be cut, and the text may lack its beginning.
@@ -263,6 +304,8 @@ impl View {
             version: its.version,
             live: false,
             broken,
+            missing: None,
+            blocks: None,
         };
         if news.anew {
             self.lately.clear();
@@ -272,6 +315,26 @@ impl View {
         Seen { rows: news.rows, gone: news.gone, anew: news.anew, earlier: r.is_some_and(Reader::earlier), live: Vec::new(), facts }
     }
 }
+
+impl View {
+    /// Why there is nothing to show although something was said. Not at once: Claude writes a moment later.
+    fn missing(&mut self, facts: &Facts, resumed: bool) -> Option<String> {
+        let why = match &self.session {
+            _ if self.reader.is_some() || matches!(facts.state, State::Starting | State::Ended) => None,
+            None => Some("Claude's own file about this session is not there, or cannot be read.".to_string()),
+            // Before the first message there is no transcript.
+            Some(_) if facts.state == State::Prompt && !resumed => None,
+            Some(id) => Some(format!("There is no transcript of the session {id} on the computer that runs it.")),
+        };
+        if why.is_none() {
+            self.lost = None;
+        }
+        why.filter(|_| self.lost.get_or_insert_with(Instant::now).elapsed() >= LOST)
+    }
+}
+
+/// So long what Claude writes about itself may be missing.
+const LOST: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 5 });
 
 /// The sessions that are shown, by terminal.
 #[derive(Default)]
@@ -309,6 +372,12 @@ impl Views {
             seen.live = door::parts(&texts, has);
             seen.facts.live = ptys.doors().live(tab);
         }
+        if let Some(note) = ptys.note(tab) {
+            let refused = ptys.refuses_mod(&note);
+            seen.facts.blocks = blocks_of(seen.facts.version.as_deref(), seen.facts.live, refused, ptys.doors().since(tab), ptys.doing(tab).is_some());
+            let resumed = v.session.as_deref().is_some_and(|s| crate::again::resumes(&note, s));
+            seen.facts.missing = v.missing(&seen.facts, resumed);
+        }
         Ok(seen)
     }
 
@@ -341,10 +410,59 @@ impl Views {
         Ok(file.map_or(send::Outcome::Works, |f| send::press(ptys, tab, f, what)))
     }
 
+    /// Ends the program of a session that rests and resumes the same session with the mod, in the same
+    /// terminal and with everything it was allowed before. Only for the person who has just pressed for that.
+    pub fn restart(&self, ptys: &PtyManager, tab: &str) -> Result<(), String> {
+        let note = ptys.note(tab).ok_or("This session has ended.")?;
+        if let Some(why) = unfit(&note) {
+            return Err(why.into());
+        }
+        // Nothing else is said to it meanwhile.
+        let _turn = ptys.turn(tab).ok_or("This session has ended.")?.ok_or("Something is just being said to this session. Try it again.")?;
+        let seen = View::default().look(ptys.pid(tab), ptys.doing(tab));
+        let session = may_restart(&seen.facts, seen.rows.is_empty())?;
+        if !ptys.leavable(tab) {
+            return Err("Something may stand in Claude's own box, and would be lost. Send it or delete it in the terminal first.".into());
+        }
+        let (mut spec, mut note) = crate::again::resumed(&note, session).ok_or("The description of its tab cannot be read.")?;
+        // After /cd its transcript is with the other folder.
+        if let Some(cwd) = seen.facts.cwd.clone().filter(|c| std::path::Path::new(c).is_dir()) {
+            note["spec"]["cwd"] = cwd.clone().into();
+            spec.cwd = cwd;
+        }
+        note[RESTARTED] = true.into();
+        match ptys.change_with_mod(tab, spec, note.to_string(), || sessions::local_live_pids(session).is_empty()) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("It could not be restarted at this moment. Try it again.".into()),
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn close(&self, ptys: &PtyManager, tab: &str) {
         lock(&self.0).remove(tab);
         ptys.doors().front(tab, false);
     }
+}
+
+/// In the description of a tab: its program was exchanged for its page, and for nothing else.
+pub const RESTARTED: &str = "restarted";
+
+/// The session that can be ended and resumed now without a loss.
+fn may_restart(f: &Facts, empty: bool) -> Result<&str, String> {
+    match f.state {
+        State::Prompt | State::Failed => {}
+        State::Ended => return Err("This session has ended.".into()),
+        State::Asks => return Err("Claude asks something. Answer it first.".into()),
+        State::Starting | State::Answers => return Err("Claude works. It can be restarted when it has finished.".into()),
+    }
+    if f.background {
+        return Err("Something still runs in the background of this session, and would stop.".into());
+    }
+    let session = f.session.as_deref().ok_or("Tether cannot find this conversation.")?;
+    if empty {
+        return Err("Nothing was said in this session yet, so there is nothing to resume. Say something first.".into());
+    }
+    Ok(session)
 }
 
 /// How often the terminal had to come up, by reason, and the names of what was not known. No content.
@@ -447,6 +565,12 @@ pub mod commands {
     }
 
     #[tauri::command]
+    pub async fn talk_restart(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, tab: String) -> Result<(), String> {
+        let (p, v) = (ptys.inner().clone(), views.inner().clone());
+        away(move || if is_on() { v.restart(&p, &tab) } else { Err(OFF.into()) }).await
+    }
+
+    #[tauri::command]
     pub fn talk_close(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, tab: String) {
         views.close(&ptys, &tab);
     }
@@ -525,6 +649,54 @@ mod tests {
             assert!(unfit(&note(spec.clone())).is_some(), "{spec}");
         }
         assert!(unfit("no note").is_some());
+        // opened here from a paired machine
+        assert_eq!(unfit(&note(json!({ "kind": "claude", "machine": "peer:0f", "args": [] }))), None);
+        assert!(unfit(&note(json!({ "kind": "claude", "machine": "box" }))).unwrap().contains("ssh"));
+    }
+
+    fn facts(state: State) -> Facts {
+        let mut v = View::default();
+        Facts { state, session: Some("s".into()), ..v.look(None, Some(Doing::Ended)).facts }
+    }
+
+    #[test]
+    fn why_text_comes_in_blocks() {
+        let v = Some("2.1.358");
+        let of = |version, live, refused, since: Option<u64>| blocks_of(version, live, refused, since.map(Duration::from_secs), true).map(|b| b.restart);
+        assert_eq!(of(v, false, false, None), Some(true), "it began before");
+        assert_eq!(of(v, true, false, Some(1)), None, "it is live");
+        assert_eq!(of(v, false, false, Some(3)), None, "the mod is still on its way");
+        assert_eq!(of(v, false, false, Some(60)), Some(true));
+        // where a restart changes nothing it is not offered
+        assert_eq!(of(v, false, true, None), Some(false));
+        assert_eq!(of(Some("2.0.1"), false, false, None), Some(false));
+        assert_eq!(of(None, false, false, None), None);
+        assert!(blocks_of(v, false, false, None, false).is_some_and(|b| !b.restart && b.why.contains("close its tab")));
+    }
+
+    #[test]
+    fn only_a_session_that_rests_is_restarted() {
+        for state in [State::Prompt, State::Failed] {
+            assert_eq!(may_restart(&facts(state), false), Ok("s"));
+            assert!(may_restart(&facts(state), true).unwrap_err().contains("Nothing was said"));
+            assert!(may_restart(&Facts { background: true, ..facts(state) }, false).is_err());
+            assert!(may_restart(&Facts { session: None, ..facts(state) }, false).is_err());
+        }
+        for state in [State::Starting, State::Answers, State::Asks, State::Ended] {
+            assert!(may_restart(&facts(state), false).is_err(), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn a_page_without_words_says_why() {
+        let mut v = View::default();
+        // Claude works, and its own file is damaged or gone
+        assert!(v.missing(&facts(State::Answers), false).unwrap().contains("own file"));
+        assert_eq!(v.missing(&facts(State::Starting), false), None);
+        v.session = Some("s".into());
+        assert_eq!(v.missing(&facts(State::Prompt), false), None, "a new one");
+        assert!(v.missing(&facts(State::Prompt), true).unwrap().contains("transcript"));
+        assert!(v.missing(&facts(State::Answers), false).unwrap().contains("transcript"));
     }
 
     #[test]

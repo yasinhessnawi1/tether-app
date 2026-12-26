@@ -25,7 +25,8 @@ use base64::Engine;
 use tether_lib::types::{PtyEvent, PtySpec, SessionInfo};
 use tether_lib::peer::{self, code::Code, net::{Me, Net, Reach}, service::Local, store::{identity, Peer, Store}};
 use tether_lib::own::{self, Met, Own, Said};
-use tether_lib::{again, carry, fsops, keeper, machines, moving, pdf, profiles, pty, remote, sessions, ssh, switch, util};
+use tether_lib::talk::{Facts, State, Views};
+use tether_lib::{again, carry, fsops, keeper, machines, moving, pdf, profiles, pty, remote, sessions, ssh, switch, talk, util};
 
 // ---------------------------------------------------------------- fixture
 
@@ -881,6 +882,14 @@ fn comes_back(fx: &Fx) {
     assert_eq!(all.len(), 2);
     assert!(all.iter().all(|t| !t.note.contains("From Tether") && t.note.contains("Gate")), "{all:?}");
 
+    // One that came back in a new process has its page as any other.
+    let views = Views::default();
+    mgr.write(&first, b"/runs idle\r").unwrap();
+    views.open(&mgr, &first).unwrap();
+    page_until(&mgr, &views, &first, "one that came back", |f| f.session.as_deref() == Some(ID_PLAIN) && f.missing.is_none());
+    views.before(&first).expect("its conversation is found");
+    mgr.write(&first, b"/runs gone\r").unwrap();
+
     // They stay written down while they run, and no longer once the person closes them.
     let kept = || -> HashSet<String> {
         let all: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
@@ -1113,6 +1122,122 @@ fn local_pty(fx: &Fx) {
     mgr.kill_all();
     assert_eq!(mgr.live_count(), 0);
     assert!(mgr.pid(&a.id).is_none() && mgr.pid(&b.id).is_none());
+}
+
+/// What a session's page shows, once `ready` holds of it.
+fn page_until(mgr: &pty::PtyManager, views: &Views, tab: &str, what: &str, ready: impl Fn(&Facts) -> bool) -> Facts {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        let f = views.look(mgr, tab, None).unwrap().facts;
+        if ready(&f) {
+            return f;
+        }
+        assert!(Instant::now() < end, "{what}: {f:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Pages are switched on after a session has begun. It has one at once, and one that is resumed after its
+/// end too. Only by the person's press the first is started again, with the mod and with what it may do.
+fn pages(fx: &Fx) {
+    let id = "dddddddd-0000-4000-8000-000000000001";
+    let said = format!("{}/projects/{}/{id}.jsonl", fx.main, encode_cwd(&fx.alpha));
+    write(&said, r#"{"type":"user","uuid":"dddddddd-0000-4000-8000-000000000002","parentUuid":null,"message":{"role":"user","content":"Set up the gate"}}"#.to_string() + "\n");
+    let idle = Path::new(&fx.home).join(".fake-idle");
+    write(&idle, "");
+    let config = machines::config_path();
+    let was = fs::read(&config).ok();
+    let _ = fs::remove_file(&config);
+    assert!(!talk::is_on(), "off until the person switches it on");
+    let args = ["--resume", id, "--dangerously-skip-permissions", "--model", "opus"];
+    let note = serde_json::json!({ "v": 1, "pane": "claude", "key": "k", "title": "Gate", "spec": { "machine": "local", "kind": "claude", "cwd": fx.alpha, "args": args } }).to_string();
+    let mgr = pty::PtyManager::default();
+    let open = || {
+        let tab = mgr.open_unseen(spec("local", "claude", &fx.alpha, None, &args), note.clone()).unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        while !mgr.leavable(&tab) {
+            assert!(Instant::now() < end, "it never rests");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        tab
+    };
+    let starts = || claude_log(&fx.home).into_iter().filter(|l| l.2.starts_with(&format!("--resume {id} "))).map(|l| l.2).collect::<Vec<_>>();
+    let says = |tab: &str, status: &str| mgr.write(tab, format!("/runs {status}\r").as_bytes()).unwrap();
+    let before = starts().len();
+
+    let tab = open();
+    says(&tab, "idle");
+    // Neither the file nor its lock is there yet.
+    talk::switch(true).unwrap();
+    assert!(talk::is_on());
+    let views = Views::default();
+    std::thread::sleep(Duration::from_millis(300));
+    let first = views.open(&mgr, &tab).unwrap();
+    assert!(!first.rows.is_empty(), "{first:?}");
+    let f = page_until(&mgr, &views, &tab, "one that ran before", |f| f.session.as_deref() == Some(id) && f.version.is_some());
+    assert_eq!((f.state, f.broken, f.missing), (State::Prompt, None, None));
+    assert!(f.blocks.is_some_and(|b| b.restart));
+    assert_eq!(starts().len(), before + 1, "nothing was started anew for that");
+    assert!(!starts().last().unwrap().contains("--plugin-dir"));
+
+    // Not while it works or asks.
+    for status in ["busy", "waiting dialog open", "shell"] {
+        says(&tab, status);
+        page_until(&mgr, &views, &tab, status, |f| f.state != State::Prompt || f.background);
+        assert!(views.restart(&mgr, &tab).is_err(), "{status}");
+    }
+    says(&tab, "idle");
+    page_until(&mgr, &views, &tab, "rest", |f| f.state == State::Prompt && !f.background);
+    // Nor with words of the person in Claude's box.
+    mgr.typed(&tab, b"half a");
+    assert!(views.restart(&mgr, &tab).unwrap_err().contains("own box"));
+    mgr.turn(&tab).unwrap().unwrap().touch(false);
+    assert_eq!(starts().len(), before + 1, "nothing was restarted by itself");
+
+    let pid = mgr.pid(&tab);
+    says(&tab, "idle");
+    std::thread::sleep(Duration::from_millis(200));
+    views.restart(&mgr, &tab).unwrap();
+    assert!(mgr.pid(&tab) != pid && !pid_alive(pid.unwrap() as i32));
+    let end = Instant::now() + Duration::from_secs(10);
+    while starts().len() < before + 2 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let last = starts().pop().unwrap();
+    assert_eq!(starts().len(), before + 2);
+    for want in ["--dangerously-skip-permissions", "--model opus", "--plugin-dir"] {
+        assert!(last.contains(want), "{want}: {last}");
+    }
+    assert!(!last.contains("From Tether"), "it is told nothing: {last}");
+    let now: serde_json::Value = serde_json::from_str(&mgr.note(&tab).unwrap()).unwrap();
+    assert_eq!((now["spec"]["args"][0].as_str(), now["restarted"].as_bool()), (Some("--resume"), Some(true)));
+    says(&tab, "idle");
+    let f = page_until(&mgr, &views, &tab, "after the restart", |f| f.state == State::Prompt && f.session.as_deref() == Some(id));
+    assert_eq!((f.missing, f.blocks), (None, None), "the mod is on its way");
+    says(&tab, "gone");
+    std::thread::sleep(Duration::from_millis(200));
+    mgr.kill(&tab).unwrap();
+
+    // Resumed after its end.
+    let tab = open();
+    says(&tab, "idle");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!views.open(&mgr, &tab).unwrap().rows.is_empty());
+    says(&tab, "gone");
+    std::thread::sleep(Duration::from_millis(200));
+    mgr.kill_all();
+
+    // A file that cannot be read is no silence: the reason comes to whoever switches.
+    write(&config, "{ \"machines\": [");
+    assert!(talk::switch(true).unwrap_err().contains("config.json"));
+    assert!(!talk::is_on());
+    match was {
+        Some(b) => write(&config, b),
+        None => drop(fs::remove_file(&config)),
+    }
+    for f in [s(&idle), said] {
+        fs::remove_file(f).unwrap();
+    }
 }
 
 /// Quit and keep: the terminals go to a real `tether --keeper`, and come back.
@@ -2265,6 +2390,7 @@ fn main() {
         ("local_pty", local_pty),
         ("comes_back", comes_back),
         ("carries_on", carries_on),
+        ("pages", pages),
         ("flow_control", flow_control),
         ("keep_running", keep_running),
         ("local_files", local_files),

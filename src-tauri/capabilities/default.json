@@ -100,6 +100,7 @@
     "allow-talk-row",
     "allow-talk-send",
     "allow-talk-stop",
+    "allow-talk-restart",
     "allow-talk-close",
     "allow-talk-count",
     "allow-call-say",

@@ -76,7 +76,8 @@ writes() {
   shift
   curl -s -m 2 -d "$body" "$@" > /dev/null
 }
-turns=0
+# The numbers go on in a session that is resumed.
+turns=$(grep -c '"uuid":"cccccccc' "$transcript" 2>/dev/null)
 while IFS= read -r line; do
   case "$line" in
     "$esc[200~"*"$esc[201~$send")
