@@ -955,7 +955,7 @@ fn carries_on(fx: &Fx) {
     };
     let rests = || {
         let end = Instant::now() + Duration::from_secs(10);
-        while !mgr.leavable(&tab) {
+        while !mgr.leavable(&tab, false) {
             assert!(Instant::now() < end, "it never rests");
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -1155,7 +1155,7 @@ fn pages(fx: &Fx) {
     let open = || {
         let tab = mgr.open_unseen(spec("local", "claude", &fx.alpha, None, &args), note.clone()).unwrap();
         let end = Instant::now() + Duration::from_secs(10);
-        while !mgr.leavable(&tab) {
+        while !mgr.leavable(&tab, false) {
             assert!(Instant::now() < end, "it never rests");
             std::thread::sleep(Duration::from_millis(50));
         }

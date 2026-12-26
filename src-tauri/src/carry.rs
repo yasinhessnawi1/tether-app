@@ -75,6 +75,9 @@ const STUCK: u64 = 3 * 60_000;
 /// To look means to read all sessions, and to ask Claude who is signed in.
 const PAUSE: u64 = 60_000;
 const PAUSE_MOST: u64 = 15 * 60_000;
+/// So long after the limit a session may finish what runs in the background. After that it goes on without:
+/// a server that runs for ever would keep it at its limit.
+const BESIDE: u64 = 5 * 60_000;
 /// So long it holds what Claude said last about who is signed in, for a move that is about to happen.
 const ASKED: u64 = 60_000;
 
@@ -126,6 +129,11 @@ pub struct Carry {
 /// still ends with the limit of the account before.
 fn sure(s: &SessionInfo, hit: u64) -> bool {
     s.limit.as_ref().is_some_and(|l| l.hit_at == hit && l.config_dir.as_ref() == Some(&s.config_dir))
+}
+
+/// What runs beside a session that met its limit then has had its time.
+fn spent(hit: u64, now: u64) -> bool {
+    now >= hit + BESIDE
 }
 
 impl Carry {
@@ -184,7 +192,7 @@ impl Carry {
             self.later.clear();
             self.sets.clone_from(&sets);
         }
-        let can = |(a, go): &(&At, Go)| (*go == Go::Again || !sets.is_empty()) && !self.rests(a, *go, now) && ptys.leavable(a.tab);
+        let can = |(a, go): &(&At, Go)| (*go == Go::Again || !sets.is_empty()) && !self.rests(a, *go, now) && ptys.leavable(a.tab, spent(a.stop.0, now));
         let wanted: Vec<_> = wanted.into_iter().filter(can).collect();
         // Most of the time there is nothing to do, and then nothing is read.
         if wanted.is_empty() {
@@ -338,6 +346,11 @@ mod tests {
 
     fn profile(dir: &str, logged_in: bool) -> Profile {
         serde_json::from_value(json!({ "machine": "local", "name": dir, "configDir": dir, "envConfigDir": dir, "loggedIn": logged_in })).unwrap()
+    }
+
+    #[test]
+    fn what_runs_in_the_background_holds_it_only_for_a_while() {
+        assert!(!spent(1_000, 1_000) && !spent(1_000, 1_000 + BESIDE - 1) && spent(1_000, 1_000 + BESIDE));
     }
 
     #[test]

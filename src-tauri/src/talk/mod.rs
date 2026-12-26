@@ -495,7 +495,7 @@ impl Views {
         let mut seen = View::default().look(ptys.pid(tab), ptys.doing(tab));
         seen.facts.background |= ptys.beside(tab) == Some(true);
         let session = may_restart(&seen.facts, seen.rows.is_empty())?;
-        if !ptys.leavable(tab) {
+        if !ptys.leavable(tab, false) {
             return Err("Something may stand in Claude's own box, and would be lost. Send it or delete it in the terminal first.".into());
         }
         let (mut spec, mut note) = crate::again::resumed(&note, session).ok_or("The description of its tab cannot be read.")?;
