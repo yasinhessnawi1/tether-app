@@ -132,7 +132,7 @@ pub struct By {
     /// Its process then, and when that began: numbers of processes come back.
     pid: u32,
     born: Option<i64>,
-    /// Its id, for when it is opened again.
+    /// Its id, for when it is opened again. Only one that is sure, see `confirmed`.
     pub(crate) session: Option<String>,
     pub(crate) title: String,
     /// The folder its account lives in; null for the usual one.
@@ -787,6 +787,12 @@ pub(crate) fn sessions_of(ptys: &PtyManager) -> Vec<(String, By)> {
     sessions_in(ptys.list_here())
 }
 
+/// Answers go by this, and are typed by it. So only a record that Claude still writes counts: a damaged one
+/// may name the conversation from before a /clear, as may what the terminal was started with.
+fn confirmed(r: &crate::sessions::RegistryEntry) -> Option<String> {
+    r.whole.then(|| r.session_id.clone())
+}
+
 /// The session a terminal runs. None for one that is no Claude session of this machine.
 fn who(note: &str, pid: u32) -> Option<By> {
     let title = crate::pty::claude_title(note)?;
@@ -796,12 +802,7 @@ fn who(note: &str, pid: u32) -> Option<By> {
     // Its own record knows where it is now, and who, after a /clear.
     let one = std::collections::HashSet::from([pid]);
     let record = crate::sessions::local_registry(&dir).into_iter().find(|e| e.alive && (e.pid == pid || crate::remote::descends_from(e.pid, &one)));
-    // Without one it is what the terminal was started with.
-    let started = || {
-        let args: Vec<String> = n["spec"]["args"].as_array()?.iter().filter_map(Value::as_str).map(String::from).collect();
-        crate::remote::started_id(&args).filter(|id| crate::sessions::is_uuid(id)).map(String::from)
-    };
-    let (session, cwd) = record.map_or_else(|| (started(), None), |r| (Some(r.session_id), Some(r.cwd)));
+    let (session, cwd) = record.map_or((None, None), |r| (confirmed(&r), Some(r.cwd)));
     let cwd = cwd.filter(|c| !c.is_empty()).or_else(|| n["spec"]["cwd"].as_str().map(String::from)).unwrap_or_default();
     Some(By { pid, born: crate::sessions::proc_start_secs(pid), session, title, account, cwd })
 }
@@ -952,6 +953,22 @@ mod tests {
 
     fn by(pid: u32, session: &str) -> By {
         By { pid, born: Some(1), session: Some(session.into()), title: "Shop".into(), account: None, cwd: "/nowhere/shop".into() }
+    }
+
+    /// Started with `a`, moved on by /clear, and its record can no longer be read.
+    #[test]
+    fn a_guess_of_the_conversation_gets_no_answer() {
+        let r = |whole| crate::sessions::RegistryEntry { pid: 2, session_id: "a".into(), cwd: "/w".into(), bridge_session_id: None, alive: true, updated_ms: None, whole };
+        assert_eq!((confirmed(&r(true)).as_deref(), confirmed(&r(false))), (Some("a"), None));
+        let s = Shelf::default();
+        ask(&s, &by(1, "a"), "Which?");
+        s.answer(1, Answer::choice("Yes")).unwrap();
+        let q = s.all().remove(0);
+        let later = By { session: None, ..by(2, "") };
+        assert!(!q.of(&later) && q.of(&by(2, "a")) && q.of(&By { session: None, ..by(1, "") }), "its own process still hears it");
+        assert!(!s.serve(&later, &json!({ "op": "shelf_read" }), now() + 2 * UNDO_MS).0.contains("Yes"));
+        let note = json!({ "title": "Shop", "spec": { "kind": "claude", "cwd": "/", "envConfigDir": "/nowhere", "args": ["--resume", "0b0f6c1e-7a52-4d0e-9a51-3f0a8f0e1c11"] } }).to_string();
+        assert_eq!(who(&note, std::process::id()).unwrap().session, None, "what it was started with is a guess");
     }
 
     fn ask(s: &Shelf, who: &By, q: &str) -> (String, bool) {

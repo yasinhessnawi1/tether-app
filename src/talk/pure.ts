@@ -40,6 +40,8 @@ export interface Facts {
   newer: boolean;
   /** text comes as it is written, and a message can go while Claude works */
   live: boolean;
+  /** nobody confirms that this conversation is the one that runs in the terminal */
+  guessed: boolean;
   broken: string | null;
 }
 
@@ -241,6 +243,9 @@ export function stateWord(f: Facts, cards: number): { text: string; needs: boole
     default: return { text: f.background ? "Ready, something runs beside it" : "Ready", needs: false };
   }
 }
+
+/** What to say where the page may show another conversation than its terminal. */
+export const unsure = (f: Facts): string => (f.guessed && f.state !== "starting" && f.state !== "ended" ? "May be an older conversation than the one in the terminal" : "");
 
 /** The names of what this Tether does not know, for the count. */
 export const unknowns = (rows: readonly Row[]): string[] => [...new Set(rows.flatMap((r) => (r.kind === "unknown" && r.name ? [r.name] : [])))];

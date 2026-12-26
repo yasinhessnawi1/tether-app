@@ -256,9 +256,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn words_are_only_typed_where_the_question_still_stands() {
+        // It was started with this one. After a /clear another one runs there, and no record says so.
+        const SESSION: &str = "0b0f6c1e-7a52-4d0e-9a51-3f0a8f0e1c11";
         let ptys = PtyManager::default();
         let spec: crate::types::PtySpec = serde_json::from_value(serde_json::json!({ "machine": "local", "kind": "shell", "cwd": "/", "cols": 80, "rows": 24 })).unwrap();
-        let note = serde_json::json!({ "title": "Shop", "spec": { "kind": "claude", "cwd": "/", "envConfigDir": "/nowhere" } }).to_string();
+        let note = serde_json::json!({ "title": "Shop", "spec": { "kind": "claude", "cwd": "/", "envConfigDir": "/nowhere", "args": ["--resume", SESSION] } }).to_string();
         let id = ptys.open(spec, note, Box::new(|_| {})).unwrap();
         ptys.write(&id, b"printf '\\033]7501;state=idle\\007'\n").unwrap();
         for _ in 0..200 {
@@ -268,7 +270,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert_eq!(ptys.doing(&id), Some(Doing::Rests));
-        let ask = |tab: &str| Ask { id: 1, tab: Some(tab.into()), session: "none".into(), cwd: "/".into(), tool: crate::ask::WRITTEN.into(), input: serde_json::json!({ "answer": "a" }), at: 0, machine: String::new(), label: String::new(), ..Ask::default() };
+        let ask = |tab: &str| Ask { id: 1, tab: Some(tab.into()), session: SESSION.into(), cwd: "/".into(), tool: crate::ask::WRITTEN.into(), input: serde_json::json!({ "answer": "a" }), at: 0, machine: String::new(), label: String::new(), ..Ask::default() };
+        assert_eq!(stands(&ptys, &ask(&id)), None);
         assert!(tell(&ptys, &ask(&id), "yes").unwrap_err().contains("gone on"));
         assert!(tell(&ptys, &ask("pty-none"), "yes").is_err());
         ptys.typed(&id, b"x");

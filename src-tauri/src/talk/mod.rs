@@ -76,6 +76,8 @@ pub struct Facts {
     pub newer: bool,
     /// The mod is there: text comes as it is written, and a message can go while Claude works.
     pub live: bool,
+    /// Nobody confirms that this conversation is the one that runs there: it may be an older one.
+    pub guessed: bool,
     /// Why nothing can be read, if so.
     pub broken: Option<String>,
 }
@@ -107,16 +109,18 @@ struct File {
     status: Option<String>,
     waits_for: Option<String>,
     version: Option<String>,
+    /// The file is damaged: Claude does not write it any more, and another conversation may run by now.
+    damaged: bool,
 }
 
 fn file_of(text: &str) -> Option<File> {
-    let v = sessions::first_json(text)?;
+    let (v, whole) = sessions::first_json(text)?;
     let s = |k: &str| v[k].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
     // It becomes a part of a path.
     let session = s("sessionId").filter(|id| sessions::is_uuid(id))?;
     let status = s("status");
     let waits_for = s("waitingFor").filter(|_| status.as_deref() == Some("waiting"));
-    Some(File { session, cwd: crate::os::slashes(&s("cwd").unwrap_or_default()), status, waits_for, version: s("version") })
+    Some(File { session, cwd: crate::os::slashes(&s("cwd").unwrap_or_default()), status, waits_for, version: s("version"), damaged: !whole })
 }
 
 /// Which of Claude's processes is the one in this terminal: one that is not started by another of them.
@@ -259,6 +263,7 @@ impl View {
         }
         let says = r.map(|r| r.says.clone()).unwrap_or_default();
         let (state, background) = state_of(terminal, its.as_ref().and_then(|f| f.status.as_deref()));
+        let guessed = self.session.is_some() && terminal != Some(Doing::Ended) && its.as_ref().is_none_or(|f| f.damaged);
         let its = its.unwrap_or_default();
         let facts = Facts {
             state,
@@ -273,6 +278,7 @@ impl View {
             mode: says.mode,
             newer: its.version.as_deref().is_some_and(map::newer),
             version: its.version,
+            guessed,
             live: false,
             broken,
         };
@@ -516,7 +522,7 @@ mod tests {
 
     #[test]
     fn a_claude_that_claude_started_is_not_the_one() {
-        let e = |pid, alive| RegistryEntry { pid, session_id: String::new(), cwd: String::new(), bridge_session_id: None, alive, updated_ms: None };
+        let e = |pid, alive| RegistryEntry { pid, session_id: String::new(), cwd: String::new(), bridge_session_id: None, alive, updated_ms: None, whole: true };
         // 1 is the terminal's program, 2 runs under it, 3 under 2, 9 elsewhere
         let under = |p: u32, q: u32| p == q || matches!((p, q), (2, 1) | (3, 1) | (3, 2));
         assert_eq!(topmost(1, &[e(3, true), e(2, true), e(9, true)], under), Some(2));
@@ -588,15 +594,15 @@ mod tests {
         assert_eq!((s.rows.len(), s.anew, s.facts.session.as_deref()), (0, true, Some(b)));
         says(b, "2", "Anew");
         let s = v.look(None, Some(Doing::Rests));
-        assert_eq!((s.rows[0].text.as_str(), s.anew), ("Anew", false));
+        assert_eq!((s.rows[0].text.as_str(), s.anew, s.facts.guessed), ("Anew", false, false));
         // its file ends in one brace too many: the page is that of a tab that is shown for the first time
         let whole = std::fs::read_to_string(&file).unwrap();
         std::fs::write(&file, whole.clone() + "}\n").unwrap();
         let s = View { file: Some(file.clone()), ..View::default() }.look(None, Some(Doing::Rests));
-        assert_eq!((s.rows[0].text.as_str(), s.facts.session.as_deref(), s.facts.state), ("Anew", Some(b), State::Prompt));
+        assert_eq!((s.rows[0].text.as_str(), s.facts.session.as_deref(), s.facts.state, s.facts.guessed), ("Anew", Some(b), State::Prompt, true));
         // no file names a session: the one its terminal was started with
         let s = View { started: Some(a.into()), ..View::default() }.look(None, Some(Doing::Rests));
-        assert_eq!((s.facts.session.as_deref(), s.facts.state), (Some(a), State::Prompt));
+        assert_eq!((s.facts.session.as_deref(), s.facts.state, s.facts.guessed), (Some(a), State::Prompt, true));
         std::fs::write(&file, whole).unwrap();
         // the end: the file is gone, what was said stays
         std::fs::remove_file(&file).unwrap();

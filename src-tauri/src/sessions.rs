@@ -923,16 +923,20 @@ struct LiveRec {
     proc_start: Option<String>,
     updated_ms: Option<u64>,
     started_ms: Option<u64>,
+    whole: bool,
 }
 
 /// The first whole value in a file of Claude's. One such file ended in a second brace and was not written
-/// again for hours; what stands before that is still true of who runs there.
-pub(crate) fn first_json(text: &str) -> Option<Value> {
-    serde_json::Deserializer::from_str(text).into_iter().next()?.ok()
+/// again for hours. What stands before that can be shown, but the conversation may have changed since.
+/// The second: nothing but the value stands there.
+pub(crate) fn first_json(text: &str) -> Option<(Value, bool)> {
+    let mut all = serde_json::Deserializer::from_str(text).into_iter();
+    let first = all.next()?.ok()?;
+    Some((first, text[all.byte_offset()..].trim().is_empty()))
 }
 
 fn live_from_json(text: &str, fallback_pid: Option<u32>) -> Option<LiveRec> {
-    let v = first_json(text)?;
+    let (v, whole) = first_json(text)?;
     let pid = v
         .get("pid")
         .and_then(Value::as_u64)
@@ -965,6 +969,7 @@ fn live_from_json(text: &str, fallback_pid: Option<u32>) -> Option<LiveRec> {
         status_at: ms("statusUpdatedAt"),
     };
     Some(LiveRec {
+        whole,
         pid,
         session_id,
         cwd: os::slashes(&s("cwd").unwrap_or_default()),
@@ -1103,6 +1108,8 @@ pub(crate) struct RegistryEntry {
     /// The pid runs and is the process that wrote the file (start time checked).
     pub alive: bool,
     pub updated_ms: Option<u64>,
+    /// False: the file is damaged, and may name a conversation from before a /clear.
+    pub whole: bool,
 }
 
 /// Every registry file of one local config dir. Read-only.
@@ -1125,6 +1132,7 @@ pub(crate) fn local_registry(dir: &str) -> Vec<RegistryEntry> {
             bridge_session_id: rec.info.bridge_session_id,
             alive,
             updated_ms: rec.updated_ms,
+            whole: rec.whole,
         });
     }
     out
@@ -1143,6 +1151,7 @@ pub(crate) fn remote_registry_line(rest: &str) -> Option<RegistryEntry> {
         bridge_session_id: rec.info.bridge_session_id,
         alive,
         updated_ms: rec.updated_ms,
+        whole: rec.whole,
     })
 }
 
@@ -1177,7 +1186,7 @@ pub(crate) fn asks_person(session_id: &str) -> Option<(bool, u64)> {
 }
 
 fn asks_in(files: &[String], session_id: &str, alive: impl Fn(u32) -> bool) -> Option<(bool, u64)> {
-    let its = files.iter().filter_map(|t| first_json(t)).filter(|v| v["sessionId"] == session_id);
+    let its = files.iter().filter_map(|t| Some(first_json(t)?.0)).filter(|v| v["sessionId"] == session_id);
     let running = its.filter(|v| v["pid"].as_u64().is_some_and(|p| alive(p as u32)));
     let said = |v: Value| (v["status"] == "waiting" && matches!(v["waitingFor"].as_str(), None | Some("permission prompt" | "input needed")), v["statusUpdatedAt"].as_u64().unwrap_or(0));
     running.map(said).max()
@@ -2100,7 +2109,8 @@ mod tests {
         // One brace too many, as a file was found: whose it is stands before it.
         let whole = format!("{{\"pid\":7,\"sessionId\":\"{ID1}\",\"status\":\"busy\",\"messagingSocketPath\":null,\"statusUpdatedAt\":4}}");
         let cut = live_from_json(&format!("{whole}}}\n"), None).unwrap();
-        assert_eq!((cut.session_id.as_str(), cut.info.status.as_str()), (ID1, "busy"));
+        assert_eq!((cut.session_id.as_str(), cut.info.status.as_str(), cut.whole), (ID1, "busy", false));
+        assert!(live_from_json(&format!("{whole}\n"), None).unwrap().whole);
         assert_eq!(asks_in(&[format!("{whole}}}")], ID1, |_| true), Some((false, 4)));
         assert!(live_from_json(&whole[..whole.len() - 1], None).is_none() && first_json("").is_none());
         // Not a UUID: never reaches a command line.

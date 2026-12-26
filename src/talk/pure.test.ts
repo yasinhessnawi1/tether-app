@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blocks, changed, found, givenTo, lasted, patchOf, since, stamp, stateWord, stepLine, summary, unknowns, type Block, type Facts, type Row } from "./pure";
+import { blocks, changed, found, givenTo, lasted, patchOf, since, stamp, stateWord, stepLine, summary, unknowns, unsure, type Block, type Facts, type Row } from "./pure";
 import { maker, wordsOf } from "./text";
 
 const row = (id: string, kind: Row["kind"], more: Partial<Row> = {}): Row => ({ id, at: 0, kind, ...more });
@@ -102,6 +102,8 @@ it("the state is a word", () => {
   expect(stateWord(f, 1)).toEqual({ text: "Needs you", needs: true });
   expect(stateWord(f, 0).text).toBe("Needs you in the terminal");
   expect(stateWord({ ...f, state: "prompt", background: true }, 0).text).toBe("Ready, something runs beside it");
+  expect(unsure({ ...f, guessed: true })).toContain("older conversation");
+  expect(unsure({ ...f, guessed: false }) + unsure({ ...f, state: "starting", guessed: true })).toBe("");
 });
 
 it("names of what is not known, once each", () => {

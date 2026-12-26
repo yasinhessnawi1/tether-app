@@ -15,7 +15,7 @@ import { Box } from "./box";
 import { card } from "./cards";
 import { draw, type Hands } from "./draw";
 import { Faces } from "./face";
-import { blocks, found, grown, isLive, liveRows, since, stamp, stateWord, unknowns, type Block, type Facts, type Live, type Outcome, type Row, type Seen } from "./pure";
+import { blocks, found, grown, isLive, liveRows, since, stamp, stateWord, unknowns, unsure, type Block, type Facts, type Live, type Outcome, type Row, type Seen } from "./pure";
 import type { Queue, Waiting } from "./queue";
 import { isHere, maker, seen, wordsOf, type Goes } from "./text";
 
@@ -582,8 +582,8 @@ export class TalkPage {
     const waiting = this.asks.length;
     const { text: word, needs } = stateWord(f, waiting);
     this.name.textContent = this.tab.title();
-    this.where.textContent = [f.cwd && folder(f.cwd), f.branch, f.model, f.context && Math.round(f.context / 1000) + "k tokens"].filter(Boolean).join(" · ");
-    this.where.title = f.cwd ?? "";
+    this.where.textContent = [unsure(f), f.cwd && folder(f.cwd), f.branch, f.model, f.context && Math.round(f.context / 1000) + "k tokens"].filter(Boolean).join(" · ");
+    this.where.title = unsure(f) ? "Claude's own note of this session cannot be read. What you send goes to the terminal, whatever conversation runs there." : (f.cwd ?? "");
     this.state.classList.toggle("is-needed", needs);
     // Read aloud only when it is another word.
     if (this.state.textContent !== word) this.state.textContent = word;
