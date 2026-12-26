@@ -7,7 +7,7 @@ use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -31,8 +31,6 @@ struct Page {
     rows: Vec<Row>,
     /// what Claude writes now
     live: String,
-    /// what the terminal was sent, as a window would get it
-    screen: Arc<Mutex<String>>,
     since: Instant,
 }
 
@@ -59,15 +57,28 @@ impl Page {
         }
     }
 
-    /// The words at the end of what the terminal was sent, without what moves and colours them.
+    /// For a fault: the words at the end of what the terminal has shown, without what moves and colours them.
+    /// Not before: whoever shows a terminal has to answer what Claude asks of it, and nobody would here.
     fn words(&self) -> String {
-        let all = self.screen.lock().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let _ = self.ptys.attach(&self.tab, Box::new(move |e| drop(tx.send(e))));
+        let mut all = Vec::new();
+        while let Ok(e) = rx.recv_timeout(Duration::from_millis(500)) {
+            if let PtyEvent::Data { data } | PtyEvent::Replay { data, .. } = e {
+                all.extend(base64::engine::general_purpose::STANDARD.decode(data).unwrap());
+            }
+        }
         let mut out = String::new();
         let mut code = false;
-        for c in all.chars().rev().take(6000).collect::<Vec<_>>().into_iter().rev() {
+        for c in String::from_utf8_lossy(&all[all.len().saturating_sub(8000)..]).chars() {
             match c {
                 '\u{1b}' => code = true,
-                _ if code => code = !(c.is_ascii_alphabetic() || c == '\u{7}'),
+                _ if code => {
+                    code = !(c.is_ascii_alphabetic() || c == '\u{7}');
+                    if !code {
+                        out.push(' ');
+                    }
+                }
                 _ => out.push(c),
             }
         }
@@ -111,34 +122,17 @@ fn opened(work: &Path) -> Page {
     let note = json!({ "title": "Work", "spec": { "kind": "claude", "machine": "local", "cwd": spec.cwd, "args": spec.args } }).to_string();
     let ptys = PtyManager::default();
     let tab = ptys.open_unseen(spec, note).unwrap();
-    let screen = Arc::new(Mutex::new(String::new()));
-    let (it, to, name) = (ptys.clone(), Arc::clone(&screen), tab.clone());
-    let (tx, rx) = mpsc::channel();
-    ptys.attach(&tab, Box::new(move |e| drop(tx.send(e)))).unwrap();
-    std::thread::spawn(move || {
-        for e in rx {
-            let (PtyEvent::Data { data } | PtyEvent::Replay { data, .. }) = e else { continue };
-            let bytes = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
-            it.ack(&name, bytes.len() as u64);
-            let text = String::from_utf8_lossy(&bytes);
-            // Windows asks its terminal where the mark stands, and shows nothing before the answer.
-            if cfg!(windows) && text.contains("\u{1b}[6n") {
-                let _ = it.write(&name, b"\x1b[1;1R");
-            }
-            to.lock().unwrap().push_str(&text);
-        }
-    });
     let views = Views::default();
     views.open(&ptys, &tab).unwrap();
-    Page { ptys, views, tab, rows: Vec::new(), live: String::new(), screen, since: Instant::now() }
+    Page { ptys, views, tab, rows: Vec::new(), live: String::new(), since: Instant::now() }
 }
 
 fn trusts(p: &mut Page) {
     // On Windows Claude tells nobody that it asks this. The page stays away then, and the terminal in front.
-    let screen = Arc::clone(&p.screen);
-    let asks = move || cfg!(windows) && screen.lock().unwrap().contains("Yes,");
-    p.until("the question about the folder, or the prompt", 60, |f, _| matches!(f.state, State::Asks | State::Prompt) || asks());
-    if asks() || p.ptys.doing(&p.tab) == Some(Doing::Asks) || p.look().state == State::Asks {
+    let since = p.since;
+    let silent = move || cfg!(windows) && since.elapsed() > Duration::from_secs(15);
+    p.until("the question about the folder, or the prompt", 60, |f, _| matches!(f.state, State::Asks | State::Prompt) || silent());
+    if silent() || p.ptys.doing(&p.tab) == Some(Doing::Asks) || p.look().state == State::Asks {
         assert_ne!(p.say("Not yet"), Outcome::Sent, "it asks whether it may be here");
         // The mark stands on "No, exit". One line down is "Yes, I trust this folder".
         std::thread::sleep(Duration::from_secs(1));
