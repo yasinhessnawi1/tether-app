@@ -78,6 +78,10 @@ impl Service for Local {
                 let step = serde_json::from_value(p.0).map_err(|_| OTHER_VERSION)?;
                 crate::shelf::step(&self.ptys, step)
             }
+            "news_step" => {
+                let step = serde_json::from_value(p.0).map_err(|_| OTHER_VERSION)?;
+                crate::news::step(&self.ptys, step)
+            }
             "ask_step" => {
                 let step = serde_json::from_value(p.0).map_err(|_| OTHER_VERSION)?;
                 crate::ask::step(&self.ptys, step)

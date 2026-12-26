@@ -138,6 +138,23 @@ export interface ShelfAnswer { choice: string | null; comment: string; /** the p
 /** What a session asked and could work without for a while. */
 export type AskAnswer = { kind: "allow" } | { kind: "deny" } | { kind: "choose"; answers: Record<string, string> } | { kind: "words"; text: string } | { kind: "way"; way: string; words?: string };
 
+/** Something a session tells the person by itself. All of it is its own words, but for who and where. */
+export interface NewsCard {
+  uid: number;
+  kind: "finished" | "result" | "milestone" | "trouble";
+  title: string;
+  text: string;
+  /** an address, or the whole path of a file on its machine */
+  link: string | null;
+  project: string;
+  by: Shelved["by"];
+  at: number;
+  /** it was on the person's screen */
+  seen: boolean;
+  done: boolean;
+  /** its session runs in this terminal of its machine */
+  tab: string | null;
+}
 export interface Shelved {
   uid: number;
   /** "Q3" or "O1", counted for each project; "S2" for one that stopped its session */
@@ -512,6 +529,12 @@ export const api = {
   shelfShow: (machine: MachineId) => invoke<{ all: Shelved[]; problem: string | null }>("shelf_step", { machine, what: { do: "show" } }),
   /** `at`: when the question was asked, so that it is this one that is answered. */
   shelfAnswer: (machine: MachineId, uid: number, at: number, answer: Omit<ShelfAnswer, "at">) => invoke<void>("shelf_step", { machine, what: { do: "answer", uid, at, answer } }),
+  /** Newest first; `all` is null when it is still as in `known`. */
+  newsShow: (machine: MachineId, known: string | null) => invoke<{ rev: string; all: NewsCard[] | null; problem: string | null }>("news_step", { machine, what: { do: "show", known } }),
+  newsSeen: (machine: MachineId, cards: { uid: number; at: number }[]) => invoke<void>("news_step", { machine, what: { do: "seen", cards } }),
+  newsDone: (machine: MachineId, cards: { uid: number; at: number }[], done: boolean) => invoke<void>("news_step", { machine, what: { do: "done", cards, done } }),
+  /** The person's answer to a card, for its session alone. Rejects when that is in no room here. */
+  roomReply: (machine: MachineId, tab: string, card: string, text: string) => invoke<void>("room_reply", { machine, tab, card, text }),
   /** Whether sessions are shown as pages. */
   talkOn: () => invoke<boolean>("talk_on"),
   talkSwitch: (on: boolean) => invoke<void>("talk_switch", { on }),

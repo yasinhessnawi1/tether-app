@@ -468,6 +468,8 @@ struct Inner {
     asks: crate::ask::Asks,
     /// What the sessions here want to know from the person.
     shelf: crate::shelf::Shelf,
+    /// What they tell the person by themselves.
+    news: crate::news::News,
     /// What they want of the window.
     drive: crate::drive::Drive,
     /// Where the sessions here that are shown as pages say what they write.
@@ -2259,6 +2261,10 @@ impl PtyManager {
 
     pub fn shelf(&self) -> &crate::shelf::Shelf {
         &self.inner.shelf
+    }
+
+    pub fn news(&self) -> &crate::news::News {
+        &self.inner.news
     }
 
     pub fn lent(&self) -> &crate::lent::Lent {

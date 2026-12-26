@@ -148,6 +148,11 @@ impl By {
     pub fn of(session: &str, cwd: &str) -> By {
         By { session: Some(session.into()).filter(|s: &String| !s.is_empty()), cwd: cwd.into(), title: "A session".into(), ..By::default() }
     }
+
+    /// The same process, or the same conversation opened again.
+    pub(crate) fn same(&self, who: &By) -> bool {
+        (self.pid != 0 && self.pid == who.pid && self.born == who.born) || (self.session.is_some() && self.session == who.session)
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]

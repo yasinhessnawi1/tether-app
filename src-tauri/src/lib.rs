@@ -49,6 +49,7 @@ pub mod replay;
 #[cfg(feature = "gui")]
 pub mod selftest;
 pub mod sessions;
+pub mod news;
 pub mod shelf;
 pub mod ssh;
 pub mod hears;

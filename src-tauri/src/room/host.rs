@@ -164,7 +164,7 @@ fn answer(room: &Room, ptys: &PtyManager, lead: &Lead, tab: Option<&str>, what: 
     if let Some(answer) = crate::hears::take(ptys, tab, what, |t, at| if lent.has(t) { lent.tells(t, at) } else { room.tells(t, at) }) {
         return answer;
     }
-    if let Some(answer) = crate::peer::check::take(what).or_else(|| crate::shelf::take(ptys, tab, what)).or_else(|| crate::drive::take(ptys, tab, what)) {
+    if let Some(answer) = crate::peer::check::take(what).or_else(|| crate::shelf::take(ptys, tab, what)).or_else(|| crate::drive::take(ptys, tab, what)).or_else(|| crate::news::take(ptys, tab, what)) {
         return answer;
     }
     // Whoever calls has the tools.

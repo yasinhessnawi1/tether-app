@@ -9,7 +9,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
-use crate::{again, ask, call, carry, cli, desk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, notch, own, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, standing, switch, talk, telegram, update, util, written};
+use crate::{again, ask, call, carry, cli, desk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, news, notch, own, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, standing, switch, talk, telegram, update, util, written};
 
 pub const MAIN_WINDOW: &str = "main";
 /// What a line of the menu does, by its id in src/commands.ts.
@@ -164,6 +164,8 @@ fn show_questions(app: &AppHandle) {
         let _ = h.emit_to(MAIN_WINDOW, "tether://shelf", machine);
     });
     let h = app.clone();
+    ptys.news().on_change(move || drop(h.emit_to(MAIN_WINDOW, "tether://news", ())));
+    let h = app.clone();
     ptys.shelf().on_change(move || {
         let _ = h.emit_to(MAIN_WINDOW, "tether://shelf", desk::HERE);
         look();
@@ -178,6 +180,7 @@ fn show_questions(app: &AppHandle) {
     app.state::<std::sync::Arc<room::Room>>().load(&machines::config_dir());
     shelf::keep_stopped(&ptys);
     ptys.shelf().open(&ptys, machines::config_dir().join(shelf::FILE));
+    ptys.news().load(machines::config_dir().join(news::FILE));
     let asks = ptys.asks().clone();
     let p = ptys.inner().clone();
     asks.on_words(move |ask, text| written::tell(&p, ask, text));
@@ -382,7 +385,7 @@ enum Line {
 use Line::{Do, Gap, Sub, Tick};
 
 /// Only a Mac has them.
-const ON_A_MAC: &[&str] = &["phone", "room"];
+const ON_A_MAC: &[&str] = &["phone"];
 
 const FILE_MENU: &[Line] = &[
     Do("new", "New Idea or Task…", "Cmd+N", ""),
@@ -1223,6 +1226,7 @@ pub fn run() {
             room::commands::room_join,
             room::commands::room_leave,
             room::commands::room_say,
+            room::commands::room_reply,
             room::commands::room_let_in,
             room::commands::room_page,
             room::commands::room_make,
@@ -1236,6 +1240,7 @@ pub fn run() {
             room::commands::room_idea_no,
             room::commands::room_idea_done,
             shelf::shelf_step,
+            news::news_step,
             ask::commands::ask_show,
             ask::commands::ask_answer,
             talk::commands::talk_on,

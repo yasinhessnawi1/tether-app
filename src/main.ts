@@ -941,8 +941,7 @@ function start(): void {
   );
   if (claudeTabs) talk = mountSwitch(ctx, claudeTabs);
   const persona = guard("persona", layout.claudeEl, () => (claudeTabs ? mountPersona(ctx, claudeTabs, () => layout.showLower("shelf")) : null));
-  // Only a Mac keeps rooms.
-  const agents = guard("agents", layout.claudeEl, () => (claudeTabs && IS_MAC ? mountAgents(ctx, claudeTabs) : null));
+  const agents = guard("agents", layout.claudeEl, () => (claudeTabs ? mountAgents(ctx, claudeTabs) : null));
   shellTabs = guard("shell", layout.shellEl, () => mountShellTabs(layout.shellEl, ctx));
   guard("apps", layout.appsEl, () => layout.appsEl.appendChild(mountApps(ctx)));
   guard("memory", layout.appsEl, () => mountMemory(ctx, () => sessions?.live() ?? []));

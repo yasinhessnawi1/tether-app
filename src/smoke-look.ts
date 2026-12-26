@@ -1393,8 +1393,41 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await uses(colours, "room_write", { room: "The legend", text: "Beans are a warm green, kale a blue one.\nNo two greens stand side by side, so the legend can be read in grey too." }, "Sent to 1");
     await uses(map, "room_write", { room: "The legend", text: "Good. Then I put the legend at the south edge, five lines." }, "Sent to 1");
 
+    await uses(map, "news_post", { title: "The map of the garden is drawn", text: "All beds are on it, and it prints on one page. You can hang it in the shed.", kind: "finished", link: "beds.csv" }, "under News");
+    await uses(map, "news_post", { title: "The south bed gets six hours of sun", text: "Kale can stay there; beans want the north side.", kind: "result", link: "https://example.test/sun" }, "under News");
+    await uses(colours, "news_post", { title: "Two plants have the same green", text: 'The table names <b>mint</b> twice, so the map shows one of them only.', kind: "trouble" }, "under News");
+
     const pane = ".agt-root";
+    await must(() => one(".agt-number").textContent === "3", () => "the tab does not count three: " + one(".agt-number").textContent);
     await wants("Agents");
+    await click(one(".agt-part", "News"));
+    await must(() => shown(".agt-card").length === 3 && /Two plants/.test(shown(".agt-card")[0].textContent ?? ""), () => "the cards: " + gist(one(pane).textContent ?? ""));
+    if (shown(".agt-card b").length) throw new Error("the words of a session became markup");
+    await must(() => !shown(".agt-number").length, "what was on the screen still counts as new");
+    const both = async (name: string) => {
+      if (!env.pictures) return;
+      await picture("dark-" + name);
+      await wants("Light");
+      await picture("light-" + name);
+      await wants("Dark");
+    };
+    await both("agents-news");
+    await sleep(700);
+    const first = () => shown(".agt-card")[0];
+    const press = (label: string) => click(Array.from(first().querySelectorAll<HTMLElement>("button")).find((b) => b.textContent === label)!);
+    await press("Reply");
+    const answer = one(".agt-reply textarea") as HTMLTextAreaElement;
+    answer.value = "Keep the first one.";
+    answer.dispatchEvent(new Event("input"));
+    await sleep(700);
+    await click(one(".agt-reply button", "Send"));
+    await must(() => /Reply sent/.test(first().textContent ?? ""), () => "the reply did not go: " + gist(first().textContent ?? ""));
+    await sleep(700);
+    await press("Done");
+    await must(() => shown(".agt-card").length === 2 && /Earlier \(1\)/.test(one(".agt-news-list").textContent ?? ""), () => "it was not put away: " + gist(one(pane).textContent ?? ""));
+    await uses(colours, "room_read", {}, "Keep the first one.");
+    await wants("Agents");
+    await click(one(".agt-part", "Rooms"));
     await must(() => shown(pane).length === 1 && shown(".agt-row").length === 2, () => "no rooms: " + gist(all(pane).map((e) => e.textContent).join(" ")));
     if (!/^Everyone/.test(shown(".agt-row")[0].textContent ?? "") || !shown(".agt-row")[1].classList.contains("is-new")) throw new Error("the list: " + shown(".agt-row").map((e) => e.className + " " + e.textContent).join(" | "));
     await must(() => /how much sun/.test(one(".agt-talk").textContent ?? ""), "Everyone is empty");
@@ -1408,13 +1441,6 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await key(KEY.enter);
     await must(() => shown(".agt-said.is-mine").length === 1 && field.value === "", () => "it was not sent: " + gist(one(".agt-room").textContent ?? ""));
     await must(() => !one(".agt-row", "The legend").classList.contains("is-new"), "what is in sight counts as new");
-    const both = async (name: string) => {
-      if (!env.pictures) return;
-      await picture("dark-" + name);
-      await wants("Light");
-      await picture("light-" + name);
-      await wants("Dark");
-    };
     await both("agents-room");
     await click(one(".agt-top button", "in it"));
     await must(() => shown(".agt-people li").length === 2, "the members do not show");
@@ -1438,7 +1464,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await noDialog();
     await wants("Agents");
     await must(() => shown(pane).length === 0, "the same line does not lead back");
-    return "two sessions made a room and wrote in it, the person wrote too and took one out";
+    return "two sessions told three things and wrote in a room, the person answered both ways and took one out";
   });
 
   await check("a session as a page", async () => {
