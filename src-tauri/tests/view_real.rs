@@ -282,9 +282,10 @@ fn the_page_and_the_real_claude() {
     let mut model = Command::new(if cfg!(windows) { "python" } else { "python3" }).arg(bin).stdout(Stdio::piped()).spawn().unwrap();
     let mut port = String::new();
     BufReader::new(model.stdout.take().unwrap()).read_line(&mut port).unwrap();
+    // Windows does not let a program be told of another home. There it is that of a machine of GitHub.
+    let home = if cfg!(windows) { PathBuf::from(tether_lib::util::home()) } else { root.clone() };
     for (name, to) in [
-        ("HOME", root.to_string_lossy().into_owned()),
-        ("USERPROFILE", root.to_string_lossy().into_owned()),
+        ("HOME", home.to_string_lossy().into_owned()),
         ("TETHER_CONFIG_DIR", root.join("files").to_string_lossy().into_owned()),
         ("TETHER_CLAUDE_BIN", claude),
         // On Windows a terminal lives in a Tether of its own, and this test is none.
@@ -301,7 +302,7 @@ fn the_page_and_the_real_claude() {
         std::env::remove_var(name);
     }
     let state = json!({ "hasCompletedOnboarding": true, "theme": "dark", "customApiKeyResponses": { "approved": [KEY[KEY.len() - 20..]], "rejected": [] } });
-    std::fs::write(root.join(".claude.json"), state.to_string()).unwrap();
+    std::fs::write(home.join(".claude.json"), state.to_string()).unwrap();
     let work = root.join("work");
     std::fs::create_dir_all(&work).unwrap();
     std::fs::write(work.join("notes.md"), "The word is heron.\n").unwrap();
