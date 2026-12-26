@@ -2791,7 +2791,7 @@ mod tests {
         asks.on_room(move |tab, what| served.ask(tab, what));
         asks.listen(&dir, "k".into()).unwrap();
         let (text, wrong) = carry(&dir, Some("pty-1".into()), json!({ "op": "write", "room": "Work", "text": "hello" })).unwrap();
-        assert!(!wrong && text.starts_with("Sent to 2."), "{text}");
+        assert!(!wrong && text.starts_with("Sent to 2 in \"Work\"."), "{text}");
         assert!(carry(&dir, Some("pty-9".into()), json!({ "op": "read" })).unwrap().1);
         assert!(asks.list().is_empty(), "it is no question");
         let _ = std::fs::remove_dir_all(&dir);
