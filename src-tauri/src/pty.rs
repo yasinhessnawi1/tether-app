@@ -1387,7 +1387,7 @@ impl PtyManager {
                                     l.said = crate::shelf::now();
                                     l.stand = Stand::default();
                                 }
-                                if state == Some(State::Busy) && matches!(l.state, None | Some(State::Idle | State::Failed)) {
+                                if state == Some(State::Busy) && matches!(l.state, Some(State::Idle | State::Failed)) {
                                     l.began = crate::shelf::now();
                                 }
                                 if state != l.state {

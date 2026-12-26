@@ -24,7 +24,7 @@ const SEEK: Duration = Duration::from_secs(5);
 const TAIL: u64 = 128 * 1024;
 /// A report this close to the end of a turn is about that end.
 const SAME: u64 = 1500;
-/// A turn has begun, and its first line is still to come: hooks of the person run before it.
+/// So long the first line of a turn may take to come: hooks of the person run before it.
 const BEGINS: u64 = 20_000;
 /// The last words stand there, and no line ends the turn: the person may have switched that line off.
 const QUIET: u64 = 10_000;
@@ -34,6 +34,8 @@ const QUIET: u64 = 10_000;
 pub struct End {
     /// A turn is over since then, and nothing was said after it.
     over: Option<u64>,
+    /// The line that ends that turn says that nothing runs beside the prompt: no agent and no workflow.
+    alone: bool,
     /// Claude has said its last words then, but no line ends the turn.
     quiet: Option<u64>,
     /// The last time something of the person arrived.
@@ -65,7 +67,11 @@ pub fn end_of(tail: &[u8]) -> End {
             let content = &v["message"]["content"];
             let text = content.as_str().or_else(|| content.as_array()?.iter().find_map(|b| b["text"].as_str())).unwrap_or_default().trim_start();
             match (v["type"].as_str(), v["subtype"].as_str()) {
-                (Some("system"), Some("turn_duration")) => (end.over, settled) = (at, true),
+                (Some("system"), Some("turn_duration")) => {
+                    let beside = |k: &str| v[k].as_u64().unwrap_or(0) > 0;
+                    end.alone = !beside("pendingBackgroundAgentCount") && !beside("pendingWorkflowCount");
+                    (end.over, settled) = (at, true);
+                }
                 (Some("assistant"), _) => {
                     let last = v["isApiErrorMessage"] == true || matches!(v["message"]["stop_reason"].as_str(), Some("end_turn" | "stop_sequence" | "max_tokens" | "refusal"));
                     (end.quiet, settled) = (at.filter(|_| last), true);
@@ -124,7 +130,9 @@ pub fn stand(s: &Says, now: u64) -> Stand {
         let changed = s.own_at.max(s.status_at);
         // The end of the turn before says nothing of one that has begun since. The terminal repeats itself at an
         // end, and the file changes only where a turn begins.
-        (s.own_at <= t + SAME && s.began <= t && s.status_at <= t) || (!s.damaged && now >= changed + BEGINS)
+        // Later words may be about what runs beside it, when no line follows them. With nothing beside it a turn
+        // has begun, however long its transcript stands still: on a full disk Claude goes on without writing.
+        s.began <= t && ((s.own_at <= t + SAME && s.status_at <= t) || (!s.damaged && !s.end.alone && now >= changed + BEGINS))
     });
     match (s.own, s.status.as_deref()) {
         (None, Some("waiting")) if matches!(s.waits_for.as_deref(), None | Some("permission prompt" | "input needed")) => is(Doing::Asks, None),
@@ -267,10 +275,10 @@ mod tests {
     #[test]
     fn a_line_ends_each_turn() {
         let some = |s: u64| Some(T + s * 1000);
-        assert_eq!(end(&[person(1, "go"), claude(2, "end_turn"), over(3), json!({ "type": "mode" })]), End { over: some(3), quiet: None, said: some(1) });
-        assert_eq!(end(&[over(3), person(4, "and?")]), End { over: None, quiet: None, said: some(4) });
+        assert_eq!(end(&[person(1, "go"), claude(2, "end_turn"), over(3), json!({ "type": "mode" })]), End { over: some(3), alone: false, quiet: None, said: some(1) });
+        assert_eq!(end(&[over(3), person(4, "and?")]), End { over: None, alone: false, quiet: None, said: some(4) });
         assert_eq!(end(&[person(1, "go"), claude(2, "tool_use")]).quiet, None);
-        assert_eq!(end(&[person(1, "go"), claude(2, "end_turn")]), End { over: None, quiet: some(2), said: some(1) });
+        assert_eq!(end(&[person(1, "go"), claude(2, "end_turn")]), End { over: None, alone: false, quiet: some(2), said: some(1) });
         assert_eq!(end(&[over(3), person(4, "x"), person(5, "[Request interrupted by user for tool use]")]).over, some(5));
         // what an agent of its own does is no turn of the session
         let mut child = claude(9, "tool_use");
@@ -279,8 +287,15 @@ mod tests {
         // its report begins one
         let mut news = person(6, "<task-notification>\n<summary>Done</summary></task-notification>");
         news["origin"] = json!({ "kind": "task-notification" });
-        assert_eq!(end(&[person(1, "go"), over(3), news]), End { over: None, quiet: None, said: some(1) });
+        assert_eq!(end(&[person(1, "go"), over(3), news]), End { over: None, alone: false, quiet: None, said: some(1) });
         assert_eq!(end_of(b""), End::default());
+        // what runs beside the prompt then
+        for (key, n, alone) in [("pendingBackgroundAgentCount", 1, false), ("pendingWorkflowCount", 2, false), ("pendingWorkflowCount", 0, true), ("durationMs", 9, true)] {
+            let mut line = over(3);
+            line.as_object_mut().unwrap().remove("pendingBackgroundAgentCount");
+            line[key] = json!(n);
+            assert_eq!(end(&[line]).alone, alone, "{key} {n}");
+        }
     }
 
     #[test]
@@ -319,6 +334,12 @@ mod tests {
         // it has begun, and its first line is not written yet
         assert_eq!(is(&says(busy, T + 9000, "busy", done()), 9500), (Some(Works), None));
         assert_eq!(is(&says(busy, T + 9000, "busy", done()), 9000 + BEGINS), (Some(Rests), Some(true)), "none has come");
+        // the disk is full: a turn runs, and nothing of it is written
+        let alone = || End { alone: true, ..done() };
+        assert_eq!(is(&says(busy, T + 9000, "busy", alone()), 50_000_000), (Some(Works), None));
+        assert_eq!(is(&Says { status_at: T + 9000, ..says(None, 0, "busy", alone()) }, 50_000_000), (Some(Works), None));
+        assert_eq!(is(&Says { began: T + 9000, ..says(busy, T + 9000, "busy", done()) }, 50_000_000), (Some(Works), None));
+        assert_eq!(is(&says(busy, T + 13, "busy", alone()), 500), (Some(Rests), Some(true)), "the terminal repeats itself at the end");
         // it began a moment after the last one was over
         assert_eq!(is(&Says { began: T + 50, ..says(busy, T + 50, "busy", done()) }, 60), (Some(Works), None));
         assert_eq!(is(&Says { status_at: T + 50, ..says(None, 0, "busy", done()) }, 60), (Some(Works), None));
