@@ -1,7 +1,7 @@
 // What the box of a page offers, worked out without a page. The lists come from Claude Code or from a file that
 // any program can write, so each entry is looked at, and what does not fit is left out.
 import map from "../../compat/claude-code.json";
-import { isPlain, visible } from "../unseen";
+import { isPlain, seen, visible } from "../unseen";
 import type { Row } from "./pure";
 
 export type ListName = "commands" | "config" | "now" | "usage" | "rules" | "servers" | "history" | "history all" | "work" | "plugins" | "plugins offered";
@@ -238,7 +238,9 @@ export function serversOf(raw: unknown): Server[] {
 }
 
 export interface Plugin { id: string; name: string; from: string; version: string; scope: string; on: boolean; errors: string[]; notes: string[]; /** it can be switched, or updated, from here */ can: boolean; updates: boolean }
-export interface Offer { id: string; name: string; from: string; about: string; version: string; count: number }
+export interface Offer { id: string; name: string; from: string; about: string; version: string; count: number; /** where its files come from; "": that cannot be shown in full */ source: string; /** where its marketplace comes from */ market: string }
+/** A command that a plugin wants to run to put itself there. The yes goes back with all of it. */
+export interface Asks { command: string; more: [string, string][]; mark: string }
 const PLACES: Record<string, string> = { user: "all projects", project: "this project", local: "this project, only for you", managed: "your organisation", synced: "claude.ai", session: "only this session" };
 const parts = (id: string): [string, string] => [visible(id.split("@")[0]), visible(id.split("@").slice(1).join("@"))];
 export function pluginsOf(raw: unknown): { installed: Plugin[]; offered: Offer[] } {
@@ -254,10 +256,21 @@ export function pluginsOf(raw: unknown): { installed: Plugin[]; offered: Offer[]
     }).sort((a, b) => Number(b.errors.length > 0) - Number(a.errors.length > 0) || a.name.localeCompare(b.name)),
     offered: list(v.offered).filter((p) => own(p.id)).map((p) => {
       const [name, from] = parts(String(p.id));
-      return { id: String(p.id), name, from, about: line(p.about), version: line(p.version), count: Number(p.count) || 0 };
+      return { id: String(p.id), name, from, about: line(p.about), version: line(p.version), count: Number(p.count) || 0, source: clear(p.source) ? p.source : "", market: clear(obj(v.markets)[String(p.id).split("@").slice(1).join("@")]) ? String(obj(v.markets)[String(p.id).split("@").slice(1).join("@")]) : "" };
     }).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
   };
 }
+/** Nothing in it is hidden or missing. */
+const clear = (x: unknown): x is string => typeof x === "string" && !!x.trim() && !/\r/.test(x) && seen(x) === x;
+/** What stands there to be read before a yes. Null: not all of it can be shown. */
+export function asksOf(raw: unknown): Asks | null {
+  const v = obj(raw);
+  const more = v.more;
+  if (!clear(v.command) || typeof v.mark !== "string" || !v.mark || !Array.isArray(more) || !more.every((m) => Array.isArray(m) && m.length === 2 && m.every(clear))) return null;
+  return { command: v.command, more: more as [string, string][], mark: v.mark };
+}
+/** With each line break and tab as a sign too: a second line is a second command. */
+export const signs = (s: string): string => s.replace(/\t/g, "\u21E5\t").replace(/\n/g, "\u23CE\n");
 export const placeOf = (scope: string): string => PLACES[scope] ?? visible(scope);
 /** With each of the words in its name or in what it is for. */
 export function findOffers(all: readonly Offer[], words: string): Offer[] {

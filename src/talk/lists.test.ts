@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { asText, atOnce, changes, commandsOf, files, findSaid, gaveOf, isForeign, isLong, mention, modeName, nearest, nowOf, ownWay, findOffers, pick, pluginsOf, rulesOf, saidOf, saysOf, serversOf, settingsOf, tasksOf, tokens, useOf, wordAt } from "./lists";
+import { asksOf, asText, atOnce, changes, commandsOf, files, findSaid, gaveOf, isForeign, isLong, mention, modeName, nearest, nowOf, ownWay, findOffers, pick, pluginsOf, rulesOf, saidOf, saysOf, serversOf, settingsOf, signs, tasksOf, tokens, useOf, wordAt } from "./lists";
 
 const RLO = String.fromCodePoint(0x202e);
 
@@ -143,7 +143,24 @@ describe("plugins", () => {
   it("offers the ones that most people have first, and finds them by a word", () => {
     expect(offered.map((o) => o.name)).toEqual(["b", "a"]);
     expect(findOffers(offered, "SHOP heron").map((o) => o.id)).toEqual(["a@shop"]);
+    const [all] = pluginsOf({ offered: [{ id: "c@shop", source: "./c" }], markets: { shop: "github x/shop" } }).offered;
+    expect([all.source, all.market, offered[0].source, offered[0].market]).toEqual(["./c", "github x/shop", "", ""]);
+    expect(pluginsOf({ offered: [{ id: "c@shop", source: "./c\u{E0100}" }] }).offered[0].source).toBe("");
     expect([ownWay("/plugin"), ownWay("/plugin list")]).toEqual(["plugins", null]);
+  });
+});
+
+describe("a command that a plugin wants to run", () => {
+  const all = { command: "make it\n\tnow", more: [["plugin", "a@b"]], mark: "ab" };
+  it("is read as it is", () => {
+    expect(asksOf(all)).toEqual(all);
+    expect(asksOf({ ...all, command: "x".repeat(4000) })?.command).toHaveLength(4000);
+    expect(signs(all.command)).toBe("make it\u23CE\n\u21E5\tnow");
+  });
+  it("gets no yes when a part of it is missing or hidden", () => {
+    for (const command of [undefined, null, 4, "", " ", "a" + RLO, "a\u{E0100}b", "a\rb"]) expect(asksOf({ ...all, command })).toBeNull();
+    for (const bad of [{ mark: "" }, { mark: 1 }, { more: undefined }, { more: [["url", "a\u200Bb"]] }, { more: [["url"]] }]) expect(asksOf({ ...all, ...bad })).toBeNull();
+    expect(asksOf(null)).toBeNull();
   });
 });
 

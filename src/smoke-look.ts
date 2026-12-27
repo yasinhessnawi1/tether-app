@@ -2578,7 +2578,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
         ],
         rules: { rules: [{ behavior: "deny", rule: "Read(./.env)", source: "projectSettings" }, { behavior: "allow", rule: "Bash(npm run draw:*)", source: "localSettings" }, { behavior: "allow", rule: "WebFetch(domain:example.test)", source: "userSettings" }], folders: [{ path: "/srv/seeds", source: "session" }] },
         plugins: { installed: [{ id: "garden-notes@shop", version: "1.2.0", scope: "user", on: true }, { id: "rain@shop", version: "0.3.1", scope: "project", on: false }, { id: "soil@old-shop", version: "2.0.0", scope: "user", on: true, errors: ["Marketplace \"old-shop\" was not found"] }] },
-        "plugins offered": { installed: [], offered: [{ id: "bees@shop", about: "Counts the bees of a day", count: 900 }, { id: "frost@shop", about: "Warns of frost", count: 40 }] },
+        "plugins offered": { installed: [], offered: [{ id: "bees@shop", about: "Counts the bees of a day", count: 900, source: "./bees" }, { id: "frost@shop", about: "Warns of frost", count: 40 }], markets: { shop: "github example/shop" } },
         servers: [{ name: "maps", scope: "project", state: "connected" }, { name: "weather", scope: "user", state: "needs-auth" }, { name: "soil", scope: "user", state: "failed" }, { name: "old-maps", scope: "user", state: "disabled" }],
         history: [{ text: "How many rows are in the table?", at: Date.now() - 60000, folder: env.cwd }, { text: "Print two copies\nand one for the wall", at: Date.now() - 86400000, folder: env.cwd }],
       };
@@ -2693,7 +2693,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
         // A new plugin asks first, and once more for a command that it wants to run.
         const asked: unknown[] = [];
         const plugin = api.talkPlugin;
-        api.talkPlugin = async (_, c) => (asked.push(c), c.act === "install" && !c.accept ? { ok: false, says: "", asks: { command: "make-bees --into /srv/<b>bees</b>", mark: "ab" } } : { ok: true, says: "Successfully installed" });
+        api.talkPlugin = async (_, c) => (asked.push(c), c.act === "install" && !c.accept ? { ok: false, says: "", asks: { command: "make-bees --into /srv/<b>bees</b>\nrm -r /srv/old", more: [["plugin", "bees@shop"]], mark: "ab" } } : { ok: true, says: "Successfully installed" });
         try {
           await click(field());
           await hand("type /plugin");
@@ -2714,7 +2714,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           await picture("dark-page-plugins-command");
           await click(one(".tk-sheet button", "Run it"));
           await must(() => /Successfully installed/.test(sheet()?.textContent ?? "") && !!shown(".tk-sheet .btn").find((b) => /Reload them now/.test(b.textContent ?? "")), () => "after it: " + sheet()?.textContent);
-          if (JSON.stringify(asked) !== JSON.stringify([{ act: "install", id: "bees@shop", scope: "user" }, { act: "install", id: "bees@shop", scope: "user", accept: "ab" }])) throw new Error("asked was " + JSON.stringify(asked));
+          if (JSON.stringify(asked) !== JSON.stringify([{ act: "install", id: "bees@shop", scope: "user" }, { act: "install", id: "bees@shop", scope: "user", accept: { command: "make-bees --into /srv/<b>bees</b>\nrm -r /srv/old", more: [["plugin", "bees@shop"]], mark: "ab" } }])) throw new Error("asked was " + JSON.stringify(asked));
           await click(one(".tk-sheet-head [aria-label=Close]"));
         } finally {
           api.talkPlugin = plugin;

@@ -1,7 +1,7 @@
 // CONTRACT FILE -- the only place the frontend talks to the Rust backend.
 import type { Ask } from "./notch/pure";
 import type { Pr } from "./prs/pure";
-import type { ListName } from "./talk/lists";
+import type { Asks, ListName } from "./talk/lists";
 import type { Away, Outcome, Row, Seen } from "./talk/pure";
 import type { Memory } from "./memory/pure";
 import type { Disk } from "./disk/pure";
@@ -634,7 +634,7 @@ export const api = {
   talkMode: (tab: string, mode: string) => invoke<string>("talk_mode", { tab, mode }),
   /** Reads, stops or writes to one of what runs beside a session; the last two only for the person who has just pressed.
    *  "stopped" or "told" once Claude has said so. Rejects with the reason. */
-  talkPlugin: (tab: string, change: { act: "enable" | "disable" | "update" | "install"; id: string; scope?: string; accept?: string }) => invoke<unknown>("talk_plugin", { tab, change }),
+  talkPlugin: (tab: string, change: { act: "enable" | "disable" | "update" | "install"; id: string; scope?: string; accept?: Asks }) => invoke<unknown>("talk_plugin", { tab, change }),
   talkTask: (tab: string, id: string, act: { act: "read"; agent?: string } | { act: "stop" } | { act: "tell"; text: string }) => invoke<unknown>("talk_task", { tab, id, act }),
   /** What was handed to Claude and waits there goes at once. */
   talkNow: (tab: string) => invoke<Outcome>("talk_now", { tab }),
