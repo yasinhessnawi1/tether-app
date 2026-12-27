@@ -51,6 +51,7 @@ pub enum Step {
     Task { tab: String, id: String, #[serde(flatten)] act: work::Act },
     Plugin { tab: String, change: plugins::Change },
     Mode { tab: String, mode: String },
+    Digit { tab: String, digit: u8, #[serde(default)] at: Option<u64> },
     Picture { tab: String, data: String },
     File { tab: String, name: String, data: String },
     Close { tab: String },
@@ -78,6 +79,7 @@ pub fn step(ptys: &PtyManager, from: &str, step: Step) -> Result<Value, String> 
         Step::Task { tab, id, act } => views.task_for(ptys, from, &tab, &id, &act),
         Step::Plugin { tab, change } => views.plugin_for(ptys, from, &tab, &change),
         Step::Mode { tab, mode } => views.mode_for(ptys, from, &tab, &mode).map(Value::String),
+        Step::Digit { tab, digit, at } => views.digit_for(ptys, from, &tab, digit, at).and_then(|d| is(serde_json::to_value(d))),
         // Only beside a page that it shows.
         Step::Picture { tab, data } => if views.shows(from, &tab) { lists::keep(&data).map(Value::String) } else { Err(NOT_SHOWN.into()) },
         Step::File { tab, name, data } => if views.shows(from, &tab) { lists::copy(&name, &data).map(Value::String) } else { Err(NOT_SHOWN.into()) },

@@ -525,6 +525,12 @@ impl Views {
         send::set_mode(ptys, tab, file, want)
     }
 
+    /// A digit for a note that stands on Claude's screen, see `send::digit`.
+    pub fn digit_for(&self, ptys: &PtyManager, who: &str, tab: &str, n: u8, at: Option<u64>) -> Result<send::Digit, String> {
+        let file = self.its_file(ptys, who, tab)?.ok_or("Claude is still starting.")?;
+        send::press_digit(ptys, tab, file, n, at)
+    }
+
     /// One of the lists for the box, see `lists`.
     pub fn list_for(&self, ptys: &PtyManager, who: &str, tab: &str, what: &str) -> Result<Value, String> {
         if what == "work" {
@@ -825,6 +831,21 @@ pub mod commands {
                 f.more(&p, &tab, |tab| Step::Mode { tab, mode })
             } else {
                 plain(v.mode_for(&p, "", &tab, &mode))
+            }
+        })
+        .await
+    }
+
+    #[tauri::command]
+    pub async fn talk_digit(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, far: Kept<'_, Arc<Far>>, tab: String, digit: u8, at: Option<u64>) -> Result<Value, String> {
+        let (p, v, f) = (ptys.inner().clone(), views.inner().clone(), far.inner().clone());
+        away(move || {
+            if !is_on() {
+                Err(OFF.into())
+            } else if is_far(&tab) {
+                f.more(&p, &tab, |tab| Step::Digit { tab, digit, at })
+            } else {
+                plain(v.digit_for(&p, "", &tab, digit, at))
             }
         })
         .await

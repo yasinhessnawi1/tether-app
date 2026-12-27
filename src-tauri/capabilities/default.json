@@ -112,6 +112,7 @@
     "allow-talk-send",
     "allow-talk-list",
     "allow-talk-mode",
+    "allow-talk-digit",
     "allow-talk-task",
     "allow-talk-plugin",
     "allow-talk-now",

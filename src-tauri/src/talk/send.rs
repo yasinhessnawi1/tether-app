@@ -470,6 +470,45 @@ fn now(w: &mut impl World, key: &[u8]) -> Outcome {
     if w.press(key) { Outcome::Sent } else { Outcome::Ended }
 }
 
+/// So long the lines that the person saw may be ago when their digit goes.
+const FRESH_MS: u64 = 1000;
+
+/// At its prompt, and nothing runs that could ask at any moment.
+fn resting(w: &mut impl World) -> Result<(), Outcome> {
+    match w.state() {
+        State::Ended => Err(Outcome::Ended),
+        State::Asks => Err(Outcome::Asks),
+        State::Prompt | State::Failed if w.at_prompt() && !w.beside() => Ok(()),
+        _ => Err(Outcome::Works),
+    }
+}
+
+/// A choice in a note of Claude's screen. The page looks at the screen between two calls: the first, without `fresh`,
+/// only asks whether a digit could go now, and `Stands` is yes. A digit could answer a question, so none goes while
+/// anything runs that could ask one, and none without the mod, which alone knows that the box is empty.
+fn digit(w: &mut impl World, n: u8, fresh: Option<&dyn Fn() -> bool>) -> Outcome {
+    if let Err(why) = resting(w) {
+        return why;
+    }
+    match w.box_text() {
+        None => return Outcome::NoKey,
+        Some(t) if !t.is_empty() => {
+            w.touch(true);
+            return Outcome::Typed;
+        }
+        _ => {}
+    }
+    let Some(fresh) = fresh else { return Outcome::Stands };
+    // The answer of the mod took a moment.
+    if let Err(why) = resting(w) {
+        return why;
+    }
+    if !fresh() {
+        return Outcome::Busy;
+    }
+    if w.press(&[b'0' + n]) { Outcome::Sent } else { Outcome::Ended }
+}
+
 /// The same words, however a terminal passed on their spaces.
 fn same(a: &str, b: &str) -> bool {
     a.split_whitespace().eq(b.split_whitespace())
@@ -666,6 +705,40 @@ pub fn press(ptys: &PtyManager, tab: &str, file: PathBuf, what: Do) -> Result<Ou
     Ok(keys.send.map_or(Outcome::NoKey, |k| live(&mut w, text, &k, later).unwrap_or_else(|| message(&mut w, text, &k))))
 }
 
+#[derive(Debug, Serialize)]
+pub struct Digit {
+    pub out: Outcome,
+    /// When it was asked, for the second call. A clock of this machine that nobody else has to understand.
+    pub at: u64,
+}
+
+/// See `digit`. `at`: what the first call gave.
+pub fn press_digit(ptys: &PtyManager, tab: &str, file: PathBuf, n: u8, at: Option<u64>) -> Result<Digit, String> {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let now = || START.get_or_init(Instant::now).elapsed().as_millis() as u64;
+    if n > 9 {
+        return Err("that is no digit".into());
+    }
+    let asked = now();
+    let (mut w, its, keys) = match begin(ptys, tab, file) {
+        Ok(all) => all,
+        Err(out) => return Ok(Digit { out, at: asked }),
+    };
+    if !super::map::sends(its.version.as_deref()) {
+        return Ok(Digit { out: Outcome::Version, at: asked });
+    }
+    // There a digit can be a command of the box.
+    if keys.vim {
+        return Ok(Digit { out: Outcome::NoKey, at: asked });
+    }
+    let fresh = |at: u64| now().checked_sub(at).is_some_and(|age| age <= FRESH_MS);
+    let out = match at {
+        None => digit(&mut w, n, None),
+        Some(at) => digit(&mut w, n, Some(&|| fresh(at))),
+    };
+    Ok(Digit { out, at: now() })
+}
+
 /// The permission mode after the person has chosen `want`, which can be another one. Words: why nothing was pressed.
 pub fn set_mode(ptys: &PtyManager, tab: &str, file: PathBuf, want: &str) -> Result<String, String> {
     let (mut w, its, keys) = begin(ptys, tab, file).map_err(|why| if why == Outcome::Ended { "This session has ended." } else { NOT_NOW })?;
@@ -839,6 +912,29 @@ mod tests {
         // Only the terminal says that it rests: not enough.
         let mut p = Play { unsure: true, ..Play::default() };
         assert_eq!((message(&mut p, "x", KEY), p.pressed.len()), (Outcome::Works, 0));
+    }
+
+    #[test]
+    fn a_digit_goes_only_where_nobody_can_ask() {
+        let yes: Option<&dyn Fn() -> bool> = Some(&|| true);
+        let rests = || Play { boxed: Some(String::new()), ..Play::default() };
+        let mut p = rests();
+        assert_eq!((digit(&mut p, 1, None), p.pressed.len()), (Outcome::Stands, 0), "it was only asked");
+        assert_eq!((digit(&mut p, 1, yes), p.pressed.clone()), (Outcome::Sent, vec![(0, b"1".to_vec())]));
+        let mut p = rests();
+        assert_eq!((digit(&mut p, 1, Some(&|| false)), p.pressed.len()), (Outcome::Busy, 0), "the lines are from too long ago");
+        for (state, want) in [(State::Asks, Outcome::Asks), (State::Answers, Outcome::Works), (State::Starting, Outcome::Works), (State::Ended, Outcome::Ended)] {
+            let mut p = Play { states: vec![(0, state)], ..rests() };
+            assert_eq!((digit(&mut p, 1, yes), p.pressed.len()), (want, 0));
+        }
+        for (mut p, want) in [
+            (Play { beside: true, ..rests() }, Outcome::Works),
+            (Play { unsure: true, ..rests() }, Outcome::Works),
+            (Play { boxed: Some("half a".into()), ..rests() }, Outcome::Typed),
+            (Play { boxed: None, ..rests() }, Outcome::NoKey),
+        ] {
+            assert_eq!((digit(&mut p, 1, yes), p.pressed.len()), (want, 0));
+        }
     }
 
     /// Whenever a question comes up, no key goes after it was seen, and none a second time.

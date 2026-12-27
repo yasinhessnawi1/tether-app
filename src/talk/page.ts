@@ -5,6 +5,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { api } from "../api";
 import type { AppCtx } from "../ctx";
 import { clear, h, isAbsolute, joinPath, slashes } from "../dom";
+import { Around } from "./around";
 import { folder, isWritten, type Ask } from "../notch/pure";
 import { IS_MAC, appKeys, mainKey } from "../platform";
 import { machineName } from "../names";
@@ -95,6 +96,8 @@ export class TalkPage {
   private readonly work: Work;
   /** The same in short, under the box. */
   private readonly runs: Runs;
+  /** Claude's own lines around its prompt. */
+  private readonly around: Around;
   private readonly toWork = h("button", { class: "tk-quiet tk-to-work", type: "button", "data-agent": "never", "aria-expanded": "false" }, "Work");
   /** Mode, effort, context and limits, as Claude said them last. */
   private said: Now | null = null;
@@ -213,6 +216,14 @@ export class TalkPage {
       focus: () => this.focus(),
       moved: () => this.settleSoon(),
     });
+    this.around = new Around({
+      pty,
+      term: tab.view.term,
+      front: () => this.front && !document.hidden,
+      asked: () => this.asks.length > 0,
+      say: (text) => this.box.say(text, ["Go to the terminal", () => this.toTerminal()]),
+      moved: () => this.settleSoon(),
+    });
     this.toWork.addEventListener("click", (e) => e.isTrusted && this.work.toggle());
     const toTerminal = h("button", { class: "tk-quiet", type: "button", title: `The same session in its terminal (${KEY})` }, "Terminal ", h("kbd", null, KEY));
     toTerminal.addEventListener("click", () => this.toggle());
@@ -233,7 +244,7 @@ export class TalkPage {
       h("div", { class: "tk-head" }, this.name, this.where, this.state, this.unfoldAll, this.toWork, toTerminal),
       this.blocky,
       h("div", { class: "tk-body" }, this.finder, this.addressBar, this.scroller, this.below),
-      h("div", { class: "tk-foot" }, this.cards, this.panels.el, this.box.el, this.runs.el),
+      h("div", { class: "tk-foot" }, this.cards, this.panels.el, this.around.above, this.box.el, this.around.below, this.runs.el),
       this.work.el,
     );
     this.settleCards = onlyStill(this.cards, "button");
@@ -286,7 +297,7 @@ export class TalkPage {
       if (e.key === "Enter" && !e.isComposing) this.findStep(e.shiftKey ? -1 : 1);
     });
     on(document, "visibilitychange", () => (this.tell(), !document.hidden && this.soon()));
-    this.offs.push(this.ctx.on("text-size", () => this.box.fit()));
+    this.offs.push(this.ctx.on("text-size", () => this.box.fit()), this.ctx.on("theme", () => this.around.soon()));
     const size = new ResizeObserver(() => (this.beside(), this.settle()));
     size.observe(this.scroller);
     // What comes into sight gets its real height only then.
@@ -333,6 +344,7 @@ export class TalkPage {
     this.panels.shut();
     this.work.shut();
     this.runs.end();
+    this.around.end();
     this.tab.pane.classList.remove("tk-front");
     for (const el of [this.el, this.why, this.back]) el.remove();
     void api.talkClose(this.pty).catch(() => {});
@@ -399,6 +411,7 @@ export class TalkPage {
       if (view) this.focus();
       else (document.activeElement as HTMLElement | null)?.blur();
     }
+    if (changes && view) this.around.soon();
     if (changes && view) (this.unseen ? this.openEnd() : this.settle());
     this.tell();
   }
@@ -734,6 +747,7 @@ export class TalkPage {
     this.head();
     this.drawBlocky();
     this.runs.see(this.facts);
+    this.around.see(this.facts);
     if (seen.facts.state !== "answers") this.stopped = false;
     this.box.see(this.facts);
     const at = JSON.stringify([seen.facts.live, seen.facts.state, seen.facts.session, seen.facts.mode]);

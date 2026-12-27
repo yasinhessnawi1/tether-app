@@ -2654,6 +2654,42 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
         await must(() => field().value === suggests, () => "Tab took " + JSON.stringify(field().value));
         suggests = undefined;
         await wipe();
+        // A note that stands only on Claude's screen. A digit for it goes once, and only while it is the same.
+        const digits: unknown[] = [];
+        const digit = api.talkDigit;
+        const rule = "\u2500".repeat(60);
+        const screen = (note: string) => new Promise<void>((r) => claude.frontTab()!.view.term.write("\x1b[2J\x1b[H\u25CF Two beds are free.\r\n\r\n\x1b[1m" + note + "\x1b[0m\r\n1: Look   0: Dismiss\r\n\r\n" + rule + "\r\n\u276F \r\n" + rule + "\r\n  \x1b[32mbeds\x1b[0m <b>4</b> free\r\n  \u23F8 manual mode on\r\n", r));
+        const strip = () => shown(".tk-strip").map((e) => e.innerText).join(" | ");
+        try {
+          let change = false;
+          api.talkDigit = async (_, n, at) => {
+            digits.push([n, at]);
+            if (change) await screen("Another note");
+            return at === undefined ? { out: "stands", at: 7 } : { out: "sent", at: 8 };
+          };
+          await screen("A note \u00B7 The beds want water.");
+          await must(() => /The beds want water/.test(strip()) && /beds <b>4<\/b> free/.test(strip()) && !/manual mode|Two beds/.test(strip()), () => "the strip says " + strip());
+          await picture("dark-page-strip");
+          await wants("Light");
+          await picture("light-page-strip");
+          await resize(SMALL);
+          fits("the strip, small");
+          await picture("light-page-strip-small");
+          await resize(LARGE);
+          await wants("Dark");
+          await click(one(".tk-strip button", "1: Look"));
+          await must(() => digits.length === 2, () => "pressed was " + JSON.stringify(digits));
+          if (JSON.stringify(digits) !== "[[1,null],[1,7]]") throw new Error("pressed was " + JSON.stringify(digits));
+          change = true;
+          await must(() => !shown(".tk-strip button").some((b) => (b as HTMLButtonElement).disabled), "the choices stay shut");
+          await click(one(".tk-strip button", "0: Dismiss"));
+          await must(() => /has changed/.test(shown(".tk-note-line")[0]?.textContent ?? "") && /Another note/.test(strip()), () => "after another note: " + strip());
+          if (digits.length !== 3) throw new Error("a digit went to another note");
+          await new Promise<void>((r) => claude.frontTab()!.view.term.write("\x1b[2J\x1b[H", r));
+          await must(() => !shown(".tk-strip").length, "the strip stays");
+        } finally {
+          api.talkDigit = digit;
+        }
         const mode = () => click(one('.tk-row [data-to="mode"]'));
         await mode();
         await opens("What Claude asks for");

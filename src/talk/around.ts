@@ -1,0 +1,126 @@
+// The strip around the box: Claude's own lines from its terminal, which is written also while the page is in front.
+// A choice in a note goes there as the person's own digit, once it is sure that it is still what they saw.
+import type { Terminal } from "@xterm/xterm";
+import { api } from "../api";
+import { h } from "../dom";
+import type { Facts, Outcome } from "./pure";
+import { cut, screenOf, textOf, type Line, type Strip } from "./strip";
+
+/** Claude redraws many times a second while it works. */
+const DRAW_MS = 250;
+
+export interface AroundHands {
+  pty: string;
+  term: Terminal;
+  /** The page is in front, and somebody can see it. */
+  front(): boolean;
+  /** A card of this session is open. */
+  asked(): boolean;
+  /** Says it at the box, with a way to the terminal. */
+  say(text: string): void;
+  moved(): void;
+}
+
+const WHY: Partial<Record<Outcome, string>> = {
+  works: "Something still runs in this session and could ask you a question at any moment, so no key goes there from here.",
+  typed: "Something stands in Claude's own box, so the digit would be a part of it.",
+  asks: "Claude asks something. Answer that first.",
+  nokey: "Tether cannot see whether Claude's own box is empty, so no key goes there from here.",
+  version: "Tether cannot do that with this version of Claude Code.",
+  busy: "That took too long, so nothing was sent.",
+  ended: "This session has ended.",
+};
+
+export class Around {
+  readonly above = h("div", { class: "tk-strip", role: "note", "aria-label": "A note of Claude Code", hidden: true, "data-agent": "never" });
+  readonly below = h("div", { class: "tk-strip is-below", role: "note", "aria-label": "Lines of Claude Code under its prompt", hidden: true, "data-agent": "never" });
+  private timer = 0;
+  private drawn = "";
+  private going = false;
+  private facts: Facts | null = null;
+  private readonly off: { dispose(): void };
+
+  constructor(private readonly hands: AroundHands) {
+    this.off = hands.term.onWriteParsed(() => this.soon());
+  }
+
+  see(facts: Facts): void {
+    this.facts = facts;
+    this.soon();
+  }
+
+  /** Only while somebody looks. The next look of the page starts it again. */
+  soon(): void {
+    if (this.timer || !this.hands.front()) return;
+    this.timer = window.setTimeout(() => ((this.timer = 0), this.draw()), DRAW_MS);
+  }
+
+  end(): void {
+    this.off.dispose();
+    window.clearTimeout(this.timer);
+    this.timer = -1;
+  }
+
+  private read(): Strip | null {
+    const { term } = this.hands;
+    const f = this.facts;
+    // What stands there then is a question, or left over from what was.
+    if (!f || f.away || f.state === "asks" || f.state === "ended" || f.state === "starting") return null;
+    return cut(screenOf(term.buffer.active, term.rows, getComputedStyle(this.below).getPropertyValue("--bg")));
+  }
+
+  private draw(): void {
+    if (!this.hands.front()) return;
+    const s = this.read();
+    const free = !this.going && !this.hands.asked();
+    const as = JSON.stringify([s, free]);
+    if (as === this.drawn) return;
+    this.drawn = as;
+    const had = this.above.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.digit : undefined;
+    const choices = s?.choices ?? [];
+    const lines = (s?.above ?? []).filter((l) => !choices.length || !choices.some((c) => textOf(l).includes(`${c.digit}: ${c.says}`)));
+    this.above.replaceChildren(
+      ...lines.map(drawLine),
+      ...(s && choices.length ? [h("div", { class: "tk-strip-acts" }, ...choices.map((c) => {
+        const b = h("button", { class: "btn", type: "button", disabled: !free, "data-agent": "never" }, `${c.digit}: ${c.says}`);
+        b.dataset.digit = String(c.digit);
+        b.addEventListener("click", (e) => e.isTrusted && void this.press(c.digit, s.as));
+        return b;
+      }))] : []),
+    );
+    this.below.replaceChildren(...(s?.below ?? []).map(drawLine));
+    const was = [this.above.hidden, this.below.hidden, this.above.childElementCount, this.below.childElementCount].join();
+    this.above.hidden = !this.above.childElementCount;
+    this.below.hidden = !this.below.childElementCount;
+    if (had !== undefined) this.above.querySelector<HTMLElement>(`[data-digit="${had}"]`)?.focus();
+    if (was !== [this.above.hidden, this.below.hidden, this.above.childElementCount, this.below.childElementCount].join() || s) this.hands.moved();
+  }
+
+  private async press(digit: number, saw: string): Promise<void> {
+    if (this.going) return;
+    this.going = true;
+    this.draw();
+    try {
+      const may = await api.talkDigit(this.hands.pty, digit);
+      if (may.out !== "stands") return this.hands.say(WHY[may.out] ?? "Nothing was sent.");
+      const now = this.read();
+      if (this.hands.asked() || !now || now.as !== saw || !now.choices.some((c) => c.digit === digit)) return this.hands.say("The note has changed, so nothing was sent.");
+      const { out } = await api.talkDigit(this.hands.pty, digit, may.at);
+      if (out !== "sent") this.hands.say(WHY[out] ?? "Nothing says that it arrived. Look in the terminal.");
+    } catch (e) {
+      this.hands.say("Not sent: " + (typeof e === "string" ? e : String((e as Error)?.message ?? e)));
+    } finally {
+      this.going = false;
+      this.draw();
+    }
+  }
+}
+
+/** Only text, and only colours of our own making. A wide gap is for the width of the terminal. */
+function drawLine(l: Line): HTMLElement {
+  return h("div", null, ...l.map((s) => {
+    const el = h("span", { class: [s.bold && "is-bold", s.dim && "is-dim", s.italic && "is-italic", s.under && "is-under", s.bg && "is-turned"].filter(Boolean).join(" ") || undefined }, s.text.replace(/ {4,}/g, "   "));
+    if (s.fg) el.style.color = s.fg;
+    return el;
+  }));
+}

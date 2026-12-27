@@ -632,6 +632,9 @@ export const api = {
   talkList: (tab: string, what: ListName) => invoke<unknown>("talk_list", { tab, what }),
   /** Steps to another permission mode, only for the person who has just chosen it. The mode it is in then. */
   talkMode: (tab: string, mode: string) => invoke<string>("talk_mode", { tab, mode }),
+  /** A digit for a note on Claude's screen. First without `at`: "stands" says that one could go now. Then with the `at` it gave,
+   *  once the screen was looked at again. Only for the person who has just pressed it. */
+  talkDigit: (tab: string, digit: number, at?: number) => invoke<{ out: Outcome; at: number }>("talk_digit", { tab, digit, at: at ?? null }),
   /** Reads, stops or writes to one of what runs beside a session; the last two only for the person who has just pressed.
    *  "stopped" or "told" once Claude has said so. Rejects with the reason. */
   talkPlugin: (tab: string, change: { act: "enable" | "disable" | "update" | "install"; id: string; scope?: string; accept?: Asks }) => invoke<unknown>("talk_plugin", { tab, change }),
