@@ -266,6 +266,9 @@ struct Line {
     gate: Beside,
     /// Whether a menu or a dialog is open there, as Claude's own file says.
     menu: Menu,
+    /// Over ssh: what the start has still to say about the Claude there, and then the key that sends and answers nothing.
+    tells: Option<crate::talk::keys::Tells>,
+    key: Option<Vec<u8>>,
     /// What the window was told last, and of which program. None: it is told again.
     told: Option<(Option<u32>, crate::talk::State, bool)>,
 }
@@ -489,6 +492,11 @@ pub struct Handed {
     touched: bool,
     #[serde(default)]
     entered: Option<u64>,
+    /// See `Line`. The program stays the same, and so does its key.
+    #[serde(default)]
+    key: Option<Vec<u8>>,
+    #[serde(skip)]
+    tells: Option<crate::talk::keys::Tells>,
     ended: Option<Ended>,
     #[serde(skip)]
     pub history: Vec<u8>,
@@ -657,6 +665,7 @@ fn remote_script(
     cwd: &str,
     config_dir: Option<&str>,
     args: &[String],
+    tells: Option<&str>,
 ) -> String {
     // ssh forwards TERM only.
     let colour = "COLORTERM=truecolor TERM_PROGRAM=Tether FORCE_HYPERLINK=1; export COLORTERM TERM_PROGRAM FORCE_HYPERLINK; ";
@@ -687,16 +696,17 @@ fn remote_script(
     };
     s.push_str(&profile);
     let quoted_args: String = args.iter().map(|a| format!(" {}", ssh::sh_quote(a))).collect();
+    let asks = tells.map(crate::talk::keys::asks).unwrap_or_default();
     let not_found = say(&format!("claude not found on {host}"));
 
     s.push_str(&format!(
-        "command -v claude >/dev/null 2>&1 && exec claude{quoted_args}; "
+        "command -v claude >/dev/null 2>&1 && {{ {asks}exec claude{quoted_args}; }}; "
     ));
     // Not on the usual folders: ask the login shell, which knows nvm, volta
     // and the like. Its start-up files may export another account, so the
     // profile is set again inside. Not `exec claude`: it may be an alias.
     let inner = format!(
-        "{profile}command -v claude >/dev/null 2>&1 || {{ {not_found}; exit 127; }}; claude \"$@\""
+        "{profile}command -v claude >/dev/null 2>&1 || {{ {not_found}; exit 127; }}; {asks}claude \"$@\""
     );
     // fish and csh do not take `"$@"`.
     s.push_str(&format!(
@@ -708,6 +718,11 @@ fn remote_script(
 }
 
 fn build_command(spec: &PtySpec) -> Result<CommandBuilder, String> {
+    build_telling(spec, None)
+}
+
+/// `tells`: over ssh it says first which Claude it is, under this mark.
+fn build_telling(spec: &PtySpec, tells: Option<&str>) -> Result<CommandBuilder, String> {
     let is_claude = match spec.kind.as_str() {
         "claude" => true,
         crate::persona::KIND if ssh::is_local(&spec.machine) => true,
@@ -756,7 +771,7 @@ fn build_command(spec: &PtySpec) -> Result<CommandBuilder, String> {
     cmd.arg("sh");
     cmd.arg("-c");
     cmd.arg(ssh::sh_quote(&remote_script(
-        host, is_claude, &spec.cwd, config_dir, &args,
+        host, is_claude, &spec.cwd, config_dir, &args, tells,
     )));
     cmd.env_clear();
     for (k, v) in util::base_env() {
@@ -888,6 +903,8 @@ struct Start {
     /// It has the mod, so it is given a door, see `talk::door`.
     view: bool,
     first: First,
+    /// The mark by which a start over ssh says which Claude it is, see `talk::keys::asks`.
+    tells: Option<String>,
 }
 
 /// The same start without the tools of Tether, for an account whose organization refuses them.
@@ -899,7 +916,7 @@ struct Plain {
 
 impl From<CommandBuilder> for Start {
     fn from(cmd: CommandBuilder) -> Start {
-        Start { cmd, plain: None, view: false, first: First::default() }
+        Start { cmd, plain: None, view: false, first: First::default(), tells: None }
     }
 }
 
@@ -1025,19 +1042,20 @@ impl PtyManager {
         let ear = (local && view && !lock(&self.inner.refused).contains(&account) && !args.iter().any(|a| a == "--settings" || a.starts_with("--settings=")))
             .then(|| crate::talk::door::unpacked(&machines::config_dir()).map_err(|e| eprintln!("tether: the mod could not be written: {e}")).ok())
             .flatten();
+        let tells = (!local && !remote::is_subcommand(&args)).then(|| crate::ask::new_key()[..24].to_string());
         let mut with = |room: Option<&str>, ear: Option<&Path>| {
             let argv = remote::claude_argv(&args, rc, asks.clone(), room, status.clone());
             spec.args = Some(match ear {
                 Some(ear) => remote::with_mod(argv, ear),
                 None => argv,
             });
-            let cmd = build_command(&spec)?;
+            let cmd = build_telling(&spec, tells.as_deref())?;
             Ok::<_, String>((cmd, spec.args.clone()))
         };
         let (cmd, given) = with(room.map(String::as_str), ear.as_deref())?;
         let view = given.iter().flatten().any(|a| a == "--plugin-dir") && ear.is_some();
-        let (plain, bare) = if room.is_some() || view { with(None, None)? } else { return Ok(Start { first, ..cmd.into() }) };
-        Ok(Start { cmd, plain: (bare != given).then(|| Plain { account, first: first.clone(), cmd: plain }), view, first })
+        let (plain, bare) = if room.is_some() || view { with(None, None)? } else { return Ok(Start { first, tells, ..cmd.into() }) };
+        Ok(Start { cmd, plain: (bare != given).then(|| Plain { account, first: first.clone(), cmd: plain }), view, first, tells })
     }
 
     fn place(&self, spec: &PtySpec) -> Result<Option<Resuming>, String> {
@@ -1207,7 +1225,7 @@ impl PtyManager {
     }
 
     fn start(&self, id: &str, cmd: impl Into<Start>, size: PtySize, note: String, shows: Shows, since: Option<Since>) -> Result<Option<Page>, String> {
-        let Start { mut cmd, plain, view, first } = cmd.into();
+        let Start { mut cmd, plain, view, first, tells } = cmd.into();
         self.inner.guard.starts(id, &first);
         cmd.env(crate::ask::TAB, id);
         if view {
@@ -1233,6 +1251,8 @@ impl PtyManager {
             state: None,
             touched: false,
             entered: None,
+            key: None,
+            tells: tells.as_deref().map(crate::talk::keys::Tells::new),
             ended: None,
             history: Vec::new(),
             master: Some(master),
@@ -1355,11 +1375,11 @@ impl PtyManager {
     /// Puts a terminal in the table and starts reading it. With a page, output goes there
     /// from the first byte on; without one it is kept until a page attaches.
     fn install(&self, h: Handed, leader: Option<Leader>, shows: Shows, since: Option<Since>, plain: Option<Plain>) -> Result<Option<Page>, String> {
-        let Handed { id, pid, seat, cols, rows, note, waits, state, touched, entered, ended, history, master, .. } = h;
+        let Handed { id, pid, seat, cols, rows, note, waits, state, touched, entered, key, tells, ended, history, master, .. } = h;
         let master = master.ok_or("the terminal came without its descriptor")?;
         let (writer, (reader, stop)) = (master.writer()?, master.reader(pid)?);
 
-        let mut line = Line { waits, state, touched, entered, ended, since: Some(Instant::now()), ..Line::default() };
+        let mut line = Line { waits, state, touched, entered, key, tells, ended, since: Some(Instant::now()), ..Line::default() };
         line.history.push(&history);
         let line = Arc::new(Mutex::new(line));
         let reaped = Arc::new(Mutex::new(leader.is_none()));
@@ -1491,6 +1511,9 @@ impl PtyManager {
                             let tx = {
                                 let mut l = lock(&line);
                                 l.history.push(&buf[..n]);
+                                if let Some(key) = l.tells.as_mut().and_then(|t| t.feed(&buf[..n])) {
+                                    (l.tells, l.key) = (None, key);
+                                }
                                 l.waits = waits.unwrap_or(l.waits);
                                 // Nothing said yet: what it said before the last update holds.
                                 let state = scanner.state().or(l.state);
@@ -1831,6 +1854,8 @@ impl PtyManager {
                     state: l.state,
                     touched: l.touched,
                     entered: l.entered,
+                    key: l.key.clone(),
+                    tells: None,
                     ended: l.ended.clone(),
                     history: l.history.replay(),
                     master: Some(e.master),
@@ -1911,6 +1936,8 @@ impl PtyManager {
                 // Not known after a crash, and from a holder of an older Tether: a draft may stand there.
                 touched: about.touched.unwrap_or(true),
                 entered: None,
+                key: None,
+                tells: None,
                 ended: about.ended,
                 history,
                 master: Some(master),
@@ -2114,6 +2141,10 @@ impl PtyManager {
 
     /// Presses a key for the page of a session, or puts words there, if that may be now. `safe`: these keys send, or there is
     /// a key that will. `says`: what goes with it as the person's own words.
+    ///
+    /// The last look is the first line here, and the bytes go at its end, with nothing in between that waits. That counts
+    /// most for a digit: a dialog takes one from about 100 ms after it has come up (measured with the real Claude Code).
+    /// `the_look_before_a_digit_is_young` says how long it takes.
     pub(crate) fn press(&self, id: &str, turn: &Turn, way: Way, step: Step, keys: &[u8], safe: bool, says: Option<&str>) -> Result<(), No> {
         self.look_now(id, false);
         let typed = lock(&turn.line).typed != turn.typed;
@@ -2178,7 +2209,8 @@ impl PtyManager {
         if l.touched && l.menu != Menu::Open && l.typed == typed && crate::standing::arrived(l.entered, &seen.says.end) {
             (l.touched, l.sent, l.entered) = (false, false, None);
         }
-        seen.key
+        // Over ssh there is no file of it here, and the start has said it.
+        seen.key.or_else(|| l.key.clone().filter(|_| keys))
     }
 
     /// Whether the box of this session is empty, from the one who sees it: the ear that a session has that
@@ -2341,6 +2373,11 @@ impl PtyManager {
     /// empty prompt or nowhere. False: it stands there now, and nothing has sent it.
     pub fn hand(&self, id: &str, words: &str) -> Result<bool, String> {
         self.put(By::Owner, id, pasteable(words).trim_end(), Way::Itself, before_enter)
+    }
+
+    /// Puts words at its prompt for the person to read and send. An error says why not: then nothing was written.
+    pub fn lay(&self, id: &str, words: &str) -> Result<(), String> {
+        self.put(By::Owner, id, pasteable(words).trim_end(), Way::Stands, || {}).map(drop)
     }
 
     /// Takes away what stands at its prompt. False: not now.
@@ -2803,7 +2840,7 @@ mod tests {
 
     #[test]
     fn remote_shell_script() {
-        let s = remote_script("devvm", false, "/srv/app", None, &[]);
+        let s = remote_script("devvm", false, "/srv/app", None, &[], None);
         assert_eq!(
             s,
             "cd '/srv/app' 2>/dev/null || cd; COLORTERM=truecolor TERM_PROGRAM=Tether FORCE_HYPERLINK=1; export COLORTERM TERM_PROGRAM FORCE_HYPERLINK; exec \"${SHELL:-sh}\" -l"
@@ -2813,14 +2850,14 @@ mod tests {
     #[test]
     fn remote_claude_script() {
         let args = vec!["--resume".to_string(), "it's".to_string()];
-        let s = remote_script("devvm", true, "~/work/my app", Some("~/.claude-b"), &args);
+        let s = remote_script("devvm", true, "~/work/my app", Some("~/.claude-b"), &args, None);
         // The folder must exist; no fallback to home.
         assert!(s.starts_with(
             "cd \"$HOME\"/'work/my app' 2>/dev/null || { printf '%s\\n' 'the session'\\''s folder no longer exists: ~/work/my app'; exit 1; }; "
         ), "{s}");
         assert!(s.contains("COLORTERM=truecolor TERM_PROGRAM=Tether "));
         assert!(s.contains("$HOME/.claude/local"));
-        assert!(s.contains("CLAUDE_CONFIG_DIR=\"$HOME\"/'.claude-b'; export CLAUDE_CONFIG_DIR; command -v claude >/dev/null 2>&1 && exec claude '--resume' 'it'\\''s'; "));
+        assert!(s.contains("CLAUDE_CONFIG_DIR=\"$HOME\"/'.claude-b'; export CLAUDE_CONFIG_DIR; command -v claude >/dev/null 2>&1 && { exec claude '--resume' 'it'\\''s'; }; "));
         // The login-shell fallback sets the profile again and is skipped for fish and csh.
         assert!(s.contains("case \"${SHELL:-}\" in \"\"|*fish|*csh) ;; *) exec \"$SHELL\" -lic "));
         assert!(s.contains(" claude '--resume' 'it'\\''s' ;; esac; "));
@@ -2828,7 +2865,7 @@ mod tests {
         // Nothing for csh or a history-expanding shell to trip over.
         assert!(!s.contains('\n') && !s.contains('!'));
 
-        let s = remote_script("devvm", true, "", None, &[]);
+        let s = remote_script("devvm", true, "", None, &[], None);
         assert!(s.starts_with("cd; "));
         assert!(s.contains("unset CLAUDE_CONFIG_DIR; command -v claude"));
     }
@@ -2837,7 +2874,7 @@ mod tests {
     #[test]
     fn remote_claude_script_runs_in_sh() {
         // A missing folder: the message, exit 1, and claude is never looked for.
-        let s = remote_script("devvm", true, "/nonexistent/tether-test", None, &[]);
+        let s = remote_script("devvm", true, "/nonexistent/tether-test", None, &[], None);
         let out = std::process::Command::new("/bin/sh").args(["-c", &s]).output().unwrap();
         assert_eq!(out.status.code(), Some(1));
         assert_eq!(
@@ -2850,7 +2887,7 @@ mod tests {
         if ["/opt/homebrew/bin/claude", "/usr/local/bin/claude"].iter().any(|p| Path::new(p).exists()) {
             return;
         }
-        let s = remote_script("devvm", true, "/", None, &[]);
+        let s = remote_script("devvm", true, "/", None, &[], None);
         let out = std::process::Command::new("/bin/sh")
             .args(["-c", &s])
             .env_clear()
@@ -3178,6 +3215,66 @@ mod tests {
         assert_eq!((mgr.held(&id), mgr.held(&id)), (None, None));
         mgr.rests_long(&id);
         assert!(mgr.nudge_news(&id, "news"), "it is not lost");
+        mgr.kill_all();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// What another part of Tether wants the person to send never goes into a menu, a draft or a turn.
+    #[cfg(unix)]
+    #[test]
+    fn words_are_laid_only_at_an_empty_prompt() {
+        let root = std::env::temp_dir().join(format!("tether-lay-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mgr = PtyManager::default();
+        let id = mgr.run_sh("stty raw -echo; exec cat -v");
+        lock(&mgr.inner.entries).get_mut(&id).unwrap().note = serde_json::json!({ "title": "Shop", "spec": { "kind": "claude", "cwd": "/" } }).to_string();
+        mgr.quiet_file(&id, &root);
+        let file = root.join("sessions").join(format!("{id}.json"));
+        let whole = std::fs::read_to_string(&file).unwrap();
+        for (is, why) in [("waiting", No::Asks), ("busy", No::Works)] {
+            std::fs::write(&file, whole.replace("\"idle\"", &format!("\"{is}\""))).unwrap();
+            assert_eq!(mgr.lay(&id, "bad"), Err(why.words().into()), "{is}");
+        }
+        std::fs::write(&file, &whole).unwrap();
+        mgr.look_now(&id, false);
+        mgr.lay(&id, "one\ntwo\x1b\r").unwrap();
+        assert_eq!(mgr.lay(&id, "bad"), Err(No::Typed.words().into()), "something stands there now");
+        std::thread::sleep(Duration::from_millis(300));
+        let shown = String::from_utf8_lossy(&lock(&lock(&mgr.inner.entries)[&id].line).history.replay()).into_owned();
+        assert!(shown.contains("^[[200~one") && shown.contains("two^[[201~") && !shown.contains("bad") && !shown.contains("^M"), "{shown:?}");
+        mgr.kill_all();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// From the beginning of the last look until the digit is written, also when the conversation has grown since.
+    #[cfg(unix)]
+    #[test]
+    fn the_look_before_a_digit_is_young() {
+        let root = std::env::temp_dir().join(format!("tether-digit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mgr = PtyManager::default();
+        let id = mgr.run_sh("stty raw -echo; printf '\\033]7501;state=idle:app=claude-code\\007'; exec cat >/dev/null");
+        lock(&mgr.inner.entries).get_mut(&id).unwrap().note = serde_json::json!({ "title": "Shop", "spec": { "kind": "claude", "cwd": "/" } }).to_string();
+        mgr.quiet_file(&id, &root);
+        let script = root.join("projects").join(crate::sessions::encode_cwd("/")).join("0b0f6c1e-7a52-4d0e-9a51-3f0a8f0e1c16.jsonl");
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        let line = |text: &str| serde_json::json!({ "type": "assistant", "timestamp": "2026-01-01T00:00:00.000Z", "message": { "role": "assistant", "content": [{ "type": "text", "text": text }], "stop_reason": "end_turn" } }).to_string() + "\n";
+        // Nothing of the person is in there, so the look reads as far back as it ever does.
+        std::fs::write(&script, line(&"x".repeat(1000)).repeat(3000)).unwrap();
+        let turn = mgr.turn(&id).flatten().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let mut took: Vec<Duration> = (0..60).map(|_| {
+            use std::io::Write;
+            std::fs::OpenOptions::new().append(true).open(&script).unwrap().write_all(line("more").as_bytes()).unwrap();
+            let from = Instant::now();
+            assert_eq!(mgr.press(&id, &turn, Way::Digit(1), Step::Go, b"1", false, None), Ok(()));
+            from.elapsed()
+        }).collect();
+        took.sort();
+        let (usual, most) = (took[30], took[59]);
+        // Past the test's own catching of what is printed: the number is what this is for.
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("from the look to the digit: usually {usual:?}, at most {most:?}\n").as_bytes());
+        assert!(usual < Duration::from_millis(50), "{usual:?}, at most {most:?}");
         mgr.kill_all();
         std::fs::remove_dir_all(&root).unwrap();
     }

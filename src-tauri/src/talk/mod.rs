@@ -956,6 +956,13 @@ pub mod commands {
         .await
     }
 
+    /// Lays words at the prompt of a session, also where it has no page. An error says why they are not there.
+    #[tauri::command]
+    pub async fn talk_lay(ptys: Kept<'_, PtyManager>, far: Kept<'_, Arc<Far>>, tab: String, text: String) -> Result<(), String> {
+        let (p, f) = (ptys.inner().clone(), far.inner().clone());
+        away(move || if is_far(&tab) { f.more(&p, &tab, |tab| Step::Lay { tab, text }).map(drop) } else { p.lay(&tab, &text) }).await
+    }
+
     #[tauri::command]
     pub async fn talk_stop(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, far: Kept<'_, Arc<Far>>, tab: String) -> Result<Value, String> {
         let (p, v, f) = (ptys.inner().clone(), views.inner().clone(), far.inner().clone());

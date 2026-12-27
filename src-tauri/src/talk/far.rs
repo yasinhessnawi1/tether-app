@@ -54,6 +54,8 @@ pub enum Step {
     Digit { tab: String, digit: u8, #[serde(default)] at: Option<u64> },
     Picture { tab: String, data: String },
     File { tab: String, name: String, data: String },
+    /// Words for its prompt that the person sends, see `PtyManager::lay`.
+    Lay { tab: String, text: String },
     Close { tab: String },
 }
 
@@ -85,6 +87,7 @@ pub fn step(ptys: &PtyManager, from: &str, step: Step) -> Result<Value, String> 
         Step::File { tab, name, data } => if views.shows(from, &tab) { lists::copy(&name, &data).map(Value::String) } else { Err(NOT_SHOWN.into()) },
         Step::Stop { tab } => views.press_for(ptys, from, &tab, send::Do::Stop).and_then(|o| is(serde_json::to_value(o))),
         Step::Now { tab } => views.press_for(ptys, from, &tab, send::Do::Now).and_then(|o| is(serde_json::to_value(o))),
+        Step::Lay { tab, text } => ptys.lay(&tab, &text).map(|()| Value::Null),
         Step::Restart { tab } => views.restart(ptys, &tab).map(|()| Value::Null),
         Step::Close { tab } => {
             views.close_for(ptys, from, &tab);

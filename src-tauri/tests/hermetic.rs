@@ -1836,6 +1836,34 @@ fn remote_pty(fx: &Fx) {
     c.send("/exit\n");
     assert_eq!(c.wait_exit(10.0), Some(Some(0)), "{}", c.text());
 
+    // No file of it is here, and it has said with its start which key sends there and answers no question.
+    let idle = Path::new(&fx.rhome).join(".fake-idle");
+    write(&idle, "");
+    let keys = Path::new(&fx.rhome).join(".claude/keybindings.json");
+    let tells = |own: Option<&str>| {
+        match own {
+            Some(own) => write(&keys, own),
+            None => drop(fs::remove_file(&keys)),
+        }
+        let mut t = Term::open(&mgr, spec("devvm", "claude", &dir, None, &["--resume", RID_PLAIN])).unwrap();
+        mgr.set_note(&t.id, serde_json::json!({ "v": 1, "pane": "claude", "key": "k", "title": "App", "spec": { "machine": "devvm", "kind": "claude", "cwd": dir, "args": [] } }).to_string());
+        assert!(t.wait_for("FAKE CLAUDE ready", 15.0), "{}", t.text());
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while mgr.doing(&t.id) != Some(pty::Doing::Rests) {
+            assert!(std::time::Instant::now() < end, "{}", t.text());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let told = mgr.nudge(&t.id, "go on over there");
+        // The stand-in reads a line at a time.
+        let shown = t.wait_for("go on over there", if told { 10.0 } else { 1.0 });
+        mgr.kill(&t.id).unwrap();
+        (told, shown)
+    };
+    assert_eq!(tells(None), (true, true));
+    assert_eq!(tells(Some("{ broken")), (false, false), "without a key nothing is written");
+    fs::remove_file(&keys).unwrap();
+    fs::remove_file(&idle).unwrap();
+
     // With no account given the variable stays unset on the remote side.
     let mut d = Term::open(&mgr, spec("devvm", "claude", &dir, None, &[])).unwrap();
     assert!(d.wait_for("config=<unset>", 15.0), "{}", d.text());
