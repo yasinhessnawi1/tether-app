@@ -1986,7 +1986,7 @@ fn far_pages(fx: &Fx, mgr: &pty::PtyManager, there: &pty::PtyManager, machine: &
     assert!(why.contains("older") && why.contains("in the terminal"), "{why}");
 
     // What was said there before, and a picture that lies there. Without the mod no list of Claude's and no mode.
-    let past = fx.home.join(".claude/history.jsonl");
+    let past = Path::new(&fx.home).join(".claude/history.jsonl");
     fs::write(&past, r#"{"display":"Water the beans","timestamp":5,"project":"/elsewhere","pastedContents":{}}"#).unwrap();
     let list = |what: &str| far.more(mgr, &t.id, |tab| Step::List { tab, what: what.into() });
     assert_eq!(list("history all").unwrap()[0]["text"], "Water the beans");
