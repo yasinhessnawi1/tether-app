@@ -569,6 +569,7 @@ fn spec(machine: &str, kind: &str, cwd: &str, config: Option<&str>, args: &[&str
         cwd: cwd.into(),
         env_config_dir: config.map(str::to_string),
         args: if args.is_empty() { None } else { Some(args.iter().map(|a| a.to_string()).collect()) },
+        by: None,
         cols: 100,
         rows: 30,
     }

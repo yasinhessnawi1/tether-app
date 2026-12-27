@@ -153,6 +153,9 @@ pub struct PtySpec {
     pub env_config_dir: Option<String>,
     #[serde(default)]
     pub args: Option<Vec<String>>,
+    /// Who says the words after "--" in `args`. None: nobody, see `guard`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<crate::guard::By>,
     pub cols: u16,
     pub rows: u16,
 }

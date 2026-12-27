@@ -75,6 +75,20 @@ def tether(body, new, names):
         return use(shell, command="sleep 600", description="Waits", run_in_background=True)
 
 
+def these(body, names):
+    """"Run these: [...]" in what was said last: one command after the other, whatever became of the one before."""
+    steps, done = None, 0
+    for m in body["messages"]:
+        for b in [dict(type="text", text=m["content"])] if isinstance(m["content"], str) else m["content"]:
+            if b["type"] == "text" and m["role"] == "user" and "Run these: [" in b["text"]:
+                steps, done = json.JSONDecoder().raw_decode(b["text"].split("Run these: ", 1)[1])[0], 0
+            done += b["type"] == "tool_use"
+    shell = next((n for n in ("Bash", "PowerShell") if n in names), None)
+    if steps and shell and done < len(steps):
+        return dict(type="tool_use", id="toolu_these%06d" % next(ids), name=shell, input={"command": steps[done], "description": "A step"})
+    return dict(type="text", text="These are done.") if steps and done == len(steps) else None
+
+
 def answer(body):
     # Everything since its last answer: what a hook adds may be a message of its own after the prompt.
     new = []
@@ -84,7 +98,7 @@ def answer(body):
         new[:0] = [{"type": "text", "text": m["content"]}] if isinstance(m["content"], str) else m["content"]
     text = "\n".join(words(new))
     names = [t["name"] for t in body.get("tools", [])]
-    own = tether(body, new, names) if len(sys.argv) > 1 else None
+    own = (tether(body, new, names) if len(sys.argv) > 1 else None) or these(body, names)
     if own:
         return own
     if "use the list" in text and "mcp__persona__list" in names:

@@ -368,6 +368,7 @@ pub(crate) fn resumed(note: &str, session: &str) -> Option<(PtySpec, Value)> {
 /// The session is told this as it starts. Its tab does not remember it.
 pub(crate) fn told(spec: &mut PtySpec, words: &str) {
     spec.args.get_or_insert_default().extend(["--".to_string(), words.trim().to_string()]);
+    spec.by = Some(crate::guard::By::Nobody);
 }
 
 fn back(r: &Running) -> Option<(PtySpec, String)> {

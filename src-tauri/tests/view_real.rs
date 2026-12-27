@@ -124,7 +124,7 @@ impl Page {
 }
 
 fn opened(work: &Path) -> Page {
-    let spec = PtySpec { machine: "local".into(), kind: "claude".into(), cwd: work.to_string_lossy().into_owned(), env_config_dir: None, args: Some(vec!["--permission-mode".into(), "default".into()]), cols: 120, rows: 40 };
+    let spec = PtySpec { machine: "local".into(), kind: "claude".into(), cwd: work.to_string_lossy().into_owned(), env_config_dir: None, args: Some(vec!["--permission-mode".into(), "default".into()]), by: None, cols: 120, rows: 40 };
     let note = json!({ "title": "Work", "spec": { "kind": "claude", "machine": "local", "cwd": spec.cwd, "args": spec.args } }).to_string();
     let ptys = PtyManager::default();
     let tab = ptys.open_unseen(spec, note).unwrap();
