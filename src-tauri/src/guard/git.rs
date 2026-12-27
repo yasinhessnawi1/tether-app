@@ -779,7 +779,8 @@ pub(crate) fn leads_to(url: &str, within: Duration) -> Leads {
         for (how, what) in [("-l", to.user), ("-p", to.port)] {
             what.iter().for_each(|w| drop(c.args([how, *w])));
         }
-        let (ok, out, _) = crate::ssh::run_with_timeout(c.arg(to.host), None, within).ok()?;
+        c.arg(to.host);
+        let (ok, out, _) = crate::ssh::run_with_timeout(c, None, within).ok()?;
         ok.then_some(())?;
         let out = String::from_utf8_lossy(&out);
         let of = |key: &str| out.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(' ')).map(|v| v.trim().to_string());
