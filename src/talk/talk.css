@@ -66,14 +66,14 @@
 .tk-table table { border-collapse: collapse; font-size: calc(14px * var(--text-scale, 1)); line-height: calc(20px * var(--text-scale, 1)); font-variant-numeric: tabular-nums; }
 .tk-table th, .tk-table td { padding: 6px 20px 6px 0; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; overflow-wrap: normal; }
 .tk-table th { font-weight: 600; color: var(--fg-muted); }
-.tk .hljs-comment, .tk .hljs-quote { color: var(--fg-muted); font-style: italic; }
-.tk .hljs-keyword, .tk .hljs-selector-tag, .tk .hljs-literal, .tk .hljs-operator { color: var(--c-keyword); }
-.tk .hljs-string, .tk .hljs-regexp { color: var(--c-string); }
-.tk .hljs-number { color: var(--c-number); }
-.tk .hljs-title, .tk .hljs-attr, .tk .hljs-name { color: var(--c-name); }
-.tk .hljs-type, .tk .hljs-built_in { color: var(--c-type); }
-.tk .hljs-deletion { color: var(--danger); }
-.tk .hljs-addition { color: var(--ok); }
+.tk-words .hljs-comment, .tk-words .hljs-quote { color: var(--fg-muted); font-style: italic; }
+.tk-words .hljs-keyword, .tk-words .hljs-selector-tag, .tk-words .hljs-literal, .tk-words .hljs-operator { color: var(--c-keyword); }
+.tk-words .hljs-string, .tk-words .hljs-regexp { color: var(--c-string); }
+.tk-words .hljs-number { color: var(--c-number); }
+.tk-words .hljs-title, .tk-words .hljs-attr, .tk-words .hljs-name { color: var(--c-name); }
+.tk-words .hljs-type, .tk-words .hljs-built_in { color: var(--c-type); }
+.tk-words .hljs-deletion { color: var(--danger); }
+.tk-words .hljs-addition { color: var(--ok); }
 
 /* Work: one line that opens */
 .tk-work, .tk-compact { font-size: calc(13px * var(--text-scale, 1)); line-height: calc(20px * var(--text-scale, 1)); color: var(--fg-muted); }

@@ -9,6 +9,8 @@ export interface SideActs {
   quietStill(): void;
   /** null: they are for all, and stand at the one above. */
   settings: (() => void) | null;
+  /** The words of a note as a page. null: not loaded yet. */
+  noted: ((text: string, cut: boolean) => Node) | null;
   /** Shows who the keeper of this project would be. */
   keeper(project: { id: string; name: string }): void;
   /** Whether that part is open, when the person said so. */
@@ -29,7 +31,7 @@ export interface SideActs {
 
 const small = (label: string, key: string, run: () => void) => h("button", { class: "ses-btn ses-small", type: "button", "data-key": key, onClick: run }, label);
 
-const part = (title: string, r: Reported | undefined) => r && h("div", { class: "psn-note" }, h("h5", null, title), h("p", null, r.text));
+const part = (title: string, r: Reported | undefined, acts: SideActs) => r && h("div", { class: "psn-note" }, h("h5", null, title), acts.noted ? h("div", { class: "tk-words" }, acts.noted(r.text, !!r.cut)) : h("p", null, r.text));
 
 function project(p: PersonaProject, acts: SideActs): HTMLElement {
   const n = p.notes;
@@ -52,8 +54,8 @@ function project(p: PersonaProject, acts: SideActs): HTMLElement {
       h(
         "div",
         { class: "psn-notes" },
-        part("Now", n.now),
-        part("Needs you", n.needs_you),
+        part("Now", n.now, acts),
+        part("Needs you", n.needs_you, acts),
         h("div", { class: "psn-dim" }, `${n.now || n.needs_you ? "From" : "Its notes stand in"} ${n.file}, changed ${n.changed}.${n.older_than_the_work ? " Sessions have worked since then." : ""}`),
       ),
   );

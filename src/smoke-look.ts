@@ -1981,6 +1981,35 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await click(button(text, within)!);
     };
     const talkText = () => shown(".psn-talk").map((e) => e.textContent).join(" ");
+    // Its first answer has a heading, a list, a table, code, a link and references, and none of their marks.
+    const first = () => shown(".psn-answer")[0];
+    for (const what of ["h2", "p strong", "ul > li > strong", "ul ol > li", "td strong", "td .psn-ref", "pre code .hljs-keyword", 'a[data-to="https://example.com/guide/legend"]', "p .psn-ref", "p code"]) if (!first()?.querySelector(what)) throw new Error(`the first answer has no ${what}: ` + gist(first()?.textContent ?? "nothing", 40));
+    const plain = first().cloneNode(true) as HTMLElement;
+    plain.querySelectorAll("pre").forEach((p) => p.remove());
+    if (/[*`|[\]#]/.test(plain.textContent ?? "")) throw new Error("it shows marks: " + gist(plain.textContent ?? "", 40));
+    // While one grows, what stands there stays the same: a click never meets another button.
+    const { fill } = await import("./persona/words");
+    const grows = document.createElement("div");
+    const whole = "## Beds\n\n**Two** wait [q-12ab, s-41c0]:\n\n- **North:** `beans` [s-41c0]\n- south\n\n| a | b |\n|---|---|\n| [q-12ab] | c |\n\n```ts\nlet a\n```\n";
+    const look = { at: 0, since: 0, known: { "q-12ab": { name: "Which colour?" }, "s-41c0": { name: "Name the beds" } }, where: {} };
+    const were: Element[] = [];
+    for (let n = 1; n <= whole.length + 1; n++) {
+      fill(grows, whole.slice(0, n), look, n <= whole.length);
+      const now = grows.querySelectorAll("button.psn-ref");
+      if (were.some((b, i) => now[i] !== b)) throw new Error("a button changed after " + JSON.stringify(whole.slice(0, n)));
+      were.splice(0, were.length, ...now);
+    }
+    if (were.length !== 4) throw new Error(were.length + " references in the one that grows, not 4");
+    if (env.pictures) {
+      const words = async (name: string) => (first().scrollIntoView(), picture(name));
+      await words("dark-persona-words");
+      await wants("Light");
+      await words("light-persona-words");
+      await wants("Dark");
+      await resize(SMALL);
+      await words("dark-persona-words-small");
+      await resize(LARGE);
+    }
     await must(() => /Noted: “Use small words\.”/.test(talkText()), () => "it does not say what it noted: " + gist(talkText()));
     await press("Undo", ".psn-turn");
     await must(() => !/Noted: “Use small words/.test(talkText()), "the note stays after Undo");
