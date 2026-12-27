@@ -26,7 +26,7 @@ use tether_lib::types::{PtyEvent, PtySpec, SessionInfo};
 use tether_lib::peer::{self, code::Code, net::{Me, Net, Reach}, service::Local, store::{identity, Peer, Store}};
 use tether_lib::own::{self, Met, Own, Said};
 use tether_lib::talk::{work::Act, far::{Far, Step, STEP}, Facts, Message, State, Views};
-use tether_lib::{again, carry, fsops, keeper, machines, moving, pdf, profiles, pty, remote, sessions, ssh, switch, talk, util};
+use tether_lib::{again, carry, ssh_back, fsops, keeper, machines, moving, pdf, profiles, pty, remote, sessions, ssh, switch, talk, util};
 
 // ---------------------------------------------------------------- fixture
 
@@ -799,6 +799,62 @@ fn local_sessions(fx: &Fx) {
     sessions::end_impl("local", ID_FAR, pid).unwrap();
     assert!(!waits.join().unwrap().success());
     fs::remove_file(file).unwrap();
+}
+
+/// The same for what ran over ssh. Before `comes_back`, which says that this Tether ends.
+fn comes_back_over_ssh(fx: &Fx) {
+    let id = "bbbbbbbb-0000-4000-8000-0000000000bb";
+    let dir = format!("{}/files", fx.rhome);
+    let said = format!("{}/.claude/projects/{}/{id}.jsonl", fx.rhome, encode_cwd(&dir));
+    write(&said, user_line("a task", &dir));
+    let one = |id: &str, tab: &str| {
+        let note = serde_json::json!({ "v": 1, "pane": "claude", "key": tab, "title": "Far", "extra": { "far": { "id": id, "pid": 7 } },
+            "spec": { "machine": "devvm", "kind": "claude", "cwd": dir, "args": ["--session-id", id, "--permission-mode", "plan", "--", "Build it"] } });
+        serde_json::json!({ "session": id, "tab": tab, "note": note.to_string(), "works": true, "tries": 0 })
+    };
+    let file = machines::config_dir().join(ssh_back::WINDOW);
+    // The second one still runs over there, and the third has said nothing yet.
+    let lost = [one(id, "pty-801"), one(RID_PLAIN, "pty-802"), one("bbbbbbbb-0000-4000-8000-0000000000cc", "pty-803")];
+    write(&file, serde_json::to_vec(&lost).unwrap());
+    let before = claude_log(&fx.rhome).len();
+    let mgr = pty::PtyManager::default();
+    let (tx, came) = mpsc::channel();
+    ssh_back::keep(mgr.clone(), ssh_back::WINDOW, move |news| {
+        if let again::News::Back(id) = news {
+            let _ = tx.send(id);
+        }
+    });
+    assert_eq!(came.recv_timeout(Duration::from_secs(20)).unwrap(), "pty-801", "in the terminal it had");
+    let end = Instant::now() + Duration::from_secs(10);
+    let runs = || claude_log(&fx.rhome)[before..].iter().map(|l| l.2.clone()).filter(|a| a != "--version").collect::<Vec<_>>();
+    while runs().is_empty() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let args = runs().pop().expect("it started there");
+    assert!(args.starts_with(&format!("--resume {id} --permission-mode plan ")) && args.contains("-- [From Tether, not typed by the person]") && !args.contains("Build it"), "{args}");
+    assert!(mgr.expected("pty-802"), "it is waited for");
+
+    let kept = || -> Vec<String> {
+        let all: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        all.iter().map(|r| format!("{}-{}", &r["session"].as_str().unwrap()[34..], r["tries"])).collect()
+    };
+    let until = |want: &[&str], what: &str| {
+        let end = Instant::now() + Duration::from_secs(12);
+        while kept() != want {
+            assert!(Instant::now() < end, "{what}: {:?}, not {want:?}", kept());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    until(&["01-0", "bb-1"], "both are written down, and that one was tried once");
+    assert_eq!(runs().len(), 1, "no second one beside one that runs");
+    mgr.write("pty-801", b"/broke\r").unwrap();
+    std::thread::sleep(Duration::from_secs(5));
+    until(&["01-0", "bb-1"], "a line that broke is no end");
+    mgr.kill("pty-801").unwrap();
+    until(&["01-0"], "the person closed it");
+    mgr.kill("pty-802").unwrap();
+    until(&[], "closed before its turn");
+    fs::remove_dir_all(Path::new(&said).parent().unwrap()).unwrap();
 }
 
 /// Tether, or the computer, went down while sessions ran: the next Tether resumes them.
@@ -2682,6 +2738,7 @@ fn main() {
         ("login_rules", login_rules),
         ("local_sessions", local_sessions),
         ("local_pty", local_pty),
+        ("comes_back_over_ssh", comes_back_over_ssh),
         ("comes_back", comes_back),
         ("carries_on", carries_on),
         ("pages", pages),

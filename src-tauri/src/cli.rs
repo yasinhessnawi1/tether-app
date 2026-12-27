@@ -220,12 +220,19 @@ fn serve() -> Result<(), String> {
     };
     // Only now: one that could not go online has not followed the window yet, and the next try does.
     let _ = std::fs::remove_file(dir.join(STANDS_IN));
-    crate::again::keep(ptys.clone(), crate::again::SERVICE, |news| match news {
+    let hears = |news| match news {
         crate::again::News::Back(id) => println!("a session came back in terminal {id}"),
         crate::again::News::Carried(id) => println!("a session at its limit goes on in terminal {id}"),
         // It stands in the log already.
         crate::again::News::Lost(_) => {}
         crate::again::News::Stuck(why) => eprintln!("a session at its limit could not go on by itself: {why}"),
+    };
+    crate::again::keep(ptys.clone(), crate::again::SERVICE, hears);
+    crate::ssh_back::keep(ptys.clone(), crate::ssh_back::SERVICE, hears);
+    crate::over_ssh::keep(ptys.clone(), |id, why| {
+        if let Some(why) = why {
+            println!("the session in terminal {id} needs you: {why}");
+        }
     });
     say("online again");
     crate::disk::watch();
@@ -766,7 +773,7 @@ if (-not (Get-ChildItem -LiteralPath $d -Force)) {
 /// A file of ours in `keep` stays, and a folder when something is in it.
 fn delete_files(dir: &Path, keep: &[&str]) -> Vec<String> {
     let ours = |n: &str| {
-        ["config", "identity", "peers", "far-terminals", "window", "guide", "ask", "room", "rooms", "lent", "moved", "telegram", "shelf", "news", "running", "running-service", "own-settings"].iter().any(|b| n.strip_prefix(b).is_some_and(|r| r.starts_with('.')))
+        ["config", "identity", "peers", "far-terminals", "window", "guide", "ask", "room", "rooms", "lent", "moved", "telegram", "shelf", "news", "running", "running-service", "running-ssh", "running-ssh-service", "own-settings"].iter().any(|b| n.strip_prefix(b).is_some_and(|r| r.starts_with('.')))
             || ["online.lock", "online.txt", "online.ask", "serve.log", LOG, "autostart.txt"].contains(&n)
             || (n.starts_with("keep-") && (n.ends_with(".sock") || n.ends_with(".json") || n.ends_with(".part")))
     };
@@ -939,7 +946,7 @@ mod tests {
     fn uninstall_deletes_only_what_tether_wrote() {
         let dir = std::env::temp_dir().join(format!("tether-uninstall-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for f in ["config.json", "identity.key", "peers.json", "peers.tmp-7", "online.lock", "keep-1.sock", "ask.json", "room.json", "rooms.json", "rooms.damaged", "lent.json", "moved.json", "telegram.json", "telegram.sent.json", "shelf.json", "shelf.damaged", "news.json", "news.lock", crate::again::WINDOW, crate::again::SERVICE, "running.tmp-7", "own-settings.json", "own-settings.lock", "own-settings.json.bad-7", "window.lock", "uninstall.log", "notes.txt", "own-notes.json", "configs"] {
+        for f in ["config.json", "identity.key", "peers.json", "peers.tmp-7", "online.lock", "keep-1.sock", "ask.json", "room.json", "rooms.json", "rooms.damaged", "lent.json", "moved.json", "telegram.json", "telegram.sent.json", "shelf.json", "shelf.damaged", "news.json", "news.lock", crate::again::WINDOW, crate::again::SERVICE, crate::ssh_back::WINDOW, crate::ssh_back::SERVICE, "running.tmp-7", "own-settings.json", "own-settings.lock", "own-settings.json.bad-7", "window.lock", "uninstall.log", "notes.txt", "own-notes.json", "configs"] {
             std::fs::write(dir.join(f), "x").unwrap();
         }
         for d in ["lent", "alone", "limits", "persona/home", "rooms", "moving/x", "plain/y"] {

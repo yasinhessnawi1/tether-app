@@ -59,6 +59,7 @@ pub mod shelf;
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub mod source;
 pub mod ssh;
+pub mod ssh_back;
 pub mod hears;
 pub mod standing;
 pub mod status;

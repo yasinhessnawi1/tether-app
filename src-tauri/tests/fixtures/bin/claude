@@ -101,6 +101,8 @@ while IFS= read -r line; do
   esac
   case "$line" in
     /exit) exit 0 ;;
+    # As ssh ends when its line breaks.
+    /broke) exit 255 ;;
     "/asks "*)
       # /asks <tether> <file>: puts the question in the file, as the real one has its hook do.
       set -- ${line#/asks }

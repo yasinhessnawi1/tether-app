@@ -9,7 +9,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
-use crate::{again, ask, call, carry, cli, desk, disk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, news, notch, over_ssh, own, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, source, standing, switch, talk, telegram, update, util, written};
+use crate::{again, ask, call, carry, cli, desk, disk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, news, notch, over_ssh, own, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, source, ssh_back, standing, switch, talk, telegram, update, util, written};
 
 pub const MAIN_WINDOW: &str = "main";
 /// What a line of the menu does, by its id in src/commands.ts.
@@ -1148,7 +1148,7 @@ pub fn run() {
             if !smoke_mode() {
                 // After the above, which gives sessions the tools of Tether.
                 let h = app.handle().clone();
-                again::keep(app.state::<pty::PtyManager>().inner().clone(), again::WINDOW, move |news| match news {
+                let hears = move |news: again::News| match news {
                     again::News::Back(id) => drop(h.emit_to(MAIN_WINDOW, "tether://came-back", id)),
                     // Its tab hears it from the terminal itself.
                     again::News::Carried(_) => {}
@@ -1157,7 +1157,9 @@ pub fn run() {
                         let _ = h.emit_to(MAIN_WINDOW, "tether://not-back", ());
                     }
                     again::News::Stuck(why) => drop(h.emit_to(MAIN_WINDOW, "tether://not-carried", why)),
-                });
+                };
+                again::keep(app.state::<pty::PtyManager>().inner().clone(), again::WINDOW, hears.clone());
+                ssh_back::keep(app.state::<pty::PtyManager>().inner().clone(), ssh_back::WINDOW, hears);
                 let h = app.handle().clone();
                 over_ssh::keep(app.state::<pty::PtyManager>().inner().clone(), move |id, why| {
                     let _ = h.emit_to(MAIN_WINDOW, "tether://far-needs", serde_json::json!({ "id": id, "why": why }));

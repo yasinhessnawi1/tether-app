@@ -1092,7 +1092,7 @@ function start(): void {
     const n = p && readNote(p.note);
     if (!n || !claudeTabs) return;
     if (!claudeTabs.hasPty(id)) {
-      if (n.spec.machine !== "local") return; // a paired device opened it, and shows it
+      if (n.spec.machine !== "local" && !overSsh(n.spec.machine)) return; // a paired device opened it, and shows it
       const tabs = claudeTabs;
       tabs.aside(() => {
         if (tabs.has(n.key) && !tabs.isRunning(n.key)) tabs.closeKey(n.key);
@@ -1221,6 +1221,8 @@ function start(): void {
     at.waits = false;
     if (stuck.delete(key)) ctx.emit("tab-says", undefined);
     if (!free) return void lines.delete(key);
+    // Another process may have that number since.
+    delete rec.far?.pid;
     // Without a conversation there is nothing to go on with, and it begins as it did before.
     if (row) claudeTabs?.isSession(key, id);
     claudeTabs?.revive(key, row && at.worked ? goOn.trim() : null);

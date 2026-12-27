@@ -2301,6 +2301,13 @@ impl PtyManager {
         l.turn()
     }
 
+    /// The code it ended with. None: it runs, or a signal ended it.
+    pub(crate) fn ended_with(&self, id: &str) -> Option<i32> {
+        let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line))?;
+        let l = lock(&line);
+        l.ended.as_ref()?.code
+    }
+
     /// The session itself has just made a step, so a turn runs. `standing` hears of it here, where no file says it.
     pub(crate) fn steps(&self, id: &str) {
         if let Some(e) = lock(&self.inner.entries).get(id) {
