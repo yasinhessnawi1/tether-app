@@ -19,7 +19,7 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 pub use turns::{By, Guard, Right};
-pub(crate) use turns::{First, Rest};
+pub(crate) use turns::{First, Key, Rest};
 
 use judge::Look;
 
@@ -75,14 +75,14 @@ fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value) 
     let said = |k: &str| hook[k].as_str().unwrap_or_default();
     let project = project.filter(|p| !p.is_empty()).unwrap_or(said("cwd"));
     let mut what = json!({ "op": OP, "id": said("prompt_id"), "session": said("session_id"), "cwd": said("cwd"), "project": project });
-    let ask = |what: Value| crate::ask::room(dir, tab.clone(), what).and_then(|a| serde_json::from_str::<Value>(&a).ok()).filter(|a| a["guarded"].is_boolean());
+    let ask = |what: Value| {
+        let said = crate::ask::room(dir, tab.clone(), what.clone()).and_then(|a| serde_json::from_str::<Value>(&a).ok());
+        said.filter(|a| a["guarded"].is_boolean()).or_else(|| turns::alone(dir, tab.as_deref(), &what))
+    };
     match said("hook_event_name") {
         PROMPT => {
             (what["prompt"], what["mode"]) = (json!(said("prompt")), json!(said("permission_mode")));
-            let blocks = match ask(what.clone()) {
-                Some(a) => a["block"] == true,
-                None => turns::stops(dir, tab.as_deref(), &what),
-            };
+            let blocks = ask(what)?["block"] == true;
             blocks.then(|| json!({ "decision": "block", "reason": UNASKED, "hookSpecificOutput": { "hookEventName": PROMPT, "suppressOriginalPrompt": true } }))
         }
         STEP => {
@@ -91,10 +91,8 @@ fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value) 
             if look == Look::Free {
                 return None;
             }
-            let own = match ask(what.clone()) {
-                Some(a) => (a["guarded"] == true).then(|| a["own"].as_str().map(String::from)),
-                None => turns::alone(dir, tab.as_deref(), &what),
-            }?;
+            let said = ask(what).filter(|a| a["guarded"] == true)?;
+            let own = said["own"].as_str().map(String::from);
             let place = git::Place { cwd: Path::new(said("cwd")), root: Path::new(project), own: own.as_deref() };
             let goes = matches!(&look, Look::If(facts) if catch_unwind(AssertUnwindSafe(|| place.holds(facts))).unwrap_or(false));
             (!goes).then(|| json!({ "hookSpecificOutput": { "hookEventName": STEP, "permissionDecision": "deny", "permissionDecisionReason": WAITS } }))
@@ -176,7 +174,7 @@ mod tests {
         }
 
         fn owner(&self, id: &str) {
-            self.guard.entered(TAB, false, false);
+            self.guard.entered(TAB, false, Key::Sends);
             assert!(self.prompt(id, "Push it to main", "auto"));
         }
     }
@@ -247,7 +245,7 @@ mod tests {
         }
         assert!(s.runs("p1", "git push origin main"), "the person's own turn may still have a helper at work");
         // News that Tether tells a session is nobody's either, and leaves the person's Enter alone.
-        s.guard.entered(TAB, true, false);
+        s.guard.entered(TAB, false, Key::Sends);
         s.guard.wrote(TAB, By::Nobody, "There is news on the shelf.", false);
         assert!(s.prompt("p5", "There is news on the shelf.", "auto") && s.prompt("p6", "And push", "auto"));
         assert!(!s.runs("p5", "git push origin main") && s.runs("p6", "git push origin main"));
@@ -305,7 +303,7 @@ mod tests {
         let s = Set::new("guard-way", false);
         let gone = s.dir.join("gone");
         std::fs::create_dir_all(&gone).unwrap();
-        s.guard.wrote(TAB, By::Persona, "Go on.", false).unwrap();
+        assert!(s.guard.wrote(TAB, By::Persona, "Go on.", false));
         std::fs::copy(s.door.join("guard.json"), gone.join("guard.json")).unwrap();
         let prompt = |tab: &str, mode: &str| {
             let hook = json!({ "hook_event_name": PROMPT, "prompt_id": "p1", "prompt": "Go on.", "permission_mode": mode, "cwd": s.at });
@@ -320,19 +318,20 @@ mod tests {
         let next = Guard::default();
         next.begin(&gone);
         let begins = |id: &str| next.answer(Some(TAB), &json!({ "prompt": "Go on.", "id": id, "cwd": s.at, "mode": "auto" }), Rest::default());
-        assert_eq!(begins("p1")["guarded"], true);
+        begins("p1");
+        assert_eq!(next.answer(Some(TAB), &json!({ "id": "p1", "cwd": s.at }), Rest::default())["guarded"], true);
         // This one is there again, and hears of the turn at its first command. The next turn is another.
         assert!(!s.runs("p1", "git push origin main"));
         s.owner("p2");
         assert!(s.runs("p2", "git push origin main") && !s.runs("p1", "git push origin main"));
         // What did not go is on no way, and what cannot be written down does not go.
-        let note = s.guard.wrote(TAB, By::Persona, "Go on.", false).unwrap();
-        s.guard.unsent(TAB, note);
+        assert!(s.guard.wrote(TAB, By::Persona, "Go on.", false));
+        s.guard.unsent(TAB, By::Persona, "Go on.");
         s.owner("p3");
         assert!(s.runs("p3", "git push origin main"));
         std::fs::remove_file(gone.join("guard.json")).unwrap();
         std::fs::create_dir_all(gone.join("guard.json/x")).unwrap();
-        assert!(next.wrote(TAB, By::Persona, "Go on.", false).is_none() && next.wrote(TAB, By::Owner, "Go on.", false).is_some());
+        assert!(!next.wrote(TAB, By::Persona, "Go on.", false) && next.wrote(TAB, By::Owner, "Go on.", false));
     }
 
     /// A session that comes back by itself: after a restart of Tether, and after a limit.
@@ -362,7 +361,11 @@ mod tests {
                 let next = Guard::default();
                 next.begin(&s.door);
                 next.starts("pty-7", &First { session: Some("s".into()), ..First::default() });
-                assert_eq!(next.answer(Some("pty-7"), &json!({ "prompt": words, "id": "x", "cwd": s.at, "mode": "auto" }), Rest::default())["guarded"], true);
+                let asked = |what: Value| next.answer(Some("pty-7"), &what, Rest::default());
+                // Where it asks for nothing it does not go on by itself.
+                assert_eq!(asked(json!({ "prompt": words, "id": "x", "cwd": s.at, "mode": "bypassPermissions" }))["block"], true);
+                assert_eq!(asked(json!({ "prompt": words, "id": "x", "cwd": s.at, "mode": "auto" }))["block"], false);
+                assert_eq!(asked(json!({ "id": "x", "cwd": s.at }))["guarded"], true);
                 // Until the person says something.
                 s.owner("p5");
                 assert!(s.prompt("p6", "<task-notification>", "auto"));

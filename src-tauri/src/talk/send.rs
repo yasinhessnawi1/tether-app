@@ -234,7 +234,7 @@ fn shell(w: &mut impl World, line: &str, key: &[u8]) -> Option<Outcome> {
 }
 
 /// How many pictures stand in this text, and the words beside them.
-fn apart(text: &str) -> (usize, String) {
+pub(crate) fn apart(text: &str) -> (usize, String) {
     let (mut n, mut words, mut rest) = (0, String::new(), text);
     while let Some(at) = rest.find("[Image #") {
         let (before, from) = rest.split_at(at);

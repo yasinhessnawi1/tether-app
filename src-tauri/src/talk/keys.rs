@@ -86,22 +86,24 @@ fn bound(bindings: Option<&str>) -> Option<Vec<(String, Option<String>)>> {
 
 /// What a terminal sends for each key with which the person sends a message there. A key that a terminal has no
 /// sign for is left out. Enter with Ctrl is Enter to it, and with Alt or Shift it comes after an Escape.
-fn sends_of(bindings: Option<&str>) -> Vec<Vec<u8>> {
+/// With each, whether it only sends what waits in Claude already.
+fn sends_of(bindings: Option<&str>) -> Vec<(Vec<u8>, bool)> {
     let bytes = |name: &str| match name {
         "ctrl+enter" => Some(b"\r".to_vec()),
         "alt+enter" | "opt+enter" | "option+enter" | "meta+enter" | "shift+enter" => Some(b"\x1b\r".to_vec()),
         _ => chord(name),
     };
     let all = bound(bindings).or_else(|| bound(None)).unwrap_or_default();
-    let mut keys: Vec<Vec<u8>> = all.iter().filter(|(_, a)| matches!(a.as_deref(), Some(SUBMIT | SEND | NOW))).filter_map(|(k, _)| bytes(k)).collect();
+    let sends = all.iter().filter(|(_, a)| matches!(a.as_deref(), Some(SUBMIT | SEND | NOW)));
+    let mut keys: Vec<_> = sends.filter_map(|(k, a)| Some((bytes(k)?, a.as_deref() == Some(NOW)))).collect();
     // The longer one first: another can be its end.
-    keys.sort_by_key(|k| std::cmp::Reverse(k.len()));
+    keys.sort_by_key(|(k, _)| std::cmp::Reverse(k.len()));
     keys.dedup();
     keys
 }
 
 /// The same for the sessions of a config folder.
-pub fn sends(config: &Path) -> Vec<Vec<u8>> {
+pub fn sends(config: &Path) -> Vec<(Vec<u8>, bool)> {
     sends_of(std::fs::read_to_string(config.join("keybindings.json")).ok().as_deref())
 }
 
@@ -159,12 +161,13 @@ mod tests {
     #[test]
     fn a_person_can_send_with_another_key() {
         let with = |b: Value| sends_of(Some(&serde_json::json!({ "bindings": [{ "context": "Chat", "bindings": b }] }).to_string()));
-        let own = [b"\x18\r".to_vec(), b"\x18\x13".to_vec(), b"\r".to_vec()];
+        let key = |k: &[u8]| (k.to_vec(), k == b"\x18\x13");
+        let own = [key(b"\x18\r"), key(b"\x18\x13"), key(b"\r")];
         assert_eq!(sends_of(None), own);
         assert_eq!(sends_of(Some("{ broken")), own);
-        assert_eq!(with(serde_json::json!({ "enter": "chat:newline", "ctrl+g": "chat:submit" })), [b"\x18\r".to_vec(), b"\x18\x13".to_vec(), b"\x07".to_vec()]);
-        assert!(with(serde_json::json!({ "return": null, "alt+enter": "chat:submit" })).contains(&b"\x1b\r".to_vec()));
-        assert!(with(serde_json::json!({ "enter": null, "ctrl+enter": "chat:submit" })).contains(&b"\r".to_vec()));
+        assert_eq!(with(serde_json::json!({ "enter": "chat:newline", "ctrl+g": "chat:submit" })), [key(b"\x18\r"), key(b"\x18\x13"), key(b"\x07")]);
+        assert!(with(serde_json::json!({ "return": null, "alt+enter": "chat:submit" })).contains(&key(b"\x1b\r")));
+        assert!(with(serde_json::json!({ "enter": null, "ctrl+enter": "chat:submit" })).contains(&key(b"\r")));
         assert_eq!(with(serde_json::json!({ "enter": null, "f5": "chat:submit" })), own[..2], "a terminal sends something else for it");
     }
 

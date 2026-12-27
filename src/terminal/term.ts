@@ -19,6 +19,7 @@ import { IS_MAC, IS_WINDOWS, mainKey } from "../platform";
 import { icon, type Icon } from "../ui/icons";
 import { isAbsolute } from "../dom";
 
+type Author = NonNullable<PtySpec["by"]>;
 export type TermSpec = Omit<PtySpec, "cols" | "rows" | "by">;
 
 export interface TermViewHooks {
@@ -356,8 +357,8 @@ export class TermView {
     return this.host.contains(el);
   }
 
-  /** `say`: the first message, for this start only. `by`: whether the person starts it. */
-  start(spec: TermSpec, say: string | null = null, by: PtySpec["by"] = "owner"): Promise<void> {
+  /** `say`: the first message, for this start only. `by`: whose the words are that it starts with. */
+  start(spec: TermSpec, say: string | null, by: Author): Promise<void> {
     return this.connect(spec, null, say, by);
   }
 
@@ -393,7 +394,7 @@ export class TermView {
     }
   }
 
-  private async connect(spec: TermSpec, attachTo: string | null, say: string | null = null, by?: PtySpec["by"]): Promise<void> {
+  private async connect(spec: TermSpec, attachTo: string | null, say: string | null = null, by?: Author): Promise<void> {
     if (this.disposed) return;
     this.spec = spec;
     const gen = ++this.gen;
@@ -803,7 +804,7 @@ export class TermView {
     return !!this.spec && (this.hooks.restartSpec?.(this.spec) ?? this.spec).args?.includes("--resume") === true;
   }
 
-  private restart(say: string | null = null, by: PtySpec["by"] = "owner"): void {
+  private restart(say: string | null, by: Author): void {
     if (!this.spec || this.disposed || this.starting) return;
     let spec = this.spec;
     try {
@@ -822,7 +823,7 @@ export class TermView {
       return;
     }
     if (this.exited) {
-      if (d === "\r" || d === "\n" || d === "\r\n") this.restart();
+      if (d === "\r" || d === "\n" || d === "\r\n") this.restart(null, "owner");
       return;
     }
     // before the PTY id is known keystrokes simply wait in the queue
