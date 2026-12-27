@@ -6,7 +6,7 @@ import { commandsOf, files, folderOf, isForeign, isLong, mention, modeName, near
 import { Menu } from "./menu";
 import type { Facts } from "./pure";
 import type { Picture, Queue } from "./queue";
-import { seen } from "./text";
+import { isPlain, NOT_PLAIN, seen } from "./text";
 
 export interface Saying { text: string; run?: boolean; pictures?: string[] }
 
@@ -288,6 +288,10 @@ export class Box {
   /** Files of this computer: a path for a session here, a copy for one elsewhere, and pictures as pictures. */
   async addFiles(paths: readonly string[]): Promise<void> {
     for (const path of paths) {
+      if (!isPlain(path)) {
+        this.say(NOT_PLAIN);
+        continue;
+      }
       const name = path.split("/").pop() || path;
       const done = this.adding(name);
       try {
@@ -305,24 +309,27 @@ export class Box {
 
   /** Nobody says where it came from, so the session gets a copy. */
   private async addPasted(f: File): Promise<void> {
-    if (f.size > MOST_BYTES) return this.say(`${f.name} is larger than 10 MB. Drop it here, or choose it with "+ File".`);
-    const done = this.adding(f.name);
+    const name = seen(f.name);
+    if (f.size > MOST_BYTES) return this.say(`${name} is larger than 10 MB. Drop it here, or choose it with "+ File".`);
+    const done = this.adding(name);
     try {
-      this.putPath((await this.hands.give({ name: f.name, data: await base64(f) })).path ?? "");
-      this.say(`Claude gets a copy of ${f.name}. Drop the file here if it should work on the file itself.`);
+      const put = this.putPath((await this.hands.give({ name: f.name, data: await base64(f) })).path ?? "");
+      if (put) this.say(`Claude gets a copy of ${name}. Drop the file here if it should work on the file itself.`);
     } catch (e) {
-      this.wrong(f.name, e);
+      this.wrong(name, e);
     }
     done();
   }
 
-  /** A path that the session knows. */
-  putPath(path: string): void {
+  /** A path that the session knows. False when it could put words there that nobody sees. */
+  putPath(path: string): boolean {
+    if (!path || !isPlain(path)) return this.say(NOT_PLAIN), false;
     // Another page of the same session is there by now, with the words that were written since.
-    if (path && !this.el.isConnected) return this.later(` "${path}" `);
+    if (!this.el.isConnected) return this.later(` "${path}" `), true;
     const at = this.field.selectionStart;
     // In quotes: a path at the beginning would look like a command.
-    if (path) this.put((at && !/\s$/.test(this.field.value.slice(0, at)) ? " " : "") + `"${path}" `);
+    this.put((at && !/\s$/.test(this.field.value.slice(0, at)) ? " " : "") + `"${path}" `);
+    return true;
   }
 
   private later(words: string): void {

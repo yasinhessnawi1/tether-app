@@ -50,7 +50,8 @@ describe("the word at the mark", () => {
     for (const [t, at] of [["a/b", 3], ["me@home", 7], ["/usr/bin", 8], ["/model opus", 11], ["", 0]] as const) expect(wordAt(t, at), t).toBeNull();
   });
   it("offers what lies in the folder", () => {
-    const there = [{ name: "notes.md", isDir: false }, { name: "nested", isDir: true }, { name: ".git", isDir: true }, { name: "my notes", isDir: false }, { name: "a" + RLO, isDir: false }];
+    const there = [{ name: "notes.md", isDir: false }, { name: "nested", isDir: true }, { name: ".git", isDir: true }, { name: "my notes", isDir: false }, { name: "a" + RLO, isDir: false }, { name: "n\nnow", isDir: false }, { name: 'n" and', isDir: true }];
+    expect(files(there, "d" + RLO + "/n")).toEqual([]);
     expect(files(there, "docs/n").map((f) => f.path)).toEqual(["docs/nested/", "docs/notes.md", "docs/my notes"]);
     expect(files(there, "").map((f) => f.name)).toEqual(["nested", "my notes", "notes.md"]);
     expect(files(there, ".g").map((f) => f.name)).toEqual([".git"]);

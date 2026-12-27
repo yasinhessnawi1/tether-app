@@ -186,7 +186,7 @@ fn copy_in(dir: &Path, name: &str, data: &str) -> Result<String, String> {
     let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| "This file could not be read.")?;
     clean(dir);
     // Its own name, so that Claude knows what it is, in a folder of its own.
-    let name: String = name.chars().map(|c| if c.is_alphanumeric() || "._- ".contains(c) { c } else { '-' }).take(100).collect();
+    let name: String = name.chars().map(|c| if c.is_alphanumeric() || "._- ".contains(c) || ('\u{300}'..='\u{36f}').contains(&c) { c } else { '-' }).take(100).collect();
     let name = name.trim_matches(['.', ' ']);
     let path = dir.join(&crate::ask::new_key()[..24]).join(if name.is_empty() { "file" } else { name });
     crate::peer::store::write_private(&path, &bytes)?;
@@ -261,7 +261,7 @@ mod tests {
         }
         assert!(give(&at(&dir), Some(&far), &picture).is_err());
         let data = base64::engine::general_purpose::STANDARD.encode("x");
-        for (name, is) in [("../../up", "-..-up"), ("..", "file"), ("", "file"), ("a/b\\c:d", "a-b-c-d")] {
+        for (name, is) in [("../../up", "-..-up"), ("..", "file"), ("", "file"), ("a/b\\c:d", "a-b-c-d"), ("bær på a\u{30a}ker.txt", "bær på a\u{30a}ker.txt"), ("a\nb\"c\u{202e}d", "a-b-c-d")] {
             let path = std::path::PathBuf::from(copy_in(&dir.join("c"), name, &data).unwrap());
             assert_eq!((path.file_name().unwrap().to_str(), path.parent().unwrap().parent()), (Some(is), Some(dir.join("c").as_path())), "{name}");
         }

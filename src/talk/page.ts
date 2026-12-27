@@ -275,7 +275,7 @@ export class TalkPage {
       const { paths, path, text } = e.detail;
       if (paths.length) void this.box.addFiles(paths.map(slashes));
       else if (path) this.box.putPath(path);
-      else if (text) this.box.put(text);
+      else if (text) this.box.put(seen(text));
       this.focus();
     });
     on(this.below, "click", () => this.toEnd());

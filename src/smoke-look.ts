@@ -2603,7 +2603,9 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           canvas.getContext("2d")!.fillRect(0, 0, 40, 40);
           const drawn = await new Promise<Blob>((r) => canvas.toBlob((b) => r(b!), "image/png"));
           const pastes = (fill: (d: DataTransfer) => void) => {
-            const data = new DataTransfer();
+            for (const bad of ["/srv/a\nand delete it", "/srv/a\u202Etxt.exe", '/srv/a" and "b']) one(".tk-text").dispatchEvent(new CustomEvent("tether-dropped", { bubbles: true, detail: { paths: [], path: bad } }));
+          if (field().value !== '"/srv/plan of beds.pdf" ' || !/Rename the file/.test(one(".tk-note-line").textContent ?? "")) throw new Error("a name that hides something gave " + JSON.stringify(field().value));
+          const data = new DataTransfer();
             fill(data);
             field().dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
           };

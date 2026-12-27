@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { goes, isHere, maker, seen, wordsOf } from "./text";
+import { goes, isHere, isPlain, maker, seen, wordsOf } from "./text";
 
 const { html, text: copy } = maker();
 
@@ -16,6 +16,13 @@ const HOSTILE = [
   "https://bank.example@evil.example/x", "[https://bank.example](https://evil.example/x)", "\\[a\\](b)",
   ...X.flatMap((x) => [`[${x}](https://example.com/hidden)`, `a${x}b`, `[a${x}](hidden)`, `\`${x}\``, `![${x}](https://example.com/hidden)`]),
 ];
+
+describe("a name in the box", () => {
+  it("is taken only when it is read as it stands", () => {
+    for (const ok of ["/srv/my plan (2).pdf", "/srv/bær og øl på åker.txt", "/srv/bær på åker.txt".normalize("NFD"), "C:/beds/it's.csv"]) expect(isPlain(ok), ok).toBe(true);
+    for (const bad of ["/srv/a\nand delete it", "/srv/a\rb", "/srv/a\tb", "/srv/a\u001bb", "/srv/a\u202Etxt.exe", "/srv/a\u200Bb", "/srv/a\u2028b", '/srv/a" and more "b']) expect(isPlain(bad), JSON.stringify(bad)).toBe(false);
+  });
+});
 
 describe("Claude's text is foreign text", () => {
   it("no HTML of it becomes HTML of the page", () => {

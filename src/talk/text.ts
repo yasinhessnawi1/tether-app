@@ -22,6 +22,10 @@ const UNSEEN = /[^\P{Cc}\n\t]|[\p{Cf}\p{Co}\p{Zl}\p{Zp}\u115F\u1160\u3164\uFFA0]
 export const seen = (s: string, mark: (c: string) => string = visible): string => s.replace(/\r\n?/g, "\n").replace(UNSEEN, (c, at: number, all: string) => (c === "\u200D" && joins(all, at) ? c : mark(c)));
 const joins = (s: string, at: number): boolean => /[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F]$/u.test(s.slice(Math.max(0, at - 2), at)) && /^\p{Extended_Pictographic}/u.test(s.slice(at + 1, at + 3));
 
+/** A name or path that is read as it stands, and stays inside the quotes around it. */
+export const isPlain = (name: string): boolean => !/[\p{Cc}"]/u.test(name) && seen(name) === name;
+export const NOT_PLAIN = "This name has characters that cannot be shown, or a quote. Rename the file first.";
+
 /** A path of this computer. Windows signs in at a foreign host when a program only looks at "\\host\x",
  *  however the slashes are mixed, and "\??\" is another way to write that. */
 export const isHere = (path: string): boolean => !/^\s*[\\/](?:[\\/]|\?\?)/.test(path);

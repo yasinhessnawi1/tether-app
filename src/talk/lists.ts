@@ -3,6 +3,7 @@
 import map from "../../compat/claude-code.json";
 import { visible } from "../notch/pure";
 import type { Row } from "./pure";
+import { isPlain } from "./text";
 
 export type ListName = "commands" | "config" | "now" | "usage" | "rules" | "servers" | "history" | "history all" | "work";
 
@@ -118,7 +119,7 @@ export function files(entries: readonly { name: string; isDir: boolean }[], word
   const rank = (n: string): number => (n.startsWith(b) ? 0 : n.includes(b) ? 1 : 9);
   return entries
     // One that hides letters could be another file than it seems.
-    .filter((e) => visible(e.name) === e.name && !/["\n]/.test(e.name) && (b.startsWith(".") || !e.name.startsWith(".")) && rank(e.name.toLowerCase()) < 9)
+    .filter((e) => isPlain(dir + e.name) && visible(e.name) === e.name && (b.startsWith(".") || !e.name.startsWith(".")) && rank(e.name.toLowerCase()) < 9)
     .sort((x, y) => rank(x.name.toLowerCase()) - rank(y.name.toLowerCase()) || Number(y.isDir) - Number(x.isDir) || x.name.localeCompare(y.name))
     .slice(0, most)
     .map((e) => ({ path: dir + e.name + (e.isDir ? "/" : ""), name: e.name, folder: e.isDir }));
