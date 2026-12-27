@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use super::console::Console;
+use super::said::{Text, Word};
 use super::{parts, said, stamp, visible, Item, Listed, Whose};
 
 /// So soon the list shows what the window, or another computer, changed.
@@ -64,7 +65,7 @@ fn keys(typed: &[u8]) -> Vec<Key> {
 enum Do {
     Nothing,
     End,
-    Set(String, String),
+    Set(Word, Word),
 }
 
 struct Screen {
@@ -74,14 +75,14 @@ struct Screen {
     open: Option<usize>,
     top: usize,
     /// How the last change went.
-    say: String,
+    say: Text,
 }
 
 impl Screen {
     fn new(all: Listed) -> Screen {
         let mut all = all;
         // As they stand below each other.
-        let order: Vec<String> = parts(&all).into_iter().map(|(id, _)| id).collect();
+        let order: Vec<Text> = parts(&all).into_iter().map(|(id, _)| id).collect();
         all.settings.sort_by_key(|i| order.iter().position(|p| *p == i.part));
         let say = std::mem::take(&mut all.note);
         Screen { all, at: 0, open: None, top: 0, say }
@@ -124,7 +125,7 @@ impl Screen {
             self.open = Some(to);
         } else {
             self.at = to;
-            self.say.clear();
+            self.say = Text::default();
         }
         Do::Nothing
     }
@@ -136,7 +137,7 @@ impl Screen {
             return Do::Set(word, to[n].0.clone());
         }
         match to.len() {
-            0 => self.say.clear(),
+            0 => self.say = Text::default(),
             // On or off: there is nothing to choose from.
             2 => return Do::Set(word, to.into_iter().map(|(w, _)| w).find(|w| *w != value).unwrap_or_default()),
             _ => self.open = Some(to.iter().position(|(w, _)| *w == value).unwrap_or(0)),
@@ -152,14 +153,14 @@ impl Screen {
             let text = cut(&format!("{mark}{text}"), wide);
             if on { format!("{TURNED}{text}{}{PLAIN}", " ".repeat(wide.saturating_sub(text.chars().count()))) } else { text }
         };
-        let mut part = "";
+        let mut part = &Text::default();
         for (n, i) in self.all.settings.iter().enumerate() {
             if i.part != part {
                 part = &i.part;
                 if !out.is_empty() {
                     out.push(String::new());
                 }
-                let title = parts(&self.all).into_iter().find(|(id, _)| id == part).map(|(_, t)| t).unwrap_or_default();
+                let title = parts(&self.all).into_iter().find(|(id, _)| *id == *part).map(|(_, t)| t).unwrap_or_default();
                 out.push(format!("{BOLD}{}{PLAIN}", cut(&title, wide)));
             }
             let here = n == self.at;
@@ -167,14 +168,14 @@ impl Screen {
             if on {
                 chosen = out.len();
             }
-            let text = format!("{:name$}  {}", cut(&visible(&i.name), name), visible(&i.now));
+            let text = format!("{:name$}  {}", cut(&i.name, name), i.now);
             out.push(line(if here { "> " } else { "  " }, text, on));
             for (n, (_, text)) in i.to.iter().enumerate().filter(|_| here && self.open.is_some()) {
                 let on = self.open == Some(n);
                 if on {
                     chosen = out.len();
                 }
-                out.push(line(if on { "    > " } else { "      " }, format!("{}{}", visible(text), if i.to[n].0 == i.value { "  (now)" } else { "" }), on));
+                out.push(line(if on { "    > " } else { "      " }, format!("{text}{}", if i.to[n].0 == i.value { "  (now)" } else { "" }), on));
             }
         }
         (out, chosen)
@@ -186,13 +187,13 @@ impl Screen {
         let room = page(high);
         // The title of its part stays in sight with the first of it.
         self.top = self.top.min(chosen.saturating_sub(1)).max((chosen + 2).saturating_sub(room)).min(rows.len().saturating_sub(room));
-        let mut out = vec![format!("{BOLD}{}{PLAIN}", cut(&format!("Settings of {}", visible(&self.all.device)), wide)), String::new()];
+        let mut out = vec![format!("{BOLD}{}{PLAIN}", cut(&format!("Settings of {}", self.all.device), wide)), String::new()];
         out.extend(rows.into_iter().skip(self.top).take(room));
         out.resize(room + 2, String::new());
         let say = match self.now() {
-            _ if !self.say.is_empty() => self.say.clone(),
-            Some(i) if i.to.is_empty() && !i.place.is_empty() => format!("Where it is done: {}", visible(&i.place)),
-            Some(i) if !i.to.is_empty() => format!("tether settings {} {}", visible(&i.word), visible(&i.value)),
+            _ if !self.say.is_empty() => self.say.to_string(),
+            Some(i) if i.to.is_empty() && !i.place.is_empty() => format!("Where it is done: {}", i.place),
+            Some(i) if !i.to.is_empty() => format!("tether settings {} {}", i.word, i.value),
             _ => String::new(),
         };
         out.push(String::new());
@@ -237,7 +238,7 @@ pub(super) fn walk(whose: &Whose, console: Console) -> Result<(), String> {
                 Do::End => return Ok(()),
                 Do::Set(word, to) => {
                     if whose.on.is_some() {
-                        screen.say = "Asking…".into();
+                        screen.say = Text::new("Asking…");
                         console.show(&screen.draw(wide, high));
                         shown.clear();
                     }
@@ -248,9 +249,9 @@ pub(super) fn walk(whose: &Whose, console: Console) -> Result<(), String> {
                                 i.now = done.now.clone();
                                 i.value = to;
                             }
-                            screen.say = said(&done, None).replace('\n', " ");
+                            screen.say = Text::new(&said(&done, None));
                         }
-                        Err(e) => screen.say = visible(&e.replace('\n', " ")),
+                        Err(e) => screen.say = Text::new(&e),
                     }
                 }
             }

@@ -7,6 +7,7 @@
 
 mod console;
 mod list;
+mod said;
 
 use std::collections::HashSet;
 use std::io::IsTerminal;
@@ -15,15 +16,17 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use iroh::EndpointId;
-use serde::de::{MapAccess, Visitor};
+use serde::de::{DeserializeOwned, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 
 use crate::own::{Own, HERE};
 use crate::peer::store::{write_private, Store};
 use crate::pty::PtyManager;
-use crate::unseen::visible;
+use crate::unseen::{is_unseen, visible};
 use crate::{cli, lent, machines, own, peer, profiles, remote, sessions, talk};
+
+use said::{Text, Word};
 
 /// As the window has them, in this order.
 const PARTS: [(&str, &str); 8] = [
@@ -43,6 +46,8 @@ const ANSWER: Duration = Duration::from_secs(20);
 /// The changes that other computers made here: the newest, each of one line.
 const NOTES: usize = 20;
 const NOTE_LONG: usize = 160;
+/// Nobody types a longer name or value.
+const LONGEST: usize = 200;
 
 #[derive(Deserialize)]
 struct Choice {
@@ -125,49 +130,49 @@ pub(crate) fn fits(key: &str, value: &Value) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Item {
-    pub word: String,
-    pub name: String,
-    pub part: String,
+    pub word: Word,
+    pub name: Text,
+    pub part: Text,
     /// What it is set to, as a word; empty for one that is only shown.
-    pub value: String,
+    pub value: Word,
     /// How that is said.
-    pub now: String,
-    pub usual: String,
+    pub now: Text,
+    pub usual: Word,
     /// What it can be: the word, and how it is said. Nothing: it is only shown.
-    pub to: Vec<(String, String)>,
+    pub to: Vec<(Word, Text)>,
     /// Where it is done, for one that is only shown.
     #[serde(rename = "where")]
-    pub place: String,
+    pub place: Text,
     /// It is also found by these words.
-    pub also: String,
+    pub also: Text,
 }
 
 /// A change that another computer made here.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Note {
     pub at: u64,
-    pub text: String,
+    pub text: Text,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Listed {
-    pub device: String,
+    pub device: Text,
     pub settings: Vec<Item>,
     pub changes: Vec<Note>,
     /// What the person should know first.
-    pub note: String,
+    pub note: Text,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Done {
-    pub word: String,
-    pub name: String,
-    pub before: String,
-    pub now: String,
+    pub word: Word,
+    pub name: Text,
+    pub before: Text,
+    pub now: Text,
     /// What follows from it.
-    pub note: String,
+    pub note: Text,
 }
 
 /// What one computer asks of another.
@@ -175,7 +180,7 @@ pub struct Done {
 #[serde(tag = "do", rename_all = "camelCase")]
 pub enum Step {
     List,
-    Set { word: String, to: String },
+    Set { word: Word, to: Word },
 }
 
 fn some(n: usize, one: &str, names: Vec<String>) -> String {
@@ -187,11 +192,10 @@ fn some(n: usize, one: &str, names: Vec<String>) -> String {
 
 /// What can be said of one that is only shown.
 fn shown(word: &str, dir: &Path) -> String {
-    let names = |all: Vec<String>| all.iter().map(|n| visible(n)).collect::<Vec<_>>();
     match word {
         "version" => env!("CARGO_PKG_VERSION").into(),
         "accounts" => {
-            let all = names(profiles::profile_dirs("local").unwrap_or_default().into_iter().map(|d| d.name).collect());
+            let all: Vec<String> = profiles::profile_dirs("local").unwrap_or_default().into_iter().map(|d| d.name).collect();
             some(all.len(), "account", all)
         }
         "switch-at-limit" => match machines::load_config_or_default().switching.iter().filter(|s| s.len() > 1).count() {
@@ -199,7 +203,7 @@ fn shown(word: &str, dir: &Path) -> String {
             n => some(n, "combination", Vec::new()),
         },
         "machines" => {
-            let all = names(Store::open(dir).map(|s| s.all()).unwrap_or_default().into_iter().map(|p| p.name).collect());
+            let all: Vec<String> = Store::open(dir).map(|s| s.all()).unwrap_or_default().into_iter().map(|p| p.name).collect();
             some(all.len(), "machine", all)
         }
         _ => String::new(),
@@ -220,23 +224,23 @@ fn listed(own: &Own, dir: &Path, far: bool, mend: bool) -> Result<Listed, String
             let near = far && c.near;
             let (word, _, text) = c.to.iter().find(|(_, x, _)| *x == v).or_else(|| c.to.iter().find(|(w, ..)| *w == c.usual)).expect("the usual one is there");
             settings.push(Item {
-                word: c.word.clone(),
-                name: c.name.as_ref().unwrap_or(&r.name).clone(),
-                part: r.part.clone(),
-                value: word.clone(),
-                now: text.clone(),
-                usual: c.usual.clone(),
-                to: if near { Vec::new() } else { c.to.iter().map(|(w, _, t)| (w.clone(), t.clone())).collect() },
-                place: if near { "on that device itself".into() } else { String::new() },
-                also: r.also.clone(),
+                word: Word::new(&c.word),
+                name: Text::new(c.name.as_ref().unwrap_or(&r.name)),
+                part: Text::new(&r.part),
+                value: Word::new(word),
+                now: Text::new(text),
+                usual: Word::new(&c.usual),
+                to: if near { Vec::new() } else { c.to.iter().map(|(w, _, t)| (Word::new(w), Text::new(t))).collect() },
+                place: Text::new(if near { "on that device itself" } else { "" }),
+                also: Text::new(&r.also),
             });
         }
         if let Some(s) = r.show.as_ref().filter(|s| is_there(s.everywhere, r.mac)) {
-            settings.push(Item { word: s.word.clone(), name: r.name.clone(), part: r.part.clone(), now: shown(&s.word, dir), place: s.place.clone(), also: r.also.clone(), ..Item::default() });
+            settings.push(Item { word: Word::new(&s.word), name: Text::new(&r.name), part: Text::new(&r.part), now: Text::new(&shown(&s.word, dir)), place: Text::new(&s.place), also: Text::new(&r.also), ..Item::default() });
         }
     }
     let note = damaged.map(|to| format!("The settings could not be read, so all are as usual again. The damaged file was kept as {to}.")).unwrap_or_default();
-    Ok(Listed { device: machines::local_label(), settings, changes: notes(dir), note })
+    Ok(Listed { device: Text::new(&machines::local_label()), settings, changes: notes(dir), note: Text::new(&note) })
 }
 
 fn value(c: &Choice, kept: impl Fn(&str, &str) -> Value, share: bool) -> Value {
@@ -248,13 +252,13 @@ fn value(c: &Choice, kept: impl Fn(&str, &str) -> Value, share: bool) -> Value {
 }
 
 /// Where a change comes from another computer: its name.
-fn set(own: &Own, dir: &Path, word: &str, to: &str, from: Option<&str>, mend: bool) -> Result<Done, String> {
+fn set(own: &Own, dir: &Path, word: &Word, to: &Word, from: Option<&Text>, mend: bool) -> Result<Done, String> {
     let there = || table().iter().flat_map(|r| r.set.iter().map(move |c| (r, c))).filter(|(r, c)| is_there(c.everywhere, r.mac));
-    let (r, c) = there().find(|(_, c)| c.word == word).ok_or_else(|| format!("{word} cannot be set here."))?;
+    let (r, c) = there().find(|(_, c)| word.is(&c.word)).ok_or_else(|| format!("{word} cannot be set here."))?;
     if c.near && from.is_some() {
         return Err("This is changed on that device itself.".into());
     }
-    let (_, v, now) = c.to.iter().find(|(w, ..)| w == to).ok_or_else(|| format!("{word} cannot be {to}."))?;
+    let (_, v, now) = c.to.iter().find(|(w, ..)| to.is(w)).ok_or_else(|| format!("{word} cannot be {to}."))?;
     own.now(mend)?;
     own.made()?;
     let was = match c.at.0.as_str() {
@@ -269,12 +273,12 @@ fn set(own: &Own, dir: &Path, word: &str, to: &str, from: Option<&str>, mend: bo
     let before = c.to.iter().find(|(_, x, _)| *x == was).or_else(|| c.to.iter().find(|(w, ..)| *w == c.usual)).map(|(.., t)| t.clone()).unwrap_or_default();
     let name = c.name.as_ref().unwrap_or(&r.name).clone();
     if let Some(from) = from.filter(|_| before != *now) {
-        if let Err(e) = note(own, dir, &format!("{name} changed to {now} from {}", visible(from))) {
-            eprintln!("a change of the settings from {} could not be noted: {e}", visible(from));
+        if let Err(e) = note(own, dir, &format!("{name} changed to {now} from {from}")) {
+            eprintln!("a change of the settings from {from} could not be noted: {e}");
         }
     }
     let note = if c.at.0 == "share" && *v == json!(true) { "Names of sessions, archive, project buttons and theme become the same on your computers that say yes too." } else { "" };
-    Ok(Done { word: c.word.clone(), name, before, now: now.clone(), note: note.into() })
+    Ok(Done { word: word.clone(), name: Text::new(&name), before: Text::new(&before), now: Text::new(now), note: Text::new(note) })
 }
 
 fn notes_file(dir: &Path) -> PathBuf {
@@ -291,7 +295,7 @@ fn note(own: &Own, dir: &Path, text: &str) -> Result<(), String> {
     let mut all = notes(dir);
     // Each has a time of its own, so that a window knows which it has said.
     let at = crate::shelf::now().max(all.last().map_or(0, |n| n.at + 1));
-    all.push(Note { at, text: text.chars().take(NOTE_LONG).collect() });
+    all.push(Note { at, text: Text::new(&text.chars().take(NOTE_LONG).collect::<String>()) });
     all.drain(..all.len().saturating_sub(NOTES));
     write_private(&notes_file(dir), &serde_json::to_vec(&all).map_err(|e| e.to_string())?)
 }
@@ -312,19 +316,19 @@ fn serve(own: &Own, dir: &Path, from: &EndpointId, step: Step) -> Result<Value, 
     let peer = Store::open(dir)?.get(from).filter(|p| p.controls_me && !p.server).ok_or("Only the person's own computers may do that here, and no server.")?;
     let said = match step {
         Step::List => serde_json::to_value(listed(own, dir, true, !WINDOW)?),
-        Step::Set { word, to } => serde_json::to_value(set(own, dir, &word, &to, Some(&peer.name), !WINDOW)?),
+        Step::Set { word, to } => serde_json::to_value(set(own, dir, &word, &to, Some(&Text::new(&peer.name)), !WINDOW)?),
     };
     said.map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------- another device
 
-/// Asks another computer, in the process that is online or through it.
-fn ask(name: &str, step: &Step) -> Result<Value, String> {
+/// Asks another computer, in the process that is online or through it. What comes back is clean, see `said`.
+fn ask<T: DeserializeOwned>(name: &str, step: &Step) -> Result<T, String> {
     let dir = machines::config_dir();
     let store = Arc::new(Store::open(&dir)?);
     let p = cli::find(&store, name)?;
-    let name = visible(&p.name);
+    let name = Text::new(&p.name);
     if !p.i_control {
         return Err(format!("{name} controls this machine, not the other way round. Pair the two again to change that."));
     }
@@ -340,17 +344,22 @@ fn ask(name: &str, step: &Step) -> Result<Value, String> {
             .ok_or("The Tether that is online on this machine does not answer. It may be an older one: close it and open it again.")?
             .and_then(|text| serde_json::from_str(&text).map_err(|e| e.to_string())),
     };
-    said.map_err(|e| in_words(&name, &e))
+    arrived(&name, said)
+}
+
+/// The one way in for what another device says.
+fn arrived<T: DeserializeOwned>(name: &Text, said: Result<Value, String>) -> Result<T, String> {
+    said.and_then(|v| serde_json::from_value(v).map_err(|_| peer::service::OTHER_VERSION.into())).map_err(|e| in_words(name, &e).to_string())
 }
 
 const METHOD: &str = "settings_step";
 const OP: &str = "settings";
 
-fn in_words(name: &str, e: &str) -> String {
+fn in_words(name: &Text, e: &str) -> Text {
     if e.contains(METHOD) || e == peer::service::OTHER_VERSION {
-        return format!("The Tether on {name} is an older one, and its settings cannot be reached from here. Update it there: `tether update` in a terminal, or Check for Updates in its menu.");
+        return Text::new(&format!("The Tether on {name} is an older one, and its settings cannot be reached from here. Update it there: `tether update` in a terminal, or Check for Updates in its menu."));
     }
-    format!("{name}: {e}")
+    Text::new(&format!("{name}: {e}"))
 }
 
 /// Asks the Tether that is online on this machine. It listens in one of these places.
@@ -452,14 +461,14 @@ struct Whose<'a> {
 impl Whose<'_> {
     fn list(&self) -> Result<Listed, String> {
         match self.on {
-            Some(name) => serde_json::from_value(ask(name, &Step::List)?).map_err(|_| in_words(name, METHOD)),
+            Some(name) => ask(name, &Step::List),
             None => listed(own::here(), &machines::config_dir(), false, self.mend),
         }
     }
 
-    fn set(&self, word: &str, to: &str) -> Result<Done, String> {
+    fn set(&self, word: &Word, to: &Word) -> Result<Done, String> {
         match self.on {
-            Some(name) => serde_json::from_value(ask(name, &Step::Set { word: word.into(), to: to.into() })?).map_err(|_| in_words(name, METHOD)),
+            Some(name) => ask(name, &Step::Set { word: word.clone(), to: to.clone() }),
             None => set(own::here(), &machines::config_dir(), word, to, None, self.mend),
         }
     }
@@ -467,6 +476,11 @@ impl Whose<'_> {
 
 /// `tether settings …`
 pub fn run(words: &[&str]) -> Result<(), String> {
+    // Also what was typed comes back in it.
+    command(words).map_err(|e| visible(&e))
+}
+
+fn command(words: &[&str]) -> Result<(), String> {
     let (mut on, mut json, mut rest) = (None, false, Vec::new());
     let mut words = words.iter();
     while let Some(w) = words.next() {
@@ -522,78 +536,87 @@ pub fn run(words: &[&str]) -> Result<(), String> {
     if json {
         println!("{}", pretty(&done)?);
     } else {
-        println!("{}", said(&done, on.map(|_| all.device.as_str())));
+        println!("{}", said(&done, on.map(|_| &all.device)));
     }
     Ok(())
 }
 
 fn pretty(v: &impl Serialize) -> Result<String, String> {
-    serde_json::to_string_pretty(v).map_err(|e| e.to_string())
+    let text = serde_json::to_string_pretty(v).map_err(|e| e.to_string())?;
+    // JSON lets much through that a terminal acts on. What nobody sees stands only inside of strings.
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if is_unseen(c) {
+            out.extend(c.encode_utf16(&mut [0; 2]).iter().map(|u| format!("\\u{u:04x}")));
+        } else {
+            out.push(c);
+        }
+    }
+    Ok(out)
 }
 
 fn place(i: &Item) -> String {
-    if i.place.is_empty() { String::new() } else { format!(" Where it is done: {}.", visible(&i.place)) }
+    if i.place.is_empty() { String::new() } else { format!(" Where it is done: {}.", i.place) }
 }
 
-fn said(d: &Done, device: Option<&str>) -> String {
-    let on = device.map(|d| format!(" on {}", visible(d))).unwrap_or_default();
-    let (name, now, before) = (visible(&d.name), visible(&d.now), visible(&d.before));
-    let first = if d.now == d.before { format!("{name}{on} is {now} already.") } else { format!("{name}{on} is now: {now}. Before: {before}.") };
-    if d.note.is_empty() { first } else { format!("{first}\n{}", visible(&d.note)) }
+fn said(d: &Done, device: Option<&Text>) -> String {
+    let on = device.map(|d| format!(" on {d}")).unwrap_or_default();
+    let Done { name, now, before, .. } = d;
+    let first = if now == before { format!("{name}{on} is {now} already.") } else { format!("{name}{on} is now: {now}. Before: {before}.") };
+    if d.note.is_empty() { first } else { format!("{first}\n{}", d.note) }
 }
 
-/// What is there, one below the other, for a file or a screen reader. What others wrote is shown as it is.
+/// What is there, one below the other, for a file or a screen reader.
 fn as_text(all: &Listed) -> String {
-    let mut out = format!("Settings of {}\n", visible(&all.device));
-    let wide = all.settings.iter().map(|i| i.word.chars().count()).max().unwrap_or_default();
+    let mut out = format!("Settings of {}\n", all.device);
+    let wide = all.settings.iter().map(|i| i.word.to_string().chars().count()).max().unwrap_or_default().min(40);
     for (part, title) in parts(all) {
         out += &format!("\n{title}\n");
         for i in all.settings.iter().filter(|i| i.part == part) {
-            let far = if i.place.is_empty() { String::new() } else { format!("({})", visible(&i.place)) };
-            let line = format!("  {:wide$}  {} {far}", visible(&i.word), visible(&i.now));
-            out += line.trim_end();
+            let far = if i.place.is_empty() { String::new() } else { format!("({})", i.place) };
+            out += format!("  {:wide$}  {} {far}", i.word, i.now).trim_end();
             out.push('\n');
         }
     }
     if !all.changes.is_empty() {
         out += "\nChanged by other computers\n";
         for n in all.changes.iter().rev().take(5) {
-            out += &format!("  {}\n", visible(&n.text));
+            out += &format!("  {}\n", n.text);
         }
     }
     out
 }
 
 /// The parts that have something, in the order of the window; one that only a newer Tether knows goes last.
-fn parts(all: &Listed) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = PARTS.iter().map(|(id, name)| (id.to_string(), name.to_string())).filter(|(id, _)| all.settings.iter().any(|i| i.part == *id)).collect();
+fn parts(all: &Listed) -> Vec<(Text, Text)> {
+    let mut out: Vec<(Text, Text)> = PARTS.iter().map(|(id, name)| (Text::new(id), Text::new(name))).filter(|(id, _)| all.settings.iter().any(|i| i.part == *id)).collect();
     for i in &all.settings {
         if !out.iter().any(|(id, _)| *id == i.part) {
-            out.push((i.part.clone(), visible(&i.part)));
+            out.push((i.part.clone(), i.part.clone()));
         }
     }
     out
 }
 
 fn about(i: &Item, on: Option<&str>) -> String {
-    let mut out = visible(&i.name);
+    let mut out = i.name.to_string();
     if !i.now.is_empty() {
-        out += &format!(": {}", visible(&i.now));
+        out += &format!(": {}", i.now);
     }
     out.push('\n');
     if i.to.is_empty() {
-        let where_ = place(i);
-        return if where_.is_empty() { out } else { out + where_.trim_start() + "\n" };
+        let place = place(i);
+        return if place.is_empty() { out } else { out + place.trim_start() + "\n" };
     }
-    let wide = i.to.iter().map(|(w, _)| w.chars().count()).max().unwrap_or_default();
+    let wide = i.to.iter().map(|(w, _)| w.to_string().chars().count()).max().unwrap_or_default().min(40);
     for (w, text) in &i.to {
         let mark = if *w == i.value { "*" } else { " " };
-        let more = [(plain(text) != *w).then(|| visible(text)), (*w == i.usual).then(|| "(usual)".into())].into_iter().flatten().collect::<Vec<_>>().join(" ");
-        out += format!("{mark} {:wide$}  {more}", visible(w)).trim_end();
+        let more = [(!w.is(&plain(text))).then(|| text.to_string()), (*w == i.usual).then(|| "(usual)".into())].into_iter().flatten().collect::<Vec<_>>().join(" ");
+        out += format!("{mark} {w:wide$}  {more}").trim_end();
         out.push('\n');
     }
-    let on = on.map(|d| format!(" --on \"{d}\"")).unwrap_or_default();
-    out + &format!("Change it: tether settings {} <value>{on}\n", visible(&i.word))
+    let on = on.map(|d| format!(" --on \"{}\"", Text::new(d))).unwrap_or_default();
+    out + &format!("Change it: tether settings {} <value>{on}\n", i.word)
 }
 
 /// As somebody types it.
@@ -616,31 +639,33 @@ fn apart(a: &str, b: &str) -> usize {
 }
 
 /// The one of these that somebody may have meant.
-fn meant<'a>(typed: &str, all: impl Iterator<Item = &'a str>) -> Option<&'a str> {
-    all.map(|w| (apart(typed, w), w)).filter(|(n, w)| *n <= 1 + w.chars().count().min(typed.chars().count()) / 4).min().map(|(_, w)| w)
+fn meant<'a>(typed: &str, all: impl Iterator<Item = &'a Word>) -> Option<&'a Word> {
+    let far = |w: &Word| apart(typed, &w.to_string());
+    all.filter(|w| far(w) <= 1 + w.to_string().chars().count().min(typed.chars().count()) / 4).min_by_key(|w| far(w))
 }
 
 fn find<'a>(all: &'a [Item], typed: &str) -> Result<&'a Item, String> {
-    let name = plain(typed);
-    if let Some(i) = all.iter().find(|i| i.word == name || plain(&i.name) == name) {
+    let name = plain(typed.get(..LONGEST).unwrap_or(typed));
+    if let Some(i) = all.iter().find(|i| i.word.is(&name) || plain(&i.name) == name) {
         return Ok(i);
     }
-    let near = meant(&name, all.iter().map(|i| i.word.as_str()))
-        .or_else(|| all.iter().find(|i| name.len() > 2 && (i.word.split('-').any(|w| w == name) || i.also.split(' ').any(|w| w == name))).map(|i| i.word.as_str()));
+    let near = meant(&name, all.iter().map(|i| &i.word))
+        .or_else(|| all.iter().find(|i| name.len() > 2 && (i.word.to_string().split('-').any(|w| w == name) || i.also.split(' ').any(|w| w == name))).map(|i| &i.word));
+    let typed = Text::new(typed);
     Err(match near {
-        Some(w) => format!("There is no setting {typed}. Did you mean {}?", visible(w)),
+        Some(w) => format!("There is no setting {typed}. Did you mean {w}?"),
         None => format!("There is no setting {typed}. All of them: tether settings"),
     })
 }
 
 /// The word for what was typed: itself, or how it is said.
-fn choose(i: &Item, typed: &str) -> Result<String, String> {
-    let to = plain(typed);
-    if let Some((w, _)) = i.to.iter().find(|(w, text)| *w == to || plain(text) == to) {
+fn choose(i: &Item, typed: &str) -> Result<Word, String> {
+    let to = plain(typed.get(..LONGEST).unwrap_or(typed));
+    if let Some((w, _)) = i.to.iter().find(|(w, text)| w.is(&to) || plain(text) == to) {
         return Ok(w.clone());
     }
-    let near = meant(&to, i.to.iter().map(|(w, _)| w.as_str())).map(|w| format!(" Did you mean {}?", visible(w))).unwrap_or_default();
-    Err(format!("{} cannot be {typed}.{near} It can be: {}", visible(&i.name), i.to.iter().map(|(w, _)| visible(w)).collect::<Vec<_>>().join(", ")))
+    let near = meant(&to, i.to.iter().map(|(w, _)| w)).map(|w| format!(" Did you mean {w}?")).unwrap_or_default();
+    Err(format!("{} cannot be {}.{near} It can be: {}", i.name, Text::new(typed), i.to.iter().map(|(w, _)| w.to_string()).collect::<Vec<_>>().join(", ")))
 }
 
 #[cfg(feature = "gui")]

@@ -8,7 +8,11 @@ fn home(tag: &str) -> (PathBuf, Own) {
 }
 
 fn now(own: &Own, dir: &Path, word: &str) -> String {
-    listed(own, dir, false, false).unwrap().settings.into_iter().find(|i| i.word == word).unwrap().value
+    listed(own, dir, false, false).unwrap().settings.into_iter().find(|i| i.word.is(word)).unwrap().value.to_string()
+}
+
+fn set(own: &Own, dir: &Path, word: &str, to: &str, from: Option<&Text>, mend: bool) -> Result<Done, String> {
+    super::set(own, dir, &Word::new(word), &Word::new(to), from, mend)
 }
 
 /// All of them, also those that this build has not.
@@ -62,11 +66,11 @@ fn each_one_is_changed_both_ways_and_says_what_it_was() {
         let other = c.to.iter().find(|(w, ..)| *w != c.usual).unwrap();
         let usual = c.to.iter().find(|(w, ..)| *w == c.usual).unwrap();
         let done = set(&own, &dir, &c.word, &other.0, None, false).unwrap();
-        assert_eq!((done.before.as_str(), done.now.as_str()), (usual.2.as_str(), other.2.as_str()), "{}", c.word);
+        assert_eq!((&*done.before, &*done.now), (usual.2.as_str(), other.2.as_str()), "{}", c.word);
         assert_eq!(now(&own, &dir, &c.word), other.0);
         let again = set(&own, &dir, &c.word, &other.0, None, false).unwrap();
         assert_eq!(again.before, again.now);
-        assert_eq!(set(&own, &dir, &c.word, &c.usual, None, false).unwrap().before, other.2);
+        assert_eq!(&*set(&own, &dir, &c.word, &c.usual, None, false).unwrap().before, other.2);
         assert_eq!(now(&own, &dir, &c.word), c.usual);
     }
     assert!(notes(&dir).is_empty(), "the person did it here");
@@ -143,21 +147,21 @@ fn another_computer_of_the_person_sets_it_and_that_is_noted_here() {
     store.put(peer(mine, "Lap\u{202e}top", false, true)).unwrap();
     store.put(peer(server, "Attic", true, true)).unwrap();
     store.put(peer(one_way, "Shed", false, false)).unwrap();
-    let change = |word: &str, to: &str| Step::Set { word: word.into(), to: to.into() };
+    let change = |word: &str, to: &str| Step::Set { word: Word::new(word), to: Word::new(to) };
     for who in [&server, &one_way, &id("stranger")] {
         assert!(serve(&own, &dir, who, Step::List).is_err());
         assert!(serve(&own, &dir, who, change("session-pages", "on")).is_err());
     }
     let list: Listed = serde_json::from_value(serve(&own, &dir, &mine, Step::List).unwrap()).unwrap();
-    assert!(list.settings.iter().any(|i| i.word == "session-pages" && !i.to.is_empty()));
-    assert!(list.settings.iter().any(|i| i.word == "machines" && i.now.starts_with("3 machines: ") && i.to.is_empty()));
+    assert!(list.settings.iter().any(|i| i.word.is("session-pages") && !i.to.is_empty()));
+    assert!(list.settings.iter().any(|i| i.word.is("machines") && i.now.starts_with("3 machines: ") && i.to.is_empty()));
     assert!(!json!(list).to_string().contains('\u{202e}'));
     if WINDOW {
         let done: Done = serde_json::from_value(serve(&own, &dir, &mine, change("theme", "dark")).unwrap()).unwrap();
-        assert_eq!((done.before.as_str(), done.now.as_str()), ("as the system", "dark"));
+        assert_eq!((&*done.before, &*done.now), ("as the system", "dark"));
         serve(&own, &dir, &mine, change("theme", "dark")).unwrap();
-        assert_eq!(notes(&dir).iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["Theme changed to dark from Lap<U+202E>top"], "once, and as it is");
-        let own_only = list.settings.iter().find(|i| i.word == "same-settings").unwrap();
+        assert_eq!(notes(&dir).iter().map(|n| &*n.text).collect::<Vec<_>>(), ["Theme changed to dark from Lap<U+202E>top"], "once, and as it is");
+        let own_only = list.settings.iter().find(|i| i.word.is("same-settings")).unwrap();
         assert!(own_only.to.is_empty() && !own_only.place.is_empty());
         assert!(serve(&own, &dir, &mine, change("same-settings", "on")).is_err());
     } else {
@@ -184,10 +188,10 @@ fn names_and_values_are_found_as_people_type_them() {
     let mut items = listed(&own, &dir, false, false).unwrap().settings;
     if !WINDOW {
         for (word, name, also) in [("theme", "Theme", "light dark system colours"), ("text-size", "Text size", "larger smaller zoom"), ("archive-after", "Archive inactive sessions", "days weeks")] {
-            items.push(Item { word: word.into(), name: name.into(), also: also.into(), ..Item::default() });
+            items.push(Item { word: Word::new(word), name: Text::new(name), also: Text::new(also), ..Item::default() });
         }
     }
-    let word = |typed: &str| find(&items, typed).map(|i| i.word.clone());
+    let word = |typed: &str| find(&items, typed).map(|i| i.word.to_string());
     assert_eq!(word("theme").unwrap(), "theme");
     assert_eq!([word("Text size").unwrap(), word("TEXT_SIZE").unwrap(), word("Sessions as pages").unwrap()], ["text-size", "text-size", "session-pages"]);
     for (typed, meant) in [("thme", "theme"), ("textsize", "text-size"), ("text-sise", "text-size"), ("zoom", "text-size"), ("archive", "archive-after"), ("session-page", "session-pages")] {
@@ -195,21 +199,21 @@ fn names_and_values_are_found_as_people_type_them() {
         assert!(e.contains(&format!("Did you mean {meant}?")), "{typed}: {e}");
     }
     assert!(!word("qqqqqq").unwrap_err().contains("Did you mean"));
-    let to = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
-    let size = Item { name: "Text size".into(), to: to(&[("100", "100%"), ("110", "110%")]), ..Item::default() };
-    assert_eq!([choose(&size, "110").unwrap(), choose(&size, "110%").unwrap()], ["110", "110"]);
+    let to = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (Word::new(a), Text::new(b))).collect();
+    let size = Item { name: Text::new("Text size"), to: to(&[("100", "100%"), ("110", "110%")]), ..Item::default() };
+    assert_eq!([choose(&size, "110").unwrap(), choose(&size, "110%").unwrap()], [Word::new("110"), Word::new("110")]);
     assert!(choose(&size, "111").unwrap_err().contains("100, 110"));
-    let archive = Item { name: "Archive".into(), to: to(&[("7", "after 1 week"), ("never", "never")]), ..Item::default() };
-    assert_eq!(choose(&archive, "After 1 week").unwrap(), "7");
+    let archive = Item { name: Text::new("Archive"), to: to(&[("7", "after 1 week"), ("never", "never")]), ..Item::default() };
+    assert!(choose(&archive, "After 1 week").unwrap().is("7"));
     assert!(choose(&archive, "nevr").unwrap_err().contains("Did you mean never?"));
     assert_eq!([apart("kitten", "sitting"), apart("", "ab"), apart("a", "a")], [3, 2, 0]);
 }
 
 #[test]
 fn an_older_one_there_is_said_in_words() {
-    let old = in_words("Attic", "The Tether on the other machine does not know \"settings_step\". Update it.");
+    let old = in_words(&Text::new("Attic"), "The Tether on the other machine does not know \"settings_step\". Update it.");
     assert!(old.contains("older") && old.contains("tether update"), "{old}");
-    assert_eq!(in_words("Attic", "The other machine did not answer in time."), "Attic: The other machine did not answer in time.");
+    assert_eq!(&*in_words(&Text::new("Attic"), "The other machine did not answer in time."), "Attic: The other machine did not answer in time.");
 }
 
 #[test]
@@ -229,4 +233,56 @@ fn a_claude_is_known_by_its_program() {
         assert_eq!(is_claude(Path::new(path)), is, "{path}");
     }
     assert!(program_of(std::process::id()).is_some_and(|p| p.file_stem() == std::env::current_exe().unwrap().file_stem()));
+}
+
+/// A colour, a title for the window, another line, text that runs backwards, a one-byte escape, and one without end.
+pub(super) const HOSTILE: [&str; 6] = ["\x1b[31mred", "\x1b]0;mine\x07", "one\r\ntwo\nthree", "a\u{202e}b\u{200b}c", "\u{9b}2J", concat!("x\x1b", "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy", "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy", "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy", "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy")];
+
+/// A device that says this in each field.
+pub(super) fn hostile(bad: &str) -> Listed {
+    let item = |to: Value| json!({ "word": bad, "name": bad, "part": bad, "value": bad, "now": bad, "usual": bad, "to": to, "where": bad, "also": bad });
+    let said = json!({ "device": bad, "note": bad, "changes": [{ "at": 1, "text": bad }], "settings": [item(json!([[bad, bad], ["b", bad], ["c", bad]])), item(json!([]))] });
+    arrived(&Text::new(bad), Ok(said)).unwrap()
+}
+
+#[test]
+fn what_another_device_says_is_clean_wherever_it_is_shown() {
+    let clean = |text: &str| assert!(!text.contains(is_unseen) && !text.contains('\r'), "{text:?}");
+    for bad in HOSTILE {
+        let all = hostile(bad);
+        let list = as_text(&all);
+        clean(&list);
+        // The title, the part and its two, and the change: a line break in a name makes no line.
+        assert_eq!(list.lines().count(), 8, "{list}");
+        for i in &all.settings {
+            clean(&about(i, Some(bad)));
+            clean(&place(i));
+            assert!(i.name.chars().count() <= 301 && i.word.to_string().chars().count() <= 301);
+        }
+        assert_eq!(about(&all.settings[0], None).lines().count(), 5);
+        let done: Done = arrived(&Text::new(bad), Ok(json!({ "word": bad, "name": bad, "before": bad, "now": "x", "note": bad }))).unwrap();
+        clean(&said(&done, Some(&all.device)));
+        assert_eq!(said(&done, None).lines().count(), 2);
+        let e = arrived::<Done>(&Text::new(bad), Err(bad.into())).unwrap_err();
+        clean(&e);
+        assert_eq!(e.lines().count(), 1);
+        clean(&arrived::<Done>(&Text::new(bad), Ok(json!([bad]))).unwrap_err());
+        clean(&format!("{all:?}{done:?}"));
+        for e in [find(&all.settings, "nothing").unwrap_err(), choose(&all.settings[0], "nothing").unwrap_err(), find(&all.settings, bad).map(|i| i.word.to_string()).unwrap_or_else(|e| e)] {
+            clean(&e);
+        }
+
+        // JSON that a program can read, with the names as they came, and nothing in it that a terminal acts on.
+        let text = pretty(&all).unwrap();
+        clean(&text);
+        let back: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(back["settings"][0]["word"], bad);
+        // It is sent back as it came.
+        assert_eq!(json!(Step::Set { word: all.settings[0].word.clone(), to: all.settings[0].value.clone() }), json!({ "do": "set", "word": bad, "to": bad }));
+    }
+    // What was typed here, and the name of the device in it.
+    for bad in &HOSTILE[..5] {
+        clean(&run(&["--on", bad, "theme"]).unwrap_err());
+        clean(&run(&[&format!("--{bad}")]).unwrap_err());
+    }
 }

@@ -1164,6 +1164,18 @@ function start(): void {
   });
   followOwn((text) => ctx.toast(text, "error"));
   onOwn(() => ctx.emit("choices-moved", undefined));
+  // What other computers changed in the settings here. Those from before are in the list already.
+  let told: number | null = null;
+  const tellChanges = () =>
+    api.settingsChanges().then((all) => {
+      for (const c of all) {
+        if (told === null) messages.earlier(c.text, c.at);
+        else if (c.at > told) messages.say(c.text);
+      }
+      told = all.at(-1)?.at ?? told ?? 0;
+    }).catch((e: unknown) => void log("error", "changes of the settings: " + errText(e)));
+  void tellChanges();
+  void listen("tether://own", tellChanges).catch((e: unknown) => void log("error", "listen settings: " + errText(e)));
   onOwn(() => {
     // Chosen in a terminal, or on another computer.
     const to = mine().theme ?? systemTheme();

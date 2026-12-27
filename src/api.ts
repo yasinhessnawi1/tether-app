@@ -579,6 +579,8 @@ export const api = {
   /** The person's yes or no to the same settings on their computers, for this one. */
   ownShare: (on: boolean) => invoke<void>("own_share", { on }),
   ownAbout: () => invoke<OwnAbout>("own_about"),
+  /** What other computers changed in the settings here, the newest last. */
+  settingsChanges: () => invoke<{ at: number; text: string }[]>("settings_changes"),
   /** What Claude remembers on this computer, per account. */
   mindMap: () => invoke<Mind[]>("mind_map"),
   /** The rooms where sessions of different accounts write to each other. Without a room it is Everyone. */

@@ -1,11 +1,12 @@
 use super::*;
 
 fn listed(n: usize) -> Listed {
-    let two = |a: &str, b: &str| vec![(a.to_string(), a.to_string()), (b.to_string(), b.to_string())];
-    let item = |word: &str, part: &str, value: &str, to: Vec<(String, String)>| Item { word: word.into(), name: format!("The {word}"), part: part.into(), value: value.into(), now: value.into(), to, ..Item::default() };
-    let mut settings = vec![item("theme", "look", "light", [two("system", "light"), vec![("dark".into(), "dark".into())]].concat()), item("contrast", "look", "off", two("on", "off")), Item { place: "tether pair".into(), ..item("machines", "machines", "2 machines", Vec::new()) }];
+    let one = |a: &str| (Word::new(a), Text::new(a));
+    let two = |a: &str, b: &str| vec![one(a), one(b)];
+    let item = |word: &str, part: &str, value: &str, to: Vec<(Word, Text)>| Item { word: Word::new(word), name: Text::new(&format!("The {word}")), part: Text::new(part), value: Word::new(value), now: Text::new(value), to, ..Item::default() };
+    let mut settings = vec![item("theme", "look", "light", [two("system", "light"), vec![one("dark")]].concat()), item("contrast", "look", "off", two("on", "off")), Item { place: Text::new("tether pair"), ..item("machines", "machines", "2 machines", Vec::new()) }];
     settings.extend((0..n).map(|i| item(&format!("more-{i}"), "about", "on", two("on", "off"))));
-    Listed { device: "Attic".into(), settings, ..Listed::default() }
+    Listed { device: Text::new("Attic"), settings, ..Listed::default() }
 }
 
 /// What stands on the screen, without how.
@@ -46,11 +47,11 @@ fn a_walk_through_the_list() {
     assert!(matches!(s.press(Key::Back, 5), Do::Nothing) && s.open.is_none());
     s.press(Key::Enter, 5);
     s.press(Key::Down, 5);
-    assert!(matches!(s.press(Key::Enter, 5), Do::Set(w, to) if w == "theme" && to == "dark"));
+    assert!(matches!(s.press(Key::Enter, 5), Do::Set(w, to) if w.is("theme") && to.is("dark")));
 
     // On or off at once.
     s.press(Key::Down, 5);
-    assert!(matches!(s.press(Key::Enter, 5), Do::Set(w, to) if w == "contrast" && to == "on"));
+    assert!(matches!(s.press(Key::Enter, 5), Do::Set(w, to) if w.is("contrast") && to.is("on")));
     // One that is only shown says where it is done.
     s.press(Key::Last, 5);
     assert!(matches!(s.press(Key::Enter, 5), Do::Nothing));
@@ -79,10 +80,31 @@ fn what_somebody_else_changed_leaves_the_person_where_they_are() {
     s.press(Key::Down, 5);
     let mut next = listed(3);
     next.settings.remove(0);
-    next.settings[0].now = "on".into();
+    next.settings[0].now = Text::new("on");
     s.renew(next);
-    assert_eq!((s.now().unwrap().word.as_str(), s.now().unwrap().now.as_str()), ("contrast", "on"));
+    assert!(s.now().unwrap().word.is("contrast") && &*s.now().unwrap().now == "on");
     s.renew(Listed::default());
     assert!(s.now().is_none() && matches!(s.press(Key::Enter, 5), Do::Nothing));
     s.draw(80, 24);
+}
+
+#[test]
+fn nothing_that_another_device_says_steers_the_terminal() {
+    for bad in crate::settings::tests::HOSTILE {
+        let mut s = Screen::new(crate::settings::tests::hostile(bad));
+        let mut seen = String::new();
+        for _ in 0..3 {
+            s.press(Key::Enter, 5);
+            seen += &s.draw(80, 40);
+            s.press(Key::Back, 5);
+        }
+        s.say = Text::new(bad);
+        seen += &s.draw(80, 40);
+        // What stands there without the ways to draw it, which are all of this file.
+        for own in [BOLD, DIM, TURNED, PLAIN, "\x1b[H", "\x1b[K", "\x1b[J", "\r\n"] {
+            seen = seen.replace(own, "");
+        }
+        assert!(!seen.contains(crate::unseen::is_unseen) && !seen.contains(['\n', '\r']), "{seen:?}");
+        assert!(s.draw(80, 40).split("\r\n").count() <= 40);
+    }
 }
