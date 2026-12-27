@@ -14,6 +14,7 @@
 #   cutN     the connection drops after N bytes of the command's input
 #   failN    the Nth call to this host name fails, the others work
 #   dash     the remote sh is dash
+#   newkey   its key is not known here, and the settings would accept it
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 mkdir -p "$root/log"
 
@@ -39,7 +40,7 @@ fi
 host=$1
 shift
 if [ -n "$ask" ]; then
-  [ "$ask" = check ] && [ ! -f "$root/log/noline" ]
+  [ "$ask" = check ] && [ ! -f "$root/log/noline" ] && [ "${host#*.}" != newkey ] && [ "${host#*.}" != down ]
   exit
 fi
 # Like the real client: the words of the command joined by single spaces.
@@ -55,6 +56,9 @@ case "$mode" in
   down)
     echo "ssh: connect to host $host port 22: Connection refused" >&2
     exit 255
+    ;;
+  newkey)
+    case "$opts" in *StrictHostKeyChecking=yes*) echo "Host key verification failed." >&2; exit 255 ;; esac
     ;;
   hang)
     echo $$ > "$root/log/hang.pid"

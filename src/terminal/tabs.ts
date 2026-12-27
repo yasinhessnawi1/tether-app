@@ -36,6 +36,8 @@ export interface KeptTab {
   id: string;
   spec: TermSpec;
   meta: TabMeta;
+  /** It does not run yet, and why. */
+  why?: string;
 }
 
 /**
@@ -146,6 +148,8 @@ interface Tab {
   since: number;
   /** Of a page: the address it was opened for. */
   opened?: string;
+  /** Why nothing runs in it. */
+  why?: string;
 }
 
 /** A program may animate its title; the tab strip follows at most this often. */
@@ -588,12 +592,20 @@ export class TermTabs {
 
   /** Show terminals that already run, in their old order; `activeKey` (else the last) comes to the front. */
   restore(kept: KeptTab[], activeKey: string | null): void {
-    for (const k of kept) if (!this.has(k.meta.key)) this.create(k.spec, k.meta, k.id);
+    for (const k of kept) if (!this.has(k.meta.key)) this.create(k.spec, k.meta, k.id, k.why);
     this.remembered();
     const front = this.tabs.find((t) => t.key === activeKey) ?? this.tabs[this.tabs.length - 1];
     // The person may have gone to the fixed place while the tabs were being read.
     if (this.fixedOn) this.before ??= front ?? null;
     else if (front) this.activate(front);
+  }
+
+  /** Another reason why nothing runs in it. */
+  setWhy(key: string, why: string): void {
+    const tab = this.tabs.find((t) => t.key === key);
+    if (!tab?.why) return;
+    tab.why = why;
+    if (tab === this.active && this.lineFor === "ended") this.say(null);
   }
 
   /** Does something with tabs without taking the person away from where they are, or from what they type. */
@@ -724,12 +736,15 @@ export class TermTabs {
       this.lineFor = "ended";
       this.line.hidden = false;
       this.line.classList.add("is-hands");
-      this.line.textContent = v.resumes() ? "Ended. Click here to resume." : "Ended. Click here to start again.";
+      const why = this.active?.why;
+      this.line.classList.toggle("is-why", !!why);
+      this.line.textContent = why ? why + " Click here to go on with it now." : v.resumes() ? "Ended. Click here to resume." : "Ended. Click here to start again.";
       return;
     }
     this.lineFor = what;
     this.line.hidden = !what;
     this.line.classList.toggle("is-hands", what === "hands");
+    this.line.classList.toggle("is-why", false);
     if (what) this.line.textContent = what === "moment" ? "Listens in a moment" : (by?.name ? `Opened by "${by.name}". ` : "") + "Click here to type" + (this.last !== undefined && this.opts.pane === "claude" ? `, or go back with ${keyText("back", IS_MAC)}.` : ".");
     if (what === "moment") this.lineTimer = window.setTimeout(() => this.say(null), CAREFUL_MS);
   }
@@ -987,7 +1002,7 @@ export class TermTabs {
     });
   }
 
-  private create(spec: TermSpec, meta: TabMeta, attachTo: string | null = null): void {
+  private create(spec: TermSpec, meta: TabMeta, attachTo: string | null = null, why?: string): void {
     const host = h("div", { class: "term-host" });
     const paneEl = h("div", { class: "term-pane" }, host);
     // The pane is laid out (not display:none) while xterm opens in it, so the
@@ -1009,6 +1024,7 @@ export class TermTabs {
             this.statusChanged(tab, null);
           } else if (tab) {
             tab.since = Date.now();
+            delete tab.why;
             this.paint(tab);
             this.showTitle(tab);
           }
@@ -1072,6 +1088,11 @@ export class TermTabs {
     if (attachTo !== null) {
       // restore() brings one of them to the front once all are there
       paneEl.style.display = "none";
+      if (why) {
+        tab.why = why;
+        view.stand(spec);
+        return;
+      }
       view.attach(spec, attachTo).catch(() => {});
       return;
     }

@@ -84,6 +84,7 @@ enum There {
 
 fn look(r: &Running) -> Result<There, String> {
     let (machine, _) = place(&r.note).ok_or("the description of its tab cannot be read")?;
+    crate::ssh::knock(&machine)?;
     let row = sessions::list_sessions_impl(&machine)?.into_iter().find(|s| s.session_id == r.session);
     Ok(row.map_or(There::None, |s| if s.live.is_some() { There::Runs } else { There::Free }))
 }
@@ -97,7 +98,11 @@ fn wants_person(why: &str) -> bool {
 #[derive(Default)]
 struct Wait {
     n: usize,
+    /// Only the person can go on with it.
+    theirs: bool,
     next: Option<Instant>,
+    /// What its tab says.
+    told: Option<&'static str>,
     /// Since when the old Claude is seen there.
     runs: Option<Instant>,
 }
@@ -107,32 +112,75 @@ enum Do {
     Later,
     Start,
     Drop,
-    Lost(String),
+    /// Its tab stands there and says why. It is still waited for.
+    Tell(&'static str),
+    /// The same, and nothing is tried any more.
+    Theirs(String),
+}
+
+const AWAY: &str = "Its computer cannot be reached. It goes on by itself when it can.";
+const ENDING: &str = "Its old Claude still runs there. It goes on here when that one has ended.";
+const RUNS: &str = "Its old Claude still runs there, and a second one beside it would disturb it. It goes on here when that one has ended.";
+const SIGN_IN: &str = "Its computer asks for a sign-in, or is not known here yet.";
+
+/// A tab for one that is not back yet.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct Stand {
+    pub tab: String,
+    pub note: String,
+    pub why: String,
+    /// The person has to do something.
+    pub asks: bool,
+    pub works: bool,
+}
+
+static STANDS: Mutex<Vec<Stand>> = Mutex::new(Vec::new());
+
+fn stand(r: &Running, why: String) {
+    let mut all = STANDS.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|s| s.tab != r.tab);
+    // As it starts again: a click in the tab does just that.
+    let Some((_, note)) = back(r) else { return };
+    all.push(Stand { tab: r.tab.clone(), note, asks: why != AWAY && why != ENDING, why, works: r.works });
+}
+
+/// Those that are not back yet.
+pub fn stands(ptys: &PtyManager) -> Vec<Stand> {
+    STANDS.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|s| ptys.expected(&s.tab)).cloned().collect()
 }
 
 impl Wait {
     fn due(&self, now: Instant) -> bool {
-        self.next.is_none_or(|at| now >= at)
+        !self.theirs && self.next.is_none_or(|at| now >= at)
     }
 
     fn saw(&mut self, there: Result<There, String>, tries: u32, now: Instant) -> Do {
         self.next = Some(now + Duration::from_secs(PAUSES[self.n.min(PAUSES.len() - 1)]));
         self.n += 1;
         match there {
-            Err(why) if wants_person(&why) => Do::Lost(format!("its computer asks for a sign-in. {BY_HAND}")),
-            Err(_) => Do::Later,
+            Err(why) if wants_person(&why) => self.theirs(SIGN_IN.into()),
+            Err(_) => self.tell(AWAY),
             Ok(There::None) => Do::Drop,
-            Ok(There::Runs) if now.duration_since(*self.runs.get_or_insert(now)) >= ENDS => {
-                Do::Lost(format!("its old Claude still runs there, and a second one beside it would disturb it. {BY_HAND}"))
-            }
-            Ok(There::Runs) => Do::Later,
-            Ok(There::Free) if tries >= TRIES => Do::Lost(format!("it went down {TRIES} times in a row. {BY_HAND}")),
+            Ok(There::Runs) if now.duration_since(*self.runs.get_or_insert(now)) >= ENDS => self.tell(RUNS),
+            Ok(There::Runs) => self.tell(ENDING),
+            Ok(There::Free) if tries >= TRIES => self.theirs(format!("It went down {TRIES} times in a row.")),
             Ok(There::Free) => Do::Start,
         }
     }
-}
 
-const BY_HAND: &str = "To go on with it, open it from the list of sessions.";
+    fn tell(&mut self, why: &'static str) -> Do {
+        if self.told == Some(why) {
+            return Do::Later;
+        }
+        self.told = Some(why);
+        Do::Tell(why)
+    }
+
+    fn theirs(&mut self, why: String) -> Do {
+        self.theirs = true;
+        Do::Theirs(why)
+    }
+}
 
 /// This Tether has the terminals of the one that wrote the list `name`, see `again::inherit`.
 pub(crate) fn inherit(ptys: &PtyManager, name: &str) {
@@ -215,6 +263,7 @@ fn bring_one(ptys: &PtyManager, waits: &mut HashMap<String, Wait>, look: &dyn Fn
         // Closed from another device meanwhile.
         end.left.retain(|r| r.tab.is_empty() || ptys.expected(&r.tab));
         waits.retain(|id, _| end.left.iter().any(|r| r.session == *id));
+        STANDS.lock().unwrap_or_else(|e| e.into_inner()).retain(|s| end.left.iter().any(|r| r.tab == s.tab));
         end.left.iter().find(|r| waits.get(&r.session).is_none_or(|w| w.due(Instant::now()))).cloned()
     };
     let Some(mut r) = next else { return true };
@@ -234,7 +283,7 @@ fn bring_one(ptys: &PtyManager, waits: &mut HashMap<String, Wait>, look: &dyn Fn
             r.tries += 1;
             r.since = again::now();
             end.left[n] = r.clone();
-        } else {
+        } else if does == Do::Drop {
             end.left.remove(n);
         }
     }
@@ -247,14 +296,18 @@ fn bring_one(ptys: &PtyManager, waits: &mut HashMap<String, Wait>, look: &dyn Fn
             Ok(None) => gone(&r),
             Err(e) if r.tries < TRIES => eprintln!("session {} did not come back: {e}", r.session),
             Err(e) => {
-                gone(&r);
-                ptys.give_up(&r.tab);
-                tell(News::Lost(again::lost_line(&r, &format!("{}. {BY_HAND}", e.trim_end_matches('.')))));
+                waits.entry(r.session.clone()).or_default().theirs = true;
+                stand(&r, format!("{}.", e.trim_end_matches('.')));
+                tell(News::Stands);
             }
         },
-        Do::Lost(why) => {
-            ptys.give_up(&r.tab);
-            tell(News::Lost(again::lost_line(&r, &why)));
+        Do::Tell(why) => {
+            stand(&r, why.into());
+            tell(News::Stands);
+        }
+        Do::Theirs(why) => {
+            stand(&r, why);
+            tell(News::Stands);
         }
         _ => ptys.give_up(&r.tab),
     }
@@ -313,17 +366,22 @@ mod tests {
     fn the_old_one_is_waited_for() {
         let (mut w, t) = (Wait::default(), Instant::now());
         assert!(w.due(t));
-        assert_eq!(w.saw(Err("Connection refused".into()), 0, t), Do::Later);
+        assert_eq!(w.saw(Err("Connection refused".into()), 0, t), Do::Tell(AWAY));
         assert!(!w.due(t + Duration::from_secs(2)) && w.due(t + Duration::from_secs(3)));
         for n in 0..500 {
             assert_eq!(w.saw(Err("timed out after 45 s".into()), 0, t + Duration::from_secs(300 * n)), Do::Later);
         }
-        assert_eq!(w.saw(Ok(There::Runs), 0, t), Do::Later);
+        assert_eq!(w.saw(Ok(There::Runs), 0, t), Do::Tell(ENDING));
         assert_eq!(w.saw(Ok(There::Runs), 0, t + ENDS - LOOK), Do::Later);
-        assert!(matches!(w.saw(Ok(There::Runs), 0, t + ENDS), Do::Lost(_)));
+        assert_eq!(w.saw(Ok(There::Runs), 0, t + ENDS), Do::Tell(RUNS));
+        assert_eq!(w.saw(Ok(There::Runs), 0, t + ENDS + LOOK), Do::Later, "said once");
+        assert!(w.due(t + ENDS * 2), "it is still waited for");
         assert_eq!(w.saw(Ok(There::Free), 0, t), Do::Start);
-        assert!(matches!(w.saw(Ok(There::Free), TRIES, t), Do::Lost(_)));
         assert_eq!(w.saw(Ok(There::None), 0, t), Do::Drop);
-        assert!(matches!(w.saw(Err("devvm: Permission denied (publickey)".into()), 0, t), Do::Lost(_)));
+        for (there, tries) in [(Ok(There::Free), TRIES), (Err("devvm: Permission denied (publickey)".into()), 0), (Err("Host key verification failed.".into()), 0)] {
+            let mut w = Wait::default();
+            assert!(matches!(w.saw(there, tries, t), Do::Theirs(_)));
+            assert!(!w.due(t + ENDS * 9), "nothing is tried without the person");
+        }
     }
 }

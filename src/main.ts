@@ -1093,16 +1093,47 @@ function start(): void {
     if (!n || !claudeTabs) return;
     if (!claudeTabs.hasPty(id)) {
       if (n.spec.machine !== "local" && !overSsh(n.spec.machine)) return; // a paired device opened it, and shows it
-      const tabs = claudeTabs;
-      tabs.aside(() => {
-        if (tabs.has(n.key) && !tabs.isRunning(n.key)) tabs.closeKey(n.key);
-        tabRecs.set(n.key, (n.extra as TabRec | null | undefined) ?? { machine: n.spec.machine, cwd: n.spec.cwd, session: null, keepWorkspace: false });
-        tabs.restore([{ id, spec: n.spec, meta: keptMeta(n) }], n.key);
-      }, frontBefore.takes(n.key, activeClaudeKey, tabs.pageInFront()));
-      frontBefore.placed(activeClaudeKey);
+      placeAgain(n, id);
     }
     ctx.toast(`"${n.title}" was interrupted and is back.`);
   };
+  const placeAgain = (n: TabNote, id: string, why?: string): void => {
+    const tabs = claudeTabs!;
+    awaited.delete(n.key);
+    tabs.aside(() => {
+      if (tabs.has(n.key) && !tabs.isRunning(n.key)) tabs.closeKey(n.key);
+      tabRecs.set(n.key, (n.extra as TabRec | null | undefined) ?? { machine: n.spec.machine, cwd: n.spec.cwd, session: null, keepWorkspace: false });
+      tabs.restore([{ id, spec: n.spec, meta: keptMeta(n), why }], n.key);
+    }, frontBefore.takes(n.key, activeClaudeKey, tabs.pageInFront()));
+    frontBefore.placed(activeClaudeKey);
+  };
+  /** Tabs over ssh that stand there until their machine answers (ssh_back.rs), each with the name of its terminal. */
+  const awaited = new Map<string, { tab: string; works: boolean }>();
+  const showStanding = (all: Awaited<ReturnType<typeof api.notBack>>["stands"]): void => {
+    for (const s of all) {
+      const n = readNote(s.note);
+      if (!n || !claudeTabs || claudeTabs.isRunning(n.key)) continue;
+      if (awaited.has(n.key)) claudeTabs.setWhy(n.key, s.why);
+      else placeAgain(n, s.tab, s.why);
+      awaited.set(n.key, { tab: s.tab, works: s.works });
+      const id = (n.extra as TabRec | null | undefined)?.far?.id;
+      if (id) claudeTabs.isSession(n.key, id);
+      if (!s.asks) stuck.delete(n.key);
+      else if (stuck.get(n.key)?.why !== s.why) stuck.set(n.key, { title: n.title, since: Date.now(), why: s.why });
+    }
+    if (all.length) ctx.emit("tab-says", undefined);
+  };
+  /** The person was quicker, or closed the tab: it is not waited for any more. */
+  const waitsNoMore = (key: string): boolean => {
+    const was = awaited.get(key);
+    if (!was) return false;
+    awaited.delete(key);
+    void api.ptyKill(was.tab).catch(() => {});
+    // The line may break again before it is up.
+    lines.set(key, { n: 0, worked: was.works, short: 0, waits: false });
+    return true;
+  };
+  ctx.on("tab-told", (key) => claudeTabs?.isRunning(key) && waitsNoMore(key) && stuck.delete(key));
   const restored = restoreTabs()
     .catch((e: unknown) => {
       void log("error", "restore: " + errText(e));
@@ -1230,6 +1261,7 @@ function start(): void {
   };
   ctx.on("tab-broke", (b) => void (b.line ? lineBack(b.key, b.worked, b.sure) : bringBack(b.key, b.worked, b.sure, b.unseen)));
   ctx.on("tab-gone", (key) => {
+    waitsNoMore(key);
     lines.delete(key);
     if (stuck.delete(key)) ctx.emit("tab-says", undefined);
   });
@@ -1487,7 +1519,11 @@ function start(): void {
   onAppEvent("tether://show-questions", () => byMenu(() => layout.showLower("shelf")));
   listen<string>("tether://came-back", (e) => void restored.then(() => cameBack(e.payload)).catch((x: unknown) => void log("error", "came back: " + errText(x)))).catch((e: unknown) => void log("error", "listen came-back: " + errText(e)));
   // Also asked for at the start: some are given up before this page is there.
-  const notBack = () => void api.notBack().then((all) => all.forEach((line) => ctx.toast(line, "error"))).catch((e: unknown) => void log("error", "not back: " + errText(e)));
+  const notBack = () => void api.notBack().then(async (told) => {
+    told.lines.forEach((line) => ctx.toast(line, "error"));
+    await restored;
+    showStanding(told.stands);
+  }).catch((e: unknown) => void log("error", "not back: " + errText(e)));
   onAppEvent("tether://not-back", notBack);
   notBack();
   listen<string>("tether://not-carried", (e) => ctx.toast("A session at its limit could not go on by itself: " + e.payload, "error")).catch((e: unknown) => void log("error", "listen not-carried: " + errText(e)));

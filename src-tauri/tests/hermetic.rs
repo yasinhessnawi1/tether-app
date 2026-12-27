@@ -814,7 +814,18 @@ fn comes_back_over_ssh(fx: &Fx) {
     };
     let file = machines::config_dir().join(ssh_back::WINDOW);
     // The second one still runs over there, and the third has said nothing yet.
-    let lost = [one(id, "pty-801"), one(RID_PLAIN, "pty-802"), one("bbbbbbbb-0000-4000-8000-0000000000cc", "pty-803")];
+    let at = |id: &str, tab: &str, host: &str| {
+        let mut r = one(id, tab);
+        r["note"] = r["note"].as_str().unwrap().replace("\"devvm\"", &format!("\"{host}\"")).into();
+        r
+    };
+    let lost = [
+        one(id, "pty-801"),
+        one(RID_PLAIN, "pty-802"),
+        one("bbbbbbbb-0000-4000-8000-0000000000cc", "pty-803"),
+        at("bbbbbbbb-0000-4000-8000-0000000000dd", "pty-804", "devvm.newkey"),
+        at("bbbbbbbb-0000-4000-8000-0000000000ee", "pty-805", "devvm.down"),
+    ];
     write(&file, serde_json::to_vec(&lost).unwrap());
     let before = claude_log(&fx.rhome).len();
     let mgr = pty::PtyManager::default();
@@ -833,6 +844,19 @@ fn comes_back_over_ssh(fx: &Fx) {
     let args = runs().pop().expect("it started there");
     assert!(args.starts_with(&format!("--resume {id} --permission-mode plan ")) && args.contains("-- [From Tether, not typed by the person]") && !args.contains("Build it"), "{args}");
     assert!(mgr.expected("pty-802"), "it is waited for");
+    let end = Instant::now() + Duration::from_secs(20);
+    let stands = || {
+        let mut all: Vec<_> = ssh_back::stands(&mgr).into_iter().map(|s| (s.tab, s.asks)).collect();
+        all.sort();
+        all
+    };
+    while stands().len() < 3 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(stands(), [("pty-802".to_string(), false), ("pty-804".to_string(), true), ("pty-805".to_string(), false)], "each tab stands there with its reason");
+    mgr.kill("pty-804").unwrap();
+    mgr.kill("pty-805").unwrap();
+    assert_eq!(stands().len(), 1, "their tabs were closed");
 
     let kept = || -> Vec<String> {
         let all: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();

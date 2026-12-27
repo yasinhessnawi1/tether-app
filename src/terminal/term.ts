@@ -377,6 +377,14 @@ export class TermView {
     return this.connect(spec, null, say, by);
   }
 
+  /** Nothing runs in it yet; it starts when the person wants it to. */
+  stand(spec: TermSpec): void {
+    this.spec = spec;
+    this.exited = true;
+    this.term.write("\x1b[2m[press Enter to go on with it now, or close the tab]\x1b[0m\r\n");
+    this.notify();
+  }
+
   /** Show a terminal that already runs, with what it has shown so far. */
   attach(spec: TermSpec, id: string): Promise<void> {
     return this.connect(spec, id);

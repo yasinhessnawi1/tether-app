@@ -257,6 +257,13 @@
   pointer-events: auto;
 }
 
+.term-line.is-why {
+  width: max-content;
+  max-width: min(520px, calc(100% - 40px));
+  white-space: normal;
+  text-align: center;
+}
+
 /* find bar over a terminal (Cmd+F) */
 .term-find {
   position: absolute;

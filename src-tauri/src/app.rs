@@ -1157,6 +1157,7 @@ pub fn run() {
                         again::say_lost(line);
                         let _ = h.emit_to(MAIN_WINDOW, "tether://not-back", ());
                     }
+                    again::News::Stands => drop(h.emit_to(MAIN_WINDOW, "tether://not-back", ())),
                     again::News::Stuck(why) => drop(h.emit_to(MAIN_WINDOW, "tether://not-carried", why)),
                 };
                 again::keep(app.state::<pty::PtyManager>().inner().clone(), again::WINDOW, hears.clone());

@@ -116,6 +116,8 @@ pub enum News {
     Stuck(String),
     /// One does not come back by itself: which, why, and what the person can do.
     Lost(String),
+    /// One over ssh is not back yet, and its tab says why, see `ssh_back::stands`.
+    Stands,
 }
 
 /// What of that the window has not shown yet: its page may not be there when it is said.
@@ -129,8 +131,16 @@ pub fn say_lost(line: String) {
 
 #[cfg(feature = "gui")]
 #[tauri::command]
-pub fn not_back() -> Vec<String> {
-    std::mem::take(&mut *UNSAID.lock().unwrap_or_else(|e| e.into_inner()))
+pub fn not_back(ptys: tauri::State<'_, PtyManager>) -> NotBack {
+    NotBack { lines: std::mem::take(&mut *UNSAID.lock().unwrap_or_else(|e| e.into_inner())), stands: crate::ssh_back::stands(&ptys) }
+}
+
+/// `lines`: each is said once. `stands`: all there are.
+#[cfg(feature = "gui")]
+#[derive(serde::Serialize)]
+pub struct NotBack {
+    lines: Vec<String>,
+    stands: Vec<crate::ssh_back::Stand>,
 }
 
 /// How often the ends of the conversations are read for a limit.

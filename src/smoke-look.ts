@@ -400,6 +400,43 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     return ways.length + " ways";
   });
 
+  await check("a tab over ssh that is not back yet", async () => {
+    const { notBack, ptyKill } = api;
+    const ended: string[] = [];
+    const before = inFront();
+    let why = "Its computer cannot be reached. It goes on by itself when it can.";
+    let asks = false;
+    const far = "aaaaaaaa-0000-4000-8000-0000000000fa";
+    const note = JSON.stringify({
+      v: 1, pane: "claude", key: "far-garden", title: "Water the far beds",
+      extra: { machine: "farbox", cwd: "/srv/garden", session: null, keepWorkspace: false, far: { id: far } },
+      spec: { machine: "farbox", kind: "claude", cwd: "/srv/garden", args: ["--resume", far] },
+    });
+    api.notBack = async () => ({ lines: [], stands: [{ tab: "pty-far-1", note, why, asks, works: true }] });
+    api.ptyKill = async (id) => void ended.push(id);
+    const tabs = () => shown(".lay-claude .term-tab").filter((t) => /Water the far beds/.test(t.textContent ?? ""));
+    const queued = () => shown(".wts-row").some((r) => /Water the far beds/.test(r.textContent ?? ""));
+    try {
+      await emit("tether://not-back");
+      await must(() => tabs().length === 1, "it has no tab");
+      if (inFront() !== before) throw new Error("it came to the front: " + inFront());
+      await click(tabs()[0]);
+      await must(() => line() === why + " Click here to go on with it now.", () => "the line says " + JSON.stringify(line()));
+      if (queued()) throw new Error("it asks for the person although it goes on by itself");
+      [why, asks] = ["Its computer asks for a sign-in, or is not known here yet.", true];
+      await emit("tether://not-back");
+      await must(() => line().startsWith(why) && queued(), () => "then the line says " + JSON.stringify(line()) + (queued() ? "" : ", and it is not in Needs you"));
+      if (env.pictures) await picture(hd.ctx.theme() + "-not-back");
+      if (tabs().length !== 1) throw new Error("it has " + tabs().length + " tabs");
+      claude.closeKey("far-garden");
+      await must(() => ended.join() === "pty-far-1" && !queued(), () => "closed, and ended was " + JSON.stringify(ended));
+    } finally {
+      claude.closeKey("far-garden");
+      Object.assign(api, { notBack, ptyKill });
+    }
+    return "it says why, asks only when it must, and is waited for no more once closed";
+  });
+
   await check("the moment after a change", async () => {
     // A click, and at once a letter and Enter. Tried again when the Mac was too slow for it.
     const at: { key: string; ms: number }[] = [];

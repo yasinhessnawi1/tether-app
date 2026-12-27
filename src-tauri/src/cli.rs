@@ -224,7 +224,7 @@ fn serve() -> Result<(), String> {
         crate::again::News::Back(id) => println!("a session came back in terminal {id}"),
         crate::again::News::Carried(id) => println!("a session at its limit goes on in terminal {id}"),
         // It stands in the log already.
-        crate::again::News::Lost(_) => {}
+        crate::again::News::Lost(_) | crate::again::News::Stands => {}
         crate::again::News::Stuck(why) => eprintln!("a session at its limit could not go on by itself: {why}"),
     };
     crate::again::keep(ptys.clone(), crate::again::SERVICE, hears);

@@ -102,6 +102,8 @@ export interface ClaudeTabs {
   focus(): void;
   /** Show terminals that already run (kept over a reload or a restart of Tether). */
   restore(kept: KeptTab[], activeKey: string | null): void;
+  /** Another reason why one of those does not run yet. */
+  setWhy(key: string, why: string): void;
   /** Show a terminal that already runs, whoever opened it. */
   show(kept: KeptTab): void;
   hasPty(id: string): boolean;
@@ -392,6 +394,7 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
     restore(kept, activeKey) {
       tabs?.restore(kept, activeKey);
     },
+    setWhy: (key, why) => tabs?.setWhy(key, why),
     pageCount: () => tabs?.pages().length ?? 0,
     pageInFront: () => tabs?.pageInFront() ?? false,
     setFixed: (f) => tabs?.setFixed(f),
