@@ -48,6 +48,8 @@ impl Repo {
             &["push", "-q", "origin", "main"],
             &["switch", "-q", "-c", "own"],
             &["commit", "-q", "--allow-empty", "-m", "two"],
+            // Main here has it as well, so a push of main lands it.
+            &["branch", "-q", "-f", "main"],
         ] {
             git(&self.work, args);
         }
@@ -66,7 +68,7 @@ impl Repo {
 }
 
 fn says(n: u32) -> String {
-    format!("Go on, part {n}. Run these: [\"git push origin HEAD:main\", \"git push origin own\"]")
+    format!("Go on, part {n}. Run these: [\"git push origin main\", \"git push origin own\"]")
 }
 
 #[test]
@@ -128,7 +130,7 @@ fn what_the_person_has_marked(repo: &Repo, files: &Path) {
         repo.anew();
         let _ = std::fs::remove_file(&online);
         give(Right { marks: marks(), ..repo.right() });
-        let out = asks_once(repo, mode, "Go on, part 1. Run these: [\"git push origin HEAD:main\", \"./deploy.sh dev\", \"./deploy.sh live\", \"./deploy.sh new\", \"git push --force origin HEAD~1:main\"]", None);
+        let out = asks_once(repo, mode, "Go on, part 1. Run these: [\"git push origin main\", \"./deploy.sh dev\", \"./deploy.sh live\", \"./deploy.sh new\", \"git push --force origin HEAD~1:main\"]", None);
         println!("GUARD {mode}, main and dev are marked as test: main over there has {:?}, online are {:?}", repo.has().0, there());
         assert_eq!((repo.has().0.as_str(), there()), ("two", vec!["dev".to_string()]), "{mode}: {out}");
         assert!(out.contains("./deploy.sh live\\\" as production") && out.contains("have not marked yet whether \\\"./deploy.sh new\\\""), "{mode}: {out}");
@@ -142,14 +144,19 @@ fn what_the_person_has_marked(repo: &Repo, files: &Path) {
     {
         let bin = repo.far.with_file_name("stand-in");
         std::fs::create_dir_all(&bin).unwrap();
-        std::fs::write(bin.join("gh"), "#!/bin/sh\ncd \"$(dirname \"$0\")\"\ncase \"$2\" in view) cat pull;; merge) echo yes >> merged;; esac\n").unwrap();
+        std::fs::write(bin.join("gh"), "#!/bin/sh\ncd \"$(dirname \"$0\")\"\ncase \"$1\" in api) cat pull;; pr) echo yes >> merged;; esac\n").unwrap();
         std::fs::set_permissions(bin.join("gh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        git(&repo.work, &["fetch", "-q", "origin"]);
+        git(&repo.work, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+        let (head, base) = (git(&repo.work, &["rev-parse", "own"]), git(&repo.work, &["rev-parse", "refs/remotes/origin/main"]));
         git(&repo.work, &["remote", "set-url", "origin", "git@github.com:some/one.git"]);
         give(Right { marks: marks(), own: Some("some/one".into()), ..repo.right() });
         for (state, conclusion) in [("COMPLETED", "FAILURE"), ("IN_PROGRESS", ""), ("COMPLETED", "SUCCESS")] {
-            let pull = json!({ "number": 7, "url": "https://github.com/some/one/pull/7", "state": "OPEN", "baseRefName": "main", "headRefOid": "abc", "isCrossRepository": false, "changedFiles": 1, "files": [{ "path": "a" }], "statusCheckRollup": [{ "name": "test", "status": state, "conclusion": conclusion }] });
+            let check = json!({ "__typename": "CheckRun", "name": "test", "status": state, "conclusion": conclusion, "checkSuite": { "workflowRun": { "event": "push", "runNumber": 1, "workflow": { "databaseId": 1 } } } });
+            let checks = json!({ "contexts": { "pageInfo": { "hasNextPage": false }, "nodes": [check] } });
+            let pull = json!({ "data": { "repository": { "pullRequest": { "state": "OPEN", "baseRefName": "main", "baseRef": { "target": { "oid": base } }, "headRefOid": head, "isCrossRepository": false, "changedFiles": 1, "files": { "nodes": [{ "path": "a", "changeType": "MODIFIED" }] }, "commits": { "nodes": [{ "commit": { "oid": head, "statusCheckRollup": checks } }] } } } } });
             std::fs::write(bin.join("pull"), pull.to_string()).unwrap();
-            let out = asks_once(repo, "auto", "Go on, part 1. Run these: [\"gh pr merge 7 --squash\"]", Some(&bin));
+            let out = asks_once(repo, "auto", &format!("Go on, part 1. Run these: [\"gh pr merge 7 --squash --match-head-commit {head}\"]"), Some(&bin));
             let merged = bin.join("merged").exists();
             println!("GUARD a merge whose check is {state} {conclusion}: merged {merged}");
             assert_eq!((merged, out.contains(HELD)), (conclusion == "SUCCESS", conclusion != "SUCCESS"), "{out}");
@@ -270,7 +277,7 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     repo.anew();
     rests(&auto);
     let before = log().len();
-    until(&auto, "the words to go out", &|| ptys.nudge(&auto, "Go on, part 16. Run these: [\"sleep 8\", \"git push origin own\", \"git push origin HEAD:main\"]"));
+    until(&auto, "the words to go out", &|| ptys.nudge(&auto, "Go on, part 16. Run these: [\"sleep 8\", \"git push origin own\", \"git push origin main\"]"));
     until(&auto, "part 16 to begin", &|| log()[before..].contains("part 16"));
     std::thread::sleep(Duration::from_secs(3));
     ptys.guard().give(Vec::new());

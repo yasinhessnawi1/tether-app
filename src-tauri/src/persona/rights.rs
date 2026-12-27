@@ -19,12 +19,14 @@ use super::accepted::sha;
 use super::projects::{self, Known};
 use super::{Personas, ProjectId};
 use crate::desk::HERE;
-use crate::guard::{self, Guard, Mark, Marks, Passed, Right, GAPS};
+use crate::guard::{self, filter, Guard, Mark, Marks, Passed, Right, GAPS};
 use crate::{shelf, util};
 
 const WITHIN: Duration = Duration::from_secs(5);
 /// So many of what was let through are shown.
 const LAST: usize = 100;
+/// More of these are not looked through in one repository.
+const PACKAGES: usize = 50;
 /// Changed when the card says something else than before of what is given, so that no older click counts for it.
 const TERMS: u32 = 1;
 /// On Windows it has not been shown yet that the guard holds with the real Claude Code.
@@ -46,7 +48,7 @@ pub struct Way {
     pub key: String,
     /// "branch", "workflow", "script" or "command".
     pub kind: &'static str,
-    /// The workflows that name this branch.
+    /// The workflows that start at a push to it, and not at every one.
     pub starts: Vec<String>,
     /// A session wanted it.
     pub wanted: bool,
@@ -92,11 +94,9 @@ fn git(at: &str, args: &[&str]) -> Option<String> {
 
 /// Where Git would send a push from there. Err: why nobody can say, without the address when it has a password.
 fn address(at: &str) -> Result<String, String> {
-    let remotes = git(at, &["remote"]).ok_or(format!("{at} is no Git folder."))?;
-    let remotes: Vec<&str> = remotes.lines().collect();
-    let remote = remotes.iter().find(|r| **r == "origin").or(if let [one] = &remotes[..] { Some(one) } else { None });
-    let remote = remote.ok_or(format!("{at} has no address that a push would go to."))?;
-    let to = git(at, &["remote", "get-url", "--push", "--all", remote]).unwrap_or_default();
+    git(at, &["remote"]).ok_or(format!("{at} is no Git folder."))?;
+    let remote = remote_of(at).ok_or(format!("{at} has no address that a push would go to."))?;
+    let to = git(at, &["remote", "get-url", "--push", "--all", &remote]).unwrap_or_default();
     let mut to = to.lines();
     match (to.next(), to.next()) {
         (Some(one), None) => match guard::on_github(one) {
@@ -108,6 +108,12 @@ fn address(at: &str) -> Result<String, String> {
         (Some(_), Some(_)) => Err(format!("A push from {at} goes to more than one address.")),
         _ => Err(format!("{at} has no address that a push would go to.")),
     }
+}
+
+fn remote_of(at: &str) -> Option<String> {
+    let all = git(at, &["remote"])?;
+    let all: Vec<&str> = all.lines().collect();
+    all.iter().find(|r| **r == "origin").or(if let [one] = &all[..] { Some(one) } else { None }).map(|r| r.to_string())
 }
 
 /// The folders of a project on this computer that are there, each followed by its worktrees.
@@ -158,33 +164,57 @@ fn ways(places: &[Place], wanted: &[String], marks: &Marks) -> Vec<Way> {
     };
     for p in places.iter().filter(|p| !p.worktree) {
         let at = p.folder.as_str();
-        let runs = guard::workflows(Path::new(at)).unwrap_or_default();
         let far = git(at, &["for-each-ref", "--format=%(refname:strip=3) %(symref:strip=3)", "refs/remotes"]).unwrap_or_default();
         // The first branch stands there as `HEAD main`.
         let first = far.lines().find_map(|l| l.strip_prefix("HEAD ")).unwrap_or_default().to_string();
         let mut names: Vec<&str> = far.lines().map(|l| l.split(' ').next().unwrap_or_default()).filter(|b| !b.is_empty() && *b != "HEAD").collect();
         names.sort_by_key(|b| (*b != first, *b));
+        // As they stand here and in the first branch over there, which is where the guard reads them.
+        let mut runs: Vec<(String, Option<String>)> = Vec::new();
+        for tree in ["HEAD".to_string(), format!("refs/remotes/{}/{first}", remote_of(at).unwrap_or_default())] {
+            let mut c = Command::new("git");
+            c.args(["ls-tree", "-z", "--full-tree", &tree, ".github/workflows/"]).current_dir(at);
+            runs.extend(guard::workflows(c, Path::new(at)).unwrap_or_default());
+        }
+        let that = |does: &dyn Fn(&str) -> bool| {
+            let mut all: Vec<String> = runs.iter().filter(|(_, t)| t.as_deref().is_none_or(does)).map(|(n, _)| n.clone()).collect();
+            all.sort();
+            all.dedup();
+            all
+        };
         for b in names {
-            let starts = guard::starts(&runs, b);
+            let mut starts = that(&|t| filter::starts(t, b) && !filter::starts_anywhere(t));
+            starts.retain(|n| runs.iter().any(|(r, t)| r == n && t.is_some()));
             if b == first || guard::is_shared(b) || !starts.is_empty() {
                 add(guard::branch_key(b), "branch", starts);
             }
         }
-        for (file, _) in runs.iter().filter(|(_, text)| text.contains("workflow_dispatch")) {
-            add(guard::workflow(file), "workflow", Vec::new());
+        for file in that(&filter::starts_anywhere) {
+            add(guard::push_key(&file), "workflow", Vec::new());
         }
-        let package = std::fs::read_to_string(Path::new(at).join("package.json")).unwrap_or_default();
-        let known: serde_json::Value = serde_json::from_str(&package).unwrap_or_default();
-        for name in known["scripts"].as_object().into_iter().flat_map(|s| s.keys()).filter(|n| guard::deploys(n)) {
-            // One that runs before or after another is a part of that.
-            let part = ["pre", "post"].iter().any(|b| name.strip_prefix(b).is_some_and(|n| !known["scripts"][n].is_null()));
-            if let Some(key) = guard::script_key(&package, name).filter(|_| !part) {
-                add(key, "script", Vec::new());
+        for file in that(&filter::starts_at_a_merge) {
+            add(guard::merge_key(&file), "workflow", Vec::new());
+        }
+        // Another branch is another one, and the card asks about it once a session wants it.
+        for file in that(&|t| t.contains("workflow_dispatch")).iter().filter(|_| !first.is_empty()) {
+            add(guard::workflow(file, &first), "workflow", Vec::new());
+        }
+        let packages = git(at, &["ls-files", "-z", "--", "package.json", "*/package.json"]).unwrap_or_default();
+        for file in packages.split('\0').filter(|f| !f.is_empty()).take(PACKAGES) {
+            let package = std::fs::read_to_string(Path::new(at).join(file)).unwrap_or_default();
+            let folder = file.rsplit_once('/').map_or(".", |(f, _)| f);
+            let known: serde_json::Value = serde_json::from_str(&package).unwrap_or_default();
+            for name in known["scripts"].as_object().into_iter().flat_map(|s| s.keys()).filter(|n| guard::deploys(n)) {
+                // One that runs before or after another is a part of that.
+                let part = ["pre", "post"].iter().any(|b| name.strip_prefix(b).is_some_and(|n| !known["scripts"][n].is_null()));
+                if let Some(key) = guard::script_key(&package, name).filter(|_| !part) {
+                    add(guard::in_folder(&key, folder), "script", Vec::new());
+                }
             }
         }
     }
     for w in wanted {
-        let kind = [("branch ", "branch"), ("gh workflow run ", "workflow"), ("script ", "script")].iter().find(|(b, _)| w.starts_with(b)).map_or("command", |(_, k)| k);
+        let kind = [("branch ", "branch"), ("gh workflow run ", "workflow"), ("every push, by ", "workflow"), ("every merge, by ", "workflow"), ("script ", "script")].iter().find(|(b, _)| w.starts_with(b)).map_or("command", |(_, k)| k);
         add(w.clone(), kind, Vec::new());
     }
     all
@@ -356,7 +386,13 @@ mod tests {
         std::fs::create_dir_all(shop.join(".github/workflows")).unwrap();
         std::fs::write(shop.join(".github/workflows/live.yml"), "on:\n  push:\n    branches: [live]\n").unwrap();
         std::fs::write(shop.join(".github/workflows/put.yml"), "on: workflow_dispatch\n").unwrap();
+        std::fs::write(shop.join(".github/workflows/ci.yml"), "on: [push]\n").unwrap();
+        std::fs::write(shop.join(".github/workflows/after.yml"), "on:\n  pull_request:\n    types: [closed]\n").unwrap();
+        std::fs::create_dir_all(shop.join("web")).unwrap();
+        std::fs::write(shop.join("web/package.json"), r#"{ "scripts": { "deploy": "put web" } }"#).unwrap();
         std::fs::write(shop.join("package.json"), r#"{ "scripts": { "build": "x", "deploy:dev": "put dev", "predeploy:dev": "x", "deploy-and-publish": "y" } }"#).unwrap();
+        run(&shop, &["add", "."]);
+        run(&shop, &["commit", "-q", "-m", "two"]);
         for b in ["trunk-2", "live", "own", "release/1"] {
             run(&shop, &["update-ref", &format!("refs/remotes/origin/{b}"), "HEAD"]);
         }
@@ -368,8 +404,11 @@ mod tests {
             ("branch trunk-2", "branch", false, 0),
             ("branch live", "branch", false, 1),
             ("branch release/1", "branch", false, 0),
-            ("gh workflow run put.yml", "workflow", false, 0),
+            ("every push, by ci.yml", "workflow", false, 0),
+            ("every merge, by after.yml", "workflow", false, 0),
+            ("gh workflow run put.yml --ref trunk-2", "workflow", false, 0),
             ("script deploy:dev: x ; put dev", "script", false, 0),
+            ("script deploy: put web [in web]", "script", false, 0),
             ("make deploy-dev", "command", true, 0),
         ]);
         assert!(card.ways.iter().all(|w| w.mark.is_none()), "no name says it");

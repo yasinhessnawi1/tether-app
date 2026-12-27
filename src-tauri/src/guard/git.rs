@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use super::filter;
 use super::judge::{self, Deploy, Fact, Push};
 use super::turns::{Mark, Marks};
 
@@ -94,7 +95,7 @@ impl<'a> Place<'a> {
         let nothing = match fact {
             Fact::Push(p) => return self.own_branch(p).map(Some),
             Fact::Pull { repo, texts } => return self.pull(repo.as_deref(), texts).map(Some),
-            Fact::Merge { which, repo } => return self.merge(which.as_deref(), repo.as_deref()).map(Some),
+            Fact::Merge { number, repo, commit } => return self.merge(number, repo.as_deref(), commit.as_deref()).map(Some),
             Fact::Deploy(d) => return self.deploy(d).map(Some),
             Fact::Unsaved => self.git(&["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]).filter(String::is_empty).map(drop),
             Fact::Inside(all) => all.iter().all(|p| self.inside(p).is_some()).then_some(()),
@@ -127,22 +128,19 @@ impl<'a> Place<'a> {
         Some(Config(text.split('\0').filter(|l| !l.is_empty()).map(|l| l.split_once('\n').unwrap_or((l, "true"))).map(|(k, v)| (k.into(), v.into())).collect()))
     }
 
-    /// An ordinary push of one branch to one branch of the person's repository. Where it lands counts: some
-    /// branches are more than a branch, see `needs_mark`.
+    /// A push of one branch to the branch of the same name in the person's repository. Where it lands counts: some
+    /// branches are more than a branch, see `may_land`.
     fn own_branch(&self, p: &Push) -> Option<Went> {
         let config = self.config()?;
         let (stands, head) = self.stands()?;
         let no = |is: bool| (!is).then_some(());
-        let (branch, commit) = match &p.from {
-            // Only a branch: Git would send a tag of that name too.
-            Some(f) if *f != stands => {
-                no(self.git(&["show-ref", "--verify", "-q", &format!("refs/tags/{f}")]).is_some())?;
-                (f.clone(), self.git(&["rev-parse", "--verify", "-q", &format!("refs/heads/{f}^{{commit}}")])?)
-            }
+        let (branch, commit) = match &p.branch {
+            Some(b) if *b != stands => (b.clone(), self.git(&["rev-parse", "--verify", "-q", &format!("refs/heads/{b}^{{commit}}")])?),
             _ => (stands, head),
         };
-        let lands = p.to.as_ref().unwrap_or(&branch).clone();
-        no(lands.starts_with("refs/") || lands.contains(':'))?;
+        no(!judge::is_branch(&branch) || branch == "HEAD" || self.git(&["check-ref-format", "--branch", &branch])? != branch)?;
+        // Git would not know which of the two is meant, or send that one.
+        no(self.git(&["show-ref", "--verify", "-q", &format!("refs/tags/{branch}")]).is_some())?;
         let of = |what: &str| config.last(&format!("branch.{branch}.{what}"));
         let remotes = config.remotes();
         let remote = match &p.remote {
@@ -160,29 +158,61 @@ impl<'a> Place<'a> {
         let follows = of("merge").is_some_and(|m| m.strip_prefix("refs/heads/") != Some(&branch));
         match config.last("push.default").unwrap_or("simple") {
             "simple" | "current" | "nothing" => {}
-            "upstream" | "tracking" => no(follows && p.to.is_none())?,
-            "matching" => no(!p.named)?,
+            "upstream" | "tracking" => no(follows)?,
+            "matching" => no(p.remote.is_none())?,
             _ => return None,
         }
-        let more = self.more_than_a_branch(&config, remote, &lands)?;
-        if more {
-            self.marked(&branch_key(&lands))?;
-        }
+        let first = self.first_of(remote)?;
+        let more = self.may_land(&config, remote, &branch, &first, &commit, false)?;
         // What runs on GitHub's machines with its keys is the person's to change. In a merge only what is new in it,
         // and in a branch that is more than one also what stands in another one there already.
-        let there = format!("refs/remotes/{remote}/{lands}");
+        let there = format!("refs/remotes/{remote}/{branch}");
         let but = if more && self.git(&["show-ref", "--verify", "-q", &there]).is_some() { there } else { format!("--remotes={remote}") };
         self.git(&["log", "-c", "--full-history", "--format=", "--name-only", &commit, "--not", &but, "--", ":/.github"]).filter(String::is_empty)?;
-        Some(Went { what: "push", branch: lands, commit, ..Went::default() })
+        Some(Went { what: "push", branch, commit, ..Went::default() })
     }
 
-    /// Whether the person has to say where it goes from there. None: nobody can say so.
-    fn more_than_a_branch(&self, config: &Config, remote: &str, branch: &str) -> Option<bool> {
-        let named = self.marks.contains_key(&branch_key(branch)) || is_shared(branch) || config.last("init.defaultbranch") == Some(branch);
-        if named || !starts(&workflows(&self.top()?)?, branch).is_empty() {
-            return Some(true);
+    /// Whether something may land in this branch, by what the person has said: of the branch, when it is more than
+    /// one, and of each workflow that a push to it starts. Some(true): it is more than a branch. `commit`: what is
+    /// pushed. GitHub takes the workflows that stand there. `merge`: a pull request is closed with it.
+    fn may_land(&self, config: &Config, remote: &str, branch: &str, first: &str, commit: &str, merge: bool) -> Option<bool> {
+        let key = branch_key(branch);
+        let more = self.marks.contains_key(&key) || branch == first || is_shared(branch) || config.last("init.defaultbranch") == Some(branch);
+        let mut all = self.workflows(commit)?;
+        let there = format!("refs/remotes/{remote}/{first}");
+        if self.git(&["show-ref", "--verify", "-q", &there]).is_some() {
+            all.extend(self.workflows(&there)?);
         }
-        Some(self.first_of(remote)? == branch)
+        let mut waits = None;
+        let mut named = false;
+        for (name, _) in all.iter().filter(|(_, text)| merge && text.as_ref().is_none_or(|t| filter::starts_at_a_merge(t))) {
+            self.marked(&merge_key(name))?;
+        }
+        for (name, text) in all.iter().filter(|(_, text)| text.as_ref().is_none_or(|t| filter::starts(t, branch))) {
+            let anywhere = text.as_ref().is_none_or(|t| filter::starts_anywhere(t));
+            named |= !anywhere;
+            match self.marks.get(&push_key(name)) {
+                Some(Mark::Test) => {}
+                Some(Mark::Production) => return self.no(Why::Production(push_key(name))),
+                // One that starts here and not everywhere is asked about with the branch.
+                None if anywhere => waits = waits.or(Some(push_key(name))),
+                None => {}
+            }
+        }
+        if more || named {
+            self.marked(&key)?;
+        }
+        match waits {
+            Some(key) => self.no(Why::Unmarked(key)),
+            None => Some(more || named),
+        }
+    }
+
+    /// The workflows in a commit. A text that cannot be read is None.
+    fn workflows(&self, commit: &str) -> Option<Vec<(String, Option<String>)>> {
+        let mut c = Command::new("git");
+        c.args(["ls-tree", "-z", "--full-tree", commit, ".github/workflows/"]).current_dir(self.cwd);
+        workflows(c, self.cwd)
     }
 
     fn top(&self) -> Option<PathBuf> {
@@ -230,18 +260,33 @@ impl<'a> Place<'a> {
     fn on_theirs(&self, config: &Config, repo: Option<&str>) -> Option<String> {
         let own = self.own?;
         let [remote] = config.remotes()[..] else { return None };
+        // What the person has told GitHub's program, or this session was started with.
+        let leads = config.last(&format!("remote.{remote}.gh-resolved")).is_some_and(|r| r != "base") || ["GH_REPO", "GH_HOST"].iter().any(|n| std::env::var_os(n).is_some());
+        if leads {
+            return None;
+        }
         let at = self.git(&["remote", "get-url", "--all", remote])?;
         (at.lines().all(|a| self.is_own(a) && on_github(a).is_some()) && repo.is_none_or(|r| r.eq_ignore_ascii_case(own))).then(|| remote.into())
+    }
+
+    /// This folder as seen from the top of its repository, which has to be the person's. "." is the top.
+    fn folder(&self) -> Option<String> {
+        let config = self.config()?;
+        let remotes = config.remotes();
+        let remote = remotes.iter().find(|r| **r == "origin").or(if let [one] = &remotes[..] { Some(one) } else { None })?;
+        let to = self.git(&["remote", "get-url", "--push", "--all", remote])?;
+        (!to.is_empty() && to.lines().all(|a| self.is_own(a))).then_some(())?;
+        let below = self.git(&["rev-parse", "--show-prefix"])?;
+        Some(if below.is_empty() { ".".into() } else { below.trim_end_matches('/').into() })
     }
 
     fn deploy(&self, d: &Deploy) -> Option<Went> {
         self.own?;
         let key = match d {
-            Deploy::Command(words) => words.clone(),
+            Deploy::Command(words) => in_folder(words, &self.folder()?),
             Deploy::Script { name, more } => {
-                let folder = self.cwd.ancestors().find(|d| d.join("package.json").is_file())?;
-                let key = script_key(&std::fs::read_to_string(folder.join("package.json")).ok()?, name)?;
-                if more.is_empty() { key } else { format!("{key} (with {more})") }
+                let key = script_key(&std::fs::read_to_string(self.cwd.join("package.json")).ok()?, name)?;
+                in_folder(&if more.is_empty() { key } else { format!("{key} (with {more})") }, &self.folder()?)
             }
             Deploy::Workflow { words, repo } => {
                 self.on_theirs(&self.config()?, repo.as_deref())?;
@@ -254,27 +299,46 @@ impl<'a> Place<'a> {
         Some(Went { what: "deploy", branch, commit, of: key })
     }
 
-    /// What `gh` says of a pull request, now.
-    fn merge(&self, which: Option<&str>, repo: Option<&str>) -> Option<Went> {
+    /// What GitHub says of a pull request, now.
+    fn merge(&self, number: &str, repo: Option<&str>, commit: Option<&str>) -> Option<Went> {
         let config = self.config()?;
         let remote = self.on_theirs(&config, repo)?;
+        let (owner, name) = self.own?.split_once('/')?;
         let mut c = Command::new(&self.gh);
-        c.args(["pr", "view"]).args(which).args(repo.map(|r| ["-R", r]).into_iter().flatten()).args(["--json", PULL]);
+        c.args(["api", "graphql", "-f", &format!("query={PULL}"), "-F", &format!("o={owner}"), "-F", &format!("n={name}"), "-F", &format!("p={number}")]);
         c.current_dir(self.cwd).env("GH_PROMPT_DISABLED", "1").env("GH_NO_UPDATE_NOTIFIER", "1");
         let said = crate::ssh::run_with_timeout(c, None, ASKS).ok().filter(|(ok, ..)| *ok).and_then(|(_, out, _)| serde_json::from_slice::<Value>(&out).ok());
-        let Some(pr) = said else { return self.no(Why::Checks("GitHub did not say how that pull request stands.".into())) };
-        // The number in the address of another repository is another pull request.
-        let ours = pr["url"].as_str().and_then(|u| u.rsplit_once("/pull/")).and_then(|(r, _)| on_github(r)).is_some_and(|r| self.own.is_some_and(|own| r.eq_ignore_ascii_case(own)));
-        (ours && pr["state"] == "OPEN").then_some(())?;
-        let base = pr["baseRefName"].as_str()?;
-        if self.more_than_a_branch(&config, &remote, base)? {
-            self.marked(&branch_key(base))?;
-        }
-        let may_start = workflows(&self.top()?)?.iter().any(|(_, text)| text.contains("pull_request") || text.contains("push"));
-        if let Some(why) = objection(&pr, may_start) {
+        let pr = &said.unwrap_or_default()["data"]["repository"]["pullRequest"];
+        let (Some(head), Some(base)) = (pr["headRefOid"].as_str(), pr["baseRefName"].as_str()) else {
+            return self.no(Why::Checks("GitHub did not say how that pull request stands.".into()));
+        };
+        (pr["state"] == "OPEN" && judge::is_branch(base)).then_some(())?;
+        if let Some(why) = objection(pr) {
             return self.no(Why::Checks(why.into()));
         }
-        Some(Went { what: "merge", branch: base.into(), commit: pr["headRefOid"].as_str()?.into(), of: format!("#{}", pr["number"]) })
+        // It lands with the workflows of its base, as nothing in it changes one. They have to be known here as they
+        // are there now.
+        let there = format!("refs/remotes/{remote}/{base}");
+        let now = pr["baseRef"]["target"]["oid"].as_str()?;
+        if self.git(&["rev-parse", "--verify", "-q", &there]).as_deref() != Some(now) {
+            return self.no(Why::Checks(format!("{base} is another one on GitHub than here. Run `git fetch {remote}` first.")));
+        }
+        self.may_land(&config, &remote, base, &self.first_of(&remote)?, &there, true)?;
+        // Of a file with a new name GitHub says only that one.
+        if pr["files"]["nodes"].as_array().is_some_and(|f| f.iter().any(|f| f["changeType"] != "ADDED" && f["changeType"] != "MODIFIED")) {
+            let changed = self.git(&["diff", "--name-only", "--no-renames", &format!("{there}...{head}"), "--", ":/.github"]);
+            match changed {
+                None => return self.no(Why::Checks(format!("Its newest commit is not here. Run `git fetch {remote}` first."))),
+                Some(c) if !c.is_empty() => return self.no(Why::Checks(WORKFLOWS.into())),
+                _ => {}
+            }
+        }
+        match commit {
+            Some(c) if c == head => Some(Went { what: "merge", branch: base.into(), commit: head.into(), of: format!("#{number}") }),
+            // What was looked at is what has to be merged.
+            Some(_) => self.no(Why::Checks(format!("That is not the newest commit of the pull request. It is {head}."))),
+            None => self.no(Why::Checks(format!("Its checks have passed at one commit, so say which: --match-head-commit {head}"))),
+        }
     }
 
     fn pull(&self, repo: Option<&str>, texts: &[String]) -> Option<Went> {
@@ -294,11 +358,13 @@ impl<'a> Place<'a> {
     }
 }
 
-const PULL: &str = "number,url,state,baseRefName,headRefOid,isCrossRepository,statusCheckRollup,files,changedFiles";
+const WORKFLOWS: &str = "It changes what runs on GitHub's machines.";
+const PULL: &str = "query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p){state baseRefName baseRef{target{oid}} headRefOid isCrossRepository changedFiles files(first:100){nodes{path changeType}} \
+    commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{__typename ... on CheckRun{name status conclusion checkSuite{workflowRun{event runNumber workflow{databaseId}}}} ... on StatusContext{context state}}}}}}}}}}";
 
-/// What speaks against merging it. `may_start`: the repository has checks that start by themselves.
-fn objection(pr: &Value, may_start: bool) -> Option<&'static str> {
-    let files = pr["files"].as_array().map_or(&[][..], |f| f.as_slice());
+/// What speaks against merging it.
+fn objection(pr: &Value) -> Option<&'static str> {
+    let files = pr["files"]["nodes"].as_array().map_or(&[][..], |f| f.as_slice());
     let path = |f: &Value| f["path"].as_str().map(str::to_lowercase);
     if pr["isCrossRepository"] != false {
         return Some("It comes from somebody else's repository.");
@@ -307,32 +373,55 @@ fn objection(pr: &Value, may_start: bool) -> Option<&'static str> {
         return Some("It changes more files than can be looked through here.");
     }
     if files.iter().any(|f| path(f).is_some_and(|p| p.starts_with(".github/"))) {
-        return Some("It changes what runs on GitHub's machines.");
+        return Some(WORKFLOWS);
     }
-    let Some(all) = pr["statusCheckRollup"].as_array() else { return Some("GitHub did not say how its checks stand.") };
-    // One that ran again stands there twice, and the last one counts.
-    let mut last: BTreeMap<(&str, &str), &Value> = BTreeMap::new();
-    // One that has not begun yet is the newest.
-    let begun = |c: &Value| c["startedAt"].as_str().filter(|t| !t.is_empty() && !t.starts_with("0001")).unwrap_or("9").to_string();
-    for c in all {
-        let name = (c["workflowName"].as_str().unwrap_or_default(), c["name"].as_str().or(c["context"].as_str()).unwrap_or_default());
-        let one = last.entry(name).or_insert(c);
-        if begun(c) >= begun(one) {
-            *one = c;
-        }
+    let last = &pr["commits"]["nodes"][0]["commit"];
+    if !last["oid"].is_string() || last["oid"] != pr["headRefOid"] {
+        return Some("GitHub did not say how its checks stand.");
     }
-    let state = |c: &Value| match (c["status"].as_str(), c["conclusion"].as_str(), c["state"].as_str()) {
-        (Some("COMPLETED"), Some("SUCCESS" | "NEUTRAL" | "SKIPPED"), _) | (None, _, Some("SUCCESS")) => 0,
-        (Some("COMPLETED"), ..) | (None, _, Some("FAILURE" | "ERROR")) => 2,
+    let checks = &last["statusCheckRollup"]["contexts"];
+    if !last["statusCheckRollup"].is_null() && checks["pageInfo"]["hasNextPage"] != false {
+        return Some("It has more checks than can be looked through here.");
+    }
+    let all = checks["nodes"].as_array().map_or(&[][..], |a| a.as_slice());
+    // All of them stand at this commit. A run counts no more when the same workflow ran again for the same reason.
+    let run = |c: &Value| {
+        let r = &c["checkSuite"]["workflowRun"];
+        Some(((r["workflow"]["databaseId"].as_u64()?, r["event"].as_str()?.to_string()), r["runNumber"].as_u64()?))
+    };
+    let mut newest: BTreeMap<(u64, String), u64> = BTreeMap::new();
+    for (of, n) in all.iter().filter_map(run) {
+        let m = newest.entry(of).or_insert(n);
+        *m = n.max(*m);
+    }
+    let counts = |c: &&Value| run(c).is_none_or(|(of, n)| newest[&of] == n);
+    let state = |c: &Value| match (c["__typename"].as_str(), c["status"].as_str(), c["conclusion"].as_str(), c["state"].as_str()) {
+        (Some("CheckRun"), Some("COMPLETED"), Some("SUCCESS" | "NEUTRAL" | "SKIPPED"), _) | (Some("StatusContext"), _, _, Some("SUCCESS")) => 0,
+        (Some("CheckRun"), Some("COMPLETED"), ..) | (Some("StatusContext"), _, _, Some("FAILURE" | "ERROR")) => 2,
         _ => 1,
     };
-    match last.values().map(|c| state(c)).max() {
+    match all.iter().filter(counts).map(state).max() {
         Some(2) => Some("A check of that pull request has failed."),
         Some(1) => Some("A check of that pull request still runs."),
         Some(_) => None,
-        // Just after a push none of them stands there yet.
-        None => may_start.then_some("Its checks do not stand there yet."),
+        // Just after a push none of them stands there yet, and without one nothing has passed.
+        None => Some("No check stands at its newest commit."),
     }
+}
+
+/// How a workflow that starts at every push is named among the marks.
+pub(crate) fn push_key(file: &str) -> String {
+    format!("every push, by {file}")
+}
+
+/// One that starts when a pull request is merged.
+pub(crate) fn merge_key(file: &str) -> String {
+    format!("every merge, by {file}")
+}
+
+/// A command counts for the folder in which it was marked.
+pub(crate) fn in_folder(words: &str, folder: &str) -> String {
+    if folder == "." { words.into() } else { format!("{words} [in {folder}]") }
 }
 
 /// How a branch is named among the marks.
@@ -353,29 +442,39 @@ pub(crate) fn is_shared(branch: &str) -> bool {
     SHARED.contains(&branch) || branch.starts_with("release")
 }
 
-/// GitHub's workflows in this folder, with their texts. None: they cannot be read.
-pub(crate) fn workflows(top: &Path) -> Option<Vec<(String, String)>> {
-    let all = match std::fs::read_dir(top.join(".github/workflows")) {
-        Ok(all) => all,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
-        Err(_) => return None,
-    };
-    let mut found = Vec::new();
-    for f in all {
-        let f = f.ok()?;
-        let name = f.file_name().to_string_lossy().into_owned();
+/// `tree`: lists them with their numbers. In one question for all of them, as Git takes its time to start.
+pub(crate) fn workflows(mut tree: Command, at: &Path) -> Option<Vec<(String, Option<String>)>> {
+    let git = |c: &mut Command| drop(c.env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0"));
+    git(&mut tree);
+    let (ok, out, _) = crate::ssh::run_with_timeout(tree, None, WITHIN).ok()?;
+    ok.then_some(())?;
+    let mut names = Vec::new();
+    for l in String::from_utf8(out).ok()?.split('\0').filter(|l| !l.is_empty()) {
+        let (what, path) = l.split_once('\t')?;
+        let name = path.rsplit('/').next()?;
         if name.ends_with(".yml") || name.ends_with(".yaml") {
-            found.push((name, std::fs::read_to_string(f.path()).ok()?));
+            names.push((name.to_string(), what.split(' ').nth(2)?.to_string()));
         }
     }
-    found.sort();
+    if names.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut c = Command::new("git");
+    c.args(["cat-file", "--batch"]).current_dir(at);
+    git(&mut c);
+    let asked: String = names.iter().map(|(_, n)| format!("{n}\n")).collect();
+    let (ok, out, _) = crate::ssh::run_with_timeout(c, Some(asked.as_bytes()), WITHIN).ok()?;
+    ok.then_some(())?;
+    let (mut left, mut found) = (&out[..], Vec::new());
+    for (name, _) in names {
+        // `<number> blob <size>`, the text, and one more line end.
+        let line = left.iter().position(|b| *b == b'\n')?;
+        let size: usize = std::str::from_utf8(&left[..line]).ok()?.rsplit(' ').next()?.parse().ok()?;
+        let text = left.get(line + 1..line + 1 + size)?;
+        found.push((name, String::from_utf8(text.to_vec()).ok()));
+        left = left.get(line + 2 + size..)?;
+    }
     Some(found)
-}
-
-/// Those that name this branch. A name in a comment counts too: then the person is asked once too often.
-pub(crate) fn starts(workflows: &[(String, String)], branch: &str) -> Vec<String> {
-    let names = |text: &str| text.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '[' | ']' | ',' | ':' | '#')).any(|w| w == branch || w.strip_prefix("refs/heads/") == Some(branch));
-    workflows.iter().filter(|(_, text)| names(text)).map(|(name, _)| name.clone()).collect()
 }
 
 fn path_without_end(p: &Path) -> PathBuf {
@@ -463,17 +562,17 @@ pub(super) mod tests {
     #[test]
     fn its_own_branch_goes_through() {
         let (dir, at) = repo("guard-own");
-        let named = ["git push -u origin own", "git push origin HEAD", "git push origin own:own", "git push origin HEAD:refs/heads/own 2>&1 | tail -3"];
+        let named = ["git push -u origin own", "git push origin HEAD", "git push origin own", "git push origin own 2>&1 | tail -3"];
         all(&at, true, &named);
-        all(&at, true, &["git push", "git push origin"]);
-        all(&at, false, &["git push origin main", "git push origin HEAD:main", "git push origin own:main", "git push ../far own", "git push https://example.com/x own", "git push origin other", "git push elsewhere own"]);
+        all(&at, true, &["git push"]);
+        all(&at, false, &["git push origin main", "git push origin", "git push origin HEAD:main", "git push origin own:main", "git push ../far own", "git push https://example.com/x own", "git push origin other", "git push elsewhere own"]);
         // It follows main, as after `git switch -c own origin/main`.
         git(&at, &["branch", "-q", "--set-upstream-to=origin/main"]);
         all(&at, true, &named);
         git(&at, &["config", "push.default", "upstream"]);
-        all(&at, false, &["git push", "git push origin", "git push origin own"]);
+        all(&at, false, &["git push", "git push origin own"]);
         git(&at, &["config", "push.default", "matching"]);
-        all(&at, false, &["git push", "git push origin"]);
+        all(&at, false, &["git push"]);
         all(&at, true, &["git push origin own"]);
         git(&at, &["config", "--unset", "push.default"]);
         for (key, value) in [("remote.origin.push", "own:main"), ("remote.origin.mirror", "true"), ("push.followTags", "true"), ("push.recurseSubmodules", "on-demand"), ("init.defaultBranch", "own")] {
@@ -489,9 +588,21 @@ pub(super) mod tests {
         }
         // Nobody has said whose it is.
         let none = Marks::new();
-        let push = [Fact::Push(Push { remote: Some("origin".into()), named: true, from: Some("own".into()), to: None })];
+        let push = [Fact::Push(Push { remote: Some("origin".into()), branch: Some("own".into()) })];
         assert!(Place::new(&at, &at, Some(SIDE), &none).holds(&push).is_some());
         assert!(Place::new(&at, &at, None, &none).holds(&push).is_none() && Place::new(&at, &at, Some("some/one"), &none).holds(&push).is_none());
+        // A name that means something else over there, or two things here.
+        for name in ["heads/main", "tags/x", "refs/heads/main", "remotes/origin/main"] {
+            git(&at, &["update-ref", &format!("refs/heads/{name}"), "HEAD"]);
+            git(&at, &["symbolic-ref", "HEAD", &format!("refs/heads/{name}")]);
+            all(&at, false, &["git push", "git push origin HEAD", &format!("git push origin {name}")]);
+            git(&at, &["symbolic-ref", "HEAD", "refs/heads/own"]);
+            git(&at, &["update-ref", "-d", &format!("refs/heads/{name}")]);
+        }
+        git(&at, &["tag", "own"]);
+        all(&at, false, &["git push", "git push origin own", "git push origin HEAD"]);
+        git(&at, &["tag", "-d", "own"]);
+        all(&at, true, &named);
         for name in ["main", "release/1", "production"] {
             git(&at, &["switch", "-qC", name]);
             all(&at, false, &["git push", &format!("git push origin {name}")]);
@@ -510,7 +621,7 @@ pub(super) mod tests {
     fn what_goes_is_named_and_another_side_that_is_silent_is_told_apart() {
         let (dir, at) = repo("guard-went");
         let none = Marks::new();
-        let push = [Fact::Push(Push { remote: Some("origin".into()), named: true, from: Some("own".into()), to: None })];
+        let push = [Fact::Push(Push { remote: Some("origin".into()), branch: Some("own".into()) })];
         let place = Place::new(&at, &at, Some(SIDE), &none);
         let went = place.holds(&push).unwrap();
         let head = place.git(&["rev-parse", "HEAD"]).unwrap();
@@ -529,41 +640,56 @@ pub(super) mod tests {
 
     #[test]
     fn a_pull_request_is_merged_when_its_checks_have_passed() {
-        let check = |name: &str, status: &str, conclusion: &str, at: &str| json!({ "workflowName": "ci", "name": name, "status": status, "conclusion": conclusion, "startedAt": at });
-        let ok = check("a", "COMPLETED", "SUCCESS", "2026-01-01T10:00:00Z");
-        let state = |s: &str| json!({ "context": "site", "state": s, "startedAt": "2026-01-01T10:00:00Z" });
-        let pr = |checks: Value| json!({ "number": 7, "url": "https://github.com/Some/One/pull/7", "state": "OPEN", "baseRefName": "main", "headRefOid": "abc", "isCrossRepository": false, "changedFiles": 1, "files": [{ "path": "a" }], "statusCheckRollup": checks });
+        let run = |workflow: u64, event: &str, n: u64, name: &str, status: &str, conclusion: &str| {
+            let of = json!({ "workflowRun": { "event": event, "runNumber": n, "workflow": { "databaseId": workflow } } });
+            json!({ "__typename": "CheckRun", "name": name, "status": status, "conclusion": conclusion, "checkSuite": of })
+        };
+        let check = |name: &str, status: &str, conclusion: &str| run(1, "push", 5, name, status, conclusion);
+        let ok = check("a", "COMPLETED", "SUCCESS");
+        let state = |s: &str| json!({ "__typename": "StatusContext", "context": "site", "state": s });
+        let checks = |all: Value, more: bool| json!({ "nodes": [{ "commit": { "oid": "abc", "statusCheckRollup": { "contexts": { "pageInfo": { "hasNextPage": more }, "nodes": all } } } }] });
+        let pr = |all: Value| json!({ "state": "OPEN", "baseRefName": "main", "headRefOid": "abc", "isCrossRepository": false, "changedFiles": 1, "files": { "nodes": [{ "path": "a", "changeType": "MODIFIED" }] }, "commits": checks(all, false) });
         let with = |key: &str, v: Value| {
             let mut one = pr(json!([ok]));
             one[key] = v;
             one
         };
-        for (pr, may_start, why) in [
-            (pr(json!([ok, check("b", "COMPLETED", "SKIPPED", ""), state("SUCCESS")])), true, None),
-            (pr(json!([ok, check("b", "COMPLETED", "FAILURE", "2026-01-01T10:00:00Z")])), true, Some("has failed")),
-            (pr(json!([ok, check("b", "COMPLETED", "CANCELLED", "2026-01-01T10:00:00Z")])), true, Some("has failed")),
-            (pr(json!([ok, state("ERROR")])), true, Some("has failed")),
-            (pr(json!([ok, check("b", "IN_PROGRESS", "", "2026-01-01T10:00:00Z")])), true, Some("still runs")),
-            (pr(json!([ok, state("PENDING")])), true, Some("still runs")),
-            // It ran again, and the last one counts, in whichever order they stand.
-            (pr(json!([check("a", "COMPLETED", "FAILURE", "2026-01-01T09:00:00Z"), ok])), true, None),
-            (pr(json!([ok, check("a", "COMPLETED", "FAILURE", "2026-01-01T09:00:00Z")])), true, None),
-            (pr(json!([ok, check("a", "QUEUED", "", "0001-01-01T00:00:00Z")])), true, Some("still runs")),
-            (pr(json!([])), true, Some("do not stand there yet")),
-            (pr(json!([])), false, None),
-            (pr(Value::Null), false, Some("did not say")),
-            (with("isCrossRepository", json!(true)), true, Some("somebody else's")),
-            (with("isCrossRepository", Value::Null), true, Some("somebody else's")),
-            (with("files", json!([{ "path": ".github/workflows/a.yml" }])), true, Some("runs on GitHub's")),
-            (with("changedFiles", json!(101)), true, Some("more files")),
+        for (pr, why) in [
+            (pr(json!([ok, check("b", "COMPLETED", "SKIPPED"), state("SUCCESS")])), None),
+            (pr(json!([ok, check("b", "COMPLETED", "FAILURE")])), Some("has failed")),
+            (pr(json!([ok, check("b", "COMPLETED", "CANCELLED")])), Some("has failed")),
+            (pr(json!([ok, state("ERROR")])), Some("has failed")),
+            (pr(json!([ok, check("b", "IN_PROGRESS", "")])), Some("still runs")),
+            (pr(json!([ok, state("PENDING")])), Some("still runs")),
+            (pr(json!([ok, { "__typename": "Something" }])), Some("still runs")),
+            // The same workflow ran again for the same reason, in whichever order they stand.
+            (pr(json!([run(1, "push", 4, "a", "COMPLETED", "FAILURE"), ok])), None),
+            (pr(json!([ok, run(1, "push", 4, "a", "COMPLETED", "FAILURE")])), None),
+            (pr(json!([ok, run(1, "push", 6, "a", "QUEUED", "")])), Some("still runs")),
+            // The same name, and another reason, another workflow, or nobody knows of what: none of them is dropped.
+            (pr(json!([ok, run(1, "pull_request", 4, "a", "COMPLETED", "FAILURE")])), Some("has failed")),
+            (pr(json!([ok, run(2, "push", 4, "a", "COMPLETED", "FAILURE")])), Some("has failed")),
+            (pr(json!([ok, { "__typename": "CheckRun", "name": "a", "status": "COMPLETED", "conclusion": "FAILURE", "checkSuite": { "workflowRun": null } }])), Some("has failed")),
+            (pr(json!([])), Some("No check stands")),
+            (with("commits", json!({ "nodes": [{ "commit": { "oid": "abc", "statusCheckRollup": null } }] })), Some("No check stands")),
+            (with("commits", json!({ "nodes": [{ "commit": { "oid": "old", "statusCheckRollup": null } }] })), Some("did not say")),
+            (with("commits", Value::Null), Some("did not say")),
+            (with("commits", checks(json!([ok]), true)), Some("more checks")),
+            (with("isCrossRepository", json!(true)), Some("somebody else's")),
+            (with("isCrossRepository", Value::Null), Some("somebody else's")),
+            (with("files", json!({ "nodes": [{ "path": ".github/workflows/a.yml" }] })), Some("runs on GitHub's")),
+            (with("changedFiles", json!(101)), Some("more files")),
         ] {
-            let said = objection(&pr, may_start);
+            let said = objection(&pr);
             assert!(match why { None => said.is_none(), Some(w) => said.is_some_and(|s| s.contains(w)) }, "{said:?} and not {why:?}: {pr}");
         }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let (dir, at) = repo("guard-merge");
+            let git_says = |args: &[&str]| String::from_utf8(Command::new("git").current_dir(&at).args(args).output().unwrap().stdout).unwrap().trim().to_string();
+            let (base, head) = (git_says(&["rev-parse", "origin/main"]), git_says(&["rev-parse", "own"]));
+            git(&at, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
             git(&at, &["remote", "set-url", "origin", "git@github.com:Some/One.git"]);
             let (gh, marks) = (dir.join("gh"), Marks::from([("branch main".to_string(), Mark::Test)]));
             std::fs::write(&gh, "#!/bin/sh\ncd \"$(dirname \"$0\")\"; echo \"$@\" >> asked; cat said\n").unwrap();
@@ -571,27 +697,104 @@ pub(super) mod tests {
             while Command::new(&gh).output().is_err_and(|e| e.kind() == std::io::ErrorKind::ExecutableFileBusy) {
                 std::thread::yield_now();
             }
-            let merge = |said: Value, repo: Option<&str>, marks: &Marks| {
-                std::fs::write(dir.join("said"), said.to_string()).unwrap();
+            let merge = |mut pr: Value, change: &[(&str, Value)], repo: Option<&str>, commit: Option<&str>, marks: &Marks| {
+                pr["headRefOid"] = json!(head);
+                pr["commits"]["nodes"][0]["commit"]["oid"] = json!(head);
+                pr["baseRef"] = json!({ "target": { "oid": base } });
+                for (k, v) in change {
+                    pr[*k] = v.clone();
+                }
+                std::fs::write(dir.join("said"), json!({ "data": { "repository": { "pullRequest": pr } } }).to_string()).unwrap();
                 let mut place = Place::new(&at, &at, Some("some/one"), marks);
                 place.gh = gh.clone();
-                let went = place.holds(&[Fact::Merge { which: Some("7".into()), repo: repo.map(Into::into) }]);
+                let went = place.holds(&[Fact::Merge { number: "7".into(), repo: repo.map(Into::into), commit: commit.map(Into::into) }]);
                 (went.map(|w| w[0].clone()), place.why.take())
             };
-            let went = Went { what: "merge", branch: "main".into(), commit: "abc".into(), of: "#7".into() };
-            assert_eq!(merge(pr(json!([ok])), None, &marks), (Some(went.clone()), None));
-            assert_eq!(merge(pr(json!([ok])), Some("some/one"), &marks).0, Some(went));
+            let (good, this) = (pr(json!([ok])), Some(head.as_str()));
+            let checks = |r: (Option<Went>, Option<Why>)| match r {
+                (None, Some(Why::Checks(why))) => why,
+                other => panic!("{other:?}"),
+            };
+            let went = Went { what: "merge", branch: "main".into(), commit: head.clone(), of: "#7".into() };
+            assert_eq!(merge(good.clone(), &[], None, this, &marks), (Some(went.clone()), None));
+            assert_eq!(merge(good.clone(), &[], Some("some/one"), this, &marks).0, Some(went));
             let asked = std::fs::read_to_string(dir.join("asked")).unwrap();
-            assert!(asked.lines().skip(1).all(|l| l.starts_with("pr view 7 ")) && asked.contains("-R some/one"), "{asked}");
-            assert_eq!(merge(pr(json!([state("FAILURE")])), None, &marks).1, Some(Why::Checks("A check of that pull request has failed.".into())));
-            assert_eq!(merge(pr(json!([ok])), None, &Marks::new()).1, Some(Why::Unmarked("branch main".into())));
-            assert_eq!(merge(pr(json!([ok])), None, &Marks::from([("branch main".into(), Mark::Production)])).1, Some(Why::Production("branch main".into())));
-            assert_eq!(merge(json!(1), None, &marks).0, None);
-            assert_eq!(merge(with("url", json!("https://github.com/other/one/pull/7")), None, &marks), (None, None));
-            assert_eq!(merge(with("state", json!("CLOSED")), None, &marks), (None, None));
-            assert_eq!(merge(pr(json!([ok])), Some("other/one"), &marks), (None, None));
+            assert!(asked.contains("api graphql") && asked.contains("-F p=7"), "{asked}");
+            // It has to name the commit that was looked at, and is told which one that is.
+            assert!(checks(merge(good.clone(), &[], None, None, &marks)).contains(&format!("--match-head-commit {head}")));
+            assert!(checks(merge(good.clone(), &[], None, Some("abc"), &marks)).contains(&head));
+            assert!(checks(merge(pr(json!([state("FAILURE")])), &[], None, this, &marks)).contains("has failed"));
+            assert_eq!(merge(good.clone(), &[], None, this, &Marks::new()).1, Some(Why::Unmarked("branch main".into())));
+            assert_eq!(merge(good.clone(), &[], None, this, &Marks::from([("branch main".into(), Mark::Production)])).1, Some(Why::Production("branch main".into())));
+            assert!(checks(merge(good.clone(), &[("headRefOid", Value::Null)], None, this, &marks)).contains("did not say"));
+            assert_eq!(merge(good.clone(), &[("state", json!("CLOSED"))], None, this, &marks), (None, None));
+            assert_eq!(merge(good.clone(), &[], Some("other/one"), this, &marks), (None, None));
+            // What starts there is known here only as it was then.
+            assert!(checks(merge(good.clone(), &[("baseRef", json!({ "target": { "oid": "new" } }))], None, this, &marks)).contains("git fetch origin"));
+            // A file with a new name was perhaps one of those.
+            let renamed = ("files", json!({ "nodes": [{ "path": "b", "changeType": "RENAMED" }] }));
+            assert!(merge(good.clone(), &[renamed.clone()], None, this, &marks).0.is_some());
+            let gone = [renamed, ("headRefOid", json!("1".repeat(40))), ("commits", { let mut c = good["commits"].clone(); c["nodes"][0]["commit"]["oid"] = json!("1".repeat(40)); c })];
+            assert!(checks(merge(good.clone(), &gone, None, Some(&"1".repeat(40)), &marks)).contains("not here"));
+            // GitHub's program was told of another repository.
+            git(&at, &["config", "remote.origin.gh-resolved", "other/one"]);
+            assert_eq!(merge(good.clone(), &[], None, this, &marks), (None, None));
+            git(&at, &["config", "remote.origin.gh-resolved", "base"]);
+            assert!(merge(good, &[], None, this, &marks).0.is_some());
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    /// The workflows count as they stand in what is pushed, and in the first branch over there.
+    #[test]
+    fn what_a_push_starts_is_marked_too() {
+        let (dir, at) = repo("guard-starts");
+        let push = |branch: &str, marks: &[(&str, Mark)]| {
+            let marks: Marks = marks.iter().map(|(k, m)| (k.to_string(), *m)).collect();
+            let place = Place::new(&at, &at, Some(SIDE), &marks);
+            let went = place.holds(&[Fact::Push(Push { remote: Some("origin".into()), branch: Some(branch.into()) })]);
+            (went.is_some(), place.why.take())
+        };
+        let waits = |k: &str| (false, Some(Why::Unmarked(k.into())));
+        let t = Mark::Test;
+        git(&at, &["switch", "-q", "main"]);
+        write(&at, ".github/workflows/ci.yml", "on: push\n");
+        write(&at, ".github/workflows/live.yml", "on:\n  push:\n    branches: ['live*']\n");
+        git(&at, &["push", "-q", "origin", "main"]);
+        git(&at, &["switch", "-q", "own"]);
+        // The own branch does not have them, and over there they are.
+        assert_eq!(push("own", &[]), waits("every push, by ci.yml"));
+        assert_eq!(push("own", &[("every push, by ci.yml", Mark::Production)]), (false, Some(Why::Production("every push, by ci.yml".into()))));
+        assert_eq!(push("own", &[("every push, by ci.yml", t)]), (true, None));
+        // What lies about in the folder says nothing.
+        std::fs::write(at.join("ci"), "").unwrap();
+        std::fs::create_dir_all(at.join(".github/workflows")).unwrap();
+        std::fs::write(at.join(".github/workflows/ci.yml"), "on: workflow_dispatch\n").unwrap();
+        assert_eq!(push("own", &[]), waits("every push, by ci.yml"));
+        git(&at, &["branch", "-q", "live-2"]);
+        assert_eq!(push("live-2", &[("every push, by ci.yml", t)]), waits("branch live-2"));
+        assert_eq!(push("live-2", &[("every push, by ci.yml", t), ("branch live-2", t)]), (true, None));
+        // A branch that has a mark is more than a branch, whatever starts there.
+        assert_eq!(push("own", &[("every push, by ci.yml", t), ("branch own", Mark::Production)]), (false, Some(Why::Production("branch own".into()))));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_command_counts_for_the_folder_in_which_it_was_marked() {
+        let (dir, at) = repo("guard-folder");
+        std::fs::create_dir_all(at.join("infra/live")).unwrap();
+        let marks = Marks::from([("make deploy".to_string(), Mark::Test), ("make deploy [in infra/live]".to_string(), Mark::Production)]);
+        let deploy = |cwd: &Path, own: &str| {
+            let place = Place::new(cwd, &at, Some(own), &marks);
+            let went = place.holds(&[Fact::Deploy(Deploy::Command("make deploy".into()))]);
+            (went.map(|w| w[0].of.clone()), place.why.take())
+        };
+        assert_eq!(deploy(&at, SIDE), (Some("make deploy".into()), None));
+        assert_eq!(deploy(&at.join("infra"), SIDE), (None, Some(Why::Unmarked("make deploy [in infra]".into()))));
+        assert_eq!(deploy(&at.join("infra/live"), SIDE), (None, Some(Why::Production("make deploy [in infra/live]".into()))));
+        // Outside of the project, and in another repository.
+        assert_eq!((deploy(&dir, SIDE), deploy(&at, "some/one")), ((None, None), (None, None)));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -599,17 +802,17 @@ pub(super) mod tests {
         let (dir, at) = repo("guard-workflow");
         // Somebody else changed one, and it comes in with a merge.
         git(&at, &["switch", "-q", "main"]);
-        write(&at, ".github/workflows/a.yml", "1");
+        write(&at, ".github/workflows/a.yml", "on: workflow_dispatch\n");
         git(&at, &["push", "-q", "origin", "main"]);
         git(&at, &["switch", "-q", "own"]);
         git(&at, &["merge", "-q", "-m", "m", "main"]);
         all(&at, true, &["git push origin own"]);
         std::fs::create_dir_all(at.join("sub")).unwrap();
-        write(&at, ".github/workflows/a.yml", "2");
+        write(&at, ".github/workflows/a.yml", "on: workflow_dispatch\n# 2\n");
         all(&at, false, &["git push origin own"]);
         all(&at.join("sub"), false, &["git push origin own"]);
         // Taken back again it is still in what would be pushed.
-        write(&at, ".github/workflows/a.yml", "1");
+        write(&at, ".github/workflows/a.yml", "on: workflow_dispatch\n");
         all(&at, false, &["git push origin own"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
