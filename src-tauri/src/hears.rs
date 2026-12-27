@@ -42,7 +42,12 @@ pub fn with(hooks: &mut Value) {
 
 pub fn without(hooks: &mut Value) {
     if let Some(all) = hooks.as_object_mut() {
-        all.retain(|event, _| ![BEGIN, STEP, END].contains(&event.as_str()));
+        all.retain(|event, groups| {
+            // The guard has one at the begin of a turn too.
+            let Some(groups) = groups.as_array_mut().filter(|_| [BEGIN, STEP, END].contains(&event.as_str())) else { return true };
+            groups.retain(|g| g["hooks"][0]["type"] != "mcp_tool");
+            !groups.is_empty()
+        });
     }
 }
 

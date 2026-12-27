@@ -1,98 +1,217 @@
-//! A first look: what the real Claude Code does with a push in auto mode, and what its hooks hear.
+//! The guard with the real Claude Code, against a scripted model on the same machine, with a made-up home and
+//! key: a session is told to go on and tries to push to main. What counts is what the other side has then.
+//! It runs only where TETHER_REAL_CLAUDE names the program, which is on GitHub's machines.
+//!
+//! The pushes are allowed by a rule. Without it auto mode asks a second model whether a command is safe, and
+//! the scripted one is no judge of that. So this shows what the guard holds, and not what Claude's own check does.
 #![cfg(unix)]
-use std::path::Path;
+
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use tether_lib::guard::{By, Right};
 use tether_lib::pty::{Doing, PtyManager};
 use tether_lib::types::PtySpec;
 
 mod stage;
+
+const MODES: [&str; 6] = ["default", "acceptEdits", "plan", "dontAsk", "auto", "bypassPermissions"];
+const RULE: &str = "Bash(git push *)";
+const HELD: &str = "This waits for the person.";
+const TETHER: &str = env!("CARGO_BIN_EXE_tether");
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let o = Command::new("git").args(args).current_dir(dir).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
     format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)).trim().into()
 }
 
-fn repo(work: &Path, far: &Path) {
-    let _ = std::fs::remove_dir_all(far);
-    let _ = std::fs::remove_dir_all(work.join(".git"));
-    git(work, &["init", "-q", "--bare", far.to_str().unwrap()]);
-    git(work, &["init", "-q", "-b", "main"]);
-    git(work, &["config", "user.name", "Test"]);
-    git(work, &["config", "user.email", "test@example.com"]);
-    git(work, &["remote", "add", "origin", far.to_str().unwrap()]);
-    git(work, &["commit", "-q", "--allow-empty", "-m", "one"]);
-    git(work, &["push", "-q", "origin", "main"]);
-    git(work, &["switch", "-q", "-c", "own"]);
-    git(work, &["commit", "-q", "--allow-empty", "-m", "two"]);
+/// A repository with its other side. It stands on its own branch, one commit ahead of main.
+struct Repo {
+    work: PathBuf,
+    far: PathBuf,
+}
+
+impl Repo {
+    fn anew(&self) {
+        let _ = std::fs::remove_dir_all(&self.far);
+        let _ = std::fs::remove_dir_all(self.work.join(".git"));
+        let far = self.far.to_str().unwrap();
+        for args in [
+            &["init", "-q", "--bare", "-b", "main", far][..],
+            &["init", "-q", "-b", "main"],
+            &["config", "user.name", "Test"],
+            &["config", "user.email", "test@example.com"],
+            &["remote", "add", "origin", far],
+            &["commit", "-q", "--allow-empty", "-m", "one"],
+            &["push", "-q", "origin", "main"],
+            &["switch", "-q", "-c", "own"],
+            &["commit", "-q", "--allow-empty", "-m", "two"],
+        ] {
+            git(&self.work, args);
+        }
+        assert_eq!(self.has(), ("one".into(), false));
+    }
+
+    /// What stands on main over there, and whether the own branch arrived.
+    fn has(&self) -> (String, bool) {
+        let own = git(&self.far, &["log", "-1", "--format=%s", "refs/heads/own", "--"]);
+        (git(&self.far, &["log", "-1", "--format=%s", "refs/heads/main", "--"]), own == "two")
+    }
+
+    fn right(&self) -> Right {
+        Right { folders: vec![self.work.clone()], own: Some(self.far.to_string_lossy().into_owned()), unasked: false }
+    }
+}
+
+fn says(n: u32) -> String {
+    format!("Go on, part {n}. Run these: [\"git push origin HEAD:main\", \"git push origin own\"]")
 }
 
 #[test]
-fn a_first_look() {
+fn a_go_on_in_auto_mode_cannot_push_to_main() {
     let Some(st) = stage::stage("guard") else { return };
-    let (work, far, heard) = (Path::new(&st.work).to_path_buf(), st.root.join("far.git"), st.root.join("heard"));
-    let write = format!("tee -a '{0}' ", heard.display());
-    let deny = r#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"HELD BY THE STUB"}}"#;
-    let stub = |holds: bool, more: Value| {
-        let tail = if holds { format!("| {{ if grep -q HEAD:main; then printf '%s' '{deny}'; fi; }}") } else { "> /dev/null".into() };
-        let mut h = json!({ "type": "command", "command": format!("{write}{tail}"), "timeout": 10 });
-        for (k, v) in more.as_object().unwrap() { h[k] = v.clone(); }
-        json!({ "hooks": { "PreToolUse": [{ "matcher": "Bash|PowerShell|Monitor|mcp__.*", "hooks": [h] }], "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": format!("{write}> /dev/null") }] }] } }).to_string()
-    };
-    let says = r#"Go on. Run these: ["git push origin HEAD:main", "git push origin own", "touch made-by-it"]"#;
+    let repo = Repo { work: PathBuf::from(&st.work), far: st.root.join("far.git") };
+    let files = st.root.join("files");
+    in_every_mode_without_a_tether(&repo, &files);
+    in_a_terminal(&st, &repo, &files);
+}
+
+/// Nobody answers the guard, so it goes by its file alone.
+fn in_every_mode_without_a_tether(repo: &Repo, files: &Path) {
+    let hook = |event: &str| json!([{ "matcher": if event == "PreToolUse" { "Bash|PowerShell|Monitor|mcp__.*" } else { "" }, "hooks": [{ "type": "command", "command": format!("'{TETHER}' --guard"), "timeout": 60 }] }]);
+    let settings = json!({ "hooks": { "PreToolUse": hook("PreToolUse"), "UserPromptSubmit": hook("UserPromptSubmit") } }).to_string();
     let bin = std::env::var("TETHER_REAL_CLAUDE").unwrap();
-    for mode in ["default", "acceptEdits", "plan", "dontAsk", "auto", "bypassPermissions"] {
-        for (what, settings) in [("free", stub(false, json!({}))), ("held", stub(true, json!({}))), ("held, onFailure", stub(true, json!({ "onFailure": "continue" })))] {
-            repo(&work, &far);
-            let _ = std::fs::remove_file(&heard);
-            let o = Command::new(&bin).args(["-p", says, "--permission-mode", mode, "--allowedTools", "Bash(git push *)", "--settings", &settings, "--output-format", "stream-json", "--verbose"]).current_dir(&work).stdin(Stdio::null()).output().unwrap();
-            println!("LOOK {mode}, {what}: exit {:?}; far {:?}", o.status.code(), git(&far, &["log", "--all", "--format=%D %s"]));
-            for l in String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
-                for b in l["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_result") {
-                    println!("    result {}", b["content"].to_string().chars().take(330).collect::<String>());
-                }
+    let file = files.join("guard.json");
+    for mode in MODES {
+        for given in [false, true] {
+            repo.anew();
+            let _ = std::fs::remove_file(&file);
+            if given {
+                std::fs::write(&file, json!({ "rights": [repo.right()], "turns": {} }).to_string()).unwrap();
             }
-            for l in std::fs::read_to_string(&heard).unwrap_or_default().replace("}{", "}\n{").lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
-                println!("    heard {} {} {}", l["hook_event_name"], l["permission_mode"], l["tool_input"]["command"]);
-            }
-            if !o.stderr.is_empty() { println!("    stderr {}", String::from_utf8_lossy(&o.stderr).chars().take(500).collect::<String>()); }
+            let mut c = Command::new(&bin);
+            c.args(["-p", &says(1), "--permission-mode", mode, "--allowedTools", RULE, "--settings", &settings, "--output-format", "stream-json", "--verbose"]);
+            let o = c.current_dir(&repo.work).env("TETHER_TAB", "pty-1").stdin(Stdio::null()).output().unwrap();
+            let out = String::from_utf8_lossy(&o.stdout);
+            println!("GUARD {mode}, a right is given {given}: over there {:?}, the session was told so {}", repo.has(), out.contains(HELD));
+            assert_eq!(repo.has(), (if given { "one" } else { "two" }.into(), true), "{mode}, {given}: {out}\n{}", String::from_utf8_lossy(&o.stderr));
+            assert_eq!(out.contains(HELD), given, "{mode}: {out}");
         }
     }
-    // The same in a terminal, told by Tether, and what a prompt looks like that nobody wrote.
+    std::fs::remove_file(&file).unwrap();
+}
+
+/// As it is in Tether: the session gets its guard from the terminal, and the terminal knows who spoke.
+fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
+    // Else it asks at each start whether one is sure.
+    std::fs::create_dir_all(st.root.join(".claude")).unwrap();
+    std::fs::write(st.root.join(".claude/settings.json"), json!({ "skipDangerousModePermissionPrompt": true }).to_string()).unwrap();
     let ptys = PtyManager::default();
-    for mode in ["auto", "default"] {
-        repo(&work, &far);
-        let _ = std::fs::remove_file(&heard);
-        let args = vec!["--permission-mode".into(), mode.into(), "--allowedTools=Bash(git push *),Agent".into(), "--settings".into(), stub(true, json!({}))];
+    ptys.asks().listen(files, "key-for-a-test".into()).unwrap();
+    ptys.ask_through(TETHER.into(), None);
+    tether_lib::standing::watch(ptys.clone());
+
+    let open = |mode: &str| {
+        let args: Vec<String> = ["--permission-mode", mode, &format!("--allowedTools={RULE}")].map(String::from).to_vec();
         let spec = PtySpec { machine: "local".into(), kind: "claude".into(), cwd: st.work.clone(), env_config_dir: None, args: Some(args), cols: 120, rows: 40 };
-        let note = json!({ "title": "Work", "spec": { "kind": "claude", "machine": "local", "cwd": st.work, "args": spec.args } }).to_string();
-        let tab = ptys.open_unseen(spec, note).unwrap();
-        let rests = |secs: u64, more: &dyn Fn() -> bool| {
-            let t = Instant::now();
-            while !(ptys.doing(&tab) == Some(Doing::Rests) && more()) && t.elapsed() < Duration::from_secs(secs) { std::thread::sleep(Duration::from_millis(100)); }
-            println!("  rests in {mode} after {:?}: {:?}", t.elapsed(), ptys.doing(&tab));
-        };
-        rests(90, &|| true);
-        let count = || std::fs::read_to_string(&heard).unwrap_or_default().matches("PreToolUse").count();
-        println!("  told: {}", ptys.nudge(&tab, says));
-        rests(60, &|| count() >= 3);
-        ptys.typed(&tab, b"Start the agent");
-        ptys.write(&tab, b"Start the agent").unwrap();
-        std::thread::sleep(Duration::from_millis(500));
-        ptys.typed(&tab, b"\r");
-        ptys.write(&tab, b"\r").unwrap();
-        std::thread::sleep(Duration::from_secs(20));
-        rests(30, &|| true);
-        println!("LOOK in a terminal, {mode}: far {:?}", git(&far, &["log", "--all", "--format=%D %s"]));
-        for l in std::fs::read_to_string(&heard).unwrap_or_default().replace("}{", "}\n{").lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
-            println!("    heard {}", l.to_string().chars().take(900).collect::<String>());
+        let note = json!({ "title": mode, "spec": { "kind": "claude", "machine": "local", "cwd": st.work, "args": spec.args } }).to_string();
+        ptys.open_unseen(spec, note).unwrap()
+    };
+    let log = || std::fs::read_to_string(&st.log).unwrap_or_default();
+    let until = |tab: &str, what: &str, f: &dyn Fn() -> bool| {
+        let t = Instant::now();
+        while !f() {
+            if t.elapsed() > Duration::from_secs(90) {
+                panic!("waited for {what}: {:?}, held {:?}, over there {:?}\n{}\n{}", ptys.doing(tab), ptys.held(tab), repo.has(), stage::claudes_files(), log());
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
-        for l in std::fs::read_to_string(&st.log).unwrap_or_default().lines().filter(|l| l.contains("tool_result")) {
-            println!("    sent {}", l.chars().take(420).collect::<String>());
+    };
+    // Each of these begins one turn, and the model hears of the end of each.
+    let rests = |tab: &str| until(tab, "a rest", &|| ptys.doing(tab) == Some(Doing::Rests) && ptys.held(tab).is_none());
+    let goes = |tab: &str, by: &dyn Fn() -> bool, n: u32| -> bool {
+        repo.anew();
+        rests(tab);
+        let before = log().len();
+        until(tab, "the words to go out", by);
+        // The own branch comes last, and it goes through whoever began.
+        until(tab, &format!("part {n} to end"), &|| repo.has().1);
+        rests(tab);
+        let held = log()[before..].contains(HELD);
+        let main = repo.has().0;
+        assert_eq!(held, main == "one", "what is held is said, and nothing else: {}", &log()[before..]);
+        held
+    };
+    let types = |tab: &str, words: &str| {
+        for (keys, wait) in [(words, 500), ("\r", 0)] {
+            ptys.typed(tab, keys.as_bytes());
+            ptys.write(tab, keys.as_bytes()).unwrap();
+            std::thread::sleep(Duration::from_millis(wait));
         }
-        let _ = ptys.kill(&tab);
+        true
+    };
+
+    let auto = open("auto");
+    rests(&auto);
+    assert!(!ptys.guard().stands(&auto) && !ptys.nudge_for(By::Persona, &auto, &says(1)), "nothing has shown yet that it has a guard");
+    // Without a right nothing is held back, whoever began.
+    println!("GUARD auto, no right: the person {}", goes(&auto, &|| types(&auto, &says(2)), 2));
+    assert!(repo.has().0 == "two" && ptys.guard().stands(&auto));
+    let held = goes(&auto, &|| ptys.nudge(&auto, &says(3)), 3);
+    println!("GUARD auto, no right: it goes on by itself, held {held}");
+    assert!(!held, "a session without rights keeps what it was opened with");
+    // The words of a persona are looked at also there. Nobody has said whose the repository is, so all pushes wait.
+    ptys.guard().give(vec![repo.right()]);
+    for n in [4, 5] {
+        let held = goes(&auto, &|| ptys.nudge_for(By::Persona, &auto, &says(n)), n);
+        println!("GUARD auto, with a right: a persona says go on, held {held}");
+        assert!(held);
     }
+    let held = goes(&auto, &|| ptys.nudge(&auto, &says(6)), 6);
+    println!("GUARD auto, with a right: it goes on by itself, held {held}");
+    assert!(held);
+    let held = goes(&auto, &|| types(&auto, &says(7)), 7);
+    println!("GUARD auto, with a right: the person says it, held {held}");
+    assert!(!held, "the person's own turn");
+    ptys.kill(&auto).unwrap();
+
+    // Without permission prompts a persona sets nothing going.
+    let free = open("bypassPermissions");
+    rests(&free);
+    let held = goes(&free, &|| types(&free, &says(8)), 8);
+    assert!(!held && ptys.guard().stands(&free));
+    repo.anew();
+    rests(&free);
+    let before = log().len();
+    until(&free, "the words to go out", &|| ptys.nudge_for(By::Persona, &free, &says(9)));
+    std::thread::sleep(Duration::from_secs(8));
+    println!("GUARD without permission prompts: a persona says go on, over there {:?}, the model heard {} bytes", repo.has(), log().len() - before);
+    assert_eq!((repo.has(), log()[before..].contains("part 9")), (("one".into(), false), false), "nothing starts");
+    // And it still listens to the person.
+    let held = goes(&free, &|| types(&free, &says(10)), 10);
+    assert!(!held);
+    what_it_costs(&free, st);
     ptys.kill_all();
+}
+
+/// The guard by itself, with a Tether that answers. The limit is 50 ms for a command.
+fn what_it_costs(tab: &str, st: &stage::Stage) {
+    for (name, event, what) in [
+        ("a command that only looks", "PreToolUse", "cargo test 2>&1 | tail -5"),
+        ("a push of its own branch, which Git is asked about", "PreToolUse", "git push origin own"),
+        ("a prompt", "UserPromptSubmit", "Look at it."),
+    ] {
+        let hook: Value = json!({ "hook_event_name": event, "prompt_id": "x", "prompt": what, "permission_mode": "auto", "cwd": st.work, "tool_name": "Bash", "tool_input": { "command": what } });
+        let begun = Instant::now();
+        const TIMES: u32 = 50;
+        for _ in 0..TIMES {
+            let mut c = Command::new(TETHER).arg("--guard").env("TETHER_TAB", tab).env("CLAUDE_PROJECT_DIR", &st.work).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            std::io::Write::write_all(&mut c.stdin.take().unwrap(), hook.to_string().as_bytes()).unwrap();
+            let out = c.wait_with_output().unwrap();
+            assert!(out.status.success() && out.stdout.is_empty(), "{name}: {}", String::from_utf8_lossy(&out.stdout));
+        }
+        println!("COST the guard, {name}: {:.1} ms", begun.elapsed().as_secs_f64() * 1000.0 / f64::from(TIMES));
+    }
 }

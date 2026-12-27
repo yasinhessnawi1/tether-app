@@ -181,12 +181,12 @@ fn on_github(url: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::judge::{look, Look};
     use super::*;
     use crate::machines::tests::temp_dir;
 
-    fn git(at: &Path, args: &[&str]) {
+    pub fn git(at: &Path, args: &[&str]) {
         let out = Command::new("git").current_dir(at).args(["-c", "user.name=T", "-c", "user.email=t@example.com"]).args(args).output().unwrap();
         assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
     }
@@ -199,7 +199,7 @@ mod tests {
     }
 
     /// A repository with its other side, which stands on its own branch.
-    fn repo(name: &str) -> (PathBuf, PathBuf) {
+    pub fn repo(name: &str) -> (PathBuf, PathBuf) {
         let dir = crate::os::canonical(temp_dir(name)).unwrap();
         git(&dir, &["init", "-q", "--bare", "-b", "main", "far"]);
         git(&dir, &["init", "-q", "-b", "main", "work"]);
@@ -221,7 +221,7 @@ mod tests {
     }
 
     /// The address of the other side.
-    const SIDE: &str = "../far";
+    pub const SIDE: &str = "../far";
 
     fn all(at: &Path, want: bool, commands: &[&str]) {
         let wrong: Vec<_> = commands.iter().filter(|c| goes(at, c) != want).collect();

@@ -18,7 +18,7 @@ pub mod drive;
 pub mod picture;
 pub mod fsops;
 pub mod goahead;
-mod guard;
+pub mod guard;
 #[cfg(feature = "gui")]
 pub mod idea;
 #[cfg(any(feature = "gui", test))]

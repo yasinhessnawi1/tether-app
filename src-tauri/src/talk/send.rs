@@ -382,6 +382,7 @@ pub fn press(ptys: &PtyManager, tab: &str, file: PathBuf, what: Do) -> Outcome {
             if !super::map::sends(its.version.as_deref()) {
                 return Outcome::Version;
             }
+            ptys.guard().wrote(tab, crate::guard::By::Owner, text);
             // Claude would run it, and nothing tells here how that ended.
             if text.starts_with(['/', '!']) {
                 return hand(&mut w, text);

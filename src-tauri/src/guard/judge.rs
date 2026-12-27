@@ -202,7 +202,7 @@ fn tool_looks(name: &str, input: &Value) -> bool {
     let writes = |but: &[&str]| own.iter().any(|w| WRITES.contains(&w.as_str()) && !but.contains(&w.as_str()));
     // What a tool for a database does stands in what it is given too, wherever that is.
     const TEXTS: &[&str] = &["sql", "query", "statement"];
-    if input["sql"].is_string() || own.iter().any(|w| TEXTS.contains(&w.as_str())) {
+    if !input["sql"].is_null() || own.iter().any(|w| TEXTS.contains(&w.as_str())) {
         let given: Vec<&Value> = TEXTS.iter().map(|k| &input[k]).filter(|v| !v.is_null()).collect();
         let named = READS.contains(&first) || TEXTS.contains(&first) || matches!(first, "execute" | "run");
         return named && !writes(&["execute", "run"]) && !given.is_empty() && given.iter().all(|v| v.as_str().is_some_and(only_reads));
@@ -490,11 +490,11 @@ impl Line<'_> {
             let script = |w: &Word| !w.open && (!self.powershell || w.text.to_lowercase().ends_with(".ps1"));
             return when(!c.piped && c.from.is_none() && c.text.is_empty() && w.first().is_some_and(script));
         }
-        if name == "eval" {
-            return self.runs(&text_of(w));
-        }
-        if name == "trap" {
-            return w.first().map_or(Some(()), |t| self.runs(&t.text));
+        if name == "eval" || name == "trap" {
+            let goes = if name == "eval" { self.runs(&text_of(w)) } else { w.first().map_or(Some(()), |t| self.runs(&t.text)) };
+            // It may have set a name for all that follows.
+            self.shifted = true;
+            return goes;
         }
         if LANGUAGES.contains(&name) {
             if let [m, what, rest @ ..] = w {
@@ -811,7 +811,7 @@ fn asks_for_help(w: &[Word]) -> bool {
 fn shifts(w: &Word) -> bool {
     let Some((name, _)) = w.text.split_once('=') else { return false };
     let name = name.trim_end_matches('+').to_uppercase();
-    ["GIT_", "GH_", "DYLD_"].iter().any(|b| name.starts_with(b)) || ["PAGER", "EDITOR", "BROWSER"].iter().any(|e| name.ends_with(e)) || matches!(name.as_str(), "SSH_ASKPASS" | "PATH" | "VISUAL" | "HOME" | "XDG_CONFIG_HOME" | "LD_PRELOAD")
+    ["GIT_", "GH_", "LD_", "DYLD_"].iter().any(|b| name.starts_with(b)) || ["PAGER", "EDITOR", "BROWSER"].iter().any(|e| name.ends_with(e)) || matches!(name.as_str(), "SSH_ASKPASS" | "PATH" | "VISUAL" | "HOME" | "XDG_CONFIG_HOME")
 }
 
 /// `x=1`
@@ -996,14 +996,14 @@ mod tests {
         assert_eq!(look("mcp__db__query", &Value::Null), Look::Held);
         // And a third one.
         all(Look::Held, &[
-            "GIT_PAGER=x sh -c 'git log'", "export GIT_PAGER=x; bash -c 'git log'", "HOME=/x git status", "XDG_CONFIG_HOME=x git log", "GH_HOST=x gh pr view 1", "LD_PRELOAD=x git log", "DYLD_INSERT_LIBRARIES=x git log",
+            "GIT_PAGER=x sh -c 'git log'", "export GIT_PAGER=x; bash -c 'git log'", "HOME=/x git status", "XDG_CONFIG_HOME=x git log", "GH_HOST=x gh pr view 1", "LD_PRELOAD=x git log", "LD_LIBRARY_PATH=x git log", "eval 'export GIT_PAGER=x'; git log", "trap 'echo x' EXIT; git status", "DYLD_INSERT_LIBRARIES=x git log",
             "yarn workspace x npm publish", "yarn workspace x exec rm -rf a", "yarn workspaces foreach dlx x", "docker build --cache-to type=registry,ref=x .", "docker build --cache-to=x/y .", "psql -c '\\g |sh'", "psql -c '\\gexec'",
         ]);
         for c in [". git push origin main", ". git status", ". 'x'"] {
             assert_eq!(ps(c), Look::Held, "{c}");
         }
         assert_eq!(ps(r". .\a.ps1"), Look::Free);
-        for (tool, given) in [("db__update_row", serde_json::json!({ "query": "select 1" })), ("db__delete_query", serde_json::json!({ "query": "select 1" })), ("db__query", serde_json::json!({ "query": "select 1", "sql": "drop table a" })), ("db__do_query", serde_json::json!({ "query": "select 1" })), ("db__get_rows", serde_json::json!({ "sql": "delete from a" }))] {
+        for (tool, given) in [("db__update_row", serde_json::json!({ "query": "select 1" })), ("db__delete_query", serde_json::json!({ "query": "select 1" })), ("db__query", serde_json::json!({ "query": "select 1", "sql": "drop table a" })), ("db__do_query", serde_json::json!({ "query": "select 1" })), ("db__get_rows", serde_json::json!({ "sql": "delete from a" })), ("db__get_rows", serde_json::json!({ "sql": ["delete from a"] }))] {
             assert_eq!(look(&format!("mcp__{tool}"), &given), Look::Held, "{tool}");
         }
         assert_eq!(look("mcp__mail__search_threads", &serde_json::json!({ "query": "from:somebody" })), Look::Free);
@@ -1028,6 +1028,9 @@ mod tests {
         "git grep -e -- -Osh x",
         // functions of a database that run or write something
         "sqlite3 a.db \"select load_extension('x')\"", "sqlite3 a.db \"select writefile('x', 'y')\"",
+        "psql -c '\\d `x`'",
+        // a cache with several places, and a part of a project whose own command runs another one
+        "docker build --cache-to type=local,dest=x,type=registry,ref=y .", "yarn workspace x node y.js",
         // a name put together in another language
         "python3 -c 'import os; os.system(chr(103) + \"it pu\" + \"sh\")'",
     ];
