@@ -1455,9 +1455,10 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     const GB = 1024 ** 3;
     let pressed = 0;
     for (const [level, free, name] of [[1, 4.2, "disk-low"], [2, 0.6, "disk-nearly-full"]] as const) {
-      tellDisk(hd.ctx, "local", warning({ free: free * GB, total: 500 * GB, level }, HERE), () => {
+      // Not "local": the real watch looks at that once a minute, and would take this away.
+      tellDisk(hd.ctx, "smoke", warning({ free: free * GB, total: 500 * GB, level }, HERE), () => {
         pressed++;
-        tellDisk(hd.ctx, "local", null, () => {});
+        tellDisk(hd.ctx, "smoke", null, () => {});
       });
       if (!/^Disk .*: (4\.2 GB|614 MB) /.test(said())) throw new Error("the line says " + said());
       whole();
