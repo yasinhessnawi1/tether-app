@@ -209,7 +209,13 @@ impl Screen {
         };
         out.push(String::new());
         out.push(cut(&say, wide));
-        let help = if self.asks.is_some() { "y: yes   any other key: no" } else if self.open.is_some() { "Enter: choose   Esc: back" } else { "Up, Down   Enter: change   q: end" };
+        let help = if self.asks.is_some() {
+            "y: yes   any other key: no"
+        } else if self.open.is_some() {
+            "Enter: choose   Esc: back"
+        } else {
+            ["Up, Down   Enter: change   q: end", "Enter: change   q: end"].into_iter().find(|t| t.len() <= wide).unwrap_or("q: end")
+        };
         out.push(format!("{DIM}{}{PLAIN}", cut(help, wide)));
         out.truncate(high);
         format!("\x1b[H{}\x1b[J", out.iter().map(|l| format!("{l}\x1b[K")).collect::<Vec<_>>().join("\r\n"))
@@ -237,6 +243,8 @@ pub(super) fn walk(whose: &Whose, console: Console) -> Result<(), String> {
     let mut shown = String::new();
     loop {
         let (wide, high) = console.size();
+        // The console of Windows loses what stands in its last column.
+        let wide = wide.saturating_sub(1).max(1);
         let next = screen.draw(wide, high);
         if next != shown {
             console.show(&next);

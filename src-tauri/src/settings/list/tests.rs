@@ -30,7 +30,7 @@ fn keys_come_as_letters_and_as_sequences() {
     assert_eq!(keys(b"\x1b[H\x1b[F\x1b[1~\x1b[4~\x1b[5~\x1b[6~"), [Key::First, Key::Last, Key::First, Key::Last, Key::PageUp, Key::PageDown]);
     assert_eq!(keys(b"\r \x1b[C\x1b[D"), [Key::Enter, Key::Enter, Key::Enter, Key::Back]);
     assert_eq!(keys(b"q\x03\x1b"), [Key::End, Key::End, Key::Back]);
-    assert_eq!(keys("æ\x1b[1;5Pxyz\x1b[".as_bytes()), []);
+    assert_eq!(keys("æ\x1b[1;5Pxvz\x1b[".as_bytes()), []);
 }
 
 #[test]

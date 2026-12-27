@@ -137,12 +137,12 @@ if ("$(B settings --on $name starts-with-computer off 2>&1)" -notmatch 'cannot b
 $said = "$(B settings --on $name starts-with-computer off --yes 2>&1)"
 Write-Host $said
 if ($said -notmatch 'is now: off' -or "$(Get-Content "$conf\autostart.txt")" -ne "off-$again") { Fail 'it still starts with the computer' }
-if ($again -eq 'task' -and (Get-ScheduledTask -TaskName Tether).State -ne 'Disabled') { Fail 'the task is not off' }
+if ($again -eq 'task' -and (Get-ScheduledTask -TaskName Tether).Settings.Enabled) { Fail 'the task is not off' }
 if ($who -eq 'plain' -and "$(Remote $entry)" -match 'tether') { Fail 'the entry is still there' }
 if ("$(Remote 'tether status')" -notmatch 'online for paired') { Fail 'it stopped' }
 Remote 'tether settings starts-with-computer on' | Write-Host
 if ("$(Get-Content "$conf\autostart.txt")" -ne $again) { Fail 'it does not start with the computer again' }
-if ($again -eq 'task' -and (Get-ScheduledTask -TaskName Tether).State -eq 'Disabled') { Fail 'the task is still off' }
+if ($again -eq 'task' -and -not (Get-ScheduledTask -TaskName Tether).Settings.Enabled) { Fail 'the task is still off' }
 if ($who -eq 'plain' -and "$(Remote $entry)" -notmatch [regex]::Escape("$bin\tether.exe")) { Fail 'the entry did not come back' }
 # From this side, asked of the service. The other one is not online, so that is no fault here.
 $said = "$(Remote 'tether check')"
