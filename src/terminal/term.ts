@@ -1230,8 +1230,7 @@ export class TermView {
         // Only here: xterm cannot measure letters that are not on screen.
         this.safe(() => this.term.options.fontSize !== textPixels() && (this.term.options.fontSize = textPixels()));
         this.doFit();
-        // hidden -> visible: a change of colours may have passed it by
-        if (!this.wasVisible) this.applyTheme(this.ctx.theme());
+        // hidden -> visible
         if (!this.wasVisible) this.safe(() => this.term.refresh(0, Math.max(0, this.term.rows - 1)));
       }
       this.wasVisible = vis;
@@ -1264,8 +1263,10 @@ export class TermView {
   private applyTheme(window: Mode): void {
     if (this.disposed) return;
     this.safe(() => {
-      const mode = putMode(this.host.parentElement ?? this.host, window);
-      this.term.options.theme = buildTheme(this.host);
+      // Asked of the pane: behind another tab WebKit still has the colours of before for what is in it.
+      const pane = this.host.parentElement ?? this.host;
+      const mode = putMode(pane, window);
+      this.term.options.theme = buildTheme(pane);
       this.term.options.minimumContrastRatio = leastContrast(mode);
       this.term.options.cursorBlink = look().blink;
       this.tell(this.ground.is(mode));
