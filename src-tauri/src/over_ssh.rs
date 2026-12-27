@@ -276,8 +276,10 @@ impl Course {
     /// Whether it took the words. `held`: what kept it from that.
     fn told(&mut self, went: bool, key: bool, held: Option<Held>, at: u64) -> Do {
         if went {
-            self.limit = None;
-            self.cut += 1;
+            // The end of a limit is no try after a broken answer.
+            if self.limit.take().is_none() {
+                self.cut += 1;
+            }
             // If nothing comes of it, it is looked at again.
             self.due = Some(at + LATER);
             return self.fine();
@@ -399,6 +401,7 @@ mod tests {
         let (words, _) = c.saw(Ok(stop.clone()), false, T + 3600 + ROOM);
         assert_eq!(words, Some(freed()));
         assert_eq!(c.told(true, true, None, T + 3630), Do::Nothing);
+        assert_eq!(c.cut, 0);
         // Nothing came of it: it is not told a second time for the same limit.
         assert_eq!(c.saw(Ok(stop.clone()), false, T + 3700).0, None);
 
