@@ -1,6 +1,7 @@
 import { api, type PersonaDraft } from "../api";
 import { h } from "../dom";
 import { calmButton } from "./button";
+import { quiet } from "./parts";
 
 /** What the person says that the project is for, in characters. The same as in Rust. */
 const GOAL = 300;
@@ -20,7 +21,7 @@ export function mountBirth(project: { id: string; name: string }, acts: { close(
   const goal = h("input", { class: "ses-input", type: "text", maxLength: GOAL, "aria-label": `What ${project.name} is for`, placeholder: "In a line, if you like" });
   const text = h("div", null, h("p", { class: "psn-dim" }, "Looking."));
   const foot = h("div", { class: "psn-foot" });
-  const cancel = h("button", { class: "ses-btn ses-small", type: "button", onClick: acts.close }, "Cancel");
+  const cancel = h("button", { class: "tk-quiet", type: "button", onClick: acts.close }, "Cancel");
   foot.append(cancel);
 
   const lines = (title: string, all: string[]) => [h("h5", null, title), h("ul", { class: "psn-lines" }, all.map((l) => h("li", null, l)))];
@@ -91,14 +92,14 @@ export function mountBirth(project: { id: string; name: string }, acts: { close(
 export function leaving(run: () => void): HTMLElement {
   const el = h("section", { class: "psn-leave", "aria-label": "This keeper" });
   const rest = () => {
-    el.replaceChildren(h("button", { class: "ses-btn ses-small", type: "button", onClick: ask }, "Give up this keeper"));
+    el.replaceChildren(quiet(h("button", { type: "button", onClick: ask }, "Give up this keeper")));
   };
   const back = () => {
     rest();
     el.querySelector("button")?.focus();
   };
   const ask = () => {
-    const no = h("button", { class: "ses-btn ses-small", type: "button", onClick: back }, "Leave it");
+    const no = h("button", { class: "tk-quiet", type: "button", onClick: back }, "Leave it");
     el.replaceChildren(
       h(
         "div",
