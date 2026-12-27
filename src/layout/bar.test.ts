@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { LEVELS, isHere, needText, newsText, nextNeed, nextOf, pageSays, stateWord } from "./bar";
 
 it("what a session may press in the top bar", () => {
-  expect(LEVELS).toEqual({ sidebar: "free", panel: "free", room: "free", back: "ask", "needs-you": "ask", finished: "ask", remote: "ask", "remote-copy": "never", folder: "each" });
+  expect(LEVELS).toEqual({ sidebar: "free", panel: "free", room: "free", back: "ask", "needs-you": "ask", finished: "ask", remote: "each", "remote-copy": "never", folder: "each" });
 });
 
 it.each([

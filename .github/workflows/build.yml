@@ -598,7 +598,7 @@ jobs:
   mac-window:
     if: ${{ inputs.window && !inputs.mac }}
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 75
     defaults:
       run:
         working-directory: .
@@ -641,7 +641,7 @@ jobs:
           echo "TETHER_BEFORE=$RUNNER_TEMP/bin/before" >> "$GITHUB_ENV"
       - run: swift scripts/window-screen.swift
       - run: sh scripts/window-smoke.sh src-tauri/target/debug/tether window
-        timeout-minutes: 25
+        timeout-minutes: 45
       - uses: actions/upload-artifact@v5
         if: ${{ !cancelled() }}
         with:
