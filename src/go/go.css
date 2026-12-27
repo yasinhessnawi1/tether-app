@@ -3,8 +3,8 @@
 .go-find { flex: none; display: flex; align-items: center; gap: 0.8rem; padding: 1.2rem 1.6rem; border-bottom: 1px solid var(--border); color: var(--fg-muted); }
 .go-find:focus-within { box-shadow: inset 0 -2px 0 var(--accent); }
 .go-find > .icon { flex: none; width: 1.6rem; height: 1.6rem; }
-.go-field { flex: 1; min-width: 0; height: 2.8rem; padding: 0; border: 0; background: none; color: var(--fg); font-size: 1.5rem; outline: none; }
-.go-field:focus-visible { outline: none; }
+.go .go-field { flex: 1; min-width: 0; height: 2.8rem; padding: 0; border: 0; background: none; color: var(--fg); font-size: 1.5rem; outline: none; }
+.go .go-field:focus { border: 0; outline: none; box-shadow: none; }
 .go-field::placeholder { color: var(--fg-muted); opacity: 1; }
 .go kbd { flex: none; padding: 0.1rem 0.6rem; border: 1px solid var(--border); border-radius: 4px; color: var(--fg-muted); font: 1.2rem var(--font-ui); }
 .go-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0.4rem 0.8rem 0.8rem; scroll-padding: 3rem 0 0.8rem; }
