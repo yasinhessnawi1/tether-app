@@ -689,12 +689,13 @@ mod tests {
             for (i, w) in two.iter().enumerate() {
                 let key = &key;
                 s.spawn(move || {
+                    let mut last = None;
                     for n in 0..20 {
                         append(&w.dir, key, &Line { turn: Some(format!("t-{n}-{i}")), ..Line::default() }).unwrap();
-                        // Windows may refuse one of two that write what was agreed to at the same moment.
-                        if cfg!(unix) {
-                            assert_eq!(broken(w), None);
-                        }
+                        // What this one saw last is still on the way through the file.
+                        let is = w.all.forgotten(&w.dir);
+                        assert!(last.is_none_or(|l| is.marks.contains(&l)));
+                        last = is.marks.last().cloned();
                     }
                 });
             }
@@ -758,7 +759,9 @@ mod tests {
         let w = World::new(&dir);
         assert_eq!(said(&w, WORD), 0);
         w.all.accept_changed(&dir, FILE, &broken(&w).unwrap(), true).unwrap();
-        assert_eq!((broken(&w), said(&w, WORD)), (None, 1));
+        assert_eq!((broken(&w), said(&w, WORD)), (None, 0), "the talk that runs goes on as it is");
+        w.all.talk(&ID, &dir, |t| t.ended("one", By::Person, shelf::now())).unwrap();
+        assert_eq!(said(&w, WORD), 1);
         w.forgets();
         assert_eq!((said(&w, WORD), w.finds(WORD), broken(&w)), (0, 0, None));
         done(vec![w]);
