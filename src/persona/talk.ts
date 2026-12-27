@@ -360,8 +360,10 @@ export function mountTalk(acts: TalkActs): Talk {
         }
         if (stay) toEnd();
       }
-      none.textContent = emptyLine(s.name || "It", s.on);
+      none.textContent = emptyLine(s.name || "It", s.on, s.id === "varde" ? undefined : (s.projects[0]?.name ?? "its project"));
       const open = s.projects.filter((p) => p.open);
+      // All that is said to the one of a project is about that one.
+      about.hidden = s.id !== "varde";
       const as = JSON.stringify(open.map((p) => [p.id, p.name]));
       if (as !== aboutAs) {
         aboutAs = as;

@@ -255,7 +255,7 @@ export interface PersonaTick { id: string; name: string; folders: { machine: str
 /** One of the row of names. waits: something of its project waits for the person. */
 export interface PersonaOne { id: PersonaId; name: string; waits: boolean }
 /** Who the keeper of a project would be. sha: of exactly this text. */
-export interface PersonaDraft { project: string; name: string; character: { role: string; background: string[]; constraints: string[]; self_facts: string[]; worldview: string[] }; sha: string }
+export interface PersonaDraft { project: string; name: string; character: { role: string; background: string[]; constraints: string[]; self_facts: string[]; worldview: string[] }; /** What all of them keep to, so Tether adds it. */ shared: string[]; sha: string }
 
 export interface PersonaStill { id: string; project: string; name: string; title: string; since: number }
 

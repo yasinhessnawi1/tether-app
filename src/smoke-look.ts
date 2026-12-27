@@ -1636,6 +1636,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await press("Create this keeper", ".psn-birth");
     await must(() => names().length === 2 && /^garden-map's keeper/.test(shown(".psn-name.is-front")[0]?.textContent ?? "") && /garden-map's keeper/.test(shown(".psn-head h2")[0]?.textContent ?? ""), () => "it is not there: " + gist(rootText()), 15000);
     if (button("Settings", ".psn-head") || /Use small words/.test(rootText())) throw new Error("the keeper shows what is not its own: " + gist(rootText()));
+    if (shown(".psn-about").length || !/knows garden-map and no other project/.test(rootText())) throw new Error("the keeper asks about which project: " + gist(rootText()));
     if (env.pictures) {
       await picture("dark-persona-keeper");
       await wants("Light");

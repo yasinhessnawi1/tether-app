@@ -166,7 +166,7 @@ export const buttonsOf = (s: PersonaState["state"]): { stop: boolean; sleep: boo
 export const mayWake = (s: PersonaShown | null, state: PersonaState | null): boolean => !!s?.on && s.setUp && state?.state === "asleep";
 
 /** What an empty talk says, and the line under the field. */
-export const emptyLine = (name: string, on: boolean): string => `Nothing has been said yet. ${name} knows the projects you ticked. ${on ? "It starts when you click into the field or write." : "It is off. Switch it on, and it starts when you write."}`;
+export const emptyLine = (name: string, on: boolean, project?: string): string => `Nothing has been said yet. ${name} knows ${project === undefined ? "the projects you ticked" : project + " and no other project"}. ${on ? "It starts when you click into the field or write." : "It is off. Switch it on, and it starts when you write."}`;
 export const hintLine = (on: boolean): string => (on ? "Enter sends, Shift+Enter begins a new line. What you paste counts as shown, not as said." : "It is off, so nothing can be sent yet.");
 
 // ---------------------------------------------------------------- the field

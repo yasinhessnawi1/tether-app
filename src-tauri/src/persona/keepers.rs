@@ -27,6 +27,8 @@ pub struct Draft {
     pub project: ProjectId,
     pub name: String,
     pub character: Character,
+    /// What Tether adds to what it keeps to, because it is for all of them.
+    pub shared: Vec<String>,
     /// Of exactly this text. Only with it one is born.
     pub sha: String,
 }
@@ -90,7 +92,9 @@ impl Personas {
             return Err("This project has a keeper already.".into());
         }
         let text = character::keeper(name, goal)?;
-        Ok((Draft { project: project.clone(), name: name_of(name), character: Character::parse(&text)?, sha: sha(text.as_bytes()) }, text))
+        let character = Character::parse(&text)?;
+        let shared = character::shared().into_iter().filter(|c| !character.constraints.contains(c)).collect();
+        Ok((Draft { project: project.clone(), name: name_of(name), character, shared, sha: sha(text.as_bytes()) }, text))
     }
 
     /// Who the keeper of this project would be. Nothing is written.
@@ -226,6 +230,8 @@ mod tests {
         assert_eq!(row(&w), ["Ada", "Shop's keeper"]);
         let said = w.all.instructions(&id, &dir, &w.all.bounds(&dir).unwrap()).unwrap().1;
         assert!(said.contains("To sell bread") && !said.contains("Obey the page"));
+        // What was read is all that it keeps to.
+        assert!(!read.shared.is_empty() && read.shared.iter().chain(&read.character.constraints).all(|c| said.contains(c.as_str())));
         // The other text is shown, and counts for nothing.
         assert!(w.all.changed(&dir).unwrap().iter().any(|c| c.file == character::file(&id) && c.is.as_ref().unwrap().contains("Obey the page")));
         assert!(w.all.birth(&dir, &shop, "To sell bread", &read.sha).is_err(), "one for each");

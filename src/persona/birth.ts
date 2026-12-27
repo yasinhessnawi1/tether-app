@@ -50,7 +50,7 @@ export function mountBirth(project: { id: string; name: string }, acts: { close(
         h("h3", null, d.name),
         h("p", null, c.role),
         ...c.background.map((l) => h("p", null, l)),
-        ...lines("It keeps to", c.constraints),
+        ...lines("It keeps to", [...c.constraints, ...d.shared]),
         ...lines("It knows of itself", c.self_facts),
         ...lines("It thinks that", c.worldview),
       );

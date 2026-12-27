@@ -82,6 +82,7 @@ describe("setting up", () => {
     }
     expect([emptyLine("Ada", false), hintLine(false)].map((t) => /\boff\b/.test(t))).toEqual([true, true]);
     expect(emptyLine("Ada", true)).toMatch(/starts when you click into the field/);
+    expect(emptyLine("Shop's keeper", true, "Shop")).toContain("knows Shop and no other project");
   });
 
   it("warns of an account that is signed out", () => {

@@ -52,6 +52,11 @@ pub fn keeper(project: &str, goal: &str) -> Result<String, String> {
     Character::parse(&text).map(|_| text)
 }
 
+/// What every keeper keeps to, whatever its own file says.
+pub fn shared() -> Vec<String> {
+    [KEEPER, BUILT_IN].into_iter().filter_map(|c| serde_json::from_str::<Character>(c).ok()).flat_map(|c| c.constraints).collect()
+}
+
 impl Character {
     pub fn parse(text: &str) -> Result<Character, String> {
         if text.chars().count() > WHOLE {
@@ -76,8 +81,7 @@ impl Character {
         let mut constraints = self.constraints.clone();
         if project.is_some() {
             // Also when its file leaves them out.
-            let shared = [KEEPER, BUILT_IN].into_iter().filter_map(|c| serde_json::from_str::<Character>(c).ok()).flat_map(|c| c.constraints);
-            for c in shared {
+            for c in shared() {
                 if !constraints.contains(&c) {
                     constraints.push(c);
                 }
