@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{lists, lock, send, Message, NOT_SHOWN};
+use super::{lists, lock, send, work, Message, NOT_SHOWN};
 use crate::peer;
 use crate::pty::PtyManager;
 
@@ -47,6 +47,8 @@ pub enum Step {
     Now { tab: String },
     Restart { tab: String },
     List { tab: String, what: String },
+    /// One of what runs beside it, see `work`.
+    Task { tab: String, id: String, #[serde(flatten)] act: work::Act },
     Mode { tab: String, mode: String },
     Picture { tab: String, data: String },
     Close { tab: String },
@@ -71,6 +73,7 @@ pub fn step(ptys: &PtyManager, from: &str, step: Step) -> Result<Value, String> 
         Step::Row { tab, row } => views.whole_for(from, &tab, &row).and_then(|r| is(serde_json::to_value(r))),
         Step::Send { tab, message } => views.send_for(ptys, from, &tab, &message).and_then(|o| is(serde_json::to_value(o))),
         Step::List { tab, what } => views.list_for(ptys, from, &tab, &what),
+        Step::Task { tab, id, act } => views.task_for(ptys, from, &tab, &id, &act),
         Step::Mode { tab, mode } => views.mode_for(ptys, from, &tab, &mode).map(Value::String),
         // Only beside a page that it shows.
         Step::Picture { tab, data } => if views.shows(from, &tab) { lists::keep(&data).map(Value::String) } else { Err(NOT_SHOWN.into()) },
@@ -239,7 +242,7 @@ impl Far {
     pub fn more(&self, ptys: &PtyManager, tab: &str, step: impl FnOnce(String) -> Step) -> Result<Value, String> {
         match self.ask(ptys, tab, step, LONG) {
             Got::Is(v) => Ok(v),
-            Got::Not(why) if why == ODD => Err(NOT_YET.into()),
+            Got::Not(why) if why == ODD || why == lists::NO_LIST => Err(NOT_YET.into()),
             Got::Not(why) | Got::Away(why) => Err(why),
         }
     }
@@ -367,6 +370,10 @@ mod tests {
             json!({ "do": "send", "tab": "pty-1", "text": "Hi" }),
             json!({ "do": "restart", "tab": "pty-1" }),
             json!({ "do": "list", "tab": "pty-1", "what": "history" }),
+            json!({ "do": "list", "tab": "pty-1", "what": "work" }),
+            json!({ "do": "task", "tab": "pty-1", "id": "b1", "act": "read" }),
+            json!({ "do": "task", "tab": "pty-1", "id": "b1", "act": "stop" }),
+            json!({ "do": "task", "tab": "pty-1", "id": "a1", "act": "tell", "text": "Hi" }),
             json!({ "do": "mode", "tab": "pty-1", "mode": "plan" }),
             json!({ "do": "picture", "tab": "pty-1", "data": "iVBORw0KGgo=" }),
         ] {

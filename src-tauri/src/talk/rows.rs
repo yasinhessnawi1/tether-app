@@ -105,7 +105,7 @@ fn cut_all(v: &Value, most: usize) -> Value {
 }
 
 /// Without colours and other terminal codes.
-fn plain(text: &str) -> String {
+pub(super) fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text.chars().peekable();
     while let Some(c) = rest.next() {
@@ -132,7 +132,7 @@ fn plain(text: &str) -> String {
 }
 
 /// What stands between `<name>` and `</name>`.
-fn between<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+pub(super) fn between<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     let from = text.find(&format!("<{name}>"))? + name.len() + 2;
     let to = text[from..].rfind(&format!("</{name}>"))? + from;
     Some(&text[from..to])

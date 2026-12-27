@@ -477,6 +477,8 @@ struct Inner {
     drive: crate::drive::Drive,
     /// Where the sessions here that are shown as pages say what they write.
     doors: crate::talk::door::Doors,
+    /// What runs beside them, as Claude says at the end of each turn.
+    work: crate::talk::work::Works,
     /// The sessions of this machine whose pages paired machines show.
     views: crate::talk::Views,
     /// Where to look for the session in each of them, see `standing`.
@@ -1049,6 +1051,10 @@ impl PtyManager {
 
     pub(crate) fn views(&self) -> &crate::talk::Views {
         &self.inner.views
+    }
+
+    pub fn work(&self) -> &crate::talk::work::Works {
+        &self.inner.work
     }
 
     pub fn doors(&self) -> &crate::talk::door::Doors {

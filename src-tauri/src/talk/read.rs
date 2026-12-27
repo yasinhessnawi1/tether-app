@@ -91,7 +91,7 @@ pub struct Reader {
 }
 
 /// The complete lines of `bytes`, each with its offset, and how long they are together.
-fn lines(bytes: &[u8]) -> (Vec<(usize, &[u8])>, usize) {
+pub(super) fn lines(bytes: &[u8]) -> (Vec<(usize, &[u8])>, usize) {
     let mut all = Vec::new();
     let mut from = 0;
     while let Some(n) = bytes[from..].iter().position(|b| *b == b'\n') {
@@ -101,7 +101,7 @@ fn lines(bytes: &[u8]) -> (Vec<(usize, &[u8])>, usize) {
     (all, from)
 }
 
-fn part(path: &Path, from: u64, to: u64) -> std::io::Result<Vec<u8>> {
+pub(super) fn part(path: &Path, from: u64, to: u64) -> std::io::Result<Vec<u8>> {
     let mut f = File::open(path)?;
     f.seek(SeekFrom::Start(from))?;
     let mut b = Vec::new();

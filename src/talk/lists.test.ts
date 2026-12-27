@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { asText, atOnce, changes, commandsOf, files, findSaid, isForeign, isLong, mention, modeName, nearest, nowOf, ownWay, pick, rulesOf, saidOf, serversOf, settingsOf, tokens, useOf, wordAt } from "./lists";
+import { asText, atOnce, changes, commandsOf, files, findSaid, gaveOf, isForeign, isLong, mention, modeName, nearest, nowOf, ownWay, pick, rulesOf, saidOf, saysOf, serversOf, settingsOf, tasksOf, tokens, useOf, wordAt } from "./lists";
 
 const RLO = String.fromCodePoint(0x202e);
 
@@ -119,4 +119,31 @@ it("writes the conversation as text", () => {
 
 it("folds only a long paste", () => {
   expect([isLong("a\n".repeat(30)), isLong("a".repeat(2001)), isLong("a\nb")]).toEqual([true, true, false]);
+});
+
+describe("what runs beside a session", () => {
+  it("names each, and says how it stands", () => {
+    const { tasks, can } = tasksOf({ can: true, items: [
+      { id: "b1", what: "command", name: "", command: "npm run dev", at: 0, runs: true, how: "", inside: false, reads: true },
+      { id: "a1", what: "agent", name: "Looks", at: 1000, runs: true, how: "", inside: true, reads: true, model: "haiku", tokens: 12400 },
+      { id: "m1", what: "watcher", name: "Watches", at: 1000, runs: false, how: "killed" },
+      { id: "x1", what: "toString", name: "", runs: false, how: "" },
+      { name: "without an id" }, 4,
+    ] });
+    expect(can).toBe(true);
+    expect(tasks.map((t) => t.name)).toEqual(["npm run dev", "Looks", "Watches", "Work"]);
+    expect(tasks.map((t) => saysOf(t, 1000 + 65 * 60000))).toEqual(["Command · runs", "Agent · runs for 1 h 5 min · a part of this answer · haiku · 12k tokens", "Watcher · stopped", "Work · ended"]);
+    expect(tasksOf(null)).toEqual({ tasks: [], can: false });
+  });
+
+  it("takes what one has given only as text, rows or agents", () => {
+    expect(gaveOf({ text: "a\n", cut: true })).toEqual({ text: "a", rows: null, agents: null, cut: true });
+    expect(gaveOf({ rows: [{ id: "1", kind: "claude", text: "Hi" }, { id: "2", kind: "claude", text: 5 }, { kind: "claude" }] }).rows).toHaveLength(1);
+    expect(gaveOf({ agents: [{ id: "a", name: "" }, { name: "b" }] }).agents).toEqual([{ id: "a", name: "Agent" }]);
+    expect(gaveOf("odd")).toEqual({ text: "", rows: null, agents: null, cut: false });
+  });
+
+  it("has a panel for /tasks and /bashes", () => {
+    expect([ownWay("/tasks"), ownWay("/bashes")]).toEqual(["work", "work"]);
+  });
 });

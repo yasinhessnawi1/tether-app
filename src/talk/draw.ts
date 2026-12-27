@@ -145,6 +145,7 @@ export function draw(b: Block, hands: Hands): HTMLElement {
 /** Who a notice is from, when it is neither Claude nor the person. */
 function noteHead(row: Row): Child {
   if (row.kind === "output" || row.name === "note" || row.name === "error") return null;
+  if (row.name === "lead") return h("b", null, "From the session that leads it");
   if (row.name === "background") return h("b", null, "From the background");
   return h("b", { title: `It did not come from you, and not from Claude in this session on ${HERE}` }, "Message from " + visible(row.name ?? "somewhere else"));
 }
