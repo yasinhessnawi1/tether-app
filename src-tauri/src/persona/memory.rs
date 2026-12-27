@@ -1197,6 +1197,8 @@ pub(super) mod tests {
     }
 
     /// All that lies in a file, its index too.
+    /// Also when only the start of the word is left, as in the index. That must be no start that stands there by
+    /// chance: a time ends in `z`, and the name behind it may go on with `eb`.
     fn holds(w: &World, id: &Id, word: &str) -> bool {
         let all = std::fs::read(w.dir.join(file(id))).unwrap_or_default().to_ascii_lowercase();
         all.windows(word.len()).any(|x| x == word.as_bytes()) || all.windows(3).any(|x| x == &word.as_bytes()[..3])
@@ -1207,22 +1209,22 @@ pub(super) mod tests {
         let dir = temp_dir("memory-apart");
         let (w, now) = (World::new(&dir), shelf::now());
         let [shop, barn] = shop_and_barn(&w);
-        w.turn("In Shop the zebra goes out on Friday", "The zebra, on Friday.", now - 5 * HOUR);
+        w.turn("In Shop the zorilla goes out on Friday", "The zorilla, on Friday.", now - 5 * HOUR);
         w.turn("In the barn we keep quinces", "Quinces.", now - 4 * HOUR);
         w.turn("Shop and Barn both need a walrus", "A walrus for both.", now - 3 * HOUR);
         w.turn("I like short answers, said the yeti", "Good.", now - 2 * HOUR);
         let (s, b) = (Id::Keeper(shop.clone()), Id::Keeper(barn.clone()));
-        for (word, of) in [("zebra", &s), ("quinces", &b), ("walrus", &ID), ("yeti", &ID)] {
+        for (word, of) in [("zorilla", &s), ("quinces", &b), ("walrus", &ID), ("yeti", &ID)] {
             for file in [&s, &b, &ID] {
                 assert_eq!(holds(&w, file, word), file == of, "{word} in {file}");
             }
         }
         // The one of Barn gets nothing of Shop, however it asks, and nothing of what is about both.
-        for ask in [json!({ "words": ["zebra", "walrus", "yeti", "shop"] }), json!({ "from": "2000-01-01" })] {
+        for ask in [json!({ "words": ["zorilla", "walrus", "yeti", "shop"] }), json!({ "from": "2000-01-01" })] {
             let r = asks(&w, &b, ask).to_string();
-            assert!(!["zebra", "walrus", "yeti", "Shop", shop.to_string().as_str()].iter().any(|x| r.contains(x)), "{r}");
+            assert!(!["zorilla", "walrus", "yeti", "Shop", shop.to_string().as_str()].iter().any(|x| r.contains(x)), "{r}");
         }
-        let r = asks(&w, &b, json!({ "words": ["zebra"], "project": shop }));
+        let r = asks(&w, &b, json!({ "words": ["zorilla"], "project": shop }));
         assert_eq!(r["why"], crate::persona::overview::UNKNOWN);
         // What the owner told Varde about Barn it knows. What Varde answered may hold more than that.
         let r = asks(&w, &b, json!({ "words": ["quinces"] }));
@@ -1230,10 +1232,10 @@ pub(super) mod tests {
         assert!(!w.all.memory_line(&b, &dir).contains("4 turns") && w.all.memory_line(&b, &dir).contains("1 turn since"));
 
         // Varde is told where else there is something, and gets it by naming that.
-        let r = w.recall(json!({ "words": ["zebra"] }));
-        assert!(r["found"] == json!([]) && r["also_in"][0]["project"] == json!(shop) && r["also_in"][0]["turns"] == 1 && !r["also_in"].to_string().contains("zebra"), "{r}");
-        let r = w.recall(json!({ "words": ["zebra"], "project": shop }));
-        assert!(r["found"][0]["you"] == "The zebra, on Friday." && r["found"][0]["project"] == json!(shop), "{r}");
+        let r = w.recall(json!({ "words": ["zorilla"] }));
+        assert!(r["found"] == json!([]) && r["also_in"][0]["project"] == json!(shop) && r["also_in"][0]["turns"] == 1 && !r["also_in"].to_string().contains("zorilla"), "{r}");
+        let r = w.recall(json!({ "words": ["zorilla"], "project": shop }));
+        assert!(r["found"][0]["you"] == "The zorilla, on Friday." && r["found"][0]["project"] == json!(shop), "{r}");
         done(vec![w]);
     }
 
@@ -1281,9 +1283,9 @@ pub(super) mod tests {
     fn a_memory_from_before_is_sorted_once() {
         let dir = temp_dir("memory-sorted");
         let (w, now) = (World::new(&dir), shelf::now());
-        w.turn("In Shop the zebra goes out on Friday", "Yes.", now - 5 * HOUR);
+        w.turn("In Shop the zorilla goes out on Friday", "Yes.", now - 5 * HOUR);
         w.turn("I like short answers, said the yeti", "Good.", now - 4 * HOUR);
-        assert!(holds(&w, &ID, "zebra"));
+        assert!(holds(&w, &ID, "zorilla"));
         let [shop, _] = shop_and_barn(&w);
         drop(w);
         // An older Tether did not write down what a turn is about.
@@ -1293,14 +1295,14 @@ pub(super) mod tests {
         for _ in 0..2 {
             let w = World::new(&dir);
             w.all.remember(&ID, &dir);
-            assert!(!holds(&w, &ID, "zebra") && holds(&w, &ID, "yeti") && holds(&w, &Id::Keeper(shop.clone()), "zebra"));
+            assert!(!holds(&w, &ID, "zorilla") && holds(&w, &ID, "yeti") && holds(&w, &Id::Keeper(shop.clone()), "zorilla"));
             assert_eq!((w.number("SELECT count(*) FROM memory_chunks"), w.told(), w.finds("yeti")), (2, String::new(), 1));
         }
         // The project gets another name. What was said stays where it is.
         let w = World::new(&dir);
         let known: Known = [(shop.clone(), Project { name: "Market".into(), ..Project::default() })].into();
         w.all.keep(&dir, projects::FILE, &known).unwrap();
-        assert_eq!(w.recall(json!({ "words": ["zebra"], "project": shop }))["found"].as_array().unwrap().len(), 1);
+        assert_eq!(w.recall(json!({ "words": ["zorilla"], "project": shop }))["found"].as_array().unwrap().len(), 1);
         done(vec![w]);
     }
 
