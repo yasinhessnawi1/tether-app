@@ -486,7 +486,8 @@ fn reach(personas: &Personas, dir: &Path, key: &str, every: &[(Id, Said)], file:
         none => none.insert(Memory::open(dir, &file.file(), key, &mut held.told)?),
     };
     // First, or a file that was made anew or put back would still have it.
-    m.forget(&personas.forgotten(dir).map_err(Bad::Other)?)?;
+    let gone = personas.forgotten(dir).map_err(Bad::Other)?;
+    m.forget(&gone)?;
     let away = every.iter().filter(|(f, t)| f != file && m.may_have(&t.key)).map(|(_, t)| t.key.clone()).collect();
     m.moves(away)?;
     // All of the talk, and not only the last turn: so a talk from before there was a memory comes in, and

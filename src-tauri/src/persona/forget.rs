@@ -568,7 +568,7 @@ mod tests {
     fn nobody_else_can_have_something_forgotten() {
         let dir = temp_dir("forget-others");
         let w = full(&dir);
-        let (key, (n, at)) = (key_of(&dir).unwrap(), w.at());
+        let (key, (n, at)) = (key_or_none(&dir).unwrap(), w.at());
         let turn = w.all.kept(&ID, &dir, |k| k.talk.get(n).map(|t| name(t.at, &t.parts, &key, "varde"))).unwrap();
         let line = serde_json::to_string(&Line { at, turn, ..Line::default() }).unwrap();
         std::fs::write(dir.join(FILE), format!("{line}\n{} {line}\n", mark("other", FILE, &line))).unwrap();

@@ -172,7 +172,8 @@ impl Personas {
     fn accept(&self, dir: &Path, file: &str, text: String) -> Result<String, String> {
         let mut held = lock(&self.0.accepted);
         let had = self.agreed(dir, &mut held)?;
-        let text = scrubbed(file, &text, &self.forgotten(dir)?).unwrap_or(text);
+        let gone = self.forgotten(dir)?;
+        let text = scrubbed(file, &text, &gone).unwrap_or(text);
         let mut all = had.clone();
         all.insert(file.into(), text.clone());
         super::write(&dir.join(FILE), &all)?;
