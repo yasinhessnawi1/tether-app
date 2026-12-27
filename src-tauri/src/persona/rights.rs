@@ -199,7 +199,7 @@ fn ways(places: &[Place], wanted: &[String], marks: &Marks) -> (Vec<Way>, Vec<St
             add(guard::push_key(&file), "workflow", Vec::new(), Some(why), true);
         }
         for file in merge {
-            add(guard::merge_key(&file), "workflow", Vec::new(), Some("It starts when a pull request is merged or closed."), true);
+            add(guard::merge_key(&file), "workflow", Vec::new(), Some("It starts when a pull request is merged or closed. A push to the main branch can do that too."), true);
         }
         // Another branch is another one, and the card asks about it once a session wants it.
         let by_hand: std::collections::BTreeSet<&String> = known.iter().flatten().filter(|(_, t)| t.as_ref().is_none_or(|t| t.contains("workflow_dispatch"))).map(|(n, _)| n).collect();
@@ -503,8 +503,11 @@ mod tests {
         let head = at("HEAD");
         let check = json!({ "__typename": "CheckRun", "name": "a", "status": "COMPLETED", "conclusion": "SUCCESS", "checkSuite": { "workflowRun": null } });
         let last = json!({ "oid": head, "message": "three", "checkSuites": { "pageInfo": { "hasNextPage": false }, "nodes": [] }, "statusCheckRollup": { "contexts": { "pageInfo": { "hasNextPage": false }, "nodes": [check] } } });
-        let pr = json!({ "state": "OPEN", "baseRefName": "trunk-2", "baseRef": { "target": { "oid": base } }, "headRefOid": head, "isCrossRepository": false, "mergeQueue": null, "changedFiles": 1, "files": { "nodes": [{ "path": "c", "changeType": "ADDED" }] }, "commits": { "nodes": [{ "commit": last }] } });
+        let pr = json!({ "title": "t", "body": "", "all": { "totalCount": 1, "nodes": [{ "commit": { "message": "three" } }] }, "state": "OPEN", "baseRefName": "trunk-2", "baseRef": { "target": { "oid": base } }, "headRefOid": head, "isCrossRepository": false, "mergeQueue": null, "changedFiles": 1, "files": { "nodes": [{ "path": "c", "changeType": "ADDED" }] }, "commits": { "nodes": [{ "commit": last }] } });
         std::fs::write(s.dir.join("said"), json!({ "data": { "repository": { "defaultBranchRef": { "name": "trunk-2", "target": { "oid": base } }, "pullRequest": pr } } }).to_string()).unwrap();
+        run(&s.dir, &["init", "-q", "--bare", "-b", "trunk-2", "far"]);
+        run(&shop, &["push", "-q", "../far", &format!("{base}:refs/heads/trunk-2")]);
+        guard::answers(&shop, &s.dir.join("far"));
         let gh = s.dir.join("gh");
         std::fs::write(&gh, "#!/bin/sh\ncat \"$(dirname \"$0\")/said\"\n").unwrap();
         std::fs::set_permissions(&gh, PermissionsExt::from_mode(0o755)).unwrap();

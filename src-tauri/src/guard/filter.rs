@@ -48,7 +48,7 @@ fn reaches(text: &str, others: &[(String, Option<String>)], deep: u32) -> Option
     if text.match_indices("secrets").any(|(n, _)| own(n)) {
         return Some("It starts at a push to a pull request and uses a secret.");
     }
-    if text.contains("write-all") || ["id-token", "contents", "packages", "deployments", "actions", "checks", "statuses", "pages"].iter().any(|k| given(k, Some("write"))) {
+    if text.contains("write-all") || WRITES.iter().any(|k| given(k, Some("write"))) {
         return Some("It starts at a push to a pull request and may write on GitHub or sign in elsewhere.");
     }
     for l in text.lines().filter(|l| l.contains(".github/workflows/") && l.contains("uses")) {
@@ -65,6 +65,9 @@ fn reaches(text: &str, others: &[(String, Option<String>)], deep: u32) -> Option
     }
     None
 }
+
+/// What a workflow can be given for GitHub. With some of them it writes to people.
+const WRITES: &[&str] = &["id-token", "contents", "packages", "deployments", "actions", "checks", "statuses", "pages", "pull-requests", "issues", "discussions", "security-events", "attestations", "repository-projects", "models"];
 
 fn has(text: &str, w: &str) -> bool {
     text.split(|c: char| !c.is_alphanumeric() && c != '_').any(|x| x == w)
@@ -379,6 +382,8 @@ mod tests {
             ("    permissions:\n      deployments: write\n", "may write"),
             ("    permissions:\n      actions: write\n", "may write"),
             ("    permissions:\n      checks: write\n", "may write"),
+            ("    permissions:\n      pull-requests: write\n", "may write"),
+            ("    permissions: { issues: write }\n", "may write"),
             ("  b:\n    uses: ./.github/workflows/live.yml\n", "names an environment"),
             ("  b:\n    uses: ./.github/workflows/odd.yml\n", "cannot be read"),
             ("  b:\n    uses: ./.github/workflows/none.yml\n", "cannot be read"),

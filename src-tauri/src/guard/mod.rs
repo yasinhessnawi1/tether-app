@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 
 pub(crate) use git::{branch_key, goes, in_folder, merge_key, on_github, push_key, said, script_key, wants, workflows, Tree};
 #[cfg(all(test, unix))]
-pub(crate) use git::tests::goes_on;
+pub(crate) use git::tests::{answers, goes_on};
 pub(crate) use judge::{deploys, workflow};
 pub use judge::GAPS;
 pub use through::{passed, Passed};
