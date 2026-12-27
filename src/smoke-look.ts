@@ -2278,8 +2278,14 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     if (env.pictures) await picture("dark-finished");
     await click(one(".top-finished"));
     await must(() => inFront().includes(title) && signIn(tab()) === "ready" && bar() === "ready", () => "after a look: " + inFront() + ", " + signIn(tab()) + ", " + bar());
-    await click(one(".lay-claude .term-tab", "Name the beds").querySelector<HTMLElement>(".term-tab-close")!);
-    await must(() => claude.count() === tabs, "the other tab stayed");
+    // It still runs, so it is asked first.
+    hd.ctx.scriptDialogs({ confirm: () => true });
+    try {
+      await click(one(".lay-claude .term-tab", "Name the beds").querySelector<HTMLElement>(".term-tab-close")!);
+      await must(() => claude.count() === tabs, "the other tab stayed");
+    } finally {
+      hd.ctx.scriptDialogs({});
+    }
     // As on a Mac: the terminal says "working" also while only something beside the prompt works.
     tells("/runs shell");
     await all3("/state working", "ready", more);
@@ -2877,6 +2883,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
 
   await check("many tabs", async () => {
     // More than fit: the one in front is always in sight.
+    if (!shown(".lay-claude .term-tab").some((e) => e.textContent?.includes("Draw the garden map"))) await open("Draw the garden map");
     for (let i = claude.count(); i < 20; i++) hd.ctx.newSession({ machine: "local", envConfigDir: null, cwd: env.cwd, title: "One more session " + i });
     await must(() => claude.count() === 20 && claude.runningCount() === 20, () => claude.runningCount() + " of 20 run", 20000);
     await sleep(500);

@@ -11,6 +11,7 @@
 //   screen <file>   the top of the screen, in base64      desktop dark|light   the look of the system
 ObjC.import("CoreGraphics");
 ObjC.import("Foundation");
+ObjC.import("AppKit");
 
 function click(x, y, right) {
   const send = (kind) => { $.CGEventPost(0, $.CGEventCreateMouseEvent(null, kind, $.CGPointMake(x, y), right ? 1 : 0)); delay(0.05); };
@@ -50,7 +51,13 @@ function run(argv) {
       const m = main();
       click(m.at[0] + x, m.at[1] + m.size[1] - high + y, rest[3] === "right");
     } else if (verb === "front") tether.frontmost = true;
-    else if (verb === "aside") events.processes.byName("Finder").frontmost = true;
+    else if (verb === "aside") {
+      const gone = () => { for (let i = 0; i < 20 && tether.frontmost(); i++) delay(0.1); return !tether.frontmost(); };
+      events.processes.byName("Finder").frontmost = true;
+      // With no window of its own it may stay behind.
+      if (!gone()) $.NSWorkspace.sharedWorkspace.openURL($.NSURL.fileURLWithPath("/Applications"));
+      if (!gone()) throw new Error("the Finder did not come to the front");
+    }
     else if (verb === "still-aside") {
       if (tether.frontmost()) throw new Error("Tether came to the front");
     } else if (verb === "mark") return mark().join();

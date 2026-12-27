@@ -156,6 +156,8 @@ export async function checkNotch(seen: (name: string) => Promise<void> = async (
       for (const s of says) if (!(root.textContent ?? "").includes(s)) wrong.push(`${name} does not say "${s}"`);
       const beyond = [...root.querySelectorAll("*")].filter((e) => e.getBoundingClientRect().right > 420.5 && !e.closest(".nt-details"));
       if (beyond.length) wrong.push(name + ": wider than its window: " + (beyond[0].textContent ?? "").slice(0, 60));
+      // Until then its buttons are dimmed.
+      await wait(800);
       await seen(name);
     } finally {
       f.remove();

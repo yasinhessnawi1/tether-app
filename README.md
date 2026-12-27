@@ -247,8 +247,8 @@ dark. It is made for GitHub's Mac, where a push to `main` runs it with the app t
 and the input `window` of the workflow runs it alone; the pictures are in `tether-window`, there also
 some of the whole screen. The look has three parts, `look-hands`, `look-pictures` and `look-page`, each with
 a time of its own; `sh scripts/window-smoke.sh <tether> <folder> look-page` runs one alone, and the input
-`apart` of the workflow gives them Macs of their own. On your own Mac it takes the keyboard and the pointer for some minutes, and
-macOS asks whether it may. It types and clicks only into the app it started, so a Tether that is open
+`apart` of the workflow gives them Macs of their own; `only` runs one part alone there. On your own Mac
+it takes the keyboard and the pointer for some minutes, and macOS asks whether it may. It types and clicks only into the app it started, so a Tether that is open
 can stay open, and it stops pressing when you bring another app to the front. No picture is taken of
 the rest of your screen, and the mark at the top is tried for real only on GitHub. The last run, `weight`, starts the window five times on 400 made-up sessions
 and writes what it costs to `weight.txt`: memory, load, start and drawing, the middle of five. Compare

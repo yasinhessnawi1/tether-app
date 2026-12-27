@@ -26,6 +26,11 @@ on:
         description: With window and without mac, its parts on Macs of their own at the same time
         type: boolean
         default: false
+      only:
+        description: With window and without mac, one part alone
+        type: choice
+        options: ["", ui, look-hands, look-pictures, look-page, keep, weight]
+        default: ""
       real:
         description: Only a persona with the real Claude Code, against a scripted model
         type: boolean
@@ -608,7 +613,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runs: ${{ fromJSON(inputs.apart && '["ui keep look-page", "look-hands", "look-pictures", "weight"]' || '["ui look keep weight"]') }}
+        runs: ${{ fromJSON(inputs.only && format('["{0}"]', inputs.only) || inputs.apart && '["ui keep look-page", "look-hands", "look-pictures", "weight"]' || '["ui look keep weight"]') }}
     defaults:
       run:
         working-directory: .
