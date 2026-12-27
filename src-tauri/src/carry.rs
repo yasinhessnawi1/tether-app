@@ -462,6 +462,15 @@ mod tests {
             let args = spec.args.unwrap();
             assert_eq!(args[..5], ["--resume", "s", "--model", "opus", "--"]);
             assert_eq!(spec.by, Some(crate::guard::By::Nobody), "Tether says it, and not the person");
+            // Another account changes nothing of who started it.
+            let (d, g) = (std::env::temp_dir().join(format!("tether-carry-began-{}", std::process::id())), crate::guard::Guard::default());
+            std::fs::create_dir_all(&d).unwrap();
+            g.at_home_in(&d);
+            let again = crate::types::PtySpec { args: Some(args.clone()), machine: "local".into(), ..serde_json::from_value(json!({ "machine": "local", "kind": "claude", "cwd": "/w", "cols": 80, "rows": 24 })).unwrap() };
+            assert!(!g.first(&again).kept);
+            crate::guard::began::add(&d, "s").unwrap();
+            assert!(g.first(&again).kept);
+            std::fs::remove_dir_all(&d).unwrap();
             assert!(args[5].starts_with("[From Tether, not typed by the person]") && args[5].contains("another account") && args.len() == 6, "{args:?}");
             assert_eq!((spec.machine.as_str(), spec.cwd.as_str(), spec.env_config_dir.as_deref()), ("local", "/w", Some("/b/")));
             let after: Value = serde_json::from_str(&after).unwrap();

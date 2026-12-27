@@ -341,6 +341,7 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     rests(&mine);
     rests(&kept);
     ptys.guard_of(&kept).unwrap();
+    let id = ptys.guard().kept().pop().unwrap();
     std::fs::rename(&exe, &away).unwrap();
     println!("GUARD the program is gone: a persona hears {:?}", ptys.guard_of(&kept));
     assert!(!ptys.nudge_for(By::Persona, &kept, &says(21)) && !ptys.nudge_for(By::Persona, &mine, &says(21)));
@@ -351,6 +352,8 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     println!("GUARD the program is gone: the session of a persona, over there {:?}, the model heard {} bytes", repo.has(), log().len() - before);
     assert_eq!((repo.has(), log()[before..].contains("part 22")), (("one".into(), false), false), "it stops");
     ptys.kill(&kept).unwrap();
+    let spec = PtySpec { machine: "local".into(), kind: "claude".into(), cwd: st.work.clone(), env_config_dir: None, args: Some(vec!["--resume".into(), id.clone()]), by: Some(By::Owner), cols: 120, rows: 40 };
+    println!("GUARD the program is gone: the session of a persona comes back {:?}", ptys.open_unseen(spec, "{}".into()));
     let held = goes(&mine, &|| types(&mine, &says(23)), 23);
     println!("GUARD the program is gone: the person's own session, held {held}");
     assert!(!held && repo.has().0 == "two");
@@ -360,6 +363,19 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     println!("GUARD after an update: a persona says go on, held {held}");
     assert!(held);
     ptys.kill(&mine).unwrap();
+    // Opened again, whoever did that, it is still the one that a persona started. The turns of the person are theirs.
+    let back = starts("auto", None, &["--resume", &id]);
+    let held = goes(&back, &|| types(&back, &says(25)), 25);
+    assert!(!held && repo.has().0 == "two", "the person's own turn");
+    std::fs::rename(&exe, &away).unwrap();
+    repo.anew();
+    let before = log().len();
+    types(&back, &says(26));
+    std::thread::sleep(Duration::from_secs(8));
+    println!("GUARD the program is gone: a session of a persona that came back, over there {:?}", repo.has());
+    assert_eq!((repo.has(), log()[before..].contains("part 26")), (("one".into(), false), false), "it stops");
+    ptys.kill(&back).unwrap();
+    std::fs::copy(TETHER, &exe).unwrap();
 
     // Without permission prompts a persona sets nothing going.
     let free = open("bypassPermissions");

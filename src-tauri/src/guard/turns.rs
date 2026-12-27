@@ -66,13 +66,16 @@ pub(crate) struct First {
     pub by: By,
     /// The session that goes on in it.
     pub session: Option<String>,
+    /// A persona started that session, now or before.
+    pub kept: bool,
 }
 
 impl First {
     pub(crate) fn of(spec: &crate::types::PtySpec) -> First {
         let args = spec.args.as_deref().unwrap_or_default();
         let words = args.iter().position(|a| a == "--").map(|n| args[n + 1..].join(" "));
-        First { words, by: spec.by.unwrap_or_default(), session: crate::remote::resumed_id(args).map(String::from) }
+        let by = spec.by.unwrap_or_default();
+        First { words, by, session: crate::remote::resumed_id(args).map(String::from), kept: by == By::Persona }
     }
 }
 
@@ -146,11 +149,19 @@ struct Sent {
     near: u64,
     /// No prompt was taken for it yet, and it is not too old for that.
     open: bool,
+    /// No guard was there when it went. What goes on after that is still the persona's, until the person says something.
+    #[serde(default)]
+    missed: bool,
 }
 
 impl Sent {
     fn new(words: Option<&str>, by: By, works: bool, near: u64) -> Sent {
-        Sent { words: words.map(mark), by, at: now(), from: now(), works, near, open: true }
+        Sent { words: words.map(mark), by, at: now(), from: now(), works, near, open: true, missed: false }
+    }
+
+    /// Words of a persona that the guard has not seen yet.
+    fn is_awaited(&self) -> bool {
+        self.open && !self.missed && self.by == By::Persona
     }
 
     fn is_near(&self, rest: Rest) -> bool {
@@ -210,14 +221,16 @@ impl Known {
         let before = self.before(tab, what);
         let sent = self.sent.entry(tab.into()).or_default();
         for w in sent.iter_mut() {
-            w.open &= w.is_near(rest);
+            w.open &= w.missed || w.is_near(rest);
         }
         sent.retain(|w| w.open || (w.words.is_some() && now().saturating_sub(w.at) < WORDS));
         let same = (0..sent.len()).filter(|n| sent[*n].words == words).min_by_key(|n| sent[*n].by);
-        let waits = sent.iter().position(|w| w.open && w.by == By::Persona);
+        let waits = sent.iter().position(|w| w.open && w.by == By::Persona && !w.missed);
+        let missed = sent.iter().any(|w| w.missed);
         // What the person sent may still be on its way when Claude says something by itself.
         let owner = sent.iter().position(|w| w.open && w.by == By::Owner && !itself && !(w.works && before == Some(By::Persona)));
-        let by = whose(same.map(|n| sent[n].by), waits.is_some(), owner.is_some(), before);
+        let by = whose(same.map(|n| sent[n].by), waits.is_some(), owner.is_some(), before.or(missed.then_some(By::Persona)));
+        let by = if missed && by == By::Nobody { By::Persona } else { by };
         match (same, waits, owner) {
             (Some(n), ..) => drop(sent.remove(n)),
             // Its words may still come, and then they are known.
@@ -226,7 +239,7 @@ impl Known {
             _ => {}
         }
         // This is the first prompt after the turn into which the person typed something.
-        sent.retain(|w| w.words.is_some() || !w.works);
+        sent.retain(|w| (w.words.is_some() || !w.works) && !(w.missed && by == By::Owner));
         let begins = by != By::Persona || self.may(what);
         if begins {
             self.begins(tab, what, by);
@@ -238,7 +251,7 @@ impl Known {
     fn step(&mut self, tab: &str, what: &Value) -> Option<Option<Right>> {
         let known = self.turns.get(tab).and_then(|t| t.iter().rev().find(|(id, _)| what["id"] == id.as_str())).map(|(_, by)| *by);
         let by = known.unwrap_or_else(|| {
-            let waits = self.sent.get_mut(tab).and_then(|s| s.iter_mut().find(|w| w.open && w.by == By::Persona)).map(|w| w.open = false);
+            let waits = self.sent.get_mut(tab).and_then(|s| s.iter_mut().find(|w| w.open && w.by == By::Persona)).map(|w| w.open = w.missed);
             let by = whose(None, waits.is_some(), false, self.before(tab, what));
             if waits.is_some() {
                 self.begins(tab, what, by);
@@ -388,6 +401,9 @@ struct State {
     silent: HashMap<String, u64>,
     /// Turns of a persona that went on without the guard, by terminal.
     missed: HashMap<String, Missed>,
+    /// The terminals whose session a persona started, and where that is written down.
+    kept: HashSet<String>,
+    home: Option<PathBuf>,
 }
 
 /// A turn of a persona at which no guard was there, for the person to look at.
@@ -428,6 +444,23 @@ impl Guard {
             (s.known, s.written) = (known, true);
             s.save();
         }
+    }
+
+    /// With what a program begins. Who started a session stays with it, whoever opens it again.
+    pub(crate) fn first(&self, spec: &crate::types::PtySpec) -> First {
+        let mut first = First::of(spec);
+        first.kept |= first.session.as_ref().is_some_and(|s| super::began::has(&self.lock().home(), s));
+        first
+    }
+
+    /// The sessions that a persona started, the newest last.
+    pub fn kept(&self) -> Vec<String> {
+        super::began::all(&self.lock().home()).unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn at_home_in(&self, dir: &Path) {
+        self.lock().home = Some(dir.into());
     }
 
     /// The projects in which the person has given a right, all of them. False: it could not be written down, so
@@ -471,6 +504,9 @@ impl Guard {
         let mut s = self.lock();
         let before = s.known.last(tab);
         s.forget(tab);
+        if first.kept {
+            s.kept.insert(tab.into());
+        }
         if let Some(session) = first.session.as_ref().filter(|of| before == Some(By::Persona) || s.known.sessions.contains(of)) {
             s.known.begins(tab, &json!({ "session": session }), By::Persona);
         }
@@ -544,14 +580,14 @@ impl Guard {
 
     /// The terminals in which words of a persona wait for a sign of the guard.
     pub(crate) fn waits(&self) -> Vec<String> {
-        self.lock().known.sent.iter().filter(|(_, sent)| sent.iter().any(|w| w.open && w.by == By::Persona)).map(|(tab, _)| tab.clone()).collect()
+        self.lock().known.sent.iter().filter(|(_, sent)| sent.iter().any(Sent::is_awaited)).map(|(tab, _)| tab.clone()).collect()
     }
 
     /// The hook of a prompt says that the guard was there. When a turn of a persona goes on without that, it is stopped
     /// and the person hears of it. `works`: None is not known. `stop`: false when that is not safe now.
     pub(crate) fn no_sign(&self, tab: &str, works: Option<bool>, now: u64, stop: impl FnOnce() -> bool) {
         let mut s = self.lock();
-        let Some(sent) = s.known.sent.get(tab).and_then(|all| all.iter().find(|w| w.open && w.by == By::Persona)).map(|w| w.at) else {
+        let Some(sent) = s.known.sent.get(tab).and_then(|all| all.iter().find(|w| w.is_awaited())).map(|w| w.at) else {
             s.silent.remove(tab);
             return;
         };
@@ -569,8 +605,8 @@ impl Guard {
         // Until its guard is heard again no persona sets anything going there.
         s.heard.remove(tab);
         s.silent.remove(tab);
-        for w in s.known.sent.get_mut(tab).into_iter().flatten().filter(|w| w.by == By::Persona) {
-            w.open = false;
+        for w in s.known.sent.get_mut(tab).into_iter().flatten().filter(|w| w.is_awaited()) {
+            w.missed = true;
         }
         s.save();
         drop(s);
@@ -602,6 +638,11 @@ impl Guard {
         }
         let mut s = self.lock();
         s.heard.insert(tab.unwrap_or_default().into());
+        if let Some(session) = what["session"].as_str().filter(|_| tab.is_some_and(|t| s.kept.contains(t))) {
+            if let Err(e) = super::began::add(&s.home(), session) {
+                eprintln!("tether: which sessions a persona started: {e}");
+            }
+        }
         if what["starts"] == true {
             return json!({ "guarded": true });
         }
@@ -622,9 +663,14 @@ fn answered(known: &mut Known, tab: Option<&str>, what: &Value, rest: Rest) -> V
 }
 
 impl State {
+    fn home(&self) -> PathBuf {
+        self.home.clone().unwrap_or_else(crate::machines::config_dir)
+    }
+
     fn forget(&mut self, tab: &str) {
         self.heard.remove(tab);
         self.silent.remove(tab);
+        self.kept.remove(tab);
         self.known.turns.remove(tab);
         self.known.sent.remove(tab);
         self.known.tidy();
@@ -683,6 +729,40 @@ mod tests {
     use By::{Nobody, Owner, Persona};
 
     #[test]
+    fn who_started_a_session_stays_with_it() {
+        let d = std::env::temp_dir().join(format!("tether-began-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let spec = |args: &[&str], by: Option<By>| crate::types::PtySpec { machine: "local".into(), kind: "claude".into(), cwd: "/w".into(), env_config_dir: None, args: Some(args.iter().map(|a| a.to_string()).collect()), by, cols: 80, rows: 24 };
+        let tether = || {
+            let g = Guard::default();
+            g.at_home_in(&d);
+            g
+        };
+        let g = tether();
+        g.starts(TAB, &g.first(&spec(&["--", "Go on."], Some(Persona))));
+        g.starts("mine", &g.first(&spec(&[], Some(Owner))));
+        g.answer(Some(TAB), &json!({ "starts": true, "session": "s" }), REST);
+        g.answer(Some("mine"), &json!({ "starts": true, "session": "own" }), REST);
+        // It has another name after /clear, and the person's turn there changes nothing of it.
+        g.entered(TAB, false, Key::Sends);
+        g.answer(Some(TAB), &json!({ "prompt": "Look.", "id": "a", "session": "s2", "mode": "auto" }), REST);
+        assert_eq!(g.kept(), ["s", "s2"]);
+        // In the next Tether too, whoever opens it, and what it is called then as well.
+        let next = tether();
+        for by in [None, Some(Owner), Some(Nobody)] {
+            assert!(next.first(&spec(&["--resume", "s"], by)).kept && !next.first(&spec(&["--resume", "own"], by)).kept && !next.first(&spec(&[], by)).kept);
+        }
+        next.starts("again", &next.first(&spec(&["--resume", "s2"], Some(Owner))));
+        next.answer(Some("again"), &json!({ "starts": true, "session": "s3" }), REST);
+        assert_eq!(next.kept(), ["s", "s2", "s3"]);
+        // Where the list is damaged each may be one.
+        std::fs::write(d.join("began.json"), "x").unwrap();
+        assert!(next.first(&spec(&["--resume", "own"], None)).kept && !next.first(&spec(&[], None)).kept);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
     fn a_turn_of_a_persona_without_a_sign_of_the_guard_is_stopped_and_the_person_hears_of_it() {
         let g = Guard::default();
         let told = std::sync::Arc::new(Mutex::new(Vec::new()));
@@ -709,11 +789,27 @@ mod tests {
             g.no_sign(TAB, Some(true), 1000, never);
             g.no_sign(TAB, Some(true), 1000 + SIGN - 1, never);
             g.no_sign(TAB, Some(works), 1000 + SIGN, || stops);
+            let times = told.lock().unwrap().len();
+            g.no_sign(TAB, Some(true), 1000, never);
+            g.no_sign(TAB, Some(true), 90_000, never);
+            assert_eq!(told.lock().unwrap().len(), times, "it is said once");
+            // The hook works again in the same turn, and in what starts by itself after it: still the persona's.
+            g.give(vec![Right { folders: vec!["/nowhere".into()], ..Right::default() }]);
+            for id in ["late", "later"] {
+                assert_eq!(hears(json!({ "id": id, "cwd": "/elsewhere" }))["guarded"], true, "{says}, {id}");
+            }
+            g.give(Vec::new());
             assert!(told.lock().unwrap().last().unwrap().as_ref().unwrap().contains(says), "{says}");
             assert!(!g.stands(TAB) && g.waits().is_empty(), "no persona goes on there");
             // Its guard is there again, or the person has written there.
-            if stops { drop(prompt()) } else { g.entered(TAB, true, Key::Sends) }
+            if stops {
+                prompt();
+                assert_eq!(hears(json!({ "id": "a", "cwd": "/" }))["guarded"], true);
+            }
+            g.entered(TAB, false, Key::Sends);
             assert_eq!(told.lock().unwrap().last(), Some(&None));
+            hears(json!({ "prompt": "What was that?", "id": "mine", "mode": "auto" }));
+            assert_eq!(hears(json!({ "id": "mine", "cwd": "/" }))["guarded"], false, "the person's own turn is theirs");
         }
         // The words of the person need no sign.
         g.wrote(TAB, Owner, "Go on.", false);

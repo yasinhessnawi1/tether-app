@@ -8,6 +8,7 @@
 //! It never allows anything: it says no, or nothing, and then Claude asks as always.
 
 pub(crate) mod filter;
+pub(crate) mod began;
 mod git;
 mod judge;
 mod line;
@@ -61,14 +62,14 @@ const THERE: &str = "TetherAsksItself";
 const SAYS_SO: Duration = Duration::from_secs(5);
 const UNASKED: &str = "This session asks for no permission, so only the person sets it going.";
 
-/// Puts the guard beside the hooks that Tether gives a session already, for `claude --settings`. `first`: with what
-/// it starts. One that a persona starts stops when the guard cannot run. In one of the person that would stop them too.
-pub(crate) fn with(hooks: &mut Value, exe: &str, place: Option<&str>, first: By) {
+/// Puts the guard beside the hooks that Tether gives a session already, for `claude --settings`. `kept`: a persona
+/// started the session. That one stops when the guard cannot run. In one of the person that would stop them too.
+pub(crate) fn with(hooks: &mut Value, exe: &str, place: Option<&str>, kept: bool) {
     let args: Vec<&str> = std::iter::once("--guard").chain(place).collect();
     let mut add = |event: &str, tools: Option<&str>, within: u32| {
         let mut hook = crate::ask::command(cfg!(windows), exe, &args);
         hook["timeout"] = json!(within);
-        if first == By::Persona && event != START {
+        if kept && event != START {
             hook["onFailure"] = json!("block");
             if let (false, Some(command)) = (cfg!(windows), hook["command"].as_str()) {
                 hook["command"] = json!(format!("{command} || {{ echo {} >&2; exit 2; }}", crate::ssh::sh_quote(GONE)));
@@ -378,7 +379,7 @@ mod tests {
             assert!(s.prompt("p2", "Merge it", "bypassPermissions"));
             all("p2");
             // With the words that a session was started with.
-            s.guard.starts(TAB, &First { words: Some("Build the door".into()), by: By::Owner, session: None });
+            s.guard.starts(TAB, &First { words: Some("Build the door".into()), by: By::Owner, session: None, kept: false });
             assert!(s.prompt("p3", "Build the door", "auto"));
             all("p3");
         }
@@ -532,7 +533,7 @@ mod tests {
         spec.args = Some(vec!["--".into(), "Build it".into()]);
         assert_eq!(First::of(&spec).by, By::Nobody);
         spec.by = Some(By::Owner);
-        assert_eq!(First::of(&spec), First { words: Some("Build it".into()), by: By::Owner, session: None });
+        assert_eq!(First::of(&spec), First { words: Some("Build it".into()), by: By::Owner, session: None, kept: false });
     }
 
     #[test]
@@ -763,23 +764,23 @@ mod tests {
 
     #[test]
     fn a_session_that_a_persona_started_stops_when_the_guard_cannot_run() {
-        let of = |by: By, event: &str, exe: &str| {
+        let of = |kept: bool, event: &str, exe: &str| {
             let mut hooks = json!({});
-            with(&mut hooks, exe, None, by);
+            with(&mut hooks, exe, None, kept);
             hooks[event][0]["hooks"][0].clone()
         };
         for event in [PROMPT, STEP] {
-            assert_eq!(of(By::Persona, event, "/x")["onFailure"], "block");
-            assert!([By::Owner, By::Nobody].iter().all(|by| of(*by, event, "/x")["onFailure"].is_null()), "the person's own work goes on");
+            assert_eq!(of(true, event, "/x")["onFailure"], "block");
+            assert!(of(false, event, "/x")["onFailure"].is_null(), "the person's own work goes on");
         }
-        assert!(of(By::Persona, START, "/x")["onFailure"].is_null());
+        assert!(of(true, START, "/x")["onFailure"].is_null());
         #[cfg(unix)]
         {
-            let runs = |by: By, exe: &str| std::process::Command::new("/bin/sh").args(["-c", of(by, STEP, exe)["command"].as_str().unwrap()]).stdin(std::process::Stdio::null()).output().unwrap();
-            let gone = runs(By::Persona, "/no where/tether");
+            let runs = |kept: bool, exe: &str| std::process::Command::new("/bin/sh").args(["-c", of(kept, STEP, exe)["command"].as_str().unwrap()]).stdin(std::process::Stdio::null()).output().unwrap();
+            let gone = runs(true, "/no where/tether");
             assert!(gone.status.code() == Some(2) && String::from_utf8_lossy(&gone.stderr).contains(GONE));
-            assert_eq!(runs(By::Persona, "/usr/bin/true").status.code(), Some(0));
-            assert_eq!(runs(By::Owner, "/no where/tether").status.code(), Some(127), "Claude goes on after that");
+            assert_eq!(runs(true, "/usr/bin/true").status.code(), Some(0));
+            assert_eq!(runs(false, "/no where/tether").status.code(), Some(127), "Claude goes on after that");
             // Nothing is set going where it does not answer as it should.
             assert!(["/no where/tether", "/usr/bin/true", "/bin/echo"].iter().all(|exe| is_there(exe, None, None).is_err()));
         }
@@ -817,7 +818,7 @@ mod tests {
     fn it_stands_beside_the_other_hooks() {
         let mut hooks = crate::ask::hooks("/My App/tether", None);
         crate::hears::with(&mut hooks);
-        with(&mut hooks, "/My App/tether", Some("lent"), By::Owner);
+        with(&mut hooks, "/My App/tether", Some("lent"), false);
         assert_eq!((hooks[PROMPT].as_array().unwrap().len(), &hooks[PROMPT][0]["hooks"][0]["type"]), (2, &json!("mcp_tool")));
         assert_eq!((hooks[STEP][0]["matcher"].as_str(), hooks[STEP][0]["hooks"][0]["timeout"].as_u64()), (Some(TOOLS), Some(60)));
         #[cfg(not(windows))]

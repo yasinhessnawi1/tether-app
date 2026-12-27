@@ -979,7 +979,7 @@ impl PtyManager {
             return build_command(&spec).map(Start::from);
         }
         let args = spec.args.clone().unwrap_or_default();
-        let first = First::of(&spec);
+        let first = self.inner.guard.first(&spec);
         if let Some(pid) = remote::live_elsewhere(&spec.machine, &args, |p| self.is_ours(p)) {
             return Err(remote::live_elsewhere_error(pid));
         }
@@ -991,7 +991,7 @@ impl PtyManager {
         // On another machine the helper would look for a Tether there.
         let local = ssh::is_local(&spec.machine);
         let hook = self.inner.ask_hook.get().filter(|_| local);
-        if first.by == By::Persona {
+        if first.kept && (local || first.by == By::Persona) {
             let (exe, place) = hook.ok_or("a persona starts a session only where Tether can look at it")?;
             crate::guard::is_there(exe, place.as_deref(), None)?;
         }
@@ -1004,7 +1004,7 @@ impl PtyManager {
             }
         }
         if let (Some(hooks), Some((exe, place))) = (asks.as_mut(), hook) {
-            crate::guard::with(hooks, exe, place.as_deref(), first.by);
+            crate::guard::with(hooks, exe, place.as_deref(), first.kept);
         }
         // Claude runs it in a shell, and on Windows that may be one of several. Only where the
         // limits are shown: a Tether without a place of its own is a Mac's.

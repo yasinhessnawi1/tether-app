@@ -729,6 +729,14 @@ mod tests {
         let note = r#"{"v":1,"pane":"claude","key":"k","title":"T","calls":true,"spec":{"machine":"local","kind":"claude","cwd":"/w","envConfigDir":"/a","args":["--","Build it"]}}"#;
         let mut r = Running { session: "me".into(), tab: String::new(), note: note.into(), works: true, tries: 0, since: 0 };
         let (spec, after) = back(&r).unwrap();
+        // After a crash or an update it is known again who started it.
+        let (d, g) = (std::env::temp_dir().join(format!("tether-again-began-{}", std::process::id())), crate::guard::Guard::default());
+        std::fs::create_dir_all(&d).unwrap();
+        g.at_home_in(&d);
+        assert!(!g.first(&spec).kept);
+        crate::guard::began::add(&d, "me").unwrap();
+        assert!(g.first(&spec).kept);
+        std::fs::remove_dir_all(&d).unwrap();
         assert_eq!(spec.args.unwrap(), ["--resume", "me", "--", GO_ON.trim_end()]);
         assert_eq!((spec.cwd.as_str(), spec.env_config_dir.as_deref()), ("/w", Some("/a")));
         // The next start of the same tab does not say it again.
