@@ -339,14 +339,18 @@ export function mountTalk(acts: TalkActs): Talk {
     }
   };
 
+  let was = { places: "", notes: "" };
   api.personaWatch(acts.id, hear).then(more, acts.failed);
   fit();
 
   return {
     el: h("div", { class: "psn-talk" }, scroll, aloud, write),
     update(s) {
-      const known = JSON.stringify([s.places, s.since]) !== JSON.stringify([shown?.places, shown?.since]);
-      const notes = JSON.stringify(s.notes) !== JSON.stringify(shown?.notes);
+      // As text: it may be the same object as before, with something new in it.
+      const is = { places: JSON.stringify([s.places, s.since]), notes: JSON.stringify(s.notes) };
+      const known = is.places !== was.places;
+      const notes = is.notes !== was.notes;
+      was = is;
       shown = s;
       if (notes) {
         const stay = atEnd();
@@ -361,9 +365,9 @@ export function mountTalk(acts: TalkActs): Talk {
       const as = JSON.stringify(open.map((p) => [p.id, p.name]));
       if (as !== aboutAs) {
         aboutAs = as;
-        const was = about.value;
+        const had = about.value;
         about.replaceChildren(h("option", { value: "" }, "About what I name"), ...open.map((p) => h("option", { value: p.id }, "About " + p.name)));
-        about.value = open.some((p) => p.id === was) ? was : "";
+        about.value = open.some((p) => p.id === had) ? had : "";
       }
       // A short name may have become known since its answer was drawn.
       if (known) {
