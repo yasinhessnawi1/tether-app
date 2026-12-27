@@ -38,8 +38,13 @@
 /* The box */
 .psn-root .psn-box .psn-hint { white-space: normal; }
 .psn-root .psn-box .tk-row { padding-top: 0.4rem; }
-.psn-root .psn-box .tk-row > .psn-about { margin-left: 0; padding: 0.3rem 0.8rem; }
-.psn-about { min-height: calc(2.4 * var(--u)); max-width: 100%; border: 0; background: none; }
+.psn-root .psn-box .tk-row > .psn-about { margin-left: 0; padding: 0.3rem 2rem 0.3rem 0.8rem; }
+/* A Mac draws its own grey field unless told not to. Its arrow goes with it, so it is drawn here. */
+.psn-root .psn-box .psn-about {
+  -webkit-appearance: none; appearance: none; min-height: calc(2.4 * var(--u)); max-width: 100%; border: 0;
+  background: linear-gradient(45deg, transparent 50%, currentColor 50%) right 1.1rem center / 0.4rem 0.4rem no-repeat, linear-gradient(135deg, currentColor 50%, transparent 50%) right 0.7rem center / 0.4rem 0.4rem no-repeat;
+}
+.psn-root .psn-box .psn-about:hover { background-color: var(--bg-hover); }
 .psn-about:focus-visible { outline: 2px solid var(--accent); }
 .psn-blocks { max-height: 24rem; padding: 0.8rem 0.8rem 0; overflow: auto; }
 .psn-blocks:empty { padding: 0; }

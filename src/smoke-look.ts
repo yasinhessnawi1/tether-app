@@ -2130,7 +2130,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await must(() => then.test(counted()), () => `${label} does nothing: ` + gist(counted()), 15000);
     };
     await count("Stop counting", /Counting is off/);
-    await count("Delete what was counted", /computerNothing\./);
+    await count("Delete what was counted", /off *Nothing\./);
     await count("Count again", /Stop counting/);
     // One for the garden: read first, then made by a click, and looked at by keyboard. Nobody wakes.
     const names = () => shown(".psn-name").map((e) => e.textContent ?? "");
