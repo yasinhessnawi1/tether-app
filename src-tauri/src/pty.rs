@@ -2034,6 +2034,11 @@ impl PtyManager {
         self.send_for(By::Owner, id, words, key)
     }
 
+    /// The same from a page on a paired machine. Nobody here can say who sat there, so to the guard it is nobody.
+    pub(crate) fn send_from_afar(&self, id: &str, words: &str, key: &[u8]) -> Result<(), String> {
+        self.send_for(By::Nobody, id, words, key)
+    }
+
     /// The guard hears of it before the program can. What did not go is taken back.
     fn send_for(&self, by: By, id: &str, words: &str, key: &[u8]) -> Result<(), String> {
         let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line));
@@ -2235,8 +2240,17 @@ impl PtyManager {
         self.nudge(id, words)
     }
 
-    /// The person typed this, here or on a paired machine.
+    /// The person typed this here.
     pub fn typed(&self, id: &str, bytes: &[u8]) {
+        self.typed_by(id, bytes, true);
+    }
+
+    /// The same on a paired machine. To the guard an Enter from there is nobody's, see `send_from_afar`.
+    pub(crate) fn typed_afar(&self, id: &str, bytes: &[u8]) {
+        self.typed_by(id, bytes, false);
+    }
+
+    fn typed_by(&self, id: &str, bytes: &[u8], here: bool) {
         let keys = keys(bytes);
         if keys.is_empty() {
             return;
@@ -2265,7 +2279,7 @@ impl PtyManager {
             l.typed += 1;
             l.entered = enter.then(crate::shelf::now);
             let works = l.for_guard().works != Some(false);
-            for now in sent {
+            for now in sent.into_iter().filter(|_| here) {
                 self.inner.guard.entered(id, works, if now { Key::Now } else if bare { Key::Bare } else { Key::Sends });
             }
         }
@@ -3118,6 +3132,9 @@ mod tests {
         assert!(!r.is_the_persons("h"), "no Enter yet");
         r.mgr.typed(&r.id, b"\r");
         assert!(r.is_the_persons("h") && !r.is_the_persons("h"));
+        // Nobody here can say who sits at a paired machine.
+        r.mgr.typed_afar(&r.id, b"\r");
+        assert!(!r.is_the_persons("h"));
         r.mgr.write(&r.id, b"\r").unwrap();
         r.pump(Duration::from_secs(5), true, |r| r.text().contains("again"));
         assert!(r.mgr.nudge(&r.id, "news"), "it was sent, and it has worked since");

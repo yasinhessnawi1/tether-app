@@ -492,7 +492,7 @@ impl Views {
 
     pub fn press_for(&self, ptys: &PtyManager, who: &str, tab: &str, what: send::Do) -> Result<send::Outcome, String> {
         // Before its file is there Claude is still starting.
-        self.its_file(ptys, who, tab)?.map_or(Ok(send::Outcome::Works), |f| send::press(ptys, tab, f, what))
+        self.its_file(ptys, who, tab)?.map_or(Ok(send::Outcome::Works), |f| send::press(ptys, tab, f, what, !who.is_empty()))
     }
 
     fn its_file(&self, ptys: &PtyManager, who: &str, tab: &str) -> Result<Option<PathBuf>, String> {

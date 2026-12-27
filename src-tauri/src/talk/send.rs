@@ -486,6 +486,8 @@ struct Here<'a> {
     script: Option<(PathBuf, u64)>,
     /// The key that sends, and what the person says with it.
     says: Option<(Vec<u8>, String)>,
+    /// The page is on a paired machine.
+    afar: bool,
 }
 
 impl Here<'_> {
@@ -550,6 +552,7 @@ impl World for Here<'_> {
 
     fn press(&mut self, keys: &[u8]) -> bool {
         match &self.says {
+            Some((key, text)) if key == keys && self.afar => self.ptys.send_from_afar(self.tab, text, keys).is_ok(),
             Some((key, text)) if key == keys => self.ptys.send_for_person(self.tab, text, keys).is_ok(),
             _ => self.ptys.write(self.tab, keys).is_ok(),
         }
@@ -633,8 +636,9 @@ pub enum Do<'a> {
 }
 
 /// `file`: Claude's own file about the process in this terminal.
-pub fn press(ptys: &PtyManager, tab: &str, file: PathBuf, what: Do) -> Result<Outcome, String> {
-    let (mut w, its, keys) = match begin(ptys, tab, file) {
+/// `afar`: the page is on a paired machine.
+pub fn press(ptys: &PtyManager, tab: &str, file: PathBuf, what: Do, afar: bool) -> Result<Outcome, String> {
+    let (mut w, its, keys) = match begin(ptys, tab, file, afar) {
         Ok(all) => all,
         Err(why) => return Ok(why),
     };
@@ -674,7 +678,7 @@ pub fn press(ptys: &PtyManager, tab: &str, file: PathBuf, what: Do) -> Result<Ou
 
 /// The permission mode after the person has chosen `want`, which can be another one. Words: why nothing was pressed.
 pub fn set_mode(ptys: &PtyManager, tab: &str, file: PathBuf, want: &str) -> Result<String, String> {
-    let (mut w, its, keys) = begin(ptys, tab, file).map_err(|why| if why == Outcome::Ended { "This session has ended." } else { NOT_NOW })?;
+    let (mut w, its, keys) = begin(ptys, tab, file, false).map_err(|why| if why == Outcome::Ended { "This session has ended." } else { NOT_NOW })?;
     if !super::map::sends(its.version.as_deref()) {
         return Err("Tether cannot do that with this version of Claude Code. Change it in the terminal.".into());
     }
@@ -683,7 +687,7 @@ pub fn set_mode(ptys: &PtyManager, tab: &str, file: PathBuf, want: &str) -> Resu
 }
 
 /// The one who speaks to this session now, what Claude writes of it, and the person's keys.
-fn begin<'a>(ptys: &'a PtyManager, tab: &'a str, file: PathBuf) -> Result<(Here<'a>, super::File, keys::Keys), Outcome> {
+fn begin<'a>(ptys: &'a PtyManager, tab: &'a str, file: PathBuf, afar: bool) -> Result<(Here<'a>, super::File, keys::Keys), Outcome> {
     let end = Instant::now() + Duration::from_millis(TURN_MS);
     let turn = loop {
         match ptys.turn(tab) {
@@ -693,7 +697,7 @@ fn begin<'a>(ptys: &'a PtyManager, tab: &'a str, file: PathBuf) -> Result<(Here<
             Some(None) => std::thread::sleep(Duration::from_millis(LOOK_MS)),
         }
     };
-    let mut w = Here { ptys, tab, turn, file, script: None, says: None };
+    let mut w = Here { ptys, tab, turn, file, script: None, says: None, afar };
     let its = w.its().ok_or(Outcome::Works)?;
     let config = w.file.parent().and_then(|p| p.parent()).map(PathBuf::from).unwrap_or_default();
     let keys = keys::of(&config, std::path::Path::new(&its.cwd));
