@@ -91,8 +91,8 @@ fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value) 
             if look == Look::Free {
                 return None;
             }
-            let said = ask(what).filter(|a| a["guarded"] == true)?;
-            let own = said["own"].as_str().map(String::from);
+            let held = ask(what).filter(|a| a["guarded"] == true)?;
+            let own = held["own"].as_str().map(String::from);
             let place = git::Place { cwd: Path::new(said("cwd")), root: Path::new(project), own: own.as_deref() };
             let goes = matches!(&look, Look::If(facts) if catch_unwind(AssertUnwindSafe(|| place.holds(facts))).unwrap_or(false));
             (!goes).then(|| json!({ "hookSpecificOutput": { "hookEventName": STEP, "permissionDecision": "deny", "permissionDecisionReason": WAITS } }))
