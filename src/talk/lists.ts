@@ -130,8 +130,14 @@ export const mention = (f: FileHit): string => (/\s/.test(f.path) ? `@"${f.path}
 
 export interface Setting { key: string; label: string; about: string; kind: "boolean" | "choice" | "text" | "number"; value: string | number | boolean; options: string[]; /** why it is not changed here */ fixed: string | null }
 
-/** These decide what Claude may do without a question, or bring one of their own. */
-const RIGHTS = /permission|bypass|sandbox|trust|approv|auto.?mode|auto.?continue|unattended|dangerous|chrome|remote.?control|computer.?use/i;
+/** These may be changed here: how things look and how much Claude says. All others are only shown, and so is
+ *  each one that a later version brings: it may decide about rights, a key, or what a question does. */
+const FREE = new Set([
+  "autoCompact", "idleCompaction", "switchModelsOnFlag", "tips", "reduceMotion", "thinking", "recap", "checkpoints", "workflowKeywordTriggerEnabled",
+  "workflowSizeGuideline", "verbose", "progressBar", "turnDuration", "timeFormat", "worktreeBaseRef", "gitignore", "copyFullResponse", "copyOnSelect",
+  "autoScroll", "defaultToAgentsView", "leftArrowOpensAgents", "autoUpdatesChannel", "theme", "notifChannel", "outputStyle", "language", "editor",
+  "externalEditorContext", "prStatus", "model",
+]);
 
 export function settingsOf(raw: unknown): Setting[] {
   return list(raw).flatMap((r) => {
@@ -142,7 +148,7 @@ export function settingsOf(raw: unknown): Setting[] {
     const plain = ["string", "number", "boolean"].includes(typeof r.value);
     const value = plain ? (r.value as string | number | boolean) : Array.isArray(r.value) ? r.value.map(line).join(", ") : "";
     const options = Array.isArray(r.options) ? r.options.filter((o): o is string => typeof o === "string") : [];
-    const fixed = r.locked === true ? "Set by your organisation or a file" : RIGHTS.test(key + " " + label) || !plain || !/^[A-Za-z][\w.-]*$/.test(key) || (kind === "choice" && !options.length) ? "Change it in the terminal" : null;
+    const fixed = r.locked === true ? "Set by your organisation or a file" : !FREE.has(key) || !plain || (kind === "choice" && !options.length) ? "Change it in the terminal" : null;
     return [{ key, label, about: line(r.description), kind, value, options, fixed }];
   });
 }

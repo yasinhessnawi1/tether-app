@@ -2079,7 +2079,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           { key: "theme", label: "Theme", kind: "choice", value: "dark", options: ["dark", "light"] },
           { key: "outputStyle", label: "Output style", description: "How Claude writes", kind: "choice", value: "default", options: ["default", "Explanatory", "Learning"] },
           { key: "language", label: "Language", kind: "text", value: "English" },
-          { key: "defaultPermissionMode", label: "Default permission mode", kind: "choice", value: "default", options: ["default", "plan"] },
+          { key: "permissionMode", label: "Default permission mode", kind: "choice", value: "default", options: ["default", "plan"] },
           { key: "autoUpdates", label: "Updates", kind: "boolean", value: true, locked: true },
         ],
         rules: { rules: [{ behavior: "deny", rule: "Read(./.env)", source: "projectSettings" }, { behavior: "allow", rule: "Bash(npm run draw:*)", source: "localSettings" }, { behavior: "allow", rule: "WebFetch(domain:example.test)", source: "userSettings" }], folders: [{ path: "/srv/seeds", source: "session" }] },
@@ -2316,6 +2316,11 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await must(() => from() > -40 && from() < one(".tk-page").clientHeight, () => "its last message stands " + Math.round(from()) + " points from the top of " + all(".tk-block").length + " blocks, scrolled to " + one(".tk-page").scrollTop + " of " + one(".tk-page").scrollHeight);
       await picture("dark-page-opened-again");
       return "read, found, answered, given way and come back";
+    } catch (e) {
+      // What comes below can fail for the same reason, and would be all that is told.
+      await api.log("error", "smoke: a session as a page: " + (e instanceof Error ? e.message : String(e)));
+      await picture("dark-page-failed").catch(() => {});
+      throw e;
     } finally {
       tells("/runs gone");
       if (shown(".lay-shell").length) one(".lay-top-actions [title^='Toggle shell']").click();

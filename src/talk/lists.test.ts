@@ -62,21 +62,23 @@ describe("settings", () => {
   const [verbose, theme, mode, note, locked, list] = settingsOf([
     { key: "verbose", label: "Verbose", kind: "boolean", value: false },
     { key: "theme", label: "Theme", kind: "choice", value: "dark", options: ["dark", "light mode", "light"] },
-    { key: "defaultPermissionMode", label: "Default mode", kind: "choice", value: "default", options: ["default", "bypassPermissions"] },
-    { key: "name", label: "Name", kind: "text", value: "" },
+    { key: "permissionMode", label: "Default mode", kind: "choice", value: "default", options: ["default", "bypassPermissions"] },
+    { key: "language", label: "Language", kind: "text", value: "" },
     { key: "editor", label: "Editor", kind: "boolean", value: true, locked: true },
-    { key: "many", label: "Many", kind: "choice", value: ["a", "b"], options: ["a"] },
+    { key: "tips", label: "Many", kind: "choice", value: ["a", "b"], options: ["a"] },
   ]);
   it("writes a change as one line, or not at all", () => {
     expect(changes(verbose, true)).toBe("/config verbose=true");
     expect(changes(theme, "light")).toBe("/config theme=light");
     for (const bad of ["light mode", "blue", ""]) expect(changes(theme, bad), bad).toBeNull();
-    expect(changes(note, "me")).toBe("/config name=me");
+    expect(changes(note, "me")).toBe("/config language=me");
     for (const bad of ["a b", "a\n/exit", "a=b", "\u001b[A", "", "'x'"]) expect(changes(note, bad), bad).toBeNull();
   });
   it("leaves what decides about rights to the terminal", () => {
     expect([mode.fixed, list.fixed]).toEqual(["Change it in the terminal", "Change it in the terminal"]);
     expect(locked.fixed).toMatch(/^Set by/);
+    for (const key of ["apiKey", "dialogExpiry", "askUserQuestionTimeout", "autoContinueAtUsageLimit", "useAutoModeDuringPlan", "chrome", "autoConnectIde", "workflows", "of-tomorrow", "x=y"])
+      expect(settingsOf([{ key, label: "A setting", kind: "boolean", value: true }])[0].fixed, key).toBe("Change it in the terminal");
     expect([changes(mode, "bypassPermissions"), changes(locked, false)]).toEqual([null, null]);
   });
 });

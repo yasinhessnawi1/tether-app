@@ -252,8 +252,15 @@ fn by_the_box(p: &mut Page) {
     // What the lists of the page run. `Sent` is that it has begun; what came of it is looked at behind it.
     let runs = |p: &mut Page, line: &str| {
         assert_eq!(p.press(Do::Run { text: line, empty: false, known: false }), Outcome::Sent, "{line}: {}", p.words());
-        p.rests(line);
         std::thread::sleep(Duration::from_millis(700));
+        if p.until(line, LONG, |f, _| matches!(f.state, State::Prompt | State::Asks)).state == State::Asks {
+            // Another model in the middle of a conversation: nothing of the page answers that, and Enter is the person's.
+            eprintln!("{line} asks: {}", p.words());
+            assert!(line.starts_with("/model"), "{line} asks something");
+            assert_eq!(p.press(Do::Run { text: line, empty: false, known: false }), Outcome::Asks);
+            assert!(p.views.mode_for(&p.ptys, "", &p.tab, "plan").is_err());
+            p.types(b"\r");
+        }
         p.rests(line);
     };
     for line in ["/fast on", "/fast off", "/effort ultracode on", "/effort ultracode off", "/effort low", "/model haiku"] {

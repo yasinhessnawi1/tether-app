@@ -194,7 +194,7 @@ export class Panels {
     });
     this.draw(
       "Model",
-      is && this.p("The last answer came from " + seen(is) + ". What you choose here is also for new sessions."),
+      is && this.p("The last answer came from " + seen(is) + ". What you choose here is also for new sessions. In the middle of a conversation Claude may ask once more, in the terminal."),
       h("div", { class: "tk-pills" }, ...MODELS.map(([id, label]) => this.choice(label, "", id !== "default" && is.toLowerCase().includes(id), () => void this.run("/model " + id)))),
       h("div", { class: "tk-own" }, own, this.button("Use it", take)),
       say,
@@ -206,7 +206,7 @@ export class Panels {
     const is = this.hands.now()?.effort ?? "";
     this.draw(
       "How hard it thinks",
-      this.p("More takes longer and uses more of your limit. Not every model has all of them."),
+      this.p("More takes longer and uses more of your limit. Not every model has all of them. What you choose here is also for new sessions."),
       h("div", { class: "tk-pills" }, ...EFFORTS.map((e) => this.choice(e, "", e === is, () => void this.run("/effort " + e)))),
       this.p("Ultracode: Claude shares large work among many agents. It uses much more of your limit."),
       this.acts(this.button("Ultracode on", () => void this.run("/effort ultracode on")), this.button("Ultracode off", () => void this.run("/effort ultracode off")), this.toTerminal("Only for this session, in the terminal", "/effort")),
