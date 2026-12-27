@@ -44,6 +44,8 @@ const PROMPT: &str = "UserPromptSubmit";
 const STEP: &str = "PreToolUse";
 /// What Claude gives it, in seconds. Git may have to ask the other side.
 const PROMPT_WITHIN: u32 = 10;
+/// No start waits longer for the guard. Without its sign no persona sets the session going.
+const START_WITHIN: u32 = 3;
 const STEP_WITHIN: u32 = 60;
 /// By then it is over, whatever hangs. It ends before `STEP_WITHIN`, as Claude would go on after that.
 const LAST_CALL: Duration = Duration::from_secs(45);
@@ -85,7 +87,7 @@ pub(crate) fn with(hooks: &mut Value, exe: &str, place: Option<&str>, kept: bool
         }
     };
     // So that a session that goes on is known to have a guard before anything is said to it.
-    add(START, None, PROMPT_WITHIN);
+    add(START, None, START_WITHIN);
     add(PROMPT, None, PROMPT_WITHIN);
     add(STEP, Some(TOOLS), STEP_WITHIN);
 }
@@ -115,7 +117,8 @@ pub fn run(place: Option<&str>) -> i32 {
     let Ok(hook) = serde_json::from_slice::<Value>(&said) else { return 0 };
     let project = std::env::var("CLAUDE_PROJECT_DIR").ok();
     let (dir, tab) = (crate::ask::door(place), std::env::var(crate::ask::TAB).ok());
-    let said = in_time(LAST_CALL, move |known| answer(&dir, tab, project.as_deref(), &hook, known));
+    let within = if hook["hook_event_name"] == START { Duration::from_secs(2) } else { LAST_CALL };
+    let said = in_time(within, move |known| answer(&dir, tab, project.as_deref(), &hook, known));
     if let Some(no) = said {
         let _ = std::io::stdout().write_all(no.to_string().as_bytes());
     }

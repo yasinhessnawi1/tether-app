@@ -145,7 +145,13 @@ jobs:
         run: |
           claude=$(ls "$HOME"/.local/bin/claude* | head -1)
           [ "$RUNNER_OS" != Windows ] || claude=$(cygpath -w "$claude")
-          TETHER_REAL_CLAUDE=$claude cargo test --locked --no-default-features --features memory --test persona_real --test guard_real --test counting_real --test view_real --test hears_real --test rooms_real --no-fail-fast -- --nocapture
+          export TETHER_REAL_CLAUDE=$claude
+          bad=0
+          t() { cargo test --locked --no-default-features --features memory "$@" --no-fail-fast -- --nocapture || bad=1; }
+          # On Windows all of them share one home, so what one leaves behind would trouble the next.
+          [ "$RUNNER_OS" != Windows ] || t --test rooms_real
+          t --test persona_real --test guard_real --test counting_real --test view_real --test hears_real --test rooms_real
+          exit $bad
 
   # Types, tests and build of the page.
   page:

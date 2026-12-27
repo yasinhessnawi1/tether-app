@@ -12,7 +12,9 @@ const FILE: &str = "began.json";
 /// With more no persona starts another one.
 const MOST: usize = 2000;
 pub(crate) const FULL: &str = "Tether remembers the sessions that personas started, and there are too many of them now. None is started until some of those are deleted.";
-pub(crate) const UNREAD: &str = "Which sessions a persona started cannot be read any more (began.json in Tether's folder), so no persona starts one.";
+/// One that could not be read. While it lies there no persona starts a session.
+const DAMAGED: &str = "began-damaged.json";
+pub(crate) const UNREAD: &str = "Which sessions a persona started could not be read, so some may count as yours, and no persona starts one. Once you have looked at your sessions, delete began-damaged.json in the folder of Tether.";
 
 static WRITES: Mutex<()> = Mutex::new(());
 
@@ -32,6 +34,12 @@ pub(crate) struct Began {
     pub programs: Vec<Program>,
 }
 
+/// Err: some may be missing.
+pub(crate) fn whole(dir: &Path) -> Result<(), String> {
+    read(dir)?;
+    if dir.join(DAMAGED).exists() { Err(UNREAD.into()) } else { Ok(()) }
+}
+
 pub(crate) fn read(dir: &Path) -> Result<Began, String> {
     match std::fs::read(dir.join(FILE)) {
         Ok(text) => serde_json::from_slice(&text).map_err(|_| UNREAD.into()),
@@ -47,7 +55,14 @@ pub(crate) fn has(dir: &Path, session: &str) -> bool {
 
 fn change(dir: &Path, f: impl FnOnce(&mut Began) -> Result<(), String>) -> Result<(), String> {
     let _one = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut now = read(dir)?;
+    let mut now = match read(dir) {
+        Ok(now) => now,
+        // It is kept for the person. What Tether still knows of the terminals is written down again.
+        Err(_) => {
+            std::fs::rename(dir.join(FILE), dir.join(DAMAGED)).map_err(|e| format!("{UNREAD} ({e})"))?;
+            Began::default()
+        }
+    };
     let before = now.clone();
     f(&mut now)?;
     if now == before {
@@ -72,18 +87,22 @@ pub(crate) fn add(dir: &Path, session: &str) -> Result<(), String> {
 
 pub(crate) fn runs(dir: &Path, program: Program) -> Result<(), String> {
     change(dir, |b| {
-        b.programs.retain(|p| p.pid != program.pid && crate::os::alive(p.pid));
-        b.programs.push(program);
+        if !b.programs.contains(&program) {
+            b.programs.retain(|p| p.pid != program.pid && crate::os::alive(p.pid));
+            b.programs.push(program);
+        }
         Ok(())
     })
 }
 
-/// Whether there is room for one more. `there`: its conversation still is; only of one that is gone nothing has to be known.
+/// Whether there is room for one more. `there`: it may still be; only of one
+/// that is gone for certain nothing has to be known.
 pub(crate) fn room(dir: &Path, there: impl Fn(&str) -> bool) -> Result<(), String> {
     room_for(dir, MOST, there)
 }
 
 fn room_for(dir: &Path, most: usize, there: impl Fn(&str) -> bool) -> Result<(), String> {
+    whole(dir)?;
     change(dir, |b| {
         if b.sessions.len() >= most {
             b.sessions.retain(|s| there(s));
@@ -117,7 +136,13 @@ mod tests {
         }
         std::fs::write(d.join(FILE), "x").unwrap();
         assert!(!has(&d, "a"), "the person's own are not taken for one");
-        assert_eq!((room(&d, |_| true), add(&d, "e")), (Err(UNREAD.into()), Err(UNREAD.into())));
+        assert!(room(&d, |_| true).is_err());
+        // What is known is written down again, and the damaged one is kept until the person deletes it.
+        add(&d, "e").unwrap();
+        assert_eq!((has(&d, "e"), std::fs::read_to_string(d.join(DAMAGED)).unwrap().as_str()), (true, "x"));
+        assert_eq!(room(&d, |_| true), Err(UNREAD.into()));
+        std::fs::remove_file(d.join(DAMAGED)).unwrap();
+        assert_eq!(room(&d, |_| true), Ok(()));
         std::fs::remove_dir_all(d).unwrap();
     }
 }

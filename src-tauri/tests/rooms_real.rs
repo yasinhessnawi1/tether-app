@@ -20,6 +20,7 @@ fn two_real_sessions_meet_in_rooms_and_one_has_news() {
     let Some(st) = stage("rooms") else { return };
     let files = st.root.join("files");
     let (room, ptys) = (Arc::new(Room::default()), PtyManager::default());
+    let _ends = stage::Ends(ptys.clone());
     room.load(&files);
     ptys.shelf().open(&ptys, files.join(tether_lib::shelf::FILE));
     ptys.news().load(files.join(tether_lib::news::FILE));
@@ -42,7 +43,7 @@ fn two_real_sessions_meet_in_rooms_and_one_has_news() {
             let now = |t: &str| format!("{:?}, held {:?}", ptys.doing(t), ptys.held(t));
             if from.elapsed() > Duration::from_secs(90) {
                 let rooms = serde_json::to_string(&room.show()).unwrap();
-                panic!("waited for {what}: Shop {}, Tide {}\n{rooms}\n{}\n{}", now(&shop), now(&tide), stage::claudes_files(), std::fs::read_to_string(&st.log).unwrap_or_default());
+                panic!("waited for {what}: Shop {}, Tide {}\n{rooms}\n{}\n{}\n{}", now(&shop), now(&tide), stage::stuck(&ptys, &st.root), stage::claudes_files(), std::fs::read_to_string(&st.log).unwrap_or_default());
             }
             std::thread::sleep(Duration::from_millis(50));
         }

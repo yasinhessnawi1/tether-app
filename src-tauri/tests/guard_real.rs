@@ -188,6 +188,7 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     std::fs::create_dir_all(st.root.join(".claude")).unwrap();
     std::fs::write(st.root.join(".claude/settings.json"), json!({ "skipDangerousModePermissionPrompt": true }).to_string()).unwrap();
     let ptys = PtyManager::default();
+    let _ends = stage::Ends(ptys.clone());
     ptys.asks().listen(files, "key-for-a-test".into()).unwrap();
     // As an installed one, whose file an update replaces while sessions run.
     let (exe, away) = (st.root.join(if cfg!(windows) { "tether.exe" } else { "tether" }), st.root.join("before.exe"));
@@ -196,7 +197,7 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     tether_lib::standing::watch(ptys.clone());
 
     let starts = |mode: &str, words: Option<(String, Option<By>)>, more: &[&str]| {
-        let mut args: Vec<String> = ["--permission-mode", mode, &format!("--allowedTools={RULE}")].map(String::from).to_vec();
+        let mut args: Vec<String> = ["--permission-mode", mode, &format!("--allowedTools={RULE}"), &stage::notes(&st.root)].map(String::from).to_vec();
         args.extend(more.iter().map(|a| a.to_string()));
         let by = words.as_ref().and_then(|(_, by)| *by);
         args.extend(words.into_iter().flat_map(|(w, _)| ["--".into(), w]));
@@ -211,7 +212,7 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
         let t = Instant::now();
         while !f() {
             if t.elapsed() > Duration::from_secs(90) {
-                panic!("waited for {what}: {:?}, held {:?}, over there {:?}\n{}\n{}", ptys.doing(tab), ptys.held(tab), repo.has(), stage::claudes_files(), log());
+                panic!("waited for {what}: {:?}, held {:?}, over there {:?}\n{}\n{}\n{}", ptys.doing(tab), ptys.held(tab), repo.has(), stage::stuck(&ptys, &st.root), stage::claudes_files(), log());
             }
             std::thread::sleep(Duration::from_millis(50));
         }

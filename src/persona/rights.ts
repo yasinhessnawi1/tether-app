@@ -39,6 +39,7 @@ const GAPS = [
   "What another service does when a branch moves, such as Vercel, Netlify or Pages. Mark a branch from which it publishes yourself.",
   "A test at a pull request counts as harmless when it names no environment, no secret and no write right. A repository can give all workflows write rights by itself.",
   "When the guard of Tether cannot be started, sessions that you opened yourself go on without it.",
+  "If the list of the sessions that a persona started is ever damaged, those go on without the guard too when it cannot be started. The card says so then.",
   "A turn that starts by itself right after you wrote in the same session can count as yours.",
 ];
 

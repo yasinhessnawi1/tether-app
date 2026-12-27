@@ -2065,6 +2065,13 @@ impl PtyManager {
         &self.inner.guard
     }
 
+    /// What stands on the screen of a terminal, with all that moves it: for a test that failed.
+    #[doc(hidden)]
+    pub fn screen(&self, id: &str) -> Vec<u8> {
+        let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line));
+        line.map(|l| lock(&l).history.replay()).unwrap_or_default()
+    }
+
     /// Tells a session something without the person: only where nothing stands in the way.
     pub fn nudge(&self, id: &str, words: &str) -> bool {
         self.nudge_for(By::Nobody, id, words)

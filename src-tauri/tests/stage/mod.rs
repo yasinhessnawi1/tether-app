@@ -73,8 +73,61 @@ pub fn stage(name: &str) -> Option<Stage> {
     Some(Stage { root, work: cwd, other, log, model })
 }
 
+/// Ends all sessions of a test, also of one that failed: they would write into the home that the next one has.
+pub struct Ends(pub PtyManager);
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        let pids: Vec<u32> = self.0.list_here().iter().filter_map(|t| t.pid).collect();
+        self.0.kill_all();
+        let begun = std::time::Instant::now();
+        while pids.iter().any(|p| os::alive(*p)) && begun.elapsed().as_secs() < 15 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+}
+
+/// So that Claude writes down what its hooks do, and how long they take.
+pub fn notes(root: &Path) -> String {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    format!("--debug-file={}", root.join(format!("debug-{}.txt", N.fetch_add(1, std::sync::atomic::Ordering::SeqCst))).display())
+}
+
+/// The screens of these sessions, and what Claude has written down of its start.
+pub fn stuck(ptys: &PtyManager, root: &Path) -> String {
+    let mut out = String::new();
+    for t in ptys.list_here() {
+        let text = String::from_utf8_lossy(&ptys.screen(&t.id)).into_owned();
+        // Without what only moves the cursor or gives a colour.
+        let mut plain = String::new();
+        let mut rest = text.chars();
+        while let Some(c) = rest.next() {
+            match c {
+                '\x1b' => match rest.next() {
+                    Some('[') => drop(rest.find(|c| ('@'..='~').contains(c)).map(|c| if matches!(c, 'H' | 'E' | 'B') { plain.push('\n') } else { plain.push(' ') })),
+                    Some(']') => drop(rest.find(|c| *c == '\x07' || *c == '\\')),
+                    _ => {}
+                },
+                '\r' => {}
+                c => plain.push(c),
+            }
+        }
+        let lines: Vec<&str> = plain.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        out += &format!("== screen of {} (pid {:?})\n{}\n", t.id, t.pid, lines[lines.len().saturating_sub(60)..].join("\n"));
+    }
+    let mut files: Vec<PathBuf> = std::fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("debug-"))).collect();
+    files.sort();
+    for f in files.iter().rev().take(3) {
+        let text = std::fs::read_to_string(f).unwrap_or_default();
+        let all: Vec<String> = text.lines().filter(|l| ["ook", "MCP", "rust", "ettings", "rror", "imed out", "tartup"].iter().any(|w| l.contains(w))).map(|l| l.chars().take(260).collect()).collect();
+        out += &format!("== {} ({} lines)\n{}\n", f.display(), text.lines().count(), all[..all.len().min(90)].join("\n"));
+    }
+    out
+}
+
 pub fn claude(ptys: &PtyManager, title: &str, cwd: &str) -> String {
-    let args = ["--permission-mode", "default", "--allowedTools=Bash,PowerShell,Agent"].map(String::from).to_vec();
+    let mut args = ["--permission-mode", "default", "--allowedTools=Bash,PowerShell,Agent"].map(String::from).to_vec();
+    args.push(notes(Path::new(cwd).parent().unwrap()));
     let spec = PtySpec { machine: "local".into(), kind: "claude".into(), cwd: cwd.into(), env_config_dir: None, args: Some(args), by: None, cols: 120, rows: 40 };
     let note = json!({ "title": title, "spec": { "kind": "claude", "machine": "local", "cwd": cwd, "args": spec.args } }).to_string();
     ptys.open_unseen(spec, note).unwrap()

@@ -475,7 +475,7 @@ impl Guard {
     /// Whether a persona may start one more session. Err: why not.
     pub(crate) fn room(&self) -> Result<(), String> {
         let home = self.lock().home();
-        super::began::room(&home, crate::sessions::has_conversation)
+        super::began::room(&home, |s| !crate::sessions::is_gone(s))
     }
 
     /// What the person should know of the sessions that a persona started, for the card.
@@ -491,7 +491,7 @@ impl Guard {
                 _ => format!("{n} sessions that a persona started go on without the guard if that cannot be started. Nobody could say whose they were when they were opened. Close them and open them from the list."),
             });
         }
-        all.extend(super::began::read(&home).err());
+        all.extend(super::began::whole(&home).err());
         all
     }
 
@@ -711,7 +711,7 @@ impl State {
     fn is_the_same(&mut self, tab: &str, session: &str) {
         let home = self.home();
         let written = match self.kept.contains_key(tab) {
-            true => super::began::add(&home, session),
+            true => super::began::add(&home, session).and_then(|()| self.program(tab)),
             false if super::began::has(&home, session) => {
                 // Nobody knew that when it was opened.
                 self.kept.insert(tab.into(), false);
@@ -849,6 +849,13 @@ mod tests {
         // The person's own are not taken for one when the list is damaged. No persona starts any then, and the card says so.
         std::fs::write(d.join("began.json"), "x").unwrap();
         assert!(!next.first(&spec(&["--resume", "0e"], None)).kept && next.room().is_err() && next.loose() == [super::super::began::UNREAD]);
+        // The terminals that this Tether still knows are written down again.
+        starts(&next, "pty-9", "a3");
+        starts(&tether(), "pty-9", "0e4");
+        let after = tether();
+        after.runs("pty-1", me, Some(7));
+        starts(&after, "pty-1", "a4");
+        assert_eq!((after.kept(), after.loose()), (vec!["a3".to_string(), "a4".into()], vec![super::super::began::UNREAD.to_string()]));
         std::fs::remove_dir_all(d).unwrap();
     }
 
