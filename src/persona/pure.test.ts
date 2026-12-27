@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import type { PersonaProject, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn } from "../api";
-import { ACCOUNT_TEXTS, accountLine, buttonsOf, calm, changedWords, dayKey, dayLine, doingWord, draftOf, emptyLine, folderLine, folderList, fromLine, hintLine, howLong, keyDoes, kindWord, leftOut, looks, mayWake, missing, movedUp, needsTerminal, ordered, partsOf, pieces, refName, setupTexts, signedOut, sorted, stateLine, stillLine, timeOf, tooLong, turnActs, turnLine, usedLine, waitsOf, withOwn, type Draft } from "./pure";
+import type { PersonaGoes, PersonaNote, PersonaProject, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn } from "../api";
+import { ACCOUNT_TEXTS, accountLine, buttonsOf, calm, changedWords, dayKey, dayLine, doingWord, draftOf, emptyLine, folderLine, folderList, fromLine, goesLines, hintLine, howLong, isForgotten, keyDoes, kindWord, leftOut, looks, mayWake, missing, movedUp, needsTerminal, notedAt, noteActs, noteLine, ordered, partsOf, pieces, refName, setupTexts, signedOut, sorted, stateLine, stillLine, timeOf, tooLong, turnActs, turnLine, usedLine, waitsOf, withOwn, type Draft } from "./pure";
 
 const HOUR = 3_600_000;
 const tick = (id: string, o: Partial<PersonaTick> = {}): PersonaTick => ({ id, name: id, folders: [{ machine: "this computer", here: true, folder: "/w/" + id }], open: false, seen: 1, ...o });
@@ -16,6 +16,7 @@ const shown = (o: Partial<PersonaShown> = {}): PersonaShown => ({
   places: {},
   since: 0,
   list: [],
+  notes: [],
   on: false,
   today: { usd: 0, turns: 0 },
   changed: [],
@@ -102,6 +103,28 @@ describe("setting up", () => {
     expect(changedWords({ ...c, file: "memory/varde.sqlite" })).toMatchObject({ back: "Take these pieces out", what: expect.stringContaining("memory") as string });
     expect(changedWords({ ...c, file: "list.json" })).toMatchObject({ back: "Take the file away", what: expect.stringContaining("Our list") as string });
     expect(changedWords({ ...c, file: "projects.json", was: "y" })).toMatchObject({ back: "Put back what counts" });
+  });
+
+  it("says what a note is and what can be done with it", () => {
+    const now = new Date(2026, 11, 27, 12).getTime();
+    const n = (o: Partial<PersonaNote> = {}): PersonaNote => ({ id: "k-1", quote: "Be brief.", text: "Brief", project: null, at: now, days: 1, turn: 4, state: "tried", ...o });
+    expect(noteLine(n(), now)).toBe("In use. After 30 days it ends, unless you keep it. Said 12:00.");
+    // It is only what the persona says, so it asks for the click and does not stand for it.
+    expect(noteLine(n({ days: 2, project: "Shop" }), now)).toContain("You said it on two days, by what it says. Only for Shop.");
+    const does = (state: PersonaNote["state"]) => noteActs(n({ state })).map((a) => a.does);
+    expect([does("tried"), does("kept"), does("back"), does("old"), does("full"), does("closed")]).toEqual([["keep", "back"], ["back"], ["use"], ["use"], ["use"], ["back"]]);
+    // Undo stands only where it takes something away.
+    const all = [n(), n({ id: "k-2", state: "kept" }), n({ id: "k-3", state: "back" }), n({ id: "k-4", turn: 5 }), n({ id: "k-5", turn: null })];
+    expect(notedAt(all, 4).map((x) => x.id)).toEqual(["k-1", "k-2"]);
+  });
+
+  it("names what goes with a forgotten message", () => {
+    const none: PersonaGoes = { notes: [], items: [], closing: false, damaged: false, transcripts: [], in_head: false };
+    expect(goesLines(none, "Ada")).toHaveLength(2);
+    const all = goesLines({ ...none, notes: ["Brief"], items: ["Buy nails", "Paint"], closing: true, damaged: true }, "Ada").join(" ");
+    for (const part of ["“Brief”", "“Buy nails”, “Paint”", "Ada wrote for itself", "damaged files", "cannot be undone"]) expect(all).toContain(part);
+    expect(isForgotten({ speaker: "owner", parts: [] })).toBe(true);
+    expect([isForgotten({ speaker: "owner", parts: [{ typed: "a" }] }), isForgotten({ speaker: "tether", parts: [] })]).toEqual([false, false]);
   });
 
   it("lists the newest work first", () => {

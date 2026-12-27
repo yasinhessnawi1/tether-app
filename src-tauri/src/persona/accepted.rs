@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -11,7 +12,9 @@ use sha2::{Digest, Sha256};
 
 use super::bounds::{self, Bounds};
 use super::character::{self, Character};
+use super::forget::Forgotten;
 use super::list::{self, Ours};
+use super::notes::{self, Notes};
 use super::projects::{self, Known};
 use super::{lock, Id, Personas};
 use crate::peer::store::write_private;
@@ -51,14 +54,50 @@ fn stands(file: &Path, was: Option<&String>) -> (Option<String>, String) {
     (bytes.and_then(|b| String::from_utf8(b).ok()), sum)
 }
 
+/// The text of one of these files without what was forgotten. None: there is nothing of it in there.
+fn scrubbed(file: &str, text: &str, gone: &Forgotten) -> Option<String> {
+    fn without<T: DeserializeOwned + Serialize>(text: &str, forget: impl FnOnce(&mut T) -> bool) -> Option<String> {
+        let mut all: T = serde_json::from_str(text).ok()?;
+        forget(&mut all).then(|| serde_json::to_string_pretty(&all).ok())?
+    }
+    match file {
+        _ if gone.count == 0 => None,
+        list::FILE => without(text, |all: &mut Ours| all.forget(gone)),
+        notes::FILE => without(text, |all: &mut Notes| all.forget(gone)),
+        _ => None,
+    }
+}
+
 impl Personas {
     /// Read once: while Tether runs, what it holds in memory counts and not the file.
     fn accepted(&self, dir: &Path) -> Result<Accepted, String> {
-        let mut held = lock(&self.0.accepted);
+        self.agreed(dir, &mut lock(&self.0.accepted)).cloned()
+    }
+
+    fn agreed<'a>(&self, dir: &Path, held: &'a mut Option<Accepted>) -> Result<&'a mut Accepted, String> {
+        let gone = self.forgotten(dir);
         if held.is_none() {
             *held = Some(super::read(&dir.join(FILE))?);
+            self.0.scrubbed.store(0, Ordering::SeqCst);
         }
-        Ok(held.clone().unwrap_or_default())
+        let all = held.get_or_insert_default();
+        if self.0.scrubbed.load(Ordering::SeqCst) != gone.count {
+            // An older Tether, or a copy that was put back, may have brought the words again.
+            let new: Vec<(String, String)> = all.iter().filter_map(|(file, text)| Some((file.clone(), scrubbed(file, text, &gone)?))).collect();
+            let changes = !new.is_empty();
+            all.extend(new);
+            if changes {
+                super::write(&dir.join(FILE), all)?;
+            }
+            for file in [list::FILE, notes::FILE] {
+                let at = dir.join(file);
+                if let Some(text) = stands(&at, all.get(file)).0.and_then(|t| scrubbed(file, &t, &gone)) {
+                    write_private(&at, text.as_bytes())?;
+                }
+            }
+            self.0.scrubbed.store(gone.count, Ordering::SeqCst);
+        }
+        Ok(all)
     }
 
     /// What counts of a file that Tether itself writes into: the list and the projects.
@@ -78,16 +117,20 @@ impl Personas {
             None => !at.exists(),
         };
         let text = serde_json::to_string_pretty(what).map_err(|e| e.to_string())?;
-        self.accept(dir, file, text.clone())?;
+        let text = self.accept(dir, file, text)?;
         if own { write_private(&at, text.as_bytes()) } else { Ok(()) }
     }
 
-    fn accept(&self, dir: &Path, file: &str, text: String) -> Result<(), String> {
-        let mut all = self.accepted(dir)?;
-        all.insert(file.into(), text);
+    /// Gives what counts now: what was forgotten meanwhile does not come back with it.
+    fn accept(&self, dir: &Path, file: &str, text: String) -> Result<String, String> {
+        let mut held = lock(&self.0.accepted);
+        let had = self.agreed(dir, &mut held)?;
+        let text = scrubbed(file, &text, &self.forgotten(dir)).unwrap_or(text);
+        let mut all = had.clone();
+        all.insert(file.into(), text.clone());
         super::write(&dir.join(FILE), &all)?;
-        *lock(&self.0.accepted) = Some(all);
-        Ok(())
+        *had = all;
+        Ok(text)
     }
 
     /// The bounds that count. A damaged file turns everything off, whatever was agreed to.
@@ -120,7 +163,7 @@ impl Personas {
         if !dir.join(&file).exists() {
             write_private(&dir.join(&file), character::BUILT_IN.as_bytes())?;
         }
-        self.accept(dir, &file, character::BUILT_IN.into())
+        self.accept(dir, &file, character::BUILT_IN.into()).map(drop)
     }
 
     /// The files that say something else than what the person agreed to.
@@ -131,7 +174,7 @@ impl Personas {
             Changed { file: file.into(), was: was.cloned(), is, sha }
         };
         let mut all: Vec<Changed> = agreed.iter().map(|(file, text)| of(file, Some(text))).filter(|c| c.is != c.was).collect();
-        let own = [bounds::FILE, list::FILE, projects::FILE];
+        let own = [bounds::FILE, list::FILE, notes::FILE, projects::FILE];
         all.extend(own.into_iter().filter(|f| !agreed.contains_key(*f) && dir.join(f).exists()).map(|f| of(f, None)));
         Ok(all)
     }
@@ -169,10 +212,12 @@ impl Personas {
         match file {
             bounds::FILE => bounds::parse(&text).map(drop),
             list::FILE => serde_json::from_str::<Ours>(&text).map(drop).map_err(broken),
+            notes::FILE => serde_json::from_str::<Notes>(&text).map(drop).map_err(broken),
             projects::FILE => serde_json::from_str::<Known>(&text).map(drop).map_err(broken),
             _ => Character::parse(&text).map(drop),
         }?;
-        self.accept(dir, file, text)
+        let new = self.accept(dir, file, text.clone())?;
+        if new == text { Ok(()) } else { write_private(&at, new.as_bytes()) }
     }
 }
 

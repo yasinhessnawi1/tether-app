@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use rusqlite::types::Value as Sql;
@@ -11,6 +12,7 @@ use serde_json::{json, Value};
 
 use super::rules::{self, Chunk, How, No, Store, COLUMNS};
 use super::{Bad, Found, Said, Search, Turn};
+use crate::persona::forget::Forgotten;
 use crate::persona::said;
 use crate::sessions::{iso, parse_iso_ms};
 use crate::shelf;
@@ -75,6 +77,8 @@ pub struct Memory {
     seen: i64,
     /// The turns that are in it, as they were then.
     has: HashSet<(String, usize, bool)>,
+    /// So many lines about what was forgotten were heeded in it.
+    gone: usize,
 }
 
 fn place(dir: &Path, who: &str) -> PathBuf {
@@ -88,6 +92,18 @@ pub fn damaged(dir: &Path, who: &str) -> Vec<String> {
     let mut all: Vec<String> = names.filter(|n| n.starts_with(&begin) && n.ends_with(".sqlite")).collect();
     all.sort();
     all
+}
+
+/// They hold the words of the talk, and nobody can take single ones out of them.
+pub fn drop_damaged(dir: &Path, who: &str) -> std::io::Result<()> {
+    for name in damaged(dir, who) {
+        let at = dir.join("memory").join(name);
+        for end in ["-journal", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{end}", at.display()));
+        }
+        std::fs::remove_file(at)?;
+    }
+    Ok(())
 }
 
 /// Gives a damaged file another name, one that is free. What SQLite keeps beside it goes along.
@@ -158,7 +174,7 @@ impl Memory {
         if db.execute("INSERT INTO memory_words(memory_words, rank) VALUES ('integrity-check', 1)", []).is_err_and(|e| matches!(Bad::from(e), Bad::Damaged)) {
             db.execute("INSERT INTO memory_words(memory_words) VALUES ('rebuild')", [])?;
         }
-        let mut m = Memory { db, at: at.into(), is, who: who.into(), key: key.into(), seen: 0, has: HashSet::new() };
+        let mut m = Memory { db, at: at.into(), is, who: who.into(), key: key.into(), seen: 0, has: HashSet::new(), gone: 0 };
         m.look_through(told)?;
         Ok(m)
     }
@@ -237,15 +253,38 @@ impl Memory {
         !self.has.contains(&t.state())
     }
 
-    /// Each side of a turn once, however often this is called.
-    pub fn save(&mut self, turns: Vec<Said>) -> Result<(), Bad> {
+    /// Takes out what was forgotten, in every version, and what somebody else wrote in its place.
+    pub fn forget(&mut self, gone: &Forgotten) -> Result<(), Bad> {
+        if gone.count == self.gone {
+            return Ok(());
+        }
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let s = Store { db: &tx, who: &self.who, kind: KIND, key: &self.key };
+        let mut ids = Vec::new();
+        for turn in &gone.turns {
+            for side in ["owner", "reply"] {
+                let logical = format!("{}::{KIND}::{turn}-{side}", self.who);
+                let mut q = tx.prepare_cached("SELECT id FROM memory_chunks WHERE persona_id=? AND kind=? AND logical_id=? LIMIT 1")?;
+                ids.extend(q.query_map([self.who.as_str(), KIND, &logical], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?);
+                tx.execute("DELETE FROM memory_foreign WHERE persona_id=? AND json_extract(row,'$.logical')=?", [&self.who, &logical])?;
+            }
+        }
+        s.forget(&ids)?;
+        tx.commit()?;
+        self.gone = gone.count;
+        Ok(())
+    }
+
+    /// Each side of a turn once, however often this is called. `gone`: asked once nobody else can write.
+    /// Another Tether may have forgotten one of these since they were read.
+    pub fn save(&mut self, turns: Vec<Said>, gone: impl Fn() -> Arc<Forgotten>) -> Result<(), Bad> {
         if turns.is_empty() {
             return Ok(());
         }
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let s = Store { db: &tx, who: &self.who, kind: KIND, key: &self.key };
-        let mut new = Vec::new();
-        for t in turns {
+        let (mut new, gone) = (Vec::new(), gone());
+        for t in turns.into_iter().filter(|t| !gone.turns.contains(&t.key)) {
             let state = t.state();
             let meta: BTreeMap<&str, String> = [
                 ("session_id", t.session.clone().unwrap_or_default()),

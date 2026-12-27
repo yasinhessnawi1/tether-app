@@ -7,6 +7,8 @@ export interface SideActs {
   open(ref: string): void;
   quietStill(): void;
   settings(): void;
+  /** Opens what it knows. */
+  knows(): void;
   /** Changes the list, as the person's own wish. */
   list(op: "done" | "drop" | "order", ids: string[]): void;
   /** Where a new item is written. It is the same one each time, so what stands in it stays. */
@@ -69,7 +71,7 @@ export function side(s: PersonaShown, acts: SideActs): HTMLElement {
   return h(
     "div",
     { class: "psn-page" },
-    h("div", { class: "psn-head" }, h("h2", null, s.bounds?.name ?? ""), h("span", { class: "psn-dim psn-at" }), small("Settings", "settings", acts.settings)),
+    h("div", { class: "psn-head" }, h("h2", null, s.bounds?.name ?? ""), h("span", { class: "psn-dim psn-at" }), small("What it knows", "knows", acts.knows), small("Settings", "settings", acts.settings)),
     h("section", { "aria-label": "On our list" }, h("h3", null, "On our list"), !s.list.length && h("div", { class: "psn-dim" }, "Nothing yet."), h("ol", { class: "psn-ours" }, s.list.map((i) => item(i, s.list, s, acts))), acts.add),
     h(
       "section",

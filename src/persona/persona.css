@@ -92,3 +92,14 @@
 .psn-changed { padding-bottom: 14px; border-bottom: 1px solid var(--border); }
 .psn-texts { display: flex; flex-wrap: wrap; gap: 12px; }
 .psn-text { flex: 1 1 300px; min-width: 0; }
+.psn-knows { padding: 9px 0; border-bottom: 1px solid var(--border); }
+.psn-knows > .psn-session { padding: 0; }
+.psn-knows.is-back > .psn-typed, .psn-knows.is-old > .psn-typed, .psn-knows.is-full > .psn-typed, .psn-knows.is-closed > .psn-typed { color: var(--fg-muted); }
+.psn-acts { display: flex; flex-wrap: wrap; gap: 6px 8px; margin-top: 6px; }
+.psn-sure { margin-top: 10px; padding: 8px 12px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev); }
+.psn-sure > .psn-foot { flex-wrap: wrap; margin-top: 8px; }
+.psn-paths { margin: 4px 0; padding: 0; list-style: none; font-family: var(--font-mono); font-size: 12px; }
+.psn-paths > li { padding: 2px 0; }
+.psn-known .psn-add { margin-bottom: 6px; }
+.psn-known .psn-add > .ses-input { flex: 1 1 auto; }
+.psn-known [hidden] { display: none; }

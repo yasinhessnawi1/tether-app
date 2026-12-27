@@ -6,6 +6,8 @@ Beside the folder it runs in: `mode` says how it behaves (one in the folder of i
 first), `todo` what it does once it is up (a JSON object on each line, {"prompt": ".."} or
 {"tool": "..", "args": {}}), and it writes `log`.
 
+It notes "Use small words." when a message says "Please note it".
+
 Modes: plain, no-tools, slow-tools, trust (it ends at the answer "no"), limit (every answer ends at one), limit-late (after its
 first line), limit-change (after it has put something on the list), limit-model (the model
 opus has none left for five days, which it writes down), signed-out, silent-stop (no hook at
@@ -174,6 +176,8 @@ def prompt(text):
         status()
         return state("idle")
     show("You said something\r\n")
+    if "Please note it" in text:
+        tools.ask("tools/call", name="note", arguments={"quote": "Use small words.", "text": "Small words"})
     if mode == "slow-answer":
         display(turns(), "The first line.\n")
         if stopped():

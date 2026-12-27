@@ -1,4 +1,4 @@
-import type { PersonaChanged, PersonaPart, PersonaSession, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn, PersonaUsed, PersonaWait } from "../api";
+import type { PersonaChanged, PersonaGoes, PersonaNote, PersonaPart, PersonaSession, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn, PersonaUsed, PersonaWait } from "../api";
 
 /** Only what stands in the field at first; the person gives it any name. */
 export const NAME = "Varde";
@@ -283,7 +283,7 @@ export const fromLine = (t: Pick<PersonaTurn, "speaker">): string | null => (t.s
 
 // ---------------------------------------------------------------- what somebody else wrote
 
-const FILES: Record<string, string> = { "bounds.json": "Its settings and the projects it may see", "varde.json": "Its character", "projects.json": "Which folders belong to which project", "list.json": "Our list, and its note for the next talk" };
+const FILES: Record<string, string> = { "bounds.json": "Its settings and the projects it may see", "varde.json": "Its character", "projects.json": "Which folders belong to which project", "list.json": "Our list, and its note for the next talk", "notes.json": "How you want it, by what it noted" };
 
 /** The words around a file that somebody changed. Of a talk and of the memory only what Tether has not written is shown. */
 export function changedWords(c: PersonaChanged): { what: string; none: string; is: string; back: string } {
@@ -291,6 +291,51 @@ export function changedWords(c: PersonaChanged): { what: string; none: string; i
   if (c.file.startsWith("memory/")) return { what: "Its memory of your talks. It holds pieces that Tether has not written. They count for nothing until you decide. What was changed in it is back from the talk.", none: "The memory without these pieces.", is: "The pieces that were added or changed", back: "Take these pieces out" };
   return { what: `${FILES[c.file] ?? "A file of it"}. What you agreed to last stays in force until you decide.`, none: "Nothing yet.", is: "What stands in the file", back: c.was === null ? "Take the file away" : "Put back what counts" };
 }
+
+// ---------------------------------------------------------------- what it knows
+
+const NOTE_IS: Record<PersonaNote["state"], string> = {
+  tried: "In use. After 30 days it ends, unless you keep it",
+  kept: "In use, and it stays",
+  back: "You took it back",
+  old: "Not in use: you did not keep it within 30 days",
+  full: "Not in use: newer ones took its place",
+  closed: "Not in use: its project has no tick",
+};
+
+/** What a note is now, in words. */
+export const noteLine = (n: PersonaNote, now: number): string =>
+  [NOTE_IS[n.state], n.days > 1 && `You said it on ${n.days === 2 ? "two" : n.days} days, by what it says`, n.project && `Only for ${n.project}`, `Said ${timeOf(n.at, now)}`].filter(Boolean).join(". ") + ".";
+
+/** What can be done with it, besides to forget it. */
+export function noteActs(n: PersonaNote): { label: string; does: "keep" | "back" | "use" }[] {
+  const back = { label: "Take back", does: "back" } as const;
+  if (n.state === "tried") return [{ label: "Keep", does: "keep" }, back];
+  if (n.state === "kept" || n.state === "closed") return [back];
+  return [{ label: "Use it again", does: "use" }];
+}
+
+/** The ones that stand under this message, with Undo. */
+export const notedAt = (all: readonly PersonaNote[], n: number): PersonaNote[] => all.filter((x) => x.turn === n && (x.state === "tried" || x.state === "kept"));
+
+/** The person had its words forgotten. */
+export const isForgotten = (t: Pick<PersonaTurn, "speaker" | "parts">): boolean => t.speaker === "owner" && !t.parts.length;
+
+/** What goes when a message is forgotten, and what does not. Each is a paragraph. */
+export function goesLines(g: PersonaGoes, name: string): string[] {
+  const quoted = (all: string[]) => all.map((t) => `“${t}”`).join(", ");
+  return [
+    "Your message, its answer and what the memory has of them are deleted. This cannot be undone.",
+    g.notes.length > 0 && `This goes with it, because it was noted there: ${quoted(g.notes)}.`,
+    g.items.length > 0 && `${name} put this on our list then, and it goes too: ${quoted(g.items)}.`,
+    g.closing && `The note that ${name} wrote for itself at the end of that talk goes too.`,
+    g.damaged && "The damaged files of its memory go too, because nobody can take single words out of them.",
+    "What you two said about it in other messages stays there. So does what you put on the list yourself.",
+  ].filter((t): t is string => !!t);
+}
+
+export const STAYS_WITH_CLAUDE = "Claude's own record of that talk still has the text. Tether does not write into Claude's files. Later talks may have parts of it in theirs, and so may your backups. It lies here:";
+export const IN_HEAD = (name: string): string => `${name} may still have it in its head until its talk begins anew.`;
 
 // ---------------------------------------------------------------- the side
 

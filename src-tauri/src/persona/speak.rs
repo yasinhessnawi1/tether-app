@@ -13,6 +13,7 @@ use serde_json::Value;
 use super::accepted::{sha, Changed};
 use super::block::{self, Around, Before};
 use super::budget::{self, Used};
+use super::forget::Forgotten;
 use super::list::{self, Named, Ours};
 use super::projects::Known;
 use super::tab::Account;
@@ -24,6 +25,8 @@ use crate::shelf;
 const FRESH: u64 = 2 * 60_000;
 /// Of a file that is shown to the person, in bytes.
 const SHOWN: usize = 200_000;
+/// Begins what is said when words could not be taken out.
+const NOT_OUT: &str = "What was forgotten could not be taken out of the file of the talk";
 /// What Tether marks its own lines with.
 const KEY: &str = "key";
 
@@ -69,7 +72,7 @@ fn text_of(file: &Path) -> Result<String, String> {
     }
 }
 
-fn key_of(dir: &Path) -> Option<String> {
+pub(super) fn key_of(dir: &Path) -> Option<String> {
     std::fs::read_to_string(dir.join(KEY)).ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty())
 }
 
@@ -94,6 +97,13 @@ fn make_key(dir: &Path) -> Result<String, String> {
     write_private(&at, key.as_bytes()).map(|()| key)
 }
 
+/// What a turn is called wherever something is kept of it. The number is no name: two Tethers may give
+/// out the same. Nobody can read its words from it.
+pub(super) fn name(at: u64, parts: &[Part], key: &str, who: &str) -> String {
+    let all: Vec<&str> = parts.iter().map(Part::text).collect();
+    format!("t-{at}-{}", &mark(key, who, &serde_json::json!(all).to_string())[..8])
+}
+
 /// Only Tether makes this for a line of this persona.
 pub(super) fn mark(key: &str, who: &str, line: &str) -> String {
     let inner = sha(format!("{key}\n{who}\n{line}").as_bytes());
@@ -116,6 +126,8 @@ pub struct Kept {
     unsaved: Vec<String>,
     /// The last line was cut off. The next one does not join it.
     cut: bool,
+    /// So many lines about what was forgotten it knows of, and their words are out of it and of its file.
+    gone: usize,
     problem: Option<String>,
     watcher: Option<Watcher>,
 }
@@ -123,7 +135,7 @@ pub struct Kept {
 impl Kept {
     fn open(dir: &Path, id: &Id) -> Result<Kept, String> {
         let key = key_of(dir);
-        let mut k = Kept { dir: dir.into(), id: id.clone(), key, by: who::random_hex(4), talk: Talk::default(), foreign: String::new(), unsaved: Vec::new(), cut: false, problem: None, watcher: None };
+        let mut k = Kept { dir: dir.into(), id: id.clone(), key, by: who::random_hex(4), talk: Talk::default(), foreign: String::new(), unsaved: Vec::new(), cut: false, gone: 0, problem: None, watcher: None };
         let text = text_of(&dir.join(file(id)))?;
         k.cut = !text.is_empty() && !text.ends_with('\n');
         k.read(&text);
@@ -134,6 +146,7 @@ impl Kept {
     fn read(&mut self, text: &str) {
         let (own, others): (Vec<&str>, Vec<&str>) = text.lines().partition(|l| self.is_own(l));
         self.talk = Talk::load(&own.join("\n"));
+        self.gone = 0;
         self.foreign = others.into_iter().filter(|l| talk::is_line(l)).map(|l| format!("{l}\n")).collect();
     }
 
@@ -181,6 +194,7 @@ impl Kept {
             if let Some(dir) = at.parent() {
                 std::fs::create_dir_all(dir)?;
             }
+            let _alone = self.alone();
             let mut options = std::fs::OpenOptions::new();
             options.create(true).append(true);
             #[cfg(unix)]
@@ -191,6 +205,97 @@ impl Kept {
         };
         let done: std::io::Result<()> = write();
         done.map_err(|e| e.to_string())
+    }
+
+    /// Held while the file is written, so that no line of another Tether is lost while it is written anew.
+    /// None: this disk cannot do that.
+    fn alone(&self) -> Option<std::fs::File> {
+        let at = self.dir.join("talks").join("lock");
+        let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(at).ok()?;
+        file.lock().ok().map(|()| file)
+    }
+
+    /// The words of what was forgotten go out of the talk and out of its file, whoever wrote them there
+    /// again: an older Tether, one that did not know yet, or a copy that was put back.
+    fn forgets(&mut self, gone: &Forgotten) {
+        if gone.count == self.gone {
+            return;
+        }
+        let Some(key) = self.key.clone().or_else(|| key_of(&self.dir)) else { return };
+        let who = self.id.file();
+        let is = |at: u64, parts: &[Part]| gone.turns.contains(&name(at, parts, &key, &who));
+        let new = self.talk.forget(|t| is(t.at, &t.parts));
+        let done = self.clear_file(is);
+        if done.is_ok() {
+            self.gone = gone.count;
+            self.problem.take_if(|p| p.starts_with(NOT_OUT));
+        }
+        self.carry_out(new);
+        // Said last: what is written down on the way takes an older word away.
+        if let Err(e) = done {
+            self.problem = Some(format!("{NOT_OUT}: {e}. It is tried again."));
+        }
+    }
+
+    /// Whether the words of what was forgotten are out of the file.
+    pub(super) fn has_forgotten(&self, gone: &Forgotten) -> bool {
+        self.gone == gone.count
+    }
+
+    fn clear_file(&mut self, is: impl Fn(u64, &[Part]) -> bool) -> Result<(), String> {
+        let at = self.dir.join(file(&self.id));
+        if !at.exists() {
+            return self.cleared("", &is).map(drop);
+        }
+        let _alone = self.alone();
+        // An older Tether does not wait for its turn. What it adds meanwhile is not lost.
+        for _ in 0..5 {
+            let long = std::fs::metadata(&at).map_err(|e| e.to_string())?.len();
+            let new = self.cleared(&text_of(&at)?, &is)?;
+            if std::fs::metadata(&at).map_err(|e| e.to_string())?.len() != long {
+                continue;
+            }
+            if let Some(new) = new {
+                write_private(&at, new.as_bytes())?;
+                self.cut = false;
+            }
+            return Ok(());
+        }
+        Err("another program keeps writing into it".into())
+    }
+
+    /// The text of the file without those words, when it has some. What is not on the disk yet belongs
+    /// to turns that may stand there, so both are looked through as one.
+    fn cleared(&mut self, text: &str, is: impl Fn(u64, &[Part]) -> bool) -> Result<Option<String>, String> {
+        let own: Vec<&str> = text.lines().filter(|l| self.is_own(l)).collect();
+        let there = own.len();
+        let mut new = talk::without(own.into_iter().chain(self.unsaved.iter().map(String::as_str)), is);
+        for (i, l) in new.split_off(&there) {
+            self.unsaved[i - there] = l;
+        }
+        let (mut out, mut n, mut other) = (String::new(), 0, false);
+        for l in text.lines() {
+            if self.is_own(l) {
+                match new.remove(&n) {
+                    Some(l) => {
+                        out += &self.marked(&l).ok_or("it could not be marked")?;
+                        other = true;
+                    }
+                    None => {
+                        out += l;
+                        out.push('\n');
+                    }
+                }
+                n += 1;
+            } else if talk::is_line(l) {
+                out += l;
+                out.push('\n');
+            } else {
+                // Half a line, which nobody can read any more. It may be of what was forgotten.
+                other = true;
+            }
+        }
+        Ok(other.then_some(out))
     }
 
     /// For the person to look at.
@@ -209,6 +314,7 @@ impl Kept {
             self.problem.clone().map_or(Ok(()), Err)?;
         }
         let at = self.dir.join(file(&self.id));
+        let _alone = self.alone();
         let text = text_of(&at)?;
         let theirs = |l: &str| !self.is_own(l) && talk::is_line(l);
         let foreign: String = text.lines().filter(|l| theirs(l)).map(|l| format!("{l}\n")).collect();
@@ -239,16 +345,19 @@ impl Kept {
 
     /// Writes down and shows what has changed, and gives what is left to do.
     fn settle(&mut self) -> Vec<Do> {
+        let all = self.talk.todo();
+        self.carry_out(all)
+    }
+
+    fn carry_out(&mut self, all: Vec<Do>) -> Vec<Do> {
         let (mut left, mut show) = (Vec::new(), Vec::new());
         let mut new = false;
-        for d in self.talk.todo() {
+        for d in all {
             match d {
                 Do::Save(line) => {
-                    // `{"t":..}` becomes `{"w":..,"t":..}`.
-                    if let Some(line) = serde_json::to_string(&line).ok().as_deref().and_then(|l| l.strip_prefix('{')) {
-                        self.unsaved.push(format!("{{\"w\":\"{}\",{line}", self.by));
-                        new = true;
-                    }
+                    let line = talk::written(&self.by, &line);
+                    new |= line.is_some();
+                    self.unsaved.extend(line);
                 }
                 Do::Tell(n) => show.extend(self.talk.see(n).map(|turn| Event::Turn { turn })),
                 Do::Gone(n) => show.push(Event::Gone { n }),
@@ -282,11 +391,13 @@ pub struct Page {
 
 impl Personas {
     pub(super) fn kept<T>(&self, id: &Id, dir: &Path, f: impl FnOnce(&mut Kept) -> T) -> Result<T, String> {
+        let gone = self.forgotten(dir);
         let mut talks = lock(&self.0.talks);
         let kept = match talks.entry(id.clone()) {
             Entry::Occupied(e) => e.into_mut(),
             Entry::Vacant(e) => e.insert(Kept::open(dir, id)?),
         };
+        kept.forgets(&gone);
         Ok(f(kept))
     }
 
@@ -357,6 +468,17 @@ impl Personas {
 
     pub(super) fn watch_none(&self) {
         lock(&self.0.talks).values_mut().for_each(|k| k.watcher = None);
+    }
+
+    /// The person wants a new conversation. Claude had the last one, with all that was said in it.
+    pub fn anew(&self, id: &Id, dir: &Path) -> Result<(), String> {
+        if self.busy(id) {
+            return Err("Words are on their way. Wait for the answer first.".into());
+        }
+        self.end(id);
+        self.talk(id, dir, |t| t.anew(shelf::now()))?;
+        self.tell(id, Event::State);
+        self.talk_problem(id).map_or(Ok(()), Err)
     }
 
     /// Why the talk is not on the disk.
@@ -469,13 +591,14 @@ impl Personas {
         let projects: Vec<(String, String)> = open.iter().filter_map(|p| Some((p.to_string(), said::one_line(&known.get(p)?.name, 60)))).collect();
         let note = if goes_on { None } else { self.last_note(id, dir) };
         let memory = self.memory_line(id, dir);
+        let wishes = self.wishes(id, dir, true).unwrap_or_default();
         let now = shelf::now();
         self.kept(id, dir, |k| {
             // What it said while a project was open to it that is closed now may be about that one.
             let all = |t: &talk::Turn| t.open.iter().all(|p| open.contains(p));
             let back = k.talk.back().take(20).cloned().map(|t| if all(&t) { t } else { talk::Turn { answer: None, ..t } });
             let before = (!goes_on).then(|| Before { note, back: back.collect() });
-            block::start(before, &list, &projects, &memory, now)
+            block::start(before, &list, &projects, &memory, &wishes, now)
         })
     }
 
@@ -490,7 +613,7 @@ impl Personas {
     pub(super) fn before_turn(&self, id: &Id, dir: &Path, l: &Label) -> String {
         let (known, open, list) = self.open_list(id, dir);
         let now = shelf::now();
-        let mut around = Around { about: about(l, &known, &open), memory: self.remembered(id, dir, l), list, ..Around::default() };
+        let mut around = Around { about: about(l, &known, &open), memory: self.remembered(id, dir, l), wishes: self.wishes(id, dir, false).unwrap_or_default(), list, ..Around::default() };
         if let Some((at, found)) = lock(&self.0.seen).as_ref().filter(|(at, _)| at + FRESH > now) {
             let mut told = lock(&self.0.told);
             // From the last look on that it was told of, and not from its last turn: that look was older.

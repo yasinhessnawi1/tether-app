@@ -1,7 +1,7 @@
 import { api, type PersonaEvent, type PersonaShown, type PersonaTurn } from "../api";
 import { clear, h } from "../dom";
 import { calmButton } from "./button";
-import { dayKey, dayLine, emptyLine, fromLine, hintLine, keyDoes, partsOf, pieces, refName, timeOf, tooLong, turnActs, turnLine, type Block, type Piece } from "./pure";
+import { dayKey, dayLine, emptyLine, fromLine, hintLine, isForgotten, keyDoes, notedAt, partsOf, pieces, refName, timeOf, tooLong, turnActs, turnLine, type Block, type Piece } from "./pure";
 
 /** So many messages at once. */
 const COUNT = 30;
@@ -18,6 +18,8 @@ export interface TalkActs {
   /** A message changed, so what it does may have changed too. */
   changed(e: PersonaEvent): void;
   failed(e: unknown): void;
+  /** Takes back what it noted. */
+  undo(note: string): void;
   /** A step in the field went well, so what was said of the one before is over. */
   went(): void;
 }
@@ -92,8 +94,24 @@ export function mountTalk(acts: TalkActs): Talk {
     return el;
   };
 
+  /** What it noted at this message. The sentence of the person comes first: the rest is only what it made of that. */
+  const fillNoted = (el: Element, n: number) => {
+    const all = notedAt(shown?.notes ?? [], n);
+    const as = JSON.stringify(all);
+    if ((el as HTMLElement).dataset.is === as) return;
+    (el as HTMLElement).dataset.is = as;
+    el.replaceChildren(...all.map((x) => h("div", { class: "psn-became" }, h("span", null, `Noted: “${x.quote}” ${shown?.bounds?.name ?? "It"} took from it: ${x.text}`), calmButton("Undo", () => acts.undo(x.id)))));
+  };
+
+  const noted = (n: number): HTMLElement => {
+    const el = h("div", { class: "psn-noted" });
+    fillNoted(el, n);
+    return el;
+  };
+
   const row = (t: PersonaTurn): HTMLElement => {
     const now = Date.now();
+    if (isForgotten(t)) return h("article", { class: "psn-turn is-forgotten", "data-n": t.n }, h("div", { class: "psn-dim" }, `You had this message forgotten. It was from ${timeOf(t.at, now)}.`));
     const from = fromLine(t);
     const line = turnLine(t, now);
     const { back, send } = turnActs(t);
@@ -116,6 +134,7 @@ export function mountTalk(acts: TalkActs): Talk {
       answer(t),
       (line !== null || back !== null) &&
         h("div", { class: "psn-became" }, line !== null && h("span", null, line), send !== null && calmButton(send, () => run(api.personaSend(acts.id, t.n))), back !== null && calmButton(back, () => run(api.personaUnsay(acts.id, t.n)))),
+      noted(t.n),
     );
   };
 
@@ -320,22 +339,35 @@ export function mountTalk(acts: TalkActs): Talk {
     }
   };
 
+  let was = { places: "", notes: "" };
   api.personaWatch(acts.id, hear).then(more, acts.failed);
   fit();
 
   return {
     el: h("div", { class: "psn-talk" }, scroll, aloud, write),
     update(s) {
-      const known = JSON.stringify([s.places, s.since]) !== JSON.stringify([shown?.places, shown?.since]);
+      // As text: it may be the same object as before, with something new in it.
+      const is = { places: JSON.stringify([s.places, s.since]), notes: JSON.stringify(s.notes) };
+      const known = is.places !== was.places;
+      const notes = is.notes !== was.notes;
+      was = is;
       shown = s;
+      if (notes) {
+        const stay = atEnd();
+        for (const [n, r] of rows) {
+          const el = r.querySelector(".psn-noted");
+          if (el) fillNoted(el, n);
+        }
+        if (stay) toEnd();
+      }
       none.textContent = emptyLine(s.bounds?.name ?? "It", s.on);
       const open = s.projects.filter((p) => p.open);
       const as = JSON.stringify(open.map((p) => [p.id, p.name]));
       if (as !== aboutAs) {
         aboutAs = as;
-        const was = about.value;
+        const had = about.value;
         about.replaceChildren(h("option", { value: "" }, "About what I name"), ...open.map((p) => h("option", { value: p.id }, "About " + p.name)));
-        about.value = open.some((p) => p.id === was) ? was : "";
+        about.value = open.some((p) => p.id === had) ? had : "";
       }
       // A short name may have become known since its answer was drawn.
       if (known) {

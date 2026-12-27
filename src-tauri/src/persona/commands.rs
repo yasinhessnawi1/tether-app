@@ -4,7 +4,9 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State, Webview};
 
 use super::awake::State as Now;
+use super::forget::{Goes, Known};
 use super::list::{Do, Named};
+use super::notes::Act;
 use super::overview::{self, Sources};
 use super::speak::{Event, Page};
 use super::tab::{Account, Shown};
@@ -200,6 +202,56 @@ pub async fn persona_watch(webview: Webview, personas: State<'_, Personas>, id: 
     own(&webview)?;
     let personas = personas.inner().clone();
     off(move || personas.watch_talk(&id, &super::dir(), Box::new(move |e| drop(on_event.send(e))))).await
+}
+
+// ---------------------------------------------------------------- what it knows
+
+/// Its notes, and the messages with these words. One page of them, before this one.
+#[tauri::command]
+pub async fn persona_known(webview: Webview, personas: State<'_, Personas>, id: Id, words: String, before: Option<u64>, count: usize) -> Result<Known, String> {
+    own(&webview)?;
+    let personas = personas.inner().clone();
+    off(move || personas.known_to(&id, &super::dir(), &words, before, count)).await
+}
+
+/// The person keeps a note, takes it back or uses it again.
+#[tauri::command]
+pub async fn persona_note(webview: Webview, personas: State<'_, Personas>, id: Id, note: String, what: Act) -> Result<(), String> {
+    own(&webview)?;
+    let personas = personas.inner().clone();
+    off(move || personas.change_note(&id, &super::dir(), &note, what)).await
+}
+
+/// What would go with a message, and what stays. Changes nothing.
+#[tauri::command]
+pub async fn persona_goes(webview: Webview, personas: State<'_, Personas>, id: Id, n: u64) -> Result<Goes, String> {
+    own(&webview)?;
+    let personas = personas.inner().clone();
+    off(move || personas.goes(&id, &super::dir(), n, &here()?)).await
+}
+
+/// Forgets a message with its answer. `at`: when it was said.
+#[tauri::command]
+pub async fn persona_forget(webview: Webview, personas: State<'_, Personas>, id: Id, n: u64, at: u64) -> Result<Goes, String> {
+    own(&webview)?;
+    let personas = personas.inner().clone();
+    off(move || personas.forget(&id, &super::dir(), n, at, &here()?)).await
+}
+
+/// Forgets a note.
+#[tauri::command]
+pub async fn persona_forget_note(webview: Webview, personas: State<'_, Personas>, id: Id, note: String) -> Result<(), String> {
+    own(&webview)?;
+    let personas = personas.inner().clone();
+    off(move || personas.forget_note(&id, &super::dir(), &note)).await
+}
+
+/// Ends the conversation that Claude has. The next message begins a new one.
+#[tauri::command]
+pub async fn persona_anew(webview: Webview, personas: State<'_, Personas>, id: Id) -> Result<(), String> {
+    own(&webview)?;
+    let personas = personas.inner().clone();
+    off(move || personas.anew(&id, &super::dir())).await
 }
 
 // ---------------------------------------------------------------- what the person sets

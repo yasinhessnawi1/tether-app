@@ -12,6 +12,7 @@ use super::accepted::Changed;
 use super::budget::{self, Used};
 use super::overview::{self, Place, Sources, Still};
 use super::list::{self, Ours};
+use super::notes;
 use super::projects::{self, Known, RECENT};
 use super::{is_on, lock, which, Id, Personas, ProjectId};
 use crate::desk::HERE;
@@ -37,6 +38,8 @@ pub struct Shown {
     pub since: u64,
     /// The list it keeps with the person.
     pub list: Value,
+    /// How the person wants it: what it noted, the newest first.
+    pub notes: Vec<notes::View>,
     /// The switch.
     pub on: bool,
     pub today: Used,
@@ -154,6 +157,10 @@ impl Personas {
         };
         found.read_notes(&known, &open);
 
+        let notes = self.noted(id, dir, &open, now).unwrap_or_else(|e| {
+            problem.push(e);
+            Vec::new()
+        });
         let ours: Ours = self.counts(dir, list::FILE).map_err(|e| problem.push(e)).unwrap_or_default();
         let listed = ours.projects();
         let mut refs = lock(&self.0.refs);
@@ -183,6 +190,7 @@ impl Personas {
             places,
             since: self.0.began,
             list: ours.shown(&open),
+            notes,
             on: is_on(dir),
             today,
             changed,

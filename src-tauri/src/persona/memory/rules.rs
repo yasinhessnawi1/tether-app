@@ -11,7 +11,7 @@ use rusqlite::{params, Connection, Row};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
-use super::mark;
+use crate::persona::speak::mark;
 use crate::sessions::iso;
 use crate::shelf;
 
@@ -323,7 +323,6 @@ impl Store<'_> {
     }
 
     /// Every version of what these belong to.
-    #[cfg_attr(not(test), allow(dead_code))] // comes into use with what the person can do there
     pub fn forget(&self, ids: &[String]) -> rusqlite::Result<()> {
         if ids.is_empty() {
             return Ok(());

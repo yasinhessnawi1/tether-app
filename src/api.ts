@@ -295,6 +295,8 @@ export interface PersonaShown {
   since: number;
   /** The list it keeps with the person, in its order. */
   list: PersonaItem[];
+  /** How the person wants it, by what it noted. The newest first. */
+  notes: PersonaNote[];
   /** The switch. */
   on: boolean;
   today: PersonaUsed;
@@ -304,6 +306,27 @@ export interface PersonaShown {
   whyNot: string | null;
   problem: string | null;
 }
+
+/** quote: the whole sentence of the person. text: only what it took from that. days: on so many they said it. */
+export interface PersonaNote {
+  id: string;
+  quote: string;
+  text: string;
+  project: string | null;
+  at: number;
+  days: number;
+  /** The message under which it was noted. */
+  turn: number | null;
+  /** In use are "tried", which nobody confirmed, and "kept". old: for 30 days nobody confirmed it. full: others are in
+      use instead. closed: its project has no tick. */
+  state: "tried" | "kept" | "back" | "old" | "full" | "closed";
+}
+
+/** A message of the person, cut short. */
+export interface PersonaSaid { n: number; at: number; text: string; pasted: number; answer: string | null }
+
+/** What goes when a message is forgotten, and what stays: transcripts are Claude's own files. */
+export interface PersonaGoes { notes: string[]; items: string[]; closing: boolean; damaged: boolean; transcripts: string[]; in_head: boolean }
 
 /** clicked: the person wrote it, or clicked it. */
 export interface PersonaItem { n: number; id: string; text: string; since: string; clicked: boolean; project?: string }
@@ -627,6 +650,16 @@ export const api = {
   /** `take`: the file counts from now on; else what counted before is put back. `sha` of what the person saw. */
   personaAccept: (file: string, sha: string, take: boolean) => invoke<void>("persona_accept", { file, sha, take }),
   personaList: (id: PersonaId, op: "add" | "done" | "drop" | "order", items: { id?: string; text?: string; project?: string }[]) => invoke<PersonaItem[]>("persona_list", { id, op, items }),
+  /** Its notes, and the messages that have all of these words, the newest first. */
+  personaKnown: (id: PersonaId, words: string, before: number | null, count: number) => invoke<{ notes: PersonaNote[]; said: PersonaSaid[]; more: boolean }>("persona_known", { id, words, before, count }),
+  personaNote: (id: PersonaId, note: string, what: "keep" | "back" | "use") => invoke<void>("persona_note", { id, note, what }),
+  /** What would go with this message. Changes nothing. */
+  personaGoes: (id: PersonaId, n: number) => invoke<PersonaGoes>("persona_goes", { id, n }),
+  /** `at`: when it was said, so that it is the one the person saw. */
+  personaForget: (id: PersonaId, n: number, at: number) => invoke<PersonaGoes>("persona_forget", { id, n, at }),
+  personaForgetNote: (id: PersonaId, note: string) => invoke<void>("persona_forget_note", { id, note }),
+  /** Ends Claude's conversation. The next message begins a new one. */
+  personaAnew: (id: PersonaId) => invoke<void>("persona_anew", { id }),
   /** Remote Control ids of this machine's sessions: registry files and transcript records. */
   bridgeMap: (machine: MachineId) => invoke<BridgeEntry[]>("bridge_map", { machine }),
   /** Remote Control for the sessions Tether starts under this account (Tether's own settings). */
