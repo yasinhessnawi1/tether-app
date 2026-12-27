@@ -774,7 +774,11 @@ pub(crate) enum Leads {
 
 /// `at`: the folder whose settings count.
 pub(crate) fn leads_to(at: &Path, url: &str, within: Duration) -> Leads {
-    let leads = leads_by(url, |to| {
+    leads_by(url, |to| {
+        // Git may have an ssh of its own, which goes somewhere else than the one that is asked here.
+        let env = ["GIT_SSH", "GIT_SSH_COMMAND"].into_iter().filter_map(std::env::var_os).map(|v| v.into_string().ok());
+        let set = said(at, &["config", "--default", "", "--get", "core.sshCommand"], None, within).and_then(|v| String::from_utf8(v).ok());
+        env.chain([set]).all(|v| v.is_some_and(|v| only_a_key(v.trim()))).then_some(())?;
         let mut c = Command::new("ssh");
         c.arg("-G");
         for (how, what) in [("-l", to.user), ("-p", to.port)] {
@@ -788,11 +792,30 @@ pub(crate) fn leads_to(at: &Path, url: &str, within: Duration) -> Leads {
         let out = String::from_utf8_lossy(&out);
         let of = |key: &str| out.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(' ')).map(|v| v.trim().to_string());
         Some((of("user")?, of("hostname")?, of("port")?))
-    });
-    // Git may have an ssh of its own, with other settings than the one that was asked. Then a name can be GitHub's.
-    let by_ssh = url.starts_with("ssh://") || !url.contains("://") && url.split_once(':').is_some_and(|(who, _)| who.len() > 1 && !who.contains(['/', '\\']));
-    let same = || ["GIT_SSH", "GIT_SSH_COMMAND"].iter().all(|v| std::env::var_os(v).is_none()) && said(at, &["config", "--default", "", "--get", "core.sshCommand"], None, within).is_some_and(|v| v.trim_ascii().is_empty());
-    if leads == Leads::Elsewhere && by_ssh && !same() { Leads::Nowhere } else { leads }
+    })
+}
+
+/// Whether this is Git's usual ssh, at most with a key to take. Those with two accounts have one like that. It chooses
+/// no place, and all other options may.
+fn only_a_key(command: &str) -> bool {
+    // A shell reads it.
+    if !command.bytes().all(|b| b.is_ascii_alphanumeric() || b" ._~/:=-".contains(&b)) {
+        return false;
+    }
+    let words: Vec<&str> = command.split(' ').filter(|w| !w.is_empty()).collect();
+    let Some((program, options)) = words.split_first() else { return true };
+    let mut keys = 0;
+    *program == "ssh"
+        && options.chunks(2).all(|two| match two {
+            ["-i", file] => {
+                keys += 1;
+                !file.starts_with('-')
+            }
+            ["-o", "IdentitiesOnly=yes"] => true,
+            ["-o", what] => what.strip_prefix("IdentityAgent=").is_some_and(|v| !v.is_empty()),
+            _ => false,
+        })
+        && (keys == 1 || options.is_empty())
 }
 
 /// Whom ssh is told to go to.
@@ -1551,14 +1574,25 @@ pub(super) mod tests {
             assert_eq!(leads_by(url, ssh), to, "{url}");
         }
         // The real ssh, whose settings may say something else on somebody's own computer.
-        let at = repo();
+        let (_dir, at) = repo("guard-leads");
         assert_eq!(leads_to(&at, "https://github.com/a/b", WITHIN), Leads::GitHub("a/b".into()));
         assert_eq!(leads_to(&at, "git@-oProxyCommand=x:a/b", WITHIN), Leads::Nowhere);
-        // Where Git takes another ssh, a name that is another computer here can be GitHub there.
-        let far = |url: &str| leads_to(&at, url, WITHIN);
-        assert_eq!((far("git@example.com:a/b"), far("ssh://git@example.com/a/b")), (Leads::Elsewhere, Leads::Elsewhere));
-        git(&at, &["config", "core.sshCommand", "ssh -F other"]);
-        assert_eq!((far("git@example.com:a/b"), far("ssh://git@example.com/a/b")), (Leads::Nowhere, Leads::Nowhere));
-        assert_eq!((far("https://example.com/a/b"), far("../far")), (Leads::Elsewhere, Leads::Elsewhere));
+        // Git's own ssh may lead somewhere else, whatever the address says.
+        let ways = ["git@github.com:a/b", "ssh://git@github.com/a/b", "git@example.com:a/b", "ssh://git@example.com:22/a/b"];
+        let plain = ["https://github.com/a/b", "https://example.com/a/b", "../far"];
+        let all = |of: &[&str]| of.iter().map(|url| leads_to(&at, url, WITHIN)).collect::<Vec<_>>();
+        let (by_ssh, others) = (all(&ways), all(&plain));
+        assert_eq!(by_ssh, [Leads::GitHub("a/b".into()), Leads::GitHub("a/b".into()), Leads::Elsewhere, Leads::Elsewhere]);
+        for (own, is) in [
+            ("", true), ("ssh", true), ("ssh -i ~/.ssh/work", true), ("ssh -i /k/work -o IdentitiesOnly=yes", true), ("ssh -o IdentitiesOnly=yes -i C:/k/work", true), ("ssh -i k -o IdentitiesOnly=yes -o IdentityAgent=none", true),
+            ("ssh -F other", false), ("ssh -i k -F other", false), ("ssh -Fother", false), ("ssh -p 2222", false), ("ssh -i k -p 2222", false), ("ssh -i k -o HostName=example.com", false), ("ssh -i k -oHostName=example.com", false),
+            ("ssh -o ProxyCommand=x", false), ("ssh -i k -o ProxyCommand=x", false), ("ssh -i k -o ProxyJump=x", false), ("ssh -J x", false), ("ssh -i k example.com", false), ("ssh -i", false), ("ssh -i -Fother", false), ("ssh -i k -o", false), ("ssh -i k -o IdentityAgent=", false), ("ssh -o IdentitiesOnly=yes", false),
+            ("./my-ssh", false), ("/usr/bin/ssh -i k", false), ("sh -c ssh", false), ("X=y ssh -i k", false), ("ssh -i k; x", false), ("ssh -i $(x)", false), ("ssh -i k\n-F other", false), ("ssh -i \"k k\"", false), ("SSH -i k", false),
+        ] {
+            assert_eq!(only_a_key(own), is, "{own}");
+            git(&at, &["config", "core.sshCommand", own]);
+            assert_eq!(all(&ways), if is { by_ssh.clone() } else { vec![Leads::Nowhere; ways.len()] }, "{own}");
+            assert_eq!(all(&plain), others, "{own}");
+        }
     }
 }
