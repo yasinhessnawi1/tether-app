@@ -24,6 +24,7 @@ enum Key {
     Enter,
     Back,
     End,
+    Yes,
 }
 
 /// The keys in what was typed. What is none of them does nothing.
@@ -36,6 +37,7 @@ fn keys(typed: &[u8]) -> Vec<Key> {
             b'\r' | b'\n' | b' ' => Some(Key::Enter),
             b'k' => Some(Key::Up),
             b'j' => Some(Key::Down),
+            b'y' | b'Y' => Some(Key::Yes),
             b'q' | 3 | 4 => Some(Key::End),
             0x1b => match rest.first() {
                 Some(b'[' | b'O') => {
@@ -65,7 +67,8 @@ fn keys(typed: &[u8]) -> Vec<Key> {
 enum Do {
     Nothing,
     End,
-    Set(Word, Word),
+    /// With whether the person has said yes to what was asked.
+    Set(Word, Word, bool),
 }
 
 struct Screen {
@@ -74,6 +77,8 @@ struct Screen {
     at: usize,
     open: Option<usize>,
     top: usize,
+    /// What waits for a yes.
+    asks: Option<(Word, Word)>,
     /// How the last change went.
     say: Text,
 }
@@ -85,7 +90,7 @@ impl Screen {
         let order: Vec<Text> = parts(&all).into_iter().map(|(id, _)| id).collect();
         all.settings.sort_by_key(|i| order.iter().position(|p| *p == i.part));
         let say = std::mem::take(&mut all.note);
-        Screen { all, at: 0, open: None, top: 0, say }
+        Screen { all, at: 0, open: None, top: 0, asks: None, say }
     }
 
     /// The same place in what there is now.
@@ -95,6 +100,7 @@ impl Screen {
         next.at = next.all.settings.iter().position(|i| Some(&i.word) == word.as_ref()).unwrap_or(0);
         next.open = self.open.filter(|n| next.now().is_some_and(|i| *n < i.to.len()));
         next.top = self.top;
+        next.asks = self.asks.take();
         next.say = std::mem::take(&mut self.say);
         *self = next;
     }
@@ -104,6 +110,10 @@ impl Screen {
     }
 
     fn press(&mut self, key: Key, page: usize) -> Do {
+        if let Some((word, to)) = self.asks.take() {
+            self.say = Text::new(if key == Key::Yes { "" } else { "Nothing was changed." });
+            return if key == Key::Yes { Do::Set(word, to, true) } else { Do::Nothing };
+        }
         let last = match self.open {
             Some(_) => self.now().map_or(0, |i| i.to.len()),
             None => self.all.settings.len(),
@@ -118,6 +128,7 @@ impl Screen {
             Key::First => 0,
             Key::Last => last,
             Key::End => return Do::End,
+            Key::Yes => return Do::Nothing,
             Key::Back => return if self.open.take().is_some() { Do::Nothing } else { Do::End },
             Key::Enter => return self.enter(),
         };
@@ -134,12 +145,12 @@ impl Screen {
         let Some(i) = self.now() else { return Do::Nothing };
         let (word, to, value) = (i.word.clone(), i.to.clone(), i.value.clone());
         if let Some(n) = self.open.take() {
-            return Do::Set(word, to[n].0.clone());
+            return Do::Set(word, to[n].0.clone(), false);
         }
         match to.len() {
             0 => self.say = Text::default(),
             // On or off: there is nothing to choose from.
-            2 => return Do::Set(word, to.into_iter().map(|(w, _)| w).find(|w| *w != value).unwrap_or_default()),
+            2 => return Do::Set(word, to.into_iter().map(|(w, _)| w).find(|w| *w != value).unwrap_or_default(), false),
             _ => self.open = Some(to.iter().position(|(w, _)| *w == value).unwrap_or(0)),
         }
         Do::Nothing
@@ -198,7 +209,7 @@ impl Screen {
         };
         out.push(String::new());
         out.push(cut(&say, wide));
-        let help = if self.open.is_some() { "Enter: choose   Esc: back" } else { "Up, Down   Enter: change   q: end" };
+        let help = if self.asks.is_some() { "y: yes   any other key: no" } else if self.open.is_some() { "Enter: choose   Esc: back" } else { "Up, Down   Enter: change   q: end" };
         out.push(format!("{DIM}{}{PLAIN}", cut(help, wide)));
         out.truncate(high);
         format!("\x1b[H{}\x1b[J", out.iter().map(|l| format!("{l}\x1b[K")).collect::<Vec<_>>().join("\r\n"))
@@ -236,13 +247,17 @@ pub(super) fn walk(whose: &Whose, console: Console) -> Result<(), String> {
             match screen.press(key, page(high)) {
                 Do::Nothing => {}
                 Do::End => return Ok(()),
-                Do::Set(word, to) => {
+                Do::Set(word, to, sure) => {
                     if whose.on.is_some() {
                         screen.say = Text::new("Asking…");
                         console.show(&screen.draw(wide, high));
                         shown.clear();
                     }
-                    match whose.set(&word, &to) {
+                    match whose.set(&word, &to, sure) {
+                        Ok(done) if !done.ask.is_empty() => {
+                            screen.say = Text::new(&format!("{} Do it?", done.ask));
+                            screen.asks = Some((word, to));
+                        }
                         Ok(done) => {
                             // What was confirmed, and nothing before that.
                             if let Some(i) = screen.all.settings.iter_mut().find(|i| i.word == word) {

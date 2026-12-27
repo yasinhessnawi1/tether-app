@@ -172,6 +172,13 @@ export function openSettings(ctx: AppCtx, host: SettingsHost, at?: SettingsPart 
       block("machines", "", into),
       row("connections", "What works between this machine and the others.", button("Check…", () => ctx.command("machines-check"))),
       row("same-settings", "Names, archive, project buttons and theme on all of them.", button("Same settings…", () => ctx.command("same-settings"))),
+      IS_MAC
+        ? null
+        : row(
+            "start",
+            "Tether without a window, so that your other computers reach this one after a restart.",
+            tick(ENTRIES.start.name, () => mine().here.starts, (to) => void api.settingsSet("starts-with-computer", to ? "on" : "off").then((d) => d.note && ctx.toast(d.note, "hint"), (e: unknown) => (ctx.toast(errText(e), "error"), refresh()))),
+          ),
     ];
   };
 
@@ -209,7 +216,19 @@ export function openSettings(ctx: AppCtx, host: SettingsHost, at?: SettingsPart 
   const aboutPart = () => {
     const version = h("span", { class: "set-steps" });
     void api.updateState().then((s) => (version.textContent = s.version), (e: unknown) => (version.textContent = errText(e)));
-    return [row("version", "", version), row("updates", "Tether also looks by itself.", button("Check now", () => host.update()))];
+    return [row("version", "", version), row(
+        "updates",
+        "Tether looks by itself, and says when there is a new version.",
+        h(
+          "div",
+          { class: "set-ticks" },
+          pick("Updates", [[true, "By themselves"], [false, "Only when I say"]], () => mine().here.updates, (to) => {
+            putOwn([{ kind: "here", key: "updates", value: to }]);
+            refresh();
+          }),
+          button("Check now", () => host.update()),
+        ),
+      )];
   };
 
   const draws: Record<SettingsPart, () => (Node | null)[]> = {

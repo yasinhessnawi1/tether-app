@@ -9,7 +9,7 @@ mod console;
 mod list;
 mod said;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -24,7 +24,7 @@ use crate::own::{Own, HERE};
 use crate::peer::store::{write_private, Store};
 use crate::pty::PtyManager;
 use crate::unseen::{is_unseen, visible};
-use crate::{cli, lent, machines, own, peer, profiles, remote, sessions, talk};
+use crate::{autostart, cli, lent, machines, own, peer, profiles, remote, sessions, talk, update};
 
 use said::{Text, Word};
 
@@ -61,6 +61,9 @@ struct Choice {
     /// Changed on the device itself only.
     #[serde(default)]
     near: bool,
+    /// What another computer is asked before it changes to this.
+    #[serde(default)]
+    ask: BTreeMap<String, String>,
     /// The word for it, how it is kept, how it is said.
     to: Vec<(String, Value, String)>,
 }
@@ -80,6 +83,8 @@ struct Row {
     name: String,
     #[serde(default)]
     mac: bool,
+    #[serde(default, rename = "notMac")]
+    not_mac: bool,
     #[serde(default)]
     also: String,
     #[serde(default)]
@@ -89,6 +94,12 @@ struct Row {
 
 /// The rows in the order of the file, which is that of the window.
 struct Table(Vec<Row>);
+
+impl Row {
+    fn is_here(&self, everywhere: bool) -> bool {
+        (everywhere || WINDOW) && (!self.mac || MAC) && !(self.not_mac && MAC)
+    }
+}
 
 impl<'de> Deserialize<'de> for Table {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Table, D::Error> {
@@ -119,9 +130,12 @@ fn choices() -> impl Iterator<Item = &'static Choice> {
     table().iter().flat_map(|r| &r.set)
 }
 
+/// Kept as what is for one device alone; the system is told too.
+const SERVICE: &str = "service";
+
 /// Whether the file may hold this for one device alone. Null takes it away.
 pub(crate) fn fits(key: &str, value: &Value) -> bool {
-    choices().any(|c| c.at.0 == HERE && c.at.1 == key && (value.is_null() || c.to.iter().any(|(_, v, _)| v == value)))
+    choices().any(|c| (c.at.0 == HERE || c.at.0 == SERVICE) && c.at.1 == key && (value.is_null() || c.to.iter().any(|(_, v, _)| v == value)))
 }
 
 // ---------------------------------------------------------------- one device
@@ -173,6 +187,8 @@ pub struct Done {
     pub now: Text,
     /// What follows from it.
     pub note: Text,
+    /// Nothing was changed yet: the person has to say yes to this first.
+    pub ask: Text,
 }
 
 /// What one computer asks of another.
@@ -180,7 +196,13 @@ pub struct Done {
 #[serde(tag = "do", rename_all = "camelCase")]
 pub enum Step {
     List,
-    Set { word: Word, to: Word },
+    Set {
+        word: Word,
+        to: Word,
+        /// The person has said yes to what was asked.
+        #[serde(default)]
+        sure: bool,
+    },
 }
 
 fn some(n: usize, one: &str, names: Vec<String>) -> String {
@@ -193,7 +215,10 @@ fn some(n: usize, one: &str, names: Vec<String>) -> String {
 /// What can be said of one that is only shown.
 fn shown(word: &str, dir: &Path) -> String {
     match word {
-        "version" => env!("CARGO_PKG_VERSION").into(),
+        "version" => {
+            let new = update::waiting().map(|v| format!(", and {v} is there")).unwrap_or_default();
+            format!("{}{new}", env!("CARGO_PKG_VERSION"))
+        }
         "accounts" => {
             let all: Vec<String> = profiles::profile_dirs("local").unwrap_or_default().into_iter().map(|d| d.name).collect();
             some(all.len(), "account", all)
@@ -210,32 +235,28 @@ fn shown(word: &str, dir: &Path) -> String {
     }
 }
 
-fn is_there(everywhere: bool, mac: bool) -> bool {
-    (everywhere || WINDOW) && (!mac || MAC)
-}
-
 /// `far`: another computer asks, which cannot change all of them.
 fn listed(own: &Own, dir: &Path, far: bool, mend: bool) -> Result<Listed, String> {
     let (kept, share, damaged) = own.now(mend)?;
     let mut settings = Vec::new();
     for r in table() {
-        for c in r.set.iter().filter(|c| is_there(c.everywhere, r.mac)) {
+        for c in r.set.iter().filter(|c| r.is_here(c.everywhere)) {
             let v = value(c, &kept, share);
             let near = far && c.near;
-            let (word, _, text) = c.to.iter().find(|(_, x, _)| *x == v).or_else(|| c.to.iter().find(|(w, ..)| *w == c.usual)).expect("the usual one is there");
+            let (word, _, text) = word_of(c, &v);
             settings.push(Item {
                 word: Word::new(&c.word),
                 name: Text::new(c.name.as_ref().unwrap_or(&r.name)),
                 part: Text::new(&r.part),
                 value: Word::new(word),
-                now: Text::new(text),
+                now: if c.at.0 == SERVICE && v != json!(false) && not_started(dir) { Text::new("on, but this system does not start it") } else { Text::new(text) },
                 usual: Word::new(&c.usual),
                 to: if near { Vec::new() } else { c.to.iter().map(|(w, _, t)| (Word::new(w), Text::new(t))).collect() },
                 place: Text::new(if near { "on that device itself" } else { "" }),
                 also: Text::new(&r.also),
             });
         }
-        if let Some(s) = r.show.as_ref().filter(|s| is_there(s.everywhere, r.mac)) {
+        if let Some(s) = r.show.as_ref().filter(|s| r.is_here(s.everywhere)) {
             settings.push(Item { word: Word::new(&s.word), name: Text::new(&r.name), part: Text::new(&r.part), now: Text::new(&shown(&s.word, dir)), place: Text::new(&s.place), also: Text::new(&r.also), ..Item::default() });
         }
     }
@@ -243,23 +264,54 @@ fn listed(own: &Own, dir: &Path, far: bool, mend: bool) -> Result<Listed, String
     Ok(Listed { device: Text::new(&machines::local_label()), settings, changes: notes(dir), note: Text::new(&note) })
 }
 
+/// The service runs, and nothing would start it again.
+fn not_started(dir: &Path) -> bool {
+    autostart::when() == autostart::When::Never && cli::service_runs(dir)
+}
+
 fn value(c: &Choice, kept: impl Fn(&str, &str) -> Value, share: bool) -> Value {
     match c.at.0.as_str() {
         "share" => share.into(),
         "config" => talk::is_on().into(),
+        SERVICE => kept(HERE, &c.at.1),
         home => kept(home, &c.at.1),
     }
 }
 
+/// How a value is said; as usual where nothing is set, or something that this one does not know.
+fn word_of<'a>(c: &'a Choice, v: &Value) -> &'a (String, Value, String) {
+    c.to.iter().find(|(_, x, _)| x == v).or_else(|| c.to.iter().find(|(w, ..)| *w == c.usual)).expect("the usual one is there")
+}
+
+/// One that is on unless the person has said no, for those who only ask. Also when the file cannot be read.
+fn is_on(key: &str) -> bool {
+    own::here().now(false).map_or(true, |(kept, ..)| kept(HERE, key) != json!(false))
+}
+
+/// Tether changes to a new version by itself.
+pub(crate) fn updates_alone() -> bool {
+    is_on("updates")
+}
+
+/// The service starts with the computer.
+pub(crate) fn starts() -> bool {
+    is_on("starts")
+}
+
 /// Where a change comes from another computer: its name.
-fn set(own: &Own, dir: &Path, word: &Word, to: &Word, from: Option<&Text>, mend: bool) -> Result<Done, String> {
-    let there = || table().iter().flat_map(|r| r.set.iter().map(move |c| (r, c))).filter(|(r, c)| is_there(c.everywhere, r.mac));
+fn set(own: &Own, dir: &Path, word: &Word, to: &Word, from: Option<&Text>, sure: bool, mend: bool) -> Result<Done, String> {
+    let there = || table().iter().flat_map(|r| r.set.iter().map(move |c| (r, c))).filter(|(r, c)| r.is_here(c.everywhere));
     let (r, c) = there().find(|(_, c)| word.is(&c.word)).ok_or_else(|| format!("{word} cannot be set here."))?;
     if c.near && from.is_some() {
         return Err("This is changed on that device itself.".into());
     }
     let (_, v, now) = c.to.iter().find(|(w, ..)| to.is(w)).ok_or_else(|| format!("{word} cannot be {to}."))?;
-    own.now(mend)?;
+    let (kept, share, _) = own.now(mend)?;
+    let had = value(c, kept, share);
+    let ask = c.ask.get(&word_of(c, v).0).filter(|_| had != *v);
+    if let Some(ask) = ask.filter(|_| from.is_some() && !sure) {
+        return Ok(Done { word: word.clone(), name: Text::new(c.name.as_ref().unwrap_or(&r.name)), ask: Text::new(ask), ..Done::default() });
+    }
     own.made()?;
     let was = match c.at.0.as_str() {
         "share" => own.share_and(*v == json!(true))?.into(),
@@ -268,17 +320,25 @@ fn set(own: &Own, dir: &Path, word: &Word, to: &Word, from: Option<&Text>, mend:
             talk::switch(*v == json!(true))?;
             was.into()
         }
+        SERVICE => {
+            let was = own.set(HERE, &c.at.1, v.clone())?;
+            if let Err(e) = autostart::at_start(*v == json!(true)) {
+                own.set(HERE, &c.at.1, was)?;
+                return Err(e);
+            }
+            was
+        }
         home => own.set(home, &c.at.1, v.clone())?,
     };
-    let before = c.to.iter().find(|(_, x, _)| *x == was).or_else(|| c.to.iter().find(|(w, ..)| *w == c.usual)).map(|(.., t)| t.clone()).unwrap_or_default();
+    let before = word_of(c, &was).2.clone();
     let name = c.name.as_ref().unwrap_or(&r.name).clone();
     if let Some(from) = from.filter(|_| before != *now) {
         if let Err(e) = note(own, dir, &format!("{name} changed to {now} from {from}")) {
             eprintln!("a change of the settings from {from} could not be noted: {e}");
         }
     }
-    let note = if c.at.0 == "share" && *v == json!(true) { "Names of sessions, archive, project buttons and theme become the same on your computers that say yes too." } else { "" };
-    Ok(Done { word: word.clone(), name: Text::new(&name), before: Text::new(&before), now: Text::new(now), note: Text::new(note) })
+    let note = if c.at.0 == "share" && *v == json!(true) { "Names of sessions, archive, project buttons and theme become the same on your computers that say yes too." } else { ask.map_or("", String::as_str) };
+    Ok(Done { word: word.clone(), name: Text::new(&name), before: Text::new(&before), now: Text::new(now), note: Text::new(note), ask: Text::default() })
 }
 
 fn notes_file(dir: &Path) -> PathBuf {
@@ -316,7 +376,7 @@ fn serve(own: &Own, dir: &Path, from: &EndpointId, step: Step) -> Result<Value, 
     let peer = Store::open(dir)?.get(from).filter(|p| p.controls_me && !p.server).ok_or("Only the person's own computers may do that here, and no server.")?;
     let said = match step {
         Step::List => serde_json::to_value(listed(own, dir, true, !WINDOW)?),
-        Step::Set { word, to } => serde_json::to_value(set(own, dir, &word, &to, Some(&Text::new(&peer.name)), !WINDOW)?),
+        Step::Set { word, to, sure } => serde_json::to_value(set(own, dir, &word, &to, Some(&Text::new(&peer.name)), sure, !WINDOW)?),
     };
     said.map_err(|e| e.to_string())
 }
@@ -407,7 +467,8 @@ const USAGE: &str = "\
   tether settings <name>             what it is set to, and what it can be
   tether settings <name> <value>     change it
   --on <device>                      the same for a paired computer or server
-  --json                             for programs";
+  --json                             for programs
+  --yes                              do not ask first";
 
 /// Whether a Claude has called this: by what it gives its programs, by the processes above, or by the tab.
 fn in_claude(dir: &Path) -> bool {
@@ -466,10 +527,10 @@ impl Whose<'_> {
         }
     }
 
-    fn set(&self, word: &Word, to: &Word) -> Result<Done, String> {
+    fn set(&self, word: &Word, to: &Word, sure: bool) -> Result<Done, String> {
         match self.on {
-            Some(name) => ask(name, &Step::Set { word: word.clone(), to: to.clone() }),
-            None => set(own::here(), &machines::config_dir(), word, to, None, self.mend),
+            Some(name) => ask(name, &Step::Set { word: word.clone(), to: to.clone(), sure }),
+            None => set(own::here(), &machines::config_dir(), word, to, None, sure, self.mend),
         }
     }
 }
@@ -481,12 +542,13 @@ pub fn run(words: &[&str]) -> Result<(), String> {
 }
 
 fn command(words: &[&str]) -> Result<(), String> {
-    let (mut on, mut json, mut rest) = (None, false, Vec::new());
+    let (mut on, mut json, mut yes, mut rest) = (None, false, false, Vec::new());
     let mut words = words.iter();
     while let Some(w) = words.next() {
         match *w {
             "--on" => on = Some(*words.next().ok_or("--on needs the name of a device, as `tether status` shows it.")?),
             "--json" => json = true,
+            "--yes" => yes = true,
             "--help" | "-h" => {
                 println!("{USAGE}");
                 return Ok(());
@@ -532,7 +594,20 @@ fn command(words: &[&str]) -> Result<(), String> {
     if claude {
         return Err(IN_CLAUDE.into());
     }
-    let done = whose.set(&item.word, &to)?;
+    let mut done = whose.set(&item.word, &to, yes)?;
+    if !done.ask.is_empty() {
+        if json || !std::io::stdin().is_terminal() {
+            return Err(format!("{} Nothing was changed. To do it all the same, add --yes", done.ask));
+        }
+        println!("{} Do it? [y/N]", done.ask);
+        let mut said = String::new();
+        std::io::stdin().read_line(&mut said).map_err(|e| e.to_string())?;
+        if !matches!(said.trim(), "y" | "Y" | "yes") {
+            println!("Nothing was changed.");
+            return Ok(());
+        }
+        done = whose.set(&item.word, &to, true)?;
+    }
     if json {
         println!("{}", pretty(&done)?);
     } else {
@@ -670,6 +745,13 @@ fn choose(i: &Item, typed: &str) -> Result<Word, String> {
 
 #[cfg(feature = "gui")]
 pub mod commands {
+    /// One that needs more than to be written down.
+    #[tauri::command]
+    pub async fn settings_set(word: super::Word, to: super::Word) -> Result<super::Done, String> {
+        let it = move || super::Whose { on: None, mend: false }.set(&word, &to, true);
+        tauri::async_runtime::spawn_blocking(it).await.map_err(|e| e.to_string())?
+    }
+
     /// What other computers changed here, for the last messages of the window.
     #[tauri::command]
     pub async fn settings_changes() -> Vec<super::Note> {

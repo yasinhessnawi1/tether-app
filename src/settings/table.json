@@ -34,8 +34,11 @@
   "connections": { "part": "machines", "name": "Check the connections", "level": "never", "command": true, "show": { "word": "connections", "where": "tether check", "everywhere": true } },
   "same-settings": { "part": "machines", "name": "Same settings on my machines", "level": "never", "command": true, "set": [
     { "word": "same-settings", "at": ["share", ""], "usual": "off", "near": true, "to": [["on", true, "on"], ["off", false, "off"]] }] },
+  "start": { "part": "machines", "name": "Starts with the computer", "level": "never", "notMac": true, "also": "autostart service restart boot reachable", "set": [
+    { "word": "starts-with-computer", "at": ["service", "starts"], "usual": "on", "everywhere": true, "ask": { "off": "After its next restart this device cannot be reached until somebody starts Tether there." }, "to": [["on", true, "on"], ["off", false, "off"]] }] },
   "apps": { "part": "apps", "name": "Your apps", "level": "never", "also": "buttons web mail calendar sidebar", "show": { "word": "apps", "where": "Settings, Apps, in the window" } },
   "project": { "part": "apps", "name": "Buttons of the project in front", "level": "never", "also": "links dev server address", "show": { "word": "project-buttons", "where": "Settings, Apps, in the window" } },
-  "version": { "part": "about", "name": "Version", "level": "free", "show": { "word": "version", "where": "", "everywhere": true } },
-  "updates": { "part": "about", "name": "Check for updates", "level": "never", "also": "new version", "show": { "word": "check-updates", "where": "tether update", "everywhere": true } }
+  "version": { "part": "about", "name": "Version", "level": "free", "show": { "word": "version", "where": "tether update, or Check for Updates in the menu", "everywhere": true } },
+  "updates": { "part": "about", "name": "Updates", "level": "never", "also": "new version check", "set": [
+    { "word": "updates", "at": ["here", "updates"], "usual": "by-themselves", "everywhere": true, "to": [["by-themselves", true, "by themselves"], ["when-i-say", false, "only when I say"]] }] }
 }

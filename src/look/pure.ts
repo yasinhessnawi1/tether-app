@@ -92,9 +92,13 @@ export interface Here {
   /** The tabs with sessions, and those with terminals, put the most used first by themselves. */
   "sorted-claude": boolean;
   "sorted-shell": boolean;
+  /** Tether changes to a new version by itself. */
+  updates: boolean;
+  /** The service without a window starts with the computer. The backend changes this one, see settingsSet. */
+  starts: boolean;
 }
 
-export const USUAL: Here = { contrast: false, "terminal-dark": false, "colours-before": false, "cursor-blinks": false, calm: false, size: 100, apart: 0, "sorted-claude": false, "sorted-shell": false };
+export const USUAL: Here = { contrast: false, "terminal-dark": false, "colours-before": false, "cursor-blinks": false, calm: false, size: 100, apart: 0, "sorted-claude": false, "sorted-shell": false, updates: true, starts: true };
 
 /** One that can be so, else as usual. */
 export function asHere<K extends keyof Here>(key: K, v: unknown): Here[K] {
@@ -103,7 +107,7 @@ export function asHere<K extends keyof Here>(key: K, v: unknown): Here[K] {
 }
 
 /** Where each was kept up to version 0.23, and what stood there for one that is on. Only read now. */
-const OLD: Record<keyof Here, [key: string, on?: string]> = {
+const OLD: Partial<Record<keyof Here, [key: string, on?: string]>> = {
   contrast: ["tether.look.contrast", "more"],
   "terminal-dark": ["tether.look.terminal", "dark"],
   "colours-before": ["tether.look.colours", "before"],
@@ -120,8 +124,8 @@ export const HERE = Object.keys(USUAL) as (keyof Here)[];
 export const hereBefore = (get: (key: string) => string | null): Record<keyof Here, unknown> =>
   Object.fromEntries(
     HERE.map((k) => {
-      const [key, on] = OLD[k];
-      const v = get(key);
+      const [key, on] = OLD[k] ?? [];
+      const v = key === undefined ? null : get(key);
       return [k, v === null ? null : asHere(k, on === undefined ? Number(v) : v === on)];
     }),
   ) as Record<keyof Here, unknown>;

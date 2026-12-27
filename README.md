@@ -131,6 +131,10 @@ Then `tether pair` shows a code for "Add a machine" in Tether on your own comput
 The two may be on different networks. Both networks must allow HTTPS to `dns.iroh.link` and `*.relay.n0.iroh.link`;
 some company networks block these, and then only their IT can allow it.
 
+`tether settings` shows and changes the settings in a terminal, with `--on <device>` those of a paired computer or
+server; `tether settings updates when-i-say` keeps a server at its version until `tether update`. On a Mac the command
+is there in the terminals of Tether. What gives rights is only shown, and a Claude session changes nothing with it.
+
 Where a pairing or a connection does not work, `tether check` in a terminal, or "Check the Connections" in
 the menu Devices, goes through it step by step: this Tether, the two servers, and each paired machine. It says what works,
 what does not and what you can do. Its text holds no keys, codes or addresses, only the names of your machines, so you can send it on.

@@ -153,6 +153,10 @@ fn main() {
     assert!(home.ok(&["settings", "session-pages"]).contains("* on"));
     home.ok(&["settings", "session-pages", "off"]);
     assert_eq!(home.value("session-pages"), "off");
+    assert_eq!(home.ok(&["settings", "updates", "only when I say"]), "Updates is now: only when I say. Before: by themselves.\n");
+    std::fs::write(root.join("files/new-version.txt"), "99.0.0").unwrap();
+    assert!(home.ok(&["settings", "version"]).contains(", and 99.0.0 is there"));
+    assert!(home.ok(&["status"]).contains("Tether 99.0.0 is there"));
     if cfg!(feature = "gui") {
         assert_eq!(home.ok(&["settings", "text-size", "125"]), "Text size is now: 125%. Before: 100%.\n");
         assert_eq!(home.value("text-size"), "125");

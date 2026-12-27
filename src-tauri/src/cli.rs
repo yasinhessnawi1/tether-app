@@ -137,7 +137,6 @@ fn service(dir: &Path) -> Option<(i32, bool)> {
 }
 
 /// Whether a service is there. Only while its lock is held: what it said stays behind it.
-#[cfg(any(feature = "gui", test))]
 pub(crate) fn service_runs(dir: &Path) -> bool {
     online_lock(dir).is_ok_and(|l| l.is_none()) && service(dir).is_some()
 }
@@ -330,12 +329,17 @@ fn keep_new(exe: &Path) {
     std::thread::sleep(update::FIRST_LOOK);
     let mut first = true;
     loop {
+        let mut waits = None;
         let found = update::look();
         // Only now: one that is gone sooner each time would never get the version that mends it.
         if std::mem::take(&mut first) {
             update::service_stays();
         }
         match found {
+            Ok(Some(new)) if !crate::settings::updates_alone() => {
+                update::note_waiting(&new.version);
+                waits = Some(new);
+            }
             Ok(Some(new)) => match update::replace_service(&new, exe) {
                 Ok(()) => return println!("updated to {}", new.version),
                 Err(e) => eprintln!("the new version could not be put in place: {e}"),
@@ -343,7 +347,11 @@ fn keep_new(exe: &Path) {
             Ok(None) => {}
             Err(e) => eprintln!("no look for a new version: {e}"),
         }
-        std::thread::sleep(update::LOOK_EVERY);
+        let until = Instant::now() + update::LOOK_EVERY;
+        // Allowed after all: at once, and not only at the next look.
+        while Instant::now() < until && !(waits.is_some() && crate::settings::updates_alone()) {
+            std::thread::sleep(Duration::from_secs(5));
+        }
     }
 }
 
@@ -516,6 +524,9 @@ fn status() -> Result<(), String> {
     }
     if online && autostart::ends_with_login() {
         println!("{UNTIL_LOGOUT}");
+    }
+    if let Some(new) = update::waiting() {
+        println!("Tether {} is there, this is {}. Change to it with: tether update", crate::unseen::visible(&new), update::HERE);
     }
     let peers = Store::open(&dir)?.all();
     if peers.is_empty() {
@@ -769,7 +780,7 @@ if (-not (Get-ChildItem -LiteralPath $d -Force)) {
 fn delete_files(dir: &Path, keep: &[&str]) -> Vec<String> {
     let ours = |n: &str| {
         ["config", "identity", "peers", "far-terminals", "window", "guide", "ask", "room", "rooms", "lent", "moved", "telegram", "shelf", "news", "running", "running-service", "own-settings", "settings-from-afar"].iter().any(|b| n.strip_prefix(b).is_some_and(|r| r.starts_with('.')))
-            || ["online.lock", "online.txt", "online.ask", "serve.log", LOG, "autostart.txt"].contains(&n)
+            || ["online.lock", "online.txt", "online.ask", "serve.log", LOG, "autostart.txt", "new-version.txt"].contains(&n)
             || (n.starts_with("keep-") && (n.ends_with(".sock") || n.ends_with(".json") || n.ends_with(".part")))
     };
     let mut left = Vec::new();
@@ -941,7 +952,7 @@ mod tests {
     fn uninstall_deletes_only_what_tether_wrote() {
         let dir = std::env::temp_dir().join(format!("tether-uninstall-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for f in ["config.json", "identity.key", "peers.json", "peers.tmp-7", "online.lock", "keep-1.sock", "ask.json", "room.json", "rooms.json", "rooms.damaged", "lent.json", "moved.json", "telegram.json", "telegram.sent.json", "shelf.json", "shelf.damaged", "news.json", "news.lock", crate::again::WINDOW, crate::again::SERVICE, "running.tmp-7", "own-settings.json", "own-settings.lock", "own-settings.json.bad-7", "settings-from-afar.json", "window.lock", "uninstall.log", "notes.txt", "own-notes.json", "configs"] {
+        for f in ["config.json", "identity.key", "peers.json", "peers.tmp-7", "online.lock", "keep-1.sock", "ask.json", "room.json", "rooms.json", "rooms.damaged", "lent.json", "moved.json", "telegram.json", "telegram.sent.json", "shelf.json", "shelf.damaged", "news.json", "news.lock", crate::again::WINDOW, crate::again::SERVICE, "running.tmp-7", "own-settings.json", "own-settings.lock", "own-settings.json.bad-7", "settings-from-afar.json", "new-version.txt", "window.lock", "uninstall.log", "notes.txt", "own-notes.json", "configs"] {
             std::fs::write(dir.join(f), "x").unwrap();
         }
         for d in ["lent", "alone", "limits", "persona/home", "rooms", "moving/x", "plain/y"] {

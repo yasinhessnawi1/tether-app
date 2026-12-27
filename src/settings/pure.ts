@@ -21,7 +21,7 @@ export interface Choice {
   word: string;
   /** Where one entry has more than one. */
   name?: string;
-  /** "choice" can be the same on all computers, "here" stays on this one, "config" is in Tether's other file. */
+  /** "choice" can be the same on all computers, "here" stays on this one, "config" is in Tether's other file, "service" also changes how the system starts Tether. */
   at: [home: string, key: string];
   usual: string;
   /** The word for it, how it is kept, how it is said. */
@@ -30,6 +30,8 @@ export interface Choice {
   everywhere?: true;
   /** Changed on the device itself only. */
   near?: true;
+  /** What another computer is asked before it changes to this. */
+  ask?: Record<string, string>;
 }
 
 interface Entry {
@@ -45,6 +47,7 @@ interface Entry {
   command?: true;
   /** Only a Mac has it. */
   mac?: true;
+  notMac?: true;
   /** It is also found by these words. */
   also?: string;
   /** What `tether settings` can change. */
@@ -60,4 +63,4 @@ export const ENTRY_IDS = Object.keys(table) as EntryId[];
 
 /** Those of one part, or of all, that there are on this system. */
 export const entries = (mac: boolean, part?: SettingsPart): (Entry & { id: EntryId })[] =>
-  ENTRY_IDS.map((id): Entry & { id: EntryId } => ({ id, ...ENTRIES[id] })).filter((e) => (mac || !e.mac) && (!part || e.part === part));
+  ENTRY_IDS.map((id): Entry & { id: EntryId } => ({ id, ...ENTRIES[id] })).filter((e) => (mac ? !e.notMac : !e.mac) && (!part || e.part === part));

@@ -117,7 +117,7 @@ describe("the entries", () => {
     expect(Object.keys(PARTS)).toEqual(["look", "keys", "attention", "sessions", "accounts", "machines", "apps", "about"]);
   });
 
-  it("have names of their own", () => expect(new Set(entries(true).map((e) => e.name)).size).toBe(ENTRY_IDS.length));
+  it("have names of their own", () => expect(new Set(ENTRY_IDS.map((id) => ENTRIES[id].name)).size).toBe(ENTRY_IDS.length));
 
   // The window run presses and fills each one; this is the rule it goes by.
   it("a session changes only accounts and machines, by a button that asks", () => {
@@ -159,8 +159,9 @@ describe("the table for window and terminal", () => {
   });
 
   it("knows all that this device has for itself, with what is usual", () => {
-    expect(of("here").map((s) => s.at[1]).sort()).toEqual([...HERE].sort());
-    for (const s of of("here")) expect([s.word, s.to.find(([w]) => w === s.usual)![1]]).toEqual([s.word, USUAL[s.at[1] as keyof typeof USUAL]]);
+    const here = [...of("here"), ...of("service")];
+    expect(here.map((s) => s.at[1]).sort()).toEqual([...HERE].sort());
+    for (const s of here) expect([s.word, s.to.find(([w]) => w === s.usual)![1]]).toEqual([s.word, USUAL[s.at[1] as keyof typeof USUAL]]);
     const values = (word: string) => sets.find((s) => s.word === word)!.to.map(([, v]) => v);
     expect(values("text-size")).toEqual([...SIZES]);
     expect(values("terminal-text")).toEqual(Array.from({ length: 2 * MOST_APART + 1 }, (_, i) => i - MOST_APART));

@@ -39,6 +39,12 @@ grep -q "Paired with" "$work/pair.log" || fail "not paired"
 for _ in $(seq 1 80); do a status > "$work/status.log"; ! grep -q "online for paired" "$work/status.log" || break; sleep 0.25; done
 grep -q "online for paired" "$work/status.log" || fail "not online"
 if [ "$sd" ]; then
+  # Not started with the machine any more, and again: the service itself runs on.
+  a settings starts-with-computer off | grep -q "cannot be reached" || fail "nothing says what that means"
+  [ "$(systemctl --user is-enabled tether)" = disabled ] && systemctl --user is-active tether >/dev/null || fail "off: still started with the machine, or stopped"
+  a settings starts-with-computer | grep -q "[*] off" || fail "off is not kept"
+  a settings starts-with-computer on >/dev/null
+  [ "$(systemctl --user is-enabled tether)" = enabled ] && systemctl --user is-active tether >/dev/null || fail "on: not started with the machine"
   # Where the machine does not let it stay after the last logout, it says so.
   mkdir "$work/fake"; printf '#!/bin/sh\necho Linger=no\n' > "$work/fake/loginctl"; chmod +x "$work/fake/loginctl"
   if grep -q enable-linger "$work/pair.log" "$work/status.log"; then fail "it may stay, and says that it may not"; fi

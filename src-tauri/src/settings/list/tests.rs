@@ -47,16 +47,31 @@ fn a_walk_through_the_list() {
     assert!(matches!(s.press(Key::Back, 5), Do::Nothing) && s.open.is_none());
     s.press(Key::Enter, 5);
     s.press(Key::Down, 5);
-    assert!(matches!(s.press(Key::Enter, 5), Do::Set(w, to) if w.is("theme") && to.is("dark")));
+    assert!(matches!(s.press(Key::Enter, 5), Do::Set(w, to, false) if w.is("theme") && to.is("dark")));
 
     // On or off at once.
     s.press(Key::Down, 5);
-    assert!(matches!(s.press(Key::Enter, 5), Do::Set(w, to) if w.is("contrast") && to.is("on")));
+    assert!(matches!(s.press(Key::Enter, 5), Do::Set(w, to, false) if w.is("contrast") && to.is("on")));
     // One that is only shown says where it is done.
     s.press(Key::Last, 5);
     assert!(matches!(s.press(Key::Enter, 5), Do::Nothing));
     assert_eq!(plain(&s.draw(60, 20))[18], "Where it is done: tether pair");
     assert!(matches!(s.press(Key::Back, 5), Do::End) && matches!(s.press(Key::End, 5), Do::End));
+}
+
+#[test]
+fn a_question_takes_only_a_yes() {
+    let mut s = Screen::new(listed(0));
+    assert!(matches!(s.press(Key::Yes, 5), Do::Nothing));
+    let asked = Some((Word::new("contrast"), Word::new("off")));
+    for key in [Key::Enter, Key::Down, Key::End] {
+        s.asks = asked.clone();
+        assert!(matches!(s.press(key, 5), Do::Nothing) && s.asks.is_none() && s.at == 0, "{key:?}");
+    }
+    s.asks = asked;
+    assert!(plain(&s.draw(60, 20))[19].starts_with("y: yes"));
+    assert!(matches!(s.press(Key::Yes, 5), Do::Set(w, to, true) if w.is("contrast") && to.is("off")));
+    assert_eq!(keys(b"yY"), [Key::Yes, Key::Yes]);
 }
 
 #[test]

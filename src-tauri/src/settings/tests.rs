@@ -12,7 +12,7 @@ fn now(own: &Own, dir: &Path, word: &str) -> String {
 }
 
 fn set(own: &Own, dir: &Path, word: &str, to: &str, from: Option<&Text>, mend: bool) -> Result<Done, String> {
-    super::set(own, dir, &Word::new(word), &Word::new(to), from, mend)
+    super::set(own, dir, &Word::new(word), &Word::new(to), from, false, mend)
 }
 
 /// All of them, also those that this build has not.
@@ -29,7 +29,7 @@ fn nothing_that_gives_rights_can_be_set() {
         words,
         [
             "theme", "text-size", "terminal-text", "more-contrast", "terminal-dark", "colours-before", "cursor-blinks", "nothing-moves", "session-pages", "archive-after", "sort-sessions", "sort-terminals",
-            "same-settings"
+            "same-settings", "starts-with-computer", "updates"
         ]
     );
     for r in table() {
@@ -61,7 +61,7 @@ fn the_parts_are_those_of_the_window() {
 #[test]
 fn each_one_is_changed_both_ways_and_says_what_it_was() {
     let (dir, own) = home("each");
-    for (r, c) in all().filter(|(r, c)| c.at.0 != "config" && is_there(c.everywhere, r.mac)) {
+    for (r, c) in all().filter(|(r, c)| c.at.0 != "config" && r.is_here(c.everywhere)) {
         assert_eq!(now(&own, &dir, &c.word), c.usual);
         let other = c.to.iter().find(|(w, ..)| *w != c.usual).unwrap();
         let usual = c.to.iter().find(|(w, ..)| *w == c.usual).unwrap();
@@ -147,7 +147,7 @@ fn another_computer_of_the_person_sets_it_and_that_is_noted_here() {
     store.put(peer(mine, "Lap\u{202e}top", false, true)).unwrap();
     store.put(peer(server, "Attic", true, true)).unwrap();
     store.put(peer(one_way, "Shed", false, false)).unwrap();
-    let change = |word: &str, to: &str| Step::Set { word: Word::new(word), to: Word::new(to) };
+    let change = |word: &str, to: &str| Step::Set { word: Word::new(word), to: Word::new(to), sure: false };
     for who in [&server, &one_way, &id("stranger")] {
         assert!(serve(&own, &dir, who, Step::List).is_err());
         assert!(serve(&own, &dir, who, change("session-pages", "on")).is_err());
@@ -168,6 +168,20 @@ fn another_computer_of_the_person_sets_it_and_that_is_noted_here() {
         assert!(serve(&own, &dir, &mine, change("theme", "dark")).is_err(), "a server has no window");
     }
     assert!(serve(&own, &dir, &mine, change("machines", "none")).is_err());
+
+    // Not to be reached any more after a restart: asked once, and there is nothing to ask when it is so already.
+    if !MAC {
+        let off = |sure| serde_json::from_value::<Done>(serve(&own, &dir, &mine, Step::Set { word: Word::new("starts-with-computer"), to: Word::new("off"), sure }).unwrap()).unwrap();
+        let asked = off(false);
+        assert!(asked.ask.contains("cannot be reached") && asked.now.is_empty());
+        assert_eq!(now(&own, &dir, "starts-with-computer"), "on");
+        let done = off(true);
+        assert!(done.ask.is_empty() && &*done.now == "off" && !done.note.is_empty());
+        assert_eq!(now(&own, &dir, "starts-with-computer"), "off");
+        assert!(off(false).ask.is_empty());
+        let on: Done = serde_json::from_value(serve(&own, &dir, &mine, change("starts-with-computer", "on")).unwrap()).unwrap();
+        assert!(on.ask.is_empty() && on.note.is_empty() && &*on.now == "on");
+    }
 }
 
 #[test]
@@ -278,7 +292,7 @@ fn what_another_device_says_is_clean_wherever_it_is_shown() {
         let back: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(back["settings"][0]["word"], bad);
         // It is sent back as it came.
-        assert_eq!(json!(Step::Set { word: all.settings[0].word.clone(), to: all.settings[0].value.clone() }), json!({ "do": "set", "word": bad, "to": bad }));
+        assert_eq!(json!(Step::Set { word: all.settings[0].word.clone(), to: all.settings[0].value.clone(), sure: false }), json!({ "do": "set", "word": bad, "to": bad, "sure": false }));
     }
     // What was typed here, and the name of the device in it.
     for bad in &HOSTILE[..5] {

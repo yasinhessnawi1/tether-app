@@ -579,6 +579,8 @@ export const api = {
   /** The person's yes or no to the same settings on their computers, for this one. */
   ownShare: (on: boolean) => invoke<void>("own_share", { on }),
   ownAbout: () => invoke<OwnAbout>("own_about"),
+  /** One that the backend changes, by its words in settings/table.json. `note`: what follows from it. */
+  settingsSet: (word: string, to: string) => invoke<{ note: string }>("settings_set", { word, to }),
   /** What other computers changed in the settings here, the newest last. */
   settingsChanges: () => invoke<{ at: number; text: string }[]>("settings_changes"),
   /** What Claude remembers on this computer, per account. */

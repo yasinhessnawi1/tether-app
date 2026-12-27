@@ -71,7 +71,7 @@ describe("the settings from before there was a file", () => {
     "tether.look.contrast": "more", "tether.look.terminal": "dark", "tether.look.colours": "before", "tether.look.cursor": "blink", "tether.look.motion": "none",
     "tether.look.size": "125", "tether.look.apart": "-1", "tether.tabs.claude.sorted": "1", "tether.tabs.shell.sorted": "0",
   };
-  const NOW = { contrast: true, "terminal-dark": true, "colours-before": true, "cursor-blinks": true, calm: true, size: 125, apart: -1, "sorted-claude": true, "sorted-shell": false };
+  const NOW = { contrast: true, "terminal-dark": true, "colours-before": true, "cursor-blinks": true, calm: true, size: 125, apart: -1, "sorted-claude": true, "sorted-shell": false, updates: true, starts: true };
 
   it("of this device alone come along, each of them", () => {
     expect(read(entries(storage(LOOK))).here).toEqual(NOW);
