@@ -1264,6 +1264,28 @@ pub(super) mod tests {
         done(vec![w]);
     }
 
+    #[test]
+    fn a_key_that_cannot_be_read_now_makes_no_stranger() {
+        let dir = temp_dir("memory-no-key");
+        let (w, now) = (World::new(&dir), shelf::now());
+        w.turn("I like short answers, said the yeti", "Good.", now - 4 * HOUR);
+        drop(w);
+        let (key, away) = (dir.join("key"), dir.join("key-away"));
+        std::fs::rename(&key, &away).unwrap();
+        // A file that another program holds cannot be read either, but not every system can do that in a test.
+        std::fs::create_dir(&key).unwrap();
+        let all = Personas::new();
+        assert!(all.kept(&ID, &dir, |_| ()).is_err_and(|e| e.contains("key")));
+        assert!(crate::persona::speak::make_key(&dir).is_err() && key.is_dir(), "no new key in its place");
+        std::fs::remove_dir(&key).unwrap();
+        std::fs::rename(&away, &key).unwrap();
+        // The same Tether, a moment later.
+        assert_eq!(all.kept(&ID, &dir, |k| k.talk.said().count()), Ok(1));
+        let w = World { all, dir };
+        assert_eq!((w.finds("yeti"), w.told()), (1, String::new()));
+        done(vec![w]);
+    }
+
     /// Puts a piece there as a Tether did that wrote less beside it.
     fn bare(w: &World, id: &Id, turn: &str, text: &str, more: Value) {
         let mut files = w.all.files_for(&ID, &w.dir).unwrap();

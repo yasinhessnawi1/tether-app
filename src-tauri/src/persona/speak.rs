@@ -74,8 +74,21 @@ fn text_of(file: &Path) -> Result<String, String> {
     }
 }
 
+/// None also when it cannot be read now. Where something is decided by it, ask `has_key`.
 pub(super) fn key_of(dir: &Path) -> Option<String> {
-    std::fs::read_to_string(dir.join(KEY)).ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty())
+    has_key(dir).ok().flatten()
+}
+
+/// An error: there is one, and it cannot be read now. It is not missing then, and what it has marked is no
+/// stranger's. On Windows another program can hold a file for a moment.
+fn has_key(dir: &Path) -> Result<Option<String>, String> {
+    use std::io::ErrorKind::{InvalidData, NotFound};
+    match std::fs::read_to_string(dir.join(KEY)) {
+        Ok(k) => Ok(Some(k.trim().to_string()).filter(|k| !k.is_empty())),
+        // Whatever stands there, it is no key any more.
+        Err(e) if matches!(e.kind(), NotFound | InvalidData) => Ok(None),
+        Err(e) => Err(format!("{KEY} could not be read: {e}")),
+    }
 }
 
 /// Two Tethers may begin at once. They need the same one, or each takes the other for a stranger.
@@ -85,10 +98,13 @@ pub(super) fn make_key(dir: &Path) -> Result<String, String> {
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut read = Ok(());
     for _ in 0..50 {
-        if let Some(theirs) = key_of(dir) {
-            return Ok(theirs);
-        }
+        read = match has_key(dir) {
+            Ok(Some(theirs)) => return Ok(theirs),
+            Ok(None) => Ok(()),
+            Err(e) => Err(e),
+        };
         match options.open(&at) {
             Ok(mut file) => return file.write_all(key.as_bytes()).map(|()| key).map_err(|e| e.to_string()),
             // The other one is about to write it.
@@ -96,6 +112,8 @@ pub(super) fn make_key(dir: &Path) -> Result<String, String> {
             Err(_) => break,
         }
     }
+    // A new one in its place would make strangers of all that Tether has written.
+    read?;
     write_private(&at, key.as_bytes()).map(|()| key)
 }
 
@@ -139,7 +157,7 @@ pub struct Kept {
 
 impl Kept {
     fn open(dir: &Path, id: &Id, back: bool) -> Result<Kept, String> {
-        let key = key_of(dir);
+        let key = has_key(dir)?;
         let mut k = Kept { dir: dir.into(), id: id.clone(), key, by: who::random_hex(4), talk: Talk::default(), foreign: String::new(), unsaved: Vec::new(), cut: false, gone: 0, problem: None, watcher: None, back };
         let text = text_of(&dir.join(file(id)))?;
         k.cut = !text.is_empty() && !text.ends_with('\n');
