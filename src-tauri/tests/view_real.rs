@@ -16,7 +16,7 @@ use serde_json::json;
 use tether_lib::pty::{Doing, PtyManager};
 use tether_lib::talk::rows::{Kind, Row};
 use tether_lib::talk::send::{Do, Outcome};
-use tether_lib::talk::{Facts, State, Views};
+use tether_lib::talk::{lists, Facts, Message, State, Views};
 use tether_lib::types::{PtyEvent, PtySpec};
 use tether_lib::os;
 
@@ -219,7 +219,61 @@ fn with_the_mod(mut p: Page, work: &Path) {
     p.ptys.write(&p.tab, b"\x1b").unwrap();
     p.rests("the prompt after a no by hand");
     p.answered("Without it, then");
+    by_the_box(&mut p);
     p.ptys.kill_all();
+}
+
+/// What the box of the page offers beside messages: lists, commands, the mode, a picture and a line for the shell.
+fn by_the_box(p: &mut Page) {
+    let list = |p: &Page, what: &str| p.views.list_for(&p.ptys, "", &p.tab, what).unwrap_or_else(|e| panic!("{what}: {e}"));
+    for what in ["commands", "config", "now", "usage", "rules", "servers", "history"] {
+        let v = list(p, what);
+        eprintln!("{what}: {}", v.to_string().chars().take(300).collect::<String>());
+    }
+    assert!(list(p, "commands").as_array().unwrap().iter().any(|c| c["name"] == "compact"));
+    assert_eq!(list(p, "now")["mode"], "default");
+    assert!(list(p, "history").as_array().unwrap().iter().any(|h| h["text"] == "Without it, then"));
+
+    // A setting is changed by its command, and Claude's own list says so.
+    let verbose = |p: &Page| list(p, "config").as_array().unwrap().iter().find(|r| r["key"] == "verbose").map(|r| r["value"].clone());
+    let was = verbose(p).unwrap().as_bool().unwrap();
+    let line = format!("/config verbose={}", !was);
+    assert_eq!(p.press(Do::Run { text: &line, empty: false, known: false }), Outcome::Sent);
+    p.rests("after a setting");
+    let end = Instant::now() + Duration::from_secs(5);
+    while verbose(p) != Some(json!(!was)) {
+        assert!(Instant::now() < end, "the setting is as before: {}", p.words());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(p.press(Do::Run { text: "/effort low", empty: false, known: false }), Outcome::Sent);
+    p.rests("after the effort");
+
+    // There and back, and never one that was not asked for.
+    for want in ["plan", "acceptEdits", "default"] {
+        assert_eq!(p.views.mode_for(&p.ptys, "", &p.tab, want).as_deref(), Ok(want));
+        assert_eq!(list(p, "now")["mode"], want);
+    }
+    assert!(p.views.mode_for(&p.ptys, "", &p.tab, "bypassPermissions").is_err());
+
+    // From a folder with a space in its name, as on every Mac.
+    let name = lists::keep("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==").unwrap();
+    let shows = Message { text: "What is on it?".into(), pictures: vec![name.clone(), name], ..Message::default() };
+    assert_eq!(p.views.send_for(&p.ptys, "", &p.tab, &shows), Ok(Outcome::Sent), "{}", p.words());
+    p.until("the answer to the pictures", 60, |f, rows| {
+        let at = rows.iter().rposition(|r| r.kind == Kind::Person && r.text.contains("What is on it?"));
+        f.state == State::Prompt && at.is_some_and(|at| rows[at].pictures == 2 && rows[at..].iter().any(|r| r.kind == Kind::Claude))
+    });
+
+    let mark = if cfg!(windows) { "!echo by-the-page" } else { "!echo by-the-$((40+2))" };
+    assert_eq!(p.press(Do::Run { text: mark, empty: false, known: false }), Outcome::Sent);
+    let gives = if cfg!(windows) { "by-the-page" } else { "by-the-42" };
+    p.until("what the shell says", 30, |f, rows| f.state == State::Prompt && rows.iter().any(|r| r.kind != Kind::Person && r.text.contains(gives)));
+
+    // What opens a dialog of its own waits for the person's Enter.
+    assert_eq!(p.press(Do::Run { text: "/resume", empty: false, known: false }), Outcome::Stands);
+    p.types(b"\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f");
+    std::thread::sleep(Duration::from_millis(500));
+    p.answered("And on we go");
 }
 
 /// A session from before the pages were switched on gets the mod by a restart, and is the same one after it.
@@ -235,7 +289,7 @@ fn started_again(mut p: Page, root: &Path) {
     p.types(b"\x7f\x7f\x7f\x7f\x7f\x7f");
     // By a message that goes over it Tether knows again that the box is empty.
     p.goes("And one more", true);
-    std::fs::write(root.join("files/config.json"), r#"{"sessionView":true}"#).unwrap();
+    std::fs::write(root.join("my files/config.json"), r#"{"sessionView":true}"#).unwrap();
     p.views.restart(&p.ptys, &p.tab).unwrap();
     let now = p.until("the mod after the restart", 60, |f, _| f.live && f.state == State::Prompt);
     assert_eq!(now.session, was.session, "the same conversation");
@@ -300,7 +354,7 @@ fn a_stranger_at_the_port(p: &mut Page, dir: &Path) {
 fn the_page_and_the_real_claude() {
     let Ok(claude) = std::env::var("TETHER_REAL_CLAUDE") else { return };
     let root = (if cfg!(windows) { std::env::temp_dir() } else { PathBuf::from("/tmp") }).join(format!("tether-view-{}", std::process::id()));
-    std::fs::create_dir_all(root.join("files")).unwrap();
+    std::fs::create_dir_all(root.join("my files")).unwrap();
     let root = os::canonical(&root).unwrap();
     let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bin/scripted-model");
     let mut model = Command::new(if cfg!(windows) { "python" } else { "python3" }).arg(bin).stdout(Stdio::piped()).spawn().unwrap();
@@ -310,7 +364,7 @@ fn the_page_and_the_real_claude() {
     let home = if cfg!(windows) { PathBuf::from(tether_lib::util::home()) } else { root.clone() };
     for (name, to) in [
         ("HOME", home.to_string_lossy().into_owned()),
-        ("TETHER_CONFIG_DIR", root.join("files").to_string_lossy().into_owned()),
+        ("TETHER_CONFIG_DIR", root.join("my files").to_string_lossy().into_owned()),
         ("TETHER_CLAUDE_BIN", claude),
         // On Windows a terminal lives in a Tether of its own, and this test is none.
         ("TETHER_HOLDER", env!("CARGO_BIN_EXE_tether").into()),
@@ -388,7 +442,7 @@ fn the_page_and_the_real_claude() {
     started_again(opened(&work), &root);
 
     // The same with the mod, which only sessions get that begin with the pages switched on.
-    std::fs::write(root.join("files/config.json"), r#"{"sessionView":true}"#).unwrap();
+    std::fs::write(root.join("my files/config.json"), r#"{"sessionView":true}"#).unwrap();
     with_the_mod(opened(&work), &work);
     // Where a socket has no room its way is a port of this computer.
     let deep = root.join("files-in-a-folder-with-a-name-so-long-that-no-socket-has-room-in-it-on-any-of-the-systems-that-we-know");

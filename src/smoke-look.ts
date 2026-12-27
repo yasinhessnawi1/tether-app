@@ -2008,16 +2008,155 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await must(() => !shown(".tk-box .btn").some((b) => b.textContent === "Stop"), "the second answer did not end", 14000);
       // A command stands in the terminal, with the keyboard there, and Enter is the person's.
       await click(field());
-      await hand("type /model");
+      await hand("type /resume");
       await key(KEY.enter);
       await goesAway("a command");
       await keyboardIn(".lay-claude", "with a command");
-      if (/GOT:.*\/model/.test(claude.screenText())) throw new Error("the command was sent");
+      if (/GOT:.*\/resume/.test(claude.screenText())) throw new Error("the command was sent");
       await sleep(CAREFUL_MS + 100);
       await key(KEY.enter);
-      await must(() => /GOT:.*\/model/.test(claude.screenText()), () => "the command does not stand there; " + gist(claude.screenText()));
+      await must(() => /GOT:.*\/resume/.test(claude.screenText()), () => "the command does not stand there; " + gist(claude.screenText()));
       await key(KEY.j, "command");
       await comes("after the command");
+
+      // The box: menus by keyboard, and what opens over it.
+      const sheet = () => shown(".tk-sheet")[0];
+      const opens = (name: string) => must(() => sheet()?.getAttribute("aria-label") === name, () => name + " did not open; there is " + (sheet()?.getAttribute("aria-label") ?? "nothing") + ", the box says " + JSON.stringify(one(".tk-box").textContent));
+      const shuts = async () => {
+        await key(KEY.escape);
+        await must(() => !sheet() && document.activeElement === field(), () => "after Escape the keyboard is in " + named(document.activeElement));
+      };
+      const fits = (what: string) => {
+        const edge = page().getBoundingClientRect();
+        const out = [...page().querySelectorAll<HTMLElement>(".tk-foot *")].find((e) => seen(e) && e.getBoundingClientRect().right > edge.right + 1);
+        if (out || one(".tk-box").getBoundingClientRect().bottom > edge.bottom + 1) throw new Error(what + " leaves the page: " + named(out ?? one(".tk-box")));
+      };
+      const wipe = async () => {
+        await key("0", "command");
+        await key("51");
+        await must(() => !field().value, "the box was not emptied");
+      };
+      await click(field());
+      await hand("type /");
+      await must(() => shown(".tk-menu-line").length > 20, () => "the menu has " + shown(".tk-menu-line").length + " commands");
+      await picture("dark-page-commands");
+      await hand("type mode");
+      await must(() => shown(".tk-menu-line")[0]?.textContent === "/model", () => "first is " + shown(".tk-menu-line")[0]?.textContent);
+      await key(KEY.enter);
+      await opens("Model");
+      await picture("dark-page-model");
+      await shuts();
+      await hand("type Look at @");
+      await must(() => shown(".tk-menu-line").length > 0, "no file is offered");
+      await picture("dark-page-files");
+      await key(KEY.down);
+      await key(KEY.up);
+      const first = shown(".tk-menu-line b")[0].textContent!;
+      await key(KEY.tab);
+      await must(() => field().value.trimEnd() === "Look at @" + first, () => "the box holds " + JSON.stringify(field().value));
+      await key(KEY.escape);
+      await key("1", "control");
+      await must(() => !field().value && shown(".tk-chip").length === 1, () => "Ctrl+S left " + JSON.stringify(field().value));
+      await picture("dark-page-aside");
+      await key("1", "control");
+      await must(() => /^Look at @/.test(field().value) && !shown(".tk-chip").length, "Ctrl+S did not bring it back");
+      await wipe();
+
+      // Without the mod a list says so, and leads to the terminal.
+      await hand("type /mcp");
+      await key(KEY.enter);
+      await opens("MCP servers");
+      await must(() => /live link/.test(sheet().textContent ?? ""), () => "it says " + sheet().textContent);
+      await picture("dark-page-no-link");
+      await shuts();
+
+      // With what Claude would say, which this one cannot: made up here.
+      const lists: Record<string, unknown> = {
+        commands: [{ name: "model", description: "Choose the model", source: "builtin" }, { name: "compact", description: "Make room", source: "builtin" }, { name: "garden:prune", description: "Cut back what has grown too long", source: "plugin" }],
+        now: { mode: "acceptEdits", effort: "high", context: { tokens: 61300, window: 200000, percent: 31 }, limits: [{ kind: "five_hour", percent: 84, resets: new Date(Date.now() + 5400000).toISOString() }, { kind: "seven_day", percent: 41 }] },
+        config: [
+          { key: "verbose", label: "Verbose output", description: "Shows more of what its tools say", kind: "boolean", value: true },
+          { key: "theme", label: "Theme", kind: "choice", value: "dark", options: ["dark", "light"] },
+          { key: "outputStyle", label: "Output style", description: "How Claude writes", kind: "choice", value: "default", options: ["default", "Explanatory", "Learning"] },
+          { key: "language", label: "Language", kind: "text", value: "English" },
+          { key: "defaultPermissionMode", label: "Default permission mode", kind: "choice", value: "default", options: ["default", "plan"] },
+          { key: "autoUpdates", label: "Updates", kind: "boolean", value: true, locked: true },
+        ],
+        rules: { rules: [{ behavior: "deny", rule: "Read(./.env)", source: "projectSettings" }, { behavior: "allow", rule: "Bash(npm run draw:*)", source: "localSettings" }, { behavior: "allow", rule: "WebFetch(domain:example.test)", source: "userSettings" }], folders: [{ path: "/srv/seeds", source: "session" }] },
+        servers: [{ name: "maps", scope: "project", state: "connected" }, { name: "weather", scope: "user", state: "needs-auth" }, { name: "soil", scope: "user", state: "failed" }, { name: "old-maps", scope: "user", state: "disabled" }],
+        history: [{ text: "How many rows are in the table?", at: Date.now() - 60000, folder: env.cwd }, { text: "Print two copies\nand one for the wall", at: Date.now() - 86400000, folder: env.cwd }],
+      };
+      lists.usage = { ...(lists.now as object), parts: [{ name: "System prompt", tokens: 3200 }, { name: "Tools", tokens: 14100 }, { name: "Memory files", tokens: 1900 }, { name: "Messages", tokens: 42100 }], files: [{ path: env.cwd + "/CLAUDE.md", type: "Project", tokens: 1900 }], cost: { usd: 1.42 } };
+      const real = { list: api.talkList, look: api.talkLook, mode: api.talkMode };
+      api.talkList = async (_, what) => lists[what] ?? [];
+      api.talkLook = async (tab, had) => {
+        const s = await real.look(tab, had);
+        return "facts" in s ? { ...s, facts: { ...s.facts, live: true, blocks: null } } : s;
+      };
+      try {
+        const row = () => one(".tk-row").textContent ?? "";
+        await must(() => /Accept edits.*Effort high.*61k of 200k.*5 hours 84%/.test(row()), () => "under the box stands " + row(), 8000);
+        await picture("dark-page-row");
+        const mode = () => click(one('.tk-row [data-to="mode"]'));
+        await mode();
+        await opens("What Claude asks for");
+        if (shown('.tk-sheet [aria-pressed="true"]').length !== 1 || shown(".tk-sheet .tk-choice").length !== 4) throw new Error("the modes are " + sheet().textContent);
+        await picture("dark-page-mode");
+        // It went somewhere, and nobody says where: no mode is named then, and not the one from before.
+        api.talkMode = async () => {
+          throw "Claude Code does not say which mode it is in now. Look in the terminal.";
+        };
+        const now = lists.now;
+        lists.now = null;
+        await click(one(".tk-sheet .tk-choice", "Plan"));
+        await must(() => /does not say/.test(sheet()?.querySelector(".tk-warn")?.textContent ?? "") && !shown('.tk-sheet [aria-pressed="true"]').length && !/Accept edits/.test(row()), () => "the mode shown is " + row() + "; " + sheet()?.textContent);
+        await picture("dark-page-mode-unknown");
+        lists.now = now;
+        api.talkMode = async () => "acceptEdits";
+        await click(one(".tk-sheet .tk-choice", "Auto"));
+        await must(() => /in "Accept edits" now, and not/.test(sheet()?.textContent ?? "") && /Accept edits/.test(row()), () => "after another mode than the chosen one: " + sheet()?.textContent);
+        await shuts();
+        const each: [string, string, string][] = [["/context", "Context and limits", "use"], ["/config", "Settings", "config"], ["/mcp", "MCP servers", "servers"], ["/permissions", "What Claude may do", "rules"], ["/memory", "Memory files", "memory"], ["/effort", "How hard it thinks", "effort"], ["/help", "Help", "help"], ["/export", "Save this conversation", "export"]];
+        for (const [line, name, file] of each) {
+          await click(field());
+          await hand("type " + line);
+          await key(KEY.escape);
+          await key(KEY.enter);
+          await opens(name);
+          await must(() => !/One moment/.test(sheet().textContent ?? ""), name + " stays empty");
+          fits(name);
+          await picture("dark-page-" + file);
+          if (["use", "config", "servers"].includes(file)) {
+            await wants("Light");
+            await picture("light-page-" + file);
+            await resize(SMALL);
+            fits(name + ", small");
+            await picture("light-page-" + file + "-small");
+            await resize(LARGE);
+            await wants("Dark");
+          }
+          if (file === "config" && sheet().querySelectorAll(".tk-fixed").length !== 2) throw new Error("the rights can be changed here");
+          await click(one(".tk-sheet-head [aria-label=Close]"));
+          await must(() => !sheet(), name + " did not close");
+        }
+        await click(field());
+        await key(KEY.up);
+        await must(() => field().value === "How many rows are in the table?", () => "Up gave " + JSON.stringify(field().value));
+        await key(KEY.down);
+        await must(() => !field().value, "Down did not lead back");
+        await key("15", "control");
+        await opens("Said before");
+        await hand("type wall");
+        await must(() => sheet().querySelectorAll(".tk-line-button").length === 1, () => "it found " + sheet().textContent);
+        await picture("dark-page-history");
+        await key(KEY.enter);
+        await must(() => /for the wall$/.test(field().value) && document.activeElement === field(), "it was not taken into the box");
+        await wipe();
+      } finally {
+        api.talkList = real.list;
+        api.talkLook = real.look;
+        api.talkMode = real.mode;
+      }
 
       // A question that a card can answer. The answer goes back over the hook.
       const ask = env.pictures + "/page-ask.json";
