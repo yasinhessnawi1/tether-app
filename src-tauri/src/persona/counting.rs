@@ -40,7 +40,7 @@ const AWAY: f64 = 20.0 * 60.0;
 const LOOK: u64 = 5;
 /// So much of the end of a transcript says how a session stopped.
 const TAIL: u64 = 1024 * 1024;
-/// And no more than this is read of one at a look. After days without Tether that may be less than all of it.
+/// And no more than this is read of one at a look.
 const MOST: u64 = 16 * 1024 * 1024;
 
 macro_rules! sums {
@@ -207,7 +207,9 @@ pub fn read(file: &Path, from: u64, to: u64, seen: &mut HashSet<String>, days: &
                 }
             }
         } else if let Some(mode) = v["permissionMode"].as_str().filter(|_| v["type"] == "user") {
-            if rows::line(&v, 64).is_some_and(|l| l.begins) && seen.insert(v["uuid"].to_string()) {
+            // Tether types into a session too, and says so in front.
+            let typed = |l: &rows::Line| l.begins && !l.rows.iter().any(|r| r.text.starts_with("[From Tether"));
+            if rows::line(&v, 64).is_some_and(|l| typed(&l)) && seen.insert(v["uuid"].to_string()) {
                 let m = &mut sum.messages;
                 *match mode {
                     "default" => &mut m.default,
@@ -388,32 +390,36 @@ fn away(wall: u64, awake: u64, idle: f64, before: bool, room: impl FnOnce() -> O
 pub fn run(all: &Personas, here: impl Fn() -> Option<Sources>, idle: impl Fn() -> f64, room: impl Fn() -> Option<Room>) {
     let (mut wall, mut clock, mut gone) = (shelf::now(), Instant::now(), false);
     let (mut minute, mut kept) = (0, Days::new());
+    // Nobody watched the time away or the stops while there was no Tether, so nothing else is made up for either.
+    let _ = all.count_anew(&super::dir());
     loop {
         std::thread::sleep(Duration::from_millis(MINUTE));
-        let (now, tick) = (shelf::now(), Instant::now());
-        let (passed, awake) = (now.saturating_sub(wall), tick.duration_since(clock).as_millis() as u64);
-        (wall, clock) = (now, tick);
-        let dir = super::dir();
-        if !all.counts_now(&dir) {
-            (minute, gone) = (0, false);
-            kept.clear();
-            // Nobody may find later what happened in between.
-            let _ = all.count_anew(&dir);
-            continue;
-        }
-        let idle = idle();
-        let more = away(passed, awake, idle, gone, &room);
-        gone = idle >= AWAY;
-        if more != Away::default() {
-            kept.entry(said::day(now)).or_default().away.add(&more);
-        }
-        if minute % LOOK == 0 {
-            let more = std::mem::take(&mut kept);
-            if let Err(e) = all.count_on(&dir, now, more, &here) {
-                eprintln!("counting: {e}");
+        // Whatever goes wrong costs this minute.
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            let (now, tick, turn) = (shelf::now(), Instant::now(), minute);
+            let (passed, awake) = (now.saturating_sub(wall), tick.duration_since(clock).as_millis() as u64);
+            (wall, clock, minute) = (now, tick, turn + 1);
+            let dir = super::dir();
+            if !all.counts_now(&dir) {
+                (minute, gone) = (0, false);
+                kept.clear();
+                // Nobody may find later what happened in between.
+                let _ = all.count_anew(&dir);
+                return;
             }
-        }
-        minute += 1;
+            let idle = idle();
+            let more = away(passed, awake, idle, gone, &room);
+            gone = idle >= AWAY;
+            if more != Away::default() {
+                kept.entry(said::day(now)).or_default().away.add(&more);
+            }
+            if turn % LOOK == 0 {
+                let more = std::mem::take(&mut kept);
+                if let Err(e) = all.count_on(&dir, now, more, &here) {
+                    eprintln!("counting: {e}");
+                }
+            }
+        }));
     }
 }
 
@@ -579,9 +585,11 @@ mod tests {
         let push = |at, id| used("Bash", json!({ "command": "git push" }), at, id);
         let mut notice = said_in("auto", NOW - 5000, "n");
         notice["origin"] = json!({ "kind": "task-notification" });
+        let mut ours = said_in("auto", NOW - 5000, "o");
+        ours["message"]["content"] = crate::again::GO_ON.into();
         let mut started = json!({ "type": "call-started", "name": "Bash", "input": { "command": "git push" }, "toolUseId": "b" });
         started["timestamp"] = iso(NOW - 5000).into();
-        file(&one, &[said_in("auto", NOW - 90_000, "a"), push(NOW - 80_000, "a"), said_in("plan", NOW - 9000, "b"), started, push(NOW - 8000, "b"), gave("b", json!({}), NOW - 7000), notice, said_in("so new", NOW - 4000, "c"), said_in("auto", NOW + 1, "d")]);
+        file(&one, &[said_in("auto", NOW - 90_000, "a"), push(NOW - 80_000, "a"), said_in("plan", NOW - 9000, "b"), started, push(NOW - 8000, "b"), gave("b", json!({}), NOW - 7000), notice, ours, said_in("so new", NOW - 4000, "c"), said_in("auto", NOW + 1, "d")]);
         // A helper, one of a helper's helpers, and the same conversation once more.
         file(&dir.join("s/subagents/agent-1.jsonl"), &[push(NOW - 6000, "h")]);
         file(&dir.join("s/subagents/w/1/agent-2.jsonl"), &[push(NOW - 6000, "i")]);

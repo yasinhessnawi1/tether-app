@@ -100,7 +100,7 @@ it in its head until you begin a new talk, for which there is a button.
 While a persona is switched on, Tether counts for itself on this computer: how often sessions stood still for a
 quarter of an hour and at what (a permission, a question, a limit, open tasks on their own list), how much of the
 time you were away the Mac had room, was short of memory or slept, in which mode you send your messages, and how
-often sessions push. It reads that from the transcripts and from the Mac itself; no hook is installed and no session
+often sessions push. It begins anew when Tether starts. It reads that from the transcripts and from the Mac itself; no hook is installed and no session
 notices it. It counts all sessions on this computer that you talk to, also in projects without a tick. Kept are only
 numbers for each of the last 31 days, in `persona/counted.json`: no text, no command and no name. No persona is
 told, and nothing is done because of them. The tab of the persona above all shows the sums of seven days, with a

@@ -102,7 +102,7 @@ function counted(s: PersonaShown, acts: SideActs): HTMLElement | null {
     h("h3", null, "Counted on this computer"),
     lines.map((t) => h("div", null, t)),
     !lines.length && h("div", { class: "psn-dim" }, c.on && s.on ? "Nothing yet." : "Nothing."),
-    h("div", { class: "psn-dim" }, `${!c.on ? "Counting is off. " : s.on ? "" : `It counts only while ${s.name || "it"} is switched on. `}Only sums of each day, in persona/counted.json: no text, no command, no name. Nothing is done because of them, and ${s.name || "it"} is not told.`),
+    h("div", { class: "psn-dim" }, `${!c.on ? "Counting is off. " : s.on ? "" : `It counts only while ${s.name || "it"} is switched on. `}Only sums of each day over all sessions here, also in projects without a tick, in persona/counted.json: no text, no command, no name. Nothing is done because of them, and ${s.name || "it"} is not told.`),
     h(
       "div",
       { class: "psn-asks" },
