@@ -133,6 +133,7 @@ export const DAY_MS = 24 * 3600 * 1000;
 /** Days without activity after which a session goes to the archive by itself; 0 means never. */
 export const ARCHIVE_DAYS = [7, 14, 30, 0] as const;
 export const ARCHIVE_DAYS_DEFAULT = 14;
+export const archiveDaysText = (d: number): string => (d === 0 ? "Never" : d === 7 ? "After 1 week" : d === 14 ? "After 2 weeks" : "After " + d + " days");
 
 /**
  * Where a session belongs, worked out anew at every look, so it follows the disk: a folder

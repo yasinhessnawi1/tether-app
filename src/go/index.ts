@@ -11,6 +11,8 @@ import { machineName } from "../names";
 import { IS_MAC } from "../platform";
 import type { Known } from "../sessions";
 import { errText, openModal } from "../sessions/modal";
+import { settingsToFind } from "../settings";
+import { PARTS } from "../settings/pure";
 import type { OpenTab } from "../terminal/tabs";
 import { icon, sign, type Icon, type Sign } from "../ui/icons";
 import { openMenu, type MenuLine } from "../ui/menu";
@@ -47,7 +49,7 @@ interface Row extends Thing {
 }
 
 /** What to do is there before anything is typed too. */
-const AT_ONCE: CommandId[] = ["new", "new-session"];
+const AT_ONCE: CommandId[] = ["new", "new-session", "settings"];
 /** It is this window, or stands among the tabs. */
 const LEFT_OUT = /^(go|tab-\d)$/;
 const PAGE = 8;
@@ -132,6 +134,7 @@ function rowsOf(ctx: AppCtx, host: GoHost): Row[] {
       hidden: !AT_ONCE.includes(c.id),
       run: () => ctx.command(c.id),
     })),
+    ...settingsToFind().map((e): Row => ({ group: "settings", id: "set:" + e.id, title: e.name, more: "Settings, " + PARTS[e.part], also: e.also, hidden: true, icon: "settings", run: () => ctx.settings(e.id) })),
   ];
 }
 

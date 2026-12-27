@@ -104,7 +104,7 @@ export function openOnGithub(ctx: AppCtx, url: string, e: At): void {
  * a line of their own with the project's name: with the apps in one line, the apps would move at every other
  * project, and nobody would see which "GitHub" is meant.
  */
-export function mountDocsBar(ctx: AppCtx): { el: HTMLElement; links: HTMLElement; update(ws: Workspace | null): void } {
+export function mountDocsBar(ctx: AppCtx): { el: HTMLElement; links: HTMLElement; update(ws: Workspace | null): void; /** The buttons of the project in front that the person made, and its server; null while there is none. */ project(): { name: string; all: Entry[]; more(): MenuLine[] } | null } {
   const files = lineOf("docs-bar", "More project buttons", () => []);
   const el = files.el;
   el.style.display = "none";
@@ -175,8 +175,8 @@ export function mountDocsBar(ctx: AppCtx): { el: HTMLElement; links: HTMLElement
     const el = h("button", { class: "ses-btn ses-small docs-add", type: "button", title: "Add a button for a web page of this project" }, icon("plus"), "Link");
     return { el, label: "Add a link...", open: () => edit(f, null) };
   };
-  const linksMore = (f: Found): MenuLine[] => [
-    ...(row(f).length ? [{ label: "Add a link...", action: () => edit(f, null) }] : []),
+  const linksMore = (f: Found, add = row(f).length > 0): MenuLine[] => [
+    ...(add ? [{ label: "Add a link...", action: () => edit(f, null) }] : []),
     ...(old.length && f.machine === "local" ? [{ facts: [{ name: "Gone", text: old.join("\n") }] }, { label: "Remove the buttons of " + folders(old.length), action: () => void removeOld() }] : []),
   ];
 
@@ -294,6 +294,7 @@ export function mountDocsBar(ctx: AppCtx): { el: HTMLElement; links: HTMLElement
       ...buttons.map((b) => pageButton(f, b)),
       ...(buttons.length ? [] : [addLink(f)]),
     ]);
+    ctx.emit("choices-moved", undefined);
   };
 
   // a button is not replaced under the pointer for nothing
@@ -304,12 +305,18 @@ export function mountDocsBar(ctx: AppCtx): { el: HTMLElement; links: HTMLElement
   return {
     el,
     links: links.el,
+    project() {
+      const f = now;
+      if (!f) return null;
+      return { name: basename(f.root), all: [...(f.machine === "local" ? [dev.entry(f.root)] : []), ...row(f).map((b) => pageButton(f, b))], more: () => linksMore(f, true) };
+    },
     update(ws) {
       const asked = ++turn;
       const key = ws ? ws.machine + "|" + ws.root : "";
       if (key !== folder) {
         el.style.display = "none"; // never another project's buttons
         now = null;
+        ctx.emit("choices-moved", undefined);
         links.set(lead, []);
         name(ws ? basename(ws.root) || ws.root : "No project", ws?.root);
       }

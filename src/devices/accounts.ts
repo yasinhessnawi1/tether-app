@@ -89,7 +89,7 @@ async function signIn(ctx: AppCtx, m: Machine, all: Placed[]): Promise<void> {
       }
       // The browser may be signed in to another account than the one that was asked for.
       if (p.email && now.email && now.email.toLowerCase() !== p.email.toLowerCase()) {
-        ctx.toast(`${now.email} was signed in on ${name} instead of ${p.email}. Switch the account in your browser, then log in again under Accounts & machines.`, "error");
+        ctx.toast(`${now.email} was signed in on ${name} instead of ${p.email}. Switch the account in your browser, then log in again under Settings, Accounts.`, "error");
         return;
       }
     } catch (e) {

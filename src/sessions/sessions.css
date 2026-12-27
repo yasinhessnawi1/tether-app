@@ -85,10 +85,6 @@
 .ses-btn.ses-small { height: 22px; padding: 0 8px; font-size: 12px; }
 .ses-hint { color: var(--fg-faint); font-size: 12px; line-height: 1.4; }
 
-.ses-tabs { display: flex; gap: 2px; margin: -12px -14px 12px; padding: 0 10px; border-bottom: 1px solid var(--border); }
-.ses-tab { height: 30px; padding: 0 10px; background: transparent; color: var(--fg-muted); border: 0; border-bottom: 2px solid transparent; font: inherit; cursor: pointer; }
-.ses-tab:hover { color: var(--fg); }
-.ses-tab.ses-on { color: var(--fg); border-bottom-color: var(--accent); }
 .ses-sec-title { margin: 10px 0 4px; color: var(--fg-muted); font-size: 12px; font-weight: 600; }
 .ses-sec-title:first-child { margin-top: 0; }
 .ses-card { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius); margin-bottom: 4px; background: var(--bg); }

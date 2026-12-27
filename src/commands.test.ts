@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { COMMANDS, NAMES, RESERVED, commandOf, isCommand, keyText, nextPart, stepped, type CommandId, type Part } from "./commands";
+import { COMMANDS, NAMES, RESERVED, commandOf, isCommand, keyText, keysText, nextPart, stepped, type CommandId, type Part } from "./commands";
 import { SIZES } from "./look/pure";
 import { keyAction } from "./terminal/keys";
 
@@ -37,6 +37,9 @@ describe("the keys", () => {
     ["the key left of 1 on a Norwegian Mac", press("Ctrl+x", { key: "§", code: "Backquote" }), true, "panel"],
     ["what prints elsewhere", press("Cmd+P"), true, "go"],
     ["a program's own Ctrl+P", press("Ctrl+P"), false, null],
+    ["the settings with a Norwegian comma", press("Ctrl+Shift+,", { key: ";" }), false, "settings"],
+    ["a W where the comma lies elsewhere", press("Cmd+W", { code: "Comma" }), true, "close"],
+    ["a program's own Ctrl and comma", press("Ctrl+,"), false, null],
     ["with Caps Lock", press("Cmd+L", { key: "L" }), true, "back"],
     ["Shift tells two apart on a Mac", press("Cmd+Shift+N"), true, "new-session"],
     ["and nothing is taken that has none", press("Cmd+Shift+L"), true, null],
@@ -52,6 +55,8 @@ describe("the keys", () => {
 
   it("are written as the person knows them", () => {
     expect([keyText("back", true), keyText("back", false), keyText("new-session", true), keyText("projects", false)]).toEqual(["⌘L", "Ctrl+Shift+L", "⌘⇧N", ""]);
+    expect([keyText("settings", true), keyText("text-larger", true), keyText("text-smaller", true), keysText("panel", true)]).toEqual(["⌘,", "⌘+", "⌘-", ["⌘T", "Ctrl+`"]]);
+    expect([keysText("text-larger", false), keysText("text-usual", false), keysText("tab-next", false), keysText("room", false)]).toEqual([["Ctrl++"], ["Ctrl+0"], ["Ctrl+Tab"], []]);
   });
 });
 

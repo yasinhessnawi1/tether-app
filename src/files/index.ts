@@ -54,6 +54,8 @@ export function mountFileTree(
 ): {
   /** The pages of the project on the web, for the foot of the sidebar. */
   links: HTMLElement;
+  /** The buttons of the project in front, for the settings. */
+  project: ReturnType<typeof mountDocsBar>["project"];
   setRoot(ws: Workspace): void;
   refresh(): void;
   /** The active Claude tab changed; null when there is none. */
@@ -507,6 +509,7 @@ export function mountFileTree(
 
   return {
     links: docsBar.links,
+    project: docsBar.project,
     setRoot(next: Workspace) {
       try {
         ws = { machine: next.machine, root: next.root };

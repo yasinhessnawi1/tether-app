@@ -395,6 +395,10 @@ const FILE_MENU: &[Line] = &[
     Gap,
     Do("close", "Close Tab", "Cmd+W", "Ctrl+Shift+W"),
 ];
+/// Where each system has it: on a Mac in the app's own menu, elsewhere in File.
+const SETTINGS_LINE: &[Line] = &[
+    Do("settings", "Settings…", "Cmd+,", "Ctrl+Shift+,"),
+];
 const EDIT_MENU: &[Line] = &[
     Do("find", "Find…", "Cmd+F", "Ctrl+Shift+F"),
 ];
@@ -603,21 +607,27 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
                 &PredefinedMenuItem::about(app, None, Some(about))?,
                 &look,
                 &PredefinedMenuItem::separator(app)?,
-                &PredefinedMenuItem::services(app, None)?,
-                &PredefinedMenuItem::separator(app)?,
-                &PredefinedMenuItem::hide(app, None)?,
-                &PredefinedMenuItem::hide_others(app, None)?,
-                &PredefinedMenuItem::show_all(app, None)?,
-                &PredefinedMenuItem::separator(app)?,
-                &quit,
             ],
         )?;
+        commands(app, &app_menu, SETTINGS_LINE)?;
+        app_menu.append_items(&[
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::services(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::hide(app, None)?,
+            &PredefinedMenuItem::hide_others(app, None)?,
+            &PredefinedMenuItem::show_all(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &quit,
+        ])?;
         view.append_items(&[&PredefinedMenuItem::separator(app)?, &PredefinedMenuItem::fullscreen(app, None)?])?;
         Menu::with_items(app, &[&app_menu, &file, &edit, &view, &go, &devices, &window])
     }
     #[cfg(not(target_os = "macos"))]
     {
-        file.append_items(&[&PredefinedMenuItem::separator(app)?, &look, &PredefinedMenuItem::separator(app)?, &quit])?;
+        file.append(&PredefinedMenuItem::separator(app)?)?;
+        commands(app, &file, SETTINGS_LINE)?;
+        file.append_items(&[&look, &PredefinedMenuItem::separator(app)?, &quit])?;
         Menu::with_items(app, &[&file, &edit, &view, &go, &devices, &window])
     }
 }

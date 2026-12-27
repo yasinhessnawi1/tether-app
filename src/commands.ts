@@ -27,6 +27,7 @@ export const COMMANDS = {
   "text-larger": { mac: ["Cmd+NumpadAdd"], other: [] },
   "text-smaller": { mac: ["Cmd+Minus"], other: [] },
   "text-usual": { mac: ["Cmd+0"], other: [] },
+  settings: both(","),
   "size-90": none,
   "size-100": none,
   "size-110": none,
@@ -86,6 +87,7 @@ export const NAMES: Record<CommandId, string> = {
   "text-larger": "Larger text",
   "text-smaller": "Smaller text",
   "text-usual": "Usual text size",
+  settings: "Settings…",
   "size-90": "Text size: 90%",
   "size-100": "Text size: 100%",
   "size-110": "Text size: 110%",
@@ -126,8 +128,8 @@ export const NAMES: Record<CommandId, string> = {
   "tab-9": "Tab 9",
 };
 
-/** For what comes later: the settings, and read or terminal. Nothing else may take them. */
-export const RESERVED = [both(","), both("I")];
+/** For what comes later: read or terminal. Nothing else may take it. */
+export const RESERVED = [both("I")];
 
 /** Letters by what they type, digits by where they lie: on some keyboards they type something else, and with Shift on all. */
 function fits(e: Keys, written: string): boolean {
@@ -136,6 +138,8 @@ function fits(e: Keys, written: string): boolean {
   if (e.altKey || e.metaKey !== mods.includes("Cmd") || e.ctrlKey !== mods.includes("Ctrl") || e.shiftKey !== mods.includes("Shift")) return false;
   if (/^\d$/.test(k)) return e.code === "Digit" + k;
   if (k === "Backquote") return e.code === k || e.key === "`";
+  // With Shift it is another sign on every keyboard, and where a letter lies there, that letter is meant.
+  if (k === "," && e.code === "Comma" && !/^\p{L}$/u.test(e.key)) return true;
   return e.key.toLowerCase() === k.toLowerCase();
 }
 
@@ -148,9 +152,19 @@ export function commandOf(e: Keys, mac: boolean): CommandId | null {
 }
 
 /** As it is written for the person: "⌘L", "Ctrl+Shift+L". Empty: it has no key there. */
-export function keyText(id: CommandId, mac: boolean): string {
-  const k: string = COMMANDS[id][mac ? "mac" : "other"][0] ?? "";
-  return mac ? k.replace("Cmd+", "⌘").replace("Shift+", "⇧") : k;
+export const keyText = (id: CommandId, mac: boolean): string => keysText(id, mac)[0] ?? "";
+
+/** Elsewhere these are known by what they type alone, see sizeKey(). */
+const BY_SIGN: Partial<Record<CommandId, string>> = { "text-larger": "Ctrl++", "text-smaller": "Ctrl+-", "text-usual": "Ctrl+0" };
+const SIGNS: Record<string, string> = { NumpadAdd: "+", Minus: "-", Backquote: "`" };
+/** All its keys. */
+export function keysText(id: CommandId, mac: boolean): string[] {
+  const own: string[] = COMMANDS[id][mac ? "mac" : "other"];
+  const all = own.length || mac ? own : [BY_SIGN[id] ?? ""].filter(Boolean);
+  return all.map((k) => {
+    const said = k.replace(/[A-Z][a-z]+[A-Z]?[a-z]*$/, (x) => SIGNS[x] ?? x);
+    return mac ? said.replace("Cmd+", "⌘").replace("Shift+", "⇧") : said;
+  });
 }
 
 export type Part = "claude" | "editor" | "sidebar" | "shell";

@@ -10,6 +10,7 @@ export const LEVELS = {
   /** It lists every session of every account. */
   go: "never",
   panel: "free",
+  settings: "each",
   room: "free",
   back: "ask",
   "needs-you": "ask",

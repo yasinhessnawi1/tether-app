@@ -57,7 +57,7 @@ export type Front =
   | { kind: "page"; page: PageInfo; opened: string }
   | { kind: "place"; name: Fixed["name"] };
 
-/** One of the open tabs, for a list of them. `about`: what stands beside its title. */
+/** One of the open tabs, for a list of them. `about`: what stands beside its title; of a web page the name of its button and where it is. */
 export interface OpenTab { key: string; pty: string | null; title: string; about: string; sign: Sign; front: boolean; /** Back leads to it. */ before: boolean }
 
 /** A terminal in front, for the page that lies in its pane. */
@@ -365,7 +365,7 @@ export class TermTabs {
       pty: t.view.ptyId,
       title: t.titleEl.textContent ?? "",
       // A page calls itself what it likes; where it is cannot be made up.
-      about: t.view instanceof PageView ? siteName(t.view.info.url) : [this.wordFor(t), t.subEl.textContent].filter(Boolean).join(", "),
+      about: t.view instanceof PageView ? [...new Set([t.view.info.name, siteName(t.view.info.url)])].filter(Boolean).join(", ") : [this.wordFor(t), t.subEl.textContent].filter(Boolean).join(", "),
       sign: t.signEl.dataset.sign as Sign,
       front: t === this.active,
       before: t === last,
@@ -846,6 +846,11 @@ export class TermTabs {
     this.sortSelf(false);
     this.arrange(shifted(this.keys(), tab.key, by));
     tab.tabEl.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+
+  sorted(to?: boolean): boolean {
+    if (to !== undefined) this.sortSelf(to);
+    return this.bySelf;
   }
 
   private sortSelf(on: boolean): void {

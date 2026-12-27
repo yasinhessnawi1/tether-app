@@ -14,7 +14,7 @@ import { mountWaits, type Waits } from "../waits/index";
 import { keyOf, ROOM } from "../waits/pure";
 import type { Ask } from "../notch/pure";
 import { size, worthShowing } from "../memory/pure";
-import { openNewSessionDialog, openManageDialog, startLogin } from "./dialogs";
+import { openNewSessionDialog, startLogin } from "./dialogs";
 import type { DialogData } from "./dialogs";
 import { mountRemotePane } from "../remote/index";
 import { claudeCodeUrl } from "../remote/pure";
@@ -24,6 +24,7 @@ import { openMove, showBefore } from "../move/index";
 import { machineName, placeText } from "../names";
 import {
   ARCHIVE_DAYS,
+  archiveDaysText,
   accountGroups,
   accountKey,
   archiveWhy,
@@ -135,7 +136,7 @@ async function copyText(text: string): Promise<void> {
 }
 
 /** `showQuestion`: its card under Questions. */
-export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (a: Ask) => void): { /** The dialog for an empty session. */ newSession(): void; /** Claude's questions, as Questions has them. */ asks(all: Ask[]): void; /** Opens the room of the agents that waits for the person, or null. */ room(open: (() => void) | null): void; /** The lower part of the sidebar is folded, so there is room. */ tall(on: boolean): void; refresh(): Promise<void>; /** Goes on with a session under the account of this name; the person has agreed. */ continueWith(s: SessionInfo, account: string): Promise<void>; /** Those that run on this Mac. */ live(): SessionInfo[]; /** Who needs the person now. */ needs: Waits["now"]; addMachine(): void; /** All that are loaded, as the list calls them. */ all(): Known[]; /** What can be done with one, as its menu has it. */ lines(s: SessionInfo): MenuLine[]; newSessionIn(at: { machine: string; cwd: string }): void } {
+export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (a: Ask) => void): { /** The dialog for an empty session. */ newSession(): void; /** Claude's questions, as Questions has them. */ asks(all: Ask[]): void; /** Opens the room of the agents that waits for the person, or null. */ room(open: (() => void) | null): void; /** The lower part of the sidebar is folded, so there is room. */ tall(on: boolean): void; refresh(): Promise<void>; /** Goes on with a session under the account of this name; the person has agreed. */ continueWith(s: SessionInfo, account: string): Promise<void>; /** Those that run on this Mac. */ live(): SessionInfo[]; /** Who needs the person now. */ needs: Waits["now"]; addMachine(): void; /** All that are loaded, as the list calls them. */ all(): Known[]; /** What can be done with one, as its menu has it. */ lines(s: SessionInfo): MenuLine[]; newSessionIn(at: { machine: string; cwd: string }): void; /** What the settings show of accounts and machines. */ data: DialogData } {
   let memory: Record<string, number> = {};
   const memoryOf = (s: SessionInfo) => (s.live && s.machine === "local" ? (memory[s.live.pid] ?? 0) : 0);
   let machines: Machine[] = [];
@@ -378,7 +379,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
   const remote = mountRemotePane(ctx, {
     machines: () => machines,
     profiles: (m) => state.get(m)?.profiles ?? null,
-    addMachine: () => openManageDialog(ctx, dialogData, "machines"),
+    addMachine: () => ctx.settings("machines"),
     sessions: allSessions,
     title: titleOf,
     menu: sessionMenu,
@@ -927,7 +928,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
             action: () => openNewSessionDialog(ctx, dialogData, { machine: x.machine, configDir: x.configDir }),
           })),
           ...(p ? [{ label: "Log in", action: () => void startLogin(ctx, p.machine, name, p.envConfigDir) }] : []),
-          { label: "Accounts & machines...", separatorBefore: true, action: () => openManageDialog(ctx, dialogData) },
+          { label: "Accounts & machines...", separatorBefore: true, action: () => ctx.settings("accounts") },
         ]);
       });
       frag.appendChild(head);
@@ -960,7 +961,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
   function renderArchive(frag: DocumentFragment, archived: SessionInfo[], q: string): void {
     const days = h("select", { class: "ses-select" });
     for (const d of ARCHIVE_DAYS) {
-      const o = h("option", null, d === 0 ? "Never" : d === 7 ? "After 1 week" : d === 14 ? "After 2 weeks" : "After " + d + " days");
+      const o = h("option", null, archiveDaysText(d));
       o.value = String(d);
       days.appendChild(o);
     }
@@ -1142,7 +1143,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
               { facts: accountFacts(prof, lim, [dir]) },
               { label: "New session with this account", action: () => openNewSessionDialog(ctx, dialogData, { machine: m.id, configDir: dir }) },
               { label: "Log in", action: () => void startLogin(ctx, m.id, name, env) },
-              { label: "Accounts & machines...", separatorBefore: true, action: () => openManageDialog(ctx, dialogData) },
+              { label: "Accounts & machines...", separatorBefore: true, action: () => ctx.settings("accounts") },
             ]);
           });
           frag.appendChild(head);
@@ -1488,7 +1489,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
       const r = moreBtn.getBoundingClientRect();
       openMenu(r.left, r.bottom + 2, [
         { label: "Refresh", agent: "free", action: () => void refreshAll(true) },
-        { label: "Accounts & machines...", agent: "free", action: () => openManageDialog(ctx, dialogData) },
+        { label: "Accounts & machines...", agent: "free", action: () => ctx.settings("accounts") },
         // The person's alone, here as in the menu bar.
         { label: "Messages", agent: "never", action: () => document.querySelector<HTMLElement>(".msg-open")?.click(), separatorBefore: true },
         ...(IS_MAC ? [{ label: "Your phone...", agent: "never" as const, action: () => ctx.command("phone") }] : []),
@@ -1613,6 +1614,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
       })),
     lines: sessionLines,
     newSessionIn: (at) => openNewSessionDialog(ctx, dialogData, at),
+    data: dialogData,
     newSession: () => openNewSessionDialog(ctx, dialogData),
     asks: waits.asks,
     needs: waits.now,

@@ -42,6 +42,7 @@ import { openPhoneDialog } from "./devices/phone";
 import { openOwnDialog } from "./own/dialog";
 import { openIdea } from "./idea/index";
 import { openGo } from "./go";
+import { openSettings, type SettingsHost } from "./settings";
 import { startDrive } from "./drive/index";
 import { mountClaudeTabs, mountShellTabs } from "./terminal/index";
 import { mountPersona } from "./persona/index";
@@ -777,6 +778,7 @@ function start(): void {
         const rec = tabRecs.get(key);
         return { ...t, machine: rec?.machine ?? "local", id: rec?.session?.sessionId ?? null };
       }),
+    settings: (at) => sessions && openSettings(ctx, settingsHost(sessions), at),
     command: (id) => does[id](),
     moveSession,
     handTask,
@@ -952,7 +954,11 @@ function start(): void {
   const persona = guard("persona", layout.claudeEl, () => (claudeTabs ? mountPersona(ctx, claudeTabs, () => layout.showLower("shelf")) : null));
   const agents = guard("agents", layout.claudeEl, () => (claudeTabs ? mountAgents(ctx, claudeTabs, (open) => sessions?.room(open)) : null));
   shellTabs = guard("shell", layout.shellEl, () => mountShellTabs(layout.shellEl, ctx));
-  guard("apps", layout.appsEl, () => layout.appsEl.append(...(fileTree ? [fileTree.links] : []), mountApps(ctx)));
+  const apps = guard("apps", layout.appsEl, () => {
+    const all = mountApps(ctx);
+    layout.appsEl.append(...(fileTree ? [fileTree.links] : []), all.el);
+    return all;
+  });
   guard("memory", layout.appsEl, () => mountMemory(ctx, () => sessions?.live() ?? []));
   guard("disk", layout.appsEl, () => mountDisk(ctx));
   guard("source", layout.appsEl, () => mountSource(ctx));
@@ -1153,6 +1159,7 @@ function start(): void {
     ctx.emit("theme", theme);
   });
   followOwn((text) => ctx.toast(text, "error"));
+  onOwn(() => ctx.emit("choices-moved", undefined));
   onOwn(() => {
     const to = mine().theme;
     if (!to) return;
@@ -1197,6 +1204,7 @@ function start(): void {
 
   layout.onToggleShell(toggleShell);
   layout.goBtn.addEventListener("click", () => ctx.command("go"));
+  layout.settingsBtn.addEventListener("click", () => ctx.command("settings"));
   layout.onRoom((show) => show === "claude" && claudeTabs?.focus());
 
   // ---- closing a tab, quitting -------------------------------------------
@@ -1420,6 +1428,7 @@ function start(): void {
     "text-larger": () => changeSize(1),
     "text-smaller": () => changeSize(-1),
     "text-usual": () => changeSize(0),
+    settings: () => ctx.settings(),
     "size-90": () => changeText({ size: 90 }),
     "size-100": () => changeText({ size: 100 }),
     "size-110": () => changeText({ size: 110 }),
@@ -1497,6 +1506,7 @@ function start(): void {
       "files-smaller": apart <= -MOST_APART,
       pages: !talk,
       phone: !IS_MAC,
+      settings: !sessions,
       back: !claudeTabs?.canGoBack(),
       part: !ownPart() && !partAfter(),
       "tab-next": !canStep(),
@@ -1504,6 +1514,16 @@ function start(): void {
       ...Object.fromEntries(IDS.filter((id) => /^tab-\d$/.test(id)).map((id) => [id, Number(id.slice(4)) > tabs])),
     };
   };
+  const settingsHost = ({ data }: NonNullable<typeof sessions>): SettingsHost => ({
+    data,
+    ticks,
+    cannot,
+    sessions: claudeTabs,
+    terminals: shellTabs,
+    apps,
+    project: () => fileTree?.project() ?? null,
+    update: () => void updates?.check(),
+  });
   const bar = mountMenuBar(
     () => {
       const [on, off] = [ticks(), cannot()];

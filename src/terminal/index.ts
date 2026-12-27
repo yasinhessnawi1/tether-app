@@ -84,6 +84,8 @@ export interface ClaudeTabs {
   front(): Front | null;
   news(): ReturnType<TermTabs["news"]>;
   list(): OpenTab[];
+  /** The most used stand first by themselves; `to` changes that. */
+  sorted(to?: boolean): boolean;
   canStep(): boolean;
   /** Finds in the terminal in front. */
   find(): void;
@@ -133,6 +135,8 @@ export interface ShellTabs {
   requestCloseActive(): Promise<boolean>;
   news(): ReturnType<TermTabs["news"]>;
   list(): OpenTab[];
+  /** The most used stand first by themselves; `to` changes that. */
+  sorted(to?: boolean): boolean;
   activate(key: string): boolean;
   step(by: 1 | -1): void;
   canStep(): boolean;
@@ -357,6 +361,7 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
     front: () => tabs?.front() ?? null,
     news: () => tabs?.news() ?? [],
     list: () => tabs?.list() ?? [],
+    sorted: (to) => tabs?.sorted(to) ?? false,
     canStep: () => tabs?.canStep() ?? false,
     find: () => tabs?.find(),
     requestCloseActive(end) {
@@ -467,6 +472,7 @@ export function mountShellTabs(el: HTMLElement, ctx: AppCtx): ShellTabs {
     find: () => tabs?.find(),
     news: () => tabs?.news() ?? [],
     list: () => tabs?.list() ?? [],
+    sorted: (to) => tabs?.sorted(to) ?? false,
     activate: (key) => tabs?.activateKey(key) ?? false,
     requestCloseActive() {
       return tabs ? tabs.requestCloseActive() : Promise.resolve(false);
