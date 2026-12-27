@@ -75,7 +75,7 @@ pub fn stage(name: &str) -> Option<Stage> {
 
 pub fn claude(ptys: &PtyManager, title: &str, cwd: &str) -> String {
     let args = ["--permission-mode", "default", "--allowedTools=Bash,PowerShell,Agent"].map(String::from).to_vec();
-    let spec = PtySpec { machine: "local".into(), kind: "claude".into(), cwd: cwd.into(), env_config_dir: None, args: Some(args), cols: 120, rows: 40 };
+    let spec = PtySpec { machine: "local".into(), kind: "claude".into(), cwd: cwd.into(), env_config_dir: None, args: Some(args), by: None, cols: 120, rows: 40 };
     let note = json!({ "title": title, "spec": { "kind": "claude", "machine": "local", "cwd": cwd, "args": spec.args } }).to_string();
     ptys.open_unseen(spec, note).unwrap()
 }

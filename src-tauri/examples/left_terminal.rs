@@ -9,7 +9,7 @@ fn main() -> Result<(), String> {
     // This example is not Tether, which is what holds a terminal on Windows.
     std::env::set_var("TETHER_HOLDER", &exe);
     let ptys = PtyManager::default();
-    let spec = PtySpec { machine: "local".into(), kind: "shell".into(), cwd: "~".into(), env_config_dir: None, args: None, cols: 80, rows: 24 };
+    let spec = PtySpec { machine: "local".into(), kind: "shell".into(), cwd: "~".into(), env_config_dir: None, args: None, by: None, cols: 80, rows: 24 };
     let id = ptys.open(spec, String::new(), Box::new(|_| ()))?;
     let pid = ptys.pid(&id).ok_or("the shell has no process id")?;
     if let Some(line) = std::env::args().nth(2) {

@@ -116,13 +116,18 @@ pub fn hooks(exe: &str, place: Option<&str>) -> Value {
 /// cannot read stops the session's step. Elsewhere one line, which an old Claude Code knows too.
 fn hooks_on(windows: bool, exe: &str, place: Option<&str>) -> Value {
     let args: Vec<&str> = std::iter::once("--ask").chain(place).collect();
-    let mut hook = json!({ "type": "command", "timeout": PATIENCE });
-    if windows {
-        (hook["command"], hook["args"]) = (json!(exe), json!(args));
-    } else {
-        hook["command"] = json!(format!("{} {}", crate::ssh::sh_quote(exe), args.join(" ")));
-    }
+    let mut hook = command(windows, exe, &args);
+    hook["timeout"] = json!(PATIENCE);
     json!({ "PermissionRequest": [{ "hooks": [hook] }] })
+}
+
+/// A hook that runs this program.
+pub(crate) fn command(windows: bool, exe: &str, args: &[&str]) -> Value {
+    if windows {
+        json!({ "type": "command", "command": exe, "args": args })
+    } else {
+        json!({ "type": "command", "command": format!("{} {}", crate::ssh::sh_quote(exe), args.join(" ")) })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -203,7 +208,7 @@ fn hand_over(dir: &Path, tab: Option<String>, hook: Value, room: Option<Value>) 
     let _ = line.set_read_timeout(hello.room.as_ref().map(|w| match w["op"].as_str() {
         Some("app") => crate::drive::ANSWER_WITHIN,
         Some("check" | "join") => crate::peer::check::WITHIN,
-        Some(crate::hears::TOOL) => HOOK_WITHIN,
+        Some(crate::hears::TOOL | crate::guard::OP) => HOOK_WITHIN,
         _ => ROOM_WITHIN,
     }));
     Some(line)
@@ -341,6 +346,7 @@ type OnOver = Box<dyn Fn(Over) + Send + Sync>;
 type OnWords = Arc<dyn Fn(&Ask, &str) -> Result<(), String> + Send + Sync>;
 type OnAway = Box<dyn Fn(&Ask) + Send + Sync>;
 type OnLook = Arc<dyn Fn(&Ask) -> Look + Send + Sync>;
+type OnGuard = Arc<dyn Fn(Option<&str>, &Value) -> Value + Send + Sync>;
 type OnRoom = Arc<dyn Fn(Option<&str>, &Value) -> (String, bool) + Send + Sync>;
 
 #[derive(Default)]
@@ -351,6 +357,7 @@ struct Inner {
     news: Condvar,
     changed: Mutex<Option<OnChange>>,
     room: Mutex<Option<OnRoom>>,
+    guard: Mutex<Option<OnGuard>>,
     over: Mutex<Option<OnOver>>,
     words: Mutex<Option<OnWords>>,
     away: Mutex<Option<OnAway>>,
@@ -424,6 +431,11 @@ impl Asks {
         *lock(&self.0.room) = Some(Arc::new(f));
     }
 
+    /// `f` answers the guard of a session, see `guard`.
+    pub(crate) fn on_guard(&self, f: impl Fn(Option<&str>, &Value) -> Value + Send + Sync + 'static) {
+        *lock(&self.0.guard) = Some(Arc::new(f));
+    }
+
     fn changed(&self) {
         self.0.news.notify_all();
         self.stir();
@@ -480,6 +492,14 @@ impl Asks {
         }
         let Ok(hello) = serde_json::from_str::<Hello>(&text) else { return };
         if hello.key != key {
+            return;
+        }
+        if let Some(what) = hello.room.as_ref().filter(|w| w["op"] == crate::guard::OP) {
+            let answers = lock(&self.0.guard).clone();
+            if let Some(answer) = answers.map(|f| f(hello.tab.as_deref(), what)) {
+                let _ = (&line).write_all(format!("{answer}\n").as_bytes());
+            }
+            let _ = line.shutdown(Shutdown::Both);
             return;
         }
         if let Some(what) = &hello.room {

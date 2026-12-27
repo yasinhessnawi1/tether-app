@@ -18,6 +18,9 @@ fn main() {
     if args.first().is_some_and(|a| a == "--ask") {
         std::process::exit(tether_lib::ask::run(args.get(1).map(String::as_str)));
     }
+    if args.first().is_some_and(|a| a == "--guard") {
+        std::process::exit(tether_lib::guard::run(args.get(1).map(String::as_str)));
+    }
     // The programs of a persona. Each gets the path of its door, as it is.
     #[cfg(unix)]
     {

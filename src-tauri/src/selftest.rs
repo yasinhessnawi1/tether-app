@@ -65,6 +65,7 @@ fn shell_spec() -> PtySpec {
         cwd: util::home(),
         env_config_dir: None,
         args: None,
+        by: None,
         cols: 100,
         rows: 30,
     }
@@ -357,6 +358,7 @@ fn check_claude_version(r: &mut Report, mgr: &pty::PtyManager, env_config_dir: O
         cwd: util::home(),
         env_config_dir,
         args: Some(vec!["--version".into()]),
+        by: None,
         cols: 100,
         rows: 30,
     };

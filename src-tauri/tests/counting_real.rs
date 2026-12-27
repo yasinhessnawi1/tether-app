@@ -1,4 +1,4 @@
-//! What a hook at every command would cost, and whether it would hear more than the transcript says. With
+//! What a hook at every command costs, and whether it would hear more than the transcript says. With
 //! the real Claude Code, against a scripted model on the same machine, a made-up key and a made-up home. The
 //! hooks here stand in this test only: Tether has none that counts.
 //! It runs only where TETHER_REAL_CLAUDE names the program, which is on GitHub's machines.
@@ -106,11 +106,11 @@ fn results(file: &Path) -> Vec<String> {
 fn what_a_hook_at_every_command_costs() {
     let Some(t) = Trial::begin() else { return };
     let tether = env!("CARGO_BIN_EXE_tether");
-    // The same start as the guard would have, with nobody there to answer. It says nothing.
+    // The guard with nobody there to answer. It says nothing to these.
     let kinds = [
         ("no hook", json!({})),
         ("a hook that only reads", hook("PreToolUse", "cat > /dev/null")),
-        ("a hook that starts Tether", hook("PreToolUse", &format!("'{tether}' --persona-hook /nowhere/door"))),
+        ("the guard", hook("PreToolUse", &format!("'{tether}' --guard"))),
         ("a hook whose program is gone", hook("PreToolUse", "/nowhere/tether --guard")),
     ];
     let mut took = [0.0; 4];

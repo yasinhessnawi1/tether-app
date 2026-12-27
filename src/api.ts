@@ -189,6 +189,7 @@ export interface PtySpec {
   cwd: string;
   envConfigDir?: string | null; // claude only
   args?: string[];              // claude only, e.g. ["--resume", id] | ["auth", "login"] | ["attach", id]
+  by?: "owner" | "nobody";      // who says the words after "--" in args; nobody when it is missing
   cols: number;
   rows: number;
 }
