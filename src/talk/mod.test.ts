@@ -28,7 +28,10 @@ describe("the mod", () => {
       prompt: { fill: async (a: unknown) => (filled.push(a), { isFilled: true }), read: async () => ({ text: "", cursor: 0 }) },
       command: { list: async () => Array.from({ length: 1200 }, (_, i) => ({ name: "do-" + i, description: "x".repeat(5000), source: "user" })) },
       config: { list: async () => [{ key: "verbose", label: "Verbose", kind: "boolean", value: false, provider: {}, isLocked: true }] },
+      agent: { list: async () => [{ id: "a1", description: "Looks", status: "running", startTime: 7, model: "m", tokenCount: 3, prompt: "a secret" }] },
+      tool: { call: async (a: any) => (asked.push(a), a.task_id === "b1" ? { result: { task_id: "b1", command: "a secret" }, text: "ok" } : { result: "Error: no such task", isError: true }) },
       session: {
+        send: async (a: unknown) => (asked.push(a), { isDelivered: true }),
         usage: async (a: unknown) => (asked.push(a), {
           context: { tokens: 5, window: 10, percent: 50, breakdown: a ? { categories: [{ name: "Messages", tokens: 4, color: "red" }], memoryFiles: [{ path: "/w/CLAUDE.md", type: "Project", tokens: 1 }] } : undefined },
           rateLimits: [{ kind: "five_hour", percentUsed: 12, resetsAt: "2030-01-01T00:00:00Z" }], cost: { usd: 1.5 },
@@ -152,6 +155,23 @@ describe("the mod", () => {
     expect(by(5)).toEqual({ rules: [{ behavior: "allow", rule: "Bash(ls)", source: "userSettings" }], folders: [], more: false });
     expect(by(6)).toEqual([{ name: "maps", scope: "user", state: "failed" }]);
     expect(m.asked).toEqual([undefined, { breakdown: "summary" }]);
+  });
+
+  it("says what agents run, and stops or writes to the one that is named", async () => {
+    const orders = [{ id: 1, do: "agents" }, { id: 2, do: "stop", task: "b1" }, { id: 3, do: "stop", task: "b2" }, { id: 4, do: "tell", to: "a1", text: "Look" }];
+    const said: any[] = [];
+    const m = await load({ TETHER_VIEW: "/t/1.sock" }, (path, init) => {
+      if (path === "/in") return said.push(...JSON.parse(init.body)), { ok: true, text: "" };
+      const o = orders.shift();
+      return o ? { ok: true, text: JSON.stringify(o) } : never();
+    });
+    await m.run("session.start", {});
+    await vi.advanceTimersByTimeAsync(200);
+    expect(said.filter((s) => s.what === "answer").map((s) => s.value)).toEqual([
+      [{ id: "a1", description: "Looks", status: "running", at: 7, model: "m", tokens: 3 }],
+      { stopped: "b1" }, { error: "Error: no such task" }, { delivered: true },
+    ]);
+    expect(m.asked).toEqual([{ tool: "TaskStop", task_id: "b1" }, { tool: "TaskStop", task_id: "b2" }, { to: { agentId: "a1" }, text: "Look" }]);
   });
 
   it("says when a command of the person begins, and changes nothing of it", async () => {

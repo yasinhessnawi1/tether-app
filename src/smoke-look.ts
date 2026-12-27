@@ -2343,6 +2343,83 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           await click(one(".tk-sheet-head [aria-label=Close]"));
           await must(() => !sheet(), name + " did not close");
         }
+        // What runs beside it, at the side of a wide page and over a narrow one.
+        const side = () => one(".tk-side");
+        const work = [
+          { id: "a1", what: "agent", name: "Looks for frost", at: Date.now() - 240000, runs: true, how: "", inside: false, reads: true, model: "claude-haiku", tokens: 12400 },
+          { id: "b1", what: "command", name: "Serves the map", command: "npm run dev -- --port 4000", at: Date.now() - 4000000, runs: true, how: "", inside: false, reads: true },
+          { id: "m1", what: "watcher", name: "Watches the rain", command: "tail -f rain.log", at: Date.now() - 600000, runs: true, how: "", inside: false, reads: true },
+          { id: "w1", what: "workflow", name: "two-looks", at: Date.now() - 60000, runs: false, how: "completed", inside: false, reads: true },
+        ];
+        lists.work = { can: true, items: work };
+        const gives: Record<string, unknown> = {
+          a1: { cut: false, rows: [{ id: "w1", kind: "notice", name: "lead", text: "Look for frost in the beds" }, { id: "w2", kind: "claude", text: "I look at **bed 3** first." }, { id: "w3", kind: "tool", name: "Bash", text: "cat beds/3.txt", tool: "t1" }] },
+          b1: { cut: true, text: "ready on port 4000\nGET / 200\n<b>not bold</b>" }, m1: { cut: false, text: "rain at 10:00" }, w1: { cut: false, agents: [{ id: "x1", name: "first look" }, { id: "x2", name: "second look" }] },
+        };
+        const tasks: string[] = [];
+        let gone = "";
+        const realTask = api.talkTask;
+        api.talkTask = async (_, id, act) => {
+          if (act.act === "read") return gives[id];
+          tasks.push(act.act + " " + id + ("text" in act ? " " + act.text : ""));
+          if (act.act === "tell") return "told";
+          if (id !== "b1") throw "Claude did not confirm that it was stopped.";
+          lists.work = { can: true, items: work.map((w) => (w.id === id ? { ...w, runs: false, how: "stopped" } : w)) };
+          return "stopped";
+        };
+        const still = () => sleep(800);
+        const both = async (file: string) => {
+          fits(file);
+          await picture("dark-page-" + file);
+          await wants("Light");
+          await picture("light-page-" + file);
+          await resize(SMALL);
+          fits(file + ", small");
+          await picture("light-page-" + file + "-small");
+          await resize(LARGE);
+          await wants("Dark");
+          await still();
+        };
+        try {
+          await click(field());
+          await hand("type /tasks");
+          await key(KEY.escape);
+          await key(KEY.enter);
+          await must(() => side().querySelectorAll(".tk-task").length === 4, () => "the panel says " + side().textContent);
+          await must(() => /Claude will answer to this/.test(side().textContent ?? ""), "it does not say that Claude answers to it");
+          await both("work");
+          await click(one(".tk-side [aria-label^=\"Stop: Serves\"]"));
+          await must(() => one(".tk-side .tk-warn").textContent === "Stopped: Serves the map" && !shown(".tk-side [aria-label^=\"Stop: Serves\"]").length, () => "after Stop it says " + side().textContent);
+          await still();
+          await click(one(".tk-side [aria-label^=\"Stop: Watches\"]"));
+          await must(() => /did not confirm/.test(one(".tk-side .tk-warn").textContent ?? "") && shown(".tk-side [aria-label^=\"Stop: Watches\"]").length === 1, () => "what was not confirmed: " + side().textContent);
+          await picture("dark-page-work-stopped");
+          await still();
+          await click(one(".tk-side [aria-label^=\"Open: Looks\"]"));
+          await must(() => /bed 3/.test(side().textContent ?? "") && /From the session that leads it/.test(side().textContent ?? ""), () => "the agent says " + side().textContent);
+          await click(one(".tk-side textarea"));
+          await hand("type Look at bed 9");
+          // A look in between draws around it.
+          await sleep(3500);
+          await must(() => (one(".tk-side textarea") as HTMLTextAreaElement).value === "Look at bed 9", "what was begun is gone");
+          await both("work-agent");
+          await click(one(".tk-side textarea"));
+          await key(KEY.enter);
+          await must(() => tasks.at(-1) === "tell a1 Look at bed 9" && !(one(".tk-side textarea") as HTMLTextAreaElement).value, () => "it told " + tasks.join(", "));
+          await key(KEY.escape);
+          await must(() => side().querySelectorAll(".tk-task").length === 4, "Escape did not go back to the list");
+          await still();
+          await click(one(".tk-side [aria-label^=\"Open: Serves\"]", ""));
+          await must(() => /<b>not bold<\/b>/.test(side().querySelector("pre")?.textContent ?? ""), () => "the output is " + side().textContent);
+          await picture("dark-page-work-output");
+          await key(KEY.escape);
+          await key(KEY.escape);
+          await must(() => !shown(".tk-side").length && document.activeElement === field(), "Escape did not close it");
+          gone = tasks.join(", ");
+          if (gone !== "stop b1, stop m1, tell a1 Look at bed 9") throw new Error("it did " + gone);
+        } finally {
+          api.talkTask = realTask;
+        }
         // What a press there says to Claude, word for word. Nothing of it arrives anywhere.
         const said3: string[] = [];
         const send = api.talkSend;

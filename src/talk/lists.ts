@@ -2,8 +2,9 @@
 // any program can write, so each entry is looked at, and what does not fit is left out.
 import map from "../../compat/claude-code.json";
 import { visible } from "../notch/pure";
+import type { Row } from "./pure";
 
-export type ListName = "commands" | "config" | "now" | "usage" | "rules" | "servers" | "history" | "history all";
+export type ListName = "commands" | "config" | "now" | "usage" | "rules" | "servers" | "history" | "history all" | "work";
 
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => (v && typeof v === "object" && !Array.isArray(v) ? (v as Obj) : {});
@@ -256,6 +257,63 @@ export const findSaid = (all: readonly Said[], words: string): Said[] => {
   const w = words.toLowerCase().split(/\s+/).filter(Boolean);
   return all.filter((s) => w.every((x) => s.text.toLowerCase().includes(x)));
 };
+
+// ---------------------------------------------------------------- what runs beside it
+
+export interface Task {
+  id: string;
+  what: "command" | "watcher" | "agent" | "workflow" | "other";
+  name: string;
+  command: string;
+  at: number;
+  runs: boolean;
+  /** how it ended, in one word of Claude's; empty when nobody says */
+  how: string;
+  /** a step of the answer that is being written */
+  inside: boolean;
+  /** there is something to read of it */
+  reads: boolean;
+  model: string;
+  tokens: number | null;
+}
+
+export const KINDS = { command: "Command", watcher: "Watcher", agent: "Agent", workflow: "Workflow", other: "Work" } as const;
+
+/** `can`: one can be stopped and written to from here. */
+export function tasksOf(raw: unknown): { tasks: Task[]; can: boolean } {
+  const v = obj(raw);
+  const tasks = list(v.items).flatMap((t): Task[] => {
+    if (typeof t.id !== "string" || !t.id) return [];
+    const what = t.what as Task["what"];
+    const kind = Object.hasOwn(KINDS, what) ? what : "other";
+    const command = line(t.command);
+    return [{ id: t.id, what: kind, name: line(t.name) || command || KINDS[kind], command, at: num(t.at) ?? 0, runs: t.runs === true, how: line(t.how), inside: t.inside === true, reads: t.reads === true, model: line(t.model), tokens: num(t.tokens) }];
+  });
+  return { tasks, can: v.can === true };
+}
+
+const HOW: Record<string, string> = { completed: "finished", failed: "failed", killed: "stopped", stopped: "stopped" };
+
+/** The line under its name. */
+export function saysOf(t: Task, now: number): string {
+  const min = t.at ? Math.floor((now - t.at) / 60000) : 0;
+  const since = min < 1 ? "" : min < 60 ? ` for ${min} min` : ` for ${Math.floor(min / 60)} h ${min % 60} min`;
+  const does = t.runs ? "runs" + since : (HOW[t.how] ?? "ended");
+  return [KINDS[t.what], does, t.inside && "a part of this answer", t.model, t.tokens && tokens(t.tokens) + " tokens"].filter(Boolean).join(" · ");
+}
+
+/** What one of them has given so far: printed text, a conversation, or the agents of a workflow. */
+export interface Gave { text: string; rows: Row[] | null; agents: { id: string; name: string }[] | null; cut: boolean }
+export function gaveOf(raw: unknown): Gave {
+  const v = obj(raw);
+  const named = (all: unknown) => list(all).filter((x) => typeof x.id === "string");
+  return {
+    text: typeof v.text === "string" ? v.text.trimEnd() : "",
+    rows: Array.isArray(v.rows) ? (named(v.rows).filter((r) => typeof r.kind === "string" && (r.text === undefined || typeof r.text === "string")) as unknown as Row[]) : null,
+    agents: Array.isArray(v.agents) ? named(v.agents).map((a) => ({ id: a.id as string, name: line(a.name) || "Agent" })) : null,
+    cut: v.cut === true,
+  };
+}
 
 // ---------------------------------------------------------------- the whole talk as text
 
