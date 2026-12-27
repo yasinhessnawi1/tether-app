@@ -5,6 +5,10 @@
 // Only that app is moved, clicked and typed into, never another Tether that is open too.
 //   key <code> [command,shift,...]   type <text>   size <width> <height>   front
 //   click <x> <y> <height> [right]   a point of the page, and how high the page is
+// For the mark at the top of the screen, which grows while another app is in front:
+//   aside   the Finder comes to the front      still-aside   fails when Tether is in front
+//   mark    says where the mark is and how large      press-mark <x> <y>   a point of it
+//   screen <file>   the top of the screen, in base64      desktop dark|light   the look of the system
 ObjC.import("CoreGraphics");
 ObjC.import("Foundation");
 
@@ -30,6 +34,12 @@ function run(argv) {
     if (i < 0) throw new Error("no window, only " + JSON.stringify(size));
     return { w: tether.windows.at(i), at: at[i], size: size[i] };
   };
+  const mark = () => {
+    const at = tether.windows.position(), size = tether.windows.size();
+    const i = size.findIndex((s, k) => s[0] <= 420 && at[k][1] <= 1);
+    if (i < 0) throw new Error("no mark, only " + JSON.stringify(size));
+    return [...at[i], ...size[i]];
+  };
   for (const line of text.split("\n").filter(Boolean)) {
     const [verb, ...rest] = line.split(" ");
     if (["key", "type", "click"].includes(verb)) inFront();
@@ -40,12 +50,29 @@ function run(argv) {
       const m = main();
       click(m.at[0] + x, m.at[1] + m.size[1] - high + y, rest[3] === "right");
     } else if (verb === "front") tether.frontmost = true;
+    else if (verb === "aside") Application("Finder").activate();
+    else if (verb === "still-aside") {
+      if (tether.frontmost()) throw new Error("Tether came to the front");
+    } else if (verb === "mark") return mark().join();
+    else if (verb === "press-mark") {
+      const [left, top, wide, high] = mark();
+      const [x, y] = rest.map(Number);
+      if (x >= wide || y >= high) throw new Error("beside the mark, which is " + wide + " x " + high);
+      click(left + x, top + y);
+    } else if (verb === "screen") {
+      const [left, , wide] = mark();
+      const app = Application.currentApplication();
+      app.includeStandardAdditions = true;
+      const file = JSON.stringify(rest.join(" "));
+      app.doShellScript("screencapture -x -R" + [Math.max(0, left - 150), 0, wide + 300, 420].join() + " " + file + ".png && base64 -i " + file + ".png -o " + file);
+    } else if (verb === "desktop") events.appearancePreferences.darkMode = rest[0] === "dark";
     else if (verb === "size") {
       main().w.position = [0, 25];
       main().w.size = rest.map(Number);
     } else throw new Error("unknown: " + line);
     delay(0.05);
   }
+  if (tether.frontmost() === false) return "beside";
   const m = main();
   return "window at " + m.at + ", " + m.size;
 }

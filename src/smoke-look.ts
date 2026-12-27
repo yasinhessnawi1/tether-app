@@ -15,11 +15,12 @@ import { PARTS, PART_IDS, entries } from "./settings/pure";
 import * as source from "./source";
 import { offer } from "./source/pure";
 import { type Check, type SmokeHandles, Skip, sleep, until } from "./smoke";
-import { type Box, gist, leftOf } from "./smoke-rules";
+import { checkNotch } from "./smoke-notch";
+import { type Box, gist, leftOf, type LookPart } from "./smoke-rules";
 import { CAREFUL_MS } from "./terminal/gate";
 import { as } from "./ui/who";
 
-export interface LookEnv { hand: string | null; pictures: string | null; cwd: string; page: string | null }
+export interface LookEnv { hand: string | null; pictures: string | null; cwd: string; page: string | null; /** null: all of it */ part: LookPart | null; /** The rest of the screen may be shown: nobody works at it. */ screen: boolean }
 
 const all = (sel: string): HTMLElement[] => Array.from(document.querySelectorAll<HTMLElement>(sel));
 const seen = (el: Element): boolean => el.getClientRects().length > 0;
@@ -35,7 +36,7 @@ const must = async (what: () => boolean, why: string | (() => string), ms = 5000
 const named = (el: Element | null): string => (el ? el.tagName.toLowerCase() + (el.className ? "." + String(el.className).split(" ").join(".") : "") : "nothing");
 
 // Key codes of a Mac.
-const KEY = { tab: "48", escape: "53", enter: "36", backquote: "50", b: "11", e: "14", l: "37", t: "17", one: "18", two: "19", nine: "25", n: "45", w: "13", j: "38", equal: "24", minus: "27", zero: "29", down: "125", up: "126", home: "115", end: "119", q: "12", f: "3", p: "35", del: "51", comma: "43", left: "123", right: "124", f10: "109" };
+const KEY = { tab: "48", escape: "53", enter: "36", backquote: "50", b: "11", y: "16", e: "14", l: "37", t: "17", one: "18", two: "19", nine: "25", n: "45", w: "13", j: "38", equal: "24", minus: "27", zero: "29", down: "125", up: "126", home: "115", end: "119", q: "12", f: "3", p: "35", del: "51", comma: "43", left: "123", right: "124", f10: "109" };
 
 export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<void> {
   const claude = hd.claude!;
@@ -140,10 +141,14 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     }
   };
 
+  let part: LookPart = "hands";
+  /** What follows belongs to this part. Each stands alone, as if the others had not been. */
+  const from = (next: LookPart) => void (part = next);
+  const began = performance.now();
   /** One check, from the same start, whatever the one before left: a large window, no dialog, the
    *  sidebar with the accounts, no terminal panel, no file. */
-  const check: Check = (name, fn) =>
-    run(name, async () => {
+  const check: Check = async (name, fn) =>
+    (env.part && env.part !== part) ? undefined : run(name, async () => {
       trying = still = false;
       if (!clicks && !/^pictures/.test(name)) throw new Error("not tried, no click reaches the page");
       for (let i = 0; i < 3 && dialog(); i++) dialog()!.querySelector<HTMLElement>(".ses-modal-head button")?.click();
@@ -154,7 +159,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await closeFiles();
       if (innerWidth < LARGE[0]) await resize(LARGE);
       await sleep(150);
-      return fn();
+      const said = await fn();
+      return (said ? said + "; " : "") + "after " + Math.round((performance.now() - began) / 1000) + " s";
     });
 
   await check("views of the list", async () => {
@@ -915,7 +921,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await must(() => /Draw the garden map/.test(text(".top-title")) && text(".top-state") === "ready", () => "it says " + text(".top-here"));
     const about = shown(".top-about > *").map((e) => e.textContent ?? "");
     if (about.length !== 3 || about.some((t) => !t) || !/garden-map$/.test(about[2])) throw new Error("account, machine and folder are " + about.join(" | "));
-    for (const [sel, level] of [[".top-go", "never"], [".lay-top > [title^='Toggle sidebar']", "free"], [".lay-top > [title^='Toggle shell']", "free"], [".lay-top > [title^='Settings']", "each"], [".top-back", "ask"], [".top-folder", "each"]] as const)
+    for (const [sel, level] of [[".top-go", "never"], [".lay-top > [title^='Toggle sidebar']", "free"], [".lay-top > [title^='Toggle shell']", "free"], [".lay-top > [title^='Settings']", "free"], [".top-back", "ask"], [".top-folder", "each"]] as const)
       if (one(sel).dataset.agent !== level) throw new Error(sel + " is " + one(sel).dataset.agent);
 
     // Back leads to what was in front, and names it before.
@@ -952,7 +958,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     const had = all(".lay-claude .term-tabs .term-tab");
     for (let i = 0; i <= before && !inFront().includes("Draw the garden map"); i++) {
       // One that runs elsewhere is asked about first, and nobody says yes here: the next press goes on.
-      await click(one(".top-needs-you"));
+      await (i % 2 ? click(one(".top-needs-you")) : key(KEY.y, "command"));
       await sleep(600);
     }
     if (!inFront().includes("Draw the garden map")) throw new Error("the number never led to the one that asks");
@@ -1493,6 +1499,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   });
 
   // ---------------------------------------------------------------- pictures
+  from("pictures");
   const view = async (name: string) => (one(".ses-toggle button", name).click(), sleep(300));
   const lower = async (name: string, sel: string) => {
     // One that is open would fold.
@@ -2228,6 +2235,12 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     return "two sessions told three things and wrote in a room, the person answered both ways and took one out";
   });
 
+  from("page");
+  await check("dark for this part", async () => {
+    if (hd.ctx.theme() !== "dark") await wants("Dark");
+    await must(() => hd.ctx.theme() === "dark", "the theme did not change");
+  });
+
   await check("one word for what a session does", async () => {
     // Its row, its tab and the top bar, with a terminal that says nothing, as on Windows: only Claude's own file speaks.
     const title = "Pick a font";
@@ -2250,6 +2263,22 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await all3("/runs shell", "ready", more);
     await all3("/runs waiting", "needs", "asks");
     await all3("/runs idle", "ready", "ready");
+    // A turn that ends while something else is in front: finished, until somebody looks. Its own file says so alone.
+    await all3("/runs busy", "work", "working");
+    const at = env.cwd.replace(/\/code\/.*/, "/.claude/sessions");
+    const files = await Promise.all((await api.fsList("local", at)).filter((f) => f.name.endsWith(".json")).map(async (f) => ({ path: at + "/" + f.name, text: (await api.fsReadText("local", at + "/" + f.name)).text, when: f.mtime ?? 0 })));
+    const its = files.filter((f) => /"status":"busy"/.test(f.text) && /"waitingFor":""/.test(f.text)).sort((a, b) => b.when - a.when)[0];
+    if (!its) throw new Error("no file of a session that works in " + at + ": " + files.map((f) => f.path).join(" "));
+    await click(one(".ses-row", "Name the beds"));
+    await must(() => inFront().includes("Name the beds"), "the other session is not in front");
+    await api.fsWriteText("local", its.path, its.text.replace('"busy"', '"idle"'));
+    const word = () => row().querySelector(".ses-time")?.textContent;
+    await must(() => signIn(tab()) === "done" && signIn(row()) === "done" && word() === "finished" && shown(".top-finished").length === 1, () => `after its turn: the tab has ${signIn(tab())}, the row ${signIn(row())} and ${JSON.stringify(word())}`, 5000);
+    if (env.pictures) await picture("dark-finished");
+    await click(one(".top-finished"));
+    await must(() => inFront().includes(title) && signIn(tab()) === "ready" && bar() === "ready", () => "after a look: " + inFront() + ", " + signIn(tab()) + ", " + bar());
+    await click(one(".lay-claude .term-tab", "Name the beds").querySelector<HTMLElement>(".term-tab-close")!);
+    await must(() => claude.count() === 1, "the other tab stayed");
     // As on a Mac: the terminal says "working" also while only something beside the prompt works.
     tells("/runs shell");
     await all3("/state working", "ready", more);
@@ -2890,6 +2919,51 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     if (!/No session open/.test(one(".lay-claude .term-empty").textContent ?? "")) throw new Error("the empty window says nothing");
     if (env.pictures) await picture("dark-empty");
   });
+  await check("the notch", async () => {
+    return checkNotch(async (name) => {
+      if (env.pictures) await picture("notch-" + name);
+    });
+  });
+
+  if (env.screen)
+    await check("the notch on the screen", async () => {
+      // The real one: it grows when another app is in front, its buttons count, and Tether stays where it is.
+      if (!env.pictures) throw new Skip("TETHER_SMOKE_PICTURES is not set");
+      const app = await api.appEnv("TETHER_SMOKE_APP");
+      const title = "Draw the garden map";
+      if (!shown(".lay-claude .term-tab").some((e) => e.textContent?.includes(title))) await open(title);
+      await click(one(".lay-claude .term-tab", title));
+      const ask = env.pictures + "/notch.json";
+      const was = env.pictures + "/notch-before.jsonl";
+      await api.fsWriteText("local", was, '{"permissionMode":"default"}\n');
+      await api.fsWriteText("local", ask, JSON.stringify({ session_id: "aaaaaaaa-0000-4000-8000-000000000001", cwd: env.cwd, permission_mode: "default", transcript_path: was, hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: "npm run draw -- --legend" }, permission_suggestions: [] }));
+      claude.sendText("/asks " + app + " " + ask + "\r");
+      await must(() => shown(".wts-row").some((r) => /npm run draw/.test(r.textContent ?? "")), "it was not asked", 10000);
+      try {
+        await hand("aside");
+        // The window grows when its page has said how high it is.
+        let mark: number[] = [];
+        for (const end = Date.now() + 8000; !(mark[2] === 420 && mark[3] > 120) && Date.now() < end; ) {
+          await sleep(300);
+          mark = (await hand("mark")).split(",").map(Number);
+        }
+        if (mark[2] !== 420 || mark[3] <= 120) throw new Error("the mark did not grow: " + mark);
+        for (const theme of ["dark", "light"]) {
+          await hand("desktop " + theme);
+          await sleep(1500);
+          await hand("screen " + env.pictures + "/notch-on-a-" + theme + "-desktop.b64");
+          pictures++;
+        }
+        // The first button of its last line: the no.
+        await hand("press-mark 46 " + (mark[3] - 28));
+        await must(() => /"deny"/.test(claude.screenText()), () => "the button did not count: " + gist(claude.screenText().split("\n").slice(-8).join("\n"), 8), 8000);
+        await hand("still-aside");
+      } finally {
+        await hand("front");
+      }
+      return "it grew, was read, and answered";
+    });
+
   // window-smoke.sh counts the files that arrived.
   if (env.pictures) await run("every picture", async () => String(pictures));
 }
