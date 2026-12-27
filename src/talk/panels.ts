@@ -424,7 +424,7 @@ export class Panels {
   private help(): void {
     const later = IS_MAC ? "⌘⏎" : "Ctrl+Shift+⏎";
     const keys: [string, string][] = [
-      ["⏎", "Send"], [later, "Send when Claude has finished"], ["Shift+⏎", "New line"], ["Ctrl+⏎", "What waits in Claude goes now"], ["Esc", "Stop the answer"],
+      ["⏎", "Send"], [later, "Send when Claude has finished"], ["Shift+⏎", "New line"], ...(IS_MAC ? [] : [["Ctrl+⏎", "Claude reads at once what it has"] as [string, string]]), ["Esc", "Stop the answer"],
       ["/", "Commands"], ["@", "Files"], ["!", "A command of the shell"], ["↑", "What you said before, in an empty box"], ["Ctrl+R", "Find what you said before"],
       ["Ctrl+S", "Put the draft aside, and back"], ["Shift+Tab", "What Claude asks for"], [IS_MAC ? "⌘V" : "Ctrl+V", "Also a picture"], [IS_MAC ? "⌘F" : "Ctrl+Shift+F", "Find on this page"], [IS_MAC ? "⌘J" : "Ctrl+Shift+J", "The terminal, and back"],
     ];

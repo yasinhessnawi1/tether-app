@@ -104,6 +104,7 @@
 .tk-diff .is-gone { background: color-mix(in srgb, var(--danger) 9%, var(--bg)); }
 .tk-now-line { display: flex; gap: 10px; align-items: baseline; }
 .tk-next { margin-top: 12px; padding: 8px 14px; border: 1px solid var(--border); border-radius: 8px; }
+.tk-next .tk-quiet { float: right; margin: -3px -8px 0 0; }
 .tk-next > div { font-size: calc(15px * var(--text-scale, 1)); line-height: calc(24px * var(--text-scale, 1)); color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }
 .tk-now { font-size: calc(13px * var(--text-scale, 1)); line-height: calc(20px * var(--text-scale, 1)); color: var(--fg-muted); font-variant-numeric: tabular-nums; }
 .tk-now b { font-weight: 600; color: var(--fg); }

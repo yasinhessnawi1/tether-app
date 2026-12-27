@@ -72,7 +72,11 @@ export class TalkPage {
   private readonly where = h("span", { class: "tk-where" });
   private readonly state = h("span", { class: "tk-state", role: "status" });
   private readonly col = h("div", { class: "tk-col" });
-  private readonly now = h("div", { class: "tk-now", hidden: true });
+  private readonly nowLine = h("div", { class: "tk-now-line" });
+  /** What Claude has and has not read. */
+  private readonly nextUp = h("div");
+  private nextIs = "";
+  private readonly now = h("div", { class: "tk-now", hidden: true }, this.nowLine, this.nextUp);
   private readonly room = h("div", { "aria-hidden": "true" });
   private readonly scroller: HTMLElement;
   /** In place of a conversation: why there is none. */
@@ -819,11 +823,14 @@ export class TalkPage {
     const began = [...this.rows].reverse().find((r) => r.kind === "person")?.at ?? 0;
     const s = began ? Math.max(0, Math.round((Date.now() - began) / 1000)) : 0;
     const time = !began ? "" : s < 60 ? s + " s" : Math.floor(s / 60) + " min " + (s % 60) + " s";
-    clear(this.now);
-    this.now.append(
-      h("div", { class: "tk-now-line" }, h("b", null, "Working"), h("span", null, [step && "runs " + (step.row.name ?? ""), time].filter(Boolean).join(" · "))),
-      ...this.kept.handed.map((t) => h("div", { class: "tk-next" }, h("span", null, "Claude reads this next"), h("div", null, t))),
-    );
+    this.nowLine.replaceChildren(h("b", null, "Working"), h("span", null, [step && "runs " + (step.row.name ?? ""), time].filter(Boolean).join(" · ")));
+    const { handed } = this.kept;
+    // The button keeps the keyboard while the time runs.
+    if (JSON.stringify(handed) === this.nextIs) return;
+    this.nextIs = JSON.stringify(handed);
+    const go = h("button", { class: "tk-quiet", type: "button", title: "Claude stops what it does and reads it", "data-agent": "never" }, "Read it now");
+    go.addEventListener("click", (e) => e.isTrusted && void this.goNow());
+    this.nextUp.replaceChildren(...handed.map((t, i) => h("div", { class: "tk-next" }, h("span", null, "Claude reads this next"), i === handed.length - 1 && go, h("div", null, t))));
   }
 
   /** A page is never blank without a word about it. */

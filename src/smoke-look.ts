@@ -2087,11 +2087,12 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
         history: [{ text: "How many rows are in the table?", at: Date.now() - 60000, folder: env.cwd }, { text: "Print two copies\nand one for the wall", at: Date.now() - 86400000, folder: env.cwd }],
       };
       lists.usage = { ...(lists.now as object), parts: [{ name: "System prompt", tokens: 3200 }, { name: "Tools", tokens: 14100 }, { name: "Memory files", tokens: 1900 }, { name: "Messages", tokens: 42100 }], files: [{ path: env.cwd + "/CLAUDE.md", type: "Project", tokens: 1900 }], cost: { usd: 1.42 } };
+      let works = false;
       const real = { list: api.talkList, look: api.talkLook, mode: api.talkMode };
       api.talkList = async (_, what) => lists[what] ?? [];
       api.talkLook = async (tab, had) => {
         const s = await real.look(tab, had);
-        return "facts" in s ? { ...s, facts: { ...s.facts, live: true, blocks: null } } : s;
+        return "facts" in s ? { ...s, facts: { ...s.facts, live: true, blocks: null, state: works ? "answers" : s.facts.state } } : s;
       };
       try {
         const row = () => one(".tk-row").textContent ?? "";
@@ -2212,8 +2213,26 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           await key(KEY.escape);
           await key(KEY.enter);
           await must(() => copied === "Done: And one for the wall", () => "/copy took " + gist(copied));
-          await key(KEY.enter, "control");
-          await must(() => /Nothing waits/.test(shown(".tk-note-line")[0]?.textContent ?? ""), "Ctrl+Enter says nothing");
+          // It works, has something it has not read, and is told to read it at once.
+          works = true;
+          api.talkSend = async () => "handed";
+          let nows = 0;
+          const goNow = api.talkNow;
+          api.talkNow = async () => (nows++, "sent");
+          try {
+            await must(() => /Working/.test(one(".tk-state").textContent ?? ""), "it does not work");
+            await click(field());
+            await hand("type Use the green one");
+            await key(KEY.enter);
+            await must(() => /Use the green one/.test(shown(".tk-next")[0]?.textContent ?? ""), () => "what Claude reads next is not there; " + one(".tk-box").textContent);
+            await picture("dark-page-next");
+            await click(one(".tk-next button", "Read it now"));
+            await must(() => nows === 1, "the button said nothing");
+          } finally {
+            api.talkNow = goNow;
+            works = false;
+          }
+          await must(() => !shown(".tk-next").length && /Ready/.test(one(".tk-state").textContent ?? ""), "it still waits");
         } finally {
           api.talkSend = send;
           api.clipboardWrite = copy;

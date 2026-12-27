@@ -235,7 +235,7 @@ export class Box {
     else if (e.key === "Backspace" && empty && this.queue.pictures.length) own(() => this.drop(this.queue.pictures[this.queue.pictures.length - 1]));
     else if (e.key === "Enter") {
       const later = IS_MAC ? e.metaKey : e.ctrlKey && e.shiftKey;
-      if (e.ctrlKey && !e.shiftKey && !e.metaKey && !e.altKey) return own(() => !e.repeat && this.hands.sheet("now"));
+      if (e.ctrlKey && !e.shiftKey && !e.metaKey && !e.altKey) return own(() => !e.repeat && this.hands.sheet("now")); // a Mac opens its own menu with this one
       // A new line.
       if (!later && (e.shiftKey || e.altKey || mainKey(e) || e.ctrlKey)) return;
       own(() => !e.repeat && this.send(later));
