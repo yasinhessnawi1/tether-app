@@ -76,6 +76,7 @@ export function mountTalk(acts: TalkActs): Talk {
   /** What is there already stays, so a button does not change under the pointer while the answer grows. */
   const fill = (el: Element, t: PersonaTurn) => {
     const text = t.live ?? t.answer?.text ?? "";
+    el.classList.toggle("is-plain", !made);
     if (made) made.fill(el, text, look(t), t.live !== null);
     else el.textContent = text;
   };

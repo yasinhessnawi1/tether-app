@@ -71,7 +71,7 @@ describe("an answer is foreign text", () => {
 });
 
 it("a voice says no marks", () => {
-  expect(spoken(of("## Now\n\n- **See:** the `map` [s-41c0]\n- [docs](https://example.com/x)\n\n```ts\nlet a\n```"))).toBe("Now\nSee: the map Draw the map in garden\ndocs example.com\nlet a");
+  expect(spoken(of("## Now\n\n- **North:** the `map` [s-41c0]\n- [docs](https://example.com/x)\n\n```ts\nlet a\n```"))).toBe("Now\nNorth: the map Draw the map in garden\ndocs example.com\nlet a");
 });
 
 describe("an answer that grows", () => {
@@ -80,8 +80,8 @@ describe("an answer that grows", () => {
     "",
     "They lie **north and south**, and `beds.csv` has them [s-41c0]. *Two* wait [q-12ab, d-1111]:",
     "",
-    "- **See:** all of the map",
-    "- **Read:** the [table](https://example.com/table) and ``a ` b``",
+    "- **North:** all of the map",
+    "- **South:** the [table](https://example.com/table) and ``a ` b``",
     "  - one more **`bold code`** inside",
     "- plain",
     "",

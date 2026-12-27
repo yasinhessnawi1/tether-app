@@ -17,7 +17,11 @@ const NOTHING: Look = { at: 0, since: 0, known: {}, where: {} };
 function made(html: string): DocumentFragment {
   const all = sanitized(html);
   for (const s of all.querySelectorAll<HTMLElement>("span[data-ref]:not(.is-gone)")) s.replaceWith(h("button", { class: s.className, type: "button", "data-ref": s.dataset.ref, title: s.title, "aria-label": `${s.textContent}. ${s.title}` }, h("span", null, s.textContent)));
-  for (const s of all.querySelectorAll<HTMLElement>("span[data-ref].is-gone")) s.replaceChildren(h("span", null, s.textContent));
+  // This one does nothing, and is reached by keyboard only to be read.
+  for (const s of all.querySelectorAll<HTMLElement>("span[data-ref].is-gone")) {
+    for (const [k, v] of [["role", "note"], ["tabindex", "0"], ["aria-label", `${s.textContent}. ${s.title}`]]) s.setAttribute(k, v);
+    s.replaceChildren(h("span", null, s.textContent));
+  }
   for (const head of all.querySelectorAll(".tk-code-head")) head.append(h("button", { class: "tk-quiet", type: "button", title: "Copy this code", "data-copy": "" }, "Copy"));
   return all;
 }
@@ -113,7 +117,7 @@ export function presses(host: HTMLElement, acts: { open(ref: string): void; fail
   host.addEventListener("focusin", (e) => {
     const on = e.target as HTMLElement;
     if (line.contains(on)) return;
-    if (!on.matches("button[data-ref]") || !on.matches(":focus-visible")) return tell();
+    if (!on.matches("[data-ref]") || !on.matches(":focus-visible")) return tell();
     line.hidden = false;
     line.setAttribute("role", "presentation");
     line.replaceChildren(h("div", { "aria-hidden": "true" }, on.title));

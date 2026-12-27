@@ -1983,7 +1983,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     const talkText = () => shown(".psn-talk").map((e) => e.textContent).join(" ");
     // Its first answer has a heading, a list, a table, code, a link and references, and none of their marks.
     const first = () => shown(".psn-answer")[0];
-    for (const what of ["h2", "p strong", "ul > li > strong", "ul ol > li", "td strong", "td .psn-ref", "pre code .hljs-keyword", 'a[data-to="https://example.com/guide/legend"]', "p .psn-ref", "p code"]) if (!first()?.querySelector(what)) throw new Error(`the first answer has no ${what}: ` + gist(first()?.textContent ?? "nothing", 40));
+    for (const what of ["h2", "p strong", "ul > li > strong", "ul ol > li", "td strong", "td .psn-ref", "pre code .hljs-keyword", 'a[data-to="https://example.com/guide/legend"]', "p .psn-ref", "li code"]) if (!first()?.querySelector(what)) throw new Error(`the first answer has no ${what}: ` + gist(first()?.textContent ?? "nothing", 40));
     const plain = first().cloneNode(true) as HTMLElement;
     plain.querySelectorAll("pre").forEach((p) => p.remove());
     if (/[*`|[\]#]/.test(plain.textContent ?? "")) throw new Error("it shows marks: " + gist(plain.textContent ?? "", 40));

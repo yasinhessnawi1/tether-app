@@ -122,7 +122,7 @@ const beds = rows.filter((r) => r.kind === "bed");
 ```
 
 How a legend is read stands in [the guide](https://example.com/guide/legend). Both wait for one answer [q-12ab, d-1111]."""
-names = {"q-12ab": "Which colour do the beds get, now that all twelve of them are on the map?", "s-41c0": "Name the beds", "d-1111": "docs/STATE.md in garden-map"}
+names = {"d-1111": "docs/STATE.md in garden-map", "q-12ab": "Which colour do the beds get, now that all twelve of them are on the map?", "s-41c0": "Name the beds"}
 said = [("The beds lie north and south. What comes next?", marks),
         ("The code of the greenhouse is 4711.", "I will remember the code."),
         ("That was too long for me. Use small words.", "I will. The legend is next.")]
@@ -131,7 +131,7 @@ for n, (typed, answer) in enumerate(said, 1):
     at = now - 1200000 + n * 60000
     lines += [{"w": "a", "t": "turn", "n": n, "at": at, "speaker": "owner", "parts": [{"typed": typed}]},
               {"w": "a", "t": "sent", "n": n, "at": at + 1000, "session": session, "speaker": "owner"},
-              {"w": "a", "t": "answer", "n": n, "at": at + 9000, "text": answer, "names": names if answer == marks else {}, "end": "answered"}]
+              {"w": "a", "t": "answer", "n": n, "at": at + 9000, "text": answer, **({"names": names} if answer == marks else {}), "end": "answered"}]
 with open(place + "/talks/varde.jsonl", "w") as f:
     for line in map(flat, lines):
         f.write(line[:-1] + ',"m":"' + mark(line) + '"}\n')
