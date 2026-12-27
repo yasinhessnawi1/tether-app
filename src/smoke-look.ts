@@ -935,11 +935,16 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await click(tab("Give every plant its colour"));
     await must(() => need() === before + 1, () => need() + " need you, before it were " + before);
     if (places() !== stood) throw new Error("the buttons moved from " + stood + " to " + places());
-    if (env.pictures) for (const theme of ["light", "dark"]) {
+    // The terminals hear of it too.
+    const put = (theme: "light" | "dark") => {
       document.documentElement.dataset.theme = theme;
+      hd.ctx.emit("theme", theme);
+    };
+    if (env.pictures) for (const theme of ["light", "dark"] as const) {
+      put(theme);
       await picture(theme + "-top-bar");
     }
-    document.documentElement.dataset.theme = hd.ctx.theme();
+    put(hd.ctx.theme());
     // Round and round, until it is this one's turn. One that has no tab yet gets one.
     const had = all(".lay-claude .term-tabs .term-tab");
     for (let i = 0; i <= before && !inFront().includes("Draw the garden map"); i++) {
@@ -974,11 +979,6 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     };
     await resize(SMALL);
     whole("in a small window");
-    for (const theme of ["light", "dark"]) {
-      document.documentElement.dataset.theme = theme;
-      if (env.pictures) await picture(theme + "-small");
-    }
-    document.documentElement.dataset.theme = hd.ctx.theme();
     await key(KEY.b, "command");
     await sleep(400);
     whole("in a small window with the other part");
