@@ -203,6 +203,9 @@ for r in $runs; do
     look)
       hand & alive="$alive $!"
       if [ -n "${GITHUB_ACTIONS:-}" ]; then
+        # The system asks there about the network for GitHub's own program, in the middle of the window, and takes
+        # the clicks meant for what lies below.
+        (while :; do killall UserNotificationCenter 2>/dev/null || :; sleep 1; done) & alive="$alive $!"
         (i=0; while sleep 10; do i=$((i + 1)); screencapture -x "$out/screen-$i.png"; done) & alive="$alive $!"
       fi
       port=$((20000 + $$ % 20000))
