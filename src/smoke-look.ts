@@ -2154,18 +2154,69 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           await must(() => !/One moment/.test(sheet().textContent ?? ""), name + " stays empty");
           fits(name);
           await picture("dark-page-" + file);
-          if (["use", "config", "servers"].includes(file)) {
-            await wants("Light");
-            await picture("light-page-" + file);
-            await resize(SMALL);
-            fits(name + ", small");
-            await picture("light-page-" + file + "-small");
-            await resize(LARGE);
-            await wants("Dark");
-          }
+          await wants("Light");
+          await picture("light-page-" + file);
+          await resize(SMALL);
+          fits(name + ", small");
+          await picture("light-page-" + file + "-small");
+          await resize(LARGE);
+          await wants("Dark");
           if (file === "config" && sheet().querySelectorAll(".tk-fixed").length !== 2) throw new Error("the rights can be changed here");
           await click(one(".tk-sheet-head [aria-label=Close]"));
           await must(() => !sheet(), name + " did not close");
+        }
+        // What a press there says to Claude, word for word. Nothing of it arrives anywhere.
+        const said3: string[] = [];
+        const send = api.talkSend;
+        const copy = api.clipboardWrite;
+        api.talkSend = async (_, m) => (said3.push(m.text + " " + m.run), "sent");
+        let copied = "";
+        api.clipboardWrite = async (t) => void (copied = t);
+        try {
+          const goes = (line: string) => must(() => said3.join() === line, () => "it said " + JSON.stringify(said3) + " and not " + line);
+          const from = async (line: string, name: string) => {
+            said3.length = 0;
+            await click(field());
+            await hand("type " + line);
+            await key(KEY.escape);
+            await key(KEY.enter);
+            await opens(name);
+            await must(() => !/One moment/.test(sheet().textContent ?? ""), name + " stays empty");
+          };
+          await from("/model", "Model");
+          await click(one(".tk-sheet .tk-choice", "Haiku"));
+          await goes("/model haiku false");
+          await from("/effort", "How hard it thinks");
+          await click(one(".tk-sheet .tk-choice", "low"));
+          await goes("/effort low false");
+          await from("/fast", "Fast mode");
+          await click(one(".tk-sheet .btn", "On"));
+          await goes("/fast on false");
+          await from("/mcp", "MCP servers");
+          await click(one(".tk-sheet .tk-quiet", "Switch off"));
+          await goes("/mcp disable maps false");
+          await from("/config", "Settings");
+          await click(one('.tk-sheet input[type="checkbox"]'));
+          await goes("/config verbose=false false");
+          // Claude's list still says what it said before, and so does the page.
+          await must(() => /did not change/.test(sheet()?.querySelector(".tk-warn")?.textContent ?? "") && (one('.tk-sheet input[type="checkbox"]') as HTMLInputElement).checked, () => "after it: " + sheet()?.textContent);
+          await from("/context", "Context and limits");
+          await click(one(".tk-sheet .btn", "Summarise"));
+          await goes("/compact false");
+          await from("/export", "Save this conversation");
+          await click(one(".tk-sheet .btn", "Copy all"));
+          await must(() => /^## You\n\nHow many rows/.test(copied) && /Done: And one for the wall/.test(copied), () => "copied was " + gist(copied));
+          await shuts();
+          await click(field());
+          await hand("type /copy");
+          await key(KEY.escape);
+          await key(KEY.enter);
+          await must(() => copied === "Done: And one for the wall", () => "/copy took " + gist(copied));
+          await key(KEY.enter, "control");
+          await must(() => /Nothing waits/.test(shown(".tk-note-line")[0]?.textContent ?? ""), "Ctrl+Enter says nothing");
+        } finally {
+          api.talkSend = send;
+          api.clipboardWrite = copy;
         }
         await click(field());
         await key(KEY.up);

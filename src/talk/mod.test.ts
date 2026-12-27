@@ -165,6 +165,22 @@ describe("the mod", () => {
     expect(said).toEqual([{ what: "ran", command: "compact", args: "the end" }]);
   });
 
+  it("does not know the effort between a change of it and the next answer", async () => {
+    const orders = [1, 2].map((id) => ({ id, do: "now" }));
+    const said: any[] = [];
+    let ready = false;
+    const m = await load({ TETHER_VIEW: "/t/1.sock" }, (path, init) => {
+      if (path === "/in") return said.push(...JSON.parse(init.body)), { ok: true, text: "" };
+      return ready && orders.length ? { ok: true, text: JSON.stringify(orders.shift()) } : { ok: true, text: "" };
+    });
+    await m.run("session.start", {});
+    await m.step([], { index: 0, effort: "high" });
+    await m.run("command.run", { command: "effort", args: "low", origin: { kind: "composer" } });
+    ready = true;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(said.find((s) => s.what === "answer")?.value.effort).toBeNull();
+  });
+
   it("lives in a Claude Code that knows no commands", async () => {
     const m = await load({}, never, {}, ["command.run"]);
     expect((await m.step([text("a")])).out).toEqual([text("a")]);

@@ -258,6 +258,8 @@ export function register(on) {
   try {
     on('command.run', async ($, e, next) => {
       if (e.origin?.kind === 'composer') note($, 'ran', { command: e.command, args: e.args })
+      // It is known again with the next answer.
+      if (e.command === 'effort' || e.command === 'model') effort = null
       return next(e)
     })
     runs = true

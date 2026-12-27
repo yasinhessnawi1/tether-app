@@ -86,7 +86,8 @@ export class Panels {
 
   private draw(title: string, ...parts: Part[]): void {
     const again = this.isOpen && this.el.getAttribute("aria-label") === title;
-    const had = again && this.el.contains(document.activeElement);
+    // A button that was switched off has let go of the keyboard.
+    const had = again && (document.activeElement === document.body || this.el.contains(document.activeElement));
     const shut = h("button", { class: "tk-quiet", type: "button", title: "Close (Esc)", "aria-label": "Close" }, "×");
     shut.addEventListener("click", () => this.shut());
     this.el.setAttribute("aria-label", title);

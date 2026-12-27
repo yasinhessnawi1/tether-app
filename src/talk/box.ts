@@ -226,11 +226,12 @@ export class Box {
     if (e.key === "j" && e.ctrlKey && only) own(() => this.put("\n"));
     else if (e.key === "s" && e.ctrlKey && only) own(() => this.aside());
     else if (e.key === "r" && e.ctrlKey && only) own(() => this.hands.sheet("history", this.field.value));
-    else if (e.key === "Tab" && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) own(() => this.hands.sheet("mode"));
+    // With a question there the keyboard walks back to its card, and no mode can be changed.
+    else if (e.key === "Tab" && e.shiftKey && this.facts?.state !== "asks" && !e.ctrlKey && !e.metaKey && !e.altKey) own(() => this.hands.sheet("mode"));
     else if (e.key === "?" && empty && !e.ctrlKey && !e.metaKey) own(() => this.hands.sheet("help"));
     else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.ctrlKey && only && (this.pastAt >= 0 || (empty && e.key === "ArrowUp"))) own(() => void this.walk(e.key === "ArrowUp" ? 1 : -1));
     // On a Mac these write letters.
-    else if (!IS_MAC && e.altKey && !e.ctrlKey && !e.metaKey && ["p", "o", "t"].includes(e.key)) own(() => this.hands.sheet(e.key === "t" ? "settings" : "model", e.key === "t" ? "thinking" : ""));
+    else if (!IS_MAC && e.altKey && !e.ctrlKey && !e.metaKey && ["p", "o", "t"].includes(e.key)) own(() => this.hands.sheet({ p: "model", o: "fast", t: "settings" }[e.key]!, e.key === "t" ? "thinking" : ""));
     else if (e.key === "Backspace" && empty && this.queue.pictures.length) own(() => this.drop(this.queue.pictures[this.queue.pictures.length - 1]));
     else if (e.key === "Enter") {
       const later = IS_MAC ? e.metaKey : e.ctrlKey && e.shiftKey;

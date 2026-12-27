@@ -229,6 +229,10 @@ fn by_the_box(p: &mut Page) {
     for what in ["commands", "config", "now", "usage", "rules", "servers", "history"] {
         let v = list(p, what);
         eprintln!("{what}: {}", v.to_string().chars().take(300).collect::<String>());
+        // Which of them the page may change is decided by these names, see `RIGHTS` in lists.ts.
+        for row in v.as_array().into_iter().flatten().filter(|_| what == "config") {
+            eprintln!("setting {} | {} | {} | {}", row["key"], row["label"], row["kind"], row["locked"]);
+        }
     }
     assert!(list(p, "commands").as_array().unwrap().iter().any(|c| c["name"] == "compact"));
     assert_eq!(list(p, "now")["mode"], "default");
@@ -245,8 +249,33 @@ fn by_the_box(p: &mut Page) {
         assert!(Instant::now() < end, "the setting is as before: {}", p.words());
         std::thread::sleep(Duration::from_millis(100));
     }
-    assert_eq!(p.press(Do::Run { text: "/effort low", empty: false, known: false }), Outcome::Sent);
-    p.rests("after the effort");
+    // What the lists of the page run. `Sent` is that it has begun; what came of it is looked at behind it.
+    let runs = |p: &mut Page, line: &str| {
+        assert_eq!(p.press(Do::Run { text: line, empty: false, known: false }), Outcome::Sent, "{line}: {}", p.words());
+        p.rests(line);
+        std::thread::sleep(Duration::from_millis(700));
+        p.rests(line);
+    };
+    for line in ["/fast on", "/fast off", "/effort ultracode on", "/effort ultracode off", "/effort low", "/model haiku"] {
+        runs(p, line);
+    }
+    assert!(list(p, "now")["effort"].is_null(), "of the answer before");
+    p.answered("Who are you now");
+    let model = p.look().model;
+    eprintln!("the model is {model:?}, the effort {}", list(p, "now")["effort"]);
+    assert!(model.is_some_and(|m| m.contains("haiku")));
+    runs(p, "/model default");
+    let server = |p: &Page| list(p, "servers").as_array().unwrap().iter().find(|s| s["name"] == "nobody").map(|s| s["state"].clone());
+    assert!(server(p).is_some(), "{}", list(p, "servers"));
+    for (line, off) in [("/mcp disable nobody", true), ("/mcp enable nobody", false), ("/mcp reconnect nobody", false)] {
+        runs(p, line);
+        let end = Instant::now() + Duration::from_secs(10);
+        while (server(p) == Some(json!("disabled"))) != off {
+            assert!(Instant::now() < end, "{line}: {:?}", server(p));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        eprintln!("{line}: {:?}", server(p));
+    }
 
     // There and back, and never one that was not asked for.
     for want in ["plan", "acceptEdits", "default"] {
@@ -283,6 +312,8 @@ fn by_the_box(p: &mut Page) {
     p.types(b"\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f");
     std::thread::sleep(Duration::from_millis(500));
     p.answered("And on we go");
+    runs(p, "/compact");
+    p.until("the summary", 60, |f, rows| f.state == State::Prompt && rows.iter().any(|r| r.kind == Kind::Compact));
 }
 
 /// A session from before the pages were switched on gets the mod by a restart, and is the same one after it.
@@ -388,7 +419,7 @@ fn the_page_and_the_real_claude() {
     for (name, _) in std::env::vars().filter(|(k, _)| k == "CI" || k == "CLAUDE_CONFIG_DIR" || k.starts_with("GITHUB_") || k.starts_with("RUNNER_")) {
         std::env::remove_var(name);
     }
-    let state = json!({ "hasCompletedOnboarding": true, "theme": "dark", "customApiKeyResponses": { "approved": [KEY[KEY.len() - 20..]], "rejected": [] } });
+    let state = json!({ "hasCompletedOnboarding": true, "theme": "dark", "mcpServers": { "nobody": { "command": "there-is-no-such-program" } }, "customApiKeyResponses": { "approved": [KEY[KEY.len() - 20..]], "rejected": [] } });
     std::fs::write(home.join(".claude.json"), state.to_string()).unwrap();
     let work = root.join("work");
     std::fs::create_dir_all(&work).unwrap();
