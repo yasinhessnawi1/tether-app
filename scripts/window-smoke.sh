@@ -90,9 +90,9 @@ note colours feedback "One colour for each plant" "Never two greens side by side
 note beds project "The beds lie north and south" "Drawn from one table. See [[colours]] and [[legend]]."
 printf -- '- [Colours](colours.md)\n- [Beds](beds.md)\n' > "$notes/MEMORY.md"
 # What somebody and the persona said before, with one note. Nobody is set up there yet.
-python3 - "$home" "$studio" <<'END'
+python3 - "$home" "$studio" "$garden" <<'END'
 import hashlib, json, os, re, sys, time
-home, account = sys.argv[1:]
+home, account, garden = sys.argv[1:]
 place = home + "/Library/Application Support/tether/persona"
 session, now = "bbbbbbbb-0000-4000-8000-000000000001", int(time.time() * 1000)
 sha = lambda t: hashlib.sha256(t.encode()).hexdigest()
@@ -116,7 +116,14 @@ turn = "t-%d-%s" % (at, mark(flat([typed]))[:8])
 note = {"id": "k-0000000001-0000000001", "quote": "Use small words.", "text": "Small words, short answers", "open": [], "turn": turn, "place": {"part": 0, "from": 26, "to": 42}, "at": at, "since": at, "days": ["2026-01-01"], "is": "tried"}
 notes = json.dumps({"notes": [note]}, indent=2)
 open(place + "/notes.json", "w").write(notes)
-open(place + "/accepted.json", "w").write(json.dumps({"notes.json": notes}))
+# A keeper that is no more has left two lines for the one above. Its project is known, and has no tick.
+project = "p-0000000a"
+known = json.dumps({project: {"name": "garden-map", "folders": {"local": [garden]}, "names": [], "seen": now}}, indent=2)
+left = lambda n, kind, text: {"id": "m-000000000%d" % n, "from": project, "kind": kind, "text": text, "at": at + n * 60000, "turn": "t-%d-0000000%d" % (n, n), "told": None}
+passed = json.dumps({"notes": [left(1, "done", "The legend is drawn. Nobody has looked at it on paper yet."), left(2, "doubt", "The table says twelve beds and the map shows eleven.")]}, indent=2)
+open(place + "/projects.json", "w").write(known)
+open(place + "/passed.json", "w").write(passed)
+open(place + "/accepted.json", "w").write(json.dumps({"notes.json": notes, "projects.json": known, "passed.json": passed}))
 folder = account + "/projects/" + re.sub("[^A-Za-z0-9]", "-", place + "/home")
 os.makedirs(folder)
 open(folder + "/" + session + ".jsonl", "w").write("{}\n")

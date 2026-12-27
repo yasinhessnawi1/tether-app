@@ -304,6 +304,8 @@ export interface PersonaShown {
   list: PersonaItem[];
   /** How the person wants it, by what it noted. The newest first. */
   notes: PersonaNote[];
+  /** What keepers left for the one above, the newest first. At a keeper only its own. */
+  passed: PersonaPassed[];
   /** The switch. */
   on: boolean;
   today: PersonaUsed;
@@ -329,11 +331,25 @@ export interface PersonaNote {
   state: "tried" | "kept" | "back" | "old" | "full" | "closed";
 }
 
+/** A note from a keeper to the one above. */
+export interface PersonaPassed {
+  id: string;
+  /** The name of the keeper. The text is what this program says, never the person's word. */
+  from: string;
+  kind: "needs" | "done" | "doubt";
+  text: string;
+  at: number;
+  /** When it was put before the one above. */
+  told: number | null;
+  /** False: its project, or one that it names, has no tick. */
+  open: boolean;
+}
+
 /** A message of the person, cut short. */
 export interface PersonaSaid { n: number; at: number; text: string; pasted: number; answer: string | null }
 
 /** What goes when a message is forgotten, and what stays: transcripts are Claude's own files. */
-export interface PersonaGoes { notes: string[]; items: string[]; closing: boolean; damaged: boolean; transcripts: string[]; in_head: boolean }
+export interface PersonaGoes { notes: string[]; passed: string[]; items: string[]; closing: boolean; damaged: boolean; transcripts: string[]; in_head: boolean }
 
 /** clicked: the person wrote it, or clicked it. */
 export interface PersonaItem { n: number; id: string; text: string; since: string; clicked: boolean; project?: string }

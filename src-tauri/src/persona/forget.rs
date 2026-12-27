@@ -1,6 +1,6 @@
 //! What the person has forgotten: a message with its answer, or a note. First it is written down that
 //! something was forgotten, without a word of it. Everything that holds words of the talk goes by that:
-//! the talk, the memory, the list and the notes. So nothing brings them back, whether that is another
+//! the talk, the memory, the list, the notes and what a keeper left. So nothing brings them back, whether that is another
 //! Tether that still has them, an older one, or a copy that was put back.
 
 use std::collections::HashSet;
@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::awake::transcript;
 use super::list::{self, Ours};
 use super::notes::{self, Notes};
+use super::passed;
 use super::speak::{key_of, mark, name};
 use super::tab::Account;
 use super::talk::{Part, Turn};
@@ -154,6 +155,8 @@ pub struct Goes {
     pub notes: Vec<String>,
     /// What it put on the list by itself while it answered.
     pub items: Vec<String>,
+    /// What a keeper left for the one above while it answered.
+    pub passed: Vec<String>,
     /// Its own note at the end of that talk.
     pub closing: bool,
     /// Damaged files of the memory, which hold the talk too.
@@ -248,6 +251,7 @@ impl Personas {
         }
         let goes = Goes {
             notes: self.counts::<Notes>(dir, notes::FILE)?.of(&its),
+            passed: self.passed_at(dir, &its)?,
             items: added.iter().map(|i| i.2.clone()).collect(),
             closing: closing.is_some(),
             damaged: super::memory::has_damaged(dir),
@@ -276,25 +280,26 @@ impl Personas {
         Ok(goes)
     }
 
-    /// Takes a note out, with the sentence in it. The message it is from stays.
+    /// Takes a note out, with the sentence in it, or one that a keeper left. The message it is from stays.
     pub fn forget_note(&self, id: &Id, dir: &Path, note: &str) -> Result<(), String> {
         {
             let _held = self.files();
             self.all_agreed(id, dir)?;
-            if !self.has_note(id, dir, note)? {
+            if !self.has_note(id, dir, note)? && !self.has_passed(id, dir, note)? {
                 return Err("This note is not there any more.".into());
             }
             append(dir, &self.kept(id, dir, |k| k.key())??, &Line { at: shelf::now(), note: Some(note.into()), ..Line::default() })?;
         }
-        self.goes_out(id, dir)?;
-        self.look_again(id);
-        Ok(())
+        let out = self.goes_out(id, dir);
+        // It may stand on more than one page.
+        self.passed_changed(None);
+        out
     }
 
     /// A file that somebody else changed may have the same words, and stays as it is until the person has
     /// looked at it.
     fn all_agreed(&self, id: &Id, dir: &Path) -> Result<(), String> {
-        let mut all: Vec<String> = self.changed(dir)?.into_iter().map(|c| c.file).filter(|f| [list::FILE, notes::FILE, FILE].contains(&f.as_str())).collect();
+        let mut all: Vec<String> = self.changed(dir)?.into_iter().map(|c| c.file).filter(|f| [list::FILE, notes::FILE, passed::FILE, FILE].contains(&f.as_str())).collect();
         all.extend(self.foreign(id, dir)?.map(|c| c.file));
         all.extend(self.memory_shown(id, dir).1.into_iter().map(|c| c.file));
         if all.is_empty() {

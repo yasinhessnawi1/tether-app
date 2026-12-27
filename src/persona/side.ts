@@ -1,6 +1,7 @@
-import type { PersonaItem, PersonaProject, PersonaShown, Reported } from "../api";
+import type { PersonaItem, PersonaPassed, PersonaProject, PersonaShown, Reported } from "../api";
 import { h } from "../dom";
-import { accountLine, askedFor, doingWord, kindWord, leftOut, movedUp, stillLine, waitsOf } from "./pure";
+import { calmButton } from "./button";
+import { accountLine, askedFor, doingWord, kindWord, leftOut, movedUp, passedLine, stillLine, waitsOf } from "./pure";
 
 export interface SideActs {
   /** Goes to what a short name stands for. */
@@ -18,6 +19,8 @@ export interface SideActs {
   knows(): void;
   /** Changes the list, as the person's own wish. */
   list(op: "done" | "drop" | "order", ids: string[]): void;
+  /** Deletes what a keeper left. */
+  drop(note: PersonaPassed): void;
   /** Where a new item is written. It is the same one each time, so what stands in it stays. */
   add: HTMLElement;
 }
@@ -66,6 +69,23 @@ function item(i: PersonaItem, all: PersonaItem[], s: PersonaShown, acts: SideAct
     i !== all[0] && act("Up", "Move it up", "order", movedUp(all.map((x) => x.id), i.id)),
     act("Done", "It is done", "done", [i.id]),
     act("Drop", "Take it off the list", "drop", [i.id]),
+  );
+}
+
+/** What keepers left for the one above all. Each is what a program says, and it stands here so that the person can see it. */
+function passed(s: PersonaShown, acts: SideActs): HTMLElement | null {
+  if (!s.passed.length) return null;
+  const above = s.everyone.find((o) => o.id === "varde")?.name || "the one above";
+  const title = s.id === "varde" ? "Notes from keepers" : `Left for ${above}`;
+  const row = (p: PersonaPassed) => h("div", { class: "psn-session" }, h("div", { class: "psn-what" }, h("div", null, p.text), h("div", { class: "psn-dim" }, passedLine(p, above, Date.now()))), calmButton("Delete", () => acts.drop(p), "passed " + p.id));
+  const [first, rest] = [s.passed.slice(0, 5), s.passed.slice(5)];
+  return h(
+    "section",
+    { class: "psn-passed", "aria-label": title },
+    h("h3", null, title),
+    first.map(row),
+    rest.length > 0 && h("details", null, h("summary", { class: "psn-dim", "data-key": "passed more" }, `${rest.length} more`), rest.map(row)),
+    h("div", { class: "psn-dim" }, `Their own words, not yours. They allow nothing and wake nobody. What ${above} got may still be in its talk after you delete it here.`),
   );
 }
 
@@ -119,6 +139,7 @@ export function side(s: PersonaShown, acts: SideActs): HTMLElement {
         s.still.slice(0, 5).map((x) => h("div", { class: "psn-session" }, h("div", { class: "psn-what" }, x.name + ": " + (x.title || "Without a title")), small("Open", "still " + x.id, () => acts.open(x.id)))),
         s.still.length > 5 && h("div", { class: "psn-dim" }, `${s.still.length - 5} more.`),
       ),
+    passed(s, acts),
     acts.settings && keepers(s, acts),
     o.projects.map((p) => project(p, acts)),
     leftOut(o).map((t) => h("div", { class: "psn-dim" }, t)),

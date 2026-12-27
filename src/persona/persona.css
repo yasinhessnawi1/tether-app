@@ -25,6 +25,7 @@
 .psn-lines { margin: 2px 0 10px; padding-left: 18px; list-style: disc; }
 .psn-lines > li { padding: 1px 0; }
 .psn-leave { margin-top: 18px; }
+.psn-passed > details > summary { cursor: pointer; }
 .psn-birth .psn-add > .ses-input { flex: 1 1 auto; }
 .psn-main { flex: 1 1 auto; min-height: 0; display: flex; }
 .psn-main > [hidden] { display: none; }

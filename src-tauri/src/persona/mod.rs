@@ -34,6 +34,7 @@ pub mod keepers;
 mod memory;
 pub mod notes;
 pub mod overview;
+mod passed;
 pub mod projects;
 pub mod said;
 pub mod speak;

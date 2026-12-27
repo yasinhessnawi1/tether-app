@@ -15,6 +15,7 @@ use super::character::{self, Character};
 use super::forget::{self, Forgotten};
 use super::list::{self, Ours};
 use super::notes::{self, Notes};
+use super::passed::{self, Passed};
 use super::projects::{self, Known};
 use super::{lock, Id, Personas};
 use crate::peer::store::write_private;
@@ -72,6 +73,7 @@ fn scrubbed(file: &str, text: &str, gone: &Forgotten) -> Option<String> {
         _ if gone.generation == 0 => None,
         list::FILE => without(text, |all: &mut Ours| all.forget(gone)),
         notes::FILE => without(text, |all: &mut Notes| all.forget(gone)),
+        passed::FILE => without(text, |all: &mut Passed| all.forget(gone)),
         _ => None,
     }
 }
@@ -103,7 +105,7 @@ impl Personas {
             if changes {
                 super::write(&dir.join(FILE), all)?;
             }
-            for file in [list::FILE, notes::FILE] {
+            for file in [list::FILE, notes::FILE, passed::FILE] {
                 let at = dir.join(file);
                 if let Some(text) = stands(&at, all.get(file)).0.and_then(|t| scrubbed(file, &t, &gone)) {
                     write_private(&at, text.as_bytes())?;
@@ -231,7 +233,7 @@ impl Personas {
             Changed { file: file.into(), was: was.cloned(), is, sha }
         };
         let mut all: Vec<Changed> = agreed.iter().filter(|(file, _)| *file != LIST).map(|(file, text)| of(file, Some(text))).filter(|c| c.is != c.was).collect();
-        let own = [bounds::FILE, list::FILE, notes::FILE, projects::FILE];
+        let own = [bounds::FILE, list::FILE, notes::FILE, passed::FILE, projects::FILE];
         if self.is_broken(dir) {
             all.push(Changed { file: forget::FILE.into(), was: None, is: None, sha: stands(&dir.join(forget::FILE), None).1 });
         }
@@ -276,6 +278,7 @@ impl Personas {
             bounds::FILE => bounds::parse(&text).map(drop),
             list::FILE => serde_json::from_str::<Ours>(&text).map(drop).map_err(broken),
             notes::FILE => serde_json::from_str::<Notes>(&text).map(drop).map_err(broken),
+            passed::FILE => serde_json::from_str::<Passed>(&text).map(drop).map_err(broken),
             projects::FILE => serde_json::from_str::<Known>(&text).map(drop).map_err(broken),
             _ => Character::parse(&text).map(drop),
         }?;

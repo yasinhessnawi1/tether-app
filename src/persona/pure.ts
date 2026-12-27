@@ -1,4 +1,4 @@
-import type { PersonaChanged, PersonaGoes, PersonaNote, PersonaPart, PersonaSession, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn, PersonaUsed, PersonaWait, PersonaOne } from "../api";
+import type { PersonaChanged, PersonaGoes, PersonaNote, PersonaOne, PersonaPart, PersonaPassed, PersonaSession, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn, PersonaUsed, PersonaWait } from "../api";
 
 /** Only what stands in the field at first; the person gives it any name. */
 export const NAME = "Varde";
@@ -335,6 +335,7 @@ export function goesLines(g: PersonaGoes, name: string): string[] {
   return [
     "Your message, its answer and what the memory has of them are deleted. This cannot be undone.",
     g.notes.length > 0 && `This goes with it, because it was noted there: ${quoted(g.notes)}.`,
+    g.passed.length > 0 && `${name} left this for the one above all projects then, and it goes too: ${quoted(g.passed)}. If that one has read it, it may still have it in its talk.`,
     g.items.length > 0 && `${name} put this on our list then, and it goes too: ${quoted(g.items)}.`,
     g.closing && `The note that ${name} wrote for itself at the end of that talk goes too.`,
     g.damaged && "The damaged files of its memory go too, because nobody can take single words out of them.",
@@ -346,6 +347,16 @@ export const STAYS_WITH_CLAUDE = "Claude's own record of that talk still has the
 export const IN_HEAD = (name: string): string => `${name} may still have it in its head until its talk begins anew.`;
 
 // ---------------------------------------------------------------- the side
+
+const PASSED_IS: Record<PersonaPassed["kind"], string> = { needs: "Says that something is missing", done: "Says that something is done", doubt: "Says that something looks wrong" };
+
+/** Under a note that a keeper left. `above`: the name of the one it is for. */
+export const passedLine = (p: PersonaPassed, above: string, now: number): string =>
+  [
+    `${p.from}, ${timeOf(p.at, now)}`,
+    PASSED_IS[p.kind],
+    p.told !== null ? `${above} got it ${timeOf(p.told, now)}` : p.open ? `${above} gets it with your next message there` : `${above} does not get it: a project in it has no tick`,
+  ].join(". ") + ".";
 
 export interface Waits extends PersonaWait { project: string }
 

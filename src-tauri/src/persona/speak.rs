@@ -25,6 +25,8 @@ use crate::shelf;
 pub(super) const FRESH: u64 = 2 * 60_000;
 /// Of a file that is shown to the person, in bytes.
 const SHOWN: usize = 200_000;
+/// Where nobody could look.
+const NOTES: &str = "the notes from keepers";
 /// Begins what is said when words could not be taken out.
 const NOT_OUT: &str = "What was forgotten could not be taken out of the file of the talk";
 /// What Tether marks its own lines with.
@@ -468,6 +470,11 @@ impl Personas {
         }
     }
 
+    /// Those whose talks were looked at since Tether runs.
+    pub(super) fn talking(&self) -> Vec<Id> {
+        lock(&self.0.talks).keys().cloned().collect()
+    }
+
     /// The list or the note has changed.
     pub(super) fn look_again(&self, id: &Id) {
         self.tell(id, Event::LookAgain);
@@ -634,11 +641,17 @@ impl Personas {
         });
         let memory = self.memory_line(id, dir);
         let wishes = self.told_wishes(id, dir, true, &mut lost);
+        // One that goes on has had them.
+        let passed = if goes_on || *id != Id::Varde || seen.is_none() { Ok(0) } else { self.passed_before(dir) };
+        let passed = passed.unwrap_or_else(|_| {
+            lost.push(NOTES.into());
+            0
+        });
         let now = shelf::now();
         self.kept(id, dir, |k| {
             let see = seen.as_ref().map(|(known, open)| Sight { known, open, one: false });
             let back = k.talk.back().filter(|t| t.speaker == Speaker::Owner).filter_map(|t| turn_now(id, t, see)).take(20);
-            let before = (!goes_on).then(|| Before { note, back: back.collect() });
+            let before = (!goes_on).then(|| Before { note, back: back.collect(), passed });
             block::start(before, &list, &projects, &memory, &wishes, &lost, now)
         })
     }
@@ -673,11 +686,16 @@ impl Personas {
         let (seen, list, mut lost) = self.open_list(id, dir);
         let wishes = self.told_wishes(id, dir, false, &mut lost);
         let memory = self.remembered(id, dir, l);
+        let passed = if *id == Id::Varde && l.speaker == Speaker::Owner && seen.is_some() { self.passes_on(dir) } else { Ok(Vec::new()) };
+        let passed = passed.unwrap_or_else(|_| {
+            lost.push(NOTES.into());
+            Vec::new()
+        });
         let Some((known, open)) = seen else {
             return block::turn(l, &Around { memory, wishes, list, not_reached: lost, ..Around::default() }, shelf::now());
         };
         let now = shelf::now();
-        let mut around = Around { about: about(l, &known, &open), memory, wishes, list, not_reached: lost, ..Around::default() };
+        let mut around = Around { about: about(l, &known, &open), memory, wishes, passed, list, not_reached: lost, ..Around::default() };
         if let Some((at, found)) = lock(&self.0.seen).as_ref().filter(|(at, _)| at + FRESH > now) {
             let mut told = lock(&self.0.told);
             // From the last look on that it was told of, and not from its last turn: that look was older.

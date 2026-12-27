@@ -13,6 +13,7 @@ use super::budget::{self, Used};
 use super::overview::{self, Place, Sources, Still};
 use super::list::{self, Ours};
 use super::notes;
+use super::passed;
 use super::keepers::One;
 use super::projects::{self, Known, Sight, RECENT};
 use super::{character, is_on, lock, which, Id, Personas, ProjectId};
@@ -44,6 +45,8 @@ pub struct Shown {
     pub list: Value,
     /// How the person wants it: what it noted, the newest first.
     pub notes: Vec<notes::View>,
+    /// What keepers left for the one above, the newest first. At a keeper only its own.
+    pub passed: Vec<passed::View>,
     /// The switch.
     pub on: bool,
     pub today: Used,
@@ -168,6 +171,10 @@ impl Personas {
             problem.push(e);
             Vec::new()
         });
+        let passed = self.passed(id, dir).unwrap_or_else(|e| {
+            problem.push(e);
+            Vec::new()
+        });
         let ours: Ours = self.counts(dir, list::FILE).map_err(|e| problem.push(e)).unwrap_or_default();
         let listed = ours.projects();
         let mut refs = lock(&self.0.refs);
@@ -215,6 +222,7 @@ impl Personas {
             since: self.0.began,
             list: ours.shown(Sight::of(id, &known, &open), true),
             notes,
+            passed,
             on: is_on(dir),
             today,
             changed,

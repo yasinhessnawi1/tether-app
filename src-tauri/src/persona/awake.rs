@@ -933,6 +933,7 @@ impl Personas {
 fn tools_change(name: &str, args: &Value) -> bool {
     match name {
         "list" => !args["do"].is_null(),
+        "pass_on" => !args["text"].is_null(),
         "overview" | "read" | "recall" => false,
         _ => true,
     }
@@ -961,7 +962,7 @@ mod tests {
 
     #[test]
     fn only_a_change_is_not_done_twice() {
-        for (name, args, is) in [("overview", json!({}), false), ("read", json!({ "id": "s-1" }), false), ("list", json!({}), false), ("recall", json!({ "words": ["cart"] }), false), ("note", json!({}), true), ("list", json!({ "do": "add" }), true), ("close_talk", json!({}), true), ("act", json!({}), true)] {
+        for (name, args, is) in [("overview", json!({}), false), ("read", json!({ "id": "s-1" }), false), ("list", json!({}), false), ("recall", json!({ "words": ["cart"] }), false), ("note", json!({}), true), ("list", json!({ "do": "add" }), true), ("pass_on", json!({}), false), ("pass_on", json!({ "text": "x" }), true), ("close_talk", json!({}), true), ("act", json!({}), true)] {
             assert_eq!(tools_change(name, &args), is, "{name} {args}");
         }
     }

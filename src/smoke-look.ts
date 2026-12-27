@@ -1612,14 +1612,30 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await must(() => /The next message begins a new talk/.test(known()), () => "no new talk: " + gist(known()));
     await key(KEY.escape);
     await must(() => shown(".psn-known").length === 0 && shown(".psn-project").length > 0, "Escape does not lead back to the side");
-    // One for the garden: read first, then made by a click, and looked at by keyboard. Nobody wakes.
     const rootText = () => shown(".psn-one").map((e) => e.textContent).join(" ");
-    const names = () => shown(".psn-name").map((e) => e.textContent ?? "");
-    if (names().length) throw new Error("there is a keeper that nobody made: " + names().join(", "));
     const inView = async (part: string, name: string) => {
       shown(part)[0].scrollIntoView({ block: "center" });
       await picture(name);
     };
+    // What a keeper left for this one: seen, and one of them deleted by keyboard.
+    const left = () => shown(".psn-passed").map((e) => e.textContent).join(" ");
+    await must(() => /Notes from keepers/.test(left()) && /twelve beds/.test(left()) && /garden-map's keeper/.test(left()), () => "it does not show what a keeper left: " + gist(rootText()));
+    if (env.pictures) {
+      await inView(".psn-passed", "dark-persona-passed");
+      await wants("Light");
+      await inView(".psn-passed", "light-persona-passed");
+      await wants("Dark");
+      await resize(SMALL);
+      await inView(".psn-passed", "dark-persona-passed-small");
+      await resize(LARGE);
+    }
+    await sleep(700);
+    button("Delete", ".psn-passed")!.focus();
+    await key(KEY.enter);
+    await must(() => !/twelve beds/.test(left()) && /legend is drawn/.test(left()), () => "it is not deleted, or the other one is: " + gist(left()), 15000);
+    // One for the garden: read first, then made by a click, and looked at by keyboard. Nobody wakes.
+    const names = () => shown(".psn-name").map((e) => e.textContent ?? "");
+    if (names().length) throw new Error("there is a keeper that nobody made: " + names().join(", "));
     await must(() => shown(".psn-keepers").length === 1, () => "it does not ask which project gets one: " + gist(rootText()));
     if (env.pictures) await inView(".psn-keepers", "dark-persona-keepers");
     await press("See who it would be", ".psn-keepers");
