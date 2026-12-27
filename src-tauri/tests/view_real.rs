@@ -281,6 +281,9 @@ fn beside_it(p: &mut Page) {
         std::thread::sleep(Duration::from_millis(200));
     }
     assert!(act(p, id, Act::Tell { text: "Hi".into() }).is_err() && act(p, "b0", Act::Stop).is_err());
+    // A command asks nothing, so a digit for a note may go beside it.
+    p.until("the command alone", 10, |f, _| f.state == State::Prompt && f.background && !f.agents);
+    assert_eq!(p.digit(1, None).out, Outcome::Stands);
 
     // While Claude asks nothing goes there, and what it asks stands as before.
     assert_eq!(p.say("Please make the file"), Outcome::Sent);
@@ -305,6 +308,9 @@ fn beside_it(p: &mut Page) {
     assert_eq!(act(p, id, Act::Tell { text: "Look at the gate, too".into() }), Ok("told".into()));
     let rows = act(p, id, Act::Read { agent: None }).unwrap();
     assert_eq!((rows["rows"][0]["kind"].as_str(), rows["rows"][0]["name"].as_str(), rows["rows"][0]["text"].as_str()), (Some("notice"), Some("lead"), Some("Speak word by word")), "{rows}");
+    // An agent can ask, and no question takes 0.
+    p.until("the agent beside it", 10, |f, _| f.state == State::Prompt && f.background && f.agents);
+    assert_eq!((p.digit(1, None).out, p.digit(0, None).out), (Outcome::Works, Outcome::Stands));
     p.until("the answer to its end", LONG, |f, rows| {
         let end = rows.iter().rposition(|r| r.kind == Kind::Notice && r.text.contains("Speaks slowly"));
         f.state == State::Prompt && !f.background && end.is_some_and(|at| rows[at..].iter().any(|r| r.kind == Kind::Claude))
