@@ -87,8 +87,8 @@ function question(a: Ask, qs: Question[]): HTMLElement[] {
     else draw();
   };
   const parts = qs.flatMap((q) => [
-    h("p", { class: "nt-question" }, q.question + (q.multi ? " (more than one is fine)" : "")),
-    h("div", { class: "nt-options" }, q.options.map((o) => choice(!!chosen.get(q.question)?.includes(o.label), () => pick(q, o.label), o.label, o.description ? h("small", null, o.description) : null))),
+    h("p", { class: "nt-question" }, visible(q.question) + (q.multi ? " (more than one is fine)" : "")),
+    h("div", { class: "nt-options" }, q.options.map((o) => choice(!!chosen.get(q.question)?.includes(o.label), () => pick(q, o.label), visible(o.label), o.description ? h("small", null, visible(o.description)) : null))),
   ]);
   const main = direct ? null : button("Send", send, "nt-main nt-answer");
   if (main) main.disabled = !answers(qs, chosen);
@@ -111,7 +111,7 @@ function offers(a: Ask): HTMLElement[] {
   const { yes, words, no } = waysOf(a);
   const plain = yes.length === 1;
   const say = (w: Way): HTMLElement => button(w.label, () => void way(a, w), "nt-answer" + (w.main ? " nt-main" : ""));
-  const list = yes.map((w) => h("button", { type: "button", class: "nt-option" + (w.main ? " nt-main" : ""), onClick: () => void way(a, w) }, w.label, w.what && h("small", { class: "nt-what-more" }, w.what)));
+  const list = yes.map((w) => h("button", { type: "button", class: "nt-option" + (w.main ? " nt-main" : ""), onClick: () => void way(a, w) }, w.label, w.what && h("small", { class: "nt-what-more" }, visible(w.what))));
   return [
     a.long && h("p", { class: "nt-question" }, "It is too long to show here. Read it in its tab."),
     !a.long && h("pre", { class: "nt-details" }, details(a)),
@@ -195,12 +195,12 @@ function putCard(p: Put): HTMLElement[] {
   const { count, next } = among(p);
   const where = folder(p.project) + (p.label ? " on " + p.label : "");
   const options = p.options.map((o, i) => {
-    return h("button", { type: "button", class: "nt-option", onClick: () => void answerPut(p, { choice: o.label }) }, o.label, i === p.recommended && [" ", h("span", { class: "nt-word" }, "Recommended")], o.what && h("small", null, o.what), i === p.recommended && p.because && h("small", null, p.because));
+    return h("button", { type: "button", class: "nt-option", onClick: () => void answerPut(p, { choice: o.label }) }, visible(o.label), i === p.recommended && [" ", h("span", { class: "nt-word" }, "Recommended")], o.what && h("small", null, visible(o.what)), i === p.recommended && p.because && h("small", null, visible(p.because)));
   });
   return [
     head(p, p.id, where + " · it can wait", p.by.title, count),
-    h("p", { class: "nt-question" }, p.ask),
-    p.more.steps.length ? h("ol", { class: "nt-steps" }, p.more.steps.map((s) => h("li", null, s))) : h("span"),
+    h("p", { class: "nt-question" }, visible(p.ask)),
+    p.more.steps.length ? h("ol", { class: "nt-steps" }, p.more.steps.map((s) => h("li", null, visible(s)))) : h("span"),
     h("div", { class: "nt-options" }, options),
     h("div", { class: "nt-buttons" }, p.kind === "open" && button("Done", () => void answerPut(p, { done: true }), "nt-main"), next, h("span", { class: "nt-space" }), button("Later", () => void invoke("notch_later"), "nt-quiet"), button("Open", () => void invoke("notch_open", { tab: null, questions: true }))),
   ];
@@ -245,7 +245,7 @@ function talking(t: Talk): HTMLElement[] {
   const list = sessions.slice(0, 6).map((s) => choice(s === to, () => { target = s.id; draw(); }, s.title, asked(s.id)));
   if (p) {
     const as = putAnswer(p, t.text).choice;
-    list.unshift(choice(target === PUT, () => { target = PUT; draw(); }, "Answer " + p.id + (as ? ": " + as : " in these words"), h("small", null, p.ask)));
+    list.unshift(choice(target === PUT, () => { target = PUT; draw(); }, "Answer " + p.id + (as ? ": " + visible(as) : " in these words"), h("small", null, visible(p.ask))));
   }
   const main = button("Send", () => void send(), "nt-main");
   main.disabled = !to && !(p && target === PUT);

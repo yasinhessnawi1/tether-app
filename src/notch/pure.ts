@@ -137,19 +137,21 @@ export const details = (a: Ask): string => visible(whole(a));
 
 function whole(a: Ask): string {
   const i = obj(a.input);
-  // what is asked for beside it: running outside the sandbox, for one
+  const everywhere = a.tool === "Edit" && i.replace_all === true;
+  const part = (sign: string, v: unknown): string => (typeof v === "string" ? "\n" + sign + " " + lines(v) : "");
+  // What is asked for beside it: running outside the sandbox, for one. And what should be text and is not: it is shown raw.
   const more = (...shown: string[]): string => {
-    const rest = Object.entries(i).filter(([k]) => !shown.includes(k));
+    const rest = Object.entries(i).filter(([k, v]) => !(shown.includes(k) && typeof v === "string") && !(k === "replace_all" && everywhere));
     return rest.length ? "\n\n" + rest.map(([k, v]) => k + ": " + JSON.stringify(v)).join("\n") : "";
   };
   if ((a.tool === "Bash" || a.tool === "PowerShell") && str(i.command)) return str(i.command) + more("command", "description");
-  if (a.tool === "Edit" && str(i.file_path)) return str(i.file_path) + "\n\n- " + lines(i.old_string) + "\n+ " + lines(i.new_string) + (i.replace_all === true ? "\n\n(everywhere in the file)" : "") + more("file_path", "old_string", "new_string", "replace_all");
+  if (a.tool === "Edit" && str(i.file_path)) return str(i.file_path) + "\n" + part("-", i.old_string) + part("+", i.new_string) + (everywhere ? "\n\n(everywhere in the file)" : "") + more("file_path", "old_string", "new_string");
   if (a.tool === "Write" && str(i.file_path)) return str(i.file_path) + "\n\n" + str(i.content) + more("file_path", "content");
   if (a.tool === "ExitPlanMode" && str(i.plan)) return str(i.plan) + more("plan");
   return JSON.stringify(i, null, 2);
 }
 
-const lines = (v: unknown): string => str(v).replace(/\n/g, "\n  ");
+const lines = (v: string): string => v.replace(/\n/g, "\n  ");
 
 /** How many lines are hidden below what a box shows. `pad`: the empty space under its last line. */
 export const linesBelow = (b: { scrollHeight: number; clientHeight: number; scrollTop: number }, line: number, pad: number): number =>

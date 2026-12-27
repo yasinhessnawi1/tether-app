@@ -41,6 +41,8 @@ export const NOTCH: [name: string, state: NotchState, says: string[]][] = [
   ["not-taken", some({ asks: [{ ...run, sent: "Yes", ignored: true }] }), ["Claude still asks. Your answer was not taken: Yes", "Open"]],
   ["away", some({ asks: [{ ...run, away: true, label: "studio" }] }), ["studio does not answer now."]],
   ["question", some({ asks: [ask(3, "AskUserQuestion", { questions: one })] }), ["Which colour should the legend have?", "As the beds in the plan", "Later", "Open"]],
+  ["unseen", some({ asks: [ask(5, "AskUserQuestion", { questions: [asked("Which one?\u202e", [["Keep\u200b", "It \u2066stays"], ["Drop", ""]])] })] }), ["Which one?<U+202E>", "Keep<U+200B>", "It <U+2066>stays"]],
+  ["put-unseen", some({ put: [{ ...put, ask: "Where\u200b?", options: [{ label: "Here\u202e", what: "Near\u200b" }], because: "Close\u200b" }] }), ["Where<U+200B>?", "Here<U+202E>", "Near<U+200B>", "Close<U+200B>"]],
   ["questions", some({ asks: [ask(4, "AskUserQuestion", { questions: two })] }), ["more than one is fine", "Print it too?", "Send"]],
   ["reply", some({ asks: [written], put: [put], limits }), ["Should the table use local time?", "Two of them change their clocks", "Hold Control and Option", "Put away", "Next", "1 of 2"]],
   ["put-open", some({ put: [open] }), ["O1", "it can wait", "Print it at its full size", "Done", "garden-map on studio"]],
@@ -119,6 +121,9 @@ const PRESSES: [state: string, press: string[], asked: [string, Record<string, u
   ["permission-older", ["No"], [["notch_answer", { id: 1, answer: { kind: "deny" } }]]],
   ["not-taken", ["Open"], [["notch_open", { tab: "pty-1", questions: false }]]],
   ["question", ["Grey"], [["notch_answer", { id: 3, answer: { kind: "choose", answers: { "Which colour should the legend have?": "Grey" } } }]]],
+  // What is sent back is the name as it came.
+  ["unseen", ["Keep<U+200B>"], [["notch_answer", { id: 5, answer: { kind: "choose", answers: { "Which one?\u202e": "Keep\u200b" } } }]]],
+  ["put-unseen", ["Here<U+202E>"], [["notch_answer_put", { machine: "local", uid: 1, at: 1, answer: { choice: "Here\u202e" } }]]],
   ["questions", ["South", "North", "No", "Send"], [["notch_answer", { id: 4, answer: { kind: "choose", answers: { "Which beds come first?": "North, South", "Print it too?": "No" } } }]]],
   ["questions", ["South", "North", "South", "Yes", "No", "Send"], [["notch_answer", { id: 4, answer: { kind: "choose", answers: { "Which beds come first?": "North", "Print it too?": "No" } } }]]],
   ["reply", ["Put away"], [["notch_answer", { id: 7, answer: { kind: "deny" } }]]],
