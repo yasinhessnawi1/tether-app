@@ -86,7 +86,8 @@ counts, never one that you pasted. At most eight are in use at once, and one tha
 days. Under *What it knows* you see them all, keep them or take them back, and there you can have a note or a
 message forgotten. A forgotten message is deleted with its answer from the talk, the memory, the notes and the
 list, also in another Tether that is open on this computer and when an old copy of these files is put back. What
-stays in `persona/forgotten.jsonl` says only that something was forgotten, and when. Claude's own transcript of
+stays in `persona/forgotten.jsonl` says only that something was forgotten, and when. When lines of it are missing,
+the tab says so, and until you click there only messages that the memory has are read from the talk. Claude's own transcript of
 that talk still has the text; Tether shows where it lies and does not write into it. The persona may still have
 it in its head until you begin a new talk, for which there is a button.
 

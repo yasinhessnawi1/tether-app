@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 
 use super::bounds::{self, Bounds};
 use super::character::{self, Character};
-use super::forget::Forgotten;
+use super::forget::{self, Forgotten};
 use super::list::{self, Ours};
 use super::notes::{self, Notes};
 use super::projects::{self, Known};
@@ -54,6 +54,11 @@ fn stands(file: &Path, was: Option<&String>) -> (Option<String>, String) {
     (bytes.and_then(|b| String::from_utf8(b).ok()), sum)
 }
 
+/// So many lines the list of what was forgotten had. One that nobody can read is more than any.
+fn noted(all: &Accepted) -> usize {
+    all.get(forget::FILE).map_or(0, |n| n.parse().unwrap_or(usize::MAX))
+}
+
 /// The text of one of these files without what was forgotten. None: there is nothing of it in there.
 fn scrubbed(file: &str, text: &str, gone: &Forgotten) -> Option<String> {
     fn without<T: DeserializeOwned + Serialize>(text: &str, forget: impl FnOnce(&mut T) -> bool) -> Option<String> {
@@ -81,6 +86,12 @@ impl Personas {
             self.0.scrubbed.store(0, Ordering::SeqCst);
         }
         let all = held.get_or_insert_default();
+        if gone.lines > noted(all) {
+            let mut new = all.clone();
+            new.insert(forget::FILE.into(), gone.lines.to_string());
+            super::write(&dir.join(FILE), &new)?;
+            *all = new;
+        }
         if self.0.scrubbed.load(Ordering::SeqCst) != gone.count {
             // An older Tether, or a copy that was put back, may have brought the words again.
             let new: Vec<(String, String)> = all.iter().filter_map(|(file, text)| Some((file.clone(), scrubbed(file, text, &gone)?))).collect();
@@ -98,6 +109,23 @@ impl Personas {
             self.0.scrubbed.store(gone.count, Ordering::SeqCst);
         }
         Ok(all)
+    }
+
+    /// The list of what was forgotten has fewer lines than before, or cannot be read. Without an answer it counts as that.
+    pub(super) fn is_shorter(&self, dir: &Path) -> bool {
+        let lines = self.forgotten(dir).lines;
+        self.agreed(dir, &mut lock(&self.0.accepted)).map_or(true, |all| lines < noted(all))
+    }
+
+    /// The person has seen that it is shorter.
+    pub(super) fn agrees_shorter(&self, dir: &Path, sum: &str) -> Result<(), String> {
+        if !self.is_shorter(dir) {
+            return Err("This file has not changed.".into());
+        }
+        if stands(&dir.join(forget::FILE), None).1 != sum {
+            return Err("It has changed again. Look at it once more.".into());
+        }
+        self.accept(dir, forget::FILE, self.forgotten(dir).lines.to_string()).map(drop)
     }
 
     /// What counts of a file that Tether itself writes into: the list and the projects.
@@ -190,8 +218,11 @@ impl Personas {
             let (is, sha) = stands(&dir.join(file), was);
             Changed { file: file.into(), was: was.cloned(), is, sha }
         };
-        let mut all: Vec<Changed> = agreed.iter().map(|(file, text)| of(file, Some(text))).filter(|c| c.is != c.was).collect();
+        let mut all: Vec<Changed> = agreed.iter().filter(|(file, _)| *file != forget::FILE).map(|(file, text)| of(file, Some(text))).filter(|c| c.is != c.was).collect();
         let own = [bounds::FILE, list::FILE, notes::FILE, projects::FILE];
+        if self.is_shorter(dir) {
+            all.push(Changed { file: forget::FILE.into(), was: None, is: None, sha: stands(&dir.join(forget::FILE), None).1 });
+        }
         all.extend(own.into_iter().filter(|f| !agreed.contains_key(*f) && dir.join(f).exists()).map(|f| of(f, None)));
         Ok(all)
     }
@@ -201,6 +232,9 @@ impl Personas {
     pub fn accept_changed(&self, dir: &Path, file: &str, sum: &str, take: bool) -> Result<(), String> {
         if let Some(of) = file.strip_prefix("talks/").and_then(|f| Id::parse(f.strip_suffix(".jsonl")?)) {
             return self.accept_lines(&of, dir, sum, take);
+        }
+        if file == forget::FILE {
+            return self.accept_shorter(dir, sum);
         }
         if let Some(of) = super::memory::whose_file(file) {
             return self.accept_memory(&of, dir, sum, take);

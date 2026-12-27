@@ -20,7 +20,7 @@ use super::talk::{Part, Turn};
 use super::{lock, said, Id, Personas};
 use crate::shelf;
 
-const FILE: &str = "forgotten.jsonl";
+pub(super) const FILE: &str = "forgotten.jsonl";
 /// Of a message in the list of the page, in characters.
 const SHORT: usize = 280;
 /// A file that is being written is not older than this.
@@ -52,6 +52,24 @@ pub struct Forgotten {
     pub closing: HashSet<u64>,
     /// So many lines. It only grows, so it says whether something is new.
     pub count: usize,
+    /// So many of them stand in the file now.
+    pub lines: usize,
+}
+
+impl Forgotten {
+    /// The file has fewer lines than before. What was known while Tether runs goes on.
+    fn after(mut self, had: &Forgotten) -> Forgotten {
+        if self.lines >= had.count {
+            return self;
+        }
+        let all = |f: &Forgotten| f.turns.len() + f.notes.len() + f.items.len() + f.closing.len();
+        self.turns.extend(had.turns.iter().cloned());
+        self.notes.extend(had.notes.iter().cloned());
+        self.items.extend(had.items.iter().cloned());
+        self.closing.extend(had.closing.iter().copied());
+        self.count = had.count + all(&self) - all(had);
+        self
+    }
 }
 
 /// How the file stood when it was read.
@@ -76,6 +94,7 @@ fn read(dir: &Path) -> Forgotten {
         all.closing.extend(l.closing);
         all.count += 1;
     }
+    all.lines = all.count;
     all
 }
 
@@ -157,8 +176,30 @@ impl Personas {
         let mut held = lock(&self.0.forgotten);
         match &*held {
             Some((was, all)) if *was == stands => Arc::clone(all),
-            _ => Arc::clone(&held.insert((stands, Arc::new(read(dir)))).1),
+            was => {
+                let new = read(dir);
+                let new = match was {
+                    Some((_, had)) => new.after(had),
+                    None => new,
+                };
+                Arc::clone(&held.insert((stands, Arc::new(new))).1)
+            }
         }
+    }
+
+    /// The person has seen that the list is gone or shorter: what stands there now counts, and the talks have all
+    /// their words again. `sum`: of the file they were told of.
+    pub(super) fn accept_shorter(&self, dir: &Path, sum: &str) -> Result<(), String> {
+        // Held, so that none starts meanwhile and goes on in what is read anew here.
+        let awake = lock(&self.0.awake);
+        let _held = self.files();
+        let mut talks = lock(&self.0.talks);
+        let back: Vec<&mut super::speak::Kept> = talks.values_mut().filter(|k| k.holds_back()).collect();
+        if !back.is_empty() && !awake.is_empty() {
+            return Err("Put it to sleep first.".into());
+        }
+        self.agrees_shorter(dir, sum)?;
+        back.into_iter().try_for_each(|k| k.gives_back())
     }
 
     /// The page "What it knows": the notes, and the messages that have all of `words`, the newest first.
@@ -258,7 +299,7 @@ impl Personas {
     /// A file that somebody else changed may have the same words, and stays as it is until the person has
     /// looked at it.
     fn all_agreed(&self, id: &Id, dir: &Path) -> Result<(), String> {
-        let mut all: Vec<String> = self.changed(dir)?.into_iter().map(|c| c.file).filter(|f| [list::FILE, notes::FILE].contains(&f.as_str())).collect();
+        let mut all: Vec<String> = self.changed(dir)?.into_iter().map(|c| c.file).filter(|f| [list::FILE, notes::FILE, FILE].contains(&f.as_str())).collect();
         all.extend(self.foreign(id, dir)?.map(|c| c.file));
         all.extend(self.memory_shown(id, dir).1.into_iter().map(|c| c.file));
         if all.is_empty() {
@@ -579,6 +620,60 @@ mod tests {
             assert_eq!(w.recall(json!({ "words": [WORD], "project": shop }))["found"], json!([]));
         }
         assert_eq!(has(&dir), Vec::<String>::new());
+        done(vec![w]);
+    }
+
+    #[test]
+    fn a_shorter_list_brings_nothing_back_before_the_click() {
+        type Harm = fn(&Path);
+        let gone: Harm = |at| std::fs::remove_file(at).unwrap();
+        let shorter: Harm = |at| std::fs::write(at, "").unwrap();
+        let unreadable: Harm = |at| {
+            std::fs::remove_file(at).unwrap();
+            std::fs::create_dir(at).unwrap();
+        };
+        for (name, harm) in [("gone", gone), ("shorter", shorter), ("unreadable", unreadable)] {
+            let dir = temp_dir(&format!("forget-list-{name}"));
+            let w = World::new(&dir);
+            w.turn("The garden gate is green", "Good.", crate::shelf::now() - 3 * HOUR);
+            w.turn(&format!("The code is {WORD}"), "I see.", crate::shelf::now() - 2 * HOUR);
+            let old = std::fs::read(dir.join(file(&ID))).unwrap();
+            w.forgets();
+            harm(&dir.join(FILE));
+            // The one that runs goes on, and still knows it.
+            let told = |w: &World| w.all.changed(&dir).unwrap().into_iter().find(|c| c.file == FILE);
+            std::fs::write(dir.join(file(&ID)), &old).unwrap();
+            assert!(told(&w).is_some() && w.finds(WORD) == 0, "{name}");
+            done(vec![w]);
+        }
+
+        let dir = temp_dir("forget-list-later");
+        let w = World::new(&dir);
+        w.turn("The garden gate is green", "Good.", crate::shelf::now() - 3 * HOUR);
+        w.turn(&format!("The code is {WORD}"), "I see.", crate::shelf::now() - 2 * HOUR);
+        let old = std::fs::read(dir.join(file(&ID))).unwrap();
+        w.forgets();
+        drop(w);
+        std::fs::remove_file(dir.join(FILE)).unwrap();
+        std::fs::write(dir.join(file(&ID)), &old).unwrap();
+
+        // The next Tether has what the memory has, and nothing more.
+        let w = World::new(&dir);
+        let said = |w: &World, word: &str| w.all.known_to(&ID, &dir, word, None, 5).unwrap().said.len();
+        assert_eq!((said(&w, WORD), w.finds(WORD), said(&w, "gate"), w.finds("gate")), (0, 0, 1, 1));
+        w.turn("The shed is blue", "Fine.", crate::shelf::now() - HOUR);
+        assert_eq!((said(&w, "shed"), w.finds("shed"), w.finds(WORD)), (1, 1, 0), "the talk goes on");
+        let c = w.all.changed(&dir).unwrap().into_iter().find(|c| c.file == FILE).unwrap();
+        let (n, at) = { let s = w.all.known_to(&ID, &dir, "gate", None, 1).unwrap().said.remove(0); (s.n, s.at) };
+        assert!(w.all.forget(&ID, &dir, n, at, &[]).is_err(), "it would hide that lines are missing");
+        assert!(w.all.accept_changed(&dir, FILE, "another", true).is_err() && said(&w, WORD) == 0);
+
+        // The person knows it now. Then it is as the files say.
+        w.all.accept_changed(&dir, FILE, &c.sha, true).unwrap();
+        assert!(!w.all.changed(&dir).unwrap().iter().any(|c| c.file == FILE));
+        assert_eq!((said(&w, WORD), said(&w, "shed")), (1, 1));
+        w.forgets();
+        assert_eq!((said(&w, WORD), w.finds(WORD)), (0, 0));
         done(vec![w]);
     }
 }

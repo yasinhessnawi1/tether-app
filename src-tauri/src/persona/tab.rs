@@ -198,7 +198,7 @@ impl Personas {
         let name = bounds.as_ref().and_then(|b| self.named(id, dir, b).ok()).unwrap_or_default();
         // What somebody changed is shown where it belongs, and all of it at the one above.
         if *id != Id::Varde {
-            changed.retain(|c| c.file.contains(&id.file()));
+            changed.retain(|c| c.file.contains(&id.file()) || c.file == super::forget::FILE);
         }
         self.has_seen(found, now);
         Shown {

@@ -11,7 +11,7 @@ import { leaving, mountBirth, type Birth } from "./birth";
 import { calmButton } from "./button";
 import { mountKnown, type Known } from "./known";
 import { mountNames } from "./names";
-import { buttonsOf, looks, mayWake, needsTerminal, stateLine, USED_WHAT, usedLine } from "./pure";
+import { buttonsOf, FORGOTTEN, looks, mayWake, needsTerminal, stateLine, USED_WHAT, usedLine } from "./pure";
 import { mountSetup, type Setup } from "./setup";
 import { side } from "./side";
 import { mountTalk, type Talk } from "./talk";
@@ -258,7 +258,7 @@ function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, sho
 
   const accept = (c: PersonaChanged, take: boolean) => void act(async () => {
       await api.personaAccept(c.file, c.sha, take);
-      if (c.file.startsWith("talks/")) talk?.again();
+      if (c.file.startsWith("talks/") || c.file === FORGOTTEN) talk?.again();
     }).then(look);
 
   const login = async (a: PersonaShown["accounts"][number]) => {

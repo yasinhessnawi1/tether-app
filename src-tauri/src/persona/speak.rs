@@ -130,12 +130,15 @@ pub struct Kept {
     gone: usize,
     problem: Option<String>,
     watcher: Option<Watcher>,
+    /// The list of what was forgotten is not whole. Of what stands in the file only that has words here which the
+    /// memory has too. Nothing of this is written down.
+    back: bool,
 }
 
 impl Kept {
-    fn open(dir: &Path, id: &Id) -> Result<Kept, String> {
+    fn open(dir: &Path, id: &Id, back: bool) -> Result<Kept, String> {
         let key = key_of(dir);
-        let mut k = Kept { dir: dir.into(), id: id.clone(), key, by: who::random_hex(4), talk: Talk::default(), foreign: String::new(), unsaved: Vec::new(), cut: false, gone: 0, problem: None, watcher: None };
+        let mut k = Kept { dir: dir.into(), id: id.clone(), key, by: who::random_hex(4), talk: Talk::default(), foreign: String::new(), unsaved: Vec::new(), cut: false, gone: 0, problem: None, watcher: None, back };
         let text = text_of(&dir.join(file(id)))?;
         k.cut = !text.is_empty() && !text.ends_with('\n');
         k.read(&text);
@@ -146,8 +149,29 @@ impl Kept {
     fn read(&mut self, text: &str) {
         let (own, others): (Vec<&str>, Vec<&str>) = text.lines().partition(|l| self.is_own(l));
         self.talk = Talk::load(&own.join("\n"));
+        if self.back {
+            let (has, who) = (super::memory::names(&self.dir), self.id.file());
+            let key = self.key.clone().unwrap_or_default();
+            drop(self.talk.forget(|t| !has.contains(&name(t.at, &t.parts, &key, &who))));
+        }
         self.gone = 0;
         self.foreign = others.into_iter().filter(|l| talk::is_line(l)).map(|l| format!("{l}\n")).collect();
+    }
+
+    pub(super) fn holds_back(&self) -> bool {
+        self.back
+    }
+
+    /// All words of the file count again.
+    pub(super) fn gives_back(&mut self) -> Result<(), String> {
+        if !self.unsaved.is_empty() {
+            self.save();
+            self.problem.clone().map_or(Ok(()), Err)?;
+        }
+        let text = text_of(&self.dir.join(file(&self.id)))?;
+        self.back = false;
+        self.read(&text);
+        Ok(())
     }
 
     fn mark(&self, line: &str) -> Option<String> {
@@ -398,10 +422,12 @@ pub struct Page {
 impl Personas {
     pub(super) fn kept<T>(&self, id: &Id, dir: &Path, f: impl FnOnce(&mut Kept) -> T) -> Result<T, String> {
         let gone = self.forgotten(dir);
+        // Asked only for one that is read now.
+        let back = !lock(&self.0.talks).contains_key(id) && self.is_shorter(dir);
         let mut talks = lock(&self.0.talks);
         let kept = match talks.entry(id.clone()) {
             Entry::Occupied(e) => e.into_mut(),
-            Entry::Vacant(e) => e.insert(Kept::open(dir, id)?),
+            Entry::Vacant(e) => e.insert(Kept::open(dir, id, back)?),
         };
         kept.forgets(&gone);
         Ok(f(kept))

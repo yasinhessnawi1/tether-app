@@ -192,6 +192,11 @@ pub(super) fn file(id: &Id) -> String {
     format!("memory/{}.sqlite", id.file())
 }
 
+/// What the turns are called that have words in one of the files.
+pub(super) fn names(dir: &Path) -> HashSet<String> {
+    store::names(dir)
+}
+
 /// Whose file this is.
 pub(super) fn whose_file(file: &str) -> Option<Id> {
     Id::parse(file.strip_prefix("memory/")?.strip_suffix(".sqlite")?)

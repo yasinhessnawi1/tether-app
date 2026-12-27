@@ -94,6 +94,18 @@ pub fn there(dir: &Path) -> std::io::Result<BTreeSet<Id>> {
     Ok(names.iter().filter_map(|n| Id::parse(n.strip_suffix(".sqlite")?.split("-damaged-").next()?)).collect())
 }
 
+/// What the turns are called of which something is in one of the files. One that cannot be read has none.
+pub fn names(dir: &Path) -> HashSet<String> {
+    let of = |who: &Id| -> rusqlite::Result<Vec<String>> {
+        let db = Connection::open_with_flags(place(dir, &who.file()), OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        db.busy_timeout(BUSY)?;
+        let mut all = db.prepare("SELECT DISTINCT substr(logical_id, 1, length(logical_id)-6) FROM memory_chunks WHERE kind=?")?;
+        let names = all.query_map([KIND], |r| r.get(0))?.collect();
+        names
+    };
+    there(dir).unwrap_or_default().iter().filter_map(|w| of(w).ok()).flatten().collect()
+}
+
 /// Files that were damaged and lie beside it.
 pub fn damaged(dir: &Path, who: &str) -> Vec<String> {
     let begin = format!("{who}-damaged-");

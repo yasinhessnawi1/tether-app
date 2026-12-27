@@ -1,7 +1,7 @@
 //! In place of the memory in a Tether that is built without it, such as the one for servers: no
 //! persona starts there.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -19,6 +19,10 @@ pub fn best(_: &[Looked], _: &Search) -> Best {
 
 pub fn there(_: &Path) -> std::io::Result<BTreeSet<Id>> {
     Ok(BTreeSet::new())
+}
+
+pub fn names(_: &Path) -> HashSet<String> {
+    HashSet::new()
 }
 
 pub fn damaged(_: &Path, _: &str) -> Vec<String> {

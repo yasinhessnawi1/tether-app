@@ -285,10 +285,14 @@ export const fromLine = (t: Pick<PersonaTurn, "speaker">): string | null => (t.s
 
 const FILES: Record<string, string> = { "bounds.json": "Its settings and the projects it may see", "varde.json": "Its character", "projects.json": "Which folders belong to which project", "list.json": "Our list, and its note for the next talk", "notes.json": "How you want it, by what it noted" };
 
+/** The file with the names of what was forgotten. It has no text to compare. */
+export const FORGOTTEN = "forgotten.jsonl";
+
 /** The words around a file that somebody changed. Of a talk and of the memory only what Tether has not written is shown. */
 export function changedWords(c: PersonaChanged): { what: string; none: string; is: string; back: string } {
   if (c.file.startsWith("talks/")) return { what: "The talk. It holds lines that Tether has not written. They count for nothing until you decide.", none: "The talk without these lines.", is: "The lines that were added or changed", back: "Take these lines out" };
   if (c.file.startsWith("memory/")) return { what: "Its memory of your talks. It holds pieces that Tether has not written. They count for nothing until you decide. What was changed in it is back from the talk.", none: "The memory without these pieces.", is: "The pieces that were added or changed", back: "Take these pieces out" };
+  if (c.file === FORGOTTEN) return { what: "The list of what you had forgotten is gone or was changed. Old copies could bring words back. Until you click, a message that its memory does not have looks here as if it was forgotten, and nothing old comes into the memory. After that, all that stands in the files is there again.", none: "", is: "", back: "" };
   return { what: `${FILES[c.file] ?? "A file of it"}. What you agreed to last stays in force until you decide.`, none: "Nothing yet.", is: "What stands in the file", back: c.was === null ? "Take the file away" : "Put back what counts" };
 }
 
