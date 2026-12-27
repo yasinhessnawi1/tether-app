@@ -155,7 +155,7 @@ impl Screen {
         };
         let mut part = &Text::default();
         for (n, i) in self.all.settings.iter().enumerate() {
-            if i.part != part {
+            if i.part != *part {
                 part = &i.part;
                 if !out.is_empty() {
                     out.push(String::new());
@@ -186,7 +186,7 @@ impl Screen {
         let (rows, chosen) = self.rows(wide);
         let room = page(high);
         // The title of its part stays in sight with the first of it.
-        self.top = self.top.min(chosen.saturating_sub(1)).max((chosen + 2).saturating_sub(room)).min(rows.len().saturating_sub(room));
+        self.top = self.top.min(chosen.saturating_sub(1)).max((chosen + 2).saturating_sub(room).min(chosen)).min(rows.len().saturating_sub(room));
         let mut out = vec![format!("{BOLD}{}{PLAIN}", cut(&format!("Settings of {}", self.all.device), wide)), String::new()];
         out.extend(rows.into_iter().skip(self.top).take(room));
         out.resize(room + 2, String::new());
