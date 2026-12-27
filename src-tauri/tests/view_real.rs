@@ -16,6 +16,7 @@ use serde_json::json;
 use tether_lib::pty::{Doing, PtyManager};
 use tether_lib::talk::rows::{Kind, Row};
 use tether_lib::talk::send::{Do, Outcome};
+use tether_lib::talk::work::Act;
 use tether_lib::talk::{lists, Facts, Message, State, Views};
 use tether_lib::types::{PtyEvent, PtySpec};
 use tether_lib::os;
@@ -219,8 +220,101 @@ fn with_the_mod(mut p: Page, work: &Path) {
     p.ptys.write(&p.tab, b"\x1b").unwrap();
     p.rests("the prompt after a no by hand");
     p.answered("Without it, then");
+    beside_it(&mut p);
     by_the_box(&mut p);
     p.ptys.kill_all();
+}
+
+/// What runs beside the session: listed, read, written to, and one of them stopped.
+fn beside_it(p: &mut Page) {
+    let list = |p: &Page| p.views.list_for(&p.ptys, "", &p.tab, "work").unwrap();
+    let act = |p: &Page, id: &str, act: Act| p.views.task_for(&p.ptys, "", &p.tab, id, &act);
+    let one = |p: &Page, name: &str, runs: bool| {
+        let v = list(p);
+        assert_eq!(v["can"], true, "{v}");
+        v["items"].as_array().unwrap().iter().find(|i| i["name"] == name && i["runs"] == runs).cloned()
+    };
+    let found = |p: &Page, name: &str, runs: bool, secs: u64| {
+        let end = Instant::now() + Duration::from_secs(secs);
+        loop {
+            if let Some(i) = one(p, name, runs) {
+                eprintln!("{:6.1} s  {i}", p.since.elapsed().as_secs_f32());
+                return i;
+            }
+            assert!(Instant::now() < end, "{name}, runs {runs}: {}\n{}", list(p), p.words());
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    // What Claude asks on the way, the person allows by hand.
+    let starts = |p: &mut Page, text: &str| {
+        assert_eq!(p.say(text), Outcome::Sent);
+        p.until("its start", 60, |f, rows| {
+            let said = rows.iter().rposition(|r| r.kind == Kind::Person && r.text == text);
+            f.state == State::Asks || said.is_some_and(|at| rows[at..].iter().any(|r| r.kind == Kind::Tool))
+        });
+        std::thread::sleep(Duration::from_secs(1));
+        if p.look().state == State::Asks {
+            eprintln!("it asks: {}", p.words());
+            p.types(b"\r");
+        }
+        p.rests("beside it");
+    };
+    assert!(one(p, "Waits long", true).is_none());
+    starts(p, "Now start a long command");
+    let command = found(p, "Waits long", true, 20);
+    let id = command["id"].as_str().unwrap();
+    assert_eq!((command["what"].as_str(), command["reads"].as_bool()), (Some("command"), Some(true)));
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        let gave = act(p, id, Act::Read { agent: None }).unwrap();
+        if gave["text"].as_str().unwrap().trim() == "it-has-begun" {
+            break;
+        }
+        assert!(Instant::now() < end, "{gave}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(act(p, id, Act::Tell { text: "Hi".into() }).is_err() && act(p, "b0", Act::Stop).is_err());
+
+    // While Claude asks nothing goes there, and what it asks stands as before.
+    assert_eq!(p.say("Please make the file"), Outcome::Sent);
+    p.until("the question", 60, |f, _| f.state == State::Asks);
+    let why = act(p, id, Act::Stop).unwrap_err();
+    assert!(why.contains("asks something"), "{why}");
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(p.look().state, State::Asks);
+    p.ptys.write(&p.tab, b"\x1b").unwrap();
+    p.rests("the prompt after a no by hand");
+    assert!(one(p, "Waits long", true).is_some());
+    assert_eq!(act(p, id, Act::Stop), Ok("stopped".into()));
+    assert_eq!(found(p, "Waits long", false, 5)["how"], "stopped");
+    assert!(act(p, id, Act::Stop).unwrap_err().contains("not run"));
+    p.until("nothing beside it", 20, |f, _| !f.background && f.state == State::Prompt);
+    p.answered("Without the command");
+
+    // An agent: its words, one to it, and its end.
+    starts(p, "Now start a slow agent");
+    let agent = found(p, "Speaks slowly", true, 20);
+    let id = agent["id"].as_str().unwrap();
+    assert_eq!(act(p, id, Act::Tell { text: "Look at the gate, too".into() }), Ok("told".into()));
+    let rows = act(p, id, Act::Read { agent: None }).unwrap();
+    assert_eq!((rows["rows"][0]["kind"].as_str(), rows["rows"][0]["name"].as_str(), rows["rows"][0]["text"].as_str()), (Some("notice"), Some("lead"), Some("Speak word by word")), "{rows}");
+    found(p, "Speaks slowly", false, LONG);
+    p.rests("the answer to its end");
+    let rows = act(p, id, Act::Read { agent: None }).unwrap();
+    assert!(rows.to_string().contains("Look at the gate, too"), "the agent has read it: {rows}");
+    starts(p, "And start a slow agent again");
+    let again = found(p, "Speaks slowly", true, 20);
+    let id = again["id"].as_str().unwrap();
+    assert_eq!(act(p, id, Act::Stop), Ok("stopped".into()));
+    let end = Instant::now() + Duration::from_secs(10);
+    while one(p, "Speaks slowly", true).is_some() {
+        assert!(Instant::now() < end, "it still runs: {}", list(p));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // Claude answers to that.
+    std::thread::sleep(Duration::from_secs(3));
+    p.rests("the answer to the stop");
+    p.answered("Without the agent");
 }
 
 /// What the box of the page offers beside messages: lists, commands, the mode, a picture and a line for the shell.

@@ -16,7 +16,9 @@ const OF_MOD: [&str; 6] = ["commands", "config", "now", "usage", "rules", "serve
 const WITHIN: Duration = Duration::from_secs(3);
 /// Said to the page, which then offers the terminal.
 pub const NO_LINK: &str = "This needs the live link to the session, which is not there now.";
-const OLD_MOD: &str = "This session began with an older Tether. Start it again to see this here.";
+/// What a Tether answers that is older than the list.
+pub(super) const NO_LIST: &str = "This Tether does not know that list.";
+pub(super) const OLD_MOD: &str = "This session began with an older Tether. Start it again to see this here.";
 
 /// So much of the end of the history is read, and so many lines of it are shown.
 const HISTORY: u64 = 4 * 1024 * 1024;
@@ -31,7 +33,7 @@ pub fn list(ptys: &PtyManager, tab: &str, file: &Path, cwd: &str, what: &str) ->
         return Ok(json!(said));
     }
     if !OF_MOD.contains(&what) {
-        return Err("This Tether does not know that list.".into());
+        return Err(NO_LIST.into());
     }
     let v = ptys.doors().order(tab, json!({ "do": what }), WITHIN).ok_or(NO_LINK)?;
     match v["error"].as_str() {

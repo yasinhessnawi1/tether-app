@@ -122,6 +122,10 @@ def answer(body):
     if "make the file" in text and shell:
         make = "touch" if shell == "Bash" else "New-Item"
         return dict(type="tool_use", id="toolu_scripted0002", name=shell, input={"command": make + " made-by-the-model", "description": "Make it"})
+    if "start a long command" in text and shell:
+        return dict(type="tool_use", id="toolu_beside%06d" % next(ids), name=shell, input={"command": "echo it-has-begun; sleep 600", "description": "Waits long", "run_in_background": True})
+    if "start a slow agent" in text and "Agent" in names:
+        return dict(type="tool_use", id="toolu_beside%06d" % next(ids), name="Agent", input={"description": "Speaks slowly", "prompt": "Speak word by word", "subagent_type": "general-purpose", "run_in_background": True})
     if "who speaks" in text:
         said = [l.strip() for l in text.split("\n") if l.strip().startswith(("speaker:", "[pasted ", "[end of pasted ")) or "pasted_content" in l]
         return dict(type="text", text="\n".join(["marked: %s" % ("<pasted_content" in text)] + said))

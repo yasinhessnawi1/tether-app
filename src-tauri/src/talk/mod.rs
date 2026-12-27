@@ -14,6 +14,7 @@ pub mod read;
 pub mod rows;
 mod seal;
 pub mod send;
+pub mod work;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -228,6 +229,8 @@ struct View {
     lately: Vec<Row>,
     /// Since when there is something to show, and it cannot be found.
     lost: Option<Instant>,
+    /// What the transcript says of what runs beside it. Read only for the panel of that.
+    work: Arc<Mutex<work::Scan>>,
 }
 
 /// This text stands in the transcript now. The row may be cut, and the text may lack its beginning.
@@ -510,9 +513,28 @@ impl Views {
 
     /// One of the lists for the box, see `lists`.
     pub fn list_for(&self, ptys: &PtyManager, who: &str, tab: &str, what: &str) -> Result<Value, String> {
+        if what == "work" {
+            return self.work(ptys, who, tab, |here, scan| here.list(scan));
+        }
         let file = self.its_file(ptys, who, tab)?.ok_or("Claude is still starting.")?;
         let its = std::fs::read_to_string(&file).ok().and_then(|t| file_of(&t)).ok_or("Claude is still starting.")?;
         lists::list(ptys, tab, &file, &its.cwd, what)
+    }
+
+    fn work<T>(&self, ptys: &PtyManager, who: &str, tab: &str, f: impl FnOnce(work::Here, &Mutex<work::Scan>) -> Result<T, String>) -> Result<T, String> {
+        let file = self.its_file(ptys, who, tab)?.ok_or("Claude is still starting.")?;
+        let view = self.get(who, tab)?;
+        // Not held meanwhile: the page goes on.
+        let (script, scan) = {
+            let v = lock(&view);
+            (v.reader.as_ref().map(|r| r.path.clone()), Arc::clone(&v.work))
+        };
+        f(work::Here { ptys, tab, file: &file, script }, &scan)
+    }
+
+    /// Reads, stops or writes to one of what runs beside a session, for the person who has just pressed for that.
+    pub fn task_for(&self, ptys: &PtyManager, who: &str, tab: &str, id: &str, act: &work::Act) -> Result<Value, String> {
+        self.work(ptys, who, tab, |here, scan| here.act(scan, id, act))
     }
 
     /// Runs a command, sends pictures with a message, or says it as it is.
@@ -734,6 +756,21 @@ pub mod commands {
                 f.more(&p, &tab, |tab| Step::List { tab, what })
             } else {
                 v.list_for(&p, "", &tab, &what)
+            }
+        })
+        .await
+    }
+
+    #[tauri::command]
+    pub async fn talk_task(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, far: Kept<'_, Arc<Far>>, tab: String, id: String, act: work::Act) -> Result<Value, String> {
+        let (p, v, f) = (ptys.inner().clone(), views.inner().clone(), far.inner().clone());
+        away(move || {
+            if !is_on() {
+                Err(OFF.into())
+            } else if is_far(&tab) {
+                f.more(&p, &tab, |tab| Step::Task { tab, id, act })
+            } else {
+                v.task_for(&p, "", &tab, &id, &act)
             }
         })
         .await

@@ -1251,6 +1251,7 @@ pub fn run() {
             talk::commands::talk_send,
             talk::commands::talk_list,
             talk::commands::talk_mode,
+            talk::commands::talk_task,
             talk::commands::talk_now,
             talk::commands::talk_picture,
             talk::commands::talk_stop,

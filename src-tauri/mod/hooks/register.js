@@ -202,6 +202,13 @@ async function obey($, order) {
         limits: limits(rateLimits), cost: cost && { usd: cost.usd, unknown: !!cost.hasUnknownPrice },
       }
     }
+    case 'agents': return (await $.agent.list()).slice(0, 200).map(a => ({ id: short(a.id), description: short(a.description), status: a.status, at: a.startTime, model: short(a.model), tokens: a.tokenCount }))
+    // The person has pressed for this one, in Tether.
+    case 'stop': {
+      const { result, text, isError } = await $.tool.call({ tool: 'TaskStop', task_id: order.task })
+      return isError ? { error: short(text ?? String(result), 600) } : { stopped: result?.task_id ?? null }
+    }
+    case 'tell': return { delivered: (await $.session.send({ to: { agentId: order.to }, text: order.text }))?.isDelivered === true }
     case 'mode': return { mode: (await $.state.get({ plugin: 'engine', key: 'mode' })).value }
     case 'rules': {
       const { rules = [], directories = [] } = (await $.state.get({ plugin: 'engine', key: 'rules' })).value ?? {}
