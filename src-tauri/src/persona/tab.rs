@@ -150,7 +150,7 @@ impl Personas {
         self.know(&accounts);
         let mut problem = Vec::new();
         let bounds = self.bounds(dir).map_err(|e| problem.push(e)).ok();
-        let mut changed = self.changed(dir).unwrap_or_default();
+        let mut changed = self.changed(dir).map_err(|e| problem.push(e)).unwrap_or_default();
         changed.extend(self.foreign(id, dir).map_err(|e| problem.push(e)).unwrap_or_default());
         let today = budget::today(dir, id, now).map_err(|e| problem.push(e)).unwrap_or_default();
         problem.extend(self.talk_problem(id));
@@ -216,6 +216,9 @@ impl Personas {
             changed.retain(|c| c.file.contains(&id.file()) || c.file == super::forget::FILE);
         }
         self.has_seen(found, now);
+        // More than one of them may have failed at the same file.
+        let mut said = std::collections::HashSet::new();
+        problem.retain(|p| said.insert(p.clone()));
         Shown {
             id: id.clone(),
             name,

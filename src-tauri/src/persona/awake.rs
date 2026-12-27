@@ -262,7 +262,7 @@ impl Personas {
         } else {
             return;
         };
-        let _ = self.talk(id, dir, |t| t.moves(&rooms[to].dir, text));
+        let _ = self.tells(id, dir, |t| t.moves(&rooms[to].dir, text));
     }
 
     /// False: the person has chosen something else meanwhile. Under `starting`.
@@ -373,7 +373,7 @@ impl Personas {
             };
             self.say_where(id, dir, accounts, &rooms, to, was.as_deref(), could && !goes_on);
             // Its first hook waits at the door until `awake` is free.
-            let _ = self.talk(id, dir, |t| {
+            let _ = self.tells(id, dir, |t| {
                 t.begin(&session, &account.config_dir, &sum, goes_on, shelf::now());
                 t.sees(&with.open, shelf::now());
             });
@@ -411,7 +411,7 @@ impl Personas {
                 // One more project may be open to it at once. One less, and it has seen too much.
                 if same && a.with.open.iter().all(|p| now.open.contains(p)) {
                     if now.open.len() > a.with.open.len() {
-                        let _ = self.talk(id, dir, |t| t.sees(&now.open, shelf::now()));
+                        let _ = self.tells(id, dir, |t| t.sees(&now.open, shelf::now()));
                     }
                     a.with = now;
                     return;
@@ -431,7 +431,7 @@ impl Personas {
     pub fn again(&self, id: &Id, dir: &Path, accounts: &[Account], cols: u16, rows: u16) -> Result<(), String> {
         let ends = self.take_down(id, By::Tether);
         self.start_after(ends, id, dir, accounts, cols, rows).inspect_err(|why| {
-            let _ = self.talk(id, dir, |t| t.hold_all(End::Failed { why: why.clone() }));
+            let _ = self.tells(id, dir, |t| t.hold_all(End::Failed { why: why.clone() }));
         })
     }
 
@@ -463,10 +463,10 @@ impl Personas {
             marks.asks.remove(account);
             marks.wanted = Some(account.into());
         }
-        let _ = self.talk(id, dir, |t| t.carries());
+        let _ = self.tells(id, dir, |t| t.carries());
         self.start_after(ends, id, dir, accounts, cols, rows).inspect_err(|why| {
             lock(&self.0.marks).wanted = None;
-            let _ = self.talk(id, dir, |t| t.hold_all(End::Failed { why: why.clone() }));
+            let _ = self.tells(id, dir, |t| t.hold_all(End::Failed { why: why.clone() }));
         })
     }
 
@@ -534,9 +534,14 @@ impl Personas {
             self.waits_no_more(id, Some("It was switched off before this was sent."));
             return false;
         }
-        if !self.talk(id, &dir, |t| t.waits()).is_ok_and(|(w, _)| w) {
-            self.waits_no_more(id, None);
-            return false;
+        match self.talk(id, &dir, |t| t.waits()) {
+            Ok((true, _)) => {}
+            Ok(_) => {
+                self.waits_no_more(id, None);
+                return false;
+            }
+            // Nobody can say it now, so they are not given up.
+            Err(_) => return true,
         }
         if shelf::now() < at && looked.elapsed() < LOOK_AGAIN {
             return true;
@@ -566,7 +571,7 @@ impl Personas {
     /// `why`: the words are held, and say this. None: they stay as they are.
     fn waits_no_more(&self, id: &Id, why: Option<&str>) {
         let Some(w) = lock(&self.0.waiting).remove(id) else { return };
-        let _ = self.talk(id, &w.dir, |t| match why {
+        let _ = self.tells(id, &w.dir, |t| match why {
             Some(why) => t.hold_all(End::Failed { why: why.into() }),
             None => t.lets_go(),
         });
@@ -639,7 +644,7 @@ impl Personas {
         while let Some(d) = todo.pop() {
             match d {
                 Do::Hand { n, .. } if self.leaves(id, &dir, &on, n) => {
-                    let _ = self.talk(id, &dir, |t| {
+                    let _ = self.tells(id, &dir, |t| {
                         t.handed(n, Err("It goes out on another account.".into()), shelf::now());
                         t.carries();
                     });
@@ -648,7 +653,7 @@ impl Personas {
                 }
                 Do::Hand { n, text } => {
                     let went = self.0.hidden.hand(tab, &text);
-                    if let Ok(((), more)) = self.talk(id, &dir, |t| t.handed(n, went, shelf::now())) {
+                    if let Ok(((), more)) = self.tells(id, &dir, |t| t.handed(n, went, shelf::now())) {
                         todo.extend(more);
                     }
                 }
@@ -678,7 +683,7 @@ impl Personas {
             marks.asks.entry(on.into()).or_insert(false);
             marks.alone.insert(on.into());
         } else {
-            let _ = self.talk(id, dir, |t| t.hold_all(End::Failed { why: talk::NOT_READY.into() }));
+            let _ = self.tells(id, dir, |t| t.hold_all(End::Failed { why: talk::NOT_READY.into() }));
         }
         self.end_and_go_on(id, tab, false);
     }
@@ -698,7 +703,7 @@ impl Personas {
         let Some(a) = ended else { return };
         lock(&self.0.marks).ended(&a.on.config_dir, a.at_prompt.is_some());
         let (dir, session) = (a.dir.clone(), a.session.clone());
-        let waits = self.talk(id, &dir, |t| {
+        let waits = self.tells(id, &dir, |t| {
             t.ended(&session, By::Tether, shelf::now());
             t.waits()
         });
@@ -708,7 +713,7 @@ impl Personas {
         if anyway || waits.is_ok_and(|(w, _)| w) {
             let accounts = lock(&self.0.known).clone();
             if let Err(why) = self.start_after(ends, id, &dir, &accounts, 100, 30) {
-                let _ = self.talk(id, &dir, |t| t.hold_all(End::Failed { why }));
+                let _ = self.tells(id, &dir, |t| t.hold_all(End::Failed { why }));
             }
         }
     }
@@ -738,7 +743,7 @@ impl Personas {
     pub(super) fn has_ended(&self, id: &Id, ended: Option<Awake>, by: By) {
         if let Some(a) = ended {
             lock(&self.0.marks).ended(&a.on.config_dir, a.at_prompt.is_some());
-            let _ = self.talk(id, &a.dir, |t| t.ended(&a.session, by, shelf::now()));
+            let _ = self.tells(id, &a.dir, |t| t.ended(&a.session, by, shelf::now()));
             // Its door and its lock too, before the page asks.
             drop(a);
             self.tell(id, Event::State);
@@ -809,7 +814,7 @@ impl Personas {
                 return Err("Here you can only answer what Claude itself asks.".into());
             }
             // Before they arrive: at a no it ends at once.
-            let _ = self.talk(id, &dir, |t| t.stands());
+            let _ = self.tells(id, &dir, |t| t.stands());
         }
         self.0.hidden.write(&tab, bytes)?;
         // Before it says what it does, nobody knows whether they answer a question or stand at its
@@ -852,7 +857,7 @@ impl Personas {
             (Some("tools"), Some("call")) => {
                 let name = what["name"].as_str().unwrap_or_default();
                 if tools_change(name, &what["args"]) {
-                    let _ = self.talk(id, &dir, |t| t.changes());
+                    let _ = self.tells(id, &dir, |t| t.changes());
                 }
                 let out = self.tool(id, &dir, &self.0.refs, name, &what["args"]);
                 if let Ok((_, open)) = self.open(id, &dir) {
@@ -863,7 +868,7 @@ impl Personas {
             (Some("status"), _) => {
                 own()?;
                 let (usd, tokens) = (what["in"]["cost"].as_f64(), what["in"]["tokens"].as_u64());
-                let (unused, _) = self.talk(id, &dir, |t| {
+                let (unused, _) = self.tells(id, &dir, |t| {
                     t.used(usd, tokens);
                     t.unused()
                 })?;
@@ -886,7 +891,7 @@ impl Personas {
                     // After Claude has put its own talk together, it has lost what stood before it.
                     "SessionStart" => self.before_talk(id, &dir, goes_on && word("source") == "resume")?,
                     "UserPromptSubmit" => {
-                        let (label, _) = self.talk(id, &dir, |t| t.prompt(word("prompt"), now))?;
+                        let (label, _) = self.tells(id, &dir, |t| t.prompt(word("prompt"), now))?;
                         self.before_turn(id, &dir, &label)
                     }
                     // Nothing is said at the others: a word at the end of an answer would make it go on.
@@ -899,7 +904,7 @@ impl Personas {
                             lock(&self.0.marks).out.insert(on.config_dir.clone(), now);
                         }
                         let why = || talk::why_failed(word("error"), word("error_details"));
-                        self.talk(id, &dir, |t| match event {
+                        self.tells(id, &dir, |t| match event {
                             "MessageDisplay" => t.display(word("message_id"), what["in"]["index"].as_u64().unwrap_or(0), word("delta")),
                             "Stop" => t.stopped(word("last_assistant_message"), now),
                             "Interrupt" => t.interrupted(now),
@@ -920,7 +925,7 @@ impl Personas {
     /// This account has met a limit just now. Gives when it is over, when somebody says so: Claude in the
     /// transcript, which knows the limits of a model too, or else the numbers.
     fn met(&self, id: &Id, dir: &Path, on: &Account, session: &str, now: u64) -> Option<u64> {
-        let since = self.talk(id, dir, |t| t.answers()).ok().and_then(|(at, _)| at).unwrap_or(now);
+        let since = self.tells(id, dir, |t| t.answers()).ok().and_then(|(at, _)| at).unwrap_or(now);
         // An older one may be of the account before.
         let said = transcript(&on.config_dir, session).and_then(|f| crate::sessions::stopped_until_at(&f)).filter(|(hit, ends, _)| hit + 1000 >= since && *ends > now);
         let (until, free) = which::met(said.map(|(_, ends, whole)| (ends, whole)), &limits::known(&on.config_dir, on.env.is_none()), now);

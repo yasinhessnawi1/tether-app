@@ -4,6 +4,7 @@
 //! Tether that still has them, an older one, or a copy that was put back.
 
 use std::collections::HashSet;
+use std::io::ErrorKind::NotFound;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,7 +16,7 @@ use super::awake::transcript;
 use super::list::{self, Ours};
 use super::notes::{self, Notes};
 use super::passed;
-use super::speak::{key_of, mark, name};
+use super::speak::{has_key, mark, name};
 use super::tab::Account;
 use super::talk::{Part, Turn};
 use super::{lock, said, Id, Personas};
@@ -24,6 +25,9 @@ use crate::shelf;
 pub(super) const FILE: &str = "forgotten.jsonl";
 /// Of a message in the list of the page, in characters.
 const SHORT: usize = 280;
+/// Another program may hold a file for a moment. So often it is tried again, and so long apart.
+const TRIES: usize = 3;
+const APART: Duration = Duration::from_millis(20);
 /// A file that is being written is not older than this.
 const WRITTEN: Duration = Duration::from_secs(60);
 
@@ -80,14 +84,30 @@ type Stood = Option<(u64, Option<SystemTime>)>;
 pub type Read = (Stood, Arc<Forgotten>);
 
 /// Without a key nothing was ever written, so nothing is found.
-pub(super) fn key_or_none(dir: &Path) -> String {
-    key_of(dir).unwrap_or_default()
+pub(super) fn key_or_none(dir: &Path) -> Result<String, String> {
+    has_key(dir).map(Option::unwrap_or_default)
 }
 
-/// Only lines with Tether's mark count: any program could write another one.
-fn read(dir: &Path) -> Forgotten {
-    let mut all = Forgotten::default();
-    let (Some(key), Ok(text)) = (key_of(dir), std::fs::read_to_string(dir.join(FILE))) else { return all };
+fn stood(dir: &Path) -> Result<Stood, String> {
+    match std::fs::metadata(dir.join(FILE)) {
+        Ok(m) => Ok(Some((m.len(), m.modified().ok()))),
+        Err(e) if e.kind() == NotFound => Ok(None),
+        Err(e) => Err(format!("{FILE} could not be looked at: {e}")),
+    }
+}
+
+/// Only lines with Tether's mark count: any program could write another one. An error: it is there, and nobody can
+/// say now what stands in it. Only a missing one says that nothing was forgotten.
+fn read(dir: &Path) -> Result<Forgotten, String> {
+    let (mut all, at) = (Forgotten::default(), dir.join(FILE));
+    let text = match std::fs::read(&at) {
+        Ok(b) => b,
+        // A folder in its place is no list. That one is missing then is noticed, see `is_broken`.
+        Err(e) if e.kind() == NotFound || at.is_dir() => return Ok(all),
+        Err(e) => return Err(format!("{FILE} could not be read: {e}")),
+    };
+    let text = String::from_utf8_lossy(&text);
+    let Some(key) = has_key(dir)? else { return Ok(all) };
     for line in text.lines() {
         let Some((sum, line)) = line.split_once(' ').filter(|(sum, l)| mark(&key, FILE, l) == *sum) else { continue };
         let before = all.marks.last().map_or("", String::as_str);
@@ -98,7 +118,7 @@ fn read(dir: &Path) -> Forgotten {
         all.items.extend(l.items);
         all.closing.extend(l.closing);
     }
-    all
+    Ok(all)
 }
 
 fn append(dir: &Path, key: &str, line: &Line) -> Result<(), String> {
@@ -106,7 +126,11 @@ fn append(dir: &Path, key: &str, line: &Line) -> Result<(), String> {
         let at = dir.join(FILE);
         let text = serde_json::to_string(line)?;
         // After one that was cut off it begins a line of its own.
-        let whole = std::fs::read(&at).map_or(true, |b| b.is_empty() || b.ends_with(b"\n"));
+        let whole = match std::fs::read(&at) {
+            Ok(b) => b.is_empty() || b.ends_with(b"\n"),
+            Err(e) if e.kind() == NotFound => true,
+            Err(e) => return Err(e),
+        };
         let mut options = std::fs::OpenOptions::new();
         options.create(true).append(true);
         #[cfg(unix)]
@@ -175,17 +199,29 @@ fn said(t: &Turn) -> Said {
 }
 
 impl Personas {
-    /// What was forgotten so far, by all Tethers on this folder.
-    pub(super) fn forgotten(&self, dir: &Path) -> Arc<Forgotten> {
-        let stands: Stood = std::fs::metadata(dir.join(FILE)).ok().map(|m| (m.len(), m.modified().ok()));
+    /// What was forgotten so far, by all Tethers on this folder. An error: nobody can say it now. Then nothing that is
+    /// kept may be shown, used or written again, since it may be what was forgotten. What was known stays, and the next
+    /// call tries it again.
+    pub(super) fn forgotten(&self, dir: &Path) -> Result<Arc<Forgotten>, String> {
         let mut held = lock(&self.0.forgotten);
-        match &*held {
-            Some((was, all)) if *was == stands => Arc::clone(all),
-            had => {
-                let new = read(dir).after(had.as_ref().map(|h| &*h.1));
-                Arc::clone(&held.insert((stands, Arc::new(new))).1)
+        let mut look = || {
+            let stands = stood(dir)?;
+            if let Some((_, all)) = held.as_ref().filter(|(was, _)| *was == stands) {
+                return Ok(Arc::clone(all));
             }
+            let new = Arc::new(read(dir)?.after(held.as_ref().map(|h| &*h.1)));
+            *held = Some((stands, Arc::clone(&new)));
+            Ok(new)
+        };
+        let mut all = look();
+        for _ in 1..TRIES {
+            if all.is_ok() {
+                break;
+            }
+            std::thread::sleep(APART);
+            all = look();
         }
+        all.map_err(|why: String| format!("What you had forgotten cannot be looked up now: {why}. Until it can, nothing that was kept is shown or used. It is tried again."))
     }
 
     /// The person has seen that the list is not whole: what stands there now counts, and the talks have all the words
@@ -221,7 +257,7 @@ impl Personas {
     }
 
     fn with_it(&self, id: &Id, dir: &Path, n: u64, accounts: &[Account]) -> Result<(Line, Goes), String> {
-        let (key, who, now) = (key_or_none(dir), id.file(), shelf::now());
+        let (key, who, now) = (key_or_none(dir)?, id.file(), shelf::now());
         let mine = self.counts::<Ours>(dir, list::FILE)?;
         let closed = mine.closed(id);
         let (turn, same, been, in_head) = self
@@ -254,7 +290,7 @@ impl Personas {
             passed: self.passed_at(dir, &its)?,
             items: added.iter().map(|i| i.2.clone()).collect(),
             closing: closing.is_some(),
-            damaged: super::memory::has_damaged(dir),
+            damaged: super::memory::has_damaged(dir)?,
             transcripts,
             in_head,
         };
@@ -310,7 +346,8 @@ impl Personas {
 
     /// Every place goes by what is written down now. What cannot be done is tried again at the next use.
     fn goes_out(&self, id: &Id, dir: &Path) -> Result<(), String> {
-        let gone = self.forgotten(dir);
+        let not_yet = |left: String| format!("It is forgotten, but its words are not out of every file yet: {left}");
+        let gone = self.forgotten(dir).map_err(not_yet)?;
         let mut left = Vec::new();
         if !self.kept(id, dir, |k| k.has_forgotten(&gone))? {
             left.push(self.talk_problem(id).unwrap_or_else(|| "its file could not be written".into()));
@@ -323,7 +360,7 @@ impl Personas {
         if left.is_empty() {
             return Ok(());
         }
-        Err(format!("It is forgotten, but its words are not out of every file yet: {}", left.join(" ")))
+        Err(not_yet(left.join(" ")))
     }
 }
 
@@ -331,7 +368,7 @@ impl Personas {
 mod tests {
     use super::*;
     use crate::machines::tests::temp_dir;
-    use crate::persona::memory::tests::{done, typed, World, HOUR, ID};
+    use crate::persona::memory::tests::{done, shut, typed, World, HOUR, ID};
     use crate::persona::notes::Act;
     use crate::persona::speak::{file, Event};
     use crate::persona::talk::{By, End};
@@ -531,7 +568,7 @@ mod tests {
     fn nobody_else_can_have_something_forgotten() {
         let dir = temp_dir("forget-others");
         let w = full(&dir);
-        let (key, (n, at)) = (key_of(&dir).unwrap(), w.at());
+        let (key, (n, at)) = (key_or_none(&dir).unwrap(), w.at());
         let turn = w.all.kept(&ID, &dir, |k| k.talk.get(n).map(|t| name(t.at, &t.parts, &key, "varde"))).unwrap();
         let line = serde_json::to_string(&Line { at, turn, ..Line::default() }).unwrap();
         std::fs::write(dir.join(FILE), format!("{line}\n{} {line}\n", mark("other", FILE, &line))).unwrap();
@@ -702,11 +739,11 @@ mod tests {
             let four: Vec<&str> = four.lines().collect();
             std::fs::write(dir.join(FILE), format!("{}\n", four[..3].join("\n"))).unwrap();
             assert_eq!(broken(&w), None, "{name}");
-            let was = w.all.forgotten(&dir);
+            let was = w.all.forgotten(&dir).unwrap();
             harm(&dir.join(FILE), &four);
             assert!(broken(&w).is_some(), "{name}");
             // What this one knew goes on. It is another generation only when there is more.
-            let is = w.all.forgotten(&dir);
+            let is = w.all.forgotten(&dir).unwrap();
             assert!(is.turns.is_superset(&was.turns), "{name}");
             assert_eq!(is.generation - was.generation, is.turns.len() - was.turns.len(), "{name}");
             // The next one notices it too, and after the click it is what counts.
@@ -732,7 +769,7 @@ mod tests {
                     for n in 0..20 {
                         append(&w.dir, key, &Line { turn: Some(format!("t-{n}-{i}")), ..Line::default() }).unwrap();
                         // What this one saw last is still on the way through the file.
-                        let is = w.all.forgotten(&w.dir);
+                        let is = w.all.forgotten(&w.dir).unwrap();
                         assert!(last.is_none_or(|l| is.marks.contains(&l)));
                         last = is.marks.last().cloned();
                     }
@@ -740,7 +777,8 @@ mod tests {
             }
         });
         for w in &two {
-            assert_eq!((broken(w), w.all.forgotten(&dir).turns.len(), w.all.forgotten(&dir).marks.len()), (None, 40, 40));
+            let all = w.all.forgotten(&dir).unwrap();
+            assert_eq!((broken(w), all.turns.len(), all.marks.len()), (None, 40, 40));
         }
         done(two.into());
     }
@@ -753,7 +791,7 @@ mod tests {
         // As the version before left it: the same lines, and nothing about them in what was agreed to.
         let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
         let (sum, line) = text.trim_end().split_once(' ').unwrap();
-        assert_eq!((text.lines().count(), sum), (1, mark(&key_or_none(&dir), FILE, line).as_str()));
+        assert_eq!((text.lines().count(), sum), (1, mark(&key_or_none(&dir).unwrap(), FILE, line).as_str()));
         let agreed = dir.join("accepted.json");
         let mut all: std::collections::BTreeMap<String, String> = serde_json::from_slice(&std::fs::read(&agreed).unwrap()).unwrap();
         assert!(all.remove(super::super::accepted::LIST).is_some());
@@ -809,15 +847,125 @@ mod tests {
         done(vec![w]);
     }
 
+    /// Nothing that is kept comes out of it now, and each place says why.
+    fn holds_all_back(w: &World, file: &str) {
+        let says = |e: String| assert!(e.contains(file) && e.contains("could not be read"), "{e}");
+        says(w.all.forgotten(&w.dir).map(drop).unwrap_err());
+        says(w.all.page(&ID, &w.dir, None, 20).map(drop).unwrap_err());
+        says(w.all.known_to(&ID, &w.dir, "", None, 5).map(drop).unwrap_err());
+        says(w.all.before_talk(&ID, &w.dir, false).map(drop).unwrap_err());
+        says(w.all.changed(&w.dir).map(drop).unwrap_err());
+        says(w.all.counts::<Notes>(&w.dir, notes::FILE).map(drop).unwrap_err());
+        says(w.recall(json!({ "words": ["gate"] })).to_string());
+        says(w.told());
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_now_brings_nothing_back() {
+        for held in [FILE, "key"] {
+            let dir = temp_dir(&format!("forget-shut-{}", &held[..3]));
+            let (w, old) = forgotten_one(&dir);
+            drop(w);
+            // The words are in the file again, as in a copy that was put back.
+            std::fs::write(dir.join(file(&ID)), &old).unwrap();
+            let w = World { all: Personas::new(), dir: dir.clone() };
+            let shut = shut(&dir.join(held));
+            holds_all_back(&w, held);
+            assert!(w.all.talk(&ID, &dir, |t| t.say(typed("Hello"), None, shelf::now())).is_err());
+            assert_eq!(std::fs::read(dir.join(file(&ID))).unwrap(), old, "nothing is written either");
+            drop(shut);
+            // The same Tether, a moment later.
+            assert_eq!((said(&w, WORD), w.finds(WORD), said(&w, "gate"), w.finds("gate"), broken(&w)), (0, 0, 1, 1, None), "{held}");
+            assert_eq!((has(&dir), w.told()), (Vec::<String>::new(), String::new()));
+            done(vec![w]);
+        }
+    }
+
+    #[test]
+    fn what_is_said_while_the_list_cannot_be_read_goes_by_it_later() {
+        let dir = temp_dir("forget-shut-later");
+        let w = World::new(&dir);
+        w.turn("The garden gate is green", "Good.", shelf::now() - 3 * HOUR);
+        w.says("one", typed(&format!("The code is {WORD}")), shelf::now() - HOUR);
+        {
+            // What it has read already is known for certain, as long as the file is the same.
+            w.all.forget_line(&dir, "t-1-aaaaaaaa");
+            assert!(w.all.page(&ID, &dir, None, 5).is_ok());
+            let _shut = shut(&dir.join(FILE));
+            assert!(w.all.page(&ID, &dir, None, 5).is_ok());
+        }
+        // Another Tether has it forgotten while it is answered here.
+        let other = World { all: Personas::new(), dir: dir.clone() };
+        other.forgets();
+        let was = std::fs::read(dir.join(file(&ID))).unwrap();
+        let shut = shut(&dir.join(FILE));
+        holds_all_back(&w, FILE);
+        w.all.tells(&ID, &dir, |t| t.stopped(&format!("I keep {WORD}"), shelf::now())).unwrap();
+        w.all.tells(&ID, &dir, |t| t.ended("one", By::Person, shelf::now())).unwrap();
+        assert!(!w.all.busy(&ID), "it does not wait for ever");
+        assert_eq!(std::fs::read(dir.join(file(&ID))).unwrap(), was, "not written before anybody knows");
+        drop(shut);
+        assert_eq!((said(&w, WORD), w.finds(WORD), said(&w, "gate")), (0, 0, 1));
+        assert_eq!(has(&dir), Vec::<String>::new());
+        // What was not forgotten is written down then.
+        w.begins("two", &[]);
+        w.says("two", typed("The shed is blue"), shelf::now());
+        w.all.forget_line(&dir, "t-2-aaaaaaaa");
+        let shut = self::shut(&dir.join(FILE));
+        w.all.tells(&ID, &dir, |t| t.stopped("Like the marmot", shelf::now())).unwrap();
+        assert!(!std::fs::read_to_string(dir.join(file(&ID))).unwrap().contains("marmot"));
+        drop(shut);
+        assert_eq!(said(&w, "marmot"), 1);
+        assert!(std::fs::read_to_string(dir.join(file(&ID))).unwrap().contains("marmot"));
+        done(vec![w, other]);
+    }
+
+    impl Personas {
+        /// Another Tether has something forgotten.
+        fn forget_line(&self, dir: &Path, turn: &str) {
+            let key = super::super::speak::make_key(dir).unwrap();
+            append(dir, &key, &Line { turn: Some(turn.into()), ..Line::default() }).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_kept_file_that_cannot_be_read_now_is_not_called_clean() {
+        let dir = temp_dir("forget-shut-kept");
+        let w = full(&dir);
+        let at = dir.join(list::FILE);
+        let old = std::fs::read(&at).unwrap();
+        w.forgets();
+        drop(w);
+        // The words are back in the list, and somebody holds it.
+        std::fs::write(&at, &old).unwrap();
+        let w = World { all: Personas::new(), dir: dir.clone() };
+        let shut = shut(&at);
+        assert!(w.all.changed(&dir).is_err_and(|e| e.contains(list::FILE)));
+        assert!(w.all.keep(&dir, list::FILE, &Ours::default()).is_err_and(|e| e.contains(list::FILE)));
+        drop(shut);
+        assert!(w.all.changed(&dir).is_ok());
+        assert_eq!(has(&dir), Vec::<String>::new());
+        done(vec![w]);
+    }
+
+    #[test]
+    fn a_first_start_has_no_list_and_no_key() {
+        let dir = temp_dir("forget-first");
+        let w = World { all: Personas::new(), dir: dir.clone() };
+        assert_eq!((w.all.forgotten(&dir).unwrap().generation, broken(&w), said(&w, "")), (0, None, 0));
+        assert!(!dir.join(FILE).exists() && !dir.join("key").exists());
+        done(vec![w]);
+    }
+
     #[test]
     fn only_a_row_with_tethers_mark_gives_a_name() {
         let dir = temp_dir("forget-list-names");
         let (w, old) = forgotten_one(&dir);
-        let key = key_or_none(&dir);
+        let key = key_or_none(&dir).unwrap();
         let names = |key: &str| super::super::memory::names(&dir, key);
         assert_eq!((names(&key).len(), names("").len(), names("another").len()), (1, 0, 0));
         // Somebody gives a row of ours the name of what was forgotten.
-        let gone = w.all.forgotten(&dir).turns.iter().next().unwrap().clone();
+        let gone = w.all.forgotten(&dir).unwrap().turns.iter().next().unwrap().clone();
         assert!(!names(&key).contains(&gone));
         drop(w);
         let db = rusqlite::Connection::open(dir.join("memory/varde.sqlite")).unwrap();

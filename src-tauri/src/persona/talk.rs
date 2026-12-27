@@ -524,6 +524,18 @@ impl Talk {
         std::mem::take(&mut self.todo)
     }
 
+    /// Of that only what has to be written down. The rest stays.
+    pub fn saves(&mut self) -> Vec<Line> {
+        let mut lines = Vec::new();
+        for d in self.todo() {
+            match d {
+                Do::Save(line) => lines.push(line),
+                other => self.todo.push(other),
+            }
+        }
+        lines
+    }
+
     fn save(&mut self, line: Line) {
         self.todo.push(Do::Save(line));
     }

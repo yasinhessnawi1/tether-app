@@ -199,7 +199,11 @@ impl Tab {
         let prompt = plain(prompt);
         self.words.retain(|(_, _, at)| at.elapsed() < WORDS);
         if let Some(n) = self.words.iter().position(|(w, ..)| *w == prompt) {
-            return self.words.remove(n).1;
+            let by = self.words.remove(n).1;
+            if by == By::Owner {
+                self.enter = None;
+            }
+            return by;
         }
         // What the person has sent may still be on its way.
         if MACHINE.iter().any(|m| prompt.starts_with(m)) {
@@ -259,6 +263,12 @@ mod tests {
         assert_eq!(tab(Some((40, true))).began_by("x", ago(5)), By::Owner, "it waited for the end of the turn");
         assert_eq!(tab(Some((90, true))).began_by("x", ago(60)), By::Nobody);
         assert_eq!(tab(Some((40, true))).began_by("x", ago(50)), By::Owner, "that was an earlier rest");
+        // Sent from a page: the words are known, or Claude has put a picture before them. Never both.
+        for (prompt, next) in [("look", By::Nobody), ("[Image #1] look", By::Nobody)] {
+            let mut t = tab(Some((1, false)));
+            t.words.push(("look".into(), By::Owner, Instant::now()));
+            assert_eq!((t.began_by(prompt, None), t.began_by("x", None)), (By::Owner, next), "{prompt}");
+        }
         // What comes by itself does not take the place of what is on its way.
         let mut t = tab(Some((1, false)));
         assert_eq!((t.began_by("<task-notification>\n done", None), t.began_by("x", None)), (By::Nobody, By::Owner));

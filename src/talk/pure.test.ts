@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { above, blocks, changed, emptyText, found, givenTo, isAway, lasted, newKinds, pageNot, patchOf, since, stamp, stateWord, stepLine, summary, unknowns, unsure, went, type Block, type Facts, type Row } from "./pure";
+import { above, blocks, changed, emptyText, found, isAtEnd, givenTo, isAway, lasted, newKinds, pageNot, patchOf, since, stamp, stateWord, stepLine, summary, unknowns, unsure, went, type Block, type Facts, type Row } from "./pure";
 import { maker, wordsOf } from "./text";
 
 const row = (id: string, kind: Row["kind"], more: Partial<Row> = {}): Row => ({ id, at: 0, kind, ...more });
@@ -176,4 +176,11 @@ describe("what the page does not show", () => {
     const said = givenTo(tool("1", "Bash", "command", { command: "ls", description: "Lists", dangerouslyDisableSandbox: true }));
     expect(said).toBe("ls\ndescription: Lists\ndangerouslyDisableSandbox: true");
   });
+});
+
+it("the line Working takes nobody away from the end", () => {
+  // At the end, 22 left. The line comes with 20, then grows by a message that waits.
+  expect([isAtEnd(22), isAtEnd(42), isAtEnd(42, 20), isAtEnd(110, 88)]).toEqual([true, false, true, true]);
+  // Who reads further up stays there, with the line or without it, and also when it goes away.
+  expect([isAtEnd(200), isAtEnd(220, 20), isAtEnd(50, 0), isAtEnd(50, -20)]).toEqual([false, false, false, false]);
 });

@@ -118,17 +118,17 @@ pub fn names(dir: &Path, key: &str) -> HashSet<String> {
 }
 
 /// Files that were damaged and lie beside it.
-pub fn damaged(dir: &Path, who: &str) -> Vec<String> {
+pub fn damaged(dir: &Path, who: &str) -> std::io::Result<Vec<String>> {
     let begin = format!("{who}-damaged-");
-    let names = std::fs::read_dir(dir.join("memory")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned());
-    let mut all: Vec<String> = names.filter(|n| n.starts_with(&begin) && n.ends_with(".sqlite")).collect();
+    let mut all = crate::persona::who::files_in(&dir.join("memory"))?;
+    all.retain(|n| n.starts_with(&begin) && n.ends_with(".sqlite"));
     all.sort();
-    all
+    Ok(all)
 }
 
 /// They hold the words of the talk, and nobody can take single ones out of them.
 pub fn drop_damaged(dir: &Path, who: &str) -> std::io::Result<()> {
-    for name in damaged(dir, who) {
+    for name in damaged(dir, who)? {
         let at = dir.join("memory").join(name);
         for end in ["-journal", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{end}", at.display()));
@@ -192,7 +192,7 @@ impl Memory {
         // rest keeps words out of other files, and it small.
         db.execute_batch("PRAGMA secure_delete=ON; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-1000;")?;
         db.query_row("PRAGMA journal_mode=DELETE", [], |_| Ok(()))?;
-        if Memory::make(&mut db)? && made.exists() && damaged(dir, who).is_empty() {
+        if Memory::make(&mut db)? && made.exists() && damaged(dir, who).is_ok_and(|d| d.is_empty()) {
             told.push("The file of its memory was taken away or emptied. A new one was filled from the talk.".into());
         }
         if !made.exists() {
@@ -339,13 +339,13 @@ impl Memory {
 
     /// Each side of a turn once, however often this is called. `gone`: asked once nobody else can write.
     /// Another Tether may have forgotten one of these since they were read.
-    pub fn save(&mut self, turns: Vec<Said>, gone: impl Fn() -> Arc<Forgotten>) -> Result<(), Bad> {
+    pub fn save(&mut self, turns: Vec<Said>, gone: impl Fn() -> Result<Arc<Forgotten>, String>) -> Result<(), Bad> {
         if turns.is_empty() {
             return Ok(());
         }
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let s = Store { db: &tx, who: &self.who, kind: KIND, key: &self.key };
-        let (mut new, gone) = (Vec::new(), gone());
+        let (mut new, gone) = (Vec::new(), gone().map_err(Bad::Other)?);
         for t in turns.into_iter().filter(|t| !gone.turns.contains(&t.key)) {
             let state = t.state();
             let meta: BTreeMap<&str, String> = [

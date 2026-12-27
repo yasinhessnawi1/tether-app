@@ -52,7 +52,7 @@ export function mountTalk(ctx: AppCtx, tabs: TalkTabs): Talk {
     saving ||= window.setTimeout(() => {
       saving = 0;
       for (const [key, k] of kept) {
-        if (k.queue.kept.draft || k.queue.all.length || k.faces.choice === "terminal") saved[key] = { ...k.queue.kept, face: k.faces.choice };
+        if (k.queue.kept.draft || k.queue.kept.aside || k.queue.all.length || k.faces.choice === "terminal") saved[key] = { ...k.queue.kept, face: k.faces.choice };
         else delete saved[key];
       }
       try {
@@ -76,7 +76,7 @@ export function mountTalk(ctx: AppCtx, tabs: TalkTabs): Talk {
       if (!next) continue;
       telling = k.queue.going = true;
       // The backend looks what the session does, and refuses while it works or asks.
-      void api.talkSend(k.pty, next.text, false, true).then((out) => {
+      void api.talkSend(k.pty, { text: next.text, empty: false, later: true, run: Queue.runs(next.text, next.foreign), pictures: next.pictures }).then((out) => {
         k.queue.going = false;
         if (out === "sent" || out === "handed") k.queue.take(next.id);
         else if (out === "stands") {

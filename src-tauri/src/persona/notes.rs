@@ -299,7 +299,7 @@ impl Personas {
         let begins = format!("k-{}-", part(json!(turn)));
         let mut all: Notes = self.counts(dir, FILE)?;
         // One No is for all of the message, so it does not matter which words of it are taken this time.
-        if self.forgotten(dir).notes.iter().any(|n| n.starts_with(&begins)) || all.notes.iter().any(|n| n.turn == turn && n.is == Is::Back) {
+        if self.forgotten(dir)?.notes.iter().any(|n| n.starts_with(&begins)) || all.notes.iter().any(|n| n.turn == turn && n.is == Is::Back) {
             return Err("The owner took back what you noted from this message. Note nothing more from it, unless they say it anew.".into());
         }
         let day = said::day(at);
@@ -367,7 +367,7 @@ impl Personas {
         let known: Known = self.counts(dir, projects::FILE)?;
         let open: Vec<ProjectId> = open.iter().filter(|p| !matches!(id, Id::Keeper(own) if own != *p)).cloned().collect();
         let see = Some(Sight { known: &known, open: &open, one: false });
-        let (key, who) = (key_or_none(dir), id.file());
+        let (key, who) = (key_or_none(dir)?, id.file());
         let mut out = self.kept(id, dir, |k| {
             let turn = |its: &str| k.talk.theirs().find(|t| its.starts_with(&format!("t-{}-", t.at)) && name(t.at, &t.parts, &key, &who) == *its).map(|t| t.n);
             let one = |(n, state): (&Note, &'static str)| View {

@@ -78,12 +78,16 @@ struct In {
     answers: HashMap<u64, Value>,
     /// What went from Claude's box to Claude last.
     submitted: VecDeque<String>,
+    /// The commands that began by the key of the box, with their words.
+    ran: VecDeque<(String, String)>,
 }
 
 #[derive(Default)]
 struct Door {
     state: Mutex<In>,
     stirred: Condvar,
+    /// One order at a time: there is one place for it, and a list must not take that of a message.
+    one: Mutex<()>,
     /// Of a door that is a port.
     keys: Option<seal::Keys>,
     port: Option<u16>,
@@ -336,8 +340,14 @@ impl Doors {
     /// How much has been submitted there so far, to look behind that.
     pub fn forget_submitted(&self, tab: &str) {
         if let Some(d) = self.get(tab) {
-            lock(&d.state).submitted.clear();
+            let mut s = lock(&d.state);
+            s.submitted.clear();
+            s.ran.clear();
         }
+    }
+
+    pub fn ran(&self, tab: &str, is: impl Fn(&str, &str) -> bool) -> bool {
+        self.get(tab).is_some_and(|d| lock(&d.state).ran.iter().any(|(name, args)| is(name, args)))
     }
 
     pub fn submitted(&self, tab: &str, is: impl Fn(&str) -> bool) -> bool {
@@ -507,6 +517,14 @@ impl Door {
                     }
                     shown = true;
                 }
+                "ran" => {
+                    let of = |k: &str| item[k].as_str().unwrap_or_default().to_string();
+                    s.ran.push_back((of("command"), of("args")));
+                    if s.ran.len() > 8 {
+                        s.ran.pop_front();
+                    }
+                    shown = true;
+                }
                 "answer" => {
                     // Only what was asked for, and nobody has given up on.
                     if let Some(id) = item["id"].as_u64().filter(|id| s.answers.get(id).is_some_and(Value::is_null)) {
@@ -564,6 +582,7 @@ impl Door {
         if !self.live() {
             return None;
         }
+        let _one = lock(&self.one);
         let end = Instant::now() + within;
         let mut s = lock(&self.state);
         s.asked += 1;
@@ -811,6 +830,35 @@ mod tests {
         until(|| lock(&doors.get("1").unwrap().state).waits);
         doors.end("1");
         assert!(third.join().unwrap().is_empty(), "it is let go at the end");
+    }
+
+    #[test]
+    fn a_command_of_the_person_is_heard_and_orders_go_one_after_the_other() {
+        let f = folder("ran");
+        let doors = Doors::default();
+        let at = doors.open(&f.0, "1").unwrap();
+        post(&at, json!([{ "what": "ran", "command": "model", "args": "haiku" }, { "what": "ran" }]));
+        assert!(doors.ran("1", |name, args| (name, args) == ("model", "haiku")) && !doors.ran("1", |name, _| name == "clear"));
+        doors.forget_submitted("1");
+        assert!(!doors.ran("1", |_, _| true));
+
+        // Two ask at once, and each gets the answer to its own question.
+        let ask = |at: PathBuf| std::thread::spawn(move || mod_calls(&at, "/orders", "").1);
+        let mut next = ask(at.clone());
+        until(|| doors.live("1"));
+        let both = ["one", "two"].map(|what| {
+            let d = doors.clone();
+            std::thread::spawn(move || d.order("1", json!({ "do": what }), Duration::from_secs(9)))
+        });
+        for _ in 0..2 {
+            let order: Value = serde_json::from_str(&next.join().unwrap()).unwrap();
+            post(&at, json!([{ "what": "answer", "id": order["id"], "value": order["do"] }]));
+            next = ask(at.clone());
+        }
+        assert_eq!(both.map(|t| t.join().unwrap()), [Some(json!("one")), Some(json!("two"))]);
+        until(|| lock(&doors.get("1").unwrap().state).waits);
+        doors.end("1");
+        assert!(next.join().unwrap().is_empty());
     }
 
     #[test]

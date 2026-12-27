@@ -1964,6 +1964,13 @@ impl PtyManager {
         self.say_and(id, words, before_enter)
     }
 
+    /// The person has these words sent there in another way than by typing. With a picture, or for a command,
+    /// Claude makes other words of them, so it counts as their Enter too.
+    pub(crate) fn person_says(&self, id: &str, words: &str) {
+        self.inner.guard.wrote(id, By::Owner, words);
+        self.inner.guard.entered(id, !matches!(self.doing(id), Some(Doing::Rests | Doing::Failed)));
+    }
+
     /// Who began what the sessions here do.
     pub fn guard(&self) -> &crate::guard::Guard {
         &self.inner.guard

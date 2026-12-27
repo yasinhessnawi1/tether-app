@@ -22,7 +22,7 @@ describe("messages that wait", () => {
     for (const s of ["starting", "answers", "asks", "failed", "ended"] as const) expect(q.next(at(s)), s).toBeNull();
     expect([q.next(null), q.next(at("prompt", "x"))]).toEqual([null, null]);
     expect(q.next(at("prompt"))?.text).toBe("one");
-    expect(q.take(1)).toBe("one");
+    expect(q.take(1)?.text).toBe("one");
     expect(q.next(at("prompt"))?.text).toBe("two");
   });
   it("stay after Stop until the person says so", () => {
@@ -58,12 +58,24 @@ describe("messages that wait", () => {
     q.up(3);
     q.up(1);
     expect(q.all.map((w) => w.text)).toEqual(["a", "c", "b"]);
-    expect([q.take(9), q.take(3), q.all.length, saved]).toEqual([null, "c", 2, 6]);
+    expect([q.take(9), q.take(3)?.text, q.all.length, saved]).toEqual([null, "c", 2, 6]);
   });
   it("wait for the person after a new start, and what is broken is nothing", () => {
-    expect(restored({ draft: "d", waiting: [{ id: 7, text: "x" }, { text: 3 }, null, { text: " " }], held: false })).toEqual({ draft: "d", waiting: [{ id: 1, text: "x" }], held: true });
+    expect(restored({ draft: "d", waiting: [{ id: 7, text: "x" }, { text: 3 }, null, { text: " " }], held: false })).toEqual({ ...nothing(), draft: "d", waiting: [{ id: 1, text: "x" }], held: true });
+    expect(restored({ waiting: [{ text: "", pictures: ["a.png"] }, { text: "/x", foreign: true }], aside: "later", pasted: { m: "long", n: 3 } })).toEqual({ draft: "", waiting: [{ id: 1, text: "", pictures: ["a.png"] }, { id: 2, text: "/x", foreign: true }], held: true, aside: "later", pasted: { m: "long" } });
     for (const bad of [null, "x", { waiting: {}, draft: 1 }]) expect(restored(bad)).toEqual(nothing());
   });
+});
+
+it("a long paste stands small in the box, and goes whole", () => {
+  const q = new Queue(nothing(), () => {});
+  const mark = q.fold("a\nb\n$& c");
+  expect(mark).toBe("[Pasted text 1, 3 lines]");
+  q.write("Look at " + mark + " and say");
+  expect(q.unfold(q.kept.draft)).toBe("Look at a\nb\n$& c and say");
+  expect(q.fold("x")).toBe("[Pasted text 2, 1 letters]");
+  q.sent("Look at a\nb\n$& c and say");
+  expect([q.kept.draft, q.kept.pasted]).toEqual(["", {}]);
 });
 
 it("what did not work out keeps the terminal until the person has been there", () => {

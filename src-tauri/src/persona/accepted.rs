@@ -17,7 +17,7 @@ use super::list::{self, Ours};
 use super::notes::{self, Notes};
 use super::passed::{self, Passed};
 use super::projects::{self, Known};
-use super::{lock, Id, Personas};
+use super::{is_there, lock, Id, Personas};
 use crate::peer::store::write_private;
 
 const FILE: &str = "accepted.json";
@@ -47,15 +47,20 @@ pub fn sha(bytes: &[u8]) -> String {
 }
 
 /// Its text, and its sum. A missing one has the sum of nothing. `was`: what should stand there; one as
-/// long as that is read, however long it is.
-fn stands(file: &Path, was: Option<&String>) -> (Option<String>, String) {
+/// long as that is read, however long it is. An error: it is there and cannot be read now, so nobody knows
+/// whether somebody changed it, or what it still has of what was forgotten.
+fn stands(file: &Path, was: Option<&String>) -> Result<(Option<String>, String), String> {
     let most = SHOWN.max(was.map_or(0, |t| t.len() as u64));
-    if std::fs::metadata(file).is_ok_and(|m| !m.is_file() || m.len() > most) {
-        return (None, "too long".into());
+    let read = std::fs::metadata(file).and_then(|m| if !m.is_file() || m.len() > most { Ok(None) } else { std::fs::read(file).map(Some) });
+    match read {
+        Ok(None) => Ok((None, "too long".into())),
+        Ok(Some(bytes)) => {
+            let sum = sha(&bytes);
+            Ok((String::from_utf8(bytes).ok(), sum))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((None, String::new())),
+        Err(e) => Err(format!("{} could not be read: {e}", file.file_name().unwrap_or_default().to_string_lossy())),
     }
-    let bytes = std::fs::read(file).ok();
-    let sum = bytes.as_deref().map(sha).unwrap_or_default();
-    (bytes.and_then(|b| String::from_utf8(b).ok()), sum)
 }
 
 /// Whether the list of what was forgotten still has all that it had. More lines after these are fine.
@@ -85,7 +90,7 @@ impl Personas {
     }
 
     fn agreed<'a>(&self, dir: &Path, held: &'a mut Option<Accepted>) -> Result<&'a mut Accepted, String> {
-        let gone = self.forgotten(dir);
+        let gone = self.forgotten(dir)?;
         if held.is_none() {
             *held = Some(super::read(&dir.join(FILE))?);
             self.0.scrubbed.store(0, Ordering::SeqCst);
@@ -107,7 +112,7 @@ impl Personas {
             }
             for file in [list::FILE, notes::FILE, passed::FILE] {
                 let at = dir.join(file);
-                if let Some(text) = stands(&at, all.get(file)).0.and_then(|t| scrubbed(file, &t, &gone)) {
+                if let Some(text) = stands(&at, all.get(file))?.0.and_then(|t| scrubbed(file, &t, &gone)) {
                     write_private(&at, text.as_bytes())?;
                 }
             }
@@ -119,7 +124,7 @@ impl Personas {
     /// Lines are missing in the list of what was forgotten, or are not as they were, or nobody can read it. Without an
     /// answer it counts as that.
     pub(super) fn is_broken(&self, dir: &Path) -> bool {
-        let gone = self.forgotten(dir);
+        let Ok(gone) = self.forgotten(dir) else { return true };
         self.agreed(dir, &mut lock(&self.0.accepted)).map_or(true, |all| !whole(all, &gone))
     }
 
@@ -127,11 +132,11 @@ impl Personas {
     pub(super) fn agrees_broken(&self, dir: &Path, sum: &str) -> Result<(), String> {
         let mut held = lock(&self.0.accepted);
         let had = self.agreed(dir, &mut held)?;
-        let gone = self.forgotten(dir);
+        let gone = self.forgotten(dir)?;
         if whole(had, &gone) {
             return Err("This file has not changed.".into());
         }
-        if stands(&dir.join(forget::FILE), None).1 != sum {
+        if stands(&dir.join(forget::FILE), None)?.1 != sum {
             return Err("It has changed again. Look at it once more.".into());
         }
         let mut all = had.clone();
@@ -155,8 +160,8 @@ impl Personas {
         let was = agreed.get(file);
         let at = dir.join(file);
         let own = match was {
-            Some(_) => stands(&at, was).0.as_ref() == was,
-            None => !at.exists(),
+            Some(_) => stands(&at, was)?.0.as_ref() == was,
+            None => !is_there(&at)?,
         };
         let text = serde_json::to_string_pretty(what).map_err(|e| e.to_string())?;
         let text = self.accept(dir, file, text)?;
@@ -167,7 +172,8 @@ impl Personas {
     fn accept(&self, dir: &Path, file: &str, text: String) -> Result<String, String> {
         let mut held = lock(&self.0.accepted);
         let had = self.agreed(dir, &mut held)?;
-        let text = scrubbed(file, &text, &self.forgotten(dir)).unwrap_or(text);
+        let gone = self.forgotten(dir)?;
+        let text = scrubbed(file, &text, &gone).unwrap_or(text);
         let mut all = had.clone();
         all.insert(file.into(), text.clone());
         super::write(&dir.join(FILE), &all)?;
@@ -202,7 +208,7 @@ impl Personas {
         if self.accepted(dir)?.contains_key(&file) {
             return Ok(());
         }
-        if !dir.join(&file).exists() {
+        if !is_there(&dir.join(&file))? {
             write_private(&dir.join(&file), text.as_bytes())?;
         }
         self.accept(dir, &file, text.into()).map(drop)
@@ -229,15 +235,20 @@ impl Personas {
     pub(super) fn changed(&self, dir: &Path) -> Result<Vec<Changed>, String> {
         let agreed = self.accepted(dir)?;
         let of = |file: &str, was: Option<&String>| {
-            let (is, sha) = stands(&dir.join(file), was);
-            Changed { file: file.into(), was: was.cloned(), is, sha }
+            let (is, sha) = stands(&dir.join(file), was)?;
+            Ok::<_, String>(Changed { file: file.into(), was: was.cloned(), is, sha })
         };
-        let mut all: Vec<Changed> = agreed.iter().filter(|(file, _)| *file != LIST).map(|(file, text)| of(file, Some(text))).filter(|c| c.is != c.was).collect();
+        let mut all = agreed.iter().filter(|(file, _)| *file != LIST).map(|(file, text)| of(file, Some(text))).collect::<Result<Vec<_>, _>>()?;
+        all.retain(|c| c.is != c.was);
         let own = [bounds::FILE, list::FILE, notes::FILE, passed::FILE, projects::FILE];
         if self.is_broken(dir) {
-            all.push(Changed { file: forget::FILE.into(), was: None, is: None, sha: stands(&dir.join(forget::FILE), None).1 });
+            all.push(Changed { file: forget::FILE.into(), was: None, is: None, sha: stands(&dir.join(forget::FILE), None)?.1 });
         }
-        all.extend(own.into_iter().filter(|f| !agreed.contains_key(*f) && dir.join(f).exists()).map(|f| of(f, None)));
+        for f in own.into_iter().filter(|f| !agreed.contains_key(*f)) {
+            if is_there(&dir.join(f))? {
+                all.push(of(f, None)?);
+            }
+        }
         Ok(all)
     }
 

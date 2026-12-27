@@ -127,6 +127,11 @@ fn read<T: Default + DeserializeOwned>(file: &Path) -> Result<T, String> {
     serde_json::from_value(v).map_err(|e| broken(e.to_string()))
 }
 
+/// One that cannot be looked at now is not missing.
+fn is_there(at: &Path) -> Result<bool, String> {
+    at.try_exists().map_err(|e| format!("{} could not be looked at: {e}", at.file_name().unwrap_or_default().to_string_lossy()))
+}
+
 fn write<T: Serialize>(file: &Path, what: &T) -> Result<(), String> {
     write_private(file, &serde_json::to_vec_pretty(what).map_err(|e| e.to_string())?)
 }

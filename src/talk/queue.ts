@@ -2,28 +2,38 @@
 // finished. Tether has the only list of these that can be changed; what Claude has is gone.
 import type { Facts } from "./pure";
 
-export interface Waiting { id: number; text: string }
+/** `pictures`: names of pictures that lie on the machine of the session. `foreign`: a command that is none of Claude's own. */
+export interface Waiting { id: number; text: string; pictures?: string[]; foreign?: boolean }
 
 export interface Written {
   draft: string;
   waiting: Waiting[];
   /** Nothing goes by itself until the person says so: after Stop, or when one did not arrive. */
   held: boolean;
+  /** The draft that was put aside for another one. */
+  aside?: string | null;
+  /** Long texts that stand in the draft by their mark alone. */
+  pasted?: Record<string, string>;
 }
 
-export const nothing = (): Written => ({ draft: "", waiting: [], held: false });
+/** One that goes with the next message. It has a name once it lies with the session. */
+export interface Picture { name: string; title: string; url: string }
+
+export const nothing = (): Written => ({ draft: "", waiting: [], held: false, aside: null, pasted: {} });
 
 /** From what was saved. Broken, or of another version: nothing. After a start of the app nothing goes by
  *  itself, because nobody knows what has happened meanwhile. */
 export function restored(raw: unknown): Written {
   const k = (raw && typeof raw === "object" ? raw : {}) as Partial<Written>;
-  const waiting = (Array.isArray(k.waiting) ? k.waiting : []).filter((w) => typeof w?.text === "string" && w.text.trim()).map((w, i) => ({ id: i + 1, text: w.text }));
-  return { draft: typeof k.draft === "string" ? k.draft : "", waiting, held: waiting.length > 0 };
+  const waiting = (Array.isArray(k.waiting) ? k.waiting : []).filter((w) => typeof w?.text === "string" && (w.text.trim() || w.pictures?.length)).map((w, i) => ({ id: i + 1, text: w.text, ...(Array.isArray(w.pictures) && w.pictures.length && w.pictures.every((p) => typeof p === "string") ? { pictures: w.pictures } : {}), ...(w.foreign === true ? { foreign: true } : {}) }));
+  return { draft: typeof k.draft === "string" ? k.draft : "", waiting, held: waiting.length > 0, aside: typeof k.aside === "string" ? k.aside : null, pasted: Object.fromEntries(Object.entries(k.pasted && typeof k.pasted === "object" ? k.pasted : {}).filter(([, v]) => typeof v === "string")) };
 }
 
 export class Queue {
   /** One of them is on its way. Whoever sends sets it, because the page may be another one by its end. */
   going = false;
+  /** Only as long as the window: nobody keeps a draft for its pictures. */
+  readonly pictures: Picture[] = [];
   /** The box that shows the draft now. */
   box: ((text: string) => void) | null = null;
 
@@ -33,9 +43,32 @@ export class Queue {
     this.kept.draft = draft;
     this.changed();
   }
+  /** The pictures have gone, or wait. */
+  shown(): void {
+    for (const p of this.pictures.splice(0)) if (p.url) URL.revokeObjectURL(p.url);
+  }
+
+  /** A mark in place of a long text. */
+  fold(text: string): string {
+    const all = (this.kept.pasted ??= {});
+    const n = Math.max(0, ...Object.keys(all).map((m) => Number(/\d+/.exec(m)?.[0] ?? 0))) + 1;
+    const lines = text.split("\n").length;
+    const mark = `[Pasted text ${n}, ${lines === 1 ? text.length + " letters" : lines + " lines"}]`;
+    all[mark] = text;
+    return mark;
+  }
+  folds(draft: string): { mark: string; text: string }[] {
+    return Object.entries(this.kept.pasted ?? {}).filter(([mark]) => draft.includes(mark)).map(([mark, text]) => ({ mark, text }));
+  }
+  /** The draft as it is meant. */
+  unfold(draft: string): string {
+    return this.folds(draft).reduce((t, f) => t.replace(f.mark, () => f.text), draft);
+  }
+
   /** What was sent goes from the box, and not what the person has written meanwhile. */
   sent(text: string): void {
-    if (this.kept.draft !== text) return;
+    if (this.kept.draft !== text && this.unfold(this.kept.draft) !== text) return;
+    if (this.kept.pasted) this.kept.pasted = {};
     this.write("");
     this.box?.("");
   }
@@ -46,18 +79,18 @@ export class Queue {
   get held(): boolean {
     return this.kept.held;
   }
-  add(text: string): void {
-    this.kept.waiting.push({ id: Math.max(0, ...this.kept.waiting.map((w) => w.id)) + 1, text });
+  add(text: string, pictures: string[] = [], foreign = false): void {
+    this.kept.waiting.push({ id: Math.max(0, ...this.kept.waiting.map((w) => w.id)) + 1, text, ...(pictures.length ? { pictures } : {}), ...(foreign ? { foreign } : {}) });
     this.changed();
   }
   /** Takes it out, to change it, when it has gone, or for good. */
-  take(id: number): string | null {
+  take(id: number): Waiting | null {
     const at = this.kept.waiting.findIndex((w) => w.id === id);
     if (at < 0) return null;
     const [w] = this.kept.waiting.splice(at, 1);
     if (!this.kept.waiting.length) this.kept.held = false;
     this.changed();
-    return w.text;
+    return w;
   }
   /** One place up. */
   up(id: number): void {
@@ -70,6 +103,8 @@ export class Queue {
     this.kept.held = on && this.kept.waiting.length > 0;
     this.changed();
   }
+  /** For `run` of talkSend: a command that waited was meant to run. */
+  static runs = (text: string, foreign = false): boolean | undefined => (/^\s*[/!]/.test(text) ? foreign : undefined);
   /** What goes now by itself. */
   next(f: Pick<Facts, "state" | "broken" | "away"> | null): Waiting | null {
     return !this.going && !this.kept.held && f?.state === "prompt" && !f.broken && !f.away ? (this.kept.waiting[0] ?? null) : null;
