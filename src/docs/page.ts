@@ -1,7 +1,7 @@
 // A project's own page: where it is, whether it is behind the notes, and who may bring it up to date.
 import { api, type DirEntry } from "../api";
 import type { AppCtx } from "../ctx";
-import { seen } from "../talk/text";
+import { seen } from "../unseen";
 import { hasControlChars } from "../files/paths";
 import { HERE } from "../platform";
 import { DASHBOARD_FILE, DOCS_TOOL, ONLINE_FILE, PAGE_FILE, artifactUrl, behind, type Behind } from "./pure";

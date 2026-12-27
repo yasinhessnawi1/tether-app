@@ -8,7 +8,7 @@ import { h, clear, basename } from "../dom";
 import { mountDocsBar } from "../docs/bar";
 import { DOCS } from "../docs/pure";
 import { capEntries, displayName, mentionPath, relativeTo, sortEntries, unlisted, workspaceKey } from "./paths";
-import { isPlain, NOT_PLAIN } from "../talk/text";
+import { isPlain, NOT_PLAIN } from "../unseen";
 import { FILE_MANAGER, HERE } from "../platform";
 import { icon } from "../ui/icons";
 import { openMenu, type MenuItem } from "../ui/menu";

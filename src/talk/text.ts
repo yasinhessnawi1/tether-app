@@ -16,10 +16,6 @@ const LONG_HOST = 50;
 
 export type Goes = { to: "web"; url: string; host: string; ask: boolean } | { to: "file"; path: string; line?: number };
 
-/** A name or path that is read as it stands, and stays inside the quotes around it. */
-export const isPlain = (name: string): boolean => !/[\p{Cc}"]/u.test(name) && seen(name) === name;
-export const NOT_PLAIN = "This name has characters that cannot be shown, or a quote. Rename the file first.";
-
 /** A path of this computer. Windows signs in at a foreign host when a program only looks at "\\host\x",
  *  however the slashes are mixed, and "\??\" is another way to write that. */
 export const isHere = (path: string): boolean => !/^\s*[\\/](?:[\\/]|\?\?)/.test(path);

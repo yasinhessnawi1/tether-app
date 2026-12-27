@@ -1,9 +1,8 @@
 // What the box of a page offers, worked out without a page. The lists come from Claude Code or from a file that
 // any program can write, so each entry is looked at, and what does not fit is left out.
 import map from "../../compat/claude-code.json";
-import { visible } from "../notch/pure";
+import { isPlain, visible } from "../unseen";
 import type { Row } from "./pure";
-import { isPlain } from "./text";
 
 export type ListName = "commands" | "config" | "now" | "usage" | "rules" | "servers" | "history" | "history all" | "work";
 

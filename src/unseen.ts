@@ -20,3 +20,7 @@ export const seen = (s: string, mark: (c: string) => string = code): string =>
   s.replace(/\r\n?/g, "\n").replace(UNSEEN, (c, at: number, all: string) => ((c === "\uFE0F" && colours(all, at)) || (c === "\u200D" && joins(all, at)) ? c : mark(c)));
 
 export const isEmpty = (s: string): boolean => !s.replace(UNSEEN, "").trim();
+
+/** A name or path that is read as it stands, and stays inside the quotes around it. */
+export const isPlain = (name: string): boolean => !/[\p{Cc}"]/u.test(name) && seen(name) === name;
+export const NOT_PLAIN = "This name has characters that cannot be shown, or a quote. Rename the file first.";

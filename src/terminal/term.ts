@@ -14,7 +14,8 @@ import { restHidden } from "./rest";
 import { Gate, inputPress, keyPress, type At, type Press } from "./gate";
 import { keyAction } from "./keys";
 import { clipboardText, fileUriPath, parseStatus, signInUrl, UNSEEN, type ProgramStatus } from "./util";
-import { decodeBase64, findPaths, hasControlChars, resolvePath, shellEscape, stripControlChars } from "./paths";
+import { isPlain, NOT_PLAIN } from "../unseen";
+import { decodeBase64, findPaths, resolvePath, shellEscape, stripControlChars } from "./paths";
 import { IS_MAC, IS_WINDOWS, mainKey } from "../platform";
 import { icon, type Icon } from "../ui/icons";
 import { isAbsolute } from "../dom";
@@ -595,8 +596,8 @@ export class TermView {
   dropPaths(paths: string[]): void {
     if (this.disposed || !this.running || !paths.length) return;
     // checked before quoting: quotes do not stop a control character from acting as a key
-    if (paths.some(hasControlChars)) {
-      this.safe(() => this.ctx.toast("file name contains control characters", "hint"));
+    if (!paths.every(isPlain)) {
+      this.safe(() => this.ctx.toast(NOT_PLAIN, "hint"));
       return;
     }
     this.sendText(paths.map(shellEscape).join(" ") + " ");

@@ -6,7 +6,7 @@ import { commandsOf, files, folderOf, isForeign, isLong, mention, modeName, near
 import { Menu } from "./menu";
 import type { Facts } from "./pure";
 import type { Picture, Queue } from "./queue";
-import { isPlain, NOT_PLAIN, seen } from "./text";
+import { isPlain, NOT_PLAIN, seen } from "../unseen";
 
 export interface Saying { text: string; run?: boolean; pictures?: string[] }
 
