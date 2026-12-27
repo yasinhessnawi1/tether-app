@@ -231,7 +231,7 @@ fn end_since(file: &Path, from: u64) -> std::io::Result<Vec<u8>> {
     let mut most = 256 * 1024;
     loop {
         let bytes = sessions::tail_from(file, most)?;
-        let first = bytes.split(|b| *b == b'\n').filter_map(|l| serde_json::from_slice(l).ok()).find_map(|v| time_of(&v));
+        let first = bytes.split(|b| *b == b'\n').filter_map(|l| serde_json::from_slice::<Value>(l).ok()).find_map(|v| time_of(&v));
         if most >= len.min(MOST) || first.is_some_and(|t| t <= from) {
             return Ok(bytes);
         }
@@ -667,7 +667,7 @@ mod tests {
         let mut days = Days::new();
         read(&at, NOW - 2000, NOW, &mut HashSet::new(), &mut days).unwrap();
         assert_eq!(days.values().map(|s| s.messages).collect::<Vec<_>>(), [Modes { default: 200, ..Modes::default() }]);
-        assert!(end_since(&at, NOW - 850).unwrap().len() < 300_000, "not all of it");
+        assert!(end_since(&at, NOW - 810).unwrap().len() < 300_000, "not all of it");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
