@@ -17,10 +17,13 @@ mod turns;
 use std::io::{Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-pub(crate) use git::{branch_key, goes, in_folder, merge_key, on_github, push_key, said, script_key, wants, workflows, Tree};
+pub(crate) use git::{branch_key, goes, in_folder, merge_key, leads_to, push_key, said, script_key, wants, workflows, Leads, Tree};
 #[cfg(all(test, unix))]
 pub(crate) use git::tests::{goes_on, over, stand_in};
 pub(crate) use judge::{deploys, workflow};
@@ -41,11 +44,14 @@ const STEP: &str = "PreToolUse";
 /// What Claude gives it, in seconds. Git may have to ask the other side.
 const PROMPT_WITHIN: u32 = 10;
 const STEP_WITHIN: u32 = 60;
+/// By then it is over, whatever hangs. It ends before `STEP_WITHIN`, as Claude would go on after that.
+const LAST_CALL: Duration = Duration::from_secs(45);
 const MOST: u64 = 16 * 1024 * 1024;
 const WAITS: &str = "This waits for the person. Push your own branch by itself, from its folder, or go on with something else.";
 /// Behind each of these.
 const AGAIN: &str = "If the person has just asked for this, it goes when they say it again after this turn has ended, at the computer it runs on.";
 const SILENT: &str = "This waits for the person. The other side did not say in time how this branch stands there: which one is its first branch, and which pull requests are open for it. Try it again later, or go on with something else.";
+const LATE: &str = "This waits for the person. It took too long to find out what this would do. Try it again later, or go on with something else.";
 const UNWRITTEN: &str = "This waits for the person. What is let through is written down for the person first, and that failed. Go on with something else.";
 const UNASKED: &str = "This session asks for no permission, so only the person sets it going.";
 
@@ -79,14 +85,29 @@ pub fn run(place: Option<&str>) -> i32 {
     }
     let Ok(hook) = serde_json::from_slice::<Value>(&said) else { return 0 };
     let project = std::env::var("CLAUDE_PROJECT_DIR").ok();
-    if let Some(no) = answer(&crate::ask::door(place), std::env::var(crate::ask::TAB).ok(), project.as_deref(), &hook) {
+    let (dir, tab) = (crate::ask::door(place), std::env::var(crate::ask::TAB).ok());
+    let said = in_time(LAST_CALL, move |known| answer(&dir, tab, project.as_deref(), &hook, known));
+    if let Some(no) = said {
         let _ = std::io::stdout().write_all(no.to_string().as_bytes());
     }
     0
 }
 
-/// None: nothing against it. `dir`: where Tether is asked for.
-fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value) -> Option<Value> {
+/// What it answers, or no when it fails or hangs after it was known that this turn is looked at.
+fn in_time(within: Duration, answer: impl FnOnce(&AtomicBool) -> Option<Value> + Send + 'static) -> Option<Value> {
+    let known = Arc::new(AtomicBool::new(false));
+    let (tell, hear) = mpsc::channel();
+    let looks = known.clone();
+    std::thread::spawn(move || drop(tell.send(answer(&looks))));
+    match hear.recv_timeout(within) {
+        Ok(said) => said,
+        Err(why) => known.load(Ordering::SeqCst).then(|| no(if why == mpsc::RecvTimeoutError::Timeout { LATE } else { WAITS })),
+    }
+}
+
+/// None: nothing against it. `dir`: where Tether is asked for. `known`: set once this turn is one that is looked at.
+fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value, known: &AtomicBool) -> Option<Value> {
+    let begun = Instant::now();
     let said = |k: &str| hook[k].as_str().unwrap_or_default();
     let project = project.filter(|p| !p.is_empty()).unwrap_or(said("cwd"));
     let mut what = json!({ "op": OP, "id": said("prompt_id"), "session": said("session_id"), "cwd": said("cwd"), "project": project });
@@ -113,6 +134,7 @@ fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value) 
                 return None;
             }
             let held = ask(what.clone()).filter(|a| a["guarded"] == true)?;
+            known.store(true, Ordering::SeqCst);
             let ask_at = |cwd: &Path| {
                 let mut what = what.clone();
                 (what["cwd"], what["project"]) = (json!(cwd), json!(cwd));
@@ -137,6 +159,7 @@ fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value) 
                 }
             }
             let mut place = git::Place::new(&cwd, Path::new(project), own.as_deref(), &marks);
+            place.until = begun + git::WHOLE;
             place.homes = serde_json::from_value(held["folders"].clone()).unwrap_or_default();
             let through = |w: git::Went| through::Through {
                 at: crate::shelf::now(),
@@ -171,6 +194,7 @@ fn because(why: Option<git::Why>) -> String {
     match why {
         None => WAITS.into(),
         Some(git::Why::Silent) => SILENT.into(),
+        Some(git::Why::Late) => LATE.into(),
         Some(git::Why::Unmarked(of)) => format!("This waits for the person. They have not marked yet whether \"{of}\" goes to test or dev, or to production. They can do that in Tether, on the card for the right of this project. {ELSE}"),
         Some(git::Why::Production(of)) => format!("This waits for the person. They have marked \"{of}\" as production. {ELSE}"),
         Some(git::Why::Else(why)) => format!("This waits for the person. {why}"),
@@ -234,7 +258,7 @@ mod tests {
         }
 
         fn asks(&self, dir: &Path, hook: Value) -> Option<Value> {
-            answer(dir, Some(TAB.into()), self.at.to_str(), &hook)
+            answer(dir, Some(TAB.into()), self.at.to_str(), &hook, &AtomicBool::default())
         }
 
         /// Whether the prompt goes through.
@@ -247,7 +271,7 @@ mod tests {
         /// Why not, if it may not.
         fn why(&self, dir: &Path, at: &Path, id: &str, command: &str) -> Option<String> {
             let hook = json!({ "hook_event_name": STEP, "session_id": "s", "prompt_id": id, "tool_name": "Bash", "tool_input": { "command": command }, "permission_mode": "auto", "cwd": at });
-            let no = answer(dir, Some(TAB.into()), at.to_str(), &hook)?;
+            let no = answer(dir, Some(TAB.into()), at.to_str(), &hook, &AtomicBool::default())?;
             Some(no["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().strip_suffix(AGAIN).unwrap().trim_end().into())
         }
 
@@ -404,7 +428,7 @@ mod tests {
         std::fs::copy(s.door.join("guard.json"), gone.join("guard.json")).unwrap();
         let prompt = |tab: &str, mode: &str| {
             let hook = json!({ "hook_event_name": PROMPT, "prompt_id": "p1", "prompt": "Go on.", "permission_mode": mode, "cwd": s.at });
-            answer(&gone, Some(tab.into()), s.at.to_str(), &hook).is_none()
+            answer(&gone, Some(tab.into()), s.at.to_str(), &hook, &AtomicBool::default()).is_none()
         };
         for mode in MODES {
             assert_eq!(prompt(TAB, mode), !matches!(*mode, "bypassPermissions" | "something-new"), "{mode}");
@@ -606,7 +630,7 @@ mod tests {
         }
         // Nor does it go when the session went there before.
         let hook = json!({ "hook_event_name": STEP, "prompt_id": "p2", "tool_name": "Bash", "tool_input": { "command": "git push origin main" }, "cwd": far });
-        assert!(answer(&s.door, Some(TAB.into()), s.at.to_str(), &hook).is_some_and(|n| !n.to_string().contains("not marked")));
+        assert!(answer(&s.door, Some(TAB.into()), s.at.to_str(), &hook, &AtomicBool::default()).is_some_and(|n| !n.to_string().contains("not marked")));
         // Where the way leads nowhere it may be a worktree of this project, and another repository is none.
         let (lost, other) = (s.dir.join("lost"), s.dir.join("other"));
         std::fs::create_dir_all(&lost).unwrap();
@@ -702,6 +726,23 @@ mod tests {
         std::fs::create_dir(&file).unwrap();
         assert_eq!(s.why(&s.door, &s.at, "p1", "git push origin own").as_deref(), Some(UNWRITTEN));
         assert!(passed(&s.door, "p-1", 9).is_err());
+    }
+
+    #[test]
+    fn what_hangs_or_fails_is_a_no_once_the_turn_is_known_to_be_looked_at() {
+        let soon = Duration::from_millis(100);
+        let hangs = |known: &AtomicBool, is: bool| {
+            known.store(is, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_secs(1));
+            None
+        };
+        let text = |v: Option<Value>| v.map(|v| v["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().to_string());
+        assert!(text(in_time(soon, move |k| hangs(k, true))).unwrap().starts_with(LATE));
+        assert_eq!(in_time(soon, move |k| hangs(k, false)), None, "the person's own work never hangs on it");
+        let fails = |is: bool| in_time(Duration::from_secs(20), move |k| { k.store(is, Ordering::SeqCst); panic!("a fault") });
+        assert!(text(fails(true)).unwrap().starts_with(WAITS) && fails(false).is_none());
+        assert_eq!(in_time(soon, |_| None), None);
+        assert!(git::WHOLE < LAST_CALL && LAST_CALL.as_secs() < u64::from(STEP_WITHIN));
     }
 
     #[test]

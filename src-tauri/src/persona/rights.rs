@@ -18,7 +18,7 @@ use super::accepted::sha;
 use super::projects::{self, Known};
 use super::{Personas, ProjectId};
 use crate::desk::HERE;
-use crate::guard::{self, Guard, Mark, Marks, Passed, Right, GAPS};
+use crate::guard::{self, Guard, Leads, Mark, Marks, Passed, Right, GAPS};
 use crate::{shelf, util};
 
 const WITHIN: Duration = Duration::from_secs(5);
@@ -104,11 +104,12 @@ fn address(at: &str) -> Result<String, String> {
     let to = git(at, &["remote", "get-url", "--push", "--all", &remote]).unwrap_or_default();
     let mut to = to.lines();
     match (to.next(), to.next()) {
-        (Some(one), None) => match guard::on_github(one) {
-            Some(repo) => Ok(repo),
+        (Some(one), None) => match guard::leads_to(one) {
+            Leads::GitHub(repo) => Ok(repo),
+            Leads::Nowhere => Err(format!("Nobody can say here to which computer the address in {at} leads, so Tether cannot know what a push there does.")),
             // As in https://name:password@example.com/x.
-            None if one.split_once("://").is_some_and(|(_, rest)| rest.split('/').next().is_some_and(|host| host.contains('@') && !one.starts_with("ssh://"))) => Err(format!("The address in {at} has a name or a password in it. Take that out first.")),
-            None => Ok(one.into()),
+            _ if one.split_once("://").is_some_and(|(_, rest)| rest.split('/').next().is_some_and(|host| host.contains('@') && !one.starts_with("ssh://"))) => Err(format!("The address in {at} has a name or a password in it. Take that out first.")),
+            _ => Ok(one.into()),
         },
         (Some(_), Some(_)) => Err(format!("A push from {at} goes to more than one address.")),
         _ => Err(format!("{at} has no address that a push would go to.")),
@@ -179,7 +180,7 @@ fn ways(places: &[Place], wanted: &[String], marks: &Marks) -> (Vec<Way>, Vec<St
         let default = git(at, &["config", "init.defaultBranch"]).unwrap_or_default();
         let default = Some(default.trim()).filter(|d| !d.is_empty());
         // As they stand here, in the first branch over there and in the branch itself. The guard reads what is pushed.
-        let tree = |of: &str| guard::workflows(Path::new(at), of).unwrap_or_default();
+        let tree = |of: &str| guard::workflows(Path::new(at), of, WITHIN).unwrap_or_default();
         let known = [tree("HEAD"), tree(&format!("refs/remotes/{remote}/{first}"))];
         let (own, unread) = trees_of(at, &remote, &names);
         let mut every: BTreeMap<String, &'static str> = BTreeMap::new();
@@ -245,7 +246,7 @@ fn trees_of<'a>(at: &str, remote: &str, names: &[&'a str]) -> (BTreeMap<&'a str,
     let (mut all, mut unread) = (BTreeMap::new(), Vec::new());
     for (b, id) in names.iter().zip(said.lines()).filter(|(_, id)| !id.contains(' ')) {
         if !read.contains_key(id) && read.len() < TREES {
-            read.insert(id, guard::workflows(Path::new(at), &format!("refs/remotes/{remote}/{b}")).unwrap_or_default());
+            read.insert(id, guard::workflows(Path::new(at), &format!("refs/remotes/{remote}/{b}"), WITHIN).unwrap_or_default());
         }
         match read.get(id) {
             Some(tree) => drop(all.insert(*b, tree.clone())),
@@ -504,7 +505,7 @@ mod tests {
         let last = json!({ "oid": head, "message": "three", "checkSuites": { "pageInfo": { "hasNextPage": false }, "nodes": [] }, "statusCheckRollup": { "contexts": { "pageInfo": { "hasNextPage": false }, "nodes": [check] } } });
         let pr = json!({ "title": "t", "body": "", "all": { "totalCount": 1, "nodes": [{ "commit": { "message": "three" } }] }, "state": "OPEN", "baseRefName": "trunk-2", "baseRef": { "target": { "oid": base } }, "headRefOid": head, "isCrossRepository": false, "mergeQueue": null, "changedFiles": 1, "files": { "nodes": [{ "path": "c", "changeType": "ADDED" }] }, "commits": { "nodes": [{ "commit": last }] } });
         std::fs::write(s.dir.join("said"), guard::over("trunk-2", json!([]), json!([])).to_string()).unwrap();
-        std::fs::write(s.dir.join("said-7"), json!({ "data": { "repository": { "defaultBranchRef": { "name": "trunk-2", "target": { "oid": base } }, "pullRequest": pr } } }).to_string()).unwrap();
+        std::fs::write(s.dir.join("pulls"), json!({ "data": { "repository": { "defaultBranchRef": { "name": "trunk-2", "target": { "oid": base } }, "p7": pr } } }).to_string()).unwrap();
         let gh = guard::stand_in(&s.dir);
         std::fs::write(s.dir.join("let-through.jsonl"), format!("{}\n", json!({ "at": 1, "project": s.id, "what": "unmarked", "of": "make deploy-dev" }))).unwrap();
         s.mark(&s.card().seen, &[("branch side", Mark::Test)]).unwrap();
