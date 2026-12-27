@@ -214,6 +214,7 @@ export class TalkPage {
       },
       current: () => this.work.current,
       focus: () => this.focus(),
+      room: () => this.el.clientHeight * 0.3,
       moved: () => this.settleSoon(),
     });
     this.around = new Around({
@@ -297,7 +298,7 @@ export class TalkPage {
       if (e.key === "Enter" && !e.isComposing) this.findStep(e.shiftKey ? -1 : 1);
     });
     on(document, "visibilitychange", () => (this.tell(), !document.hidden && this.soon()));
-    this.offs.push(this.ctx.on("text-size", () => this.box.fit()), this.ctx.on("theme", () => this.around.soon()));
+    this.offs.push(this.ctx.on("text-size", () => (this.box.fit(), this.beside())), this.ctx.on("theme", () => this.around.soon()));
     const size = new ResizeObserver(() => (this.beside(), this.settle()));
     size.observe(this.scroller);
     // What comes into sight gets its real height only then.
@@ -965,6 +966,7 @@ export class TalkPage {
   private beside(): void {
     const on = this.work.isOpen;
     this.runs.draw();
+    this.el.style.setProperty("--tk-high", this.el.clientHeight + "px");
     this.el.classList.toggle("has-side", on);
     this.toWork.setAttribute("aria-expanded", String(on));
     if (!on) return;

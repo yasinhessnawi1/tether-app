@@ -9,6 +9,14 @@ const LOOK_MS = 4000;
 /** More of them are behind one line. */
 const MOST = 6;
 
+/** Which of them stand there in so many lines, the one of the conversation and the one for the rest included. */
+export function shownOf<T extends { id: string }>(all: readonly T[], lines: number, open: string | null): T[] {
+  const most = all.length <= MOST && all.length < lines ? all.length : Math.min(MOST, Math.max(1, lines - 2));
+  const shown = all.slice(0, most);
+  const is = all.find((t) => t.id === open);
+  return is && !shown.includes(is) ? [...shown.slice(0, -1), is] : shown;
+}
+
 export interface RunsHands {
   pty: string;
   /** The page is in front, and somebody can see it. */
@@ -18,6 +26,8 @@ export interface RunsHands {
   /** The one that is open in the panel. */
   current(): string | null;
   focus(): void;
+  /** How high it may be, in pixels. */
+  room(): number;
   /** It has come, gone or grown. */
   moved(): void;
 }
@@ -108,7 +118,8 @@ export class Runs {
   draw(): void {
     const now = Date.now();
     const open = this.hands.current();
-    const shown = this.all.slice(0, MOST);
+    const scale = Number(getComputedStyle(this.el).getPropertyValue("--text-scale")) || 1;
+    const shown = shownOf(this.all, Math.floor(this.hands.room() / (20 * scale + 4)), open);
     const more = this.all.length - shown.length;
     const works = this.facts?.state === "answers";
     const rows = shown.map((t) => ({ t, far: farOf(t), says: [t.waits && "waits", ranFor(t.at, now), t.tokens && tokensOf(t.tokens)].filter(Boolean).join(" · ") }));

@@ -2785,13 +2785,22 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           return "stopped";
         };
         const still = () => sleep(800);
+        // Whole lines, and a word on what is not there.
+        const whole = (where: string) => {
+          const foot = one(".tk-foot").getBoundingClientRect().bottom;
+          const box = one(".tk-runs");
+          const rows = shown(".tk-run");
+          if (box.scrollHeight > box.clientHeight + 1 || rows.at(-1)!.getBoundingClientRect().bottom > foot + 1) throw new Error(`${where}: the list under the box is cut, ${box.clientHeight} of ${box.scrollHeight}`);
+        };
         const both = async (file: string) => {
           fits(file);
+          if (/^(runs|work-agent)$/.test(file)) whole(file);
           await picture("dark-page-" + file);
           await wants("Light");
           await picture("light-page-" + file);
           await resize(SMALL);
           fits(file + ", small");
+          if (/^(runs|work-agent)$/.test(file)) whole(file + ", small");
           await picture("light-page-" + file + "-small");
           await resize(LARGE);
           await wants("Dark");

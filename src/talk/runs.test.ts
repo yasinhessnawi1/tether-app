@@ -1,0 +1,23 @@
+import { describe, expect, it } from "vitest";
+import { shownOf } from "./runs";
+
+const of = (n: number) => Array.from({ length: n }, (_, i) => ({ id: "t" + i }));
+const ids = (n: number, lines: number, open: string | null = null) => shownOf(of(n), lines, open).map((t) => t.id).join(" ");
+
+describe("what runs, under the box", () => {
+  it("shows all of it where it fits", () => {
+    expect(ids(3, 4)).toBe("t0 t1 t2");
+    expect(ids(6, 20)).toBe("t0 t1 t2 t3 t4 t5");
+  });
+  it("keeps a line for the rest, and always one that runs", () => {
+    expect(ids(3, 3)).toBe("t0");
+    expect(ids(5, 5)).toBe("t0 t1 t2");
+    expect(ids(9, 20)).toBe("t0 t1 t2 t3 t4 t5");
+    expect(ids(4, 0)).toBe("t0");
+  });
+  it("shows the one that is open", () => {
+    expect(ids(5, 5, "t4")).toBe("t0 t1 t4");
+    expect(ids(5, 5, "t1")).toBe("t0 t1 t2");
+    expect(ids(5, 5, "gone")).toBe("t0 t1 t2");
+  });
+});
