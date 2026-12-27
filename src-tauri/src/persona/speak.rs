@@ -152,7 +152,7 @@ impl Kept {
         if self.back {
             let (has, who) = (super::memory::names(&self.dir, self.key.as_deref().unwrap_or_default()), self.id.file());
             let key = self.key.clone().unwrap_or_default();
-            drop(self.talk.forget(|t| !has.contains(&name(t.at, &t.parts, &key, &who))));
+            self.talk.puts_aside(|t| Some(name(t.at, &t.parts, &key, &who)).filter(|n| !has.contains(n)));
         }
         self.gone = 0;
         self.foreign = others.into_iter().filter(|l| talk::is_line(l)).map(|l| format!("{l}\n")).collect();
@@ -249,6 +249,7 @@ impl Kept {
         let who = self.id.file();
         let is = |at: u64, parts: &[Part]| gone.turns.contains(&name(at, parts, &key, &who));
         let new = self.talk.forget(|t| is(t.at, &t.parts));
+        self.talk.were_forgotten(|name| gone.turns.contains(name));
         let done = self.clear_file(is);
         if done.is_ok() {
             self.gone = gone.generation;

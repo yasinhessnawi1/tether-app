@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { PersonaGoes, PersonaNote, PersonaProject, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn } from "../api";
-import { ACCOUNT_TEXTS, accountLine, askedFor, buttonsOf, calm, changedWords, dayKey, dayLine, doingWord, draftOf, emptyLine, folderLine, folderList, fromLine, goesLines, hintLine, howLong, isForgotten, keyDoes, kindWord, leftOut, looks, mayWake, missing, movedUp, nameNote, needsTerminal, notedAt, noteActs, noteLine, ordered, partsOf, pieces, refName, setupTexts, signedOut, sorted, stateLine, stillLine, timeOf, tooLong, turnActs, turnLine, usedLine, waitsOf, withOwn, type Draft } from "./pure";
+import { ACCOUNT_TEXTS, accountLine, askedFor, buttonsOf, calm, changedWords, dayKey, dayLine, doingWord, draftOf, emptyLine, folderLine, folderList, fromLine, goesLines, goneLine, hintLine, howLong, isForgotten, keyDoes, kindWord, leftOut, looks, mayWake, missing, movedUp, nameNote, needsTerminal, notedAt, noteActs, noteLine, ordered, partsOf, pieces, refName, setupTexts, signedOut, sorted, stateLine, stillLine, timeOf, tooLong, turnActs, turnLine, usedLine, waitsOf, withOwn, type Draft } from "./pure";
 
 const HOUR = 3_600_000;
 const tick = (id: string, o: Partial<PersonaTick> = {}): PersonaTick => ({ id, name: id, folders: [{ machine: "this computer", here: true, folder: "/w/" + id }], open: false, seen: 1, sessions: 0, has_keeper: false, ...o });
@@ -127,6 +127,7 @@ describe("setting up", () => {
     const all = goesLines({ ...none, notes: ["Brief"], items: ["Buy nails", "Paint"], closing: true, damaged: true }, "Ada").join(" ");
     for (const part of ["“Brief”", "“Buy nails”, “Paint”", "Ada wrote for itself", "damaged files", "cannot be undone"]) expect(all).toContain(part);
     expect(isForgotten({ speaker: "owner", parts: [] })).toBe(true);
+    expect([goneLine({ at: 1, aside: true }, 2), goneLine({ at: 1, aside: false }, 2)].map((t) => /had this message forgotten/.test(t))).toEqual([false, true]);
     expect([isForgotten({ speaker: "owner", parts: [{ typed: "a" }] }), isForgotten({ speaker: "tether", parts: [] })]).toEqual([false, false]);
   });
 
@@ -231,7 +232,7 @@ describe("the field", () => {
 
 describe("the talk", () => {
   const now = new Date(2026, 11, 25, 21, 40).getTime();
-  const turn = (o: Partial<PersonaTurn>): PersonaTurn => ({ n: 1, at: now, speaker: "owner", parts: [], about: null, state: "over", end: null, answer: null, live: null, moved: [], ...o });
+  const turn = (o: Partial<PersonaTurn>): PersonaTurn => ({ n: 1, at: now, speaker: "owner", parts: [], about: null, state: "over", end: null, answer: null, live: null, moved: [], aside: false, ...o });
 
   it("makes a button only of a short name that is known", () => {
     const known = { "s-41c0": { name: "The import" }, "q-12ab": { name: "" } };

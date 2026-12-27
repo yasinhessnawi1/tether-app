@@ -292,7 +292,7 @@ export const FORGOTTEN = "forgotten.jsonl";
 export function changedWords(c: PersonaChanged): { what: string; none: string; is: string; back: string } {
   if (c.file.startsWith("talks/")) return { what: "The talk. It holds lines that Tether has not written. They count for nothing until you decide.", none: "The talk without these lines.", is: "The lines that were added or changed", back: "Take these lines out" };
   if (c.file.startsWith("memory/")) return { what: "Its memory of your talks. It holds pieces that Tether has not written. They count for nothing until you decide. What was changed in it is back from the talk.", none: "The memory without these pieces.", is: "The pieces that were added or changed", back: "Take these pieces out" };
-  if (c.file === FORGOTTEN) return { what: "The list of what you had forgotten is gone or was changed. Old copies could bring words back. Until you click, a message that its memory does not have looks here as if it was forgotten, and nothing old comes into the memory. After that, all that stands in the files is there again.", none: "", is: "", back: "" };
+  if (c.file === FORGOTTEN) return { what: "The list of what you had forgotten is gone or was changed. Old copies could bring words back. Until you click, a message that its memory does not have is held back: the talk says where one is, without its words. Nothing old comes into the memory. After that, all that stands in the files is there again.", none: "", is: "", back: "" };
   return { what: `${FILES[c.file] ?? "A file of it"}. What you agreed to last stays in force until you decide.`, none: "Nothing yet.", is: "What stands in the file", back: c.was === null ? "Take the file away" : "Put back what counts" };
 }
 
@@ -324,6 +324,10 @@ export const notedAt = (all: readonly PersonaNote[], n: number): PersonaNote[] =
 
 /** The person had its words forgotten. */
 export const isForgotten = (t: Pick<PersonaTurn, "speaker" | "parts">): boolean => t.speaker === "owner" && !t.parts.length;
+
+/** What stands in place of its words. */
+export const goneLine = (t: Pick<PersonaTurn, "at" | "aside">, now: number): string =>
+  t.aside ? `This message from ${timeOf(t.at, now)} is held back, because the list of what you had forgotten is not whole. Decide about the list above.` : `You had this message forgotten. It was from ${timeOf(t.at, now)}.`;
 
 /** What goes when a message is forgotten, and what does not. Each is a paragraph. */
 export function goesLines(g: PersonaGoes, name: string): string[] {

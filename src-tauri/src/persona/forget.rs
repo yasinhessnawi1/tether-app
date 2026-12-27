@@ -632,6 +632,40 @@ mod tests {
         w.all.changed(&w.dir).unwrap().into_iter().find(|c| c.file == FILE).map(|c| c.sha)
     }
 
+    /// For each message on the page: its words are held back.
+    fn aside(w: &World) -> Vec<bool> {
+        w.all.page(&ID, &w.dir, None, 20).unwrap().turns.iter().map(|t| t.aside).collect()
+    }
+
+    #[test]
+    fn what_is_held_back_is_there_to_be_seen() {
+        let dir = temp_dir("forget-aside");
+        let (w, old) = forgotten_one(&dir);
+        w.turn("The shed is blue", "Fine.", shelf::now() - HOUR);
+        let s = w.all.known_to(&ID, &dir, "shed", None, 1).unwrap().said.remove(0);
+        w.all.forget(&ID, &dir, s.n, s.at, &[]).unwrap();
+        // One that never went out.
+        w.all.talk(&ID, &dir, |t| t.say(typed("Later, the marmot"), None, shelf::now())).unwrap().0.unwrap();
+        w.all.talk(&ID, &dir, |t| t.hold_all(End::Stopped)).unwrap();
+        let text = std::fs::read_to_string(dir.join(file(&ID))).unwrap();
+        drop(w);
+        // The last line of the list is lost, and the words of the first one are put back.
+        let list = std::fs::read_to_string(dir.join(FILE)).unwrap();
+        std::fs::write(dir.join(FILE), format!("{}\n", list.lines().next().unwrap())).unwrap();
+        let last = text.lines().filter(|l| l.contains("marmot")).collect::<Vec<_>>().join("\n");
+        std::fs::write(dir.join(file(&ID)), format!("{}{last}\n", String::from_utf8(old).unwrap())).unwrap();
+        let w = World::new(&dir);
+        assert!(broken(&w).is_some());
+        assert_eq!(aside(&w), [false, false, true], "what the list still has was forgotten, and the last one is no less there");
+        assert_eq!((said(&w, WORD), said(&w, "marmot")), (0, 0));
+        let v = w.all.page(&ID, &dir, None, 1).unwrap().turns.remove(0);
+        assert!(v.parts.is_empty() && v.state == "over" && w.all.talk(&ID, &dir, |t| t.send(v.n)).unwrap().0.is_err());
+        w.all.talk(&ID, &dir, |t| t.ended("one", By::Person, shelf::now())).unwrap();
+        w.all.accept_changed(&dir, FILE, &broken(&w).unwrap(), true).unwrap();
+        assert_eq!((said(&w, "marmot"), aside(&w)), (1, vec![false; 3]));
+        done(vec![w]);
+    }
+
     fn said(w: &World, word: &str) -> usize {
         w.all.known_to(&ID, &w.dir, word, None, 5).unwrap().said.len()
     }
@@ -744,6 +778,8 @@ mod tests {
         // The next one has what the memory has, and nothing more.
         let w = World::new(&dir);
         assert_eq!((said(&w, WORD), w.finds(WORD), said(&w, "gate"), w.finds("gate")), (0, 0, 1, 1));
+        // The page says that it is held back, and not that the person had it forgotten.
+        assert_eq!(aside(&w), [false, true]);
         w.turn("The shed is blue", "Fine.", shelf::now() - HOUR);
         assert_eq!((said(&w, "shed"), w.finds("shed"), w.finds(WORD)), (1, 1, 0), "the talk goes on");
         let s = w.all.known_to(&ID, &dir, "gate", None, 1).unwrap().said.remove(0);
@@ -751,6 +787,7 @@ mod tests {
         // The list is put back: nothing is held any more, and it is heeded.
         std::fs::write(dir.join(FILE), list).unwrap();
         assert_eq!((broken(&w), said(&w, WORD), said(&w, "gate"), said(&w, "shed")), (None, 0, 1, 1));
+        assert_eq!(aside(&w), [false; 3], "now it is known that it was forgotten");
         drop(w);
 
         // The person clicks. Then it is as the files say.

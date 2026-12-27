@@ -366,6 +366,8 @@ export interface PersonaTurn {
   live: string | null;
   /** Before it went out, the talk went on with another account, or could not. */
   moved: string[];
+  /** Its words are held back until the person has decided about the list of what was forgotten. */
+  aside: boolean;
 }
 
 export type PersonaEvent =
