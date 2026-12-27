@@ -1994,6 +1994,9 @@ fn far_pages(fx: &Fx, mgr: &pty::PtyManager, there: &pty::PtyManager, machine: &
     fs::remove_file(past).unwrap();
     assert!(list("servers").unwrap_err().contains("live link") && list("secrets").is_err());
     assert!(far.more(mgr, &t.id, |tab| Step::Mode { tab, mode: "plan".into() }).is_err());
+    // Without the mod nobody knows whether the box is empty, so no digit goes there.
+    let digit = far.more(mgr, &t.id, |tab| Step::Digit { tab, digit: 1, at: None }).unwrap();
+    assert_eq!(digit["out"], "nokey");
     // What runs beside it there is read from here. Nothing of it is stopped without the mod.
     let mut talk = fs::OpenOptions::new().append(true).open(&said).unwrap();
     for line in [

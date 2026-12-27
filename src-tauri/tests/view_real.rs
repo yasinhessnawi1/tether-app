@@ -15,7 +15,7 @@ use serde_json::json;
 
 use tether_lib::pty::{Doing, PtyManager};
 use tether_lib::talk::rows::{Kind, Row};
-use tether_lib::talk::send::{Do, Outcome};
+use tether_lib::talk::send::{Digit, Do, Outcome};
 use tether_lib::talk::work::Act;
 use tether_lib::talk::{lists, Facts, Message, State, Views};
 use tether_lib::types::{PtyEvent, PtySpec};
@@ -117,6 +117,12 @@ impl Page {
         assert_eq!(self.rows.iter().filter(|r| r.kind == Kind::Person && same(&r.text)).count(), 1, "once: {text}");
     }
 
+    fn digit(&self, n: u8, at: Option<u64>) -> Digit {
+        let got = self.views.digit_for(&self.ptys, "", &self.tab, n, at).unwrap();
+        eprintln!("{:6.1} s  digit {n}: {got:?}", self.since.elapsed().as_secs_f32());
+        got
+    }
+
     fn types(&self, keys: &[u8]) {
         self.ptys.typed(&self.tab, keys);
         self.ptys.write(&self.tab, keys).unwrap();
@@ -214,6 +220,7 @@ fn with_the_mod(mut p: Page, work: &Path) {
     for text in ["yes", "1", "/model"] {
         assert_eq!(p.say(text), Outcome::Asks);
     }
+    assert_eq!(p.digit(1, None).out, Outcome::Asks);
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(p.look().state, State::Asks);
     assert!(!work.join("made-by-the-model").exists(), "the page has said yes");
@@ -396,6 +403,19 @@ fn by_the_box(p: &mut Page) {
         let at = rows.iter().rposition(|r| r.kind == Kind::Person && r.text.contains("What is on it?"));
         f.state == State::Prompt && at.is_some_and(|at| rows[at].pictures == 2 && rows[at..].iter().any(|r| r.kind == Kind::Claude))
     });
+
+    // A digit for a note goes once and soon after it was looked at, and not behind something that stands in the box.
+    let at = p.digit(7, None);
+    assert_eq!(at.out, Outcome::Stands);
+    std::thread::sleep(Duration::from_millis(1100));
+    assert_eq!(p.digit(7, Some(at.at)).out, Outcome::Busy);
+    let at = p.digit(7, None);
+    assert_eq!(p.digit(7, Some(at.at)).out, Outcome::Sent);
+    std::thread::sleep(Duration::from_millis(500));
+    // No note was there, so it stands in the box.
+    assert_eq!((p.digit(7, None).out, p.say("Over it")), (Outcome::Typed, Outcome::Typed), "{}", p.words());
+    p.types(b"\x7f");
+    std::thread::sleep(Duration::from_millis(500));
 
     let mark = if cfg!(windows) { "!echo by-the-page" } else { "!echo by-the-$((40+2))" };
     assert_eq!(p.press(Do::Run { text: mark, empty: false, known: false }), Outcome::Sent);
