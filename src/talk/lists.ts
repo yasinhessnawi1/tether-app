@@ -77,6 +77,13 @@ const STAYS: Record<string, string> = {
   "/rewind": LATER, "/btw": LATER, "/diff": LATER, "/voice": LATER,
   "/tui": SCREEN, "/scroll-speed": SCREEN, "/keybindings": SCREEN, "/feedback": REPORT, "/bug": REPORT,
 };
+/** For the count of ways to the terminal, which stays on this machine: the first command that was run there. Only a
+ *  name of Claude Code's own; one that somebody made could say something. */
+export function ranThere(rows: readonly Row[], since: number): string | null {
+  const row = rows.find((r) => r.kind === "command" && r.at >= since);
+  const name = (row?.name ?? "").trim();
+  return row ? (known.has(name) ? name : "another command") : null;
+}
 /** Why a command stays in the terminal. */
 export function staysFor(name: string): string {
   const e = known.get(name);

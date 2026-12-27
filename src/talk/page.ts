@@ -19,7 +19,7 @@ import { Box, type Saying } from "./box";
 import { card } from "./cards";
 import { draw, type Hands } from "./draw";
 import { Faces } from "./face";
-import { asText, atOnce, folderOf, nowOf, saidOf, type Now } from "./lists";
+import { asText, atOnce, folderOf, nowOf, ranThere, saidOf, type Now } from "./lists";
 import { Panels } from "./panels";
 import { above, blocks, emptyText, found, grown, isAtEnd, isAway, isLive, liveRows, since, stamp, stateWord, unknowns, unsure, type Block, type Facts, type Live, type Outcome, type Row, type Seen } from "./pure";
 import { Queue, type Waiting } from "./queue";
@@ -356,9 +356,16 @@ export class TalkPage {
     return this.tab.pane.classList.contains("tk-front");
   }
 
+  /** When the person went to the terminal by themselves. */
+  private went = 0;
+
   /** The other face, for the person who wants it. */
   toggle(): void {
     const keyboard = this.kept.faces.toggle();
+    if (keyboard) {
+      this.went = Date.now();
+      void api.talkCount("the person", []).catch(() => {});
+    }
     this.face();
     if (keyboard) this.tab.view.focus();
     else {
@@ -366,6 +373,8 @@ export class TalkPage {
       void this.ask();
       this.focus();
       this.soon();
+      // What was run there has been read by then.
+      window.setTimeout(() => this.front && (this.went = 0), 5000);
     }
   }
 
@@ -742,6 +751,11 @@ export class TalkPage {
     if (names.length) {
       for (const n of names) this.told.add(n);
       void api.talkCount("", names).catch(() => {});
+    }
+    const ran = this.went ? ranThere(seen.rows, this.went) : null;
+    if (ran) {
+      this.went = 0;
+      void api.talkCount("the person then " + ran, []).catch(() => {});
     }
     this.judge();
     this.head();

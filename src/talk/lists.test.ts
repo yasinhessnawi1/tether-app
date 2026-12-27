@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { asksOf, skillsOf, staysFor, asText, atOnce, changes, commandsOf, files, findSaid, gaveOf, isForeign, isLong, mention, modeName, nearest, nowOf, ownWay, findOffers, pick, pluginsOf, rulesOf, saidOf, saysOf, serversOf, settingsOf, signs, tasksOf, tokens, useOf, wordAt } from "./lists";
+import { ranThere, asksOf, skillsOf, staysFor, asText, atOnce, changes, commandsOf, files, findSaid, gaveOf, isForeign, isLong, mention, modeName, nearest, nowOf, ownWay, findOffers, pick, pluginsOf, rulesOf, saidOf, saysOf, serversOf, settingsOf, signs, tasksOf, tokens, useOf, wordAt } from "./lists";
+import type { Row } from "./pure";
 
 const RLO = String.fromCodePoint(0x202e);
 
@@ -147,6 +148,14 @@ describe("plugins", () => {
     expect([all.source, all.market, offered[0].source, offered[0].market]).toEqual(["./c", "github x/shop", "", ""]);
     expect(pluginsOf({ offered: [{ id: "c@shop", source: "./c\u{E0100}" }] }).offered[0].source).toBe("");
     expect([ownWay("/plugin"), ownWay("/plugin list")]).toEqual(["plugins", null]);
+  });
+});
+
+describe("what the person ran in the terminal", () => {
+  it("is the name of a command of Claude Code, and nothing else", () => {
+    const rows = [{ kind: "command", name: "/model", at: 5 }, { kind: "person", text: "/resume", at: 20 }, { kind: "command", name: "/resume", text: "a word", at: 30 }] as Row[];
+    expect([ranThere(rows, 10), ranThere(rows, 0), ranThere(rows, 40)]).toEqual(["/resume", "/model", null]);
+    expect(ranThere([{ kind: "command", name: "/secret-plan", at: 5 }] as Row[], 0)).toBe("another command");
   });
 });
 
