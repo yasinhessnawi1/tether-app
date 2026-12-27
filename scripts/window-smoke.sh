@@ -113,7 +113,7 @@ with open(place + "/talks/varde.jsonl", "w") as f:
     for line in map(flat, lines):
         f.write(line[:-1] + ',"m":"' + mark(line) + '"}\n')
 turn = "t-%d-%s" % (at, mark(flat([typed]))[:8])
-note = {"id": "k-0000000001-0000000001", "quote": "Use small words.", "text": "Small words, short answers", "open": [], "turn": turn, "place": {"part": 0, "from": 27, "to": 43}, "at": at, "since": at, "days": ["2026-01-01"], "is": "tried"}
+note = {"id": "k-0000000001-0000000001", "quote": "Use small words.", "text": "Small words, short answers", "open": [], "turn": turn, "place": {"part": 0, "from": 26, "to": 42}, "at": at, "since": at, "days": ["2026-01-01"], "is": "tried"}
 notes = json.dumps({"notes": [note]}, indent=2)
 open(place + "/notes.json", "w").write(notes)
 open(place + "/accepted.json", "w").write(json.dumps({"notes.json": notes}))
