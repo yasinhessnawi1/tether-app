@@ -1,0 +1,122 @@
+import { describe, expect, it } from "vitest";
+import { asText, atOnce, changes, commandsOf, files, findSaid, isForeign, isLong, mention, modeName, nearest, nowOf, ownWay, pick, rulesOf, saidOf, serversOf, settingsOf, tokens, useOf, wordAt } from "./lists";
+
+const RLO = String.fromCodePoint(0x202e);
+
+describe("commands", () => {
+  const all = commandsOf([
+    { name: "compact", description: "Make  room", source: "builtin" },
+    { name: "model", description: "Pick", source: "builtin" },
+    { name: "resume", description: "Go on", source: "builtin" },
+    { name: "secret-thing", description: "Not for people", source: "builtin" },
+    { name: "team:review", description: "Look at it", source: "plugin" },
+    { name: "two words", source: "user" }, { name: "line\nmore", source: "user" }, { name: "hid" + RLO + "den", source: "user" }, { name: 3 }, null,
+  ]);
+  it("shows what the person can use, and what a press does", () => {
+    expect(all.map((c) => [c.name, c.way, c.own])).toEqual([["/compact", "runs", true], ["/model", "here", true], ["/resume", "terminal", true], ["/team:review", "runs", false]]);
+    expect(all[0].about).toBe("Make room");
+  });
+  it("knows its own list without one from Claude", () => {
+    const own = commandsOf(null);
+    expect(own.length).toBeGreaterThan(50);
+    expect(own.every((c) => c.own && c.name.startsWith("/"))).toBe(true);
+  });
+  it("finds the closest first, and in the middle of a text only what is for Claude", () => {
+    expect(pick(all, "", true)).toHaveLength(4);
+    expect(pick(all, "rev", true)[0].name).toBe("/team:review");
+    expect(pick(all, "", false).map((c) => c.name)).toEqual(["/team:review"]);
+    expect(pick(all, "zzz", true)).toEqual([]);
+  });
+  it("opens here what stands alone, and gives the rest to Claude", () => {
+    expect(ownWay("/model")).toBe("model");
+    expect(ownWay(" /context ")).toBe("usage");
+    expect(ownWay("/model opus")).toBeNull();
+    expect(ownWay("/compact")).toBeNull();
+    expect(ownWay("Hello")).toBeNull();
+    expect(ownWay("/team:review")).toBeNull();
+  });
+  it("says which one is none of Claude's own, and which runs while it works", () => {
+    expect([isForeign("/team:review 3", all), isForeign("/compact", all), isForeign("/nobody", all), isForeign("Hi", all)]).toEqual([true, false, false, false]);
+    expect([atOnce("/model opus"), atOnce("/model"), atOnce("/compact"), atOnce("Hi")]).toEqual([true, false, false, false]);
+  });
+});
+
+describe("the word at the mark", () => {
+  it("calls for a menu only where a name can stand", () => {
+    expect(wordAt("/mo", 3)).toEqual({ sign: "/", from: 0, to: 3, word: "mo", first: true });
+    expect(wordAt("use /re now", 7)).toEqual({ sign: "/", from: 4, to: 7, word: "re", first: false });
+    expect(wordAt("see @src/ta", 11)).toEqual({ sign: "@", from: 4, to: 11, word: "src/ta", first: false });
+    expect(wordAt('see @"my fo', 11)).toMatchObject({ sign: "@", word: "my fo" });
+    for (const [t, at] of [["a/b", 3], ["me@home", 7], ["/usr/bin", 8], ["/model opus", 11], ["", 0]] as const) expect(wordAt(t, at), t).toBeNull();
+  });
+  it("offers what lies in the folder", () => {
+    const there = [{ name: "notes.md", isDir: false }, { name: "nested", isDir: true }, { name: ".git", isDir: true }, { name: "my notes", isDir: false }, { name: "a" + RLO, isDir: false }];
+    expect(files(there, "docs/n").map((f) => f.path)).toEqual(["docs/nested/", "docs/notes.md", "docs/my notes"]);
+    expect(files(there, "").map((f) => f.name)).toEqual(["nested", "my notes", "notes.md"]);
+    expect(files(there, ".g").map((f) => f.name)).toEqual([".git"]);
+    expect(files(there, "n").map(mention)).toEqual(["@nested/", "@notes.md ", '@"my notes" ']);
+  });
+});
+
+describe("settings", () => {
+  const [verbose, theme, mode, note, locked, list] = settingsOf([
+    { key: "verbose", label: "Verbose", kind: "boolean", value: false },
+    { key: "theme", label: "Theme", kind: "choice", value: "dark", options: ["dark", "light mode", "light"] },
+    { key: "permissionMode", label: "Default mode", kind: "choice", value: "default", options: ["default", "bypassPermissions"] },
+    { key: "language", label: "Language", kind: "text", value: "" },
+    { key: "editor", label: "Editor", kind: "boolean", value: true, locked: true },
+    { key: "tips", label: "Many", kind: "choice", value: ["a", "b"], options: ["a"] },
+  ]);
+  it("writes a change as one line, or not at all", () => {
+    expect(changes(verbose, true)).toBe("/config verbose=true");
+    expect(changes(theme, "light")).toBe("/config theme=light");
+    for (const bad of ["light mode", "blue", ""]) expect(changes(theme, bad), bad).toBeNull();
+    expect(changes(note, "me")).toBe("/config language=me");
+    for (const bad of ["a b", "a\n/exit", "a=b", "\u001b[A", "", "'x'"]) expect(changes(note, bad), bad).toBeNull();
+  });
+  it("leaves what decides about rights to the terminal", () => {
+    expect([mode.fixed, list.fixed]).toEqual(["Change it in the terminal", "Change it in the terminal"]);
+    expect(locked.fixed).toMatch(/^Set by/);
+    for (const key of ["apiKey", "dialogExpiry", "askUserQuestionTimeout", "autoContinueAtUsageLimit", "useAutoModeDuringPlan", "chrome", "autoConnectIde", "workflows", "of-tomorrow", "x=y"])
+      expect(settingsOf([{ key, label: "A setting", kind: "boolean", value: true }])[0].fixed, key).toBe("Change it in the terminal");
+    expect([changes(mode, "bypassPermissions"), changes(locked, false)]).toEqual([null, null]);
+  });
+});
+
+describe("what Claude says of itself", () => {
+  it("is taken as it is, and nothing broken with it", () => {
+    const n = nowOf({ mode: "plan", effort: "high", context: { tokens: 5000, window: 200000, percent: 2.5 }, limits: [{ kind: "five_hour", percent: 12, resets: "2030-01-01T00:00:00Z" }, { kind: "seven_day", percent: 40 }, { kind: "x" }] });
+    expect([n.mode, n.effort, n.tokens, nearest(n.limits)?.name]).toEqual(["plan", "high", 5000, "7 days"]);
+    for (const bad of [null, 3, "x", { context: 3, limits: {} }, []]) expect(nowOf(bad)).toMatchObject({ mode: null, tokens: null, limits: [] });
+    expect(nowOf({ mode: "manual" }).mode).toBe("default");
+    expect([modeName("bypassPermissions"), modeName("new" + RLO)]).toEqual(["Asks nothing", "new<U+202E>"]);
+    expect([tokens(900), tokens(48213), tokens(1e6), tokens(1.25e6)]).toEqual(["900", "48k", "1M", "1.3M"]);
+  });
+  it("has the parts of its memory", () => {
+    const u = useOf({ parts: [{ name: "Messages", tokens: 4 }, { name: "" }], files: [{ path: "/w/CLAUDE.md", type: "Project", tokens: 1 }, {}], cost: { usd: 1.5, unknown: true } });
+    expect([u.parts.length, u.files.length, u.usd, u.unknown]).toEqual([1, 1, 1.5, true]);
+  });
+  it("offers for a server only what can be typed for it", () => {
+    const all = serversOf([{ name: "maps", scope: "user", state: "connected" }, { name: "off", state: "disabled" }, { name: "two words", state: "failed" }, { name: "door", state: "needs-auth" }, { state: "failed" }]);
+    expect(all.map((s) => [s.name, s.says, s.acts.map(([a]) => a), s.signIn])).toEqual([["maps", "Connected", ["reconnect", "disable"], false], ["off", "Off", ["enable"], false], ["two words", "Failed", [], false], ["door", "Needs a sign-in", ["reconnect", "disable"], true]]);
+  });
+  it("groups the rules, the strict ones first", () => {
+    const r = rulesOf({ rules: [{ behavior: "allow", rule: "Bash(ls)", source: "userSettings" }, { behavior: "deny", rule: "Read(.env)", source: "x" }, { behavior: "allow" }], folders: [{ path: "/w" }], more: true });
+    expect(r.groups.map((g) => [g.says, g.rules.length])).toEqual([["Never", 1], ["Without a question", 1]]);
+    expect([r.groups[1].rules[0].source, r.folders.length, r.more]).toEqual(["your settings", 1, true]);
+  });
+  it("finds what was said before by all of the words", () => {
+    const all = saidOf([{ text: "Oil the gate", at: 5, folder: "/w" }, { text: "Paint the gate" }, { text: " " }, { at: 3 }]);
+    expect(all).toHaveLength(2);
+    expect(findSaid(all, "gate oil").map((s) => s.text)).toEqual(["Oil the gate"]);
+  });
+});
+
+it("writes the conversation as text", () => {
+  const rows = [{ kind: "person", text: "Hi" }, { kind: "thinking", text: "hm" }, { kind: "claude", text: "Hello" }, { kind: "tool", name: "Bash", text: "ls\nmore" }, { kind: "result", text: "a" }, { kind: "claude", text: "Done" }, { kind: "command", text: "/compact" }, { kind: "person", pictures: 1 }];
+  expect(asText(rows)).toBe("## You\n\nHi\n\n## Claude\n\nHello\n\n- Bash: ls\n\nDone\n\n```\n/compact\n```\n\n## You\n\n(a picture)\n");
+});
+
+it("folds only a long paste", () => {
+  expect([isLong("a\n".repeat(30)), isLong("a".repeat(2001)), isLong("a\nb")]).toEqual([true, true, false]);
+});

@@ -23,6 +23,11 @@ const QUICK_MS: u64 = 10;
 const ORDER_MS: u64 = 1500;
 /// Something else is being said to this session.
 const TURN_MS: u64 = 5000;
+/// So long Claude may take to read a picture, and to show another mode.
+const PICTURE_MS: u64 = 5000;
+const MODE_MS: u64 = 1500;
+/// What the person can choose. That Claude asks for nothing at all is chosen in the terminal.
+const MODES: [&str; 4] = ["default", "acceptEdits", "plan", "auto"];
 
 /// What came of it. All but `Sent`, `Handed` and `Stands` leave the message with the person.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -77,6 +82,18 @@ trait World {
     fn submitted(&mut self, text: &str) -> bool;
     /// Claude has said something since the person's last message.
     fn answered(&mut self) -> bool;
+    /// The mod is there and says when a command begins. One from before cannot, and gets no command.
+    fn hears(&mut self) -> bool;
+    /// This command has begun, by the key of the box.
+    fn ran(&mut self, line: &str) -> bool;
+    /// Something runs beside the prompt, so a question may come at any moment.
+    fn beside(&mut self) -> bool;
+    /// Has the mod put this behind what stands in the box.
+    fn add(&mut self, text: &str) -> Fill;
+    /// As `submitted`, with so many pictures.
+    fn submitted_with(&mut self, pictures: usize, text: &str) -> bool;
+    /// The permission mode, from the mod.
+    fn mode(&mut self) -> Option<String>;
     fn wait(&mut self, ms: u64);
 }
 
@@ -135,22 +152,210 @@ fn live(w: &mut impl World, text: &str, key: &[u8], later: bool) -> Option<Outco
         }
         Fill::Unknown => return Some(Outcome::Unproven),
     }
+    let out = go(w, key, |w| w.submitted(text));
+    Some(if works && out == Outcome::Sent { Outcome::Handed } else { out })
+}
+
+/// Our words stand in the box: one key, and the proof that they went.
+fn go<W: World>(w: &mut W, key: &[u8], mut gone: impl FnMut(&mut W) -> bool) -> Outcome {
     match w.state() {
-        State::Ended => return Some(Outcome::Ended),
-        State::Asks => return Some(Outcome::Unproven),
+        State::Ended => return Outcome::Ended,
+        State::Asks => return Outcome::Unproven,
         _ => {}
     }
     if !w.press(key) {
-        return Some(Outcome::Ended);
+        return Outcome::Ended;
     }
     for _ in 0..PROOF_MS / QUICK_MS {
-        if w.submitted(text) {
+        if gone(w) {
             w.touch(false);
-            return Some(if works { Outcome::Handed } else { Outcome::Sent });
+            return Outcome::Sent;
         }
         w.wait(QUICK_MS);
     }
-    Some(Outcome::Unproven)
+    Outcome::Unproven
+}
+
+/// Runs a command that opens nothing. None: the mod is not there, or one from before, and nothing was done.
+/// `now`: Claude runs it also while it works; any other it would hold back, and nothing would prove it.
+fn run(w: &mut impl World, line: &str, key: &[u8], now: bool) -> Option<Outcome> {
+    if !w.hears() {
+        return None;
+    }
+    match w.state() {
+        State::Ended => return Some(Outcome::Ended),
+        State::Asks => return Some(Outcome::Asks),
+        State::Prompt | State::Failed => {}
+        State::Answers if now => {}
+        _ => return Some(Outcome::Works),
+    }
+    if !w.box_text()?.is_empty() {
+        w.touch(true);
+        return Some(Outcome::Typed);
+    }
+    w.touch(true);
+    match w.fill(line) {
+        Fill::Done => {}
+        Fill::Dialog => {
+            w.touch(false);
+            return Some(Outcome::Asks);
+        }
+        Fill::Unknown => return Some(Outcome::Unproven),
+    }
+    Some(go(w, key, |w| w.ran(line)))
+}
+
+/// Runs a line of the shell: "!" counts only when it is typed. None: it is the person's to send.
+fn shell(w: &mut impl World, line: &str, key: &[u8]) -> Option<Outcome> {
+    let line = line.trim_start_matches('!').trim();
+    if line.is_empty() || w.beside() || !w.hears() {
+        return None;
+    }
+    if let Err(why) = free(w) {
+        return Some(why);
+    }
+    w.touch(true);
+    for keys in [b"!".to_vec(), paste(line)] {
+        if !w.press(&keys) {
+            return Some(Outcome::Ended);
+        }
+        w.wait(PASTE_MS);
+        match w.state() {
+            State::Prompt | State::Failed => {}
+            State::Ended => return Some(Outcome::Ended),
+            _ => return Some(Outcome::Unproven),
+        }
+    }
+    // Only this line may stand there, or something else would run.
+    if !w.box_text().is_some_and(|there| same(there.trim_start_matches('!'), line)) {
+        return Some(Outcome::Unproven);
+    }
+    Some(go(w, key, |w| w.box_text().is_some_and(|t| t.is_empty())))
+}
+
+/// How many pictures stand in this text, and the words beside them.
+fn apart(text: &str) -> (usize, String) {
+    let (mut n, mut words, mut rest) = (0, String::new(), text);
+    while let Some(at) = rest.find("[Image #") {
+        let (before, from) = rest.split_at(at);
+        words.push_str(before);
+        let digits = from[8..].chars().take_while(char::is_ascii_digit).count();
+        let end = 8 + digits;
+        if digits > 0 && from[end..].starts_with(']') {
+            n += 1;
+            rest = &from[end + 1..];
+        } else {
+            words.push_str(&from[..8]);
+            rest = &from[8..];
+        }
+    }
+    words.push_str(rest);
+    (n, words)
+}
+
+/// Sends pictures with a message: each path alone, as if the person had dropped it there, and then the words.
+/// Words: why it was not sent, and nothing of it stands there.
+fn pictures(w: &mut impl World, files: &[String], text: &str, key: &[u8]) -> Result<Outcome, String> {
+    if !w.hears() {
+        return Err("Pictures need the live link to this session. Paste it in the terminal.".into());
+    }
+    if let Err(why) = free(w) {
+        return Ok(why);
+    }
+    w.touch(true);
+    for (n, file) in files.iter().enumerate() {
+        if !w.press(&paste(file)) {
+            return Ok(Outcome::Ended);
+        }
+        let mut there = String::new();
+        for _ in 0..PICTURE_MS / LOOK_MS {
+            w.wait(LOOK_MS);
+            match w.state() {
+                State::Prompt | State::Failed => {}
+                State::Ended => return Ok(Outcome::Ended),
+                _ => return Ok(Outcome::Unproven),
+            }
+            there = w.box_text().unwrap_or_default();
+            if apart(&there).0 > n {
+                break;
+            }
+        }
+        let (has, words) = apart(&there);
+        if has == n + 1 && words.trim().is_empty() {
+            continue;
+        }
+        // Only what is ours goes away again.
+        if has == n && same(&words, file) && w.fill("") == Fill::Done && w.box_text().is_some_and(|t| t.is_empty()) {
+            w.touch(false);
+            return Err("Claude Code did not take this picture.".into());
+        }
+        return Ok(Outcome::Unproven);
+    }
+    if !text.is_empty() && w.add(&format!(" {text}")) != Fill::Done {
+        return Ok(Outcome::Unproven);
+    }
+    Ok(go(w, key, |w| w.submitted_with(files.len(), text)))
+}
+
+const NO_MODE: &str = "Claude Code does not say which mode it is in now. Look in the terminal.";
+const NOT_NOW: &str = "Claude or one of its agents works. The mode can be changed when they have finished.";
+
+/// Nobody could be asked anything at this moment.
+fn quiet(w: &mut impl World) -> Result<(), String> {
+    match w.state() {
+        State::Ended => Err("This session has ended.".into()),
+        State::Asks => Err("Claude asks something. Answer it first.".into()),
+        State::Prompt | State::Failed if w.at_prompt() && !w.beside() => Ok(()),
+        _ => Err(NOT_NOW.into()),
+    }
+}
+
+/// Steps to another permission mode with Claude's own key, and says which one it is then. The same key can
+/// say yes to a question, so before each step it is looked at once more whether one could be there.
+/// Only a mode that was read after the last key is given back. Any other than `want` is for the page to name.
+fn mode(w: &mut impl World, key: &[u8], want: &str) -> Result<String, String> {
+    if !MODES.contains(&want) {
+        return Err("This mode is chosen in the terminal.".into());
+    }
+    quiet(w)?;
+    let there = w.box_text().ok_or("The mode needs the live link to this session. Change it in the terminal.")?;
+    if !there.is_empty() {
+        w.touch(true);
+        return Err("Something stands in Claude's own box. Send it or delete it in the terminal first.".into());
+    }
+    let first = w.mode().ok_or(NO_MODE)?;
+    let mut is = first.clone();
+    for _ in 0..8 {
+        if is == want || quiet(w).is_err() {
+            break;
+        }
+        if !w.press(key) {
+            return Err("This session has ended.".into());
+        }
+        let was = is.clone();
+        for _ in 0..MODE_MS / LOOK_MS {
+            w.wait(LOOK_MS);
+            if w.state() == State::Asks {
+                break;
+            }
+            // Without an answer nobody knows where the key has led, and no other one follows it.
+            is = w.mode().ok_or(NO_MODE)?;
+            if is != was {
+                break;
+            }
+        }
+        // A mode can bring a question of its own.
+        w.wait(PASTE_MS);
+        if w.state() == State::Asks {
+            return Err("Claude asks something about the mode. Answer it in the terminal, and look there which mode it is in.".into());
+        }
+        is = w.mode().ok_or(NO_MODE)?;
+        // Nothing moved, or it went once around and there is no such mode here.
+        if is == was || is == first {
+            break;
+        }
+    }
+    Ok(is)
 }
 
 /// Sends a message as the person's own. The proof is its row in the transcript.
@@ -239,6 +444,32 @@ fn stop(w: &mut impl World, key: &[u8]) -> Outcome {
     Outcome::Runs
 }
 
+/// Has Claude take what waits in it at once. Only while it works, and with nothing half-written in its box,
+/// which would go along. Nothing says that it was heard but what Claude does next.
+fn now(w: &mut impl World, key: &[u8]) -> Outcome {
+    match w.state() {
+        State::Answers => {}
+        State::Asks => return Outcome::Asks,
+        State::Ended => return Outcome::Ended,
+        // It has them already.
+        _ => return Outcome::Sent,
+    }
+    match w.box_text() {
+        None => return Outcome::NoKey,
+        Some(t) if !t.is_empty() => {
+            w.touch(true);
+            return Outcome::Typed;
+        }
+        _ => {}
+    }
+    match w.state() {
+        State::Answers => {}
+        State::Asks => return Outcome::Asks,
+        _ => return Outcome::Sent,
+    }
+    if w.press(key) { Outcome::Sent } else { Outcome::Ended }
+}
+
 /// The same words, however a terminal passed on their spaces.
 fn same(a: &str, b: &str) -> bool {
     a.split_whitespace().eq(b.split_whitespace())
@@ -256,6 +487,20 @@ struct Here<'a> {
 }
 
 impl Here<'_> {
+    fn order(&self, what: serde_json::Value) -> Option<serde_json::Value> {
+        self.ptys.doors().order(self.tab, what, Duration::from_millis(ORDER_MS))
+    }
+
+    fn filled(&self, what: serde_json::Value) -> Fill {
+        self.ptys.doors().forget_submitted(self.tab);
+        let said = self.order(what).unwrap_or_default();
+        match (said["isFilled"].as_bool(), said["refusal"].as_str()) {
+            (Some(true), _) => Fill::Done,
+            (_, Some("dialog")) => Fill::Dialog,
+            _ => Fill::Unknown,
+        }
+    }
+
     fn its(&self) -> Option<super::File> {
         std::fs::read_to_string(&self.file).ok().and_then(|t| super::file_of(&t))
     }
@@ -313,18 +558,12 @@ impl World for Here<'_> {
     }
 
     fn box_text(&mut self) -> Option<String> {
-        let said = self.ptys.doors().order(self.tab, serde_json::json!({ "do": "read" }), Duration::from_millis(ORDER_MS))?;
+        let said = self.order(serde_json::json!({ "do": "read" }))?;
         said["text"].as_str().map(String::from)
     }
 
     fn fill(&mut self, text: &str) -> Fill {
-        self.ptys.doors().forget_submitted(self.tab);
-        let said = self.ptys.doors().order(self.tab, serde_json::json!({ "do": "fill", "text": text }), Duration::from_millis(ORDER_MS)).unwrap_or_default();
-        match (said["isFilled"].as_bool(), said["refusal"].as_str()) {
-            (Some(true), _) => Fill::Done,
-            (_, Some("dialog")) => Fill::Dialog,
-            _ => Fill::Unknown,
-        }
+        self.filled(serde_json::json!({ "do": "fill", "text": text }))
     }
 
     fn submitted(&mut self, text: &str) -> bool {
@@ -339,6 +578,36 @@ impl World for Here<'_> {
         news.rows[last..].iter().any(|r| matches!(r.kind, Claude | Thinking | Tool | Result))
     }
 
+    fn hears(&mut self) -> bool {
+        self.order(serde_json::json!({ "do": "can" })).is_some_and(|said| said["runs"] == true)
+    }
+
+    fn ran(&mut self, line: &str) -> bool {
+        // Claude names it by its first name, so what comes behind it has to do.
+        let words = line.split_once(char::is_whitespace).map_or("", |(_, w)| w);
+        self.ptys.doors().ran(self.tab, |_, args| same(args, words))
+    }
+
+    fn beside(&mut self) -> bool {
+        self.ptys.beside(self.tab) == Some(true) || self.its().and_then(|f| f.status).as_deref() == Some("shell")
+    }
+
+    fn add(&mut self, text: &str) -> Fill {
+        self.filled(serde_json::json!({ "do": "add", "text": text }))
+    }
+
+    fn submitted_with(&mut self, pictures: usize, text: &str) -> bool {
+        self.ptys.doors().submitted(self.tab, |t| {
+            let (n, words) = apart(t);
+            n == pictures && same(&words, text)
+        })
+    }
+
+    fn mode(&mut self) -> Option<String> {
+        let said = self.order(serde_json::json!({ "do": "mode" }))?;
+        said["mode"].as_str().map(|m| if m == "manual" { "default" } else { m }.to_string())
+    }
+
     fn wait(&mut self, ms: u64) {
         std::thread::sleep(Duration::from_millis(ms));
     }
@@ -349,46 +618,81 @@ impl World for Here<'_> {
 pub enum Do<'a> {
     /// `empty`: they have looked, and nothing stands in Claude's box. `later`: not while Claude works.
     Say { text: &'a str, empty: bool, later: bool },
+    /// A line that begins with "/" or "!", to run if that needs no menu. `known`: see `map::command`.
+    Run { text: &'a str, empty: bool, known: bool },
+    /// `files`: on this machine, see `pictures`.
+    Show { text: &'a str, empty: bool, files: &'a [String] },
     Stop,
+    /// What was handed over goes at once.
+    Now,
 }
 
 /// `file`: Claude's own file about the process in this terminal.
-pub fn press(ptys: &PtyManager, tab: &str, file: PathBuf, what: Do) -> Outcome {
+pub fn press(ptys: &PtyManager, tab: &str, file: PathBuf, what: Do) -> Result<Outcome, String> {
+    let (mut w, its, keys) = match begin(ptys, tab, file) {
+        Ok(all) => all,
+        Err(why) => return Ok(why),
+    };
+    let (text, empty) = match what {
+        Do::Stop => return Ok(keys.stop.map_or(Outcome::NoKey, |k| stop(&mut w, &k))),
+        Do::Now => return Ok(keys.now.filter(|_| super::map::sends(its.version.as_deref())).map_or(Outcome::NoKey, |k| now(&mut w, &k))),
+        Do::Say { text, empty, .. } | Do::Run { text, empty, .. } | Do::Show { text, empty, .. } => (crate::pty::pasteable(text), empty),
+    };
+    let text = text.trim();
+    if text.is_empty() && !matches!(what, Do::Show { .. }) {
+        return Ok(Outcome::Stands);
+    }
+    if empty {
+        w.touch(false);
+    }
+    if !super::map::sends(its.version.as_deref()) {
+        return Ok(Outcome::Version);
+    }
+    if let Do::Show { files, .. } = what {
+        return keys.send.map_or(Ok(Outcome::NoKey), |k| pictures(&mut w, files, text, &k));
+    }
+    if text.starts_with(['/', '!']) {
+        // What could open a menu stands there for the person's own Enter, as does what nothing would prove.
+        let ran = match what {
+            Do::Run { known, .. } => keys.send.and_then(|k| match text.starts_with('!') {
+                true => (!keys.vim).then(|| shell(&mut w, text, &k)).flatten(),
+                false => super::map::command(text, known).and_then(|now| run(&mut w, text, &k, now)),
+            }),
+            _ => None,
+        };
+        return Ok(ran.unwrap_or_else(|| hand(&mut w, text)));
+    }
+    let later = matches!(what, Do::Say { later: true, .. });
+    Ok(keys.send.map_or(Outcome::NoKey, |k| live(&mut w, text, &k, later).unwrap_or_else(|| message(&mut w, text, &k))))
+}
+
+/// The permission mode after the person has chosen `want`, which can be another one. Words: why nothing was pressed.
+pub fn set_mode(ptys: &PtyManager, tab: &str, file: PathBuf, want: &str) -> Result<String, String> {
+    let (mut w, its, keys) = begin(ptys, tab, file).map_err(|why| if why == Outcome::Ended { "This session has ended." } else { NOT_NOW })?;
+    if !super::map::sends(its.version.as_deref()) {
+        return Err("Tether cannot do that with this version of Claude Code. Change it in the terminal.".into());
+    }
+    let key = keys.mode.ok_or("Your key bindings leave Claude Code no key for the mode. Change it in the terminal.")?;
+    mode(&mut w, &key, want)
+}
+
+/// The one who speaks to this session now, what Claude writes of it, and the person's keys.
+fn begin<'a>(ptys: &'a PtyManager, tab: &'a str, file: PathBuf) -> Result<(Here<'a>, super::File, keys::Keys), Outcome> {
     let end = Instant::now() + Duration::from_millis(TURN_MS);
     let turn = loop {
         match ptys.turn(tab) {
-            None => return Outcome::Ended,
+            None => return Err(Outcome::Ended),
             Some(Some(turn)) => break turn,
-            Some(None) if Instant::now() > end => return Outcome::Busy,
+            Some(None) if Instant::now() > end => return Err(Outcome::Busy),
             Some(None) => std::thread::sleep(Duration::from_millis(LOOK_MS)),
         }
     };
     let mut w = Here { ptys, tab, turn, file, script: None };
-    let Some(its) = w.its() else { return Outcome::Works };
+    let its = w.its().ok_or(Outcome::Works)?;
     let config = w.file.parent().and_then(|p| p.parent()).map(PathBuf::from).unwrap_or_default();
     let keys = keys::of(&config, std::path::Path::new(&its.cwd));
     w.script = super::find_transcript(&w.file, &its).and_then(|p| std::fs::metadata(&p).ok().map(|m| (p, m.len())));
-    match what {
-        Do::Stop => keys.stop.map_or(Outcome::NoKey, |k| stop(&mut w, &k)),
-        Do::Say { text, empty, later } => {
-            let text = crate::pty::pasteable(text);
-            let text = text.trim();
-            if text.is_empty() {
-                return Outcome::Stands;
-            }
-            if empty {
-                w.touch(false);
-            }
-            if !super::map::sends(its.version.as_deref()) {
-                return Outcome::Version;
-            }
-            // Claude would run it, and nothing tells here how that ended.
-            if text.starts_with(['/', '!']) {
-                return hand(&mut w, text);
-            }
-            keys.send.map_or(Outcome::NoKey, |k| live(&mut w, text, &k, later).unwrap_or_else(|| message(&mut w, text, &k)))
-        }
-    }
+    Ok((w, its, keys))
 }
 
 #[cfg(test)]
@@ -415,6 +719,18 @@ mod tests {
         fill: Option<Fill>,
         /// the message goes so much after the key
         goes: Option<u64>,
+        /// the mod is one from before commands
+        old: bool,
+        beside: bool,
+        /// the modes the key goes through, and which one is on
+        modes: Vec<&'static str>,
+        mode: usize,
+        /// after so many keys it no longer says the mode
+        mute: Option<usize>,
+        /// it takes no picture
+        blind: bool,
+        /// the key empties the box
+        empties: bool,
     }
 
     impl World for Play {
@@ -437,6 +753,17 @@ mod tests {
         }
         fn press(&mut self, keys: &[u8]) -> bool {
             self.pressed.push((self.now, keys.to_vec()));
+            if keys == KEY && self.empties {
+                self.boxed = Some(String::new());
+            }
+            if keys == MODE && !self.modes.is_empty() {
+                self.mode = (self.mode + 1) % self.modes.len();
+            }
+            let pasted = std::str::from_utf8(keys).ok().and_then(|k| k.strip_prefix("\x1b[200~")?.strip_suffix("\x1b[201~"));
+            if let (Some(text), Some(stands)) = (pasted, &mut self.boxed) {
+                let picture = text.ends_with(".png") && !self.blind;
+                stands.push_str(if picture { "[Image #7]" } else { text });
+            }
             true
         }
         fn has(&mut self, _: &str) -> bool {
@@ -459,12 +786,35 @@ mod tests {
         fn answered(&mut self) -> bool {
             self.answered
         }
+        fn hears(&mut self) -> bool {
+            self.boxed.is_some() && !self.old
+        }
+        fn ran(&mut self, line: &str) -> bool {
+            self.submitted(line)
+        }
+        fn beside(&mut self) -> bool {
+            self.beside
+        }
+        fn add(&mut self, text: &str) -> Fill {
+            self.boxed.as_mut().unwrap().push_str(text);
+            Fill::Done
+        }
+        fn submitted_with(&mut self, pictures: usize, text: &str) -> bool {
+            let there = self.boxed.clone().unwrap();
+            let (n, words) = apart(&there);
+            n == pictures && same(&words, text) && self.submitted(&there)
+        }
+        fn mode(&mut self) -> Option<String> {
+            let mute = self.mute.is_some_and(|n| self.pressed.len() >= n);
+            self.modes.get(self.mode).filter(|_| !mute).map(|m| m.to_string())
+        }
         fn wait(&mut self, ms: u64) {
             self.now += ms;
         }
     }
 
     const KEY: &[u8] = b"\x18\r";
+    const MODE: &[u8] = b"\x1b[Z";
 
     fn keys(p: &Play) -> usize {
         p.pressed.iter().filter(|(_, k)| k == KEY).count()
@@ -573,6 +923,121 @@ mod tests {
     }
 
     #[test]
+    fn a_command_runs_where_it_can_be_proven() {
+        let mut p = with_mod();
+        assert_eq!((run(&mut p, "/effort high", KEY, true), keys(&p), p.touched), (Some(Outcome::Sent), 1, false));
+        // while Claude works only one that runs at once
+        let works = || Play { states: vec![(0, State::Answers)], ..with_mod() };
+        assert_eq!(run(&mut works(), "/effort high", KEY, true), Some(Outcome::Sent));
+        let mut p = works();
+        assert_eq!((run(&mut p, "/compact", KEY, false), p.pressed.len(), p.boxed.as_deref()), (Some(Outcome::Works), 0, Some("")));
+        // no mod, or one from before: nothing was done, and it is the person's to send
+        for mut p in [Play::default(), Play { old: true, ..with_mod() }] {
+            assert_eq!((run(&mut p, "/compact", KEY, false), shell(&mut p, "!ls", KEY), p.pressed.len(), p.touched), (None, None, 0, false));
+        }
+        let mut p = Play { boxed: Some("half a".into()), ..with_mod() };
+        assert_eq!((run(&mut p, "/compact", KEY, false), p.pressed.len(), p.boxed.as_deref()), (Some(Outcome::Typed), 0, Some("half a")));
+        let mut p = Play { goes: None, ..with_mod() };
+        assert_eq!((run(&mut p, "/compact", KEY, false), keys(&p), p.touched), (Some(Outcome::Unproven), 1, true));
+    }
+
+    #[test]
+    fn a_line_of_the_shell_is_typed_and_sent_once() {
+        let with_mod = || Play { empties: true, ..with_mod() };
+        let mut p = with_mod();
+        assert_eq!(shell(&mut p, "! ls -l", KEY), Some(Outcome::Sent));
+        assert_eq!(p.pressed.iter().map(|(_, k)| k.clone()).collect::<Vec<_>>(), [b"!".to_vec(), paste("ls -l"), KEY.to_vec()]);
+        // with an agent beside it, or nothing behind it, it is the person's
+        let mut p = Play { beside: true, ..with_mod() };
+        assert_eq!((shell(&mut p, "!ls", KEY), p.pressed.len()), (None, 0));
+        assert_eq!(shell(&mut with_mod(), "!", KEY), None);
+        for at in 0..=400 {
+            let mut p = Play { states: vec![(at, State::Asks)], ..with_mod() };
+            shell(&mut p, "!ls", KEY);
+            assert!(p.pressed.iter().all(|(t, _)| *t < at) && keys(&p) <= 1, "at {at}: {:?}", p.pressed);
+        }
+    }
+
+    #[test]
+    fn pictures_go_before_the_words() {
+        let files = ["/t/1.png".to_string(), "/t/2.png".to_string()];
+        let mut p = with_mod();
+        assert_eq!(pictures(&mut p, &files, "what is this", KEY), Ok(Outcome::Sent));
+        assert_eq!((p.boxed.as_deref(), keys(&p), p.touched), (Some("[Image #7][Image #7] what is this"), 1, false));
+        assert_eq!(pictures(&mut with_mod(), &files[..1], "", KEY), Ok(Outcome::Sent));
+        // one that Claude does not take leaves nothing behind
+        let mut p = Play { blind: true, ..with_mod() };
+        assert!(pictures(&mut p, &files, "x", KEY).is_err());
+        assert_eq!((p.boxed.as_deref(), keys(&p), p.touched), (Some(""), 0, false));
+        assert!(pictures(&mut Play { old: true, ..with_mod() }, &files, "x", KEY).is_err());
+        let mut p = Play { states: vec![(0, State::Answers)], ..with_mod() };
+        assert_eq!((pictures(&mut p, &files, "x", KEY), p.pressed.len()), (Ok(Outcome::Works), 0));
+        for at in 0..=400 {
+            let mut p = Play { states: vec![(at, State::Asks)], ..with_mod() };
+            let _ = pictures(&mut p, &files, "x", KEY);
+            assert!(p.pressed.iter().all(|(t, _)| *t < at) && keys(&p) <= 1, "at {at}: {:?}", p.pressed);
+        }
+    }
+
+    #[test]
+    fn pictures_and_words_are_told_apart() {
+        assert_eq!(apart("[Image #3] what [Image #12]"), (2, " what ".into()));
+        assert_eq!(apart("an [Image #] and [Image #x]"), (0, "an [Image #] and [Image #x]".into()));
+    }
+
+    fn steps(p: &Play) -> usize {
+        p.pressed.iter().filter(|(_, k)| k == MODE).count()
+    }
+
+    #[test]
+    fn a_mode_is_reached_by_steps_and_never_past_a_question() {
+        let at = |mode| Play { modes: vec!["default", "acceptEdits", "plan"], mode, ..with_mod() };
+        let mut p = at(0);
+        assert_eq!((mode(&mut p, MODE, "plan"), steps(&p)), (Ok("plan".into()), 2));
+        let mut p = at(2);
+        assert_eq!((mode(&mut p, MODE, "plan"), steps(&p)), (Ok("plan".into()), 0));
+        // not one of this session: once around
+        let mut p = at(1);
+        assert_eq!((mode(&mut p, MODE, "auto"), steps(&p)), (Ok("acceptEdits".into()), 3));
+        // the key does something else here
+        let mut p = Play { modes: vec!["default"], ..with_mod() };
+        assert_eq!((mode(&mut p, MODE, "plan"), steps(&p)), (Ok("default".into()), 1));
+        for (mut p, want) in [
+            (Play { beside: true, ..at(0) }, "plan"),
+            (Play { states: vec![(0, State::Answers)], ..at(0) }, "plan"),
+            (Play { states: vec![(0, State::Asks)], ..at(0) }, "plan"),
+            (Play { unsure: true, ..at(0) }, "plan"),
+            (Play { boxed: Some("half a".into()), ..at(0) }, "plan"),
+            (Play { boxed: None, ..at(0) }, "plan"),
+            (at(0), "bypassPermissions"),
+            (at(0), "dontAsk"),
+        ] {
+            assert!(mode(&mut p, MODE, want).is_err());
+            assert_eq!(p.pressed.len(), 0);
+        }
+        // no answer after the first key, or the second: no mode is named, and no other key follows
+        for n in [1, 2] {
+            let mut p = Play { mute: Some(n), ..at(0) };
+            assert_eq!((mode(&mut p, MODE, "plan"), steps(&p)), (Err(NO_MODE.into()), n));
+        }
+        assert_eq!(mode(&mut Play { mute: Some(0), ..at(0) }, MODE, "plan"), Err(NO_MODE.into()));
+        // a mode that nobody here knows, and one with more rights: it goes on
+        let odd = |mode| Play { modes: vec!["default", "of tomorrow", "bypassPermissions", "plan"], mode, ..with_mod() };
+        let mut p = odd(0);
+        assert_eq!((mode(&mut p, MODE, "plan"), steps(&p)), (Ok("plan".into()), 3));
+        // it begins to work there: the one it is in is named, and not the one before
+        let mut p = Play { states: vec![(150, State::Answers)], ..odd(0) };
+        assert_eq!((mode(&mut p, MODE, "plan"), steps(&p)), (Ok("of tomorrow".into()), 1));
+        for t in 0..=1000 {
+            let mut p = Play { states: vec![(t, State::Asks)], ..at(0) };
+            let out = mode(&mut p, MODE, "plan");
+            // With the question there it is never said that all went well.
+            assert!(out.is_err() || p.now < t, "at {t}: {out:?} at {}", p.now);
+            assert!(p.pressed.iter().all(|(when, _)| *when < t), "at {t}: {:?}", p.pressed);
+        }
+    }
+
+    #[test]
     fn stop_is_one_key_and_only_while_it_answers() {
         let works = || Play { states: vec![(0, State::Answers)], answered: true, ..Play::default() };
         let mut p = Play { stops: Some(100), ..works() };
@@ -585,6 +1050,20 @@ mod tests {
         for (state, want) in [(State::Asks, Outcome::Asks), (State::Prompt, Outcome::Stopped), (State::Failed, Outcome::Stopped), (State::Ended, Outcome::Ended)] {
             let mut p = Play { states: vec![(0, state)], ..Play::default() };
             assert_eq!((stop(&mut p, b"\x1b"), p.pressed.len()), (want, 0), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn now_is_one_key_while_it_works() {
+        let mut p = Play { states: vec![(0, State::Answers)], ..with_mod() };
+        assert_eq!((now(&mut p, b"\x18\x13"), p.pressed.len()), (Outcome::Sent, 1));
+        for (mut p, want) in [
+            (Play { states: vec![(0, State::Asks)], ..with_mod() }, Outcome::Asks),
+            (with_mod(), Outcome::Sent),
+            (Play { states: vec![(0, State::Answers)], boxed: Some("half a".into()), ..with_mod() }, Outcome::Typed),
+            (Play { states: vec![(0, State::Answers)], ..Play::default() }, Outcome::NoKey),
+        ] {
+            assert_eq!((now(&mut p, b"\x18\x13"), p.pressed.len()), (want, 0));
         }
     }
 

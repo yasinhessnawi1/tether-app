@@ -29,7 +29,7 @@ describe("the map of Claude Code", () => {
     const ids = map.entries.map((e) => e.id);
     expect(ids.filter((id, i) => ids.indexOf(id) !== i)).toEqual([]);
     const ways = {
-      command: ["text", "terminal", "gone"],
+      command: ["text", "view", "terminal", "gone"],
       key: ["view", "terminal"],
       dialog: ["card", "terminal"],
       waiting: ["card", "terminal"],
@@ -40,6 +40,11 @@ describe("the map of Claude Code", () => {
     };
     expect(map.entries.filter((e) => !ways[e.id.split(":")[0]]?.includes(e.way) || (e.bare && !ways.command.includes(e.bare)))).toEqual([]);
     const commands = map.entries.filter((e) => e.id.startsWith("command:"));
+    // What the page has for them is there.
+    const controls = /CONTROLS = \[([^\]]*)\]/.exec(fs.readFileSync("src/talk/panels.ts", "utf8"))[1].match(/[a-z]+/g);
+    const pressed = map.entries.filter((e) => /^(command|key):/.test(e.id));
+    expect(pressed.filter((e) => (e.to && !controls.includes(e.to)) || ((e.bare === "view" || (e.way === "view" && e.id.startsWith("command:"))) && !e.to))).toEqual([]);
+    expect(controls.filter((c) => !pressed.some((e) => e.to === c))).toEqual([]);
     expect(commands.filter((e) => (e.way === "gone") !== !!e.gone)).toEqual([]);
     expect(commands.filter((e) => e.as && (!entry(e.as) || entry(e.as).as || entry(e.as).way !== e.way))).toEqual([]);
   });

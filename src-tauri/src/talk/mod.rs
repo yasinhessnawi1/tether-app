@@ -8,6 +8,7 @@
 pub mod door;
 pub mod far;
 pub(crate) mod keys;
+pub mod lists;
 pub mod map;
 pub mod read;
 pub mod rows;
@@ -359,6 +360,22 @@ impl View {
 /// So long what Claude writes about itself may be missing.
 const LOST: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 5 });
 
+/// What the page says to a session. An older Tether knows the first three.
+#[derive(Clone, Debug, Default, Serialize, serde::Deserialize)]
+pub struct Message {
+    pub text: String,
+    #[serde(default)]
+    pub empty: bool,
+    #[serde(default)]
+    pub later: bool,
+    /// A command may run at once; with true Claude has named it as none of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<bool>,
+    /// Names from `lists::keep`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<String>,
+}
+
 /// What a page hears that asks for a session it has not opened, or that was closed.
 pub(crate) const NOT_SHOWN: &str = "this session is not shown";
 
@@ -471,15 +488,43 @@ impl Views {
     }
 
     pub fn press_for(&self, ptys: &PtyManager, who: &str, tab: &str, what: send::Do) -> Result<send::Outcome, String> {
+        // Before its file is there Claude is still starting.
+        self.its_file(ptys, who, tab)?.map_or(Ok(send::Outcome::Works), |f| send::press(ptys, tab, f, what))
+    }
+
+    fn its_file(&self, ptys: &PtyManager, who: &str, tab: &str) -> Result<Option<PathBuf>, String> {
         let note = ptys.note(tab).ok_or("this session has ended")?;
         if unfit(&note).is_some() {
             return Err("this session has no page".into());
         }
         // One that is not in front has no view now, but a message may still wait for its end.
         let known = self.get(who, tab).ok().and_then(|v| lock(&v).file.clone());
-        let file = known.filter(|f| f.is_file()).or_else(|| ptys.pid(tab).and_then(find_file));
-        // Before its file is there Claude is still starting.
-        Ok(file.map_or(send::Outcome::Works, |f| send::press(ptys, tab, f, what)))
+        Ok(known.filter(|f| f.is_file()).or_else(|| ptys.pid(tab).and_then(find_file)))
+    }
+
+    /// Steps to another permission mode, for the person who has just chosen it. The one it is in then.
+    pub fn mode_for(&self, ptys: &PtyManager, who: &str, tab: &str, want: &str) -> Result<String, String> {
+        let file = self.its_file(ptys, who, tab)?.ok_or("Claude is still starting.")?;
+        send::set_mode(ptys, tab, file, want)
+    }
+
+    /// One of the lists for the box, see `lists`.
+    pub fn list_for(&self, ptys: &PtyManager, who: &str, tab: &str, what: &str) -> Result<Value, String> {
+        let file = self.its_file(ptys, who, tab)?.ok_or("Claude is still starting.")?;
+        let its = std::fs::read_to_string(&file).ok().and_then(|t| file_of(&t)).ok_or("Claude is still starting.")?;
+        lists::list(ptys, tab, &file, &its.cwd, what)
+    }
+
+    /// Runs a command, sends pictures with a message, or says it as it is.
+    pub fn send_for(&self, ptys: &PtyManager, who: &str, tab: &str, m: &Message) -> Result<send::Outcome, String> {
+        let files = m.pictures.iter().map(|p| lists::picture(p)).collect::<Result<Vec<_>, _>>()?;
+        let (text, empty) = (m.text.as_str(), m.empty);
+        let what = match m.run {
+            _ if !files.is_empty() => send::Do::Show { text, empty, files: &files },
+            Some(known) => send::Do::Run { text, empty, known },
+            None => send::Do::Say { text, empty, later: m.later },
+        };
+        self.press_for(ptys, who, tab, what)
     }
 
     /// Ends the program of a session that rests and resumes the same session with the mod, in the same
@@ -665,15 +710,61 @@ pub mod commands {
     }
 
     #[tauri::command]
-    pub async fn talk_send(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, far: Kept<'_, Arc<Far>>, tab: String, text: String, empty: bool, later: bool) -> Result<Value, String> {
+    pub async fn talk_send(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, far: Kept<'_, Arc<Far>>, tab: String, message: Message) -> Result<Value, String> {
         let (p, v, f) = (ptys.inner().clone(), views.inner().clone(), far.inner().clone());
         away(move || {
             if !is_on() {
                 Err(OFF.into())
             } else if is_far(&tab) {
-                f.press(&p, &tab, |tab| Step::Send { tab, text, empty, later })
+                f.press(&p, &tab, |tab| Step::Send { tab, message })
             } else {
-                plain(v.press(&p, &tab, send::Do::Say { text: &text, empty, later }))
+                plain(v.send_for(&p, "", &tab, &message))
+            }
+        })
+        .await
+    }
+
+    #[tauri::command]
+    pub async fn talk_list(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, far: Kept<'_, Arc<Far>>, tab: String, what: String) -> Result<Value, String> {
+        let (p, v, f) = (ptys.inner().clone(), views.inner().clone(), far.inner().clone());
+        away(move || {
+            if !is_on() {
+                Err(OFF.into())
+            } else if is_far(&tab) {
+                f.more(&p, &tab, |tab| Step::List { tab, what })
+            } else {
+                v.list_for(&p, "", &tab, &what)
+            }
+        })
+        .await
+    }
+
+    #[tauri::command]
+    pub async fn talk_mode(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, far: Kept<'_, Arc<Far>>, tab: String, mode: String) -> Result<Value, String> {
+        let (p, v, f) = (ptys.inner().clone(), views.inner().clone(), far.inner().clone());
+        away(move || {
+            if !is_on() {
+                Err(OFF.into())
+            } else if is_far(&tab) {
+                f.more(&p, &tab, |tab| Step::Mode { tab, mode })
+            } else {
+                plain(v.mode_for(&p, "", &tab, &mode))
+            }
+        })
+        .await
+    }
+
+    /// Lays a picture where the session can read it, on its own machine.
+    #[tauri::command]
+    pub async fn talk_picture(ptys: Kept<'_, PtyManager>, far: Kept<'_, Arc<Far>>, tab: String, data: String) -> Result<Value, String> {
+        let (p, f) = (ptys.inner().clone(), far.inner().clone());
+        away(move || {
+            if !is_on() {
+                Err(OFF.into())
+            } else if is_far(&tab) {
+                f.more(&p, &tab, |tab| Step::Picture { tab, data })
+            } else {
+                plain(lists::keep(&data))
             }
         })
         .await
@@ -689,6 +780,21 @@ pub mod commands {
                 f.press(&p, &tab, |tab| Step::Stop { tab })
             } else {
                 plain(v.press(&p, &tab, send::Do::Stop))
+            }
+        })
+        .await
+    }
+
+    #[tauri::command]
+    pub async fn talk_now(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, far: Kept<'_, Arc<Far>>, tab: String) -> Result<Value, String> {
+        let (p, v, f) = (ptys.inner().clone(), views.inner().clone(), far.inner().clone());
+        away(move || {
+            if !is_on() {
+                Err(OFF.into())
+            } else if is_far(&tab) {
+                f.more(&p, &tab, |tab| Step::Now { tab })
+            } else {
+                plain(v.press(&p, &tab, send::Do::Now))
             }
         })
         .await

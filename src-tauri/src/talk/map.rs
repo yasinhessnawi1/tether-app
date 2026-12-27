@@ -11,6 +11,11 @@ struct Entry {
     id: String,
     way: String,
     to: Option<String>,
+    /// The way without a word behind it, where that is another one.
+    bare: Option<String>,
+    /// It works also while Claude does.
+    #[serde(default)]
+    now: bool,
 }
 
 /// Something that is no longer safe from a version on, or up to the next look at it.
@@ -42,13 +47,16 @@ struct Map {
     since: Since,
     off: Vec<Off>,
     by: HashMap<String, (String, Option<String>)>,
+    /// Those that are sent as text: alone too, and at once.
+    texts: HashMap<String, (bool, bool)>,
 }
 
 fn map() -> &'static Map {
     static MAP: OnceLock<Map> = OnceLock::new();
     MAP.get_or_init(|| {
         let whole: Whole = serde_json::from_str(include_str!("../../../compat/claude-code.json")).expect("the map of Claude Code");
-        Map { version: whole.version, since: whole.since, off: whole.off, by: whole.entries.into_iter().map(|e| (e.id, (e.way, e.to))).collect() }
+        let texts = whole.entries.iter().filter(|e| e.way == "text").filter_map(|e| Some((e.id.strip_prefix("command:")?.to_string(), (e.bare.is_none(), e.now)))).collect();
+        Map { version: whole.version, since: whole.since, off: whole.off, texts, by: whole.entries.into_iter().map(|e| (e.id, (e.way, e.to))).collect() }
     })
 }
 
@@ -65,6 +73,16 @@ pub fn knows_row(kind: &str) -> bool {
 /// A card can answer this. What Claude waits for and nobody here knows belongs to the terminal.
 pub fn card_for(waits_for: &str) -> bool {
     map().by.get(&format!("waiting:{waits_for}")).is_some_and(|(way, _)| way == "card")
+}
+
+/// Whether this line runs without a menu of the terminal, and then whether at once. `known`: Claude has named
+/// it as a command that is none of its own. One of a later version that nobody has looked at stays there.
+pub fn command(line: &str, known: bool) -> Option<bool> {
+    let (name, words) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    match map().texts.get(name) {
+        Some((alone, now)) => (*alone || !words.trim().is_empty()).then_some(*now),
+        None => (known && !map().by.contains_key(&format!("command:{name}"))).then_some(false),
+    }
 }
 
 fn numbers(version: &str) -> Vec<u64> {
@@ -107,6 +125,16 @@ mod tests {
         assert!(card_for("permission prompt") && card_for("input needed"));
         assert!(!card_for("dialog open") && !card_for("sandbox request") && !card_for("something of tomorrow"));
         assert!(knows_row("attachment/date") && knows_row("mode") && !knows_row("attachment/of-tomorrow"));
+    }
+
+    #[test]
+    fn what_a_command_needs() {
+        assert_eq!([command("/model opus", false), command("/compact", false), command("/compact the end", false)], [Some(true), Some(false), Some(false)]);
+        // a menu, a panel, one that leaves, and one that is gone
+        for line in ["/model", "/model  ", "/permissions", "/logout", "/vim", "/status", "/of-tomorrow"] {
+            assert_eq!(command(line, false), None, "{line}");
+        }
+        assert_eq!([command("/mine all", true), command("/logout", true), command("/model", true)], [Some(false), None, None]);
     }
 
     #[test]

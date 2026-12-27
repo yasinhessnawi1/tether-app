@@ -25,7 +25,7 @@ use base64::Engine;
 use tether_lib::types::{PtyEvent, PtySpec, SessionInfo};
 use tether_lib::peer::{self, code::Code, net::{Me, Net, Reach}, service::Local, store::{identity, Peer, Store}};
 use tether_lib::own::{self, Met, Own, Said};
-use tether_lib::talk::{far::{Far, Step, STEP}, Facts, State, Views};
+use tether_lib::talk::{far::{Far, Step, STEP}, Facts, Message, State, Views};
 use tether_lib::{again, carry, fsops, keeper, machines, moving, pdf, profiles, pty, remote, sessions, ssh, switch, talk, util};
 
 // ---------------------------------------------------------------- fixture
@@ -1960,7 +1960,7 @@ fn far_pages(fx: &Fx, mgr: &pty::PtyManager, there: &pty::PtyManager, machine: &
     let told = Arc::new(AtomicUsize::new(0));
     far.listen(mgr, &t.id, { let told = Arc::clone(&told); move || { told.fetch_add(1, Ordering::SeqCst); } });
     lost.store(true, Ordering::SeqCst);
-    let out = far.press(mgr, &t.id, |tab| Step::Send { tab, text: "Oil the hinge".into(), empty: true, later: false }).unwrap();
+    let out = far.press(mgr, &t.id, |tab| Step::Send { tab, message: Message { text: "Oil the hinge".into(), empty: true, ..Message::default() } }).unwrap();
     assert_eq!(out, "unsure");
     lost.store(false, Ordering::SeqCst);
     far.listen(mgr, &t.id, { let told = Arc::clone(&told); move || { told.fetch_add(1, Ordering::SeqCst); } });
@@ -1980,13 +1980,32 @@ fn far_pages(fx: &Fx, mgr: &pty::PtyManager, there: &pty::PtyManager, machine: &
     assert!(why.contains("older") && why.contains("terminal"), "{why}");
     let e = peer::ask::<serde_json::Value>(machine, STEP, serde_json::json!({ "do": "dance", "tab": "a word of a talk" })).unwrap().unwrap_err();
     assert!(e.contains("older or newer") && !e.contains("dance") && !e.contains("word"), "{e}");
+    // One that has pages and not this part of them: the page goes on, and says where it can be done.
+    let before = Far::by(|_: &str, _: Step, _: Duration| Err(peer::service::OTHER_VERSION.into()));
+    let why = before.more(mgr, &t.id, |tab| Step::Mode { tab, mode: "plan".into() }).unwrap_err();
+    assert!(why.contains("older") && why.contains("in the terminal"), "{why}");
+
+    // What was said there before, and a picture that lies there. Without the mod no list of Claude's and no mode.
+    let past = Path::new(&fx.home).join(".claude/history.jsonl");
+    fs::write(&past, r#"{"display":"Water the beans","timestamp":5,"project":"/elsewhere","pastedContents":{}}"#).unwrap();
+    let list = |what: &str| far.more(mgr, &t.id, |tab| Step::List { tab, what: what.into() });
+    assert_eq!(list("history all").unwrap()[0]["text"], "Water the beans");
+    assert_eq!(list("history").unwrap(), serde_json::json!([]));
+    fs::remove_file(past).unwrap();
+    assert!(list("servers").unwrap_err().contains("live link") && list("secrets").is_err());
+    assert!(far.more(mgr, &t.id, |tab| Step::Mode { tab, mode: "plan".into() }).is_err());
+    let name = far.more(mgr, &t.id, |tab| Step::Picture { tab, data: "iVBORw0KGgo=".into() }).unwrap();
+    assert!(name.as_str().unwrap().ends_with(".png"), "{name}");
+    // It is not sent without the mod, and nothing of it stands there afterwards.
+    let shows = Message { text: "Look".into(), empty: true, pictures: vec![name.as_str().unwrap().into()], ..Message::default() };
+    assert!(far.press(mgr, &t.id, |tab| Step::Send { tab, message: shows }).unwrap_err().contains("live link"));
 
     // Its end. The conversation stays on the page, and nothing can be sent.
     says("gone");
     std::thread::sleep(Duration::from_millis(200));
     there.kill(&tab).unwrap();
     until("its end", &|v| v["facts"]["state"] == "ended");
-    assert!(far.press(mgr, &t.id, |tab| Step::Send { tab, text: "Hi".into(), empty: true, later: false }).is_err());
+    assert!(far.press(mgr, &t.id, |tab| Step::Send { tab, message: Message { text: "Hi".into(), empty: true, ..Message::default() } }).is_err());
     far.close(mgr, &t.id);
     let _ = mgr.kill(&t.id);
     for f in [s(&idle), said] {
