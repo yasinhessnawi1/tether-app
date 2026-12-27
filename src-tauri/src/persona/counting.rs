@@ -504,7 +504,7 @@ mod tests {
     use serde_json::json;
 
     fn said_in(mode: &str, at: u64, id: &str) -> Value {
-        json!({ "type": "user", "uuid": id, "permissionMode": mode, "timestamp": iso(at), "message": { "role": "user", "content": "Go on" } })
+        json!({ "type": "user", "uuid": format!("m{id}"), "permissionMode": mode, "timestamp": iso(at), "message": { "role": "user", "content": "Go on" } })
     }
 
     fn used(name: &str, input: Value, at: u64, id: &str) -> Value {
