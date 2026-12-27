@@ -19,7 +19,7 @@ use super::list::project;
 use super::projects::{self, Known};
 use super::speak::{name, talkers, whose};
 use super::talk::{self, Label, Part, Speaker, TurnState};
-use super::{lock, said, Id, Personas, ProjectId};
+use super::{is_there, lock, said, Id, Personas, ProjectId};
 
 #[cfg(not(feature = "memory"))]
 #[path = "memory/none.rs"]
@@ -203,8 +203,21 @@ pub(super) fn whose_file(file: &str) -> Option<Id> {
 }
 
 /// Whether damaged files lie there. A turn may have been in another file before, so they count for all.
-pub(super) fn has_damaged(dir: &Path) -> bool {
-    store::there(dir).unwrap_or_default().iter().any(|w| !store::damaged(dir, &w.file()).is_empty())
+pub(super) fn has_damaged(dir: &Path) -> Result<bool, String> {
+    for w in there(dir)? {
+        if !store::damaged(dir, &w.file()).map_err(unread)?.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn unread(e: std::io::Error) -> String {
+    format!("the folder of the memory cannot be read: {e}")
+}
+
+fn there(dir: &Path) -> Result<BTreeSet<Id>, String> {
+    store::there(dir).map_err(unread)
 }
 
 // ---------------------------------------------------------------- the words
@@ -473,7 +486,7 @@ fn reach(personas: &Personas, dir: &Path, key: &str, every: &[(Id, Said)], file:
         none => none.insert(Memory::open(dir, &file.file(), key, &mut held.told)?),
     };
     // First, or a file that was made anew or put back would still have it.
-    m.forget(&personas.forgotten(dir))?;
+    m.forget(&personas.forgotten(dir).map_err(Bad::Other)?)?;
     let away = every.iter().filter(|(f, t)| f != file && m.may_have(&t.key)).map(|(_, t)| t.key.clone()).collect();
     m.moves(away)?;
     // All of the talk, and not only the last turn: so a talk from before there was a memory comes in, and
@@ -520,7 +533,7 @@ impl Personas {
         }
         let facts = |(f, t): &(Id, Said)| (t.key.clone(), Facts { file: f.file(), to: t.to.clone().unwrap_or_else(|| f.file()), whose: t.whose.clone(), open: t.open.clone() });
         let now = Arc::new(turns.iter().map(facts).collect());
-        let mut there = store::there(dir).unwrap_or_default();
+        let mut there = there(dir)?;
         there.insert(id.clone());
         there.extend(turns.iter().map(|(f, _)| f.clone()));
         let mut files = Files { personas: self, dir, key, turns, now, known, unread, all, there, bad: HashMap::new() };
@@ -542,7 +555,7 @@ impl Personas {
     /// Whether nothing of what was forgotten is in any file, also of a project that is closed now, and not
     /// in the damaged ones beside them.
     pub(super) fn memory_forgets(&self, id: &Id, dir: &Path) -> Result<(), String> {
-        if cfg!(not(feature = "memory")) || !dir.join("memory").exists() {
+        if cfg!(not(feature = "memory")) || !is_there(&dir.join("memory"))? {
             return Ok(());
         }
         // This may put one aside, so the damaged ones come after it.
@@ -550,7 +563,7 @@ impl Personas {
         let mut left: Vec<String> = files.bad.iter().map(|(f, why)| format!("{}: {why}.", file(f))).collect();
         left.sort();
         left.extend(files.unread.iter().map(|(w, why)| format!("the talk of {w}: {why}")));
-        for f in store::there(dir).map_err(|e| format!("the folder of the memory cannot be read: {e}"))? {
+        for f in there(dir)? {
             left.extend(store::drop_damaged(dir, &f.file()).err().map(|e| format!("a damaged file of the memory could not be deleted: {e}")));
         }
         if left.is_empty() { Ok(()) } else { Err(left.join(" ")) }
@@ -565,7 +578,7 @@ impl Personas {
     /// speaks for all files.
     pub(super) fn memory_shown(&self, id: &Id, dir: &Path) -> (Vec<String>, Vec<Changed>) {
         let (mut told, mut theirs) = (Vec::new(), Vec::new());
-        if !dir.join("memory").exists() && !lock(&self.0.memory).contains_key(id) {
+        if !is_there(&dir.join("memory")).unwrap_or(true) && !lock(&self.0.memory).contains_key(id) {
             return (told, theirs);
         }
         let mut files = match self.files_for(id, dir) {
@@ -576,7 +589,7 @@ impl Personas {
             let foreign = files.with(&f, |m| m.foreign()).unwrap_or_default();
             let held = files.all.get(&f);
             let mut of: Vec<String> = held.map(|h| h.told.clone()).unwrap_or_default();
-            let aside = store::damaged(dir, &f.file());
+            let aside = store::damaged(dir, &f.file()).unwrap_or_default();
             if !aside.is_empty() {
                 of.push(format!("The file of its memory was damaged. It lies in {} as {}, as it was, and a new one was filled from the talk. When you do not need it, delete it.", dir.join("memory").display(), aside.join(", ")));
             }
@@ -862,6 +875,29 @@ pub(super) mod tests {
         }
     }
 
+    /// A file that is there and cannot be read for a while: on Windows another program holds it, elsewhere it has no
+    /// rights.
+    pub struct Shut(#[cfg(windows)] std::fs::File, #[cfg(unix)] PathBuf);
+
+    pub fn shut(at: &Path) -> Shut {
+        #[cfg(windows)]
+        let held = Shut(std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 0).open(at).unwrap());
+        #[cfg(unix)]
+        let held = {
+            std::fs::set_permissions(at, std::os::unix::fs::PermissionsExt::from_mode(0)).unwrap();
+            Shut(at.into())
+        };
+        assert!(std::fs::read(at).is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound));
+        held
+    }
+
+    #[cfg(unix)]
+    impl Drop for Shut {
+        fn drop(&mut self) {
+            std::fs::set_permissions(&self.0, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        }
+    }
+
     /// The end of a test. On Windows an open file cannot be deleted.
     pub fn done(all: Vec<World>) {
         let dir = all[0].dir.clone();
@@ -1041,9 +1077,9 @@ pub(super) mod tests {
                 std::fs::write(&at, junk(n)).unwrap();
             }
             assert_eq!(w.finds("bridge"), 1);
-            assert!(w.told().contains(&store::damaged(&dir, "varde").join(", ")), "{}", w.told());
+            assert!(w.told().contains(&store::damaged(&dir, "varde").unwrap().join(", ")), "{}", w.told());
         }
-        let mut aside: Vec<Vec<u8>> = store::damaged(&dir, "varde").iter().map(|n| std::fs::read(dir.join("memory").join(n)).unwrap()).collect();
+        let mut aside: Vec<Vec<u8>> = store::damaged(&dir, "varde").unwrap().iter().map(|n| std::fs::read(dir.join("memory").join(n)).unwrap()).collect();
         aside.sort();
         assert_eq!(aside, [junk(1), junk(2), junk(3)], "as they were, and none over another");
         // One that a newer Tether made is left alone.

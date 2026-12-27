@@ -158,7 +158,7 @@ impl Personas {
         let turn = self.kept(id, dir, |k| k.talk.current().filter(|t| t.speaker == Speaker::Owner && !t.parts.is_empty()).map(|t| name(t.at, &t.parts, &key, &who)))?;
         let turn = turn.ok_or("You can leave a note only while you answer a message of the owner.")?;
         let its = format!("m-{}", &mark(&key, FILE, &turn)[..10]);
-        if self.forgotten(dir).notes.contains(&its) {
+        if self.forgotten(dir)?.notes.contains(&its) {
             return Err("The owner deleted the note that you left at this message. Leave none again for it.".into());
         }
         if all.notes.iter().any(|l| l.id == its) {

@@ -25,8 +25,8 @@ pub fn names(_: &Path, _: &str) -> HashSet<String> {
     HashSet::new()
 }
 
-pub fn damaged(_: &Path, _: &str) -> Vec<String> {
-    Vec::new()
+pub fn damaged(_: &Path, _: &str) -> std::io::Result<Vec<String>> {
+    Ok(Vec::new())
 }
 
 pub fn drop_damaged(_: &Path, _: &str) -> std::io::Result<()> {
@@ -50,7 +50,7 @@ impl Memory {
         match *self {}
     }
 
-    pub fn save(&mut self, _: Vec<Said>, _: impl Fn() -> Arc<Forgotten>) -> Result<(), Bad> {
+    pub fn save(&mut self, _: Vec<Said>, _: impl Fn() -> Result<Arc<Forgotten>, String>) -> Result<(), Bad> {
         match *self {}
     }
 

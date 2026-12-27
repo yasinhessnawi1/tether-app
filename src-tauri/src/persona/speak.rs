@@ -18,7 +18,7 @@ use super::list::{self, Named, Ours};
 use super::projects::{may_see, Known, Project, Sight};
 use super::tab::Account;
 use super::talk::{self, By, Do, End, Label, Part, Speaker, Talk, View};
-use super::{is_on, lock, overview, said, who, write_private, Id, Personas, ProjectId};
+use super::{is_on, is_there, lock, overview, said, who, write_private, Id, Personas, ProjectId};
 use crate::shelf;
 
 /// What the last look found counts for so long as news, in milliseconds.
@@ -74,14 +74,9 @@ fn text_of(file: &Path) -> Result<String, String> {
     }
 }
 
-/// None also when it cannot be read now. Where something is decided by it, ask `has_key`.
-pub(super) fn key_of(dir: &Path) -> Option<String> {
-    has_key(dir).ok().flatten()
-}
-
 /// An error: there is one, and it cannot be read now. It is not missing then, and what it has marked is no
 /// stranger's. On Windows another program can hold a file for a moment.
-fn has_key(dir: &Path) -> Result<Option<String>, String> {
+pub(super) fn has_key(dir: &Path) -> Result<Option<String>, String> {
     use std::io::ErrorKind::{InvalidData, NotFound};
     match std::fs::read_to_string(dir.join(KEY)) {
         Ok(k) => Ok(Some(k.trim().to_string()).filter(|k| !k.is_empty())),
@@ -260,13 +255,24 @@ impl Kept {
     }
 
     /// The words of what was forgotten go out of the talk and out of its file, whoever wrote them there
-    /// again: an older Tether, one that did not know yet, or a copy that was put back.
-    fn forgets(&mut self, gone: &Forgotten) {
+    /// again: an older Tether, one that did not know yet, or a copy that was put back. An error: nobody can say now
+    /// which these are.
+    fn forgets(&mut self, gone: &Forgotten) -> Result<(), String> {
         if gone.generation == self.gone {
-            return;
+            return Ok(());
         }
-        let Some(key) = self.key.clone().or_else(|| key_of(&self.dir)) else { return };
+        let key = match &self.key {
+            Some(key) => key.clone(),
+            None => match has_key(&self.dir)? {
+                Some(key) => key,
+                None => return Ok(()),
+            },
+        };
         let who = self.id.file();
+        // What still waits to be written down may have the words too, see `tells`.
+        let waits: Vec<String> = self.talk.saves().iter().filter_map(|l| talk::written(&self.by, l)).collect();
+        let late = !waits.is_empty();
+        self.unsaved.extend(waits);
         let is = |at: u64, parts: &[Part]| gone.turns.contains(&name(at, parts, &key, &who));
         let new = self.talk.forget(|t| is(t.at, &t.parts));
         self.talk.were_forgotten(|name| gone.turns.contains(name));
@@ -275,11 +281,15 @@ impl Kept {
             self.gone = gone.generation;
             self.problem.take_if(|p| p.starts_with(NOT_OUT));
         }
+        if late && done.is_ok() {
+            self.save();
+        }
         self.carry_out(new);
         // Said last: what is written down on the way takes an older word away.
         if let Err(e) = done {
             self.problem = Some(format!("{NOT_OUT}: {e}. It is tried again."));
         }
+        Ok(())
     }
 
     /// Every turn that is over knows from now on which projects it is about.
@@ -295,7 +305,7 @@ impl Kept {
 
     fn clear_file(&mut self, is: impl Fn(u64, &[Part]) -> bool) -> Result<(), String> {
         let at = self.dir.join(file(&self.id));
-        if !at.exists() {
+        if !is_there(&at)? {
             return self.cleared("", &is).map(drop);
         }
         let _alone = self.alone();
@@ -442,7 +452,7 @@ pub struct Page {
 
 impl Personas {
     pub(super) fn kept<T>(&self, id: &Id, dir: &Path, f: impl FnOnce(&mut Kept) -> T) -> Result<T, String> {
-        let gone = self.forgotten(dir);
+        let gone = self.forgotten(dir)?;
         // Asked only for one that is read now, or that waits for the answer.
         let ask = lock(&self.0.talks).get(id).is_none_or(|k| k.back);
         let back = ask && self.is_broken(dir);
@@ -455,7 +465,7 @@ impl Personas {
         if kept.back && !back && !kept.talk.runs() && !kept.talk.busy() {
             kept.gives_back()?;
         }
-        kept.forgets(&gone);
+        kept.forgets(&gone)?;
         Ok(f(kept))
     }
 
@@ -469,6 +479,19 @@ impl Personas {
             self.remember(id, dir);
         }
         Ok((out, left))
+    }
+
+    /// Something has happened to the talk, and that is so whether or not it can be looked up now what was forgotten. When
+    /// it cannot, the talk only knows it: it is shown and written down with the next thing that can be done.
+    pub(super) fn tells<T>(&self, id: &Id, dir: &Path, f: impl FnOnce(&mut Talk) -> T) -> Result<(T, Vec<Do>), String> {
+        let mut f = Some(f);
+        let done = self.talk(id, dir, |t| f.take().map(|f| f(t)));
+        match (done, f) {
+            (Ok((Some(out), left)), _) => Ok((out, left)),
+            (Err(why), Some(f)) => lock(&self.0.talks).get_mut(id).map(|k| (f(&mut k.talk), Vec::new())).ok_or(why),
+            (Err(why), None) => Err(why),
+            (Ok((None, _)), _) => Err("The talk is not there.".into()),
+        }
     }
 
     pub(super) fn count(&self, id: &Id, dir: &Path, more: Used) {
@@ -600,11 +623,11 @@ impl Personas {
         let started = std::thread::Builder::new().name("persona-start".into()).spawn(move || {
             let up = accounts().and_then(|a| all.start_after(ends, &who, &at, &a, 100, 30));
             if let Err(why) = up {
-                let _ = all.talk(&who, &at, |t| t.hold_all(End::Failed { why }));
+                let _ = all.tells(&who, &at, |t| t.hold_all(End::Failed { why }));
             }
         });
         if let Err(e) = started {
-            let _ = self.talk(id, dir, |t| t.hold_all(End::Failed { why: e.to_string() }));
+            let _ = self.tells(id, dir, |t| t.hold_all(End::Failed { why: e.to_string() }));
         }
     }
 
@@ -614,7 +637,7 @@ impl Personas {
 
     /// Stops the answer under way. When there is none this does nothing.
     pub fn stop(&self, id: &Id, dir: &Path) -> Result<(), String> {
-        self.talk(id, dir, |t| t.stop(shelf::now())).map(drop)
+        self.tells(id, dir, |t| t.stop(shelf::now())).map(drop)
     }
 
     /// "These are my words."
