@@ -1954,12 +1954,13 @@ fn goes_on_over_ssh(fx: &Fx, mgr: &pty::PtyManager, dir: &str) {
     let id = "bbbbbbbb-0000-4000-8000-0000000000aa";
     let said = format!("{}/.claude/projects/{}/{id}.jsonl", fx.rhome, encode_cwd(dir));
     let mut t = Term::open(mgr, spec("devvm", "claude", dir, None, &["--resume", id])).unwrap();
-    mgr.set_note(&t.id, serde_json::json!({ "v": 1, "pane": "claude", "key": "k", "title": "App", "spec": { "machine": "devvm", "kind": "claude", "cwd": dir, "args": [] } }).to_string());
+    let tab = t.id.clone();
+    mgr.set_note(&tab, serde_json::json!({ "v": 1, "pane": "claude", "key": "k", "title": "App", "spec": { "machine": "devvm", "kind": "claude", "cwd": dir, "args": [] } }).to_string());
     assert!(t.wait_for("FAKE CLAUDE ready", 15.0), "{}", t.text());
     let does = |want: pty::Doing| {
         let end = Instant::now() + Duration::from_secs(10);
-        while mgr.doing(&t.id) != Some(want) {
-            assert!(Instant::now() < end, "{want:?}: {:?}", mgr.doing(&t.id));
+        while mgr.doing(&tab) != Some(want) {
+            assert!(Instant::now() < end, "{want:?}: {:?}", mgr.doing(&tab));
             std::thread::sleep(Duration::from_millis(50));
         }
     };
@@ -1968,7 +1969,7 @@ fn goes_on_over_ssh(fx: &Fx, mgr: &pty::PtyManager, dir: &str) {
         let all = fs::read_dir(&own).into_iter().flatten().flatten().map(|f| f.path());
         all.filter(|p| fs::read_to_string(p).is_ok_and(|s| s.contains(id) && s.contains("\"idle\""))).collect()
     };
-    mgr.write(&t.id, b"/runs idle\r").unwrap();
+    mgr.write(&tab, b"/runs idle\r").unwrap();
     let end = Instant::now() + Duration::from_secs(10);
     while ours().is_empty() {
         assert!(Instant::now() < end, "its own file");
@@ -1976,9 +1977,9 @@ fn goes_on_over_ssh(fx: &Fx, mgr: &pty::PtyManager, dir: &str) {
     }
     // What it says of itself opens and closes its box again after what was typed here.
     let settle = |state: &str, want: pty::Doing| {
-        mgr.write(&t.id, b"/state working\r").unwrap();
+        mgr.write(&tab, b"/state working\r").unwrap();
         does(pty::Doing::Works);
-        mgr.write(&t.id, format!("/state {state}\r").as_bytes()).unwrap();
+        mgr.write(&tab, format!("/state {state}\r").as_bytes()).unwrap();
         does(want);
     };
     settle("idle", pty::Doing::Rests);
@@ -2017,7 +2018,7 @@ fn goes_on_over_ssh(fx: &Fx, mgr: &pty::PtyManager, dir: &str) {
     fs::remove_file(Path::new(&fx.rhome).join(".local/bin/getent")).unwrap();
     assert!(told.borrow().is_empty(), "{:?}", told.borrow());
 
-    mgr.kill(&t.id).unwrap();
+    mgr.kill(&tab).unwrap();
     fs::remove_dir_all(Path::new(&said).parent().unwrap()).unwrap();
     for f in ours() {
         fs::remove_file(f).unwrap();
