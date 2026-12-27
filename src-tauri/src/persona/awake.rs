@@ -335,6 +335,7 @@ impl Personas {
             cwd: home.to_string_lossy().into_owned(),
             env_config_dir: account.env.clone(),
             args: Some(start::argv(!goes_on, &session, &name, &bounds, &exe, &sock, &file.to_string_lossy())),
+            by: None,
             cols,
             rows,
         };

@@ -484,6 +484,8 @@ struct Here<'a> {
     file: PathBuf,
     /// The transcript, and how much of it is no news.
     script: Option<(PathBuf, u64)>,
+    /// The key that sends, and what the person says with it.
+    says: Option<(Vec<u8>, String)>,
 }
 
 impl Here<'_> {
@@ -547,7 +549,10 @@ impl World for Here<'_> {
     }
 
     fn press(&mut self, keys: &[u8]) -> bool {
-        self.ptys.write(self.tab, keys).is_ok()
+        match &self.says {
+            Some((key, text)) if key == keys => self.ptys.send_for_person(self.tab, text, keys).is_ok(),
+            _ => self.ptys.write(self.tab, keys).is_ok(),
+        }
     }
 
     fn has(&mut self, text: &str) -> bool {
@@ -648,7 +653,7 @@ pub fn press(ptys: &PtyManager, tab: &str, file: PathBuf, what: Do) -> Result<Ou
     if !super::map::sends(its.version.as_deref()) {
         return Ok(Outcome::Version);
     }
-    ptys.person_says(tab, text);
+    w.says = keys.send.clone().map(|k| (k, text.to_string()));
     if let Do::Show { files, .. } = what {
         return keys.send.map_or(Ok(Outcome::NoKey), |k| pictures(&mut w, files, text, &k));
     }
@@ -688,7 +693,7 @@ fn begin<'a>(ptys: &'a PtyManager, tab: &'a str, file: PathBuf) -> Result<(Here<
             Some(None) => std::thread::sleep(Duration::from_millis(LOOK_MS)),
         }
     };
-    let mut w = Here { ptys, tab, turn, file, script: None };
+    let mut w = Here { ptys, tab, turn, file, script: None, says: None };
     let its = w.its().ok_or(Outcome::Works)?;
     let config = w.file.parent().and_then(|p| p.parent()).map(PathBuf::from).unwrap_or_default();
     let keys = keys::of(&config, std::path::Path::new(&its.cwd));

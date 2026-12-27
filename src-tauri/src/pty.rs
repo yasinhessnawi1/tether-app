@@ -13,7 +13,7 @@ use base64::Engine;
 use portable_pty::{CommandBuilder, PtySize};
 use serde::{Deserialize, Serialize};
 
-use crate::guard::By;
+use crate::guard::{By, First, Stand};
 use crate::peer::term::{is_far, FarTerms};
 use crate::replay::History;
 use crate::tty::{self, Reader, Stop, Tty, Writer};
@@ -173,6 +173,24 @@ fn before_enter() {
     std::thread::sleep(Duration::from_millis(150));
 }
 
+/// How many messages these keys send. A paste has its own ends of lines, and Escape or "\\" before Enter makes one.
+fn enters(keys: &[u8]) -> usize {
+    let (mut n, mut rest) = (0, keys);
+    while let Some(at) = rest.iter().position(|b| *b == b'\r' || *b == 0x1b) {
+        let from = &rest[at..];
+        if from.starts_with(b"\x1b[200~") {
+            let end = from.windows(6).position(|w| w == b"\x1b[201~");
+            rest = &from[end.map_or(from.len(), |e| e + 6)..];
+        } else if from[0] == 0x1b {
+            rest = &from[from.len().min(1 + usize::from(from.get(1) == Some(&b'\r')))..];
+        } else {
+            n += usize::from(at == 0 || rest[at - 1] != b'\\');
+            rest = &from[1..];
+        }
+    }
+    n
+}
+
 /// The length of the terminal's own report at the start of `b`; 0 when there is none.
 fn report(b: &[u8]) -> usize {
     match b {
@@ -241,6 +259,16 @@ impl Line {
     /// Words and Enter go to its prompt, and to nothing else.
     fn at_prompt(&self) -> bool {
         !self.changing && matches!(self.turn(), Some(Doing::Rests | Doing::Failed))
+    }
+
+    /// For the guard: what it goes by when a prompt comes.
+    fn for_guard(&self) -> Stand {
+        let works = match self.turn() {
+            Some(Doing::Rests | Doing::Failed) => Some(false),
+            Some(Doing::Works | Doing::Asks) => Some(true),
+            _ => None,
+        };
+        Stand { works, rested: self.rested }
     }
 
     /// Whether a turn runs, and not whether anything does. None: not known.
@@ -821,19 +849,19 @@ struct Start {
     plain: Option<Plain>,
     /// It has the mod, so it is given a door, see `talk::door`.
     view: bool,
-    /// The words that the person starts it with.
-    first: Option<String>,
+    first: First,
 }
 
 /// The same start without the tools of Tether, for an account whose organization refuses them.
 struct Plain {
     account: Option<String>,
+    first: First,
     cmd: CommandBuilder,
 }
 
 impl From<CommandBuilder> for Start {
     fn from(cmd: CommandBuilder) -> Start {
-        Start { cmd, plain: None, view: false, first: None }
+        Start { cmd, plain: None, view: false, first: First::default() }
     }
 }
 
@@ -926,7 +954,7 @@ impl PtyManager {
             return build_command(&spec).map(Start::from);
         }
         let args = spec.args.clone().unwrap_or_default();
-        let first = args.iter().position(|a| a == "--").map(|n| args[n + 1..].join(" "));
+        let first = First::of(&spec);
         if let Some(pid) = remote::live_elsewhere(&spec.machine, &args, |p| self.is_ours(p)) {
             return Err(remote::live_elsewhere_error(pid));
         }
@@ -971,7 +999,7 @@ impl PtyManager {
         let (cmd, given) = with(room.map(String::as_str), ear.as_deref())?;
         let view = given.iter().flatten().any(|a| a == "--plugin-dir") && ear.is_some();
         let (plain, bare) = if room.is_some() || view { with(None, None)? } else { return Ok(Start { first, ..cmd.into() }) };
-        Ok(Start { cmd, plain: (bare != given).then_some(Plain { account, cmd: plain }), view, first })
+        Ok(Start { cmd, plain: (bare != given).then(|| Plain { account, first: first.clone(), cmd: plain }), view, first })
     }
 
     fn place(&self, spec: &PtySpec) -> Result<Option<Resuming>, String> {
@@ -1138,7 +1166,7 @@ impl PtyManager {
 
     fn start(&self, id: &str, cmd: impl Into<Start>, size: PtySize, note: String, shows: Shows, since: Option<Since>) -> Result<Option<Page>, String> {
         let Start { mut cmd, plain, view, first } = cmd.into();
-        self.inner.guard.starts(id, first.as_deref());
+        self.inner.guard.starts(id, &first);
         cmd.env(crate::ask::TAB, id);
         if view {
             // Without a door the mod says nothing, and the page goes by the transcript.
@@ -1253,7 +1281,7 @@ impl PtyManager {
         let _whole = lock(&self.inner.exchange);
         let note = lock(&self.inner.entries).get(id).filter(|e| Arc::ptr_eq(&e.line, line)).map(|e| e.note.clone());
         match note.filter(|_| !self.inner.moving.load(Ordering::SeqCst)) {
-            Some(note) => drop(self.put_in_place(id, plain.cmd.into(), note, line)),
+            Some(note) => drop(self.put_in_place(id, Start { first: plain.first, ..plain.cmd.into() }, note, line)),
             None => {
                 let mut l = lock(line);
                 l.changing = false;
@@ -1964,11 +1992,16 @@ impl PtyManager {
         self.say_and(id, words, before_enter)
     }
 
-    /// The person has these words sent there in another way than by typing. With a picture, or for a command,
-    /// Claude makes other words of them, so it counts as their Enter too.
-    pub(crate) fn person_says(&self, id: &str, words: &str) {
-        self.inner.guard.wrote(id, By::Owner, words);
-        self.inner.guard.entered(id, !matches!(self.doing(id), Some(Doing::Rests | Doing::Failed)));
+    /// Presses the key that sends what the person has written elsewhere, and that stands at the prompt now.
+    pub(crate) fn send_for_person(&self, id: &str, words: &str, key: &[u8]) -> Result<(), String> {
+        let works = !matches!(self.doing(id), Some(Doing::Rests | Doing::Failed));
+        self.send_for(By::Owner, id, words, works, key)
+    }
+
+    /// The guard hears of it before the program can. What did not go is taken back.
+    fn send_for(&self, by: By, id: &str, words: &str, works: bool, key: &[u8]) -> Result<(), String> {
+        let note = self.inner.guard.wrote(id, by, words, works).ok_or("the guard of this session could not be told")?;
+        self.write(id, key).inspect_err(|_| self.inner.guard.unsent(id, note))
     }
 
     /// Who began what the sessions here do.
@@ -2163,13 +2196,15 @@ impl PtyManager {
                 return;
             }
             let enter = keys.ends_with(b"\r") && !keys.ends_with(b"\x1b\r");
+            // What stood there was sent by the Enter before, unless something says that it stands there.
+            let bare = keys.iter().all(|b| *b == b'\r') && (!l.touched || l.entered.is_some());
             // Enter while it works sends what stands there only later, or not at all.
             l.sent = l.at_prompt() && enter;
             l.touched = true;
             l.typed += 1;
             l.entered = enter.then(crate::shelf::now);
-            if enter {
-                self.inner.guard.entered(id, !l.at_prompt());
+            for _ in 0..enters(&keys) {
+                self.inner.guard.entered(id, !l.at_prompt(), bare);
             }
         }
     }
@@ -2255,8 +2290,8 @@ impl PtyManager {
             sends
         });
         let Some(sends) = sends else { return Ok(false) };
-        self.inner.guard.wrote(id, by, words);
-        self.write(id, &sends)?;
+        let works = !lock(&to).at_prompt();
+        self.send_for(by, id, words, works, &sends)?;
         Ok(true)
     }
 
@@ -2268,8 +2303,8 @@ impl PtyManager {
         self.inner.asks.on_guard(move |tab, what| {
             let Some(inner) = terminals.upgrade() else { return serde_json::Value::Null };
             let line = tab.and_then(|t| lock(&inner.entries).get(t).map(|e| Arc::clone(&e.line)));
-            let rested = line.and_then(|l| lock(&l).rested);
-            inner.guard.answer(tab, what, rested)
+            let stand = line.map(|l| lock(&l).for_guard()).unwrap_or_default();
+            inner.guard.answer(tab, what, stand)
         });
         self.look_after_asks();
     }
@@ -2616,6 +2651,7 @@ mod tests {
             cwd: cwd.into(),
             env_config_dir: None,
             args: None,
+            by: None,
             cols: 80,
             rows: 24,
         }
@@ -2746,7 +2782,7 @@ mod tests {
     impl Run {
         /// Whether the guard takes a prompt for the person's, in a project with rights.
         fn is_the_persons(&self, prompt: &str) -> bool {
-            let ask = |what: serde_json::Value| self.mgr.guard().answer(Some(&self.id), &what, None);
+            let ask = |what: serde_json::Value| self.mgr.guard().answer(Some(&self.id), &what, lock(&lock(&self.mgr.inner.entries)[&self.id].line).for_guard());
             self.mgr.guard().give(vec![crate::guard::Right { folders: vec!["/".into()], ..Default::default() }]);
             ask(serde_json::json!({ "prompt": prompt, "id": "a", "cwd": "/", "mode": "auto" }));
             ask(serde_json::json!({ "id": "a", "cwd": "/" }))["guarded"] == false
@@ -3083,6 +3119,64 @@ mod tests {
         assert!(r.mgr.hand(&r.id, "x").is_err());
         r.pump(Duration::from_millis(300), true, |r| r.text().contains("bad-"));
         assert!(!r.text().contains("bad-"));
+    }
+
+    #[test]
+    fn a_message_is_counted_by_its_enter() {
+        for (keys, n) in [
+            (&b"fix it\r"[..], 1), (b"\r", 1), (b"one\rtwo\r", 2), (b"one\rtw", 1), (b"\x1b[A\r", 1), (b"\x18\r", 1), (b"h", 0), (b"\x1b\r", 0), (b"one\\\r", 0),
+            (b"\x1b[200~one\rtwo\r\x1b[201~", 0), (b"\x1b[200~one\rtwo\x1b[201~\r", 1), (b"\x1b[200~the first half\r", 0), (b"", 0),
+        ] {
+            assert_eq!(enters(keys), n, "{:?}", String::from_utf8_lossy(keys));
+        }
+    }
+
+    /// Each way in which the person can send something.
+    #[test]
+    fn what_the_person_sends_is_theirs_however_they_send_it() {
+        let r = Run::start("stty raw -echo; exec cat > /dev/null");
+        let now = |state: State| {
+            let all = lock(&r.mgr.inner.entries);
+            let mut l = lock(&all[&r.id].line);
+            (l.touched, l.entered, l.state) = (false, None, Some(state));
+        };
+        let keys: &[(&str, &[&[u8]])] = &[
+            ("typed", &[b"m", b"e", b"\r"]),
+            ("a paste with Enter", &[b"\x1b[200~one\rtwo\x1b[201~", b"\r"]),
+            ("a paste and Enter at once", &[b"\x1b[200~one\rtwo\x1b[201~\r"]),
+            ("arrow up and Enter", &[b"\x1b[A", b"\r"]),
+            ("what Claude suggests", &[b"\r"]),
+        ];
+        for (how, keys) in keys {
+            for works in [false, true] {
+                if works && *how == "what Claude suggests" {
+                    continue;
+                }
+                now(if works { State::Busy } else { State::Idle });
+                keys.iter().for_each(|k| r.mgr.typed(&r.id, k));
+                assert!(r.is_the_persons("whatever it became") && !r.is_the_persons("a timer"), "{how}, in a turn: {works}");
+            }
+        }
+        now(State::Busy);
+        r.mgr.typed(&r.id, b"\r");
+        assert!(!r.is_the_persons("a timer"), "nothing was sent");
+        // The notch and speech, a message written elsewhere, and Telegram. News of Tether is nobody's.
+        let ways: [(&str, &dyn Fn() -> bool); 4] = [
+            ("say", &|| r.mgr.say(&r.id, "Merge it") == Ok(true)),
+            ("hand", &|| r.mgr.hand(&r.id, "Merge it") == Ok(true)),
+            ("tell", &|| r.mgr.nudge_for(By::Owner, &r.id, "Merge it")),
+            ("news", &|| r.mgr.nudge(&r.id, "Merge it")),
+        ];
+        for (how, send) in ways {
+            now(State::Idle);
+            assert!(send(), "{how}");
+            assert_eq!((r.is_the_persons("Merge it"), r.is_the_persons("a timer")), (how != "news", false), "{how}");
+        }
+        // From a page, also with a picture before it.
+        for prompt in ["look", "[Image #1] look"] {
+            r.mgr.send_for_person(&r.id, "look", b"\x18\r").unwrap();
+            assert!(r.is_the_persons(prompt) && !r.is_the_persons("a timer"));
+        }
     }
 
     #[test]
@@ -3567,7 +3661,7 @@ mod tests {
     }
 
     fn spec(kind: &str, machine: &str, cwd: &str) -> PtySpec {
-        PtySpec { machine: machine.into(), kind: kind.into(), cwd: cwd.into(), env_config_dir: None, args: None, cols: 80, rows: 24 }
+        PtySpec { machine: machine.into(), kind: kind.into(), cwd: cwd.into(), env_config_dir: None, args: None, by: None, cols: 80, rows: 24 }
     }
 
     #[test]
@@ -3588,8 +3682,9 @@ mod tests {
     fn a_session_that_may_not_have_tools_starts_without_them() {
         let refuses = |code: u8| Start {
             cmd: sh(&format!("printf '\\033[31m--mcp-config is disabled by your organization, see (disableSide\\r\\nloadFlags)'; exit {code}")),
-            plain: Some(Plain { account: Some("/work".into()), cmd: sh("echo plain; read x; exit 5") }),
-            view: false, first: None,
+            plain: Some(Plain { account: Some("/work".into()), first: First::default(), cmd: sh("echo plain; read x; exit 5") }),
+            view: false,
+            first: First::default(),
         };
         let mut run = Run::start("exit 0");
         let mut start = |cmd: Start| {

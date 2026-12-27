@@ -115,7 +115,7 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
 
     let open = |mode: &str| {
         let args: Vec<String> = ["--permission-mode", mode, &format!("--allowedTools={RULE}")].map(String::from).to_vec();
-        let spec = PtySpec { machine: "local".into(), kind: "claude".into(), cwd: st.work.clone(), env_config_dir: None, args: Some(args), cols: 120, rows: 40 };
+        let spec = PtySpec { machine: "local".into(), kind: "claude".into(), cwd: st.work.clone(), env_config_dir: None, args: Some(args), by: None, cols: 120, rows: 40 };
         let note = json!({ "title": mode, "spec": { "kind": "claude", "machine": "local", "cwd": st.work, "args": spec.args } }).to_string();
         ptys.open_unseen(spec, note).unwrap()
     };

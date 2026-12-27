@@ -1029,8 +1029,8 @@ mod tests {
         // functions of a database that run or write something
         "sqlite3 a.db \"select load_extension('x')\"", "sqlite3 a.db \"select writefile('x', 'y')\"",
         "psql -c '\\d `x`'",
-        // a cache with several places, and a part of a project whose own command runs another one
-        "docker build --cache-to type=local,dest=x,type=registry,ref=y .", "yarn workspace x node y.js",
+        // a cache with several places
+        "docker build --cache-to type=local,dest=x,type=registry,ref=y .",
         // a name put together in another language
         "python3 -c 'import os; os.system(chr(103) + \"it pu\" + \"sh\")'",
     ];

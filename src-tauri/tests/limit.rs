@@ -111,7 +111,7 @@ fn main() {
     let ptys = PtyManager::default();
     let open = |session: &'static str| {
         let args = vec!["--resume".to_string(), session.into()];
-        let spec = PtySpec { machine: "local".into(), kind: "claude".into(), cwd: cwd.clone(), env_config_dir: Some(text(&one)), args: Some(args.clone()), cols: 80, rows: 24 };
+        let spec = PtySpec { machine: "local".into(), kind: "claude".into(), cwd: cwd.clone(), env_config_dir: Some(text(&one)), args: Some(args.clone()), by: None, cols: 80, rows: 24 };
         let note = json!({ "title": "Long", "spec": { "machine": "local", "kind": "claude", "cwd": cwd, "envConfigDir": text(&one), "args": args } });
         let tab = Tab { ptys: &ptys, id: ptys.open_unseen(spec, note.to_string()).unwrap(), session };
         tab.until("it rests, by its file", || ptys.leavable(&tab.id, false));

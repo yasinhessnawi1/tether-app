@@ -19,7 +19,7 @@ import { IS_MAC, IS_WINDOWS, mainKey } from "../platform";
 import { icon, type Icon } from "../ui/icons";
 import { isAbsolute } from "../dom";
 
-export type TermSpec = Omit<PtySpec, "cols" | "rows">;
+export type TermSpec = Omit<PtySpec, "cols" | "rows" | "by">;
 
 export interface TermViewHooks {
   /** called whenever the process starts or stops */
@@ -356,9 +356,9 @@ export class TermView {
     return this.host.contains(el);
   }
 
-  /** `say`: the first message, for this start only. */
-  start(spec: TermSpec, say: string | null = null): Promise<void> {
-    return this.connect(spec, null, say);
+  /** `say`: the first message, for this start only. `by`: whether the person starts it. */
+  start(spec: TermSpec, say: string | null = null, by: PtySpec["by"] = "owner"): Promise<void> {
+    return this.connect(spec, null, say, by);
   }
 
   /** Show a terminal that already runs, with what it has shown so far. */
@@ -393,7 +393,7 @@ export class TermView {
     }
   }
 
-  private async connect(spec: TermSpec, attachTo: string | null, say: string | null = null): Promise<void> {
+  private async connect(spec: TermSpec, attachTo: string | null, say: string | null = null, by?: PtySpec["by"]): Promise<void> {
     if (this.disposed) return;
     this.spec = spec;
     const gen = ++this.gen;
@@ -485,7 +485,7 @@ export class TermView {
     let id: string;
     try {
       if (attachTo === null) {
-        id = await api.ptyOpen({ ...spec, ...(say ? { args: [...(spec.args ?? []), "--", say] } : {}), cols, rows }, this.note(spec), onEvent);
+        id = await api.ptyOpen({ ...spec, ...(say ? { args: [...(spec.args ?? []), "--", say] } : {}), by, cols, rows }, this.note(spec), onEvent);
       } else {
         await api.ptyAttach(attachTo, onEvent);
         id = attachTo;
@@ -795,7 +795,7 @@ export class TermView {
 
   /** After its program broke: the same session again, with a word to it if it was working. */
   revive(say: string | null): void {
-    if (this.exited) this.restart(say);
+    if (this.exited) this.restart(say, "nobody");
   }
 
   /** Started again it goes on with what was said. */
@@ -803,7 +803,7 @@ export class TermView {
     return !!this.spec && (this.hooks.restartSpec?.(this.spec) ?? this.spec).args?.includes("--resume") === true;
   }
 
-  private restart(say: string | null = null): void {
+  private restart(say: string | null = null, by: PtySpec["by"] = "owner"): void {
     if (!this.spec || this.disposed || this.starting) return;
     let spec = this.spec;
     try {
@@ -812,7 +812,7 @@ export class TermView {
       /* keep the spec */
     }
     this.term.write("\r\n");
-    void this.start(spec, say);
+    void this.start(spec, say, by);
   }
 
   private input(d: string, binary = false): void {

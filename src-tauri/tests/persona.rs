@@ -103,7 +103,7 @@ fn nothing_else_opens_in_its_folder() {
     let ptys = PtyManager::default();
     for kind in ["claude", "shell", persona::KIND] {
         for cwd in [fx.home.clone(), format!("{}/", fx.home), "~/files/persona/home".into(), format!("{}/../files/persona/home", fx.shop)] {
-            let spec = PtySpec { machine: "local".into(), kind: kind.into(), cwd, env_config_dir: None, args: None, cols: 80, rows: 24 };
+            let spec = PtySpec { machine: "local".into(), kind: kind.into(), cwd, env_config_dir: None, args: None, by: None, cols: 80, rows: 24 };
             assert!(ptys.open_page(spec.clone(), String::new(), Box::new(|_| {})).is_err(), "{spec:?}");
             assert!(ptys.open_unseen(spec.clone(), String::new()).is_err(), "{spec:?}");
         }
