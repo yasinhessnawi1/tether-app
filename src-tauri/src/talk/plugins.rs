@@ -93,7 +93,7 @@ fn installed(all: &Value, cwd: &str) -> Vec<Value> {
 fn offered(all: &Value) -> Vec<Value> {
     let some = all.as_array().into_iter().flatten().filter(|p| p["pluginId"].is_string()).take(MOST);
     some.map(|p| {
-        let source = whole(&p["source"]).filter(|s| is_clear(s));
+        let source = whole(&p["source"]).filter(|s| is_clear(s) && !has_login(s));
         json!({ "id": p["pluginId"], "about": text(&p["description"], 1000), "version": text(&p["version"], 60), "count": p["installCount"].as_u64(), "source": source })
     })
     .collect()
@@ -108,11 +108,16 @@ fn whole(v: &Value) -> Option<String> {
     }
 }
 
-/// Where each marketplace comes from.
+/// An address can hold a password or a token before its "@".
+fn has_login(s: &str) -> bool {
+    s.split("://").skip(1).any(|rest| rest.split(['/', ' ', '"', '?', '#']).next().is_some_and(|host| host.contains('@')))
+}
+
+/// Where each marketplace comes from. Without a login: then nobody hears where it is.
 fn markets(all: &Value) -> Value {
     let one = |m: &Value| {
         let from = ["source", "repo", "url", "path", "ref"].iter().filter_map(|k| m[*k].as_str()).collect::<Vec<_>>().join(" ");
-        is_clear(&from).then(|| Some((m["name"].as_str()?.to_string(), Value::String(from))))?
+        (is_clear(&from) && !has_login(&from)).then(|| Some((m["name"].as_str()?.to_string(), Value::String(from))))?
     };
     Value::Object(all.as_array().into_iter().flatten().filter_map(one).collect())
 }
@@ -320,7 +325,7 @@ mod tests {
             { "pluginId": "c@shop", "source": { "url": "x".repeat(MOST_SHOWN) } }, { "pluginId": "d@shop" },
         ]));
         assert_eq!(all.iter().map(|o| o["source"].as_str()).collect::<Vec<_>>(), [Some("./a"), Some(r#"{"repo":"x/b","source":"github"}"#), None, None]);
-        let from = markets(&json!([{ "name": "shop", "source": "github", "repo": "x/shop", "installLocation": "/y" }, { "name": "odd", "source": "url", "url": "a\u{202e}b" }]));
+        let from = markets(&json!([{ "name": "shop", "source": "github", "repo": "x/shop", "installLocation": "/y" }, { "name": "odd", "source": "url", "url": "a\u{202e}b" }, { "name": "own", "source": "git", "url": "https://me:secret@x.test/a.git" }]));
         assert_eq!(from, json!({ "shop": "github x/shop" }));
     }
 }
