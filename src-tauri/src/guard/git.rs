@@ -47,6 +47,7 @@ pub enum Why {
     Production(String),
     /// Of a pull request.
     Checks(String),
+    Else(String),
 }
 
 /// What a command that goes on takes to the person's repository, or puts online.
@@ -98,6 +99,7 @@ impl<'a> Place<'a> {
             Fact::Merge { number, repo, commit } => return self.merge(number, repo.as_deref(), commit.as_deref()).map(Some),
             Fact::Deploy(d) => return self.deploy(d).map(Some),
             Fact::Unsaved => self.git(&["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]).filter(String::is_empty).map(drop),
+            Fact::In(_) => Some(()),
             Fact::Inside(all) => all.iter().all(|p| self.inside(p).is_some()).then_some(()),
         };
         nothing.map(|()| None)
@@ -178,25 +180,25 @@ impl<'a> Place<'a> {
     fn may_land(&self, config: &Config, remote: &str, branch: &str, first: &str, commit: &str, merge: bool) -> Option<bool> {
         let key = branch_key(branch);
         let more = self.marks.contains_key(&key) || branch == first || is_shared(branch) || config.last("init.defaultbranch") == Some(branch);
-        let mut all = self.workflows(commit)?;
         let there = format!("refs/remotes/{remote}/{first}");
-        if self.git(&["show-ref", "--verify", "-q", &there]).is_some() {
-            all.extend(self.workflows(&there)?);
+        if self.git(&["show-ref", "--verify", "-q", &there]).is_none() {
+            return self.no(Why::Else(format!("What starts at a push stands in {first} of {remote}, and that is not known here. Run `git fetch {remote}` first.")));
         }
+        let trees = [self.workflows(commit)?, self.workflows(&there)?];
         let mut waits = None;
         let mut named = false;
-        for (name, _) in all.iter().filter(|(_, text)| merge && text.as_ref().is_none_or(|t| filter::starts_at_a_merge(t))) {
-            self.marked(&merge_key(name))?;
-        }
-        for (name, text) in all.iter().filter(|(_, text)| text.as_ref().is_none_or(|t| filter::starts(t, branch))) {
-            let anywhere = text.as_ref().is_none_or(|t| filter::starts_anywhere(t));
-            named |= !anywhere;
+        for (tree, name, text) in trees.iter().flat_map(|t| t.iter().map(move |(name, text)| (t, name, text.as_deref()))) {
+            if merge && text.is_none_or(filter::starts_at_a_merge) {
+                self.marked(&merge_key(name))?;
+            }
+            // One that starts here and not everywhere is asked about with the branch.
+            let everywhere = filter::at_every_push(text, tree).is_some();
+            let here = text.is_some_and(|t| filter::starts(t, branch) && !filter::starts_anywhere(t));
+            named |= here;
             match self.marks.get(&push_key(name)) {
-                Some(Mark::Test) => {}
-                Some(Mark::Production) => return self.no(Why::Production(push_key(name))),
-                // One that starts here and not everywhere is asked about with the branch.
-                None if anywhere => waits = waits.or(Some(push_key(name))),
-                None => {}
+                Some(Mark::Production) if everywhere => return self.no(Why::Production(push_key(name))),
+                None if everywhere => waits = waits.or(Some(push_key(name))),
+                _ => {}
             }
         }
         if more || named {
@@ -308,7 +310,8 @@ impl<'a> Place<'a> {
         c.args(["api", "graphql", "-f", &format!("query={PULL}"), "-F", &format!("o={owner}"), "-F", &format!("n={name}"), "-F", &format!("p={number}")]);
         c.current_dir(self.cwd).env("GH_PROMPT_DISABLED", "1").env("GH_NO_UPDATE_NOTIFIER", "1");
         let said = crate::ssh::run_with_timeout(c, None, ASKS).ok().filter(|(ok, ..)| *ok).and_then(|(_, out, _)| serde_json::from_slice::<Value>(&out).ok());
-        let pr = &said.unwrap_or_default()["data"]["repository"]["pullRequest"];
+        let all = &said.unwrap_or_default()["data"]["repository"];
+        let pr = &all["pullRequest"];
         let (Some(head), Some(base)) = (pr["headRefOid"].as_str(), pr["baseRefName"].as_str()) else {
             return self.no(Why::Checks("GitHub did not say how that pull request stands.".into()));
         };
@@ -319,16 +322,19 @@ impl<'a> Place<'a> {
         // It lands with the workflows of its base, as nothing in it changes one. They have to be known here as they
         // are there now.
         let there = format!("refs/remotes/{remote}/{base}");
-        let now = pr["baseRef"]["target"]["oid"].as_str()?;
-        if self.git(&["rev-parse", "--verify", "-q", &there]).as_deref() != Some(now) {
-            return self.no(Why::Checks(format!("{base} is another one on GitHub than here. Run `git fetch {remote}` first.")));
+        let first = &all["defaultBranchRef"];
+        let (first, first_now) = (first["name"].as_str()?, first["target"]["oid"].as_str()?);
+        for (branch, now) in [(base, pr["baseRef"]["target"]["oid"].as_str()?), (first, first_now)] {
+            if self.git(&["rev-parse", "--verify", "-q", &format!("refs/remotes/{remote}/{branch}")]).as_deref() != Some(now) {
+                return self.no(Why::Else(format!("{branch} is another one on GitHub than here. Run `git fetch {remote}` first.")));
+            }
         }
-        self.may_land(&config, &remote, base, &self.first_of(&remote)?, &there, true)?;
+        self.may_land(&config, &remote, base, first, &there, true)?;
         // Of a file with a new name GitHub says only that one.
         if pr["files"]["nodes"].as_array().is_some_and(|f| f.iter().any(|f| f["changeType"] != "ADDED" && f["changeType"] != "MODIFIED")) {
             let changed = self.git(&["diff", "--name-only", "--no-renames", &format!("{there}...{head}"), "--", ":/.github"]);
             match changed {
-                None => return self.no(Why::Checks(format!("Its newest commit is not here. Run `git fetch {remote}` first."))),
+                None => return self.no(Why::Else(format!("Its newest commit is not here. Run `git fetch {remote}` first."))),
                 Some(c) if !c.is_empty() => return self.no(Why::Checks(WORKFLOWS.into())),
                 _ => {}
             }
@@ -359,8 +365,8 @@ impl<'a> Place<'a> {
 }
 
 const WORKFLOWS: &str = "It changes what runs on GitHub's machines.";
-const PULL: &str = "query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p){state baseRefName baseRef{target{oid}} headRefOid isCrossRepository changedFiles files(first:100){nodes{path changeType}} \
-    commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{__typename ... on CheckRun{name status conclusion checkSuite{workflowRun{event runNumber workflow{databaseId}}}} ... on StatusContext{context state}}}}}}}}}}";
+const PULL: &str = "query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){defaultBranchRef{name target{oid}} pullRequest(number:$p){state baseRefName baseRef{target{oid}} headRefOid isCrossRepository changedFiles files(first:100){nodes{path changeType}} \
+    commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{__typename ... on CheckRun{name status conclusion checkSuite{branch{name} matchingPullRequests(first:1){totalCount} workflowRun{event runNumber workflow{databaseId}}}} ... on StatusContext{context state}}}}}}}}}}";
 
 /// What speaks against merging it.
 fn objection(pr: &Value) -> Option<&'static str> {
@@ -384,28 +390,33 @@ fn objection(pr: &Value) -> Option<&'static str> {
         return Some("It has more checks than can be looked through here.");
     }
     let all = checks["nodes"].as_array().map_or(&[][..], |a| a.as_slice());
-    // All of them stand at this commit. A run counts no more when the same workflow ran again for the same reason.
+    // All of them stand at this commit. A run counts no more when the same workflow ran again for the same reason, on
+    // the same branch or for the same pull request. In doubt all of them count.
     let run = |c: &Value| {
-        let r = &c["checkSuite"]["workflowRun"];
-        Some(((r["workflow"]["databaseId"].as_u64()?, r["event"].as_str()?.to_string()), r["runNumber"].as_u64()?))
+        let (suite, r) = (&c["checkSuite"], &c["checkSuite"]["workflowRun"]);
+        let (event, branch) = (r["event"].as_str()?, suite["branch"]["name"].as_str()?);
+        let same = event == "push" || (matches!(event, "pull_request" | "pull_request_target") && suite["matchingPullRequests"]["totalCount"] == 1);
+        same.then_some(((r["workflow"]["databaseId"].as_u64()?, event.to_string(), branch.to_string()), r["runNumber"].as_u64()?))
     };
-    let mut newest: BTreeMap<(u64, String), u64> = BTreeMap::new();
+    let mut newest: BTreeMap<(u64, String, String), u64> = BTreeMap::new();
     for (of, n) in all.iter().filter_map(run) {
         let m = newest.entry(of).or_insert(n);
         *m = n.max(*m);
     }
     let counts = |c: &&Value| run(c).is_none_or(|(of, n)| newest[&of] == n);
     let state = |c: &Value| match (c["__typename"].as_str(), c["status"].as_str(), c["conclusion"].as_str(), c["state"].as_str()) {
-        (Some("CheckRun"), Some("COMPLETED"), Some("SUCCESS" | "NEUTRAL" | "SKIPPED"), _) | (Some("StatusContext"), _, _, Some("SUCCESS")) => 0,
-        (Some("CheckRun"), Some("COMPLETED"), ..) | (Some("StatusContext"), _, _, Some("FAILURE" | "ERROR")) => 2,
-        _ => 1,
+        (Some("CheckRun"), Some("COMPLETED"), Some("SUCCESS"), _) | (Some("StatusContext"), _, _, Some("SUCCESS")) => 0,
+        (Some("CheckRun"), Some("COMPLETED"), Some("NEUTRAL" | "SKIPPED"), _) => 1,
+        (Some("CheckRun"), Some("COMPLETED"), ..) | (Some("StatusContext"), _, _, Some("FAILURE" | "ERROR")) => 3,
+        _ => 2,
     };
-    match all.iter().filter(counts).map(state).max() {
-        Some(2) => Some("A check of that pull request has failed."),
-        Some(1) => Some("A check of that pull request still runs."),
-        Some(_) => None,
-        // Just after a push none of them stands there yet, and without one nothing has passed.
-        None => Some("No check stands at its newest commit."),
+    let states: Vec<_> = all.iter().filter(counts).map(state).collect();
+    match states.iter().max() {
+        Some(3) => Some("A check of that pull request has failed."),
+        Some(2) => Some("A check of that pull request still runs."),
+        // Just after a push none of them stands there yet, and one that was skipped has looked at nothing.
+        _ if !states.contains(&0) => Some("No check has passed at its newest commit."),
+        _ => None,
     }
 }
 
@@ -641,8 +652,12 @@ pub(super) mod tests {
     #[test]
     fn a_pull_request_is_merged_when_its_checks_have_passed() {
         let run = |workflow: u64, event: &str, n: u64, name: &str, status: &str, conclusion: &str| {
-            let of = json!({ "workflowRun": { "event": event, "runNumber": n, "workflow": { "databaseId": workflow } } });
+            let of = json!({ "branch": { "name": "own" }, "matchingPullRequests": { "totalCount": 1 }, "workflowRun": { "event": event, "runNumber": n, "workflow": { "databaseId": workflow } } });
             json!({ "__typename": "CheckRun", "name": name, "status": status, "conclusion": conclusion, "checkSuite": of })
+        };
+        let changed = |mut one: Value, at: &str, to: Value| {
+            *one.pointer_mut(at).unwrap() = to;
+            one
         };
         let check = |name: &str, status: &str, conclusion: &str| run(1, "push", 5, name, status, conclusion);
         let ok = check("a", "COMPLETED", "SUCCESS");
@@ -665,13 +680,20 @@ pub(super) mod tests {
             // The same workflow ran again for the same reason, in whichever order they stand.
             (pr(json!([run(1, "push", 4, "a", "COMPLETED", "FAILURE"), ok])), None),
             (pr(json!([ok, run(1, "push", 4, "a", "COMPLETED", "FAILURE")])), None),
+            (pr(json!([check("a", "COMPLETED", "SKIPPED"), check("b", "COMPLETED", "NEUTRAL")])), Some("No check has passed")),
+            // By hand it can be started for something else each time.
+            (pr(json!([run(1, "workflow_dispatch", 4, "a", "COMPLETED", "FAILURE"), run(1, "workflow_dispatch", 5, "a", "COMPLETED", "SUCCESS")])), Some("has failed")),
+            (pr(json!([changed(run(1, "push", 4, "a", "COMPLETED", "FAILURE"), "/checkSuite/branch/name", json!("other")), ok])), Some("has failed")),
+            (pr(json!([changed(run(1, "push", 4, "a", "COMPLETED", "FAILURE"), "/checkSuite/branch", Value::Null), ok])), Some("has failed")),
+            (pr(json!([run(1, "pull_request", 4, "a", "COMPLETED", "FAILURE"), run(1, "pull_request", 5, "a", "COMPLETED", "SUCCESS")])), None),
+            (pr(json!([changed(run(1, "pull_request", 4, "a", "COMPLETED", "FAILURE"), "/checkSuite/matchingPullRequests/totalCount", json!(2)), run(1, "pull_request", 5, "a", "COMPLETED", "SUCCESS")])), Some("has failed")),
             (pr(json!([ok, run(1, "push", 6, "a", "QUEUED", "")])), Some("still runs")),
             // The same name, and another reason, another workflow, or nobody knows of what: none of them is dropped.
             (pr(json!([ok, run(1, "pull_request", 4, "a", "COMPLETED", "FAILURE")])), Some("has failed")),
             (pr(json!([ok, run(2, "push", 4, "a", "COMPLETED", "FAILURE")])), Some("has failed")),
             (pr(json!([ok, { "__typename": "CheckRun", "name": "a", "status": "COMPLETED", "conclusion": "FAILURE", "checkSuite": { "workflowRun": null } }])), Some("has failed")),
-            (pr(json!([])), Some("No check stands")),
-            (with("commits", json!({ "nodes": [{ "commit": { "oid": "abc", "statusCheckRollup": null } }] })), Some("No check stands")),
+            (pr(json!([])), Some("No check has passed")),
+            (with("commits", json!({ "nodes": [{ "commit": { "oid": "abc", "statusCheckRollup": null } }] })), Some("No check has passed")),
             (with("commits", json!({ "nodes": [{ "commit": { "oid": "old", "statusCheckRollup": null } }] })), Some("did not say")),
             (with("commits", Value::Null), Some("did not say")),
             (with("commits", checks(json!([ok]), true)), Some("more checks")),
@@ -697,6 +719,8 @@ pub(super) mod tests {
             while Command::new(&gh).output().is_err_and(|e| e.kind() == std::io::ErrorKind::ExecutableFileBusy) {
                 std::thread::yield_now();
             }
+            let now = RefCell::new(base.clone());
+            let first = || json!({ "name": "main", "target": { "oid": now.borrow().as_str() } });
             let merge = |mut pr: Value, change: &[(&str, Value)], repo: Option<&str>, commit: Option<&str>, marks: &Marks| {
                 pr["headRefOid"] = json!(head);
                 pr["commits"]["nodes"][0]["commit"]["oid"] = json!(head);
@@ -704,7 +728,7 @@ pub(super) mod tests {
                 for (k, v) in change {
                     pr[*k] = v.clone();
                 }
-                std::fs::write(dir.join("said"), json!({ "data": { "repository": { "pullRequest": pr } } }).to_string()).unwrap();
+                std::fs::write(dir.join("said"), json!({ "data": { "repository": { "defaultBranchRef": first(), "pullRequest": pr } } }).to_string()).unwrap();
                 let mut place = Place::new(&at, &at, Some("some/one"), marks);
                 place.gh = gh.clone();
                 let went = place.holds(&[Fact::Merge { number: "7".into(), repo: repo.map(Into::into), commit: commit.map(Into::into) }]);
@@ -712,7 +736,7 @@ pub(super) mod tests {
             };
             let (good, this) = (pr(json!([ok])), Some(head.as_str()));
             let checks = |r: (Option<Went>, Option<Why>)| match r {
-                (None, Some(Why::Checks(why))) => why,
+                (None, Some(Why::Checks(why) | Why::Else(why))) => why,
                 other => panic!("{other:?}"),
             };
             let went = Went { what: "merge", branch: "main".into(), commit: head.clone(), of: "#7".into() };
@@ -731,6 +755,9 @@ pub(super) mod tests {
             assert_eq!(merge(good.clone(), &[], Some("other/one"), this, &marks), (None, None));
             // What starts there is known here only as it was then.
             assert!(checks(merge(good.clone(), &[("baseRef", json!({ "target": { "oid": "new" } }))], None, this, &marks)).contains("git fetch origin"));
+            now.replace("new".into());
+            assert!(checks(merge(good.clone(), &[], None, this, &marks)).contains("git fetch origin"), "the first branch counts too");
+            now.replace(base.clone());
             // A file with a new name was perhaps one of those.
             let renamed = ("files", json!({ "nodes": [{ "path": "b", "changeType": "RENAMED" }] }));
             assert!(merge(good.clone(), &[renamed.clone()], None, this, &marks).0.is_some());
@@ -766,6 +793,35 @@ pub(super) mod tests {
         assert_eq!(push("own", &[]), waits("every push, by ci.yml"));
         assert_eq!(push("own", &[("every push, by ci.yml", Mark::Production)]), (false, Some(Why::Production("every push, by ci.yml".into()))));
         assert_eq!(push("own", &[("every push, by ci.yml", t)]), (true, None));
+        // Tests at a pull request need no mark, and one that could do more does.
+        git(&at, &["switch", "-q", "main"]);
+        let ci = [("every push, by ci.yml", t)];
+        write(&at, ".github/workflows/test.yml", "on: pull_request\njobs:\n  a:\n    steps:\n      - run: npm test\n");
+        git(&at, &["push", "-q", "origin", "main"]);
+        git(&at, &["switch", "-q", "own"]);
+        assert_eq!(push("own", &ci), (true, None));
+        git(&at, &["switch", "-q", "main"]);
+        write(&at, ".github/workflows/see.yml", "on: pull_request\njobs:\n  a:\n    environment: see\n");
+        git(&at, &["push", "-q", "origin", "main"]);
+        git(&at, &["switch", "-q", "own"]);
+        assert_eq!(push("own", &ci), waits("every push, by see.yml"));
+        assert_eq!(push("own", &[ci[0], ("every push, by see.yml", t)]), (true, None));
+        // A mark for that says nothing of a branch that the same one names.
+        git(&at, &["switch", "-q", "main"]);
+        write(&at, ".github/workflows/see.yml", "on:\n  pull_request:\n  push:\n    branches: [own]\njobs:\n  a:\n    environment: see\n");
+        git(&at, &["push", "-q", "origin", "main"]);
+        git(&at, &["switch", "-q", "own"]);
+        assert_eq!(push("own", &[ci[0], ("every push, by see.yml", t)]), waits("branch own"));
+        git(&at, &["switch", "-q", "main"]);
+        git(&at, &["rm", "-q", ".github/workflows/see.yml", ".github/workflows/test.yml"]);
+        git(&at, &["commit", "-qm", "gone"]);
+        git(&at, &["push", "-q", "origin", "main"]);
+        git(&at, &["switch", "-q", "own"]);
+        // The first branch over there is not known here.
+        git(&at, &["update-ref", "-d", "refs/remotes/origin/main"]);
+        assert!(matches!(push("own", &ci), (false, Some(Why::Else(why))) if why.contains("git fetch origin")));
+        git(&at, &["fetch", "-q", "origin"]);
+        assert_eq!(push("own", &ci), (true, None));
         // What lies about in the folder says nothing.
         std::fs::write(at.join("ci"), "").unwrap();
         std::fs::create_dir_all(at.join(".github/workflows")).unwrap();

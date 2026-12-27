@@ -11,6 +11,74 @@ pub fn starts(text: &str, branch: &str) -> bool {
     })
 }
 
+/// Why it has to be marked by itself: it starts at a push to whatever branch, or at one to a pull request and could
+/// do more than test. `others`: the workflows beside it.
+pub fn at_every_push(text: Option<&str>, others: &[(String, Option<String>)]) -> Option<&'static str> {
+    let Some(on) = text.and_then(head) else { return Some("It cannot be read here.") };
+    let text = text.unwrap_or_default();
+    if starts_anywhere(text) {
+        return Some("It starts at every push.");
+    }
+    if has(&on, "pull_request_target") {
+        return Some("It starts at a push to a pull request, with the rights of the first branch.");
+    }
+    if has(&on, "pull_request") { reaches(text, others, 0) } else { None }
+}
+
+/// What makes more of it than a test.
+fn reaches(text: &str, others: &[(String, Option<String>)], deep: u32) -> Option<&'static str> {
+    const HERE: &str = "./.github/workflows/";
+    // Behind something else a `#` may stand in a text of a shell, and then it is no comment.
+    let text = text.lines().filter(|l| !l.trim_start().starts_with('#')).collect::<Vec<_>>().join("\n").to_lowercase();
+    // `key: value`, however it is written.
+    let given = |key: &str, value: Option<&str>| {
+        text.match_indices(key).any(|(n, _)| {
+            let alone = !text[..n].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+            let rest = text[n + key.len()..].trim_start_matches(['"', '\'']).trim_start();
+            alone && rest.strip_prefix(':').is_some_and(|r| value.is_none_or(|v| r.trim_start().trim_start_matches(['"', '\'']).starts_with(v)))
+        })
+    };
+    if given("environment", None) {
+        return Some("It starts at a push to a pull request and names an environment.");
+    }
+    let own = |at: usize| {
+        let rest = &text[at + "secrets".len()..];
+        !rest.strip_prefix(".github_token").is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+    };
+    if text.match_indices("secrets").any(|(n, _)| own(n)) {
+        return Some("It starts at a push to a pull request and uses a secret.");
+    }
+    if text.contains("write-all") || ["id-token", "contents", "packages", "deployments"].iter().any(|k| given(k, Some("write"))) {
+        return Some("It starts at a push to a pull request and may write on GitHub or sign in elsewhere.");
+    }
+    for l in text.lines().filter(|l| l.contains(".github/workflows/") && l.contains("uses")) {
+        let name = l.split_once("uses").and_then(|(_, r)| word(r.trim_start_matches(['"', '\'']).trim_start().strip_prefix(':')?));
+        let called = name.as_deref().and_then(|n| n.strip_prefix(HERE)).and_then(|n| others.iter().find(|(o, _)| o.to_lowercase() == n));
+        match called {
+            Some((_, Some(t))) if deep < 4 => {
+                if let Some(why) = reaches(t, others, deep + 1) {
+                    return Some(why);
+                }
+            }
+            _ => return Some("It starts at a push to a pull request and calls a workflow that cannot be read here."),
+        }
+    }
+    None
+}
+
+fn has(text: &str, w: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric() && c != '_').any(|x| x == w)
+}
+
+/// What stands under `on`.
+fn head(text: &str) -> Option<String> {
+    let all: Vec<&str> = text.lines().map(|l| without_comment(l.trim_end_matches('\r'))).filter(|l| !l.trim().is_empty()).collect();
+    let mut found = all.iter().enumerate().filter(|(_, l)| is_key(l, "on"));
+    let (Some((at, _)), None) = (found.next(), found.next()) else { return None };
+    let below = all[at + 1..].iter().take_while(|l| l.starts_with([' ', '\t', '-', ']', '}']));
+    Some(std::iter::once(&all[at]).chain(below).copied().collect::<Vec<_>>().join("\n"))
+}
+
 /// It starts at a push to whatever branch, so its name says nothing about one of them.
 pub fn starts_anywhere(text: &str) -> bool {
     // A name that nobody would give.
@@ -19,8 +87,7 @@ pub fn starts_anywhere(text: &str) -> bool {
 
 /// It starts when a pull request is closed, and so when it is merged.
 pub fn starts_at_a_merge(text: &str) -> bool {
-    let has = |w: &str| text.split(|c: char| !c.is_alphanumeric() && c != '_').any(|x| x == w);
-    (has("pull_request") || has("pull_request_target")) && has("closed")
+    head(text).is_none_or(|on| (has(&on, "pull_request") || has(&on, "pull_request_target")) && has(&on, "closed"))
 }
 
 #[derive(Debug, PartialEq)]
@@ -178,6 +245,10 @@ fn filter(own: &[(usize, &str)]) -> Option<Pushes> {
 }
 
 fn is_key(line: &str, key: &str) -> bool {
+    // One that stands further in belongs to another one.
+    if line.starts_with(char::is_whitespace) {
+        return false;
+    }
     line.split_once(':').is_some_and(|(name, _)| word(name).as_deref() == Some(key))
 }
 
@@ -286,6 +357,36 @@ mod tests {
             assert!(yes.is_none_or(|b| starts(&text, b)), "{yes:?}\n{text}");
             assert!(no.is_none_or(|b| !starts(&text, b)), "{no:?}\n{text}");
         }
+        // Most run their tests at a pull request, and those need no mark.
+        let test = "name: test\non:\n  pull_request:\n  push:\n    branches: [main]\npermissions:\n  contents: read\njobs:\n  a:\n    runs-on: ubuntu-latest\n    env:\n      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm test\n      # in no environment: with secrets.NONE\n";
+        let every = |t: &str| at_every_push(Some(t), &[("part.yml".into(), Some("on: workflow_call\njobs: x\n".into())), ("live.yml".into(), Some("on: workflow_call\njobs:\n  a:\n    environment: live\n".into())), ("odd.yml".into(), None)]);
+        assert_eq!(every(test), None);
+        let with = |more: &str| every(&format!("{test}{more}"));
+        assert_eq!(with("  b:\n    uses: ./.github/workflows/part.yml\n"), None);
+        for (more, why) in [
+            ("    environment: live\n", "names an environment"),
+            ("    environment:\n      name: live\n", "names an environment"),
+            ("    \"environment\" : live\n", "names an environment"),
+            ("      - run: put ${{ secrets.LIVE }}\n", "uses a secret"),
+            ("      - run: put ${{ Secrets['LIVE'] }}\n", "uses a secret"),
+            ("      - run: put ${{ secrets.GITHUB_TOKEN_2 }}\n", "uses a secret"),
+            ("      - run: put a=\"x #1 ${{ secrets.LIVE }}\"\n", "uses a secret"),
+            ("    secrets: inherit\n", "uses a secret"),
+            ("    permissions: write-all\n", "may write"),
+            ("    permissions:\n      id-token: write\n", "may write"),
+            ("    permissions: { contents: 'write' }\n", "may write"),
+            ("    permissions:\n      packages: write\n", "may write"),
+            ("    permissions:\n      deployments: write\n", "may write"),
+            ("  b:\n    uses: ./.github/workflows/live.yml\n", "names an environment"),
+            ("  b:\n    uses: ./.github/workflows/odd.yml\n", "cannot be read"),
+            ("  b:\n    uses: ./.github/workflows/none.yml\n", "cannot be read"),
+            ("  b:\n    uses: some/one/.github/workflows/a.yml@v1\n", "cannot be read"),
+        ] {
+            assert!(with(more).is_some_and(|w| w.contains(why)), "{more}: {:?}", with(more));
+        }
+        assert!(every("on: [pull_request_target]\njobs: x\n").is_some_and(|w| w.contains("rights of the first")));
+        assert!(every("on: push\n").is_some_and(|w| w.contains("every push")) && every("x: y\n").is_some_and(|w| w.contains("cannot be read")) && at_every_push(None, &[]).is_some());
+        assert_eq!(every("on: workflow_dispatch\njobs:\n  a:\n    environment: live\n"), None);
         assert!(starts_at_a_merge(&on("  pull_request:\n    types: [closed]")) && !starts_at_a_merge(&on("  pull_request:")));
         assert!(starts_anywhere("on: push\n") && !starts_anywhere("on:\n  push:\n    branches: [main]\n"));
     }

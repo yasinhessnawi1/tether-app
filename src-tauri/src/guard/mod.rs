@@ -110,15 +110,31 @@ fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value) 
             if look == Look::Free {
                 return None;
             }
-            let held = ask(what).filter(|a| a["guarded"] == true)?;
+            let held = ask(what.clone()).filter(|a| a["guarded"] == true)?;
+            let ask_at = |cwd: &Path| {
+                let mut what = what.clone();
+                (what["cwd"], what["project"]) = (json!(cwd), json!(cwd));
+                ask(what).unwrap_or_default()
+            };
             let own = held["own"].as_str().map(String::from);
             // Of an older one, or one that nobody can read, nothing is marked.
             let marks: Marks = serde_json::from_value(held["marks"].clone()).unwrap_or_default();
-            let place = git::Place::new(Path::new(said("cwd")), Path::new(project), own.as_deref(), &marks);
             // Where nothing can land no form helps.
             let form = own.as_deref().and_then(|_| hook["tool_input"]["command"].as_str()).and_then(judge::form);
             let waits = form.map_or(WAITS.to_string(), |f| format!("{WAITS} {f}"));
             let Look::If(facts) = &look else { return Some(no(&waits)) };
+            let mut cwd = Path::new(said("cwd")).to_path_buf();
+            if let Some(judge::Fact::In(folder)) = facts.first() {
+                cwd.push(folder);
+            }
+            // A right counts for the folders that stand on the card, wherever the session was started.
+            if facts.iter().any(judge::lands_there) && cwd != Path::new(project) {
+                let there = ask_at(&cwd);
+                if there["guarded"] != true || there["for"] != held["for"] || there["own"] != held["own"] {
+                    return Some(no(&waits));
+                }
+            }
+            let place = git::Place::new(&cwd, Path::new(project), own.as_deref(), &marks);
             let through = |w: git::Went| through::Through {
                 at: crate::shelf::now(),
                 project: held["for"].as_str().unwrap_or_default().into(),
@@ -127,7 +143,7 @@ fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value) 
                 branch: w.branch,
                 commit: w.commit,
                 of: w.of,
-                folder: said("cwd").into(),
+                folder: cwd.to_string_lossy().into_owned(),
                 session: said("session_id").into(),
             };
             let Some(went) = catch_unwind(AssertUnwindSafe(|| place.holds(facts))).unwrap_or(None) else {
@@ -152,6 +168,7 @@ fn because(why: Option<git::Why>) -> String {
         Some(git::Why::Silent) => SILENT.into(),
         Some(git::Why::Unmarked(of)) => format!("This waits for the person. They have not marked yet whether \"{of}\" goes to test or dev, or to production. They can do that in Tether, on the card for the right of this project. {ELSE}"),
         Some(git::Why::Production(of)) => format!("This waits for the person. They have marked \"{of}\" as production. {ELSE}"),
+        Some(git::Why::Else(why)) => format!("This waits for the person. {why}"),
         Some(git::Why::Checks(why)) => format!("This waits for the person. {why} Look at the pull request, or try it again when its checks have passed."),
     }
 }
@@ -485,7 +502,7 @@ mod tests {
         let next = Guard::default();
         next.begin(&s.door);
         let asked = |id: &str| next.answer(Some(TAB), &json!({ "op": OP, "id": id, "cwd": s.at }), Rest::default());
-        assert_eq!((asked("p1"), asked("p2")["guarded"].clone()), (json!({ "guarded": true, "own": null, "for": "p-1" }), json!(false)));
+        assert_eq!((asked("p1"), asked("p2")["guarded"].clone()), (json!({ "guarded": true, "own": null, "for": "p-1", "marks": {} }), json!(false)));
         s.owner("p4");
         s.guard.give(Vec::new());
         s.guard.ends(TAB);
@@ -575,6 +592,16 @@ mod tests {
         s.persona("p2");
         assert_eq!(s.why(&s.door, &near, "p2", "git push origin near"), None);
         assert_eq!(s.why(&s.door, &near, "nobody", "git push origin main"), Some(unmarked("branch main")));
+        // The folder may stand before it, as long as it is one of this project.
+        assert_eq!(s.why(&s.door, &s.at, "p2", &format!("cd {} && git push origin near", near.display())).is_none(), !cfg!(windows));
+        let far = s.dir.join("copy");
+        git(&s.dir, &["clone", "-q", "far", "copy"]);
+        for id in ["p2", "nobody"] {
+            assert!(s.why(&s.door, &s.at, id, &format!("cd {} && git push origin main", far.display())).unwrap().starts_with(WAITS), "{id}: another folder of the same repository");
+        }
+        // Nor does it go when the session went there before.
+        let hook = json!({ "hook_event_name": STEP, "prompt_id": "p2", "tool_name": "Bash", "tool_input": { "command": "git push origin main" }, "cwd": far });
+        assert!(answer(&s.door, Some(TAB.into()), s.at.to_str(), &hook).is_some_and(|n| !n.to_string().contains("not marked")));
         // Where the way leads nowhere it may be a worktree of this project, and another repository is none.
         let (lost, other) = (s.dir.join("lost"), s.dir.join("other"));
         std::fs::create_dir_all(&lost).unwrap();

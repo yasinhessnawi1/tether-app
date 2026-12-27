@@ -50,6 +50,8 @@ pub struct Way {
     pub kind: &'static str,
     /// The workflows that start at a push to it, and not at every one.
     pub starts: Vec<String>,
+    /// Of a workflow that has to be marked by itself.
+    pub why: Option<&'static str>,
     /// A session wanted it.
     pub wanted: bool,
     pub mark: Option<Mark>,
@@ -157,9 +159,9 @@ fn repo_of(places: &[Place]) -> Result<String, String> {
 /// All that has to be marked. What a session wanted is taken in its words, as the guard has written them.
 fn ways(places: &[Place], wanted: &[String], marks: &Marks) -> Vec<Way> {
     let mut all: Vec<Way> = Vec::new();
-    let mut add = |key: String, kind: &'static str, starts: Vec<String>| {
+    let mut add = |key: String, kind: &'static str, starts: Vec<String>, why: Option<&'static str>| {
         if !all.iter().any(|w| w.key == key) {
-            all.push(Way { mark: marks.get(&key).copied(), wanted: wanted.contains(&key), key, kind, starts });
+            all.push(Way { mark: marks.get(&key).copied(), wanted: wanted.contains(&key), key, kind, starts, why });
         }
     };
     for p in places.iter().filter(|p| !p.worktree) {
@@ -170,34 +172,36 @@ fn ways(places: &[Place], wanted: &[String], marks: &Marks) -> Vec<Way> {
         let mut names: Vec<&str> = far.lines().map(|l| l.split(' ').next().unwrap_or_default()).filter(|b| !b.is_empty() && *b != "HEAD").collect();
         names.sort_by_key(|b| (*b != first, *b));
         // As they stand here and in the first branch over there, which is where the guard reads them.
-        let mut runs: Vec<(String, Option<String>)> = Vec::new();
+        let mut trees: Vec<Vec<(String, Option<String>)>> = Vec::new();
         for tree in ["HEAD".to_string(), format!("refs/remotes/{}/{first}", remote_of(at).unwrap_or_default())] {
             let mut c = Command::new("git");
             c.args(["ls-tree", "-z", "--full-tree", &tree, ".github/workflows/"]).current_dir(at);
-            runs.extend(guard::workflows(c, Path::new(at)).unwrap_or_default());
+            trees.push(guard::workflows(c, Path::new(at)).unwrap_or_default());
         }
+        let runs = || trees.iter().flat_map(|t| t.iter().map(move |(n, text)| (n, text.as_deref(), filter::at_every_push(text.as_deref(), t))));
         let that = |does: &dyn Fn(&str) -> bool| {
-            let mut all: Vec<String> = runs.iter().filter(|(_, t)| t.as_deref().is_none_or(does)).map(|(n, _)| n.clone()).collect();
+            let mut all: Vec<String> = runs().filter(|(_, t, _)| t.is_none_or(does)).map(|(n, ..)| n.clone()).collect();
             all.sort();
             all.dedup();
             all
         };
         for b in names {
-            let mut starts = that(&|t| filter::starts(t, b) && !filter::starts_anywhere(t));
-            starts.retain(|n| runs.iter().any(|(r, t)| r == n && t.is_some()));
+            let mut starts: Vec<String> = runs().filter(|(_, t, _)| t.is_some_and(|t| filter::starts(t, b) && !filter::starts_anywhere(t))).map(|(n, ..)| n.clone()).collect();
+            starts.sort();
+            starts.dedup();
             if b == first || guard::is_shared(b) || !starts.is_empty() {
-                add(guard::branch_key(b), "branch", starts);
+                add(guard::branch_key(b), "branch", starts, None);
             }
         }
-        for file in that(&filter::starts_anywhere) {
-            add(guard::push_key(&file), "workflow", Vec::new());
+        for (file, _, why) in runs().filter(|(.., why)| why.is_some()) {
+            add(guard::push_key(file), "workflow", Vec::new(), why);
         }
         for file in that(&filter::starts_at_a_merge) {
-            add(guard::merge_key(&file), "workflow", Vec::new());
+            add(guard::merge_key(&file), "workflow", Vec::new(), Some("It starts when a pull request is merged or closed."));
         }
         // Another branch is another one, and the card asks about it once a session wants it.
         for file in that(&|t| t.contains("workflow_dispatch")).iter().filter(|_| !first.is_empty()) {
-            add(guard::workflow(file, &first), "workflow", Vec::new());
+            add(guard::workflow(file, &first), "workflow", Vec::new(), None);
         }
         let packages = git(at, &["ls-files", "-z", "--", "package.json", "*/package.json"]).unwrap_or_default();
         for file in packages.split('\0').filter(|f| !f.is_empty()).take(PACKAGES) {
@@ -208,14 +212,14 @@ fn ways(places: &[Place], wanted: &[String], marks: &Marks) -> Vec<Way> {
                 // One that runs before or after another is a part of that.
                 let part = ["pre", "post"].iter().any(|b| name.strip_prefix(b).is_some_and(|n| !known["scripts"][n].is_null()));
                 if let Some(key) = guard::script_key(&package, name).filter(|_| !part) {
-                    add(guard::in_folder(&key, folder), "script", Vec::new());
+                    add(guard::in_folder(&key, folder), "script", Vec::new(), None);
                 }
             }
         }
     }
     for w in wanted {
         let kind = [("branch ", "branch"), ("gh workflow run ", "workflow"), ("every push, by ", "workflow"), ("every merge, by ", "workflow"), ("script ", "script")].iter().find(|(b, _)| w.starts_with(b)).map_or("command", |(_, k)| k);
-        add(w.clone(), kind, Vec::new());
+        add(w.clone(), kind, Vec::new(), None);
     }
     all
 }
@@ -412,6 +416,7 @@ mod tests {
             ("make deploy-dev", "command", true, 0),
         ]);
         assert!(card.ways.iter().all(|w| w.mark.is_none()), "no name says it");
+        assert_eq!(card.ways[3].why, Some("It starts at every push."));
         assert!(s.mark(&card.seen, &[("branch other", Mark::Test)]).is_err() && s.guard.rights().is_empty());
         s.mark(&card.seen, &[("branch trunk-2", Mark::Test), ("branch live", Mark::Production)]).unwrap();
         let marks = |s: &Set| s.card().ways.iter().filter_map(|w| Some((w.key.clone(), w.mark?))).collect::<Vec<_>>();

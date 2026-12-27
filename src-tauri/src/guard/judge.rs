@@ -27,6 +27,8 @@ pub enum Fact {
     Merge { number: String, repo: Option<String>, commit: Option<String> },
     /// Something is put online. Where that is, only the person knows.
     Deploy(Deploy),
+    /// All that comes after it happens there.
+    In(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -50,10 +52,10 @@ pub struct Push {
 
 /// The only forms in which something lands or is put online, as a session reads them.
 pub const FORMS: &[(&str, &str)] = &[
-    ("push", "A push goes as `git push`, `git push <remote> <branch>`, `git push -u <remote> <branch>` or `git push <remote> HEAD`."),
-    ("merge", "A merge goes as `gh pr merge <number> --squash --match-head-commit <commit>`, or with --merge or --rebase."),
-    ("workflow", "A workflow goes as `gh workflow run <file> --ref <branch>`, with `-f name=value` where it takes something."),
-    ("deploy", "A deploy goes as it stands on the card of this project in Tether, from the folder that stands there. A script goes as `npm run <name>`."),
+    ("push", "By itself in its line, a push goes as `git push`, `git push <remote> <branch>`, `git push -u <remote> <branch>` or `git push <remote> HEAD`."),
+    ("merge", "By itself in its line, a merge goes as `gh pr merge <number> --squash --match-head-commit <commit>`, or with --merge or --rebase."),
+    ("workflow", "By itself in its line, a workflow goes as `gh workflow run <file> --ref <branch>`, with `-f name=value` where it takes something."),
+    ("deploy", "By itself in its line, a deploy goes as it stands on the card of this project in Tether, from the folder that stands there. A script goes as `npm run <name>`."),
 ];
 
 /// The form for what this command seems to want. None: it is nothing of that kind.
@@ -239,7 +241,55 @@ pub fn look(tool: &str, input: &Value) -> Look {
         return if tool_looks(name, input) {Look::Free } else { Look::Held };
     }
     let Some(command) = input["command"].as_str() else { return Look::Free };
-    if tool == "PowerShell" { of(&from_powershell(command), true, 0, false) } else { of(command, false, 0, false) }
+    let read = |c: &str| if tool == "PowerShell" { of(&from_powershell(c), true, 0, false) } else { of(c, false, 0, false) };
+    let line = alone(command);
+    if let Some((Some(folder), many, rest)) = line {
+        if let Look::If(facts) = read(rest) {
+            if facts.len() == many && facts.iter().all(lands_there) {
+                return Look::If(std::iter::once(Fact::In(folder.into())).chain(facts).collect());
+            }
+        }
+    }
+    let said = read(command);
+    match &said {
+        Look::If(facts) if facts.iter().any(lands_there) && !(facts.iter().all(lands_there) && line.is_some_and(|(folder, many, _)| folder.is_none() && many == facts.len())) => Look::Held,
+        _ => said,
+    }
+}
+
+pub(super) fn lands_there(f: &Fact) -> bool {
+    matches!(f, Fact::Push(_) | Fact::Merge { .. } | Fact::Deploy(_))
+}
+
+/// A line that anybody can read: plain words, joined by `&&` and with nothing around them, and so nothing that
+/// goes into them from outside. The folder of a `cd` before them, how many they are, and the line without that `cd`.
+fn alone(command: &str) -> Option<(Option<&str>, usize, &str)> {
+    // These start another program in their own way, or say something for the ones after them.
+    const AROUND: &[&str] = &["exec", "command", "builtin", "eval", "env", "nohup", "sudo", "time", "xargs", "export", "set", "source", "."];
+    let c = command.trim();
+    // What is said goes to one that shows the end of it, and nothing comes back from there.
+    let (all, after) = c.split_once('|').map_or((c, None), |(a, b)| (a.trim_end(), Some(b.trim())));
+    let shows = |t: &str| {
+        let n = t.strip_prefix("tail").map(str::trim_start).map(|n| n.strip_prefix("-n").map_or(n.strip_prefix('-').unwrap_or(n), str::trim_start));
+        n.is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let all = all.strip_suffix("2>&1").map_or(all, str::trim_end);
+    let plain = |p: &&str| {
+        let first = p.split(' ').next().unwrap_or_default();
+        !first.is_empty() && !first.contains('=') && !AROUND.contains(&first) && p.bytes().all(|b| b == b' ' || is_plain(b))
+    };
+    let parts: Vec<&str> = all.split("&&").map(str::trim).collect();
+    (after.is_none_or(shows) && parts.iter().all(plain)).then_some(())?;
+    let Some(folder) = parts[0].strip_prefix("cd ") else { return Some((None, parts.len(), c)) };
+    let folder = folder.trim();
+    // Without one of these a shell may look for it elsewhere, and `..` behind a link has two meanings.
+    let clear = (folder.starts_with('/') || folder.starts_with("./")) && !folder.contains(' ') && !folder.split('/').any(|n| n == "..");
+    let (_, rest) = c.split_once("&&").filter(|_| clear)?;
+    Some((Some(folder), parts.len() - 1, rest.trim()))
+}
+
+fn is_plain(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"_./:@=,+%-".contains(&b)
 }
 
 /// Only a name that begins with what only looks. Before it the name of the service may stand once more.
@@ -344,7 +394,7 @@ pub fn deploys(name: &str) -> bool {
 
 /// These words as one text that can only be read in one way. None: there is something else in them than plain words.
 fn as_said(w: &[Word]) -> Option<String> {
-    let plain = |w: &Word| !w.open && !w.var && !w.glob && !w.text.is_empty() && w.text.bytes().all(|b| b.is_ascii_alphanumeric() || b"_./:@=,+%-".contains(&b));
+    let plain = |w: &Word| !w.open && !w.var && !w.glob && !w.text.is_empty() && w.text.bytes().all(is_plain);
     w.iter().all(plain).then(|| text_of(w))
 }
 
@@ -753,7 +803,7 @@ impl Line<'_> {
     fn online(&mut self, set: bool, c: &Cmd, what: Deploy) -> Goes {
         const INPUT: &[&str] = &["-", "/dev/stdin", "/dev/fd", "/proc/self"];
         let input = c.piped || c.from.is_some() || !c.text.is_empty() || c.words.iter().any(|w| INPUT.iter().any(|i| w.text == *i || (i.len() > 1 && w.text.contains(i))) || w.text.ends_with("=-"));
-        when(!set && !self.moved && !self.changed && !self.shifted && self.deep == 0 && !input && !twice(&c.words))?;
+        when(!set && !self.moved && !self.changed && !self.shifted && self.deep == 0 && !input)?;
         self.facts.push(Fact::Deploy(what));
         self.changed = true;
         Some(())
@@ -764,7 +814,7 @@ impl Line<'_> {
         let words = as_said(&c.words)?;
         let low = words.to_lowercase();
         // It takes away what is not in the file any more, or has a key in it.
-        when(!c.words.iter().any(|w| w.text.starts_with("--prune")) && !["token", "secret", "password", "key"].iter().any(|k| low.contains(k)))?;
+        when(!twice(&c.words) && !c.words.iter().any(|w| w.text.starts_with("--prune")) && !["token", "secret", "password", "key"].iter().any(|k| low.contains(k)))?;
         self.online(set, c, Deploy::Command(words))
     }
 
@@ -773,7 +823,7 @@ impl Line<'_> {
         // `npm run deploy:dev`. An option of its own, before `--`, may lead to another folder.
         if let [run, script, more @ ..] = w {
             let as_it_is = !more.iter().take_while(|w| w.text != "--").any(|w| w.text.starts_with('-')) && !more.iter().any(|w| lands(&w.text));
-            if matches!(name, "npm" | "pnpm" | "yarn" | "bun") && run.text == "run" && deploys(&script.text) && as_it_is && is_bare(c, name, w) {
+            if matches!(name, "npm" | "pnpm" | "yarn" | "bun") && run.text == "run" && deploys(&script.text) && as_it_is && !twice(more) && is_bare(c, name, w) {
                 return self.online(set, c, Deploy::Script { name: as_said(std::slice::from_ref(script))?, more: as_said(more)? });
             }
             // These have scripts of their own kind, and only the words are known of one.
@@ -1124,10 +1174,17 @@ mod tests {
         assert_eq!(bash("git push"), push(None, None));
         assert_eq!(bash("git push origin HEAD"), push(Some("origin"), None));
         assert_eq!(bash("git push -u origin own 2>&1 | tail -3"), push(Some("origin"), Some("own")));
-        assert_eq!(bash("git status && git push origin main"), push(Some("origin"), Some("main")));
+        let two = |c: &str| matches!(bash(c), Look::If(f) if f.len() == 2);
+        assert!(two("git push origin own && git push origin main"));
+        // In another folder, which is said plainly.
+        let there = |f: &str| Look::If(vec![Fact::In(f.into()), Fact::Push(Push::default())]);
+        assert_eq!((bash("cd /a/b && git push"), bash("cd ./web && git push 2>&1 | tail -n 3")), (there("/a/b"), there("./web")));
         // All others wait, also those that would do no more.
         all(Look::Held, &[
             "git push origin", "git push --set-upstream origin own", "git push -q origin own", "git push -v", "git push origin own --quiet", "git push -u origin", "git push -u", "git push origin HEAD:main", "git push origin HEAD:heads/main", "git push origin HEAD:heads/production", "git push origin HEAD:refs/heads/own",
+            // Not by itself, or something around it that can say more than the line does.
+            "git status && git push origin main", "git add -A && git commit -m x && git push", "git push; git push", "git push || git push", "(git push)", "{ git push; }", "{ git push; } < a", "(git push) < a", "exec git push", "exec < a; git push", "if true; then git push; fi", "for i in 1; do git push; done", "git push &", "echo $(git push)", "git push < a", "git push > a", "git push 2> .git/config", "git push | tee a", "git push | tail -f a", "git push | sh", "yes | git push", "cat a | git push", "git push\ngit push", "f() { git push; }; f",
+            "cd web && git push", "cd .. && git push", "cd /a/../b && git push", "cd ~/a && git push", "cd && git push", "cd - && git push", "cd /a && cd /b && git push", "cd /a; git push", "cd /a && git status && git push", "cd \"$X\" && git push", "pushd /a && git push", "git push && cd /a && git push",
             "git push origin heads/main", "git push origin refs/heads/own", "git push origin tags/v1", "git push origin remotes/origin/main", "git push origin @", "git push origin @{-1}", "git push origin own~1", "git push origin main own", "git push -u origin own main", "git push origin 'own'\"$X\"", "timeout 60 git push origin own", "nohup git push", "/tmp/git push", "git --no-pager push", "git -c user.name=x push", "command git push origin own",
         ]);
         all(Look::If(vec![Fact::Unsaved]), &["git reset --hard HEAD~1", "git checkout -- .", "git checkout -f", "git checkout a", "git restore a", "git restore -SW a", "git clean -fd", "git switch --discard-changes b", "git rm -r a", "git rm -f a"]);
@@ -1257,6 +1314,7 @@ mod tests {
             "npm run release:dev", "npm run deploy-and-publish", "make deploy release", "terraform apply", "terraform destroy", "kubectl delete -f a.yml", "kubectl apply --prune -f a.yml", "vercel --token=x", "vercel remove x", "docker push x", "npm publish", "gh release create v1", "gh secret set X", "gh api -X PUT repos/a/b/branches/main/protection",
             // not by itself, or not as it stands
             "npm run build && npm run deploy:dev", "cd web && npm run deploy:dev", "ENV=production npm run deploy", "env ENV=production npm run deploy", "npm run deploy --prefix ../other", "npm --prefix x run deploy:dev", "npm run-script deploy", "pnpm deploy:dev", "yarn deploy", "timeout 9 npm run deploy", "npm run \"$X\"", "make \"deploy-$X\"", "sh -c 'npm run deploy:dev'", "npm exec vercel deploy", "npm run deploy:dev $X", "make deploy ENV=$X", "make deploy 'ENV=a b'", "./deploy.sh 'dev;live'",
+            "exec make deploy-dev", "exec 0< a; make deploy-dev", "(make deploy-dev)", "{ make deploy-dev; } < a", "(cat | make deploy-dev) < a", "while read x; do make deploy-dev; done < a", "make deploy-dev | tee a", "make deploy-dev > a", "make deploy-dev && gh pr merge 12 --squash --match-head-commit a", "(gh pr merge 12 --squash --match-head-commit a)", "gh pr merge 12 --squash --match-head-commit a < a", "true && make deploy-dev",
             // the target twice
             "kubectl --context dev --context live apply -f a.yml", "kubectl --context=dev --context live apply -f a.yml", "make deploy ENV=dev ENV=live", "vercel deploy --target=preview --target=production", "npm run deploy -- --env dev --env live", "helm --kube-context dev upgrade web . --kube-context live", "gh workflow run a.yml --ref main --ref live", "gh workflow run a.yml --ref main -f to=dev -f to=live", "gh workflow run a.yml --ref main -R a/b --repo c/d", "gh pr merge 1 --squash --match-head-commit a --match-head-commit b", "gh pr merge 1 --squash -R a/b --repo c/d --match-head-commit a",
             // something comes in that nobody has read
