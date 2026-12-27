@@ -411,7 +411,7 @@ export class Box {
     const own = pictures.length ? null : ownWay(text);
     if (own) {
       this.queue.sent(written);
-      return this.hands.sheet(own);
+      return this.hands.sheet(own, own === "stay" ? text.trim() : undefined);
     }
     if (later && this.facts?.state !== "prompt") {
       this.queue.add(text, pictures, this.foreign(text));

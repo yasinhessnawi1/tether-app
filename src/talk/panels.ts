@@ -3,12 +3,12 @@
 import { api } from "../api";
 import { h } from "../dom";
 import { IS_MAC } from "../platform";
-import { asksOf, changes, EFFORTS, findOffers, findSaid, findSettings, isWide, modeName, MODELS, MODES, oneWord, placeOf, pluginsOf, rulesOf, saidOf, serversOf, settingsOf, signs, tokens, useOf, when, type Asks, type Command, type Limit, type ListName, type Now, type Offer, type Plugin, type Rules, type Said, type Server, type Setting, type Use } from "./lists";
+import { asksOf, changes, COLOURS, EFFORTS, findOffers, findSaid, findSettings, isWide, modeName, MODELS, MODES, oneWord, placeOf, pluginsOf, rulesOf, saidOf, serversOf, settingsOf, signs, skillsOf, staysFor, tokens, useOf, when, type Asks, type Command, type Limit, type ListName, type Now, type Offer, type Plugin, type Rules, type Said, type Server, type Setting, type Use } from "./lists";
 import type { Facts, Outcome } from "./pure";
 import { seen } from "./text";
 
 /** Everything `to` in `compat/claude-code.json` may name. The last ones are parts of the page or the box. */
-export const CONTROLS = ["mode", "model", "effort", "fast", "style", "settings", "usage", "servers", "plugins", "rules", "memory", "history", "help", "export", "copy", "fold", "now", "work", "pictures", "menu", "aside", "send", "line", "stop"] as const;
+export const CONTROLS = ["mode", "model", "effort", "fast", "style", "settings", "usage", "servers", "plugins", "skills", "status", "theme", "color", "rules", "memory", "history", "help", "export", "copy", "fold", "now", "work", "pictures", "menu", "aside", "send", "line", "stop"] as const;
 
 export interface PanelHands {
   pty: string;
@@ -77,6 +77,11 @@ export class Panels {
       case "usage": return this.usage();
       case "servers": return this.servers();
       case "plugins": return this.plugins();
+      case "skills": return this.skills();
+      case "status": return this.status();
+      case "theme": return this.settings("theme");
+      case "color": return this.colour();
+      case "stay": return this.stay(words);
       case "rules": return this.rules();
       case "memory": return this.memory();
       case "history": return this.history(words);
@@ -365,6 +370,52 @@ export class Panels {
       )),
       this.acts(this.button("Look again", () => this.servers(), "tk-quiet"), this.toTerminal("Their tools, in the terminal", "/mcp")),
     );
+  }
+
+  // -------------------------------------------------------------- small ones
+
+  private skills(): void {
+    const title = "Skills and commands";
+    void this.list("commands", title, "/skills").then((raw) => {
+      if (!raw) return;
+      const all = skillsOf(raw);
+      const find = h("input", { class: "tk-field", type: "text", placeholder: "Find a skill", "aria-label": "Find a skill", spellcheck: false, autocomplete: "off", "data-first": "" });
+      const rows = h("div", { class: "tk-rows" });
+      const fill = () => {
+        const words = find.value.toLowerCase().split(/\s+/).filter(Boolean);
+        const some = all.filter((s) => words.every((w) => (s.name + " " + s.about).toLowerCase().includes(w)));
+        rows.replaceChildren(...some.slice(0, 200).map((s) => {
+          const b = this.button("", () => (this.shut(), this.hands.fill(s.name + " "), this.hands.focus()), "tk-line-button is-high", { title: "Puts it into the box" });
+          b.replaceChildren(h("span", null, s.name, h("small", null, [s.about, s.from && "from " + s.from].filter(Boolean).join(" · "))));
+          return b;
+        }), ...(some.length ? [] : [this.p(all.length ? "None has these words." : "Nothing was added to Claude Code's own commands.")]));
+      };
+      find.addEventListener("input", fill);
+      fill();
+      this.draw(title, find, rows, this.acts(this.toTerminal("Switch them on or off, in the terminal", "/skills")));
+    });
+  }
+
+  private status(): void {
+    const f = this.hands.facts();
+    const now = this.hands.now();
+    const row = (what: string, is: string | null | undefined) => is && h("div", { class: "tk-set" }, h("div", null, what), h("span", { class: "tk-fixed" }, seen(is)));
+    this.draw(
+      "This session",
+      h("div", { class: "tk-rows" },
+        row("Claude Code", f?.version), row("Model", f?.model), row("Asks for", now?.mode && modeName(now.mode)), row("Effort", now?.effort), row("Folder", f?.cwd), row("Branch", f?.branch), row("Session", f?.session),
+        row("Link to this page", f?.live ? "live" : "from its file only")),
+      this.acts(this.button("Context and limits", () => this.show("usage"), "tk-quiet"), this.button("MCP servers", () => this.show("servers"), "tk-quiet"), this.toTerminal("Account and connection, in the terminal", "/status")),
+    );
+  }
+
+  private colour(): void {
+    this.draw("Colour of this session", this.p("Claude Code colours its own box in the terminal with it."), h("div", { class: "tk-pills" }, ...COLOURS.map((c) => this.choice(c, "", false, () => void this.run("/color " + c)))));
+  }
+
+  /** What has no safe way here says why, and goes there without being sent. */
+  private stay(name: string): void {
+    this.draw(`${name} is in the terminal`, this.p(staysFor(name)), this.p("It is typed there for you. Press Enter there to run it."), this.acts(this.button("Open in the terminal", () => (this.shut(), this.hands.terminal(name)), "btn", { "data-first": "" })));
   }
 
   // -------------------------------------------------------------- plugins

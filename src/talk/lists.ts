@@ -59,8 +59,37 @@ const nameOf = (text: string): [string, string] => {
 export function ownWay(text: string): string | null {
   const [name, words] = nameOf(text);
   const e = known.get(name);
-  return e && !words && (e.way === "view" || e.bare === "view") ? (e.to ?? null) : null;
+  if (!e || words) return null;
+  return e.way === "view" || e.bare === "view" ? (e.to ?? null) : e.way === "terminal" ? "stay" : null;
 }
+
+const ACCOUNT = "It is about your account or a sign-in. Tether never sees those.";
+const REACH = "It changes what Claude may reach, so Claude Code itself asks you there.";
+const ENDS = "It ends or replaces what runs in this terminal.";
+const LATER = "This page cannot do it yet.";
+const SCREEN = "It is about the terminal itself.";
+const REPORT = "It sends a report to Anthropic. You see there what goes along.";
+const STAYS: Record<string, string> = {
+  "/login": ACCOUNT, "/logout": ACCOUNT, "/passes": ACCOUNT, "/privacy-settings": ACCOUNT, "/rate-limit-options": ACCOUNT, "/setup-bedrock": ACCOUNT, "/setup-vertex": ACCOUNT, "/install-github-app": ACCOUNT, "/ultrareview": "It can cost extra, so Claude Code itself asks you there.",
+  "/sandbox": REACH, "/chrome": REACH, "/ide": REACH, "/remote-control": REACH, "/remote-env": REACH, "/access": REACH,
+  "/background": ENDS, "/desktop": ENDS, "/teleport": ENDS, "/restart": ENDS, "/stop": ENDS,
+  "/exit": "It ends this session. Closing its tab does the same.", "/resume": "It puts another conversation in the place of this one. Your other sessions are also in the sidebar, and open in tabs of their own.",
+  "/rewind": LATER, "/btw": LATER, "/diff": LATER, "/voice": LATER,
+  "/tui": SCREEN, "/scroll-speed": SCREEN, "/keybindings": SCREEN, "/feedback": REPORT, "/bug": REPORT,
+};
+/** Why a command stays in the terminal. */
+export function staysFor(name: string): string {
+  const e = known.get(name);
+  return STAYS[name] ?? STAYS[e?.as?.slice(8) ?? ""] ?? "Claude Code shows it only in its terminal.";
+}
+
+/** What was added to Claude Code's own commands: by the person, a plugin or a server. */
+export function skillsOf(raw: unknown): { name: string; about: string; from: string }[] {
+  const from: Record<string, string> = { user: "yours or the project's", plugin: "a plugin", mcp: "a server" };
+  return list(raw).filter((c) => typeof c.name === "string" && isPlain(c.name) && !/\s/.test(c.name) && c.source !== "builtin")
+    .map((c) => ({ name: "/" + String(c.name), about: line(c.description), from: from[String(c.source)] ?? "" })).sort((a, b) => a.name.localeCompare(b.name));
+}
+export const COLOURS = ["default", "red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink"] as const;
 
 /** For `run` in talkSend: Claude has named it, and it is none of its own. */
 export const isForeign = (text: string, all: readonly Command[]): boolean => {

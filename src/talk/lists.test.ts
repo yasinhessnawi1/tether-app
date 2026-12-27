@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { asksOf, asText, atOnce, changes, commandsOf, files, findSaid, gaveOf, isForeign, isLong, mention, modeName, nearest, nowOf, ownWay, findOffers, pick, pluginsOf, rulesOf, saidOf, saysOf, serversOf, settingsOf, signs, tasksOf, tokens, useOf, wordAt } from "./lists";
+import { asksOf, skillsOf, staysFor, asText, atOnce, changes, commandsOf, files, findSaid, gaveOf, isForeign, isLong, mention, modeName, nearest, nowOf, ownWay, findOffers, pick, pluginsOf, rulesOf, saidOf, saysOf, serversOf, settingsOf, signs, tasksOf, tokens, useOf, wordAt } from "./lists";
 
 const RLO = String.fromCodePoint(0x202e);
 
@@ -147,6 +147,20 @@ describe("plugins", () => {
     expect([all.source, all.market, offered[0].source, offered[0].market]).toEqual(["./c", "github x/shop", "", ""]);
     expect(pluginsOf({ offered: [{ id: "c@shop", source: "./c\u{E0100}" }] }).offered[0].source).toBe("");
     expect([ownWay("/plugin"), ownWay("/plugin list")]).toEqual(["plugins", null]);
+  });
+});
+
+describe("what stays in the terminal", () => {
+  it("says why, an alias as the one it stands for", () => {
+    expect([ownWay("/login"), ownWay("/login now"), ownWay("/undo")]).toEqual(["stay", null, "stay"]);
+    expect(staysFor("/login")).toMatch(/account/);
+    expect(staysFor("/undo")).toBe(staysFor("/rewind"));
+    expect(staysFor("/tags")).toMatch(/only in its terminal/);
+  });
+  it("lists what was added", () => {
+    expect(skillsOf([{ name: "b", source: "user", description: "Two\nlines" }, { name: "a", source: "plugin" }, { name: "help", source: "builtin" }, { name: "x" + RLO, source: "user" }, {}])).toEqual([
+      { name: "/a", about: "", from: "a plugin" }, { name: "/b", about: "Two lines", from: "yours or the project's" },
+    ]);
   });
 });
 

@@ -2504,6 +2504,9 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await click(field());
       await hand("type /resume");
       await key(KEY.enter);
+      await must(() => shown(".tk-sheet")[0]?.getAttribute("aria-label") === "/resume is in the terminal" && document.activeElement?.textContent === "Open in the terminal", "nothing says why it stays in the terminal");
+      await picture("dark-page-stays");
+      await key(KEY.enter);
       await goesAway("a command");
       await keyboardIn(".lay-claude", "with a command");
       if (/GOT:.*\/resume/.test(claude.screenText())) throw new Error("the command was sent");
@@ -2669,7 +2672,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
         await click(one(".tk-sheet .tk-choice", "Auto"));
         await must(() => /in "Accept edits" now, and not/.test(sheet()?.textContent ?? "") && /Accept edits/.test(row()), () => "after another mode than the chosen one: " + sheet()?.textContent);
         await shuts();
-        const each: [string, string, string][] = [["/context", "Context and limits", "use"], ["/config", "Settings", "config"], ["/mcp", "MCP servers", "servers"], ["/plugin", "Plugins", "plugins"], ["/permissions", "What Claude may do", "rules"], ["/memory", "Memory files", "memory"], ["/effort", "How hard it thinks", "effort"], ["/help", "Help", "help"], ["/export", "Save this conversation", "export"]];
+        const each: [string, string, string][] = [["/context", "Context and limits", "use"], ["/config", "Settings", "config"], ["/mcp", "MCP servers", "servers"], ["/plugin", "Plugins", "plugins"], ["/permissions", "What Claude may do", "rules"], ["/memory", "Memory files", "memory"], ["/skills", "Skills and commands", "skills"], ["/status", "This session", "status"], ["/color", "Colour of this session", "colour"], ["/effort", "How hard it thinks", "effort"], ["/help", "Help", "help"], ["/export", "Save this conversation", "export"]];
         for (const [line, name, file] of each) {
           await click(field());
           await hand("type " + line);

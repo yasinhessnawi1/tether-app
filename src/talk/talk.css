@@ -127,6 +127,7 @@
 .tk-of { float: right; }
 .tk-card p { margin: 0 0 8px; color: var(--fg-muted); }
 .tk-card p.tk-ask { color: var(--fg); }
+.tk-card p.tk-of-claude { font-size: calc(12px * var(--text-scale, 1)); color: var(--fg-muted); overflow-wrap: anywhere; }
 .tk-card p.tk-warn { color: var(--warn); }
 .tk-card .tk-pre { max-height: min(300px, 30vh - 45px); font-size: calc(13px * var(--text-scale, 1)); line-height: calc(20px * var(--text-scale, 1)); background: var(--bg); }
 .tk-card p.tk-more { margin: -2px 0 8px; font-size: calc(12px * var(--text-scale, 1)); }
