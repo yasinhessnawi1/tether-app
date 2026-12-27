@@ -11,7 +11,7 @@ export const minutes = 12;
 const files = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }).map(String) : []);
 const script = `export const meta = { name: 'two-looks', description: 'Looks twice', phases: [{ title: 'Look' }, { title: 'Tell' }] }
 phase('Look')
-const all = await parallel([() => agent('play:slow-one', { label: 'first look' }), () => agent('play:slow-two', { label: 'second look' }), () => agent('play:quick', { label: 'quick look' })])
+const all = await parallel([() => agent('play:quick', { label: 'quick look' }), () => agent('play:slow-one', { label: 'first look' }), () => agent('play:slow-two', { label: 'second look' })])
 phase('Tell')
 return all
 `;
