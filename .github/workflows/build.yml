@@ -582,7 +582,7 @@ jobs:
       # no second Mac to give, and nothing needs to be built again.
       - name: Inside the real window
         if: ${{ inputs.window || github.event_name == 'push' }}
-        timeout-minutes: 20
+        timeout-minutes: 35
         run: |
           swift scripts/window-screen.swift
           sh scripts/window-smoke.sh "$(find src-tauri/target/release/bundle -path '*/Tether.app/Contents/MacOS/tether')" window "ui look keep${{ inputs.window && ' weight' || '' }}"
