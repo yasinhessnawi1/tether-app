@@ -183,7 +183,7 @@ pub fn tell(ptys: &PtyManager, ask: &Ask, text: &str) -> Result<(), String> {
         None if ptys.doing(tab) == Some(Doing::Rests) && stands(ptys, ask) == Some(true) => {}
         _ => return Err(ON.into()),
     }
-    if ptys.nudge(tab, text) { Ok(()) } else { Err("It could not be sent. Open its tab: your words may stand at its prompt.".into()) }
+    if ptys.nudge_for(crate::guard::By::Owner, tab, text) { Ok(()) } else { Err("It could not be sent. Open its tab: your words may stand at its prompt.".into()) }
 }
 
 #[cfg(test)]

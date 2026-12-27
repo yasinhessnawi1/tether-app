@@ -1,9 +1,10 @@
 // What the box of a page offers, worked out without a page. The lists come from Claude Code or from a file that
 // any program can write, so each entry is looked at, and what does not fit is left out.
 import map from "../../compat/claude-code.json";
-import { visible } from "../notch/pure";
+import { isPlain, visible } from "../unseen";
+import type { Row } from "./pure";
 
-export type ListName = "commands" | "config" | "now" | "usage" | "rules" | "servers" | "history" | "history all";
+export type ListName = "commands" | "config" | "now" | "usage" | "rules" | "servers" | "history" | "history all" | "work";
 
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => (v && typeof v === "object" && !Array.isArray(v) ? (v as Obj) : {});
@@ -117,7 +118,7 @@ export function files(entries: readonly { name: string; isDir: boolean }[], word
   const rank = (n: string): number => (n.startsWith(b) ? 0 : n.includes(b) ? 1 : 9);
   return entries
     // One that hides letters could be another file than it seems.
-    .filter((e) => visible(e.name) === e.name && !/["\n]/.test(e.name) && (b.startsWith(".") || !e.name.startsWith(".")) && rank(e.name.toLowerCase()) < 9)
+    .filter((e) => isPlain(dir + e.name) && visible(e.name) === e.name && (b.startsWith(".") || !e.name.startsWith(".")) && rank(e.name.toLowerCase()) < 9)
     .sort((x, y) => rank(x.name.toLowerCase()) - rank(y.name.toLowerCase()) || Number(y.isDir) - Number(x.isDir) || x.name.localeCompare(y.name))
     .slice(0, most)
     .map((e) => ({ path: dir + e.name + (e.isDir ? "/" : ""), name: e.name, folder: e.isDir }));
@@ -256,6 +257,77 @@ export const findSaid = (all: readonly Said[], words: string): Said[] => {
   const w = words.toLowerCase().split(/\s+/).filter(Boolean);
   return all.filter((s) => w.every((x) => s.text.toLowerCase().includes(x)));
 };
+
+// ---------------------------------------------------------------- what runs beside it
+
+export interface Task {
+  id: string;
+  what: "command" | "watcher" | "agent" | "workflow" | "other";
+  name: string;
+  command: string;
+  at: number;
+  runs: boolean;
+  /** how it ended, in one word of Claude's; empty when nobody says */
+  how: string;
+  /** a step of the answer that is being written */
+  inside: boolean;
+  /** there is something to read of it */
+  reads: boolean;
+  model: string;
+  tokens: number | null;
+  /** what it does now, in Claude's words */
+  does: string;
+  /** for something, or for its turn */
+  waits: boolean;
+  /** of the agents of a workflow that have begun: how many are done, and how many there are */
+  done: [number, number] | null;
+}
+
+export const KINDS = { command: "Command", watcher: "Watcher", agent: "Agent", workflow: "Workflow", other: "Work" } as const;
+
+/** `can`: one can be stopped and written to from here. */
+export function tasksOf(raw: unknown): { tasks: Task[]; can: boolean } {
+  const v = obj(raw);
+  const tasks = list(v.items).flatMap((t): Task[] => {
+    if (typeof t.id !== "string" || !t.id) return [];
+    const what = t.what as Task["what"];
+    const kind = Object.hasOwn(KINDS, what) ? what : "other";
+    const command = line(t.command);
+    const [done, begun] = Array.isArray(t.done) ? t.done.map(num) : [null, null];
+    return [{ id: t.id, what: kind, name: line(t.name) || command || KINDS[kind], command, at: num(t.at) ?? 0, runs: t.runs === true, how: line(t.how), inside: t.inside === true, reads: t.reads === true, model: line(t.model), tokens: num(t.tokens), does: line(t.does), waits: t.waits === true, done: done !== null && begun ? [done, begun] : null }];
+  });
+  return { tasks, can: v.can === true };
+}
+
+const HOW: Record<string, string> = { completed: "finished", failed: "failed", killed: "stopped", stopped: "stopped" };
+
+/** How long it has run; empty for less than a minute, or when nobody knows. */
+export function ranFor(at: number, now: number): string {
+  const min = at ? Math.floor((now - at) / 60000) : 0;
+  return min < 1 ? "" : min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
+}
+
+export const farOf = (t: Task): string => (t.done ? `${t.done[0]} of ${t.done[1]} agents done` : "");
+
+/** The line under its name. */
+export function saysOf(t: Task, now: number): string {
+  const since = ranFor(t.at, now);
+  const does = t.runs ? (t.waits ? "waits" : "runs") + (since && ` for ${since}`) : (HOW[t.how] ?? "ended");
+  return [KINDS[t.what], does, t.runs && farOf(t), t.inside && "a part of this answer", t.model, t.tokens && tokens(t.tokens) + " tokens"].filter(Boolean).join(" · ");
+}
+
+/** What one of them has given so far: printed text, a conversation, or the agents of a workflow. */
+export interface Gave { text: string; rows: Row[] | null; agents: { id: string; name: string }[] | null; cut: boolean }
+export function gaveOf(raw: unknown): Gave {
+  const v = obj(raw);
+  const named = (all: unknown) => list(all).filter((x) => typeof x.id === "string");
+  return {
+    text: typeof v.text === "string" ? v.text.trimEnd() : "",
+    rows: Array.isArray(v.rows) ? (named(v.rows).filter((r) => typeof r.kind === "string" && (r.text === undefined || typeof r.text === "string")) as unknown as Row[]) : null,
+    agents: Array.isArray(v.agents) ? named(v.agents).map((a) => ({ id: a.id as string, name: line(a.name) || "Agent" })) : null,
+    cut: v.cut === true,
+  };
+}
 
 // ---------------------------------------------------------------- the whole talk as text
 

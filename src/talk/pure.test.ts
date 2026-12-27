@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { above, blocks, changed, emptyText, found, isAtEnd, givenTo, isAway, lasted, newKinds, pageNot, patchOf, since, stamp, stateWord, stepLine, summary, unknowns, unsure, went, type Block, type Facts, type Row } from "./pure";
+import { above, blocks, changed, emptyText, found, isAtEnd, givenTo, isAway, lasted, newKinds, pageNot, patchOf, since, stamp, stateWord, stepLine, summary, turnLine, unknowns, unsure, went, type Block, type Facts, type Row } from "./pure";
 import { maker, wordsOf } from "./text";
 
 const row = (id: string, kind: Row["kind"], more: Partial<Row> = {}): Row => ({ id, at: 0, kind, ...more });
@@ -61,17 +61,19 @@ describe("blocks", () => {
 
   it("fold the work between two texts, and join results to their tools", () => {
     const all = blocks(talk);
-    expect(all.map((b) => [b.kind, b.id])).toEqual([["said", "p"], ["work", "t"], ["text", "c"], ["work", "3"]]);
+    expect(all.map((b) => [b.kind, b.id])).toEqual([["said", "p"], ["work", "t"], ["text", "c"], ["work", "3"], ["turn", "e"]]);
     expect(work(all[1]).steps.map((s) => s.result?.id)).toEqual([undefined, "r1", "r2"]);
     expect(summary(work(all[1]))).toBe("Read 2 files");
-    expect(summary(work(all[3]))).toBe("Ran 1 command, changed 1 file · +2 −1 · 2 min");
+    expect(summary(work(all[3]))).toBe("Ran 1 command, changed 1 file · +2 −1");
+    expect(turnLine({ id: "e", at: 0, kind: "turn", more: { ms: 125_000, agents: 2 } }, "16:20")).toBe("Worked for 2 min · done 16:20 · 2 agents still at work then");
+    expect(blocks([row("e", "turn", { more: { ms: null } })])).toEqual([]);
   });
 
   it("are drawn anew only when something has come to them", () => {
     const before = blocks(talk.slice(0, 5)).map(stamp);
     const after = blocks(talk).map(stamp);
     expect([after[0] === before[0], after[1] === before[1]]).toEqual([true, false]);
-    expect(blocks([...talk, row("p2", "person")]).map(stamp).slice(0, 4)).toEqual(after);
+    expect(blocks([...talk, row("p2", "person")]).map(stamp).slice(0, 5)).toEqual(after);
   });
 
   it("put what a command printed under it", () => {

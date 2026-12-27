@@ -1,7 +1,9 @@
 // Claude's text as a page. It is foreign text: no HTML of it is taken over, nothing in it loads, and
 // a link is no link of the page but a word that knows where it leads.
 import MarkdownIt from "markdown-it";
-import { visible } from "../notch/pure";
+import { isEmpty, seen, visible } from "../unseen";
+
+export { seen };
 
 type Token = ReturnType<InstanceType<typeof MarkdownIt>["parse"]>[number];
 
@@ -13,14 +15,6 @@ const LONG_AFTER = 180;
 const LONG_HOST = 50;
 
 export type Goes = { to: "web"; url: string; host: string; ask: boolean } | { to: "file"; path: string; line?: number };
-
-// Text that runs backwards, and what looks like nothing. In a conversation a space of another width is
-// only a space, and the joiner inside an emoji belongs to it.
-const UNSEEN = /[^\P{Cc}\n\t]|[\p{Cf}\p{Co}\p{Zl}\p{Zp}\u115F\u1160\u3164\uFFA0]/gu;
-/** Foreign text with everything in it that hides, as in "<U+202E>". The last step before a text is shown or
- *  copied, and after everything that decodes it. */
-export const seen = (s: string, mark: (c: string) => string = visible): string => s.replace(/\r\n?/g, "\n").replace(UNSEEN, (c, at: number, all: string) => (c === "\u200D" && joins(all, at) ? c : mark(c)));
-const joins = (s: string, at: number): boolean => /[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F]$/u.test(s.slice(Math.max(0, at - 2), at)) && /^\p{Extended_Pictographic}/u.test(s.slice(at + 1, at + 3));
 
 /** A path of this computer. Windows signs in at a foreign host when a program only looks at "\\host\x",
  *  however the slashes are mixed, and "\??\" is another way to write that. */
@@ -75,7 +69,6 @@ const beside = (to: string, words: string): string => {
 };
 
 /** Nobody sees these words, so nobody can know that a link is there. */
-const empty = (words: string): boolean => !words.replace(UNSEEN, "").trim();
 /** As they are read. A picture stands for itself. */
 const wordsIn = (all: readonly Token[]): string => all.map((t) => (t.type === "image" ? "Picture: " : "") + t.content).join("");
 /** What the link that opens at `i` is about. */
@@ -87,7 +80,7 @@ const linked = (all: readonly Token[], i: number): { to: string; words: string; 
 
 /** `text`: its words as HTML. */
 const link = (to: string, text: string, words: string): string => {
-  if (!goes(to) || empty(words)) return text;
+  if (!goes(to) || isEmpty(words)) return text;
   const at = beside(to, words);
   const host = at && ` <span class="tk-host">${esc(at)}</span>`;
   return `<a role="link" tabindex="0" data-to="${esc(to.trim())}" title="${esc(visible(to.trim().slice(0, 300)))}">${text}</a>${host}`;
@@ -113,7 +106,7 @@ function written(tokens: readonly Token[]): string {
         out += "Picture: " + (t.content || "without a name") + (host && ` (${host})`);
       } else if (t.type === "link_open") {
         const { to, words } = linked(all, i);
-        hosts.push(empty(words) ? "" : beside(to, words));
+        hosts.push(isEmpty(words) ? "" : beside(to, words));
       } else if (t.type === "link_close") {
         const host = hosts.pop();
         out += host ? ` (${host})` : "";

@@ -1,0 +1,6 @@
+{
+  "name": "bench-around",
+  "version": "0.1.0",
+  "description": "Notes what Claude Code draws around its prompt, and draws a note of its own there. For the bench only.",
+  "author": { "name": "Tether" }
+}

@@ -141,7 +141,7 @@ jobs:
         run: |
           claude=$(ls "$HOME"/.local/bin/claude* | head -1)
           [ "$RUNNER_OS" != Windows ] || claude=$(cygpath -w "$claude")
-          TETHER_REAL_CLAUDE=$claude cargo test --locked --no-default-features --features memory --test persona_real --test counting_real --test view_real --test hears_real --test rooms_real --no-fail-fast -- --nocapture
+          TETHER_REAL_CLAUDE=$claude cargo test --locked --no-default-features --features memory --test persona_real --test guard_real --test counting_real --test view_real --test hears_real --test rooms_real --no-fail-fast -- --nocapture
 
   # Types, tests and build of the page.
   page:
@@ -578,8 +578,8 @@ jobs:
       - run: |
           app=$(find src-tauri/target/release/bundle -name Tether.app)
           "$app/Contents/MacOS/tether" version
-          # What each command of a session would wait for, if a hook of Tether stood before it.
-          python3 -c 'import subprocess, sys, time; t = time.time(); [subprocess.run([sys.argv[1], "--persona-hook", "/nowhere"], input=b"{}") for _ in range(200)]; print("COST the app starts as a hook: %.1f ms" % ((time.time() - t) * 5))' "$app/Contents/MacOS/tether"
+          # What each command of a session waits for.
+          python3 -c 'import subprocess, sys, time; t = time.time(); [subprocess.run([sys.argv[1], "--guard"], input=sys.argv[2].encode()) for _ in range(200)]; print("COST the app as the guard: %.1f ms" % ((time.time() - t) * 5))' "$app/Contents/MacOS/tether" '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm test"}}'
           codesign --verify --deep --strict "$app"
           tar -czf Tether.app.tar.gz -C "$(dirname "$app")" Tether.app
       - uses: actions/upload-artifact@v5

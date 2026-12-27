@@ -9,6 +9,7 @@ import { folder, isWritten, type Ask } from "../notch/pure";
 import { IS_MAC, appKeys, mainKey } from "../platform";
 import { machineName } from "../names";
 import type { FrontTab } from "../terminal/tabs";
+import { DROPPED, type Dropped } from "../terminal/term";
 import { icon } from "../ui/icons";
 import { onlyStill } from "../ui/still";
 import { who } from "../ui/who";
@@ -22,6 +23,8 @@ import { Panels } from "./panels";
 import { above, blocks, emptyText, found, grown, isAtEnd, isAway, isLive, liveRows, since, stamp, stateWord, unknowns, unsure, type Block, type Facts, type Live, type Outcome, type Row, type Seen } from "./pure";
 import { Queue, type Waiting } from "./queue";
 import { isHere, maker, seen, wordsOf, type Goes } from "./text";
+import { Runs } from "./runs";
+import { Work } from "./work";
 
 const KEY = IS_MAC ? "⌘J" : "Ctrl+Shift+J";
 /** While Claude works its transcript is read this often. */
@@ -88,6 +91,11 @@ export class TalkPage {
   private readonly cards = h("div", { class: "tk-cards" });
   private readonly box: Box;
   private readonly panels: Panels;
+  /** What runs beside it, at the side. */
+  private readonly work: Work;
+  /** The same in short, under the box. */
+  private readonly runs: Runs;
+  private readonly toWork = h("button", { class: "tk-quiet tk-to-work", type: "button", "data-agent": "never", "aria-expanded": "false" }, "Work");
   /** Mode, effort, context and limits, as Claude said them last. */
   private said: Now | null = null;
   private sayAt = "";
@@ -158,6 +166,9 @@ export class TalkPage {
       folder: (path) => this.folder(path),
       history: () => api.talkList(pty, "history").then(saidOf),
       picture: (data) => api.talkPicture(pty, data),
+      down: () => this.runs.enter(),
+      give: (what) => api.talkFile(pty, what),
+      pickFiles: () => ctx.pickFiles({ title: "Give Claude files" }),
     }, () => this.settleSoon());
     this.panels = new Panels({
       pty,
@@ -168,6 +179,7 @@ export class TalkPage {
       terminal: (line) => this.inTerminal(line),
       fill: (t) => this.box.fill(t),
       focus: () => this.focus(),
+      work: () => this.work.show(),
       open: (path) => isHere(path) && ctx.openFile(tab.spec.machine, slashes(path)),
       everything: () => this.everything(),
       copy: (t) => this.hands.copy(t),
@@ -177,6 +189,31 @@ export class TalkPage {
         if (!mode) await this.ask();
       },
     });
+    // What is unfolded there is no matter of the page.
+    const inWork: Hands = { ...this.hands, unfolded: new Set(), whole: () => {} };
+    this.work = new Work({
+      pty,
+      draw: (b) => draw(b, inWork),
+      terminal: (line) => this.inTerminal(line),
+      focus: () => this.focus(),
+      moved: () => this.beside(),
+      front: () => this.front && !document.hidden && !this.facts?.away,
+      seen: (all) => this.runs.take(all),
+    });
+    this.runs = new Runs({
+      pty,
+      front: () => this.front && !document.hidden && !this.facts?.away,
+      open: (id) => {
+        const t = id ? this.runs.of(id) : null;
+        if (id === null) (this.work.shut(), this.focus());
+        else if (t) this.work.open(t);
+        else this.work.show();
+      },
+      current: () => this.work.current,
+      focus: () => this.focus(),
+      moved: () => this.settleSoon(),
+    });
+    this.toWork.addEventListener("click", (e) => e.isTrusted && this.work.toggle());
     const toTerminal = h("button", { class: "tk-quiet", type: "button", title: `The same session in its terminal (${KEY})` }, "Terminal ", h("kbd", null, KEY));
     toTerminal.addEventListener("click", () => this.toggle());
     this.unfoldAll.addEventListener("click", () => this.setAll(!this.all));
@@ -193,10 +230,11 @@ export class TalkPage {
     this.el = h(
       "div",
       { class: "tk" },
-      h("div", { class: "tk-head" }, this.name, this.where, this.state, this.unfoldAll, toTerminal),
+      h("div", { class: "tk-head" }, this.name, this.where, this.state, this.unfoldAll, this.toWork, toTerminal),
       this.blocky,
       h("div", { class: "tk-body" }, this.finder, this.addressBar, this.scroller, this.below),
-      h("div", { class: "tk-foot" }, this.cards, this.panels.el, this.box.el),
+      h("div", { class: "tk-foot" }, this.cards, this.panels.el, this.box.el, this.runs.el),
+      this.work.el,
     );
     this.settleCards = onlyStill(this.cards, "button");
     this.back.addEventListener("click", () => this.toggle());
@@ -233,6 +271,13 @@ export class TalkPage {
       if (e.deltaY < 0) this.follow = false;
     });
     on(this.scroller, "mousedown", () => (this.held = null));
+    on(this.el, DROPPED, (e: CustomEvent<Dropped>) => {
+      const { paths, path, text } = e.detail;
+      if (paths.length) void this.box.addFiles(paths.map(slashes));
+      else if (path) this.box.putPath(path);
+      else if (text) this.box.put(seen(text));
+      this.focus();
+    });
     on(this.below, "click", () => this.toEnd());
     // With a suggestion of the system in it the first Escape would only put that away.
     for (const a of ["autocomplete", "autocorrect", "autocapitalize"]) this.findIn.setAttribute(a, "off");
@@ -242,7 +287,7 @@ export class TalkPage {
     });
     on(document, "visibilitychange", () => (this.tell(), !document.hidden && this.soon()));
     this.offs.push(this.ctx.on("text-size", () => this.box.fit()));
-    const size = new ResizeObserver(() => this.settle());
+    const size = new ResizeObserver(() => (this.beside(), this.settle()));
     size.observe(this.scroller);
     // What comes into sight gets its real height only then.
     size.observe(this.col);
@@ -286,6 +331,8 @@ export class TalkPage {
     clear(this.cards);
     this.settleCards();
     this.panels.shut();
+    this.work.shut();
+    this.runs.end();
     this.tab.pane.classList.remove("tk-front");
     for (const el of [this.el, this.why, this.back]) el.remove();
     void api.talkClose(this.pty).catch(() => {});
@@ -484,6 +531,7 @@ export class TalkPage {
       }, (e) => this.ctx.toast("Could not read all of it: " + errText(e), "error"));
     } else if (which === "fold") this.setAll(!this.all);
     else if (which === "terminal") this.toTerminal();
+    else if (which === "work") this.work.show();
     else if (which === "now") void this.goNow();
     else this.panels.show(which, words);
   }
@@ -685,6 +733,7 @@ export class TalkPage {
     this.judge();
     this.head();
     this.drawBlocky();
+    this.runs.see(this.facts);
     if (seen.facts.state !== "answers") this.stopped = false;
     this.box.see(this.facts);
     const at = JSON.stringify([seen.facts.live, seen.facts.state, seen.facts.session, seen.facts.mode]);
@@ -863,6 +912,8 @@ export class TalkPage {
     const waiting = this.asks.length;
     const { text: word, needs } = stateWord(f, waiting);
     this.name.textContent = this.tab.title();
+    this.toWork.classList.toggle("is-on", f.background);
+    this.toWork.title = f.background ? "Something runs in the background of this session" : "What runs beside this session";
     const at = this.tab.spec.machine;
     this.where.textContent = [unsure(f), at !== "local" && machineName(at), f.cwd && folder(f.cwd), f.branch, f.model, f.context && Math.round(f.context / 1000) + "k tokens"].filter(Boolean).join(" · ");
     this.where.title = unsure(f) ? "Claude's own note of this session cannot be read. What you send goes to the terminal, whatever conversation runs there." : (f.cwd ?? "");
@@ -880,6 +931,18 @@ export class TalkPage {
     // Its end is in sight together with what the person said last.
     if (this.room.offsetHeight) this.held = this.blocks().filter((b) => b.kind === "said").pop()?.id ?? null;
     this.settle();
+  }
+
+  /** The panel at the side begins under the head. In a narrow page it leaves the box and the questions free. */
+  private beside(): void {
+    const on = this.work.isOpen;
+    this.runs.draw();
+    this.el.classList.toggle("has-side", on);
+    this.toWork.setAttribute("aria-expanded", String(on));
+    if (!on) return;
+    const body = this.scroller.parentElement!;
+    this.work.el.style.setProperty("--side-top", body.offsetTop + "px");
+    this.work.el.style.setProperty("--side-foot", this.el.clientHeight - body.offsetTop - body.offsetHeight + "px");
   }
 
   /** The room under the last message, so that it can stand at the top while the answer is short. */
@@ -993,6 +1056,13 @@ export class TalkPage {
     const take = () => (e.preventDefault(), e.stopPropagation());
     const main = appKeys(e) || (mainKey(e) && !e.shiftKey && !e.altKey);
     const field = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+    if (this.work.el.contains(e.target as Node) && !main) {
+      // Its keys are its own: Escape here stops no answer.
+      if (e.key === "Escape" && !e.isComposing) (take(), this.work.escape());
+      return;
+    }
+    // Back into the box. It stops nothing either.
+    if (this.runs.el.contains(e.target as Node) && e.key === "Escape") return void (take(), this.focus());
     if (!field) this.held = null;
     if (main && e.key.toLowerCase() === "f") {
       take();

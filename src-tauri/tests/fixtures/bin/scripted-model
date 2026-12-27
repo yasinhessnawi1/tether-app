@@ -75,6 +75,20 @@ def tether(body, new, names):
         return use(shell, command="sleep 600", description="Waits", run_in_background=True)
 
 
+def these(body, names):
+    """"Run these: [...]" in what was said last: one command after the other, whatever became of the one before."""
+    steps, done = None, 0
+    for m in body["messages"]:
+        for b in [dict(type="text", text=m["content"])] if isinstance(m["content"], str) else m["content"]:
+            if b["type"] == "text" and m["role"] == "user" and "Run these: [" in b["text"]:
+                steps, done = json.JSONDecoder().raw_decode(b["text"].split("Run these: ", 1)[1])[0], 0
+            done += b["type"] == "tool_use"
+    shell = next((n for n in ("Bash", "PowerShell") if n in names), None)
+    if steps and shell and done < len(steps):
+        return dict(type="tool_use", id="toolu_these%06d" % next(ids), name=shell, input={"command": steps[done], "description": "A step"})
+    return dict(type="text", text="These are done.") if steps and done == len(steps) else None
+
+
 def answer(body):
     # Everything since its last answer: what a hook adds may be a message of its own after the prompt.
     new = []
@@ -84,7 +98,7 @@ def answer(body):
         new[:0] = [{"type": "text", "text": m["content"]}] if isinstance(m["content"], str) else m["content"]
     text = "\n".join(words(new))
     names = [t["name"] for t in body.get("tools", [])]
-    own = tether(body, new, names) if len(sys.argv) > 1 else None
+    own = (tether(body, new, names) if len(sys.argv) > 1 else None) or these(body, names)
     if own:
         return own
     if "use the list" in text and "mcp__persona__list" in names:
@@ -122,6 +136,10 @@ def answer(body):
     if "make the file" in text and shell:
         make = "touch" if shell == "Bash" else "New-Item"
         return dict(type="tool_use", id="toolu_scripted0002", name=shell, input={"command": make + " made-by-the-model", "description": "Make it"})
+    if "start a long command" in text and shell:
+        return dict(type="tool_use", id="toolu_beside%06d" % next(ids), name=shell, input={"command": "echo it-has-begun; sleep 600", "description": "Waits long", "run_in_background": True})
+    if "start a slow agent" in text and "Agent" in names:
+        return dict(type="tool_use", id="toolu_beside%06d" % next(ids), name="Agent", input={"description": "Speaks slowly", "prompt": "Speak word by word", "subagent_type": "general-purpose", "run_in_background": True})
     if "who speaks" in text:
         said = [l.strip() for l in text.split("\n") if l.strip().startswith(("speaker:", "[pasted ", "[end of pasted ")) or "pasted_content" in l]
         return dict(type="text", text="\n".join(["marked: %s" % ("<pasted_content" in text)] + said))
@@ -183,7 +201,9 @@ class Model(BaseHTTPRequestHandler):
         slow = body.get("stream") and block["type"] == "text" and last(body)
         if slow and "think first" in slow:
             time.sleep(15)
-        if slow and "word by word" in slow:
+        # What an agent is told may stand before other words.
+        begins = body.get("stream") and not any(m["role"] == "assistant" for m in body["messages"]) and "Speak word by word" in json.dumps(body["messages"])
+        if begins or slow and "word by word" in slow:
             return self.slowly(body)
         stop = "tool_use" if block["type"] == "tool_use" else "end_turn"
         usage = dict(input_tokens=100, output_tokens=20, cache_creation_input_tokens=0, cache_read_input_tokens=0)

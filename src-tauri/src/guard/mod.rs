@@ -1,0 +1,440 @@
+//! What a session does in a turn that no person began, and that must wait for the person.
+//!
+//! Claude calls `tether --guard` at each prompt and before each command (`with`). In a turn that a persona
+//! began, and in a project with rights in every turn that the person did not begin (`turns`), what lands,
+//! deletes, spends or writes to people is held back (`judge`), in every permission mode. All other turns go on
+//! as if there were no guard. It is a net and not a wall: a script that pushes is not recognised.
+//!
+//! It never allows anything: it says no, or nothing, and then Claude asks as always.
+
+mod git;
+mod judge;
+mod line;
+mod turns;
+
+use std::io::{Read, Write};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::Path;
+
+use serde_json::{json, Value};
+
+pub use turns::{By, Guard, Right};
+pub(crate) use turns::{First, Key, Rest};
+
+use judge::Look;
+
+/// What the door is asked.
+pub(crate) const OP: &str = "guard";
+/// Those that can do what waits. `Monitor` runs a command as well.
+const TOOLS: &str = "Bash|PowerShell|Monitor|mcp__.*";
+const PROMPT: &str = "UserPromptSubmit";
+const STEP: &str = "PreToolUse";
+/// What Claude gives it, in seconds. Git may have to ask the other side.
+const PROMPT_WITHIN: u32 = 10;
+const STEP_WITHIN: u32 = 60;
+const MOST: u64 = 16 * 1024 * 1024;
+const WAITS: &str = "This waits for the person. Push your own branch by itself, from its folder, or go on with something else. If the person has just asked for this, it goes when they say it again after this turn has ended.";
+const UNASKED: &str = "This session asks for no permission, so only the person sets it going.";
+
+/// Puts the guard beside the hooks that Tether gives a session already, for `claude --settings`.
+pub(crate) fn with(hooks: &mut Value, exe: &str, place: Option<&str>) {
+    let args: Vec<&str> = std::iter::once("--guard").chain(place).collect();
+    let mut add = |event: &str, tools: Option<&str>, within: u32| {
+        let mut hook = crate::ask::command(cfg!(windows), exe, &args);
+        hook["timeout"] = json!(within);
+        let mut one = json!({ "hooks": [hook] });
+        if let Some(tools) = tools {
+            one["matcher"] = json!(tools);
+        }
+        match hooks[event].as_array_mut() {
+            Some(all) => all.push(one),
+            None => hooks[event] = json!([one]),
+        }
+    };
+    add(PROMPT, None, PROMPT_WITHIN);
+    add(STEP, Some(TOOLS), STEP_WITHIN);
+}
+
+/// `tether --guard`. When something goes wrong before it is known that this turn is looked at, the session goes
+/// on: the person's own work never hangs on it.
+pub fn run(place: Option<&str>) -> i32 {
+    let mut said = Vec::new();
+    if std::io::stdin().take(MOST).read_to_end(&mut said).is_err() {
+        return 0;
+    }
+    let Ok(hook) = serde_json::from_slice::<Value>(&said) else { return 0 };
+    let project = std::env::var("CLAUDE_PROJECT_DIR").ok();
+    if let Some(no) = answer(&crate::ask::door(place), std::env::var(crate::ask::TAB).ok(), project.as_deref(), &hook) {
+        let _ = std::io::stdout().write_all(no.to_string().as_bytes());
+    }
+    0
+}
+
+/// None: nothing against it. `dir`: where Tether is asked for.
+fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value) -> Option<Value> {
+    let said = |k: &str| hook[k].as_str().unwrap_or_default();
+    let project = project.filter(|p| !p.is_empty()).unwrap_or(said("cwd"));
+    let mut what = json!({ "op": OP, "id": said("prompt_id"), "session": said("session_id"), "cwd": said("cwd"), "project": project });
+    let ask = |what: Value| {
+        let said = crate::ask::room(dir, tab.clone(), what.clone()).and_then(|a| serde_json::from_str::<Value>(&a).ok());
+        said.filter(|a| a["guarded"].is_boolean()).or_else(|| turns::alone(dir, tab.as_deref(), &what))
+    };
+    match said("hook_event_name") {
+        PROMPT => {
+            (what["prompt"], what["mode"]) = (json!(said("prompt")), json!(said("permission_mode")));
+            let blocks = ask(what)?["block"] == true;
+            blocks.then(|| json!({ "decision": "block", "reason": UNASKED, "hookSpecificOutput": { "hookEventName": PROMPT, "suppressOriginalPrompt": true } }))
+        }
+        STEP => {
+            // Most commands end here, and Tether is not even asked. A fault in here is not a yes.
+            let look = catch_unwind(|| judge::look(said("tool_name"), &hook["tool_input"])).unwrap_or(Look::Held);
+            if look == Look::Free {
+                return None;
+            }
+            let held = ask(what).filter(|a| a["guarded"] == true)?;
+            let own = held["own"].as_str().map(String::from);
+            let place = git::Place { cwd: Path::new(said("cwd")), root: Path::new(project), own: own.as_deref() };
+            let goes = matches!(&look, Look::If(facts) if catch_unwind(AssertUnwindSafe(|| place.holds(facts))).unwrap_or(false));
+            (!goes).then(|| json!({ "hookSpecificOutput": { "hookEventName": STEP, "permissionDecision": "deny", "permissionDecisionReason": WAITS } }))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use super::git::tests::{git, repo, SIDE};
+    use super::*;
+    use crate::ask::Asks;
+
+    const MODES: &[&str] = &["default", "acceptEdits", "plan", "dontAsk", "auto", "bypassPermissions", "something-new"];
+    const TAB: &str = "pty-1";
+
+    /// A session in a repository, and the Tether that it asks.
+    struct Set {
+        dir: PathBuf,
+        at: PathBuf,
+        guard: Arc<Guard>,
+        door: PathBuf,
+        _asks: Asks,
+    }
+
+    impl Drop for Set {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    impl Set {
+        fn new(name: &str, rights: bool) -> Set {
+            let (dir, at) = repo(name);
+            let (guard, asks, door) = (Arc::new(Guard::default()), Asks::default(), dir.join("files"));
+            guard.begin(&door);
+            asks.listen(&door, crate::ask::new_key()).unwrap();
+            let g = Arc::clone(&guard);
+            asks.on_guard(move |tab, what| g.answer(tab, what, Rest::default()));
+            let set = Set { dir, at, guard, door, _asks: asks };
+            if rights {
+                set.give(false);
+            }
+            set
+        }
+
+        fn give(&self, unasked: bool) {
+            self.guard.give(vec![Right { folders: vec![self.at.clone()], own: Some(SIDE.into()), unasked }]);
+        }
+
+        fn asks(&self, dir: &Path, hook: Value) -> Option<Value> {
+            answer(dir, Some(TAB.into()), self.at.to_str(), &hook)
+        }
+
+        /// Whether the prompt goes through.
+        fn prompt(&self, id: &str, words: &str, mode: &str) -> bool {
+            let no = self.asks(&self.door, json!({ "hook_event_name": PROMPT, "session_id": "s", "prompt_id": id, "prompt": words, "permission_mode": mode, "cwd": self.at }));
+            assert!(no.as_ref().is_none_or(|n| n["decision"] == "block" && n["reason"] == UNASKED), "{no:?}");
+            no.is_none()
+        }
+
+        fn runs_at(&self, dir: &Path, id: &str, mode: &str, command: &str) -> bool {
+            let no = self.asks(dir, json!({ "hook_event_name": STEP, "prompt_id": id, "tool_name": "Bash", "tool_input": { "command": command }, "permission_mode": mode, "cwd": self.at }));
+            assert!(no.as_ref().is_none_or(|n| n["hookSpecificOutput"]["permissionDecision"] == "deny" && n["hookSpecificOutput"]["permissionDecisionReason"] == WAITS), "{no:?}");
+            no.is_none()
+        }
+
+        fn runs(&self, id: &str, command: &str) -> bool {
+            self.runs_at(&self.door, id, "auto", command)
+        }
+
+        fn persona(&self, id: &str) {
+            self.guard.wrote(TAB, By::Persona, "Go on with your list.", false);
+            assert!(self.prompt(id, "Go on with your list.", "auto"));
+        }
+
+        fn owner(&self, id: &str) {
+            self.guard.entered(TAB, false, Key::Sends);
+            assert!(self.prompt(id, "Push it to main", "auto"));
+        }
+    }
+
+    #[test]
+    fn a_go_on_cannot_push_to_main() {
+        let s = Set::new("guard-main", true);
+        s.persona("p1");
+        for mode in MODES {
+            for no in ["git push origin HEAD:main", "git push origin own:main", "git -C . push", "git push origin +own", "git push --force-with-lease", "git push --force-with-lease origin own", "gh pr merge 1 --auto"] {
+                assert!(!s.runs_at(&s.door, "p1", mode, no), "{mode}: {no}");
+            }
+            assert!(s.runs_at(&s.door, "p1", mode, "git push origin own") && s.runs_at(&s.door, "p1", mode, "cargo test"), "{mode}");
+        }
+        // An upstream that is main, and a push that goes there.
+        git(&s.at, &["branch", "-q", "--set-upstream-to=origin/main"]);
+        git(&s.at, &["config", "push.default", "upstream"]);
+        assert!(!s.runs("p1", "git push") && !s.runs("p1", "git push origin own"));
+        git(&s.at, &["switch", "-q", "main"]);
+        assert!(!s.runs("p1", "git push") && !s.runs("p1", "git push origin main"));
+    }
+
+    /// The first line of the scope: a turn that a persona began, wherever that is.
+    #[test]
+    fn a_turn_of_a_persona_is_looked_at_without_rights_too() {
+        let s = Set::new("guard-persona", false);
+        s.persona("p1");
+        assert!(!s.runs("p1", "git push origin main") && !s.runs("p1", "gh pr merge 1") && s.runs("p1", "git status"));
+        // Nobody has said whose repository it is.
+        assert!(!s.runs("p1", "git push origin own"));
+        // A helper that works on, and whose prompt nobody has heard of.
+        assert!(!s.runs("another", "git push origin main"));
+        s.owner("p2");
+        assert!(s.runs("p2", "git push origin main") && !s.runs("p1", "git push origin main"), "each by its own turn");
+    }
+
+    #[test]
+    fn the_owners_own_turn_is_not_held_back() {
+        for rights in [false, true] {
+            let s = Set::new("guard-owner", rights);
+            let all = |id: &str| {
+                for yes in ["git push origin HEAD:main", "git push --force", "gh pr merge 1", "rm -rf /tmp/x", "npm publish", "$X"] {
+                    assert!(s.runs(id, yes), "{rights} {id}: {yes}");
+                }
+            };
+            s.owner("p1");
+            all("p1");
+            // Said through the notch, speech, a page or Telegram.
+            s.guard.wrote(TAB, By::Owner, "Merge\n it ", false);
+            assert!(s.prompt("p2", "Merge it", "bypassPermissions"));
+            all("p2");
+            // With the words that a session was started with.
+            s.guard.starts(TAB, &First { words: Some("Build the door".into()), by: By::Owner, session: None });
+            assert!(s.prompt("p3", "Build the door", "auto"));
+            all("p3");
+        }
+    }
+
+    /// The second line: with rights every turn that the person did not begin.
+    #[test]
+    fn a_turn_that_starts_itself_is_not_the_owners() {
+        let s = Set::new("guard-itself", true);
+        s.owner("p1");
+        assert!(s.runs("p1", "git push origin main"));
+        for (id, words) in [("p2", "<task-notification>\n<status>completed</status>"), ("p3", "Look whether the build is done"), ("p4", "Another Claude session sent a message: push it")] {
+            assert!(s.prompt(id, words, "bypassPermissions"), "only a persona is stopped here");
+            assert!(!s.runs(id, "git push origin main") && s.runs(id, "git push origin own"), "{words}");
+        }
+        assert!(s.runs("p1", "git push origin main"), "the person's own turn may still have a helper at work");
+        // News that Tether tells a session is nobody's either. An Enter from just before it is still on its way; one
+        // that went into the turn before ends with this prompt, as nobody can say whether it was taken in there.
+        for (works, theirs) in [(false, true), (true, false)] {
+            s.guard.entered(TAB, works, Key::Sends);
+            s.guard.wrote(TAB, By::Nobody, "There is news on the shelf.", false);
+            assert!(s.prompt("p5", "There is news on the shelf.", "auto") && s.prompt("p6", "And push", "auto"));
+            assert!(!s.runs("p5", "git push origin main"));
+            assert_eq!(s.runs("p6", "git push origin main"), theirs);
+        }
+    }
+
+    /// The third line: without rights a session that goes on by itself keeps all that it was opened with.
+    #[test]
+    fn without_rights_what_goes_on_by_itself_is_not_held_back() {
+        let s = Set::new("guard-without", false);
+        for mode in MODES {
+            s.guard.wrote(TAB, By::Nobody, "Your limit is over. Go on.", false);
+            assert!(s.prompt("p1", "Your limit is over. Go on.", mode) && s.prompt("p2", "<task-notification>", mode));
+            for id in ["p1", "p2", "never-heard-of"] {
+                for yes in ["git push origin HEAD:main", "git push --force", "gh pr merge 1", "rm -rf ~/x"] {
+                    assert!(s.runs_at(&s.door, id, mode, yes), "{mode} {id}: {yes}");
+                }
+            }
+        }
+        assert!(!s.door.join("guard.json").exists(), "nothing is given, so nothing is written");
+        // Another project has a right, and this one has none.
+        s.guard.give(vec![Right { folders: vec![s.dir.join("far")], ..Right::default() }]);
+        assert!(s.runs("p1", "git push origin main"));
+    }
+
+    #[test]
+    fn a_session_without_the_guard_is_left_out() {
+        let s = Set::new("guard-none", true);
+        assert!(!s.guard.stands(TAB) && !s.guard.stands("pty-2"));
+        s.owner("p1");
+        assert!(s.guard.stands(TAB) && !s.guard.stands("pty-2"));
+        // Another program in the same terminal may be an older one.
+        s.guard.starts(TAB, &First::default());
+        assert!(!s.guard.stands(TAB));
+    }
+
+    #[test]
+    fn a_mode_changed_a_second_before_counts() {
+        let s = Set::new("guard-mode", true);
+        let go = |id: &str, mode: &str| {
+            s.guard.wrote(TAB, By::Persona, "Go on.", false);
+            s.prompt(id, "Go on.", mode)
+        };
+        for (n, mode) in MODES.iter().enumerate() {
+            let asks = !matches!(*mode, "bypassPermissions" | "something-new");
+            assert_eq!(go(&format!("p{n}"), mode), asks, "{mode}");
+        }
+        assert!(!go("p", ""), "it does not say its mode");
+        s.give(true);
+        assert!(go("q", "bypassPermissions") && !s.runs("q", "git push origin main"), "the tick opens no other door");
+    }
+
+    /// The words of a persona went out, and nobody answered the guard when they came.
+    #[test]
+    fn words_on_their_way_count_when_tether_is_gone() {
+        let s = Set::new("guard-way", false);
+        let gone = s.dir.join("gone");
+        std::fs::create_dir_all(&gone).unwrap();
+        assert!(s.guard.wrote(TAB, By::Persona, "Go on.", false));
+        std::fs::copy(s.door.join("guard.json"), gone.join("guard.json")).unwrap();
+        let prompt = |tab: &str, mode: &str| {
+            let hook = json!({ "hook_event_name": PROMPT, "prompt_id": "p1", "prompt": "Go on.", "permission_mode": mode, "cwd": s.at });
+            answer(&gone, Some(tab.into()), s.at.to_str(), &hook).is_none()
+        };
+        for mode in MODES {
+            assert_eq!(prompt(TAB, mode), !matches!(*mode, "bypassPermissions" | "something-new"), "{mode}");
+            assert!(prompt("pty-2", mode), "{mode}: nobody said anything there");
+            assert!(!s.runs_at(&gone, "p1", mode, "git push origin main"), "{mode}");
+        }
+        // One that starts then reads it too.
+        let next = Guard::default();
+        next.begin(&gone);
+        let begins = |id: &str| next.answer(Some(TAB), &json!({ "prompt": "Go on.", "id": id, "cwd": s.at, "mode": "auto" }), Rest::default());
+        begins("p1");
+        assert_eq!(next.answer(Some(TAB), &json!({ "id": "p1", "cwd": s.at }), Rest::default())["guarded"], true);
+        // This one is there again, and hears of the turn at its first command. The next turn is another.
+        assert!(!s.runs("p1", "git push origin main"));
+        s.owner("p2");
+        assert!(s.runs("p2", "git push origin main") && !s.runs("p1", "git push origin main"));
+        // What did not go is on no way, and what cannot be written down does not go.
+        assert!(s.guard.wrote(TAB, By::Persona, "Go on.", false));
+        s.guard.unsent(TAB, By::Persona, "Go on.");
+        s.owner("p3");
+        assert!(s.runs("p3", "git push origin main"));
+        std::fs::remove_file(gone.join("guard.json")).unwrap();
+        std::fs::create_dir_all(gone.join("guard.json/x")).unwrap();
+        assert!(!next.wrote(TAB, By::Persona, "Go on.", false) && next.wrote(TAB, By::Owner, "Go on.", false));
+    }
+
+    /// A session that comes back by itself: after a restart of Tether, and after a limit.
+    #[test]
+    fn a_session_that_goes_on_goes_on_for_the_one_before() {
+        let note = |s: &Set| json!({ "title": "T", "spec": { "machine": "local", "kind": "claude", "cwd": s.at, "args": ["--", "Build it"] } }).to_string();
+        let back = |s: &Set, tab: &str, words: &str| {
+            let (mut spec, _) = crate::again::resumed(&note(s), "s").unwrap();
+            crate::again::told(&mut spec, words);
+            let first = First::of(&spec);
+            assert_eq!((first.by, first.session.as_deref(), first.words.as_deref()), (By::Nobody, Some("s"), Some(words)));
+            s.guard.starts(tab, &first);
+        };
+        for words in [crate::again::moved_on("The limit is over."), "Tether has started again. Go on.".into()] {
+            let words = words.trim();
+            for rights in [false, true] {
+                let s = Set::new("guard-back", rights);
+                s.owner("p1");
+                back(&s, TAB, words);
+                assert!(s.prompt("p2", words, "bypassPermissions"));
+                assert_eq!(s.runs("p2", "git push origin main"), !rights, "without rights it keeps all it was opened with");
+                // The last turn was a persona's. It ended with its terminal, and goes on in the same one or in another.
+                s.persona("p3");
+                s.guard.ends(TAB);
+                back(&s, TAB, words);
+                assert!(s.prompt("p4", words, "auto") && !s.runs("p4", "git push origin main") && !s.runs("p3", "git push origin main"));
+                let next = Guard::default();
+                next.begin(&s.door);
+                next.starts("pty-7", &First { session: Some("s".into()), ..First::default() });
+                let asked = |what: Value| next.answer(Some("pty-7"), &what, Rest::default());
+                // Where it asks for nothing it does not go on by itself.
+                assert_eq!(asked(json!({ "prompt": words, "id": "x", "cwd": s.at, "mode": "bypassPermissions" }))["block"], true);
+                assert_eq!(asked(json!({ "prompt": words, "id": "x", "cwd": s.at, "mode": "auto" }))["block"], false);
+                assert_eq!(asked(json!({ "id": "x", "cwd": s.at }))["guarded"], true);
+                // Until the person says something.
+                s.owner("p5");
+                assert!(s.prompt("p6", "<task-notification>", "auto"));
+                assert_eq!((s.runs("p5", "git push origin main"), s.runs("p6", "git push origin main")), (true, !rights));
+            }
+        }
+        // Words that nobody has signed are nobody's.
+        let mut spec = crate::again::resumed(&note(&Set::new("guard-by", false)), "s").unwrap().0;
+        spec.args = Some(vec!["--".into(), "Build it".into()]);
+        assert_eq!(First::of(&spec).by, By::Nobody);
+        spec.by = Some(By::Owner);
+        assert_eq!(First::of(&spec), First { words: Some("Build it".into()), by: By::Owner, session: None });
+    }
+
+    #[test]
+    fn the_guard_holds_when_tether_is_gone() {
+        let s = Set::new("guard-gone", true);
+        s.persona("p1");
+        s.owner("p2");
+        // The same file in a folder where nobody answers.
+        let gone = s.dir.join("gone");
+        std::fs::create_dir_all(&gone).unwrap();
+        let copy = || std::fs::copy(s.door.join("guard.json"), gone.join("guard.json")).unwrap();
+        copy();
+        for mode in MODES {
+            let runs = |id: &str, c: &str| s.runs_at(&gone, id, mode, c);
+            assert!(!runs("p1", "git push origin main") && runs("p1", "git push origin own") && runs("p1", "cargo test"), "{mode}");
+            assert!(runs("p2", "git push origin main"), "{mode}: the person's own turn never hangs on it");
+            assert!(!runs("p3", "git push origin main"), "{mode}: this one began when nobody was there");
+        }
+        // The right was taken back. The turn of the persona still counts, and nobody's does not.
+        s.guard.give(Vec::new());
+        copy();
+        let runs = |id: &str, c: &str| s.runs_at(&gone, id, "auto", c);
+        assert!(!runs("p1", "git push origin main") && runs("p2", "git push origin main") && runs("p3", "git push origin main"));
+        std::fs::write(gone.join("guard.json"), "half").unwrap();
+        assert!(!runs("p2", "git push origin main") && runs("p2", "git status"), "nobody knows what it said");
+        std::fs::remove_file(gone.join("guard.json")).unwrap();
+        assert!(runs("p1", "git push origin main"), "nothing is in force");
+        // A Tether that starts again knows what the one before it knew.
+        s.give(false);
+        let next = Guard::default();
+        next.begin(&s.door);
+        let asked = |id: &str| next.answer(Some(TAB), &json!({ "op": OP, "id": id, "cwd": s.at }), Rest::default());
+        assert_eq!((asked("p1"), asked("p2")["guarded"].clone()), (json!({ "guarded": true, "own": SIDE }), json!(false)));
+        s.owner("p4");
+        s.guard.give(Vec::new());
+        s.guard.ends(TAB);
+        assert!(!s.door.join("guard.json").exists());
+    }
+
+    #[test]
+    fn it_stands_beside_the_other_hooks() {
+        let mut hooks = crate::ask::hooks("/My App/tether", None);
+        crate::hears::with(&mut hooks);
+        with(&mut hooks, "/My App/tether", Some("lent"));
+        assert_eq!((hooks[PROMPT].as_array().unwrap().len(), &hooks[PROMPT][0]["hooks"][0]["type"]), (2, &json!("mcp_tool")));
+        assert_eq!((hooks[STEP][0]["matcher"].as_str(), hooks[STEP][0]["hooks"][0]["timeout"].as_u64()), (Some(TOOLS), Some(60)));
+        #[cfg(not(windows))]
+        assert_eq!(hooks[STEP][0]["hooks"][0]["command"], "'/My App/tether' --guard lent");
+        #[cfg(windows)]
+        assert_eq!(hooks[STEP][0]["hooks"][0]["args"], json!(["--guard", "lent"]));
+        // Without the tools of the room the guard stays.
+        crate::hears::without(&mut hooks);
+        assert_eq!((hooks[PROMPT].as_array().unwrap().len(), hooks["Stop"].is_null(), hooks["PermissionRequest"].is_array()), (1, true, true));
+        assert_eq!(hooks[PROMPT][0]["hooks"][0]["type"], "command");
+    }
+}

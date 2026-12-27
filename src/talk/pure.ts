@@ -47,6 +47,8 @@ export interface Facts {
   missing: string | null;
   /** why text comes only once it is finished; `restart`: the same session started again would show it live */
   blocks: { why: string; restart: boolean } | null;
+  /** what Claude suggests to say next */
+  suggests?: string;
   /** the line to the paired machine that runs it is down; only this page says so */
   away?: boolean;
 }
@@ -109,8 +111,8 @@ export type Outcome = "sent" | "handed" | "stands" | "asks" | "works" | "typed" 
 
 /** One call of a tool with what came of it. */
 export interface Step { row: Row; result: Row | null }
-export interface Work { kind: "work"; id: string; steps: Step[]; ms: number | null }
-export type Block = { kind: "said" | "text" | "note" | "ran" | "compact" | "unknown"; id: string; row: Row; out?: Row[] } | Work;
+export interface Work { kind: "work"; id: string; steps: Step[] }
+export type Block = { kind: "said" | "text" | "note" | "ran" | "compact" | "turn" | "unknown"; id: string; row: Row; out?: Row[] } | Work;
 
 /** The rows as the blocks of a page. Work between two texts is one block. */
 export function blocks(rows: readonly Row[]): Block[] {
@@ -119,12 +121,10 @@ export function blocks(rows: readonly Row[]): Block[] {
   const calls = new Set(rows.flatMap((r) => (r.kind === "tool" && r.call ? [r.call] : [])));
   const out: Block[] = [];
   let work: Work | null = null;
-  /** The last work of the answer that is being read: its time belongs there. */
-  let lastWork = null as Work | null;
   for (const row of rows) {
     if (row.kind === "tool" || row.kind === "thinking" || (row.kind === "result" && !calls.has(row.call ?? ""))) {
       if (!work) {
-        work = lastWork = { kind: "work", id: row.id, steps: [], ms: null };
+        work = { kind: "work", id: row.id, steps: [] };
         out.push(work);
       }
       work.steps.push(row.kind === "result" ? { row, result: row } : { row, result: (row.call && results.get(row.call)) || null });
@@ -132,9 +132,8 @@ export function blocks(rows: readonly Row[]): Block[] {
     }
     if (row.kind === "result") continue;
     if (row.kind === "turn") {
-      const ms = row.more?.ms;
-      if (lastWork && typeof ms === "number") lastWork.ms = ms;
-      work = lastWork = null;
+      if (typeof row.more?.ms === "number") out.push({ kind: "turn", id: row.id, row });
+      work = null;
       continue;
     }
     const before = out[out.length - 1];
@@ -155,7 +154,6 @@ export function blocks(rows: readonly Row[]): Block[] {
       (before.out ??= []).push(row);
       continue;
     }
-    if (row.kind === "person") lastWork = null;
     const kind = ({ person: "said", claude: "text", notice: "note", shell: "ran", command: "ran", compact: "compact" } as const)[row.kind];
     out.push({ kind, id: row.id, row });
   }
@@ -167,7 +165,7 @@ export const newKinds = (b: Exclude<Block, Work>): string[] => unknowns([b.row, 
 
 /** Changes when the block has to be drawn anew. */
 export const stamp = (b: Block): string =>
-  b.kind === "work" ? b.steps.map((s) => s.row.id + (s.result ? "+" : "")).join() + "|" + b.ms : b.id + "|" + (b.out?.length ?? 0) + "|" + (b.row.text?.length ?? 0);
+  b.kind === "work" ? b.steps.map((s) => s.row.id + (s.result ? "+" : "")).join() : b.id + "|" + (b.out?.length ?? 0) + "|" + (b.row.text?.length ?? 0);
 
 /** How it went, as the terminal has it too: one that failed counts for all, and what has no result yet is open. A thought is neither. */
 export function went(steps: readonly Step[]): "failed" | "open" | "ok" | null {
@@ -207,7 +205,13 @@ export function lasted(ms: number): string {
   return m < 60 ? m + " min" : Math.floor(m / 60) + " h" + (m % 60 ? " " + (m % 60) + " min" : "");
 }
 
-/** "Read 6 files, ran 2 commands, changed 2 files · +31 −6 · 2 min" */
+/** The line at the end of an answer. */
+export function turnLine(row: Row, done: string): string {
+  const { ms, agents } = row.more ?? {};
+  return ["Worked for " + lasted(Number(ms)), done && "done " + done, typeof agents === "number" && agents > 0 && count(agents, "agent") + " still at work then"].filter(Boolean).join(" · ");
+}
+
+/** "Read 6 files, ran 2 commands, changed 2 files · +31 −6" */
 export function summary(b: Work): string {
   const files = new Set<string>();
   const changes = new Set<string>();
@@ -239,7 +243,7 @@ export function summary(b: Work): string {
     thought && b.steps.length === thought && "thought",
   ].filter(Boolean) as string[];
   const text = parts.join(", ");
-  return [text[0]?.toUpperCase() + text.slice(1), plus + minus > 0 && `+${plus} −${minus}`, failed && failed + " failed", b.ms !== null && lasted(b.ms)].filter(Boolean).join(" · ");
+  return [text[0]?.toUpperCase() + text.slice(1), plus + minus > 0 && `+${plus} −${minus}`, failed && failed + " failed"].filter(Boolean).join(" · ");
 }
 /** Nothing in it has a name of its own. */
 const parts0 = (b: Work): boolean => !b.steps.some((s) => ["command", "file", "change", "web", "agent"].includes(s.row.shape ?? ""));

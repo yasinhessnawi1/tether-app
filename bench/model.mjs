@@ -4,11 +4,12 @@
 // A prompt names its play with a word `play:<name>`. Which step comes next is counted from the
 // conversation in the request, so agents, retries and side questions need no memory here.
 //
-// A step is { text?, thinking?, pieces?, gap?, before?, tools?, wait?, error? }, or a function of the
+// A step is { text?, thinking?, pieces?, gap?, before?, tools?, wait?, usage?, error? }, or a function of the
 // request that gives one:
 //   text      what is said, in `pieces` pieces with `gap` milliseconds between them
 //   before    milliseconds of silence first
 //   wait      an async function that is awaited before the tools are named
+//   usage     other counts than the small ones
 //   tools     [{ name, input }]
 //   error     { status, type, message } instead of an answer
 import http from "node:http";
@@ -80,7 +81,7 @@ export class Model {
     let gone = false;
     a.on("close", () => (gone = !a.writableEnded));
     const id = `msg_bench${String(this.requests.length).padStart(6, "0")}`;
-    const usage = { input_tokens: 100, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 1 };
+    const usage = { input_tokens: 100, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 1, ...now.usage };
     const whole = { id, type: "message", role: "assistant", model: body.model, content: [], stop_reason: null, stop_sequence: null, usage };
     const stop = now.tools?.length ? "tool_use" : "end_turn";
     const tools = (now.tools ?? []).map((t, i) => ({ type: "tool_use", id: `toolu_${id.slice(4)}_${i}`, name: t.name, input: t.input }));

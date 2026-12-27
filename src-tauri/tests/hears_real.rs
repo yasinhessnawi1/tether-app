@@ -46,7 +46,7 @@ impl Session {
                 self.lead.nudge(far.into_inner());
                 rang = Some(Instant::now());
             }
-            let now = || format!("{:?}, beside {:?}, held {:?}", self.ptys.doing(&self.tab), self.ptys.beside(&self.tab), self.ptys.held(&self.tab));
+            let now = || format!("{:?}, beside {:?}, held {:?}, named {:?}", self.ptys.doing(&self.tab), self.ptys.beside(&self.tab), self.ptys.held(&self.tab), self.ptys.work().named(&self.tab));
             assert!(from.elapsed() < Duration::from_secs(secs), "waited for {what}: {}\n{}", now(), self.heard().join("\n"));
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -101,6 +101,8 @@ fn news_reaches_the_real_claude() {
 
     s.sends("Ask the shelf");
     s.until("the question", 60, |s| s.ptys.shelf().all().len() == 1 && s.rests());
+    // What Claude says at the end of each turn of what runs beside it.
+    s.until("that nothing runs", 10, |s| s.ptys.work().named(&s.tab) == Some(vec![]));
     s.sends("Start the agent");
     s.until("its turn is over and the agent works", 60, |s| s.rests() && s.ptys.beside(&s.tab) == Some(true));
     // Nothing changes while it is looked at, and nobody would lose the agent.
@@ -118,6 +120,12 @@ fn news_reaches_the_real_claude() {
     s.until("its turn is over and a command runs too", 60, |s| s.sent("Start the command") && s.rests());
     s.hears("a word beside a background command", "second word", 60);
     s.until("the prompt again", 60, Session::rests);
+
+    s.until("that both run", 10, |s| {
+        let mut names = s.ptys.work().named(&s.tab).unwrap_or_default();
+        names.sort();
+        names == ["Looks", "Waits"]
+    });
 
     // In the middle of a long turn, while a draft stands at the prompt.
     let steps = |s: &Session| s.heard().iter().filter(|l| l.contains("a step is done")).count();

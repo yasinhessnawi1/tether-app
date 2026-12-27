@@ -25,7 +25,7 @@ use base64::Engine;
 use tether_lib::types::{PtyEvent, PtySpec, SessionInfo};
 use tether_lib::peer::{self, code::Code, net::{Me, Net, Reach}, service::Local, store::{identity, Peer, Store}};
 use tether_lib::own::{self, Met, Own, Said};
-use tether_lib::talk::{far::{Far, Step, STEP}, Facts, Message, State, Views};
+use tether_lib::talk::{work::Act, far::{Far, Step, STEP}, Facts, Message, State, Views};
 use tether_lib::{again, carry, fsops, keeper, machines, moving, pdf, profiles, pty, remote, sessions, ssh, switch, talk, util};
 
 // ---------------------------------------------------------------- fixture
@@ -569,6 +569,7 @@ fn spec(machine: &str, kind: &str, cwd: &str, config: Option<&str>, args: &[&str
         cwd: cwd.into(),
         env_config_dir: config.map(str::to_string),
         args: if args.is_empty() { None } else { Some(args.iter().map(|a| a.to_string()).collect()) },
+        by: None,
         cols: 100,
         rows: 30,
     }
@@ -1994,8 +1995,29 @@ fn far_pages(fx: &Fx, mgr: &pty::PtyManager, there: &pty::PtyManager, machine: &
     fs::remove_file(past).unwrap();
     assert!(list("servers").unwrap_err().contains("live link") && list("secrets").is_err());
     assert!(far.more(mgr, &t.id, |tab| Step::Mode { tab, mode: "plan".into() }).is_err());
+    // What runs beside it there is read from here. Nothing of it is stopped without the mod.
+    let mut talk = fs::OpenOptions::new().append(true).open(&said).unwrap();
+    for line in [
+        serde_json::json!({ "type": "assistant", "uuid": "w1", "message": { "content": [{ "type": "tool_use", "id": "toolu_w", "name": "Monitor", "input": { "description": "Watches the gate", "command": "watch" } }] } }),
+        serde_json::json!({ "type": "user", "uuid": "w2", "timestamp": "2099-01-01T00:00:00.000Z", "toolUseResult": { "taskId": "m1", "timeoutMs": 1000, "persistent": false }, "message": { "content": [{ "type": "tool_result", "tool_use_id": "toolu_w", "content": "ok" }] } }),
+        serde_json::json!({ "type": "queue-operation", "operation": "enqueue", "timestamp": "2099-01-01T00:00:01.000Z", "content": "<task-notification><task-id>m1</task-id><event>it squeaks</event></task-notification>" }),
+    ] {
+        writeln!(talk, "{line}").unwrap();
+    }
+    let work = list("work").unwrap();
+    assert_eq!((work["can"].as_bool(), work["items"][0]["id"].as_str(), work["items"][0]["name"].as_str(), work["items"][0]["runs"].as_bool()), (Some(false), Some("m1"), Some("Watches the gate"), Some(true)), "{work}");
+    let task = |act: Act| far.more(mgr, &t.id, |tab| Step::Task { tab, id: "m1".into(), act });
+    assert_eq!(task(Act::Read { agent: None }).unwrap()["text"], "it squeaks");
+    assert!(task(Act::Stop).unwrap_err().contains("live link"));
+    // One that is older says that it does not know the list, and so does the page.
+    let older = Far::by(|_: &str, _: Step, _: Duration| Ok(serde_json::json!({ "not": "This Tether does not know that list." })));
+    assert!(older.more(mgr, &t.id, |tab| Step::List { tab, what: "work".into() }).unwrap_err().contains("in the terminal"));
     let name = far.more(mgr, &t.id, |tab| Step::Picture { tab, data: "iVBORw0KGgo=".into() }).unwrap();
     assert!(name.as_str().unwrap().ends_with(".png"), "{name}");
+    // Any other file lies there as a copy, under its own name.
+    let copy = far.more(mgr, &t.id, |tab| Step::File { tab, name: "../a note.txt".into(), data: "cmVlZHM=".into() }).unwrap();
+    assert_eq!(fs::read_to_string(copy.as_str().unwrap()).unwrap(), "reeds");
+    assert!(copy.as_str().unwrap().ends_with("a note.txt"), "{copy}");
     // It is not sent without the mod, and nothing of it stands there afterwards.
     let shows = Message { text: "Look".into(), empty: true, pictures: vec![name.as_str().unwrap().into()], ..Message::default() };
     assert!(far.press(mgr, &t.id, |tab| Step::Send { tab, message: shows }).unwrap_err().contains("live link"));

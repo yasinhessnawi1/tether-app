@@ -279,7 +279,8 @@ pub fn run_with_timeout(
                     let _ = child.wait();
                     break None;
                 }
-                thread::sleep(Duration::from_millis(15));
+                // Most of what runs here is done in a moment, and somebody may wait for several of them.
+                thread::sleep(Duration::from_millis(if start.elapsed() < Duration::from_millis(100) { 2 } else { 15 }));
             }
             Err(e) => {
                 let _ = child.kill();

@@ -461,6 +461,7 @@ mod tests {
             let (spec, after) = under(&a, Go::Switch, &s, &to, "/b/projects/w/s.jsonl").unwrap();
             let args = spec.args.unwrap();
             assert_eq!(args[..5], ["--resume", "s", "--model", "opus", "--"]);
+            assert_eq!(spec.by, Some(crate::guard::By::Nobody), "Tether says it, and not the person");
             assert!(args[5].starts_with("[From Tether, not typed by the person]") && args[5].contains("another account") && args.len() == 6, "{args:?}");
             assert_eq!((spec.machine.as_str(), spec.cwd.as_str(), spec.env_config_dir.as_deref()), ("local", "/w", Some("/b/")));
             let after: Value = serde_json::from_str(&after).unwrap();

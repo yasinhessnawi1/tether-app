@@ -7,7 +7,8 @@ import type { AppCtx, FileNotice, Workspace } from "../ctx";
 import { h, clear, basename } from "../dom";
 import { mountDocsBar } from "../docs/bar";
 import { DOCS } from "../docs/pure";
-import { capEntries, displayName, hasControlChars, mentionPath, relativeTo, sortEntries, unlisted, workspaceKey } from "./paths";
+import { capEntries, displayName, mentionPath, relativeTo, sortEntries, unlisted, workspaceKey } from "./paths";
+import { isPlain, NOT_PLAIN } from "../unseen";
 import { FILE_MANAGER, HERE } from "../platform";
 import { icon } from "../ui/icons";
 import { openMenu, type MenuItem } from "../ui/menu";
@@ -381,11 +382,8 @@ export function mountFileTree(
     if (!ws) return;
     const p = mentionPath({ machine: ws.machine, path }, claudeTarget);
     // typed into the terminal as keystrokes: an Enter or Ctrl+C inside a name would act as one
-    if (hasControlChars(p)) {
-      ctx.toast("Not sent: the file name contains control characters", "hint");
-      return;
-    }
-    ctx.sendToClaude("@" + p + " ");
+    if (!isPlain(p)) return ctx.toast(NOT_PLAIN, "hint");
+    ctx.sendToClaude(/\s/.test(p) ? `@"${p}" ` : `@${p} `);
   };
 
   const download = async (machine: string, path: string): Promise<void> => {

@@ -189,6 +189,7 @@ export interface PtySpec {
   cwd: string;
   envConfigDir?: string | null; // claude only
   args?: string[];              // claude only, e.g. ["--resume", id] | ["auth", "login"] | ["attach", id]
+  by?: "owner" | "nobody";      // who says the words after "--" in args; nobody when it is missing
   cols: number;
   rows: number;
 }
@@ -632,9 +633,14 @@ export const api = {
   talkList: (tab: string, what: ListName) => invoke<unknown>("talk_list", { tab, what }),
   /** Steps to another permission mode, only for the person who has just chosen it. The mode it is in then. */
   talkMode: (tab: string, mode: string) => invoke<string>("talk_mode", { tab, mode }),
+  /** Reads, stops or writes to one of what runs beside a session; the last two only for the person who has just pressed.
+   *  "stopped" or "told" once Claude has said so. Rejects with the reason. */
+  talkTask: (tab: string, id: string, act: { act: "read"; agent?: string } | { act: "stop" } | { act: "tell"; text: string }) => invoke<unknown>("talk_task", { tab, id, act }),
   /** What was handed to Claude and waits there goes at once. */
   talkNow: (tab: string) => invoke<Outcome>("talk_now", { tab }),
   /** Lays a picture (base64) where the session can read it. Its name, for talkSend. */
+  /** A file for the session, by its path here or by what was pasted. Where it lies there, or the name of a picture and what it shows. */
+  talkFile: (tab: string, what: { path: string } | { name: string; data: string }) => invoke<{ path?: string; picture?: string; data?: string }>("talk_file", { tab, ...what }),
   talkPicture: (tab: string, data: string) => invoke<string>("talk_picture", { tab, data }),
   talkStop: (tab: string) => invoke<Outcome>("talk_stop", { tab }),
   /** Ends the program of a session that rests and resumes the session with what shows its text live. */

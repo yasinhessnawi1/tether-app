@@ -2421,7 +2421,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await comes("after the start");
       await must(() => shown(".tk-said").length === 2 && shown(".tk-text").length === 2, () => "the page shows " + gist(page().innerText));
       if (page().querySelector("img, script, iframe, .tk a[href]") || document.body.dataset.bad) throw new Error("foreign text became more than text");
-      if (!/Read 1 file, ran 1 command, changed 1 file · \+2 −1 · 9 s/.test(one(".tk-work summary").textContent ?? "")) throw new Error("the work says " + one(".tk-work summary").textContent);
+      if (!/Read 1 file, ran 1 command, changed 1 file · \+2 −1$/.test(one(".tk-work summary").textContent ?? "")) throw new Error("the work says " + one(".tk-work summary").textContent);
+      if (!/^Worked for 9 s · done \d/.test(one(".tk-turn").textContent ?? "")) throw new Error("the end of the answer says " + one(".tk-turn").textContent);
       const size = () => one(".lay-claude .xterm-screen").getBoundingClientRect().width;
 
       // The keyboard: the page takes none of what is typed, and one key leads to the terminal and back.
@@ -2617,11 +2618,12 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       };
       lists.usage = { ...(lists.now as object), parts: [{ name: "System prompt", tokens: 3200 }, { name: "Tools", tokens: 14100 }, { name: "Memory files", tokens: 1900 }, { name: "Messages", tokens: 42100 }], files: [{ path: env.cwd + "/CLAUDE.md", type: "Project", tokens: 1900 }], cost: { usd: 1.42 } };
       let works = false;
+      let suggests: string | undefined;
       const real = { list: api.talkList, look: api.talkLook, mode: api.talkMode };
       api.talkList = async (_, what) => lists[what] ?? [];
       api.talkLook = async (tab, had) => {
         const s = await real.look(tab, had);
-        return "facts" in s ? { ...s, facts: { ...s.facts, live: true, blocks: null, state: works ? "answers" : s.facts.state } } : s;
+        return "facts" in s ? { ...s, facts: { ...s.facts, live: true, blocks: null, suggests, state: works ? "answers" : s.facts.state } } : s;
       };
       try {
         const row = () => one(".tk-row").textContent ?? "";
@@ -2655,6 +2657,35 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
         } finally {
           api.talkPicture = keeps;
         }
+        // Other files: a path for one that was dropped, a copy of one that was pasted.
+        const file = api.talkFile;
+        api.talkFile = async (_, what) => ({ path: "path" in what ? what.path : "/copies/" + what.name });
+        try {
+          one(".tk-text").dispatchEvent(new CustomEvent("tether-dropped", { bubbles: true, detail: { paths: ["/srv/plan of beds.pdf"] } }));
+          await must(() => field().value === '"/srv/plan of beds.pdf" ', () => "after a drop there is " + JSON.stringify(field().value));
+          for (const bad of ["/srv/a\nand delete it", "/srv/a\u202Etxt.exe", '/srv/a" and "b']) one(".tk-text").dispatchEvent(new CustomEvent("tether-dropped", { bubbles: true, detail: { paths: [], path: bad } }));
+          await must(() => /Rename the file/.test(shown(".tk-note-line")[0]?.textContent ?? ""), "nothing says that such a name does not go into a message");
+          if (field().value !== '"/srv/plan of beds.pdf" ') throw new Error("a name that hides something gave " + JSON.stringify(field().value));
+          const data = new DataTransfer();
+          data.items.add(new File(["a,b"], "beds.csv", { type: "text/csv" }));
+          field().dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+          await must(() => field().value === '"/srv/plan of beds.pdf" "/copies/beds.csv" ' && /copy of beds\.csv/.test(one(".tk-note-line").textContent ?? ""), () => "after a paste there is " + JSON.stringify(field().value));
+          await picture("dark-page-files-given");
+          await click(field());
+          await wipe();
+          await must(() => !shown(".tk-note-line").length, "the line about the copy stays without it");
+        } finally {
+          api.talkFile = file;
+        }
+        // What Claude suggests stands dim in the empty box until a key takes it.
+        suggests = "Add the herbs to the plan";
+        await must(() => field().placeholder === suggests && !field().value, () => "the empty box says " + field().placeholder, 8000);
+        await picture("dark-page-suggested");
+        await click(field());
+        await key(KEY.tab);
+        await must(() => field().value === suggests, () => "Tab took " + JSON.stringify(field().value));
+        suggests = undefined;
+        await wipe();
         const mode = () => click(one('.tk-row [data-to="mode"]'));
         await mode();
         await opens("What Claude asks for");
@@ -2694,6 +2725,105 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           if (file === "config" && sheet().querySelectorAll(".tk-fixed").length !== 2) throw new Error("the rights can be changed here");
           await click(one(".tk-sheet-head [aria-label=Close]"));
           await must(() => !sheet(), name + " did not close");
+        }
+        // What runs beside it, at the side of a wide page and over a narrow one.
+        const side = () => one(".tk-side");
+        const work = [
+          { id: "a1", what: "agent", name: "Looks for frost", at: Date.now() - 240000, runs: true, how: "", inside: false, reads: true, model: "claude-haiku", tokens: 12400, does: "Bash: Reads the thermometer of bed 3" },
+          { id: "b1", what: "command", name: "Serves the map", command: "npm run dev -- --port 4000", at: Date.now() - 4000000, runs: true, how: "", inside: false, reads: true },
+          { id: "m1", what: "watcher", name: "Watches the rain", command: "tail -f rain.log", at: Date.now() - 600000, runs: true, how: "", inside: false, reads: true },
+          { id: "w1", what: "workflow", name: "two-looks", at: Date.now() - 60000, runs: false, how: "completed", inside: false, reads: true },
+        ];
+        lists.work = { can: true, items: work };
+        const gives: Record<string, unknown> = {
+          a1: { cut: false, rows: [{ id: "w1", kind: "notice", name: "lead", text: "Look for frost in the beds" }, { id: "w2", kind: "claude", text: "I look at **bed 3** first." }, { id: "w3", kind: "tool", name: "Bash", text: "cat beds/3.txt", tool: "t1" }] },
+          b1: { cut: true, text: "ready on port 4000\nGET / 200\n<b>not bold</b>" }, m1: { cut: false, text: "rain at 10:00" }, w1: { cut: false, agents: [{ id: "x1", name: "first look" }, { id: "x2", name: "second look" }] },
+        };
+        const tasks: string[] = [];
+        let gone = "";
+        const realTask = api.talkTask;
+        api.talkTask = async (_, id, act) => {
+          if (act.act === "read") return gives[id];
+          tasks.push(act.act + " " + id + ("text" in act ? " " + act.text : ""));
+          if (act.act === "tell") return "told";
+          if (id !== "b1") throw "Claude did not confirm that it was stopped.";
+          lists.work = { can: true, items: work.map((w) => (w.id === id ? { ...w, runs: false, how: "stopped" } : w)) };
+          return "stopped";
+        };
+        const still = () => sleep(800);
+        const both = async (file: string) => {
+          fits(file);
+          await picture("dark-page-" + file);
+          await wants("Light");
+          await picture("light-page-" + file);
+          await resize(SMALL);
+          fits(file + ", small");
+          await picture("light-page-" + file + "-small");
+          await resize(LARGE);
+          await wants("Dark");
+          await still();
+        };
+        try {
+          await click(field());
+          await hand("type /tasks");
+          await key(KEY.escape);
+          await key(KEY.enter);
+          await must(() => side().querySelectorAll(".tk-task").length === 4, () => "the panel says " + side().textContent);
+          await must(() => /Claude will answer to this/.test(side().textContent ?? ""), "it does not say that Claude answers to it");
+          await both("work");
+          await click(one(".tk-side [aria-label^=\"Stop: Serves\"]"));
+          await must(() => one(".tk-side .tk-warn").textContent === "Stopped: Serves the map" && !shown(".tk-side [aria-label^=\"Stop: Serves\"]").length, () => "after Stop it says " + side().textContent);
+          await still();
+          await click(one(".tk-side [aria-label^=\"Stop: Watches\"]"));
+          await must(() => /^Watches the rain: .*did not confirm/.test(one(".tk-side .tk-warn").textContent ?? "") && shown(".tk-side [aria-label^=\"Stop: Watches\"]").length === 1, () => "what was not confirmed: " + side().textContent);
+          await picture("dark-page-work-stopped");
+          await still();
+          await click(one(".tk-side [aria-label^=\"Open: Looks\"]"));
+          await must(() => /bed 3/.test(side().textContent ?? "") && /From the session that leads it/.test(side().textContent ?? ""), () => "the agent says " + side().textContent);
+          await click(one(".tk-side textarea"));
+          await hand("type Look at bed 9");
+          // A look in between draws around it.
+          await sleep(3500);
+          await must(() => (one(".tk-side textarea") as HTMLTextAreaElement).value === "Look at bed 9", "what was begun is gone");
+          await both("work-agent");
+          await click(one(".tk-side textarea"));
+          await key(KEY.enter);
+          await must(() => tasks.at(-1) === "tell a1 Look at bed 9" && !(one(".tk-side textarea") as HTMLTextAreaElement).value, () => "it told " + tasks.join(", "));
+          await key(KEY.escape);
+          await must(() => side().querySelectorAll(".tk-task").length === 4, "Escape did not go back to the list");
+          await still();
+          await click(one(".tk-side summary"));
+          await still();
+          await click(one(".tk-side [aria-label^=\"Open: Serves\"]"));
+          await must(() => /<b>not bold<\/b>/.test(side().querySelector("pre")?.textContent ?? ""), () => "the output is " + side().textContent);
+          await picture("dark-page-work-output");
+          await key(KEY.escape);
+          await key(KEY.escape);
+          await must(() => !shown(".tk-side").length && document.activeElement === field(), "Escape did not close it");
+          gone = tasks.join(", ");
+          // The same in short under the box, by keyboard.
+          const runs = () => shown(".tk-run").map((e) => e.textContent ?? "");
+          lists.work = { can: true, items: [...work.slice(0, 3), { id: "w2", what: "workflow", name: "Looks at every bed", at: Date.now() - 3900000, runs: true, how: "", inside: false, reads: true, done: [2, 5] }] };
+          await hand("type /tasks");
+          await key(KEY.escape);
+          await key(KEY.enter);
+          await must(() => runs().length === 5, () => "under the box stand " + runs().join(" | "));
+          await key(KEY.escape);
+          if (!/^This conversation/.test(runs()[0]) || !/thermometer.*4 min · 12k tokens/.test(runs()[1]) || !/2 of 5 agents done · 1 h 5 min/.test(runs()[4])) throw new Error("under the box stand " + runs().join(" | "));
+          await still();
+          await key(KEY.down);
+          await key(KEY.down);
+          await must(() => document.activeElement === shown(".tk-run")[1], () => "arrow down leads to " + named(document.activeElement));
+          await both("runs");
+          shown(".tk-run")[1].focus();
+          await key(KEY.enter);
+          await must(() => /bed 3/.test(side().textContent ?? "") && shown('.tk-run[aria-current="true"]')[0]?.textContent?.startsWith("Looks for frost") === true, () => "Enter there opened " + side().textContent);
+          await key(KEY.escape);
+          await key(KEY.escape);
+          await must(() => !shown(".tk-side").length && document.activeElement === field(), "Escape did not lead back to the box");
+          if (gone !== "stop b1, stop m1, tell a1 Look at bed 9") throw new Error("it did " + gone);
+        } finally {
+          api.talkTask = realTask;
         }
         // What a press there says to Claude, word for word. Nothing of it arrives anywhere.
         const said3: string[] = [];

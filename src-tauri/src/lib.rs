@@ -18,6 +18,7 @@ pub mod drive;
 pub mod picture;
 pub mod fsops;
 pub mod goahead;
+pub mod guard;
 #[cfg(feature = "gui")]
 pub mod idea;
 #[cfg(any(feature = "gui", test))]
@@ -69,6 +70,7 @@ pub mod talk;
 pub mod telegram;
 pub mod tty;
 pub mod types;
+pub mod unseen;
 pub mod update;
 pub mod util;
 #[cfg(all(windows, feature = "gui"))]

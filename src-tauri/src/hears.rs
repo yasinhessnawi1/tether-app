@@ -33,7 +33,11 @@ pub fn with(hooks: &mut Value) {
         let mut input = json!({ "event": event, "agent": "${agent_id}" });
         match event {
             BEGIN => input["session"] = json!("${session_id}"),
-            END => (input["active"], input["last"]) = (json!("${stop_hook_active}"), json!("${last_assistant_message}")),
+            END => {
+                (input["active"], input["last"]) = (json!("${stop_hook_active}"), json!("${last_assistant_message}"));
+                // What still runs beside the prompt, for the page. An older Claude Code leaves it empty.
+                input["tasks"] = json!("${background_tasks}");
+            }
             _ => {}
         }
         hooks[event] = json!([{ "hooks": [{ "type": "mcp_tool", "server": room::NAME, "tool": TOOL, "timeout": WITHIN, "input": input }] }]);
@@ -42,7 +46,12 @@ pub fn with(hooks: &mut Value) {
 
 pub fn without(hooks: &mut Value) {
     if let Some(all) = hooks.as_object_mut() {
-        all.retain(|event, _| ![BEGIN, STEP, END].contains(&event.as_str()));
+        all.retain(|event, groups| {
+            // The guard has one at the begin of a turn too.
+            let Some(groups) = groups.as_array_mut().filter(|_| [BEGIN, STEP, END].contains(&event.as_str())) else { return true };
+            groups.retain(|g| g["hooks"][0]["type"] != "mcp_tool");
+            !groups.is_empty()
+        });
     }
 }
 
@@ -83,6 +92,9 @@ fn moment(what: &Value) -> Option<Moment> {
 pub fn take(ptys: &PtyManager, tab: Option<&str>, what: &Value, room: impl Fn(&str, Moment) -> Option<&'static str>) -> Option<(String, bool)> {
     if what["op"] != TOOL {
         return None;
+    }
+    if let Some(tab) = tab.filter(|t| what["event"] == END && what["agent"].as_str().unwrap_or_default().is_empty() && ptys.note(t).is_some()) {
+        ptys.work().turn_over(tab, &what["tasks"], crate::shelf::now(), |t| ptys.note(t).is_some());
     }
     let news = tab.zip(moment(what)).map(|(tab, at)| {
         // It works, whatever the files say: they may lag, or not be written on a full disk.
@@ -164,6 +176,20 @@ mod tests {
         hear(&at("Stop", "", "false", "Shall I merge it?"), Some("pty-1"), false);
         hear(&at("Stop", "", "true", ""), Some("pty-1"), true);
         assert_eq!(*asked.borrow(), [("pty-1".to_string(), Moment::Step), ("pty-1".into(), Moment::Step), ("pty-1".into(), Moment::End { asks: true })]);
+    }
+
+    #[test]
+    fn what_runs_beside_it_is_asked_for_and_changes_nothing_said_to_claude() {
+        let mut hooks = json!({});
+        with(&mut hooks);
+        assert_eq!(hooks[END][0]["hooks"][0]["input"]["tasks"], "${background_tasks}");
+        assert!(hooks[STEP][0]["hooks"][0]["input"].get("tasks").is_none());
+        let p = PtyManager::default();
+        for tasks in [json!("[]"), json!("no list"), json!(5), Value::Null] {
+            let mut end = at("Stop", "", "false", "Done.");
+            end["tasks"] = tasks;
+            assert_eq!(take(&p, Some("pty-1"), &end, |_, _| None), Some(("{}".into(), false)));
+        }
     }
 
     #[test]

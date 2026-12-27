@@ -24,7 +24,7 @@ export interface TabMeta {
   subtitle?: string;
   /** A name the person gave; it wins over the terminal's own title. */
   name?: string;
-  /** Told to the session as it starts, and never again. */
+  /** Tether tells it to the session as it starts, and never again. What the person says to it stands in `args`. */
   say?: string;
   /** The Mac says aloud when it stops. */
   calls?: boolean;
@@ -1076,7 +1076,7 @@ export class TermTabs {
     }
     this.save(".order", JSON.stringify(this.keys()));
     this.activate(tab);
-    view.start(spec, meta.say ?? null).catch(() => {
+    view.start(spec, meta.say ?? null, meta.say ? "nobody" : "owner").catch(() => {
       /* start never rejects; belt and braces */
     });
   }

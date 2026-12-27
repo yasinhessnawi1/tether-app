@@ -8,7 +8,7 @@ import type { Facts, Outcome } from "./pure";
 import { seen } from "./text";
 
 /** Everything `to` in `compat/claude-code.json` may name. The last ones are parts of the page or the box. */
-export const CONTROLS = ["mode", "model", "effort", "fast", "style", "settings", "usage", "servers", "rules", "memory", "history", "help", "export", "copy", "fold", "now", "pictures", "menu", "aside", "send", "line", "stop"] as const;
+export const CONTROLS = ["mode", "model", "effort", "fast", "style", "settings", "usage", "servers", "rules", "memory", "history", "help", "export", "copy", "fold", "now", "work", "pictures", "menu", "aside", "send", "line", "stop"] as const;
 
 export interface PanelHands {
   pty: string;
@@ -28,6 +28,8 @@ export interface PanelHands {
   save(text: string): Promise<boolean>;
   /** The mode that Claude has just named. Null: it did not, and is asked once more. */
   told(mode: string | null): Promise<void>;
+  /** What runs beside the session. */
+  work(): void;
 }
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -428,11 +430,11 @@ export class Panels {
       ["/", "Commands"], ["@", "Files"], ["!", "A command of the shell"], ["↑", "What you said before, in an empty box"], ["Ctrl+R", "Find what you said before"],
       ["Ctrl+S", "Put the draft aside, and back"], ["Shift+Tab", "What Claude asks for"], [IS_MAC ? "⌘V" : "Ctrl+V", "Also a picture"], [IS_MAC ? "⌘F" : "Ctrl+Shift+F", "Find on this page"], [IS_MAC ? "⌘J" : "Ctrl+Shift+J", "The terminal, and back"],
     ];
-    const go: [string, string][] = [["settings", "Settings"], ["usage", "Context and limits"], ["servers", "MCP servers"], ["rules", "What Claude may do"], ["memory", "Memory files"], ["export", "Save this conversation"]];
+    const go: [string, string][] = [["settings", "Settings"], ["usage", "Context and limits"], ["work", "Work"], ["servers", "MCP servers"], ["rules", "What Claude may do"], ["memory", "Memory files"], ["export", "Save this conversation"]];
     const all = this.hands.commands();
     this.draw(
       "Help",
-      h("div", { class: "tk-acts" }, ...go.map(([to, label]) => this.button(label, () => this.show(to)))),
+      h("div", { class: "tk-acts" }, ...go.map(([to, label]) => this.button(label, () => (to === "work" ? (this.shut(), this.hands.work()) : this.show(to))))),
       h("dl", { class: "tk-keys" }, ...keys.flatMap(([k, what]) => [h("dt", null, h("kbd", null, k)), h("dd", null, what)])),
       h("details", null, h("summary", null, `Commands (${all.length})`), h("div", { class: "tk-rows" }, ...all.map((c) => {
         const b = this.button("", () => (this.shut(), this.hands.fill(c.name + " "), this.hands.focus()), "tk-line-button");

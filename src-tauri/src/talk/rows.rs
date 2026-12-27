@@ -105,7 +105,7 @@ fn cut_all(v: &Value, most: usize) -> Value {
 }
 
 /// Without colours and other terminal codes.
-fn plain(text: &str) -> String {
+pub(super) fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text.chars().peekable();
     while let Some(c) = rest.next() {
@@ -132,7 +132,7 @@ fn plain(text: &str) -> String {
 }
 
 /// What stands between `<name>` and `</name>`.
-fn between<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+pub(super) fn between<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     let from = text.find(&format!("<{name}>"))? + name.len() + 2;
     let to = text[from..].rfind(&format!("</{name}>"))? + from;
     Some(&text[from..to])
@@ -391,7 +391,7 @@ pub fn line(v: &Value, most: usize) -> Option<Line> {
                     row.more = Some(serde_json::json!({ "before": of["preTokens"].as_u64(), "after": of["postTokens"].as_u64() }));
                 }
                 "turn_duration" => {
-                    m.put(Kind::Turn, "").more = Some(serde_json::json!({ "ms": v["durationMs"].as_u64() }));
+                    m.put(Kind::Turn, "").more = Some(serde_json::json!({ "ms": v["durationMs"].as_u64(), "agents": v["pendingBackgroundAgentCount"].as_u64() }));
                 }
                 "local_command" => {
                     let text = v["content"].as_str().unwrap_or("");
@@ -405,6 +405,9 @@ pub fn line(v: &Value, most: usize) -> Option<Line> {
                         let row = m.put(Kind::Notice, plain(text).trim());
                         row.failed = sub == "api_error" || v["level"] == "error";
                         row.name = Some(if sub == "api_error" { "error" } else { "note" }.into());
+                        if sub == "away_summary" {
+                            row.more = Some(serde_json::json!({ "recap": true }));
+                        }
                     }
                 }
                 sub => {

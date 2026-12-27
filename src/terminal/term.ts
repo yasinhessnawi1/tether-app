@@ -14,12 +14,14 @@ import { restHidden } from "./rest";
 import { Gate, inputPress, keyPress, type At, type Press } from "./gate";
 import { keyAction } from "./keys";
 import { clipboardText, fileUriPath, parseStatus, signInUrl, UNSEEN, type ProgramStatus } from "./util";
-import { decodeBase64, findPaths, hasControlChars, resolvePath, shellEscape, stripControlChars } from "./paths";
+import { isPlain, NOT_PLAIN } from "../unseen";
+import { decodeBase64, findPaths, resolvePath, shellEscape, stripControlChars } from "./paths";
 import { IS_MAC, IS_WINDOWS, mainKey } from "../platform";
 import { icon, type Icon } from "../ui/icons";
 import { isAbsolute } from "../dom";
 
-export type TermSpec = Omit<PtySpec, "cols" | "rows">;
+type Author = NonNullable<PtySpec["by"]>;
+export type TermSpec = Omit<PtySpec, "cols" | "rows" | "by">;
 
 export interface TermViewHooks {
   /** called whenever the process starts or stops */
@@ -169,7 +171,11 @@ function claimDrop(): boolean {
   return true;
 }
 
-function viewAt(x: number, y: number): TermView | null {
+/** What was dropped beside the terminals, for the part of the window that lies there. `paths` are files of this computer. */
+export const DROPPED = "tether-dropped";
+export interface Dropped { paths: string[]; /** a row of the file tree, or text of the window */ path?: string; text?: string }
+
+function elementAt(x: number, y: number): Element | null {
   // wry reports points although Tauri labels them physical; if that is ever corrected the
   // position falls outside the page on a Retina display and is scaled back here.
   const dpr = window.devicePixelRatio || 1;
@@ -177,7 +183,10 @@ function viewAt(x: number, y: number): TermView | null {
     x /= dpr;
     y /= dpr;
   }
-  const el = document.elementFromPoint(x, y);
+  return document.elementFromPoint(x, y);
+}
+
+function viewAt(el: Element | null): TermView | null {
   if (!el) return null;
   for (const v of liveViews) if (v.contains(el)) return v;
   return null;
@@ -203,8 +212,15 @@ function wireNativeDrop(): void {
       .onDragDropEvent((ev) => {
         const p = ev.payload;
         if (p.type !== "drop") return;
-        const view = viewAt(p.position.x, p.position.y);
-        if (!view || !claimDrop()) return;
+        const el = elementAt(p.position.x, p.position.y);
+        const view = viewAt(el);
+        if (!el || !claimDrop()) return;
+        if (!view) {
+          const detail: Dropped = { paths: p.paths, path: dragged?.path ?? undefined, text: dragged?.text ?? undefined };
+          el.dispatchEvent(new CustomEvent(DROPPED, { bubbles: true, detail }));
+          dragged = null;
+          return;
+        }
         if (p.paths.length) view.dropPaths(p.paths);
         else if (dragged?.path) view.dropPaths([dragged.path]);
         else if (dragged?.text) view.dropText(dragged.text);
@@ -356,9 +372,9 @@ export class TermView {
     return this.host.contains(el);
   }
 
-  /** `say`: the first message, for this start only. */
-  start(spec: TermSpec, say: string | null = null): Promise<void> {
-    return this.connect(spec, null, say);
+  /** `say`: the first message, for this start only. `by`: whose the words are that it starts with. */
+  start(spec: TermSpec, say: string | null, by: Author): Promise<void> {
+    return this.connect(spec, null, say, by);
   }
 
   /** Show a terminal that already runs, with what it has shown so far. */
@@ -393,7 +409,7 @@ export class TermView {
     }
   }
 
-  private async connect(spec: TermSpec, attachTo: string | null, say: string | null = null): Promise<void> {
+  private async connect(spec: TermSpec, attachTo: string | null, say: string | null = null, by?: Author): Promise<void> {
     if (this.disposed) return;
     this.spec = spec;
     const gen = ++this.gen;
@@ -485,7 +501,7 @@ export class TermView {
     let id: string;
     try {
       if (attachTo === null) {
-        id = await api.ptyOpen({ ...spec, ...(say ? { args: [...(spec.args ?? []), "--", say] } : {}), cols, rows }, this.note(spec), onEvent);
+        id = await api.ptyOpen({ ...spec, ...(say ? { args: [...(spec.args ?? []), "--", say] } : {}), by, cols, rows }, this.note(spec), onEvent);
       } else {
         await api.ptyAttach(attachTo, onEvent);
         id = attachTo;
@@ -581,8 +597,8 @@ export class TermView {
   dropPaths(paths: string[]): void {
     if (this.disposed || !this.running || !paths.length) return;
     // checked before quoting: quotes do not stop a control character from acting as a key
-    if (paths.some(hasControlChars)) {
-      this.safe(() => this.ctx.toast("file name contains control characters", "hint"));
+    if (!paths.every(isPlain)) {
+      this.safe(() => this.ctx.toast(NOT_PLAIN, "hint"));
       return;
     }
     this.sendText(paths.map(shellEscape).join(" ") + " ");
@@ -795,7 +811,7 @@ export class TermView {
 
   /** After its program broke: the same session again, with a word to it if it was working. */
   revive(say: string | null): void {
-    if (this.exited) this.restart(say);
+    if (this.exited) this.restart(say, "nobody");
   }
 
   /** Started again it goes on with what was said. */
@@ -803,7 +819,7 @@ export class TermView {
     return !!this.spec && (this.hooks.restartSpec?.(this.spec) ?? this.spec).args?.includes("--resume") === true;
   }
 
-  private restart(say: string | null = null): void {
+  private restart(say: string | null, by: Author): void {
     if (!this.spec || this.disposed || this.starting) return;
     let spec = this.spec;
     try {
@@ -812,7 +828,7 @@ export class TermView {
       /* keep the spec */
     }
     this.term.write("\r\n");
-    void this.start(spec, say);
+    void this.start(spec, say, by);
   }
 
   private input(d: string, binary = false): void {
@@ -822,7 +838,7 @@ export class TermView {
       return;
     }
     if (this.exited) {
-      if (d === "\r" || d === "\n" || d === "\r\n") this.restart();
+      if (d === "\r" || d === "\n" || d === "\r\n") this.restart(null, "owner");
       return;
     }
     // before the PTY id is known keystrokes simply wait in the queue

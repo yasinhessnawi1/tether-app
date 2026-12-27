@@ -239,6 +239,12 @@ function start(): void {
     return typeof picked === "string" ? slashes(picked) : null;
   };
 
+  const pickFiles = async (opts: PickPathOpts = {}): Promise<string[]> => {
+    if (dialogScript) return [await pickPath("file", opts)].flatMap((p) => p ?? []);
+    const picked = await openDialog({ title: opts.title, multiple: true });
+    return [picked ?? []].flat().map(slashes);
+  };
+
   // ---- Claude tabs -------------------------------------------------------
 
   const tabRecs = new Map<string, TabRec>();
@@ -874,6 +880,7 @@ function start(): void {
     confirm: (text, opts) => confirm(text, opts).finally(answered),
     choose: (text, opts) => choose(text, opts).finally(answered),
     pickPath: (kind, opts) => pickPath(kind, opts).finally(answered),
+    pickFiles: (opts) => pickFiles(opts).finally(answered),
     setFileNotice(notice) {
       try {
         fileTree?.setNotice(notice);
