@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use crate::ask::{Answer, Ask, Way, PLAN, TERMINAL, UNREAD, WRITTEN};
 use crate::desk::{Desk, Put, HERE};
 use crate::shelf;
+use crate::unseen::visible;
 
 /// Who sits at the Mac answers there: the phone hears of what is still open after this long.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -228,17 +229,6 @@ fn wants(tool: &str) -> String {
         WRITTEN => "Claude ended its answer with a question".into(),
         t => format!("Claude wants to use {t}"),
     }
-}
-
-/// Shows what cannot be seen, as in "<U+202E>": control characters, text that runs backwards,
-/// and what looks like nothing or like a plain space.
-pub(crate) fn visible(s: &str) -> String {
-    let unseen = |c: char| {
-        (c.is_control() && c != '\n' && c != '\t')
-            || (c.is_whitespace() && !matches!(c, ' ' | '\n' | '\t'))
-            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
-    };
-    s.chars().map(|c| if unseen(c) { format!("<U+{:04X}>", c as u32) } else { c.to_string() }).collect()
 }
 
 /// Everything a yes would allow.
@@ -1220,8 +1210,8 @@ mod tests {
         assert_eq!(c.show(false), ("Claude waits for an answer on your computer.".into(), vec![]), "nothing of it goes out");
         let c = Card::new(ask("Bash", json!({ "command": "sleep 9", "run_in_background": true })));
         assert!(c.show(true).0.contains("run_in_background: true"));
-        let c = Card::new(ask("Bash", json!({ "command": "a\u{202e}b\u{a0}c\n\td" })));
-        assert!(c.show(true).0.ends_with("a<U+202E>b<U+00A0>c\n\td"));
+        let c = Card::new(ask("Bash", json!({ "command": "a\u{202e}b\u{a0}c\n\td\u{e0100}" })));
+        assert!(c.show(true).0.ends_with("a<U+202E>b<U+00A0>c\n\td<U+E0100>"));
         assert_eq!((cut("ab"), cut(&"🙂".repeat(4000)).encode_utf16().count()), ("ab".into(), MOST_TEXT));
         let mut c = Card::new(ask("Bash", json!({ "command": "🙂".repeat(1800) })));
         assert_eq!(means(&c, true), ["n"]);
