@@ -76,7 +76,7 @@ export function mountUpdates(ctx: AppCtx, host: UpdateHost): Updates {
   const asked = async (): Promise<void> => {
     const dirty = host.dirty();
     if (dirty) return ctx.toast(dirty === 1 ? "One file has unsaved edits. Save it first." : `${dirty} files have unsaved edits. Save them first.`, "hint");
-    const question = restartQuestion({ pages: host.pages(), persona: await host.persona() });
+    const question = restartQuestion({ pages: host.pages(), rights: (await api.updateState()).rights, persona: await host.persona() });
     if (question !== null && !(await ctx.confirm(question, { title: "Restart Tether", okLabel: "Restart", cancelLabel: "Cancel" }))) return;
     await restart(true);
   };

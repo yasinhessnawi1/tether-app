@@ -276,7 +276,7 @@ fn alone(command: &str) -> Option<(Option<&str>, usize, &str)> {
     let all = all.strip_suffix("2>&1").map_or(all, str::trim_end);
     let plain = |p: &&str| {
         let first = p.split(' ').next().unwrap_or_default();
-        !first.is_empty() && !first.contains('=') && !AROUND.contains(&first) && p.bytes().all(|b| b == b' ' || is_plain(b))
+        !first.is_empty() && !first.contains('=') && !AROUND.contains(&first) && p.bytes().all(|b| b == b' ' || is_simple(b))
     };
     let parts: Vec<&str> = all.split("&&").map(str::trim).collect();
     (after.is_none_or(shows) && parts.iter().all(plain)).then_some(())?;
@@ -288,7 +288,7 @@ fn alone(command: &str) -> Option<(Option<&str>, usize, &str)> {
     Some((Some(folder), parts.len() - 1, rest.trim()))
 }
 
-fn is_plain(b: u8) -> bool {
+fn is_simple(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"_./:@=,+%-".contains(&b)
 }
 
@@ -394,7 +394,7 @@ pub fn deploys(name: &str) -> bool {
 
 /// These words as one text that can only be read in one way. None: there is something else in them than plain words.
 fn as_said(w: &[Word]) -> Option<String> {
-    let plain = |w: &Word| !w.open && !w.var && !w.glob && !w.text.is_empty() && w.text.bytes().all(is_plain);
+    let plain = |w: &Word| !w.open && !w.var && !w.glob && !w.text.is_empty() && w.text.bytes().all(is_simple);
     w.iter().all(plain).then(|| text_of(w))
 }
 

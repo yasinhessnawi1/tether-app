@@ -1,7 +1,7 @@
 import type { PersonaItem, PersonaPassed, PersonaProject, PersonaShown, Reported } from "../api";
 import { h } from "../dom";
 import { calmButton } from "./button";
-import { accountLine, askedFor, countedLines, doingWord, kindWord, leftOut, movedUp, passedLine, stillLine, waitsOf } from "./pure";
+import { accountLine, askedFor, countedLines, doingWord, kindWord, leftOut, movedUp, passedLine, rightsOf, stillLine, waitsOf } from "./pure";
 
 export interface SideActs {
   /** Goes to what a short name stands for. */
@@ -11,6 +11,8 @@ export interface SideActs {
   settings: (() => void) | null;
   /** Shows who the keeper of this project would be. */
   keeper(project: { id: string; name: string }): void;
+  /** Shows what sessions of this project may do without the person. */
+  rights(project: { id: string; name: string }): void;
   /** Whether that part is open, when the person said so. */
   folded: { open: boolean | null };
   /** To give this one up. The same one each time. */
@@ -134,6 +136,24 @@ function keepers(s: PersonaShown, acts: SideActs): HTMLElement | null {
   return el;
 }
 
+/** What sessions may do in turns that the person did not begin. Nothing is given here. */
+function rights(s: PersonaShown, acts: SideActs): HTMLElement | null {
+  const { first, rest } = rightsOf(s);
+  if (!first.length && !rest.length) return null;
+  const row = (p: PersonaShown["projects"][number]) => {
+    const is = s.rights[p.id];
+    const says = is === "given" ? h("b", { class: "psn-warned" }, "Sessions may push, merge and deploy to test") : is === "ended" ? "Ended when Tether started again" : "Nothing is given";
+    return h("div", { class: "psn-session" }, h("div", { class: "psn-what" }, h("div", null, p.name), h("div", { class: "psn-dim" }, says)), small("See the card", "right " + p.id, () => acts.rights(p)));
+  };
+  return h(
+    "section",
+    { class: "psn-project psn-may", "aria-label": "What sessions may do without you" },
+    h("h3", null, "What sessions may do without you"),
+    first.map(row),
+    rest.length > 0 && (first.length || rest.length > 3 ? h("details", null, h("summary", { class: "psn-dim", "data-key": "rights more" }, `${rest.length} ${rest.length === 1 ? "project" : "projects"} without a right`), rest.map(row)) : rest.map(row)),
+  );
+}
+
 /** Our list, what waits for the person, what stands still, then each project with its sessions and notes. */
 export function side(s: PersonaShown, acts: SideActs): HTMLElement {
   const o = s.overview;
@@ -168,6 +188,7 @@ export function side(s: PersonaShown, acts: SideActs): HTMLElement {
     o.projects.map((p) => project(p, acts)),
     leftOut(o).map((t) => h("div", { class: "psn-dim" }, t)),
     o.accounts.length > 0 && h("section", { class: "psn-project", "aria-label": "Accounts" }, h("h3", null, "Used of each account"), o.accounts.map((a) => h("div", null, accountLine(a), h("span", { class: "psn-dim" }, ", as of " + a.as_of)))),
+    rights(s, acts),
     counted(s, acts),
     acts.leave,
   );

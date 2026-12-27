@@ -120,3 +120,11 @@
 .psn-known .psn-add { margin-bottom: 6px; }
 .psn-known .psn-add > .ses-input { flex: 1 1 auto; }
 .psn-known [hidden] { display: none; }
+.psn-rights { outline: none; }
+.psn-rights code { font-family: var(--font-mono); font-size: 12px; }
+.psn-rights .psn-foot { flex-wrap: wrap; }
+.psn-rights h5 { margin-top: 10px; }
+.psn-way { flex-wrap: wrap; align-items: center; }
+.psn-way > .ses-select { flex: 0 0 170px; }
+.psn-warned, .psn-dim > .psn-warned { color: var(--psn-warn); }
+.psn-may > details > summary, .psn-rights summary { cursor: pointer; }

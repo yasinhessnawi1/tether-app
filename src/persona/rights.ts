@@ -1,0 +1,174 @@
+import { api, type RightCard, type RightMark, type RightWay } from "../api";
+import { h } from "../dom";
+import { calmButton } from "./button";
+import { mainLine, notMarked, throughLine } from "./pure";
+
+export interface Rights {
+  el: HTMLElement;
+  focus(): void;
+}
+
+interface Acts {
+  close(): void;
+  failed(e: unknown): void;
+  went(): void;
+  /** It was given or taken back. */
+  changed(text: string): void;
+}
+
+const MAY = "Sessions may push, merge when the checks passed, and deploy to test and dev, as they do with you.";
+const NEVER = [
+  "Push by force, or delete anything on the other side.",
+  "Production, releases, tags and publishing packages.",
+  "Spend money, or write to people.",
+  "Skip or turn off checks, or merge past them.",
+  "Change what runs on GitHub (.github), the protection of a branch, secrets or rights.",
+];
+const KNOW = [
+  "It counts for turns that a persona or nobody began, in sessions on this computer. In your own turns nothing changes.",
+  "While it is given, Tether looks at every turn here that you did not begin, also those that go on by themselves.",
+  "The session still keeps to its own mode. Tether only stops holding it back.",
+  "A push, a merge or a deploy goes only by itself in its line and in a few plain forms. Every other one waits, and the session is told the form.",
+  "It ends when Tether starts again. What you have marked is kept, and counts once you give it again.",
+  "Taking it back holds from the next command on, also in a turn that runs. What runs already is not stopped.",
+];
+const GAPS = [
+  "A marked command is known by its words and its folder. What it reaches through a file or a setting elsewhere is not seen.",
+  "A workflow is known by its name, its branch and what it is given, and not by its text.",
+  "A message counts as yours when you send it with a key that the terminal shows. With another send key, such as F5, that turn counts as nobody's.",
+  "A turn that starts by itself right after you wrote in the same session can count as yours.",
+];
+
+const there = (...all: (HTMLElement | false | null)[]) => all.filter((x) => !!x) as HTMLElement[];
+const list = (all: (string | Node)[]) => h("ul", { class: "psn-lines" }, all.map((l) => h("li", null, l)));
+
+/** What the sessions of a project may do without the person, to read before it is given. Only the button gives it, and exactly what stands here. */
+export function mountRights(project: { id: string; name: string }, acts: Acts): Rights {
+  let looked = 0;
+  let working = false;
+  /** As the person has chosen, also when it is drawn again. */
+  const marks = new Map<string, RightMark>();
+  let first = true;
+
+  const back = h("button", { class: "ses-btn ses-small", type: "button", onClick: acts.close }, "Back");
+  const main = h("p", { class: "psn-dim", role: "status" });
+  const text = h("div", null, h("p", { class: "psn-dim" }, "Looking."));
+  const foot = h("div", { class: "psn-foot" }, back);
+  const count = h("span", { class: "psn-dim", role: "status" });
+
+  const counts = (c: RightCard) => (count.textContent = notMarked(c.ways, marks));
+
+  const way = (w: RightWay, c: RightCard) => {
+    const choice = h(
+      "select",
+      { class: "ses-select", "aria-label": `Where this goes: ${w.key}`, "data-key": "way " + w.key },
+      h("option", { value: "" }, "Not marked: waits"),
+      h("option", { value: "test" }, "Test or dev"),
+      h("option", { value: "production" }, "Production: waits"),
+    );
+    choice.value = marks.get(w.key) ?? "";
+    choice.addEventListener("change", () => {
+      if (choice.value === "") marks.delete(w.key);
+      else marks.set(w.key, choice.value as RightMark);
+      counts(c);
+    });
+    const about = [w.wanted ? "A session wanted this." : "", w.why ?? "", w.starts.length ? `A push to it starts ${w.starts.join(", ")}.` : ""].filter(Boolean).join(" ");
+    return h("div", { class: "psn-session psn-way" }, h("div", { class: "psn-what" }, h("code", null, w.key), about && h("div", { class: "psn-dim" }, about)), choice);
+  };
+
+  const run = async (what: () => Promise<void>, said: string) => {
+    if (working) return;
+    working = true;
+    acts.went();
+    try {
+      await what();
+      acts.changed(said);
+    } catch (e) {
+      acts.failed(e);
+    } finally {
+      working = false;
+    }
+    await look();
+    el.focus();
+  };
+
+  const draw = (c: RightCard) => {
+    if (first) for (const w of c.ways) if (w.mark) marks.set(w.key, w.mark);
+    first = false;
+    // What is not there any more is not given.
+    for (const key of [...marks.keys()]) if (!c.ways.some((w) => w.key === key)) marks.delete(key);
+    const kinds: [RightWay["kind"], string][] = [["branch", "Branches"], ["workflow", "Workflows on GitHub"], ["script", "Scripts"], ["command", "Commands"]];
+    const elsewhere = c.folders.filter((f) => f.worktree && f.elsewhere);
+    const given = c.is === "given";
+    text.replaceChildren(
+      h("div", { class: "psn-sure" }, h("div", null, h("b", { class: given ? "psn-warned" : null }, given ? "Given." : c.is === "ended" ? "Ended when Tether started again." : "Not given."), " ", given && c.since ? `Since ${new Date(c.since).toLocaleString()}.` : "Without it, a turn that a persona begins lands nothing here."), ...c.changed.map((l) => h("div", { class: "psn-warned" }, l))),
+      h("h3", null, "What it means"),
+      h("p", null, MAY),
+      h("h3", null, "What waits for you all the same"),
+      list(NEVER),
+      h("h3", null, "Where"),
+      h("div", null, c.repo ? h("code", null, c.repo) : "No repository."),
+      main,
+      h("ul", { class: "psn-paths" }, c.folders.filter((f) => !elsewhere.includes(f)).map((f) => h("li", null, f.folder, f.worktree && h("span", { class: "psn-dim" }, " (worktree)")))),
+      ...(elsewhere.length ? [h("div", null, "These worktrees lie elsewhere and belong to it:"), h("ul", { class: "psn-paths" }, elsewhere.map((f) => h("li", null, f.folder)))] : []),
+      h("h3", null, "Where each of these goes"),
+      h("p", { class: "psn-dim" }, "Tether does not guess from a name. Mark each one once. What is not marked waits, and the session is told so."),
+      ...kinds.flatMap(([kind, title]) => {
+        const all = c.ways.filter((w) => w.kind === kind);
+        return all.length ? [h("h5", null, title), ...all.map((w) => way(w, c))] : [];
+      }),
+      ...(c.ways.length ? [] : [h("div", { class: "psn-dim" }, "None is found here.")]),
+      h("h3", null, "Good to know"),
+      list(KNOW),
+      h("h3", null, "What Tether does not see"),
+      h("p", { class: "psn-dim" }, "This is a net and not a wall. The wall is the protection of the main branch on GitHub."),
+      list([...GAPS, ...c.gaps.map((g) => h("span", null, g.what, " ", h("span", { class: "psn-dim" }, "Such as "), ...g.suchAs.flatMap((s, n) => [n ? ", " : "", h("code", null, s)])))]),
+      h("h3", null, "What it let through"),
+      ...(c.problem ? [h("div", { class: "psn-warned" }, c.problem)] : []),
+      ...(c.through.odd ? [h("div", { class: "psn-warned" }, `${c.through.odd} ${c.through.odd === 1 ? "line" : "lines"} of this list cannot be read. Something else has written there.`)] : []),
+      ...(c.through.last.length
+        ? there(
+            h("ul", { class: "psn-lines" }, c.through.last.slice(0, 5).map((t) => h("li", null, throughLine(t)))),
+            c.through.last.length > 5 && h("details", null, h("summary", { class: "psn-dim" }, `${c.through.last.length - 5} more`), h("ul", { class: "psn-lines" }, c.through.last.slice(5).map((t) => h("li", null, throughLine(t))))),
+            c.through.all > c.through.last.length && h("div", { class: "psn-dim" }, `The newest ${c.through.last.length} of ${c.through.all}.`),
+            h("div", { class: "psn-dim" }, "Let through, which does not say that it arrived."),
+          )
+        : [h("div", { class: "psn-dim" }, "Nothing yet.")]),
+      ...(c.whyNot ? [h("p", { class: "psn-warned" }, c.whyNot)] : []),
+    );
+    counts(c);
+    // Only a hand gives it. What a page does by itself is no click.
+    const byHand = (what: () => void) => (e?: Event) => void (e?.isTrusted && what());
+    const give = calmButton(given ? "Give it as it stands here now" : "Give this right", byHand(() => void run(() => api.personaRightGive(project.id, c.seen, Object.fromEntries(marks)), given ? "The right is given as it stands on the card." : `Sessions of ${project.name} may now push, merge and deploy to test.`)), "give");
+    const take = h("button", { class: "ses-btn ses-small", type: "button", "data-key": "take", onClick: () => void run(() => api.personaRightTake(project.id), "The right is taken back.") }, "Take it back");
+    foot.replaceChildren(...there(given && take, !c.whyNot && give, back, !c.whyNot && count));
+    main.textContent = "";
+    if (!c.repo) return;
+    const n = looked;
+    main.textContent = "Looking at GitHub.";
+    void api.personaRightMain(c.repo).then((m) => n === looked && (main.textContent = mainLine(m)), () => n === looked && (main.textContent = mainLine({ branch: null, is: "unknown" })));
+  };
+
+  const look = async () => {
+    const n = ++looked;
+    // What stood here is not what would be given now.
+    foot.replaceChildren(back);
+    try {
+      const c = await api.personaRightCard(project.id);
+      if (n === looked) draw(c);
+    } catch (e) {
+      if (n === looked) acts.failed(e);
+    }
+  };
+
+  const el = h("div", { class: "psn-page psn-rights", tabIndex: -1 }, h("h2", null, `What sessions of ${project.name} may do without you`), text, foot);
+  // Escape leads back, as on the other pages. In an open choice it closes that.
+  el.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || e.isComposing) return;
+    e.preventDefault();
+    e.stopPropagation();
+    acts.close();
+  });
+  void look();
+  return { el, focus: () => el.focus() };
+}

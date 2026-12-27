@@ -12,6 +12,7 @@ import { calmButton } from "./button";
 import { mountKnown, type Known } from "./known";
 import { mountNames } from "./names";
 import { buttonsOf, FORGOTTEN, looks, mayWake, needsTerminal, stateLine, USED_WHAT, usedLine } from "./pure";
+import { mountRights, type Rights } from "./rights";
 import { mountSetup, type Setup } from "./setup";
 import { side } from "./side";
 import { mountTalk, type Talk } from "./talk";
@@ -69,6 +70,8 @@ function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, sho
   let known: Known | null = null;
   /** Who a new one would be, in the same place. */
   let birth: Birth | null = null;
+  /** What sessions of a project may do, in the same place. */
+  let right: Rights | null = null;
   const folded: { open: boolean | null } = { open: null };
 
   const problem = h("div", { class: "psn-problem", role: "alert" });
@@ -345,6 +348,27 @@ function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, sho
     birth?.focus();
   };
 
+  const may = (p: { id: string; name: string }) => {
+    right = mountRights(p, {
+      close() {
+        right = null;
+        drawn = "";
+        draw();
+        [...content.querySelectorAll<HTMLElement>("[data-key]")].find((b) => b.dataset.key === "right " + p.id)?.focus();
+      },
+      failed: (e) => say(errText(e)),
+      went: () => say(""),
+      changed(text) {
+        ctx.toast(text);
+        void look();
+      },
+    });
+    say("");
+    draw();
+    body.scrollTop = 0;
+    right?.focus();
+  };
+
   const leave = id === VARDE ? null : leaving(() => void act(() => api.personaLeave(id)).then(() => failed || around.go(VARDE)));
 
   const draw = () => {
@@ -372,7 +396,7 @@ function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, sho
       return;
     }
     if (!s.setUp || settings) {
-      known = birth = null;
+      known = birth = right = null;
       if (setup) return setup.update(s);
       setup = mountSetup(s, (saved) => {
         settings = false;
@@ -407,6 +431,11 @@ function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, sho
       if (birth.el.parentElement !== content) content.replaceChildren(birth.el);
       return;
     }
+    if (right) {
+      drawn = "";
+      if (right.el.parentElement !== content) content.replaceChildren(right.el);
+      return;
+    }
     const as = looks(s);
     if (as !== drawn) {
       drawn = as;
@@ -420,6 +449,7 @@ function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, sho
           knows,
           settings: id === VARDE ? () => ((settings = true), draw()) : null,
           keeper: born,
+          rights: may,
           folded,
           leave,
           list: (op, ids) => void list(op, ids.map((id) => ({ id }))),

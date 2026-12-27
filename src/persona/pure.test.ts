@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { PersonaGoes, PersonaNote, PersonaProject, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn } from "../api";
-import { ACCOUNT_TEXTS, accountLine, askedFor, buttonsOf, calm, changedWords, countedLines, dayKey, dayLine, doingWord, draftOf, emptyLine, folderLine, folderList, fromLine, goesLines, goneLine, hintLine, howLong, isForgotten, keyDoes, kindWord, leftOut, looks, mayWake, missing, movedUp, nameNote, needsTerminal, notedAt, noteActs, noteLine, ordered, partsOf, passedLine, pieces, refName, setupTexts, signedOut, sorted, stateLine, stillLine, timeOf, tooLong, turnActs, turnLine, usedLine, waitsOf, withOwn, type Draft } from "./pure";
+import { ACCOUNT_TEXTS, accountLine, askedFor, buttonsOf, calm, changedWords, countedLines, dayKey, dayLine, doingWord, draftOf, emptyLine, folderLine, folderList, fromLine, goesLines, goneLine, hintLine, howLong, isForgotten, keyDoes, kindWord, leftOut, looks, mainLine, mayWake, missing, movedUp, nameNote, needsTerminal, notedAt, notMarked, noteActs, noteLine, ordered, partsOf, passedLine, pieces, refName, rightsOf, setupTexts, signedOut, sorted, stateLine, stillLine, throughLine, timeOf, tooLong, turnActs, turnLine, usedLine, waitsOf, withOwn, type Draft } from "./pure";
 
 const HOUR = 3_600_000;
 const tick = (id: string, o: Partial<PersonaTick> = {}): PersonaTick => ({ id, name: id, folders: [{ machine: "this computer", here: true, folder: "/w/" + id }], open: false, seen: 1, sessions: 0, has_keeper: false, ...o });
@@ -21,6 +21,7 @@ const shown = (o: Partial<PersonaShown> = {}): PersonaShown => ({
   notes: [],
   passed: [],
   counted: null,
+  rights: {},
   on: false,
   today: { usd: 0, turns: 0 },
   changed: [],
@@ -329,6 +330,31 @@ describe("the keepers", () => {
     expect(first.map((p) => p.id)).toEqual(["b", "e", "g"]);
     expect(rest.map((p) => p.id)).toEqual(["a", "f"]);
     expect(askedFor([tick("f", open)])).toMatchObject({ first: [], rest: [{ id: "f" }] });
+  });
+
+  it("shows a right where it is, also when the project has no tick any more", () => {
+    const { first, rest } = rightsOf({ projects: [tick("a", { open: true }), tick("b"), tick("c", { open: true }), tick("d")], rights: { c: "given", d: "ended" } });
+    expect([first.map((p) => p.id), rest.map((p) => p.id)]).toEqual([["c", "d"], ["a"]]);
+    expect(looks(shown({ rights: { a: "given" } }))).not.toBe(looks(shown()));
+  });
+
+  it("says how GitHub guards the first branch, and never that it does when nobody knows", () => {
+    expect(mainLine({ branch: "main", is: "yes" })).toBe("GitHub protects “main”.");
+    expect(mainLine({ branch: "main", is: "part" })).toContain("only in part");
+    expect(mainLine({ branch: "main", is: "no" })).toContain("does not protect");
+    expect(mainLine({ branch: null, is: "unknown" })).toBe("Whether GitHub protects the main branch is not known.");
+  });
+
+  it("counts what still waits for a mark", () => {
+    const ways = [{ key: "branch main" }, { key: "make deploy" }];
+    expect([notMarked(ways, new Map()), notMarked(ways, new Map([["branch main", "test"]])), notMarked(ways, new Map([["branch main", 1], ["make deploy", 1]])), notMarked([], new Map())]).toEqual(["2 not marked, so they wait.", "1 not marked, so it waits.", "", ""]);
+  });
+
+  it("says in one line what a right let through", () => {
+    const t = { at: 1, repo: "a/b", branch: "main", commit: "0123456789", folder: "/w/a", session: "s" };
+    expect(throughLine({ ...t, what: "push", of: "" })).toContain("Push of main at 0123456, from /w/a");
+    expect(throughLine({ ...t, what: "merge", of: "#7" })).toContain("Merge of #7 into main at 0123456");
+    expect(throughLine({ ...t, what: "deploy", of: "make deploy-dev", commit: "" })).toContain("Deploy: make deploy-dev, from");
   });
 
   it("says beside a name who is awake and where something waits", () => {

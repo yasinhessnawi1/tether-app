@@ -2059,6 +2059,55 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await count("Stop counting", /Counting is off/);
     await count("Delete what was counted", /computerNothing\./);
     await count("Count again", /Stop counting/);
+    // What its sessions may do without the person: read, marked, given by a key, and taken back.
+    const card = () => shown(".psn-rights").map((e) => e.textContent).join(" ");
+    await must(() => !!button("See the card", ".psn-may"), () => "no project has a card for its right: " + gist(rootText()));
+    if (env.pictures) await inView(".psn-may", "dark-persona-may");
+    await press("See the card", ".psn-may");
+    await must(() => /branch live/.test(card()) && !!button("Give this right", ".psn-rights"), () => "the card does not come: " + gist(card(), 30) + gist(shown(".psn-problem").map((e) => e.textContent).join(" ")), 15000);
+    for (const what of ["Not given.", "example-org/garden-map", "branch main", "every push, by preview.yml", "names an environment", "gh workflow run print.yml --ref main", "make deploy-dev", "A session wanted this.", "5 not marked", "Merge of #12 into main", "GitHub"]) if (!card().includes(what)) throw new Error(`the card does not say ${what}: ` + gist(card(), 40));
+    if (/every push, by test\.yml/.test(card())) throw new Error("an ordinary test has to be marked");
+    if (env.pictures) {
+      await picture("dark-persona-right");
+      await wants("Light");
+      await picture("light-persona-right");
+      await wants("Dark");
+      await inView(".psn-way", "dark-persona-right-marks");
+      await inView(".psn-rights .psn-foot", "dark-persona-right-end");
+    }
+    const marked: Record<string, string> = { "way branch main": "test", "way branch live": "production", "way make deploy-dev": "test" };
+    const choices = () => all(".psn-way select") as HTMLSelectElement[];
+    for (const way of choices()) {
+      const to = marked[way.dataset.key ?? ""];
+      if (!to) continue;
+      way.value = to;
+      way.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    await sleep(700);
+    button("Give this right", ".psn-rights")!.click();
+    await sleep(700);
+    if (button("Take it back", ".psn-rights")) throw new Error("a click that no hand made gave it");
+    button("Give this right", ".psn-rights")!.focus();
+    await key(KEY.enter);
+    await must(() => !!button("Take it back", ".psn-rights"), () => "a key does not give it: " + gist(card()) + gist(shown(".psn-problem").map((e) => e.textContent).join(" ")), 15000);
+    if (choices().filter((s) => s.value).length !== 3) throw new Error("the marks are not kept");
+    if (env.pictures) {
+      shown(".psn-body")[0].scrollTop = 0;
+      await picture("dark-persona-right-given");
+      await resize(SMALL);
+      await inView(".psn-way", "dark-persona-right-small");
+      await wants("Light");
+      await inView(".psn-rights .psn-foot", "light-persona-right-small-end");
+      await wants("Dark");
+      await resize(LARGE);
+    }
+    await sleep(700);
+    button("Take it back", ".psn-rights")!.focus();
+    await key(KEY.enter);
+    await must(() => /Not given\./.test(card()) && !button("Take it back", ".psn-rights"), () => "it is not taken back: " + gist(card()), 15000);
+    await sleep(300);
+    await key(KEY.escape);
+    await must(() => !shown(".psn-rights").length && /Nothing is given/.test(rootText()), () => "Escape does not lead back: " + gist(rootText()));
     // One for the garden: read first, then made by a click, and looked at by keyboard. Nobody wakes.
     const names = () => shown(".psn-name").map((e) => e.textContent ?? "");
     if (names().length) throw new Error("there is a keeper that nobody made: " + names().join(", "));

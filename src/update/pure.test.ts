@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { mayRestart, parseReopen, restartQuestion, type Moment } from "./pure";
 
-const away: Moment = { failed: false, dirty: 0, asking: false, pages: 0, persona: false, focused: false, fullscreen: false, here: true, idleS: 0, awayS: 200 };
+const away: Moment = { failed: false, dirty: 0, asking: false, pages: 0, persona: false, rights: 0, focused: false, fullscreen: false, here: true, idleS: 0, awayS: 200 };
 
 describe("when a new version takes over by itself", () => {
   const cases: [string, Partial<Moment>, boolean][] = [
@@ -17,6 +17,7 @@ describe("when a new version takes over by itself", () => {
     ["on another desktop", { here: false, idleS: 9999 }, false],
     ["a web page may hold a draft", { pages: 1 }, false],
     ["a web page, for long", { pages: 1, awayS: 1900 }, true],
+    ["a right would end", { rights: 1, idleS: 9000 }, false],
     ["a web page, nobody there for long", { pages: 1, focused: true, idleS: 1900 }, true],
   ];
   it.each(cases)("%s", (_, m, want) => expect(mayRestart({ ...away, ...m })).toBe(want));
@@ -27,6 +28,8 @@ describe("a restart by hand", () => {
     const ada = (answers: boolean, draft: boolean) => ({ name: "Ada", answers, draft });
     expect([restartQuestion({ pages: 0 }), restartQuestion({ pages: 0, persona: ada(false, false) })]).toEqual([null, null]);
     expect(restartQuestion({ pages: 1 })).toBe("Restart Tether?\n\nYour sessions keep running. Web pages in tabs load again, so send or save what you are writing there first.");
+    expect(restartQuestion({ pages: 0, rights: 0 })).toBe(null);
+    expect(restartQuestion({ pages: 0, rights: 2 })).toContain("sessions of 2 projects to do without you ends");
     expect(restartQuestion({ pages: 0, persona: ada(true, false) })).toContain("Ada stops where it is; you can send that message again");
     expect(restartQuestion({ pages: 0, persona: ada(false, true) })).toContain("not sent will be gone");
   });

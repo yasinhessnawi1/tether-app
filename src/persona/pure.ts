@@ -1,4 +1,4 @@
-import type { PersonaChanged, PersonaCounted, PersonaGoes, PersonaNote, PersonaOne, PersonaPart, PersonaPassed, PersonaSession, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn, PersonaUsed, PersonaWait } from "../api";
+import type { PersonaChanged, PersonaCounted, PersonaGoes, PersonaNote, PersonaOne, PersonaPart, PersonaPassed, PersonaSession, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn, PersonaUsed, PersonaWait, RightMain, RightThrough } from "../api";
 
 /** Only what stands in the field at first; the person gives it any name. */
 export const NAME = "Varde";
@@ -401,6 +401,33 @@ export const looks = (s: PersonaShown): string => JSON.stringify({ ...s, overvie
 
 /** Beside a name in the row. */
 export const nameNote = (o: PersonaOne, awake: boolean): string => [awake && "awake", o.waits && "waits for you"].filter(Boolean).join(", ");
+
+/** Whether GitHub itself guards the first branch. */
+export function mainLine(m: RightMain): string {
+  const b = m.branch ? `“${m.branch}”` : "the main branch";
+  if (m.is === "yes") return `GitHub protects ${b}.`;
+  if (m.is === "part") return `GitHub protects ${b} only in part: some may pass it by.`;
+  if (m.is === "no") return `GitHub does not protect ${b}. Everything that Tether does not see can land there.`;
+  return `Whether GitHub protects ${b} is not known.`;
+}
+
+/** How many still wait for a mark. */
+export function notMarked(ways: { key: string }[], marks: ReadonlyMap<string, unknown>): string {
+  const n = ways.filter((w) => !marks.has(w.key)).length;
+  return n ? `${n} not marked, so ${n === 1 ? "it waits" : "they wait"}.` : "";
+}
+
+/** One line of what a right let through. */
+export function throughLine(t: RightThrough): string {
+  const what = { push: `Push of ${t.branch}`, pull: `Pull request from ${t.branch}`, merge: `Merge of ${t.of} into ${t.branch}`, deploy: `Deploy: ${t.of}` }[t.what] ?? t.what;
+  return `${new Date(t.at).toLocaleString()}: ${what}${t.commit ? ` at ${t.commit.slice(0, 7)}` : ""}, from ${t.folder}`;
+}
+
+/** The ticked projects and what is given to them: those with a right first. */
+export function rightsOf(s: Pick<PersonaShown, "projects" | "rights">): { first: PersonaShown["projects"]; rest: PersonaShown["projects"] } {
+  const open = s.projects.filter((p) => p.open || s.rights[p.id]);
+  return { first: open.filter((p) => s.rights[p.id]), rest: open.filter((p) => !s.rights[p.id]) };
+}
 
 /** The ticked projects without a keeper, the most used first. Only the first few that were worked in are proposed. */
 export function askedFor(all: PersonaShown["projects"]): { first: PersonaShown["projects"]; rest: PersonaShown["projects"] } {
