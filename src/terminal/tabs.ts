@@ -7,6 +7,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { h } from "../dom";
 import { PLACES } from "../layout/bar";
 import { siteName } from "../look/pure";
+import { mine, onOwn, putOwn } from "../own";
 import { IS_MAC } from "../platform";
 import { icon, setSign, sign, type Sign } from "../ui/icons";
 import { openMenu, type MenuItem, type MenuLine } from "../ui/menu";
@@ -189,7 +190,11 @@ export class TermTabs {
     this.opts = opts;
     this.store = "tether.tabs." + opts.pane;
     this.usage = new Usage(localStorage.getItem(this.store + ".use"));
-    this.bySelf = localStorage.getItem(this.store + ".sorted") === "1";
+    this.bySelf = mine().here[`sorted-${opts.pane}`];
+    onOwn(() => {
+      const to = mine().here[`sorted-${opts.pane}`];
+      if (to !== this.bySelf) this.sortSelf(to);
+    });
     window.setInterval(() => void this.used().catch(() => undefined), USE_TICK_S * 1000);
 
     this.stripTabs = h("div", { class: "term-tabs", role: "tablist", "aria-label": opts.pane === "shell" ? "Terminals" : "Sessions and pages" });
@@ -862,8 +867,9 @@ export class TermTabs {
   }
 
   private sortSelf(on: boolean): void {
+    if (this.bySelf === on) return;
     this.bySelf = on;
-    this.save(".sorted", on ? "1" : "0");
+    putOwn([{ kind: "here", key: `sorted-${this.opts.pane}`, value: on }]);
     if (on) this.sortByUse();
   }
 

@@ -1,4 +1,4 @@
-// The size of text, as rules: the steps, the keys, and one press that arrives twice. Import-free, so it can be table-tested.
+// The size of text, as rules: the steps, the keys, and one press that arrives twice; and what of the look is kept. Import-free, so it can be table-tested.
 
 /** In percent. */
 export const SIZES = [90, 100, 110, 125, 150, 175, 200] as const;
@@ -74,3 +74,67 @@ export function siteName(url: string): string {
     return "";
   }
 }
+
+/** What is chosen on this device alone, by the keys of settings/table.json. */
+export interface Here {
+  contrast: boolean;
+  "terminal-dark": boolean;
+  /** The colours of before the new design. */
+  "colours-before": boolean;
+  /** The cursor of a terminal blinks. */
+  "cursor-blinks": boolean;
+  /** Nothing fades or drops into place. */
+  calm: boolean;
+  /** Text of terminal, files and web pages, in percent. */
+  size: number;
+  /** Terminal and files are this many steps larger or smaller than that. */
+  apart: number;
+  /** The tabs with sessions, and those with terminals, put the most used first by themselves. */
+  "sorted-claude": boolean;
+  "sorted-shell": boolean;
+}
+
+export const USUAL: Here = { contrast: false, "terminal-dark": false, "colours-before": false, "cursor-blinks": false, calm: false, size: 100, apart: 0, "sorted-claude": false, "sorted-shell": false };
+
+/** One that can be so, else as usual. */
+export function asHere<K extends keyof Here>(key: K, v: unknown): Here[K] {
+  const ok = key === "size" ? SIZES.some((s) => s === v) : key === "apart" ? Number.isInteger(v) && Math.abs(v as number) <= MOST_APART : typeof v === "boolean";
+  return ok ? (v as Here[K]) : USUAL[key];
+}
+
+/** Where each was kept up to version 0.23, and what stood there for one that is on. Only read now. */
+const OLD: Record<keyof Here, [key: string, on?: string]> = {
+  contrast: ["tether.look.contrast", "more"],
+  "terminal-dark": ["tether.look.terminal", "dark"],
+  "colours-before": ["tether.look.colours", "before"],
+  "cursor-blinks": ["tether.look.cursor", "blink"],
+  calm: ["tether.look.motion", "none"],
+  size: ["tether.look.size"],
+  apart: ["tether.look.apart"],
+  "sorted-claude": ["tether.tabs.claude.sorted", "1"],
+  "sorted-shell": ["tether.tabs.shell.sorted", "1"],
+};
+export const HERE = Object.keys(USUAL) as (keyof Here)[];
+
+/** What was kept there; null for what never was. */
+export const hereBefore = (get: (key: string) => string | null): Record<keyof Here, unknown> =>
+  Object.fromEntries(
+    HERE.map((k) => {
+      const [key, on] = OLD[k];
+      const v = get(key);
+      return [k, v === null ? null : asHere(k, on === undefined ? Number(v) : v === on)];
+    }),
+  ) as Record<keyof Here, unknown>;
+
+/** The copy of them in the page, for the moment before their file is read. */
+export const LS_HERE = "tether.own.here";
+export function hereCopy(get: (key: string) => string | null): Partial<Record<keyof Here, unknown>> {
+  try {
+    const v: unknown = JSON.parse(get(LS_HERE) ?? "null");
+    if (v && typeof v === "object" && !Array.isArray(v)) return v;
+  } catch {
+    /* from before there was one */
+  }
+  return hereBefore(get);
+}
+export const readHere = (of: Partial<Record<keyof Here, unknown>>): Here => Object.fromEntries(HERE.map((k) => [k, asHere(k, of[k])])) as unknown as Here;

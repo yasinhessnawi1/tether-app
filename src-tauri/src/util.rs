@@ -244,6 +244,18 @@ fn fallback_env(own: Env, home: &str) -> Env {
     env
 }
 
+/// The app of a Mac puts no `tether` in the terminal, so its own terminals find it beside the app: last, after
+/// whatever else has the name.
+fn with_tether(mut env: Env) -> Env {
+    let beside = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.to_str()?.to_string()));
+    if let Some(dir) = beside.filter(|d| cfg!(target_os = "macos") && d.ends_with(".app/Contents/MacOS")) {
+        let path = merge_path(get(&env, "PATH").unwrap_or(""), &dir);
+        env.retain(|(k, _)| k != "PATH");
+        env.push(("PATH".into(), path));
+    }
+    env
+}
+
 /// What children start from: the login shell's environment, read once. Started
 /// from Finder the app itself has launchd's environment, without the user's
 /// PATH and exports, so hooks and MCP servers would not find their tools.
@@ -251,7 +263,7 @@ fn child_env_source() -> &'static Env {
     static ENV: OnceLock<Env> = OnceLock::new();
     ENV.get_or_init(|| {
         let own: Env = std::env::vars().collect();
-        match capture_login_env() {
+        with_tether(match capture_login_env() {
             Some(captured) => {
                 LOGIN_ENV_CAPTURED.store(true, Ordering::Relaxed);
                 login_env_for(captured, &own)
@@ -261,7 +273,7 @@ fn child_env_source() -> &'static Env {
                 eprintln!("environment: the login shell gave no environment within 5 s; tabs get the app's own plus the usual tool folders");
                 fallback_env(own, &home())
             }
-        }
+        })
     })
 }
 

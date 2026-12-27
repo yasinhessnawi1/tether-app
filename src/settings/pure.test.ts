@@ -1,6 +1,8 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { IDS } from "../commands";
+import { HERE, MOST_APART, SIZES, USUAL } from "../look/pure";
+import { ARCHIVE_DAYS } from "../sessions/pure";
 import { ENTRIES, ENTRY_IDS, PARTS, PART_IDS, entries } from "./pure";
 
 /** The page's own files, without the tests and the window run. */
@@ -39,7 +41,6 @@ const DIALOGS: Record<string, [count: number, where: string]> = {
 const KEPT: Record<string, string> = {
   "tether.own.theme": "theme",
   "tether.theme": "theme",
-  "tether.look.theme": "theme",
   "tether.look.size": "size",
   "tether.look.sites": "- the size of one web page, in the menu of its tab",
   "tether.look.apart": "apart",
@@ -50,7 +51,9 @@ const KEPT: Record<string, string> = {
   "tether.look.motion": "calm",
   "tether.talk": "pages",
   "tether.ses.archiveDays": "archive",
-  "tether.tabs.": "sorted",
+  "tether.tabs.": "- the order and the use of tabs",
+  "tether.tabs.claude.sorted": "sorted",
+  "tether.tabs.shell.sorted": "sorted",
   "tether.apps": "apps",
   "tether.project.pages": "project",
   "tether.project.dev": "project",
@@ -75,6 +78,7 @@ const KEPT: Record<string, string> = {
   "tether.disk.seen": "- what was seen",
   "tether.update.told": "- what was said",
   "tether.update.reopen": "- what was open",
+  "tether.own.here": "- the look as it was last, for the first moment",
   "tether.own.before": "- what was taken over",
   "tether.layout": "- the places of the splitters, by hand or double click",
   "tether.pages": "- what was open",
@@ -130,5 +134,37 @@ describe("the entries", () => {
     expect(look.length).toBeGreaterThan(12);
     for (const e of entries(true, "look")) expect([e.name, e.level]).toEqual([e.name, "never"]);
     for (const id of ["phone", "pages", "connections", "same-settings", "updates", "messages", "switch"] as const) expect([id, ENTRIES[id].level]).toEqual([id, "never"]);
+  });
+});
+
+// src-tauri/src/settings.rs reads the same table, and has tests of its own for it.
+describe("the table for window and terminal", () => {
+  const sets = ENTRY_IDS.flatMap((id) => ENTRIES[id].set ?? []);
+  const of = (home: string) => sets.filter((s) => s.at[0] === home);
+
+  it("has each entry for both", () => {
+    const window = text.get("settings/index.ts")!;
+    for (const id of ENTRY_IDS) {
+      expect([id, !!ENTRIES[id].set !== !!ENTRIES[id].show]).toEqual([id, true]);
+      // What is added is a button in the list of what is there.
+      if (!id.endsWith("-add")) expect([id, new RegExp(`(row|block|choice)\\(\\s*"${id}"`).test(window)]).toEqual([id, true]);
+    }
+  });
+
+  it("has words of its own for each, plain ones", () => {
+    const words = ENTRY_IDS.flatMap((id) => [...(ENTRIES[id].set ?? []).map((s) => s.word), ...(ENTRIES[id].show ? [ENTRIES[id].show.word] : [])]);
+    expect(new Set(words).size).toBe(words.length);
+    for (const w of [...words, ...sets.flatMap((s) => s.to.map(([v]) => v))]) expect(w).toMatch(/^[a-z0-9-]+$/);
+    for (const s of sets) expect([s.word, s.to.some(([w]) => w === s.usual)]).toEqual([s.word, true]);
+  });
+
+  it("knows all that this device has for itself, with what is usual", () => {
+    expect(of("here").map((s) => s.at[1]).sort()).toEqual([...HERE].sort());
+    for (const s of of("here")) expect([s.word, s.to.find(([w]) => w === s.usual)![1]]).toEqual([s.word, USUAL[s.at[1] as keyof typeof USUAL]]);
+    const values = (word: string) => sets.find((s) => s.word === word)!.to.map(([, v]) => v);
+    expect(values("text-size")).toEqual([...SIZES]);
+    expect(values("terminal-text")).toEqual(Array.from({ length: 2 * MOST_APART + 1 }, (_, i) => i - MOST_APART));
+    expect(values("archive-after")).toEqual([...ARCHIVE_DAYS]);
+    expect(values("theme")).toEqual([null, "light", "dark"]);
   });
 });

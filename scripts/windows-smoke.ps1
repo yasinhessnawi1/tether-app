@@ -105,7 +105,8 @@ foreach ($i in 1..120) {
   Start-Sleep -Milliseconds 500
 }
 if (-not $c) { Fail 'no code' }
-function B { $env:TETHER_CONFIG_DIR = "$work\b"; try { $input | & "$t\old\tether.exe" @args } finally { $env:TETHER_CONFIG_DIR = $null } }
+# The program of the app: this one is the person's own computer, not a server.
+function B { $env:TETHER_CONFIG_DIR = "$work\b"; try { $input | & "$t\old\app.exe" @args } finally { $env:TETHER_CONFIG_DIR = $null } }
 foreach ($i in 1..5) {
   'y' | B join $c | Tee-Object "$work\join.log" | Write-Host
   if (Said "$work\join.log" '^Paired with') { break }
@@ -123,6 +124,14 @@ if ($who -eq 'plain' -and "$(Remote $entry)" -notmatch [regex]::Escape("$bin\tet
 $name = (B status | Select-String '^  (.*)  \(').Matches[0].Groups[1].Value
 B check $name | Tee-Object "$work\check.log" | Write-Host
 if (-not (Said "$work\check.log" 'Connected in')) { Fail 'no answer' }
+# Its settings from there: changed, said, and noted here. Nothing goes the other way.
+$said = "$(B settings --on $name session-pages on 2>&1)"
+Write-Host $said
+if ($said -notmatch 'is now: on\. Before: off') { Fail 'the settings were not changed from there' }
+$said = "$(Remote 'tether settings; tether settings session-pages')"
+Write-Host $said
+if ($said -notmatch 'Sessions as pages changed to on from' -or $said -notmatch '\* on') { Fail 'nothing says here who changed the settings' }
+if ("$(B settings --on $name version)" -notmatch 'Version: ') { Fail 'the settings there are not shown' }
 # From this side, asked of the service. The other one is not online, so that is no fault here.
 $said = "$(Remote 'tether check')"
 Write-Host $said

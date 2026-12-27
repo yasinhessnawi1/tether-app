@@ -163,6 +163,7 @@ const COMMANDS: &[&str] = &[
     "own_put",
     "own_share",
     "own_about",
+    "settings_changes",
     "update_state",
     "update_check",
     "update_restart",

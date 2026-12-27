@@ -9,7 +9,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
-use crate::{again, ask, call, carry, cli, desk, disk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, news, notch, own, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, source, standing, switch, talk, telegram, update, util, written};
+use crate::{again, ask, call, carry, cli, desk, disk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, news, notch, own, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, sessions, settings, shelf, source, standing, switch, talk, telegram, update, util, written};
 
 pub const MAIN_WINDOW: &str = "main";
 /// What a line of the menu does, by its id in src/commands.ts.
@@ -1324,6 +1324,7 @@ pub fn run() {
             own::commands::own_put,
             own::commands::own_share,
             own::commands::own_about,
+            settings::commands::settings_changes,
             update_state,
             update_check,
             update_restart,

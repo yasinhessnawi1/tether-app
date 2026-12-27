@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { askingText, before, changed, changedBefore, goingButtons, read, remembered, signature, stateText, whole, type Entries, type OwnMachine } from "./pure";
+import { askingText, before, changed, changedBefore, goingButtons, lastKnown, read, remembered, signature, stateText, whole, type Entries, type OwnMachine } from "./pure";
 
 const storage = (over: Record<string, string> = {}) => {
   const all: Record<string, string> = {
@@ -19,7 +19,7 @@ const entries = (get = storage()): Entries => before(get).map((o) => [o.kind, o.
 describe("the settings from before there was a file", () => {
   it("arrive complete, and nothing else does", () => {
     const old = before(storage());
-    expect(old.map((o) => o.kind + " " + o.key)).toEqual(["name s1", "mark local:/c:s1", "mark box:/c:s2", "mark local:/c:s4", "button b1", "button b2", "button b3", "choice archiveDays", "choice theme"]);
+    expect(old.filter((o) => o.value !== null).map((o) => o.kind + " " + o.key)).toEqual(["name s1", "mark local:/c:s1", "mark box:/c:s2", "mark local:/c:s4", "button b1", "button b2", "button b3", "choice archiveDays", "choice theme"]);
     expect(old.filter((o) => o.kind === "mark").map((o) => o.at)).toEqual([1700, null, 12]);
     expect(old.find((o) => o.key === "b2")!.value).toEqual({ name: "Dev", url: "http://localhost:3000/", place: "local|/work/shop", pos: 1, repo: null });
   });
@@ -46,8 +46,10 @@ describe("the settings from before there was a file", () => {
   });
 
   it("are none when nothing was set, or it cannot be read", () => {
-    expect(before(() => null)).toEqual([]);
-    expect(before(() => "{nonsense")).toEqual([{ kind: "choice", key: "archiveDays", value: 14, at: null }]);
+    const set = (get: (key: string) => string | null) => before(get).filter((o) => o.kind !== "here" && o.value !== null);
+    expect(set(() => null)).toEqual([]);
+    expect(set(() => "{nonsense")).toEqual([{ kind: "choice", key: "archiveDays", value: 14, at: null }]);
+    expect(before(() => null).filter((o) => o.kind === "here" && o.value !== null)).toEqual([]);
     const m = read([]);
     expect([m.theme, m.archiveDays, m.names.size]).toEqual([null, 14, 0]);
   });
@@ -63,6 +65,35 @@ describe("the settings from before there was a file", () => {
       { kind: "choice", key: "theme", value: "dark" },
       { kind: "name", key: "s1", value: null },
     ]);
+  });
+
+  const LOOK = {
+    "tether.look.contrast": "more", "tether.look.terminal": "dark", "tether.look.colours": "before", "tether.look.cursor": "blink", "tether.look.motion": "none",
+    "tether.look.size": "125", "tether.look.apart": "-1", "tether.tabs.claude.sorted": "1", "tether.tabs.shell.sorted": "0",
+  };
+  const NOW = { contrast: true, "terminal-dark": true, "colours-before": true, "cursor-blinks": true, calm: true, size: 125, apart: -1, "sorted-claude": true, "sorted-shell": false };
+
+  it("of this device alone come along, each of them", () => {
+    expect(read(entries(storage(LOOK))).here).toEqual(NOW);
+    expect(read(entries(storage({ "tether.look.size": "111", "tether.look.apart": "9", "tether.look.contrast": "less" }))).here).toEqual(read([]).here);
+  });
+
+  it("of this device alone: an older Tether can change them, but the first time is no change", () => {
+    const old = before(storage(LOOK));
+    const until023 = JSON.stringify((JSON.parse(remembered(old)) as { kind: string }[]).filter((o) => o.kind !== "here"));
+    expect(changedBefore(until023, old)).toEqual([]);
+    const { "tether.look.contrast": _, ...without } = LOOK;
+    expect(changedBefore(remembered(old), before(storage({ ...without, "tether.look.size": "150", "tether.look.apart": "-1" })))).toEqual([
+      { kind: "here", key: "contrast", value: null },
+      { kind: "here", key: "size", value: 150 },
+    ]);
+  });
+
+  it("of this device alone: the page's copy is newer than the old keys", () => {
+    const here = (get: (key: string) => string | null) => read(lastKnown(before(get), get).map((o) => [o.kind, o.key, o.value])).here;
+    expect(here(storage(LOOK))).toEqual(NOW);
+    expect(here(storage({ ...LOOK, "tether.own.here": JSON.stringify({ ...NOW, size: 90, calm: "no" }) }))).toEqual({ ...NOW, size: 90, calm: false });
+    expect(here(storage({ ...LOOK, "tether.own.here": "[]" }))).toEqual(NOW);
   });
 });
 

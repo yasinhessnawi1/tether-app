@@ -90,9 +90,9 @@ type Mode = "dark" | "light";
 
 /** Light or dark for a terminal in `el`, which can stay dark in a light window. */
 export function putMode(el: HTMLElement, window: Mode): Mode {
-  if (look().darkTerminal) el.dataset.theme = "dark";
+  if (look()["terminal-dark"]) el.dataset.theme = "dark";
   else delete el.dataset.theme;
-  return look().darkTerminal ? "dark" : window;
+  return look()["terminal-dark"] ? "dark" : window;
 }
 
 /** The colours of a terminal in `el`, as tokens.css has them there now. */
@@ -301,7 +301,7 @@ export class TermView {
       fontSize: textPixels(),
       // the DOM renderer draws box and block glyphs from the font: taller rows leave gaps
       lineHeight: 1.0,
-      cursorBlink: look().blink,
+      cursorBlink: look()["cursor-blinks"],
       scrollback: 5000,
       allowProposedApi: true,
       // Option is a third-level shift: on the Norwegian layout it types @ | \ { } [ ] ~.
@@ -1289,7 +1289,7 @@ export class TermView {
       const mode = putMode(pane, window);
       this.term.options.theme = buildTheme(pane);
       this.term.options.minimumContrastRatio = leastContrast(mode);
-      this.term.options.cursorBlink = look().blink;
+      this.term.options.cursorBlink = look()["cursor-blinks"];
       this.tell(this.ground.is(mode));
     });
   }

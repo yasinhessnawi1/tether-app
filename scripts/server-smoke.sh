@@ -50,6 +50,9 @@ if [ "$sd" ]; then
 fi
 name=$(b status | sed -n 's/^  \(.*\)  (.*/\1/p')
 b check "$name" || fail "no answer"
+# The settings there are the person's: their own computers may change them, a server may not.
+if b settings --on "$name" session-pages on > "$work/settings.log" 2>&1; then fail "a server changed the settings of another one"; fi
+grep -q "no server" "$work/settings.log" || fail "it does not say why"
 # Not through b: the pid must be the program's own.
 HOME="$work/b" SHELL=/bin/sh "$bin" serve > "$work/serve.log" 2>&1 & serve=$!
 for _ in $(seq 1 40); do grep -q ": online as" "$work/serve.log" && break; sleep 0.25; done
@@ -75,6 +78,10 @@ grep -q "It keeps control of this machine" "$work/join2.log" || fail "join took 
 wait $pairing || fail "the second pairing"
 [ "$(cut -d' ' -f1 "$lock")" = "$before" ] || fail "the service went offline for a join"
 a status | grep "both ways" >/dev/null || fail "not both ways"
+# Asked through the service.
+other=$(a status | sed -n 's/^  \(.*\)  (.*/\1/p')
+if a settings --on "$other" > "$work/settings.log" 2>&1; then fail "a server reads the settings of another one"; fi
+grep -q "no server" "$work/settings.log" || fail "not asked through the service"
 
 # One account that was signed in through Tether, and one that was there before.
 if [ -z "$sd" ]; then

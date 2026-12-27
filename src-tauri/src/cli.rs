@@ -32,6 +32,7 @@ Tether: your Claude Code sessions on every machine.
   tether check [name]    what works between your machines, and what does not
   tether status          this machine's name, and the machines it is paired with
   tether remove <name>   end a pairing
+  tether settings        see and change the settings, also of another computer: --on <name>
   tether serve           stay online for paired machines (pair starts this by itself)
   tether app <steps>     in a terminal of Tether: use its window, see `tether app help`
   tether update          get the newest version now (a running service does it by itself)
@@ -50,6 +51,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         ["check", name] => check(Some(name)),
         ["status"] => status(),
         ["remove", name] => remove(name),
+        ["settings", rest @ ..] => crate::settings::run(rest),
         ["serve"] => serve(),
         // Windows starts it every few minutes, see `autostart`: while there is one, nothing is to do.
         #[cfg(windows)]
@@ -766,7 +768,7 @@ if (-not (Get-ChildItem -LiteralPath $d -Force)) {
 /// A file of ours in `keep` stays, and a folder when something is in it.
 fn delete_files(dir: &Path, keep: &[&str]) -> Vec<String> {
     let ours = |n: &str| {
-        ["config", "identity", "peers", "far-terminals", "window", "guide", "ask", "room", "rooms", "lent", "moved", "telegram", "shelf", "news", "running", "running-service", "own-settings"].iter().any(|b| n.strip_prefix(b).is_some_and(|r| r.starts_with('.')))
+        ["config", "identity", "peers", "far-terminals", "window", "guide", "ask", "room", "rooms", "lent", "moved", "telegram", "shelf", "news", "running", "running-service", "own-settings", "settings-from-afar"].iter().any(|b| n.strip_prefix(b).is_some_and(|r| r.starts_with('.')))
             || ["online.lock", "online.txt", "online.ask", "serve.log", LOG, "autostart.txt"].contains(&n)
             || (n.starts_with("keep-") && (n.ends_with(".sock") || n.ends_with(".json") || n.ends_with(".part")))
     };
@@ -939,7 +941,7 @@ mod tests {
     fn uninstall_deletes_only_what_tether_wrote() {
         let dir = std::env::temp_dir().join(format!("tether-uninstall-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for f in ["config.json", "identity.key", "peers.json", "peers.tmp-7", "online.lock", "keep-1.sock", "ask.json", "room.json", "rooms.json", "rooms.damaged", "lent.json", "moved.json", "telegram.json", "telegram.sent.json", "shelf.json", "shelf.damaged", "news.json", "news.lock", crate::again::WINDOW, crate::again::SERVICE, "running.tmp-7", "own-settings.json", "own-settings.lock", "own-settings.json.bad-7", "window.lock", "uninstall.log", "notes.txt", "own-notes.json", "configs"] {
+        for f in ["config.json", "identity.key", "peers.json", "peers.tmp-7", "online.lock", "keep-1.sock", "ask.json", "room.json", "rooms.json", "rooms.damaged", "lent.json", "moved.json", "telegram.json", "telegram.sent.json", "shelf.json", "shelf.damaged", "news.json", "news.lock", crate::again::WINDOW, crate::again::SERVICE, "running.tmp-7", "own-settings.json", "own-settings.lock", "own-settings.json.bad-7", "settings-from-afar.json", "window.lock", "uninstall.log", "notes.txt", "own-notes.json", "configs"] {
             std::fs::write(dir.join(f), "x").unwrap();
         }
         for d in ["lent", "alone", "limits", "persona/home", "rooms", "moving/x", "plain/y"] {

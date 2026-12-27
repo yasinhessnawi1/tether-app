@@ -364,6 +364,6 @@ async function refresh(): Promise<void> {
   draw();
 }
 
-onContrast(lookAgain);
+onContrast(() => lookAgain());
 void listen("tether://notch", () => void refresh());
 void refresh();

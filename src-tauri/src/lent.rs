@@ -405,7 +405,7 @@ pub fn open(ptys: &PtyManager, dir: &Path, place: &str, exe: &str) -> std::io::R
         if let Some(answer) = crate::hears::take(&p, tab, what, |t, at| lent.tells(t, at)) {
             return answer;
         }
-        if let Some(answer) = crate::peer::check::take(what).or_else(|| crate::peer::join::take(what)).or_else(|| crate::shelf::take(&p, tab, what)).or_else(|| crate::drive::take(&p, tab, what)).or_else(|| crate::news::take(&p, tab, what)) {
+        if let Some(answer) = crate::peer::check::take(what).or_else(|| crate::settings::take(&p, tab, what)).or_else(|| crate::peer::join::take(what)).or_else(|| crate::shelf::take(&p, tab, what)).or_else(|| crate::drive::take(&p, tab, what)).or_else(|| crate::news::take(&p, tab, what)) {
             return answer;
         }
         let seat = tab.and_then(|t| p.seat(t));

@@ -98,6 +98,10 @@ impl Service for Local {
                 let step = serde_json::from_value(p.0).map_err(|_| OTHER_VERSION)?;
                 reply(crate::own::here().answer(from, step))
             }
+            "settings_step" => {
+                let step = serde_json::from_value(p.0).map_err(|_| OTHER_VERSION)?;
+                crate::settings::answer(from, step)
+            }
             "about" => reply(Ok(super::About::here())),
             "disk" => reply(Ok(crate::disk::here())),
             "pty_list" => reply(Ok(self.ptys.list_here())),
