@@ -1223,8 +1223,8 @@ function start(): void {
 
   /** On the persona's page the next part is its own terminal, and back. */
   const ownPart = (): HTMLElement | null => {
-    const own = document.activeElement?.closest(".psn-root")?.querySelector<HTMLElement>("[data-key=part]");
-    return own?.offsetParent ? own : null;
+    const own = [...(document.activeElement?.closest(".psn-root")?.querySelectorAll<HTMLElement>("[data-key=part]") ?? [])].find((e) => e.offsetParent);
+    return own ?? null;
   };
   const line = () => layout.sessionsEl.querySelector<HTMLElement>('[data-line][tabindex="0"]') ?? [...layout.sessionsEl.querySelectorAll<HTMLElement>(".ses-search, .idea-open")].find((el) => el.offsetParent) ?? null;
   const partAfter = (): Part | null => {

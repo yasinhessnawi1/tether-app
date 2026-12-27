@@ -15,14 +15,14 @@ use super::block::{self, Around, Before};
 use super::budget::{self, Used};
 use super::forget::Forgotten;
 use super::list::{self, Named, Ours};
-use super::projects::Known;
+use super::projects::{may_see, Known, Project, Sight};
 use super::tab::Account;
 use super::talk::{self, By, Do, End, Label, Part, Speaker, Talk, View};
 use super::{is_on, lock, overview, said, who, write_private, Id, Personas, ProjectId};
 use crate::shelf;
 
 /// What the last look found counts for so long as news, in milliseconds.
-const FRESH: u64 = 2 * 60_000;
+pub(super) const FRESH: u64 = 2 * 60_000;
 /// Of a file that is shown to the person, in bytes.
 const SHOWN: usize = 200_000;
 /// Begins what is said when words could not be taken out.
@@ -77,7 +77,7 @@ pub(super) fn key_of(dir: &Path) -> Option<String> {
 }
 
 /// Two Tethers may begin at once. They need the same one, or each takes the other for a stranger.
-fn make_key(dir: &Path) -> Result<String, String> {
+pub(super) fn make_key(dir: &Path) -> Result<String, String> {
     let (key, at) = (who::random_hex(32), dir.join(KEY));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -126,16 +126,19 @@ pub struct Kept {
     unsaved: Vec<String>,
     /// The last line was cut off. The next one does not join it.
     cut: bool,
-    /// So many lines about what was forgotten it knows of, and their words are out of it and of its file.
+    /// Up to this generation of what was forgotten the words are out of it and of its file.
     gone: usize,
     problem: Option<String>,
     watcher: Option<Watcher>,
+    /// The list of what was forgotten is not whole. Of what stands in the file only that has words here which the
+    /// memory has too. Nothing of this is written down.
+    back: bool,
 }
 
 impl Kept {
-    fn open(dir: &Path, id: &Id) -> Result<Kept, String> {
+    fn open(dir: &Path, id: &Id, back: bool) -> Result<Kept, String> {
         let key = key_of(dir);
-        let mut k = Kept { dir: dir.into(), id: id.clone(), key, by: who::random_hex(4), talk: Talk::default(), foreign: String::new(), unsaved: Vec::new(), cut: false, gone: 0, problem: None, watcher: None };
+        let mut k = Kept { dir: dir.into(), id: id.clone(), key, by: who::random_hex(4), talk: Talk::default(), foreign: String::new(), unsaved: Vec::new(), cut: false, gone: 0, problem: None, watcher: None, back };
         let text = text_of(&dir.join(file(id)))?;
         k.cut = !text.is_empty() && !text.ends_with('\n');
         k.read(&text);
@@ -146,8 +149,29 @@ impl Kept {
     fn read(&mut self, text: &str) {
         let (own, others): (Vec<&str>, Vec<&str>) = text.lines().partition(|l| self.is_own(l));
         self.talk = Talk::load(&own.join("\n"));
+        if self.back {
+            let (has, who) = (super::memory::names(&self.dir, self.key.as_deref().unwrap_or_default()), self.id.file());
+            let key = self.key.clone().unwrap_or_default();
+            drop(self.talk.forget(|t| !has.contains(&name(t.at, &t.parts, &key, &who))));
+        }
         self.gone = 0;
         self.foreign = others.into_iter().filter(|l| talk::is_line(l)).map(|l| format!("{l}\n")).collect();
+    }
+
+    pub(super) fn holds_back(&self) -> bool {
+        self.back
+    }
+
+    /// All words of the file count again.
+    fn gives_back(&mut self) -> Result<(), String> {
+        if !self.unsaved.is_empty() {
+            self.save();
+            self.problem.clone().map_or(Ok(()), Err)?;
+        }
+        let text = text_of(&self.dir.join(file(&self.id)))?;
+        self.back = false;
+        self.read(&text);
+        Ok(())
     }
 
     fn mark(&self, line: &str) -> Option<String> {
@@ -218,7 +242,7 @@ impl Kept {
     /// The words of what was forgotten go out of the talk and out of its file, whoever wrote them there
     /// again: an older Tether, one that did not know yet, or a copy that was put back.
     fn forgets(&mut self, gone: &Forgotten) {
-        if gone.count == self.gone {
+        if gone.generation == self.gone {
             return;
         }
         let Some(key) = self.key.clone().or_else(|| key_of(&self.dir)) else { return };
@@ -227,7 +251,7 @@ impl Kept {
         let new = self.talk.forget(|t| is(t.at, &t.parts));
         let done = self.clear_file(is);
         if done.is_ok() {
-            self.gone = gone.count;
+            self.gone = gone.generation;
             self.problem.take_if(|p| p.starts_with(NOT_OUT));
         }
         self.carry_out(new);
@@ -237,9 +261,15 @@ impl Kept {
         }
     }
 
+    /// Every turn that is over knows from now on which projects it is about.
+    pub(super) fn places(&mut self, whose: impl Fn(&talk::Turn) -> Vec<ProjectId>) {
+        let new = self.talk.places(whose);
+        self.carry_out(new);
+    }
+
     /// Whether the words of what was forgotten are out of the file.
     pub(super) fn has_forgotten(&self, gone: &Forgotten) -> bool {
-        self.gone == gone.count
+        self.gone == gone.generation
     }
 
     fn clear_file(&mut self, is: impl Fn(u64, &[Part]) -> bool) -> Result<(), String> {
@@ -392,11 +422,18 @@ pub struct Page {
 impl Personas {
     pub(super) fn kept<T>(&self, id: &Id, dir: &Path, f: impl FnOnce(&mut Kept) -> T) -> Result<T, String> {
         let gone = self.forgotten(dir);
+        // Asked only for one that is read now, or that waits for the answer.
+        let ask = lock(&self.0.talks).get(id).is_none_or(|k| k.back);
+        let back = ask && self.is_broken(dir);
         let mut talks = lock(&self.0.talks);
         let kept = match talks.entry(id.clone()) {
             Entry::Occupied(e) => e.into_mut(),
-            Entry::Vacant(e) => e.insert(Kept::open(dir, id)?),
+            Entry::Vacant(e) => e.insert(Kept::open(dir, id, back)?),
         };
+        // Whoever is awake goes on in what it has.
+        if kept.back && !back && !kept.talk.runs() && !kept.talk.busy() {
+            kept.gives_back()?;
+        }
         kept.forgets(&gone);
         Ok(f(kept))
     }
@@ -520,9 +557,7 @@ impl Personas {
     }
 
     fn may_hear(&self, id: &Id, dir: &Path) -> Result<(), String> {
-        if *id != Id::Varde {
-            return Err("There is only one persona yet.".into());
-        }
+        self.stands(id, dir)?;
         self.bounds(dir)?.ready()?;
         if is_on(dir) { Ok(()) } else { Err("It is switched off.".into()) }
     }
@@ -564,11 +599,12 @@ impl Personas {
     /// The person changes the list.
     pub fn change_list(&self, id: &Id, dir: &Path, what: list::Do, items: &[Named]) -> Result<Value, String> {
         let _held = self.files();
-        let (_, open) = self.open(id, dir)?;
+        let (known, open) = self.open(id, dir)?;
+        let see = Sight::of(id, &known, &open);
         let mut ours: Ours = self.counts(dir, list::FILE)?;
-        ours.change(what, items, &open, true, shelf::now())?;
+        ours.change(what, items, see, true, shelf::now())?;
         self.keep(dir, list::FILE, &ours)?;
-        Ok(ours.shown(&open))
+        Ok(ours.shown(see, true))
     }
 
     /// Only at a click. On, it can be started, and nothing starts. Off, it ends at once.
@@ -587,33 +623,60 @@ impl Personas {
 
     /// Once, before a talk. `goes_on`: Claude still has the last one.
     pub(super) fn before_talk(&self, id: &Id, dir: &Path, goes_on: bool) -> Result<String, String> {
-        let (known, open, list) = self.open_list(id, dir);
-        let projects: Vec<(String, String)> = open.iter().filter_map(|p| Some((p.to_string(), said::one_line(&known.get(p)?.name, 60)))).collect();
-        let note = if goes_on { None } else { self.last_note(id, dir) };
+        let (seen, list, mut lost) = self.open_list(id, dir);
+        let named = |(known, open): &(Known, Vec<ProjectId>)| open.iter().filter_map(|p| Some((p.to_string(), said::one_line(&known.get(p)?.name, 60)))).collect();
+        let projects: Vec<(String, String)> = seen.as_ref().map(named).unwrap_or_default();
+        let note = if goes_on || seen.is_none() { Ok(None) } else { self.last_note(id, dir) };
+        let note = note.unwrap_or_else(|_| {
+            lost.push("your note of the last talk".into());
+            None
+        });
         let memory = self.memory_line(id, dir);
-        let wishes = self.wishes(id, dir, true).unwrap_or_default();
+        let wishes = self.told_wishes(id, dir, true, &mut lost);
         let now = shelf::now();
         self.kept(id, dir, |k| {
-            // What it said while a project was open to it that is closed now may be about that one.
-            let all = |t: &talk::Turn| t.open.iter().all(|p| open.contains(p));
-            let back = k.talk.back().take(20).cloned().map(|t| if all(&t) { t } else { talk::Turn { answer: None, ..t } });
+            let see = seen.as_ref().map(|(known, open)| Sight { known, open, one: false });
+            let back = k.talk.back().filter(|t| t.speaker == Speaker::Owner).filter_map(|t| turn_now(id, t, see)).take(20);
             let before = (!goes_on).then(|| Before { note, back: back.collect() });
-            block::start(before, &list, &projects, &memory, &wishes, now)
+            block::start(before, &list, &projects, &memory, &wishes, &lost, now)
         })
     }
 
-    fn open_list(&self, id: &Id, dir: &Path) -> (Known, Vec<ProjectId>, Value) {
+    /// The projects, the list, and what of it could not be reached. No projects: nobody can say which there are.
+    fn open_list(&self, id: &Id, dir: &Path) -> (Option<(Known, Vec<ProjectId>)>, Value, Vec<String>) {
         let _held = self.files();
-        let (known, open) = self.open(id, dir).unwrap_or_default();
-        let list = self.counts::<Ours>(dir, list::FILE).unwrap_or_default().shown(&open);
-        (known, open, list)
+        let Ok((known, open)) = self.open(id, dir) else {
+            return (None, Value::Null, vec!["your projects, and so our list, your notes and what was said before".into()]);
+        };
+        match self.counts::<Ours>(dir, list::FILE) {
+            Ok(ours) => {
+                let list = ours.shown(Sight::of(id, &known, &open), false);
+                (Some((known, open)), list, Vec::new())
+            }
+            Err(_) => (Some((known, open)), Value::Null, vec!["our list".into()]),
+        }
+    }
+
+    fn told_wishes(&self, id: &Id, dir: &Path, begins: bool, lost: &mut Vec<String>) -> Vec<String> {
+        self.wishes(id, dir, begins).unwrap_or_else(|_| {
+            // It says this already when it is the projects.
+            if lost.is_empty() {
+                lost.push("how the owner wants it".into());
+            }
+            Vec::new()
+        })
     }
 
     /// Before a turn. It looks nowhere: Claude waits only some seconds for it.
     pub(super) fn before_turn(&self, id: &Id, dir: &Path, l: &Label) -> String {
-        let (known, open, list) = self.open_list(id, dir);
+        let (seen, list, mut lost) = self.open_list(id, dir);
+        let wishes = self.told_wishes(id, dir, false, &mut lost);
+        let memory = self.remembered(id, dir, l);
+        let Some((known, open)) = seen else {
+            return block::turn(l, &Around { memory, wishes, list, not_reached: lost, ..Around::default() }, shelf::now());
+        };
         let now = shelf::now();
-        let mut around = Around { about: about(l, &known, &open), memory: self.remembered(id, dir, l), wishes: self.wishes(id, dir, false).unwrap_or_default(), list, ..Around::default() };
+        let mut around = Around { about: about(l, &known, &open), memory, wishes, list, not_reached: lost, ..Around::default() };
         if let Some((at, found)) = lock(&self.0.seen).as_ref().filter(|(at, _)| at + FRESH > now) {
             let mut told = lock(&self.0.told);
             // From the last look on that it was told of, and not from its last turn: that look was older.
@@ -622,7 +685,7 @@ impl Personas {
             let all = since.map(|s| overview::news(found, &known, &open, &mut lock(&self.0.refs), s, now)).unwrap_or_default();
             let had = told.remove(id).unwrap_or_default().keys;
             around.news = Some(all.iter().filter(|n| !had.contains(&n.key)).map(|n| n.line.clone()).collect());
-            around.not_reached.clone_from(&found.not_reached);
+            around.not_reached.extend(found.not_reached.iter().cloned());
             told.insert(id.clone(), Told { at: *at, keys: all.into_iter().map(|n| n.key).collect() });
         }
         self.call(id, &open);
@@ -635,6 +698,42 @@ impl Personas {
     }
 }
 
+/// A turn as this one may see it now, or nothing. Its answer has to be asked for by itself: it may be about any
+/// project that was open then.
+fn turn_now(id: &Id, t: &talk::Turn, now: Option<Sight>) -> Option<talk::Turn> {
+    // What is said to the one of a project is for that one, whatever it names.
+    let look = *id == Id::Varde;
+    let about: Option<Vec<ProjectId>> = t.whose.as_ref().map(|w| w.iter().chain(&t.about).cloned().collect());
+    let typed: Vec<&str> = t.parts.iter().filter(|p| look && matches!(p, Part::Typed(_))).map(Part::text).collect();
+    if !may_see(about.as_deref(), &typed, now) {
+        return None;
+    }
+    let answer = t.answer.clone().filter(|(_, a)| {
+        let said = look.then_some(a.as_str());
+        may_see(t.open.as_deref(), said.as_slice(), now)
+    });
+    Some(talk::Turn { answer, ..t.clone() })
+}
+
+/// Whose memory a message belongs to: every project that the person names in their own words, and the one
+/// they chose beside it. Also one without a tick: its words go away with it, and come back with it.
+pub(super) fn whose(id: &Id, parts: &[Part], about: Option<&ProjectId>, known: &Known) -> Vec<ProjectId> {
+    if let Id::Keeper(own) = id {
+        return vec![own.clone()];
+    }
+    let named = |k: &Project| parts.iter().any(|part| matches!(part, Part::Typed(t) if k.is_named(t)));
+    let mut all: Vec<ProjectId> = known.iter().filter(|(_, k)| named(k)).map(|(p, _)| p.clone()).collect();
+    if let Some(p) = about.filter(|p| !all.contains(p)) {
+        all.push(p.clone());
+    }
+    all
+}
+
+/// Those whose talks lie here.
+pub(super) fn talkers(dir: &Path) -> std::io::Result<Vec<Id>> {
+    Ok(who::files_in(&dir.join("talks"))?.iter().filter_map(|n| Id::parse(n.strip_suffix(".jsonl")?)).collect())
+}
+
 /// The projects a message is about: those that the person names in their own words, or else the one
 /// they chose beside it. What was pasted may name anything.
 fn about(l: &Label, known: &Known, open: &[ProjectId]) -> Option<String> {
@@ -642,12 +741,7 @@ fn about(l: &Label, known: &Known, open: &[ProjectId]) -> Option<String> {
         return None;
     }
     let show = |p: &ProjectId| known.get(p).map(|k| format!("{} [{p}]", serde_json::json!(said::one_line(&k.name, 60))));
-    let named = |p: &&ProjectId| {
-        let Some(k) = known.get(*p) else { return false };
-        let words: Vec<String> = std::iter::once(&k.name).chain(&k.names).map(|n| n.trim().to_lowercase()).filter(|n| !n.is_empty()).collect();
-        let words: Vec<&str> = words.iter().map(String::as_str).collect();
-        l.parts.iter().any(|part| matches!(part, Part::Typed(t) if said::names(t, &words)))
-    };
+    let named = |p: &&ProjectId| known.get(*p).is_some_and(|k| l.parts.iter().any(|part| matches!(part, Part::Typed(t) if k.is_named(t))));
     let all: Vec<String> = open.iter().filter(named).filter_map(show).take(3).collect();
     if !all.is_empty() {
         return Some(format!("{} (named in the message)", all.join(", ")));
@@ -659,7 +753,6 @@ fn about(l: &Label, known: &Known, open: &[ProjectId]) -> Option<String> {
 mod tests {
     use super::*;
     use crate::machines::tests::temp_dir;
-    use crate::persona::projects::Project;
     use std::sync::{Arc, Mutex};
 
     fn typed(t: &str) -> Vec<Part> {
@@ -668,7 +761,9 @@ mod tests {
 
     fn set_up(dir: &Path) -> Personas {
         let all = Personas::new();
-        all.change_bounds(dir, |b| (b.accounts, b.name, b.projects_open) = (vec!["/a".into()], Some("Ada".into()), vec![ProjectId::new()])).unwrap();
+        let project = ProjectId::new();
+        all.keep(dir, super::super::projects::FILE, &Known::from([(project.clone(), Project::default())])).unwrap();
+        all.change_bounds(dir, |b| (b.accounts, b.name, b.projects_open) = (vec!["/a".into()], Some("Ada".into()), vec![project])).unwrap();
         all
     }
 

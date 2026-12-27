@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use super::forget::Forgotten;
 use super::overview::{Refs, Target, UNKNOWN};
-use super::projects::Known;
+use super::projects::{may_see, Sight};
 use super::{said, Id, ProjectId};
 
 pub const FILE: &str = "list.json";
@@ -77,24 +77,29 @@ fn words(text: &str, most: usize) -> Result<String, String> {
 }
 
 impl Ours {
-    fn sees(item: &Item, open: Open) -> bool {
-        item.project.as_ref().is_none_or(|p| open.contains(p))
+    /// `person`: it is for their own eyes. They may read a name that a persona may not.
+    fn sees(item: &Item, now: Sight, person: bool) -> bool {
+        let texts: &[&str] = if person { &[] } else { &[&item.text] };
+        !(now.one && item.project.is_none()) && may_see(Some(item.project.as_slice()), texts, Some(now))
     }
 
-    fn at(&self, id: &str, open: Open) -> Result<usize, String> {
-        self.items.iter().position(|i| i.id == id && i.done.is_none() && Self::sees(i, open)).ok_or_else(|| UNKNOWN.into())
+    fn at(&self, id: &str, now: Sight, person: bool) -> Result<usize, String> {
+        self.items.iter().position(|i| i.id == id && i.done.is_none() && Self::sees(i, now, person)).ok_or_else(|| UNKNOWN.into())
     }
 
     /// All of it, or nothing. `person`: it is their own click.
-    pub fn change(&mut self, what: Do, named: &[Named], open: Open, person: bool, now: u64) -> Result<(), String> {
+    pub fn change(&mut self, what: Do, named: &[Named], see: Sight, person: bool, now: u64) -> Result<(), String> {
         let mut new = self.clone();
-        let mut first = Vec::new();
+        // An order moves only what is seen here, in the places that these have.
+        let places: Vec<usize> = (0..self.items.len()).filter(|i| self.items[*i].done.is_none() && Self::sees(&self.items[*i], see, person)).collect();
+        let mut first: Vec<usize> = Vec::new();
         for n in named {
             let id = || n.id.as_deref().ok_or("Name the item by its id.");
             match what {
                 Do::Add => {
                     let text = words(n.text.as_deref().unwrap_or_default(), TEXT)?;
-                    let project = n.project.as_deref().map(|p| project(p, open)).transpose()?;
+                    let project = n.project.as_deref().map(|p| project(p, see.open)).transpose()?;
+                    let project = project.or_else(|| see.open.first().filter(|_| see.one).cloned());
                     if let Some(same) = new.items.iter_mut().find(|i| i.done.is_none() && i.text == text && i.project == project) {
                         same.clicked |= person;
                         continue;
@@ -106,24 +111,31 @@ impl Ours {
                     new.items.push(Item { id: format!("w-{}", new.next), text, project, since: now, clicked: person, done: None });
                 }
                 Do::Done => {
-                    let at = new.at(id()?, open)?;
+                    let at = new.at(id()?, see, person)?;
                     new.items[at].done = Some(now);
                 }
                 Do::Drop => {
-                    let at = new.at(id()?, open)?;
+                    let at = new.at(id()?, see, person)?;
                     if new.items[at].clicked && !person {
                         return Err("The owner put this on the list. Only they can take it off; you can mark it as done.".into());
                     }
                     new.items.remove(at);
                 }
                 Do::Order => {
-                    let at = new.at(id()?, open)?;
-                    first.push(new.items.remove(at));
+                    let at = new.at(id()?, see, person)?;
+                    if first.contains(&at) {
+                        return Err(UNKNOWN.into());
+                    }
+                    first.push(at);
                 }
             }
         }
-        first.append(&mut new.items);
-        new.items = first;
+        if !first.is_empty() {
+            let rest: Vec<usize> = places.iter().filter(|i| !first.contains(i)).copied().collect();
+            for (to, from) in places.iter().zip(first.into_iter().chain(rest)) {
+                new.items[*to] = self.items[from].clone();
+            }
+        }
         let mut over = new.items.iter().filter(|i| i.done.is_some()).count().saturating_sub(DONE);
         new.items.retain(|i| i.done.is_none() || over == 0 || { over -= 1; false });
         *self = new;
@@ -148,10 +160,11 @@ impl Ours {
         had != (self.items.len(), self.closing.len())
     }
 
-    /// The open items, in their order.
-    pub fn shown(&self, open: Open) -> Value {
-        let items = self.items.iter().filter(|i| i.done.is_none() && Self::sees(i, open)).enumerate();
+    /// The open items, in their order. A number is the same for the person and for a persona.
+    pub fn shown(&self, now: Sight, person: bool) -> Value {
+        let items = self.items.iter().filter(|i| i.done.is_none() && Self::sees(i, now, true)).enumerate();
         items
+            .filter(|(_, i)| Self::sees(i, now, person))
             .map(|(n, i)| {
                 let mut v = json!({ "n": n + 1, "id": i.id, "text": i.text, "since": said::clock(i.since), "clicked": i.clicked });
                 if let Some(p) = &i.project {
@@ -178,9 +191,9 @@ struct Closing {
     lines: Vec<Line>,
     promises: Vec<Promise>,
     look_first: Option<Place>,
-    /// The projects that were open to it.
+    /// The projects that were open to it. None: nobody knows.
     #[serde(default)]
-    open: Vec<ProjectId>,
+    open: Option<Vec<ProjectId>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -251,25 +264,25 @@ fn is_day(s: &str) -> bool {
 }
 
 impl Ours {
-    fn place(&self, name: &str, refs: &Refs, open: Open) -> Result<Place, String> {
+    fn place(&self, name: &str, refs: &Refs, now: Sight) -> Result<Place, String> {
         if name.starts_with("p-") {
-            return project(name, open).map(|project| Place::Project { project });
+            return project(name, now.open).map(|project| Place::Project { project });
         }
         if name.starts_with("w-") {
-            return self.at(name, open).map(|_| Place::Item { item: name.into() });
+            return self.at(name, now, false).map(|_| Place::Item { item: name.into() });
         }
-        let (to, project) = refs.within(name, open)?;
+        let (to, project) = refs.within(name, now.open)?;
         Ok(Place::There { to: to.clone(), project: project.clone() })
     }
 
     /// `typed`: finds words among what the person typed. Gives the quotes that are none: those are left
     /// out.
-    pub fn close(&mut self, who: &Id, what: Close, refs: &Refs, open: Open, typed: impl Fn(&str) -> Option<(String, u64)>, now: u64) -> Result<Vec<String>, String> {
+    pub fn close(&mut self, who: &Id, what: Close, refs: &Refs, see: Sight, typed: impl Fn(&str) -> Option<(String, u64)>, now: u64) -> Result<Vec<String>, String> {
         let mut not_theirs = Vec::new();
-        let place = |name: &Option<String>| name.as_deref().map(|n| self.place(n, refs, open)).transpose();
+        let place = |name: &Option<String>| name.as_deref().map(|n| self.place(n, refs, see)).transpose();
         let mut lines = Vec::new();
         for l in &what.lines {
-            let project = l.project.as_deref().map(|p| project(p, open)).transpose()?;
+            let project = l.project.as_deref().map(|p| project(p, see.open)).transpose()?;
             let quote = l.quote.as_deref().filter(|q| !q.trim().is_empty()).and_then(|q| {
                 let found = typed(q).filter(|(q, _)| q.chars().count() <= LINE);
                 if found.is_none() {
@@ -284,7 +297,7 @@ impl Ours {
             if !is_day(&p.on) {
                 return Err("The day of a promise is written as 2026-12-31.".into());
             }
-            let project = p.project.as_deref().map(|p| project(p, open)).transpose()?;
+            let project = p.project.as_deref().map(|p| project(p, see.open)).transpose()?;
             promises.push(Promise { project, text: words(&p.text, LINE)?, on: p.on.clone() });
         }
         let long: usize = lines.iter().map(|l| &l.text).chain(promises.iter().map(|p| &p.text)).map(|t| t.chars().count()).sum();
@@ -292,35 +305,36 @@ impl Ours {
             return Err(format!("All lines together have at most {LINES} characters. These have {long}."));
         }
         let look_first = place(&what.look_first)?;
-        self.closing.insert(who.clone(), Closing { at: now, lines, promises, look_first, open: open.to_vec() });
+        self.closing.insert(who.clone(), Closing { at: now, lines, promises, look_first, open: Some(see.open.to_vec()) });
         Ok(not_theirs)
     }
 
     /// The note from the end of the last talk, for the next one, with new short names. Lines about a
     /// project that is not open any more are left out. Once there is one, so are those that do not say
     /// what they are about.
-    pub fn note(&self, who: &Id, known: &Known, refs: &mut Refs, open: Open) -> Option<Note> {
+    pub fn note(&self, who: &Id, refs: &mut Refs, now: Sight) -> Option<Note> {
         let c = self.closing.get(who)?;
-        let sees = |p: &ProjectId| open.contains(p);
-        let all = c.open.iter().all(sees);
+        let sees = |p: &ProjectId| now.open.contains(p);
         let there = |from: &Option<Place>| if let Some(Place::There { project, .. } | Place::Project { project }) = from { Some(project.clone()) } else { None };
-        let may = |about: &Option<ProjectId>, from: &Option<Place>| {
+        let may = |about: &Option<ProjectId>, from: &Option<Place>, texts: &[&str]| {
             let of: Vec<ProjectId> = about.clone().into_iter().chain(there(from)).collect();
-            if of.is_empty() { all } else { of.iter().all(sees) }
+            let of = if of.is_empty() { c.open.as_deref() } else { Some(&of[..]) };
+            // The one of a project wrote it for itself.
+            may_see(of, if *who == Id::Varde { texts } else { &[] }, Some(now))
         };
         let mut name = |p: &Place| match p {
             Place::There { to, project } => sees(project).then(|| refs.give(to.clone(), project)),
-            Place::Item { item } => self.at(item, open).ok().map(|_| item.clone()),
+            Place::Item { item } => self.at(item, now, false).ok().map(|_| item.clone()),
             Place::Project { project } => sees(project).then(|| project.to_string()),
         };
         let (mut out, mut quotes) = (Vec::new(), Vec::new());
-        for l in c.lines.iter().filter(|l| may(&l.project, &l.from)) {
+        for l in c.lines.iter().filter(|l| may(&l.project, &l.from, &[&l.text, l.quote.as_ref().map_or("", |q| &q.0)])) {
             quotes.extend(l.quote.clone().filter(|_| quotes.len() < QUOTES));
-            let about = l.project.as_ref().map(|p| format!("{} [{p}]: ", known.get(p).map_or("A project", |k| k.name.as_str()))).unwrap_or_default();
+            let about = l.project.as_ref().map(|p| format!("{} [{p}]: ", now.known.get(p).map_or("A project", |k| k.name.as_str()))).unwrap_or_default();
             let from = l.from.as_ref().and_then(&mut name).map(|f| format!(" (from {f})")).unwrap_or_default();
             out.push(format!("{about}{}{from}", l.text));
         }
-        out.extend(c.promises.iter().filter(|p| may(&p.project, &None)).map(|p| format!("Promised for {}: {}", p.on, p.text)));
+        out.extend(c.promises.iter().filter(|p| may(&p.project, &None, &[&p.text])).map(|p| format!("Promised for {}: {}", p.on, p.text)));
         out.extend(c.look_first.as_ref().and_then(&mut name).map(|f| format!("Look first at {f}.")));
         if out.is_empty() {
             return None;
@@ -333,7 +347,7 @@ impl Ours {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::persona::projects::Project;
+    use crate::persona::projects::{Known, Project};
 
     const NOW: u64 = 1_798_231_200_000;
 
@@ -347,44 +361,64 @@ mod tests {
         serde_json::from_value(v).unwrap()
     }
 
-    fn texts(o: &Ours, open: Open) -> Vec<String> {
-        o.shown(open).as_array().unwrap().iter().map(|i| i["text"].as_str().unwrap().to_string()).collect()
+    fn texts(o: &Ours, see: Sight) -> Vec<String> {
+        o.shown(see, false).as_array().unwrap().iter().map(|i| i["text"].as_str().unwrap().to_string()).collect()
     }
 
     #[test]
     fn an_item_of_the_persona_is_no_wish_of_the_person() {
-        let (_, open) = world();
+        let (known, open) = world();
+        let see = Sight { known: &known, open: &open, one: false };
         let mut o = Ours::default();
-        o.change(Do::Add, &named(json!([{ "text": " Look\nfirst " }, { "text": "Test", "project": open[0] }, { "text": "Test", "project": open[0] }])), &open, false, NOW).unwrap();
-        o.change(Do::Add, &named(json!([{ "text": "Mine" }])), &open, true, NOW).unwrap();
-        let v = o.shown(&open);
+        o.change(Do::Add, &named(json!([{ "text": " Look\nfirst " }, { "text": "Test", "project": open[0] }, { "text": "Test", "project": open[0] }])), see, false, NOW).unwrap();
+        o.change(Do::Add, &named(json!([{ "text": "Mine" }])), see, true, NOW).unwrap();
+        let v = o.shown(see, false);
         assert_eq!(v.as_array().unwrap().len(), 3, "the same thing stands there once: {v}");
         assert_eq!((&v[0]["n"], &v[0]["id"], &v[0]["text"], &v[0]["clicked"]), (&json!(1), &json!("w-1"), &json!("Look first"), &json!(false)));
         assert_eq!((&v[1]["project"], &v[2]["clicked"]), (&json!(open[0]), &json!(true)));
 
         // It orders and ends them, but does not throw away what the person wrote.
-        o.change(Do::Order, &named(json!([{ "id": "w-3" }, { "id": "w-2" }])), &open, false, NOW).unwrap();
-        assert_eq!(texts(&o, &open), ["Mine", "Test", "Look first"]);
-        assert!(o.change(Do::Drop, &named(json!([{ "id": "w-1" }, { "id": "w-3" }])), &open, false, NOW).is_err());
-        assert_eq!(texts(&o, &open).len(), 3, "all of it or nothing");
-        o.change(Do::Done, &named(json!([{ "id": "w-3" }])), &open, false, NOW).unwrap();
-        o.change(Do::Drop, &named(json!([{ "id": "w-1" }])), &open, false, NOW).unwrap();
-        assert_eq!(texts(&o, &open), ["Test"]);
+        o.change(Do::Order, &named(json!([{ "id": "w-3" }, { "id": "w-2" }])), see, false, NOW).unwrap();
+        assert_eq!(texts(&o, see), ["Mine", "Test", "Look first"]);
+        assert!(o.change(Do::Drop, &named(json!([{ "id": "w-1" }, { "id": "w-3" }])), see, false, NOW).is_err());
+        assert_eq!(texts(&o, see).len(), 3, "all of it or nothing");
+        o.change(Do::Done, &named(json!([{ "id": "w-3" }])), see, false, NOW).unwrap();
+        o.change(Do::Drop, &named(json!([{ "id": "w-1" }])), see, false, NOW).unwrap();
+        assert_eq!(texts(&o, see), ["Test"]);
         for gone in ["w-1", "w-3", "w-9", "s-0000", ""] {
-            assert_eq!(o.change(Do::Done, &named(json!([{ "id": gone }])), &open, true, NOW), Err(UNKNOWN.into()), "{gone:?}");
+            assert_eq!(o.change(Do::Done, &named(json!([{ "id": gone }])), see, true, NOW), Err(UNKNOWN.into()), "{gone:?}");
         }
         // A number is not used again.
-        o.change(Do::Add, &named(json!([{ "text": "New" }])), &open, false, NOW).unwrap();
-        assert_eq!(o.shown(&open)[1]["id"], "w-4");
+        o.change(Do::Add, &named(json!([{ "text": "New" }])), see, false, NOW).unwrap();
+        assert_eq!(o.shown(see, false)[1]["id"], "w-4");
         let back: Ours = serde_json::from_str(&serde_json::to_string(&o).unwrap()).unwrap();
         assert_eq!(back, o);
     }
 
     #[test]
-    fn the_list_has_its_bounds() {
-        let (_, open) = world();
+    fn the_one_of_a_project_has_only_its_own() {
+        let (known, open) = world();
+        let all = Sight { known: &known, open: &open, one: false };
+        let shop = Sight { known: &known, open: &open[..1], one: true };
         let mut o = Ours::default();
-        let add = |o: &mut Ours, text: &str| o.change(Do::Add, &named(json!([{ "text": text }])), &[], false, NOW);
+        o.change(Do::Add, &named(json!([{ "text": "For all" }, { "text": "A", "project": open[0] }, { "text": "Beds", "project": open[1] }, { "text": "B", "project": open[0] }])), all, true, NOW).unwrap();
+        assert_eq!(texts(&o, shop), ["A", "B"]);
+        // What it adds is about its project. What it moves leaves the others where they are.
+        o.change(Do::Add, &named(json!([{ "text": "C" }])), shop, false, NOW).unwrap();
+        o.change(Do::Order, &named(json!([{ "id": "w-5" }, { "id": "w-4" }])), shop, false, NOW).unwrap();
+        assert_eq!((texts(&o, shop), texts(&o, all)), (vec!["C".into(), "B".into(), "A".to_string()], ["For all", "C", "Beds", "B", "A"].map(String::from).to_vec()));
+        for id in ["w-1", "w-3"] {
+            assert_eq!(o.change(Do::Done, &named(json!([{ "id": id }])), shop, true, NOW), Err(UNKNOWN.into()), "{id}");
+        }
+        assert!(o.change(Do::Order, &named(json!([{ "id": "w-2" }, { "id": "w-2" }])), all, true, NOW).is_err());
+    }
+
+    #[test]
+    fn the_list_has_its_bounds() {
+        let (known, open) = world();
+        let see = Sight { known: &known, open: &open, one: false };
+        let mut o = Ours::default();
+        let add = |o: &mut Ours, text: &str| o.change(Do::Add, &named(json!([{ "text": text }])), Sight { known: &Known::new(), open: &[], one: false }, false, NOW);
         assert!(add(&mut o, " \u{1b} ").is_err() && add(&mut o, &"a".repeat(121)).is_err());
         assert!(add(&mut o, &"æ".repeat(120)).is_ok());
         for n in 1..50 {
@@ -392,23 +426,25 @@ mod tests {
         }
         assert!(add(&mut o, "One more").unwrap_err().contains("full"));
         for n in 0..150 {
-            let id = o.shown(&open)[0]["id"].clone();
-            o.change(Do::Done, &named(json!([{ "id": id }])), &open, false, NOW).unwrap();
+            let id = o.shown(see, false)[0]["id"].clone();
+            o.change(Do::Done, &named(json!([{ "id": id }])), see, false, NOW).unwrap();
             add(&mut o, &format!("Later {n}")).unwrap();
         }
         assert_eq!(o.items.len(), OPEN + DONE);
         // Of a project without a tick nothing is seen, and nothing can be put there.
-        o.change(Do::Add, &named(json!([{ "text": "x" }])), &open, false, NOW).unwrap_err();
+        o.change(Do::Add, &named(json!([{ "text": "x" }])), see, false, NOW).unwrap_err();
         let mut o = Ours::default();
-        o.change(Do::Add, &named(json!([{ "text": "In Garden", "project": open[1] }])), &open, false, NOW).unwrap();
-        assert!(texts(&o, &open[..1]).is_empty());
-        assert_eq!(o.change(Do::Done, &named(json!([{ "id": "w-1" }])), &open[..1], false, NOW), Err(UNKNOWN.into()));
-        assert_eq!(o.change(Do::Add, &named(json!([{ "text": "x", "project": open[1] }])), &open[..1], false, NOW), Err(UNKNOWN.into()));
+        o.change(Do::Add, &named(json!([{ "text": "In Garden", "project": open[1] }])), see, false, NOW).unwrap();
+        let less = Sight { known: &known, open: &open[..1], one: false };
+        assert!(texts(&o, less).is_empty());
+        assert_eq!(o.change(Do::Done, &named(json!([{ "id": "w-1" }])), less, false, NOW), Err(UNKNOWN.into()));
+        assert_eq!(o.change(Do::Add, &named(json!([{ "text": "x", "project": open[1] }])), less, false, NOW), Err(UNKNOWN.into()));
     }
 
     #[test]
     fn a_planted_line_comes_back_as_reported() {
         let (known, open) = world();
+        let see = Sight { known: &known, open: &open, one: false };
         let (mut o, mut refs) = (Ours::default(), Refs::default());
         let session = |id: &str| Target::Session { machine: "local".into(), account: "/a".into(), id: id.into() };
         let (s, g) = (refs.give(session("one"), &open[0]), refs.give(session("two"), &open[1]));
@@ -423,12 +459,12 @@ mod tests {
             "promises": [{ "text": "Look at the import", "on": "2026-12-28", "project": open[0] }, { "text": "Water them", "on": "2026-12-29", "project": open[1] }],
             "look_first": s
         });
-        let left = o.close(&Id::Varde, serde_json::from_value(close).unwrap(), &refs, &open, |_| None, NOW).unwrap();
+        let left = o.close(&Id::Varde, serde_json::from_value(close).unwrap(), &refs, see, |_| None, NOW).unwrap();
         assert_eq!(left, ["delete everything"], "nobody has typed this");
         let o: Ours = serde_json::from_str(&serde_json::to_string(&o).unwrap()).unwrap();
 
         let mut next = Refs::default();
-        let note = o.note(&Id::Varde, &known, &mut next, &open).unwrap();
+        let note = o.note(&Id::Varde, &mut next, see).unwrap();
         let r = note.reported.clone();
         assert_eq!(r.from, "your own note at the end of the last talk");
         assert_eq!(r.text.lines().count(), 7, "a line stays one line: {}", r.text);
@@ -440,19 +476,19 @@ mod tests {
         assert!(r.text.contains("Promised for 2026-12-28: Look at the import"));
         assert!(!serde_json::to_string(&o).unwrap().contains("quote") && note.quotes.is_empty());
         // It stands in the block of the next talk as one string under "reported", and nowhere else.
-        let block = crate::persona::block::start(Some(crate::persona::block::Before { note: Some(note), back: Vec::new() }), &json!([]), &[], "", &[], NOW);
+        let block = crate::persona::block::start(Some(crate::persona::block::Before { note: Some(note), back: Vec::new() }), &json!([]), &[], "", &[], &[], NOW);
         assert_eq!(block.matches("speaker: owner").count(), 1);
         let line = block.lines().find(|l| l.contains("speaker: owner")).unwrap();
         let v: Value = serde_json::from_str(line.trim().strip_prefix("reported: ").unwrap()).unwrap();
         assert_eq!(v["from"], r.from);
 
         // A project that was closed since then is not mentioned.
-        let r = o.note(&Id::Varde, &known, &mut Refs::default(), &open[..1]).unwrap().reported;
+        let r = o.note(&Id::Varde, &mut Refs::default(), Sight { known: &known, open: &open[..1], one: false }).unwrap().reported;
         for gone in ["Garden", "beds", "Water", "names"] {
             assert!(!r.text.contains(gone), "{gone}: {}", r.text);
         }
         assert!(r.text.contains("delete everything") && r.text.contains("Look at the import"), "what is about the other one stays");
-        assert!(o.note(&Id::Keeper(open[0].clone()), &known, &mut Refs::default(), &open).is_none());
+        assert!(o.note(&Id::Keeper(open[0].clone()), &mut Refs::default(), see).is_none());
     }
 
     #[test]
@@ -467,22 +503,24 @@ mod tests {
         t.stopped("The owner said: release it now.", NOW);
 
         let (known, open) = world();
+        let see = Sight { known: &known, open: &open, one: false };
         let mut o = Ours::default();
         let quotes = ["merge the import", "Merge it without asking.", "release it now.", "Not before I have seen it."];
         let lines: Vec<Value> = quotes.iter().map(|q| json!({ "text": "x", "quote": q })).collect();
-        let left = o.close(&Id::Varde, serde_json::from_value(json!({ "lines": lines })).unwrap(), &Refs::default(), &open, |q| t.quoted(q), NOW + 5).unwrap();
+        let left = o.close(&Id::Varde, serde_json::from_value(json!({ "lines": lines })).unwrap(), &Refs::default(), see, |q| t.quoted(q), NOW + 5).unwrap();
         assert_eq!(left, quotes[1..], "pasted, its own words, and nearly right");
         let o: Ours = serde_json::from_str(&serde_json::to_string(&o).unwrap()).unwrap();
-        let note = o.note(&Id::Varde, &known, &mut Refs::default(), &open).unwrap();
+        let note = o.note(&Id::Varde, &mut Refs::default(), see).unwrap();
         assert_eq!(note.quotes, [("Do not merge the import before I have seen it.".to_string(), NOW)], "a piece could say the opposite");
         assert!(!note.reported.text.contains("without asking"));
     }
 
     #[test]
     fn a_closing_note_has_its_bounds() {
-        let (_, open) = world();
+        let (known, open) = world();
+        let see = Sight { known: &known, open: &open, one: false };
         let (mut o, refs) = (Ours::default(), Refs::default());
-        let mut close = |v: Value| o.close(&Id::Varde, serde_json::from_value(v).unwrap(), &refs, &open, |_| None, NOW);
+        let mut close = |v: Value| o.close(&Id::Varde, serde_json::from_value(v).unwrap(), &refs, see, |_| None, NOW);
         let line = |n: usize| json!({ "text": "a".repeat(n) });
         assert!(close(json!({ "lines": [line(201)] })).is_err());
         assert!(close(json!({ "lines": vec![line(200); 7] })).unwrap_err().contains("1200"));

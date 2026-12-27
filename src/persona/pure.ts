@@ -1,4 +1,4 @@
-import type { PersonaChanged, PersonaGoes, PersonaNote, PersonaPart, PersonaSession, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn, PersonaUsed, PersonaWait } from "../api";
+import type { PersonaChanged, PersonaGoes, PersonaNote, PersonaPart, PersonaSession, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn, PersonaUsed, PersonaWait, PersonaOne } from "../api";
 
 /** Only what stands in the field at first; the person gives it any name. */
 export const NAME = "Varde";
@@ -166,7 +166,7 @@ export const buttonsOf = (s: PersonaState["state"]): { stop: boolean; sleep: boo
 export const mayWake = (s: PersonaShown | null, state: PersonaState | null): boolean => !!s?.on && s.setUp && state?.state === "asleep";
 
 /** What an empty talk says, and the line under the field. */
-export const emptyLine = (name: string, on: boolean): string => `Nothing has been said yet. ${name} knows the projects you ticked. ${on ? "It starts when you click into the field or write." : "It is off. Switch it on, and it starts when you write."}`;
+export const emptyLine = (name: string, on: boolean, project?: string): string => `Nothing has been said yet. ${name} knows ${project === undefined ? "the projects you ticked" : project + " and no other project"}. ${on ? "It starts when you click into the field or write." : "It is off. Switch it on, and it starts when you write."}`;
 export const hintLine = (on: boolean): string => (on ? "Enter sends, Shift+Enter begins a new line. What you paste counts as shown, not as said." : "It is off, so nothing can be sent yet.");
 
 // ---------------------------------------------------------------- the field
@@ -285,10 +285,14 @@ export const fromLine = (t: Pick<PersonaTurn, "speaker">): string | null => (t.s
 
 const FILES: Record<string, string> = { "bounds.json": "Its settings and the projects it may see", "varde.json": "Its character", "projects.json": "Which folders belong to which project", "list.json": "Our list, and its note for the next talk", "notes.json": "How you want it, by what it noted" };
 
+/** The file with the names of what was forgotten. It has no text to compare. */
+export const FORGOTTEN = "forgotten.jsonl";
+
 /** The words around a file that somebody changed. Of a talk and of the memory only what Tether has not written is shown. */
 export function changedWords(c: PersonaChanged): { what: string; none: string; is: string; back: string } {
   if (c.file.startsWith("talks/")) return { what: "The talk. It holds lines that Tether has not written. They count for nothing until you decide.", none: "The talk without these lines.", is: "The lines that were added or changed", back: "Take these lines out" };
   if (c.file.startsWith("memory/")) return { what: "Its memory of your talks. It holds pieces that Tether has not written. They count for nothing until you decide. What was changed in it is back from the talk.", none: "The memory without these pieces.", is: "The pieces that were added or changed", back: "Take these pieces out" };
+  if (c.file === FORGOTTEN) return { what: "The list of what you had forgotten is gone or was changed. Old copies could bring words back. Until you click, a message that its memory does not have looks here as if it was forgotten, and nothing old comes into the memory. After that, all that stands in the files is there again.", none: "", is: "", back: "" };
   return { what: `${FILES[c.file] ?? "A file of it"}. What you agreed to last stays in force until you decide.`, none: "Nothing yet.", is: "What stands in the file", back: c.was === null ? "Take the file away" : "Put back what counts" };
 }
 
@@ -358,3 +362,13 @@ export function movedUp(ids: readonly string[], id: string): string[] {
 
 /** The same as long as it would look the same: the time of the look and the count alone change nothing. */
 export const looks = (s: PersonaShown): string => JSON.stringify({ ...s, overview: { ...s.overview, at: "" }, today: null });
+
+/** Beside a name in the row. */
+export const nameNote = (o: PersonaOne, awake: boolean): string => [awake && "awake", o.waits && "waits for you"].filter(Boolean).join(", ");
+
+/** The ticked projects without a keeper, the most used first. Only the first few that were worked in are proposed. */
+export function askedFor(all: PersonaShown["projects"]): { first: PersonaShown["projects"]; rest: PersonaShown["projects"] } {
+  const none = all.filter((p) => p.open && !p.has_keeper).sort((a, b) => b.sessions - a.sessions || b.seen - a.seen);
+  const first = none.filter((p) => p.sessions > 0).slice(0, 3);
+  return { first, rest: none.filter((p) => !first.includes(p)) };
+}

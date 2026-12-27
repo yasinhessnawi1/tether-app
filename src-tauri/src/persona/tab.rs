@@ -13,8 +13,9 @@ use super::budget::{self, Used};
 use super::overview::{self, Place, Sources, Still};
 use super::list::{self, Ours};
 use super::notes;
-use super::projects::{self, Known, RECENT};
-use super::{is_on, lock, which, Id, Personas, ProjectId};
+use super::keepers::One;
+use super::projects::{self, Known, Sight, RECENT};
+use super::{character, is_on, lock, which, Id, Personas, ProjectId};
 use crate::desk::HERE;
 use crate::types::Profile;
 
@@ -24,6 +25,9 @@ const OFF: &str = "It is switched off.";
 #[serde(rename_all = "camelCase")]
 pub struct Shown {
     pub id: Id,
+    pub name: String,
+    /// All that can be turned to, the one above all first.
+    pub everyone: Vec<One>,
     /// The person has chosen accounts, a name and a project.
     pub set_up: bool,
     /// None: the file cannot be read, see `problem`.
@@ -76,6 +80,9 @@ pub struct Row {
     pub folders: Vec<Folder>,
     pub open: bool,
     pub seen: u64,
+    /// So many sessions worked in it in the last month.
+    pub sessions: usize,
+    pub has_keeper: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -90,7 +97,7 @@ fn rows(known: &Known, open: &[ProjectId], machines: impl Fn(&str) -> String, no
     let row = |(id, p): (&ProjectId, &projects::Project)| {
         let each = p.folders.iter().flat_map(|(m, all)| all.iter().map(move |f| (m, f)));
         let folders = each.map(|(m, f)| Folder { machine: machines(m), here: m == HERE, folder: f.clone() }).collect();
-        Row { id: id.clone(), name: p.name.clone(), folders, open: open.contains(id), seen: p.seen }
+        Row { id: id.clone(), name: p.name.clone(), folders, open: open.contains(id), seen: p.seen, sessions: 0, has_keeper: false }
     };
     known.iter().map(row).filter(|r| r.open || r.seen + RECENT > now).collect()
 }
@@ -150,7 +157,7 @@ impl Personas {
             Known::new()
         });
         // Nothing is ticked when nobody can say what is.
-        let open: Vec<ProjectId> = bounds.iter().flat_map(|b| &b.projects_open).filter(|p| known.contains_key(*p)).cloned().collect();
+        let open: Vec<ProjectId> = bounds.iter().flat_map(|b| &b.projects_open).filter(|p| known.contains_key(*p) && !matches!(id, Id::Keeper(own) if own != *p)).cloned().collect();
         let only = match id {
             Id::Varde => None,
             Id::Keeper(p) => Some(p),
@@ -174,13 +181,30 @@ impl Personas {
 
         // What is missing first: the switch says nothing before everything is chosen.
         let ready = match &bounds {
-            Some(b) => chosen(b, &accounts).and_then(|_| may_start(dir, b, &accounts)).map(drop),
+            Some(b) => chosen(b, &accounts).and_then(|_| may_start(dir, b, &accounts)).map(drop).and_then(|()| self.stands(id, dir)),
             None => Err("What you chose cannot be read, so it is off.".into()),
         };
-        let projects = rows(&known, &open, |m| found.machine(m), now);
+        let mut projects = rows(&known, &open, |m| found.machine(m), now);
+        projects.retain(|r| only.is_none_or(|p| *p == r.id));
+        let mut worked: BTreeMap<&ProjectId, usize> = BTreeMap::new();
+        found.sessions(&known, now).for_each(|(p, _)| *worked.entry(p).or_default() += 1);
+        let born = self.accepted(dir).unwrap_or_default();
+        for r in &mut projects {
+            r.sessions = worked.get(&r.id).copied().unwrap_or(0);
+            r.has_keeper = born.contains_key(&character::file(&Id::Keeper(r.id.clone())));
+        }
+        let wait = overview::waiting(&found, &known);
+        let everyone = bounds.as_ref().map_or(Ok(Vec::new()), |b| self.everyone(dir, b, |p| wait.contains(p))).unwrap_or_default();
+        let name = bounds.as_ref().and_then(|b| self.named(id, dir, b).ok()).unwrap_or_default();
+        // What somebody changed is shown where it belongs, and all of it at the one above.
+        if *id != Id::Varde {
+            changed.retain(|c| c.file.contains(&id.file()) || c.file == super::forget::FILE);
+        }
         self.has_seen(found, now);
         Shown {
             id: id.clone(),
+            name,
+            everyone,
             set_up: bounds.as_ref().is_some_and(|b| b.ready().is_ok()),
             projects,
             bounds,
@@ -189,7 +213,7 @@ impl Personas {
             still,
             places,
             since: self.0.began,
-            list: ours.shown(&open),
+            list: ours.shown(Sight::of(id, &known, &open), true),
             notes,
             on: is_on(dir),
             today,
@@ -215,7 +239,7 @@ impl Personas {
         }
         self.change_bounds(dir, |b| b.projects_open = each)?;
         drop(held);
-        self.fits(&Id::Varde, dir);
+        self.fits_all(dir);
         Ok(())
     }
 
@@ -223,6 +247,10 @@ impl Personas {
     /// person sees them.
     #[allow(clippy::too_many_arguments)]
     pub fn choose(&self, id: &Id, dir: &Path, accounts: &[Account], on: Vec<String>, name: String, model: String, effort: String) -> Result<(), String> {
+        // A keeper is born in another way, and has all of this from here.
+        if *id != Id::Varde {
+            return Err("These settings are for all of them. Change them at the one above all projects.".into());
+        }
         let mut each: Vec<String> = Vec::new();
         for dir in on {
             if !accounts.iter().any(|a| a.config_dir == dir) {
@@ -238,10 +266,10 @@ impl Personas {
         self.know(accounts);
         let held = self.files();
         self.change_bounds(dir, |b| (b.accounts, b.name, b.model, b.effort) = (each, Some(name.trim().to_string()), model, effort))?;
-        self.born(dir, id)?;
+        self.born(dir, id, character::BUILT_IN)?;
         drop(held);
         self.saved();
-        self.fits(id, dir);
+        self.fits_all(dir);
         Ok(())
     }
 

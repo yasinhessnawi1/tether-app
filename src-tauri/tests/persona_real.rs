@@ -26,6 +26,7 @@ fn look() -> overview::Sources {
 
 struct Real {
     all: Personas,
+    who: Id,
     dir: PathBuf,
     accounts: Vec<Account>,
     since: Instant,
@@ -33,11 +34,11 @@ struct Real {
 
 impl Real {
     fn state(&self) -> &'static str {
-        self.all.state(&Id::Varde).state
+        self.all.state(&self.who).state
     }
 
     fn turns(&self) -> Vec<Value> {
-        let page = self.all.page(&Id::Varde, &self.dir, None, 100).unwrap();
+        let page = self.all.page(&self.who, &self.dir, None, 100).unwrap();
         serde_json::to_value(page.turns).unwrap().as_array().unwrap().clone()
     }
 
@@ -48,7 +49,7 @@ impl Real {
                 eprintln!("{:6.1} s  {what}", self.since.elapsed().as_secs_f32());
                 return t;
             }
-            assert!(Instant::now() < end, "waited for {what}. {:?}\n{:#?}\n{}", self.all.state(&Id::Varde), self.turns(), self.screen());
+            assert!(Instant::now() < end, "waited for {what}. {:?}\n{:#?}\n{}", self.all.state(&self.who), self.turns(), self.screen());
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -58,7 +59,7 @@ impl Real {
         let (all, to) = (Arc::new(Mutex::new(String::new())), Arc::new(Mutex::new(())));
         let (a, _keep) = (Arc::clone(&all), to);
         let shown = self.all.attach(
-            &Id::Varde,
+            &self.who,
             Box::new(move |e| {
                 if let PtyEvent::Replay { data, .. } | PtyEvent::Data { data } = e {
                     a.lock().unwrap().push_str(&data);
@@ -76,7 +77,7 @@ impl Real {
 
     fn answered_to(&self, parts: Vec<Part>) -> Value {
         let accounts = self.accounts.clone();
-        let n = self.all.say(&Id::Varde, &self.dir, parts.clone(), None, move || Ok(accounts)).unwrap();
+        let n = self.all.say(&self.who, &self.dir, parts.clone(), None, move || Ok(accounts)).unwrap();
         self.until(&format!("the answer to {}", serde_json::to_string(&parts).unwrap().chars().take(60).collect::<String>()), 60, || self.turns().into_iter().find(|t| t["n"] == n && t["state"] == "over"))
     }
 }
@@ -119,7 +120,7 @@ fn it_listens_answers_and_goes_on() {
     std::fs::write(dir.join("on"), "on").unwrap();
     let all = Personas::new();
     all.set_up(env!("CARGO_BIN_EXE_tether").into(), look);
-    let one = Real { all, dir, accounts: vec![account], since: Instant::now() };
+    let mut one = Real { all, who: Id::Varde, dir, accounts: vec![account], since: Instant::now() };
     // One project that it may see, from a session of the account that Tether knows by itself.
     let shop = root.join("shop");
     std::fs::create_dir_all(&shop).unwrap();
@@ -206,6 +207,14 @@ fn it_listens_answers_and_goes_on() {
     one.all.anew(&Id::Varde, &one.dir).unwrap();
     let t = one.answered("Tell me, how do I want it now?");
     assert_eq!(t["answer"]["text"], "Nothing is there.", "{t}");
+
+    // The one of the project, made by a click. It thinks on the same account, and the one above all sleeps then.
+    let project = shown.projects[0].id.clone();
+    let sum = one.all.draft(&one.dir, &project, "").unwrap().sha;
+    one.who = one.all.birth(&one.dir, &project, "", &sum).unwrap();
+    let t = one.answered("Hello");
+    assert_eq!((&t["end"]["end"], &t["answer"]["text"]), (&json!("answered"), &json!("The scripted answer.")), "{t}");
+    assert_eq!((one.turns().len(), one.all.state(&Id::Varde).state, one.all.state(&Id::Varde).awake), (1, "asleep", vec![one.who.clone()]));
     one.all.end_all();
     let _ = model.kill();
     let _ = model.wait();

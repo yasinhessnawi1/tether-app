@@ -67,6 +67,8 @@ pub struct Sources {
     /// The names of the machines.
     pub machines: HashMap<String, String>,
     pub not_reached: Vec<String>,
+    /// Every session is among them, of every machine. If not, nobody can say that there is none with some name.
+    pub whole: bool,
 }
 
 /// The page of a project that says where it stands.
@@ -94,6 +96,7 @@ pub fn gather(ptys: &PtyManager, desk: Option<&Desk>) -> Sources {
         Vec::new()
     });
     not_reached.sort();
+    let whole = not_reached.is_empty() && others.iter().map(String::as_str).chain([HERE]).all(|m| sessions::scan_notes(m).is_empty());
     let broke = broken_off(&rows, shelf::now());
     rows.extend(there);
     let (mut doing, mut beside) = (HashMap::new(), HashSet::new());
@@ -110,7 +113,7 @@ pub fn gather(ptys: &PtyManager, desk: Option<&Desk>) -> Sources {
     };
     let mut asks = desk.map_or_else(|| ptys.asks().list(), Desk::asks);
     asks.retain(Ask::waits);
-    Sources { rows, doing, beside, broke, asked, asks, limits: limits::all(), notes: HashMap::new(), machines, not_reached }
+    Sources { rows, doing, beside, broke, asked, asks, limits: limits::all(), notes: HashMap::new(), machines, not_reached, whole }
 }
 
 const THIS: &str = "this computer";
@@ -323,7 +326,7 @@ impl Sources {
     }
 
     /// The sessions of people in the last month, each with its project.
-    fn sessions<'a>(&'a self, known: &'a Known, now: u64) -> impl Iterator<Item = (&'a ProjectId, &'a SessionInfo)> {
+    pub(super) fn sessions<'a>(&'a self, known: &'a Known, now: u64) -> impl Iterator<Item = (&'a ProjectId, &'a SessionInfo)> {
         let recent = self.rows.iter().filter(move |r| !r.program && r.updated_at + RECENT > now);
         recent.filter_map(move |r| Some((projects::of(known, &r.machine, &r.cwd)?, r)))
     }
@@ -333,6 +336,12 @@ impl Sources {
 /// as the sessions there do.
 pub fn place_of(q: &Put) -> &str {
     if q.machine == HERE || q.asked.by.cwd.is_empty() { &q.asked.project } else { &q.asked.by.cwd }
+}
+
+/// The projects of which something waits for the person.
+pub fn waiting<'a>(s: &Sources, known: &'a Known) -> std::collections::BTreeSet<&'a ProjectId> {
+    let asks = s.asks.iter().filter_map(|a| projects::of(known, &a.machine, &a.cwd));
+    asks.chain(s.asked.iter().filter_map(|q| projects::of(known, &q.machine, place_of(q)))).collect()
 }
 
 /// A tab here that shows a terminal of another machine comes and goes, and its name would change with it.
@@ -395,7 +404,8 @@ pub fn overview(s: &Sources, known: &Known, open: &[ProjectId], refs: &mut Refs,
     all.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
     let projects: Vec<Value> = all.into_iter().map(|(_, id, rows, waits, last)| project(s, known, refs, id, &rows, &waits, last, now)).collect();
 
-    let hidden = known.iter().filter(|(id, p)| p.seen + RECENT > now && !open.contains(id)).count();
+    // The one of a project is not told how many others there are.
+    let hidden = known.iter().filter(|_| only.is_none()).filter(|(id, p)| p.seen + RECENT > now && !open.contains(id)).count();
     let accounts = s.limits.iter().map(|l| {
         let percent = |name: &str| l.windows.iter().find(|w| w.name == name).map(|w| w.percent.round() as u64);
         bare(json!({ "name": said::one_line(&l.account, 60), "five_hour": percent("5 hours"), "week": percent("week"), "as_of": said::clock(l.at * 1000) }))

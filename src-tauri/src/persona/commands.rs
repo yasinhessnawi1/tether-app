@@ -5,6 +5,7 @@ use tauri::{AppHandle, Manager, State, Webview};
 
 use super::awake::State as Now;
 use super::forget::{Goes, Known};
+use super::keepers::Draft;
 use super::list::{Do, Named};
 use super::notes::Act;
 use super::overview::{self, Sources};
@@ -64,6 +65,30 @@ pub async fn persona_bounds(webview: Webview, personas: State<'_, Personas>, id:
     own(&webview)?;
     let personas = personas.inner().clone();
     off(move || personas.choose(&id, &super::dir(), &here()?, accounts, name, model, effort)).await
+}
+
+/// Who the keeper of this project would be. Writes nothing.
+#[tauri::command]
+pub async fn persona_draft(webview: Webview, personas: State<'_, Personas>, project: ProjectId, goal: String) -> Result<Draft, String> {
+    own(&webview)?;
+    let personas = personas.inner().clone();
+    off(move || personas.draft(&super::dir(), &project, &goal)).await
+}
+
+/// The person has read who it would be and wants it. Starts nothing.
+#[tauri::command]
+pub async fn persona_birth(webview: Webview, personas: State<'_, Personas>, project: ProjectId, goal: String, sha: String) -> Result<Id, String> {
+    own(&webview)?;
+    let personas = personas.inner().clone();
+    off(move || personas.birth(&super::dir(), &project, &goal, &sha)).await
+}
+
+/// The person wants this keeper no more. What was said to it stays.
+#[tauri::command]
+pub async fn persona_leave(webview: Webview, personas: State<'_, Personas>, id: Id) -> Result<(), String> {
+    own(&webview)?;
+    let personas = personas.inner().clone();
+    off(move || personas.leave(&id, &super::dir())).await
 }
 
 /// Closes a kind of line that comes by itself, or opens it again.

@@ -1,7 +1,7 @@
 import type { PersonaChanged } from "../api";
 import { h } from "../dom";
 import { calmButton } from "./button";
-import { changedWords } from "./pure";
+import { changedWords, FORGOTTEN } from "./pure";
 
 /**
  * Files that somebody changed. Every session can write into them, so what the person agreed to stays in
@@ -15,6 +15,8 @@ export function acceptView(all: PersonaChanged[], act: (c: PersonaChanged, take:
     { class: "psn-page" },
     all.map((c) => {
       const words = changedWords(c);
+      if (c.file === FORGOTTEN)
+        return h("section", { class: "psn-changed", "aria-label": c.file }, h("h3", null, "What you had forgotten"), h("p", null, words.what), h("div", { class: "psn-foot" }, calmButton("Go on without the list", () => act(c, true))));
       return h(
         "section",
         { class: "psn-changed", "aria-label": c.file },

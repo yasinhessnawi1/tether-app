@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use super::{said, ProjectId};
+use super::{said, Id, ProjectId};
 use crate::types::SessionInfo;
 use crate::{os, shelf, ssh};
 
@@ -30,9 +30,44 @@ pub struct Project {
 }
 
 impl Project {
+    /// The person calls it by one of its names here.
+    pub fn is_named(&self, text: &str) -> bool {
+        let words: Vec<String> = std::iter::once(&self.name).chain(&self.names).map(|n| n.trim().to_lowercase()).filter(|n| !n.is_empty()).collect();
+        said::names(text, &words.iter().map(String::as_str).collect::<Vec<_>>())
+    }
+
     fn has(&self, machine: &str, folder: &str) -> bool {
         self.folders.get(machine).is_some_and(|all| all.iter().any(|f| f == folder))
     }
+}
+
+/// What one persona may see now: every project by its names, and those that are open to it.
+#[derive(Clone, Copy, Debug)]
+pub struct Sight<'a> {
+    pub known: &'a Known,
+    pub open: &'a [ProjectId],
+    /// It looks after one project, so an item of the list that names none is not for it.
+    pub one: bool,
+}
+
+impl<'a> Sight<'a> {
+    pub fn of(id: &Id, known: &'a Known, open: &'a [ProjectId]) -> Sight<'a> {
+        Sight { known, open, one: *id != Id::Varde }
+    }
+}
+
+/// The one answer to "may this be seen now?", for turns, pieces of the memory, notes and what is on the list.
+/// `about`: the projects it is about, as that was written down. `texts`: its words, which may name a project that
+/// nobody knew then. None, for `about` or for `now`: nobody can say, and that is always a No.
+pub fn may_see(about: Option<&[ProjectId]>, texts: &[&str], now: Option<Sight>) -> bool {
+    let Some(now) = now else { return false };
+    let names = |(p, k): (&ProjectId, &Project)| !now.open.contains(p) && texts.iter().any(|t| k.is_named(t));
+    all_open(about, now.open) && !now.known.iter().any(names)
+}
+
+/// The half of it that needs no words.
+pub fn all_open(about: Option<&[ProjectId]>, open: &[ProjectId]) -> bool {
+    about.is_some_and(|all| all.iter().all(|p| open.contains(p)))
 }
 
 fn tidy(cwd: &str) -> String {
@@ -149,6 +184,29 @@ pub(crate) mod tests {
         let some: Vec<_> = known.iter().filter(|(_, p)| p.name == name).collect();
         assert_eq!(some.len(), 1, "{name}: {known:?}");
         some[0].0
+    }
+
+    #[test]
+    fn what_nobody_can_say_is_a_no() {
+        let [shop, barn] = [ProjectId::new(), ProjectId::new()];
+        let known: Known = [(&shop, "Shop"), (&barn, "Barn")].map(|(p, n)| (p.clone(), Project { name: n.into(), ..Project::default() })).into();
+        let open = [shop.clone()];
+        let now = Some(Sight { known: &known, open: &open, one: false });
+        let (own, other, both) = ([shop.clone()], [barn.clone()], [shop.clone(), barn.clone()]);
+        for (about, text, now, may) in [
+            (Some(&own[..]), "In the shop", now, true),
+            (Some(&[]), "About nothing", now, true),
+            (Some(&other[..]), "x", now, false),
+            (Some(&both[..]), "x", now, false),
+            (Some(&own[..]), "It goes to the barn", now, false),
+            (Some(&[]), "It goes to the barn", now, false),
+            (None, "x", now, false),
+            (Some(&own[..]), "x", None, false),
+            (Some(&[]), "x", None, false),
+            (None, "x", None, false),
+        ] {
+            assert_eq!(may_see(about, &[text], now), may, "{about:?} {text} {now:?}");
+        }
     }
 
     #[test]

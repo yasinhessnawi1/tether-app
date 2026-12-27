@@ -128,10 +128,12 @@ pub struct Turn {
     pub answer: Option<(u64, String)>,
     /// What the short names in the answer stood for, in words.
     pub names: BTreeMap<String, String>,
-    /// The projects that were open to the talk it reached.
-    pub open: Vec<ProjectId>,
+    /// The projects that were open to the talk it reached. None: nobody knows, so its answer may be about any.
+    pub open: Option<Vec<ProjectId>>,
     /// Before it went out, the talk went on with another account. What was said about that.
     pub moved: Vec<String>,
+    /// The projects it is about, by what the person typed and chose. None: nobody has looked yet.
+    pub whose: Option<Vec<ProjectId>>,
 }
 
 /// One line of the file. A line is never changed; a later one says what became of it.
@@ -159,6 +161,8 @@ pub enum Line {
     },
     /// The person said that a pasted part is their own words.
     Own { n: u64, part: usize },
+    /// The projects it is about, for the memory. Written down once: names of projects change.
+    Whose { n: u64, projects: Vec<ProjectId> },
     /// The person took it back.
     Back { n: u64 },
     /// Before this one the talk went on with another account, or could not.
@@ -170,7 +174,7 @@ pub enum Line {
         account: String,
         instructions: String,
         #[serde(default)]
-        open: Vec<ProjectId>,
+        open: Option<Vec<ProjectId>>,
     },
     /// The person wants a new conversation: Claude does not go on with the last one.
     Anew { at: u64 },
@@ -206,7 +210,7 @@ pub struct Last {
     pub account: String,
     pub been: Vec<String>,
     instructions: String,
-    open: Vec<ProjectId>,
+    open: Option<Vec<ProjectId>>,
     at: u64,
     pub usd: Option<f64>,
     tokens: Option<u64>,
@@ -214,12 +218,12 @@ pub struct Last {
 
 impl Last {
     /// `had`: the one before. When it is the same, what it has cost goes on.
-    fn new(had: Option<Last>, session: &str, account: &str, instructions: &str, open: &[ProjectId], at: u64) -> Last {
+    fn new(had: Option<Last>, session: &str, account: &str, instructions: &str, open: Option<&[ProjectId]>, at: u64) -> Last {
         let (mut been, usd, tokens) = had.filter(|l| l.session == session).map_or((Vec::new(), None, None), |l| (l.been, l.usd, l.tokens));
         if !been.iter().any(|a| a == account) {
             been.push(account.into());
         }
-        Last { session: session.into(), account: account.into(), been, instructions: instructions.into(), open: open.to_vec(), at, usd, tokens }
+        Last { session: session.into(), account: account.into(), been, instructions: instructions.into(), open: open.map(<[ProjectId]>::to_vec), at, usd, tokens }
     }
 }
 
@@ -454,13 +458,13 @@ impl Talk {
                 Line::Turn { n, at, speaker, parts, about } => {
                     let Some(new) = numbers.new(&by, *n) else { continue };
                     t.number = new;
-                    t.turns.insert(new, Turn { n: new, at: *at, speaker: *speaker, parts: parts.clone(), about: about.clone(), state: TurnState::Held(failed(NOT_SENT)), sent: None, session: None, went: Vec::new(), answer: None, names: BTreeMap::new(), open: Vec::new(), moved: Vec::new() });
+                    t.turns.insert(new, Turn { n: new, at: *at, speaker: *speaker, parts: parts.clone(), about: about.clone(), state: TurnState::Held(failed(NOT_SENT)), sent: None, session: None, went: Vec::new(), answer: None, names: BTreeMap::new(), open: None, moved: Vec::new(), whose: None });
                 }
                 Line::Sent { n, at, session, speaker } => {
                     if let Some(e) = t.turns.get_mut(&numbers.of(&by, *n)) {
                         (e.sent, e.session, e.speaker, e.state) = (Some(*at), Some(session.clone()), *speaker, TurnState::Held(failed(NO_ANSWER)));
                         e.went.push(session.clone());
-                        e.open = t.last.as_ref().filter(|l| l.session == *session).map(|l| l.open.clone()).unwrap_or_default();
+                        e.open = t.last.as_ref().filter(|l| l.session == *session).and_then(|l| l.open.clone());
                     }
                 }
                 Line::Answer { n, at, text, names, end } => {
@@ -471,8 +475,15 @@ impl Talk {
                     }
                 }
                 Line::Own { n, part } => {
-                    if let Some(p) = t.turns.get_mut(&numbers.of(&by, *n)).and_then(|e| e.parts.get_mut(*part)) {
+                    let e = t.turns.get_mut(&numbers.of(&by, *n));
+                    if let Some((e, p)) = e.and_then(|e| Some((&mut e.whose, e.parts.get_mut(*part)?))) {
                         *p = Part::Typed(p.text().into());
+                        *e = None;
+                    }
+                }
+                Line::Whose { n, projects } => {
+                    if let Some(e) = t.turns.get_mut(&numbers.of(&by, *n)) {
+                        e.whose = Some(projects.clone());
                     }
                 }
                 Line::Back { n } => {
@@ -488,7 +499,7 @@ impl Talk {
                         e.moved.push(text.clone());
                     }
                 }
-                Line::Talk { at, session, account, instructions, open } => t.last = Some(Last::new(t.last.take(), session, account, instructions, open, *at)),
+                Line::Talk { at, session, account, instructions, open } => t.last = Some(Last::new(t.last.take(), session, account, instructions, open.as_deref(), *at)),
                 Line::Anew { .. } => t.last = None,
                 Line::Used { session, usd, tokens, .. } => {
                     if let Some(l) = t.last.as_mut().filter(|l| l.session == *session) {
@@ -523,7 +534,7 @@ impl Talk {
         self.number += 1;
         let n = self.number;
         self.save(Line::Turn { n, at: now, speaker, parts: parts.clone(), about: about.clone() });
-        self.turns.insert(n, Turn { n, at: now, speaker, parts, about, state: TurnState::Waits, sent: None, session: None, went: Vec::new(), answer: None, names: BTreeMap::new(), open: Vec::new(), moved: Vec::new() });
+        self.turns.insert(n, Turn { n, at: now, speaker, parts, about, state: TurnState::Waits, sent: None, session: None, went: Vec::new(), answer: None, names: BTreeMap::new(), open: None, moved: Vec::new(), whose: None });
         self.todo.push(Do::Tell(n));
         n
     }
@@ -581,6 +592,8 @@ impl Talk {
             Some(p @ Part::Pasted(_)) => *p = Part::Typed(p.text().into()),
             _ => return Err("This part was not pasted.".into()),
         }
+        // Their own words may name a project.
+        e.whose = None;
         self.save(Line::Own { n, part });
         self.todo.push(Do::Tell(n));
         Ok(())
@@ -622,7 +635,7 @@ impl Talk {
     /// account which is not among `accounts` any more: that one would get what is said now.
     pub fn goes_on(&self, accounts: &[String], instructions: &str, open: &[ProjectId], now: u64) -> Option<&Last> {
         let l = self.last.as_ref()?;
-        let same = l.been.iter().all(|a| accounts.contains(a)) && l.instructions == instructions && l.open.iter().all(|p| open.contains(p));
+        let same = l.been.iter().all(|a| accounts.contains(a)) && l.instructions == instructions && super::projects::all_open(l.open.as_deref(), open);
         let worth = self.carry || (now < l.at + GOES_ON_WITHIN && l.tokens.is_none_or(|t| t < GOES_ON_BELOW));
         (same && worth).then_some(l)
     }
@@ -690,8 +703,8 @@ impl Talk {
     /// Writes down which conversation this is, and what is open to it.
     fn talks(&mut self, now: u64) {
         let Some(Run { session, account, instructions, open, .. }) = self.run.clone() else { return };
-        self.last = Some(Last::new(self.last.take(), &session, &account, &instructions, &open, now));
-        self.save(Line::Talk { at: now, session, account, instructions, open });
+        self.last = Some(Last::new(self.last.take(), &session, &account, &instructions, Some(&open), now));
+        self.save(Line::Talk { at: now, session, account, instructions, open: Some(open) });
     }
 
     /// What the short names stand for now.
@@ -924,7 +937,7 @@ impl Talk {
                 self.talks(now);
             }
             if let Some(e) = self.turns.get_mut(&n) {
-                (e.open, e.session) = (open, Some(session.clone()));
+                (e.open, e.session) = (Some(open), Some(session.clone()));
                 e.went.push(session.clone());
             }
             let speaker = self.turns[&n].speaker;
@@ -1042,6 +1055,25 @@ impl Talk {
     pub fn said(&self) -> impl Iterator<Item = &Turn> {
         let rests = |e: &&Turn| matches!(e.state, TurnState::Held(_) | TurnState::Over(_));
         self.turns.values().filter(rests).filter(|e| e.speaker == Speaker::Owner && e.sent.is_some() && !e.parts.is_empty())
+    }
+
+    /// Settles for each turn of the person that is over which projects it is about, once. What is to be
+    /// written down.
+    pub fn places(&mut self, whose: impl Fn(&Turn) -> Vec<ProjectId>) -> Vec<Do> {
+        let new: Vec<(u64, Vec<ProjectId>)> = self.said().filter(|e| e.whose.is_none()).map(|e| (e.n, whose(e))).collect();
+        let mut all = Vec::new();
+        for (n, projects) in new {
+            if let Some(e) = self.turns.get_mut(&n) {
+                e.whose = Some(projects.clone());
+                all.push(Do::Save(Line::Whose { n, projects }));
+            }
+        }
+        all
+    }
+
+    /// Its Claude is there.
+    pub fn runs(&self) -> bool {
+        self.run.is_some()
     }
 
     /// The turn under way.
@@ -1689,12 +1721,12 @@ mod tests {
         // One more project was opened to it in the middle.
         w.t.sees(&open, w.now);
         let two = w.whole("Two");
-        assert_eq!((w.t.get(one).unwrap().open.len(), w.t.get(two).unwrap().open.len()), (1, 2));
+        assert_eq!((w.t.get(one).unwrap().open.as_ref().unwrap().len(), w.t.get(two).unwrap().open.as_ref().unwrap().len()), (1, 2));
         w.t.used(Some(0.5), Some(39_999));
         w.tick(3_000, Rests);
         w.t.ended(ONE, By::Person, w.now);
         let mut t = w.again();
-        assert_eq!((t.get(one).unwrap().open.len(), t.get(two).unwrap().open.len()), (1, 2));
+        assert_eq!((t.get(one).unwrap().open.as_ref().unwrap().len(), t.get(two).unwrap().open.as_ref().unwrap().len()), (1, 2));
         let l = t.goes_on(&a, "sum", &open, w.now).unwrap();
         assert_eq!((l.session.as_str(), l.usd), (ONE, Some(0.5)));
         assert!(t.goes_on(&["/b".to_string()], "sum", &open, w.now).is_none() && t.goes_on(&a, "other", &open, w.now).is_none());

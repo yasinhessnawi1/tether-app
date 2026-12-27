@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 
 use super::bounds::{self, Bounds};
 use super::character::{self, Character};
-use super::forget::Forgotten;
+use super::forget::{self, Forgotten};
 use super::list::{self, Ours};
 use super::notes::{self, Notes};
 use super::projects::{self, Known};
@@ -20,6 +20,9 @@ use super::{lock, Id, Personas};
 use crate::peer::store::write_private;
 
 const FILE: &str = "accepted.json";
+/// Under this the last mark of the list of what was forgotten stands, see `Forgotten::marks`. It is no file: a Tether
+/// from before would take it for one and offer to write it.
+pub(super) const LIST: &str = "forgotten.last";
 /// A longer file is not shown, so it cannot be taken over either.
 const SHOWN: u64 = 200_000;
 
@@ -54,6 +57,11 @@ fn stands(file: &Path, was: Option<&String>) -> (Option<String>, String) {
     (bytes.and_then(|b| String::from_utf8(b).ok()), sum)
 }
 
+/// Whether the list of what was forgotten still has all that it had. More lines after these are fine.
+fn whole(all: &Accepted, gone: &Forgotten) -> bool {
+    all.get(LIST).is_none_or(|m| gone.marks.contains(m))
+}
+
 /// The text of one of these files without what was forgotten. None: there is nothing of it in there.
 fn scrubbed(file: &str, text: &str, gone: &Forgotten) -> Option<String> {
     fn without<T: DeserializeOwned + Serialize>(text: &str, forget: impl FnOnce(&mut T) -> bool) -> Option<String> {
@@ -61,7 +69,7 @@ fn scrubbed(file: &str, text: &str, gone: &Forgotten) -> Option<String> {
         forget(&mut all).then(|| serde_json::to_string_pretty(&all).ok())?
     }
     match file {
-        _ if gone.count == 0 => None,
+        _ if gone.generation == 0 => None,
         list::FILE => without(text, |all: &mut Ours| all.forget(gone)),
         notes::FILE => without(text, |all: &mut Notes| all.forget(gone)),
         _ => None,
@@ -70,7 +78,7 @@ fn scrubbed(file: &str, text: &str, gone: &Forgotten) -> Option<String> {
 
 impl Personas {
     /// Read once: while Tether runs, what it holds in memory counts and not the file.
-    fn accepted(&self, dir: &Path) -> Result<Accepted, String> {
+    pub(super) fn accepted(&self, dir: &Path) -> Result<Accepted, String> {
         self.agreed(dir, &mut lock(&self.0.accepted)).cloned()
     }
 
@@ -81,7 +89,13 @@ impl Personas {
             self.0.scrubbed.store(0, Ordering::SeqCst);
         }
         let all = held.get_or_insert_default();
-        if self.0.scrubbed.load(Ordering::SeqCst) != gone.count {
+        if let Some(last) = gone.marks.last().filter(|m| all.get(LIST) != Some(*m) && whole(all, &gone)) {
+            let mut new = all.clone();
+            new.insert(LIST.into(), last.clone());
+            super::write(&dir.join(FILE), &new)?;
+            *all = new;
+        }
+        if self.0.scrubbed.load(Ordering::SeqCst) != gone.generation {
             // An older Tether, or a copy that was put back, may have brought the words again.
             let new: Vec<(String, String)> = all.iter().filter_map(|(file, text)| Some((file.clone(), scrubbed(file, text, &gone)?))).collect();
             let changes = !new.is_empty();
@@ -95,9 +109,35 @@ impl Personas {
                     write_private(&at, text.as_bytes())?;
                 }
             }
-            self.0.scrubbed.store(gone.count, Ordering::SeqCst);
+            self.0.scrubbed.store(gone.generation, Ordering::SeqCst);
         }
         Ok(all)
+    }
+
+    /// Lines are missing in the list of what was forgotten, or are not as they were, or nobody can read it. Without an
+    /// answer it counts as that.
+    pub(super) fn is_broken(&self, dir: &Path) -> bool {
+        let gone = self.forgotten(dir);
+        self.agreed(dir, &mut lock(&self.0.accepted)).map_or(true, |all| !whole(all, &gone))
+    }
+
+    /// The person has seen that. Under `files`.
+    pub(super) fn agrees_broken(&self, dir: &Path, sum: &str) -> Result<(), String> {
+        let mut held = lock(&self.0.accepted);
+        let had = self.agreed(dir, &mut held)?;
+        let gone = self.forgotten(dir);
+        if whole(had, &gone) {
+            return Err("This file has not changed.".into());
+        }
+        if stands(&dir.join(forget::FILE), None).1 != sum {
+            return Err("It has changed again. Look at it once more.".into());
+        }
+        let mut all = had.clone();
+        all.remove(LIST);
+        all.extend(gone.marks.last().map(|m| (LIST.to_string(), m.clone())));
+        super::write(&dir.join(FILE), &all)?;
+        *had = all;
+        Ok(())
     }
 
     /// What counts of a file that Tether itself writes into: the list and the projects.
@@ -153,17 +193,34 @@ impl Personas {
         Ok(said)
     }
 
-    /// Gives this one the character that comes with Tether, once. A file that is there already waits
+    /// Gives this one its first character, once. A file that is there already waits
     /// for the person: nobody has shown it to them. Under `files`.
-    pub(super) fn born(&self, dir: &Path, id: &Id) -> Result<(), String> {
+    pub(super) fn born(&self, dir: &Path, id: &Id, text: &str) -> Result<(), String> {
         let file = character::file(id);
         if self.accepted(dir)?.contains_key(&file) {
             return Ok(());
         }
         if !dir.join(&file).exists() {
-            write_private(&dir.join(&file), character::BUILT_IN.as_bytes())?;
+            write_private(&dir.join(&file), text.as_bytes())?;
         }
-        self.accept(dir, &file, character::BUILT_IN.into()).map(drop)
+        self.accept(dir, &file, text.into()).map(drop)
+    }
+
+    /// Takes its character away, and with it the persona. Under `files`.
+    pub(super) fn unborn(&self, dir: &Path, id: &Id) -> Result<(), String> {
+        let file = character::file(id);
+        let mut held = lock(&self.0.accepted);
+        let had = self.agreed(dir, &mut held)?;
+        let mut all = had.clone();
+        if all.remove(&file).is_none() {
+            return Err("This project has no keeper.".into());
+        }
+        super::write(&dir.join(FILE), &all)?;
+        *had = all;
+        match std::fs::remove_file(dir.join(&file)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{file} could not be deleted: {e}")),
+            _ => Ok(()),
+        }
     }
 
     /// The files that say something else than what the person agreed to.
@@ -173,8 +230,11 @@ impl Personas {
             let (is, sha) = stands(&dir.join(file), was);
             Changed { file: file.into(), was: was.cloned(), is, sha }
         };
-        let mut all: Vec<Changed> = agreed.iter().map(|(file, text)| of(file, Some(text))).filter(|c| c.is != c.was).collect();
+        let mut all: Vec<Changed> = agreed.iter().filter(|(file, _)| *file != LIST).map(|(file, text)| of(file, Some(text))).filter(|c| c.is != c.was).collect();
         let own = [bounds::FILE, list::FILE, notes::FILE, projects::FILE];
+        if self.is_broken(dir) {
+            all.push(Changed { file: forget::FILE.into(), was: None, is: None, sha: stands(&dir.join(forget::FILE), None).1 });
+        }
         all.extend(own.into_iter().filter(|f| !agreed.contains_key(*f) && dir.join(f).exists()).map(|f| of(f, None)));
         Ok(all)
     }
@@ -182,15 +242,18 @@ impl Personas {
     /// The person has seen both texts and decides: `take`, what stands in the file counts from now on;
     /// else what they agreed to is written back. `sum`: of the text they saw.
     pub fn accept_changed(&self, dir: &Path, file: &str, sum: &str, take: bool) -> Result<(), String> {
-        if file == super::speak::file(&Id::Varde) {
-            return self.accept_lines(&Id::Varde, dir, sum, take);
+        if let Some(of) = file.strip_prefix("talks/").and_then(|f| Id::parse(f.strip_suffix(".jsonl")?)) {
+            return self.accept_lines(&of, dir, sum, take);
         }
-        if file == super::memory::file(&Id::Varde) {
-            return self.accept_memory(&Id::Varde, dir, sum, take);
+        if file == forget::FILE {
+            return self.accept_broken(dir, sum);
+        }
+        if let Some(of) = super::memory::whose_file(file) {
+            return self.accept_memory(&of, dir, sum, take);
         }
         self.accept_file(dir, file, sum, take)?;
         self.saved();
-        self.fits(&Id::Varde, dir);
+        self.fits_all(dir);
         Ok(())
     }
 
@@ -235,7 +298,7 @@ mod tests {
     fn a_changed_character_waits_for_a_click() {
         let dir = temp_dir("persona-accept-character");
         let (all, at) = (Personas::new(), dir.join("varde.json"));
-        all.born(&dir, &Id::Varde).unwrap();
+        all.born(&dir, &Id::Varde, character::BUILT_IN).unwrap();
         let other = character::BUILT_IN.replace("Do not flatter", "Do not ever flatter");
         std::fs::write(&at, &other).unwrap();
         assert_eq!(all.character(&dir, &Id::Varde), Character::parse(character::BUILT_IN));
@@ -287,7 +350,7 @@ mod tests {
     fn an_accept_of_an_older_text_is_refused() {
         let dir = temp_dir("persona-accept-old");
         let (all, at) = (Personas::new(), dir.join("varde.json"));
-        all.born(&dir, &Id::Varde).unwrap();
+        all.born(&dir, &Id::Varde, character::BUILT_IN).unwrap();
         let of = |word: &str| character::BUILT_IN.replace("Do not flatter", word);
         std::fs::write(&at, of("Never flatter")).unwrap();
         let seen = all.changed(&dir).unwrap().remove(0).sha;
@@ -388,14 +451,14 @@ mod tests {
         let all = Personas::new();
         assert!(all.character(&dir, &Id::Varde).is_err());
         std::fs::write(dir.join("varde.json"), "planted").unwrap();
-        all.born(&dir, &Id::Varde).unwrap();
+        all.born(&dir, &Id::Varde, character::BUILT_IN).unwrap();
         assert_eq!(all.character(&dir, &Id::Varde).unwrap(), Character::parse(character::BUILT_IN).unwrap());
         assert_eq!(std::fs::read_to_string(dir.join("varde.json")).unwrap(), "planted", "it stays for the person to look at");
         assert_eq!(names(&all, &dir), ["varde.json"]);
 
         let other = temp_dir("persona-born-new");
         let all = Personas::new();
-        all.born(&other, &Id::Varde).unwrap();
+        all.born(&other, &Id::Varde, character::BUILT_IN).unwrap();
         assert_eq!(std::fs::read_to_string(other.join("varde.json")).unwrap(), character::BUILT_IN);
         assert!(all.changed(&other).unwrap().is_empty());
         for d in [dir, other] {

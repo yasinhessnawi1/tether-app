@@ -1612,6 +1612,49 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await must(() => /The next message begins a new talk/.test(known()), () => "no new talk: " + gist(known()));
     await key(KEY.escape);
     await must(() => shown(".psn-known").length === 0 && shown(".psn-project").length > 0, "Escape does not lead back to the side");
+    // One for the garden: read first, then made by a click, and looked at by keyboard. Nobody wakes.
+    const rootText = () => shown(".psn-one").map((e) => e.textContent).join(" ");
+    const names = () => shown(".psn-name").map((e) => e.textContent ?? "");
+    if (names().length) throw new Error("there is a keeper that nobody made: " + names().join(", "));
+    const inView = async (part: string, name: string) => {
+      shown(part)[0].scrollIntoView({ block: "center" });
+      await picture(name);
+    };
+    await must(() => shown(".psn-keepers").length === 1, () => "it does not ask which project gets one: " + gist(rootText()));
+    if (env.pictures) await inView(".psn-keepers", "dark-persona-keepers");
+    await press("See who it would be", ".psn-keepers");
+    await must(() => /You look after garden-map/.test(shown(".psn-birth").map((e) => e.textContent).join(" ")) && !!button("Create this keeper", ".psn-birth"), () => "it does not show who it would be: " + gist(rootText()));
+    if (names().length) throw new Error("to read it made one");
+    if (env.pictures) {
+      await picture("dark-persona-birth");
+      await wants("Light");
+      await picture("light-persona-birth");
+      await wants("Dark");
+      await inView(".psn-birth .psn-foot", "dark-persona-birth-end");
+    }
+    await press("Create this keeper", ".psn-birth");
+    await must(() => names().length === 2 && /^garden-map's keeper/.test(shown(".psn-name.is-front")[0]?.textContent ?? "") && /garden-map's keeper/.test(shown(".psn-head h2")[0]?.textContent ?? ""), () => "it is not there: " + gist(rootText()), 15000);
+    if (button("Settings", ".psn-head") || /Use small words/.test(rootText())) throw new Error("the keeper shows what is not its own: " + gist(rootText()));
+    if (shown(".psn-about").length || !/knows garden-map and no other project/.test(rootText())) throw new Error("the keeper asks about which project: " + gist(rootText()));
+    if (env.pictures) {
+      await picture("dark-persona-keeper");
+      await wants("Light");
+      await picture("light-persona-keeper");
+      await wants("Dark");
+      await resize(SMALL);
+      await picture("dark-persona-keeper-small");
+      await resize(LARGE);
+    }
+    shown(".psn-name.is-front")[0].focus();
+    await key(KEY.left);
+    await must(() => shown(".psn-name.is-front")[0] === shown(".psn-name")[0] && document.activeElement === shown(".psn-name")[0] && !!button("Settings", ".psn-head"), () => "the arrow does not lead to the other one: " + gist(rootText()));
+    await key(KEY.right);
+    await must(() => shown(".psn-name.is-front")[0] === shown(".psn-name")[1] && !!button("Give up this keeper", ".psn-leave"), () => "the arrow does not lead back: " + gist(rootText()));
+    if (names().some((n) => /awake/.test(n))) throw new Error("one woke by being looked at: " + names().join(", "));
+    await press("Give up this keeper", ".psn-leave");
+    if (env.pictures) await inView(".psn-leave", "dark-persona-leave");
+    await press("Give it up", ".psn-leave");
+    await must(() => !names().length && !!button("Settings", ".psn-head"), () => "it is still there: " + gist(rootText()), 15000);
     await key(KEY.j, "command");
     await must(() => shown(".psn-root").length === 0, "the same key does not lead back");
     await keyboardIn(".lay-claude", "after the way back");

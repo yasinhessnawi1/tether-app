@@ -1,12 +1,19 @@
 import type { PersonaItem, PersonaProject, PersonaShown, Reported } from "../api";
 import { h } from "../dom";
-import { accountLine, doingWord, kindWord, leftOut, movedUp, stillLine, waitsOf } from "./pure";
+import { accountLine, askedFor, doingWord, kindWord, leftOut, movedUp, stillLine, waitsOf } from "./pure";
 
 export interface SideActs {
   /** Goes to what a short name stands for. */
   open(ref: string): void;
   quietStill(): void;
-  settings(): void;
+  /** null: they are for all, and stand at the one above. */
+  settings: (() => void) | null;
+  /** Shows who the keeper of this project would be. */
+  keeper(project: { id: string; name: string }): void;
+  /** Whether that part is open, when the person said so. */
+  folded: { open: boolean | null };
+  /** To give this one up. The same one each time. */
+  leave: HTMLElement | null;
   /** Opens what it knows. */
   knows(): void;
   /** Changes the list, as the person's own wish. */
@@ -49,7 +56,7 @@ function project(p: PersonaProject, acts: SideActs): HTMLElement {
 
 function item(i: PersonaItem, all: PersonaItem[], s: PersonaShown, acts: SideActs): HTMLElement {
   const about = s.projects.find((p) => p.id === i.project)?.name;
-  const by = i.clicked ? "" : `added by ${s.bounds?.name ?? "it"}`;
+  const by = i.clicked ? "" : `added by ${s.name || "it"}`;
   const act = (label: string, what: string, op: "done" | "drop" | "order", ids: string[]) =>
     h("button", { class: "ses-btn ses-small", type: "button", "data-key": `${op} ${i.id}`, "aria-label": `${what}: ${i.text}`, title: what, onClick: () => acts.list(op, ids) }, label);
   return h(
@@ -62,6 +69,27 @@ function item(i: PersonaItem, all: PersonaItem[], s: PersonaShown, acts: SideAct
   );
 }
 
+/** For which of the ticked projects there could be one of its own. Nothing is made here: the button shows who it would be. */
+function keepers(s: PersonaShown, acts: SideActs): HTMLElement | null {
+  const { first, rest } = askedFor(s.projects);
+  if (!first.length && !rest.length) return null;
+  const row = (p: PersonaShown["projects"][number]) =>
+    h("div", { class: "psn-session" }, h("div", { class: "psn-what" }, h("div", null, p.name), h("div", { class: "psn-dim" }, p.sessions ? `${p.sessions} ${p.sessions === 1 ? "session" : "sessions"} in the last month` : "No session in the last month")), small("See who it would be", "keeper " + p.id, () => acts.keeper(p)));
+  // Asked openly until there is one. After that it is there to be opened.
+  const el = h(
+    "details",
+    { class: "psn-keepers", open: acts.folded.open ?? s.everyone.length < 2 },
+    h("summary", { "data-key": "keepers" }, "Which project gets a persona of its own?"),
+    h("p", { class: "psn-dim" }, "A keeper knows one project and nothing of the others. There is none until you create it."),
+    first.map(row),
+    rest.length > 0 && h("details", null, h("summary", { class: "psn-dim", "data-key": "keepers more" }, `${rest.length} more`), rest.map(row)),
+  );
+  el.addEventListener("toggle", (e) => {
+    if (e.target === el) acts.folded.open = el.open;
+  });
+  return el;
+}
+
 /** Our list, what waits for the person, what stands still, then each project with its sessions and notes. */
 export function side(s: PersonaShown, acts: SideActs): HTMLElement {
   const o = s.overview;
@@ -71,7 +99,7 @@ export function side(s: PersonaShown, acts: SideActs): HTMLElement {
   return h(
     "div",
     { class: "psn-page" },
-    h("div", { class: "psn-head" }, h("h2", null, s.bounds?.name ?? ""), h("span", { class: "psn-dim psn-at" }), small("What it knows", "knows", acts.knows), small("Settings", "settings", acts.settings)),
+    h("div", { class: "psn-head" }, h("h2", null, s.name), h("span", { class: "psn-dim psn-at" }), small("What it knows", "knows", acts.knows), acts.settings && small("Settings", "settings", acts.settings)),
     h("section", { "aria-label": "On our list" }, h("h3", null, "On our list"), !s.list.length && h("div", { class: "psn-dim" }, "Nothing yet."), h("ol", { class: "psn-ours" }, s.list.map((i) => item(i, s.list, s, acts))), acts.add),
     h(
       "section",
@@ -87,12 +115,14 @@ export function side(s: PersonaShown, acts: SideActs): HTMLElement {
         { class: "psn-still", "aria-label": "Stands still" },
         h("h3", null, "Stands still"),
         h("div", { class: "psn-what" }, line),
-        small("Not this kind", "quiet", acts.quietStill),
+        acts.settings && small("Not this kind", "quiet", acts.quietStill),
         s.still.slice(0, 5).map((x) => h("div", { class: "psn-session" }, h("div", { class: "psn-what" }, x.name + ": " + (x.title || "Without a title")), small("Open", "still " + x.id, () => acts.open(x.id)))),
         s.still.length > 5 && h("div", { class: "psn-dim" }, `${s.still.length - 5} more.`),
       ),
+    acts.settings && keepers(s, acts),
     o.projects.map((p) => project(p, acts)),
     leftOut(o).map((t) => h("div", { class: "psn-dim" }, t)),
     o.accounts.length > 0 && h("section", { class: "psn-project", "aria-label": "Accounts" }, h("h3", null, "Used of each account"), o.accounts.map((a) => h("div", null, accountLine(a), h("span", { class: "psn-dim" }, ", as of " + a.as_of)))),
+    acts.leave,
   );
 }

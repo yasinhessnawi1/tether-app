@@ -1,5 +1,5 @@
-//! A persona: one Claude session of Tether's own that knows all projects and talks with the person
-//! about them. It has a tab of its own and is nowhere else: not in the list of sessions, not among
+//! A persona: a Claude session of Tether's own that talks with the person about their projects, one that
+//! knows all of them or one that knows a single one. It has a tab of its own and is nowhere else: not in the list of sessions, not among
 //! the terminals, not on another device.
 
 use std::collections::HashMap;
@@ -30,6 +30,7 @@ pub mod door;
 pub mod hook;
 pub mod forget;
 pub mod list;
+pub mod keepers;
 mod memory;
 pub mod notes;
 pub mod overview;
@@ -156,7 +157,7 @@ struct Inner {
     means: OnceLock<Means>,
     /// What the person agreed to, once it is read.
     accepted: Mutex<Option<accepted::Accepted>>,
-    /// So many lines about what was forgotten were heeded in it.
+    /// Up to this generation what was forgotten is out of it.
     scrubbed: AtomicUsize,
     /// What was forgotten, and how its file stood then. Taken last, and nothing else while it is held.
     forgotten: Mutex<Option<forget::Read>>,

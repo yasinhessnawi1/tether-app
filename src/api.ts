@@ -218,7 +218,7 @@ const named = (ms: Machine[]): Machine[] => {
   return ms;
 };
 
-/** Which persona: the one above all projects, or later one of a project, by its id. */
+/** Which persona: the one above all projects, or the one of a project, its keeper, by the id of the project. */
 export type PersonaId = string;
 
 /** Text of a session or a note, and where it comes from. */
@@ -274,12 +274,19 @@ export type PersonaPlace = { name: string } & (
 );
 
 /** All that lies in its folders belongs to it. here: on this computer. */
-export interface PersonaTick { id: string; name: string; folders: { machine: string; here: boolean; folder: string }[]; open: boolean; seen: number }
+export interface PersonaTick { id: string; name: string; folders: { machine: string; here: boolean; folder: string }[]; open: boolean; seen: number; sessions: number; has_keeper: boolean }
+/** One of the row of names. waits: something of its project waits for the person. */
+export interface PersonaOne { id: PersonaId; name: string; waits: boolean }
+/** Who the keeper of a project would be. sha: of exactly this text. */
+export interface PersonaDraft { project: string; name: string; character: { role: string; background: string[]; constraints: string[]; self_facts: string[]; worldview: string[] }; /** What all of them keep to, so Tether adds it. */ shared: string[]; sha: string }
 
 export interface PersonaStill { id: string; project: string; name: string; title: string; since: number }
 
 export interface PersonaShown {
   id: PersonaId;
+  name: string;
+  /** All that can be turned to, the one above all first. */
+  everyone: PersonaOne[];
   /** Accounts, a name and a project are chosen. */
   setUp: boolean;
   /** null: its file cannot be read, see `problem`. */
@@ -390,6 +397,8 @@ export interface PersonaState {
   waits: string | null;
   /** Accounts on which Claude asks the person something first. */
   asks: { name: string; configDir: string }[];
+  /** Who is awake, of all of them. */
+  awake: PersonaId[];
 }
 
 export const api = {
@@ -653,6 +662,11 @@ export const api = {
   /** Its notes, and the messages that have all of these words, the newest first. */
   personaKnown: (id: PersonaId, words: string, before: number | null, count: number) => invoke<{ notes: PersonaNote[]; said: PersonaSaid[]; more: boolean }>("persona_known", { id, words, before, count }),
   personaNote: (id: PersonaId, note: string, what: "keep" | "back" | "use") => invoke<void>("persona_note", { id, note, what }),
+  /** Who the keeper of this project would be. Writes nothing. */
+  personaDraft: (project: string, goal: string) => invoke<PersonaDraft>("persona_draft", { project, goal }),
+  /** Only at the click of the person, with the sum of what they read. */
+  personaBirth: (project: string, goal: string, sha: string) => invoke<PersonaId>("persona_birth", { project, goal, sha }),
+  personaLeave: (id: PersonaId) => invoke<void>("persona_leave", { id }),
   /** What would go with this message. Changes nothing. */
   personaGoes: (id: PersonaId, n: number) => invoke<PersonaGoes>("persona_goes", { id, n }),
   /** `at`: when it was said, so that it is the one the person saw. */

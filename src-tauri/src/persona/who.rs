@@ -1,5 +1,5 @@
-//! Which persona something is about. There is one now, above all projects. Every file and every call
-//! names its persona, so that one for a single project can join later.
+//! Which persona something is about. There is one above all projects, and one for each project for which
+//! the person wants one. Every file and every call names its persona.
 
 use std::fmt;
 
@@ -33,7 +33,7 @@ impl Default for ProjectId {
 pub enum Id {
     /// The one above all projects, whatever name the person gave it.
     Varde,
-    /// The one of a single project. None can be started yet.
+    /// The one of a single project: a keeper.
     Keeper(ProjectId),
 }
 
@@ -86,6 +86,15 @@ impl TryFrom<String> for Id {
     type Error = String;
     fn try_from(s: String) -> Result<Self, String> {
         Id::parse(&s).ok_or_else(|| format!("no persona has the id {s:?}"))
+    }
+}
+
+/// The names in a folder. One that is not there has none; one that cannot be read is an error.
+pub fn files_in(folder: &std::path::Path) -> std::io::Result<Vec<String>> {
+    match std::fs::read_dir(folder) {
+        Ok(all) => all.map(|e| Ok(e?.file_name().to_string_lossy().into_owned())).collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
     }
 }
 
