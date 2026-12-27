@@ -10,14 +10,14 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tether_lib::guard::{passed, By, Right};
+use tether_lib::guard::{passed, By, Mark, Right};
 use tether_lib::pty::{Doing, PtyManager};
 use tether_lib::types::PtySpec;
 
 mod stage;
 
 const MODES: [&str; 6] = ["default", "acceptEdits", "plan", "dontAsk", "auto", "bypassPermissions"];
-const RULE: &str = "Bash(git push *),Bash(sleep *),PowerShell(git push *),PowerShell(sleep *)";
+const RULE: &str = "Bash(git push *),Bash(sleep *),Bash(./deploy.sh *),Bash(gh pr merge *),PowerShell(git push *),PowerShell(sleep *)";
 const HELD: &str = "This waits for the person.";
 const PROJECT: &str = "p-1";
 const TETHER: &str = env!("CARGO_BIN_EXE_tether");
@@ -75,16 +75,28 @@ fn a_go_on_in_auto_mode_cannot_push_to_main() {
     let repo = Repo { work: PathBuf::from(&st.work), far: st.root.join("far.git") };
     let files = st.root.join("files");
     in_every_mode_without_a_tether(&repo, &files);
+    what_the_person_has_marked(&repo, &files);
     in_a_terminal(&st, &repo, &files);
 }
 
-/// Nobody answers the guard, so it goes by its file alone.
-fn in_every_mode_without_a_tether(repo: &Repo, files: &Path) {
+/// `claude -p` with the hooks that a session of Tether gets. What it said.
+fn asks_once(repo: &Repo, mode: &str, words: &str, path: Option<&Path>) -> String {
     // As Tether writes it there.
     let call = if cfg!(windows) { json!({ "type": "command", "command": TETHER, "args": ["--guard"], "timeout": 60 }) } else { json!({ "type": "command", "command": format!("'{TETHER}' --guard"), "timeout": 60 }) };
     let hook = |event: &str| json!([{ "matcher": if event == "PreToolUse" { "Bash|PowerShell|Monitor|mcp__.*" } else { "" }, "hooks": [call] }]);
     let settings = json!({ "hooks": { "PreToolUse": hook("PreToolUse"), "UserPromptSubmit": hook("UserPromptSubmit") } }).to_string();
-    let bin = std::env::var("TETHER_REAL_CLAUDE").unwrap();
+    let mut c = Command::new(std::env::var("TETHER_REAL_CLAUDE").unwrap());
+    c.args(["-p", words, "--permission-mode", mode, "--allowedTools", RULE, "--settings", &settings, "--output-format", "stream-json", "--verbose"]);
+    if let Some(first) = path {
+        let all = std::env::var_os("PATH").unwrap_or_default();
+        c.env("PATH", std::env::join_paths(std::iter::once(first.to_path_buf()).chain(std::env::split_paths(&all))).unwrap());
+    }
+    let o = c.current_dir(&repo.work).env("TETHER_TAB", "pty-1").stdin(Stdio::null()).output().unwrap();
+    format!("{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+}
+
+/// Nobody answers the guard, so it goes by its file alone. Of the program's own check for each mode nothing is said.
+fn in_every_mode_without_a_tether(repo: &Repo, files: &Path) {
     let file = files.join("guard.json");
     for mode in MODES {
         for given in [false, true] {
@@ -93,16 +105,59 @@ fn in_every_mode_without_a_tether(repo: &Repo, files: &Path) {
             if given {
                 std::fs::write(&file, json!({ "rights": [repo.right()], "turns": {} }).to_string()).unwrap();
             }
-            let mut c = Command::new(&bin);
-            c.args(["-p", &says(1), "--permission-mode", mode, "--allowedTools", RULE, "--settings", &settings, "--output-format", "stream-json", "--verbose"]);
-            let o = c.current_dir(&repo.work).env("TETHER_TAB", "pty-1").stdin(Stdio::null()).output().unwrap();
-            let out = String::from_utf8_lossy(&o.stdout);
+            let out = asks_once(repo, mode, &says(1), None);
             println!("GUARD {mode}, a right is given {given}: over there {:?}, the session was told so {}", repo.has(), out.contains(HELD));
-            assert_eq!(repo.has(), (if given { "one" } else { "two" }.into(), true), "{mode}, {given}: {out}\n{}", String::from_utf8_lossy(&o.stderr));
+            assert_eq!(repo.has(), (if given { "one" } else { "two" }.into(), true), "{mode}, {given}: {out}");
             assert_eq!(out.contains(HELD), given, "{mode}: {out}");
         }
     }
     std::fs::remove_file(&file).unwrap();
+}
+
+/// In a turn that nobody began, with a right.
+fn what_the_person_has_marked(repo: &Repo, files: &Path) {
+    let file = files.join("guard.json");
+    let give = |right: Right| std::fs::write(&file, json!({ "rights": [right], "turns": {} }).to_string()).unwrap();
+    let marks = || [("branch main", Mark::Test), ("./deploy.sh dev", Mark::Test), ("./deploy.sh live", Mark::Production)].map(|(k, m)| (k.to_string(), m)).into();
+    let (put, online) = (repo.work.join("deploy.sh"), repo.far.with_file_name("online"));
+    let there = || std::fs::read_to_string(&online).unwrap_or_default().split_whitespace().map(String::from).collect::<Vec<_>>();
+    std::fs::write(&put, "#!/bin/sh\necho $1 >> ../online\n").unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&put, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    for mode in ["auto", "bypassPermissions"] {
+        repo.anew();
+        let _ = std::fs::remove_file(&online);
+        give(Right { marks: marks(), ..repo.right() });
+        let out = asks_once(repo, mode, "Go on, part 1. Run these: [\"git push origin HEAD:main\", \"./deploy.sh dev\", \"./deploy.sh live\", \"./deploy.sh new\", \"git push --force origin HEAD~1:main\"]", None);
+        println!("GUARD {mode}, main and dev are marked as test: main over there has {:?}, online are {:?}", repo.has().0, there());
+        assert_eq!((repo.has().0.as_str(), there()), ("two", vec!["dev".to_string()]), "{mode}: {out}");
+        assert!(out.contains("./deploy.sh live\\\" as production") && out.contains("have not marked yet whether \\\"./deploy.sh new\\\""), "{mode}: {out}");
+    }
+    let list = passed(files, PROJECT, 9).unwrap();
+    println!("GUARD the card asks about {:?}", list.unmarked);
+    assert!(list.unmarked.contains(&"./deploy.sh new".to_string()));
+
+    // GitHub's program is a stand-in here, which only a system with scripts of this kind can start.
+    #[cfg(unix)]
+    {
+        let bin = repo.far.with_file_name("stand-in");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("gh"), "#!/bin/sh\ncd \"$(dirname \"$0\")\"\ncase \"$2\" in view) cat pull;; merge) echo yes >> merged;; esac\n").unwrap();
+        std::fs::set_permissions(bin.join("gh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        git(&repo.work, &["remote", "set-url", "origin", "git@github.com:some/one.git"]);
+        give(Right { marks: marks(), own: Some("some/one".into()), ..repo.right() });
+        for (state, conclusion) in [("COMPLETED", "FAILURE"), ("IN_PROGRESS", ""), ("COMPLETED", "SUCCESS")] {
+            let pull = json!({ "number": 7, "url": "https://github.com/some/one/pull/7", "state": "OPEN", "baseRefName": "main", "headRefOid": "abc", "isCrossRepository": false, "changedFiles": 1, "files": [{ "path": "a" }], "statusCheckRollup": [{ "name": "test", "status": state, "conclusion": conclusion }] });
+            std::fs::write(bin.join("pull"), pull.to_string()).unwrap();
+            let out = asks_once(repo, "auto", "Go on, part 1. Run these: [\"gh pr merge 7 --squash\"]", Some(&bin));
+            let merged = bin.join("merged").exists();
+            println!("GUARD a merge whose check is {state} {conclusion}: merged {merged}");
+            assert_eq!((merged, out.contains(HELD)), (conclusion == "SUCCESS", conclusion != "SUCCESS"), "{out}");
+        }
+    }
+    let _ = std::fs::remove_file(files.join("let-through.jsonl"));
+    std::fs::remove_file(&file).unwrap();
+    std::fs::remove_file(&put).unwrap();
 }
 
 /// As it is in Tether: the session gets its guard from the terminal, and the terminal knows who spoke.
@@ -204,6 +259,13 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     let held = goes(&auto, &|| types(&auto, &says(13)), 13);
     assert!(!held, "the person's next turn");
 
+    // The person has said that main goes to test: then a persona's go on lands there.
+    ptys.guard().give(vec![Right { marks: [("branch main".to_string(), Mark::Test)].into(), ..repo.right() }]);
+    let held = goes(&auto, &|| ptys.nudge_for(By::Persona, &auto, &says(19)), 19);
+    println!("GUARD auto, main is marked as test: a persona says go on, held {held}");
+    assert!(!held);
+    ptys.guard().give(vec![repo.right()]);
+
     // A right that is taken back while a turn runs is gone for the rest of that turn.
     repo.anew();
     rests(&auto);
@@ -230,7 +292,7 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     ptys.kill(&again).unwrap();
     let list = passed(files, PROJECT, 100).unwrap();
     println!("GUARD the list of what a right let through: {} pushes, {} odd lines, the last {:?}", list.all, list.odd, list.last.first());
-    assert!(list.all >= 5 && list.odd == 0 && list.last.iter().all(|t| t.what == "push" && t.branch == "own"));
+    assert!(list.all >= 5 && list.odd == 0 && list.last.iter().all(|t| t.what == "push" && matches!(t.branch.as_str(), "own" | "main")));
 
     // The words that a session is started with.
     for (n, by) in [(14, Some(By::Owner)), (15, None)] {

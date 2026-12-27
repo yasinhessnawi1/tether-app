@@ -490,8 +490,8 @@ pub(super) mod tests {
         // Nobody has said whose it is.
         let none = Marks::new();
         let push = [Fact::Push(Push { remote: Some("origin".into()), named: true, from: Some("own".into()), to: None })];
-        assert!(Place::new(\&at, \&at, Some(SIDE), \&none).holds(&push).is_some());
-        assert!(Place::new(\&at, \&at, None, \&none).holds(&push).is_none() && Place::new(\&at, \&at, Some("some/one"), \&none).holds(&push).is_none());
+        assert!(Place::new(&at, &at, Some(SIDE), &none).holds(&push).is_some());
+        assert!(Place::new(&at, &at, None, &none).holds(&push).is_none() && Place::new(&at, &at, Some("some/one"), &none).holds(&push).is_none());
         for name in ["main", "release/1", "production"] {
             git(&at, &["switch", "-qC", name]);
             all(&at, false, &["git push", &format!("git push origin {name}")]);
@@ -511,7 +511,7 @@ pub(super) mod tests {
         let (dir, at) = repo("guard-went");
         let none = Marks::new();
         let push = [Fact::Push(Push { remote: Some("origin".into()), named: true, from: Some("own".into()), to: None })];
-        let place = Place::new(\&at, \&at, Some(SIDE), \&none);
+        let place = Place::new(&at, &at, Some(SIDE), &none);
         let went = place.holds(&push).unwrap();
         let head = place.git(&["rev-parse", "HEAD"]).unwrap();
         assert_eq!(went, [Went { what: "push", branch: "own".into(), commit: head, ..Went::default() }]);
@@ -522,7 +522,7 @@ pub(super) mod tests {
         assert!(place.holds(&push).is_none() && *place.why.borrow() == Some(Why::Silent));
         // Once that is known here, nobody has to be asked.
         git(&at, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
-        let place = Place::new(\&at, \&at, Some(SIDE), \&none);
+        let place = Place::new(&at, &at, Some(SIDE), &none);
         assert!(place.holds(&push).is_some() && place.why.borrow().is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -642,7 +642,8 @@ pub(super) mod tests {
         git(&at, &["remote", "set-url", "origin", "git@github.com:Some/One.git"]);
         all(&at, true, &[ask, "gh pr create -t x -b y -R some/one"]);
         all(&at, false, &["gh pr create -t x -b y -R other/one", "gh pr create -t x -F missing.md"]);
-        assert!(Place::new(\&at, \&at, None, \&none).holds(&[Fact::Pull { repo: None, texts: Vec::new() }]).is_none());
+        let none = Marks::new();
+        assert!(Place::new(&at, &at, None, &none).holds(&[Fact::Pull { repo: None, texts: Vec::new() }]).is_none());
         std::fs::write(at.join("body.md"), "For @somebody").unwrap();
         all(&at, false, &[ask]);
         std::fs::write(at.join("CODEOWNERS"), "* @somebody").unwrap();
