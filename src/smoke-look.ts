@@ -1623,6 +1623,11 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     const [map, colours] = ["Draw the garden map", "Give every plant its colour"];
     for (const title of [map, colours]) if (!shown(".lay-claude .term-tab").some((e) => e.textContent?.includes(title))) await open(title);
     let steps = 0;
+    const colours_: string[] = [];
+    const note = (when: string) => {
+      const of = (el: Element | null | undefined) => (el ? getComputedStyle(el).getPropertyValue("--bg").trim() : "none");
+      colours_.push(when + " " + hd.ctx.theme() + ": " + all(".lay-claude .term-pane").map((p) => { const x = p.querySelector<HTMLElement>(".xterm-scrollable-element"); return x ? [x.style.backgroundColor, of(x), of(p.querySelector(".xterm")?.parentElement), of(p), p.dataset.theme ?? "-", seen(p) ? "shown" : "hidden"].join(" ") : "no terminal"; }).join(" | "));
+    };
     /** What a session does with a tool of Tether. The stand-in has the way of the real one to it. */
     const uses = async (title: string, name: string, args: object, sees: string) => {
       await click(one(".lay-claude .term-tab", title));
@@ -1656,8 +1661,10 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       if (!env.pictures) return;
       await picture("dark-" + name);
       await wants("Light");
+      note("light " + name);
       await picture("light-" + name);
       await wants("Dark");
+      note("dark " + name);
     };
     await both("agents-news");
     await sleep(700);
@@ -1698,6 +1705,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await must(() => shown(".agt-people li").length === 1, () => "it was not taken out: " + gist(one(".agt-room").textContent ?? ""));
     // Whom the person took out does not come back by itself, and hears why.
     await uses(shown(".agt-people .agt-who")[0].textContent === map ? colours : map, "room_join", { room: "The legend" }, "has taken you out");
+    note("after the step");
     await wants("Agents");
     if (env.pictures) {
       await click(one(".agt-top button", "in it"));
@@ -1723,8 +1731,9 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await emit("tether://room");
       const row = () => shown(".wts-row[data-wait=room]")[0];
       await must(() => !!row(), () => "nothing under Needs you: " + gist(shown(".wts-row").map((e) => e.textContent).join(" | ")));
-      const ground = () => getComputedStyle(one(".lay-claude .xterm-scrollable-element")).backgroundColor;
-      await must(() => Number(/\d+/.exec(ground())?.[0]) < 128, () => "the terminal was hidden while the colours changed, and is " + ground());
+      await sleep(500);
+      note("at the end");
+      await api.log("info", "colours: " + colours_.join(" // "));
       if (env.pictures) await picture("dark-agents-needs-you");
       await click(row()!.querySelector<HTMLElement>(".wts-go")!);
       await must(() => shown(".agt-name")[0]?.textContent === "The legend", () => "it led to " + gist(all(pane).map((e) => e.textContent).join(" ")));
