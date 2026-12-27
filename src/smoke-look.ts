@@ -2036,6 +2036,28 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     button("Delete", ".psn-passed")!.focus();
     await key(KEY.enter);
     await must(() => !/twelve beds/.test(left()) && /legend is drawn/.test(left()), () => "it is not deleted, or the other one is: " + gist(left()), 15000);
+    // What Tether counted for itself: stopped, begun again and deleted, by keyboard.
+    const counted = () => shown(".psn-counted").map((e) => e.textContent).join(" ");
+    await must(() => /stood still for 15 minutes 14 times: 3 at a permission/.test(counted()) && /90% in auto mode/.test(counted()) && /pushed about 6 times/.test(counted()), () => "it does not say what was counted: " + gist(counted()));
+    if (env.pictures) {
+      await inView(".psn-counted", "dark-persona-counted");
+      await wants("Light");
+      await inView(".psn-counted", "light-persona-counted");
+      await wants("Dark");
+      await resize(SMALL);
+      await inView(".psn-counted", "dark-persona-counted-small");
+      await resize(LARGE);
+    }
+    const count = async (label: string, then: RegExp) => {
+      await must(() => !!button(label, ".psn-counted"), () => `there is no ${label}: ` + gist(counted()));
+      await sleep(700);
+      button(label, ".psn-counted")!.focus();
+      await key(KEY.enter);
+      await must(() => then.test(counted()), () => `${label} does nothing: ` + gist(counted()), 15000);
+    };
+    await count("Stop counting", /Counting is off/);
+    await count("Delete what was counted", /computerNothing\./);
+    await count("Count again", /Stop counting/);
     // One for the garden: read first, then made by a click, and looked at by keyboard. Nobody wakes.
     const names = () => shown(".psn-name").map((e) => e.textContent ?? "");
     if (names().length) throw new Error("there is a keeper that nobody made: " + names().join(", "));

@@ -118,10 +118,10 @@ pub(crate) fn idle_seconds() -> f64 {
 }
 
 #[cfg(windows)]
-use crate::os::idle_seconds;
+pub(crate) use crate::os::idle_seconds;
 
 #[cfg(not(any(target_os = "macos", windows)))]
-fn idle_seconds() -> f64 {
+pub(crate) fn idle_seconds() -> f64 {
     0.0
 }
 
@@ -1280,6 +1280,7 @@ pub fn run() {
             persona::commands::persona_projects,
             persona::commands::persona_bounds,
             persona::commands::persona_quiet,
+            persona::commands::persona_uncount,
             persona::commands::persona_start,
             persona::commands::persona_again,
             persona::commands::persona_answer,
