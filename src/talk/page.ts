@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api } from "../api";
 import type { AppCtx } from "../ctx";
-import { clear, h, isAbsolute, joinPath } from "../dom";
+import { clear, h, isAbsolute, joinPath, slashes } from "../dom";
 import { folder, isWritten, type Ask } from "../notch/pure";
 import { IS_MAC, appKeys, mainKey } from "../platform";
 import { machineName } from "../names";
@@ -164,7 +164,7 @@ export class TalkPage {
       terminal: (line) => this.inTerminal(line),
       fill: (t) => this.box.fill(t),
       focus: () => this.focus(),
-      open: (path) => isHere(path) && ctx.openFile(tab.spec.machine, path),
+      open: (path) => isHere(path) && ctx.openFile(tab.spec.machine, slashes(path)),
       everything: () => this.everything(),
       copy: (t) => this.hands.copy(t),
       save: (t) => this.save(t),
@@ -448,12 +448,12 @@ export class TalkPage {
     return out;
   }
 
-  private later(text: string, pictures: string[], foreign = false): null {
+  private later(text: string, pictures: string[], foreign = false): Outcome {
     this.kept.queue.add(text, pictures, foreign);
     this.kept.queue.sent(text);
     if (pictures.length) this.kept.queue.shown();
     this.box.see(this.facts);
-    return null;
+    return "works";
   }
 
   /** What is there without a word to Claude: the lists over the box, and a few things of the page. */

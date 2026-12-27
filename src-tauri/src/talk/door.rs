@@ -833,6 +833,34 @@ mod tests {
     }
 
     #[test]
+    fn a_command_of_the_person_is_heard_and_orders_go_one_after_the_other() {
+        let f = folder("ran");
+        let doors = Doors::default();
+        let at = doors.open(&f.0, "1").unwrap();
+        post(&at, json!([{ "what": "ran", "command": "model", "args": "haiku" }, { "what": "ran" }]));
+        assert!(doors.ran("1", |name, args| (name, args) == ("model", "haiku")) && !doors.ran("1", |name, _| name == "clear"));
+        doors.forget_submitted("1");
+        assert!(!doors.ran("1", |_, _| true));
+
+        // Two ask at once, and each gets the answer to its own question.
+        let ask = |at: PathBuf| std::thread::spawn(move || mod_calls(&at, "/orders", "").1);
+        let mut next = ask(at.clone());
+        until(|| doors.live("1"));
+        let both = ["one", "two"].map(|what| {
+            let d = doors.clone();
+            std::thread::spawn(move || d.order("1", json!({ "do": what }), Duration::from_secs(9)))
+        });
+        for _ in 0..2 {
+            let order: Value = serde_json::from_str(&next.join().unwrap()).unwrap();
+            post(&at, json!([{ "what": "answer", "id": order["id"], "value": order["do"] }]));
+            next = ask(at.clone());
+        }
+        assert_eq!(both.map(|t| t.join().unwrap()), [Some(json!("one")), Some(json!("two"))]);
+        doors.end("1");
+        assert!(next.join().unwrap().is_empty());
+    }
+
+    #[test]
     fn a_mod_that_ends_in_the_middle_of_a_text_leaves_no_half_of_it() {
         let f = folder("ends");
         // By a socket, where there are any, and by a port.

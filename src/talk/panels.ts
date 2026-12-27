@@ -15,7 +15,7 @@ export interface PanelHands {
   facts(): Facts | null;
   now(): Now | null;
   commands(): readonly Command[];
-  /** Runs a command. Null: it was not said at all, and the page tells why. */
+  /** Runs a command. The page itself tells what went wrong. "works": it waits for the end of the answer. */
   run(line: string): Promise<Outcome | null>;
   /** The terminal, with this line in Claude's box for the person's own Enter. */
   terminal(line?: string): void;
@@ -32,6 +32,7 @@ export interface PanelHands {
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const ran = (o: Outcome | null): boolean => o === "sent" || o === "handed";
+const notYet = (o: Outcome | null): string => (o === "works" ? "It goes when Claude has finished." : "Nothing was changed.");
 type Part = Node | string | null | false;
 
 export class Panels {
@@ -243,7 +244,7 @@ export class Panels {
       if (mine !== this.round) return;
       const is = now.find((x) => x.key === s.key);
       if (is && String(is.value) === String(to).trim()) this.drawSettings(now, find.value, "");
-      else this.drawSettings(now.length ? now : all, find.value, ran(out) ? `"${s.label}" did not change. It may need a yes in the terminal.` : `"${s.label}" was not changed.`);
+      else this.drawSettings(now.length ? now : all, find.value, ran(out) ? `"${s.label}" did not change. It may need a yes in the terminal.` : notYet(out));
     };
     const row = (s: Setting) => {
       let control: HTMLElement;
@@ -347,7 +348,7 @@ export class Panels {
       if (mine !== this.round) return;
       // It takes a moment until one is there.
       await new Promise((r) => window.setTimeout(r, 1500));
-      if (mine === this.round) this.servers(ran(out) ? "" : "Nothing was changed.");
+      if (mine === this.round) this.servers(ran(out) ? "" : notYet(out));
     };
     this.draw(
       "MCP servers",
