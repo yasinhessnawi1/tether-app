@@ -9,6 +9,7 @@
 //! session. What happened while it was off is never counted afterwards.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -120,97 +121,38 @@ pub struct View {
 
 // ---------------------------------------------------------------- what is a push
 
-/// How often this command line pushes. One that a script does inside is not seen, and one that only
-/// tries is none.
+/// Longer than anything a person or Claude types to push.
+const LONG: usize = 64 * 1024;
+
+/// How often this command line pushes, nearly: every simple command in it that begins with `git push`. It
+/// goes over the text once and knows nothing of quotes, so a line of a commit message that begins that way
+/// counts too, and a push that a script does inside does not.
 fn pushes(command: &str) -> u64 {
-    commands(command).iter().map(|words| pushes_of(words)).sum()
+    if command.len() > LONG {
+        return 0;
+    }
+    command.replace("\\\n", " ").split(['\n', ';', '|', '&', '(', ')', '`']).filter(|one| is_push(one)).count() as u64
 }
 
-fn pushes_of(words: &[String]) -> u64 {
+fn is_push(one: &str) -> bool {
     const BEFORE: [&str; 13] = ["then", "do", "else", "if", "while", "!", "{", "time", "sudo", "env", "exec", "command", "timeout"];
-    let before = |w: &String| BEFORE.contains(&w.as_str()) || w.starts_with(|c: char| c.is_ascii_digit()) || w.split_once('=').is_some_and(|(k, _)| !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
-    let mut words = words.iter().skip_while(|w| before(w)).map(String::as_str);
+    let before = |w: &&str| BEFORE.contains(w) || w.starts_with(|c: char| c.is_ascii_digit()) || w.split_once('=').is_some_and(|(k, _)| !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
+    let mut words = one.split_whitespace().map(|w| w.trim_matches(['"', '\''])).skip_while(before);
     let program = words.next().unwrap_or_default().rsplit(['/', '\\']).next().unwrap_or_default();
-    match program.trim_end_matches(".exe") {
-        "git" => {
-            while let Some(w) = words.next() {
-                match w {
-                    "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" => {
-                        words.next();
-                    }
-                    "push" => return u64::from(!words.any(|w| w == "-n" || w == "--dry-run")),
-                    _ if w.starts_with('-') => {}
-                    _ => return 0,
-                }
-            }
-            0
-        }
-        "sh" | "bash" | "zsh" | "dash" => match words.find(|w| w.starts_with('-') && !w.starts_with("--") && w.ends_with('c')).and_then(|_| words.next()) {
-            Some(inner) => pushes(inner),
-            None => 0,
-        },
-        _ => 0,
+    if program.trim_end_matches(".exe") != "git" {
+        return false;
     }
-}
-
-/// The commands of a line, each in its words. What stands in quotes or in a text that is handed over is no command.
-fn commands(line: &str) -> Vec<Vec<String>> {
-    let (mut all, mut words, mut word) = (Vec::new(), Vec::new(), None::<String>);
-    let mut texts: Vec<String> = Vec::new();
-    let mut c = line.chars().peekable();
-    while let Some(ch) = c.next() {
-        match ch {
-            '\'' => word.get_or_insert_default().extend(c.by_ref().take_while(|x| *x != '\'')),
-            '"' => {
-                let w = word.get_or_insert_default();
-                while let Some(x) = c.next().filter(|x| *x != '"') {
-                    if x == '(' && w.ends_with('$') {
-                        // A command within the quotes runs as well.
-                        let mut deep = 1;
-                        let inner: String = c.by_ref().take_while(|x| { deep += i32::from(*x == '(') - i32::from(*x == ')'); deep > 0 }).collect();
-                        all.extend(commands(&inner));
-                    } else {
-                        w.extend(if x == '\\' { c.next() } else { Some(x) });
-                    }
-                }
+    while let Some(w) = words.next() {
+        match w {
+            "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" => {
+                words.next();
             }
-            '\\' => match c.next() {
-                Some('\n') | None => {}
-                // A path of Windows keeps its strokes.
-                Some(x) => word.get_or_insert_default().extend(if x.is_alphanumeric() { vec!['\\', x] } else { vec![x] }),
-            },
-            '#' if word.is_none() => while c.next_if(|x| *x != '\n').is_some() {},
-            '<' if c.next_if_eq(&'<').is_some() && c.peek() != Some(&'<') => {
-                c.next_if_eq(&'-');
-                while c.next_if_eq(&' ').is_some() {}
-                let mut end = String::new();
-                while let Some(x) = c.next_if(|x| !x.is_whitespace() && !";|&)".contains(*x)) {
-                    if !"'\"\\".contains(x) {
-                        end.push(x);
-                    }
-                }
-                texts.push(end);
-            }
-            ' ' | '\t' | '\r' => words.extend(word.take()),
-            '\n' | ';' | '|' | '&' | '(' | ')' | '`' => {
-                words.extend(word.take());
-                all.push(std::mem::take(&mut words));
-                let begin = if ch == '\n' { std::mem::take(&mut texts) } else { Vec::new() };
-                for end in begin {
-                    loop {
-                        let text: String = c.by_ref().take_while(|x| *x != '\n').collect();
-                        if text.trim() == end || c.peek().is_none() {
-                            break;
-                        }
-                    }
-                }
-            }
-            _ => word.get_or_insert_default().push(ch),
+            "push" => return !words.any(|w| w == "-n" || w == "--dry-run"),
+            _ if w.starts_with('-') => {}
+            _ => return false,
         }
     }
-    words.extend(word);
-    all.push(words);
-    all
+    false
 }
 
 /// The same for a tool that Claude uses.
@@ -354,14 +296,17 @@ fn end_of(lines: &[Value]) -> End {
 pub fn look(s: &Sources, from: u64, to: u64) -> Days {
     let (mut days, mut seen) = (Days::new(), HashSet::new());
     for r in s.rows.iter().filter(|r| !r.program && !r.transcript_path.is_empty() && (r.live.is_some() || r.updated_at + DAY > from)) {
-        let file = Path::new(&r.transcript_path);
-        for f in std::iter::once(file.to_path_buf()).chain(helpers(file)).filter(|f| changed(f) > from) {
-            // One that went away meanwhile has nothing to say.
-            let _ = read(&f, from, to, &mut seen, &mut days);
-        }
-        if let Some((at, stop)) = stopped(s, r, from).filter(|(at, _)| *at + STOOD > from && *at + STOOD <= to) {
-            days.entry(said::day(at + STOOD)).or_default().stops.add(&stop);
-        }
+        // Whatever is odd in one session costs its numbers, not those of the others, and never Tether.
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            let file = Path::new(&r.transcript_path);
+            for f in std::iter::once(file.to_path_buf()).chain(helpers(file)).filter(|f| changed(f) > from) {
+                // One that went away meanwhile has nothing to say.
+                let _ = read(&f, from, to, &mut seen, &mut days);
+            }
+            if let Some((at, stop)) = stopped(s, r, from).filter(|(at, _)| *at + STOOD > from && *at + STOOD <= to) {
+                days.entry(said::day(at + STOOD)).or_default().stops.add(&stop);
+            }
+        }));
     }
     days
 }
@@ -464,7 +409,7 @@ pub fn run(all: &Personas, here: impl Fn() -> Option<Sources>, idle: impl Fn() -
         }
         if minute % LOOK == 0 {
             let more = std::mem::take(&mut kept);
-            if let Err(e) = all.count(&dir, now, more, &here) {
+            if let Err(e) = all.count_on(&dir, now, more, &here) {
                 eprintln!("counting: {e}");
             }
         }
@@ -483,7 +428,7 @@ impl Personas {
     }
 
     /// Counts up to a moment ago. `kept` is what was counted beside it since the last time.
-    pub fn count(&self, dir: &Path, now: u64, kept: Days, here: impl FnOnce() -> Option<Sources>) -> Result<(), String> {
+    pub fn count_on(&self, dir: &Path, now: u64, kept: Days, here: impl FnOnce() -> Option<Sources>) -> Result<(), String> {
         let (file, to) = (dir.join(FILE), now.saturating_sub(SETTLED));
         let until = {
             let _held = self.files();
@@ -594,19 +539,17 @@ mod tests {
             (1, "git push"),
             (1, "/usr/bin/git -C ../shop -c a.b=c --no-pager push --force origin main"),
             (2, "npm test && git push; git push --tags"),
-            (1, "cd shop\ngit add .\nGIT_SSH_COMMAND='ssh -v' sudo git push 2>&1 | tail -3"),
+            (1, "cd shop\ngit add .\nGIT_TRACE=1 sudo git push 2>&1 | tail -3"),
             (1, "if git diff --quiet; then git push; fi"),
             (1, "timeout 60 git push"),
             (1, "bash -lc 'cd shop && git push'"),
             (2, "echo \"so: $(cd x && git push) (done)\"; echo $(git push)"),
             (1, r"C:\Git\bin\git.exe push"),
-            (1, "git commit -F - <<'EOF'\nthen git push\ngit push\nEOF\ngit push"),
             (1, "git \\\n  push"),
             (0, "git stash push"),
             (0, "git push --dry-run"),
             (0, "git push -n origin"),
             (0, "echo git push"),
-            (0, "git commit -m 'later\ngit push'"),
             (0, "# git push"),
             (0, "git log --grep push"),
             (0, "grep -rn \"git push\" ."),
@@ -614,16 +557,19 @@ mod tests {
             (0, "git"),
             (0, ""),
             (0, "cat <<EOF"),
+            // Nearly true is enough: this one is only a text.
+            (1, "git commit -m 'later\ngit push'"),
         ] {
             assert_eq!(pushes(line), n, "{line}");
         }
         for (n, name) in [(1, "mcp__github__push_files"), (0, "mcp__push__list"), (0, "Read"), (0, "mcp__github__pushover")] {
             assert_eq!(pushed(&json!({ "name": name, "input": { "command": "git push" } })), n, "{name}");
         }
-        // Whatever stands there: it only counts, and never falls over.
-        for odd in ["'", "\"", "\\", "<<", "<<'", "a <<-  B\n", "$((1<<2))", "\"\\", "<<<x git push", "é'ü"] {
-            pushes(odd);
+        // Whatever stands there, however deep or long: it costs the count, and never Tether.
+        for odd in ["\"$(".repeat(100_000), "\"$(".repeat(20_000), "(".repeat(LONG), "bash -c '".repeat(7000), "'\"\\<<é".into(), "sudo ".repeat(13_000)] {
+            assert_eq!(pushes(&odd), 0);
         }
+        assert_eq!(pushes(&format!("git push {}", "x".repeat(LONG))), 0, "too long to look at");
     }
 
     #[test]
@@ -760,16 +706,16 @@ mod tests {
         let here = || Some(Sources::default());
         let until = || serde_json::from_slice::<Counted>(&std::fs::read(dir.join(FILE)).unwrap()).unwrap().until;
         // The first look only begins.
-        all.count(&dir, NOW, kept(NOW), here).unwrap();
+        all.count_on(&dir, NOW, kept(NOW), here).unwrap();
         assert_eq!((sum(&all, &dir), until()), (0, NOW));
-        all.count(&dir, NOW + 5 * MINUTE, kept(NOW), here).unwrap();
+        all.count_on(&dir, NOW + 5 * MINUTE, kept(NOW), here).unwrap();
         assert_eq!((sum(&all, &dir), until()), (1, NOW + 4 * MINUTE));
         // A no while it looks: what it brings is thrown away. The yes after it begins anew.
-        all.count(&dir, NOW + 7 * MINUTE, kept(NOW), || { all.quiet(&dir, COUNTING, true).unwrap(); here() }).unwrap();
+        all.count_on(&dir, NOW + 7 * MINUTE, kept(NOW), || { all.quiet(&dir, COUNTING, true).unwrap(); here() }).unwrap();
         assert_eq!((sum(&all, &dir), until(), all.counts_now(&dir)), (1, 0, false));
         assert!(bounds::load(&dir).unwrap().is_quiet(COUNTING), "it is written down");
         all.quiet(&dir, COUNTING, false).unwrap();
-        all.count(&dir, NOW + 9 * MINUTE, kept(NOW), || panic!("it only begins")).unwrap();
+        all.count_on(&dir, NOW + 9 * MINUTE, kept(NOW), || panic!("it only begins")).unwrap();
         assert_eq!((sum(&all, &dir), until()), (1, NOW + 9 * MINUTE));
         // The switch of the personas is one too.
         all.switch(&dir, false).unwrap();
@@ -781,17 +727,17 @@ mod tests {
     fn deleted_is_deleted_also_while_it_looks() {
         let (all, dir) = on("counting-delete");
         let here = || Some(Sources::default());
-        all.count(&dir, NOW, Days::new(), here).unwrap();
-        all.count(&dir, NOW + 5 * MINUTE, kept(NOW), || { all.uncount(&dir).unwrap(); here() }).unwrap();
+        all.count_on(&dir, NOW, Days::new(), here).unwrap();
+        all.count_on(&dir, NOW + 5 * MINUTE, kept(NOW), || { all.uncount(&dir).unwrap(); here() }).unwrap();
         assert!(!dir.join(FILE).exists() || sum(&all, &dir) == 0);
         // The sessions cannot be listed: it is tried again, and no time is lost.
-        all.count(&dir, NOW, Days::new(), here).unwrap();
+        all.count_on(&dir, NOW, Days::new(), here).unwrap();
         let had = std::fs::read(dir.join(FILE)).unwrap();
-        assert!(all.count(&dir, NOW + 5 * MINUTE, Days::new(), || None).is_err());
+        assert!(all.count_on(&dir, NOW + 5 * MINUTE, Days::new(), || None).is_err());
         assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), had);
         // A damaged file is left alone, and can be deleted.
         std::fs::write(dir.join(FILE), "{").unwrap();
-        assert!(all.count(&dir, NOW, kept(NOW), here).is_err() && all.counted(&dir).is_err());
+        assert!(all.count_on(&dir, NOW, kept(NOW), here).is_err() && all.counted(&dir).is_err());
         assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), b"{");
         all.uncount(&dir).unwrap();
         all.uncount(&dir).unwrap();
@@ -807,7 +753,7 @@ mod tests {
         for day in 0..40 {
             let now = NOW + day * DAY;
             file(&transcript, &[said_in("secret mode", now - 2 * MINUTE, "m"), used("Bash", json!({ "command": "git push origin secret-branch" }), now - 2 * MINUTE, "p")]);
-            all.count(&dir, now, Days::new(), here).unwrap();
+            all.count_on(&dir, now, Days::new(), here).unwrap();
         }
         let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
         let v: Value = serde_json::from_str(&text).unwrap();

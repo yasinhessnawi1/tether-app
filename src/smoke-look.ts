@@ -1635,7 +1635,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await must(() => !/twelve beds/.test(left()) && /legend is drawn/.test(left()), () => "it is not deleted, or the other one is: " + gist(left()), 15000);
     // What Tether counted for itself: stopped, begun again and deleted, by keyboard.
     const counted = () => shown(".psn-counted").map((e) => e.textContent).join(" ");
-    await must(() => /stood still for 15 minutes 14 times: 3 at a permission/.test(counted()) && /90% in auto mode/.test(counted()) && /pushed 6 times/.test(counted()), () => "it does not say what was counted: " + gist(counted()));
+    await must(() => /stood still for 15 minutes 14 times: 3 at a permission/.test(counted()) && /90% in auto mode/.test(counted()) && /pushed about 6 times/.test(counted()), () => "it does not say what was counted: " + gist(counted()));
     if (env.pictures) {
       await inView(".psn-counted", "dark-persona-counted");
       await wants("Light");

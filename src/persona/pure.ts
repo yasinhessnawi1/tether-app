@@ -375,7 +375,7 @@ export function countedLines(c: PersonaCounted): string[] {
   const modes = list(MODES.filter(([k]) => messages[k] > 0).map(([k, name]) => `${part(messages[k], wrote)} ${name}`));
   return [
     `Since ${day} ${MONTHS[month - 1].slice(0, 3)} ` + (stood ? `sessions stood still for 15 minutes ${count(stood, "time")}: ${at}.` : "no session stood still for 15 minutes."),
-    [gone > 0 && `You were away for ${howLong(gone * 1000)}, and this computer was ${room}.`, wrote > 0 && `You sent ${count(wrote, "message")}: ${modes}.`, `Sessions pushed ${count(pushes, "time")}.`].filter(Boolean).join(" "),
+    [gone > 0 && `You were away for ${howLong(gone * 1000)}, and this computer was ${room}.`, wrote > 0 && `You sent ${count(wrote, "message")}: ${modes}.`, `Sessions pushed about ${count(pushes, "time")}.`].filter(Boolean).join(" "),
   ];
 }
 

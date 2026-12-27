@@ -146,11 +146,11 @@ describe("setting up", () => {
     const c = (sum: object) => countedLines({ on: true, since: "2026-12-05", sum: { ...none, ...sum } });
     expect(c({})).toEqual([]);
     expect(countedLines({ on: true, since: null, sum: none })).toEqual([]);
-    expect(c({ pushes: 1 })).toEqual(["Since 5 Dec no session stood still for 15 minutes.", "Sessions pushed 1 time."]);
+    expect(c({ pushes: 1 })).toEqual(["Since 5 Dec no session stood still for 15 minutes.", "Sessions pushed about 1 time."]);
     const all = c({ stops: { ...none.stops, permission: 3, unclear: 1 }, messages: { ...none.messages, auto: 199, plan: 1 }, away: { ...none.away, fine: 5400, asleep: 1800 }, pushes: 2 });
     expect(all).toEqual([
       "Since 5 Dec sessions stood still for 15 minutes 4 times: 3 at a permission or a plan and 1 with no sign whether work is left.",
-      "You were away for 2 hours, and this computer was 75% fine and 25% asleep. You sent 200 messages: 99% in auto mode and under 1% in plan mode. Sessions pushed 2 times.",
+      "You were away for 2 hours, and this computer was 75% fine and 25% asleep. You sent 200 messages: 99% in auto mode and under 1% in plan mode. Sessions pushed about 2 times.",
     ]);
   });
 

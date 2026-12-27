@@ -104,7 +104,7 @@ often sessions push. It reads that from the transcripts and from the Mac itself;
 notices it. It counts all sessions on this computer that you talk to, also in projects without a tick. Kept are only
 numbers for each of the last 31 days, in `persona/counted.json`: no text, no command and no name. No persona is
 told, and nothing is done because of them. The tab of the persona above all shows the sums of seven days, with a
-button to stop it and one to delete them. A push that a script makes inside is not seen, and "away" is 20 minutes
+button to stop it and one to delete them. The number of pushes is only nearly right: one that a script makes inside is not seen. And "away" is 20 minutes
 without a key or the pointer, which Tether cannot tell on Linux.
 
 When a program changes the settings, the projects, the list, the notes, what keepers left, the talk or the
