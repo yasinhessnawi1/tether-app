@@ -36,6 +36,8 @@ pub mod memory;
 #[cfg(feature = "gui")]
 pub mod notch;
 #[cfg(feature = "gui")]
+pub mod dictate;
+#[cfg(feature = "gui")]
 pub mod speech;
 #[cfg(any(feature = "gui", test))]
 pub mod pdf;

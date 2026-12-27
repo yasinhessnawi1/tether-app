@@ -247,6 +247,9 @@
 
 .tk-box-foot { display: flex; align-items: center; gap: 8px; padding: 0 8px 8px 14px; }
 .tk-box-foot > .tk-faint { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tk-voice { display: flex; flex: none; align-items: center; gap: 2px; }
+.tk-speak { touch-action: none; user-select: none; -webkit-user-select: none; }
+.tk-speak.is-on { border-color: var(--danger); color: var(--danger); }
 .tk-note-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 4px 0 8px; font-size: calc(13px * var(--text-scale, 1)); line-height: calc(20px * var(--text-scale, 1)); color: var(--warn); }
 .tk-waiting { margin-bottom: 8px; padding: 6px 6px 6px 14px; border-radius: 8px; background: var(--bg-raised); font-size: calc(13px * var(--text-scale, 1)); line-height: calc(20px * var(--text-scale, 1)); }
 .tk-waiting-head { display: flex; align-items: center; justify-content: space-between; min-height: 26px; color: var(--fg-muted); }

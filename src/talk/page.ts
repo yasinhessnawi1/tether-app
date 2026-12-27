@@ -6,6 +6,7 @@ import { api } from "../api";
 import type { AppCtx } from "../ctx";
 import { clear, h, isAbsolute, joinPath, slashes } from "../dom";
 import { Around } from "./around";
+import { Voice } from "./voice";
 import { folder, isWritten, type Ask } from "../notch/pure";
 import { IS_MAC, appKeys, mainKey } from "../platform";
 import { machineName } from "../names";
@@ -98,10 +99,12 @@ export class TalkPage {
   private readonly runs: Runs;
   /** Claude's own lines around its prompt. */
   private readonly around: Around;
+  private readonly voice: Voice;
   private readonly toWork = h("button", { class: "tk-quiet tk-to-work", type: "button", "data-agent": "never", "aria-expanded": "false" }, "Work");
   /** Mode, effort, context and limits, as Claude said them last. */
   private said: Now | null = null;
   private sayAt = "";
+  private voiceFor: boolean | null = null;
   /** This answer was told to stop. */
   private stopped = false;
   private readonly finder: HTMLElement;
@@ -161,7 +164,17 @@ export class TalkPage {
       all: false,
     };
     this.plainHands = { ...this.hands, html: (t) => sanitized(bare.html(t)) };
+    this.voice = new Voice({
+      pty,
+      footer: () => this.around.footer(),
+      front: () => this.front && !document.hidden,
+      put: (text) => this.box.spoken(text),
+      say: (text, ...acts) => this.box.say(text, ...acts),
+      terminal: () => this.toTerminal(),
+      stay: (line) => this.sheet("stay", line),
+    });
     this.box = new Box(kept.queue, {
+      voice: this.voice,
       send: (what) => void this.say(what),
       stop: () => void this.stop(),
       sheet: (which, words) => this.sheet(which, words),
@@ -347,6 +360,7 @@ export class TalkPage {
     this.work.shut();
     this.runs.end();
     this.around.end();
+    this.voice.close();
     this.tab.pane.classList.remove("tk-front");
     for (const el of [this.el, this.why, this.back]) el.remove();
     void api.talkClose(this.pty).catch(() => {});
@@ -373,6 +387,7 @@ export class TalkPage {
     else {
       // The person may have changed something there.
       void this.ask();
+      void this.voice.look();
       this.focus();
       this.soon();
       // What was run there has been read by then.
@@ -771,6 +786,10 @@ export class TalkPage {
     if (at !== this.sayAt) {
       this.sayAt = at;
       if (!seen.facts.live) this.said = null;
+      if (seen.facts.live !== this.voiceFor) {
+        this.voiceFor = seen.facts.live;
+        void this.voice.look();
+      }
       this.box.tell(this.said);
       void this.ask();
     }

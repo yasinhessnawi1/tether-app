@@ -4,11 +4,11 @@
 <dict>
 	<!-- voice mode of the Claude session in a terminal here -->
 	<key>NSMicrophoneUsageDescription</key>
-	<string>For speaking to Claude: while you hold Control and Option, in the voice mode of a session, or in a call on a page.</string>
+	<string>For speaking to Claude: while you hold Control and Option or the button Speak, in the voice mode of a session, or in a call on a page.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>For video calls on a page you opened in a tab.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Turns what you say into words while you hold Control and Option. It happens on this Mac.</string>
+	<string>Turns what you say into words while you hold Control and Option, or the button Speak. It happens on this Mac.</string>
 	<!-- a dev server on this computer answers over plain http -->
 	<key>NSAppTransportSecurity</key>
 	<dict>

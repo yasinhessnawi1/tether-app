@@ -15,6 +15,7 @@ pub mod read;
 pub mod rows;
 mod seal;
 pub mod send;
+mod voice;
 pub mod work;
 
 use std::collections::{HashMap, HashSet};
@@ -601,6 +602,18 @@ impl Views {
         send::press_digit(ptys, tab, file, n, at)
     }
 
+    /// Claude's own dictation, see `voice`. `act`: "can", "on", or "hold", which lasts as long as the person speaks.
+    pub fn voice_for(&self, ptys: &PtyManager, who: &str, tab: &str, act: &str) -> Result<Value, String> {
+        let file = self.its_file(ptys, who, tab)?.ok_or("Claude is still starting.")?;
+        let its = || std::fs::read_to_string(&file).ok().and_then(|t| file_of(&t)).ok_or("Claude is still starting.");
+        Ok(match act {
+            "can" => its().map(|f| voice::can(ptys, tab, &file, &f.cwd, f.version.as_deref()))?,
+            "on" => serde_json::json!(send::voice_on(ptys, tab, file)),
+            "hold" => serde_json::json!(voice::hold(ptys, tab, &file)?),
+            _ => return Err("nobody knows that".into()),
+        })
+    }
+
     /// One of the lists for the box, see `lists`.
     pub fn list_for(&self, ptys: &PtyManager, who: &str, tab: &str, what: &str) -> Result<Value, String> {
         if what == "work" {
@@ -916,6 +929,26 @@ pub mod commands {
                 f.more(&p, &tab, |tab| Step::Digit { tab, digit, at })
             } else {
                 plain(v.digit_for(&p, "", &tab, digit, at))
+            }
+        })
+        .await
+    }
+
+    /// The microphone is at this computer: a session elsewhere has none of it. "held", "go" and "quiet" are what the
+    /// page says while another call holds the key.
+    #[tauri::command]
+    pub async fn talk_voice(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, tab: String, act: String) -> Result<Value, String> {
+        let (p, v) = (ptys.inner().clone(), views.inner().clone());
+        if ["held", "go", "quiet"].contains(&act.as_str()) {
+            return Ok(voice::says(&tab, &act).into());
+        }
+        away(move || {
+            if !is_on() {
+                Err(OFF.into())
+            } else if act == "can" && (is_far(&tab) || p.over_ssh().iter().any(|t| t.id == tab)) {
+                Ok(serde_json::json!({ "can": "far", "own": voice::OWN }))
+            } else {
+                v.voice_for(&p, "", &tab, &act)
             }
         })
         .await

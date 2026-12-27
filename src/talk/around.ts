@@ -62,6 +62,11 @@ export class Around {
     this.timer = -1;
   }
 
+  /** What stands under Claude's prompt now, for whoever waits for a word there. */
+  footer(): string | null {
+    return this.read()?.below.map(textOf).join("\n") ?? null;
+  }
+
   private read(): Strip | null {
     const { term } = this.hands;
     const f = this.facts;

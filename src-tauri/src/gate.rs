@@ -14,6 +14,7 @@
 //! | mode              |                                          | at the prompt, nothing beside it                   |
 //! | digit 1 to 9      |                                          | at the prompt, no agent beside it                  |
 //! | digit 0           |                                          | at the prompt                                      |
+//! | voice             | at the prompt, no agent beside it        | the same, for each time that a held key comes      |
 //! | stop, now         |                                          | only while it works                                |
 //! | clear             |                                          | at the prompt, for what stands in the box          |
 //!
@@ -80,6 +81,8 @@ pub enum Way {
     Stands,
     Mode,
     Digit(u8),
+    /// The key of Claude's own dictation, while the person holds theirs. In a dialog the same key chooses.
+    Voice,
     Stop,
     Now,
     /// Takes away what stands in the box of a persona's session.
@@ -204,6 +207,11 @@ pub fn may(way: Way, step: Step, s: &Sees) -> Result<Press, No> {
             prompt()?;
             only(n == 0 || calm)
         }
+        (Way::Voice, _) => {
+            // After the first one its own spaces stand there, and then the words.
+            if step == Step::Put { prompt()? } else if !rests { return Err(No::Works) } else { known()? }
+            only(calm)
+        }
         (Way::Clear, _) => {
             if !rests {
                 return Err(No::Works);
@@ -245,7 +253,7 @@ mod tests {
 
     const FILES: [F; 11] = [Never, Idle, Shell, Agent, Busy, Waits, Old, Damaged, Broken, Gone, Later];
     const TERMINALS: [Option<State>; 5] = [None, Some(State::Idle), Some(State::Failed), Some(State::Busy), Some(State::Asks)];
-    const WAYS: [Way; 11] = [Way::Itself, Way::Said, Way::Message, Way::Shell, Way::Stands, Way::Mode, Way::Digit(0), Way::Digit(1), Way::Stop, Way::Now, Way::Clear];
+    const WAYS: [Way; 12] = [Way::Itself, Way::Said, Way::Message, Way::Shell, Way::Stands, Way::Mode, Way::Digit(0), Way::Digit(1), Way::Stop, Way::Now, Way::Clear, Way::Voice];
 
     fn sees(own: Option<State>, file: F, typed: bool, safe: bool, was: bool) -> Sees {
         let over = |t| serde_json::json!({ "type": "system", "subtype": "turn_duration", "timestamp": crate::sessions::iso(t), "pendingBackgroundAgentCount": 1 }).to_string();
@@ -371,6 +379,10 @@ mod tests {
                     if own == Some(State::Asks) || file == Waits {
                         assert!(got.is_err(), "it asks. {here}");
                     }
+                    if way == Way::Voice {
+                        let digit = may(Way::Digit(1), Step::Go, &Sees { typed: typed && step == Step::Put, ..s });
+                        assert_eq!(got, digit, "a dialog takes both. {here}");
+                    }
                     if got == Ok(Press::Enter) {
                         assert!(quiet && !typed && matches!(own, Some(State::Idle | State::Failed)), "Enter says yes. {here}");
                     }
@@ -384,12 +396,12 @@ mod tests {
                         assert!(matches!((way, step), (Way::Stop | Way::Now, _) | (Way::Message, Step::Go)), "a menu may be open. {here}");
                     }
                     if typed && got.is_ok() {
-                        assert!(matches!((way, step), (Way::Stop | Way::Now | Way::Clear, _) | (Way::Said, Step::Put)), "it would go along. {here}");
+                        assert!(matches!((way, step), (Way::Stop | Way::Now | Way::Clear, _) | (Way::Said, Step::Put) | (Way::Voice, Step::Go)), "it would go along. {here}");
                     }
                 }
             }
         }
-        assert_eq!(cells, 5 * 11 * 8 * 22);
+        assert_eq!(cells, 5 * 11 * 8 * 24);
         let ended = Sees { turn: Some(Doing::Ended), ..sees(Some(State::Idle), Idle, false, true, true) };
         for way in WAYS {
             assert_eq!((may(way, Step::Put, &ended), may(way, Step::Go, &ended)), (Err(No::Ended), Err(No::Ended)));
