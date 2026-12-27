@@ -1,4 +1,5 @@
 // What the mark at the top of the screen says. Without a page, so it can be table-tested.
+import type { Sign } from "../ui/icons";
 import { visible } from "../unseen";
 
 export interface Ask { id: number; tab: string | null; session: string; cwd: string; tool: string; input: unknown; /** when it was asked */ at: number; /** "local", or the paired machine it stands on, and its name */ machine: string; label: string; /** too large to be shown: `input` is missing */ long: boolean; /** its machine does not answer now */ away: boolean; /** what it can be answered with; none: an older Tether, which takes a yes and a no */ ways: Way[]; /** the agent that asks; "": the session itself */ agent: string; /** what was answered; whether Claude has taken it is not known yet */ sent: string | null; /** Claude still asks after that */ ignored: boolean; /** Claude may not listen to an answer from here */ doubt: boolean }
@@ -132,19 +133,21 @@ export const details = (a: Ask): string => visible(whole(a));
 
 function whole(a: Ask): string {
   const i = obj(a.input);
-  // what is asked for beside it: running outside the sandbox, for one
+  const everywhere = a.tool === "Edit" && i.replace_all === true;
+  const part = (sign: string, v: unknown): string => (typeof v === "string" ? "\n" + sign + " " + lines(v) : "");
+  // What is asked for beside it: running outside the sandbox, for one. And what should be text and is not: it is shown raw.
   const more = (...shown: string[]): string => {
-    const rest = Object.entries(i).filter(([k]) => !shown.includes(k));
+    const rest = Object.entries(i).filter(([k, v]) => !(shown.includes(k) && typeof v === "string") && !(k === "replace_all" && everywhere));
     return rest.length ? "\n\n" + rest.map(([k, v]) => k + ": " + JSON.stringify(v)).join("\n") : "";
   };
   if ((a.tool === "Bash" || a.tool === "PowerShell") && str(i.command)) return str(i.command) + more("command", "description");
-  if (a.tool === "Edit" && str(i.file_path)) return str(i.file_path) + "\n\n- " + lines(i.old_string) + "\n+ " + lines(i.new_string) + (i.replace_all === true ? "\n\n(everywhere in the file)" : "") + more("file_path", "old_string", "new_string", "replace_all");
+  if (a.tool === "Edit" && str(i.file_path)) return str(i.file_path) + "\n" + part("-", i.old_string) + part("+", i.new_string) + (everywhere ? "\n\n(everywhere in the file)" : "") + more("file_path", "old_string", "new_string");
   if (a.tool === "Write" && str(i.file_path)) return str(i.file_path) + "\n\n" + str(i.content) + more("file_path", "content");
   if (a.tool === "ExitPlanMode" && str(i.plan)) return str(i.plan) + more("plan");
   return JSON.stringify(i, null, 2);
 }
 
-const lines = (v: unknown): string => str(v).replace(/\n/g, "\n  ");
+const lines = (v: string): string => v.replace(/\n/g, "\n  ");
 
 /** How many lines are hidden below what a box shows. `pad`: the empty space under its last line. */
 export const linesBelow = (b: { scrollHeight: number; clientHeight: number; scrollTop: number }, line: number, pad: number): number =>
@@ -178,6 +181,8 @@ export const putKey = (p: Put): string => p.machine + "|" + p.uid + "|" + p.at;
 /** What holds no session up and may lie there for hours, shown one at a time: replies that end with a question, and what was put aside. */
 export const resting = (s: Pick<NotchState, "asks" | "put">): (Ask | Put)[] => [...s.asks.filter((a) => isWritten(a) && !a.away), ...s.put, ...s.asks.filter((a) => isWritten(a) && a.away)];
 export const isAsk = (r: Ask | Put): r is Ask => "tool" in r;
+/** The sign before it: filled when a session waits for the answer, empty when it works on without. */
+export const signFor = (r: Ask | Put): Sign => (isAsk(r) ? "needs" : "later");
 export const restKey = (r: Ask | Put): string => (isAsk(r) ? "ask " + r.id : putKey(r));
 
 /** What was said, as an answer to what was put aside: one of its choices when nothing else was said, or the words themselves. */

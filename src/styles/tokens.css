@@ -66,6 +66,11 @@
   --tab-h: 36px;
 }
 
+/* The mark at the top of the screen, always as black as the edge of the screen. */
+:root {
+  --screen: #000000;
+}
+
 [data-theme="light"] {
   color-scheme: light;
   --bg-elev: #f0efec;

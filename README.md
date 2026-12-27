@@ -29,7 +29,7 @@ terminals, files and pages.
 - **Go to anything**: `⌘P` (elsewhere `Ctrl+Shift+P`), some letters, Enter. It finds sessions, projects, open files and everything the menu bar can do. What fits nothing starts something new with your words.
 - **Settings in one window**: `⌘,` (elsewhere `Ctrl+Shift+,`) has how it looks, all keys, your accounts, machines, apps and the buttons of a project. The menus lead there too.
 - **One line for messages**, at the bottom left. A note leaves by itself, an error stays until you close it, and a click shows the last ones.
-- **Keys for the whole window**: `⌘L` goes to the tab before and back, `⌘1` to `⌘9` to a tab, `⌘E` to the next part, `⌘T` to the terminal panel, `⌘N` to a new idea. On a Mac they work in a web page too. Elsewhere it is `Ctrl+Shift` and the letter.
+- **Keys for the whole window**: `⌘Y` goes to the one that has needed you longest, and on to the next, `⌘L` to the tab before and back, `⌘1` to `⌘9` to a tab, `⌘E` to the next part, `⌘T` to the terminal panel, `⌘N` to a new idea. On a Mac they work in a web page too. Elsewhere it is `Ctrl+Shift` and the letter.
 - **A menu bar that has it all**: how the window looks in View, with a tick at what is on, your machines and your phone in Devices, and in Window the agents and the map of what Claude remembers. What can do nothing now is grey.
 - **The same settings on your computers**, once you say yes on each: names of sessions, the archive, project buttons and the theme. The newest change counts, and one that was off catches up. Sign-ins, accounts and keys stay where they are.
 - **On a Mac, every question in three places**: beside the files, at the top of the screen, and on your phone through a Telegram bot of your own. Answer in any of them; the first answer counts, and it is gone from the others. A plan can be read and started there, a yes can count for more than once with the exact rule in view, and a no can say why. When Claude does not take an answer, the card says so and its terminal comes up. Sessions on your paired computers ask there too. A session on a Mac that only ends its reply with "Shall I ...?" (in English) is shown there too, and hears what you write.
@@ -245,10 +245,12 @@ for `claude`, `ssh`, `gh` and the clipboard, and adds `TETHER_SMOKE=look`: views
 menus and window sizes with real keys and clicks, and a picture of every main screen in light and
 dark. It is made for GitHub's Mac, where a push to `main` runs it with the app that was just built,
 and the input `window` of the workflow runs it alone; the pictures are in `tether-window`, there also
-some of the whole screen. On your own Mac it takes the keyboard and the pointer for some minutes, and
-macOS asks whether it may. It types and clicks only into the app it started, so a Tether that is open
+some of the whole screen. The look has three parts, `look-hands`, `look-pictures` and `look-page`, each with
+a time of its own; `sh scripts/window-smoke.sh <tether> <folder> look-page` runs one alone, and the input
+`apart` of the workflow gives them Macs of their own; `only` runs one part alone there. On your own Mac
+it takes the keyboard and the pointer for some minutes, and macOS asks whether it may. It types and clicks only into the app it started, so a Tether that is open
 can stay open, and it stops pressing when you bring another app to the front. No picture is taken of
-the rest of your screen. The last part, `weight`, starts the window five times on 400 made-up sessions
+the rest of your screen, and the mark at the top is tried for real only on GitHub. The last run, `weight`, starts the window five times on 400 made-up sessions
 and writes what it costs to `weight.txt`: memory, load, start and drawing, the middle of five. Compare
 it with the same run from before a change:
 

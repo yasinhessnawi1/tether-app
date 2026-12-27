@@ -3,8 +3,10 @@ import { listen } from "@tauri-apps/api/event";
 import "../styles/tokens.css";
 import "./notch.css";
 import { clear, h } from "../dom";
+import { lookAgain, onContrast } from "../look";
+import { icon, sign } from "../ui/icons";
 import { onlyStill } from "../ui/still";
-import { answers, details, DOUBT, first, folder, level, linesBelow, meant, putAnswer, questionsOf, isAsk, isOld, isWritten, replyOf, resting, restKey, tail, talkTo, visible, wants, waysOf, where, writtenOf, yesOrNo, type Ask, type Limits, type NotchState, type Put, type Question, type Talk, type Way } from "./pure";
+import { answers, details, DOUBT, first, folder, level, linesBelow, meant, putAnswer, questionsOf, isAsk, isOld, isWritten, replyOf, resting, restKey, signFor, tail, talkTo, visible, wants, waysOf, where, writtenOf, yesOrNo, type Ask, type Limits, type NotchState, type Put, type Question, type Talk, type Way } from "./pure";
 
 /** A card that has just come cannot be answered yet: the click was meant for what was there before. */
 const CALM_MS = 600;
@@ -30,6 +32,20 @@ let used = "";
 function button(label: string, onClick: () => void, cls = ""): HTMLButtonElement {
   return h("button", { type: "button", class: cls, onClick }, label);
 }
+
+/** The first line of a card: its sign, what it is, where, and which one of how many. */
+const head = (r: Ask | Put, what: string, where: string, title: string, count: HTMLElement | false): HTMLElement =>
+  h("div", { class: "nt-top" }, sign(signFor(r)), h("span", { class: "nt-what" }, what), h("span", { class: "nt-where", title }, where), count);
+const askHead = (a: Ask, count: HTMLElement | false): HTMLElement =>
+  head(a, wants(a), where(a) + (a.agent ? " · agent " + visible(a.agent) : ""), a.cwd + (a.label ? " on " + a.label : ""), count);
+
+/** One of several that can be marked. */
+const choice = (on: boolean, onClick: () => void, ...inside: (string | HTMLElement | null)[]): HTMLElement =>
+  h("button", { type: "button", class: "nt-option" + (on ? " nt-on" : ""), "aria-pressed": String(on), onClick }, ...inside, icon("tick"));
+
+const waitsRow = (title: string, onOpen: () => void): HTMLElement =>
+  h("div", { class: "nt-row" }, sign("needs"), h("span", { class: "nt-name" }, title), h("span", { class: "nt-count" }, "waits for you"), button("Open", onOpen));
+const wrong = (text: string): HTMLElement => h("p", { class: "nt-error" }, sign("error"), h("span", null, text));
 
 /** False: it was not given. */
 async function answer(a: Ask, how: Record<string, unknown>): Promise<boolean> {
@@ -71,12 +87,8 @@ function question(a: Ask, qs: Question[]): HTMLElement[] {
     else draw();
   };
   const parts = qs.flatMap((q) => [
-    h("p", { class: "nt-question" }, q.question + (q.multi ? " (more than one is fine)" : "")),
-    h("div", { class: "nt-options" }, q.options.map((o) => {
-      const on = !!chosen.get(q.question)?.includes(o.label);
-      const b = h("button", { type: "button", class: "nt-option" + (on ? " nt-on" : ""), "aria-pressed": String(on), onClick: () => pick(q, o.label) }, o.label, o.description && h("small", null, o.description));
-      return b;
-    })),
+    h("p", { class: "nt-question" }, visible(q.question) + (q.multi ? " (more than one is fine)" : "")),
+    h("div", { class: "nt-options" }, q.options.map((o) => choice(!!chosen.get(q.question)?.includes(o.label), () => pick(q, o.label), visible(o.label), o.description ? h("small", null, visible(o.description)) : null))),
   ]);
   const main = direct ? null : button("Send", send, "nt-main nt-answer");
   if (main) main.disabled = !answers(qs, chosen);
@@ -91,7 +103,7 @@ function buttons(a: Ask, first: HTMLElement[]): HTMLElement {
     ? button("In the terminal", () => void way(a, terminal).then((done) => { if (done) open(a.tab); }), terminal.main ? "nt-main nt-answer" : "nt-answer")
     : button("Open", () => open(a.tab), a.ignored ? "nt-main" : "");
   if (there) last.title = terminal.label;
-  return h("div", { class: "nt-buttons" }, first, h("span", { class: "nt-space" }), button("Later", () => void invoke("notch_later"), "nt-quiet"), last);
+  return h("div", { class: "nt-buttons" }, first, h("div", { class: "nt-last" }, button("Later", () => void invoke("notch_later"), "nt-quiet"), last));
 }
 
 /** The answers of a card: what lets Claude go on, one below the other, with all that each of them allows. */
@@ -99,7 +111,7 @@ function offers(a: Ask): HTMLElement[] {
   const { yes, words, no } = waysOf(a);
   const plain = yes.length === 1;
   const say = (w: Way): HTMLElement => button(w.label, () => void way(a, w), "nt-answer" + (w.main ? " nt-main" : ""));
-  const list = yes.map((w) => h("button", { type: "button", class: "nt-option" + (w.main ? " nt-best" : ""), onClick: () => void way(a, w) }, w.label, w.what && h("small", { class: "nt-what-more" }, w.what)));
+  const list = yes.map((w) => h("button", { type: "button", class: "nt-option" + (w.main ? " nt-main" : ""), onClick: () => void way(a, w) }, w.label, w.what && h("small", { class: "nt-what-more" }, visible(w.what))));
   return [
     a.long && h("p", { class: "nt-question" }, "It is too long to show here. Read it in its tab."),
     !a.long && h("pre", { class: "nt-details" }, details(a)),
@@ -111,7 +123,7 @@ function offers(a: Ask): HTMLElement[] {
 }
 
 function card(a: Ask, n: number): HTMLElement[] {
-  const top = h("div", { class: "nt-top" }, h("span", { class: "nt-what" }, wants(a)), h("span", { class: "nt-where", title: a.cwd + (a.label ? " on " + a.label : "") }, where(a) + (a.agent ? " · agent " + visible(a.agent) : "")), n > 1 && h("span", { class: "nt-count" }, "1 of " + n));
+  const top = askHead(a, n > 1 && h("span", { class: "nt-count" }, "1 of " + n));
   if (a.away) return [top, h("p", { class: "nt-question" }, a.label + " does not answer now. You can answer this once it is back."), buttons(a, [])];
   if (a.ignored) return [top, h("p", { class: "nt-question" }, "Claude still asks. Your answer was not taken: " + visible(a.sent ?? "")), h("p", { class: "nt-question nt-dim" }, "Answer it in its terminal."), buttons(a, [])];
   const qs = questionsOf(a);
@@ -147,7 +159,7 @@ const reply = (a: Ask): HTMLElement[] => {
 /** A reply that ends with a question. Its session rests. */
 function writtenCard(a: Ask): HTMLElement[] {
   const { count, next } = among(a);
-  const top = h("div", { class: "nt-top" }, h("span", { class: "nt-what" }, wants(a)), h("span", { class: "nt-where", title: a.cwd + (a.label ? " on " + a.label : "") }, where(a)), count);
+  const top = askHead(a, count);
   if (a.away) return [top, h("p", { class: "nt-question" }, a.label + " does not answer now. You can answer this once it is back."), buttons(a, next ? [next] : [])];
   const away = button("Put away", () => void answer(a, { kind: "deny" }), "nt-answer");
   away.title = "Take it off this list. Nothing is said to the session.";
@@ -183,12 +195,12 @@ function putCard(p: Put): HTMLElement[] {
   const { count, next } = among(p);
   const where = folder(p.project) + (p.label ? " on " + p.label : "");
   const options = p.options.map((o, i) => {
-    return h("button", { type: "button", class: "nt-option" + (i === p.recommended ? " nt-best" : ""), onClick: () => void answerPut(p, { choice: o.label }) }, o.label + (i === p.recommended ? " (recommended)" : ""), o.what && h("small", null, o.what), i === p.recommended && p.because && h("small", null, p.because));
+    return h("button", { type: "button", class: "nt-option", onClick: () => void answerPut(p, { choice: o.label }) }, visible(o.label), i === p.recommended && [" ", h("span", { class: "nt-word" }, "Recommended")], o.what && h("small", null, visible(o.what)), i === p.recommended && p.because && h("small", null, visible(p.because)));
   });
   return [
-    h("div", { class: "nt-top" }, h("span", { class: "nt-what" }, p.id), h("span", { class: "nt-where", title: p.by.title }, where + " · it can wait"), count),
-    h("p", { class: "nt-question" }, p.ask),
-    p.more.steps.length ? h("ol", { class: "nt-steps" }, p.more.steps.map((s) => h("li", null, s))) : h("span"),
+    head(p, p.id, where + " · it can wait", p.by.title, count),
+    h("p", { class: "nt-question" }, visible(p.ask)),
+    p.more.steps.length ? h("ol", { class: "nt-steps" }, p.more.steps.map((s) => h("li", null, visible(s)))) : h("span"),
     h("div", { class: "nt-options" }, options),
     h("div", { class: "nt-buttons" }, p.kind === "open" && button("Done", () => void answerPut(p, { done: true }), "nt-main"), next, h("span", { class: "nt-space" }), button("Later", () => void invoke("notch_later"), "nt-quiet"), button("Open", () => void invoke("notch_open", { tab: null, questions: true }))),
   ];
@@ -199,7 +211,7 @@ const hush = (): Promise<void> => invoke<void>("notch_hush");
 /** The words so far, and what they are for. */
 function said(t: Talk): HTMLElement {
   const text = { permission: "macOS asks whether Tether may listen. Allow it, then hold Control and Option again.", listening: t.text || "Listening. Let go when you are done.", heard: t.text, failed: t.text }[t.stage];
-  return h("p", { class: "nt-said" + (t.stage === "heard" || t.text ? "" : " nt-dim") + (t.stage === "failed" ? " nt-error" : "") }, text);
+  return t.stage === "failed" ? wrong(text) : h("p", { class: "nt-said" + (t.stage === "heard" || t.text ? "" : " nt-dim") }, text);
 }
 
 function talking(t: Talk): HTMLElement[] {
@@ -230,10 +242,10 @@ function talking(t: Talk): HTMLElement[] {
     const a = written(tab);
     return a ? h("small", null, "Answers: " + visible(writtenOf(a) ?? "")) : null;
   };
-  const list = sessions.slice(0, 6).map((s) => h("button", { type: "button", class: "nt-option" + (s === to ? " nt-on" : ""), "aria-pressed": String(s === to), onClick: () => { target = s.id; draw(); } }, s.title, asked(s.id)));
+  const list = sessions.slice(0, 6).map((s) => choice(s === to, () => { target = s.id; draw(); }, s.title, asked(s.id)));
   if (p) {
     const as = putAnswer(p, t.text).choice;
-    list.unshift(h("button", { type: "button", class: "nt-option" + (target === PUT ? " nt-on" : ""), "aria-pressed": String(target === PUT), onClick: () => { target = PUT; draw(); } }, "Answer " + p.id + (as ? ": " + as : " in these words"), h("small", null, p.ask)));
+    list.unshift(choice(target === PUT, () => { target = PUT; draw(); }, "Answer " + p.id + (as ? ": " + visible(as) : " in these words"), h("small", null, visible(p.ask))));
   }
   const main = button("Send", () => void send(), "nt-main");
   main.disabled = !to && !(p && target === PUT);
@@ -309,15 +321,15 @@ function draw(): void {
   const t = state.talk;
   if (!t) used = target = "";
   // The words of the person do not hide that a session stands still.
-  const body = t && ((a && spoken(a, of, t)) ?? [...talking(t), ...(a ? [h("div", { class: "nt-row" }, h("span", null, wants(a) + " · " + where(a)), h("span", { class: "nt-count" }, "waits for you"), button("Open", () => open(a.tab))), ...because(a, t)] : [])]);
+  const body = t && ((a && spoken(a, of, t)) ?? [...talking(t), ...(a ? [waitsRow(wants(a) + " · " + where(a), () => open(a.tab)), ...because(a, t)] : [])]);
   // drawn again is not begun again: it stays where the person has scrolled to
   const at = was === shown ? [page.scrollTop, root.querySelector(".nt-details")?.scrollTop ?? 0] : [0, 0];
   clear(root);
-  if (error) root.append(h("p", { class: "nt-error" }, error));
+  if (error) root.append(wrong(error));
   if (body) root.append(...body);
   else if (a) root.append(...card(a, of));
   else if (state.waiting.length || r) {
-    root.append(...state.waiting.map((w) => h("div", { class: "nt-row" }, h("span", null, w.title), h("span", { class: "nt-count" }, "waits for you"), button("Open", () => open(w.id)))));
+    root.append(...state.waiting.map((w) => waitsRow(w.title, () => open(w.id))));
     // It may lie here for days, and what is left of the limits is looked up here too.
     if (r) root.append(...(isAsk(r) ? writtenCard(r) : putCard(r)), ...(state.limits.length ? [limits(state.limits)] : []));
     else root.append(h("div", { class: "nt-buttons" }, h("span", { class: "nt-space" }), button("Later", () => void invoke("notch_later"), "nt-quiet")));
@@ -335,6 +347,8 @@ window.addEventListener("resize", fit);
 let asked = 0;
 async function refresh(): Promise<void> {
   const mine = ++asked;
+  // The main window may have changed how it looks since; nobody tells it here.
+  lookAgain();
   const s = await invoke<NotchState>("notch_state");
   // a slower, older reply must not undo a newer one
   if (mine !== asked) return;
@@ -350,5 +364,6 @@ async function refresh(): Promise<void> {
   draw();
 }
 
+onContrast(lookAgain);
 void listen("tether://notch", () => void refresh());
 void refresh();

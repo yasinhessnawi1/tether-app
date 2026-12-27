@@ -10,7 +10,8 @@ export const LEVELS = {
   /** It lists every session of every account. */
   go: "never",
   panel: "free",
-  settings: "each",
+  /** What can be changed in there has levels of its own. */
+  settings: "free",
   room: "free",
   back: "ask",
   "needs-you": "ask",
@@ -60,6 +61,15 @@ export function nextOf<T>(all: readonly T[], at: T | null): T | null {
 /** What is in front, as "Needs you" may know it: by its terminal, or by a key of its own. */
 export interface Here { pty: string | null; key: string | null }
 export const isHere = (w: { key: string; tab: string | null }, here: Here): boolean => (w.tab !== null && w.tab === here.pty) || w.key === here.key;
+
+/** The oldest first. What rests comes after all that stands still, and one of which nobody knows the time has only just come. */
+export function byAge<T extends { at: number; kind: string }>(all: readonly T[]): T[] {
+  const rank = (w: T) => [Number(w.kind === "written"), w.at || Infinity];
+  return [...all].sort((a, b) => {
+    const [[r, t], [s, u]] = [rank(a), rank(b)];
+    return r - s || (t === u ? 0 : t - u);
+  });
+}
 
 /** Who comes next. `went`: where the last press led, for one that did not come to the front. */
 export function nextNeed<T extends { key: string; tab: string | null }>(all: readonly T[], here: Here, went: string | null): T | null {

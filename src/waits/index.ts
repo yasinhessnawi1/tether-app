@@ -3,7 +3,7 @@ import { h, relTime } from "../dom";
 import type { Ask } from "../notch/pure";
 import { drop, setSign, sign } from "../ui/icons";
 import { openMenu, type MenuLine } from "../ui/menu";
-import { drawn, Hold, laterNow, parseLater, putAside, queue, ROOM, ROWS, type FromList, type FromTab, type Later, type Row, type Wait } from "./pure";
+import { drawn, Hold, laterNow, parseLater, putAside, queue, ROOM, ROWS, type FromList, type FromTab, type Kind, type Later, type Row, type Wait } from "./pure";
 
 const LS_LATER = "tether.waits.later";
 
@@ -32,7 +32,7 @@ export interface Waits {
   /** The person has put this one aside, and it asks nothing new. */
   aside(key: string): boolean;
   /** Who waits now, the most urgent first. */
-  now(): { key: string; tab: string | null; title: string; text: string; error: boolean; open(): void }[];
+  now(): { key: string; tab: string | null; at: number; kind: Kind; title: string; text: string; error: boolean; open(): void }[];
   /** The times go on. */
   times(): void;
   /** The keyboard comes up from the list. False: nothing is here. */
@@ -286,7 +286,7 @@ export function mountWaits(host: WaitsHost): Waits {
       look();
     },
     aside: (key) => key in later,
-    now: () => waiting.map((w) => ({ key: w.key, tab: w.tab, title: w.title, text: w.text, error: w.error, open: () => host.open(today(w)) })),
+    now: () => waiting.map((w) => ({ key: w.key, tab: w.tab, at: w.at, kind: w.kind, title: w.title, text: w.text, error: w.error, open: () => host.open(today(w)) })),
     times,
     fromBelow() {
       const last = goOf(rowsNow().pop());

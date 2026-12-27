@@ -1462,6 +1462,7 @@ function start(): void {
     room: () => agents?.show(),
     "memory-map": () => void openMind(ctx),
     go: openGoHere,
+    "needs-you": () => top.nextNeed(),
     back: () => claudeTabs?.goBack(),
     part: toNextPart,
     "tab-next": () => stepTab(1),

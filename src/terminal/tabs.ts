@@ -10,7 +10,7 @@ import { siteName } from "../look/pure";
 import { IS_MAC } from "../platform";
 import { icon, setSign, sign, type Sign } from "../ui/icons";
 import { openMenu, type MenuItem, type MenuLine } from "../ui/menu";
-import { nowOf, programFacts, signOf, sinceOf, wordOf, type Doing } from "../ui/signs";
+import { finishedBy, nowOf, programFacts, signOf, sinceOf, wordOf, type Doing } from "../ui/signs";
 import { as, who, type Who } from "../ui/who";
 import { CAREFUL_MS, standsAt } from "./gate";
 import { isNews, pageLabel, programLabel } from "./label";
@@ -1148,11 +1148,14 @@ export class TermTabs {
   }
   private look(tab: Tab): void {
     if (!(tab.view instanceof TermView) || !tab.view.running) return;
-    const was = JSON.stringify(tab.now);
+    const was = tab.now;
     this.judge(tab);
-    this.paint(tab);
+    const news = finishedBy(tab.status?.state, was, tab.now);
+    if (news !== null) tab.tabEl.classList.toggle("term-tab-done", news);
+    if (news && this.active === tab && document.hasFocus()) this.seen(tab);
+    else this.paint(tab);
     this.showTitle(tab);
-    if (JSON.stringify(tab.now) !== was) this.ctx.emit("tab-says", undefined);
+    if (JSON.stringify(tab.now) !== JSON.stringify(was)) this.ctx.emit("tab-says", undefined);
     this.moved();
   }
 

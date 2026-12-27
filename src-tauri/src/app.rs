@@ -445,6 +445,7 @@ const VIEW_MENU: &[Line] = &[
 const GO_MENU: &[Line] = &[
     Do("go", "Go to Anything…", "Cmd+P", "Ctrl+Shift+P"),
     Gap,
+    Do("needs-you", "Next One That Needs You", "Cmd+Y", "Ctrl+Shift+Y"),
     Do("back", "Tab Before, and Back", "Cmd+L", "Ctrl+Shift+L"),
     Do("part", "Next Part of the Window", "Cmd+E", "Ctrl+Shift+E"),
     Gap,

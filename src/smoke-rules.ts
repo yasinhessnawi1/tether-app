@@ -17,6 +17,17 @@ export interface SmokeModes {
   weight: boolean;
 }
 
+/** The parts of `look`, each a run of its own: keys, dialogs and bars; the pictures and what is large in them; sessions as pages, and the notch. */
+export const LOOK_PARTS = ["hands", "pictures", "page"] as const;
+export type LookPart = (typeof LOOK_PARTS)[number];
+/** Nothing is all of them. A part that nobody knows would look at nothing and pass. */
+export function lookPart(value: string | null): LookPart | null {
+  if (!value) return null;
+  const part = LOOK_PARTS.find((p) => p === value);
+  if (!part) throw new Error("look has no part " + value);
+  return part;
+}
+
 /**
  * TETHER_SMOKE is a comma-separated list. Anything gives the backend round trips; `ui` adds
  * the panels; `claude` adds a claude tab; `hostile` adds the hostile-file checks; `viewer`
