@@ -264,6 +264,7 @@ export function mountRooms(ctx: AppCtx, changed: (shown: RoomShown) => void): Pa
   };
   /** What went wrong while nobody had pressed anything: it goes when it works again. */
   let fault = "";
+  let wait = LOOK_MS;
   const quiet = () =>
     void look().then(() => {
       if (fault && wrong.textContent === fault) say("");
@@ -274,7 +275,8 @@ export function mountRooms(ctx: AppCtx, changed: (shown: RoomShown) => void): Pa
       else if (why !== fault) void api.log("error", "rooms: " + why);
       fault = why;
       // The page may be there before Tether has read the rooms.
-      if (!shown) window.setTimeout(quiet, LOOK_MS);
+      if (!shown) window.setTimeout(quiet, wait);
+      wait = Math.min(wait * 2, 60_000);
     });
 
   const say = (what: string) => {

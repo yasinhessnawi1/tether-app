@@ -1723,6 +1723,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await emit("tether://room");
       const row = () => shown(".wts-row[data-wait=room]")[0];
       await must(() => !!row(), () => "nothing under Needs you: " + gist(shown(".wts-row").map((e) => e.textContent).join(" | ")));
+      const ground = () => getComputedStyle(one(".lay-claude .xterm-scrollable-element")).backgroundColor;
+      await must(() => Number(/\d+/.exec(ground())?.[0]) < 128, () => "the terminal was hidden while the colours changed, and is " + ground());
       if (env.pictures) await picture("dark-agents-needs-you");
       await click(row()!.querySelector<HTMLElement>(".wts-go")!);
       await must(() => shown(".agt-name")[0]?.textContent === "The legend", () => "it led to " + gist(all(pane).map((e) => e.textContent).join(" ")));
@@ -1905,7 +1907,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       // Find, by keyboard.
       await click(one(".tk-said"));
       await key(KEY.f, "command");
-      await must(() => shown(".tk-find").length === 1, () => "Cmd+F opened no find; the keyboard is in " + named(document.activeElement));
+      await must(() => shown(".tk-find").length === 1, () => "Cmd+F opened no find; the keyboard is in " + named(document.activeElement) + (document.hasFocus() ? "" : ", not in this window") + "; " + shown(".tk").length + " page, the line says " + JSON.stringify(why()));
       await hand("type herbs");
       await must(() => /of 2/.test(one(".tk-find").textContent ?? ""), () => "find says " + one(".tk-find").textContent);
       await picture("dark-page-find");
@@ -1924,7 +1926,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await write([says("Print it on one page, please.", 590), uses("t9", "Bash", { command: "npm run print" }, 592)]);
       await must(() => shown(".tk-said").length === 3 && shown(".tk-now").length === 1 && /Working/.test(one(".tk-state").textContent ?? ""), () => "while it works the page shows " + gist(one(".tk-page").innerText.slice(-300)));
       const top = shown(".tk-said")[2].getBoundingClientRect().top - one(".tk-page").getBoundingClientRect().top;
-      if (Math.abs(top - 16) > 3) throw new Error("the new message stands " + Math.round(top) + " points from the top");
+      if (Math.abs(top - 16) > 3) throw new Error("the new message stands " + Math.round(top) + " points from the top, scrolled to " + one(".tk-page").scrollTop + " of " + one(".tk-page").scrollHeight + " in " + one(".tk-page").clientHeight + (below ? ", from further up" : ", from the end"));
       await picture("dark-page-working");
       await write([gives("t9", "printed", {}, 594), answers({ type: "text", text: "It is printed." }, 595)]);
       tells("/runs idle");

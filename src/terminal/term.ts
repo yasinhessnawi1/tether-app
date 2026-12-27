@@ -1230,7 +1230,8 @@ export class TermView {
         // Only here: xterm cannot measure letters that are not on screen.
         this.safe(() => this.term.options.fontSize !== textPixels() && (this.term.options.fontSize = textPixels()));
         this.doFit();
-        // hidden -> visible
+        // hidden -> visible: a change of colours may have passed it by
+        if (!this.wasVisible) this.applyTheme(this.ctx.theme());
         if (!this.wasVisible) this.safe(() => this.term.refresh(0, Math.max(0, this.term.rows - 1)));
       }
       this.wasVisible = vis;
