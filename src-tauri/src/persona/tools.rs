@@ -62,7 +62,8 @@ pub fn list() -> Value {
             "inputSchema": of(json!({
                 "words": { "type": "array", "maxItems": 20, "items": text("One word, such as invoice, and another one: faktura.") },
                 "from": text("Only from this day on, as 2026-12-31. With days and no words you get what was said then."),
-                "until": text("Only until this day.")
+                "until": text("Only until this day."),
+                "project": text("Only what was said about this one project, such as p-7f3a91c2. Without it you get what is about the project of this message and about none; \"also_in\" says where else something fits.")
             }), &[])
         },
         {

@@ -1,7 +1,7 @@
 //! The file of a memory: opened, looked through, written and searched. An error never carries the
 //! words of SQLite, because those can hold words of a talk.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,9 +11,9 @@ use rusqlite::{params, params_from_iter, Connection, ErrorCode, OpenFlags, Trans
 use serde_json::{json, Value};
 
 use super::rules::{self, Chunk, How, No, Store, COLUMNS};
-use super::{Bad, Found, Said, Search, Turn};
+use super::{Bad, Best, Said, Search, Turn};
 use crate::persona::forget::Forgotten;
-use crate::persona::said;
+use crate::persona::{said, Id};
 use crate::sessions::{iso, parse_iso_ms};
 use crate::shelf;
 
@@ -77,12 +77,20 @@ pub struct Memory {
     seen: i64,
     /// The turns that are in it, as they were then.
     has: HashSet<(String, usize, bool)>,
+    /// Turns that belong into another file, and are not in this one.
+    apart: HashSet<String>,
     /// So many lines about what was forgotten were heeded in it.
     gone: usize,
 }
 
 fn place(dir: &Path, who: &str) -> PathBuf {
     dir.join("memory").join(format!("{who}.sqlite"))
+}
+
+/// All that lie there, also damaged ones, by whose they are.
+pub fn there(dir: &Path) -> BTreeSet<Id> {
+    let names = std::fs::read_dir(dir.join("memory")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned());
+    names.filter_map(|n| Id::parse(n.strip_suffix(".sqlite")?.split("-damaged-").next()?)).collect()
 }
 
 /// Files that were damaged and lie beside it.
@@ -174,7 +182,7 @@ impl Memory {
         if db.execute("INSERT INTO memory_words(memory_words, rank) VALUES ('integrity-check', 1)", []).is_err_and(|e| matches!(Bad::from(e), Bad::Damaged)) {
             db.execute("INSERT INTO memory_words(memory_words) VALUES ('rebuild')", [])?;
         }
-        let mut m = Memory { db, at: at.into(), is, who: who.into(), key: key.into(), seen: 0, has: HashSet::new(), gone: 0 };
+        let mut m = Memory { db, at: at.into(), is, who: who.into(), key: key.into(), seen: 0, has: HashSet::new(), apart: HashSet::new(), gone: 0 };
         m.look_through(told)?;
         Ok(m)
     }
@@ -217,6 +225,7 @@ impl Memory {
     fn look_through(&mut self, told: &mut Vec<String>) -> Result<(), Bad> {
         self.seen = self.data_version()?;
         self.has.clear();
+        self.apart.clear();
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let s = Store { db: &tx, who: &self.who, kind: KIND, key: &self.key };
         let (mut there, mut foreign) = (HashSet::new(), Vec::new());
@@ -275,6 +284,35 @@ impl Memory {
         Ok(())
     }
 
+    /// Nobody has looked yet whether this one is out of the file.
+    pub fn may_have(&self, turn: &str) -> bool {
+        !self.apart.contains(turn)
+    }
+
+    /// Takes these turns out, because they belong into another file. What somebody else wrote stays aside
+    /// until the person has seen it.
+    pub fn moves(&mut self, turns: Vec<String>) -> Result<(), Bad> {
+        if turns.is_empty() {
+            return Ok(());
+        }
+        let turns: HashSet<String> = turns.into_iter().collect();
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let s = Store { db: &tx, who: &self.who, kind: KIND, key: &self.key };
+        let begin = format!("{}::{KIND}::", self.who);
+        let mut ids = Vec::new();
+        for row in tx.prepare_cached("SELECT id, logical_id FROM memory_chunks WHERE persona_id=? AND kind=?")?.query_map([self.who.as_str(), KIND], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            let (id, logical) = row?;
+            if turn_of(&logical).strip_prefix(&begin).is_some_and(|t| turns.contains(t)) {
+                ids.push(id);
+            }
+        }
+        s.forget(&ids)?;
+        tx.commit()?;
+        self.has.retain(|(turn, ..)| !turns.contains(turn));
+        self.apart.extend(turns);
+        Ok(())
+    }
+
     /// Each side of a turn once, however often this is called. `gone`: asked once nobody else can write.
     /// Another Tether may have forgotten one of these since they were read.
     pub fn save(&mut self, turns: Vec<Said>, gone: impl Fn() -> Arc<Forgotten>) -> Result<(), Bad> {
@@ -290,6 +328,8 @@ impl Memory {
                 ("session_id", t.session.clone().unwrap_or_default()),
                 ("open", t.open.join(",")),
                 ("about", t.about.clone().unwrap_or_default()),
+                ("to", t.to.clone().unwrap_or_default()),
+                ("names", t.names.join(",")),
                 ("pasted", if t.pasted > 0 { t.pasted.to_string() } else { String::new() }),
             ]
             .into_iter()
@@ -316,6 +356,9 @@ impl Memory {
             new.push(state);
         }
         tx.commit()?;
+        for (turn, ..) in &new {
+            self.apart.remove(turn);
+        }
         self.has.extend(new);
         Ok(())
     }
@@ -329,29 +372,34 @@ impl Memory {
         Ok((n as usize, since.as_deref().and_then(parse_iso_ms).unwrap_or(0)))
     }
 
-    /// The current pieces that these words find, with how alike they are from 0 to 1.
-    fn alike(&self, q: &Search) -> Result<Vec<(Chunk, f64)>, Bad> {
+    /// The current pieces that these words find in this file.
+    pub fn look(&self, q: &Search) -> Result<Looked, Bad> {
         const HERE: &str = "c.persona_id=?1 AND c.kind=?2 AND c.superseded_by IS NULL AND (?3 IS NULL OR (c.created_at >= date(?3,'-1 day') AND c.created_at < date(?4,'+2 day')))";
         let columns: String = COLUMNS.split(", ").map(|c| format!("c.{c}")).collect::<Vec<_>>().join(", ");
         let (from, until) = q.days.clone().unzip();
         let text = |s: &str| Sql::Text(s.into());
         let args = |last: Sql| vec![text(&self.who), text(KIND), from.clone().map_or(Sql::Null, Sql::Text), until.clone().map_or(Sql::Null, Sql::Text), last];
         let days = |c: &Chunk| q.days.as_ref().is_none_or(|(a, b)| parse_iso_ms(&c.at).map(said::day).is_some_and(|d| *a <= d && d <= *b));
-        let mut found: HashMap<i64, (Chunk, f64)> = HashMap::new();
+        let mut found: HashMap<i64, Chunk> = HashMap::new();
         if q.words.is_empty() && q.short.is_empty() {
             let sql = format!("SELECT {columns} FROM memory_chunks c WHERE {HERE} ORDER BY c.created_at DESC, c.n DESC LIMIT ?5");
             for c in self.db.prepare_cached(&sql)?.query_map(params_from_iter(args(Sql::Integer(LOOKS))), Chunk::read)? {
                 let c = c?;
-                found.insert(c.n, (c, BEST));
+                found.insert(c.n, c);
             }
         }
+        let mut have = vec![0; q.words.len()];
         if !q.words.is_empty() {
             let any = q.words.iter().map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(" OR ");
-            let sql = format!("SELECT {columns}, f.r FROM (SELECT c.n n, bm25(memory_words) r FROM memory_words JOIN memory_chunks c ON c.n=memory_words.rowid WHERE memory_words MATCH ?5 AND {HERE} ORDER BY r, c.n LIMIT {LOOKS}) f JOIN memory_chunks c ON c.n=f.n ORDER BY f.r, f.n");
-            let mut best = None;
-            for one in self.db.prepare_cached(&sql)?.query_map(params_from_iter(args(Sql::Text(any))), |r| Ok((Chunk::read(r)?, r.get::<_, f64>(15)?)))? {
-                let (c, rank) = one?;
-                found.insert(c.n, (c, BEST * (rank / *best.get_or_insert(rank))));
+            let sql = format!("SELECT {columns} FROM (SELECT c.n n, bm25(memory_words) r FROM memory_words JOIN memory_chunks c ON c.n=memory_words.rowid WHERE memory_words MATCH ?5 AND {HERE} ORDER BY r, c.n LIMIT {LOOKS}) f JOIN memory_chunks c ON c.n=f.n");
+            for c in self.db.prepare_cached(&sql)?.query_map(params_from_iter(args(Sql::Text(any))), Chunk::read)? {
+                let c = c?;
+                found.insert(c.n, c);
+            }
+            // A word that is everywhere says little. How often it is there counts over all files.
+            let mut q1 = self.db.prepare_cached("SELECT count(*) FROM memory_words WHERE memory_words MATCH ?")?;
+            for (n, w) in have.iter_mut().zip(&q.words).filter(|_| !found.is_empty()) {
+                *n = q1.query_row([format!("\"{w}\"")], |r| r.get::<_, i64>(0))? as usize;
             }
         }
         for w in &q.short {
@@ -363,72 +411,38 @@ impl Memory {
                 let c = c?;
                 if n < LOOKS && said::names(&c.text, &[w]) {
                     n += 1;
-                    let had = found.entry(c.n).or_insert((c, SHORT));
-                    had.1 = had.1.max(SHORT);
+                    found.entry(c.n).or_insert(c);
                 }
             }
         }
         let s = Store { db: &self.db, who: &self.who, kind: KIND, key: &self.key };
-        Ok(found.into_values().filter(|(c, _)| days(c) && c.is_own(&s)).collect())
+        let all = found.into_values().filter(|c| days(c) && c.is_own(&s)).collect();
+        let pieces: i64 = self.db.prepare_cached("SELECT count(*) FROM memory_chunks")?.query_row([], |r| r.get(0))?;
+        Ok(Looked { all, have, pieces: pieces as usize })
     }
 
-    /// The best turns, each with both sides.
-    pub fn find(&self, q: &Search) -> Result<Found, Bad> {
-        let now = shelf::now();
-        let mut out = Found::default();
-        let closed = |c: &Chunk| c.logical.ends_with("-reply") && c.meta["open"].as_str().is_some_and(|o| o.split(',').any(|p| !q.open.iter().any(|x| x == p)));
-        let mut best: BTreeMap<String, (f64, Vec<String>)> = BTreeMap::new();
-        let mut hidden = HashSet::new();
-        for (c, alike) in self.alike(q)? {
-            let turn = turn_of(&c.logical).to_string();
-            if closed(&c) {
-                hidden.insert(turn);
-                continue;
-            }
-            if q.not_in.as_deref().is_some_and(|s| c.meta["session_id"] == s) {
-                out.here = true;
-                continue;
-            }
-            let last = c.again.as_deref().and_then(parse_iso_ms).or(parse_iso_ms(&c.at)).unwrap_or(0);
-            let hours = now.saturating_sub(last) as f64 / 3_600_000.0;
-            let sum = rules::sum(alike, rules::kept(hours, c.strength), c.meta["importance"].as_str());
-            let e = best.entry(turn).or_insert((sum, Vec::new()));
-            e.0 = e.0.max(sum);
-            e.1.push(c.id);
-        }
-        out.hidden = hidden.iter().filter(|t| !best.contains_key(*t)).count();
-        let mut order: Vec<(String, (f64, Vec<String>))> = best.into_iter().collect();
-        if q.words.is_empty() && q.short.is_empty() {
-            // Only a time was asked for: the newest of it, by the clock.
-            order.reverse();
-        } else {
-            order.sort_by(|a, b| b.1 .0.total_cmp(&a.1 .0).then_with(|| b.0.cmp(&a.0)));
-        }
-        out.more = order.len().saturating_sub(q.most);
-        order.truncate(q.most);
+    /// Both sides of a turn, as this one may see them.
+    pub fn turn(&self, turn: &str, q: &Search) -> Result<Option<Turn>, Bad> {
         let s = Store { db: &self.db, who: &self.who, kind: KIND, key: &self.key };
-        for (turn, (_, ids)) in order {
-            let side = |side: &str| -> Result<Option<Chunk>, Bad> { Ok(head(&s, &format!("{turn}-{side}"))?.filter(|c| c.is_own(&s))) };
-            let (owner, reply) = (side("owner")?, side("reply")?);
-            // What the person took over from somebody else may be a piece by itself.
-            let alone = if owner.is_none() && reply.is_none() { head(&s, &turn)?.filter(|c| c.is_own(&s)) } else { None };
-            let (owner, reply) = match alone {
-                Some(c) if c.source == "user" => (Some(c), None),
-                Some(c) => (None, Some(c)),
-                None => (owner, reply),
-            };
-            let Some(any) = owner.as_ref().or(reply.as_ref()) else { continue };
-            let hides = reply.as_ref().is_some_and(&closed);
-            out.turns.push(Turn {
-                at: turn.rsplit("::t-").next().and_then(|t| t.split('-').next()?.parse().ok()).or(parse_iso_ms(&any.at)).unwrap_or(0),
-                pasted: any.meta["pasted"].as_str().and_then(|n| n.parse().ok()).unwrap_or(0),
-                owner: owner.map(|c| c.text),
-                reply: reply.filter(|_| !hides).map(|c| c.text),
-                hides,
-            });
-            out.ids.extend(ids);
-        }
-        Ok(out)
+        let side = |side: &str| -> Result<Option<Chunk>, Bad> { Ok(head(&s, &format!("{turn}-{side}"))?.filter(|c| c.is_own(&s))) };
+        let (owner, reply) = (side("owner")?, side("reply")?.filter(|c| !elsewhere(c, q)));
+        // What the person took over from somebody else may be a piece by itself.
+        let alone = if owner.is_none() && reply.is_none() { head(&s, turn)?.filter(|c| c.is_own(&s)) } else { None };
+        let (owner, reply) = match alone {
+            Some(c) if c.source == "user" => (Some(c), None),
+            Some(c) => (None, Some(c)),
+            None => (owner, reply),
+        };
+        let Some(any) = owner.as_ref().or(reply.as_ref()) else { return Ok(None) };
+        let hides = reply.as_ref().is_some_and(|c| closed(c, q));
+        Ok(Some(Turn {
+            at: turn.rsplit("::t-").next().and_then(|t| t.split('-').next()?.parse().ok()).or(parse_iso_ms(&any.at)).unwrap_or(0),
+            pasted: any.meta["pasted"].as_str().and_then(|n| n.parse().ok()).unwrap_or(0),
+            to: any.meta["to"].as_str().map(Into::into),
+            owner: owner.map(|c| c.text),
+            reply: reply.filter(|_| !hides).map(|c| c.text),
+            hides,
+        }))
     }
 
     /// These were of use, so they stay longer.
@@ -476,6 +490,100 @@ impl Memory {
         tx.commit()?;
         Ok(true)
     }
+}
+
+/// What one file has for some words.
+pub struct Looked {
+    all: Vec<Chunk>,
+    /// In so many pieces each of the words stands.
+    have: Vec<usize>,
+    pieces: usize,
+}
+
+/// A reply that was given while a project was open that is closed now may be about that one.
+fn closed(c: &Chunk, q: &Search) -> bool {
+    c.logical.ends_with("-reply") && c.meta["open"].as_str().is_some_and(|o| o.split(',').any(|p| !q.open.iter().any(|x| x == p)))
+}
+
+/// It names several projects, and one of them is closed now.
+fn shut(c: &Chunk, q: &Search) -> bool {
+    c.meta["names"].as_str().is_some_and(|n| n.split(',').any(|p| !q.open.iter().any(|x| x == p)))
+}
+
+/// What another persona answered, for one that sees a single project: that one may know of others.
+fn elsewhere(c: &Chunk, q: &Search) -> bool {
+    q.single && c.logical.ends_with("-reply") && !c.meta["to"].is_null()
+}
+
+/// The best turns of all files together, as if they were one. The number says which file.
+pub fn best(files: &[Looked], q: &Search) -> Best {
+    let now = shelf::now();
+    let mut out = Best::default();
+    // How alike the words are, as SQLite does it for one file (bm25).
+    let pieces: usize = files.iter().map(|f| f.pieces).sum();
+    let rare = |i: usize| {
+        let n = files.iter().map(|f| f.have[i]).sum::<usize>() as f64;
+        ((pieces as f64 - n + 0.5) / (n + 0.5)).ln().max(1e-6)
+    };
+    let rare: Vec<f64> = (0..q.words.len()).map(rare).collect();
+    let each = || files.iter().enumerate().flat_map(|(f, l)| l.all.iter().map(move |c| (f, c)));
+    let long = |c: &Chunk| c.text.chars().count() as f64;
+    let middle = each().map(|(_, c)| long(c)).sum::<f64>() / each().count().max(1) as f64;
+    let words = |c: &Chunk| {
+        let text = c.text.to_lowercase();
+        let one = |(w, rare): (&String, &f64)| {
+            let n = text.matches(w.as_str()).count() as f64;
+            rare * n * 2.2 / (n + 1.2 * (0.25 + 0.75 * long(c) / middle.max(1.0)))
+        };
+        q.words.iter().zip(&rare).map(one).sum::<f64>()
+    };
+    let all: Vec<(usize, &Chunk, f64)> = each().map(|(f, c)| (f, c, words(c))).collect();
+    let most = all.iter().map(|a| a.2).fold(0.0, f64::max);
+    let none = q.words.is_empty() && q.short.is_empty();
+    let mut turns: BTreeMap<(String, usize), (f64, Vec<String>)> = BTreeMap::new();
+    let (mut hidden, mut away) = (HashSet::new(), HashSet::new());
+    for (f, c, words) in all {
+        if elsewhere(c, q) {
+            continue;
+        }
+        // The scope in front of it does not count: the time comes first.
+        let turn = (turn_of(&c.logical).to_string(), f);
+        if shut(c, q) {
+            away.insert(turn);
+            continue;
+        }
+        if closed(c, q) {
+            hidden.insert(turn);
+            continue;
+        }
+        if q.not_in.as_deref().is_some_and(|s| c.meta["session_id"] == s) {
+            out.here = true;
+            continue;
+        }
+        let mut alike = if none { BEST } else if most > 0.0 { BEST * words / most } else { 0.0 };
+        if q.short.iter().any(|w| said::names(&c.text, &[w])) {
+            alike = alike.max(SHORT);
+        }
+        let last = c.again.as_deref().and_then(parse_iso_ms).or(parse_iso_ms(&c.at)).unwrap_or(0);
+        let hours = now.saturating_sub(last) as f64 / 3_600_000.0;
+        let sum = rules::sum(alike, rules::kept(hours, c.strength), c.meta["importance"].as_str());
+        let e = turns.entry(turn).or_insert((sum, Vec::new()));
+        e.0 = e.0.max(sum);
+        e.1.push(c.id.clone());
+    }
+    out.shut = away.len();
+    out.hidden = hidden.iter().filter(|t| !turns.contains_key(*t)).count();
+    let mut order: Vec<((String, usize), (f64, Vec<String>))> = turns.into_iter().collect();
+    let when = |t: &(String, usize)| t.0.rsplit("::").next().unwrap_or_default().to_string();
+    order.sort_by(|a, b| {
+        let newer = when(&b.0).cmp(&when(&a.0));
+        // Only a time was asked for: the newest of it, by the clock.
+        if none { newer } else { b.1 .0.total_cmp(&a.1 .0).then(newer) }
+    });
+    out.more = order.len().saturating_sub(q.most);
+    order.truncate(q.most);
+    out.turns = order.into_iter().map(|((turn, file), (_, ids))| (file, turn, ids)).collect();
+    out
 }
 
 /// The version that counts.

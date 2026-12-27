@@ -62,9 +62,15 @@ What you say to it stands as plain text in two kinds of places, readable by ever
 Tether's own folder, under `persona`, and in Claude's transcript, under `projects` in the folder of each
 account it has been on, or was only started on: Claude needs the transcript there before it starts, also when
 you then say nothing there. Tether does not list that transcript among your sessions, and to delete `persona`
-does not delete it. Its memory, `persona/memory`, has the same words once more, in a file made to be searched.
+does not delete it. Its memory, `persona/memory`, has the same words once more, in files made to be searched.
 Before you say something it looks there for your words, and it can look for others itself; it finds words, not
-meanings, and says when it finds nothing. When that file is lost or damaged, it is made again from the talk.
+meanings, and says when it finds nothing. When such a file is lost or damaged, it is made again from the talk.
+
+Each project has a memory file of its own. A message in which you name one project, or that you send with that
+project chosen, is kept there with its answer, and nowhere else in the memory. What names no project or several
+is kept in Varde's own file. When you take the tick from a project, what is in its file stays away until you
+tick it again. Tether goes by the names in your message: when you mean a project and do not name it, the message
+is kept with Varde.
 
 When you tell it how you want something, it notes your sentence and what it takes from it. That is in use from
 its next answer on, in every talk, and one line under your message has *Undo*. Only a sentence that you typed

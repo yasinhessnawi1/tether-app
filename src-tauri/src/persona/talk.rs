@@ -132,6 +132,8 @@ pub struct Turn {
     pub open: Vec<ProjectId>,
     /// Before it went out, the talk went on with another account. What was said about that.
     pub moved: Vec<String>,
+    /// The projects it is about, by what the person typed and chose. None: nobody has looked yet.
+    pub whose: Option<Vec<ProjectId>>,
 }
 
 /// One line of the file. A line is never changed; a later one says what became of it.
@@ -159,6 +161,8 @@ pub enum Line {
     },
     /// The person said that a pasted part is their own words.
     Own { n: u64, part: usize },
+    /// The projects it is about, for the memory. Written down once: names of projects change.
+    Whose { n: u64, projects: Vec<ProjectId> },
     /// The person took it back.
     Back { n: u64 },
     /// Before this one the talk went on with another account, or could not.
@@ -454,7 +458,7 @@ impl Talk {
                 Line::Turn { n, at, speaker, parts, about } => {
                     let Some(new) = numbers.new(&by, *n) else { continue };
                     t.number = new;
-                    t.turns.insert(new, Turn { n: new, at: *at, speaker: *speaker, parts: parts.clone(), about: about.clone(), state: TurnState::Held(failed(NOT_SENT)), sent: None, session: None, went: Vec::new(), answer: None, names: BTreeMap::new(), open: Vec::new(), moved: Vec::new() });
+                    t.turns.insert(new, Turn { n: new, at: *at, speaker: *speaker, parts: parts.clone(), about: about.clone(), state: TurnState::Held(failed(NOT_SENT)), sent: None, session: None, went: Vec::new(), answer: None, names: BTreeMap::new(), open: Vec::new(), moved: Vec::new(), whose: None });
                 }
                 Line::Sent { n, at, session, speaker } => {
                     if let Some(e) = t.turns.get_mut(&numbers.of(&by, *n)) {
@@ -471,8 +475,15 @@ impl Talk {
                     }
                 }
                 Line::Own { n, part } => {
-                    if let Some(p) = t.turns.get_mut(&numbers.of(&by, *n)).and_then(|e| e.parts.get_mut(*part)) {
+                    let e = t.turns.get_mut(&numbers.of(&by, *n));
+                    if let Some((e, p)) = e.and_then(|e| Some((&mut e.whose, e.parts.get_mut(*part)?))) {
                         *p = Part::Typed(p.text().into());
+                        *e = None;
+                    }
+                }
+                Line::Whose { n, projects } => {
+                    if let Some(e) = t.turns.get_mut(&numbers.of(&by, *n)) {
+                        e.whose = Some(projects.clone());
                     }
                 }
                 Line::Back { n } => {
@@ -523,7 +534,7 @@ impl Talk {
         self.number += 1;
         let n = self.number;
         self.save(Line::Turn { n, at: now, speaker, parts: parts.clone(), about: about.clone() });
-        self.turns.insert(n, Turn { n, at: now, speaker, parts, about, state: TurnState::Waits, sent: None, session: None, went: Vec::new(), answer: None, names: BTreeMap::new(), open: Vec::new(), moved: Vec::new() });
+        self.turns.insert(n, Turn { n, at: now, speaker, parts, about, state: TurnState::Waits, sent: None, session: None, went: Vec::new(), answer: None, names: BTreeMap::new(), open: Vec::new(), moved: Vec::new(), whose: None });
         self.todo.push(Do::Tell(n));
         n
     }
@@ -581,6 +592,8 @@ impl Talk {
             Some(p @ Part::Pasted(_)) => *p = Part::Typed(p.text().into()),
             _ => return Err("This part was not pasted.".into()),
         }
+        // Their own words may name a project.
+        e.whose = None;
         self.save(Line::Own { n, part });
         self.todo.push(Do::Tell(n));
         Ok(())
@@ -1042,6 +1055,20 @@ impl Talk {
     pub fn said(&self) -> impl Iterator<Item = &Turn> {
         let rests = |e: &&Turn| matches!(e.state, TurnState::Held(_) | TurnState::Over(_));
         self.turns.values().filter(rests).filter(|e| e.speaker == Speaker::Owner && e.sent.is_some() && !e.parts.is_empty())
+    }
+
+    /// Settles for each turn of the person that is over which projects it is about, once. What is to be
+    /// written down.
+    pub fn places(&mut self, whose: impl Fn(&Turn) -> Vec<ProjectId>) -> Vec<Do> {
+        let new: Vec<(u64, Vec<ProjectId>)> = self.said().filter(|e| e.whose.is_none()).map(|e| (e.n, whose(e))).collect();
+        let mut all = Vec::new();
+        for (n, projects) in new {
+            if let Some(e) = self.turns.get_mut(&n) {
+                e.whose = Some(projects.clone());
+                all.push(Do::Save(Line::Whose { n, projects }));
+            }
+        }
+        all
     }
 
     /// The turn under way.

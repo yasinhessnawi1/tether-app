@@ -1,14 +1,25 @@
 //! In place of the memory in a Tether that is built without it, such as the one for servers: no
 //! persona starts there.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use super::{Bad, Found, Said, Search};
+use super::{Bad, Best, Said, Search, Turn};
 use crate::persona::forget::Forgotten;
+use crate::persona::Id;
 
 /// There is none.
 pub enum Memory {}
+pub enum Looked {}
+
+pub fn best(_: &[Looked], _: &Search) -> Best {
+    Best::default()
+}
+
+pub fn there(_: &Path) -> BTreeSet<Id> {
+    BTreeSet::new()
+}
 
 pub fn damaged(_: &Path, _: &str) -> Vec<String> {
     Vec::new()
@@ -43,7 +54,19 @@ impl Memory {
         match *self {}
     }
 
-    pub fn find(&self, _: &Search) -> Result<Found, Bad> {
+    pub fn look(&self, _: &Search) -> Result<Looked, Bad> {
+        match *self {}
+    }
+
+    pub fn turn(&self, _: &str, _: &Search) -> Result<Option<Turn>, Bad> {
+        match *self {}
+    }
+
+    pub fn may_have(&self, _: &str) -> bool {
+        match *self {}
+    }
+
+    pub fn moves(&mut self, _: Vec<String>) -> Result<(), Bad> {
         match *self {}
     }
 

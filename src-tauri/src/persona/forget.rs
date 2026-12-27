@@ -214,7 +214,7 @@ impl Personas {
             notes: self.counts::<Notes>(dir, notes::FILE)?.of(&its),
             items: added.iter().map(|i| i.2.clone()).collect(),
             closing: closing.is_some(),
-            damaged: !super::memory::damaged(dir, &who).is_empty(),
+            damaged: super::memory::has_damaged(dir),
             transcripts,
             in_head,
         };
@@ -245,7 +245,7 @@ impl Personas {
         {
             let _held = self.files();
             self.all_agreed(id, dir)?;
-            if !self.counts::<Notes>(dir, notes::FILE)?.has(note) {
+            if !self.counts::<Notes>(dir, notes::FILE)?.has(id, note) {
                 return Err("This note is not there any more.".into());
             }
             append(dir, &self.kept(id, dir, |k| k.key())??, &Line { at: shelf::now(), note: Some(note.into()), ..Line::default() })?;
@@ -260,7 +260,7 @@ impl Personas {
     fn all_agreed(&self, id: &Id, dir: &Path) -> Result<(), String> {
         let mut all: Vec<String> = self.changed(dir)?.into_iter().map(|c| c.file).filter(|f| [list::FILE, notes::FILE].contains(&f.as_str())).collect();
         all.extend(self.foreign(id, dir)?.map(|c| c.file));
-        all.extend(self.memory_shown(id, dir).1.map(|c| c.file));
+        all.extend(self.memory_shown(id, dir).1.into_iter().map(|c| c.file));
         if all.is_empty() {
             return Ok(());
         }
@@ -554,5 +554,31 @@ mod tests {
         }
         drop(w);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn forgetting_reaches_the_file_of_a_closed_project() {
+        use crate::persona::memory::tests::{shop_and_barn, ticks};
+        let dir = temp_dir("forget-project");
+        let (w, now) = (World::new(&dir), shelf::now());
+        let [shop, barn] = shop_and_barn(&w);
+        w.turn(&format!("In Shop the word is {WORD}"), &format!("{WORD}."), now - HOUR);
+        w.turn("In the barn we keep hay", "Hay.", now - HOUR / 2);
+        ticks(&w, &[]);
+        // A damaged one beside another file may be from before the turn was sorted.
+        std::fs::write(dir.join(format!("memory/{barn}-damaged-2026-01-01.sqlite")), WORD).unwrap();
+        drop(w);
+        // Nothing is open yet in this one.
+        let w = World::new(&dir);
+        assert!(has(&dir).contains(&format!("{shop}.sqlite")), "{:?}", has(&dir));
+        assert!(w.forgets().damaged);
+        assert_eq!(has(&dir), Vec::<String>::new());
+        // It does not come back with the tick, nor in another Tether.
+        ticks(&w, &[shop.clone(), barn]);
+        for w in [&w, &World::new(&dir)] {
+            assert_eq!(w.recall(json!({ "words": [WORD], "project": shop }))["found"], json!([]));
+        }
+        assert_eq!(has(&dir), Vec::<String>::new());
+        done(vec![w]);
     }
 }

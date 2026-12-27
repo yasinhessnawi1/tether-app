@@ -30,6 +30,12 @@ pub struct Project {
 }
 
 impl Project {
+    /// The person calls it by one of its names here.
+    pub fn is_named(&self, text: &str) -> bool {
+        let words: Vec<String> = std::iter::once(&self.name).chain(&self.names).map(|n| n.trim().to_lowercase()).filter(|n| !n.is_empty()).collect();
+        said::names(text, &words.iter().map(String::as_str).collect::<Vec<_>>())
+    }
+
     fn has(&self, machine: &str, folder: &str) -> bool {
         self.folders.get(machine).is_some_and(|all| all.iter().any(|f| f == folder))
     }

@@ -15,7 +15,7 @@ use super::block::{self, Around, Before};
 use super::budget::{self, Used};
 use super::forget::Forgotten;
 use super::list::{self, Named, Ours};
-use super::projects::Known;
+use super::projects::{Known, Project};
 use super::tab::Account;
 use super::talk::{self, By, Do, End, Label, Part, Speaker, Talk, View};
 use super::{is_on, lock, overview, said, who, write_private, Id, Personas, ProjectId};
@@ -235,6 +235,12 @@ impl Kept {
         if let Err(e) = done {
             self.problem = Some(format!("{NOT_OUT}: {e}. It is tried again."));
         }
+    }
+
+    /// Every turn that is over knows from now on which projects it is about.
+    pub(super) fn places(&mut self, whose: impl Fn(&talk::Turn) -> Vec<ProjectId>) {
+        let new = self.talk.places(whose);
+        self.carry_out(new);
     }
 
     /// Whether the words of what was forgotten are out of the file.
@@ -635,6 +641,24 @@ impl Personas {
     }
 }
 
+/// Whose memory a message belongs to: every project that the person names in their own words, and the one
+/// they chose beside it. Also one without a tick: its words go away with it, and come back with it.
+pub(super) fn whose(id: &Id, parts: &[Part], about: Option<&ProjectId>, known: &Known) -> Vec<ProjectId> {
+    if let Id::Keeper(own) = id {
+        return vec![own.clone()];
+    }
+    let named = |k: &Project| parts.iter().any(|part| matches!(part, Part::Typed(t) if k.is_named(t)));
+    let mut all: Vec<ProjectId> = known.iter().filter(|(_, k)| named(k)).map(|(p, _)| p.clone()).collect();
+    all.extend(about.filter(|p| !all.contains(p)).cloned().collect::<Vec<_>>());
+    all
+}
+
+/// Those whose talks lie here.
+pub(super) fn talkers(dir: &Path) -> Vec<Id> {
+    let names = std::fs::read_dir(dir.join("talks")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned());
+    names.filter_map(|n| Id::parse(n.strip_suffix(".jsonl")?)).collect()
+}
+
 /// The projects a message is about: those that the person names in their own words, or else the one
 /// they chose beside it. What was pasted may name anything.
 fn about(l: &Label, known: &Known, open: &[ProjectId]) -> Option<String> {
@@ -642,12 +666,7 @@ fn about(l: &Label, known: &Known, open: &[ProjectId]) -> Option<String> {
         return None;
     }
     let show = |p: &ProjectId| known.get(p).map(|k| format!("{} [{p}]", serde_json::json!(said::one_line(&k.name, 60))));
-    let named = |p: &&ProjectId| {
-        let Some(k) = known.get(*p) else { return false };
-        let words: Vec<String> = std::iter::once(&k.name).chain(&k.names).map(|n| n.trim().to_lowercase()).filter(|n| !n.is_empty()).collect();
-        let words: Vec<&str> = words.iter().map(String::as_str).collect();
-        l.parts.iter().any(|part| matches!(part, Part::Typed(t) if said::names(t, &words)))
-    };
+    let named = |p: &&ProjectId| known.get(*p).is_some_and(|k| l.parts.iter().any(|part| matches!(part, Part::Typed(t) if k.is_named(t))));
     let all: Vec<String> = open.iter().filter(named).filter_map(show).take(3).collect();
     if !all.is_empty() {
         return Some(format!("{} (named in the message)", all.join(", ")));
@@ -659,7 +678,6 @@ fn about(l: &Label, known: &Known, open: &[ProjectId]) -> Option<String> {
 mod tests {
     use super::*;
     use crate::machines::tests::temp_dir;
-    use crate::persona::projects::Project;
     use std::sync::{Arc, Mutex};
 
     fn typed(t: &str) -> Vec<Part> {

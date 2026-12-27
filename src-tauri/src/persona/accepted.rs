@@ -185,8 +185,8 @@ impl Personas {
         if file == super::speak::file(&Id::Varde) {
             return self.accept_lines(&Id::Varde, dir, sum, take);
         }
-        if file == super::memory::file(&Id::Varde) {
-            return self.accept_memory(&Id::Varde, dir, sum, take);
+        if let Some(of) = super::memory::whose_file(file) {
+            return self.accept_memory(&of, dir, sum, take);
         }
         self.accept_file(dir, file, sum, take)?;
         self.saved();
