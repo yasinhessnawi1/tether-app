@@ -18,16 +18,18 @@
 }
 .lay-top .icon-btn { width: 2.8rem; height: 2.8rem; border-radius: var(--radius); }
 
-/* What is in front. Where it gets narrow the folder goes first, then the machine and the account, then the title. */
+/* What is in front. Where it gets narrow the folder goes first, then the machine and the account, then the title.
+   So large a number, for a title that is cut by a part of a pixel has its dots already. */
 .top-here { flex: 1 1 40rem; min-width: 0; display: flex; align-items: center; gap: 0.8rem; white-space: nowrap; }
 .top-here > span:empty, .top-here [hidden], .top-about > :empty, .top-counts [hidden] { display: none; }
 .top-back[aria-disabled="true"] { opacity: 0.45; background: none; cursor: default; }
 .top-here > .sign { margin-left: 0.4rem; }
 .top-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.top-here[data-kind="page"] .top-title { flex: none; }
 .top-state { flex: none; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
 .top-state.is-asking { color: var(--fg); }
 .lay-top .top-remote { width: 2.4rem; height: 2.4rem; margin: 0 -0.4rem; }
-.top-about { flex: 0 100 auto; min-width: 0; height: 2.8rem; display: flex; flex-wrap: wrap; column-gap: 1.2rem; overflow: hidden; color: var(--fg-muted); line-height: 2.8rem; }
+.top-about { flex: 0 99999 auto; min-width: 0; height: 2.8rem; display: flex; flex-wrap: wrap; column-gap: 1.2rem; overflow: hidden; color: var(--fg-muted); line-height: 2.8rem; }
 .top-here:not([data-kind="tab"]) .top-about { display: none; }
 .top-about > * { flex: 0 1 auto; min-width: 0; max-width: 32rem; height: 2.8rem; overflow: hidden; text-overflow: ellipsis; }
 .top-folder { border-radius: 4px; }
@@ -35,7 +37,7 @@
 .top-folder:focus-visible { outline-offset: -2px; }
 /* the end of a host says whose it is, so what is cut off is its beginning */
 .top-host { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
-.top-moved { flex: 0 100 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--warn); }
+.top-moved { flex: 0 99999 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--warn); }
 
 .top-counts { flex: none; display: flex; gap: 0.8rem; }
 .top-counts:not(:has(> :not([hidden]))) { display: none; }

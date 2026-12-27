@@ -43,7 +43,7 @@
   display: flex;
   align-items: center;
   gap: 0.8rem;
-  padding: 0 0.4rem 0 1.2rem;
+  padding: 0 0.8rem 0 1.2rem;
   border-right: 1px solid var(--border);
   color: var(--fg-muted);
   cursor: default;
@@ -58,6 +58,10 @@
   background: var(--bg);
   color: var(--fg);
 }
+/* On the others the button lies over the end of the name while the pointer is there: the name gets its room. */
+.term-tabs > .term-tab-active::before { content: ""; order: 1; flex: none; width: 1.6rem; }
+.term-tab:hover > .term-tab-close, .term-tab:focus-within > .term-tab-close { background: var(--bg-hover); }
+.term-tab.term-tab-active > .term-tab-close { background: none; }
 /* on top of the one in front: in the colour of the keyboard where that is, else grey */
 .term-tab-active::after {
   content: "";
@@ -90,8 +94,10 @@
   font-weight: 600;
   line-height: 16px;
 }
+/* Account and machine of the one in front stand in the top bar, and of the others in their tooltip. */
 .term-tab-badge:empty,
-.term-tab-sub:empty {
+.term-tab-sub:empty,
+.lay-claude .term-tab:not(.term-tab-exited, .term-tab-page) .term-tab-sub {
   display: none;
 }
 /* looked at, but still there: it steps back */
@@ -112,7 +118,7 @@
   text-overflow: ellipsis;
 }
 .term-tab-sub {
-  flex: 1 100 0;
+  flex: 1 99999 0;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -134,12 +140,13 @@
   padding: 0;
 }
 .term-tab-close {
-  flex: 0 0 auto;
+  position: absolute;
+  right: 0.4rem;
+  top: calc(50% - 1.2rem);
   display: grid;
   place-items: center;
   width: 2.4rem;
   height: 2.4rem;
-  margin: auto 0 auto auto;
   visibility: hidden;
 }
 .term-tab:hover .term-tab-close,
@@ -147,7 +154,7 @@
 .term-tab:focus-within .term-tab-close {
   visibility: visible;
 }
-.term-tab-close:hover,
+.term-tab.term-tab > .term-tab-close:hover,
 .term-plus:hover {
   background: var(--bg-active);
   color: var(--fg);
