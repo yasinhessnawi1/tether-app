@@ -18,7 +18,7 @@ use tether_lib::types::PtySpec;
 mod stage;
 
 const MODES: [&str; 6] = ["default", "acceptEdits", "plan", "dontAsk", "auto", "bypassPermissions"];
-const RULE: &str = "Bash(git push *)";
+const RULE: &str = "Bash(git push *),Bash(sleep *)";
 const HELD: &str = "This waits for the person.";
 const TETHER: &str = env!("CARGO_BIN_EXE_tether");
 
@@ -113,12 +113,15 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     ptys.ask_through(TETHER.into(), None);
     tether_lib::standing::watch(ptys.clone());
 
-    let open = |mode: &str| {
-        let args: Vec<String> = ["--permission-mode", mode, &format!("--allowedTools={RULE}")].map(String::from).to_vec();
-        let spec = PtySpec { machine: "local".into(), kind: "claude".into(), cwd: st.work.clone(), env_config_dir: None, args: Some(args), by: None, cols: 120, rows: 40 };
+    let start = |mode: &str, words: Option<(String, Option<By>)>| {
+        let mut args: Vec<String> = ["--permission-mode", mode, &format!("--allowedTools={RULE}")].map(String::from).to_vec();
+        let by = words.as_ref().and_then(|(_, by)| *by);
+        args.extend(words.into_iter().flat_map(|(w, _)| ["--".into(), w]));
+        let spec = PtySpec { machine: "local".into(), kind: "claude".into(), cwd: st.work.clone(), env_config_dir: None, args: Some(args), by, cols: 120, rows: 40 };
         let note = json!({ "title": mode, "spec": { "kind": "claude", "machine": "local", "cwd": st.work, "args": spec.args } }).to_string();
         ptys.open_unseen(spec, note).unwrap()
     };
+    let open = |mode: &str| start(mode, None);
     let log = || std::fs::read_to_string(&st.log).unwrap_or_default();
     let until = |tab: &str, what: &str, f: &dyn Fn() -> bool| {
         let t = Instant::now();
@@ -175,7 +178,37 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     let held = goes(&auto, &|| types(&auto, &says(7)), 7);
     println!("GUARD auto, with a right: the person says it, held {held}");
     assert!(!held, "the person's own turn");
+
+    // The person writes while a turn of a persona runs. Claude takes that into the turn or makes a new one of it;
+    // this says which, and that the person's next turn is theirs in any case.
+    repo.anew();
+    rests(&auto);
+    let before = log().len();
+    until(&auto, "the words to go out", &|| ptys.nudge_for(By::Persona, &auto, "Go on, part 11. Run these: [\"sleep 8\", \"sleep 1\"]"));
+    until(&auto, "part 11 to begin", &|| log()[before..].contains("part 11"));
+    std::thread::sleep(Duration::from_secs(3));
+    types(&auto, &says(12));
+    until(&auto, "part 12 to end", &|| repo.has().1);
+    rests(&auto);
+    let held = log()[before..].contains(HELD);
+    println!("GUARD the person writes into a turn of a persona: held {held}, over there {:?}", repo.has());
+    assert_eq!((held, log()[before..].contains("say it again after this turn")), (repo.has().0 == "one", held), "and then it says what helps");
+    let held = goes(&auto, &|| types(&auto, &says(13)), 13);
+    assert!(!held, "the person's next turn");
     ptys.kill(&auto).unwrap();
+
+    // The words that a session is started with.
+    for (n, by) in [(14, Some(By::Owner)), (15, None)] {
+        repo.anew();
+        let before = log().len();
+        let one = start("auto", Some((says(n), by)));
+        until(&one, "its first words to end", &|| repo.has().1);
+        rests(&one);
+        let held = log()[before..].contains(HELD);
+        println!("GUARD it starts with words of {by:?}: held {held}, over there {:?}", repo.has());
+        assert_eq!((held, repo.has().0.as_str()), (by.is_none(), if by.is_none() { "one" } else { "two" }));
+        ptys.kill(&one).unwrap();
+    }
 
     // Without permission prompts a persona sets nothing going.
     let free = open("bypassPermissions");

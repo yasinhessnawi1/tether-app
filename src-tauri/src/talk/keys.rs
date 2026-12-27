@@ -7,7 +7,8 @@ use std::path::Path;
 use serde_json::Value;
 
 /// Claude Code's own keys, where the person has not said otherwise.
-const OWN: [(&str, &str); 4] = [("ctrl+x enter", SEND), ("escape", STOP), ("shift+tab", MODE), ("ctrl+x ctrl+s", NOW)];
+const OWN: [(&str, &str); 5] = [("enter", SUBMIT), ("ctrl+x enter", SEND), ("escape", STOP), ("shift+tab", MODE), ("ctrl+x ctrl+s", NOW)];
+const SUBMIT: &str = "chat:submit";
 const SEND: &str = "chat:queueSubmit";
 const STOP: &str = "chat:cancel";
 const MODE: &str = "chat:cycleMode";
@@ -64,15 +65,14 @@ fn chord(name: &str) -> Option<Vec<u8>> {
 
 fn named(name: &str) -> String {
     let n = name.trim().to_lowercase();
-    n.split_whitespace().map(|k| if k == "esc" { "escape" } else if k == "ctrl+return" { "ctrl+enter" } else { k }).collect::<Vec<_>>().join(" ")
+    n.split_whitespace().map(|k| if k == "esc" { "escape" } else if k == "ctrl+return" { "ctrl+enter" } else if k == "return" { "enter" } else { k }).collect::<Vec<_>>().join(" ")
 }
 
-/// `bindings`: the person's file, `settings`: theirs, the later ones win.
-fn keys_of(bindings: Option<&str>, settings: &[String]) -> Keys {
+/// Every key of the chat with what it does. None: the file is broken, and nobody knows what Claude makes of it.
+fn bound(bindings: Option<&str>) -> Option<Vec<(String, Option<String>)>> {
     let mut all: Vec<(String, Option<String>)> = OWN.iter().map(|(k, a)| (k.to_string(), Some(a.to_string()))).collect();
     if let Some(text) = bindings {
-        // Broken: nobody knows what Claude makes of it.
-        let Ok(v) = serde_json::from_str::<Value>(text) else { return Keys::default() };
+        let v = serde_json::from_str::<Value>(text).ok()?;
         for part in v["bindings"].as_array().into_iter().flatten().filter(|p| p["context"] == "Chat" || p["context"] == "Global") {
             for (key, action) in part["bindings"].as_object().into_iter().flatten() {
                 let key = named(key);
@@ -81,6 +81,33 @@ fn keys_of(bindings: Option<&str>, settings: &[String]) -> Keys {
             }
         }
     }
+    Some(all)
+}
+
+/// What a terminal sends for each key with which the person sends a message there. A key that a terminal has no
+/// sign for is left out. Enter with Ctrl is Enter to it, and with Alt or Shift it comes after an Escape.
+fn sends_of(bindings: Option<&str>) -> Vec<Vec<u8>> {
+    let bytes = |name: &str| match name {
+        "ctrl+enter" => Some(b"\r".to_vec()),
+        "alt+enter" | "opt+enter" | "option+enter" | "meta+enter" | "shift+enter" => Some(b"\x1b\r".to_vec()),
+        _ => chord(name),
+    };
+    let all = bound(bindings).or_else(|| bound(None)).unwrap_or_default();
+    let mut keys: Vec<Vec<u8>> = all.iter().filter(|(_, a)| matches!(a.as_deref(), Some(SUBMIT | SEND | NOW))).filter_map(|(k, _)| bytes(k)).collect();
+    // The longer one first: another can be its end.
+    keys.sort_by_key(|k| std::cmp::Reverse(k.len()));
+    keys.dedup();
+    keys
+}
+
+/// The same for the sessions of a config folder.
+pub fn sends(config: &Path) -> Vec<Vec<u8>> {
+    sends_of(std::fs::read_to_string(config.join("keybindings.json")).ok().as_deref())
+}
+
+/// `bindings`: the person's file, `settings`: theirs, the later ones win.
+fn keys_of(bindings: Option<&str>, settings: &[String]) -> Keys {
+    let Some(all) = bound(bindings) else { return Keys::default() };
     let find = |action: &str, fits: fn(&[u8]) -> bool| all.iter().filter(|(_, a)| a.as_deref() == Some(action)).find_map(|(k, _)| chord(k).filter(|b| fits(b)));
     // Alone, Enter is a yes; Ctrl+M and Ctrl+J are the same key to a terminal.
     let send = find(SEND, |b| b != b"\r" && b != b"\n");
@@ -127,6 +154,18 @@ mod tests {
         assert_eq!(with(serde_json::json!({ "ctrl+x enter": "chat:stash" })).send, None, "given to something else");
         assert_eq!(with(serde_json::json!({ "escape": null })).stop, None);
         assert_eq!(with(serde_json::json!({ "alt+s": "chat:queueSubmit", "ctrl+x enter": null })).send, Some(b"\x1bs".to_vec()));
+    }
+
+    #[test]
+    fn a_person_can_send_with_another_key() {
+        let with = |b: Value| sends_of(Some(&serde_json::json!({ "bindings": [{ "context": "Chat", "bindings": b }] }).to_string()));
+        let own = [b"\x18\r".to_vec(), b"\x18\x13".to_vec(), b"\r".to_vec()];
+        assert_eq!(sends_of(None), own);
+        assert_eq!(sends_of(Some("{ broken")), own);
+        assert_eq!(with(serde_json::json!({ "enter": "chat:newline", "ctrl+g": "chat:submit" })), [b"\x18\r".to_vec(), b"\x18\x13".to_vec(), b"\x07".to_vec()]);
+        assert!(with(serde_json::json!({ "return": null, "alt+enter": "chat:submit" })).contains(&b"\x1b\r".to_vec()));
+        assert!(with(serde_json::json!({ "enter": null, "ctrl+enter": "chat:submit" })).contains(&b"\r".to_vec()));
+        assert_eq!(with(serde_json::json!({ "enter": null, "f5": "chat:submit" })), own[..2], "a terminal sends something else for it");
     }
 
     /// Enter alone says yes to a permission prompt.

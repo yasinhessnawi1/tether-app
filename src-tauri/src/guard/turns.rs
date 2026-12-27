@@ -16,7 +16,8 @@ const NEAR: Duration = Duration::from_secs(30);
 const BARE: Duration = Duration::from_secs(3);
 /// The same after the end of the turn in which it was sent: it has waited for that.
 const AFTER: Duration = Duration::from_secs(10);
-/// So long a message may wait for the end of a turn, and the first one for its session to start.
+/// So long the first message may wait for its session to start, and one of a persona for the end of a turn when no
+/// Tether is there to say how that stands.
 const LONG: Duration = Duration::from_secs(3600);
 /// So long the same words are still known.
 const WORDS: Duration = Duration::from_secs(600);
@@ -61,7 +62,7 @@ impl First {
 
 /// What a terminal says of its turns.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Stand {
+pub(crate) struct Rest {
     /// None: not known.
     pub works: Option<bool>,
     /// When it came to rest last.
@@ -100,10 +101,11 @@ impl Sent {
         Sent { id: 0, words: words.map(plain), by, at: now, from: now, works, near, loose: true }
     }
 
-    fn is_near(&self, stand: Stand) -> bool {
-        match stand.rested.filter(|r| *r > self.from) {
+    fn is_near(&self, rest: Rest) -> bool {
+        match rest.rested.filter(|r| *r > self.from) {
             Some(over) if self.works => over.elapsed() < AFTER,
-            None if self.works && stand.works == Some(true) => self.at.elapsed() < LONG,
+            // However long that turn is.
+            None if self.works && rest.works == Some(true) => true,
             // It was sent at rest, or nobody can say whether that turn has ended.
             _ => self.at.elapsed() < self.near,
         }
@@ -291,7 +293,7 @@ impl Guard {
     }
 
     /// What the guard in a session asks.
-    pub(crate) fn answer(&self, tab: Option<&str>, what: &Value, stand: Stand) -> Value {
+    pub(crate) fn answer(&self, tab: Option<&str>, what: &Value, rest: Rest) -> Value {
         let tab = tab.unwrap_or_default();
         let id = what["id"].as_str().unwrap_or_default();
         let mut s = self.lock();
@@ -309,7 +311,7 @@ impl Guard {
             let holds = s.known.holds(tab, id, &folders(what));
             return json!({ "guarded": holds.is_some(), "own": holds.flatten() });
         };
-        let mut by = its.began_by(prompt, stand);
+        let mut by = its.began_by(prompt, rest);
         if by == By::Persona && !known.may(what) {
             s.save();
             return json!({ "guarded": true, "block": true });
@@ -334,10 +336,10 @@ impl Guard {
 }
 
 impl Tab {
-    fn began_by(&mut self, prompt: &str, stand: Stand) -> By {
+    fn began_by(&mut self, prompt: &str, rest: Rest) -> By {
         let prompt = plain(prompt);
         for w in &mut self.sent {
-            w.loose &= w.is_near(stand);
+            w.loose &= w.is_near(rest);
         }
         self.sent.retain(|w| w.loose || (w.words.is_some() && w.at.elapsed() < WORDS));
         let is = |w: &Sent| w.words.as_ref() == Some(&prompt);
@@ -420,7 +422,7 @@ mod tests {
     use By::{Nobody, Owner, Persona};
 
     fn ago(s: u64) -> Instant {
-        Instant::now().checked_sub(Duration::from_secs(s)).unwrap()
+        Instant::now().checked_sub(Duration::from_secs(s)).expect("this machine runs for longer than that")
     }
 
     fn sent(words: Option<&str>, by: By, s: u64, works: bool) -> Sent {
@@ -431,11 +433,11 @@ mod tests {
         Tab { sent: sent.to_vec(), ..Tab::default() }
     }
 
-    const REST: Stand = Stand { works: Some(false), rested: None };
-    const WORKS: Stand = Stand { works: Some(true), rested: None };
+    const REST: Rest = Rest { works: Some(false), rested: None };
+    const WORKS: Rest = Rest { works: Some(true), rested: None };
 
-    fn rested(s: u64) -> Stand {
-        Stand { works: Some(false), rested: Some(ago(s)) }
+    fn rested(s: u64) -> Rest {
+        Rest { works: Some(false), rested: Some(ago(s)) }
     }
 
     #[test]
@@ -447,9 +449,10 @@ mod tests {
         assert_eq!(enter(40, true).began_by("x", WORKS), Owner, "it goes in without a rest between");
         assert_eq!(enter(40, true).began_by("x", rested(5)), Owner, "it waited for the end of the turn");
         assert_eq!(enter(90, true).began_by("x", rested(11)), Nobody, "it went into that turn");
-        assert_eq!(enter(40, true).began_by("x", Stand::default()), Nobody, "nobody knows whether that turn runs");
-        assert_eq!(enter(5, true).began_by("x", Stand::default()), Owner);
-        assert_eq!(enter(3601, true).began_by("x", WORKS), Nobody);
+        assert_eq!(enter(40, true).began_by("x", Rest::default()), Nobody, "nobody knows whether that turn runs");
+        assert_eq!(enter(5, true).began_by("x", Rest::default()), Owner);
+        assert_eq!(enter(4000, true).began_by("x", WORKS), Owner, "however long that turn is");
+        assert_eq!(enter(4000, true).began_by("x", rested(5)), Owner);
         // What comes by itself does not take the place of what is on its way.
         let mut t = enter(1, false);
         assert_eq!((t.began_by("<task-notification>\n done", REST), t.began_by("x", REST)), (Nobody, Owner));

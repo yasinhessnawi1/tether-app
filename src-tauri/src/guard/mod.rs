@@ -19,7 +19,7 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 pub use turns::{By, Guard, Right};
-pub(crate) use turns::{First, Stand};
+pub(crate) use turns::{First, Rest};
 
 use judge::Look;
 
@@ -33,7 +33,7 @@ const STEP: &str = "PreToolUse";
 const PROMPT_WITHIN: u32 = 10;
 const STEP_WITHIN: u32 = 60;
 const MOST: u64 = 16 * 1024 * 1024;
-const WAITS: &str = "This waits for the person. Push your own branch by itself, from its folder, or go on with something else.";
+const WAITS: &str = "This waits for the person. Push your own branch by itself, from its folder, or go on with something else. If the person has just asked for this, it goes when they say it again after this turn has ended.";
 const UNASKED: &str = "This session asks for no permission, so only the person sets it going.";
 
 /// Puts the guard beside the hooks that Tether gives a session already, for `claude --settings`.
@@ -137,7 +137,7 @@ mod tests {
             guard.begin(&door);
             asks.listen(&door, crate::ask::new_key()).unwrap();
             let g = Arc::clone(&guard);
-            asks.on_guard(move |tab, what| g.answer(tab, what, Stand::default()));
+            asks.on_guard(move |tab, what| g.answer(tab, what, Rest::default()));
             let set = Set { dir, at, guard, door, _asks: asks };
             if rights {
                 set.give(false);
@@ -319,7 +319,7 @@ mod tests {
         // One that starts then reads it too.
         let next = Guard::default();
         next.begin(&gone);
-        let begins = |id: &str| next.answer(Some(TAB), &json!({ "prompt": "Go on.", "id": id, "cwd": s.at, "mode": "auto" }), Stand::default());
+        let begins = |id: &str| next.answer(Some(TAB), &json!({ "prompt": "Go on.", "id": id, "cwd": s.at, "mode": "auto" }), Rest::default());
         assert_eq!(begins("p1")["guarded"], true);
         // This one is there again, and hears of the turn at its first command. The next turn is another.
         assert!(!s.runs("p1", "git push origin main"));
@@ -362,7 +362,7 @@ mod tests {
                 let next = Guard::default();
                 next.begin(&s.door);
                 next.starts("pty-7", &First { session: Some("s".into()), ..First::default() });
-                assert_eq!(next.answer(Some("pty-7"), &json!({ "prompt": words, "id": "x", "cwd": s.at, "mode": "auto" }), Stand::default())["guarded"], true);
+                assert_eq!(next.answer(Some("pty-7"), &json!({ "prompt": words, "id": "x", "cwd": s.at, "mode": "auto" }), Rest::default())["guarded"], true);
                 // Until the person says something.
                 s.owner("p5");
                 assert!(s.prompt("p6", "<task-notification>", "auto"));
@@ -406,7 +406,7 @@ mod tests {
         s.give(false);
         let next = Guard::default();
         next.begin(&s.door);
-        let asked = |id: &str| next.answer(Some(TAB), &json!({ "op": OP, "id": id, "cwd": s.at }), Stand::default());
+        let asked = |id: &str| next.answer(Some(TAB), &json!({ "op": OP, "id": id, "cwd": s.at }), Rest::default());
         assert_eq!((asked("p1"), asked("p2")["guarded"].clone()), (json!({ "guarded": true, "own": SIDE }), json!(false)));
         s.owner("p4");
         s.guard.give(Vec::new());

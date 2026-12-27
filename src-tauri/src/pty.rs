@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
@@ -13,7 +13,7 @@ use base64::Engine;
 use portable_pty::{CommandBuilder, PtySize};
 use serde::{Deserialize, Serialize};
 
-use crate::guard::{By, First, Stand};
+use crate::guard::{By, First, Rest};
 use crate::peer::term::{is_far, FarTerms};
 use crate::replay::History;
 use crate::tty::{self, Reader, Stop, Tty, Writer};
@@ -173,22 +173,26 @@ fn before_enter() {
     std::thread::sleep(Duration::from_millis(150));
 }
 
-/// How many messages these keys send. A paste has its own ends of lines, and Escape or "\\" before Enter makes one.
-fn enters(keys: &[u8]) -> usize {
-    let (mut n, mut rest) = (0, keys);
-    while let Some(at) = rest.iter().position(|b| *b == b'\r' || *b == 0x1b) {
-        let from = &rest[at..];
-        if from.starts_with(b"\x1b[200~") {
-            let end = from.windows(6).position(|w| w == b"\x1b[201~");
-            rest = &from[end.map_or(from.len(), |e| e + 6)..];
-        } else if from[0] == 0x1b {
-            rest = &from[from.len().min(1 + usize::from(from.get(1) == Some(&b'\r')))..];
-        } else {
-            n += usize::from(at == 0 || rest[at - 1] != b'\\');
-            rest = &from[1..];
+/// How many messages these keys send, and whether there is anything else among them. `sends`: the keys that do, the
+/// longer ones first. A paste has its own ends of lines, and "\\" before Enter makes one.
+fn enters(keys: &[u8], sends: &[Vec<u8>]) -> (usize, bool) {
+    let (mut n, mut more, mut at) = (0, false, 0);
+    while at < keys.len() {
+        let from = &keys[at..];
+        if let Some(key) = sends.iter().find(|k| from.starts_with(k)) {
+            let line = key == b"\r" && at > 0 && keys[at - 1] == b'\\';
+            n += usize::from(!line);
+            at += key.len();
+            continue;
         }
+        more = true;
+        at += match from {
+            _ if from.starts_with(b"\x1b[200~") => from.windows(6).position(|w| w == b"\x1b[201~").map_or(from.len(), |e| e + 6),
+            [0x1b, b'\r', ..] => 2,
+            _ => 1,
+        };
     }
-    n
+    (n, more)
 }
 
 /// The length of the terminal's own report at the start of `b`; 0 when there is none.
@@ -236,6 +240,10 @@ struct Line {
     since: Option<Instant>,
     /// When it came to rest last. It stays while it works again.
     rested: Option<Instant>,
+    /// With what the person sends a message here, and when that was read.
+    sends: Option<(Instant, Vec<Vec<u8>>)>,
+    /// The first keys of one that is several after each other.
+    begun: Vec<u8>,
     /// How often it has stopped asking.
     left: u64,
     /// Words are on their way to its prompt, and the Enter that sends them is not pressed yet.
@@ -262,13 +270,13 @@ impl Line {
     }
 
     /// For the guard: what it goes by when a prompt comes.
-    fn for_guard(&self) -> Stand {
+    fn for_guard(&self) -> Rest {
         let works = match self.turn() {
             Some(Doing::Rests | Doing::Failed) => Some(false),
             Some(Doing::Works | Doing::Asks) => Some(true),
             _ => None,
         };
-        Stand { works, rested: self.rested }
+        Rest { works, rested: self.rested }
     }
 
     /// Whether a turn runs, and not whether anything does. None: not known.
@@ -373,6 +381,12 @@ enum Shows {
 /// The terminal's place in the table was given up while its program was being started.
 const GIVEN_UP: &str = "the page was reloaded";
 
+/// The config folder of the session in a terminal.
+fn config_of(note: &str) -> PathBuf {
+    let n = serde_json::from_str::<serde_json::Value>(note).unwrap_or_default();
+    n["spec"]["envConfigDir"].as_str().map_or_else(|| Path::new(&crate::util::home()).join(".claude"), PathBuf::from)
+}
+
 /// The name of a terminal that runs Claude; None for a shell or a sign-in.
 pub(crate) fn claude_title(note: &str) -> Option<String> {
     let n = serde_json::from_str::<serde_json::Value>(note).ok()?;
@@ -397,6 +411,9 @@ pub enum Doing {
     Failed,
     Ended,
 }
+
+/// So long the keys of the person are not read again.
+const KEYS_KNOWN: Duration = Duration::from_secs(20);
 
 /// Why a session cannot be told something now.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -2196,14 +2213,22 @@ impl PtyManager {
                 return;
             }
             let enter = keys.ends_with(b"\r") && !keys.ends_with(b"\x1b\r");
+            if l.sends.as_ref().is_none_or(|(at, _)| at.elapsed() > KEYS_KNOWN) {
+                l.sends = Some((Instant::now(), crate::talk::keys::sends(&config_of(&e.note))));
+            }
+            let sends = &l.sends.as_ref().unwrap().1;
+            let all = [&l.begun[..], &keys].concat();
+            let (sent, more) = enters(&all, sends);
+            let begun = sends.iter().any(|k| k.len() > all.len() && k.starts_with(&all));
             // What stood there was sent by the Enter before, unless something says that it stands there.
-            let bare = keys.iter().all(|b| *b == b'\r') && (!l.touched || l.entered.is_some());
+            let bare = !more && (!l.touched || l.entered.is_some());
+            l.begun = if begun { all } else { Vec::new() };
             // Enter while it works sends what stands there only later, or not at all.
             l.sent = l.at_prompt() && enter;
             l.touched = true;
             l.typed += 1;
             l.entered = enter.then(crate::shelf::now);
-            for _ in 0..enters(&keys) {
+            for _ in 0..sent {
                 self.inner.guard.entered(id, !l.at_prompt(), bare);
             }
         }
@@ -2303,8 +2328,8 @@ impl PtyManager {
         self.inner.asks.on_guard(move |tab, what| {
             let Some(inner) = terminals.upgrade() else { return serde_json::Value::Null };
             let line = tab.and_then(|t| lock(&inner.entries).get(t).map(|e| Arc::clone(&e.line)));
-            let stand = line.map(|l| lock(&l).for_guard()).unwrap_or_default();
-            inner.guard.answer(tab, what, stand)
+            let rest = line.map(|l| lock(&l).for_guard()).unwrap_or_default();
+            inner.guard.answer(tab, what, rest)
         });
         self.look_after_asks();
     }
@@ -3123,12 +3148,16 @@ mod tests {
 
     #[test]
     fn a_message_is_counted_by_its_enter() {
-        for (keys, n) in [
-            (&b"fix it\r"[..], 1), (b"\r", 1), (b"one\rtwo\r", 2), (b"one\rtw", 1), (b"\x1b[A\r", 1), (b"\x18\r", 1), (b"h", 0), (b"\x1b\r", 0), (b"one\\\r", 0),
-            (b"\x1b[200~one\rtwo\r\x1b[201~", 0), (b"\x1b[200~one\rtwo\x1b[201~\r", 1), (b"\x1b[200~the first half\r", 0), (b"", 0),
+        let own = [b"\x18\r".to_vec(), b"\r".to_vec()];
+        for (keys, n, more) in [
+            (&b"fix it\r"[..], 1, true), (b"\r", 1, false), (b"one\rtwo\r", 2, true), (b"one\rtw", 1, true), (b"\x1b[A\r", 1, true), (b"\x18\r", 1, false), (b"h", 0, true), (b"\x1b\r", 0, true),
+            (b"one\\\r", 0, true), (b"\x1b[200~one\rtwo\r\x1b[201~", 0, true), (b"\x1b[200~one\rtwo\x1b[201~\r", 1, true), (b"\x1b[200~the first half\r", 0, true), (b"", 0, false),
         ] {
-            assert_eq!(enters(keys), n, "{:?}", String::from_utf8_lossy(keys));
+            assert_eq!(enters(keys, &own), (n, more), "{:?}", String::from_utf8_lossy(keys));
         }
+        // Enter makes a new line there, and another key sends.
+        let other = [b"\x1b\r".to_vec(), b"\x07".to_vec()];
+        assert_eq!([&b"a\r"[..], b"a\x07", b"a\x1b\r"].map(|k| enters(k, &other).0), [0, 1, 1]);
     }
 
     /// Each way in which the person can send something.
@@ -3160,6 +3189,14 @@ mod tests {
         now(State::Busy);
         r.mgr.typed(&r.id, b"\r");
         assert!(!r.is_the_persons("a timer"), "nothing was sent");
+        // With a key of their own, and with two after each other.
+        for (own, keys) in [(b"\x07".to_vec(), &[&b"me"[..], b"\x07"][..]), (b"\x18\r".to_vec(), &[b"me", b"\x18", b"\r"])] {
+            now(State::Idle);
+            lock(&lock(&r.mgr.inner.entries)[&r.id].line).sends = Some((Instant::now(), vec![own]));
+            keys.iter().for_each(|k| r.mgr.typed(&r.id, k));
+            assert!(r.is_the_persons("look") && !r.is_the_persons("a timer"));
+        }
+        lock(&lock(&r.mgr.inner.entries)[&r.id].line).sends = None;
         // The notch and speech, a message written elsewhere, and Telegram. News of Tether is nobody's.
         let ways: [(&str, &dyn Fn() -> bool); 4] = [
             ("say", &|| r.mgr.say(&r.id, "Merge it") == Ok(true)),
