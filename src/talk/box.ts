@@ -73,6 +73,7 @@ export class Box {
     this.field.value = queue.kept.draft;
     this.field.addEventListener("input", () => {
       this.pastAt = -1;
+      if (this.ofFile && !this.field.value) this.say("");
       this.keep();
       void this.look();
     });
@@ -128,8 +129,12 @@ export class Box {
     this.changed();
   }
 
+  /** That line is about a file in the box, and goes with it. */
+  private ofFile = false;
+
   /** A line above the box, with what can be done about it. */
   say(text: string, ...acts: [string, () => void][]): void {
+    this.ofFile = false;
     this.note.hidden = !text;
     this.note.replaceChildren(text, ...acts.map(([label, run]) => this.small(label, "", () => {
       this.say("");
@@ -314,7 +319,10 @@ export class Box {
     const done = this.adding(name);
     try {
       const put = this.putPath((await this.hands.give({ name: f.name, data: await base64(f) })).path ?? "");
-      if (put) this.say(`Claude gets a copy of ${name}. Drop the file here if it should work on the file itself.`);
+      if (put) {
+        this.say(`Claude gets a copy of ${name}. Drop the file here if it should work on the file itself.`);
+        this.ofFile = true;
+      }
     } catch (e) {
       this.wrong(name, e);
     }

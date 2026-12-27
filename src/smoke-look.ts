@@ -2637,6 +2637,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           await picture("dark-page-files-given");
           await click(field());
           await wipe();
+          await must(() => !shown(".tk-note-line").length, "the line about the copy stays without it");
         } finally {
           api.talkFile = file;
         }
