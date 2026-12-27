@@ -1985,6 +1985,20 @@ fn far_pages(fx: &Fx, mgr: &pty::PtyManager, there: &pty::PtyManager, machine: &
     let before = Far::by(|_: &str, _: Step, _: Duration| Err(peer::service::OTHER_VERSION.into()));
     let why = before.more(mgr, &t.id, |tab| Step::Mode { tab, mode: "plan".into() }).unwrap_err();
     assert!(why.contains("older") && why.contains("in the terminal"), "{why}");
+    // The same for the steps that came after that. What it says to one that it does not know is seen above.
+    for step in [
+        serde_json::json!({ "do": "digit", "digit": 0, "at": null }),
+        serde_json::json!({ "do": "file", "name": "a.csv", "data": "" }),
+        serde_json::json!({ "do": "plugin", "change": { "act": "enable", "id": "gate@shed" } }),
+    ] {
+        let with = |tab: String| {
+            let mut step = step.clone();
+            step["tab"] = tab.into();
+            serde_json::from_value::<Step>(step).unwrap()
+        };
+        let why = before.more(mgr, &t.id, with).unwrap_err();
+        assert!(why.contains("older") && why.contains("in the terminal"), "{step}: {why}");
+    }
 
     // What was said there before, and a picture that lies there. Without the mod no list of Claude's and no mode.
     let past = Path::new(&fx.home).join(".claude/history.jsonl");
