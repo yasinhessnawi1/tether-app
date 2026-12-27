@@ -173,8 +173,9 @@ fn sayable(text: &str) -> Result<&str, String> {
     Ok(text)
 }
 
-/// Types the person's answer into its session, and only as an answer to this question.
-pub fn tell(ptys: &PtyManager, ask: &Ask, text: &str) -> Result<(), String> {
+/// Types the person's answer into its session, and only as an answer to this question. `by`: whose the turn is
+/// that begins with it.
+pub fn tell(ptys: &PtyManager, ask: &Ask, text: &str, by: crate::guard::By) -> Result<(), String> {
     const ON: &str = "The session has gone on. Look at its tab.";
     let text = sayable(text)?;
     let tab = ask.tab.as_deref().ok_or(ON)?;
@@ -183,7 +184,7 @@ pub fn tell(ptys: &PtyManager, ask: &Ask, text: &str) -> Result<(), String> {
         None if ptys.doing(tab) == Some(Doing::Rests) && stands(ptys, ask) == Some(true) => {}
         _ => return Err(ON.into()),
     }
-    if ptys.nudge_for(crate::guard::By::Owner, tab, text) { Ok(()) } else { Err("It could not be sent. Open its tab: your words may stand at its prompt.".into()) }
+    if ptys.nudge_for(by, tab, text) { Ok(()) } else { Err("It could not be sent. Open its tab: your words may stand at its prompt.".into()) }
 }
 
 #[cfg(test)]

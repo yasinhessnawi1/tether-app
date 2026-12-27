@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::guard::By;
 use crate::desk::HERE;
 use crate::pty::PtyManager;
 use crate::sessions::LastAnswer;
@@ -343,7 +344,7 @@ struct Open {
 
 type OnChange = Box<dyn Fn() + Send + Sync>;
 type OnOver = Box<dyn Fn(Over) + Send + Sync>;
-type OnWords = Arc<dyn Fn(&Ask, &str) -> Result<(), String> + Send + Sync>;
+type OnWords = Arc<dyn Fn(&Ask, &str, By) -> Result<(), String> + Send + Sync>;
 type OnAway = Box<dyn Fn(&Ask) + Send + Sync>;
 type OnLook = Arc<dyn Fn(&Ask) -> Look + Send + Sync>;
 type OnGuard = Arc<dyn Fn(Option<&str>, &Value) -> Value + Send + Sync>;
@@ -400,8 +401,8 @@ impl Asks {
         }
     }
 
-    /// `f` tells a session the person's words, or says why it cannot.
-    pub fn on_words(&self, f: impl Fn(&Ask, &str) -> Result<(), String> + Send + Sync + 'static) {
+    /// `f` tells a session the person's words, or says why it cannot. It also hears whose they are to the guard.
+    pub fn on_words(&self, f: impl Fn(&Ask, &str, By) -> Result<(), String> + Send + Sync + 'static) {
         *lock(&self.0.words) = Some(Arc::new(f));
     }
 
@@ -667,9 +668,13 @@ impl Asks {
 
     /// The person's own answer. An error leaves the question open.
     pub fn answer(&self, id: u64, answer: &Answer) -> Result<(), String> {
+        self.answer_by(By::Owner, id, answer)
+    }
+
+    fn answer_by(&self, by: By, id: u64, answer: &Answer) -> Result<(), String> {
         let ask = self.list().into_iter().find(|a| a.id == id).ok_or(GONE)?;
         if ask.tool == WRITTEN {
-            return self.answer_written(ask, answer);
+            return self.answer_written(by, ask, answer);
         }
         let before = self.look(&ask);
         let (mut line, reply) = {
@@ -711,7 +716,7 @@ impl Asks {
     }
 
     /// Words go to its prompt. "No" only takes it off the list, and a yes is never made up here.
-    fn answer_written(&self, ask: Ask, answer: &Answer) -> Result<(), String> {
+    fn answer_written(&self, by: By, ask: Ask, answer: &Answer) -> Result<(), String> {
         let text = match answer {
             Answer::Words { text } => text,
             Answer::Deny => {
@@ -734,7 +739,7 @@ impl Asks {
         mark(true)?;
         let tell = lock(&self.0.words).clone();
         // Not under the lock: typing takes a moment. It stays on the list until it is told.
-        let told = tell.map_or(Err("This cannot be answered here.".into()), |f| f(&ask, text));
+        let told = tell.map_or(Err("This cannot be answered here.".into()), |f| f(&ask, text, by));
         if let Err(why) = told {
             let _ = mark(false);
             return Err(why);
@@ -811,7 +816,8 @@ impl Asks {
         if size(&ask) > MOST_SENT && !no {
             return Err("Read it in its tab first.".into());
         }
-        self.answer(id, answer)
+        // Nobody here can say who sat there.
+        self.answer_by(By::Nobody, id, answer)
     }
 }
 
@@ -1174,7 +1180,8 @@ mod tests {
     fn written() -> (Asks, u64, Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<Option<Vec<String>>>>>) {
         let (asks, typed, over) = (Asks::default(), Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
         let (t, o) = (Arc::clone(&typed), Arc::clone(&over));
-        asks.on_words(move |ask, text| {
+        asks.on_words(move |ask, text, by| {
+            assert_eq!(by, By::Owner);
             assert_eq!(ask.tab.as_deref(), Some("pty-1"));
             std::thread::sleep(Duration::from_millis(50));
             if text == "refused" {
@@ -1228,7 +1235,7 @@ mod tests {
         // The words that are being typed make it work: that does not count as answered elsewhere.
         let (asks, id, _, over) = written();
         let a = asks.clone();
-        asks.on_words(move |ask, _| if a.withdraw(ask.id) { Err("withdrawn".into()) } else { Ok(()) });
+        asks.on_words(move |ask, _, _| if a.withdraw(ask.id) { Err("withdrawn".into()) } else { Ok(()) });
         asks.answer(id, &words(" yes ")).unwrap();
         assert!(asks.list().is_empty() && asks.withdraw(id));
         assert_eq!(lock(&over).clone(), [Some(vec!["yes".to_string()])]);

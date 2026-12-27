@@ -405,7 +405,7 @@ pub struct Main {
 }
 
 const UNKNOWN: Main = Main { branch: None, is: "unknown" };
-const MAIN: &str = "query($o:String!,$n:String!){repository(owner:$o,name:$n){defaultBranchRef{name branchProtectionRule{isAdminEnforced requiresApprovingReviews requiresStatusChecks} \
+const MAIN: &str = "query($o:String!,$n:String!){repository(owner:$o,name:$n){defaultBranchRef{name branchProtectionRule{isAdminEnforced requiresApprovingReviews requiresStatusChecks bypassPullRequestAllowances(first:1){totalCount}} \
     rules(first:100){pageInfo{hasNextPage} nodes{type repositoryRuleset{bypassActors(first:1){totalCount}}}}}}}";
 
 /// The rules of a branch, as GitHub names them. An account that may not see who gets around them does not see
@@ -420,7 +420,8 @@ fn guarded(main: &Value) -> Main {
     let new = new.map_or(&[][..], |n| n.as_slice());
     let on = |k: &str| old[k] == json!(true);
     let stops = |r: &Value| matches!(r["type"].as_str(), Some("PULL_REQUEST" | "REQUIRED_STATUS_CHECKS" | "UPDATE"));
-    let whole = (on("isAdminEnforced") && (on("requiresApprovingReviews") || on("requiresStatusChecks"))) || new.iter().any(|r| stops(r) && r["repositoryRuleset"]["bypassActors"]["totalCount"] == json!(0));
+    let nobody_passes = old["bypassPullRequestAllowances"]["totalCount"] == json!(0);
+    let whole = (on("isAdminEnforced") && nobody_passes && (on("requiresApprovingReviews") || on("requiresStatusChecks"))) || new.iter().any(|r| stops(r) && r["repositoryRuleset"]["bypassActors"]["totalCount"] == json!(0));
     let more = main["rules"]["pageInfo"]["hasNextPage"] == json!(true);
     let is = if whole { "yes" } else if old.is_object() || !new.is_empty() || more { "part" } else { "no" };
     Main { branch: Some(branch.into()), is }
@@ -488,11 +489,15 @@ mod tests {
         for (old, new, is) in [
             (Value::Null, json!([]), "no"),
             (Value::Null, Value::Null, "unknown"),
-            (json!({ "isAdminEnforced": true, "requiresApprovingReviews": true }), json!([]), "yes"),
-            (json!({ "isAdminEnforced": true, "requiresStatusChecks": true }), Value::Null, "yes"),
+            (json!({ "isAdminEnforced": true, "requiresApprovingReviews": true, "bypassPullRequestAllowances": none }), json!([]), "yes"),
+            (json!({ "isAdminEnforced": true, "requiresStatusChecks": true, "bypassPullRequestAllowances": none }), Value::Null, "yes"),
+            // Somebody need not wait for a review there, or nobody can say so.
+            (json!({ "isAdminEnforced": true, "requiresApprovingReviews": true, "bypassPullRequestAllowances": { "totalCount": 1 } }), json!([]), "part"),
+            (json!({ "isAdminEnforced": true, "requiresApprovingReviews": true, "bypassPullRequestAllowances": null }), json!([]), "part"),
+            (json!({ "isAdminEnforced": true, "requiresApprovingReviews": true }), json!([]), "part"),
             // The person is an admin there, and so are their sessions.
             (json!({ "isAdminEnforced": false, "requiresApprovingReviews": true }), json!([]), "part"),
-            (json!({ "isAdminEnforced": true, "requiresApprovingReviews": false }), json!([]), "part"),
+            (json!({ "isAdminEnforced": true, "requiresApprovingReviews": false, "bypassPullRequestAllowances": none }), json!([]), "part"),
             (Value::Null, json!([rule("DELETION", none.clone()), rule("NON_FAST_FORWARD", none.clone())]), "part"),
             (Value::Null, json!([rule("DELETION", none.clone()), rule("PULL_REQUEST", none)]), "yes"),
             (Value::Null, json!([rule("PULL_REQUEST", json!({ "totalCount": 1 }))]), "part"),

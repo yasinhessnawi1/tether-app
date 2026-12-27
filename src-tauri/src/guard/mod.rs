@@ -533,6 +533,26 @@ mod tests {
         assert_eq!(s.why(&s.door, &tree, "p1", "git push origin side"), None);
         assert_eq!(s.why(&s.door, &tree, "p1", "git push origin side:main").as_deref(), Some(WAITS));
         assert_eq!(s.why(&s.door, &tree, "nobody", "git push origin main").as_deref(), Some(WAITS));
+        // Git can write the way there as seen from the worktree.
+        let near = s.dir.join("near");
+        git(&s.at, &["-c", "worktree.useRelativePaths=true", "worktree", "add", "-q", "-b", "near", near.to_str().unwrap()]);
+        let way = std::fs::read_to_string(near.join(".git")).unwrap();
+        if !way.starts_with("gitdir: ../") {
+            // An older Git.
+            std::fs::write(near.join(".git"), format!("gitdir: ../{}/.git/worktrees/near\n", s.at.file_name().unwrap().to_str().unwrap())).unwrap();
+        }
+        s.persona("p2");
+        assert_eq!(s.why(&s.door, &near, "p2", "git push origin near"), None);
+        assert_eq!(s.why(&s.door, &near, "nobody", "git push origin near:main").as_deref(), Some(WAITS));
+        // Where the way leads nowhere it may be a worktree of this project, and another repository is none.
+        let (lost, other) = (s.dir.join("lost"), s.dir.join("other"));
+        std::fs::create_dir_all(&lost).unwrap();
+        std::fs::write(lost.join(".git"), "gitdir: ../nowhere/.git/worktrees/x\n").unwrap();
+        assert_eq!(s.why(&s.door, &lost, "nobody", "git push origin main").as_deref(), Some(WAITS));
+        git(&s.dir, &["init", "-q", other.to_str().unwrap()]);
+        assert_eq!(s.why(&s.door, &other, "nobody", "git push origin main"), None);
+        s.guard.give(Vec::new());
+        assert_eq!(s.why(&s.door, &lost, "another", "git push origin main"), None, "nobody has given a right");
     }
 
     #[test]

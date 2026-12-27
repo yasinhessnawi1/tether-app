@@ -718,7 +718,8 @@ mod tests {
         let two = Two::new("written");
         let typed = Arc::new(Mutex::new(Vec::new()));
         let t = Arc::clone(&typed);
-        two.far().asks().on_words(move |ask, text| {
+        two.far().asks().on_words(move |ask, text, by| {
+            assert_eq!(by, crate::guard::By::Nobody, "it comes from another machine");
             lock(&t).push((ask.tab.clone(), text.to_string()));
             Ok(())
         });

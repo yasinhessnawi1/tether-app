@@ -185,7 +185,7 @@ fn show_questions(app: &AppHandle) {
     ptys.news().load(machines::config_dir().join(news::FILE));
     let asks = ptys.asks().clone();
     let p = ptys.inner().clone();
-    asks.on_words(move |ask, text| written::tell(&p, ask, text));
+    asks.on_words(move |ask, text, by| written::tell(&p, ask, text, by));
     let away = written::Away::open(&machines::config_dir());
     let a = away.clone();
     asks.on_away(move |ask| a.add(ask));
@@ -1320,10 +1320,10 @@ pub fn run() {
             persona::commands::persona_anew,
             persona::commands::persona_draft,
             persona::commands::persona_birth,
-            persona::commands::right_card,
-            persona::commands::right_give,
-            persona::commands::right_take,
-            persona::commands::right_main,
+            persona::commands::persona_right_card,
+            persona::commands::persona_right_give,
+            persona::commands::persona_right_take,
+            persona::commands::persona_right_main,
             persona::commands::persona_leave,
             own::commands::own_open,
             own::commands::own_put,

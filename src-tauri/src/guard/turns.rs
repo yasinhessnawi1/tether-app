@@ -232,8 +232,14 @@ impl Known {
             }
             by
         });
-        let right = self.right(what);
-        (by == By::Persona || (by == By::Nobody && (right.is_some() || self.was_looked_at(tab, what)))).then(|| right.cloned())
+        if by == By::Owner {
+            return None;
+        }
+        let at = At::of(what);
+        let right = self.right(&at);
+        // Where nobody can say to which repository a folder belongs, it may be the one with the right.
+        let looks = by == By::Persona || right.is_some() || self.was_looked_at(tab, what, &at) || (at.lost && !self.rights.is_empty());
+        looks.then(|| right.cloned())
     }
 
     /// All that is remembered of a turn.
@@ -271,21 +277,17 @@ impl Known {
 
     /// Whether a persona may set this going.
     fn may(&self, what: &Value) -> bool {
-        what["mode"].as_str().is_some_and(|m| ASKS.contains(&m)) || self.right(what).is_some_and(|r| r.unasked)
+        what["mode"].as_str().is_some_and(|m| ASKS.contains(&m)) || self.right(&At::of(what)).is_some_and(|r| r.unasked)
     }
 
-    fn right(&self, what: &Value) -> Option<&Right> {
-        if self.rights.is_empty() {
-            return None;
-        }
-        let at = places(what);
-        self.rights.iter().find(|r| lies_in(&at, &r.folders))
+    fn right(&self, at: &At) -> Option<&Right> {
+        self.rights.iter().find(|r| at.lies_in(&r.folders))
     }
 
     /// The right was taken back while this turn ran.
-    fn was_looked_at(&self, tab: &str, what: &Value) -> bool {
+    fn was_looked_at(&self, tab: &str, what: &Value, at: &At) -> bool {
         let ran = |o: &&Over| o.turns.iter().any(|(t, id)| t == tab && what["id"] == id.as_str());
-        self.over.iter().filter(ran).any(|o| lies_in(&places(what), &o.folders))
+        self.over.iter().filter(ran).any(|o| at.lost || at.lies_in(&o.folders))
     }
 
     fn give(&mut self, rights: Vec<Right>) {
@@ -311,16 +313,55 @@ fn real(p: impl AsRef<Path>) -> PathBuf {
     crate::os::canonical(&p).unwrap_or_else(|_| p.as_ref().into())
 }
 
-/// Where this happens: the folder, that of the session, and of each the one to which it belongs as a worktree.
-fn places(what: &Value) -> Vec<PathBuf> {
-    let mut at: Vec<PathBuf> = ["cwd", "project"].iter().filter_map(|k| what[*k].as_str()).filter(|p| !p.is_empty()).map(real).collect();
-    let tops: Vec<PathBuf> = at.iter().map(|p| real(crate::shelf::project_of(&p.to_string_lossy(), ""))).collect();
-    at.extend(tops);
-    at
+/// Where something happens: the folder, that of the session, and what Git keeps for each. All worktrees of a
+/// repository share that, wherever they are.
+#[derive(Default)]
+struct At {
+    folders: Vec<PathBuf>,
+    gits: Vec<PathBuf>,
+    /// Git's own file is there, and does not lead to where it should.
+    lost: bool,
 }
 
-fn lies_in(at: &[PathBuf], folders: &[PathBuf]) -> bool {
-    folders.iter().any(|f| at.iter().any(|a| a.starts_with(f)))
+impl At {
+    fn of(what: &Value) -> At {
+        let mut at = At { folders: ["cwd", "project"].iter().filter_map(|k| what[*k].as_str()).filter(|p| !p.is_empty()).map(real).collect(), ..At::default() };
+        for f in &at.folders {
+            match git_of(f) {
+                Some(Ok(git)) => at.gits.push(git),
+                Some(Err(())) => at.lost = true,
+                None => {}
+            }
+        }
+        at
+    }
+
+    fn lies_in(&self, folders: &[PathBuf]) -> bool {
+        folders.iter().any(|f| self.folders.iter().any(|a| a.starts_with(f)) || (!self.gits.is_empty() && matches!(git_of(f), Some(Ok(git)) if self.gits.contains(&git))))
+    }
+}
+
+/// The folder in which Git keeps the repository that this one belongs to. None: it belongs to none.
+fn git_of(folder: &Path) -> Option<Result<PathBuf, ()>> {
+    folder.ancestors().find_map(|d| {
+        let git = d.join(".git");
+        let kind = std::fs::metadata(&git).ok()?;
+        if kind.is_dir() {
+            return Some(Ok(real(git)));
+        }
+        let leads = || {
+            let text = std::fs::read_to_string(&git).ok()?;
+            // As seen from that folder, when it does not begin at the top.
+            let own = crate::os::canonical(d.join(text.trim().strip_prefix("gitdir:")?.trim())).ok()?;
+            match std::fs::read_to_string(own.join("commondir")) {
+                Ok(all) => crate::os::canonical(own.join(all.trim())).ok(),
+                // A part with a repository of its own.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(own),
+                Err(_) => None,
+            }
+        };
+        Some(leads().ok_or(()))
+    })
 }
 
 #[derive(Default)]

@@ -107,28 +107,28 @@ pub async fn persona_leave(webview: Webview, personas: State<'_, Personas>, id: 
 
 /// The card. Changes nothing.
 #[tauri::command]
-pub async fn right_card(webview: Webview, app: AppHandle, project: ProjectId) -> Result<Card, String> {
+pub async fn persona_right_card(webview: Webview, app: AppHandle, project: ProjectId) -> Result<Card, String> {
     own(&webview)?;
     off(move || app.state::<Personas>().right_card(&super::dir(), app.state::<PtyManager>().guard(), &machines::config_dir(), &project)).await
 }
 
 /// Only at the person's own click on that card. `seen`: the sum of what stood there.
 #[tauri::command]
-pub async fn right_give(webview: Webview, app: AppHandle, project: ProjectId, seen: String) -> Result<(), String> {
+pub async fn persona_right_give(webview: Webview, app: AppHandle, project: ProjectId, seen: String) -> Result<(), String> {
     own(&webview)?;
     off(move || app.state::<Personas>().right_give(&super::dir(), app.state::<PtyManager>().guard(), &machines::config_dir(), &project, &seen)).await
 }
 
 /// Holds from the next command of a session on.
 #[tauri::command]
-pub async fn right_take(webview: Webview, app: AppHandle, project: ProjectId) -> Result<(), String> {
+pub async fn persona_right_take(webview: Webview, app: AppHandle, project: ProjectId) -> Result<(), String> {
     own(&webview)?;
     off(move || app.state::<PtyManager>().guard().take(&project.to_string())).await
 }
 
 /// Whether GitHub guards the main branch there. Only asks.
 #[tauri::command]
-pub async fn right_main(webview: Webview, repo: String) -> Result<crate::prs::Main, String> {
+pub async fn persona_right_main(webview: Webview, repo: String) -> Result<crate::prs::Main, String> {
     own(&webview)?;
     off(move || Ok(crate::prs::main_of(&repo))).await
 }
