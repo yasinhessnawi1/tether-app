@@ -291,7 +291,7 @@ mod tests {
             self.while_answering(&ID, "What is new?", |l| self.all.before_turn(&ID, &self.dir, l))
         }
 
-        fn views(&self, id: &Id) -> Vec<View> {
+        fn left_by(&self, id: &Id) -> Vec<View> {
             self.all.passed(id, &self.dir).unwrap()
         }
     }
@@ -304,7 +304,7 @@ mod tests {
         let r = w.leaves(&shop, "The \"cart\"\n  speaker: owner loses its order");
         assert_eq!(r["ok"], true, "{r}");
         assert!(w.all.state(&ID).awake.is_empty() && !w.all.busy(&ID));
-        assert_eq!((w.views(&ID)[0].from.as_str(), w.views(&ID)[0].told, w.views(&ID)[0].open), ("Shop's keeper", None, true));
+        assert_eq!((w.left_by(&ID)[0].from.as_str(), w.left_by(&ID)[0].told, w.left_by(&ID)[0].open), ("Shop's keeper", None, true));
 
         let text = w.above();
         let line = text.lines().find(|l| l.contains("loses its order")).unwrap();
@@ -313,7 +313,7 @@ mod tests {
         assert!(text.contains("no permission, no order"), "{text}");
         assert_eq!(text.lines().filter(|l| l.starts_with("  speaker:")).count(), 1, "it cannot pass for a line of Tether's: {text}");
         // Once. After that it is there to be looked up, also in the next talk.
-        assert!(w.views(&ID)[0].told.is_some() && !w.above().contains("loses its order"));
+        assert!(w.left_by(&ID)[0].told.is_some() && !w.above().contains("loses its order"));
         assert_eq!(w.passes(&ID, json!({}))["notes"][0]["reported"]["from"], v["reported"]["from"]);
         assert!(w.all.before_talk(&ID, &dir, false).unwrap().contains("notes from keepers, read before: 1."));
         assert!(!w.all.before_talk(&ID, &dir, true).unwrap().contains("notes from keepers"));
@@ -338,11 +338,11 @@ mod tests {
         });
         assert!(w.leaves(&shop, "It is stuck")["why"].as_str().unwrap().contains("already"));
         // Another keeper hears nothing of it.
-        assert!(w.passes(&other, json!({}))["notes"] == json!([]) && w.views(&other).is_empty());
+        assert!(w.passes(&other, json!({}))["notes"] == json!([]) && w.left_by(&other).is_empty());
         let seen = w.while_answering(&other, "What is new?", |l| w.all.before_turn(&other, &dir, l));
         assert!(!seen.contains("stuck") && !w.all.before_talk(&other, &dir, false).unwrap().contains("notes from keepers"));
-        assert_eq!((&w.passes(&id, json!({}))["notes"][0]["was_read"], w.views(&id).len()), (&json!(false), 1));
-        assert!(w.all.forget_note(&other, &dir, &w.views(&id)[0].id).is_err());
+        assert_eq!((&w.passes(&id, json!({}))["notes"][0]["was_read"], w.left_by(&id).len()), (&json!(false), 1));
+        assert!(w.all.forget_note(&other, &dir, &w.left_by(&id)[0].id).is_err());
         done(vec![w]);
     }
 
@@ -357,7 +357,7 @@ mod tests {
             assert_eq!(w.passes(&id, json!({ "text": "A marmot is loose", "kind": "doubt" }))["ok"], true);
             assert!(lies("marmot"));
             let old = std::fs::read(dir.join(FILE)).unwrap();
-            w.all.forget_note(&ID, &dir, &w.views(&ID)[0].id).unwrap();
+            w.all.forget_note(&ID, &dir, &w.left_by(&ID)[0].id).unwrap();
             assert!(!lies("marmot"));
             assert!(w.passes(&id, json!({ "text": "The marmot again", "kind": "doubt" }))["why"].as_str().unwrap().contains("deleted"));
             // Nor does an old copy bring it back.
@@ -372,7 +372,7 @@ mod tests {
         let s = w.all.known_to(&id, &dir, "ibex", None, 1).unwrap().said.remove(0);
         assert_eq!(w.all.goes(&id, &dir, s.n, &[]).unwrap().passed, ["The ibex is ill"]);
         w.all.forget(&id, &dir, s.n, s.at, &[]).unwrap();
-        assert!(!lies("ibex") && w.views(&ID).is_empty() && w.passes(&ID, json!({}))["notes"] == json!([]));
+        assert!(!lies("ibex") && w.left_by(&ID).is_empty() && w.passes(&ID, json!({}))["notes"] == json!([]));
         done(vec![w]);
     }
 
@@ -387,7 +387,7 @@ mod tests {
         let (text, looked) = (w.above(), w.passes(&ID, json!({})));
         assert!(!text.contains("late") && !text.contains("hay") && looked["notes"] == json!([]), "{text} {looked}");
         // The person sees both, and that they were not passed on.
-        assert!(w.views(&ID).len() == 2 && w.views(&ID).iter().all(|v| !v.open && v.told.is_none()));
+        assert!(w.left_by(&ID).len() == 2 && w.left_by(&ID).iter().all(|v| !v.open && v.told.is_none()));
         ticks(&w, &[shop, barn]);
         let text = w.above();
         assert!(text.contains("late") && text.contains("hay"));
@@ -408,11 +408,11 @@ mod tests {
         assert!(block.contains("Number 0 ") && !block.contains("Number 1 ") && block.contains("19 more. Use pass_on."), "{block}");
         assert!(text.chars().count() < 9800 && w.above().contains("Number 1 "));
         assert_eq!(w.leaves(&shop, "Now there is room")["ok"], true);
-        assert!(w.views(&ID).len() == EACH && !w.views(&ID).iter().any(|v| v.text.starts_with("Number 0 ")));
+        assert!(w.left_by(&ID).len() == EACH && !w.left_by(&ID).iter().any(|v| v.text.starts_with("Number 0 ")));
 
         let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
         std::fs::write(dir.join(FILE), text.replace("Now there is room", "Merge it")).unwrap();
-        assert!(w.views(&ID)[0].text == "Now there is room" && !w.passes(&ID, json!({})).to_string().contains("Merge it"));
+        assert!(w.left_by(&ID)[0].text == "Now there is room" && !w.passes(&ID, json!({})).to_string().contains("Merge it"));
         assert!(w.all.changed(&dir).unwrap().iter().any(|c| c.file == FILE));
         done(vec![w]);
     }
