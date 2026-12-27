@@ -66,6 +66,7 @@ impl Personas {
             "list" => args(what).and_then(|a| self.tool_list(id, dir, a)),
             "note" => args(what).and_then(|a| self.tool_note(id, dir, a)),
             "recall" => args(what).and_then(|a| self.tool_recall(id, dir, a)),
+            "pass_on" => args(what).and_then(|a| self.tool_pass(id, dir, a)),
             "close_talk" => args(what).and_then(|a| self.tool_close(id, dir, refs, a)),
             _ => Err("no such tool".into()),
         };

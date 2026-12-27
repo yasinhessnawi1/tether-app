@@ -7,7 +7,8 @@
 .ed-tab { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; max-width: 240px; padding: 0 6px 0 12px; border-right: 1px solid var(--border); color: var(--fg-muted); cursor: pointer; user-select: none; -webkit-user-select: none; position: relative; }
 .ed-tab:hover { background: var(--bg-hover); color: var(--fg); }
 .ed-tab.is-active { background: var(--bg); color: var(--fg); }
-.ed-tab.is-active::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 1px; background: var(--accent); }
+.ed-tab.is-active::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--edge); }
+.lay-editor:focus-within .ed-tab.is-active::before { background: var(--accent); }
 .ed-tab-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ed-tab-dot { display: none; width: 8px; height: 8px; border-radius: 50%; background: var(--fg-muted); flex: 0 0 auto; margin: 0 5px; }
 .ed-tab.is-dirty .ed-tab-dot { display: block; }

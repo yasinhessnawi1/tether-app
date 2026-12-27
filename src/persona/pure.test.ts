@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { PersonaGoes, PersonaNote, PersonaProject, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn } from "../api";
-import { ACCOUNT_TEXTS, accountLine, askedFor, buttonsOf, calm, changedWords, dayKey, dayLine, doingWord, draftOf, emptyLine, folderLine, folderList, fromLine, goesLines, hintLine, howLong, isForgotten, keyDoes, kindWord, leftOut, looks, mayWake, missing, movedUp, nameNote, needsTerminal, notedAt, noteActs, noteLine, ordered, partsOf, pieces, refName, setupTexts, signedOut, sorted, stateLine, stillLine, timeOf, tooLong, turnActs, turnLine, usedLine, waitsOf, withOwn, type Draft } from "./pure";
+import { ACCOUNT_TEXTS, accountLine, askedFor, buttonsOf, calm, changedWords, countedLines, dayKey, dayLine, doingWord, draftOf, emptyLine, folderLine, folderList, fromLine, goesLines, goneLine, hintLine, howLong, isForgotten, keyDoes, kindWord, leftOut, looks, mayWake, missing, movedUp, nameNote, needsTerminal, notedAt, noteActs, noteLine, ordered, partsOf, passedLine, pieces, refName, setupTexts, signedOut, sorted, stateLine, stillLine, timeOf, tooLong, turnActs, turnLine, usedLine, waitsOf, withOwn, type Draft } from "./pure";
 
 const HOUR = 3_600_000;
 const tick = (id: string, o: Partial<PersonaTick> = {}): PersonaTick => ({ id, name: id, folders: [{ machine: "this computer", here: true, folder: "/w/" + id }], open: false, seen: 1, sessions: 0, has_keeper: false, ...o });
@@ -19,6 +19,8 @@ const shown = (o: Partial<PersonaShown> = {}): PersonaShown => ({
   since: 0,
   list: [],
   notes: [],
+  passed: [],
+  counted: null,
   on: false,
   today: { usd: 0, turns: 0 },
   changed: [],
@@ -122,12 +124,34 @@ describe("setting up", () => {
   });
 
   it("names what goes with a forgotten message", () => {
-    const none: PersonaGoes = { notes: [], items: [], closing: false, damaged: false, transcripts: [], in_head: false };
+    const none: PersonaGoes = { notes: [], passed: [], items: [], closing: false, damaged: false, transcripts: [], in_head: false };
     expect(goesLines(none, "Ada")).toHaveLength(2);
-    const all = goesLines({ ...none, notes: ["Brief"], items: ["Buy nails", "Paint"], closing: true, damaged: true }, "Ada").join(" ");
-    for (const part of ["“Brief”", "“Buy nails”, “Paint”", "Ada wrote for itself", "damaged files", "cannot be undone"]) expect(all).toContain(part);
+    const all = goesLines({ ...none, notes: ["Brief"], passed: ["It is late"], items: ["Buy nails", "Paint"], closing: true, damaged: true }, "Ada").join(" ");
+    for (const part of ["“Brief”", "“It is late”", "“Buy nails”, “Paint”", "Ada wrote for itself", "damaged files", "cannot be undone"]) expect(all).toContain(part);
     expect(isForgotten({ speaker: "owner", parts: [] })).toBe(true);
+    expect([goneLine({ at: 1, aside: true }, 2), goneLine({ at: 1, aside: false }, 2)].map((t) => /had this message forgotten/.test(t))).toEqual([false, true]);
     expect([isForgotten({ speaker: "owner", parts: [{ typed: "a" }] }), isForgotten({ speaker: "tether", parts: [] })]).toEqual([false, false]);
+  });
+
+  it("says who left a note and whether it was read", () => {
+    const now = Date.now();
+    const line = (told: number | null, open: boolean) => passedLine({ id: "m-1", from: "Shop's keeper", kind: "doubt", text: "x", at: now, told, open }, "Ada", now);
+    expect(line(null, true)).toMatch(/^Shop's keeper, .*looks wrong\. Ada gets it with your next message there\.$/);
+    expect(line(null, false)).toContain("Ada does not get it");
+    expect(line(now, false)).toContain("Ada got it");
+  });
+
+  it("says in two lines what was counted, and nothing before there is something", () => {
+    const none = { messages: { default: 0, acceptEdits: 0, plan: 0, auto: 0, bypass: 0, other: 0 }, pushes: 0, stops: { permission: 0, question: 0, limit: 0, broke: 0, tasks: 0, unclear: 0 }, away: { fine: 0, tight: 0, full: 0, asleep: 0, notKnown: 0 } };
+    const c = (sum: object) => countedLines({ on: true, since: "2026-12-05", sum: { ...none, ...sum } });
+    expect(c({})).toEqual([]);
+    expect(countedLines({ on: true, since: null, sum: none })).toEqual([]);
+    expect(c({ pushes: 1 })).toEqual(["Since 5 Dec no session stood still for 15 minutes.", "Sessions pushed about 1 time."]);
+    const all = c({ stops: { ...none.stops, permission: 3, unclear: 1 }, messages: { ...none.messages, auto: 199, plan: 1 }, away: { ...none.away, fine: 5400, asleep: 1800 }, pushes: 2 });
+    expect(all).toEqual([
+      "Since 5 Dec sessions stood still for 15 minutes 4 times: 3 at a permission or a plan and 1 with no sign whether work is left.",
+      "You were away for 2 hours, and this computer was 75% fine and 25% asleep. You sent 200 messages: 99% in auto mode and under 1% in plan mode. Sessions pushed about 2 times.",
+    ]);
   });
 
   it("lists the newest work first", () => {
@@ -231,7 +255,7 @@ describe("the field", () => {
 
 describe("the talk", () => {
   const now = new Date(2026, 11, 25, 21, 40).getTime();
-  const turn = (o: Partial<PersonaTurn>): PersonaTurn => ({ n: 1, at: now, speaker: "owner", parts: [], about: null, state: "over", end: null, answer: null, live: null, moved: [], ...o });
+  const turn = (o: Partial<PersonaTurn>): PersonaTurn => ({ n: 1, at: now, speaker: "owner", parts: [], about: null, state: "over", end: null, answer: null, live: null, moved: [], aside: false, ...o });
 
   it("makes a button only of a short name that is known", () => {
     const known = { "s-41c0": { name: "The import" }, "q-12ab": { name: "" } };

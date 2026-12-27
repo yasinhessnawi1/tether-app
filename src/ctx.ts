@@ -73,6 +73,10 @@ export interface AppEvents {
   "active-session": SessionInfo | null;
   "editor-tabs": number;           // number of open editor tabs (0 => main.ts collapses the editor pane)
   theme: "dark" | "light";
+  /** The tab in front says something else, or others are news now; also of the terminals. */
+  "front-says": void;
+  /** Others need the person than before. */
+  "needs-you": void;
   /** A tab of a session says something new of itself, see tabSays. */
   "tab-says": void;
   /** What the menu bar can do, or has a tick at, may be something else now. */

@@ -22,6 +22,7 @@ pub mod block;
 pub mod bounds;
 pub mod budget;
 pub mod character;
+pub mod counting;
 #[cfg(feature = "gui")]
 pub mod commands;
 #[cfg(unix)]
@@ -34,6 +35,7 @@ pub mod keepers;
 mod memory;
 pub mod notes;
 pub mod overview;
+mod passed;
 pub mod projects;
 pub mod said;
 pub mod speak;

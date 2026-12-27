@@ -282,7 +282,7 @@ fn a_shell_that_claims_the_tab_is_refused() {
     let find = |key: &str, is: &str| log.iter().find(|l| l[key] == is).cloned().unwrap_or_else(|| panic!("no {key} {is}: {log:#?}"));
 
     // It gets its tools, and through its hooks what Tether puts before a turn.
-    assert_eq!(one.logged("tools")["tools"], json!(["overview", "read", "list", "note", "recall", "close_talk"]));
+    assert_eq!(one.logged("tools")["tools"], json!(["overview", "read", "list", "note", "recall", "pass_on", "close_talk"]));
     let answer = &find("called", "overview")["answer"];
     let found: Value = serde_json::from_str(answer["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!((&answer["isError"], &found["projects"][0]["name"]), (&json!(false), &json!("shop")), "{answer}");

@@ -1,11 +1,11 @@
-import { machineName } from "../names";
 import "./layout.css";
 import { keyText } from "../commands";
 import { h } from "../dom";
 import { look, textPixels } from "../look";
 import { IS_MAC } from "../platform";
 import { icon, type Icon } from "../ui/icons";
-import { HAND_CLAUDE, HAND_FILE, isLow, isSmall, room, type Side } from "./room";
+import { LEVELS } from "./bar";
+import { HAND_CLAUDE, HAND_FILE, isLow, isSmall, moved, room, within, type Line, type Side } from "./room";
 
 const STORE_KEY = "tether.layout";
 
@@ -76,27 +76,79 @@ function iconBtn(of: Icon, title: string): HTMLButtonElement {
   return b;
 }
 
-function drag(el: HTMLElement, onMove: (e: PointerEvent) => void, onEnd: () => void): void {
+interface Split {
+  /** What it parts. */
+  name: string;
+  /** It stands, and moves to the sides. */
+  upright: boolean;
+  /** What it moves in. */
+  area: HTMLElement;
+  line(size: number): Line;
+  move(to: number, size: number): void;
+  /** Tether shares the room again. */
+  reset(): void;
+  done(): void;
+}
+
+/** With the pointer, or with the arrows once Tab has reached it. */
+function splitter(el: HTMLElement, s: Split): void {
+  const box = () => s.area.getBoundingClientRect();
+  const size = () => (s.upright ? box().width : box().height);
+  el.title = "Drag it, or use the arrows. Double click or Enter: as Tether shares it.";
+  for (const [k, v] of Object.entries({ role: "separator", tabindex: "0", "aria-label": s.name, "aria-orientation": s.upright ? "vertical" : "horizontal", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": "50" })) el.setAttribute(k, v);
+  const tell = () => size() > 0 && el.setAttribute("aria-valuenow", String(Math.round((100 * s.line(size()).now) / size())));
+  const move = (to: number) => {
+    if (size() <= 0) return;
+    s.move(to, size());
+    tell();
+  };
+  const reset = () => {
+    s.reset();
+    s.done();
+    tell();
+  };
+  el.addEventListener("focus", tell);
+  el.addEventListener("dblclick", reset);
+  el.addEventListener("keydown", (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    const to = moved(s.line(size()), e.key, s.upright);
+    if (to !== null) {
+      move(to);
+      s.done();
+    } else if (e.key === "Enter") reset();
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  // The keyboard stays with what the person writes in.
+  el.addEventListener("mousedown", (e) => e.preventDefault());
   el.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
-    e.preventDefault();
     try {
       el.setPointerCapture(e.pointerId);
     } catch {
       /* capture is best effort */
     }
+    // The line stays under the pointer, wherever it was caught.
+    const at = (ev: PointerEvent) => (s.upright ? ev.clientX - box().left : ev.clientY - box().top);
+    const off = at(e) - s.line(size()).now;
+    let went = false;
     document.body.classList.add("lay-dragging");
     el.classList.add("is-active");
-    const move = (ev: PointerEvent) => onMove(ev);
+    const drag = (ev: PointerEvent) => {
+      if (!went && Math.abs(at(ev) - off - s.line(size()).now) < 1) return;
+      went = true;
+      move(within(s.line(size()), at(ev) - off));
+    };
     const up = () => {
-      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointermove", drag);
       el.removeEventListener("pointerup", up);
       el.removeEventListener("pointercancel", up);
       document.body.classList.remove("lay-dragging");
       el.classList.remove("is-active");
-      onEnd();
+      if (went) s.done();
     };
-    el.addEventListener("pointermove", move);
+    el.addEventListener("pointermove", drag);
     el.addEventListener("pointerup", up);
     el.addEventListener("pointercancel", up);
   });
@@ -120,6 +172,9 @@ export interface Layout {
   editorEl: HTMLElement;
   claudeEl: HTMLElement;
   shellEl: HTMLElement;
+  /** The top bar: what is in front, and who else waits or is done. */
+  hereEl: HTMLElement;
+  countsEl: HTMLElement;
   toggleSidebar(): void;
   setShellVisible(v: boolean): void;
   shellVisible(): boolean;
@@ -131,7 +186,6 @@ export interface Layout {
   textChanged(): void;
   /** The person pressed File, Both or Claude. */
   onRoom(cb: (show: Side | "both") => void): void;
-  setWorkspaceLabel(machine: string | null, path: string): void;
   onToggleShell(cb: () => void): void;
 }
 
@@ -166,10 +220,12 @@ export function buildLayout(app: HTMLElement): Layout {
   const shellEl = mount();
 
   // top bar
-  const wsMachine = h("span", { class: "lay-ws-machine lay-hidden" });
-  const wsPath = h("span", { class: "lay-ws-path" }, "No workspace");
+  const hereEl = h("div", { class: "top-here" });
+  const countsEl = h("div", { class: "top-counts" });
   const btnSidebar = iconBtn("side", `Toggle sidebar (${keyText("sidebar", IS_MAC)})`);
   const btnShell = iconBtn("panel", `Toggle shell panel (${keyText("panel", IS_MAC)} or Ctrl+\`)`);
+  btnSidebar.dataset.agent = LEVELS.sidebar;
+  btnShell.dataset.agent = LEVELS.panel;
   const sides = ([["file", "File", "Show the file"], ["both", "Both", "Show them side by side all the same"], ["claude", "Claude", "Show Claude"]] as const).map(([show, label, title]) => {
     const b = h("button", { type: "button", title }, label);
     b.addEventListener("click", () => {
@@ -182,17 +238,10 @@ export function buildLayout(app: HTMLElement): Layout {
     return [show, b] as const;
   });
   /** There while a file and Claude do not fit side by side. */
-  const pick = h("div", { class: "lay-room lay-hidden", role: "group", "aria-label": "File and Claude" }, ...sides.map(([, b]) => b));
-  const top = h(
-    "div",
-    { class: "lay-top" },
-    h("span", { class: "lay-brand" }, "Tether"),
-    h("div", { class: "lay-ws" }, wsMachine, wsPath),
-    pick,
-    h("div", { class: "lay-top-actions" }, btnSidebar, btnShell),
-  );
+  const pick = h("div", { class: "lay-room lay-hidden", role: "group", "aria-label": "File and Claude", "data-agent": LEVELS.room }, ...sides.map(([, b]) => b));
+  // What is in front takes the room that is left, so nothing beside it moves when a count or the switch comes.
+  const top = h("div", { class: "lay-top", "data-part": "top" }, btnSidebar, hereEl, countsEl, pick, btnShell);
   top.setAttribute("data-tauri-drag-region", "");
-  Object.assign(top.dataset, { part: "top", agent: "free" });
 
   // sidebar
   const secSessions = h(
@@ -299,63 +348,65 @@ export function buildLayout(app: HTMLElement): Layout {
   new ResizeObserver(() => (small !== isSmall(root.clientWidth, look().size) ? apply() : share())).observe(row);
   new ResizeObserver(() => small !== isSmall(root.clientWidth, look().size) && apply()).observe(root);
 
-  drag(
-    splitSidebar,
-    (e) => {
-      const left = body.getBoundingClientRect().left;
-      const max = Math.max(200, body.clientWidth * SIDEBAR_MOST);
-      st.sidebarW = Math.round(Math.min(max, Math.max(180, e.clientX - left)));
-      sidebar.style.width = st.sidebarW + "px";
+  const kept = () => {
+    apply();
+    save();
+  };
+  splitter(splitSidebar, {
+    name: "Width of the sidebar",
+    upright: true,
+    area: body,
+    line: (all) => ({ now: sidebar.offsetWidth, min: 180, max: Math.max(200, all * SIDEBAR_MOST) }),
+    move(to) {
+      st.sidebarW = to;
+      sidebar.style.width = to + "px";
     },
-    save,
-  );
-  drag(
-    splitSide,
-    (e) => {
-      const r = sidebar.getBoundingClientRect();
-      if (r.height <= 0) return;
-      st.sessionsFrac = Math.min(0.85, Math.max(0.15, (e.clientY - r.top) / r.height));
+    reset: () => void (st.sidebarW = DEFAULTS.sidebarW),
+    done: kept,
+  });
+  splitter(splitSide, {
+    name: "Height of the sessions",
+    upright: false,
+    area: sidebar,
+    line: (all) => ({ now: secSessions.offsetHeight, min: 0.15 * all, max: 0.85 * all }),
+    move(to, all) {
+      st.sessionsFrac = to / all;
       secSessions.style.flex = "0 0 " + (st.sessionsFrac * 100).toFixed(2) + "%";
       secFiles.style.flex = "1 1 0";
     },
-    save,
-  );
-  splitSide.title = "Drag to share the height. Double click: Tether shares it.";
-  splitSide.addEventListener("dblclick", () => {
-    st.sessionsFrac = null;
-    apply();
-    save();
+    reset: () => void (st.sessionsFrac = null),
+    done: kept,
   });
-  drag(
-    splitEditor,
-    (e) => {
-      const r = row.getBoundingClientRect();
-      if (r.width <= 0) return;
-      const minClaude = Math.min(HAND_CLAUDE, r.width - 120);
-      const maxClaude = Math.max(minClaude, r.width - HAND_FILE);
-      const w = Math.min(maxClaude, Math.max(minClaude, r.right - e.clientX));
-      st.claudeFrac = Math.min(0.9, Math.max(0.1, w / r.width));
+  splitter(splitEditor, {
+    name: "Width of the file beside Claude",
+    upright: true,
+    area: row,
+    line(all) {
+      const claude = Math.min(HAND_CLAUDE, all - 120);
+      return { now: editorPane.offsetWidth, min: Math.min(HAND_FILE, all - claude), max: all - claude };
+    },
+    move(to, all) {
+      st.claudeFrac = Math.min(0.9, Math.max(0.1, (all - to) / all));
       share();
     },
-    save,
-  );
-  splitEditor.title = "Drag to share the room. Double click: Tether shares it.";
-  splitEditor.addEventListener("dblclick", () => {
-    st.claudeFrac = null;
-    st.both = false;
-    apply();
-    save();
+    reset() {
+      st.claudeFrac = null;
+      st.both = false;
+    },
+    done: kept,
   });
-  drag(
-    splitShell,
-    (e) => {
-      const r = main.getBoundingClientRect();
-      const max = Math.max(100, r.height - 120);
-      st.shellH = Math.round(Math.min(max, Math.max(80, r.bottom - e.clientY)));
+  splitter(splitShell, {
+    name: "Height of the terminal panel",
+    upright: false,
+    area: main,
+    line: (all) => ({ now: all - shellPane.offsetHeight, min: all - Math.max(100, all - 120), max: all - 80 }),
+    move(to, all) {
+      st.shellH = Math.round(all - to);
       shellPane.style.height = st.shellH + "px";
     },
-    save,
-  );
+    reset: () => void (st.shellH = DEFAULTS.shellH),
+    done: kept,
+  });
 
   const toggleSidebar = () => {
     if (small) sideOpen = !sideOpen;
@@ -424,6 +475,8 @@ export function buildLayout(app: HTMLElement): Layout {
     editorEl,
     claudeEl,
     shellEl,
+    hereEl,
+    countsEl,
     toggleSidebar,
     setShellVisible(v) {
       if (st.shellVisible === v) return;
@@ -447,18 +500,6 @@ export function buildLayout(app: HTMLElement): Layout {
     textChanged: apply,
     onRoom(cb) {
       roomCb = cb;
-    },
-    setWorkspaceLabel(machine, path) {
-      if (machine === null) {
-        wsMachine.classList.add("lay-hidden");
-        wsPath.textContent = "No workspace";
-        wsPath.title = "";
-        return;
-      }
-      wsMachine.classList.remove("lay-hidden");
-      wsMachine.textContent = machineName(machine);
-      wsPath.textContent = path;
-      wsPath.title = path;
     },
     onToggleShell(cb) {
       toggleShellCb = cb;

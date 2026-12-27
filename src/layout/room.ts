@@ -44,3 +44,18 @@ export const isSmall = (width: number, size: number): boolean => width * 100 < S
 /** Below this height of the sidebar its lower part folds by itself. */
 const LOW = 600;
 export const isLow = (height: number, size: number): boolean => height * 100 < LOW * size;
+
+/** Where the line between two parts stands, from the left or the top, and how far it goes. */
+export interface Line { now: number; min: number; max: number }
+
+export const within = ({ min, max }: Line, to: number): number => Math.round(Math.min(Math.max(min, max), Math.max(min, to)));
+
+/** One press of an arrow, in px. */
+const PRESS = 16;
+/** Where a key moves the line; null for one that does not. `upright`: it stands, and moves to the sides. */
+export function moved(line: Line, key: string, upright: boolean): number | null {
+  if (key === "Home") return within(line, line.min);
+  if (key === "End") return within(line, line.max);
+  const by = key === (upright ? "ArrowLeft" : "ArrowUp") ? -PRESS : key === (upright ? "ArrowRight" : "ArrowDown") ? PRESS : 0;
+  return by ? within(line, line.now + by) : null;
+}

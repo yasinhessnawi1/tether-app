@@ -78,8 +78,13 @@ your ticked projects you want one and names the most used first, you read who it
 makes it. It is told of its own project and of no other, neither the name nor how many there are, and it finds what you told Varde about
 that project, but not what Varde answered. All of them use the accounts, the model and the switch you chose. One
 is awake at a time: when you turn to another, the one that rests ends its process and keeps its talk, and one that
-is answering is not interrupted. It is called after its project; a name of its own it cannot have yet. The
-personas do not talk to each other.
+is answering is not interrupted. It is called after its project; a name of its own it cannot have yet.
+
+The personas do not talk to each other. One thing goes up and nothing comes down: while a keeper answers you, it can
+leave one short note for the persona above all projects. That is a program's own words, so it allows nothing and
+orders nothing, and the one above is told who left it. It wakes nobody and is read with your next message up there.
+You see each note at both of them and can delete it. When you have the message forgotten at which it was left, it
+goes too. A keeper's note is not passed on while its project has no tick, or when it names another one without.
 
 When you tell it how you want something, it notes your sentence and what it takes from it. That is in use from
 its next answer on, in every talk, and one line under your message has *Undo*. Only a sentence that you typed
@@ -92,9 +97,19 @@ the tab says so, and until you click there only messages that the memory has are
 that talk still has the text; Tether shows where it lies and does not write into it. The persona may still have
 it in its head until you begin a new talk, for which there is a button.
 
-When a program changes the settings, the projects, the list, the notes, the talk or the memory in `persona`, that
-counts only after you have seen it and clicked. A program that also forges what Tether keeps there to notice
-this (`accepted.json`, `key`) is not stopped.
+While a persona is switched on, Tether counts for itself on this computer: how often sessions stood still for a
+quarter of an hour and at what (a permission, a question, a limit, open tasks on their own list), how much of the
+time you were away the Mac had room, was short of memory or slept, in which mode you send your messages, and how
+often sessions push. It begins anew when Tether starts. It reads that from the transcripts and from the Mac itself; no hook is installed and no session
+notices it. It counts all sessions on this computer that you talk to, also in projects without a tick. Kept are only
+numbers for each of the last 31 days, in `persona/counted.json`: no text, no command and no name. No persona is
+told, and nothing is done because of them. The tab of the persona above all shows the sums of seven days, with a
+button to stop it and one to delete them. The number of pushes is only nearly right: one that a script makes inside is not seen. And "away" is 20 minutes
+without a key or the pointer, which Tether cannot tell on Linux.
+
+When a program changes the settings, the projects, the list, the notes, what keepers left, the talk or the
+memory in `persona`, that counts only after you have seen it and clicked. A program that also forges what
+Tether keeps there to notice this (`accepted.json`, `key`) is not stopped.
 
 ## Install
 

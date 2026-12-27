@@ -423,6 +423,21 @@ function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, sho
           folded,
           leave,
           list: (op, ids) => void list(op, ids.map((id) => ({ id }))),
+          drop: (p) => void act(async () => {
+            await api.personaForgetNote(id, p.id);
+            ctx.toast("Deleted.");
+            await look();
+            // The button that had the keyboard is gone.
+            if (document.activeElement === document.body) (content.querySelector<HTMLElement>('[data-key^="passed "]') ?? pane).focus();
+          }),
+          count: (op) => void act(async () => {
+            if (op === "delete") {
+              await api.personaUncount();
+              ctx.toast("Deleted.");
+            } else await api.personaQuiet("counting", op === "off");
+            await look();
+            if (document.activeElement === document.body) (content.querySelector<HTMLElement>('[data-key="count"]') ?? pane).focus();
+          }),
           add: adding,
         }),
       );

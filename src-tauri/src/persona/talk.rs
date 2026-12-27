@@ -317,6 +317,8 @@ pub struct Talk {
     moved: Option<(Option<String>, String)>,
     /// The short names as they are now, for the next answer that is written down.
     names: BTreeMap<String, String>,
+    /// Turns whose words stand in the file and are held back here, with what each is called.
+    aside: BTreeMap<u64, String>,
     todo: Vec<Do>,
 }
 
@@ -1117,6 +1119,22 @@ impl Talk {
         all
     }
 
+    /// Holds the words of these turns back, and nothing is written down about it. `name`: what it is called, when it
+    /// is one of them. Unlike what was forgotten each of them is still there to be seen, also one that never went out.
+    pub fn puts_aside(&mut self, name: impl Fn(&Turn) -> Option<String>) {
+        for e in self.turns.values_mut().filter(|e| !e.parts.is_empty()) {
+            let Some(name) = name(e) else { continue };
+            (e.parts, e.answer, e.names, e.about) = (Vec::new(), None, BTreeMap::new(), None);
+            e.leave();
+            self.aside.insert(e.n, name);
+        }
+    }
+
+    /// Of those that are held back these were forgotten.
+    pub fn were_forgotten(&mut self, gone: impl Fn(&str) -> bool) {
+        self.aside.retain(|_, name| !gone(name));
+    }
+
     /// Whether Claude still has a conversation that goes on, or could.
     pub fn has_one(&self, now: u64) -> bool {
         self.run.is_some() || self.carry || self.last.as_ref().is_some_and(|l| now < l.at + GOES_ON_WITHIN)
@@ -1159,7 +1177,7 @@ impl Talk {
             TurnState::Over(end) => ("over", Some(end.clone())),
         };
         let answer = e.answer.as_ref().map(|(at, text)| Answer { at: *at, text: text.clone(), names: e.names.clone() });
-        View { n: e.n, at: e.at, speaker: e.speaker, parts: e.parts.clone(), about: e.about.clone(), state, end, answer, live: self.live(e.n), moved: e.moved.clone() }
+        View { n: e.n, at: e.at, speaker: e.speaker, parts: e.parts.clone(), about: e.about.clone(), state, end, answer, live: self.live(e.n), moved: e.moved.clone(), aside: self.aside.contains_key(&e.n) }
     }
 }
 
@@ -1260,6 +1278,8 @@ pub struct View {
     pub answer: Option<Answer>,
     pub live: Option<String>,
     pub moved: Vec<String>,
+    /// Its words are held back, and were not forgotten as far as anybody knows.
+    pub aside: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

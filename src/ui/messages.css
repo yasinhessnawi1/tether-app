@@ -1,7 +1,7 @@
 /* The one line for messages: in the foot of the sidebar, and in the top bar while that is hidden. It is always
    there and always as high, so nothing moves when something is said. */
 .msg { flex: none; display: flex; align-items: center; min-width: 0; height: 2.8rem; padding-right: 0.8rem; border-top: 1px solid var(--border); color: var(--fg-muted); font-size: 1.2rem; }
-.lay-top > .msg { flex: 0 1 36rem; padding: 0; border: 0; }
+.lay-top > .msg { flex: 0 4 36rem; min-width: 12rem; padding: 0; border: 0; }
 .msg-open { flex: 1; display: flex; align-items: center; gap: 0.6rem; min-width: 0; height: 100%; padding: 0 0.8rem 0 1.2rem; text-align: left; }
 .msg-open:hover { background: var(--bg-hover); color: var(--fg); }
 .msg-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

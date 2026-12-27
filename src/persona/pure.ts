@@ -1,4 +1,4 @@
-import type { PersonaChanged, PersonaGoes, PersonaNote, PersonaPart, PersonaSession, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn, PersonaUsed, PersonaWait, PersonaOne } from "../api";
+import type { PersonaChanged, PersonaCounted, PersonaGoes, PersonaNote, PersonaOne, PersonaPart, PersonaPassed, PersonaSession, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn, PersonaUsed, PersonaWait } from "../api";
 
 /** Only what stands in the field at first; the person gives it any name. */
 export const NAME = "Varde";
@@ -292,7 +292,7 @@ export const FORGOTTEN = "forgotten.jsonl";
 export function changedWords(c: PersonaChanged): { what: string; none: string; is: string; back: string } {
   if (c.file.startsWith("talks/")) return { what: "The talk. It holds lines that Tether has not written. They count for nothing until you decide.", none: "The talk without these lines.", is: "The lines that were added or changed", back: "Take these lines out" };
   if (c.file.startsWith("memory/")) return { what: "Its memory of your talks. It holds pieces that Tether has not written. They count for nothing until you decide. What was changed in it is back from the talk.", none: "The memory without these pieces.", is: "The pieces that were added or changed", back: "Take these pieces out" };
-  if (c.file === FORGOTTEN) return { what: "The list of what you had forgotten is gone or was changed. Old copies could bring words back. Until you click, a message that its memory does not have looks here as if it was forgotten, and nothing old comes into the memory. After that, all that stands in the files is there again.", none: "", is: "", back: "" };
+  if (c.file === FORGOTTEN) return { what: "The list of what you had forgotten is gone or was changed. Old copies could bring words back. Until you click, a message that its memory does not have is held back: the talk says where one is, without its words. Nothing old comes into the memory. After that, all that stands in the files is there again.", none: "", is: "", back: "" };
   return { what: `${FILES[c.file] ?? "A file of it"}. What you agreed to last stays in force until you decide.`, none: "Nothing yet.", is: "What stands in the file", back: c.was === null ? "Take the file away" : "Put back what counts" };
 }
 
@@ -325,12 +325,17 @@ export const notedAt = (all: readonly PersonaNote[], n: number): PersonaNote[] =
 /** The person had its words forgotten. */
 export const isForgotten = (t: Pick<PersonaTurn, "speaker" | "parts">): boolean => t.speaker === "owner" && !t.parts.length;
 
+/** What stands in place of its words. */
+export const goneLine = (t: Pick<PersonaTurn, "at" | "aside">, now: number): string =>
+  t.aside ? `This message from ${timeOf(t.at, now)} is held back, because the list of what you had forgotten is not whole. Decide about the list above.` : `You had this message forgotten. It was from ${timeOf(t.at, now)}.`;
+
 /** What goes when a message is forgotten, and what does not. Each is a paragraph. */
 export function goesLines(g: PersonaGoes, name: string): string[] {
   const quoted = (all: string[]) => all.map((t) => `“${t}”`).join(", ");
   return [
     "Your message, its answer and what the memory has of them are deleted. This cannot be undone.",
     g.notes.length > 0 && `This goes with it, because it was noted there: ${quoted(g.notes)}.`,
+    g.passed.length > 0 && `${name} left this for the one above all projects then, and it goes too: ${quoted(g.passed)}. If that one has read it, it may still have it in its talk.`,
     g.items.length > 0 && `${name} put this on our list then, and it goes too: ${quoted(g.items)}.`,
     g.closing && `The note that ${name} wrote for itself at the end of that talk goes too.`,
     g.damaged && "The damaged files of its memory go too, because nobody can take single words out of them.",
@@ -342,6 +347,37 @@ export const STAYS_WITH_CLAUDE = "Claude's own record of that talk still has the
 export const IN_HEAD = (name: string): string => `${name} may still have it in its head until its talk begins anew.`;
 
 // ---------------------------------------------------------------- the side
+
+const PASSED_IS: Record<PersonaPassed["kind"], string> = { needs: "Says that something is missing", done: "Says that something is done", doubt: "Says that something looks wrong" };
+
+/** Under a note that a keeper left. `above`: the name of the one it is for. */
+export const passedLine = (p: PersonaPassed, above: string, now: number): string =>
+  [
+    `${p.from}, ${timeOf(p.at, now)}`,
+    PASSED_IS[p.kind],
+    p.told !== null ? `${above} got it ${timeOf(p.told, now)}` : p.open ? `${above} gets it with your next message there` : `${above} does not get it: a project in it has no tick`,
+  ].join(". ") + ".";
+
+const MODES: [keyof PersonaCounted["sum"]["messages"], string][] = [["auto", "in auto mode"], ["acceptEdits", "with edits accepted"], ["plan", "in plan mode"], ["default", "in the default mode"], ["bypass", "without permission prompts"], ["other", "in another mode"]];
+
+/** What was counted, in two lines. Empty: nothing yet. */
+export function countedLines(c: PersonaCounted): string[] {
+  const { messages, pushes, stops, away } = c.sum;
+  const all = (o: object) => Object.values(o).reduce((a: number, b: number) => a + b, 0);
+  const [stood, wrote, gone] = [all(stops), all(messages), all(away)];
+  if (!c.since || !(stood || wrote || gone || pushes)) return [];
+  const [, month, day] = c.since.split("-").map(Number);
+  const some = (rows: [number, string][]) => list(rows.filter(([n]) => n > 0).map(([n, what]) => `${n} ${what}`));
+  // Less than a percent is still something.
+  const part = (n: number, of: number) => (n * 100 < of ? "under 1%" : `${Math.floor((n * 100) / of)}%`);
+  const at = some([[stops.permission, "at a permission or a plan"], [stops.question, "at a question"], [stops.limit, "at a limit"], [stops.broke, "after an answer that broke off"], [stops.tasks, "with open tasks on their own list"], [stops.unclear, "with no sign whether work is left"]]);
+  const room = list(([[away.fine, "fine"], [away.tight, "short of memory"], [away.full, "out of memory"], [away.asleep, "asleep"], [away.notKnown, "not known"]] as [number, string][]).filter(([n]) => n > 0).map(([n, what]) => `${part(n, gone)} ${what}`));
+  const modes = list(MODES.filter(([k]) => messages[k] > 0).map(([k, name]) => `${part(messages[k], wrote)} ${name}`));
+  return [
+    `Since ${day} ${MONTHS[month - 1].slice(0, 3)} ` + (stood ? `sessions stood still for 15 minutes ${count(stood, "time")}: ${at}.` : "no session stood still for 15 minutes."),
+    [gone > 0 && `You were away for ${howLong(gone * 1000)}, and this computer was ${room}.`, wrote > 0 && `You sent ${count(wrote, "message")}: ${modes}.`, `Sessions pushed about ${count(pushes, "time")}.`].filter(Boolean).join(" "),
+  ];
+}
 
 export interface Waits extends PersonaWait { project: string }
 

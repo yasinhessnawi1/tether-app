@@ -7,15 +7,16 @@ use std::sync::MutexGuard;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::bounds::{Bounds, STILL};
+use super::bounds::{Bounds, COUNTING, STILL};
 use super::accepted::Changed;
 use super::budget::{self, Used};
 use super::overview::{self, Place, Sources, Still};
 use super::list::{self, Ours};
 use super::notes;
+use super::passed;
 use super::keepers::One;
 use super::projects::{self, Known, Sight, RECENT};
-use super::{character, is_on, lock, which, Id, Personas, ProjectId};
+use super::{character, counting, is_on, lock, which, Id, Personas, ProjectId};
 use crate::desk::HERE;
 use crate::types::Profile;
 
@@ -44,6 +45,10 @@ pub struct Shown {
     pub list: Value,
     /// How the person wants it: what it noted, the newest first.
     pub notes: Vec<notes::View>,
+    /// What keepers left for the one above, the newest first. At a keeper only its own.
+    pub passed: Vec<passed::View>,
+    /// What was counted on this computer, at the one above all.
+    pub counted: Option<counting::View>,
     /// The switch.
     pub on: bool,
     pub today: Used,
@@ -168,6 +173,16 @@ impl Personas {
             problem.push(e);
             Vec::new()
         });
+        let passed = self.passed(id, dir).unwrap_or_else(|e| {
+            problem.push(e);
+            Vec::new()
+        });
+        let counted = (*id == Id::Varde).then(|| {
+            self.counted(dir).unwrap_or_else(|e| {
+                problem.push(e);
+                counting::View::default()
+            })
+        });
         let ours: Ours = self.counts(dir, list::FILE).map_err(|e| problem.push(e)).unwrap_or_default();
         let listed = ours.projects();
         let mut refs = lock(&self.0.refs);
@@ -215,6 +230,8 @@ impl Personas {
             since: self.0.began,
             list: ours.shown(Sight::of(id, &known, &open), true),
             notes,
+            passed,
+            counted,
             on: is_on(dir),
             today,
             changed,
@@ -275,8 +292,11 @@ impl Personas {
 
     /// Closes a kind of line that comes by itself, or opens it again.
     pub fn quiet(&self, dir: &Path, kind: &str, on: bool) -> Result<(), String> {
-        let _held = self.files();
-        self.change_bounds(dir, |b| b.set_quiet(kind, on))?
+        let held = self.files();
+        self.change_bounds(dir, |b| b.set_quiet(kind, on))??;
+        drop(held);
+        // What lies between a no and the next yes is never counted.
+        if kind == COUNTING { self.count_anew(dir) } else { Ok(()) }
     }
 }
 

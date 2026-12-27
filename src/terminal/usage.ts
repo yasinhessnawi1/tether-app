@@ -1,40 +1,24 @@
-// How much each tab is used, and what that makes of it. Import-free, so it can be table-tested.
+// How much each tab is used, and the order of the tabs. Import-free, so it can be table-tested.
 
 /** After this much time spent in Tether, an older second counts half. */
 const HALF_S = 60 * 60;
-/** Before that much use nothing is said about anybody. */
-const ENOUGH_S = 5 * 60;
-/** A tab this new, in seconds of use, is not called little used yet. */
-const NEW_S = 10 * 60;
-
-export type Weight = "main" | "minor" | "";
-interface Row { s: number; /** Reading of `total` when it was opened. */ from: number }
 
 /** Counts only time in which somebody was there; a night changes nothing. */
 export class Usage {
-  private rows = new Map<string, Row>();
-  private total = 0;
+  private rows = new Map<string, number>();
 
   constructor(raw: string | null = null) {
     try {
-      const v = JSON.parse(raw ?? "null") as { total?: unknown; rows?: unknown } | null;
-      if (!v || typeof v.total !== "number" || !(v.total >= 0) || !Array.isArray(v.rows)) return;
-      this.total = v.total;
-      for (const r of v.rows as unknown[]) {
-        if (!Array.isArray(r) || typeof r[0] !== "string" || !(r[1] >= 0) || !(r[2] >= 0)) continue;
-        this.rows.set(r[0], { s: Number(r[1]), from: Math.min(Number(r[2]), v.total) });
-      }
+      const v = JSON.parse(raw ?? "null") as { rows?: unknown } | null;
+      if (!v || !Array.isArray(v.rows)) return;
+      for (const r of v.rows as unknown[]) if (Array.isArray(r) && typeof r[0] === "string" && r[1] >= 0) this.rows.set(r[0], Number(r[1]));
     } catch {
       /* starts from nothing */
     }
   }
 
   text(): string {
-    return JSON.stringify({ total: Math.round(this.total), rows: [...this.rows].map(([k, r]) => [k, Math.round(r.s), Math.round(r.from)]) });
-  }
-
-  opened(key: string): void {
-    if (!this.rows.has(key)) this.rows.set(key, { s: 0, from: this.total });
+    return JSON.stringify({ rows: [...this.rows].map(([k, s]) => [k, Math.round(s)]) });
   }
 
   /** Forgets every tab that is not in `keys`. */
@@ -43,26 +27,15 @@ export class Usage {
   }
 
   spend(key: string, seconds: number): void {
-    this.opened(key);
     const fade = 0.5 ** (seconds / HALF_S);
-    for (const r of this.rows.values()) r.s *= fade;
-    this.rows.get(key)!.s += seconds;
-    this.total += seconds;
+    for (const [k, s] of this.rows) this.rows.set(k, s * fade);
+    this.rows.set(key, (this.rows.get(key) ?? 0) + seconds);
   }
 
   /** The tab's part of the time spent in these tabs, 0 to 1. */
   share(key: string, keys: readonly string[]): number {
-    const sum = keys.reduce((n, k) => n + (this.rows.get(k)?.s ?? 0), 0);
-    return sum ? (this.rows.get(key)?.s ?? 0) / sum : 0;
-  }
-
-  weight(key: string, keys: readonly string[]): Weight {
-    if (keys.length < 3 || this.total < ENOUGH_S) return "";
-    const even = 1 / keys.length;
-    const part = this.share(key, keys);
-    if (part >= Math.max(0.25, even * 1.5)) return "main";
-    const age = this.total - (this.rows.get(key)?.from ?? this.total);
-    return part <= even / 4 && age >= NEW_S ? "minor" : "";
+    const sum = keys.reduce((n, k) => n + (this.rows.get(k) ?? 0), 0);
+    return sum ? (this.rows.get(key) ?? 0) / sum : 0;
   }
 
   /** Most used first; equal ones stay as they are. */
@@ -77,5 +50,23 @@ export function inOrder(keys: readonly string[], saved: readonly string[]): stri
   keys.forEach((k, i) => {
     if (!out.includes(k)) out.splice(i === 0 ? 0 : out.indexOf(keys[i - 1]) + 1, 0, k);
   });
+  return out;
+}
+
+/** Where a key leads along the strip; null for one that leads nowhere. */
+export function along(count: number, at: number, key: string): number | null {
+  if (!count) return null;
+  if (key === "ArrowRight") return Math.min(at + 1, count - 1);
+  if (key === "ArrowLeft") return Math.max(at - 1, 0);
+  if (key === "Home") return 0;
+  return key === "End" ? count - 1 : null;
+}
+
+/** `keys` with this one a place further to the left or to the right. */
+export function shifted(keys: readonly string[], key: string, by: 1 | -1): string[] {
+  const out = [...keys];
+  const at = out.indexOf(key);
+  if (at < 0 || out[at + by] === undefined) return out;
+  [out[at], out[at + by]] = [out[at + by], out[at]];
   return out;
 }

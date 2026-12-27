@@ -22,7 +22,7 @@ function strip(ids: { id: string | null; takenId: string | null }) {
   const el = () => ({ remove() {}, style: {} });
   const view = Object.assign(Object.create(TermView.prototype), { gen: 0, resizeTimer: null, term: { dispose() {} }, ...ids });
   const tab = { key: "k", view, titleTimer: null, tabEl: el(), paneEl: el(), spec: {}, meta: {} };
-  return Object.assign(Object.create(TermTabs.prototype), { tabs: [tab], opts: {}, active: null, fixed: [], fixedOn: null, empty: el(), waiting: el(), line: { classList: { toggle() {} } } }) as TermTabs;
+  return Object.assign(Object.create(TermTabs.prototype), { tabs: [tab], ctx: { emit() {} }, opts: {}, active: null, fixed: [], fixedOn: null, empty: el(), line: { classList: { toggle() {} } } }) as TermTabs;
 }
 
 beforeEach(() => void (calls.length = 0));
@@ -45,7 +45,7 @@ it("a session that moves to another account ends also on the device that shows i
   const asked: string[] = [];
   const move = (yes: boolean) => {
     const s = strip({ id: null, takenId: "far-3" });
-    const ctx = { confirm: async (text: string) => (asked.push(text), yes) };
+    const ctx = { emit() {}, confirm: async (text: string) => (asked.push(text), yes) };
     const tab = (s as unknown as { tabs: object[] }).tabs[0];
     Object.assign(s, { active: tab, asking: new Set(), activate() {}, ctx, opts: { confirmText: "Close this tab?" } });
     Object.assign((tab as { view: object }).view, { focus() {} });

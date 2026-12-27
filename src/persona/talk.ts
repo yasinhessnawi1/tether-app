@@ -1,7 +1,7 @@
 import { api, type PersonaEvent, type PersonaShown, type PersonaTurn } from "../api";
 import { clear, h } from "../dom";
 import { calmButton } from "./button";
-import { dayKey, dayLine, emptyLine, fromLine, hintLine, isForgotten, keyDoes, notedAt, partsOf, pieces, refName, timeOf, tooLong, turnActs, turnLine, type Block, type Piece } from "./pure";
+import { dayKey, dayLine, emptyLine, fromLine, goneLine, hintLine, isForgotten, keyDoes, notedAt, partsOf, pieces, refName, timeOf, tooLong, turnActs, turnLine, type Block, type Piece } from "./pure";
 
 /** So many messages at once. */
 const COUNT = 30;
@@ -111,7 +111,7 @@ export function mountTalk(acts: TalkActs): Talk {
 
   const row = (t: PersonaTurn): HTMLElement => {
     const now = Date.now();
-    if (isForgotten(t)) return h("article", { class: "psn-turn is-forgotten", "data-n": t.n }, h("div", { class: "psn-dim" }, `You had this message forgotten. It was from ${timeOf(t.at, now)}.`));
+    if (isForgotten(t)) return h("article", { class: "psn-turn is-forgotten", "data-n": t.n }, h("div", { class: "psn-dim" }, goneLine(t, now)));
     const from = fromLine(t);
     const line = turnLine(t, now);
     const { back, send } = turnActs(t);

@@ -34,7 +34,7 @@ pub struct Draft {
 }
 
 /// It stands on a command line too, where a dash would begin a flag.
-fn name_of(project: &str) -> String {
+pub(super) fn name_of(project: &str) -> String {
     let short = said::one_line(project, 30);
     let short = short.trim_start_matches(['-', ' ']);
     format!("{}'s keeper", if short.is_empty() { "The project" } else { short })
@@ -187,7 +187,7 @@ impl Personas {
 }
 
 #[cfg(all(test, feature = "memory"))]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::machines::tests::temp_dir;
     use crate::persona::memory::tests::{done, shop_and_barn, ticks, World, HOUR, ID};
@@ -195,7 +195,7 @@ mod tests {
     use serde_json::json;
 
     /// With keepers for Shop and Barn.
-    fn born(dir: &Path) -> (World, [ProjectId; 2]) {
+    pub fn born(dir: &Path) -> (World, [ProjectId; 2]) {
         let w = World::new(dir);
         let two = shop_and_barn(&w);
         w.all.change_bounds(dir, |b| (b.accounts, b.name) = (vec!["/a".into()], Some("Ada".into()))).unwrap();

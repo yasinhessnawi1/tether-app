@@ -1,6 +1,6 @@
 //! What the person has forgotten: a message with its answer, or a note. First it is written down that
 //! something was forgotten, without a word of it. Everything that holds words of the talk goes by that:
-//! the talk, the memory, the list and the notes. So nothing brings them back, whether that is another
+//! the talk, the memory, the list, the notes and what a keeper left. So nothing brings them back, whether that is another
 //! Tether that still has them, an older one, or a copy that was put back.
 
 use std::collections::HashSet;
@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::awake::transcript;
 use super::list::{self, Ours};
 use super::notes::{self, Notes};
+use super::passed;
 use super::speak::{key_of, mark, name};
 use super::tab::Account;
 use super::talk::{Part, Turn};
@@ -154,6 +155,8 @@ pub struct Goes {
     pub notes: Vec<String>,
     /// What it put on the list by itself while it answered.
     pub items: Vec<String>,
+    /// What a keeper left for the one above while it answered.
+    pub passed: Vec<String>,
     /// Its own note at the end of that talk.
     pub closing: bool,
     /// Damaged files of the memory, which hold the talk too.
@@ -248,6 +251,7 @@ impl Personas {
         }
         let goes = Goes {
             notes: self.counts::<Notes>(dir, notes::FILE)?.of(&its),
+            passed: self.passed_at(dir, &its)?,
             items: added.iter().map(|i| i.2.clone()).collect(),
             closing: closing.is_some(),
             damaged: super::memory::has_damaged(dir),
@@ -276,25 +280,26 @@ impl Personas {
         Ok(goes)
     }
 
-    /// Takes a note out, with the sentence in it. The message it is from stays.
+    /// Takes a note out, with the sentence in it, or one that a keeper left. The message it is from stays.
     pub fn forget_note(&self, id: &Id, dir: &Path, note: &str) -> Result<(), String> {
         {
             let _held = self.files();
             self.all_agreed(id, dir)?;
-            if !self.has_note(id, dir, note)? {
+            if !self.has_note(id, dir, note)? && !self.has_passed(id, dir, note)? {
                 return Err("This note is not there any more.".into());
             }
             append(dir, &self.kept(id, dir, |k| k.key())??, &Line { at: shelf::now(), note: Some(note.into()), ..Line::default() })?;
         }
-        self.goes_out(id, dir)?;
-        self.look_again(id);
-        Ok(())
+        let out = self.goes_out(id, dir);
+        // It may stand on more than one page.
+        self.passed_changed(None);
+        out
     }
 
     /// A file that somebody else changed may have the same words, and stays as it is until the person has
     /// looked at it.
     fn all_agreed(&self, id: &Id, dir: &Path) -> Result<(), String> {
-        let mut all: Vec<String> = self.changed(dir)?.into_iter().map(|c| c.file).filter(|f| [list::FILE, notes::FILE, FILE].contains(&f.as_str())).collect();
+        let mut all: Vec<String> = self.changed(dir)?.into_iter().map(|c| c.file).filter(|f| [list::FILE, notes::FILE, passed::FILE, FILE].contains(&f.as_str())).collect();
         all.extend(self.foreign(id, dir)?.map(|c| c.file));
         all.extend(self.memory_shown(id, dir).1.into_iter().map(|c| c.file));
         if all.is_empty() {
@@ -632,6 +637,40 @@ mod tests {
         w.all.changed(&w.dir).unwrap().into_iter().find(|c| c.file == FILE).map(|c| c.sha)
     }
 
+    /// For each message on the page: its words are held back.
+    fn aside(w: &World) -> Vec<bool> {
+        w.all.page(&ID, &w.dir, None, 20).unwrap().turns.iter().map(|t| t.aside).collect()
+    }
+
+    #[test]
+    fn what_is_held_back_is_there_to_be_seen() {
+        let dir = temp_dir("forget-aside");
+        let (w, old) = forgotten_one(&dir);
+        w.turn("The shed is blue", "Fine.", shelf::now() - HOUR);
+        let s = w.all.known_to(&ID, &dir, "shed", None, 1).unwrap().said.remove(0);
+        w.all.forget(&ID, &dir, s.n, s.at, &[]).unwrap();
+        // One that never went out.
+        w.all.talk(&ID, &dir, |t| t.say(typed("Later, the marmot"), None, shelf::now())).unwrap().0.unwrap();
+        w.all.talk(&ID, &dir, |t| t.hold_all(End::Stopped)).unwrap();
+        let text = std::fs::read_to_string(dir.join(file(&ID))).unwrap();
+        drop(w);
+        // The last line of the list is lost, and the words of the first one are put back.
+        let list = std::fs::read_to_string(dir.join(FILE)).unwrap();
+        std::fs::write(dir.join(FILE), format!("{}\n", list.lines().next().unwrap())).unwrap();
+        let last = text.lines().filter(|l| l.contains("marmot")).collect::<Vec<_>>().join("\n");
+        std::fs::write(dir.join(file(&ID)), format!("{}{last}\n", String::from_utf8(old).unwrap())).unwrap();
+        let w = World::new(&dir);
+        assert!(broken(&w).is_some());
+        assert_eq!(aside(&w), [false, false, true], "what the list still has was forgotten, and the last one is no less there");
+        assert_eq!((said(&w, WORD), said(&w, "marmot")), (0, 0));
+        let v = w.all.page(&ID, &dir, None, 1).unwrap().turns.remove(0);
+        assert!(v.parts.is_empty() && v.state == "over" && w.all.talk(&ID, &dir, |t| t.send(v.n)).unwrap().0.is_err());
+        w.all.talk(&ID, &dir, |t| t.ended("one", By::Person, shelf::now())).unwrap();
+        w.all.accept_changed(&dir, FILE, &broken(&w).unwrap(), true).unwrap();
+        assert_eq!((said(&w, "marmot"), aside(&w)), (1, vec![false; 3]));
+        done(vec![w]);
+    }
+
     fn said(w: &World, word: &str) -> usize {
         w.all.known_to(&ID, &w.dir, word, None, 5).unwrap().said.len()
     }
@@ -744,6 +783,8 @@ mod tests {
         // The next one has what the memory has, and nothing more.
         let w = World::new(&dir);
         assert_eq!((said(&w, WORD), w.finds(WORD), said(&w, "gate"), w.finds("gate")), (0, 0, 1, 1));
+        // The page says that it is held back, and not that the person had it forgotten.
+        assert_eq!(aside(&w), [false, true]);
         w.turn("The shed is blue", "Fine.", shelf::now() - HOUR);
         assert_eq!((said(&w, "shed"), w.finds("shed"), w.finds(WORD)), (1, 1, 0), "the talk goes on");
         let s = w.all.known_to(&ID, &dir, "gate", None, 1).unwrap().said.remove(0);
@@ -751,6 +792,7 @@ mod tests {
         // The list is put back: nothing is held any more, and it is heeded.
         std::fs::write(dir.join(FILE), list).unwrap();
         assert_eq!((broken(&w), said(&w, WORD), said(&w, "gate"), said(&w, "shed")), (None, 0, 1, 1));
+        assert_eq!(aside(&w), [false; 3], "now it is known that it was forgotten");
         drop(w);
 
         // The person clicks. Then it is as the files say.

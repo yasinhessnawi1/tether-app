@@ -63,6 +63,6 @@ export const isNews = (was: string, now: string): boolean => number(now) > numbe
 /** The header of a terminal's tab: while it asks something, the question takes the place of the account. One whose program is gone says so. */
 export function programLabel(title: string, subtitle: string | undefined, st: { state: string; msg: string } | null, ended = false): Label {
   if (ended) return { title, sub: ["ended", subtitle].filter(Boolean).join(" · "), badge: "" };
-  const badge = st?.state === "blocked" ? "Asks you" : st?.state === "error" ? "Error" : "";
-  return { title, sub: (badge && st?.msg) || subtitle || "", badge };
+  const asks = st?.state === "blocked" || st?.state === "error";
+  return { title, sub: (asks && st.msg) || subtitle || "", badge: "" };
 }
