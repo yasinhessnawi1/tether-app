@@ -684,8 +684,7 @@ mod tests {
         git(&s.at, &["branch", "-qf", "main", "own"]);
         git(&s.at, &["branch", "-qf", "live", "own"]);
         let held = |why: Option<String>| why.is_some_and(|w| w.starts_with(WAITS));
-        assert_eq!(s.why(&s.door, &s.at, "p1", "git push origin live"), Some(unmarked("branch live")), "something starts there");
-        for no in ["git push origin own", "git push origin main"] {
+        for no in ["git push origin live", "git push origin own", "git push origin main"] {
             assert!(held(s.why(&s.door, &s.at, "p1", no)), "{no}");
         }
         // The person pushed it to its own branch. In main it is still new.
