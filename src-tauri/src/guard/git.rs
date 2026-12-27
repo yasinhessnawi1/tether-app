@@ -105,7 +105,7 @@ impl<'a> Place<'a> {
 
     /// ssh is asked once for each address.
     fn leads(&self, address: &str) -> Leads {
-        self.addresses.borrow_mut().entry(address.into()).or_insert_with(|| leads_to(address, self.left(WITHIN))).clone()
+        self.addresses.borrow_mut().entry(address.into()).or_insert_with(|| leads_to(self.cwd, address, self.left(WITHIN))).clone()
     }
 
     fn is_own(&self, address: &str) -> bool {
@@ -772,8 +772,9 @@ pub(crate) enum Leads {
     Nowhere,
 }
 
-pub(crate) fn leads_to(url: &str, within: Duration) -> Leads {
-    leads_by(url, |to| {
+/// `at`: the folder whose settings count.
+pub(crate) fn leads_to(at: &Path, url: &str, within: Duration) -> Leads {
+    let leads = leads_by(url, |to| {
         let mut c = Command::new("ssh");
         c.arg("-G");
         for (how, what) in [("-l", to.user), ("-p", to.port)] {
@@ -787,7 +788,11 @@ pub(crate) fn leads_to(url: &str, within: Duration) -> Leads {
         let out = String::from_utf8_lossy(&out);
         let of = |key: &str| out.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(' ')).map(|v| v.trim().to_string());
         Some((of("user")?, of("hostname")?, of("port")?))
-    })
+    });
+    // Git may have an ssh of its own, with other settings than the one that was asked. Then a name can be GitHub's.
+    let by_ssh = url.starts_with("ssh://") || !url.contains("://") && url.split_once(':').is_some_and(|(who, _)| who.len() > 1 && !who.contains(['/', '\\']));
+    let same = || ["GIT_SSH", "GIT_SSH_COMMAND"].iter().all(|v| std::env::var_os(v).is_none()) && said(at, &["config", "--default", "", "--get", "core.sshCommand"], None, within).is_some_and(|v| v.trim_ascii().is_empty());
+    if leads == Leads::Elsewhere && by_ssh && !same() { Leads::Nowhere } else { leads }
 }
 
 /// Whom ssh is told to go to.
@@ -1546,7 +1551,14 @@ pub(super) mod tests {
             assert_eq!(leads_by(url, ssh), to, "{url}");
         }
         // The real ssh, whose settings may say something else on somebody's own computer.
-        assert_eq!(leads_to("https://github.com/a/b", WITHIN), Leads::GitHub("a/b".into()));
-        assert_eq!(leads_to("git@-oProxyCommand=x:a/b", WITHIN), Leads::Nowhere);
+        let at = repo();
+        assert_eq!(leads_to(&at, "https://github.com/a/b", WITHIN), Leads::GitHub("a/b".into()));
+        assert_eq!(leads_to(&at, "git@-oProxyCommand=x:a/b", WITHIN), Leads::Nowhere);
+        // Where Git takes another ssh, a name that is another computer here can be GitHub there.
+        let far = |url: &str| leads_to(&at, url, WITHIN);
+        assert_eq!((far("git@example.com:a/b"), far("ssh://git@example.com/a/b")), (Leads::Elsewhere, Leads::Elsewhere));
+        git(&at, &["config", "core.sshCommand", "ssh -F other"]);
+        assert_eq!((far("git@example.com:a/b"), far("ssh://git@example.com/a/b")), (Leads::Nowhere, Leads::Nowhere));
+        assert_eq!((far("https://example.com/a/b"), far("../far")), (Leads::Elsewhere, Leads::Elsewhere));
     }
 }

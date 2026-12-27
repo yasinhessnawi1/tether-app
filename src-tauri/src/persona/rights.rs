@@ -104,7 +104,7 @@ fn address(at: &str) -> Result<String, String> {
     let to = git(at, &["remote", "get-url", "--push", "--all", &remote]).unwrap_or_default();
     let mut to = to.lines();
     match (to.next(), to.next()) {
-        (Some(one), None) => match guard::leads_to(one, WITHIN) {
+        (Some(one), None) => match guard::leads_to(Path::new(at), one, WITHIN) {
             Leads::GitHub(repo) => Ok(repo),
             // As in https://name:password@example.com/x.
             _ if one.split_once("://").is_some_and(|(_, rest)| rest.split('/').next().is_some_and(|host| host.contains('@') && !one.starts_with("ssh://"))) => Err(format!("The address in {at} has a name or a password in it. Take that out first.")),
