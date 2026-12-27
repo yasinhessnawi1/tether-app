@@ -390,7 +390,8 @@ export class Box {
   private drawRow(): void {
     const f = this.facts;
     const n = f?.live ? this.now : null;
-    const mode = n?.mode ?? f?.mode ?? null;
+    // Only one that Claude has just named: a wrong one would be worse than none.
+    const mode = n?.mode ?? null;
     const used = n?.tokens ?? f?.context ?? null;
     const limit = nearest(n?.limits ?? []);
     const off = !f || f.state === "ended" || !!f.away;

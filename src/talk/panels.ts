@@ -26,8 +26,8 @@ export interface PanelHands {
   everything(): Promise<string>;
   copy(text: string): void;
   save(text: string): Promise<boolean>;
-  /** The mode that Claude is in now. */
-  told(mode: string): void;
+  /** The mode that Claude has just named. Null: it did not, and is asked once more. */
+  told(mode: string | null): Promise<void>;
 }
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -147,11 +147,13 @@ export class Panels {
   // -------------------------------------------------------------- how Claude works
 
   private mode(says = ""): void {
-    const is = this.hands.now()?.mode ?? this.hands.facts()?.mode ?? null;
+    const is = this.hands.now()?.mode ?? null;
+    const last = this.hands.facts()?.mode;
     const known = MODES.some(([id]) => id === is);
     this.draw(
       "What Claude asks for",
       says && this.p(says, "tk-warn"),
+      !is && this.p("Claude does not say which mode it is in now." + (last ? ` With your last message it was "${modeName(last)}".` : "")),
       is && !known && this.p(`It is in "${modeName(is)}" now. That one can only be chosen in the terminal.`),
       ...MODES.map(([id, label, about]) => this.choice(label, about, id === is, () => void this.toMode(id))),
       this.acts(this.toTerminal("Other modes, in the terminal")),
@@ -165,10 +167,12 @@ export class Panels {
     try {
       is = await api.talkMode(this.hands.pty, want);
     } catch (e) {
+      // It may have moved all the same: what was read before counts no more.
+      await this.hands.told(null);
       if (mine === this.round) this.mode(seen(errText(e)));
       return;
     }
-    this.hands.told(is);
+    await this.hands.told(is);
     if (mine !== this.round) return;
     if (is === want) return void (this.shut(), this.hands.focus());
     this.mode(`It is in "${modeName(is)}" now, and not in the one you chose. ${isWide(is) ? "Claude asks less there. " : ""}This session may not have that mode, or the terminal has a question about it.`);

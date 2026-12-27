@@ -168,7 +168,10 @@ export class TalkPage {
       everything: () => this.everything(),
       copy: (t) => this.hands.copy(t),
       save: (t) => this.save(t),
-      told: (mode) => this.works({ ...(this.said ?? nowOf(null)), mode }),
+      told: async (mode) => {
+        this.works({ ...(this.said ?? nowOf(null)), mode });
+        if (!mode) await this.ask();
+      },
     });
     const toTerminal = h("button", { class: "tk-quiet", type: "button", title: `The same session in its terminal (${KEY})` }, "Terminal ", h("kbd", null, KEY));
     toTerminal.addEventListener("click", () => this.toggle());
@@ -295,6 +298,8 @@ export class TalkPage {
     this.face();
     if (keyboard) this.tab.view.focus();
     else {
+      // The person may have changed something there.
+      void this.ask();
       this.focus();
       this.soon();
     }
@@ -493,7 +498,8 @@ export class TalkPage {
   private async ask(): Promise<void> {
     if (this.gone || !this.facts?.live) return;
     const v = await api.talkList(this.pty, "now").catch(() => null);
-    if (v && !this.gone) this.works(nowOf(v));
+    // Without an answer the mode is not known any more.
+    if (!this.gone) this.works(v ? nowOf(v) : { ...(this.said ?? nowOf(null)), mode: null });
   }
 
   private works(now: Now): void {

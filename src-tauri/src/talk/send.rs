@@ -297,6 +297,7 @@ fn pictures(w: &mut impl World, files: &[String], text: &str, key: &[u8]) -> Res
     Ok(go(w, key, |w| w.submitted_with(files.len(), text)))
 }
 
+const NO_MODE: &str = "Claude Code does not say which mode it is in now. Look in the terminal.";
 const NOT_NOW: &str = "Claude or one of its agents works. The mode can be changed when they have finished.";
 
 /// Nobody could be asked anything at this moment.
@@ -311,6 +312,7 @@ fn quiet(w: &mut impl World) -> Result<(), String> {
 
 /// Steps to another permission mode with Claude's own key, and says which one it is then. The same key can
 /// say yes to a question, so before each step it is looked at once more whether one could be there.
+/// Only a mode that was read after the last key is given back. Any other than `want` is for the page to name.
 fn mode(w: &mut impl World, key: &[u8], want: &str) -> Result<String, String> {
     if !MODES.contains(&want) {
         return Err("This mode is chosen in the terminal.".into());
@@ -321,26 +323,37 @@ fn mode(w: &mut impl World, key: &[u8], want: &str) -> Result<String, String> {
         w.touch(true);
         return Err("Something stands in Claude's own box. Send it or delete it in the terminal first.".into());
     }
-    let first = w.mode().ok_or("Claude Code does not say which mode it is in. Change it in the terminal.")?;
+    let first = w.mode().ok_or(NO_MODE)?;
     let mut is = first.clone();
     for _ in 0..8 {
-        if is == want || quiet(w).is_err() || !w.press(key) {
-            return Ok(is);
+        if is == want || quiet(w).is_err() {
+            break;
+        }
+        if !w.press(key) {
+            return Err("This session has ended.".into());
         }
         let was = is.clone();
         for _ in 0..MODE_MS / LOOK_MS {
             w.wait(LOOK_MS);
-            is = w.mode().unwrap_or(is);
-            if is != was || w.state() == State::Asks {
+            if w.state() == State::Asks {
+                break;
+            }
+            // Without an answer nobody knows where the key has led, and no other one follows it.
+            is = w.mode().ok_or(NO_MODE)?;
+            if is != was {
                 break;
             }
         }
-        // Nothing moved, or it went once around and there is no such mode here.
-        if is == was || is == first {
-            return Ok(is);
-        }
         // A mode can bring a question of its own.
         w.wait(PASTE_MS);
+        if w.state() == State::Asks {
+            return Err("Claude asks something about the mode. Answer it in the terminal, and look there which mode it is in.".into());
+        }
+        is = w.mode().ok_or(NO_MODE)?;
+        // Nothing moved, or it went once around and there is no such mode here.
+        if is == was || is == first {
+            break;
+        }
     }
     Ok(is)
 }
@@ -712,6 +725,8 @@ mod tests {
         /// the modes the key goes through, and which one is on
         modes: Vec<&'static str>,
         mode: usize,
+        /// after so many keys it no longer says the mode
+        mute: Option<usize>,
         /// it takes no picture
         blind: bool,
         /// the key empties the box
@@ -790,7 +805,8 @@ mod tests {
             n == pictures && same(&words, text) && self.submitted(&there)
         }
         fn mode(&mut self) -> Option<String> {
-            self.modes.get(self.mode).map(|m| m.to_string())
+            let mute = self.mute.is_some_and(|n| self.pressed.len() >= n);
+            self.modes.get(self.mode).filter(|_| !mute).map(|m| m.to_string())
         }
         fn wait(&mut self, ms: u64) {
             self.now += ms;
@@ -999,9 +1015,24 @@ mod tests {
             assert!(mode(&mut p, MODE, want).is_err());
             assert_eq!(p.pressed.len(), 0);
         }
-        for t in 0..=600 {
+        // no answer after the first key, or the second: no mode is named, and no other key follows
+        for n in [1, 2] {
+            let mut p = Play { mute: Some(n), ..at(0) };
+            assert_eq!((mode(&mut p, MODE, "plan"), steps(&p)), (Err(NO_MODE.into()), n));
+        }
+        assert_eq!(mode(&mut Play { mute: Some(0), ..at(0) }, MODE, "plan"), Err(NO_MODE.into()));
+        // a mode that nobody here knows, and one with more rights: it goes on
+        let odd = |mode| Play { modes: vec!["default", "of tomorrow", "bypassPermissions", "plan"], mode, ..with_mod() };
+        let mut p = odd(0);
+        assert_eq!((mode(&mut p, MODE, "plan"), steps(&p)), (Ok("plan".into()), 3));
+        // it begins to work there: the one it is in is named, and not the one before
+        let mut p = Play { states: vec![(150, State::Answers)], ..odd(0) };
+        assert_eq!((mode(&mut p, MODE, "plan"), steps(&p)), (Ok("of tomorrow".into()), 1));
+        for t in 0..=1000 {
             let mut p = Play { states: vec![(t, State::Asks)], ..at(0) };
-            let _ = mode(&mut p, MODE, "plan");
+            let out = mode(&mut p, MODE, "plan");
+            // With the question there it is never said that all went well.
+            assert!(out.is_err() || p.now < t, "at {t}: {out:?} at {}", p.now);
             assert!(p.pressed.iter().all(|(when, _)| *when < t), "at {t}: {:?}", p.pressed);
         }
     }
