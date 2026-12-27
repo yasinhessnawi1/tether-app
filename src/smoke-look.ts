@@ -2269,6 +2269,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     const files = await Promise.all((await api.fsList("local", at)).filter((f) => f.name.endsWith(".json")).map(async (f) => ({ path: at + "/" + f.name, text: (await api.fsReadText("local", at + "/" + f.name)).text, when: f.mtime ?? 0 })));
     const its = files.filter((f) => /"status":"busy"/.test(f.text) && /"waitingFor":""/.test(f.text)).sort((a, b) => b.when - a.when)[0];
     if (!its) throw new Error("no file of a session that works in " + at + ": " + files.map((f) => f.path).join(" "));
+    const tabs = claude.count();
     await click(one(".ses-row", "Name the beds"));
     await must(() => inFront().includes("Name the beds"), "the other session is not in front");
     await api.fsWriteText("local", its.path, its.text.replace('"busy"', '"idle"'));
@@ -2278,7 +2279,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await click(one(".top-finished"));
     await must(() => inFront().includes(title) && signIn(tab()) === "ready" && bar() === "ready", () => "after a look: " + inFront() + ", " + signIn(tab()) + ", " + bar());
     await click(one(".lay-claude .term-tab", "Name the beds").querySelector<HTMLElement>(".term-tab-close")!);
-    await must(() => claude.count() === 1, "the other tab stayed");
+    await must(() => claude.count() === tabs, "the other tab stayed");
     // As on a Mac: the terminal says "working" also while only something beside the prompt works.
     tells("/runs shell");
     await all3("/state working", "ready", more);
@@ -2936,7 +2937,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       const ask = env.pictures + "/notch.json";
       const was = env.pictures + "/notch-before.jsonl";
       await api.fsWriteText("local", was, '{"permissionMode":"default"}\n');
-      await api.fsWriteText("local", ask, JSON.stringify({ session_id: "aaaaaaaa-0000-4000-8000-000000000001", cwd: env.cwd, permission_mode: "default", transcript_path: was, hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: "npm run draw -- --legend" }, permission_suggestions: [] }));
+      await api.fsWriteText("local", ask, JSON.stringify({ session_id: "aaaaaaaa-0000-4000-8000-000000000001", cwd: env.cwd, permission_mode: "default", transcript_path: was, hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: "npm run draw -- --legend" }, permission_suggestions: [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "npm run draw *" }], behavior: "allow", destination: "localSettings" }] }));
       claude.sendText("/asks " + app + " " + ask + "\r");
       await must(() => shown(".wts-row").some((r) => /npm run draw/.test(r.textContent ?? "")), "it was not asked", 10000);
       try {

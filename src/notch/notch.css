@@ -17,6 +17,8 @@ body { color: var(--fg); font: 1.3rem/1.4 var(--font-ui); -webkit-font-smoothing
 .nt-options { display: grid; gap: 0.6rem; margin-bottom: 1rem; }
 .nt-buttons { display: flex; flex-wrap: wrap; gap: 0.8rem; }
 .nt-space { flex: 1; }
+/* Where they do not fit beside the answers, both go to the next line. */
+.nt-last { display: flex; gap: 0.8rem; margin-left: auto; }
 .nt-buttons + .nt-limits { margin-top: 1.2rem; padding-top: 1rem; border-top: 1px solid var(--border); }
 .nt-row + .nt-top, .nt-buttons + .nt-row { margin-top: 1rem; }
 /* Higher than its window may be: it scrolls, and its buttons stay in view. */

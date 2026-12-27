@@ -103,7 +103,7 @@ function buttons(a: Ask, first: HTMLElement[]): HTMLElement {
     ? button("In the terminal", () => void way(a, terminal).then((done) => { if (done) open(a.tab); }), terminal.main ? "nt-main nt-answer" : "nt-answer")
     : button("Open", () => open(a.tab), a.ignored ? "nt-main" : "");
   if (there) last.title = terminal.label;
-  return h("div", { class: "nt-buttons" }, first, h("span", { class: "nt-space" }), button("Later", () => void invoke("notch_later"), "nt-quiet"), last);
+  return h("div", { class: "nt-buttons" }, first, h("div", { class: "nt-last" }, button("Later", () => void invoke("notch_later"), "nt-quiet"), last));
 }
 
 /** The answers of a card: what lets Claude go on, one below the other, with all that each of them allows. */

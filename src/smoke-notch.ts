@@ -7,9 +7,9 @@ const ask = (id: number, tool: string, input: unknown, more: Partial<Ask> = {}):
 const way = (id: string, label: string, more: Partial<Way> = {}): Way => ({ id, label, what: "", words: false, main: false, ...more });
 const asked = (question: string, options: [string, string][], multiSelect = false) => ({ question, header: "", multiSelect, options: options.map(([label, description]) => ({ label, description })) }) as unknown as Question;
 
-const YES = way("yes", "Yes", { main: true });
-const NO = [way("no", "No, and say why", { words: true }), way("stop", "No, and stop"), way("terminal", "In the terminal")];
-const ALWAYS = way("always", "Yes, and do not ask again", { what: "For all commands that begin with: pnpm migrate\nIn this project, on this computer" });
+const YES = way("yes", "Allow once", { main: true });
+const NO = [way("no", "No", { words: true }), way("stop", "No, and stop"), way("terminal", "Answer in the terminal")];
+const ALWAYS = way("always", "Yes, and always allow this", { what: "For all commands that begin with: pnpm migrate\nIn this project, on this computer" });
 const run = ask(1, "Bash", { command: "pnpm migrate --to 14", description: "Move the table" }, { ways: [YES, ALWAYS, ...NO] });
 const LONG = Array.from({ length: 34 }, (_, i) => `echo "row ${i + 1}: beans, kale and herbs" >> beds.csv`).join("\n");
 const one = [asked("Which colour should the legend have?", [["Green", "As the beds in the plan"], ["Grey", "It stays in the background"], ["None", ""]])];
@@ -33,7 +33,8 @@ export const NOTCH: [name: string, state: NotchState, says: string[]][] = [
   ["limits", some({ limits }), ["Main", "42%, resets in 2 h", "96%", "h old"]],
   ["one-waits", some({ waiting: [{ id: "b", title: "Tide table" }], limits }), ["Tide table", "waits for you", "Open", "Later"]],
   ["several-wait", some({ waiting: [{ id: "b", title: "Tide table" }, { id: "c", title: "Name the beds, and draw a legend for the plan that everybody can read from afar" }, { id: "d", title: "Bread book" }], put: [put], limits }), ["Tide table", "Bread book", "Q3", "Recommended", "The build reads it there", "Main"]],
-  ["permission", some({ asks: [run, { ...run, id: 2 }] }), ["Run a command", "garden-map", "1 of 2", "pnpm migrate --to 14", "Yes, and do not ask again", "In this project", "No, and say why", "In the terminal", "Later"]],
+  ["permission", some({ asks: [run, { ...run, id: 2 }] }), ["Run a command", "garden-map", "1 of 2", "pnpm migrate --to 14", "Yes, and always allow this", "In this project", "No, and stop", "In the terminal", "Later"]],
+  ["permission-once", some({ asks: [{ ...run, ways: [YES, ...NO] }] }), ["Allow once", "No, and stop", "Later", "In the terminal"]],
   ["permission-long", some({ asks: [{ ...run, input: { command: LONG }, ways: [YES, ...NO], agent: "tester", doubt: true }] }), ["agent tester", "lines below", "in its terminal only"]],
   ["permission-older", some({ asks: [{ ...run, ways: [], label: "studio", machine: "studio" }] }), ["garden-map on studio", "Allow once", "No", "Open"]],
   ["too-long", some({ asks: [{ ...run, long: true }] }), ["It is too long to show here."]],
@@ -46,7 +47,7 @@ export const NOTCH: [name: string, state: NotchState, says: string[]][] = [
   ["talk-permission", some({ talk: { stage: "permission", text: "" } }), ["macOS asks whether Tether may listen.", "Close"]],
   ["talk-listening", some({ talk: { stage: "listening", text: "" }, asks: [run] }), ["Listening. Let go when you are done.", "Run a command", "waits for you"]],
   ["talk-heard", some({ talk: heard("Yes, and write the time zone above it"), sessions, asks: [written], put: [put] }), ["write the time zone", "Answer Q3", "Answers: Should the table", "Send", "Throw away"]],
-  ["talk-no", some({ talk: heard("Not before the backup is made"), sessions, asks: [run] }), ["No, and say why, with these words"]],
+  ["talk-no", some({ talk: heard("Not before the backup is made"), sessions, asks: [run] }), ["No, with these words"]],
   ["talk-choice", some({ talk: heard("Grey please"), asks: [ask(3, "AskUserQuestion", { questions: one })] }), ["Grey please", "Send"]],
   ["talk-none", some({ talk: heard("The third row") }), ["No session on this Mac can take it now."]],
   ["talk-failed", some({ talk: { stage: "failed", text: "Nothing was understood." } }), ["Nothing was understood.", "Close"]],
@@ -108,9 +109,9 @@ export async function frameNotch(first: NotchState, most = 620): Promise<Framed>
 
 /** What each button leads to: the state, the buttons one after the other, and what the backend is asked for. */
 const PRESSES: [state: string, press: string[], asked: [string, Record<string, unknown>][]][] = [
-  ["permission", ["Yes"], [["notch_answer", { id: 1, answer: { kind: "way", way: "yes" } }]]],
-  ["permission", ["Yes, and do not ask again"], [["notch_answer", { id: 1, answer: { kind: "way", way: "always" } }]]],
-  ["permission", ["No, and say why"], [["notch_answer", { id: 1, answer: { kind: "way", way: "no" } }]]],
+  ["permission", ["Allow once"], [["notch_answer", { id: 1, answer: { kind: "way", way: "yes" } }]]],
+  ["permission", ["Yes, and always allow this"], [["notch_answer", { id: 1, answer: { kind: "way", way: "always" } }]]],
+  ["permission", ["No"], [["notch_answer", { id: 1, answer: { kind: "way", way: "no" } }]]],
   ["permission", ["No, and stop"], [["notch_answer", { id: 1, answer: { kind: "way", way: "stop" } }]]],
   ["permission", ["In the terminal"], [["notch_answer", { id: 1, answer: { kind: "way", way: "terminal" } }], ["notch_open", { tab: "pty-1", questions: false }]]],
   ["permission", ["Later"], [["notch_later", {}]]],
@@ -129,7 +130,7 @@ const PRESSES: [state: string, press: string[], asked: [string, Record<string, u
   ["talk-heard", ["Name the beds", "Send"], [["notch_say", { tab: "c", text: "Yes, and write the time zone above it" }]]],
   ["talk-heard", ["Answer Q3", "Send"], [["notch_answer_put", { machine: "local", uid: 1, at: 1, answer: { choice: null, comment: "Yes, and write the time zone above it" } }]]],
   ["talk-heard", ["Throw away"], [["notch_hush", {}]]],
-  ["talk-no", ["No, and say why, with these words"], [["notch_answer", { id: 1, answer: { kind: "way", way: "no", words: "Not before the backup is made" } }], ["notch_hush", {}]]],
+  ["talk-no", ["No, with these words"], [["notch_answer", { id: 1, answer: { kind: "way", way: "no", words: "Not before the backup is made" } }], ["notch_hush", {}]]],
   ["talk-choice", ["Send"], [["notch_answer", { id: 3, answer: { kind: "choose", answers: { "Which colour should the legend have?": "Grey" } } }], ["notch_hush", {}]]],
   ["talk-failed", ["Close"], [["notch_hush", {}]]],
 ];
