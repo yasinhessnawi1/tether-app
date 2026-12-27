@@ -897,6 +897,123 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     return "asks, working, finished, and ready again";
   });
 
+  await check("the top bar", async () => {
+    const text = (sel: string) => shown(sel)[0]?.textContent ?? "";
+    const high = (sel: string, px: number) => {
+      const h = one(sel).getBoundingClientRect().height;
+      if (Math.round(h) !== px) throw new Error(sel + " is " + h + " high, not " + px);
+    };
+    high(".lay-top", 40);
+    high(".lay-claude .term-strip", 36);
+    const tab = (title: string) => one(".lay-claude .term-tab", title);
+    await click(tab("Give every plant its colour"));
+    await click(tab("Draw the garden map"));
+    await says("idle", null);
+    await must(() => /Draw the garden map/.test(text(".top-title")) && text(".top-state") === "ready", () => "it says " + text(".top-here"));
+    const about = shown(".top-about > *").map((e) => e.textContent ?? "");
+    if (about.length !== 3 || about.some((t) => !t) || !/garden-map$/.test(about[2])) throw new Error("account, machine and folder are " + about.join(" | "));
+    for (const [sel, level] of [[".lay-top > [title^='Toggle sidebar']", "free"], [".lay-top > [title^='Toggle shell']", "free"], [".top-back", "ask"], [".top-folder", "each"]] as const)
+      if (one(sel).dataset.agent !== level) throw new Error(sel + " is " + one(sel).dataset.agent);
+
+    // Back leads to what was in front, and names it before.
+    if (!/^Back to .*Give every plant/.test(one(".top-back").title)) throw new Error("Back says " + one(".top-back").title);
+    await click(one(".top-back"));
+    await must(() => inFront().includes("Give every plant"), () => "Back led to " + inFront());
+    await keyboardIn(".lay-claude", "after Back");
+
+    // Somebody else asks: the number comes, and no button moves.
+    await click(tab("Draw the garden map"));
+    const need = () => Number(shown(".top-needs-you .top-n")[0]?.textContent ?? 0);
+    await sleep(300);
+    const before = need();
+    const places = () => shown(".lay-top > .icon-btn, .top-back").map((e) => Math.round(e.getBoundingClientRect().left)).join();
+    const stood = places();
+    await says("blocked", "term-tab-waits");
+    // The one in front is in sight, so it is not counted.
+    await sleep(300);
+    if (need() !== before) throw new Error("the session in front is counted: " + need());
+    await click(tab("Give every plant its colour"));
+    await must(() => need() === before + 1, () => need() + " need you, before it were " + before);
+    if (places() !== stood) throw new Error("the buttons moved from " + stood + " to " + places());
+    if (env.pictures) for (const theme of ["light", "dark"]) {
+      document.documentElement.dataset.theme = theme;
+      await picture(theme + "-top-bar");
+    }
+    document.documentElement.dataset.theme = hd.ctx.theme();
+    // Round and round, until it is this one's turn.
+    for (let i = 0; i <= before && !inFront().includes("Draw the garden map"); i++) {
+      const was = inFront();
+      await click(one(".top-needs-you"));
+      await must(() => inFront() !== was, "the number led nowhere", 10000);
+      await sleep(300);
+    }
+    if (!inFront().includes("Draw the garden map")) throw new Error("the number never led to the one that asks");
+    // It stops out of sight: that is news, in grey.
+    claude.sendText("\x1b]7501;state=done:app=x\x07\r");
+    tab("Give every plant its colour").click();
+    await must(() => text(".top-finished") === "1 finished", () => "after it stopped the bar says " + JSON.stringify(text(".top-counts")));
+    await click(one(".top-finished"));
+    await must(() => inFront().includes("Draw the garden map") && !shown(".top-finished").length, "the finished one did not come to the front");
+    await says("idle", null);
+
+    // What is larger or smaller leaves the title and the buttons.
+    const whole = (when: string) => {
+      for (const sel of [".lay-top > .icon-btn", ".top-back"]) for (const el of shown(sel)) {
+        const r = el.getBoundingClientRect();
+        if (r.right > innerWidth || r.width < 24) throw new Error(when + " a button of the top bar is cut");
+      }
+      if (one(".top-title").getBoundingClientRect().width < 60) throw new Error(when + " the title has " + one(".top-title").getBoundingClientRect().width + " points");
+    };
+    await resize(SMALL);
+    whole("in a small window");
+    for (const theme of ["light", "dark"]) {
+      document.documentElement.dataset.theme = theme;
+      if (env.pictures) await picture(theme + "-small");
+    }
+    document.documentElement.dataset.theme = hd.ctx.theme();
+    await key(KEY.b, "command");
+    await sleep(400);
+    whole("in a small window with the other part");
+    if (env.pictures) await picture(hd.ctx.theme() + "-small-without-sidebar");
+    await wants("150%");
+    await sleep(400);
+    whole("small, at 150%");
+    if (env.pictures) await picture(hd.ctx.theme() + "-small-text-150");
+    await wants("100%");
+    await key(KEY.b, "command");
+    await resize(LARGE);
+    return "says " + about.join(", ");
+  });
+
+  await check("splitters", async () => {
+    const side = one(".lay-body > .lay-split");
+    const width = () => Math.round(one(".lay-sidebar").getBoundingClientRect().width);
+    if (Math.round(side.getBoundingClientRect().width) !== 1) throw new Error("the line is " + side.getBoundingClientRect().width + " wide");
+    // It is caught beside the line too.
+    const r = side.getBoundingClientRect();
+    for (const by of [-3, 2]) if (document.elementFromPoint(r.left + by, r.top + 200) !== side) throw new Error("not caught " + by + " beside the line");
+    side.focus();
+    const start = width();
+    await key(KEY.right);
+    await must(() => width() === start + 16, () => "the arrow made " + start + " to " + width());
+    await key(KEY.left);
+    await key(KEY.left);
+    await must(() => width() === start - 16, () => "the arrow back made it " + width());
+    await key(KEY.enter);
+    await must(() => width() === 300, () => "Enter made it " + width());
+    if (document.activeElement !== side) throw new Error("the splitter lost the keyboard");
+    const share = one(".lay-sidebar > .lay-split");
+    share.focus();
+    const high = () => Math.round(one(".lay-section-sessions").getBoundingClientRect().height);
+    const was = high();
+    await key(KEY.down);
+    await must(() => Math.abs(high() - was - 16) <= 1, () => "the arrow down made " + was + " to " + high());
+    if (env.pictures) await picture(hd.ctx.theme() + "-splitter");
+    await key(KEY.enter);
+    await must(() => Math.abs(high() - was) <= 1, () => "Enter made " + was + " to " + high());
+    return "by 16 points, and back with Enter";
+  });
+
   await check("questions of Tether", async () => {
     // Yes and no in its own dialog: the person's alone, Escape is no, and typed words are not lost by a click beside it.
     hd.ctx.scriptDialogs(null);
@@ -1405,6 +1522,10 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     const inside = () => Number(/inside (\d+)/.exec(inFront())?.[1]);
     await must(() => claude.count() === n + 1 && inside() > 0, () => "the page did not come: " + inFront(), 15000);
     const usual = inside();
+    // With a page in front the bar says where it is, and nothing of a session.
+    const bar = () => shown(".top-here > *:not(.top-back)").map((e) => e.textContent).filter(Boolean).join(" | ");
+    await must(() => bar() === "Web page | " + new URL(env.page!).host, () => "the top bar says " + bar());
+    if (env.pictures) await picture(hd.ctx.theme() + "-page-in-front");
     const near = (want: number, when: string) => must(() => Math.abs(inside() - want) <= 2, () => when + ": inside " + inside() + ", not " + Math.round(want), 8000);
     const said = ["inside " + usual];
     // The page has the keyboard. It lets the key go by, and then only the menu of the Mac hears it.
@@ -2112,8 +2233,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
 
   await check("many tabs", async () => {
     // More than fit: the one in front is always in sight.
-    for (let i = claude.count(); i < 14; i++) hd.ctx.newSession({ machine: "local", envConfigDir: null, cwd: env.cwd, title: "One more session " + i });
-    await must(() => claude.count() === 14 && claude.runningCount() === 14, () => claude.runningCount() + " of 14 run", 15000);
+    for (let i = claude.count(); i < 20; i++) hd.ctx.newSession({ machine: "local", envConfigDir: null, cwd: env.cwd, title: "One more session " + i });
+    await must(() => claude.count() === 20 && claude.runningCount() === 20, () => claude.runningCount() + " of 20 run", 20000);
     await sleep(500);
     const strip = one(".lay-claude .term-tabs");
     const inSight = () => {
@@ -2125,14 +2246,34 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await click(one(".ses-row", "Draw the garden map"));
     await must(() => inFront().includes("Draw the garden map") && inSight(), "the tab of the session is out of sight");
     if (env.pictures) await picture("dark-many-tabs");
-    return strip.scrollWidth > strip.clientWidth ? "14 tabs, wider than the strip" : "14 tabs fit";
+    const tabs = () => all(".lay-claude .term-tabs .term-tab");
+    const wide = [...new Set(tabs().map((t) => Math.round(t.getBoundingClientRect().width)))];
+    if (Math.max(...wide) - Math.min(...wide) > 1 || wide[0] < 120 || wide[0] > 220) throw new Error("the tabs are " + wide + " wide");
+    // The list at the end has them all, and leads to one that is scrolled away.
+    await click(one(".lay-claude .term-all"));
+    await must(() => shown(".ses-menu-item").length === 20, () => "the list has " + shown(".ses-menu-item").length);
+    if (env.pictures) await picture("dark-all-tabs");
+    await click(shown(".ses-menu-item")[19]);
+    await must(() => tabs()[19].classList.contains("term-tab-active") && inSight(), "the list did not lead to the last tab");
+    // By the arrows: only the keyboard moves until Enter.
+    tabs()[19].focus();
+    await key(KEY.left);
+    await must(() => document.activeElement === tabs()[18] && tabs()[19].classList.contains("term-tab-active"), () => "the arrow led to " + named(document.activeElement));
+    await key(KEY.enter);
+    await must(() => tabs()[18].classList.contains("term-tab-active"), "Enter did not bring the tab to the front");
+    await keyboardIn(".lay-claude", "after Enter on a tab");
+    const moving = tabs()[18];
+    await click(moving, "right");
+    await click(menuEntry("Move left"));
+    await must(() => tabs()[17] === moving, "Move left did not move it");
+    return (strip.scrollWidth > strip.clientWidth ? "20 tabs, wider than the strip" : "20 tabs fit") + ", each " + wide;
   });
 
   await check("close tabs", async () => {
     claude.closeAll();
     hd.shell?.closeAll();
     await must(() => claude.count() === 0 && (hd.shell?.count() ?? 0) === 0, "tabs did not close");
-    if (!/Pick a session/.test(one(".lay-claude .term-empty").textContent ?? "")) throw new Error("the empty window says nothing");
+    if (!/No session open/.test(one(".lay-claude .term-empty").textContent ?? "")) throw new Error("the empty window says nothing");
     if (env.pictures) await picture("dark-empty");
   });
   // window-smoke.sh counts the files that arrived.
