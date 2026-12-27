@@ -1123,6 +1123,9 @@ pub fn run() {
             if webview.label() == MAIN_WINDOW && payload.event() == PageLoadEvent::Started {
                 webview.state::<pty::PtyManager>().detach_all();
                 webview.state::<persona::Personas>().detach_all();
+                // Whoever held a button there holds it no more.
+                dictate::page_gone();
+                talk::page_gone();
             }
         })
         .setup(|app| {

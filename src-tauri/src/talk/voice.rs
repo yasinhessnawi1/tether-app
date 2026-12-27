@@ -21,16 +21,17 @@ pub struct Held {
     let_go: AtomicBool,
     /// Claude's lines say nothing of listening or writing any more.
     quiet: AtomicBool,
+    gone: AtomicBool,
 }
 
 impl Held {
     fn new() -> Held {
-        Held { heard: Mutex::new(Instant::now()), let_go: AtomicBool::new(false), quiet: AtomicBool::new(false) }
+        Held { heard: Mutex::new(Instant::now()), let_go: AtomicBool::new(false), quiet: AtomicBool::new(false), gone: AtomicBool::new(false) }
     }
 
     /// The page is there and waits for the words.
     pub fn page(&self) -> bool {
-        lock(&self.heard).elapsed() < GONE
+        !self.gone.load(Ordering::SeqCst) && lock(&self.heard).elapsed() < GONE
     }
 
     pub fn held(&self) -> bool {
@@ -55,6 +56,13 @@ pub fn says(tab: &str, what: &str) -> bool {
         _ => {}
     }
     true
+}
+
+/// The page is loaded anew: every key is let go, and the words stay with Claude.
+pub fn page_gone() {
+    for h in lock(&ALL).iter().flat_map(|a| a.values()) {
+        h.gone.store(true, Ordering::SeqCst);
+    }
 }
 
 pub fn hold(ptys: &PtyManager, tab: &str, file: &Path) -> Result<send::Spoken, String> {
@@ -126,5 +134,10 @@ mod tests {
         let old = Held { heard: Mutex::new(Instant::now() - GONE), ..Held::new() };
         assert!(!old.held() && !old.page());
         assert!(!says("no such terminal", "go"));
+        let h = Arc::new(Held::new());
+        lock(&ALL).get_or_insert_default().insert("a page that goes".into(), Arc::clone(&h));
+        page_gone();
+        assert!(says("a page that goes", "held") && !h.held() && !h.page(), "the new page does not hold it for the old one");
+        lock(&ALL).as_mut().unwrap().remove("a page that goes");
     }
 }

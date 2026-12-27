@@ -16,6 +16,7 @@ pub mod rows;
 mod seal;
 pub mod send;
 mod voice;
+pub use voice::page_gone;
 pub mod work;
 
 use std::collections::{HashMap, HashSet};

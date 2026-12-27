@@ -640,8 +640,8 @@ export const api = {
   /** Claude's own dictation. "can": whether the page can use it, "on": turns it on. "hold" lasts as long as the person
    *  speaks; meanwhile "held", "go" (let go) and "quiet" (Claude writes nothing down any more) say how it goes. */
   talkVoice: <T = boolean>(tab: string, act: "can" | "on" | "hold" | "held" | "go" | "quiet") => invoke<T>("talk_voice", { tab, act }),
-  /** Tether's own, on a Mac. Its words come with the event tether://dictate. */
-  dictate: (act: "start" | "stop" | "cancel") => invoke<void>("dictate", { act }),
+  /** Tether's own, on a Mac. Its words come with the event tether://dictate. Without "held" it ends after a moment. */
+  dictate: (act: "start" | "held" | "stop" | "cancel", id: number) => invoke<void>("dictate", { act, id }),
   /** Lays words at the prompt of a session; the person sends them. Rejects with the reason, and then nothing was written. */
   talkLay: (tab: string, text: string) => invoke<void>("talk_lay", { tab, text }),
   /** Reads, stops or writes to one of what runs beside a session; the last two only for the person who has just pressed.

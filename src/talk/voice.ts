@@ -54,8 +54,11 @@ const UNSEEN_MS = 1500;
 const LAST_WORDS_MS = 3000;
 const LONGEST_MS = 120_000;
 
-interface Run { own: boolean; ending: boolean; since: number; heard: boolean; quiet: number; ticks: number; text: string; timer: number; over(): void }
+interface News { id: number; stage: "permission" | "words" | "failed"; text: string; done: boolean }
+interface Run { id: number; own: boolean; ending: boolean; since: number; heard: boolean; quiet: number; ticks: number; text: string; timer: number; over(): void }
 
+/** Each is told apart by its number, also after a reload. */
+let last = 0;
 /** The person has chosen Tether's own where Claude's is only off. */
 let ownInstead = false;
 
@@ -66,6 +69,8 @@ export class Voice {
   private can: Can | null = null;
   private own = false;
   private run: Run | null = null;
+  /** The person holds it now, whether anything has begun or not. */
+  private holds: object | null = null;
   private over = false;
   private offs: (() => void)[] = [];
 
@@ -90,13 +95,13 @@ export class Voice {
     b.addEventListener("keyup", (e) => its(e) && this.end());
     // A screen reader presses it without holding it: once to begin, once more to end.
     b.addEventListener("click", (e) => {
-      if (e.isTrusted && e.detail === 0) this.run ? this.end() : void this.press();
+      if (e.isTrusted && e.detail === 0) this.run || this.holds ? this.end() : void this.press();
     });
     const gone = () => this.end();
     window.addEventListener("blur", gone);
     document.addEventListener("visibilitychange", gone);
     this.offs.push(() => window.removeEventListener("blur", gone), () => document.removeEventListener("visibilitychange", gone));
-    void listen<{ stage: "permission" | "words" | "failed"; text: string; done: boolean }>("tether://dictate", ({ payload }) => this.heard(payload)).then((off) => (this.over ? off() : this.offs.push(off)), () => {});
+    void listen<News>("tether://dictate", ({ payload }) => this.heard(payload)).then((off) => (this.over ? off() : this.offs.push(off)), () => {});
   }
 
   /** Whether Claude's voice can be used now, which the person may have changed in the terminal. */
@@ -134,10 +139,16 @@ export class Voice {
 
   async press(): Promise<void> {
     if (this.run || !this.hands.front()) return;
+    const mine = (this.holds = {});
     // It may be on by now.
-    if (this.can !== "hold" && !this.which) await this.look();
+    if (this.can !== "hold" && !this.which) {
+      await this.look();
+      // Let go meanwhile, or gone: then nothing begins.
+      if (this.holds !== mine || this.over || !this.hands.front()) return;
+    }
     const which = this.which;
     if (which) return which === "Claude" ? this.claudes() : this.ours();
+    this.holds = null;
     const can = this.can ?? "link";
     if (can === "hold") return;
     if (can === "off") {
@@ -159,7 +170,8 @@ export class Voice {
 
   private start(own: boolean, tick: (r: Run) => void): Run {
     this.hands.say("");
-    const run: Run = { own, ending: false, since: Date.now(), heard: false, quiet: 0, ticks: 0, text: "", timer: 0, over: () => {} };
+    last = Math.max(Date.now(), last + 1);
+    const run: Run = { id: last, own, ending: false, since: Date.now(), heard: false, quiet: 0, ticks: 0, text: "", timer: 0, over: () => {} };
     run.timer = window.setInterval(() => {
       run.ticks++;
       if (!run.ending && (Date.now() - run.since > LONGEST_MS || !this.hands.front())) this.end();
@@ -181,12 +193,13 @@ export class Voice {
   /** The person has let go, or is not here any more. */
   end(): void {
     const { run } = this;
+    this.holds = null;
     if (!run || run.ending) return;
     run.ending = true;
     this.draw();
     if (!run.own) void api.talkVoice(this.hands.pty, "go").catch(() => {});
     else {
-      void api.dictate("stop").catch(() => {});
+      void api.dictate("stop", run.id).catch(() => {});
       window.setTimeout(() => run.over(), LAST_WORDS_MS);
     }
   }
@@ -238,21 +251,24 @@ export class Voice {
   // -------------------------------------------------------------- Tether's own
 
   private ours(): void {
-    const run = this.start(true, () => {});
+    const run = this.start(true, (r) => {
+      // Without this Tether turns the microphone off.
+      if (!r.ending && r.ticks % 3 === 0) void api.dictate("held", r.id).catch(() => {});
+    });
     run.heard = true;
     this.draw();
     run.over = () => {
       if (!this.stop(run)) return;
-      void api.dictate("cancel").catch(() => {});
+      void api.dictate("cancel", run.id).catch(() => {});
       this.hands.say(run.text ? "" : "Nothing was understood.");
       if (run.text) this.hands.put(run.text);
     };
-    api.dictate("start").catch((e: unknown) => this.heard({ stage: "failed", text: String(e), done: true }));
+    api.dictate("start", run.id).catch((e: unknown) => this.heard({ id: run.id, stage: "failed", text: String(e), done: true }));
   }
 
-  private heard({ stage, text, done }: { stage: "permission" | "words" | "failed"; text: string; done: boolean }): void {
+  private heard({ id, stage, text, done }: News): void {
     const { run } = this;
-    if (!run?.own) return;
+    if (!run?.own || run.id !== id) return;
     if (stage === "words") {
       if (text.trim()) run.text = text.trim();
       if (done) run.over();
