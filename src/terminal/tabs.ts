@@ -226,7 +226,7 @@ export class TermTabs {
     this.line.addEventListener("click", (e) => {
       const t = this.active;
       if (!e.isTrusted || !t) return;
-      if (this.lineFor === "ended" && t.view instanceof TermView) t.view.again();
+      if (this.lineFor === "ended" && t.view instanceof TermView) t.view.revive(null);
       this.take(t);
     });
     this.body.addEventListener("focusin", (e) => {
@@ -691,11 +691,11 @@ export class TermTabs {
   private say(what: "moment" | "hands" | null, by?: Who): void {
     clearTimeout(this.lineTimer);
     const v = this.activeView();
-    if (!what && v?.ended) {
+    if (!what && v?.ended && !v.taken) {
       this.lineFor = "ended";
       this.line.hidden = false;
       this.line.classList.add("is-hands");
-      this.line.textContent = v.taken ? "Another device shows this now. Click here to bring it back." : v.resumes() ? "Ended. Click here to resume." : "Ended. Click here to start again.";
+      this.line.textContent = v.resumes() ? "Ended. Click here to resume." : "Ended. Click here to start again.";
       return;
     }
     this.lineFor = what;

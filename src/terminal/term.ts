@@ -798,12 +798,6 @@ export class TermView {
     if (this.exited) this.restart(say);
   }
 
-  /** What Enter does when it has ended, or another device has it. */
-  again(): void {
-    if (this.takenId) this.reattach();
-    else if (this.exited) this.restart();
-  }
-
   /** Started again it goes on with what was said. */
   resumes(): boolean {
     return !!this.spec && (this.hooks.restartSpec?.(this.spec) ?? this.spec).args?.includes("--resume") === true;

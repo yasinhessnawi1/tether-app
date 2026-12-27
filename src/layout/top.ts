@@ -9,7 +9,7 @@ import { claudeCodeUrl } from "../remote/pure";
 import type { Front } from "../terminal/tabs";
 import { icon, setSign, sign } from "../ui/icons";
 import { openMenu } from "../ui/menu";
-import { LEVELS, PLACES, needText, newsText, nextOf, pageSays, stateWord, type Control } from "./bar";
+import { LEVELS, PLACES, isHere, needText, newsText, nextNeed, nextOf, pageSays, stateWord, type Control, type Here } from "./bar";
 
 export interface About {
   account: string;
@@ -29,6 +29,8 @@ export interface TopHost {
   /** What was in front before, by its name; null when there is nothing. */
   back(): string | null;
   goBack(): void;
+  /** How "Needs you" may know what is in front. */
+  here(): Here;
   /** Who needs the person, the most urgent first, and the terminal of each here. */
   waiting(): { key: string; tab: string | null; open(): void }[];
   /** Tabs that stopped, rang or have news, and were not looked at since. */
@@ -119,10 +121,14 @@ export function mountTop(here: HTMLElement, counts: HTMLElement, ctx: AppCtx, ho
       LEVELS.remote,
     );
   });
+  /** Where the last press led, and from where. */
+  let went: { key: string; from: string } | null = null;
   counts.querySelector(".top-needs-you")!.addEventListener("click", () => {
-    const all = host.waiting();
-    const pty = inFront()?.pty ?? null;
-    nextOf(all, (pty !== null && all.find((w) => w.tab === pty)) || null)?.open();
+    const at = host.here();
+    const from = JSON.stringify(at);
+    const to = nextNeed(host.waiting(), at, went?.from === from ? went.key : null);
+    went = to && { key: to.key, from };
+    to?.open();
   });
   counts.querySelector(".top-finished")!.addEventListener("click", () => {
     const to = nextOf(host.news().map((n) => n.key), inFront()?.key ?? null);
@@ -155,8 +161,8 @@ export function mountTop(here: HTMLElement, counts: HTMLElement, ctx: AppCtx, ho
     const whole = (tab ? [tab.title, now?.account, now?.machine, now?.path] : [page?.host, page?.more]).filter(Boolean).join("\n");
     if (here.title !== whole) here.title = whole;
 
-    const seen = tab && host.seen() ? tab.pty : null;
-    const waits = host.waiting().filter((w) => w.tab === null || w.tab !== seen).length;
+    const inSight = host.seen() ? host.here() : null;
+    const waits = host.waiting().filter((w) => !inSight || !isHere(w, inSight)).length;
     showNeed(waits, needText(waits), "Go to the next one that needs you");
     const news = host.news();
     showNews(news.length, newsText(news.length, news.filter((n) => n.finished).length), "Not looked at yet:\n" + news.map((n) => n.title).join("\n"));

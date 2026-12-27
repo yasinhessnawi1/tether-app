@@ -59,6 +59,7 @@ import { MOST_APART, Once, SIZES, nextSize, type Step } from "./look/pure";
 import { IS_MAC } from "./platform";
 import { sizePage } from "./remote/pages";
 import { atPrompt, besideOf } from "./ui/signs";
+import { ROOM, keyOf } from "./waits/pure";
 import { PERSON, answered, as, asNow, byMenu, watchHands, who } from "./ui/who";
 
 /** The theme of the last start, for the moment before the settings are read. Up to 0.16 it was kept in the other key. */
@@ -1053,6 +1054,12 @@ function start(): void {
     },
     back: () => claudeTabs?.backTo() ?? null,
     goBack: () => claudeTabs?.goBack(),
+    here() {
+      const f = claudeTabs?.front();
+      if (f?.kind !== "tab") return { pty: null, key: f?.kind === "place" && f.name === "agents" ? ROOM : null };
+      const rec = tabRecs.get(f.key);
+      return { pty: f.pty, key: rec?.session ? keyOf(rec.machine, rec.session.sessionId) : null };
+    },
     waiting: () => sessions?.needs() ?? [],
     news: () => [...(claudeTabs?.news() ?? []), ...(shellTabs?.news() ?? [])],
     goTo(key) {
@@ -1062,6 +1069,8 @@ function start(): void {
     },
     seen: () => document.hasFocus() && layout.claudeEl.offsetParent !== null,
   });
+  // A file or the sidebar takes its place, or gives it back.
+  new ResizeObserver(top.look).observe(layout.claudeEl);
   const brokeAt = new Map<string, number[]>();
   /** The Claude of a tab broke down: the same session goes on, three times in ten minutes at most. */
   const bringBack = async (key: string, worked: boolean, sure: boolean, unseen: boolean): Promise<void> => {

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { LEVELS, needText, newsText, nextOf, pageSays, stateWord } from "./bar";
+import { LEVELS, isHere, needText, newsText, nextNeed, nextOf, pageSays, stateWord } from "./bar";
 
 it("what a session may press in the top bar", () => {
   expect(LEVELS).toEqual({ sidebar: "free", panel: "free", room: "free", back: "ask", "needs-you": "ask", finished: "ask", remote: "ask", "remote-copy": "never", folder: "each" });
@@ -38,4 +38,20 @@ it("one press after the other goes round", () => {
   const all = ["a", "b", "c"];
   expect([nextOf(all, null), nextOf(all, "a"), nextOf(all, "c"), nextOf(all, "gone"), nextOf([], "a"), nextOf(["a"], "a")]).toEqual(["a", "b", "a", "a", null, "a"]);
   expect([needText(1), needText(2), newsText(3, 3), newsText(3, 2)]).toEqual(["1 needs you", "2 need you", "3 finished", "3 new"]);
+});
+
+it("the number leads from one to the next, also to those that have no terminal here", () => {
+  // As the queue has them: one known by the list alone, one by its tab, one whose session is not known yet, and a room.
+  const all = [{ key: "local|a", tab: null }, { key: "local|b", tab: "pty-2" }, { key: "tab|pty-3", tab: "pty-3" }, { key: "room", tab: null }];
+  const next = (pty: string | null, key: string | null, went: string | null = null) => nextNeed(all, { pty, key }, went)?.key;
+  expect(next("pty-9", "local|z")).toBe("local|a");
+  // It got a tab when it was opened, and the list still knows it by its session.
+  expect(next("pty-1", "local|a")).toBe("local|b");
+  expect(next("pty-2", "local|b")).toBe("tab|pty-3");
+  expect(next("pty-3", null)).toBe("room");
+  expect(next(null, "room")).toBe("local|a");
+  // The first did not come to the front: the next press goes on all the same.
+  expect(next("pty-9", "local|z", "local|a")).toBe("local|b");
+  expect(next(null, null, "gone")).toBe("local|a");
+  expect(isHere(all[0], { pty: null, key: null })).toBe(false);
 });

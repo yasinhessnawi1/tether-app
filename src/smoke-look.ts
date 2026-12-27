@@ -940,14 +940,22 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await picture(theme + "-top-bar");
     }
     document.documentElement.dataset.theme = hd.ctx.theme();
-    // Round and round, until it is this one's turn.
+    // Round and round, until it is this one's turn. One that has no tab yet gets one.
+    const had = all(".lay-claude .term-tabs .term-tab");
     for (let i = 0; i <= before && !inFront().includes("Draw the garden map"); i++) {
-      const was = inFront();
+      // One that runs elsewhere is asked about first, and nobody says yes here: the next press goes on.
       await click(one(".top-needs-you"));
-      await must(() => inFront() !== was, "the number led nowhere", 10000);
-      await sleep(300);
+      await sleep(600);
     }
     if (!inFront().includes("Draw the garden map")) throw new Error("the number never led to the one that asks");
+    if (need() !== before) throw new Error("the one in front is counted: " + need() + ", not " + before);
+    for (const t of all(".lay-claude .term-tabs .term-tab").filter((x) => !had.includes(x))) {
+      hd.ctx.scriptDialogs({ confirm: () => true });
+      t.querySelector<HTMLElement>(".term-tab-close")!.click();
+      await must(() => !t.isConnected, "a tab that the number opened did not close");
+      hd.ctx.scriptDialogs({});
+    }
+    await click(tab("Draw the garden map"));
     // It stops out of sight: that is news, in grey.
     claude.sendText("\x1b]7501;state=done:app=x\x07\r");
     tab("Give every plant its colour").click();

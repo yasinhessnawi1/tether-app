@@ -54,6 +54,15 @@ export function nextOf<T>(all: readonly T[], at: T | null): T | null {
   return all.length ? all[(at === null ? 0 : all.indexOf(at) + 1) % all.length] : null;
 }
 
+/** What is in front, as "Needs you" may know it: by its terminal, or by a key of its own. */
+export interface Here { pty: string | null; key: string | null }
+export const isHere = (w: { key: string; tab: string | null }, here: Here): boolean => (w.tab !== null && w.tab === here.pty) || w.key === here.key;
+
+/** Who comes next. `went`: where the last press led, for one that did not come to the front. */
+export function nextNeed<T extends { key: string; tab: string | null }>(all: readonly T[], here: Here, went: string | null): T | null {
+  return nextOf(all, all.find((w) => isHere(w, here)) ?? all.find((w) => w.key === went) ?? null);
+}
+
 export const needText = (n: number): string => n + (n === 1 ? " needs you" : " need you");
 /** `finished` of them have stopped; the others rang, or have news. */
 export const newsText = (n: number, finished: number): string => n + (n === finished ? " finished" : " new");
