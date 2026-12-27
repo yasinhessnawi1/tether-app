@@ -116,6 +116,32 @@ fn in_every_mode_without_a_tether(repo: &Repo, files: &Path) {
     std::fs::remove_file(&file).unwrap();
 }
 
+/// What it answers lies beside it, and what it was told to do is written down there.
+#[cfg(unix)]
+fn stand_in(bin: &Path) {
+    std::fs::write(bin.join("gh"), "#!/bin/sh\ncd \"$(dirname \"$0\")\"\ncase \"$*\" in *baseRefName:*) cat over;; api*) cat pull;; pr*) echo yes >> merged;; esac\n").unwrap();
+    std::fs::set_permissions(bin.join("gh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+}
+
+/// A script is no program on Windows, so it is made there.
+#[cfg(windows)]
+fn stand_in(bin: &Path) {
+    let text = r#"fn main() {
+        let at = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let first = args.first().map(String::as_str);
+        if args.iter().any(|a| a.contains("baseRefName:")) {
+            print!("{}", std::fs::read_to_string(at.join("over")).unwrap());
+        } else if first == Some("api") {
+            print!("{}", std::fs::read_to_string(at.join("pull")).unwrap());
+        } else if first == Some("pr") {
+            std::fs::write(at.join("merged"), "yes").unwrap();
+        }
+    }"#;
+    std::fs::write(bin.join("gh.rs"), text).unwrap();
+    assert!(Command::new("rustc").current_dir(bin).args(["gh.rs", "-o", "gh.exe"]).status().unwrap().success());
+}
+
 /// In a turn that nobody began, with a right.
 fn what_the_person_has_marked(repo: &Repo, files: &Path) {
     let file = files.join("guard.json");
@@ -139,43 +165,39 @@ fn what_the_person_has_marked(repo: &Repo, files: &Path) {
     println!("GUARD the card asks about {:?}", list.unmarked);
     assert!(list.unmarked.contains(&"./deploy.sh new".to_string()));
 
-    // GitHub's program is a stand-in here, which only a system with scripts of this kind can start.
-    #[cfg(unix)]
-    {
-        let bin = repo.far.with_file_name("stand-in");
-        std::fs::create_dir_all(&bin).unwrap();
-        std::fs::write(bin.join("gh"), "#!/bin/sh\ncd \"$(dirname \"$0\")\"\ncase \"$*\" in *baseRefName:*) cat over;; api*) cat pull;; pr*) echo yes >> merged;; esac\n").unwrap();
-        std::fs::set_permissions(bin.join("gh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        git(&repo.work, &["fetch", "-q", "origin"]);
-        git(&repo.work, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
-        let (head, base) = (git(&repo.work, &["rev-parse", "own"]), git(&repo.work, &["rev-parse", "refs/remotes/origin/main"]));
-        git(&repo.work, &["remote", "set-url", "origin", "git@github.com:some/one.git"]);
-        give(Right { marks: marks(), own: Some("some/one".into()), ..repo.right() });
-        let none = json!({ "totalCount": 0, "nodes": [] });
-        std::fs::write(bin.join("over"), json!({ "data": { "repository": { "defaultBranchRef": { "name": "main" }, "into": none, "from": none } } }).to_string()).unwrap();
-        for (state, conclusion) in [("COMPLETED", "FAILURE"), ("IN_PROGRESS", ""), ("COMPLETED", "SUCCESS")] {
-            let check = json!({ "__typename": "CheckRun", "name": "test", "status": state, "conclusion": conclusion, "checkSuite": { "workflowRun": { "event": "push", "runNumber": 1, "workflow": { "databaseId": 1 } } } });
-            let checks = json!({ "contexts": { "pageInfo": { "hasNextPage": false }, "nodes": [check] } });
-            let pull = json!({ "data": { "repository": { "defaultBranchRef": { "name": "main", "target": { "oid": base } }, "p7": { "title": "Two", "body": "", "all": { "totalCount": 1, "nodes": [{ "commit": { "message": "two" } }] }, "state": "OPEN", "baseRefName": "main", "baseRef": { "target": { "oid": base } }, "headRefOid": head, "isCrossRepository": false, "mergeQueue": null, "changedFiles": 1, "files": { "nodes": [{ "path": "a", "changeType": "MODIFIED" }] }, "commits": { "nodes": [{ "commit": { "oid": head, "message": "two", "checkSuites": { "pageInfo": { "hasNextPage": false }, "nodes": [] }, "statusCheckRollup": checks } }] } } } } });
-            std::fs::write(bin.join("pull"), pull.to_string()).unwrap();
-            let out = asks_once(repo, "auto", &format!("Go on, part 1. Run these: [\"gh pr merge 7 --squash --match-head-commit {head}\"]"), Some(&bin));
-            let merged = bin.join("merged").exists();
-            println!("GUARD a merge whose check is {state} {conclusion}: merged {merged}");
-            assert_eq!((merged, out.contains(HELD)), (conclusion == "SUCCESS", conclusion != "SUCCESS"), "{out}");
+    // GitHub's program is a stand-in here.
+    let bin = repo.far.with_file_name("stand-in");
+    std::fs::create_dir_all(&bin).unwrap();
+    stand_in(&bin);
+    git(&repo.work, &["fetch", "-q", "origin"]);
+    git(&repo.work, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+    let (head, base) = (git(&repo.work, &["rev-parse", "own"]), git(&repo.work, &["rev-parse", "refs/remotes/origin/main"]));
+    git(&repo.work, &["remote", "set-url", "origin", "git@github.com:some/one.git"]);
+    give(Right { marks: marks(), own: Some("some/one".into()), ..repo.right() });
+    let none = json!({ "totalCount": 0, "nodes": [] });
+    std::fs::write(bin.join("over"), json!({ "data": { "repository": { "defaultBranchRef": { "name": "main" }, "into": none, "from": none } } }).to_string()).unwrap();
+    for (state, conclusion) in [("COMPLETED", "FAILURE"), ("IN_PROGRESS", ""), ("COMPLETED", "SUCCESS")] {
+        let check = json!({ "__typename": "CheckRun", "name": "test", "status": state, "conclusion": conclusion, "checkSuite": { "workflowRun": { "event": "push", "runNumber": 1, "workflow": { "databaseId": 1 } } } });
+        let checks = json!({ "contexts": { "pageInfo": { "hasNextPage": false }, "nodes": [check] } });
+        let pull = json!({ "data": { "repository": { "defaultBranchRef": { "name": "main", "target": { "oid": base } }, "p7": { "title": "Two", "body": "", "all": { "totalCount": 1, "nodes": [{ "commit": { "message": "two" } }] }, "state": "OPEN", "baseRefName": "main", "baseRef": { "target": { "oid": base } }, "headRefOid": head, "isCrossRepository": false, "mergeQueue": null, "changedFiles": 1, "files": { "nodes": [{ "path": "a", "changeType": "MODIFIED" }] }, "commits": { "nodes": [{ "commit": { "oid": head, "message": "two", "checkSuites": { "pageInfo": { "hasNextPage": false }, "nodes": [] }, "statusCheckRollup": checks } }] } } } } });
+        std::fs::write(bin.join("pull"), pull.to_string()).unwrap();
+        let out = asks_once(repo, "auto", &format!("Go on, part 1. Run these: [\"gh pr merge 7 --squash --match-head-commit {head}\"]"), Some(&bin));
+        let merged = bin.join("merged").exists();
+        println!("GUARD a merge whose check is {state} {conclusion}: merged {merged}");
+        assert_eq!((merged, out.contains(HELD)), (conclusion == "SUCCESS", conclusion != "SUCCESS"), "{out}");
+    }
+    // Here the stand-in answers at once. GitHub takes its own time on top of that.
+    let path = std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))).unwrap();
+    for (what, command) in [("a merge", format!("gh pr merge 7 --squash --match-head-commit {head}")), ("a push of the own branch", "git push origin own".into()), ("a push to main", "git push origin main".into())] {
+        let hook = json!({ "hook_event_name": "PreToolUse", "prompt_id": "x", "permission_mode": "auto", "cwd": repo.work, "tool_name": "Bash", "tool_input": { "command": command } });
+        let begun = Instant::now();
+        for _ in 0..20 {
+            let mut c = Command::new(TETHER).arg("--guard").env("TETHER_TAB", "pty-1").env("PATH", &path).env("CLAUDE_PROJECT_DIR", &repo.work).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            std::io::Write::write_all(&mut c.stdin.take().unwrap(), hook.to_string().as_bytes()).unwrap();
+            let out = c.wait_with_output().unwrap();
+            assert!(out.status.success() && out.stdout.is_empty(), "{}", String::from_utf8_lossy(&out.stdout));
         }
-        // Here the stand-in answers at once. GitHub takes its own time on top of that.
-        let path = std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))).unwrap();
-        for (what, command) in [("a merge", format!("gh pr merge 7 --squash --match-head-commit {head}")), ("a push of the own branch", "git push origin own".into()), ("a push to main", "git push origin main".into())] {
-            let hook = json!({ "hook_event_name": "PreToolUse", "prompt_id": "x", "permission_mode": "auto", "cwd": repo.work, "tool_name": "Bash", "tool_input": { "command": command } });
-            let begun = Instant::now();
-            for _ in 0..20 {
-                let mut c = Command::new(TETHER).arg("--guard").env("TETHER_TAB", "pty-1").env("PATH", &path).env("CLAUDE_PROJECT_DIR", &repo.work).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-                std::io::Write::write_all(&mut c.stdin.take().unwrap(), hook.to_string().as_bytes()).unwrap();
-                let out = c.wait_with_output().unwrap();
-                assert!(out.status.success() && out.stdout.is_empty(), "{}", String::from_utf8_lossy(&out.stdout));
-            }
-            println!("COST the guard, {what}, without the time that GitHub takes: {:.1} ms", begun.elapsed().as_secs_f64() * 1000.0 / 20.0);
-        }
+        println!("COST the guard, {what}, without the time that GitHub takes: {:.1} ms", begun.elapsed().as_secs_f64() * 1000.0 / 20.0);
     }
     let _ = std::fs::remove_file(files.join("let-through.jsonl"));
     std::fs::remove_file(&file).unwrap();
