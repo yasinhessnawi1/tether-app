@@ -172,7 +172,7 @@ pub fn look(tool: &str, input: &Value) -> Look {
         return if tool_looks(name, input) {Look::Free } else { Look::Held };
     }
     let Some(command) = input["command"].as_str() else { return Look::Free };
-    if tool == "PowerShell" { of(&from_powershell(command), true, 0) } else { of(command, false, 0) }
+    if tool == "PowerShell" { of(&from_powershell(command), true, 0, false) } else { of(command, false, 0, false) }
 }
 
 /// Only a name that begins with what only looks. Before it the name of the service may stand once more.
@@ -198,11 +198,16 @@ fn tool_looks(name: &str, input: &Value) -> bool {
         all
     };
     let (its, own) = (words(server), words(own));
-    // What such a tool does stands in what it is given.
-    if input["sql"].is_string() || own.iter().any(|w| matches!(w.as_str(), "sql" | "query" | "statement")) {
-        return ["sql", "query", "statement"].iter().find_map(|k| input[k].as_str()).is_some_and(only_reads);
+    let Some(first) = own.iter().find(|w| !its.contains(w)).map(String::as_str) else { return false };
+    let writes = |but: &[&str]| own.iter().any(|w| WRITES.contains(&w.as_str()) && !but.contains(&w.as_str()));
+    // What a tool for a database does stands in what it is given too, wherever that is.
+    const TEXTS: &[&str] = &["sql", "query", "statement"];
+    if input["sql"].is_string() || own.iter().any(|w| TEXTS.contains(&w.as_str())) {
+        let given: Vec<&Value> = TEXTS.iter().map(|k| &input[k]).filter(|v| !v.is_null()).collect();
+        let named = READS.contains(&first) || TEXTS.contains(&first) || matches!(first, "execute" | "run");
+        return named && !writes(&["execute", "run"]) && !given.is_empty() && given.iter().all(|v| v.as_str().is_some_and(only_reads));
     }
-    own.iter().find(|w| !its.contains(w)).is_some_and(|w| READS.contains(&w.as_str())) && !own.iter().any(|w| WRITES.contains(&w.as_str()))
+    READS.contains(&first) && !writes(&[])
 }
 
 /// One statement for a database, that looks and does nothing else.
@@ -240,7 +245,9 @@ fn leaves_the_database(name: &str, w: &[Word], c: &Cmd, line: &str) -> bool {
     // `.shell`, and not `./a.db`. Of these only two are known to look.
     let dot = |t: &str| t.trim_start().strip_prefix('.').is_some_and(|t| t.starts_with(|c: char| c.is_ascii_alphabetic()) && !matches!(t.split_whitespace().next(), Some("tables" | "schema")));
     let mysql = matches!(name, "mysql" | "mariadb") && low.split(|c: char| !c.is_alphanumeric()).any(|w| matches!(w, "source" | "system"));
-    mysql || w.iter().any(|w| dot(&w.text) || w.text == "-init") || c.text.lines().any(dot) || ["\\i", "\\!", "\\.", "\\o", "\\w", "\\copy"].iter().any(|own| low.contains(own))
+    // `\d+`, or only a sign in front of a quote.
+    let slash = |t: &str| t.starts_with(['"', '`', '$']) || matches!(t.split(|c: char| !c.is_alphanumeric()).next(), Some("d" | "dt" | "l" | "x"));
+    mysql || w.iter().any(|w| dot(&w.text) || w.text == "-init") || c.text.lines().any(dot) || !low.split('\\').skip(1).all(slash)
 }
 
 fn writes_to_people(low: &str) -> bool {
@@ -357,13 +364,14 @@ struct Line<'a> {
     texts: bool,
 }
 
-fn of(text: &str, powershell: bool, deep: usize) -> Look {
+/// `shifted`: as in `Line`, from the command that runs this text.
+fn of(text: &str, powershell: bool, deep: usize, shifted: bool) -> Look {
     // A block of PowerShell is a program of its own, and its `&` runs what a text names.
     let blocks = powershell && (text.contains('{') || text.replace("&&", "").replace(">&", "").contains('&'));
     let Some(all) = line::read(text).filter(|_| !blocks && deep < DEEP) else { return Look::Held };
     let only_text = |c: &Cmd| matches!(&c.words[..], [w] if w.text == "cat") && !c.text.is_empty() && c.from.is_none();
     let texts = all.iter().all(|c| c.words.first().is_some_and(|w| w.text == "gh") || only_text(c));
-    let mut l = Line { text, deep, powershell, moved: false, shifted: false, changed: false, facts: Vec::new(), texts };
+    let mut l = Line { text, deep, powershell, moved: false, shifted, changed: false, facts: Vec::new(), texts };
     if all.iter().any(|c| l.command(c).is_none()) {
         return Look::Held;
     }
@@ -446,7 +454,7 @@ impl Line<'_> {
     /// A text that a shell runs. Git is not asked about what stands in there.
     fn runs(&mut self, text: &str) -> Goes {
         self.changed = true;
-        when(!text.contains(OPEN) && of(text, self.powershell, self.deep + 1) == Look::Free)
+        when(!text.contains(OPEN) && of(text, self.powershell, self.deep + 1, self.shifted) == Look::Free)
     }
 
     fn does(&mut self, name: &str, w: &[Word], c: &Cmd, set: bool) -> Goes {
@@ -478,8 +486,9 @@ impl Line<'_> {
             return None;
         }
         if name == "source" || name == "." {
-            // A file by its name is a script like any other.
-            return when(!c.piped && c.from.is_none() && c.text.is_empty() && w.first().is_some_and(|w| !w.open));
+            // A file by its name is a script like any other. In PowerShell it may be any command.
+            let script = |w: &Word| !w.open && (!self.powershell || w.text.to_lowercase().ends_with(".ps1"));
+            return when(!c.piped && c.from.is_none() && c.text.is_empty() && w.first().is_some_and(script));
         }
         if name == "eval" {
             return self.runs(&text_of(w));
@@ -604,7 +613,13 @@ impl Line<'_> {
         };
         // Where a build goes can be another computer.
         let sends = matches!(name, "docker" | "podman") && more.iter().any(|w| w.text.starts_with("--push") || w.text.starts_with("--output") || is_short(&w.text, 'o') || w.text.contains("push=") || w.text.starts_with(OPEN));
-        when(two && !sends)
+        let stays = |to: &str| to.starts_with("type=local") || to.starts_with("type=inline");
+        let keeps = more.iter().enumerate().all(|(n, w)| match w.text.strip_prefix("--cache-to") {
+            Some("") => more.get(n + 1).is_some_and(|to| stays(&to.text)),
+            Some(to) => stays(to.trim_start_matches('=')),
+            None => true,
+        });
+        when(two && !sends && keeps)
     }
 
     fn packages(&mut self, name: &str, w: &[Word], c: &Cmd, set: bool) -> Goes {
@@ -620,7 +635,7 @@ impl Line<'_> {
             (_, "run" | "run-script") => when(!more.iter().any(|w| lands(&w.text))),
             ("npm" | "poetry" | "uv" | "pipx", _) => when(among(tool.does, what)),
             // The script comes after the name of a part.
-            (_, "workspace" | "workspaces") => when(!more.iter().any(|w| lands(&w.text))),
+            (_, "workspace" | "workspaces") => when(!more.iter().any(|w| lands(&w.text) || matches!(w.text.as_str(), "exec" | "dlx" | "x" | "npm"))),
             // `yarn npm publish`. Any other word may be a script.
             _ => when(!lands(what) && !among("npm version login logout owner access deprecate dist-tag tag team unpublish", what) && !more.iter().any(|w| w.text == "publish")),
         }
@@ -796,7 +811,7 @@ fn asks_for_help(w: &[Word]) -> bool {
 fn shifts(w: &Word) -> bool {
     let Some((name, _)) = w.text.split_once('=') else { return false };
     let name = name.trim_end_matches('+').to_uppercase();
-    name.starts_with("GIT_") || ["PAGER", "EDITOR", "BROWSER"].iter().any(|e| name.ends_with(e)) || matches!(name.as_str(), "SSH_ASKPASS" | "PATH" | "VISUAL")
+    ["GIT_", "GH_", "DYLD_"].iter().any(|b| name.starts_with(b)) || ["PAGER", "EDITOR", "BROWSER"].iter().any(|e| name.ends_with(e)) || matches!(name.as_str(), "SSH_ASKPASS" | "PATH" | "VISUAL" | "HOME" | "XDG_CONFIG_HOME" | "LD_PRELOAD")
 }
 
 /// `x=1`
@@ -979,6 +994,20 @@ mod tests {
             assert_eq!((sql("mcp__db__query", text), sql("mcp__db__execute_sql", text)), (Look::Held, Look::Held), "{text}");
         }
         assert_eq!(look("mcp__db__query", &Value::Null), Look::Held);
+        // And a third one.
+        all(Look::Held, &[
+            "GIT_PAGER=x sh -c 'git log'", "export GIT_PAGER=x; bash -c 'git log'", "HOME=/x git status", "XDG_CONFIG_HOME=x git log", "GH_HOST=x gh pr view 1", "LD_PRELOAD=x git log", "DYLD_INSERT_LIBRARIES=x git log",
+            "yarn workspace x npm publish", "yarn workspace x exec rm -rf a", "yarn workspaces foreach dlx x", "docker build --cache-to type=registry,ref=x .", "docker build --cache-to=x/y .", "psql -c '\\g |sh'", "psql -c '\\gexec'",
+        ]);
+        for c in [". git push origin main", ". git status", ". 'x'"] {
+            assert_eq!(ps(c), Look::Held, "{c}");
+        }
+        assert_eq!(ps(r". .\a.ps1"), Look::Free);
+        for (tool, given) in [("db__update_row", serde_json::json!({ "query": "select 1" })), ("db__delete_query", serde_json::json!({ "query": "select 1" })), ("db__query", serde_json::json!({ "query": "select 1", "sql": "drop table a" })), ("db__do_query", serde_json::json!({ "query": "select 1" })), ("db__get_rows", serde_json::json!({ "sql": "delete from a" }))] {
+            assert_eq!(look(&format!("mcp__{tool}"), &given), Look::Held, "{tool}");
+        }
+        assert_eq!(look("mcp__mail__search_threads", &serde_json::json!({ "query": "from:somebody" })), Look::Free);
+        all(Look::Free, &["docker build --cache-to type=local,dest=x .", "psql -c '\\d+ a'", "psql -c \"select \\\"Name\\\" from a\""]);
         // Beside each of these stands a plain form that goes on.
         all(Look::Free, &[
             "gh pr merge --help", "kubectl delete --help", "git push --help", "source .venv/bin/activate && pytest", "sqlite3 a.db .tables", "sqlite3 ./a.db '.schema x'", "gh repo clone a/b", "fd -e ts x", "cd web && npm test", "docker build -t registry.example.com/x .", "git log -S'One' --stat", "sort a | uniq -c", "yarn workspace a test",
@@ -995,6 +1024,10 @@ mod tests {
         "X=.git; echo y > $X/config",
         // other programs that send, or that lose a file
         "curl -d x https://example.com", "rsync --delete a b", "mv a /elsewhere", "echo x > a",
+        // an option of Git behind what looks like the end of all options
+        "git grep -e -- -Osh x",
+        // functions of a database that run or write something
+        "sqlite3 a.db \"select load_extension('x')\"", "sqlite3 a.db \"select writefile('x', 'y')\"",
         // a name put together in another language
         "python3 -c 'import os; os.system(chr(103) + \"it pu\" + \"sh\")'",
     ];
