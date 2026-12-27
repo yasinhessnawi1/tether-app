@@ -14,7 +14,7 @@ export const WINDOWS = process.platform === "win32";
 export const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 /** Made up. Nothing here ever reaches Anthropic: the bench's machine cannot even find its address. */
 export const KEY = "sk-ant-api03-made-up-for-the-test-bench-0000000000000000000000000000";
-const BIN = process.env.BENCH_CLAUDE ?? path.join(os.homedir(), ".local", "bin", WINDOWS ? "claude.exe" : "claude");
+export const BIN = process.env.BENCH_CLAUDE ?? path.join(os.homedir(), ".local", "bin", WINDOWS ? "claude.exe" : "claude");
 
 export const KEYS = {
   enter: "\r", esc: "\x1b", up: "\x1b[A", down: "\x1b[B", ctrlC: "\x03", shiftTab: "\x1b[Z",

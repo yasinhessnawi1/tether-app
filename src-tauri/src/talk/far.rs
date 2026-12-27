@@ -51,6 +51,7 @@ pub enum Step {
     Task { tab: String, id: String, #[serde(flatten)] act: work::Act },
     Mode { tab: String, mode: String },
     Picture { tab: String, data: String },
+    File { tab: String, name: String, data: String },
     Close { tab: String },
 }
 
@@ -77,6 +78,7 @@ pub fn step(ptys: &PtyManager, from: &str, step: Step) -> Result<Value, String> 
         Step::Mode { tab, mode } => views.mode_for(ptys, from, &tab, &mode).map(Value::String),
         // Only beside a page that it shows.
         Step::Picture { tab, data } => if views.shows(from, &tab) { lists::keep(&data).map(Value::String) } else { Err(NOT_SHOWN.into()) },
+        Step::File { tab, name, data } => if views.shows(from, &tab) { lists::copy(&name, &data).map(Value::String) } else { Err(NOT_SHOWN.into()) },
         Step::Stop { tab } => views.press_for(ptys, from, &tab, send::Do::Stop).and_then(|o| is(serde_json::to_value(o))),
         Step::Now { tab } => views.press_for(ptys, from, &tab, send::Do::Now).and_then(|o| is(serde_json::to_value(o))),
         Step::Restart { tab } => views.restart(ptys, &tab).map(|()| Value::Null),

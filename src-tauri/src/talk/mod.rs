@@ -88,6 +88,9 @@ pub struct Facts {
     pub missing: Option<String>,
     /// Why text comes only once it is finished, if so.
     pub blocks: Option<Blocks>,
+    /// What Claude suggests to say next.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggests: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -333,6 +336,7 @@ impl View {
             broken,
             missing: None,
             blocks: None,
+            suggests: None,
         };
         if news.anew {
             self.lately.clear();
@@ -450,6 +454,9 @@ impl Views {
         if map::live(seen.facts.version.as_deref()) {
             seen.live = door::parts(&texts, has);
             seen.facts.live = ptys.doors().live(tab);
+            if seen.facts.live && seen.facts.state == State::Prompt {
+                seen.facts.suggests = ptys.doors().suggests(tab);
+            }
         }
         seen.facts.background |= ptys.beside(tab) == Some(true);
         if let Some(note) = note {
@@ -802,6 +809,25 @@ pub mod commands {
                 f.more(&p, &tab, |tab| Step::Picture { tab, data })
             } else {
                 plain(lists::keep(&data))
+            }
+        })
+        .await
+    }
+
+    /// A file for the session: `path` on this computer, or what the person has pasted, with its name.
+    #[tauri::command]
+    pub async fn talk_file(ptys: Kept<'_, PtyManager>, far: Kept<'_, Arc<Far>>, tab: String, path: Option<String>, name: Option<String>, data: Option<String>) -> Result<Value, String> {
+        let (p, f) = (ptys.inner().clone(), far.inner().clone());
+        away(move || {
+            if !is_on() {
+                return Err(OFF.into());
+            }
+            let text = |v: Value| v.as_str().map(String::from).ok_or_else(|| "The other computer did not say where it is.".to_string());
+            let copy = |name: String, data: String| if is_far(&tab) { f.more(&p, &tab, |tab| Step::File { tab, name, data }).and_then(text) } else { lists::copy(&name, &data) };
+            let picture = |data: String| if is_far(&tab) { f.more(&p, &tab, |tab| Step::Picture { tab, data }).and_then(text) } else { lists::keep(&data) };
+            match path {
+                Some(path) => plain(lists::give(&path, is_far(&tab).then_some(&copy as _), &picture)),
+                None => plain(copy(name.unwrap_or_default(), data.unwrap_or_default()).map(|p| lists::Given { path: Some(p), picture: None, data: None })),
             }
         })
         .await

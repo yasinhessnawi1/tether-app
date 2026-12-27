@@ -391,7 +391,7 @@ pub fn line(v: &Value, most: usize) -> Option<Line> {
                     row.more = Some(serde_json::json!({ "before": of["preTokens"].as_u64(), "after": of["postTokens"].as_u64() }));
                 }
                 "turn_duration" => {
-                    m.put(Kind::Turn, "").more = Some(serde_json::json!({ "ms": v["durationMs"].as_u64() }));
+                    m.put(Kind::Turn, "").more = Some(serde_json::json!({ "ms": v["durationMs"].as_u64(), "agents": v["pendingBackgroundAgentCount"].as_u64() }));
                 }
                 "local_command" => {
                     let text = v["content"].as_str().unwrap_or("");
@@ -405,6 +405,9 @@ pub fn line(v: &Value, most: usize) -> Option<Line> {
                         let row = m.put(Kind::Notice, plain(text).trim());
                         row.failed = sub == "api_error" || v["level"] == "error";
                         row.name = Some(if sub == "api_error" { "error" } else { "note" }.into());
+                        if sub == "away_summary" {
+                            row.more = Some(serde_json::json!({ "recap": true }));
+                        }
                     }
                 }
                 sub => {

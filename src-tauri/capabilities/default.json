@@ -115,6 +115,7 @@
     "allow-talk-task",
     "allow-talk-now",
     "allow-talk-picture",
+    "allow-talk-file",
     "allow-talk-stop",
     "allow-talk-restart",
     "allow-talk-close",

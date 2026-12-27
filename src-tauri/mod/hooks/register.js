@@ -202,7 +202,7 @@ async function obey($, order) {
         limits: limits(rateLimits), cost: cost && { usd: cost.usd, unknown: !!cost.hasUnknownPrice },
       }
     }
-    case 'agents': return (await $.agent.list()).slice(0, 200).map(a => ({ id: short(a.id), description: short(a.description), status: a.status, at: a.startTime, model: short(a.model), tokens: a.tokenCount }))
+    case 'agents': return (await $.agent.list()).slice(0, 200).map(a => ({ id: short(a.id), description: short(a.description), status: a.status, task: a.taskStatus, label: short(a.label), at: a.startTime, model: short(a.model), tokens: a.tokenCount }))
     // The person has pressed for this one, in Tether.
     case 'stop': {
       const { result, text, isError } = await $.tool.call({ tool: 'TaskStop', task_id: order.task })
@@ -261,6 +261,16 @@ export function register(on) {
     note($, 'submit', { text: e.text })
     return next(e)
   })
+  // What Claude would say next in the person's place. An older Claude Code does not tell.
+  try {
+    on('prompt.suggest', async ($, e, next) => {
+      const done = await next(e)
+      if (done?.isShown) note($, 'suggest', { text: short(e.text, 500) })
+      return done
+    })
+  } catch {
+    // The box stays empty.
+  }
   // The proof that a command has begun. An older Claude Code may not know this event.
   try {
     on('command.run', async ($, e, next) => {

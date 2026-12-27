@@ -115,6 +115,84 @@ pub fn keep(data: &str) -> Result<String, String> {
     keep_in(&pictures(), data)
 }
 
+/// One that waits for its message no longer.
+fn clean(dir: &Path) {
+    for old in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let age = old.metadata().and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok());
+        if age.is_some_and(|a| a > KEPT) {
+            let _ = if old.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir_all(old.path()) } else { std::fs::remove_file(old.path()) };
+        }
+    }
+}
+
+const TOO_BIG: &str = "This file is larger than 10 MB.";
+
+/// A file that the person gives to a session, as its page gets it.
+#[derive(Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Given {
+    /// Where it lies, for the session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// It is a picture: its name for `picture`, and what the page shows of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<String>,
+}
+
+/// What lies at `path` on this computer, for a session here (`far` is None) or on another machine.
+pub fn give(path: &str, far: Option<&dyn Fn(String, String) -> Result<String, String>>, picture: &dyn Fn(String) -> Result<String, String>) -> Result<Given, String> {
+    use base64::Engine;
+    if path.chars().any(char::is_control) || !Path::new(path).is_absolute() {
+        return Err("This name cannot be given to Claude.".into());
+    }
+    let is = std::fs::metadata(path).map_err(|e| format!("It could not be read: {e}"))?;
+    let here = || Ok(Given { path: Some(path.into()), picture: None, data: None });
+    if !is.is_file() {
+        return if far.is_none() { here() } else { Err("Only single files can be copied to the other computer.".into()) };
+    }
+    let mut first = Vec::new();
+    std::fs::File::open(path).and_then(|f| std::io::Read::read_to_end(&mut std::io::Read::take(f, 16), &mut first)).map_err(|e| format!("It could not be read: {e}"))?;
+    let shows = kind(&first).is_some() && is.len() <= MOST as u64;
+    if far.is_none() && !shows {
+        return here();
+    }
+    if is.len() > MOST as u64 {
+        return Err(TOO_BIG.into());
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("It could not be read: {e}"))?;
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    match far {
+        _ if shows => Ok(Given { path: None, picture: Some(picture(data.clone())?), data: Some(data) }),
+        Some(copy) => {
+            let name = Path::new(path).file_name().unwrap_or_default().to_string_lossy().into_owned();
+            Ok(Given { path: Some(copy(name, data)?), picture: None, data: None })
+        }
+        None => here(),
+    }
+}
+
+/// Lays a copy of a file where the session can read it. Its path.
+pub fn copy(name: &str, data: &str) -> Result<String, String> {
+    copy_in(&machines::config_dir().join("files"), name, data)
+}
+
+fn copy_in(dir: &Path, name: &str, data: &str) -> Result<String, String> {
+    use base64::Engine;
+    if data.len() > MOST / 3 * 4 + 4 {
+        return Err(TOO_BIG.into());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| "This file could not be read.")?;
+    clean(dir);
+    // Its own name, so that Claude knows what it is, in a folder of its own.
+    let name: String = name.chars().map(|c| if c.is_alphanumeric() || "._- ".contains(c) || ('\u{300}'..='\u{36f}').contains(&c) { c } else { '-' }).take(100).collect();
+    let name = name.trim_matches(['.', ' ']);
+    let path = dir.join(&crate::ask::new_key()[..24]).join(if name.is_empty() { "file" } else { name });
+    crate::peer::store::write_private(&path, &bytes)?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 fn keep_in(dir: &Path, data: &str) -> Result<String, String> {
     use base64::Engine;
     if data.len() > MOST / 3 * 4 + 4 {
@@ -122,12 +200,7 @@ fn keep_in(dir: &Path, data: &str) -> Result<String, String> {
     }
     let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| "This picture could not be read.")?;
     let kind = kind(&bytes).ok_or("Claude Code takes PNG, JPEG, GIF and WebP. This is something else.")?;
-    for old in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let age = old.metadata().and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok());
-        if age.is_some_and(|a| a > KEPT) {
-            let _ = std::fs::remove_file(old.path());
-        }
-    }
+    clean(dir);
     let name = format!("{}.{kind}", &crate::ask::new_key()[..24]);
     crate::peer::store::write_private(&dir.join(&name), &bytes)?;
     Ok(name)
@@ -163,6 +236,35 @@ mod tests {
         let texts = |cwd: Option<&str>| history(&f, cwd).unwrap().into_iter().map(|s| s.text).collect::<Vec<_>>();
         assert_eq!(texts(Some("/w")), ["look a\nb here", "one", "two"]);
         assert_eq!(texts(None).len(), 4);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_is_given_by_its_path_or_as_a_copy() {
+        use base64::Engine;
+        let dir = std::env::temp_dir().join(format!("tether-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (text, seen) = (dir.join("a note.txt"), dir.join("b.png"));
+        std::fs::write(&text, "reeds").unwrap();
+        std::fs::write(&seen, b"\x89PNG and more").unwrap();
+        let at = |p: &Path| p.to_string_lossy().into_owned();
+        let picture = |_: String| Ok("abc.png".to_string());
+        assert_eq!(give(&at(&text), None, &picture).unwrap(), Given { path: Some(at(&text)), picture: None, data: None });
+        assert_eq!(give(&at(&dir), None, &picture).unwrap().path, Some(at(&dir)));
+        let shown = give(&at(&seen), None, &picture).unwrap();
+        assert!(shown.path.is_none() && shown.picture.as_deref() == Some("abc.png") && shown.data.is_some());
+        let far = |name: String, data: String| copy_in(&dir.join("far"), &name, &data);
+        let there = give(&at(&text), Some(&far), &picture).unwrap().path.unwrap();
+        assert!(there.ends_with("a note.txt") && std::fs::read_to_string(&there).unwrap() == "reeds");
+        for bad in ["note.txt", "/no/such/file", "/a\nb"] {
+            assert!(give(bad, None, &picture).is_err(), "{bad}");
+        }
+        assert!(give(&at(&dir), Some(&far), &picture).is_err());
+        let data = base64::engine::general_purpose::STANDARD.encode("x");
+        for (name, is) in [("../../up", "-..-up"), ("..", "file"), ("", "file"), ("a/b\\c:d", "a-b-c-d"), ("bær på a\u{30a}ker.txt", "bær på a\u{30a}ker.txt"), ("a\nb\"c\u{202e}d", "a-b-c-d")] {
+            let path = std::path::PathBuf::from(copy_in(&dir.join("c"), name, &data).unwrap());
+            assert_eq!((path.file_name().unwrap().to_str(), path.parent().unwrap().parent()), (Some(is), Some(dir.join("c").as_path())), "{name}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

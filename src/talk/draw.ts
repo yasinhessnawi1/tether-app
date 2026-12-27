@@ -3,7 +3,7 @@
 import { h, type Child } from "../dom";
 import { visible } from "../notch/pure";
 import { HERE } from "../platform";
-import { changed, givenTo, newKinds, patchOf, stepLine, summary, went, type Block, type Row, type Step } from "./pure";
+import { changed, givenTo, newKinds, patchOf, stepLine, summary, turnLine, went, type Block, type Row, type Step } from "./pure";
 import { goes, seen, type Goes } from "./text";
 
 export interface Hands {
@@ -114,7 +114,7 @@ const time = (at: number): string => (at ? new Date(at).toLocaleTimeString([], {
 
 export function draw(b: Block, hands: Hands): HTMLElement {
   if (b.kind === "work") {
-    if (b.steps.length === 1) return h("div", { class: "tk-block tk-work is-one" }, step(b.steps[0], hands), b.ms !== null && h("span", { class: "tk-faint" }, summary(b).split(" · ").pop()));
+    if (b.steps.length === 1) return h("div", { class: "tk-block tk-work is-one" }, step(b.steps[0], hands));
     return fold("tk-block tk-work", b.id, hands, [dot(b.steps), summary(b)], () => b.steps.map((s) => step(s, hands)));
   }
   const { row } = b;
@@ -134,6 +134,8 @@ export function draw(b: Block, hands: Hands): HTMLElement {
       const all = row.name === "summary" ? [row] : (b.out ?? []);
       return all.length ? fold("tk-block tk-compact", b.id, hands, [line], () => all.map((r) => h("div", null, words(r.text ?? "", hands), rest(r, hands)))) : block("tk-compact", line);
     }
+    case "turn":
+      return block("tk-note is-small tk-turn", turnLine(row, time(row.at)));
     case "unknown":
       return block("tk-new", "Not shown, because Tether does not know it yet: " + newKinds(b).map(visible).join(", "));
     default:
@@ -144,6 +146,7 @@ export function draw(b: Block, hands: Hands): HTMLElement {
 
 /** Who a notice is from, when it is neither Claude nor the person. */
 function noteHead(row: Row): Child {
+  if (row.more?.recap === true) return h("b", null, "Recap");
   if (row.kind === "output" || row.name === "note" || row.name === "error") return null;
   if (row.name === "lead") return h("b", null, "From the session that leads it");
   if (row.name === "background") return h("b", null, "From the background");
