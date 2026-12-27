@@ -301,6 +301,8 @@ export interface RightCard {
   whyNot: string | null;
   through: { last: RightThrough[]; all: number; odd: number; unmarked: string[] };
   gaps: { what: string; suchAs: string[] }[];
+  /** Sessions that a persona started and that the guard does not hold as the others. */
+  loose: string[];
   seen: string;
   problem: string | null;
 }

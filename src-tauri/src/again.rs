@@ -734,7 +734,7 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         g.at_home_in(&d);
         assert!(!g.first(&spec).kept);
-        crate::guard::began::add(&d, "me").unwrap();
+        std::fs::write(d.join("began.json"), r#"{"sessions":["me"]}"#).unwrap();
         assert!(g.first(&spec).kept);
         std::fs::remove_dir_all(&d).unwrap();
         assert_eq!(spec.args.unwrap(), ["--resume", "me", "--", GO_ON.trim_end()]);

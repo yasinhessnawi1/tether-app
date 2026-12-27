@@ -468,7 +468,7 @@ mod tests {
             g.at_home_in(&d);
             let again = crate::types::PtySpec { args: Some(args.clone()), machine: "local".into(), ..serde_json::from_value(json!({ "machine": "local", "kind": "claude", "cwd": "/w", "cols": 80, "rows": 24 })).unwrap() };
             assert!(!g.first(&again).kept);
-            crate::guard::began::add(&d, "s").unwrap();
+            std::fs::write(d.join("began.json"), r#"{"sessions":["s"]}"#).unwrap();
             assert!(g.first(&again).kept);
             std::fs::remove_dir_all(&d).unwrap();
             assert!(args[5].starts_with("[From Tether, not typed by the person]") && args[5].contains("another account") && args.len() == 6, "{args:?}");

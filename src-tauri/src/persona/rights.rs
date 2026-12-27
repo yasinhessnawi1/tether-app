@@ -88,6 +88,8 @@ pub struct Card {
     pub why_not: Option<String>,
     pub through: Passed,
     pub gaps: Vec<Gap>,
+    /// Sessions that a persona started and that the guard does not hold as the others.
+    pub loose: Vec<String>,
     /// The sum of what is given. A click names it.
     pub seen: String,
     pub problem: Option<String>,
@@ -309,6 +311,7 @@ impl Personas {
             ways,
             why_not,
             through,
+            loose: guard.loose(),
             gaps: GAPS.iter().map(|(what, such_as)| Gap { what, such_as }).collect(),
             seen,
             problem,

@@ -401,8 +401,11 @@ struct State {
     silent: HashMap<String, u64>,
     /// Turns of a persona that went on without the guard, by terminal.
     missed: HashMap<String, Missed>,
-    /// The terminals whose session a persona started, and where that is written down.
-    kept: HashSet<String>,
+    /// The terminals whose session a persona started, and whether it stops when the guard cannot run. Then where that
+    /// is written down, see `began`.
+    kept: HashMap<String, bool>,
+    /// The program in each terminal.
+    programs: HashMap<String, (u32, Option<i64>)>,
     home: Option<PathBuf>,
 }
 
@@ -449,13 +452,52 @@ impl Guard {
     /// With what a program begins. Who started a session stays with it, whoever opens it again.
     pub(crate) fn first(&self, spec: &crate::types::PtySpec) -> First {
         let mut first = First::of(spec);
-        first.kept |= first.session.as_ref().is_some_and(|s| super::began::has(&self.lock().home(), s));
+        // Also a copy of one.
+        let named = crate::remote::named_id(spec.args.as_deref().unwrap_or_default());
+        first.kept |= named.is_some_and(|s| super::began::has(&self.lock().home(), s));
         first
+    }
+
+    /// This program runs in the terminal now, started or found there by a new Tether.
+    pub(crate) fn runs(&self, tab: &str, pid: u32, born: Option<i64>) {
+        let mut s = self.lock();
+        s.programs.insert(tab.into(), (pid, born));
+        if !s.kept.contains_key(tab) {
+            let same = |p: &&super::began::Program| p.pid == pid && (p.born == born || p.born.is_none() || born.is_none());
+            let Some(blocks) = super::began::read(&s.home()).ok().and_then(|b| b.programs.iter().find(same).map(|p| p.blocks)) else { return };
+            s.kept.insert(tab.into(), blocks);
+        }
+        if let Err(e) = s.program(tab) {
+            eprintln!("tether: which sessions a persona started: {e}");
+        }
+    }
+
+    /// Whether a persona may start one more session. Err: why not.
+    pub(crate) fn room(&self) -> Result<(), String> {
+        let home = self.lock().home();
+        super::began::room(&home, crate::sessions::has_conversation)
+    }
+
+    /// What the person should know of the sessions that a persona started, for the card.
+    pub(crate) fn loose(&self) -> Vec<String> {
+        let (home, n) = {
+            let s = self.lock();
+            (s.home(), s.kept.values().filter(|blocks| !**blocks).count())
+        };
+        let mut all = Vec::new();
+        if n > 0 {
+            all.push(match n {
+                1 => "One session that a persona started goes on without the guard if that cannot be started. Nobody could say whose it was when it was opened. Close it and open it from the list.".into(),
+                _ => format!("{n} sessions that a persona started go on without the guard if that cannot be started. Nobody could say whose they were when they were opened. Close them and open them from the list."),
+            });
+        }
+        all.extend(super::began::read(&home).err());
+        all
     }
 
     /// The sessions that a persona started, the newest last.
     pub fn kept(&self) -> Vec<String> {
-        super::began::all(&self.lock().home()).unwrap_or_default()
+        super::began::read(&self.lock().home()).unwrap_or_default().sessions
     }
 
     #[cfg(test)]
@@ -505,7 +547,7 @@ impl Guard {
         let before = s.known.last(tab);
         s.forget(tab);
         if first.kept {
-            s.kept.insert(tab.into());
+            s.kept.insert(tab.into(), true);
         }
         if let Some(session) = first.session.as_ref().filter(|of| before == Some(By::Persona) || s.known.sessions.contains(of)) {
             s.known.begins(tab, &json!({ "session": session }), By::Persona);
@@ -638,10 +680,8 @@ impl Guard {
         }
         let mut s = self.lock();
         s.heard.insert(tab.unwrap_or_default().into());
-        if let Some(session) = what["session"].as_str().filter(|_| tab.is_some_and(|t| s.kept.contains(t))) {
-            if let Err(e) = super::began::add(&s.home(), session) {
-                eprintln!("tether: which sessions a persona started: {e}");
-            }
+        if let (Some(tab), Some(session)) = (tab, what["session"].as_str().filter(|n| !n.is_empty())) {
+            s.is_the_same(tab, session);
         }
         if what["starts"] == true {
             return json!({ "guarded": true });
@@ -667,10 +707,35 @@ impl State {
         self.home.clone().unwrap_or_else(crate::machines::config_dir)
     }
 
+    /// Of a session and its terminal each that is a persona's marks the other.
+    fn is_the_same(&mut self, tab: &str, session: &str) {
+        let home = self.home();
+        let written = match self.kept.contains_key(tab) {
+            true => super::began::add(&home, session),
+            false if super::began::has(&home, session) => {
+                // Nobody knew that when it was opened.
+                self.kept.insert(tab.into(), false);
+                self.program(tab)
+            }
+            false => Ok(()),
+        };
+        if let Err(e) = written {
+            eprintln!("tether: which sessions a persona started: {e}");
+        }
+    }
+
+    fn program(&self, tab: &str) -> Result<(), String> {
+        match (self.programs.get(tab), self.kept.get(tab)) {
+            (Some(&(pid, born)), Some(&blocks)) => super::began::runs(&self.home(), super::began::Program { pid, born, blocks }),
+            _ => Ok(()),
+        }
+    }
+
     fn forget(&mut self, tab: &str) {
         self.heard.remove(tab);
         self.silent.remove(tab);
         self.kept.remove(tab);
+        self.programs.remove(tab);
         self.known.turns.remove(tab);
         self.known.sent.remove(tab);
         self.known.tidy();
@@ -739,26 +804,51 @@ mod tests {
             g.at_home_in(&d);
             g
         };
+        let starts = |g: &Guard, tab: &str, s: &str| drop(g.answer(Some(tab), &json!({ "starts": true, "session": s }), REST));
+        let me = std::process::id();
         let g = tether();
         g.starts(TAB, &g.first(&spec(&["--", "Go on."], Some(Persona))));
+        g.runs(TAB, me, Some(7));
         g.starts("mine", &g.first(&spec(&[], Some(Owner))));
-        g.answer(Some(TAB), &json!({ "starts": true, "session": "s" }), REST);
-        g.answer(Some("mine"), &json!({ "starts": true, "session": "own" }), REST);
+        g.runs("mine", 1, Some(1));
+        starts(&g, TAB, "a");
+        starts(&g, "mine", "0e");
         // It has another name after /clear, and the person's turn there changes nothing of it.
         g.entered(TAB, false, Key::Sends);
-        g.answer(Some(TAB), &json!({ "prompt": "Look.", "id": "a", "session": "s2", "mode": "auto" }), REST);
-        assert_eq!(g.kept(), ["s", "s2"]);
-        // In the next Tether too, whoever opens it, and what it is called then as well.
+        g.answer(Some(TAB), &json!({ "prompt": "Look.", "id": "a", "session": "a2", "mode": "auto" }), REST);
+        assert_eq!(g.kept(), ["a", "a2"]);
+        // In the next Tether too, which found the terminal under another name, and then after /clear.
         let next = tether();
+        next.runs("pty-9", me, Some(7));
+        next.runs("mine", 1, Some(1));
+        starts(&next, "pty-9", "a3");
+        starts(&next, "mine", "0e2");
+        assert_eq!((next.kept(), next.loose()), (vec!["a".to_string(), "a2".into(), "a3".into()], vec![]));
+        // Another program with the same number is another one.
+        let other = tether();
+        other.runs("pty-9", me, Some(8));
+        starts(&other, "pty-9", "0e3");
+        assert_eq!(other.kept().len(), 3);
+        // Whoever opens it, and also a copy of it.
         for by in [None, Some(Owner), Some(Nobody)] {
-            assert!(next.first(&spec(&["--resume", "s"], by)).kept && !next.first(&spec(&["--resume", "own"], by)).kept && !next.first(&spec(&[], by)).kept);
+            assert!(next.first(&spec(&["--resume", "a"], by)).kept && next.first(&spec(&["--resume=a", "--fork-session"], by)).kept);
+            assert!([&["--resume", "0e"][..], &["--resume", "0e", "--fork-session"], &["--continue"], &["--resume"], &[]].iter().all(|a| !next.first(&spec(a, by)).kept), "nothing is guessed");
         }
-        next.starts("again", &next.first(&spec(&["--resume", "s2"], Some(Owner))));
-        next.answer(Some("again"), &json!({ "starts": true, "session": "s3" }), REST);
-        assert_eq!(next.kept(), ["s", "s2", "s3"]);
-        // Where the list is damaged each may be one.
+        next.starts("copy", &next.first(&spec(&["--resume", "a2", "--fork-session"], Some(Owner))));
+        starts(&next, "copy", "c0");
+        // With --continue it is only known once it says who it is. Then the card says what that means.
+        next.starts("on", &next.first(&spec(&["--continue"], Some(Owner))));
+        next.runs("on", me, Some(9));
+        assert!(next.loose().is_empty());
+        starts(&next, "on", "c0");
+        assert!(next.loose()[0].starts_with("One session that a persona started goes on without the guard"), "{:?}", next.loose());
+        starts(&next, "on", "c1");
+        assert_eq!(next.kept()[3..], ["c0", "c1"]);
+        next.ends("on");
+        assert!(next.loose().is_empty());
+        // The person's own are not taken for one when the list is damaged. No persona starts any then, and the card says so.
         std::fs::write(d.join("began.json"), "x").unwrap();
-        assert!(next.first(&spec(&["--resume", "own"], None)).kept && !next.first(&spec(&[], None)).kept);
+        assert!(!next.first(&spec(&["--resume", "0e"], None)).kept && next.room().is_err() && next.loose() == [super::super::began::UNREAD]);
         std::fs::remove_dir_all(d).unwrap();
     }
 
@@ -793,6 +883,7 @@ mod tests {
             g.no_sign(TAB, Some(true), 1000, never);
             g.no_sign(TAB, Some(true), 90_000, never);
             assert_eq!(told.lock().unwrap().len(), times, "it is said once");
+            assert!(!g.stands(TAB) && g.waits().is_empty(), "no persona goes on there");
             // The hook works again in the same turn, and in what starts by itself after it: still the persona's.
             g.give(vec![Right { folders: vec!["/nowhere".into()], ..Right::default() }]);
             for id in ["late", "later"] {
@@ -800,7 +891,6 @@ mod tests {
             }
             g.give(Vec::new());
             assert!(told.lock().unwrap().last().unwrap().as_ref().unwrap().contains(says), "{says}");
-            assert!(!g.stands(TAB) && g.waits().is_empty(), "no persona goes on there");
             // Its guard is there again, or the person has written there.
             if stops {
                 prompt();

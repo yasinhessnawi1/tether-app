@@ -154,6 +154,7 @@ export function mountRights(project: { id: string; name: string }, acts: Acts): 
       list(KNOW),
       h("h3", null, "What Tether does not see"),
       h("p", { class: "psn-dim" }, "This is a net and not a wall. The wall is the protection of the main branch on GitHub."),
+      ...c.loose.map((l) => h("p", { class: "psn-warned" }, l)),
       list([...GAPS, ...c.gaps.map((g) => h("span", null, g.what, " ", h("span", { class: "psn-dim" }, "Such as "), ...g.suchAs.flatMap((s, n) => [n ? ", " : "", h("code", null, s)])))]),
       h("h3", null, "What it let through"),
       ...(c.problem ? [h("div", { class: "psn-warned" }, c.problem)] : []),

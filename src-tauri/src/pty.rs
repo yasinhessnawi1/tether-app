@@ -994,6 +994,10 @@ impl PtyManager {
         if first.kept && (local || first.by == By::Persona) {
             let (exe, place) = hook.ok_or("a persona starts a session only where Tether can look at it")?;
             crate::guard::is_there(exe, place.as_deref(), None)?;
+            // One that is there already comes back in any case.
+            if first.by == By::Persona && remote::resumed_id(&args).is_none() {
+                self.inner.guard.room()?;
+            }
         }
         let mut asks = hook.map(|(exe, place)| crate::ask::hooks(exe, place.as_deref()));
         let account = spec.env_config_dir.clone();
@@ -1348,6 +1352,9 @@ impl PtyManager {
     fn install(&self, h: Handed, leader: Option<Leader>, shows: Shows, since: Option<Since>, plain: Option<Plain>) -> Result<Option<Page>, String> {
         let Handed { id, pid, seat, cols, rows, note, waits, state, touched, entered, ended, history, master, .. } = h;
         let master = master.ok_or("the terminal came without its descriptor")?;
+        if let Some(p) = pid.filter(|_| ended.is_none()) {
+            self.inner.guard.runs(&id, p, crate::sessions::proc_start_secs(p));
+        }
         let (writer, (reader, stop)) = (master.writer()?, master.reader(pid)?);
 
         let mut line = Line { waits, state, touched, entered, ended, since: Some(Instant::now()), ..Line::default() };

@@ -559,7 +559,10 @@ fn here(on: &Machine, step: Step) -> Result<Value, String> {
         })?),
         Step::Left { dir } => out(parcel::left(&full(&dir))?),
         Step::Began { id } => out(crate::guard::began::has(tether, &id)),
-        Step::BeganByPersona { id } => out(crate::guard::began::add(tether, &id)?),
+        Step::BeganByPersona { id } => {
+            crate::guard::began::room(tether, sessions::has_conversation)?;
+            out(crate::guard::began::add(tether, &id)?)
+        }
     }
 }
 
