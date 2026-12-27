@@ -2010,7 +2010,7 @@ fn far_pages(fx: &Fx, mgr: &pty::PtyManager, there: &pty::PtyManager, machine: &
     assert_eq!(task(Act::Read { agent: None }).unwrap()["text"], "it squeaks");
     assert!(task(Act::Stop).unwrap_err().contains("live link"));
     // One that is older says that it does not know the list, and so does the page.
-    let older = Far::by(|_: &str, _: Step, _: Duration| Err("This Tether does not know that list.".into()));
+    let older = Far::by(|_: &str, _: Step, _: Duration| Ok(serde_json::json!({ "not": "This Tether does not know that list." })));
     assert!(older.more(mgr, &t.id, |tab| Step::List { tab, what: "work".into() }).unwrap_err().contains("in the terminal"));
     let name = far.more(mgr, &t.id, |tab| Step::Picture { tab, data: "iVBORw0KGgo=".into() }).unwrap();
     assert!(name.as_str().unwrap().ends_with(".png"), "{name}");
