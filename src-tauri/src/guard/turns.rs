@@ -512,7 +512,7 @@ mod tests {
     /// Nobody answered when the prompt came. Then the first command tells of it.
     #[test]
     fn a_command_of_an_unknown_turn_goes_by_the_same_table() {
-        let right = Right { folders: vec!["/".into()], ..Right::default() };
+        let right = Right { folders: vec![real("/")], ..Right::default() };
         for (before, sent, held) in [
             (None, vec![sent(Some("Go on."), Persona, 1, false)], [true, true]),
             (Some(Owner), vec![sent(Some("Go on."), Persona, 4000, false)], [true, true]),
