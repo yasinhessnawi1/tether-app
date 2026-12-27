@@ -13,7 +13,8 @@ use serde_json::{json, Value};
 use super::rules::{self, Chunk, How, No, Store, COLUMNS};
 use super::{Bad, Best, Facts, Said, Search, Turn};
 use crate::persona::forget::Forgotten;
-use crate::persona::{said, Id};
+use crate::persona::projects::{may_see, Sight};
+use crate::persona::{said, Id, ProjectId};
 use crate::sessions::{iso, parse_iso_ms};
 use crate::shelf;
 
@@ -438,6 +439,9 @@ impl Memory {
             Some(c) => (None, Some(c)),
             None => (owner, reply),
         };
+        if owner.iter().chain(&reply).any(|c| shut(c, q)) {
+            return Ok(None);
+        }
         let Some(any) = owner.as_ref().or(reply.as_ref()) else { return Ok(None) };
         let hides = reply.as_ref().is_some_and(|c| closed(c, q));
         Ok(Some(Turn {
@@ -506,12 +510,19 @@ pub struct Looked {
 }
 
 /// Ids as they stand beside a piece. None of them is said too, so that a missing field means that nobody knows.
-fn list(ids: &[String]) -> String {
-    if ids.is_empty() { "-".into() } else { ids.join(",") }
+fn list(ids: &[ProjectId]) -> String {
+    if ids.is_empty() { "-".into() } else { ids.iter().map(ToString::to_string).collect::<Vec<_>>().join(",") }
 }
 
-fn listed(v: &Value) -> Option<Vec<&str>> {
-    v.as_str().filter(|s| !s.is_empty()).map(|s| if s == "-" { Vec::new() } else { s.split(',').collect() })
+/// None: there is no such field, or an older Tether left it empty. Some(None): nobody can read it.
+fn listed(v: &Value) -> Option<Option<Vec<ProjectId>>> {
+    match v.as_str() {
+        None if v.is_null() => None,
+        None => Some(None),
+        Some("") => None,
+        Some("-") => Some(Some(Vec::new())),
+        Some(s) => Some(s.split(',').map(ProjectId::parse).collect()),
+    }
 }
 
 /// What the talk itself says of the turn that this piece is from.
@@ -524,35 +535,32 @@ fn taken(c: &Chunk) -> bool {
     c.by.as_deref() == Some("outside")
 }
 
-/// It is about a project that is closed now, or nobody can say that it is not. The talk is asked first. Another
-/// Tether may have written more beside the piece than this one knows, so both have to allow it.
+/// Whether it may be seen. The talk is asked, and so is what stands beside the piece: another Tether may have
+/// written more there than this one knows. What the person took over may have no list; one that is there counts.
+fn may(c: &Chunk, talk: Option<Option<&[ProjectId]>>, beside: &Value, texts: &[&str], q: &Search) -> bool {
+    let beside = listed(beside);
+    let mut all: Vec<Option<&[ProjectId]>> = talk.into_iter().chain(beside.as_ref().map(|b| b.as_deref())).collect();
+    if all.is_empty() {
+        all.push(taken(c).then_some(&[]));
+    }
+    let now = q.known.as_deref().map(|known| Sight { known, open: &q.open });
+    all.into_iter().all(|about| may_see(about, texts, now))
+}
+
+/// It is about a project that is closed now, or nobody can say that it is not.
 fn shut(c: &Chunk, q: &Search) -> bool {
-    let is_open = |p: &str| q.open.iter().any(|o| o == p);
-    let (talk, beside) = (talk_of(c, q), listed(&c.meta["whose"]));
-    if talk.is_none() && beside.is_none() && !taken(c) {
-        return true;
-    }
+    let talk = talk_of(c, q);
     let file = c.logical.split("::").next().unwrap_or_default();
-    let named = talk.is_some_and(|t| t.file != file || !t.whose.iter().all(|p| is_open(p)));
-    if named || beside.is_some_and(|w| !w.into_iter().all(is_open)) {
-        return true;
-    }
-    // A name that nobody knew when it was said. What the person says to the one of a project itself is for that one.
+    // What the person says to the one of a project is for that one, whatever it names.
     let to_itself = q.single && !elsewhere(c, q) && talk.is_some_and(|t| t.to == file);
-    !to_itself && q.closed.iter().any(|k| k.is_named(&c.text))
+    let texts: &[&str] = if to_itself { &[] } else { &[&c.text] };
+    talk.is_some_and(|t| t.file != file) || !may(c, talk.map(|t| Some(&t.whose[..])), &c.meta["whose"], texts, q)
 }
 
 /// A reply that was given while a project was open that is closed now may be about that one. So may one of
 /// which nobody knows what was open.
 fn closed(c: &Chunk, q: &Search) -> bool {
-    if !c.logical.ends_with("-reply") {
-        return false;
-    }
-    let all = |open: Vec<&str>| open.iter().all(|p| q.open.iter().any(|o| o == p));
-    match talk_of(c, q) {
-        Some(t) => !t.open.as_ref().is_some_and(|o| all(o.iter().map(String::as_str).collect())),
-        None => !taken(c) && !listed(&c.meta["open"]).is_some_and(all),
-    }
+    c.source == "persona_self" && !may(c, talk_of(c, q).map(|t| t.open.as_deref()), &c.meta["open"], &[], q)
 }
 
 /// What another persona answered, for one that sees a single project: that one may know of others.
@@ -648,4 +656,58 @@ fn turn_of(logical: &str) -> &str {
 
 fn pieces(n: usize) -> String {
     if n == 1 { "One piece".into() } else { format!("{n} pieces") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::persona::projects::{Known, Project};
+
+    /// What the talk says, what stands beside the piece, whether the person took it over, and whether it is seen.
+    #[test]
+    fn a_piece_is_seen_only_when_all_that_is_known_allows_it() {
+        let [shop, barn] = [ProjectId::new(), ProjectId::new()];
+        let known: Arc<Known> = Arc::new([(&shop, "Shop"), (&barn, "Barn")].map(|(p, n)| (p.clone(), Project { name: n.into(), ..Project::default() })).into());
+        let (yes, no, broken) = (json!(shop.to_string()), json!(format!("{shop},{barn}")), json!("p-1,?"));
+        let (open, wide) = (Some(vec![shop.clone()]), Some(vec![shop.clone(), barn.clone()]));
+        let none = Value::Null;
+        for (talk, beside, outside, may) in [
+            (Some(open.clone()), &none, false, true),
+            (Some(open.clone()), &yes, false, true),
+            (Some(open.clone()), &no, false, false),
+            (Some(open.clone()), &broken, false, false),
+            (Some(wide), &yes, false, false),
+            (None, &yes, false, true),
+            (None, &json!("-"), false, true),
+            (None, &no, false, false),
+            (None, &none, false, false),
+            (None, &json!(""), false, false),
+            (None, &broken, false, false),
+            (None, &json!(7), false, false),
+            // The click of the person stands in for a list that is missing, and for no other.
+            (None, &none, true, true),
+            (None, &yes, true, true),
+            (None, &no, true, false),
+            (None, &broken, true, false),
+        ] {
+            let by = if outside { "outside" } else { "turn" };
+            let piece = |field: &str, source: &str| {
+                let mut meta = json!({ "whose": "-", "open": "-" });
+                meta[field] = beside.clone();
+                Chunk::new("varde::episodic::t-1-aaaaaaaa-reply", "The zebra is ill", meta, source, "", Some(by))
+            };
+            let facts = |whose: Vec<ProjectId>, open| Facts { file: "varde".into(), to: "varde".into(), whose, open };
+            let q = |now: Option<Facts>, known| Search { open: vec![shop.clone()], known, now: Arc::new(now.map(|f| ("t-1-aaaaaaaa".to_string(), f)).into_iter().collect()), ..Search::default() };
+            let what = format!("{talk:?} {beside} {outside}");
+            let whose = talk.clone().map(|t| facts(t.unwrap(), Some(Vec::new())));
+            assert_eq!(!shut(&piece("whose", "user"), &q(whose, Some(known.clone()))), may, "whose: {what}");
+            let was = talk.clone().map(|t| facts(Vec::new(), t));
+            assert_eq!(!closed(&piece("open", "persona_self"), &q(was.clone(), Some(known.clone()))), may, "open: {what}");
+            // Nobody can say which projects there are.
+            assert!(shut(&piece("whose", "user"), &q(talk.clone().map(|t| facts(t.unwrap(), Some(Vec::new()))), None)) && closed(&piece("open", "persona_self"), &q(was, None)), "{what}");
+        }
+        // The talk does not know what was open.
+        let q = Search { known: Some(known), now: Arc::new([("t-1-aaaaaaaa".to_string(), Facts { file: "varde".into(), to: "varde".into(), whose: Vec::new(), open: None })].into()), ..Search::default() };
+        assert!(closed(&Chunk::new("varde::episodic::t-1-aaaaaaaa-reply", "x", json!({ "open": "-" }), "persona_self", "", None), &q));
+    }
 }

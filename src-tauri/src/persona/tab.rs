@@ -13,7 +13,7 @@ use super::budget::{self, Used};
 use super::overview::{self, Place, Sources, Still};
 use super::list::{self, Ours};
 use super::notes;
-use super::projects::{self, Known, RECENT};
+use super::projects::{self, Known, Sight, RECENT};
 use super::{is_on, lock, which, Id, Personas, ProjectId};
 use crate::desk::HERE;
 use crate::types::Profile;
@@ -189,7 +189,7 @@ impl Personas {
             still,
             places,
             since: self.0.began,
-            list: ours.shown(&open),
+            list: ours.shown(Sight { known: &known, open: &open }, true),
             notes,
             on: is_on(dir),
             today,

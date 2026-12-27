@@ -635,7 +635,7 @@ impl Talk {
     /// account which is not among `accounts` any more: that one would get what is said now.
     pub fn goes_on(&self, accounts: &[String], instructions: &str, open: &[ProjectId], now: u64) -> Option<&Last> {
         let l = self.last.as_ref()?;
-        let same = l.been.iter().all(|a| accounts.contains(a)) && l.instructions == instructions && l.open.as_ref().is_some_and(|o| o.iter().all(|p| open.contains(p)));
+        let same = l.been.iter().all(|a| accounts.contains(a)) && l.instructions == instructions && super::projects::all_open(l.open.as_deref(), open);
         let worth = self.carry || (now < l.at + GOES_ON_WITHIN && l.tokens.is_none_or(|t| t < GOES_ON_BELOW));
         (same && worth).then_some(l)
     }

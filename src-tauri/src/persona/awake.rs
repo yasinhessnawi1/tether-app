@@ -1006,7 +1006,9 @@ mod tests {
         all.set_up("tether".into(), Sources::default);
         let dirs = accounts.clone().map(|a| a.config_dir);
         all.choose(&Id::Varde, &dir, &accounts, dirs.to_vec(), "Ada".into(), "opus".into(), "low".into()).unwrap();
-        all.change_bounds(&dir, |b| b.projects_open = vec![ProjectId::new()]).unwrap();
+        let project = ProjectId::new();
+        all.keep(&dir, crate::persona::projects::FILE, &crate::persona::projects::Known::from([(project.clone(), Default::default())])).unwrap();
+        all.change_bounds(&dir, |b| b.projects_open = vec![project]).unwrap();
         (dir, all, dirs)
     }
 

@@ -15,7 +15,7 @@ use super::block::{self, Around, Before};
 use super::budget::{self, Used};
 use super::forget::Forgotten;
 use super::list::{self, Named, Ours};
-use super::projects::{Known, Project};
+use super::projects::{may_see, Known, Project, Sight};
 use super::tab::Account;
 use super::talk::{self, By, Do, End, Label, Part, Speaker, Talk, View};
 use super::{is_on, lock, overview, said, who, write_private, Id, Personas, ProjectId};
@@ -570,11 +570,12 @@ impl Personas {
     /// The person changes the list.
     pub fn change_list(&self, id: &Id, dir: &Path, what: list::Do, items: &[Named]) -> Result<Value, String> {
         let _held = self.files();
-        let (_, open) = self.open(id, dir)?;
+        let (known, open) = self.open(id, dir)?;
+        let see = Sight { known: &known, open: &open };
         let mut ours: Ours = self.counts(dir, list::FILE)?;
-        ours.change(what, items, &open, true, shelf::now())?;
+        ours.change(what, items, see, true, shelf::now())?;
         self.keep(dir, list::FILE, &ours)?;
-        Ok(ours.shown(&open))
+        Ok(ours.shown(see, true))
     }
 
     /// Only at a click. On, it can be started, and nothing starts. Off, it ends at once.
@@ -593,39 +594,60 @@ impl Personas {
 
     /// Once, before a talk. `goes_on`: Claude still has the last one.
     pub(super) fn before_talk(&self, id: &Id, dir: &Path, goes_on: bool) -> Result<String, String> {
-        let (known, open, list) = self.open_list(id, dir);
-        let projects: Vec<(String, String)> = open.iter().filter_map(|p| Some((p.to_string(), said::one_line(&known.get(p)?.name, 60)))).collect();
-        let note = if goes_on { None } else { self.last_note(id, dir) };
+        let (seen, list, mut lost) = self.open_list(id, dir);
+        let named = |(known, open): &(Known, Vec<ProjectId>)| open.iter().filter_map(|p| Some((p.to_string(), said::one_line(&known.get(p)?.name, 60)))).collect();
+        let projects: Vec<(String, String)> = seen.as_ref().map(named).unwrap_or_default();
+        let note = if goes_on || seen.is_none() { Ok(None) } else { self.last_note(id, dir) };
+        let note = note.unwrap_or_else(|_| {
+            lost.push("your note of the last talk".into());
+            None
+        });
         let memory = self.memory_line(id, dir);
-        let wishes = self.wishes(id, dir, true).unwrap_or_default();
+        let wishes = self.told_wishes(id, dir, true, &mut lost);
         let now = shelf::now();
         self.kept(id, dir, |k| {
-            // What it said while a project was open to it that is closed now may be about that one.
-            let all = |t: &talk::Turn| t.open.as_ref().is_some_and(|o| o.iter().all(|p| open.contains(p)));
-            // A message about a closed one stays away as a whole. By what was written down, and by the names now.
-            let may = |t: &&talk::Turn| {
-                let named = whose(id, &t.parts, t.about.as_ref(), &known);
-                let was = t.whose.as_deref().map_or(t.speaker != Speaker::Owner, |w| w.iter().all(|p| open.contains(p)));
-                was && named.iter().all(|p| open.contains(p))
-            };
-            let back = k.talk.back().filter(may).take(20).cloned().map(|t| if all(&t) { t } else { talk::Turn { answer: None, ..t } });
+            let see = seen.as_ref().map(|(known, open)| Sight { known, open });
+            let back = k.talk.back().filter(|t| t.speaker == Speaker::Owner).filter_map(|t| turn_now(id, t, see)).take(20);
             let before = (!goes_on).then(|| Before { note, back: back.collect() });
-            block::start(before, &list, &projects, &memory, &wishes, now)
+            block::start(before, &list, &projects, &memory, &wishes, &lost, now)
         })
     }
 
-    fn open_list(&self, id: &Id, dir: &Path) -> (Known, Vec<ProjectId>, Value) {
+    /// The projects, the list, and what of it could not be reached. No projects: nobody can say which there are.
+    fn open_list(&self, id: &Id, dir: &Path) -> (Option<(Known, Vec<ProjectId>)>, Value, Vec<String>) {
         let _held = self.files();
-        let (known, open) = self.open(id, dir).unwrap_or_default();
-        let list = self.counts::<Ours>(dir, list::FILE).unwrap_or_default().shown(&open);
-        (known, open, list)
+        let Ok((known, open)) = self.open(id, dir) else {
+            return (None, Value::Null, vec!["your projects, and so our list, your notes and what was said before".into()]);
+        };
+        match self.counts::<Ours>(dir, list::FILE) {
+            Ok(ours) => {
+                let list = ours.shown(Sight { known: &known, open: &open }, false);
+                (Some((known, open)), list, Vec::new())
+            }
+            Err(_) => (Some((known, open)), Value::Null, vec!["our list".into()]),
+        }
+    }
+
+    fn told_wishes(&self, id: &Id, dir: &Path, begins: bool, lost: &mut Vec<String>) -> Vec<String> {
+        self.wishes(id, dir, begins).unwrap_or_else(|_| {
+            // It says this already when it is the projects.
+            if lost.is_empty() {
+                lost.push("how the owner wants it".into());
+            }
+            Vec::new()
+        })
     }
 
     /// Before a turn. It looks nowhere: Claude waits only some seconds for it.
     pub(super) fn before_turn(&self, id: &Id, dir: &Path, l: &Label) -> String {
-        let (known, open, list) = self.open_list(id, dir);
+        let (seen, list, mut lost) = self.open_list(id, dir);
+        let wishes = self.told_wishes(id, dir, false, &mut lost);
+        let memory = self.remembered(id, dir, l);
+        let Some((known, open)) = seen else {
+            return block::turn(l, &Around { memory, wishes, list, not_reached: lost, ..Around::default() }, shelf::now());
+        };
         let now = shelf::now();
-        let mut around = Around { about: about(l, &known, &open), memory: self.remembered(id, dir, l), wishes: self.wishes(id, dir, false).unwrap_or_default(), list, ..Around::default() };
+        let mut around = Around { about: about(l, &known, &open), memory, wishes, list, not_reached: lost, ..Around::default() };
         if let Some((at, found)) = lock(&self.0.seen).as_ref().filter(|(at, _)| at + FRESH > now) {
             let mut told = lock(&self.0.told);
             // From the last look on that it was told of, and not from its last turn: that look was older.
@@ -634,7 +656,7 @@ impl Personas {
             let all = since.map(|s| overview::news(found, &known, &open, &mut lock(&self.0.refs), s, now)).unwrap_or_default();
             let had = told.remove(id).unwrap_or_default().keys;
             around.news = Some(all.iter().filter(|n| !had.contains(&n.key)).map(|n| n.line.clone()).collect());
-            around.not_reached.clone_from(&found.not_reached);
+            around.not_reached.extend(found.not_reached.iter().cloned());
             told.insert(id.clone(), Told { at: *at, keys: all.into_iter().map(|n| n.key).collect() });
         }
         self.call(id, &open);
@@ -645,6 +667,20 @@ impl Personas {
     pub(super) fn has_seen(&self, found: overview::Sources, now: u64) {
         *lock(&self.0.seen) = Some((now, found));
     }
+}
+
+/// A turn as this one may see it now, or nothing. Its answer has to be asked for by itself: it may be about any
+/// project that was open then.
+fn turn_now(id: &Id, t: &talk::Turn, now: Option<Sight>) -> Option<talk::Turn> {
+    // What is said to the one of a project is for that one, whatever it names.
+    let look = *id == Id::Varde;
+    let about: Option<Vec<ProjectId>> = t.whose.as_ref().map(|w| w.iter().chain(&t.about).cloned().collect());
+    let typed: Vec<&str> = t.parts.iter().filter(|p| look && matches!(p, Part::Typed(_))).map(Part::text).collect();
+    if !may_see(about.as_deref(), &typed, now) {
+        return None;
+    }
+    let answer = t.answer.clone().filter(|(_, a)| may_see(t.open.as_deref(), if look { &[a.as_str()] } else { &[] }, now));
+    Some(talk::Turn { answer, ..t.clone() })
 }
 
 /// Whose memory a message belongs to: every project that the person names in their own words, and the one
@@ -693,7 +729,9 @@ mod tests {
 
     fn set_up(dir: &Path) -> Personas {
         let all = Personas::new();
-        all.change_bounds(dir, |b| (b.accounts, b.name, b.projects_open) = (vec!["/a".into()], Some("Ada".into()), vec![ProjectId::new()])).unwrap();
+        let project = ProjectId::new();
+        all.keep(dir, super::super::projects::FILE, &Known::from([(project.clone(), Project::default())])).unwrap();
+        all.change_bounds(dir, |b| (b.accounts, b.name, b.projects_open) = (vec!["/a".into()], Some("Ada".into()), vec![project])).unwrap();
         all
     }
 

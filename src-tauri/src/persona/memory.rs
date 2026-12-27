@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 
 use super::accepted::{sha, Changed};
 use super::list::project;
-use super::projects::{self, Known, Project};
+use super::projects::{self, Known};
 use super::speak::{name, talkers, whose};
 use super::talk::{self, Label, Part, Speaker, TurnState};
 use super::{lock, said, Id, Personas, ProjectId};
@@ -63,23 +63,23 @@ pub struct Said {
     pasted: usize,
     reply: Option<(u64, String)>,
     /// None: nobody knows.
-    open: Option<Vec<String>>,
+    open: Option<Vec<ProjectId>>,
     about: Option<String>,
     session: Option<String>,
     /// Whom it was said to, when the file is not that one's own.
     to: Option<String>,
     /// The projects it is about.
-    whose: Vec<String>,
+    whose: Vec<ProjectId>,
 }
 
 /// What the talk says of a turn now.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Facts {
     /// By whose names these are, as in the names of the files.
     file: String,
     to: String,
-    whose: Vec<String>,
-    open: Option<Vec<String>>,
+    whose: Vec<ProjectId>,
+    open: Option<Vec<ProjectId>>,
 }
 
 impl Said {
@@ -95,11 +95,11 @@ impl Said {
             typed: Some(typed.join("\n")).filter(|t| !t.is_empty()),
             // One that may be sent again may get another answer.
             reply: t.answer.clone().filter(|_| matches!(t.state, TurnState::Over(_))),
-            open: t.open.as_ref().map(|o| o.iter().map(ToString::to_string).collect()),
+            open: t.open.clone(),
             about: t.about.as_ref().map(ToString::to_string),
             session: t.session.clone(),
             to: (*to != file).then(|| to.to_string()),
-            whose: about.iter().map(ToString::to_string).collect(),
+            whose: about.to_vec(),
         };
         Some((file, said))
     }
@@ -119,15 +119,15 @@ pub struct Search {
     short: Vec<String>,
     days: Option<(String, String)>,
     /// The projects that are open now. An answer that was given with another one open stays away.
-    open: Vec<String>,
+    open: Vec<ProjectId>,
     /// Claude still has this conversation.
     not_in: Option<String>,
     /// It is for the persona of one project.
     single: bool,
     /// By the name of the turn. What is not in it has only what stands beside the piece.
     now: Arc<HashMap<String, Facts>>,
-    /// The projects that are not open.
-    closed: Vec<Project>,
+    /// Every project. None: nobody can say, and then nothing is seen.
+    known: Option<Arc<Known>>,
     most: usize,
 }
 
@@ -328,7 +328,7 @@ struct Files<'a> {
     /// All that was said, to whomever, and whose file it belongs into.
     turns: Vec<(Id, Said)>,
     now: Arc<HashMap<String, Facts>>,
-    known: Known,
+    known: Arc<Known>,
     /// Whose talks cannot be read. Something of them may be missing in a file.
     unread: Vec<(Id, String)>,
     all: MutexGuard<'a, HashMap<Id, Held>>,
@@ -381,8 +381,7 @@ impl Files<'_> {
 
     /// The search, with what is known now of the turns and the projects.
     fn knows(&self, q: &Search) -> Search {
-        let closed = self.known.iter().filter(|(p, _)| !q.open.contains(&p.to_string())).map(|(_, k)| k.clone()).collect();
-        Search { now: Arc::clone(&self.now), closed, ..q.clone() }
+        Search { now: Arc::clone(&self.now), known: Some(Arc::clone(&self.known)), ..q.clone() }
     }
 
     /// Looks in these for the same, as if they were one.
@@ -497,7 +496,7 @@ impl Personas {
     /// cannot be read. That a file cannot be used is said where somebody wants it.
     fn files_for<'a>(&'a self, id: &Id, dir: &'a Path) -> Result<Files<'a>, String> {
         let key = self.kept(id, dir, |k| k.key())??;
-        let known: Known = self.counts(dir, projects::FILE)?;
+        let known: Arc<Known> = Arc::new(self.counts(dir, projects::FILE)?);
         let all = lock(&self.0.memory);
         let (mut turns, mut unread) = (Vec::new(), Vec::new());
         // The others too: a file that was made anew has to have what was said to them.
@@ -611,7 +610,7 @@ impl Personas {
     }
 
     fn search(id: &Id, open: &[ProjectId], q: Search) -> Search {
-        Search { open: open.iter().map(ToString::to_string).collect(), single: *id != Id::Varde, ..q }
+        Search { open: open.to_vec(), single: *id != Id::Varde, ..q }
     }
 
     /// The tool `recall`.
@@ -779,6 +778,7 @@ pub(super) mod tests {
     use crate::machines::tests::temp_dir;
     use crate::persona::projects::{self, Known, Project};
     use crate::persona::talk::Do;
+    use crate::persona::{list, notes};
     use crate::persona::ProjectId;
     use crate::pty::Doing;
     use crate::shelf;
@@ -1312,22 +1312,72 @@ pub(super) mod tests {
         done(vec![w]);
     }
 
+    /// What counts of this file cannot be read any more.
+    fn breaks(w: &World, file: &str) {
+        lock(&w.all.0.accepted).as_mut().unwrap().insert(file.into(), "{".into());
+    }
+
     #[test]
-    fn what_another_tether_wrote_beside_a_piece_counts_too() {
-        let dir = temp_dir("memory-both");
+    fn everybody_asks_the_same_gate() {
+        let dir = temp_dir("memory-gate");
         let (w, now) = (World::new(&dir), shelf::now());
-        let [_, barn] = shop_and_barn(&w);
-        w.turn_of(vec![Part::Typed("Look at the zebra".into()), Part::Pasted("It is from Shop, and Barn needs it".into())], "The zebra, I see.", now - HOUR);
-        assert_eq!(w.finds("zebra"), 1);
-        let other = World::new(&dir);
-        assert_eq!(other.finds("zebra"), 1);
-        // The person says in one Tether that the pasted part is theirs. The other one has not heard of it.
-        let n = w.all.page(&ID, &dir, None, 9).unwrap().turns[0].n;
-        w.all.own_words(&ID, &dir, n, 1).unwrap();
-        assert_eq!(w.finds("zebra"), 1);
-        ticks(&w, &[barn]);
-        assert_eq!((w.finds("zebra"), other.finds("zebra")), (0, 0));
-        done(vec![w, other]);
+        let two = shop_and_barn(&w);
+        let tool = |name: &str, what: Value| w.all.tool(&ID, &dir, &Default::default(), name, &what);
+        w.turn("Shop and Barn share the zebra", "I see.", now - 3 * HOUR);
+        w.says("next", typed("In Shop the lynx sleeps."), now - 2 * HOUR);
+        assert_eq!(tool("note", json!({ "quote": "In Shop the lynx sleeps.", "text": "It is the ibex" }))["ok"], true);
+        w.all.talk(&ID, &dir, |t| t.stopped("Good.", now - 2 * HOUR + 1000)).unwrap();
+        assert_eq!(tool("list", json!({ "do": "add", "items": [{ "text": "Feed the yak", "project": two[0] }, { "text": "Ask Shop about the gnu" }] }))["ok"], true);
+        assert_eq!(tool("close_talk", json!({ "lines": [{ "text": "The moth is new", "project": two[0] }, { "text": "Shop has a newt" }] }))["ok"], true);
+        // A turn, a piece, a note, two items of the list and two lines of the last note.
+        let all = ["zebra", "lynx", "yak", "gnu", "moth", "newt"];
+        let sees = || {
+            let start = w.all.before_talk(&ID, &dir, false).unwrap();
+            let l = w.says("next", typed("What is there?"), shelf::now());
+            let turn = w.all.before_turn(&ID, &dir, &l);
+            w.all.talk(&ID, &dir, |t| t.stopped("Much.", shelf::now())).unwrap();
+            (start, turn, w.recall(json!({ "words": ["zebra"] })).to_string(), tool("list", json!({})).to_string())
+        };
+        let (start, turn, found, list) = sees();
+        assert!(all.iter().all(|x| start.contains(x)) && turn.contains("yak") && found.contains("share the zebra") && list.contains("gnu"), "{start}\n{turn}\n{found}\n{list}");
+        assert!(!start.contains("not reached") && start.contains("ibex"));
+
+        // One of them is closed.
+        ticks(&w, &two[1..]);
+        let (start, turn, found, list) = sees();
+        for text in [&start, &turn, &found, &list] {
+            assert!(!all.iter().any(|x| text.contains(x) && *x != "zebra") && !text.contains("share the zebra"), "{text}");
+        }
+        assert!(list.contains("not_shown"), "{list}");
+        // The person sees what they and it wrote down.
+        let shown = w.all.change_list(&ID, &dir, list::Do::Order, &[]).unwrap().to_string();
+        assert!(shown.contains("gnu") && !shown.contains("yak"), "{shown}");
+
+        // It is not written down what was open. Then its own words stay away, and what the owner said does not.
+        ticks(&w, &two);
+        for (file, at) in [(list::FILE, "/closing/varde"), (notes::FILE, "/notes/0")] {
+            let mut v: Value = w.all.counts(&dir, file).unwrap();
+            v.pointer_mut(at).unwrap().as_object_mut().unwrap().remove("open").unwrap();
+            w.all.keep(&dir, file, &v).unwrap();
+        }
+        let start = sees().0;
+        assert!(start.contains("lynx") && start.contains("moth") && !start.contains("ibex") && !start.contains("newt"), "{start}");
+
+        // Nobody can say which projects there are, or which are open.
+        for file in [projects::FILE, crate::persona::bounds::FILE] {
+            let was = lock(&w.all.0.accepted).as_ref().unwrap().get(file).unwrap().clone();
+            breaks(&w, file);
+            let (start, turn, found, list) = sees();
+            for text in [&start, &turn, &found, &list] {
+                assert!(!all.iter().any(|x| text.contains(x)), "{file}: {text}");
+            }
+            assert!([&start, &turn].iter().all(|t| t.contains("  not reached: your projects")) && found.contains("cannot be reached") && list.contains("\"ok\":false"), "{start}\n{turn}\n{found}\n{list}");
+            lock(&w.all.0.accepted).as_mut().unwrap().insert(file.into(), was);
+        }
+        // Projects have a tick, and there is none.
+        w.all.keep(&dir, projects::FILE, &Known::new()).unwrap();
+        assert!(!sees().0.contains("share the zebra"));
+        done(vec![w]);
     }
 
     #[test]

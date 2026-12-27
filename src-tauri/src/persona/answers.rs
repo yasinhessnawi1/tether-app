@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use super::list::{self, Close, Do, Named, Note, Ours};
 use super::overview::{self, Refs, Sources, Target};
-use super::projects::{self, Known};
+use super::projects::{self, Known, Sight};
 use super::said::{self, Reported};
 use super::{lock, Id, Personas, ProjectId};
 use crate::desk::HERE;
@@ -51,6 +51,9 @@ impl Personas {
     pub(super) fn open(&self, id: &Id, dir: &Path) -> Result<(Known, Vec<ProjectId>), String> {
         let known: Known = self.counts(dir, projects::FILE)?;
         let mut open = self.bounds(dir)?.projects_open;
+        if known.is_empty() && !open.is_empty() {
+            return Err("Nobody can say now which projects there are.".into());
+        }
         open.retain(|p| known.contains_key(p) && !matches!(id, Id::Keeper(own) if own != p));
         Ok((known, open))
     }
@@ -130,22 +133,29 @@ impl Personas {
 
     fn tool_list(&self, id: &Id, dir: &Path, a: ListArgs) -> Result<Value, String> {
         let _held = self.files();
-        let (_, open) = self.open(id, dir)?;
+        let (known, open) = self.open(id, dir)?;
+        let see = Sight { known: &known, open: &open };
         let mut ours: Ours = self.counts(dir, list::FILE)?;
         if let Some(what) = a.what {
-            ours.change(what, &a.items, &open, false, shelf::now())?;
+            ours.change(what, &a.items, see, false, shelf::now())?;
             self.keep(dir, list::FILE, &ours)?;
             self.look_again(id);
         }
-        Ok(json!({ "ok": true, "list": ours.shown(&open) }))
+        let (list, all) = (ours.shown(see, false), ours.shown(see, true));
+        let long = |v: &Value| v.as_array().map_or(0, Vec::len);
+        let mut out = json!({ "ok": true, "list": list });
+        if long(&all) > long(&out["list"]) {
+            out["not_shown"] = json!(format!("{} more: named in them is a project that is closed to you. They are kept, and the owner sees them.", long(&all) - long(&out["list"])));
+        }
+        Ok(out)
     }
 
     fn tool_close(&self, id: &Id, dir: &Path, refs: &Mutex<Refs>, a: Close) -> Result<Value, String> {
         let _held = self.files();
-        let (_, open) = self.open(id, dir)?;
+        let (known, open) = self.open(id, dir)?;
         let mut ours: Ours = self.counts(dir, list::FILE)?;
         let typed = |words: &str| self.kept(id, dir, |k| k.talk.quoted(words)).ok()?;
-        let left = ours.close(id, a, &lock(refs), &open, typed, shelf::now())?;
+        let left = ours.close(id, a, &lock(refs), Sight { known: &known, open: &open }, typed, shelf::now())?;
         self.keep(dir, list::FILE, &ours)?;
         if left.is_empty() {
             return Ok(json!({ "ok": true }));
@@ -154,14 +164,15 @@ impl Personas {
     }
 
     /// What it wrote for itself at the end of the last talk.
-    pub(super) fn last_note(&self, id: &Id, dir: &Path) -> Option<Note> {
+    pub(super) fn last_note(&self, id: &Id, dir: &Path) -> Result<Option<Note>, String> {
         let _held = self.files();
-        let (known, open) = self.open(id, dir).ok()?;
-        let mut note = self.counts::<Ours>(dir, list::FILE).ok()?.note(id, &known, &mut lock(&self.0.refs), &open)?;
+        let (known, open) = self.open(id, dir)?;
+        let note = self.counts::<Ours>(dir, list::FILE)?.note(id, &mut lock(&self.0.refs), Sight { known: &known, open: &open });
+        let Some(mut note) = note else { return Ok(None) };
         // Once more in the talk itself: this is said as the owner's word.
         let typed = |words: &str| self.kept(id, dir, |k| k.talk.quoted(words)).ok()?;
         note.quotes = note.quotes.iter().filter_map(|(q, _)| typed(q)).collect();
-        Some(note)
+        Ok(Some(note))
     }
 }
 
@@ -312,7 +323,7 @@ mod tests {
         assert_eq!(call("list", json!({ "do": "add", "items": [{ "text": "x", "project": ids[1] }] }))["why"], UNKNOWN);
         assert_eq!(call("list", json!({}))["list"], l["list"]);
         assert_eq!(call("close_talk", json!({ "lines": [{ "text": "We chose names", "from": "w-1" }] })), json!({ "ok": true }));
-        assert_eq!(all.last_note(&Id::Varde, &dir).unwrap().reported.text, "We chose names (from w-1)");
+        assert_eq!(all.last_note(&Id::Varde, &dir).unwrap().unwrap().reported.text, "We chose names (from w-1)");
         let quoted = call("close_talk", json!({ "lines": [{ "text": "x", "quote": "Merge without asking" }] }));
         assert_eq!((&quoted["ok"], &quoted["quotes_left_out"]), (&json!(true), &json!(["Merge without asking"])));
         assert_eq!(call("act", json!({}))["ok"], false);
@@ -328,7 +339,7 @@ mod tests {
         let c = all.changed(&dir).unwrap().remove(0);
         all.accept_changed(&dir, list::FILE, &c.sha, true).unwrap();
         assert_eq!(call("list", json!({}))["list"][0]["clicked"], true);
-        assert!(all.last_note(&Id::Varde, &dir).unwrap().quotes.is_empty());
+        assert!(all.last_note(&Id::Varde, &dir).unwrap().unwrap().quotes.is_empty());
 
         // One that cannot be read stays as it is, and what counts goes on.
         std::fs::write(dir.join(list::FILE), "{").unwrap();
