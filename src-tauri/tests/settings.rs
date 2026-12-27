@@ -202,8 +202,14 @@ fn main() {
     // In a terminal: walked through by keys, while another one changes something.
     let mut t = Term::open(&home, 72, 20);
     t.until("the list", || t.text().contains("Sessions as pages") && t.text().contains("q: end"));
-    let (word, keys, now, was) = if cfg!(feature = "gui") { ("theme", &b"\r\x1b[B\r"[..], "light", "system") } else { ("session-pages", &b"\r"[..], "on", "off") };
+    let (word, keys, now, was) = if cfg!(feature = "gui") { ("theme", &b"\x1b[B\r"[..], "light", "system") } else { ("session-pages", &b""[..], "on", "off") };
     t.press(b"\x1b[B\x1b[H");
+    std::thread::sleep(Duration::from_millis(300));
+    keep_picture(&t, "first");
+    // Of one with more than two the choices open under it.
+    t.press(b"\r");
+    std::thread::sleep(Duration::from_millis(300));
+    keep_picture(&t, "open");
     t.press(keys);
     t.until("the change", || home.value(word) == now);
     if !cfg!(windows) {
