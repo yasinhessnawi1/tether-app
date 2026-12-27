@@ -63,7 +63,7 @@
 .tk-code pre { margin: 0; padding: 10px 12px; overflow-x: auto; }
 .tk-code pre code { padding: 0; background: none; white-space: pre; overflow-wrap: normal; }
 .tk-table { margin: 0 0 14px; overflow-x: auto; }
-.tk-table table { border-collapse: collapse; font-size: calc(14px * var(--text-scale, 1)); line-height: calc(20px * var(--text-scale, 1)); font-variant-numeric: tabular-nums; }
+.tk-table table { border-collapse: separate; border-spacing: 0; font-size: calc(14px * var(--text-scale, 1)); line-height: calc(20px * var(--text-scale, 1)); font-variant-numeric: tabular-nums; }
 .tk-table th, .tk-table td { padding: 6px 20px 6px 0; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; overflow-wrap: normal; }
 .tk-table th { font-weight: 600; color: var(--fg-muted); }
 .tk-words .hljs-comment, .tk-words .hljs-quote { color: var(--fg-muted); font-style: italic; }
