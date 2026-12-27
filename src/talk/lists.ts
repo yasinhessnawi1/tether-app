@@ -4,7 +4,7 @@ import map from "../../compat/claude-code.json";
 import { isPlain, visible } from "../unseen";
 import type { Row } from "./pure";
 
-export type ListName = "commands" | "config" | "now" | "usage" | "rules" | "servers" | "history" | "history all" | "work";
+export type ListName = "commands" | "config" | "now" | "usage" | "rules" | "servers" | "history" | "history all" | "work" | "plugins" | "plugins offered";
 
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => (v && typeof v === "object" && !Array.isArray(v) ? (v as Obj) : {});
@@ -235,6 +235,34 @@ export function serversOf(raw: unknown): Server[] {
     const acts: Server["acts"] = !oneWord(name) || state === "pending" ? [] : state === "disabled" ? [["enable", "Switch on"]] : [["reconnect", "Connect again"], ["disable", "Switch off"]];
     return [{ name: visible(name), scope: line(s.scope), state, says: STATES[state] ?? line(state), acts, signIn: state === "needs-auth" }];
   });
+}
+
+export interface Plugin { id: string; name: string; from: string; version: string; scope: string; on: boolean; errors: string[]; notes: string[]; /** it can be switched, or updated, from here */ can: boolean; updates: boolean }
+export interface Offer { id: string; name: string; from: string; about: string; version: string; count: number }
+const PLACES: Record<string, string> = { user: "all projects", project: "this project", local: "this project, only for you", managed: "your organisation", synced: "claude.ai", session: "only this session" };
+const parts = (id: string): [string, string] => [visible(id.split("@")[0]), visible(id.split("@").slice(1).join("@"))];
+export function pluginsOf(raw: unknown): { installed: Plugin[]; offered: Offer[] } {
+  const v = obj(raw);
+  const texts = (x: unknown): string[] => (Array.isArray(x) ? x.map((e) => line(e)).filter(Boolean) : []);
+  const own = (id: unknown): id is string => typeof id === "string" && !!id;
+  return {
+    installed: list(v.installed).filter((p) => own(p.id)).map((p) => {
+      const scope = String(p.scope);
+      const [name, from] = parts(String(p.id));
+      const placed = ["user", "project", "local"].includes(scope);
+      return { id: String(p.id), name, from, version: line(p.version), scope, on: p.on === true, errors: texts(p.errors), notes: texts(p.notes), can: (placed || scope === "synced") && p.required !== true, updates: (placed && from !== "skills-dir") || scope === "managed" };
+    }).sort((a, b) => Number(b.errors.length > 0) - Number(a.errors.length > 0) || a.name.localeCompare(b.name)),
+    offered: list(v.offered).filter((p) => own(p.id)).map((p) => {
+      const [name, from] = parts(String(p.id));
+      return { id: String(p.id), name, from, about: line(p.about), version: line(p.version), count: Number(p.count) || 0 };
+    }).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
+  };
+}
+export const placeOf = (scope: string): string => PLACES[scope] ?? visible(scope);
+/** With each of the words in its name or in what it is for. */
+export function findOffers(all: readonly Offer[], words: string): Offer[] {
+  const w = words.toLowerCase().split(/\s+/).filter(Boolean);
+  return all.filter((o) => w.every((x) => (o.id + " " + o.about).toLowerCase().includes(x)));
 }
 
 export interface Rules { groups: { says: string; rules: { rule: string; source: string }[] }[]; folders: { path: string; source: string }[]; more: boolean }

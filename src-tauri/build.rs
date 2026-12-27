@@ -108,6 +108,7 @@ const COMMANDS: &[&str] = &[
     "talk_list",
     "talk_mode",
     "talk_task",
+    "talk_plugin",
     "talk_now",
     "talk_picture",
     "talk_file",

@@ -90,7 +90,7 @@
   {"id":"command:/peers","way":"text","as":"command:/list-agents"},
   {"id":"command:/permissions","way":"view","to":"rules"},
   {"id":"command:/plan","way":"text"},
-  {"id":"command:/plugin","way":"terminal"},
+  {"id":"command:/plugin","way":"view","to":"plugins"},
   {"id":"command:/plugin-authoring","way":"text"},
   {"id":"command:/powerup","way":"terminal"},
   {"id":"command:/pr-comments","way":"gone","gone":"2.1.91"},

@@ -3,12 +3,12 @@
 import { api } from "../api";
 import { h } from "../dom";
 import { IS_MAC } from "../platform";
-import { changes, EFFORTS, findSaid, findSettings, isWide, modeName, MODELS, MODES, oneWord, rulesOf, saidOf, serversOf, settingsOf, tokens, useOf, when, type Command, type Limit, type ListName, type Now, type Rules, type Said, type Server, type Setting, type Use } from "./lists";
+import { changes, EFFORTS, findOffers, findSaid, findSettings, isWide, modeName, MODELS, MODES, oneWord, placeOf, pluginsOf, rulesOf, saidOf, serversOf, settingsOf, tokens, useOf, when, type Command, type Limit, type ListName, type Now, type Offer, type Plugin, type Rules, type Said, type Server, type Setting, type Use } from "./lists";
 import type { Facts, Outcome } from "./pure";
 import { seen } from "./text";
 
 /** Everything `to` in `compat/claude-code.json` may name. The last ones are parts of the page or the box. */
-export const CONTROLS = ["mode", "model", "effort", "fast", "style", "settings", "usage", "servers", "rules", "memory", "history", "help", "export", "copy", "fold", "now", "work", "pictures", "menu", "aside", "send", "line", "stop"] as const;
+export const CONTROLS = ["mode", "model", "effort", "fast", "style", "settings", "usage", "servers", "plugins", "rules", "memory", "history", "help", "export", "copy", "fold", "now", "work", "pictures", "menu", "aside", "send", "line", "stop"] as const;
 
 export interface PanelHands {
   pty: string;
@@ -75,6 +75,7 @@ export class Panels {
       case "settings": return this.settings(words);
       case "usage": return this.usage();
       case "servers": return this.servers();
+      case "plugins": return this.plugins();
       case "rules": return this.rules();
       case "memory": return this.memory();
       case "history": return this.history(words);
@@ -362,6 +363,106 @@ export class Panels {
           h("span", null, s.signIn && this.toTerminal("Sign in, in the terminal", "/mcp"), ...s.acts.filter(([a]) => !(s.signIn && a === "reconnect")).map(([a, label]) => this.button(label, () => void act(`/mcp ${a} ${s.name}`), "tk-quiet", { "aria-label": `${label}: ${s.name}` })))),
       )),
       this.acts(this.button("Look again", () => this.servers(), "tk-quiet"), this.toTerminal("Their tools, in the terminal", "/mcp")),
+    );
+  }
+
+  // -------------------------------------------------------------- plugins
+
+  private plugins(says = "", changed = false): void {
+    void this.list("plugins", "Plugins", "/plugin").then((raw) => raw && this.drawPlugins(pluginsOf(raw).installed, says, changed));
+  }
+
+  private drawPlugins(all: Plugin[], says: string, changed: boolean): void {
+    const act = async (p: Plugin, to: "enable" | "disable" | "update") => {
+      const mine = this.round;
+      this.waits(to === "update" ? `Looks for a newer ${p.name}. This can take a minute.` : "One moment.");
+      const got = await this.change({ act: to, id: p.id, ...(to === "update" ? { scope: p.scope } : {}) });
+      if (mine !== this.round) return;
+      if (got.asks) return this.asksToRun(p.name, got.asks, { act: "update", id: p.id, scope: p.scope });
+      this.plugins(got.says, changed || got.ok);
+    };
+    const row = (p: Plugin) => h("div", { class: "tk-set" },
+      h("div", null, h("span", { class: "tk-dot" + (p.errors.length ? " is-failed" : p.on ? "" : " is-open") }), p.name,
+        h("small", null, [p.on ? "On" : "Off", p.version, placeOf(p.scope), "from " + p.from].filter(Boolean).join(" · ")),
+        ...p.errors.map((e) => h("small", { class: "tk-warn" }, e)), ...p.notes.map((n) => h("small", null, n))),
+      h("span", null,
+        p.updates && this.button("Update", () => void act(p, "update"), "tk-quiet", { "aria-label": `Update ${p.name}` }),
+        p.can && this.button(p.on ? "Switch off" : "Switch on", () => void act(p, p.on ? "disable" : "enable"), "tk-quiet", { "aria-label": `${p.on ? "Switch off" : "Switch on"}: ${p.name}` })));
+    this.draw(
+      "Plugins",
+      h("p", { role: "status" }, says),
+      changed && this.acts(this.p("This session goes on with the old ones until it reloads them."), this.button("Reload them now", () => void this.run("/reload-plugins"))),
+      !all.length && this.p("No plugin is installed."),
+      h("div", { class: "tk-rows" }, ...all.map(row)),
+      this.acts(this.button("Add a plugin", () => this.offers(), "btn"), this.button("Look again", () => this.plugins("", changed), "tk-quiet"), this.toTerminal("Marketplaces and more, in the terminal", "/plugin")),
+    );
+  }
+
+  /** While something is done nothing else is pressed. */
+  private waits(says: string): void {
+    for (const b of this.el.querySelectorAll<HTMLButtonElement>(".tk-sheet-in button")) b.disabled = true;
+    const at = this.el.querySelector('[role="status"]');
+    if (at) at.textContent = says;
+  }
+
+  private async change(c: Parameters<typeof api.talkPlugin>[1]): Promise<{ ok: boolean; says: string; asks: { command: string; mark: string } | null }> {
+    try {
+      const v = (await api.talkPlugin(this.hands.pty, c)) as { ok?: unknown; says?: unknown; asks?: { command?: unknown; mark?: unknown } | null } | null;
+      const asks = v?.asks && typeof v.asks.command === "string" && typeof v.asks.mark === "string" ? { command: v.asks.command, mark: v.asks.mark } : null;
+      return { ok: v?.ok === true, says: seen(typeof v?.says === "string" ? v.says : v?.ok === true ? "Done." : "Nothing was changed."), asks };
+    } catch (e) {
+      return { ok: false, says: seen(errText(e)), asks: null };
+    }
+  }
+
+  private offers(words = ""): void {
+    const title = "Add a plugin";
+    void this.list("plugins offered", title, "/plugin").then((raw) => {
+      if (!raw) return;
+      const all = pluginsOf(raw).offered;
+      const find = h("input", { class: "tk-field", type: "text", value: words, placeholder: "Find a plugin", "aria-label": "Find a plugin", spellcheck: false, autocomplete: "off", "data-first": "" });
+      const rows = h("div", { class: "tk-rows" });
+      const fill = () => {
+        const some = findOffers(all, find.value);
+        rows.replaceChildren(
+          ...some.slice(0, 60).map((o) => h("div", { class: "tk-set" }, h("div", null, o.name, h("small", null, [o.about, "from " + o.from].filter(Boolean).join(" · "))), this.button("Install …", () => this.install(o, find.value), "tk-quiet", { "aria-label": `Install ${o.name} …` }))),
+          ...(some.length > 60 ? [this.p(`${some.length - 60} more. Write a word to find them.`)] : []),
+          ...(some.length ? [] : [this.p(all.length ? "No plugin has these words." : "Your marketplaces offer nothing more. A marketplace is added in the terminal.")]),
+        );
+      };
+      find.addEventListener("input", fill);
+      fill();
+      this.draw(title, find, rows, this.acts(this.button("Back", () => this.plugins(), "tk-quiet"), this.toTerminal("Add a marketplace, in the terminal", "/plugin marketplace add")));
+    });
+  }
+
+  private install(o: Offer, words: string): void {
+    this.draw(
+      `Install ${o.name}?`,
+      o.about && this.p(o.about),
+      this.p(`It comes from "${o.from}" and will be on in all projects of this account. A plugin can run commands on the computer of this session with your rights, and Tether has not checked it. Install it only if you trust who made it.`),
+      h("p", { role: "status" }),
+      this.acts(this.button("Install", () => void this.put(o.name, { act: "install", id: o.id, scope: "user" })), this.button("Back", () => this.offers(words), "tk-quiet", { "data-first": "" })),
+    );
+  }
+
+  private async put(name: string, c: Parameters<typeof api.talkPlugin>[1]): Promise<void> {
+    const mine = this.round;
+    this.waits("One moment. This can take a minute.");
+    const got = await this.change(c);
+    if (mine !== this.round) return;
+    if (got.asks) return this.asksToRun(name, got.asks, c);
+    this.plugins(got.says, got.ok);
+  }
+
+  /** Its marketplace wants a command to be run for it. Only this very command is then allowed. */
+  private asksToRun(name: string, asks: { command: string; mark: string }, c: Parameters<typeof api.talkPlugin>[1]): void {
+    this.draw(
+      `${name} runs a command`,
+      this.p("To put this plugin there, its marketplace wants to run this on the computer of this session, with your rights:"),
+      h("pre", { class: "tk-pre", tabIndex: 0 }, seen(asks.command)),
+      h("p", { role: "status" }),
+      this.acts(this.button("Run it", () => void this.put(name, { ...c, accept: asks.mark })), this.button("Do not run it", () => this.plugins("Nothing was changed."), "tk-quiet", { "data-first": "" })),
     );
   }
 

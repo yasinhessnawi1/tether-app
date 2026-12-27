@@ -634,6 +634,7 @@ export const api = {
   talkMode: (tab: string, mode: string) => invoke<string>("talk_mode", { tab, mode }),
   /** Reads, stops or writes to one of what runs beside a session; the last two only for the person who has just pressed.
    *  "stopped" or "told" once Claude has said so. Rejects with the reason. */
+  talkPlugin: (tab: string, change: { act: "enable" | "disable" | "update" | "install"; id: string; scope?: string; accept?: string }) => invoke<unknown>("talk_plugin", { tab, change }),
   talkTask: (tab: string, id: string, act: { act: "read"; agent?: string } | { act: "stop" } | { act: "tell"; text: string }) => invoke<unknown>("talk_task", { tab, id, act }),
   /** What was handed to Claude and waits there goes at once. */
   talkNow: (tab: string) => invoke<Outcome>("talk_now", { tab }),

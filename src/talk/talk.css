@@ -178,7 +178,7 @@
 .tk-sheet h3 { margin: 10px 0 4px; font-size: calc(13px * var(--text-scale, 1)); font-weight: 600; }
 .tk-sheet-in { min-height: 0; max-height: min(420px, 50vh); padding: 2px 16px 14px; overflow-y: auto; overflow-wrap: anywhere; }
 .tk-sheet p { margin: 0 0 8px; color: var(--fg-muted); }
-.tk-sheet p.tk-warn { color: var(--warn); }
+.tk-sheet :is(p, small).tk-warn { color: var(--warn); }
 .tk-sheet p.tk-warn:empty { display: none; }
 .tk-sheet small { display: block; font-size: calc(12px * var(--text-scale, 1)); line-height: calc(17px * var(--text-scale, 1)); color: var(--fg-muted); }
 /* Only the way to the terminal stands apart. */

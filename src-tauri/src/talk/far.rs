@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{lists, lock, send, work, Message, NOT_SHOWN};
+use super::{lists, lock, plugins, send, work, Message, NOT_SHOWN};
 use crate::peer;
 use crate::pty::PtyManager;
 
@@ -49,6 +49,7 @@ pub enum Step {
     List { tab: String, what: String },
     /// One of what runs beside it, see `work`.
     Task { tab: String, id: String, #[serde(flatten)] act: work::Act },
+    Plugin { tab: String, change: plugins::Change },
     Mode { tab: String, mode: String },
     Picture { tab: String, data: String },
     File { tab: String, name: String, data: String },
@@ -75,6 +76,7 @@ pub fn step(ptys: &PtyManager, from: &str, step: Step) -> Result<Value, String> 
         Step::Send { tab, message } => views.send_for(ptys, from, &tab, &message).and_then(|o| is(serde_json::to_value(o))),
         Step::List { tab, what } => views.list_for(ptys, from, &tab, &what),
         Step::Task { tab, id, act } => views.task_for(ptys, from, &tab, &id, &act),
+        Step::Plugin { tab, change } => views.plugin_for(ptys, from, &tab, &change),
         Step::Mode { tab, mode } => views.mode_for(ptys, from, &tab, &mode).map(Value::String),
         // Only beside a page that it shows.
         Step::Picture { tab, data } => if views.shows(from, &tab) { lists::keep(&data).map(Value::String) } else { Err(NOT_SHOWN.into()) },
@@ -242,7 +244,16 @@ impl Far {
 
     /// What came to the pages later. Without it the page goes on, so every reason is said and none is waited out.
     pub fn more(&self, ptys: &PtyManager, tab: &str, step: impl FnOnce(String) -> Step) -> Result<Value, String> {
-        match self.ask(ptys, tab, step, LONG) {
+        self.within(ptys, tab, step, LONG)
+    }
+
+    /// The same for what may take minutes there.
+    pub fn slow(&self, ptys: &PtyManager, tab: &str, step: impl FnOnce(String) -> Step) -> Result<Value, String> {
+        self.within(ptys, tab, step, plugins::CHANGES + LOOK)
+    }
+
+    fn within(&self, ptys: &PtyManager, tab: &str, step: impl FnOnce(String) -> Step, wait: Duration) -> Result<Value, String> {
+        match self.ask(ptys, tab, step, wait) {
             Got::Is(v) => Ok(v),
             Got::Not(why) if why == ODD || why == lists::NO_LIST => Err(NOT_YET.into()),
             Got::Not(why) | Got::Away(why) => Err(why),

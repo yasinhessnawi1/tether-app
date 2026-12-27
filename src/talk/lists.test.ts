@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { asText, atOnce, changes, commandsOf, files, findSaid, gaveOf, isForeign, isLong, mention, modeName, nearest, nowOf, ownWay, pick, rulesOf, saidOf, saysOf, serversOf, settingsOf, tasksOf, tokens, useOf, wordAt } from "./lists";
+import { asText, atOnce, changes, commandsOf, files, findSaid, gaveOf, isForeign, isLong, mention, modeName, nearest, nowOf, ownWay, findOffers, pick, pluginsOf, rulesOf, saidOf, saysOf, serversOf, settingsOf, tasksOf, tokens, useOf, wordAt } from "./lists";
 
 const RLO = String.fromCodePoint(0x202e);
 
@@ -120,6 +120,31 @@ it("writes the conversation as text", () => {
 
 it("folds only a long paste", () => {
   expect([isLong("a\n".repeat(30)), isLong("a".repeat(2001)), isLong("a\nb")]).toEqual([true, true, false]);
+});
+
+describe("plugins", () => {
+  const { installed, offered } = pluginsOf({
+    installed: [
+      { id: "zebra@shop", version: "1.0.0", scope: "user", on: true, errors: [], notes: [] },
+      { id: "heron" + RLO + "@shop", version: "2", scope: "project", on: false, errors: ["Is\nbroken", 4] },
+      { id: "own@skills-dir", scope: "user", on: true }, { id: "sent@synced", scope: "synced", on: true, required: true },
+      { id: "here@inline", scope: "session", on: true }, { id: "all@firm", scope: "managed", on: true }, { id: 4 }, null,
+    ],
+    offered: [{ id: "a@shop", about: "Counts herons", count: 3 }, { id: "b@shop", about: "Waters", count: 90 }, {}],
+  });
+  it("shows those with a fault first, and changes only what can be changed from here", () => {
+    expect(installed.map((p) => [p.name, p.from, p.on, p.can, p.updates])).toEqual([
+      ["heron<U+202E>", "shop", false, true, true], ["all", "firm", true, false, true], ["here", "inline", true, false, false],
+      ["own", "skills-dir", true, true, false], ["sent", "synced", true, false, false], ["zebra", "shop", true, true, true],
+    ]);
+    expect(installed[0].errors).toEqual(["Is broken"]);
+    expect(pluginsOf("odd")).toEqual({ installed: [], offered: [] });
+  });
+  it("offers the ones that most people have first, and finds them by a word", () => {
+    expect(offered.map((o) => o.name)).toEqual(["b", "a"]);
+    expect(findOffers(offered, "SHOP heron").map((o) => o.id)).toEqual(["a@shop"]);
+    expect([ownWay("/plugin"), ownWay("/plugin list")]).toEqual(["plugins", null]);
+  });
 });
 
 describe("what runs beside a session", () => {

@@ -113,6 +113,7 @@
     "allow-talk-list",
     "allow-talk-mode",
     "allow-talk-task",
+    "allow-talk-plugin",
     "allow-talk-now",
     "allow-talk-picture",
     "allow-talk-file",

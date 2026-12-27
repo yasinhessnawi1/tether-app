@@ -10,6 +10,7 @@ pub mod far;
 pub(crate) mod keys;
 pub mod lists;
 pub mod map;
+pub mod plugins;
 pub mod read;
 pub mod rows;
 mod seal;
@@ -166,6 +167,12 @@ pub(crate) fn file_of(text: &str) -> Option<File> {
     let status = s("status");
     let waits_for = s("waitingFor").filter(|_| status.as_deref() == Some("waiting"));
     Some(File { session, cwd: crate::os::slashes(&s("cwd").unwrap_or_default()), status, status_at: v["statusUpdatedAt"].as_u64().unwrap_or(0), waits_for, version: s("version"), damaged: !whole })
+}
+
+/// The account that a terminal was started with.
+fn account(ptys: &PtyManager, tab: &str) -> Option<String> {
+    let note: Value = serde_json::from_str(&ptys.note(tab)?).ok()?;
+    note["spec"]["envConfigDir"].as_str().map(String::from)
 }
 
 /// Which of Claude's processes is the one in this terminal: one that is not started by another of them.
@@ -525,7 +532,17 @@ impl Views {
         }
         let file = self.its_file(ptys, who, tab)?.ok_or("Claude is still starting.")?;
         let its = std::fs::read_to_string(&file).ok().and_then(|t| file_of(&t)).ok_or("Claude is still starting.")?;
+        if what == "plugins" || what == "plugins offered" {
+            return plugins::list(&plugins::Here { account: account(ptys, tab), cwd: its.cwd }, what != "plugins");
+        }
         lists::list(ptys, tab, &file, &its.cwd, what)
+    }
+
+    /// Switches, updates or installs a plugin, for the person who has just pressed for that.
+    pub fn plugin_for(&self, ptys: &PtyManager, who: &str, tab: &str, change: &plugins::Change) -> Result<Value, String> {
+        let file = self.its_file(ptys, who, tab)?.ok_or("Claude is still starting.")?;
+        let its = std::fs::read_to_string(&file).ok().and_then(|t| file_of(&t)).ok_or("Claude is still starting.")?;
+        plugins::change(&plugins::Here { account: account(ptys, tab), cwd: its.cwd }, change)
     }
 
     fn work<T>(&self, ptys: &PtyManager, who: &str, tab: &str, f: impl FnOnce(work::Here, &Mutex<work::Scan>) -> Result<T, String>) -> Result<T, String> {
@@ -778,6 +795,21 @@ pub mod commands {
                 f.more(&p, &tab, |tab| Step::Task { tab, id, act })
             } else {
                 v.task_for(&p, "", &tab, &id, &act)
+            }
+        })
+        .await
+    }
+
+    #[tauri::command]
+    pub async fn talk_plugin(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, far: Kept<'_, Arc<Far>>, tab: String, change: plugins::Change) -> Result<Value, String> {
+        let (p, v, f) = (ptys.inner().clone(), views.inner().clone(), far.inner().clone());
+        away(move || {
+            if !is_on() {
+                Err(OFF.into())
+            } else if is_far(&tab) {
+                f.slow(&p, &tab, |tab| Step::Plugin { tab, change })
+            } else {
+                v.plugin_for(&p, "", &tab, &change)
             }
         })
         .await
