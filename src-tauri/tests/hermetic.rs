@@ -1983,7 +1983,8 @@ fn far_pages(fx: &Fx, mgr: &pty::PtyManager, there: &pty::PtyManager, machine: &
     assert!(there.note(&tab).is_some_and(|n| n.contains("peer:")), "it is still told to be another device's");
     std::thread::sleep(Duration::from_millis(500));
     says("idle");
-    until("after the restart", &|v| v["facts"]["state"] == "prompt" && v["facts"]["session"] == id);
+    // Until Claude's own file is there it is still starting, and takes no message.
+    until("after the restart", &|v| v["facts"]["state"] == "prompt" && v["facts"]["session"] == id && v["facts"]["guessed"] == false);
 
     // Said from here while the line breaks: it arrives once, and nobody says that it did.
     let told = Arc::new(AtomicUsize::new(0));
