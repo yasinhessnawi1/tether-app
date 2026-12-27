@@ -394,14 +394,9 @@ fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
-/// Signs that nobody sees, or that turn the ones beside them round.
-fn unseen(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
-}
-
 /// One line that cannot end itself, neither in text for a machine nor in a list.
 pub(crate) fn one_line(text: &str, most: usize) -> String {
-    let text: String = text.chars().map(|c| if c == '"' || (unseen(c) && c.is_control()) { ' ' } else { c }).filter(|c| !unseen(*c)).collect();
+    let text: String = text.chars().map(|c| if c == '"' || c.is_control() { ' ' } else { c }).filter(|c| c.is_whitespace() || !crate::unseen::is_unseen(*c)).collect();
     text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(most).collect::<String>().trim_end().into()
 }
 
@@ -2955,7 +2950,7 @@ mod tests {
 
     #[test]
     fn no_name_passes_for_the_person() {
-        for (name, is) in [("You", "You (session)"), (" the\u{200b} PERSON\n", "the PERSON (session)"), ("Everyone", "Everyone (session)"), ("Tether", "Tether (session)"), ("\u{202e}", "session"), ("Yourself", "Yourself")] {
+        for (name, is) in [("You", "You (session)"), (" the\u{200b} PERSON\n", "the PERSON (session)"), ("own\u{34f}er\u{e0100}", "owner (session)"), ("a\u{a0}b", "a b"), ("Everyone", "Everyone (session)"), ("Tether", "Tether (session)"), ("\u{202e}", "session"), ("Yourself", "Yourself")] {
             assert_eq!(plain(name), is);
         }
         let r = room();
