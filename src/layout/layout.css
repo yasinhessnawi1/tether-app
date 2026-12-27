@@ -169,49 +169,32 @@
   display: none !important;
 }
 
-/* splitters: 4px drag handles with a 1px visible line */
+/* A splitter is a line of 1 px and catches 8. More of them lie before it than behind: there a web page in a tab
+   would take the pointer. */
 .lay-split {
   flex: none;
   position: relative;
   z-index: 5;
-  background: transparent;
+  background: var(--border);
   touch-action: none;
 }
+.lay-split::before,
 .lay-split::after {
   content: "";
   position: absolute;
-  background: var(--border);
 }
-.lay-split-v {
-  width: 4px;
-  margin-right: -3px;
-  cursor: col-resize;
-}
-.lay-split-v::after {
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: 1px;
-}
-.lay-split-h {
-  height: 4px;
-  margin-bottom: -3px;
-  cursor: row-resize;
-}
-.lay-split-h::after {
-  left: 0;
-  right: 0;
-  top: 0;
-  height: 1px;
-}
-.lay-split:hover,
-.lay-split.is-active {
-  background: var(--accent);
-}
+.lay-split-v { width: 1px; cursor: col-resize; }
+.lay-split-h { height: 1px; cursor: row-resize; }
+.lay-split-v::before { inset: 0 -3px 0 -4px; }
+.lay-split-h::before { inset: -4px 0 -3px 0; }
+.lay-split-v::after { inset: 0 -1px; }
+.lay-split-h::after { inset: -1px 0; }
 .lay-split:hover::after,
-.lay-split.is-active::after {
+.lay-split.is-active::after,
+.lay-split:focus-visible::after {
   background: var(--accent);
 }
+.lay-split:focus-visible { outline-offset: 1px; }
 
 body.lay-dragging,
 body.lay-dragging * {
