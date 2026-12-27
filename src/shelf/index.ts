@@ -160,7 +160,7 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
         if (e.key === "Enter" && !e.isComposing && why.value.trim()) refuse?.click();
       });
       const choices = yes.map((w) => {
-        const b = h("button", { class: "shf-choice" + (w.main ? " is-best" : ""), type: "button" }, h("span", { class: "shf-label" }, w.label), w.what && h("span", { class: "shf-what is-exact" }, w.what));
+        const b = h("button", { class: "shf-choice" + (w.main ? " is-best" : ""), type: "button" }, h("span", { class: "shf-label" }, w.label), w.what && h("span", { class: "shf-what is-exact" }, visible(w.what)));
         b.addEventListener("click", () => void way(w));
         return b;
       });
@@ -190,7 +190,7 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
     const fit = () => void (go2.disabled = !answers(qs, chosen, own));
     const parts = qs.map((q) => {
       const buttons = q.options.map((o) => {
-        const b = h("button", { class: "shf-choice", type: "button" }, h("span", { class: "shf-label" }, o.label), o.description && h("span", { class: "shf-what" }, o.description));
+        const b = h("button", { class: "shf-choice", type: "button" }, h("span", { class: "shf-label" }, visible(o.label)), o.description && h("span", { class: "shf-what" }, visible(o.description)));
         if (!direct) b.setAttribute("aria-pressed", "false");
         b.addEventListener("click", () => {
           const now = chosen.get(q.question) ?? [];
@@ -205,7 +205,7 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
         return b;
       });
       const text = h("input", { class: "ses-input shf-text", type: "text", placeholder: "Something else" });
-      text.setAttribute("aria-label", "Your own words for: " + q.question);
+      text.setAttribute("aria-label", "Your own words for: " + visible(q.question));
       text.addEventListener("input", () => {
         own.set(q.question, text.value);
         fit();
@@ -213,7 +213,7 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
       text.addEventListener("keydown", (e) => {
         if (e.key === "Enter" && !e.isComposing) send();
       });
-      return h("div", null, h("div", { class: "shf-ask" }, q.question + (q.multi ? " (more than one is fine)" : "")), h("div", { class: "shf-choices" }, buttons), h("div", { class: "shf-own" }, text));
+      return h("div", null, h("div", { class: "shf-ask" }, visible(q.question) + (q.multi ? " (more than one is fine)" : "")), h("div", { class: "shf-choices" }, buttons), h("div", { class: "shf-own" }, text));
     });
     fit();
     return h("section", { class: "shf-card is-stop" }, top, parts, h("div", { class: "shf-own is-send" }, last, go2));
@@ -255,7 +255,7 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
       "details",
       { class: "shf-more" },
       h("summary", null, "More"),
-      some.map((p) => h("div", { class: "shf-part" }, h("h4", null, p.title), p.text ? h("p", null, p.text) : h("ul", null, p.list!.map((t) => h("li", null, t))))),
+      some.map((p) => h("div", { class: "shf-part" }, h("h4", null, p.title), p.text ? h("p", null, visible(p.text)) : h("ul", null, p.list!.map((t) => h("li", null, visible(t)))))),
     );
     d.open = open.has(keyOf(q));
     d.addEventListener("toggle", () => void (d.open ? open.add(keyOf(q)) : open.delete(keyOf(q))));
@@ -288,9 +288,9 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
       const b = h(
         "button",
         { class: "shf-choice" + (i === q.recommended ? " is-best" : ""), type: "button" },
-        h("span", { class: "shf-label" }, o.label, i === q.recommended && h("i", null, "Recommended")),
-        o.what && h("span", { class: "shf-what" }, o.what),
-        i === q.recommended && q.because && h("span", { class: "shf-what" }, q.because),
+        h("span", { class: "shf-label" }, visible(o.label), i === q.recommended && h("i", null, "Recommended")),
+        o.what && h("span", { class: "shf-what" }, visible(o.what)),
+        i === q.recommended && q.because && h("span", { class: "shf-what" }, visible(q.because)),
       );
       b.addEventListener("click", () => void send(q, { choice: o.label }));
       return b;
@@ -303,8 +303,8 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
       "section",
       { class: "shf-card", "aria-label": q.id },
       meta(q),
-      h("div", { class: "shf-ask" }, q.ask),
-      q.more.steps.length > 0 && h("ol", { class: "shf-steps" }, q.more.steps.map((t) => h("li", null, t))),
+      h("div", { class: "shf-ask" }, visible(q.ask)),
+      q.more.steps.length > 0 && h("ol", { class: "shf-steps" }, q.more.steps.map((t) => h("li", null, visible(t)))),
       choices.length > 0 && h("div", { class: "shf-choices" }, choices),
       h("div", { class: "shf-own" }, text, go, q.kind === "open" && done),
       h("div", { class: "shf-foot" }, more(q), drop),
@@ -325,8 +325,8 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
       "div",
       { class: "shf-sent" },
       meta(q),
-      h("div", { class: "shf-ask" }, q.ask),
-      h("div", { class: "shf-answer" }, answerText(q)),
+      h("div", { class: "shf-ask" }, visible(q.ask)),
+      h("div", { class: "shf-answer" }, visible(answerText(q))),
       h(
         "div",
         { class: "shf-way" },
@@ -341,11 +341,11 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
     const d = h(
       "details",
       { class: "shf-old" },
-      h("summary", null, h("b", { class: "shf-id is-" + q.kind }, q.id), h("span", { class: "shf-ask" }, q.ask), h("span", { class: "shf-answer" }, answerText(q))),
+      h("summary", null, h("b", { class: "shf-id is-" + q.kind }, q.id), h("span", { class: "shf-ask" }, visible(q.ask)), h("span", { class: "shf-answer" }, visible(answerText(q)))),
       meta(q),
-      q.options.length > 0 && h("div", { class: "shf-part" }, h("h4", null, "The choices"), h("ul", null, q.options.map((o, i) => h("li", null, o.label + (i === q.recommended ? " (recommended)" : "") + (o.what ? ": " + o.what : ""))))),
-      q.more.steps.length > 0 && h("div", { class: "shf-part" }, h("h4", null, "Steps"), h("ol", null, q.more.steps.map((t) => h("li", null, t)))),
-      parts(q.more).map((p) => h("div", { class: "shf-part" }, h("h4", null, p.title), p.text ? h("p", null, p.text) : h("ul", null, p.list!.map((t) => h("li", null, t))))),
+      q.options.length > 0 && h("div", { class: "shf-part" }, h("h4", null, "The choices"), h("ul", null, q.options.map((o, i) => h("li", null, visible(o.label) + (i === q.recommended ? " (recommended)" : "") + (o.what ? ": " + visible(o.what) : ""))))),
+      q.more.steps.length > 0 && h("div", { class: "shf-part" }, h("h4", null, "Steps"), h("ol", null, q.more.steps.map((t) => h("li", null, visible(t))))),
+      parts(q.more).map((p) => h("div", { class: "shf-part" }, h("h4", null, p.title), p.text ? h("p", null, visible(p.text)) : h("ul", null, p.list!.map((t) => h("li", null, visible(t)))))),
     );
     d.open = open.has("old " + keyOf(q));
     d.addEventListener("toggle", () => void (d.open ? open.add("old " + keyOf(q)) : open.delete("old " + keyOf(q))));

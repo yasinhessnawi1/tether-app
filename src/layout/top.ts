@@ -9,7 +9,7 @@ import { claudeCodeUrl } from "../remote/pure";
 import type { Front } from "../terminal/tabs";
 import { icon, setSign, sign } from "../ui/icons";
 import { openMenu } from "../ui/menu";
-import { LEVELS, PLACES, isHere, needText, newsText, nextNeed, nextOf, pageSays, stateWord, type Control, type Here } from "./bar";
+import { LEVELS, PLACES, byAge, isHere, needText, newsText, nextNeed, nextOf, pageSays, stateWord, type Control, type Here } from "./bar";
 
 export interface About {
   account: string;
@@ -32,7 +32,7 @@ export interface TopHost {
   /** How "Needs you" may know what is in front. */
   here(): Here;
   /** Who needs the person, the most urgent first, and the terminal of each here. */
-  waiting(): { key: string; tab: string | null; open(): void }[];
+  waiting(): { key: string; tab: string | null; at: number; kind: string; open(): void }[];
   /** Tabs that stopped, rang or have news, and were not looked at since. */
   news(): { key: string; title: string; finished: boolean }[];
   goTo(key: string): void;
@@ -52,7 +52,7 @@ const say = (el: HTMLElement, title: string, name: string) => {
 };
 export const level = (el: HTMLElement, what: Control) => void (el.dataset.agent = LEVELS[what]);
 
-export function mountTop(here: HTMLElement, counts: HTMLElement, ctx: AppCtx, host: TopHost): { look(): void } {
+export function mountTop(here: HTMLElement, counts: HTMLElement, ctx: AppCtx, host: TopHost): { look(): void; /** To the one that has waited longest, and with the next press to the one after it. */ nextNeed(): void } {
   const back = h("button", { class: "icon-btn top-back", type: "button" }, icon("back"));
   level(back, "back");
   // Not disabled: a button that has the keyboard would lose it.
@@ -123,13 +123,15 @@ export function mountTop(here: HTMLElement, counts: HTMLElement, ctx: AppCtx, ho
   });
   /** Where the last press led, and from where. */
   let went: { key: string; from: string } | null = null;
-  counts.querySelector(".top-needs-you")!.addEventListener("click", () => {
+  const goNext = () => {
     const at = host.here();
     const from = JSON.stringify(at);
-    const to = nextNeed(host.waiting(), at, went?.from === from ? went.key : null);
+    const to = nextNeed(byAge(host.waiting()), at, went?.from === from ? went.key : null);
     went = to && { key: to.key, from };
-    to?.open();
-  });
+    if (to) to.open();
+    else ctx.toast("Nothing needs you now");
+  };
+  counts.querySelector(".top-needs-you")!.addEventListener("click", goNext);
   counts.querySelector(".top-finished")!.addEventListener("click", () => {
     const to = nextOf(host.news().map((n) => n.key), inFront()?.key ?? null);
     if (to !== null) host.goTo(to);
@@ -163,7 +165,7 @@ export function mountTop(here: HTMLElement, counts: HTMLElement, ctx: AppCtx, ho
 
     const inSight = host.seen() ? host.here() : null;
     const waits = host.waiting().filter((w) => !inSight || !isHere(w, inSight)).length;
-    showNeed(waits, needText(waits), "Go to the next one that needs you");
+    showNeed(waits, needText(waits), `Go to the next one that needs you (${keyText("needs-you", IS_MAC)})`);
     const news = host.news();
     showNews(news.length, newsText(news.length, news.filter((n) => n.finished).length), "Not looked at yet:\n" + news.map((n) => n.title).join("\n"));
   };
@@ -179,5 +181,5 @@ export function mountTop(here: HTMLElement, counts: HTMLElement, ctx: AppCtx, ho
   for (const ev of ["focus", "blur"]) window.addEventListener(ev, look);
   window.setInterval(() => document.visibilityState === "visible" && look(), TICK_MS);
   draw();
-  return { look };
+  return { look, nextNeed: goNext };
 }

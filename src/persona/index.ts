@@ -13,8 +13,8 @@ import { mountKnown, type Known } from "./known";
 import { mountNames } from "./names";
 import { buttonsOf, FORGOTTEN, looks, mayWake, needsTerminal, stateLine, USED_WHAT, usedLine } from "./pure";
 import { mountSetup, type Setup } from "./setup";
-import { side } from "./side";
-import { mountTalk, type Talk } from "./talk";
+import { side, type SideActs } from "./side";
+import { mountTalk, words, type Talk } from "./talk";
 import { mountScreen } from "./terminal";
 import { asNow } from "../ui/who";
 
@@ -75,6 +75,7 @@ function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, sho
   const changed = h("div", null);
   const content = h("div", null, h("div", { class: "psn-page psn-dim" }, "Looking at your projects."));
   const body = h("div", { class: "psn-body" }, changed, content);
+  let fromNotes: SideActs["noted"] = null;
   const main = h("div", { class: "psn-main" }, body);
   const now = h("span", { class: "psn-what", role: "status" });
   const used = h("span", { class: "psn-dim", title: USED_WHAT });
@@ -357,6 +358,12 @@ function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, sho
     if (first) {
       talk = mountTalk({ id, open: (ref) => void open(ref), wake, on: () => turn(true), changed: heard, undo: (n) => void undo(n), failed: (e) => say(errText(e)), went: () => say("") });
       main.prepend(talk.el);
+      void words().then((w) => {
+        fromNotes = w.noted;
+        body.append(w.presses(body, { open: (ref) => void open(ref), failed: (e) => say(errText(e)) }));
+        drawn = "";
+        draw();
+      }, () => {});
     }
     if (talk) {
       talk.el.hidden = !talks;
@@ -418,6 +425,7 @@ function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, sho
           open: (ref) => void open(ref),
           quietStill: () => void quiet(),
           knows,
+          noted: fromNotes,
           settings: id === VARDE ? () => ((settings = true), draw()) : null,
           keeper: born,
           folded,
@@ -524,7 +532,7 @@ function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, sho
 
 /**
  * The tab of the persona: the row of names, and the page of the one in front. What stands in it comes from sessions and
- * notes, so it is only ever put in as plain text, and nothing of it leaves the pane: a toast has no word of it, and there
+ * notes, so it is put in as plain text or by words.ts, and nothing of it leaves the pane: a toast has no word of it, and there
  * is no dialog. To look at the tab, or to go from one to another, starts nobody.
  */
 export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () => void): { toggle(): void; busy(): Promise<PersonaBusy> } {

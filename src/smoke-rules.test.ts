@@ -1,5 +1,14 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { claudeScreenVerdict, editorVerdict, gist, leftOf, parseModes, pageVerdict, previewVerdict } from "./smoke-rules";
+import { LOOK_PARTS, claudeScreenVerdict, editorVerdict, gist, leftOf, lookPart, parseModes, pageVerdict, previewVerdict } from "./smoke-rules";
+
+it("knows the parts of the look, and none that is written wrong", () => {
+  expect([lookPart(null), lookPart(""), lookPart("hands"), lookPart("page")]).toEqual([null, null, "hands", "page"]);
+  expect(() => lookPart("pages")).toThrow("no part pages");
+  // Each is a run of the script, and each has its checks.
+  expect(readFileSync("scripts/window-smoke.sh", "utf8")).toContain("echo " + LOOK_PARTS.map((p) => "look-" + p).join(" "));
+  expect([...readFileSync("src/smoke-look.ts", "utf8").matchAll(/^  (?:let part: LookPart = |from\()"(\w+)"/gm)].map((m) => m[1])).toEqual([...LOOK_PARTS]);
+});
 
 describe("parseModes", () => {
   const none = { ui: false, claude: false, hostile: false, viewer: false, remote: false, look: false, weight: false };

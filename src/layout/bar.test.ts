@@ -1,8 +1,8 @@
 import { expect, it } from "vitest";
-import { LEVELS, isHere, needText, newsText, nextNeed, nextOf, pageSays, stateWord } from "./bar";
+import { LEVELS, byAge, isHere, needText, newsText, nextNeed, nextOf, pageSays, stateWord } from "./bar";
 
 it("what a session may press in the top bar", () => {
-  expect(LEVELS).toEqual({ sidebar: "free", go: "never", panel: "free", settings: "each", room: "free", back: "ask", "needs-you": "ask", finished: "ask", remote: "each", "remote-copy": "never", folder: "each" });
+  expect(LEVELS).toEqual({ sidebar: "free", go: "never", panel: "free", settings: "free", room: "free", back: "ask", "needs-you": "ask", finished: "ask", remote: "each", "remote-copy": "never", folder: "each" });
 });
 
 it.each([
@@ -38,6 +38,17 @@ it("one press after the other goes round", () => {
   const all = ["a", "b", "c"];
   expect([nextOf(all, null), nextOf(all, "a"), nextOf(all, "c"), nextOf(all, "gone"), nextOf([], "a"), nextOf(["a"], "a")]).toEqual(["a", "b", "a", "a", null, "a"]);
   expect([needText(1), needText(2), newsText(3, 3), newsText(3, 2)]).toEqual(["1 needs you", "2 need you", "3 finished", "3 new"]);
+});
+
+it("the one that has waited longest comes first", () => {
+  const w = (key: string, at: number, kind = "terminal") => ({ key, at, kind });
+  const keys = (...all: ReturnType<typeof w>[]) => byAge(all).map((x) => x.key).join(" ");
+  // The queue has Claude's own questions before what a terminal says.
+  expect(keys(w("asked", 30, "hook"), w("asked-later", 40, "hook"), w("terminal", 10))).toBe("terminal asked asked-later");
+  // A question at the end of a reply may lie there since this morning, and holds nothing up.
+  expect(keys(w("asked", 30, "hook"), w("reply", 5, "written"), w("older-reply", 2, "written"))).toBe("asked older-reply reply");
+  expect(keys(w("unknown", 0), w("asked", 30, "hook"), w("too", 0))).toBe("asked unknown too");
+  expect(keys()).toBe("");
 });
 
 it("the number leads from one to the next, also to those that have no terminal here", () => {

@@ -1,7 +1,8 @@
 import { api, type PersonaEvent, type PersonaShown, type PersonaTurn } from "../api";
 import { clear, h } from "../dom";
 import { calmButton } from "./button";
-import { dayKey, dayLine, emptyLine, fromLine, goneLine, hintLine, isForgotten, keyDoes, notedAt, partsOf, pieces, refName, timeOf, tooLong, turnActs, turnLine, type Block, type Piece } from "./pure";
+import { dayKey, dayLine, emptyLine, fromLine, goneLine, hintLine, isForgotten, keyDoes, notedAt, partsOf, timeOf, tooLong, turnActs, turnLine, type Block } from "./pure";
+import type { Look } from "./words";
 
 /** So many messages at once. */
 const COUNT = 30;
@@ -36,7 +37,11 @@ export interface Talk {
   again(): void;
 }
 
-/** The talk and the field below it. Everything in it is plain text: an answer may repeat what a session said. */
+/** What makes an answer out of its words. It is large, so it comes with the first talk and not with the window. */
+export const words = () => import("./words");
+type Words = Awaited<ReturnType<typeof words>>;
+
+/** The talk and the field below it. An answer may repeat what a session said, so it is foreign text: `words.ts` makes it safe. */
 export function mountTalk(acts: TalkActs): Talk {
   let shown: PersonaShown | null = null;
   let thinks = false;
@@ -61,35 +66,24 @@ export function mountTalk(acts: TalkActs): Talk {
 
   // ---------------------------------------------------------------- one message
 
-  const chip = (p: Exclude<Piece, { text: string }>, is: string): HTMLElement => {
-    const name = refName(p);
-    const text = [p.ref, name && h("span", { class: "psn-dim" }, " " + name)];
-    if (!p.opens) return h("span", { class: "psn-ref is-gone", title: "It cannot be opened from here any more", "data-is": is }, text);
-    return h("button", { class: "psn-ref", type: "button", title: "Open it", "data-is": is, onClick: () => acts.open(p.ref) }, text);
+  let made: Words | null = null;
+  const look = (t: PersonaTurn): Look => {
+    const l = { known: shown?.places ?? {}, where: shown && made ? made.whereOf(shown.overview) : {} };
+    // What is being written now is about now.
+    return t.live !== null || !t.answer ? { ...l, at: 0, since: 0 } : { ...l, at: t.answer.at, since: shown?.since ?? Infinity, then: t.answer.names };
   };
 
   /** What is there already stays, so a button does not change under the pointer while the answer grows. */
   const fill = (el: Element, t: PersonaTurn) => {
-    const known = shown?.places ?? {};
-    const all = t.live !== null ? pieces(t.live, Infinity, known, 0) : t.answer ? pieces(t.answer.text, t.answer.at, known, shown?.since ?? Infinity, t.answer.names) : [];
-    all.forEach((p, i) => {
-      const old = el.childNodes[i];
-      if ("text" in p) {
-        if (old instanceof Text) {
-          if (old.data !== p.text) old.data = p.text;
-          return;
-        }
-      } else if (old instanceof HTMLElement && old.dataset.is === JSON.stringify(p)) return;
-      const node = "text" in p ? document.createTextNode(p.text) : chip(p, JSON.stringify(p));
-      if (old) old.replaceWith(node);
-      else el.append(node);
-    });
-    while (el.childNodes.length > all.length) el.lastChild!.remove();
+    const text = t.live ?? t.answer?.text ?? "";
+    el.classList.toggle("is-plain", !made);
+    if (made) made.fill(el, text, look(t), t.live !== null);
+    else el.textContent = text;
   };
 
-  const answer = (t: PersonaTurn): HTMLElement | false => {
+  const answer = (t: PersonaTurn, was: HTMLElement | null): HTMLElement | false => {
     if (t.live === null && !t.answer) return false;
-    const el = h("div", { class: "psn-answer" });
+    const el = was ?? h("div", { class: "psn-answer tk-words" });
     fill(el, t);
     return el;
   };
@@ -109,7 +103,7 @@ export function mountTalk(acts: TalkActs): Talk {
     return el;
   };
 
-  const row = (t: PersonaTurn): HTMLElement => {
+  const row = (t: PersonaTurn, was: HTMLElement | null): HTMLElement => {
     const now = Date.now();
     if (isForgotten(t)) return h("article", { class: "psn-turn is-forgotten", "data-n": t.n }, h("div", { class: "psn-dim" }, goneLine(t, now)));
     const from = fromLine(t);
@@ -131,7 +125,7 @@ export function mountTalk(acts: TalkActs): Talk {
       { class: `psn-turn is-${t.speaker} is-${t.state}`, "data-n": t.n },
       t.moved.map((m) => h("div", { class: "psn-dim psn-moved" }, m)),
       h("div", { class: "psn-said" }, from && h("div", { class: "psn-dim" }, from), t.speaker !== "tether" && parts, h("div", { class: "psn-dim psn-time" }, timeOf(t.at, now))),
-      answer(t),
+      answer(t, was),
       (line !== null || back !== null) &&
         h("div", { class: "psn-became" }, line !== null && h("span", null, line), send !== null && calmButton(send, () => run(api.personaSend(acts.id, t.n))), back !== null && calmButton(back, () => run(api.personaUnsay(acts.id, t.n)))),
       noted(t.n),
@@ -175,13 +169,16 @@ export function mountTalk(acts: TalkActs): Talk {
   const put = (t: PersonaTurn) => {
     turns.set(t.n, t);
     const old = rows.get(t.n);
-    const el = row(t);
+    const written = old?.querySelector<HTMLElement>(".psn-answer") ?? null;
+    const had = written?.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
+    const el = row(t, written);
     rows.set(t.n, el);
     if (old) {
       // What the person has opened stays open.
       const open = [...old.querySelectorAll("details")].map((d) => d.open);
       el.querySelectorAll("details").forEach((d, i) => (d.open = open[i] ?? false));
-      return old.replaceWith(el);
+      old.replaceWith(el);
+      return had?.focus({ preventScroll: true });
     }
     const into = day(t.at);
     const next = [...into.children].slice(1).find((c) => Number((c as HTMLElement).dataset.n) > t.n);
@@ -195,7 +192,7 @@ export function mountTalk(acts: TalkActs): Talk {
       const was = turns.get(e.turn.n);
       put(e.turn);
       drawDays();
-      if (e.turn.state === "over" && was?.state !== "over" && e.turn.answer && e.turn.speaker !== "tether") aloud.textContent = e.turn.answer.text;
+      if (e.turn.state === "over" && was?.state !== "over" && e.turn.answer && e.turn.speaker !== "tether") aloud.textContent = made ? made.aloud(e.turn.answer.text, look(e.turn)) : e.turn.answer.text;
     } else if (e.kind === "gone") {
       turns.delete(e.n);
       rows.get(e.n)?.remove();
@@ -219,7 +216,7 @@ export function mountTalk(acts: TalkActs): Talk {
     const before = loaded ? Math.min(...turns.keys()) : null;
     older.disabled = true;
     try {
-      const got = await api.personaTalk(acts.id, before === null || Number.isFinite(before) ? before : null, COUNT);
+      const [got] = await Promise.all([api.personaTalk(acts.id, before === null || Number.isFinite(before) ? before : null, COUNT), ready]);
       const [height, top] = [scroll.scrollHeight, scroll.scrollTop];
       got.turns.forEach(put);
       drawDays();
@@ -339,6 +336,11 @@ export function mountTalk(acts: TalkActs): Talk {
     }
   };
 
+  // Without it the words are shown as they came.
+  const ready = words().then((w) => {
+    made = w;
+    scroll.append(w.presses(scroll, acts));
+  }, acts.failed);
   let was = { places: "", notes: "" };
   api.personaWatch(acts.id, hear).then(more, acts.failed);
   fit();
@@ -347,7 +349,7 @@ export function mountTalk(acts: TalkActs): Talk {
     el: h("div", { class: "psn-talk" }, scroll, aloud, write),
     update(s) {
       // As text: it may be the same object as before, with something new in it.
-      const is = { places: JSON.stringify([s.places, s.since]), notes: JSON.stringify(s.notes) };
+      const is = { places: JSON.stringify([s.places, s.since, s.overview.projects.map((p) => [p.name, p.sessions.map((x) => x.id), p.waits.map((w) => [w.id, w.called])])]), notes: JSON.stringify(s.notes) };
       const known = is.places !== was.places;
       const notes = is.notes !== was.notes;
       was = is;

@@ -33,6 +33,9 @@
 //   TETHER_SMOKE_HAND           folder in which `look` asks for keys and clicks, and `weight` for memory and load
 //   TETHER_SMOKE_APP            the program itself, for `tether app` in a terminal
 //   TETHER_SMOKE_PAGE           a web page on this computer whose title is "inside <its width>"
+//   TETHER_SMOKE_PART           one part of `look` alone: hands, pictures or page
+//   TETHER_SMOKE_SCREEN         1: `look` may bring another app to the front, change light and dark of the
+//                             system and take a picture of the screen (GitHub only)
 //   TETHER_SMOKE_PICTURES       folder for the pictures of `look`, PNG in base64
 //   TETHER_SMOKE_TERMINALS      open shell tabs until this many terminals exist (for a memory figure)
 //   TETHER_HOLD_MS              keep the window up that long before closing, for a screenshot
@@ -46,7 +49,7 @@ import { emit } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api } from "./api";
 import type { AppCtx } from "./ctx";
-import { claudeScreenVerdict, editorVerdict, gist, pageVerdict, parseModes, previewVerdict, type OwnPageReport, type PreviewReport } from "./smoke-rules";
+import { claudeScreenVerdict, editorVerdict, gist, lookPart, pageVerdict, parseModes, previewVerdict, type OwnPageReport, type PreviewReport } from "./smoke-rules";
 
 interface TabsForSmoke {
   count(): number;
@@ -222,7 +225,7 @@ export async function runSmoke(mode: string, hd: SmokeHandles): Promise<void> {
       if (!(await env("TETHER_CLAUDE_BIN")) || !hd.claude || !hd.shell || !hd.editor) throw new Error("look needs a stand-in claude and every panel");
       // The start of the app does not carry it.
       const { look } = await import("./smoke-look");
-      await look(hd, check, { hand: await env("TETHER_SMOKE_HAND"), pictures: await env("TETHER_SMOKE_PICTURES"), cwd: (await env("TETHER_SMOKE_CWD")) || home, page: await env("TETHER_SMOKE_PAGE") });
+      await look(hd, check, { hand: await env("TETHER_SMOKE_HAND"), pictures: await env("TETHER_SMOKE_PICTURES"), cwd: (await env("TETHER_SMOKE_CWD")) || home, page: await env("TETHER_SMOKE_PAGE"), part: lookPart(await env("TETHER_SMOKE_PART")), screen: (await env("TETHER_SMOKE_SCREEN")) === "1" });
     } else if (modes.weight) {
       const hand = await env("TETHER_SMOKE_HAND");
       if (!(await env("TETHER_CLAUDE_BIN")) || !hand || !hd.claude) throw new Error("weight needs a stand-in claude and somebody who looks from outside");

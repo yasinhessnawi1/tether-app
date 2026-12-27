@@ -1,5 +1,6 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { beside, answers, details, first, folder, level, linesBelow, meant, putAnswer, questionsOf, replyOf, restKey, resting, tail, talkTo, until, wants, waysOf, where, writtenOf, yesOrNo, type Ask, type Put, type Way } from "./pure";
+import { beside, answers, details, first, folder, level, linesBelow, meant, putAnswer, questionsOf, replyOf, restKey, resting, signFor, tail, talkTo, until, wants, waysOf, where, writtenOf, yesOrNo, type Ask, type Put, type Way } from "./pure";
 
 const ask = (tool: string, input: unknown): Ask => ({ id: 1, tab: null, session: "s", cwd: "/a/b", tool, input, at: 0, machine: "local", label: "", long: false, away: false, ways: [], agent: "", sent: null, ignored: false, doubt: false });
 const way = (id: string, o: Partial<Way> = {}): Way => ({ id, label: id, what: "", words: false, main: false, ...o });
@@ -26,6 +27,32 @@ describe("notch", () => {
     expect(putAnswer(p(["Postgres", "SQLite"]), " neither of them ")).toEqual({ choice: null, comment: "neither of them" });
     expect(putAnswer(p([]), "I did it")).toEqual({ choice: null, comment: "I did it" });
     for (const said of ["don't delete it before Friday", "yes, but only on the test server"]) expect(putAnswer(p(["Delete", "Yes"]), said), "a condition is not lost").toEqual({ choice: null, comment: said });
+  });
+
+  it.each<[string, Ask | Put, string]>([
+    ["a permission", ask("Bash", {}), "needs"],
+    ["a question", ask("AskUserQuestion", {}), "needs"],
+    ["one whose answer was not taken", { ...ask("Bash", {}), sent: "Yes", ignored: true }, "needs"],
+    ["the question a reply ended with", ask("WrittenQuestion", {}), "needs"],
+    ["what was put aside, while its session works on", { uid: 1, id: "Q1" } as Put, "later"],
+  ])("has a sign for %s", (_what, r, is) => expect(signFor(r)).toBe(is));
+
+  it.each([
+    ["a new text that is none", "Edit", { file_path: "/f", old_string: "a", new_string: ["rm", "-r"] }, '/f\n\n- a\n\nnew_string: ["rm","-r"]'],
+    ["an old text that is none", "Edit", { file_path: "/f", old_string: 5, new_string: "b" }, "/f\n\n+ b\n\nold_string: 5"],
+    ["a text that is empty", "Edit", { file_path: "/f", old_string: "a", new_string: "" }, "/f\n\n- a\n+ "],
+    ["everywhere, but not as it should be said", "Edit", { file_path: "/f", old_string: "a", new_string: "b", replace_all: "true" }, '/f\n\n- a\n+ b\n\nreplace_all: "true"'],
+    ["not everywhere", "Edit", { file_path: "/f", old_string: "a", new_string: "b", replace_all: false }, "/f\n\n- a\n+ b\n\nreplace_all: false"],
+    ["a file that is no text", "Write", { file_path: "/f", content: { a: "\u202e" } }, '/f\n\n\n\ncontent: {"a":"<U+202E>"}'],
+    ["a description that is none", "Bash", { command: "make", description: { a: 1 } }, 'make\n\ndescription: {"a":1}'],
+    ["everywhere, of a command", "Bash", { command: "make", replace_all: true }, "make\n\nreplace_all: true"],
+  ])("hides nothing of %s", (_what, tool, input, text) => expect(details(ask(tool, input))).toBe(text));
+
+  it("puts no words of a question on a card as they came", () => {
+    // Shown, they go through visible(). What is sent back does not, and the window run presses such a one.
+    const bare = (code: string) => code.match(/(?:\}|null), (?:o\.(?:label|what|description)|[apq]\.(?:ask|question|because))\b|=> h\("li", null, \w+\)/g) ?? [];
+    expect(bare('h("b", null, o.label) h("p", { class: "x" }, q.question + 1) all.map((t) => h("li", null, t))').length).toBe(3);
+    for (const f of ["notch", "shelf"]) expect([f, bare(readFileSync(`src/${f}/index.ts`, "utf8"))]).toEqual([f, []]);
   });
 
   it("counts the lines that do not fit", () => {

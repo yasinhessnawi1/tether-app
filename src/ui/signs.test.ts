@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { stateWord } from "../layout/bar";
-import { atPrompt, nowOf, programFacts, sessionSays, signOf, sinceOf, statusFacts, wordOf, type Facts, type Heard } from "./signs";
+import { atPrompt, finishedBy, nowOf, programFacts, sessionSays, signOf, sinceOf, statusFacts, wordOf, type Facts, type Heard } from "./signs";
 
 describe("the sign of a state", () => {
   const table: [string, Facts, string][] = [
@@ -33,6 +33,34 @@ const tabOf = (heard: Heard, news = false, at = 50): NonNullable<Row[1]> => {
   const now = nowOf(heard);
   return { ...now, news, since: sinceOf(now.state, at, heard.live ?? null) };
 };
+
+describe("finished, where the terminal says nothing of itself", () => {
+  const says = (state: string, background = false): Heard => ({ doing: { state, background } });
+  /** What is known one after the other, and whether the tab has news at the end. The tab is not looked at. */
+  const table: [string, Heard[], boolean][] = [
+    ["a turn has ended", [says("prompt"), says("answers"), says("prompt")], true],
+    ["it was at its prompt when it was first seen", [{}, says("prompt")], false],
+    ["it answers still", [says("prompt"), says("answers")], false],
+    ["it asks", [says("answers"), says("asks")], false],
+    ["it was answered with a no", [says("asks"), says("prompt")], false],
+    ["it was answered, and went on to its end", [says("asks"), says("answers"), says("prompt")], true],
+    ["the turn has ended, and an agent runs on", [says("answers"), says("prompt", true)], false],
+    ["and now the agent has ended too", [says("answers"), says("prompt", true), says("prompt")], true],
+    ["the next turn has begun", [says("answers"), says("prompt"), says("answers")], false],
+    ["it broke off", [says("answers"), says("failed")], false],
+    ["only the registry knows it", [{ live: { status: "idle" } }, { live: { status: "busy" } }, { live: { status: "idle" } }], true],
+    ["on a Mac the terminal says it, and nobody else", [{ own: "working", ...says("answers") }, { own: "working", ...says("prompt") }, { own: "idle", ...says("prompt") }], false],
+  ];
+  it.each(table)("%s", (_what, heard, news) => {
+    let [now, has]: [ReturnType<typeof nowOf>, boolean] = [{ state: null, beside: false }, false];
+    for (const h of heard) {
+      const next = nowOf(h);
+      has = finishedBy(h.own, now, next) ?? has;
+      now = next;
+    }
+    expect(has).toBe(news);
+  });
+});
 
 describe("what a session does now, from all who say something about it", () => {
   const doing = (state: string, background = false) => ({ state, background });

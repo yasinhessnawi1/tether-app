@@ -4520,6 +4520,42 @@ mod windows_tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// The page makes "finished" of a turn that was told to answer and then to be at its prompt. Here the
+    /// program in the console writes its file by itself, as Claude does, and nobody else says anything.
+    #[test]
+    fn a_turn_that_ends_is_told_once_although_the_terminal_says_nothing() {
+        use crate::talk::State;
+        let root = std::env::temp_dir().join(format!("tether-turn-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("sessions")).unwrap();
+        for status in ["busy", "idle"] {
+            std::fs::write(root.join(status), serde_json::json!({ "sessionId": "0b0f6c1e-7a52-4d0e-9a51-3f0a8f0e1c13", "cwd": "/w", "status": status, "version": "2.1.358" }).to_string()).unwrap();
+        }
+        let at = root.display();
+        let says = |status: &str| format!("copy /y {at}\\{status} {at}\\new >nul& move /y {at}\\new {at}\\sessions\\7.json >nul");
+        let mut run = Run::start(&format!("{}& echo up& set /p x=& {}& ping -n 4 127.0.0.1 >nul& {}& echo over& set /p y=", says("idle"), says("busy"), says("idle")));
+        run.pump(20, |r| r.text().contains("up"));
+        run.mgr.set_note(&run.id, serde_json::json!({ "title": "Shop", "spec": { "kind": "claude", "cwd": "/w" } }).to_string());
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let t = Arc::clone(&told);
+        run.mgr.on_doing(move |_, state, beside| lock(&t).push((state, beside)));
+        let place = crate::standing::Place::at(run.mgr.pid(&run.id), root.join("sessions/7.json"));
+        lock(&run.mgr.inner.places).insert(run.id.clone(), Arc::new(Mutex::new(place)));
+        run.mgr.look_now(&run.id, false);
+        run.mgr.write(&run.id, b"go\r").unwrap();
+        let end = Instant::now() + Duration::from_secs(30);
+        while !run.text().contains("over") && Instant::now() < end {
+            run.pump(1, |r| r.text().contains("over"));
+            run.mgr.look_now(&run.id, false);
+        }
+        for _ in 0..3 {
+            run.mgr.look_now(&run.id, false);
+        }
+        assert_eq!(*lock(&told), [(State::Prompt, false), (State::Answers, false), (State::Prompt, false)], "{:?}", run.text());
+        assert_eq!(run.mgr.unclear().map(|all| all.contains(&run.id)), Some(true), "its terminal has said nothing");
+        run.mgr.kill(&run.id).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn output_and_exit_code_arrive() {
         let mut run = Run::start("echo one-%OS%& exit 7");

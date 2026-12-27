@@ -5,7 +5,8 @@
 #   sh scripts/window-smoke.sh <tether> <new folder for logs and pictures> [runs]
 #
 # Runs, all by default: `ui` the panels and the viewer, `look` real keys and clicks and the
-# pictures, `keep` a quit that leaves terminals running, and the next start that finds them, `weight`
+# pictures, in three parts that also go alone, each with a time of its own and a home as new:
+# `look-hands`, `look-pictures`, `look-page`; `keep` a quit that leaves terminals running, and the next start that finds them, `weight`
 # five starts with 400 sessions, and what they cost in memory, load and time. With another tether in
 # TETHER_BEFORE each start has one of that by its side: two Macs of GitHub are not equally fast.
 #
@@ -13,7 +14,8 @@
 # that is open already is left alone. Pictures show the app's own window; only on GitHub's Mac also
 # the whole screen, every ten seconds.
 set -eu
-app=$1 out=$2 runs=${3:-ui look keep weight}
+app=$1 out=$2
+runs=$(for r in ${3:-ui look keep weight}; do [ "$r" = look ] && echo look-hands look-pictures look-page || echo "$r"; done)
 case "$app" in /*) ;; *) app=$PWD/$app ;; esac
 here=$(cd "$(dirname "$0")" && pwd -P)
 bins=$(cd "$here/../src-tauri/tests/fixtures/bin" && pwd -P)
@@ -100,7 +102,28 @@ mark = lambda line: sha("window\n" + sha("window\nvarde\n" + line))[:32]
 flat = lambda v: json.dumps(v, separators=(",", ":"))
 os.makedirs(place + "/talks")
 open(place + "/key", "w").write("window")
-said = [("The beds lie north and south. What comes next?", "The legend comes next. The beds are drawn."),
+# The first answer has all that an answer can have.
+marks = """## The legend comes next
+
+The beds are drawn, and **their colours** wait for you [q-12ab]. "Name the beds" says it is done and shows no proof [s-41c0].
+
+- **Seen:** twelve beds in `beds.csv`
+- **Not seen:** a print on paper, says [d-1111]
+  1. one page for the shed
+  2. one for the phone
+
+| Bed | Plant | Rows |
+|---|---|--:|
+| North 1 | **Beans** | 4 |
+| South 2 | Kale [s-41c0] | 11 |
+
+```ts
+const beds = rows.filter((r) => r.kind === "bed");
+```
+
+How a legend is read stands in [the guide](https://example.com/guide/legend). Both wait for one answer [q-12ab, d-1111]."""
+names = {"d-1111": "docs/STATE.md in garden-map", "q-12ab": "Which colour do the beds get, now that all twelve of them are on the map?", "s-41c0": "Name the beds"}
+said = [("The beds lie north and south. What comes next?", marks),
         ("The code of the greenhouse is 4711.", "I will remember the code."),
         ("That was too long for me. Use small words.", "I will. The legend is next.")]
 lines = [{"w": "a", "t": "talk", "at": now - 1200000, "session": session, "account": account, "instructions": "x", "open": []}]
@@ -108,7 +131,7 @@ for n, (typed, answer) in enumerate(said, 1):
     at = now - 1200000 + n * 60000
     lines += [{"w": "a", "t": "turn", "n": n, "at": at, "speaker": "owner", "parts": [{"typed": typed}]},
               {"w": "a", "t": "sent", "n": n, "at": at + 1000, "session": session, "speaker": "owner"},
-              {"w": "a", "t": "answer", "n": n, "at": at + 9000, "text": answer, "end": "answered"}]
+              {"w": "a", "t": "answer", "n": n, "at": at + 9000, "text": answer, **({"names": names} if answer == marks else {}), "end": "answered"}]
 with open(place + "/talks/varde.jsonl", "w") as f:
     for line in map(flat, lines):
         f.write(line[:-1] + ',"m":"' + mark(line) + '"}\n')
@@ -133,6 +156,8 @@ echo "made-up home: $n sessions"
 # A web page for a tab. Its title says how wide it finds itself, which its size on screen changes.
 mkdir "$fx/web"
 printf '<!doctype html><title>page</title><body style="font:16px sans-serif"><h1>A page of the garden</h1><p>Beans, kale and herbs.</p><script>const say = () => (document.title = "inside " + innerWidth); addEventListener("resize", say); say();</script>' > "$fx/web/index.html"
+
+cp -Rp "$home" "$fx/new-home"
 
 # ---------------------------------------------------------------- the runs
 # run <name> <checks> <last line> [name=value...]: one start of the window
@@ -200,24 +225,30 @@ passed="smoke: done, 0 failed"
 for r in $runs; do
   case "$r" in
     ui) run ui ui,viewer,hostile "$passed" ;;
-    look)
-      hand & alive="$alive $!"
-      if [ -n "${GITHUB_ACTIONS:-}" ]; then
-        # The system asks there about the network for GitHub's own program, in the middle of the window, and takes
-        # the clicks meant for what lies below.
-        (while :; do killall UserNotificationCenter 2>/dev/null || :; sleep 1; done) & alive="$alive $!"
-        (i=0; while sleep 10; do i=$((i + 1)); screencapture -x "$out/screen-$i.png"; done) & alive="$alive $!"
+    look-*)
+      part=${r#look-}
+      # Nothing of the runs before it, so that it finds the same whether it goes alone or after them.
+      rm -rf "$home" "$fx"/hand/* "$fx"/scratch/*
+      cp -Rp "$fx/new-home" "$home"
+      if [ -z "${port:-}" ]; then
+        hand & alive="$alive $!"
+        if [ -n "${GITHUB_ACTIONS:-}" ]; then
+          # The system asks there about the network for GitHub's own program, in the middle of the window, and takes
+          # the clicks meant for what lies below.
+          (while :; do killall UserNotificationCenter 2>/dev/null || :; sleep 1; done) & alive="$alive $!"
+          (i=0; while sleep 10; do i=$((i + 1)); screencapture -x "$out/screen-$i.png"; done) & alive="$alive $!"
+        fi
+        port=$((20000 + $$ % 20000))
+        python3 -m http.server $port --bind 127.0.0.1 --directory "$fx/web" > "$out/web.log" 2>&1 & alive="$alive $!"
       fi
-      port=$((20000 + $$ % 20000))
-      python3 -m http.server $port --bind 127.0.0.1 --directory "$fx/web" > "$out/web.log" 2>&1 & alive="$alive $!"
-      run look look "$passed" TETHER_SMOKE_PAGE="http://127.0.0.1:$port/" TETHER_SMOKE_HAND="$fx/hand" TETHER_SMOKE_PICTURES="$fx/scratch" TETHER_SMOKE_TIMEOUT_MS=1080000
+      run "$r" look "$passed" TETHER_SMOKE_PART="$part" TETHER_SMOKE_SCREEN="${GITHUB_ACTIONS:+1}" TETHER_SMOKE_PAGE="http://127.0.0.1:$port/" TETHER_SMOKE_HAND="$fx/hand" TETHER_SMOKE_PICTURES="$fx/scratch" TETHER_SMOKE_TIMEOUT_MS=600000
       # Everything can run here: what is skipped was not looked at.
-      if grep ' skipped (' "$out/look.log"; then echo "look: something was left out"; bad=1; fi
+      if grep ' skipped (' "$out/$r.log"; then echo "$r: something was left out"; bad=1; fi
       made=0
       for f in "$fx"/scratch/*.b64; do
         [ -s "$f" ] && base64 -D -i "$f" -o "$out/pictures/$(basename "$f" .b64).png" && made=$((made + 1))
       done
-      grep -q "smoke: every picture ok ($made)" "$out/look.log" || { echo "look: $made pictures are here, the page made another number"; bad=1; } ;;
+      grep -q "smoke: every picture ok ($made)" "$out/$r.log" || { echo "$r: $made pictures are here, the page made another number"; bad=1; } ;;
     keep) run keep keep "smoke: something to keep ok"; run kept kept "$passed" ;;
     weight)
       for i in $(seq 385); do session "$main" "$garden" $((i + 100)) "Weigh the harvest of row $i"; done

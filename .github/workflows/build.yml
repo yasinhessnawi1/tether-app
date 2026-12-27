@@ -22,6 +22,15 @@ on:
         description: Only the checks inside the real window, on a Mac. With mac, in the app built there
         type: boolean
         default: false
+      apart:
+        description: With window and without mac, its parts on Macs of their own at the same time
+        type: boolean
+        default: false
+      only:
+        description: With window and without mac, one part alone
+        type: choice
+        options: ["", ui, look-hands, look-pictures, look-page, keep, weight]
+        default: ""
       real:
         description: Only a persona with the real Claude Code, against a scripted model
         type: boolean
@@ -543,7 +552,7 @@ jobs:
   mac-app:
     if: ${{ inputs.mac || github.event_name == 'push' }}
     runs-on: macos-15
-    timeout-minutes: 80
+    timeout-minutes: 90
     defaults:
       run:
         working-directory: .
@@ -582,7 +591,7 @@ jobs:
       # no second Mac to give, and nothing needs to be built again.
       - name: Inside the real window
         if: ${{ inputs.window || github.event_name == 'push' }}
-        timeout-minutes: 35
+        timeout-minutes: 45
         run: |
           swift scripts/window-screen.swift
           sh scripts/window-smoke.sh "$(find src-tauri/target/release/bundle -path '*/Tether.app/Contents/MacOS/tether')" window "ui look keep${{ inputs.window && ' weight' || '' }}"
@@ -601,6 +610,10 @@ jobs:
     if: ${{ inputs.window && !inputs.mac }}
     runs-on: macos-15
     timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        runs: ${{ fromJSON(inputs.only && format('["{0}"]', inputs.only) || inputs.apart && '["ui keep look-page", "look-hands", "look-pictures", "weight"]' || '["ui look keep weight"]') }}
     defaults:
       run:
         working-directory: .
@@ -628,7 +641,7 @@ jobs:
             src-tauri/target
           key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: The window to weigh against
-        if: ${{ inputs.before }}
+        if: ${{ inputs.before && contains(matrix.runs, 'weight') }}
         env:
           BEFORE: ${{ inputs.before }}
         run: |
@@ -642,11 +655,12 @@ jobs:
           cp "$RUNNER_TEMP/bin/now" "$GITHUB_WORKSPACE/src-tauri/target/debug/tether"
           echo "TETHER_BEFORE=$RUNNER_TEMP/bin/before" >> "$GITHUB_ENV"
       - run: swift scripts/window-screen.swift
-      - run: sh scripts/window-smoke.sh src-tauri/target/debug/tether window
-        timeout-minutes: 45
+      # Each run in it has a limit of its own, so a slow one does not take the time of the others.
+      - run: sh scripts/window-smoke.sh src-tauri/target/debug/tether window "${{ matrix.runs }}"
+        timeout-minutes: 50
       - uses: actions/upload-artifact@v5
         if: ${{ !cancelled() }}
         with:
-          name: tether-window
+          name: tether-window${{ inputs.apart && format('-{0}', strategy.job-index) || '' }}
           path: window
           retention-days: 7

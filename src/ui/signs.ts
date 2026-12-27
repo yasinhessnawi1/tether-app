@@ -78,6 +78,17 @@ export function nowOf({ page, own, doing, live = null }: Heard): { state: string
   return page && DOING[page.state] ? is(DOING[page.state], page.background || rest.beside) : rest;
 }
 
+/**
+ * What a change makes of "finished", where the terminal says nothing of itself: true: a turn has ended, false: that is
+ * no news any more, null: it stays as it is. A terminal that speaks says "done", and nobody else does then.
+ */
+export function finishedBy(own: string | null | undefined, was: { state: string | null; beside: boolean }, now: { state: string | null; beside: boolean }): boolean | null {
+  if (own) return null;
+  if (now.state !== "idle") return now.state === null ? null : false;
+  // While something of it runs beside the prompt it may go on by itself, as on a Mac.
+  return (was.state === "working" || was.beside) && !now.beside ? true : null;
+}
+
 /** A session in the list: as its tab here says, if it has one, else by the registry. */
 export function sessionSays(live: Live, tab: { state: string | null; since: number; news: boolean; beside?: boolean } | null, limited = false): { sign: Sign; since: number; beside?: true } {
   const { state, beside } = tab && tab.state !== null ? { state: tab.state, beside: !!tab.beside } : nowOf({ live });
