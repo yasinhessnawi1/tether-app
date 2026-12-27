@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { beside, answers, details, first, folder, level, linesBelow, meant, putAnswer, questionsOf, replyOf, restKey, resting, tail, talkTo, until, wants, waysOf, where, writtenOf, yesOrNo, type Ask, type Put, type Way } from "./pure";
+import { beside, answers, details, first, folder, level, linesBelow, meant, putAnswer, questionsOf, replyOf, restKey, resting, signFor, tail, talkTo, until, wants, waysOf, where, writtenOf, yesOrNo, type Ask, type Put, type Way } from "./pure";
 
 const ask = (tool: string, input: unknown): Ask => ({ id: 1, tab: null, session: "s", cwd: "/a/b", tool, input, at: 0, machine: "local", label: "", long: false, away: false, ways: [], agent: "", sent: null, ignored: false, doubt: false });
 const way = (id: string, o: Partial<Way> = {}): Way => ({ id, label: id, what: "", words: false, main: false, ...o });
@@ -27,6 +27,14 @@ describe("notch", () => {
     expect(putAnswer(p([]), "I did it")).toEqual({ choice: null, comment: "I did it" });
     for (const said of ["don't delete it before Friday", "yes, but only on the test server"]) expect(putAnswer(p(["Delete", "Yes"]), said), "a condition is not lost").toEqual({ choice: null, comment: said });
   });
+
+  it.each<[string, Ask | Put, string]>([
+    ["a permission", ask("Bash", {}), "needs"],
+    ["a question", ask("AskUserQuestion", {}), "needs"],
+    ["one whose answer was not taken", { ...ask("Bash", {}), sent: "Yes", ignored: true }, "needs"],
+    ["the question a reply ended with", ask("WrittenQuestion", {}), "needs"],
+    ["what was put aside, while its session works on", { uid: 1, id: "Q1" } as Put, "later"],
+  ])("has a sign for %s", (_what, r, is) => expect(signFor(r)).toBe(is));
 
   it("counts the lines that do not fit", () => {
     // 20 lines of 17.4 with 8 above and below, in a box of 220

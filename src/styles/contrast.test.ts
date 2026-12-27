@@ -21,6 +21,7 @@ const block = (name: string): Colours => {
 const dark = block(':root, [data-theme="dark"]');
 const light = { ...dark, ...block('[data-theme="light"]') };
 const more = block(':root[data-contrast="more"], :root[data-contrast="more"] [data-theme="dark"]');
+const screen = block(":root");
 const looks: [string, Colours][] = [
   ["dark", dark],
   ["light", light],
@@ -74,6 +75,16 @@ describe("the colours of tokens.css", () => {
       expect(weak).toEqual([]);
     });
 
+  it("can be read on the black of the notch", () => {
+    for (const [name, all] of looks.filter(([n]) => n.startsWith("dark"))) {
+      const on = (c: string) => contrast(value(all, c), value(screen, "screen"));
+      expect(["fg", "fg-muted", "danger", "accent"].filter((c) => on(c) < 4.5), name).toEqual([]);
+      expect(["edge", "signal", "signal-line"].filter((c) => on(c) < 3), name).toEqual([]);
+      expect(["ok", "warn", "danger"].filter((c) => contrast(value(all, c), value(all, "bg-active")) < 3), name + ", the bars").toEqual([]);
+    }
+    expect(contrast(value(dark, "fg-muted"), value(screen, "screen"))).toBeCloseTo(8.85, 1);
+  });
+
   it("are what the design has measured", () => {
     // Two pairs from its tables: the formula, and that the right blocks are read.
     expect(contrast(value(dark, "fg"), value(dark, "bg-active"))).toBeCloseTo(9.23, 1);
@@ -97,8 +108,8 @@ it("a dark terminal in a light window has every colour of the dark", () => {
 });
 
 describe("every other file", () => {
-  // The mark at the top of the screen keeps its look until its own step, and a PDF is made for paper.
-  const sheets = files(".css").filter((f) => f !== TOKENS && f !== "src/notch/notch.css");
+  // A PDF is made for paper.
+  const sheets = files(".css").filter((f) => f !== TOKENS);
   const scripts = files(".ts").filter((f) => !f.endsWith(".test.ts") && !/^src\/smoke/.test(f) && f !== "src/viewer/pdf.ts" && f !== "src/viewer/hues.ts");
   const all = [...sheets, ...scripts];
   const lines = (which: string[], wrong: (line: string) => boolean) =>
@@ -113,7 +124,7 @@ describe("every other file", () => {
 
   it("names only colours that exist", () => {
     // A name that nobody has set shows nothing, without a word: a missing one stood in two places.
-    const own = new Set([...Object.keys(dark), ...sheets.flatMap((f) => [...read(f).matchAll(/--([\w-]+):/g)].map((m) => m[1]))]);
+    const own = new Set([...Object.keys(dark), ...Object.keys(screen), ...sheets.flatMap((f) => [...read(f).matchAll(/--([\w-]+):/g)].map((m) => m[1]))]);
     const byScript = ["depth", "level"];
     const used = all.flatMap((f) => [...(f.endsWith(".css") ? read(f) : readFileSync(f, "utf8")).matchAll(/var\(--([\w-]+)\)/g)].map((m) => [f, m[1]]));
     expect(used.filter(([, n]) => !own.has(n) && !byScript.includes(n))).toEqual([]);
@@ -132,7 +143,7 @@ describe("every other file", () => {
     expect([small(".a { font-size: 11px; }"), small(".a { font: 10px/1.4 x; }"), small("fontSize: 11,"), small('fontSize: "11.5px"'), small('"font-size", String(11 * unit)'), small("font-size: 0.7em;"), small("font-size: 1.1rem;")]).toEqual([true, true, true, true, true, true, true]);
     expect([small(".a { font: 600 22px x; }"), small("fontSize: 12,"), small('fontSize: "13px"'), small("font-size: 2em;"), small("font: inherit;"), small("font: 1.2rem x;")]).toEqual([false, false, false, false, false, false]);
     expect(read("src/styles/base.css")).toMatch(/:root \{[^}]*font-size: 10px;/);
-    expect(lines(all, small).filter((l) => l !== "src/styles/base.css: font-size: 10px;")).toEqual([]);
+    expect(lines(all, small).filter((l) => !/^src\/(styles\/base|notch\/notch)\.css: (:root \{ )?font-size: 10px;/.test(l))).toEqual([]);
   });
 
   it("lets one rule say whether anything moves", () => {

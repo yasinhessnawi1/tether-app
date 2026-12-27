@@ -93,6 +93,12 @@ export function putLook(): void {
   root.style.setProperty("--text-scale", String(textPixels() / 13));
 }
 
+/** For the page of the notch, which another window changes: reads again what is kept. */
+export function lookAgain(): void {
+  now = null;
+  putLook();
+}
+
 export function keepLook(change: Partial<Look>): void {
   now = { ...look(), ...change };
   for (const key of ["contrast", "before", "darkTerminal", "system", "blink", "calm"] as const) keep(KEYS[key], now[key] ? ON[key] : null);

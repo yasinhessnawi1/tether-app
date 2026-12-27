@@ -1,4 +1,5 @@
-// What the mark at the top of the screen says. Import-free, so it can be table-tested.
+// What the mark at the top of the screen says. No page in here, so it can be table-tested.
+import type { Sign } from "../ui/icons";
 
 export interface Ask { id: number; tab: string | null; session: string; cwd: string; tool: string; input: unknown; /** when it was asked */ at: number; /** "local", or the paired machine it stands on, and its name */ machine: string; label: string; /** too large to be shown: `input` is missing */ long: boolean; /** its machine does not answer now */ away: boolean; /** what it can be answered with; none: an older Tether, which takes a yes and a no */ ways: Way[]; /** the agent that asks; "": the session itself */ agent: string; /** what was answered; whether Claude has taken it is not known yet */ sent: string | null; /** Claude still asks after that */ ignored: boolean; /** Claude may not listen to an answer from here */ doubt: boolean }
 /** One answer that a card offers, as the machine of its session has worked it out. */
@@ -182,6 +183,8 @@ export const putKey = (p: Put): string => p.machine + "|" + p.uid + "|" + p.at;
 /** What holds no session up and may lie there for hours, shown one at a time: replies that end with a question, and what was put aside. */
 export const resting = (s: Pick<NotchState, "asks" | "put">): (Ask | Put)[] => [...s.asks.filter((a) => isWritten(a) && !a.away), ...s.put, ...s.asks.filter((a) => isWritten(a) && a.away)];
 export const isAsk = (r: Ask | Put): r is Ask => "tool" in r;
+/** The sign before it: filled when a session waits for the answer, empty when it works on without. */
+export const signFor = (r: Ask | Put): Sign => (isAsk(r) ? "needs" : "later");
 export const restKey = (r: Ask | Put): string => (isAsk(r) ? "ask " + r.id : putKey(r));
 
 /** What was said, as an answer to what was put aside: one of its choices when nothing else was said, or the words themselves. */
