@@ -165,10 +165,6 @@ pub struct Scan {
     things: Vec<Thing>,
 }
 
-fn has(line: &[u8], word: &[u8]) -> bool {
-    line.windows(word.len()).any(|w| w == word)
-}
-
 impl Scan {
     pub fn look(&mut self, path: &Path) -> std::io::Result<()> {
         let len = std::fs::metadata(path)?.len();
@@ -201,18 +197,19 @@ impl Scan {
     }
 
     fn line(&mut self, line: &[u8], from: u64) {
-        if has(line, b"\"tool_use\"") {
+        let Ok(text) = std::str::from_utf8(line) else { return };
+        if text.contains("\"tool_use\"") {
             self.calls.push_back((from, line.len() as u64));
             if self.calls.len() > CALLS {
                 self.calls.pop_front();
             }
         }
         // Most lines are none of these, and some of them are megabytes.
-        let result = [&b"\"backgroundTaskId\""[..], b"\"async_launched\"", b"\"timeoutMs\"", b"\"task_id\""].iter().any(|w| has(line, w));
-        if !result && !has(line, b"<task-notification>") {
+        let result = ["\"backgroundTaskId\"", "\"async_launched\"", "\"timeoutMs\"", "\"task_id\""].iter().any(|w| text.contains(w));
+        if !result && !text.contains("<task-notification>") {
             return;
         }
-        let Ok(v) = serde_json::from_slice::<Value>(line) else { return };
+        let Ok(v) = serde_json::from_str::<Value>(text) else { return };
         let at = v["timestamp"].as_str().and_then(parse_iso_ms).unwrap_or(0);
         let mut text = |t: &Value, again: bool| match t {
             Value::String(s) => self.news(s, at, again),
@@ -272,10 +269,8 @@ impl Scan {
     fn call(&self, id: &str) -> Option<Value> {
         self.calls.iter().rev().find_map(|(from, len)| {
             let line = read::part(&self.path, *from, from + len).ok()?;
-            if !has(&line, id.as_bytes()) {
-                return None;
-            }
-            let v: Value = serde_json::from_slice(&line).ok()?;
+            let line = std::str::from_utf8(&line).ok().filter(|l| l.contains(id))?;
+            let v: Value = serde_json::from_str(line).ok()?;
             v["message"]["content"].as_array()?.iter().find(|b| b["id"] == id).map(|b| b["input"].clone())
         })
     }

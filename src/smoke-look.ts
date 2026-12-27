@@ -2392,7 +2392,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           await must(() => one(".tk-side .tk-warn").textContent === "Stopped: Serves the map" && !shown(".tk-side [aria-label^=\"Stop: Serves\"]").length, () => "after Stop it says " + side().textContent);
           await still();
           await click(one(".tk-side [aria-label^=\"Stop: Watches\"]"));
-          await must(() => /did not confirm/.test(one(".tk-side .tk-warn").textContent ?? "") && shown(".tk-side [aria-label^=\"Stop: Watches\"]").length === 1, () => "what was not confirmed: " + side().textContent);
+          await must(() => /^Watches the rain: .*did not confirm/.test(one(".tk-side .tk-warn").textContent ?? "") && shown(".tk-side [aria-label^=\"Stop: Watches\"]").length === 1, () => "what was not confirmed: " + side().textContent);
           await picture("dark-page-work-stopped");
           await still();
           await click(one(".tk-side [aria-label^=\"Open: Looks\"]"));
@@ -2409,7 +2409,9 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           await key(KEY.escape);
           await must(() => side().querySelectorAll(".tk-task").length === 4, "Escape did not go back to the list");
           await still();
-          await click(one(".tk-side [aria-label^=\"Open: Serves\"]", ""));
+          await click(one(".tk-side summary"));
+          await still();
+          await click(one(".tk-side [aria-label^=\"Open: Serves\"]"));
           await must(() => /<b>not bold<\/b>/.test(side().querySelector("pre")?.textContent ?? ""), () => "the output is " + side().textContent);
           await picture("dark-page-work-output");
           await key(KEY.escape);

@@ -222,12 +222,12 @@
 .tk-side { position: absolute; top: var(--side-top, 36px); right: 0; bottom: var(--side-foot, 0); left: 0; z-index: 3; display: flex; flex-direction: column; outline: 0; background: var(--bg-raised); font-size: calc(13px * var(--text-scale, 1)); line-height: calc(20px * var(--text-scale, 1)); }
 .tk-side h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(14px * var(--text-scale, 1)); font-weight: 600; }
 .tk-side .tk-sheet-head { gap: 4px; }
-.tk-side p { margin: 0 0 10px; color: var(--fg-muted); }
+.tk-side > p, .tk-side-in > p { margin: 0 0 10px; color: var(--fg-muted); }
 .tk-side > .tk-warn { padding: 0 16px; color: var(--warn); overflow-wrap: anywhere; }
 .tk-side > .tk-warn:empty { display: none; }
 .tk-side-in { flex: 1; min-height: 0; padding: 4px 16px 14px; overflow-y: auto; overflow-wrap: anywhere; }
 .tk-side-in button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
-.tk-side-in .tk-pre { max-height: none; background: var(--bg); }
+.tk-side-in > .tk-pre { max-height: none; background: var(--bg); }
 .tk-side-in .tk-block { font-size: calc(13px * var(--text-scale, 1)); line-height: calc(20px * var(--text-scale, 1)); }
 .tk-side summary { padding: 6px 0; cursor: pointer; color: var(--fg-muted); }
 .tk-task { padding: 10px 0; border-top: 1px solid var(--border); }

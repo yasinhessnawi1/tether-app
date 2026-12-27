@@ -197,7 +197,7 @@ export class Work {
     this.stopping.add(t.id);
     this.note.textContent = "";
     this.drawList();
-    const says = await api.talkTask(this.hands.pty, t.id, { act: "stop" }).then((v) => (v === "stopped" ? `Stopped: ${t.name}` : "Claude did not confirm that it was stopped."), (e: unknown) => seen(errText(e)));
+    const says = await api.talkTask(this.hands.pty, t.id, { act: "stop" }).then((v) => (v === "stopped" ? `Stopped: ${t.name}` : `${t.name}: Claude did not confirm that it was stopped.`), (e: unknown) => `${t.name}: ${seen(errText(e))}`);
     this.stopping.delete(t.id);
     if (!this.isOpen) return;
     this.note.textContent = says;
