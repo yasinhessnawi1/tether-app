@@ -132,6 +132,18 @@ pub struct Stand {
     pub beside: Option<bool>,
 }
 
+/// What runs beside the prompt, for whoever wants to press a key there. "Not known" is never "nothing".
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Beside {
+    Nothing,
+    /// A command or a watcher, which asks nothing.
+    Commands,
+    /// An agent or a workflow, which can ask something at any moment.
+    Agents,
+    #[default]
+    Unknown,
+}
+
 /// The disk was full when something last happened there: nothing of that was written, so what stands in the
 /// files proves no rest. It is not known then, and a terminal that says it works is believed.
 fn blind(s: &Says) -> bool {
@@ -155,7 +167,12 @@ fn no_room(transcript: &std::path::Path) -> bool {
 pub fn stand(s: &Says, now: u64) -> Stand {
     let is = |turn, beside| Stand { turn: Some(turn), beside };
     // After a second turn the terminal says "done", though a command still runs: measured. The file knows it.
-    let command = Some(s.status.as_deref() == Some("shell"));
+    let command = match s.status.as_deref() {
+        Some("shell") => Some(true),
+        Some("idle") => Some(false),
+        // It is missing, damaged or behind, or says a word that nobody knows.
+        _ => None,
+    };
     match s.own {
         Some(State::Idle) => return is(Doing::Rests, command),
         Some(State::Failed) => return is(Doing::Failed, command),
@@ -187,14 +204,18 @@ pub fn stand(s: &Says, now: u64) -> Stand {
     }
 }
 
-/// Whether an agent or a workflow may run beside the prompt, and ask something at any moment. Only Claude's own whole
-/// file can say no: "busy" as long as one runs, "shell" for commands alone, measured. And only while nothing has
-/// happened since it was written.
-pub fn agents(s: &Says) -> bool {
+/// The one word on it for all that press keys. Only Claude's own whole file can say that no agent runs: "busy" as long
+/// as one does, "shell" for commands alone, measured. And only while nothing has happened since it was written.
+pub fn beside(s: &Says, now: u64) -> Beside {
     let word = s.own_at * u64::from(s.own == Some(State::Busy));
     let since = [Some(word), Some(s.began), s.end.over, s.end.quiet].into_iter().flatten().max().unwrap_or(0);
-    let none = matches!(s.status.as_deref(), Some("idle" | "shell")) && s.status_at > 0 && s.status_at + SAME >= since;
-    s.damaged || blind(s) || !none
+    let holds = !s.damaged && !blind(s) && s.status_at > 0 && s.status_at + SAME >= since;
+    match (stand(s, now).beside, s.status.as_deref()) {
+        (Some(false), Some("idle")) if holds => Beside::Nothing,
+        (Some(true), Some("shell")) if holds => Beside::Commands,
+        (Some(true), Some("busy")) if !s.damaged => Beside::Agents,
+        _ => Beside::Unknown,
+    }
 }
 
 /// For the list of sessions, also those outside Tether: Claude's own file says "busy" while an agent works in the
@@ -421,25 +442,34 @@ mod tests {
     }
 
     #[test]
-    fn only_a_whole_and_new_file_says_that_no_agent_runs() {
+    fn only_a_whole_and_new_file_says_what_runs_beside_it() {
+        use super::Beside::*;
         let busy = Some(State::Busy);
         let over = |t| End { over: Some(t), ..End::default() };
-        let shell = |own, own_at| Says { status_at: T, ..says(own, own_at, "shell", over(T - 20)) };
-        for own in [busy, Some(State::Idle), None] {
-            assert!(!agents(&shell(own, T - 10)), "{own:?}: a command runs");
-            assert!(!agents(&Says { status: Some("idle".into()), ..shell(own, T - 10) }), "{own:?}: nothing runs");
-            assert!(agents(&Says { damaged: true, ..shell(own, T - 10) }), "{own:?}: damaged");
-            for status in [None, Some("busy"), Some("waiting"), Some("shells"), Some("Shell"), Some("")] {
-                assert!(agents(&Says { status: status.map(String::from), ..shell(own, T - 10) }), "{own:?}: {status:?}");
+        let is = |s: Says| super::beside(&s, T + 100);
+        let file = |own, status: &str| Says { status_at: T, ..says(own, T - 10, status, over(T - 20)) };
+        for own in [busy, Some(State::Idle), Some(State::Failed), None] {
+            assert_eq!(is(file(own, "shell")), Commands, "{own:?}");
+            // While the terminal says that it works, the file is behind.
+            assert_eq!(is(file(own, "idle")), if own == busy { Unknown } else { Nothing }, "{own:?}");
+            // The terminal rests and the file is busy: one of them is behind.
+            assert_eq!(is(Says { status_at: T - 30, ..file(own, "busy") }), if own == busy || own.is_none() { Agents } else { Unknown }, "{own:?}");
+            for status in ["", "waiting", "shells", "Shell"] {
+                assert_eq!(is(file(own, status)), Unknown, "{own:?}: {status:?}");
+            }
+            for status in ["", "idle", "shell", "busy"] {
+                assert_eq!(is(Says { damaged: true, ..file(own, status) }), Unknown, "{own:?}: damaged {status:?}");
             }
         }
         // what happened after it was written
-        assert!(agents(&shell(busy, T + SAME + 1)), "the terminal has said something of what runs");
-        assert!(!agents(&shell(Some(State::Idle), T + 90_000)), "it says again that it rests");
-        assert!(agents(&Says { began: T + SAME + 1, ..shell(Some(State::Idle), T) }), "a turn has begun");
-        assert!(agents(&Says { end: over(T + SAME + 1), ..shell(None, 0) }), "a turn was over");
-        assert!(agents(&Says { status_at: 0, ..shell(None, 0) }), "it does not say since when");
-        assert!(agents(&Says { full: Some((T - 10, T + 10)), ..shell(None, 0) }), "the disk was full");
+        assert_eq!(is(Says { own_at: T + SAME + 1, ..file(busy, "shell") }), Unknown, "the terminal has said something of what runs");
+        assert_eq!(is(Says { own_at: T + 90_000, ..file(Some(State::Idle), "shell") }), Commands, "it says again that it rests");
+        for status in ["idle", "shell"] {
+            assert_eq!(is(Says { began: T + SAME + 1, ..file(Some(State::Idle), status) }), Unknown, "a turn has begun");
+            assert_eq!(is(Says { end: over(T + SAME + 1), ..file(None, status) }), Unknown, "a turn was over");
+            assert_eq!(is(Says { status_at: 0, ..file(None, status) }), Unknown, "it does not say since when");
+            assert_eq!(is(Says { full: Some((T - 10, T + 10)), ..file(None, status) }), Unknown, "the disk was full");
+        }
     }
 
     #[test]
@@ -482,9 +512,11 @@ mod tests {
     fn who_rests_or_asks_says_so_itself() {
         use Doing::*;
         for (own, status, turn, beside) in [
-            (Some(State::Idle), "busy", Some(Rests), Some(false)),
+            (Some(State::Idle), "busy", Some(Rests), None),
             (Some(State::Idle), "shell", Some(Rests), Some(true)),
-            (Some(State::Failed), "busy", Some(Failed), Some(false)),
+            (Some(State::Failed), "busy", Some(Failed), None),
+            (Some(State::Idle), "", Some(Rests), None),
+            (Some(State::Idle), "idle", Some(Rests), Some(false)),
             (Some(State::Asks), "busy", Some(Asks), None),
             (Some(State::Busy), "idle", Some(Works), None),
             (Some(State::Busy), "waiting", Some(Works), None),

@@ -691,8 +691,9 @@ impl Here<'_> {
     /// A word to it could come between a question and its answer.
     fn asks(&self) -> bool {
         let held = self.ptys.asks().list().iter().any(|a| a.tab.as_deref() == Some(self.tab) && a.tool != crate::ask::WRITTEN);
-        let status = std::fs::read_to_string(self.file).ok().and_then(|t| super::file_of(&t)).and_then(|f| f.status);
-        held || super::state_of(self.ptys.doing(self.tab), status.as_deref()) == super::State::Asks
+        let its = std::fs::read_to_string(self.file).ok().and_then(|t| super::file_of(&t));
+        let doing = self.ptys.doing(self.tab);
+        held || super::state_of(doing, its.as_ref().and_then(|f| f.now(doing))) == super::State::Asks
     }
 
     fn order(&self, what: Value) -> Result<Value, String> {

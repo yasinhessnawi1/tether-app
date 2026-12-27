@@ -17,7 +17,7 @@ use crate::peer::term::{is_far, FarTerms};
 use crate::replay::History;
 use crate::tty::{self, Reader, Stop, Tty, Writer};
 use crate::types::{PtyEvent, PtyInfo, PtySpec};
-use crate::standing::Stand;
+use crate::standing::{Beside, Stand};
 use crate::status::{Scanner, State, Waiting};
 use crate::{machines, os, peer, profiles, remote, ssh, util};
 
@@ -230,8 +230,8 @@ struct Line {
     began: u64,
     /// What `standing` has found out since then, where `state` does not tell.
     stand: Stand,
-    /// No agent runs beside it, as was seen at the last look, see `standing::agents`.
-    calm: bool,
+    /// The same for whoever wants to press a key, see `standing::beside`.
+    gate: Beside,
     /// A menu or a dialog is open there, as Claude's own file says.
     dialog: bool,
     /// What the window was told last, and of which program. None: it is told again.
@@ -1430,7 +1430,7 @@ impl PtyManager {
                                 stirs = left || state != l.state;
                                 if scanner.said() {
                                     l.said = crate::shelf::now();
-                                    (l.stand, l.calm) = (Stand::default(), false);
+                                    (l.stand, l.gate) = (Stand::default(), Beside::Unknown);
                                 }
                                 if state == Some(State::Busy) && matches!(l.state, Some(State::Idle | State::Failed)) {
                                     l.began = crate::shelf::now();
@@ -1985,25 +1985,22 @@ impl PtyManager {
         }
     }
 
-    /// Whether something runs beside its prompt. None: not known.
+    /// Whether something runs beside its prompt, for who shows it. None: not known. A key goes by `gate`.
     pub fn beside(&self, id: &str) -> Option<bool> {
         let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line))?;
         // One that rests is not looked at all the while.
         if matches!(lock(&line).state, Some(State::Idle | State::Failed)) {
             self.look_now(id, false);
         }
-        let l = lock(&line);
-        match l.state {
-            Some(State::Idle | State::Failed) => l.stand.beside.or(Some(false)),
-            _ => l.stand.beside,
-        }
+        let beside = lock(&line).stand.beside;
+        beside
     }
 
-    /// Whether an agent or a workflow may run beside its prompt, looked at now.
-    pub fn agents(&self, id: &str) -> bool {
+    /// What runs beside its prompt, looked at now, for whoever wants to press a key that a question could take.
+    pub fn gate(&self, id: &str) -> Beside {
         self.look_now(id, false);
         let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line));
-        line.is_none_or(|l| !lock(&l).calm)
+        line.map_or(Beside::Unknown, |l| lock(&l).gate)
     }
 
     /// The Claude sessions here whose terminal does not tell what they do, or whether their box is empty.
@@ -2036,8 +2033,9 @@ impl PtyManager {
         // It has said something meanwhile: that is newer than what was read.
         if l.said == said {
             (seen.says.own, seen.says.own_at, seen.says.began) = (l.state, said, began);
-            l.becomes(crate::standing::stand(&seen.says, crate::shelf::now()));
-            l.calm = !crate::standing::agents(&seen.says);
+            let now = crate::shelf::now();
+            l.becomes(crate::standing::stand(&seen.says, now));
+            l.gate = crate::standing::beside(&seen.says, now);
             let status = seen.says.status.as_deref();
             let now = (pid, crate::talk::state_of(l.turn(), status), status == Some("shell") || l.stand.beside == Some(true));
             // Under the lock, so that two looks cannot tell it in the wrong order.
@@ -2244,7 +2242,11 @@ impl PtyManager {
             let mut l = lock(&l);
             let own = !l.touched && l.typed == typed && l.ended.is_none() && !l.changing && l.state != Some(State::Asks);
             let sends = match l.state {
-                Some(State::Idle | State::Failed) => l.empty().then(|| b"\r".to_vec()),
+                // Not certain that no agent runs: then the key that answers nothing, where there is one.
+                Some(State::Idle | State::Failed) => l.empty().then(|| match l.gate {
+                    Beside::Nothing | Beside::Commands => b"\r".to_vec(),
+                    _ => key.unwrap_or_else(|| b"\r".to_vec()),
+                }),
                 // Its turn is over, or it was and something from the background has just begun one: then it
                 // reads this next.
                 _ => key.filter(|_| own && (rests || l.at_prompt() || empty)),

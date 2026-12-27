@@ -501,6 +501,7 @@ export class TalkPage {
         this.face();
         // One that waited has come by itself, and takes no keyboard.
         if (!waiting) this.tab.view.focus();
+        if (text.startsWith("!") && (this.facts?.background || this.facts?.agents)) this.box.say("Something may still run beside this session and could ask you something, so this line stands in Claude's own box, and Enter there is yours.", ["Go to the terminal", () => this.toTerminal()]);
         break;
       case "works":
       case "asks":

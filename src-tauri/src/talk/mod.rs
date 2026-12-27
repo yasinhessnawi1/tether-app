@@ -28,6 +28,7 @@ use serde_json::Value;
 use crate::machines;
 use crate::pty::{Doing, PtyManager};
 use crate::sessions::{self, RegistryEntry};
+use crate::standing::Beside;
 use read::Reader;
 use rows::Row;
 
@@ -477,7 +478,7 @@ impl Views {
             }
         }
         seen.facts.background |= ptys.beside(tab) == Some(true);
-        seen.facts.agents = ptys.agents(tab);
+        seen.facts.agents = matches!(ptys.gate(tab), Beside::Agents | Beside::Unknown);
         if let Some(note) = note {
             let refused = ptys.refuses_mod(&note);
             seen.facts.blocks = blocks_of(seen.facts.version.as_deref(), seen.facts.live, refused, ptys.doors().since(tab), ptys.tells(tab));

@@ -11,6 +11,7 @@ use serde::Serialize;
 
 use super::{keys, rows, State, WHOLE};
 use crate::pty::{Doing, PtyManager, Turn};
+use crate::standing::Beside;
 
 /// A key that comes with a paste is taken for a part of it.
 const PASTE_MS: u64 = 150;
@@ -86,10 +87,8 @@ trait World {
     fn hears(&mut self) -> bool;
     /// This command has begun, by the key of the box.
     fn ran(&mut self, line: &str) -> bool;
-    /// Something runs beside the prompt, so a question may come at any moment.
-    fn beside(&mut self) -> bool;
-    /// An agent or a workflow may run there.
-    fn agents(&mut self) -> bool;
+    /// What runs beside the prompt, looked at now. A key that a question could take goes by nothing else.
+    fn beside(&mut self) -> Beside;
     /// Has the mod put this behind what stands in the box.
     fn add(&mut self, text: &str) -> Fill;
     /// As `submitted`, with so many pictures.
@@ -210,7 +209,7 @@ fn run(w: &mut impl World, line: &str, key: &[u8], now: bool) -> Option<Outcome>
 /// Runs a line of the shell: "!" counts only when it is typed. None: it is the person's to send.
 fn shell(w: &mut impl World, line: &str, key: &[u8]) -> Option<Outcome> {
     let line = line.trim_start_matches('!').trim();
-    if line.is_empty() || w.beside() || !w.hears() {
+    if line.is_empty() || w.beside() != Beside::Nothing || !w.hears() {
         return None;
     }
     if let Err(why) = free(w) {
@@ -300,14 +299,20 @@ fn pictures(w: &mut impl World, files: &[String], text: &str, key: &[u8]) -> Res
 }
 
 const NO_MODE: &str = "Claude Code does not say which mode it is in now. Look in the terminal.";
-const NOT_NOW: &str = "Claude or one of its agents works. The mode can be changed when they have finished.";
+const NOT_NOW: &str = "Claude works. The mode can be changed when it has finished.";
+const BESIDE: &str = "Something still runs beside this session. The mode can be changed here when that has finished, or in the terminal now.";
+const NOT_SURE: &str = "Claude Code does not say whether something still runs beside this session, and the key for the mode could answer a question. Change it in the terminal.";
 
 /// Nobody could be asked anything at this moment.
 fn quiet(w: &mut impl World) -> Result<(), String> {
     match w.state() {
         State::Ended => Err("This session has ended.".into()),
         State::Asks => Err("Claude asks something. Answer it first.".into()),
-        State::Prompt | State::Failed if w.at_prompt() && !w.beside() => Ok(()),
+        State::Prompt | State::Failed if w.at_prompt() => match w.beside() {
+            Beside::Nothing => Ok(()),
+            Beside::Unknown => Err(NOT_SURE.into()),
+            _ => Err(BESIDE.into()),
+        },
         _ => Err(NOT_NOW.into()),
     }
 }
@@ -481,7 +486,7 @@ fn resting(w: &mut impl World, n: u8) -> Result<(), Outcome> {
     match w.state() {
         State::Ended => Err(Outcome::Ended),
         State::Asks => Err(Outcome::Asks),
-        State::Prompt | State::Failed if w.at_prompt() && (n == 0 || !w.agents()) => Ok(()),
+        State::Prompt | State::Failed if w.at_prompt() && (n == 0 || matches!(w.beside(), Beside::Nothing | Beside::Commands)) => Ok(()),
         _ => Err(Outcome::Works),
     }
 }
@@ -629,13 +634,8 @@ impl World for Here<'_> {
         self.ptys.doors().ran(self.tab, |_, args| same(args, words))
     }
 
-    fn beside(&mut self) -> bool {
-        // Not known is not no.
-        self.ptys.beside(self.tab) != Some(false) || self.its().and_then(|f| f.status).as_deref() == Some("shell")
-    }
-
-    fn agents(&mut self) -> bool {
-        self.ptys.agents(self.tab)
+    fn beside(&mut self) -> Beside {
+        self.ptys.gate(self.tab)
     }
 
     fn add(&mut self, text: &str) -> Fill {
@@ -779,6 +779,15 @@ fn begin<'a>(ptys: &'a PtyManager, tab: &'a str, file: PathBuf) -> Result<(Here<
 mod tests {
     use super::*;
 
+    /// Nothing, unless a test says something else.
+    struct Runs(Beside);
+
+    impl Default for Runs {
+        fn default() -> Runs {
+            Runs(Beside::Nothing)
+        }
+    }
+
     /// A session that changes at given times, and remembers what was pressed.
     #[derive(Default)]
     struct Play {
@@ -801,9 +810,7 @@ mod tests {
         goes: Option<u64>,
         /// the mod is one from before commands
         old: bool,
-        beside: bool,
-        /// only commands
-        commands: bool,
+        beside: Runs,
         /// the modes the key goes through, and which one is on
         modes: Vec<&'static str>,
         mode: usize,
@@ -874,11 +881,8 @@ mod tests {
         fn ran(&mut self, line: &str) -> bool {
             self.submitted(line)
         }
-        fn beside(&mut self) -> bool {
-            self.beside
-        }
-        fn agents(&mut self) -> bool {
-            self.beside && !self.commands
+        fn beside(&mut self) -> Beside {
+            self.beside.0
         }
         fn add(&mut self, text: &str) -> Fill {
             self.boxed.as_mut().unwrap().push_str(text);
@@ -940,8 +944,9 @@ mod tests {
             assert_eq!((digit(&mut p, 1, yes), p.pressed.len()), (want, 0));
         }
         for (mut p, want) in [
-            (Play { beside: true, ..rests() }, Outcome::Works),
-            (Play { beside: true, commands: true, boxed: Some("half a".into()), ..rests() }, Outcome::Typed),
+            (Play { beside: Runs(Beside::Agents), ..rests() }, Outcome::Works),
+            (Play { beside: Runs(Beside::Unknown), ..rests() }, Outcome::Works),
+            (Play { beside: Runs(Beside::Commands), boxed: Some("half a".into()), ..rests() }, Outcome::Typed),
             (Play { unsure: true, ..rests() }, Outcome::Works),
             (Play { boxed: Some("half a".into()), ..rests() }, Outcome::Typed),
             (Play { boxed: None, ..rests() }, Outcome::NoKey),
@@ -949,10 +954,12 @@ mod tests {
             assert_eq!((digit(&mut p, 1, yes), p.pressed.len()), (want, 0));
         }
         // A command asks nothing, and no question takes 0. While Claude itself works not even that goes.
-        let mut p = Play { beside: true, commands: true, ..rests() };
+        let mut p = Play { beside: Runs(Beside::Commands), ..rests() };
         assert_eq!(digit(&mut p, 1, yes), Outcome::Sent);
-        let mut p = Play { beside: true, ..rests() };
-        assert_eq!((digit(&mut p, 0, yes), p.pressed.clone()), (Outcome::Sent, vec![(0, b"0".to_vec())]));
+        for beside in [Beside::Agents, Beside::Unknown] {
+            let mut p = Play { beside: Runs(beside), ..rests() };
+            assert_eq!((digit(&mut p, 0, yes), p.pressed.clone()), (Outcome::Sent, vec![(0, b"0".to_vec())]));
+        }
         let mut p = Play { states: vec![(0, State::Answers)], ..rests() };
         assert_eq!((digit(&mut p, 0, yes), p.pressed.len()), (Outcome::Works, 0));
     }
@@ -1064,8 +1071,13 @@ mod tests {
         assert_eq!(shell(&mut p, "! ls -l", KEY), Some(Outcome::Sent));
         assert_eq!(p.pressed.iter().map(|(_, k)| k.clone()).collect::<Vec<_>>(), [b"!".to_vec(), paste("ls -l"), KEY.to_vec()]);
         // with an agent beside it, or nothing behind it, it is the person's
-        let mut p = Play { beside: true, ..with_mod() };
-        assert_eq!((shell(&mut p, "!ls", KEY), p.pressed.len()), (None, 0));
+        for beside in [Beside::Commands, Beside::Agents, Beside::Unknown] {
+            let mut p = Play { beside: Runs(beside), ..with_mod() };
+            assert_eq!((shell(&mut p, "!ls", KEY), p.pressed.len()), (None, 0));
+            // Words go there all the same.
+            let mut p = Play { goes: Some(20), beside: Runs(beside), boxed: Some(String::new()), ..Play::default() };
+            assert_eq!(live(&mut p, "x", KEY, false), Some(Outcome::Sent), "{beside:?}");
+        }
         assert_eq!(shell(&mut with_mod(), "!", KEY), None);
         for at in 0..=400 {
             let mut p = Play { states: vec![(at, State::Asks)], ..with_mod() };
@@ -1119,7 +1131,9 @@ mod tests {
         let mut p = Play { modes: vec!["default"], ..with_mod() };
         assert_eq!((mode(&mut p, MODE, "plan"), steps(&p)), (Ok("default".into()), 1));
         for (mut p, want) in [
-            (Play { beside: true, ..at(0) }, "plan"),
+            (Play { beside: Runs(Beside::Commands), ..at(0) }, "plan"),
+            (Play { beside: Runs(Beside::Agents), ..at(0) }, "plan"),
+            (Play { beside: Runs(Beside::Unknown), ..at(0) }, "plan"),
             (Play { states: vec![(0, State::Answers)], ..at(0) }, "plan"),
             (Play { states: vec![(0, State::Asks)], ..at(0) }, "plan"),
             (Play { unsure: true, ..at(0) }, "plan"),
