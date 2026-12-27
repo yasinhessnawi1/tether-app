@@ -1862,6 +1862,7 @@ fn remote_pty(fx: &Fx) {
     assert_eq!(tells(None), (true, true));
     assert_eq!(tells(Some("{ broken")), (false, false), "without a key nothing is written");
     fs::remove_file(&keys).unwrap();
+    goes_on_over_ssh(fx, &mgr, &dir);
     fs::remove_file(&idle).unwrap();
 
     // With no account given the variable stays unset on the remote side.
@@ -1890,6 +1891,81 @@ fn remote_pty(fx: &Fx) {
         assert!(n.text().contains("claude not found on bare"), "{}", n.text());
     }
     assert_eq!(mgr.live_count(), 0);
+}
+
+/// Over ssh: it goes on when its limit is over and after a broken answer, and only over a line that is open.
+fn goes_on_over_ssh(fx: &Fx, mgr: &pty::PtyManager, dir: &str) {
+    let id = "bbbbbbbb-0000-4000-8000-0000000000aa";
+    let said = format!("{}/.claude/projects/{}/{id}.jsonl", fx.rhome, encode_cwd(dir));
+    let mut t = Term::open(mgr, spec("devvm", "claude", dir, None, &["--resume", id])).unwrap();
+    mgr.set_note(&t.id, serde_json::json!({ "v": 1, "pane": "claude", "key": "k", "title": "App", "spec": { "machine": "devvm", "kind": "claude", "cwd": dir, "args": [] } }).to_string());
+    assert!(t.wait_for("FAKE CLAUDE ready", 15.0), "{}", t.text());
+    let does = |want: pty::Doing| {
+        let end = Instant::now() + Duration::from_secs(10);
+        while mgr.doing(&t.id) != Some(want) {
+            assert!(Instant::now() < end, "{want:?}: {:?}", mgr.doing(&t.id));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let own = format!("{}/.claude/sessions", fx.rhome);
+    let ours = || -> Vec<PathBuf> {
+        let all = fs::read_dir(&own).into_iter().flatten().flatten().map(|f| f.path());
+        all.filter(|p| fs::read_to_string(p).is_ok_and(|s| s.contains(id) && s.contains("\"idle\""))).collect()
+    };
+    mgr.write(&t.id, b"/runs idle\r").unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    while ours().is_empty() {
+        assert!(Instant::now() < end, "its own file");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // What it says of itself opens and closes its box again after what was typed here.
+    let settle = |state: &str, want: pty::Doing| {
+        mgr.write(&t.id, b"/state working\r").unwrap();
+        does(pty::Doing::Works);
+        mgr.write(&t.id, format!("/state {state}\r").as_bytes()).unwrap();
+        does(want);
+    };
+    settle("idle", pty::Doing::Rests);
+
+    let now = 1_797_071_500;
+    let add = |line: &str| write(Path::new(&said), format!("{line}\n"));
+    let told = std::cell::RefCell::new(Vec::new());
+    let tell = |_: &str, why: Option<&str>| told.borrow_mut().push(why.map(str::to_string));
+    let looks = || ssh_log(fx).iter().filter(|(h, kind, _)| h == "devvm" && kind == "batch").count();
+
+    add(&format!(r#"{{"type":"assistant","timestamp":"2026-12-12T10:30:31.000Z","isApiErrorMessage":true,"error":"rate_limit","quotaLimits":{{"resetsAt":{},"rateLimitType":"five_hour"}},"message":{{"content":[{{"type":"text","text":"You've hit your session limit"}}]}}}}"#, now + 3600));
+    let mut all = tether_lib::over_ssh::All::default();
+    let noline = fx.root.join("log/noline");
+    write(&noline, "");
+    let n = looks();
+    all.round(mgr, now, &tell);
+    all.round(mgr, now + 5, &tell);
+    assert_eq!(looks(), n, "without an open line nothing is asked");
+    fs::remove_file(&noline).unwrap();
+    all.round(mgr, now + 70, &tell);
+    assert_eq!(looks(), n + 1);
+    all.round(mgr, now + 3500, &tell);
+    assert_eq!(looks(), n + 1, "it waits for the end of the limit without looking");
+    all.round(mgr, now + 3640, &tell);
+    assert_eq!(looks(), n + 2);
+    assert!(t.wait_for("The limit is over", 10.0), "{}", t.text());
+
+    // An answer that broke off.
+    settle("error", pty::Doing::Failed);
+    add(r#"{"type":"assistant","timestamp":"2026-12-12T12:30:31.000Z","isApiErrorMessage":true,"error":"server_error","message":{"model":"<synthetic>","content":[{"type":"text","text":"API Error"}]}}"#);
+    write(Path::new(&fx.rhome).join(".local/bin/getent"), "#!/bin/sh\nexit 0\n");
+    fs::set_permissions(Path::new(&fx.rhome).join(".local/bin/getent"), fs::Permissions::from_mode(0o755)).unwrap();
+    all.round(mgr, now + 4000, &tell);
+    all.round(mgr, now + 4016, &tell);
+    assert!(t.wait_for("Your last answer broke off", 10.0), "{}", t.text());
+    fs::remove_file(Path::new(&fx.rhome).join(".local/bin/getent")).unwrap();
+    assert!(told.borrow().is_empty(), "{:?}", told.borrow());
+
+    mgr.kill(&t.id).unwrap();
+    fs::remove_dir_all(Path::new(&said).parent().unwrap()).unwrap();
+    for f in ours() {
+        fs::remove_file(f).unwrap();
+    }
 }
 
 /// Remote Control ids mapped to where they run: registry files of every local

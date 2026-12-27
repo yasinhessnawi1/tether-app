@@ -325,6 +325,18 @@ fn remote_error(host: &str, stderr: &str) -> String {
     }
 }
 
+/// The shared line to this host is open. Asks only the socket of that line, and connects to nothing.
+pub fn line_is_there(host: &str) -> bool {
+    let Ok(host) = valid_host(host) else { return false };
+    if control_path() == "none" {
+        return false;
+    }
+    let mut cmd = Command::new("ssh");
+    cmd.env_clear().envs(util::base_env());
+    cmd.args(["-O", "check"]).args(ssh_args(host, false));
+    run_with_timeout(cmd, None, Duration::from_secs(5)).is_ok_and(|(ok, ..)| ok)
+}
+
 /// Runs `script` with sh on the remote host, feeds `stdin`, returns stdout bytes.
 pub fn run_remote(host: &str, script: &str, stdin: Option<&[u8]>) -> Result<Vec<u8>, String> {
     let host = valid_host(host)?;

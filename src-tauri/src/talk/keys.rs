@@ -144,8 +144,17 @@ pub fn asks(mark: &str) -> String {
     format!(
         "v=$(claude --version 2>/dev/null </dev/null | head -n 1); k=\"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}/keybindings.json\"; \
          if [ -e \"$k\" ] || [ -L \"$k\" ]; then if [ -r \"$k\" ] && [ \"$(wc -c < \"$k\")\" -le {MOST} ]; then k=$(od -An -v -tx1 < \"$k\" | tr -d ' \\n'); else k=x; fi; else k=-; fi; \
-         printf '\\033]7502;{mark};%s;%s\\007' \"$v\" \"$k\"; "
+         printf '\\033]7502;{mark};%s;%s;%s\\007' \"$v\" \"$$\" \"$k\"; "
     )
+}
+
+/// What the start over ssh has said.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Told {
+    /// The key that sends and never answers a question, if that Claude has one.
+    pub key: Option<Vec<u8>>,
+    /// The process that has started it there, which it takes the place of in most cases.
+    pub pid: Option<u32>,
 }
 
 /// Finds that in what the terminal prints.
@@ -159,22 +168,30 @@ impl Tells {
         Tells { head: format!("\x1b]7502;{mark};").into_bytes(), got: Vec::new() }
     }
 
-    /// Some: it is over, with the key that sends and never answers a question if that Claude has one.
-    pub fn feed(&mut self, bytes: &[u8]) -> Option<Option<Vec<u8>>> {
+    /// Some: it is over.
+    pub fn feed(&mut self, bytes: &[u8]) -> Option<Told> {
         self.got.extend_from_slice(bytes);
         let Some(at) = self.got.windows(self.head.len()).position(|w| w == self.head) else {
-            return (self.got.len() > BEFORE).then_some(None);
+            return (self.got.len() > BEFORE).then(Told::default);
         };
         let said = &self.got[at + self.head.len()..];
         match said.iter().position(|b| *b == 0x07) {
             Some(end) => Some(told(&said[..end])),
-            None => (said.len() > 2 * MOST + 200).then_some(None),
+            None => (said.len() > 2 * MOST + 200).then(Told::default),
         }
     }
 }
 
-fn told(said: &[u8]) -> Option<Vec<u8>> {
-    let (version, file) = std::str::from_utf8(said).ok()?.rsplit_once(';')?;
+fn told(said: &[u8]) -> Told {
+    let parts = || {
+        let (rest, file) = std::str::from_utf8(said).ok()?.rsplit_once(';')?;
+        let (version, pid) = rest.rsplit_once(';')?;
+        Some((version, pid, file))
+    };
+    parts().map_or_else(Told::default, |(version, pid, file)| Told { key: key_there(version, file), pid: pid.parse().ok().filter(|p| *p > 1) })
+}
+
+fn key_there(version: &str, file: &str) -> Option<Vec<u8>> {
     let version = version.split_whitespace().next()?;
     if !super::map::sends(Some(version)) {
         return None;
@@ -244,25 +261,25 @@ mod tests {
         let own = r#"{"bindings":[{"context":"Chat","bindings":{"alt+s":"chat:queueSubmit","ctrl+x enter":null}}]}"#;
         let gone = r#"{"bindings":[{"context":"Chat","bindings":{"ctrl+x enter":null}}]}"#;
         for (said, want) in [
-            ("2.1.358 (Claude Code);-".to_string(), Some(b"\x18\r".to_vec())),
-            (format!("2.1.358 (Claude Code);{}", hex(own)), Some(b"\x1bs".to_vec())),
-            (format!("2.1.358 (Claude Code);{}", hex(gone)), None),
-            (format!("2.1.358 (Claude Code);{}", hex("{ broken")), None),
-            ("2.1.338 (Claude Code);-".into(), None),
-            ("2.1.358 (Claude Code);x".into(), None),
-            ("2.1.358 (Claude Code);".into(), None),
-            (";-".into(), None),
-            ("what is this;-".into(), None),
+            ("2.1.358 (Claude Code);77;-".to_string(), Some(b"\x18\r".to_vec())),
+            (format!("2.1.358 (Claude Code);77;{}", hex(own)), Some(b"\x1bs".to_vec())),
+            (format!("2.1.358 (Claude Code);77;{}", hex(gone)), None),
+            (format!("2.1.358 (Claude Code);77;{}", hex("{ broken")), None),
+            ("2.1.338 (Claude Code);77;-".into(), None),
+            ("2.1.358 (Claude Code);77;x".into(), None),
+            ("2.1.358 (Claude Code);77;".into(), None),
+            (";77;-".into(), None),
+            ("what is this;77;-".into(), None),
         ] {
             let all = format!("Welcome\r\n\x1b]7502;abc;{said}\x07more");
-            assert_eq!(Tells::new("abc").feed(all.as_bytes()), Some(want.clone()), "{said}");
+            assert_eq!(Tells::new("abc").feed(all.as_bytes()), Some(Told { key: want.clone(), pid: Some(77) }), "{said}");
             // In pieces, as it comes.
             let mut t = Tells::new("abc");
-            assert_eq!(all.bytes().find_map(|b| t.feed(&[b])), Some(want), "{said}");
+            assert_eq!(all.bytes().find_map(|b| t.feed(&[b])), Some(Told { key: want, pid: Some(77) }), "{said}");
         }
         let mut t = Tells::new("abc");
-        assert_eq!(t.feed(b"\x1b]7502;other;2.1.358;-\x07"), None, "another one has printed that");
-        assert_eq!(t.feed(&vec![b'x'; BEFORE]), Some(None), "it never says it");
+        assert_eq!(t.feed(b"\x1b]7502;other;2.1.358;77;-\x07"), None, "another one has printed that");
+        assert_eq!(t.feed(&vec![b'x'; BEFORE]), Some(Told::default()), "it never says it");
     }
 
     /// The script itself, with a small program in place of Claude.
@@ -282,7 +299,9 @@ mod tests {
             assert!(!script.contains('!') && !script.contains('\n'), "a login shell would trip over it: {script}");
             let out = std::process::Command::new("/bin/sh").args(["-c", &script]).env_clear().env("HOME", &home).env("PATH", format!("{}:/usr/bin:/bin", home.join("bin").display())).output().unwrap();
             assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
-            Tells::new("abc").feed(&out.stdout)
+            let told = Tells::new("abc").feed(&out.stdout)?;
+            assert!(told.pid.is_some());
+            Some(told.key)
         };
         assert_eq!(key(), Some(Some(b"\x18\r".to_vec())));
         std::fs::write(home.join(".claude/keybindings.json"), "{\n \"bindings\": [{ \"context\": \"Chat\", \"bindings\": { \"alt+s\": \"chat:queueSubmit\", \"ctrl+x enter\": null } }]\n}\n").unwrap();

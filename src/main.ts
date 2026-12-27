@@ -803,6 +803,8 @@ function start(): void {
   /** Tabs over ssh that wait for an old Claude which does not end. Their terminal has no name any more. */
   const STUCK = "stuck ";
   const stuck = new Map<string, { title: string; since: number; why: string }>();
+  /** Terminals over ssh whose session cannot be told to go on by itself, and why (over_ssh.rs). */
+  const farNeeds = new Map<string, { since: number; why: string }>();
 
   const ctx: AppCtx = {
     endSession,
@@ -822,6 +824,11 @@ function start(): void {
     },
     asking: () =>
       [
+        // First: it says more than what the terminal itself does.
+        ...(claudeTabs?.list() ?? []).flatMap((t) => {
+          const s = t.pty && farNeeds.get(t.pty);
+          return s ? [{ key: t.key, tab: t.pty!, title: t.title, error: false, msg: "", ...s }] : [];
+        }),
         ...(claudeTabs?.asking() ?? []),
         ...[...stuck].filter(([key]) => claudeTabs?.has(key) && !claudeTabs.isRunning(key)).map(([key, s]) => ({ key, tab: STUCK + key, title: s.title, error: false, msg: "", since: s.since, why: s.why })),
       ].map(({ key, ...t }) => {
@@ -1482,6 +1489,12 @@ function start(): void {
   onAppEvent("tether://not-back", notBack);
   notBack();
   listen<string>("tether://not-carried", (e) => ctx.toast("A session at its limit could not go on by itself: " + e.payload, "error")).catch((e: unknown) => void log("error", "listen not-carried: " + errText(e)));
+  listen<{ id: string; why: string | null }>("tether://far-needs", ({ payload: { id, why } }) => {
+    if (why === farNeeds.get(id)?.why) return;
+    if (why === null) farNeeds.delete(id);
+    else farNeeds.set(id, { since: Date.now(), why });
+    ctx.emit("tab-says", undefined);
+  }).catch((e: unknown) => void log("error", "listen far-needs: " + errText(e)));
   listen<Doing & { id: string }>("tether://doing", ({ payload: { id, ...doing } }) => claudeTabs?.setDoing(id, doing)).catch((e: unknown) => void log("error", "listen doing: " + errText(e)));
   // from the menu bar, or its key on a Mac
   listen<string>("tether://command", ({ payload: id }) => {

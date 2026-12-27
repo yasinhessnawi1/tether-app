@@ -40,6 +40,7 @@ pub mod speech;
 #[cfg(any(feature = "gui", test))]
 pub mod pdf;
 pub mod os;
+pub mod over_ssh;
 pub mod own;
 pub mod peer;
 pub mod persona;

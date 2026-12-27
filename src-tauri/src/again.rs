@@ -34,7 +34,7 @@ const STEADY: u64 = 10 * 60;
 pub const GO_ON: &str = include_str!("../../src/go-on.txt");
 
 /// What a session is told whose last answer broke off.
-const REACHED: &str = "[From Tether, not typed by the person] Your last answer broke off because Claude's service could not be reached. It can be reached again. \
+pub(crate) const REACHED: &str = "[From Tether, not typed by the person] Your last answer broke off because Claude's service could not be reached. It can be reached again. \
 Go on where you stopped, and check first what was already done. This is no go-ahead for anything that still waits for the person.";
 
 /// What a session is told that goes on after a limit.
@@ -43,7 +43,7 @@ pub(crate) fn moved_on(how: &str) -> String {
 }
 
 /// What a session is told whose limit is over.
-fn freed() -> String {
+pub(crate) fn freed() -> String {
     moved_on("The limit is over.")
 }
 
@@ -140,6 +140,14 @@ const LIMITS: Duration = Duration::from_secs(30);
 fn online() -> bool {
     use std::net::ToSocketAddrs;
     ("api.anthropic.com", 443).to_socket_addrs().is_ok_and(|mut a| a.next().is_some())
+}
+
+/// The same asked on another machine, in sh. Where nothing there can say it, it counts as found.
+pub(crate) fn online_in() -> &'static str {
+    "o=yes
+if command -v getent >/dev/null 2>&1; then getent hosts api.anthropic.com >/dev/null 2>&1 || o=no
+elif command -v dscacheutil >/dev/null 2>&1; then [ -n \"$(dscacheutil -q host -a name api.anthropic.com 2>/dev/null)\" ] || o=no; fi
+printf '@@N\\t%s\\n' \"$o\""
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
