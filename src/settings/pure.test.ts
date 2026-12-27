@@ -1,0 +1,134 @@
+import { readFileSync, readdirSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { IDS } from "../commands";
+import { ENTRIES, ENTRY_IDS, PARTS, PART_IDS, entries } from "./pure";
+
+/** The page's own files, without the tests and the window run. */
+const files = (readdirSync("src", { recursive: true }) as string[]).map((f) => f.replaceAll("\\", "/")).filter((f) => f.endsWith(".ts") && !/\.test\.ts$|(^|\/)smoke/.test(f));
+const text = new Map(files.map((f) => [f, readFileSync("src/" + f, "utf8")]));
+
+/**
+ * Every dialog and small form of the window, by the file that opens it and how many it opens. In the settings under
+ * these entries, or where it is, and why. One that is new has to be put here first.
+ */
+const DIALOGS: Record<string, [count: number, where: string]> = {
+  "settings/index.ts": [1, "the settings"],
+  "devices/check.ts": [1, "connections"],
+  "devices/pair.ts": [1, "machine-add"],
+  "devices/accounts.ts": [1, "machines"],
+  "devices/phone.ts": [1, "phone"],
+  "own/dialog.ts": [1, "same-settings"],
+  "talk/setting.ts": [1, "pages"],
+  "ui/messages.ts": [1, "messages"],
+  "apps/index.ts": [1, "apps"],
+  "docs/bar.ts": [1, "project"],
+  "docs/dev.ts": [1, "project"],
+  "docs/form.ts": [1, "- the form that the three above are made of"],
+  "main.ts": [2, "- yes or no, and a session that comes from another machine"],
+  "go/index.ts": [1, "- go to anything"],
+  "move/index.ts": [1, "- something done to one session"],
+  "sessions/index.ts": [1, "- the name of one session"],
+  "sessions/dialogs.ts": [1, "- a new session"],
+  "idea/index.ts": [2, "- a new idea, and its folder"],
+  "agents/rooms.ts": [1, "- one room of the agents"],
+  "prs/index.ts": [1, "- one pull request"],
+  "mind/index.ts": [1, "- a map to look at"],
+};
+
+/** Everything that this device keeps of the page: a choice is in the settings, the rest is not one. */
+const KEPT: Record<string, string> = {
+  "tether.own.theme": "theme",
+  "tether.theme": "theme",
+  "tether.look.theme": "theme",
+  "tether.look.size": "size",
+  "tether.look.sites": "- the size of one web page, in the menu of its tab",
+  "tether.look.apart": "apart",
+  "tether.look.contrast": "contrast",
+  "tether.look.terminal": "terminal-dark",
+  "tether.look.colours": "colours-before",
+  "tether.look.cursor": "cursor-blinks",
+  "tether.look.motion": "calm",
+  "tether.talk": "pages",
+  "tether.ses.archiveDays": "archive",
+  "tether.tabs.": "sorted",
+  "tether.apps": "apps",
+  "tether.project.pages": "project",
+  "tether.project.dev": "project",
+  "tether.persona.name": "- on the persona's own page",
+  "tether.ses.names": "- the name of one session",
+  "tether.ses.archive": "- one session put away or kept",
+  "tether.source.skip": "- one version, left out in its message",
+  "tether.waits.later": "- Later, for one that asks",
+  "tether.news.by": "- the order above the news",
+  "tether.prs.repos": "- what the list of pull requests shows, above it",
+  "tether.prs.filter": "- the same",
+  "tether.prs.unfinished": "- what was not sent yet",
+  "tether.idea.draft": "- what was not sent yet",
+  "tether.idea.draft.by": "- who wrote it",
+  "tether.artifact.account": "- which account opened a page last",
+  "tether.remote.account": "- which account was shown last",
+  "tether.remote.ready": "- what was found",
+  "tether.agents.part": "- what was open",
+  "tether.rooms.open": "- what was open",
+  "tether.rooms.seen": "- what was seen",
+  "tether.docs.seen": "- what was seen",
+  "tether.disk.seen": "- what was seen",
+  "tether.update.told": "- what was said",
+  "tether.update.reopen": "- what was open",
+  "tether.own.before": "- what was taken over",
+  "tether.layout": "- the places of the splitters, by hand or double click",
+  "tether.pages": "- what was open",
+  "tether.tab.active": "- what was open",
+  "tether.ses.view": "- what was open",
+  "tether.ses.open": "- what was open",
+  "tether.ses.limits": "- what was found",
+  "tether.ses.combos": "- what was found",
+};
+
+const isEntry = (where: string) => (ENTRY_IDS as string[]).includes(where);
+
+describe("nothing is lost", () => {
+  it("every dialog is in the settings, or stays where it is", () => {
+    const found = Object.fromEntries([...text].map(([f, t]) => [f, (t.match(/(?<!function )\bopen(Modal|Form)\(/g) ?? []).length] as const).filter(([, n]) => n > 0));
+    expect(found).toEqual(Object.fromEntries(Object.entries(DIALOGS).map(([f, [n]]) => [f, n])));
+    for (const [, where] of Object.values(DIALOGS)) expect([where, isEntry(where) || where === "the settings" || where.startsWith("- ")]).toEqual([where, true]);
+  });
+
+  it("every value that is kept has its place", () => {
+    const found = new Set([...text.values()].flatMap((t) => [...t.matchAll(/"(tether\.[a-zA-Z.]+)"/g)].map((m) => m[1])));
+    expect([...found].sort()).toEqual(Object.keys(KEPT).sort());
+    for (const [key, where] of Object.entries(KEPT)) expect([key, isEntry(where) || where.startsWith("- ")]).toEqual([key, true]);
+  });
+
+  it("the settings keep nothing themselves", () => {
+    for (const [f, t] of text) if (f.startsWith("settings/")) expect([f, /localStorage/.test(t)]).toEqual([f, false]);
+  });
+});
+
+describe("the entries", () => {
+  it("each part has some, in the order of the parts", () => {
+    const order = ENTRY_IDS.map((id) => PART_IDS.indexOf(ENTRIES[id].part));
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    for (const mac of [true, false]) for (const p of PART_IDS) expect([p, entries(mac, p).length > 0]).toEqual([p, true]);
+    expect(Object.keys(PARTS)).toEqual(["look", "keys", "attention", "sessions", "accounts", "machines", "apps", "about"]);
+  });
+
+  it("have names of their own", () => expect(new Set(entries(true).map((e) => e.name)).size).toBe(ENTRY_IDS.length));
+
+  // The window run presses and fills each one; this is the rule it goes by.
+  it("a session changes only accounts and machines, by a button that asks", () => {
+    expect(ENTRY_IDS.filter((id) => ENTRIES[id].level === "each")).toEqual(["accounts", "account-add", "machines", "machine-add"]);
+    // The others with a looser level have nothing to press.
+    expect(ENTRY_IDS.filter((id) => ENTRIES[id].level === "free")).toEqual(["keys", "calls", "version"]);
+    expect(ENTRY_IDS.filter((id) => (ENTRIES[id].level as string) === "ask")).toEqual([]);
+    // Without a level a control would have that of the dialog.
+    expect(text.get("settings/index.ts")).toContain('h("section", { "data-agent": "never" })');
+  });
+
+  it("what only the person could press in the menu bar is still the person's", () => {
+    const look = IDS.filter((id) => /^(theme|size)-|^(contrast|terminal-dark|colours-before|cursor-blinks|calm|phone|pages)$/.test(id));
+    expect(look.length).toBeGreaterThan(12);
+    for (const e of entries(true, "look")) expect([e.name, e.level]).toEqual([e.name, "never"]);
+    for (const id of ["phone", "pages", "connections", "same-settings", "updates", "messages", "switch"] as const) expect([id, ENTRIES[id].level]).toEqual([id, "never"]);
+  });
+});

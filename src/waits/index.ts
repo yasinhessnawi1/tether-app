@@ -32,7 +32,7 @@ export interface Waits {
   /** The person has put this one aside, and it asks nothing new. */
   aside(key: string): boolean;
   /** Who waits now, the most urgent first. */
-  now(): { key: string; tab: string | null; open(): void }[];
+  now(): { key: string; tab: string | null; title: string; text: string; error: boolean; open(): void }[];
   /** The times go on. */
   times(): void;
   /** The keyboard comes up from the list. False: nothing is here. */
@@ -286,7 +286,7 @@ export function mountWaits(host: WaitsHost): Waits {
       look();
     },
     aside: (key) => key in later,
-    now: () => waiting.map((w) => ({ key: w.key, tab: w.tab, open: () => host.open(today(w)) })),
+    now: () => waiting.map((w) => ({ key: w.key, tab: w.tab, title: w.title, text: w.text, error: w.error, open: () => host.open(today(w)) })),
     times,
     fromBelow() {
       const last = goOf(rowsNow().pop());

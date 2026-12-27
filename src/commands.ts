@@ -27,6 +27,7 @@ export const COMMANDS = {
   "text-larger": { mac: ["Cmd+NumpadAdd"], other: [] },
   "text-smaller": { mac: ["Cmd+Minus"], other: [] },
   "text-usual": { mac: ["Cmd+0"], other: [] },
+  settings: both(","),
   "size-90": none,
   "size-100": none,
   "size-110": none,
@@ -51,6 +52,7 @@ export const COMMANDS = {
   phone: none,
   room: none,
   "memory-map": none,
+  go: both("P"),
   back: both("L"),
   part: both("E"),
   "tab-next": { mac: ["Ctrl+Tab"], other: ["Ctrl+Tab"] },
@@ -70,8 +72,64 @@ export type CommandId = keyof typeof COMMANDS;
 export const IDS = Object.keys(COMMANDS) as CommandId[];
 export const isCommand = (id: string): id is CommandId => Object.hasOwn(COMMANDS, id);
 
-/** For what comes later: go to anything, the settings, and read or terminal. Nothing else may take them. */
-export const RESERVED = [both("P"), both(","), both("I")];
+/** What each is called where it does not stand in the menu bar: there the heading above it says the rest. */
+export const NAMES: Record<CommandId, string> = {
+  new: "New idea or task…",
+  "new-session": "New session…",
+  "new-terminal": "New terminal",
+  "save-pdf": "Save as PDF…",
+  close: "Close tab",
+  find: "Find…",
+  sidebar: "Sidebar",
+  panel: "Terminal panel",
+  face: "Session as page, or all projects",
+  projects: "All projects",
+  "text-larger": "Larger text",
+  "text-smaller": "Smaller text",
+  "text-usual": "Usual text size",
+  settings: "Settings…",
+  "size-90": "Text size: 90%",
+  "size-100": "Text size: 100%",
+  "size-110": "Text size: 110%",
+  "size-125": "Text size: 125%",
+  "size-150": "Text size: 150%",
+  "size-175": "Text size: 175%",
+  "size-200": "Text size: 200%",
+  "files-larger": "Terminal and files larger",
+  "files-smaller": "Terminal and files smaller",
+  "theme-system": "Theme: as the system",
+  "theme-light": "Theme: light",
+  "theme-dark": "Theme: dark",
+  contrast: "More contrast",
+  "terminal-dark": "Terminal always dark",
+  "colours-before": "Colours of before",
+  "cursor-blinks": "Cursor blinks",
+  calm: "Nothing moves",
+  pages: "Sessions as pages…",
+  "machine-add": "Add a machine…",
+  "machines-check": "Check the connections…",
+  "same-settings": "Same settings…",
+  phone: "Your phone…",
+  room: "Agents",
+  "memory-map": "Memory map…",
+  go: "Go to anything…",
+  back: "Tab before, and back",
+  part: "Next part of the window",
+  "tab-next": "Next tab",
+  "tab-previous": "Previous tab",
+  "tab-1": "Tab 1",
+  "tab-2": "Tab 2",
+  "tab-3": "Tab 3",
+  "tab-4": "Tab 4",
+  "tab-5": "Tab 5",
+  "tab-6": "Tab 6",
+  "tab-7": "Tab 7",
+  "tab-8": "Tab 8",
+  "tab-9": "Tab 9",
+};
+
+/** For what comes later: read or terminal. Nothing else may take it. */
+export const RESERVED = [both("I")];
 
 /** Letters by what they type, digits by where they lie: on some keyboards they type something else, and with Shift on all. */
 function fits(e: Keys, written: string): boolean {
@@ -80,6 +138,8 @@ function fits(e: Keys, written: string): boolean {
   if (e.altKey || e.metaKey !== mods.includes("Cmd") || e.ctrlKey !== mods.includes("Ctrl") || e.shiftKey !== mods.includes("Shift")) return false;
   if (/^\d$/.test(k)) return e.code === "Digit" + k;
   if (k === "Backquote") return e.code === k || e.key === "`";
+  // With Shift it is another sign on every keyboard, and where a letter lies there, that letter is meant.
+  if (k === "," && e.code === "Comma" && !/^\p{L}$/u.test(e.key)) return true;
   return e.key.toLowerCase() === k.toLowerCase();
 }
 
@@ -92,9 +152,19 @@ export function commandOf(e: Keys, mac: boolean): CommandId | null {
 }
 
 /** As it is written for the person: "⌘L", "Ctrl+Shift+L". Empty: it has no key there. */
-export function keyText(id: CommandId, mac: boolean): string {
-  const k: string = COMMANDS[id][mac ? "mac" : "other"][0] ?? "";
-  return mac ? k.replace("Cmd+", "⌘").replace("Shift+", "⇧") : k;
+export const keyText = (id: CommandId, mac: boolean): string => keysText(id, mac)[0] ?? "";
+
+/** Elsewhere these are known by what they type alone, see sizeKey(). */
+const BY_SIGN: Partial<Record<CommandId, string>> = { "text-larger": "Ctrl++", "text-smaller": "Ctrl+-", "text-usual": "Ctrl+0" };
+const SIGNS: Record<string, string> = { NumpadAdd: "+", Minus: "-", Backquote: "`" };
+/** All its keys. */
+export function keysText(id: CommandId, mac: boolean): string[] {
+  const own: string[] = COMMANDS[id][mac ? "mac" : "other"];
+  const all = own.length || mac ? own : [BY_SIGN[id] ?? ""].filter(Boolean);
+  return all.map((k) => {
+    const said = k.replace(/[A-Z][a-z]+[A-Z]?[a-z]*$/, (x) => SIGNS[x] ?? x);
+    return mac ? said.replace("Cmd+", "⌘").replace("Shift+", "⇧") : said;
+  });
 }
 
 export type Part = "claude" | "editor" | "sidebar" | "shell";

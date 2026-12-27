@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { atPrompt, programFacts, sessionSays, signOf, statusFacts, wordOf, type Facts } from "./signs";
+import { stateWord } from "../layout/bar";
+import { atPrompt, nowOf, programFacts, sessionSays, signOf, sinceOf, statusFacts, wordOf, type Facts, type Heard } from "./signs";
 
 describe("the sign of a state", () => {
   const table: [string, Facts, string][] = [
@@ -26,22 +27,67 @@ describe("the sign of a state", () => {
   });
 });
 
+type Row = Parameters<typeof sessionSays>;
+/** As a tab says it that has heard all this. */
+const tabOf = (heard: Heard, news = false, at = 50): NonNullable<Row[1]> => {
+  const now = nowOf(heard);
+  return { ...now, news, since: sinceOf(now.state, at, heard.live ?? null) };
+};
+
+describe("what a session does now, from all who say something about it", () => {
+  const doing = (state: string, background = false) => ({ state, background });
+  const table: [string, Heard, string | null, string][] = [
+    // Windows: the terminal says nothing at all.
+    ["Windows, a turn runs", { doing: doing("answers"), live: { status: "idle" } }, "working", "working"],
+    ["Windows, it asks", { doing: doing("asks"), live: { status: "busy" } }, "blocked", "asks"],
+    ["Windows, at its prompt", { doing: doing("prompt"), live: { status: "busy" } }, "idle", "ready"],
+    ["Windows, an agent runs beside its prompt", { doing: doing("prompt", true), live: { status: "busy" } }, "idle", "ready, more in the background"],
+    ["Windows, only the registry has spoken yet", { live: { status: "busy" } }, "working", "working"],
+    ["nobody has said anything", {}, null, "ready"],
+    ["it has only just started", { doing: doing("starting") }, null, "ready"],
+    // A Mac: the terminal says "working" also while only something beside the prompt works.
+    ["a new turn while something runs beside it", { own: "working", doing: doing("answers"), live: { status: "shell" } }, "working", "working"],
+    ["the turn is over, and the registry is behind", { own: "working", doing: doing("prompt", true), live: { status: "busy" } }, "idle", "ready, more in the background"],
+    ["the terminal hears of the end first", { own: "idle", doing: doing("answers"), live: { status: "busy" } }, "idle", "ready"],
+    ["the terminal hears of a question first", { own: "blocked", doing: doing("answers"), live: { status: "busy" } }, "blocked", "asks"],
+    ["a turn has begun, and nobody else knows", { own: "working" }, "working", "working"],
+    ["done, and a command runs on", { own: "done", live: { status: "shell" } }, "done", "ready, more in the background"],
+    ["on another machine, only the registry knows of the agent", { own: "working", live: { status: "shell" } }, "idle", "ready, more in the background"],
+    ["a dialog that the terminal does not tell", { own: "idle", live: { status: "waiting" } }, "blocked", "asks"],
+    // The page in front is what the person sees.
+    ["its page says that it works", { page: doing("answers"), own: "idle", live: { status: "shell" } }, "working", "working"],
+    ["its page has seen the dialog", { page: doing("asks"), own: "idle", live: { status: "idle" } }, "blocked", "asks"],
+    ["its page says that it broke off", { page: doing("failed"), own: "working" }, "error", "error"],
+    ["its page is ready, and an agent runs", { page: doing("prompt"), own: "working", doing: doing("prompt", true) }, "idle", "ready, more in the background"],
+    ["its page knows nothing yet", { page: doing("starting"), own: "working" }, "working", "working"],
+  ];
+  for (const [name, heard, state, word] of table)
+    it(name, () => {
+      const tab = tabOf(heard, false, 0);
+      expect(tab.state).toBe(state);
+      // The top bar has the sign of the tab. The row has its own, and it is the same.
+      const sign = signOf({ ...programFacts(tab.state), runs: true });
+      expect(stateWord(sign, tab)).toBe(word);
+      const row = sessionSays(heard.live ?? null, tab);
+      expect([row.sign, !!row.beside]).toEqual([sign, tab.beside]);
+    });
+});
+
 describe("a session in the list", () => {
-  const tab = (state: string | null, news = false, since = 50) => ({ state, since, news });
-  const table: [string, Parameters<typeof sessionSays>, string, number][] = [
+  const table: [string, Row, string, number][] = [
     ["closed", [null, null], "closed", 0],
     ["runs elsewhere", [{ status: "busy", statusAt: 7 }, null], "work", 7],
-    ["just started in a tab, not in the registry yet", [null, tab("working")], "work", 50],
+    ["just started in a tab, not in the registry yet", [null, tabOf({ own: "working" })], "work", 50],
     ["on an older machine", [{ status: "busy" }, null], "work", 0],
-    ["its tab knows it sooner", [{ status: "idle", statusAt: 7 }, tab("blocked")], "needs", 50],
-    ["it has stopped, says its tab", [{ status: "busy", statusAt: 7 }, tab("idle")], "ready", 7],
-    ["finished, not looked at", [{ status: "idle", statusAt: 7 }, tab("done", true)], "done", 7],
-    ["finished, and seen", [{ status: "idle", statusAt: 7 }, tab("done")], "ready", 7],
-    ["asks something its tab does not tell", [{ status: "waiting", statusAt: 7 }, tab("idle")], "needs", 7],
-    ["a tab that says nothing", [{ status: "busy", statusAt: 7 }, tab(null)], "work", 7],
-    ["a tab from before this page", [{ status: "busy", statusAt: 7 }, tab("working", false, 0)], "work", 7],
-    ["the same, but the list is behind", [{ status: "idle", statusAt: 7 }, tab("working", false, 0)], "work", 0],
-    ["only something in the background works", [{ status: "shell", statusAt: 7 }, tab("working")], "ready", 7],
+    ["its tab knows it sooner", [{ status: "idle", statusAt: 7 }, tabOf({ own: "blocked", live: { status: "idle", statusAt: 7 } })], "needs", 50],
+    ["it has stopped, says its tab", [{ status: "busy", statusAt: 7 }, tabOf({ own: "idle", live: { status: "busy", statusAt: 7 } })], "ready", 50],
+    ["finished, not looked at", [{ status: "idle", statusAt: 7 }, tabOf({ own: "done", live: { status: "idle", statusAt: 7 } }, true)], "done", 50],
+    ["finished, and seen", [{ status: "idle", statusAt: 7 }, tabOf({ own: "done", live: { status: "idle", statusAt: 7 } })], "ready", 50],
+    ["asks something its tab does not tell", [{ status: "waiting", statusAt: 7 }, tabOf({ own: "idle", live: { status: "waiting", statusAt: 7 } }, false, 0)], "needs", 7],
+    ["a tab that says nothing", [{ status: "busy", statusAt: 7 }, tabOf({ own: null, live: { status: "busy", statusAt: 7 } }, false, 0)], "work", 7],
+    ["a tab from before this page", [{ status: "busy", statusAt: 7 }, tabOf({ own: "working", live: { status: "busy", statusAt: 7 } }, false, 0)], "work", 7],
+    ["the same, but the list is behind", [{ status: "idle", statusAt: 7 }, tabOf({ own: "working", live: { status: "idle", statusAt: 7 } }, false, 0)], "work", 0],
+    ["only something in the background works", [{ status: "shell", statusAt: 7 }, tabOf({ own: "working", live: { status: "shell", statusAt: 7 } }, false, 0)], "ready", 7],
     ["at its limit", [{ status: "idle", statusAt: 7 }, null, true], "limit", 7],
   ];
   for (const [name, args, sign, since] of table) it(name, () => expect(sessionSays(...args)).toMatchObject({ sign, since }));
@@ -66,7 +112,7 @@ describe("the word beside it", () => {
   ];
   for (const [sign, since, word] of table) it(sign + " " + since + ": " + word, () => expect(wordOf(sign, { since, used: ago(300), now })).toBe(word));
   it("says that something runs in the background", () => {
-    const { sign, beside } = sessionSays({ status: "shell", statusAt: 7 }, { state: "working", since: 50, news: false });
+    const { sign, beside } = sessionSays({ status: "shell", statusAt: 7 }, tabOf({ own: "working", live: { status: "shell" } }));
     expect(wordOf(sign, { beside, used: ago(300), now })).toBe("ready, more in the background");
     expect(sessionSays({ status: "shell" }, { state: "blocked", since: 50, news: false })).toEqual({ sign: "needs", since: 50 });
     expect(["idle", "shell", "busy", "waiting"].map((status) => atPrompt({ status }))).toEqual([true, true, false, false]);

@@ -124,7 +124,7 @@ fn blocks_of(version: Option<&str>, live: bool, refused: bool, since: Option<Dur
 
 /// What `standing` says, and Claude's file where that one knows more: a menu the person has opened, and the
 /// first moment. That the file says "busy" is no turn: it goes on saying so beside a prompt.
-fn state_of(terminal: Option<Doing>, status: Option<&str>) -> State {
+pub(crate) fn state_of(terminal: Option<Doing>, status: Option<&str>) -> State {
     use State::*;
     match (terminal, status) {
         (Some(Doing::Ended), _) => Ended,

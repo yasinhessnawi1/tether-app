@@ -32,7 +32,7 @@ import { mountMemory } from "./memory";
 import { mountDisk } from "./disk";
 import { mountSource } from "./source";
 import { mountUpdates, takeReopen } from "./update";
-import { sessionKey, untilEnded, whenQuiet, withName } from "./sessions/pure";
+import { limitNow, sessionKey, untilEnded, whenQuiet, withName } from "./sessions/pure";
 import { mountFileTree } from "./files/index";
 import { mountPrs } from "./prs/index";
 import { mountShelf } from "./shelf/index";
@@ -41,6 +41,8 @@ import { openCheckDialog } from "./devices/check";
 import { openPhoneDialog } from "./devices/phone";
 import { openOwnDialog } from "./own/dialog";
 import { openIdea } from "./idea/index";
+import { openGo } from "./go";
+import { openSettings, type SettingsHost } from "./settings";
 import { startDrive } from "./drive/index";
 import { mountClaudeTabs, mountShellTabs } from "./terminal/index";
 import { mountPersona } from "./persona/index";
@@ -58,7 +60,7 @@ import { type Look, keepLook, look, onContrast, onSystemTheme, putLook, systemAs
 import { MOST_APART, Once, SIZES, nextSize, type Step } from "./look/pure";
 import { IS_MAC } from "./platform";
 import { sizePage } from "./remote/pages";
-import { atPrompt, besideOf } from "./ui/signs";
+import { atPrompt, besideOf, type Doing } from "./ui/signs";
 import { ROOM, keyOf } from "./waits/pure";
 import { PERSON, answered, as, asNow, byMenu, watchHands, who } from "./ui/who";
 
@@ -762,7 +764,7 @@ function start(): void {
       for (const s of all) {
         const key = s.live ? tabRunning(s) : null;
         if (key !== null) claudeTabs?.setName(key, s.ownTitle === undefined ? undefined : s.title);
-        if (key !== null) claudeTabs?.setBeside(key, besideOf(s.live));
+        if (key !== null) claudeTabs?.setLive(key, s.live, limitNow(s, Date.now()) !== null);
       }
     },
     tabSays(s) {
@@ -776,6 +778,7 @@ function start(): void {
         const rec = tabRecs.get(key);
         return { ...t, machine: rec?.machine ?? "local", id: rec?.session?.sessionId ?? null };
       }),
+    settings: (at) => sessions && openSettings(ctx, settingsHost(sessions), at),
     command: (id) => does[id](),
     moveSession,
     handTask,
@@ -951,7 +954,11 @@ function start(): void {
   const persona = guard("persona", layout.claudeEl, () => (claudeTabs ? mountPersona(ctx, claudeTabs, () => layout.showLower("shelf")) : null));
   const agents = guard("agents", layout.claudeEl, () => (claudeTabs ? mountAgents(ctx, claudeTabs, (open) => sessions?.room(open)) : null));
   shellTabs = guard("shell", layout.shellEl, () => mountShellTabs(layout.shellEl, ctx));
-  guard("apps", layout.appsEl, () => layout.appsEl.append(...(fileTree ? [fileTree.links] : []), mountApps(ctx)));
+  const apps = guard("apps", layout.appsEl, () => {
+    const all = mountApps(ctx);
+    layout.appsEl.append(...(fileTree ? [fileTree.links] : []), all.el);
+    return all;
+  });
   guard("memory", layout.appsEl, () => mountMemory(ctx, () => sessions?.live() ?? []));
   guard("disk", layout.appsEl, () => mountDisk(ctx));
   guard("source", layout.appsEl, () => mountSource(ctx));
@@ -1038,6 +1045,12 @@ function start(): void {
 
   ctx.on("editor-tabs", (n) => layout.setEditorVisible(n > 0));
 
+  /** One of the tabs, here or in the terminal panel. */
+  const goToTab = (key: string) => {
+    if (claudeTabs?.activate(key)) return;
+    layout.setShellVisible(true);
+    shellTabs?.activate(key);
+  };
   const top = mountTop(layout.hereEl, layout.countsEl, ctx, {
     front: () => claudeTabs?.front() ?? null,
     about(key) {
@@ -1062,11 +1075,7 @@ function start(): void {
     },
     waiting: () => sessions?.needs() ?? [],
     news: () => [...(claudeTabs?.news() ?? []), ...(shellTabs?.news() ?? [])],
-    goTo(key) {
-      if (claudeTabs?.activate(key)) return;
-      layout.setShellVisible(true);
-      shellTabs?.activate(key);
-    },
+    goTo: goToTab,
     seen: () => document.hasFocus() && layout.claudeEl.offsetParent !== null,
   });
   // A file or the sidebar takes its place, or gives it back.
@@ -1150,6 +1159,7 @@ function start(): void {
     ctx.emit("theme", theme);
   });
   followOwn((text) => ctx.toast(text, "error"));
+  onOwn(() => ctx.emit("choices-moved", undefined));
   onOwn(() => {
     const to = mine().theme;
     if (!to) return;
@@ -1193,6 +1203,8 @@ function start(): void {
   };
 
   layout.onToggleShell(toggleShell);
+  layout.goBtn.addEventListener("click", () => ctx.command("go"));
+  layout.settingsBtn.addEventListener("click", () => ctx.command("settings"));
   layout.onRoom((show) => show === "claude" && claudeTabs?.focus());
 
   // ---- closing a tab, quitting -------------------------------------------
@@ -1361,6 +1373,7 @@ function start(): void {
   onAppEvent("tether://not-back", notBack);
   notBack();
   listen<string>("tether://not-carried", (e) => ctx.toast("A session at its limit could not go on by itself: " + e.payload, "error")).catch((e: unknown) => void log("error", "listen not-carried: " + errText(e)));
+  listen<Doing & { id: string }>("tether://doing", ({ payload: { id, ...doing } }) => claudeTabs?.setDoing(id, doing)).catch((e: unknown) => void log("error", "listen doing: " + errText(e)));
   // from the menu bar, or its key on a Mac
   listen<string>("tether://command", ({ payload: id }) => {
     if (isCommand(id)) run(id, "menu");
@@ -1372,6 +1385,34 @@ function start(): void {
   });
 
   // ---- commands: the keys and the menu -----------------------------------
+
+  const openGoHere = () => {
+    const [on, off] = [ticks(), cannot()];
+    openGo(ctx, {
+      needs: () => sessions?.needs() ?? [],
+      news: () => [...(claudeTabs?.news() ?? []), ...(shellTabs?.news() ?? [])],
+      tabs() {
+        const own = (claudeTabs?.list() ?? []).map((t) => {
+          const rec = tabRecs.get(t.key);
+          return { ...t, session: rec?.session ? keyOf(rec.machine, rec.session.sessionId) : null };
+        });
+        return [...own, ...(shellTabs?.list() ?? []).map((t) => ({ ...t, session: null, before: false, front: t.front && !own.length }))];
+      },
+      sessions: () => sessions?.all() ?? [],
+      lines: (s) => sessions?.lines(s) ?? [],
+      files() {
+        const { files, active } = editor?.files() ?? { files: [], active: -1 };
+        return [...files.filter((_, i) => i !== active), ...files.slice(Math.max(0, active), active + 1)].map((f) => ({ ...f, open: true })).concat((fileTree?.files() ?? []).map((f) => ({ ...f, open: false })));
+      },
+      commands: () => IDS.filter((id) => !off[id]).map((id) => ({ id, on: on[id] ?? null })),
+      showTab: goToTab,
+      showFolder(at) {
+        ctx.setWorkspace(at);
+        layout.showLower("files");
+      },
+      newSessionIn: (at) => sessions?.newSessionIn(at),
+    });
+  };
 
   const does: Record<CommandId, () => void> = {
     new: () => void openIdea(ctx).catch((e: unknown) => ctx.toast("Could not start: " + errText(e), "error")),
@@ -1388,6 +1429,7 @@ function start(): void {
     "text-larger": () => changeSize(1),
     "text-smaller": () => changeSize(-1),
     "text-usual": () => changeSize(0),
+    settings: () => ctx.settings(),
     "size-90": () => changeText({ size: 90 }),
     "size-100": () => changeText({ size: 100 }),
     "size-110": () => changeText({ size: 110 }),
@@ -1412,6 +1454,7 @@ function start(): void {
     phone: () => void openPhoneDialog(ctx),
     room: () => agents?.show(),
     "memory-map": () => void openMind(ctx),
+    go: openGoHere,
     back: () => claudeTabs?.goBack(),
     part: toNextPart,
     "tab-next": () => stepTab(1),
@@ -1463,6 +1506,8 @@ function start(): void {
       "files-larger": apart >= MOST_APART,
       "files-smaller": apart <= -MOST_APART,
       pages: !talk,
+      phone: !IS_MAC,
+      settings: !sessions,
       back: !claudeTabs?.canGoBack(),
       part: !ownPart() && !partAfter(),
       "tab-next": !canStep(),
@@ -1470,6 +1515,16 @@ function start(): void {
       ...Object.fromEntries(IDS.filter((id) => /^tab-\d$/.test(id)).map((id) => [id, Number(id.slice(4)) > tabs])),
     };
   };
+  const settingsHost = ({ data }: NonNullable<typeof sessions>): SettingsHost => ({
+    data,
+    ticks,
+    cannot,
+    sessions: claudeTabs,
+    terminals: shellTabs,
+    apps,
+    project: () => fileTree?.project() ?? null,
+    update: () => void updates?.check(),
+  });
   const bar = mountMenuBar(
     () => {
       const [on, off] = [ticks(), cannot()];

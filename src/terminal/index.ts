@@ -1,11 +1,12 @@
 import "./terminal.css";
 import { api, type PtySpec, type SessionInfo } from "../api";
+import type { Doing } from "../ui/signs";
 import type { AppCtx, PageInfo, TabSays } from "../ctx";
 import { startPages } from "../remote/pages";
 import { keptPage } from "../remote/pure";
 import { basename, h } from "../dom";
 import { machineName } from "../names";
-import { TermTabs, type Fixed, type Front, type FrontTab, type KeptTab } from "./tabs";
+import { TermTabs, type Fixed, type Front, type FrontTab, type KeptTab, type OpenTab } from "./tabs";
 import { isSubcommand } from "../launch";
 import type { MenuItem } from "../ui/menu";
 import { asNow } from "../ui/who";
@@ -56,7 +57,9 @@ export interface ClaudeTabs {
   renote(key: string): void;
   setName(key: string, name: string | undefined): void;
   /** Whether only something in the background works there. */
-  setBeside(key: string, beside: boolean): void;
+  setLive(key: string, live: SessionInfo["live"], limited: boolean): void;
+  /** The backend has found out what the session in this terminal does. */
+  setDoing(pty: string, doing: Doing): void;
   says(key: string): TabSays | null;
   /** The tabs whose program says that it waits, or that something broke. */
   asking(): ReturnType<TermTabs["whoAsk"]>;
@@ -83,6 +86,9 @@ export interface ClaudeTabs {
   backTo(): string | null;
   front(): Front | null;
   news(): ReturnType<TermTabs["news"]>;
+  list(): OpenTab[];
+  /** The most used stand first by themselves; `to` changes that. */
+  sorted(to?: boolean): boolean;
   canStep(): boolean;
   /** Finds in the terminal in front. */
   find(): void;
@@ -131,6 +137,9 @@ export interface ShellTabs {
   closeAll(): void;
   requestCloseActive(): Promise<boolean>;
   news(): ReturnType<TermTabs["news"]>;
+  list(): OpenTab[];
+  /** The most used stand first by themselves; `to` changes that. */
+  sorted(to?: boolean): boolean;
   activate(key: string): boolean;
   step(by: 1 | -1): void;
   canStep(): boolean;
@@ -292,6 +301,7 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
       },
     });
     ctx.on("tabs-aside", (ids) => tabs?.setAside(ids));
+    ctx.on("talk-says", ({ key, says }) => tabs?.setPage(key, says));
     ctx.on("sessions-changed", learnSoon);
     const strip = tabs;
     ctx.on("page-open", (want) => strip.openPage(want));
@@ -327,7 +337,8 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
       tabs?.closeAll();
     },
     setName: (key, name) => tabs?.setName(key, name),
-    setBeside: (key, beside) => tabs?.setBeside(key, beside),
+    setLive: (key, live, limited) => tabs?.setLive(key, live, limited),
+    setDoing: (pty, doing) => tabs?.setDoing(pty, doing),
     says: (key) => tabs?.says(key) ?? null,
     asking: () => tabs?.whoAsk() ?? [],
     isRunning: (key) => tabs?.isRunning(key) ?? false,
@@ -354,6 +365,8 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
     backTo: () => tabs?.backTo() ?? null,
     front: () => tabs?.front() ?? null,
     news: () => tabs?.news() ?? [],
+    list: () => tabs?.list() ?? [],
+    sorted: (to) => tabs?.sorted(to) ?? false,
     canStep: () => tabs?.canStep() ?? false,
     find: () => tabs?.find(),
     requestCloseActive(end) {
@@ -463,6 +476,8 @@ export function mountShellTabs(el: HTMLElement, ctx: AppCtx): ShellTabs {
     canStep: () => tabs?.canStep() ?? false,
     find: () => tabs?.find(),
     news: () => tabs?.news() ?? [],
+    list: () => tabs?.list() ?? [],
+    sorted: (to) => tabs?.sorted(to) ?? false,
     activate: (key) => tabs?.activateKey(key) ?? false,
     requestCloseActive() {
       return tabs ? tabs.requestCloseActive() : Promise.resolve(false);

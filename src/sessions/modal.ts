@@ -15,8 +15,8 @@ export interface Modal {
 export interface ModalOpts {
   /** Says the act: "Close tab", not "Are you sure?". */
   title: string;
-  /** A question, a form, something with parts; the map alone is wider. */
-  width?: 440 | 560 | 760 | 1040;
+  /** A question, a form, a list to choose from, something with parts; the map alone is wider. */
+  width?: 440 | 560 | 640 | 760 | 1040;
   /** What a session may do in it, see drive/pure. Without this the person is asked each time. */
   agent?: "ask" | "never";
   onClose?: () => void;

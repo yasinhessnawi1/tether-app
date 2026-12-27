@@ -84,8 +84,9 @@ export const HELP = `Steps, done in order until one fails:
 {"do":"toast","text":"…"}                  a short note to the person
 {"do":"call","text":"…"}                   says one short sentence aloud. Only when the person ticked "Call me when it stops" on your tab, and for what matters
 Searching the list: press "Search sessions", then fill "Search sessions".
-Refresh, and Accounts & machines: press "More of the sidebar", then the line. An empty session: press "New", then "Empty session…". A web page of the project or an app that does not fit in its line: "More links of this project", "More apps".
+Refresh, and Accounts & machines: press "More of the sidebar", then the line; the second opens the settings, with a button for each part. An empty session: press "New", then "Empty session…". A web page of the project or an app that does not fit in its line: "More links of this project", "More apps".
 Moving a session to another machine: menu on the session, press "Move to <machine>", fill what is needed, press "Move".
+Settings are the person's to change. You may open and read them. Only accounts and machines have buttons there for you, and the person is asked at each press. For the rest tell them the part and the entry.
 What is in the menu bar (theme and size of text, same settings, the phone, checking the connections, the Agents tab, the memory map) only the person can press: tell them the menu and the line.
 Of a dialog or menu that you did not open, look says only that it is open.
 The person is asked before something changes, and may say no. Do not repeat what was refused.

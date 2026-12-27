@@ -7,7 +7,10 @@ import { wordOf } from "../ui/signs";
 /** What stands at the top. A new control gets a line here first. */
 export const LEVELS = {
   sidebar: "free",
+  /** It lists every session of every account. */
+  go: "never",
   panel: "free",
+  settings: "each",
   room: "free",
   back: "ask",
   "needs-you": "ask",

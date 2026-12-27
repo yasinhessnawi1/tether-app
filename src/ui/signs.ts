@@ -43,18 +43,51 @@ export const atPrompt = (live: { status: string } | null | undefined): boolean =
 /** What a program in a tab says of itself, as far as it is about now: "done" is news, and the tab knows whether it was seen. */
 export const programFacts = (state: string | null | undefined): Facts => ({ asks: state === "blocked", broken: state === "error", working: state === "working" });
 
-/** A session in the list, by the registry and by its tab here, if it has one. The tab hears of a change at once, the registry is read every few seconds. */
-export function sessionSays(live: { status: string; statusAt?: number } | null, tab: { state: string | null; since: number; news: boolean } | null, limited = false): { sign: Sign; since: number; beside?: true } {
-  const byList = statusFacts(live?.status);
-  const byTab = programFacts(tab?.state);
-  // A tab says "working" also while only something in the background works.
-  const beside = besideOf(live) && (!tab?.state || !!byTab.working || signOf(byTab) === "closed");
-  const knows = !!tab?.state && signOf(byTab) !== "closed" && !beside;
-  // Quiet in its tab, but the registry says that it waits: better once too often than never.
-  const facts = knows ? byTab : { asks: byList.asks, working: byList.working && !tab?.state };
-  const more = beside ? { beside } as const : {};
-  const sign = signOf({ ...facts, runs: !!live || !!tab, finished: tab?.news, limited });
-  return { ...more, sign, since: knows ? (tab?.since || (signOf(byList) === sign && live?.statusAt) || 0) : (live?.statusAt ?? 0) };
+/** What Tether itself has found out of a session, from all who say something about it: `State` in Rust, the words of the page. */
+export interface Doing { state: string; background: boolean }
+const DOING: Record<string, string> = { answers: "working", asks: "blocked", failed: "error", prompt: "idle" };
+
+type Live = { status: string; statusAt?: number } | null;
+
+/** All who say something of the session in a tab. */
+export interface Heard {
+  /** Its page, while that is in front. */
+  page?: Doing | null;
+  /** Its terminal. On Windows Claude says nothing there, and "working" may be about the background only. */
+  own?: string | null;
+  /** The backend, which looks every second where the terminal does not tell. Nobody does for one that runs on another machine. */
+  doing?: Doing | null;
+  /** The registry, read every few seconds. */
+  live?: Live;
+}
+
+/** What it does now, in the words of the terminal; null: nobody knows. The tab, the top bar and the list all take it from here. */
+export function nowOf({ page, own, doing, live = null }: Heard): { state: string | null; beside: boolean } {
+  const is = (state: string | null, beside = false) => ({ state, beside: beside && (state === "idle" || state === "done") });
+  const without = () => {
+    if (own === "blocked" || own === "error") return is(own);
+    // At rest by its terminal, but the registry says that it waits: better once too often than never.
+    if (own && own !== "working") return live?.status === "waiting" ? is("blocked") : is(own, besideOf(live));
+    if (doing && DOING[doing.state]) return is(DOING[doing.state], doing.background);
+    if (besideOf(live)) return is("idle", true);
+    if (own) return is(own);
+    const { asks, working, runs } = statusFacts(live?.status);
+    return is(asks ? "blocked" : working ? "working" : runs ? "idle" : null);
+  };
+  const rest = without();
+  return page && DOING[page.state] ? is(DOING[page.state], page.background || rest.beside) : rest;
+}
+
+/** A session in the list: as its tab here says, if it has one, else by the registry. */
+export function sessionSays(live: Live, tab: { state: string | null; since: number; news: boolean; beside?: boolean } | null, limited = false): { sign: Sign; since: number; beside?: true } {
+  const { state, beside } = tab && tab.state !== null ? { state: tab.state, beside: !!tab.beside } : nowOf({ live });
+  const sign = signOf({ ...programFacts(state), runs: !!live || !!tab, finished: tab?.news, limited });
+  return { ...(beside ? { beside } : {}), sign, since: sinceOf(state, tab?.since ?? 0, live) };
+}
+
+/** When this state began: `at`, where that was seen here, else by the registry, if that says the same. */
+export function sinceOf(state: string | null, at: number, live: Live | undefined): number {
+  return at || (signOf(programFacts(nowOf({ live }).state)) === signOf(programFacts(state)) && live?.statusAt) || 0;
 }
 
 export interface Said {

@@ -57,7 +57,7 @@ function line(it: MenuLine, ticks: boolean): HTMLElement {
 }
 
 /** At a place in the window. A click beside it, Escape, and another window in front close it. `agent`: what a session may press in it without a yes. */
-export function openMenu(x: number, y: number, items: MenuLine[], agent: "ask" | "each" = "each"): () => void {
+export function openMenu(x: number, y: number, items: MenuLine[], agent: "ask" | "each" | "never" = "each"): () => void {
   shut?.();
   const menu = h("div", { class: "ses-menu", role: "menu", "data-agent": agent, tabIndex: -1 });
   madeNow(menu);
@@ -73,7 +73,7 @@ export function openMenu(x: number, y: number, items: MenuLine[], agent: "ask" |
     pageMoved();
     if (had) refocus(before);
     document.removeEventListener("mousedown", onDown, true);
-    document.removeEventListener("keydown", onKey, true);
+    window.removeEventListener("keydown", onKey, true);
     window.removeEventListener("blur", close);
     window.removeEventListener("resize", close);
   };
@@ -136,7 +136,7 @@ export function openMenu(x: number, y: number, items: MenuLine[], agent: "ask" |
   shut = close;
   pageMoved();
   document.addEventListener("mousedown", onDown, true);
-  document.addEventListener("keydown", onKey, true);
+  window.addEventListener("keydown", onKey, true); // before a dialog that it lies over
   window.addEventListener("blur", close);
   window.addEventListener("resize", close);
   if (who().person) menu.focus({ preventScroll: true });
