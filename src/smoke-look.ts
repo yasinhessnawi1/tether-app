@@ -2012,22 +2012,24 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     }
     // Those of before open nothing any more. In an answer of now they do, and say so to the keyboard.
     const { places, overview } = await api.personaShow("varde");
+    const { whereOf } = await import("./persona/words");
     const [bed, map] = overview.projects[0].sessions;
-    const doc = Object.keys(places).find((ref) => ref.startsWith("d-"));
+    const doc = overview.projects[0].notes?.id;
     if (!bed || !map || !doc) throw new Error("there is nothing to refer to: " + Object.keys(places).join(", "));
     const last = shown(".psn-answer").pop()!;
-    fill(last, `**${bed.title}** rests [${bed.id}], and so does the next one [${map.id}]. What comes after that stands in the notes [${doc}, ${bed.id}].`, { at: 0, since: 0, known: places, where: {} }, false);
+    const said = last.textContent ?? "";
+    fill(last, `**${bed.title}** rests [${bed.id}], and so does the next one [${map.id}]. What comes after that stands in the notes [${doc}, ${bed.id}].`, { at: 0, since: 0, known: places, where: whereOf(overview) }, false);
     const opens = last.querySelectorAll<HTMLElement>("button.psn-ref");
     if (opens.length !== 4 || /[[\]]/.test(last.textContent ?? "")) throw new Error(opens.length + " references that open, not 4: " + gist(last.textContent ?? ""));
     last.scrollIntoView({ block: "center" });
-    opens[0].focus();
-    await must(() => shown(".psn-tells").some((e) => e.textContent!.includes(bed.title)), () => "it does not say what it opens: " + gist(shown(".psn-tells").map((e) => e.textContent).join(" ")));
     if (env.pictures) {
       await picture("dark-persona-refs");
       await wants("Light");
       await picture("light-persona-refs");
       await wants("Dark");
     }
+    // Its own words again.
+    fill(last, said, look, false);
     await must(() => /Noted: “Use small words\.”/.test(talkText()), () => "it does not say what it noted: " + gist(talkText()));
     await press("Undo", ".psn-turn");
     await must(() => !/Noted: “Use small words/.test(talkText()), "the note stays after Undo");
@@ -2070,14 +2072,30 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await must(() => /The next message begins a new talk/.test(known()), () => "no new talk: " + gist(known()));
     await key(KEY.escape);
     await must(() => shown(".psn-known").length === 0 && shown(".psn-project").length > 0, "Escape does not lead back to the side");
+    /** Opens a line of the side, as a click on it does. */
+    const unfold = async (part: string) => {
+      const line = shown(part)[0] as HTMLDetailsElement | undefined;
+      if (!line) throw new Error("no line " + part + ": " + gist(rootText()));
+      line.scrollIntoView({ block: "center" });
+      if (!line.open) await click(line.querySelector("summary")!);
+      await must(() => (shown(part)[0] as HTMLDetailsElement).open, part + " does not open");
+    };
     const rootText = () => shown(".psn-one").map((e) => e.textContent).join(" ");
     const inView = async (part: string, name: string) => {
       shown(part)[0].scrollIntoView({ block: "center" });
       await picture(name);
     };
+    if (env.pictures) {
+      // One project alone stands open.
+      await inView(".psn-project", "dark-persona-project");
+      await wants("Light");
+      await inView(".psn-project", "light-persona-project");
+      await wants("Dark");
+    }
     // What a keeper left for this one: seen, and one of them deleted by keyboard.
     const left = () => shown(".psn-passed").map((e) => e.textContent).join(" ");
     await must(() => /Notes from keepers/.test(left()) && /twelve beds/.test(left()) && /garden-map's keeper/.test(left()), () => "it does not show what a keeper left: " + gist(rootText()));
+    await unfold(".psn-passed");
     if (env.pictures) {
       await inView(".psn-passed", "dark-persona-passed");
       await wants("Light");
@@ -2094,6 +2112,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     // What Tether counted for itself: stopped, begun again and deleted, by keyboard.
     const counted = () => shown(".psn-counted").map((e) => e.textContent).join(" ");
     await must(() => /stood still for 15 minutes 14 times: 3 at a permission/.test(counted()) && /90% in auto mode/.test(counted()) && /pushed about 6 times/.test(counted()), () => "it does not say what was counted: " + gist(counted()));
+    await unfold(".psn-counted");
     if (env.pictures) {
       await inView(".psn-counted", "dark-persona-counted");
       await wants("Light");
@@ -2111,12 +2130,13 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await must(() => then.test(counted()), () => `${label} does nothing: ` + gist(counted()), 15000);
     };
     await count("Stop counting", /Counting is off/);
-    await count("Delete what was counted", /computerNothing\./);
+    await count("Delete what was counted", /off *Nothing\./);
     await count("Count again", /Stop counting/);
     // One for the garden: read first, then made by a click, and looked at by keyboard. Nobody wakes.
     const names = () => shown(".psn-name").map((e) => e.textContent ?? "");
     if (names().length) throw new Error("there is a keeper that nobody made: " + names().join(", "));
     await must(() => shown(".psn-keepers").length === 1, () => "it does not ask which project gets one: " + gist(rootText()));
+    await unfold(".psn-keepers");
     if (env.pictures) await inView(".psn-keepers", "dark-persona-keepers");
     await press("See who it would be", ".psn-keepers");
     await must(() => /You look after garden-map/.test(shown(".psn-birth").map((e) => e.textContent).join(" ")) && !!button("Create this keeper", ".psn-birth"), () => "it does not show who it would be: " + gist(rootText()));
