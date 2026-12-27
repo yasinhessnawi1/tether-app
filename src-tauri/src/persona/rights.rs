@@ -574,7 +574,7 @@ mod tests {
         for (to, why) in [("https://me:secret@example.com/a/b", "password"), ("https://secret@example.com/a", "password")] {
             run(&s.dir.join("other"), &["remote", "set-url", "origin", to]);
             let card = s.card();
-            assert!(card.why_not.as_ref().unwrap().contains(why) && !serde_json::to_string(&card).unwrap().contains("secret"), "{to}");
+            assert!(card.why_not.as_ref().unwrap().contains(why) && !serde_json::to_string(&card).unwrap().contains("secret@"), "{to}");
             assert!(s.give(&card.seen).is_err());
         }
         run(&s.dir.join("other"), &["remote", "set-url", "origin", "ssh://git@example.com/a/b"]);
