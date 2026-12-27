@@ -384,11 +384,29 @@ struct State {
     known: Known,
     /// The terminals whose program has called the guard, so it has one.
     heard: HashSet<String>,
+    /// Since when a terminal works on the words of a persona without a sign of its guard.
+    silent: HashMap<String, u64>,
+    /// Turns of a persona that went on without the guard, by terminal.
+    missed: HashMap<String, Missed>,
 }
+
+/// A turn of a persona at which no guard was there, for the person to look at.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Missed {
+    pub at: u64,
+    pub text: String,
+}
+
+/// Claude runs the guard before it begins to think, so this is long.
+const SIGN: u64 = 4000;
+/// A turn that nobody saw is over by then.
+const UNSEEN: u64 = 20_000;
+
+type Told = Box<dyn Fn(&HashMap<String, Missed>) + Send + Sync>;
 
 /// Belongs to the terminals of one Tether.
 #[derive(Default)]
-pub struct Guard(Mutex<State>);
+pub struct Guard(Mutex<State>, Mutex<Option<Told>>);
 
 impl Guard {
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -463,6 +481,7 @@ impl Guard {
     }
 
     pub(crate) fn ends(&self, tab: &str) {
+        self.seen_to(tab);
         let mut s = self.lock();
         s.forget(tab);
         s.save();
@@ -471,6 +490,7 @@ impl Guard {
     /// The person sent what stands there. `works`: a turn runs, so it waits for its end or goes into it. However
     /// often they do that in one turn, only one prompt is taken for theirs without a look at its words.
     pub(crate) fn entered(&self, tab: &str, works: bool, key: Key) {
+        self.seen_to(tab);
         let mut s = self.lock();
         let open = |f: fn(&Sent) -> bool| s.known.sent.get(tab).is_some_and(|sent| sent.iter().any(|w| w.open && w.by == By::Owner && f(w)));
         let has = match key {
@@ -511,8 +531,75 @@ impl Guard {
         self.lock().heard.contains(tab)
     }
 
+    /// `f` hears of the turns of a persona at which no guard was there, whenever that changes.
+    pub(crate) fn on_missed(&self, f: impl Fn(&HashMap<String, Missed>) + Send + Sync + 'static) {
+        *self.1.lock().unwrap_or_else(|p| p.into_inner()) = Some(Box::new(f));
+    }
+
+    fn tell(&self, now: HashMap<String, Missed>) {
+        if let Some(f) = &*self.1.lock().unwrap_or_else(|p| p.into_inner()) {
+            f(&now);
+        }
+    }
+
+    /// The terminals in which words of a persona wait for a sign of the guard.
+    pub(crate) fn waits(&self) -> Vec<String> {
+        self.lock().known.sent.iter().filter(|(_, sent)| sent.iter().any(|w| w.open && w.by == By::Persona)).map(|(tab, _)| tab.clone()).collect()
+    }
+
+    /// The hook of a prompt says that the guard was there. When a turn of a persona goes on without that, it is stopped
+    /// and the person hears of it. `works`: None is not known. `stop`: false when that is not safe now.
+    pub(crate) fn no_sign(&self, tab: &str, works: Option<bool>, now: u64, stop: impl FnOnce() -> bool) {
+        let mut s = self.lock();
+        let Some(sent) = s.known.sent.get(tab).and_then(|all| all.iter().find(|w| w.open && w.by == By::Persona)).map(|w| w.at) else {
+            s.silent.remove(tab);
+            return;
+        };
+        let since = s.silent.get(tab).copied();
+        let over = match (works, since) {
+            (Some(true), None) => {
+                s.silent.insert(tab.into(), now);
+                return;
+            }
+            (Some(true), Some(t)) if now.saturating_sub(t) >= SIGN => false,
+            (Some(false), Some(_)) => true,
+            (Some(false), None) if now.saturating_sub(sent) >= UNSEEN && s.heard.contains(tab) => true,
+            _ => return,
+        };
+        // Until its guard is heard again no persona sets anything going there.
+        s.heard.remove(tab);
+        s.silent.remove(tab);
+        for w in s.known.sent.get_mut(tab).into_iter().flatten().filter(|w| w.by == By::Persona) {
+            w.open = false;
+        }
+        s.save();
+        drop(s);
+        let how = if over { "That turn is over. Look at what it did." } else if stop() { "Tether has stopped it." } else { "Tether could not stop it safely. Look at it now, and press Escape there if it still works." };
+        let mut s = self.lock();
+        s.missed.insert(tab.into(), Missed { at: now, text: format!("A persona set this going, and Tether's guard was not there. {how}") });
+        let all = s.missed.clone();
+        drop(s);
+        self.tell(all);
+    }
+
+    /// The person has seen to it, or the guard is there again.
+    fn seen_to(&self, tab: &str) {
+        let mut s = self.lock();
+        if s.missed.remove(tab).is_some() {
+            let all = s.missed.clone();
+            drop(s);
+            self.tell(all);
+        }
+    }
+
     /// What the guard in a session asks.
     pub(crate) fn answer(&self, tab: Option<&str>, what: &Value, rest: Rest) -> Value {
+        if what["there"] == true {
+            return json!({ "there": true });
+        }
+        if what["prompt"].is_string() {
+            self.seen_to(tab.unwrap_or_default());
+        }
         let mut s = self.lock();
         s.heard.insert(tab.unwrap_or_default().into());
         if what["starts"] == true {
@@ -537,6 +624,7 @@ fn answered(known: &mut Known, tab: Option<&str>, what: &Value, rest: Rest) -> V
 impl State {
     fn forget(&mut self, tab: &str) {
         self.heard.remove(tab);
+        self.silent.remove(tab);
         self.known.turns.remove(tab);
         self.known.sent.remove(tab);
         self.known.tidy();
@@ -593,6 +681,46 @@ pub(super) fn alone(dir: &Path, tab: Option<&str>, what: &Value) -> Option<Value
 mod tests {
     use super::*;
     use By::{Nobody, Owner, Persona};
+
+    #[test]
+    fn a_turn_of_a_persona_without_a_sign_of_the_guard_is_stopped_and_the_person_hears_of_it() {
+        let g = Guard::default();
+        let told = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let t = told.clone();
+        g.on_missed(move |all| t.lock().unwrap().push(all.get(TAB).map(|m| m.text.clone())));
+        let hears = |what: Value| g.answer(Some(TAB), &what, REST);
+        let never = || -> bool { panic!("it was there") };
+        let prompt = || hears(json!({ "prompt": "Go on.", "id": "a", "mode": "auto" }));
+        assert_eq!(hears(json!({ "there": true })), json!({ "there": true }));
+        assert!(!g.stands(TAB), "to ask whether it is there says nothing of a session");
+        hears(json!({ "starts": true }));
+        // It was there at the prompt.
+        assert!(g.wrote(TAB, Persona, "Go on.", false) && g.waits() == [TAB]);
+        g.no_sign(TAB, Some(true), 1000, never);
+        prompt();
+        assert!(g.waits().is_empty());
+        g.no_sign(TAB, Some(true), 90_000, never);
+        assert!(told.lock().unwrap().is_empty() && g.stands(TAB));
+        // It was not, three ways.
+        for (works, stops, says) in [(true, true, "has stopped it"), (true, false, "could not stop it"), (false, true, "is over")] {
+            hears(json!({ "starts": true }));
+            g.wrote(TAB, Persona, "Go on.", false);
+            g.no_sign(TAB, None, 1000, never);
+            g.no_sign(TAB, Some(true), 1000, never);
+            g.no_sign(TAB, Some(true), 1000 + SIGN - 1, never);
+            g.no_sign(TAB, Some(works), 1000 + SIGN, || stops);
+            assert!(told.lock().unwrap().last().unwrap().as_ref().unwrap().contains(says), "{says}");
+            assert!(!g.stands(TAB) && g.waits().is_empty(), "no persona goes on there");
+            // Its guard is there again, or the person has written there.
+            if stops { drop(prompt()) } else { g.entered(TAB, true, Key::Sends) }
+            assert_eq!(told.lock().unwrap().last(), Some(&None));
+        }
+        // The words of the person need no sign.
+        g.wrote(TAB, Owner, "Go on.", false);
+        assert!(g.waits().is_empty());
+        g.no_sign(TAB, Some(true), 1000, never);
+        g.no_sign(TAB, Some(true), 90_000, never);
+    }
 
     const TAB: &str = "pty-1";
     const REST: Rest = Rest { works: Some(false), rested: None };

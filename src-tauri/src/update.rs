@@ -885,6 +885,8 @@ mod tests {
             exchange(&new, &app).unwrap();
             assert_eq!(std::fs::read(&app).unwrap(), program(n));
             assert_eq!(std::fs::read(&new).unwrap(), program(n - 1), "for the way back");
+            // What a session that runs calls by this path, such as its guard, is the new one.
+            assert!(Command::new(&app).args(["-n", "1", "127.0.0.1"]).stdout(Stdio::null()).status().unwrap().success());
         }
         assert!(!sweep(&app), "they are still in use");
         assert!(held.iter_mut().all(|h| h.try_wait().unwrap().is_none()), "none was ended");

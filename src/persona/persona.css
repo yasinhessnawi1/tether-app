@@ -23,7 +23,7 @@
 .psn-keepers > summary { font-size: 13px; font-weight: 600; cursor: pointer; }
 .psn-keepers > details > summary { cursor: pointer; }
 .psn-lines { margin: 2px 0 10px; padding-left: 18px; list-style: disc; }
-.psn-lines > li { padding: 1px 0; }
+.psn-lines > li { padding: 2px 0; }
 .psn-leave { margin-top: 18px; }
 .psn-passed > details > summary { cursor: pointer; }
 .psn-counted > div { margin-top: 5px; }

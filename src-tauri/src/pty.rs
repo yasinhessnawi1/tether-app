@@ -991,6 +991,10 @@ impl PtyManager {
         // On another machine the helper would look for a Tether there.
         let local = ssh::is_local(&spec.machine);
         let hook = self.inner.ask_hook.get().filter(|_| local);
+        if first.by == By::Persona {
+            let (exe, place) = hook.ok_or("a persona starts a session only where Tether can look at it")?;
+            crate::guard::is_there(exe, place.as_deref(), None)?;
+        }
         let mut asks = hook.map(|(exe, place)| crate::ask::hooks(exe, place.as_deref()));
         let account = spec.env_config_dir.clone();
         let room = self.inner.room.get().filter(|_| local && !lock(&self.inner.refused).contains(&account));
@@ -1000,7 +1004,7 @@ impl PtyManager {
             }
         }
         if let (Some(hooks), Some((exe, place))) = (asks.as_mut(), hook) {
-            crate::guard::with(hooks, exe, place.as_deref());
+            crate::guard::with(hooks, exe, place.as_deref(), first.by);
         }
         // Claude runs it in a shell, and on Windows that may be one of several. Only where the
         // limits are shown: a Tether without a place of its own is a Mac's.
@@ -2059,9 +2063,34 @@ impl PtyManager {
         self.nudge_for(By::Nobody, id, words)
     }
 
+    /// Whether a persona can set this session going: its guard stands and answers now. Err: why not, for the persona.
+    pub fn guard_of(&self, id: &str) -> Result<(), String> {
+        if !self.inner.guard.stands(id) {
+            return Err("Tether's guard has not been heard in this session, so nothing is set going there.".into());
+        }
+        let (exe, place) = self.inner.ask_hook.get().ok_or("Tether cannot look at this session")?;
+        crate::guard::is_there(exe, place.as_deref(), Some(id))
+    }
+
+    /// Turns that a persona set going need a sign of the guard.
+    pub(crate) fn look_for_signs(&self) {
+        for id in self.inner.guard.waits() {
+            let line = lock(&self.inner.entries).get(&id).map(|e| Arc::clone(&e.line));
+            let Some(works) = line.as_ref().map(|l| lock(l).for_guard().works) else { continue };
+            self.inner.guard.no_sign(&id, works, crate::shelf::now(), || {
+                // In a dialog, and with a draft at the prompt, Escape means something else.
+                let safe = line.is_some_and(|l| {
+                    let l = lock(&l);
+                    !l.dialog && !l.touched && !l.saying
+                });
+                safe && self.escape(&id).is_ok()
+            });
+        }
+    }
+
     /// The same for somebody. A persona sets nothing going where no guard stands.
     pub fn nudge_for(&self, by: By, id: &str, words: &str) -> bool {
-        if by == By::Persona && !self.inner.guard.stands(id) {
+        if by == By::Persona && self.guard_of(id).is_err() {
             return false;
         }
         self.look_now(id, false);

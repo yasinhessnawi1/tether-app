@@ -53,14 +53,27 @@ const AGAIN: &str = "If the person has just asked for this, it goes when they sa
 const SILENT: &str = "This waits for the person. The other side did not say in time how this branch stands there: which one is its first branch, and which pull requests are open for it. Try it again later, or go on with something else.";
 const LATE: &str = "This waits for the person. It took too long to find out what this would do. Try it again later, or go on with something else.";
 const UNWRITTEN: &str = "This waits for the person. What is let through is written down for the person first, and that failed. Go on with something else.";
+/// What a session of a persona says when this program cannot be started, wherever a shell runs it.
+const GONE: &str = "Tether could not be asked, so this waits. A persona started this session, and there nothing goes on without Tether. To work in it yourself, open Tether and open this session again from there.";
+/// A question that nothing depends on.
+const THERE: &str = "TetherAsksItself";
+/// So long it may take to say that it is there.
+const SAYS_SO: Duration = Duration::from_secs(5);
 const UNASKED: &str = "This session asks for no permission, so only the person sets it going.";
 
-/// Puts the guard beside the hooks that Tether gives a session already, for `claude --settings`.
-pub(crate) fn with(hooks: &mut Value, exe: &str, place: Option<&str>) {
+/// Puts the guard beside the hooks that Tether gives a session already, for `claude --settings`. `first`: with what
+/// it starts. One that a persona starts stops when the guard cannot run. In one of the person that would stop them too.
+pub(crate) fn with(hooks: &mut Value, exe: &str, place: Option<&str>, first: By) {
     let args: Vec<&str> = std::iter::once("--guard").chain(place).collect();
     let mut add = |event: &str, tools: Option<&str>, within: u32| {
         let mut hook = crate::ask::command(cfg!(windows), exe, &args);
         hook["timeout"] = json!(within);
+        if first == By::Persona && event != START {
+            hook["onFailure"] = json!("block");
+            if let (false, Some(command)) = (cfg!(windows), hook["command"].as_str()) {
+                hook["command"] = json!(format!("{command} || {{ echo {} >&2; exit 2; }}", crate::ssh::sh_quote(GONE)));
+            }
+        }
         let mut one = json!({ "hooks": [hook] });
         if let Some(tools) = tools {
             one["matcher"] = json!(tools);
@@ -74,6 +87,21 @@ pub(crate) fn with(hooks: &mut Value, exe: &str, place: Option<&str>) {
     add(START, None, PROMPT_WITHIN);
     add(PROMPT, None, PROMPT_WITHIN);
     add(STEP, Some(TOOLS), STEP_WITHIN);
+}
+
+/// Runs what a hook would run, with a question that nothing depends on. Err: why a persona may set nothing going.
+pub(crate) fn is_there(exe: &str, place: Option<&str>, tab: Option<&str>) -> Result<(), String> {
+    let args: Vec<&str> = std::iter::once("--guard").chain(place).collect();
+    let hook = crate::ask::command(cfg!(windows), exe, &args);
+    let command = hook["command"].as_str().unwrap_or_default();
+    let mut c = if cfg!(windows) { std::process::Command::new(command) } else { std::process::Command::new("/bin/sh") };
+    if cfg!(windows) { c.args(&args) } else { c.args(["-c", command]) };
+    c.env(crate::ask::TAB, tab.unwrap_or_default());
+    let said = crate::ssh::run_with_timeout(c, Some(json!({ "hook_event_name": THERE }).to_string().as_bytes()), SAYS_SO);
+    match said {
+        Ok((true, out, _)) if serde_json::from_slice::<Value>(&out).is_ok_and(|v| v["there"] == true) => Ok(()),
+        _ => Err("Tether's guard does not answer, so nothing is set going. Look whether Tether has just been updated or moved, and open it again.".into()),
+    }
 }
 
 /// `tether --guard`. When something goes wrong before it is known that this turn is looked at, the session goes
@@ -121,6 +149,12 @@ fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value, 
             // It goes on whatever is said, and hears nothing of it.
             crate::ask::room(dir, tab, what);
             None
+        }
+        // Only Tether itself counts here, and not what it has left behind.
+        THERE => {
+            what["there"] = json!(true);
+            let said = crate::ask::room(dir, tab, what).and_then(|a| serde_json::from_str::<Value>(&a).ok())?;
+            (said["there"] == true).then_some(said)
         }
         PROMPT => {
             (what["prompt"], what["mode"]) = (json!(said("prompt")), json!(said("permission_mode")));
@@ -728,6 +762,30 @@ mod tests {
     }
 
     #[test]
+    fn a_session_that_a_persona_started_stops_when_the_guard_cannot_run() {
+        let of = |by: By, event: &str, exe: &str| {
+            let mut hooks = json!({});
+            with(&mut hooks, exe, None, by);
+            hooks[event][0]["hooks"][0].clone()
+        };
+        for event in [PROMPT, STEP] {
+            assert_eq!(of(By::Persona, event, "/x")["onFailure"], "block");
+            assert!([By::Owner, By::Nobody].iter().all(|by| of(*by, event, "/x")["onFailure"].is_null()), "the person's own work goes on");
+        }
+        assert!(of(By::Persona, START, "/x")["onFailure"].is_null());
+        #[cfg(unix)]
+        {
+            let runs = |by: By, exe: &str| std::process::Command::new("/bin/sh").args(["-c", of(by, STEP, exe)["command"].as_str().unwrap()]).stdin(std::process::Stdio::null()).output().unwrap();
+            let gone = runs(By::Persona, "/no where/tether");
+            assert!(gone.status.code() == Some(2) && String::from_utf8_lossy(&gone.stderr).contains(GONE));
+            assert_eq!(runs(By::Persona, "/usr/bin/true").status.code(), Some(0));
+            assert_eq!(runs(By::Owner, "/no where/tether").status.code(), Some(127), "Claude goes on after that");
+            // Nothing is set going where it does not answer as it should.
+            assert!(["/no where/tether", "/usr/bin/true", "/bin/echo"].iter().all(|exe| is_there(exe, None, None).is_err()));
+        }
+    }
+
+    #[test]
     fn what_hangs_or_fails_is_a_no_once_the_turn_is_known_to_be_looked_at() {
         let soon = Duration::from_millis(100);
         let hangs = |known: &AtomicBool, is: bool| {
@@ -759,7 +817,7 @@ mod tests {
     fn it_stands_beside_the_other_hooks() {
         let mut hooks = crate::ask::hooks("/My App/tether", None);
         crate::hears::with(&mut hooks);
-        with(&mut hooks, "/My App/tether", Some("lent"));
+        with(&mut hooks, "/My App/tether", Some("lent"), By::Owner);
         assert_eq!((hooks[PROMPT].as_array().unwrap().len(), &hooks[PROMPT][0]["hooks"][0]["type"]), (2, &json!("mcp_tool")));
         assert_eq!((hooks[STEP][0]["matcher"].as_str(), hooks[STEP][0]["hooks"][0]["timeout"].as_u64()), (Some(TOOLS), Some(60)));
         #[cfg(not(windows))]

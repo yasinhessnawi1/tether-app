@@ -166,6 +166,8 @@ fn show_questions(app: &AppHandle) {
         let _ = h.emit_to(MAIN_WINDOW, "tether://shelf", machine);
     });
     let h = app.clone();
+    ptys.guard().on_missed(move |all| drop(h.emit_to(MAIN_WINDOW, "tether://missed", all)));
+    let h = app.clone();
     ptys.news().on_change(move || drop(h.emit_to(MAIN_WINDOW, "tether://news", ())));
     let h = app.clone();
     ptys.shelf().on_change(move || {

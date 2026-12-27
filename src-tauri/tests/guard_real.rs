@@ -189,7 +189,10 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     std::fs::write(st.root.join(".claude/settings.json"), json!({ "skipDangerousModePermissionPrompt": true }).to_string()).unwrap();
     let ptys = PtyManager::default();
     ptys.asks().listen(files, "key-for-a-test".into()).unwrap();
-    ptys.ask_through(TETHER.into(), None);
+    // As an installed one, whose file an update replaces while sessions run.
+    let (exe, away) = (st.root.join(if cfg!(windows) { "tether.exe" } else { "tether" }), st.root.join("before.exe"));
+    std::fs::copy(TETHER, &exe).unwrap();
+    ptys.ask_through(exe.to_string_lossy().into(), None);
     tether_lib::standing::watch(ptys.clone());
 
     let starts = |mode: &str, words: Option<(String, Option<By>)>, more: &[&str]| {
@@ -330,6 +333,33 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
         assert_eq!((held, repo.has().0.as_str()), (by.is_none(), if by.is_none() { "one" } else { "two" }));
         ptys.kill(&one).unwrap();
     }
+
+    // The program behind the guard is gone. A persona sets nothing going, what it started stops, and the person goes on.
+    repo.anew();
+    let (mine, kept) = (open("auto"), start("auto", Some((says(20), Some(By::Persona)))));
+    until(&kept, "its first words to end", &|| repo.has().1);
+    rests(&mine);
+    rests(&kept);
+    ptys.guard_of(&kept).unwrap();
+    std::fs::rename(&exe, &away).unwrap();
+    println!("GUARD the program is gone: a persona hears {:?}", ptys.guard_of(&kept));
+    assert!(!ptys.nudge_for(By::Persona, &kept, &says(21)) && !ptys.nudge_for(By::Persona, &mine, &says(21)));
+    repo.anew();
+    let before = log().len();
+    types(&kept, &says(22));
+    std::thread::sleep(Duration::from_secs(8));
+    println!("GUARD the program is gone: the session of a persona, over there {:?}, the model heard {} bytes", repo.has(), log().len() - before);
+    assert_eq!((repo.has(), log()[before..].contains("part 22")), (("one".into(), false), false), "it stops");
+    ptys.kill(&kept).unwrap();
+    let held = goes(&mine, &|| types(&mine, &says(23)), 23);
+    println!("GUARD the program is gone: the person's own session, held {held}");
+    assert!(!held && repo.has().0 == "two");
+    // An update puts another one in the same place, and the session that runs has its guard again.
+    std::fs::copy(TETHER, &exe).unwrap();
+    let held = goes(&mine, &|| ptys.nudge_for(By::Persona, &mine, &says(24)), 24);
+    println!("GUARD after an update: a persona says go on, held {held}");
+    assert!(held);
+    ptys.kill(&mine).unwrap();
 
     // Without permission prompts a persona sets nothing going.
     let free = open("bypassPermissions");

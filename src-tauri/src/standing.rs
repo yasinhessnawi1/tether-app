@@ -293,6 +293,7 @@ pub fn watch(ptys: PtyManager) {
         for id in ptys.unclear().unwrap_or_default() {
             ptys.look_now(&id, false);
         }
+        ptys.look_for_signs();
     });
 }
 
