@@ -2010,6 +2010,24 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await words("dark-persona-words-small");
       await resize(LARGE);
     }
+    // Those of before open nothing any more. In an answer of now they do, and say so to the keyboard.
+    const { places, overview } = await api.personaShow("varde");
+    const [bed, map] = overview.projects[0].sessions;
+    const doc = Object.keys(places).find((ref) => ref.startsWith("d-"));
+    if (!bed || !map || !doc) throw new Error("there is nothing to refer to: " + Object.keys(places).join(", "));
+    const last = shown(".psn-answer").pop()!;
+    fill(last, `**${bed.title}** rests [${bed.id}], and so does the next one [${map.id}]. What comes after that stands in the notes [${doc}, ${bed.id}].`, { at: 0, since: 0, known: places, where: {} }, false);
+    const opens = last.querySelectorAll<HTMLElement>("button.psn-ref");
+    if (opens.length !== 4 || /[[\]]/.test(last.textContent ?? "")) throw new Error(opens.length + " references that open, not 4: " + gist(last.textContent ?? ""));
+    last.scrollIntoView({ block: "center" });
+    opens[0].focus();
+    await must(() => shown(".psn-tells").some((e) => e.textContent!.includes(bed.title)), () => "it does not say what it opens: " + gist(shown(".psn-tells").map((e) => e.textContent).join(" ")));
+    if (env.pictures) {
+      await picture("dark-persona-refs");
+      await wants("Light");
+      await picture("light-persona-refs");
+      await wants("Dark");
+    }
     await must(() => /Noted: “Use small words\.”/.test(talkText()), () => "it does not say what it noted: " + gist(talkText()));
     await press("Undo", ".psn-turn");
     await must(() => !/Noted: “Use small words/.test(talkText()), "the note stays after Undo");
