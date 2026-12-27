@@ -31,6 +31,9 @@ const NAME: usize = 120;
 const OUTPUT: u64 = 32 * 1024;
 /// The end of an agent's conversation, and the most of one text in it.
 const TALK: u64 = 1024 * 1024;
+/// Looked at often: the end of it for the last step, and the journal of a workflow.
+const LAST: u64 = 64 * 1024;
+const JOURNAL: u64 = 8 * 1024 * 1024;
 const TEXT: usize = 8 * 1024;
 const ROWS: usize = 200;
 /// What a watcher has said, and the most of one of its words.
@@ -335,6 +338,15 @@ pub struct Item {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens: Option<u64>,
+    /// What it does now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub does: Option<String>,
+    /// It waits for something, or for its turn.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub waits: bool,
+    /// Of the agents of a workflow that have begun: how many are done, and how many there are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub done: Option<(usize, usize)>,
 }
 
 /// Everybody else who knows what runs.
@@ -393,11 +405,14 @@ fn items(things: &[Thing], o: &Others) -> Vec<Item> {
                 },
                 model: None,
                 tokens: None,
+                does: None,
+                waits: false,
+                done: None,
             }
         })
         .collect();
     let mut known: HashSet<String> = things.iter().map(|t| t.id.clone()).collect();
-    let bare = |id: &str, what, name: &str, inside| Item { id: id.into(), what, name: name.into(), command: String::new(), at: 0, runs: true, how: String::new(), inside, reads: what == What::Agent, model: None, tokens: None };
+    let bare = |id: &str, what, name: &str, inside| Item { id: id.into(), what, name: name.into(), command: String::new(), at: 0, runs: true, how: String::new(), inside, reads: what == What::Agent, model: None, tokens: None, does: None, waits: false, done: None };
     // It began before a /clear, or further back than was read.
     for (at, n) in list.into_iter().flat_map(|(at, all)| all.iter().map(move |n| (*at, n))) {
         let gone = o.idle.is_some_and(|i| i >= at) || stopped(&n.id, 0).is_some() || agent(&n.id).and_then(over).is_some();
@@ -415,6 +430,9 @@ fn items(things: &[Thing], o: &Others) -> Vec<Item> {
         if let Some(a) = agent(&i.id) {
             i.model = a["model"].as_str().map(|m| short(m, NAME));
             i.tokens = a["tokens"].as_u64();
+            i.waits = i.runs && (a["status"] == "waiting" || a["task"] == "pending");
+            // Without a word about its progress Claude puts the name of its task there.
+            i.does = a["label"].as_str().filter(|l| i.runs && Some(*l) != a["description"].as_str()).map(|l| short(l, NAME)).filter(|l| !l.is_empty());
             if i.at == 0 {
                 i.at = a["at"].as_u64().unwrap_or(0);
             }
@@ -515,6 +533,45 @@ fn talk(path: &Path) -> Result<Value, String> {
     Ok(json!({ "rows": out, "cut": cut }))
 }
 
+/// The last step of an agent, or its last words.
+fn doing(path: &Path) -> Option<String> {
+    let len = std::fs::symlink_metadata(path).ok().filter(|m| m.is_file())?.len();
+    let bytes = read::part(path, len.saturating_sub(LAST), len).ok()?;
+    let (all, _) = read::lines(&bytes);
+    all.iter().rev().find_map(|(_, line)| {
+        let v: Value = serde_json::from_slice(line).ok()?;
+        let said = v["message"]["content"].as_array().filter(|_| v["type"] == "assistant")?;
+        said.iter().rev().find_map(|b| {
+            let text = match b["type"].as_str()? {
+                "text" => b["text"].as_str()?.to_string(),
+                "tool_use" => {
+                    let what = ["description", "file_path", "pattern", "command", "url", "query"].iter().find_map(|k| b["input"][*k].as_str());
+                    [b["name"].as_str(), what].into_iter().flatten().collect::<Vec<_>>().join(": ")
+                }
+                _ => return None,
+            };
+            Some(short(&text, NAME)).filter(|t| !t.is_empty())
+        })
+    })
+}
+
+/// How many agents of a workflow are done, and how many have begun, as its own journal says.
+fn progress(dir: &Path) -> Option<(usize, usize)> {
+    let mut text = Vec::new();
+    File::open(dir.join("journal.jsonl")).ok()?.take(JOURNAL).read_to_end(&mut text).ok()?;
+    let (mut begun, mut done) = (HashSet::new(), HashSet::new());
+    for (_, line) in read::lines(&text).0 {
+        let Ok(v) = serde_json::from_slice::<Value>(line) else { continue };
+        let Some(id) = v["agentId"].as_str() else { continue };
+        match v["type"].as_str() {
+            Some("started") => begun.insert(id.to_string()),
+            Some("result") => done.insert(id.to_string()),
+            _ => false,
+        };
+    }
+    (!begun.is_empty()).then(|| (done.intersection(&begun).count(), begun.len()))
+}
+
 /// The agents of a workflow that have begun, the newest first.
 fn agents_of(dir: &Path) -> Value {
     let mut all: Vec<(u64, String, String)> = std::fs::read_dir(dir)
@@ -583,7 +640,17 @@ impl Here<'_> {
 
     /// `can`: the mod is there, so one can be stopped and written to.
     pub fn list(&self, scan: &Mutex<Scan>) -> Result<Value, String> {
-        let (items, _) = self.with(scan, "")?;
+        let (mut items, _) = self.with(scan, "")?;
+        if let Some(agents) = self.script.as_ref().map(|s| s.with_extension("").join("subagents")) {
+            let runs: HashMap<String, String> = lock(scan).things.iter().filter_map(|t| Some((t.id.clone(), t.run.clone()?))).collect();
+            for i in items.iter_mut().filter(|i| i.runs) {
+                match i.what {
+                    What::Agent if i.does.is_none() => i.does = doing(&agents.join(format!("agent-{}.jsonl", i.id))),
+                    What::Workflow => i.done = runs.get(&i.id).and_then(|r| progress(&agents.join("workflows").join(r))),
+                    _ => {}
+                }
+            }
+        }
         Ok(json!({ "items": items, "can": self.ptys.doors().live(self.tab) }))
     }
 
@@ -710,6 +777,24 @@ mod tests {
     }
     fn list(at: u64, ids: &[&str]) -> Option<(u64, Vec<Named>)> {
         Some((at, ids.iter().map(|id| Named { id: id.to_string(), what: What::Command, name: "n".into() }).collect()))
+    }
+
+    #[test]
+    fn what_an_agent_does_and_how_far_a_workflow_is() {
+        let d = dir("does");
+        let path = d.0.join("agent-a1.jsonl");
+        assert_eq!(doing(&path), None);
+        put(&path, &[call("t1", json!({ "command": "ls", "description": "Lists the\nreeds" })), result("t1", 1000, json!({}))]);
+        assert_eq!(doing(&path).as_deref(), Some("x: Lists the reeds"));
+        put(&path, &[json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": "Two herons." }] } })]);
+        assert_eq!(doing(&path).as_deref(), Some("Two herons."));
+        assert_eq!(progress(&d.0), None);
+        let j = |t: &str, id: &str| json!({ "type": t, "key": "k", "agentId": id });
+        put(&d.0.join("journal.jsonl"), &[j("started", "a1"), j("started", "a2"), j("result", "a1"), j("later", "a3"), j("result", "a9")]);
+        assert_eq!(progress(&d.0), Some((1, 2)));
+        let agent = |label: &str, status: &str| Others { agents: Some(vec![json!({ "id": "a1", "status": status, "description": "Looks", "label": label })]), ..Others::default() };
+        let of = |o: Others| items(&[one(What::Agent, "a1", 1000)], &o).remove(0);
+        assert_eq!((of(agent("Looks", "running")).does, of(agent("Counts herons", "running")).does.as_deref(), of(agent("", "waiting")).waits), (None, Some("Counts herons"), true));
     }
 
     #[test]

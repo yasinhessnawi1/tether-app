@@ -61,6 +61,9 @@ pub struct Part {
     pub text: String,
 }
 
+/// The most of a suggested prompt, in letters.
+const SUGGESTED: usize = 500;
+
 #[derive(Default)]
 struct In {
     texts: Vec<Text>,
@@ -78,6 +81,8 @@ struct In {
     answers: HashMap<u64, Value>,
     /// What went from Claude's box to Claude last.
     submitted: VecDeque<String>,
+    /// What Claude would say next in the person's place, dim in its empty box.
+    suggests: Option<String>,
     /// The commands that began by the key of the box, with their words.
     ran: VecDeque<(String, String)>,
 }
@@ -350,6 +355,10 @@ impl Doors {
         self.get(tab).is_some_and(|d| lock(&d.state).ran.iter().any(|(name, args)| is(name, args)))
     }
 
+    pub fn suggests(&self, tab: &str) -> Option<String> {
+        self.get(tab).and_then(|d| lock(&d.state).suggests.clone())
+    }
+
     pub fn submitted(&self, tab: &str, is: impl Fn(&str) -> bool) -> bool {
         self.get(tab).is_some_and(|d| lock(&d.state).submitted.iter().any(|t| is(t)))
     }
@@ -480,6 +489,7 @@ impl Door {
             match item["what"].as_str().unwrap_or_default() {
                 "piece" => {
                     shown = true;
+                    s.suggests = None;
                     if s.over.take().is_some() {
                         s.texts.clear();
                     }
@@ -510,7 +520,12 @@ impl Door {
                     s.open = None;
                     s.texts.clear();
                 }
+                "suggest" => {
+                    s.suggests = Some(text().chars().take(SUGGESTED).collect::<String>()).filter(|t| !t.trim().is_empty());
+                    shown = true;
+                }
                 "submit" => {
+                    s.suggests = None;
                     s.submitted.push_back(text().into());
                     if s.submitted.len() > 8 {
                         s.submitted.pop_front();
@@ -937,6 +952,13 @@ mod tests {
         new.again(&f.0, "1");
         post(&at, json!([{ "what": "submit", "text": "y" }]));
         assert!(new.submitted("1", |t| t == "y"));
+        // What Claude suggests is over with the next word of anybody.
+        post(&at, json!([{ "what": "suggest", "text": "count them" }]));
+        assert_eq!(new.suggests("1").as_deref(), Some("count them"));
+        post(&at, json!([{ "what": "submit", "text": "no" }]));
+        assert_eq!(new.suggests("1"), None);
+        post(&at, json!([{ "what": "suggest", "text": " " }]));
+        assert_eq!(new.suggests("1"), None);
         #[cfg(unix)]
         assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(at.parent().unwrap()).unwrap().permissions()) & 0o777, 0o700);
     }

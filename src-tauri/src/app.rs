@@ -1270,6 +1270,7 @@ pub fn run() {
             talk::commands::talk_task,
             talk::commands::talk_now,
             talk::commands::talk_picture,
+            talk::commands::talk_file,
             talk::commands::talk_stop,
             talk::commands::talk_restart,
             talk::commands::talk_close,
