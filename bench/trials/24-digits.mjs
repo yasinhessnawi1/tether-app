@@ -163,7 +163,14 @@ async function race(t, name, out) {
       const answered = went(i);
       const at = answered && s.events.find((e) => e.what === "model.asked" && e.play === play && e.step === i + 1).at - pressed;
       rows.push({ when: `${from} ${ms}`, answered, at, "dialog after the key": came - pressed, note: s.events.filter((e) => e.what === "mod.pressed-note" && e.made >= pressed - 5).length });
-      for (let j = 0; j < 5 && !went(i); j++) (await pause(1800), s.press("1"), await pause(700));
+      // A digit that came too early stands in the box, and with words there a dialog takes none.
+      for (let j = 0; j < 5 && !went(i); j++) {
+        await pause(1500);
+        if (!(await s.door.order("fill", { text: "" }).catch(() => ({}))).isFilled) s.press("\x15");
+        await pause(300);
+        s.press("1");
+        await pause(700);
+      }
       if (!went(i)) throw new Error(`the dialog ${i} takes no digit any more\n${s.screen()}`);
       await s.door.order("fill", { text: "" }).catch(String);
     }
