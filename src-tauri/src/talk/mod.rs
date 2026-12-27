@@ -1238,7 +1238,7 @@ mod tests {
             let line = json!({ "type": "user", "uuid": uuid, "parentUuid": null, "gitBranch": "main", "message": { "content": text } }).to_string() + "\n";
             std::fs::OpenOptions::new().create(true).append(true).open(project.join(format!("{id}.jsonl"))).unwrap().write_all(line.as_bytes()).unwrap();
         };
-        let mut v = View { file: Some(file.clone()), ..View::default() };
+        let mut v = View { file: Some(Its::at(file.clone())), ..View::default() };
         runs(a, "idle", "");
         let s = v.look(None, Some(Doing::Rests));
         assert_eq!((s.rows.len(), s.anew, s.facts.state, s.facts.newer, s.facts.broken), (0, false, State::Prompt, true, None));
@@ -1258,7 +1258,7 @@ mod tests {
         // its file ends in one brace too many: the page is that of a tab that is shown for the first time
         let whole = std::fs::read_to_string(&file).unwrap();
         std::fs::write(&file, whole.clone() + "}\n").unwrap();
-        let s = View { file: Some(file.clone()), ..View::default() }.look(None, Some(Doing::Rests));
+        let s = View { file: Some(Its::at(file.clone())), ..View::default() }.look(None, Some(Doing::Rests));
         assert_eq!((s.rows[0].text.as_str(), s.facts.session.as_deref(), s.facts.state, s.facts.guessed), ("Anew", Some(b), State::Prompt, true));
         // no file names a session: the one its terminal was started with
         let s = View { started: Some(a.into()), ..View::default() }.look(None, Some(Doing::Rests));
