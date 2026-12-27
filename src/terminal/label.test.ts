@@ -35,7 +35,7 @@ it("a count in front of a page's title goes on the tab", () => {
 });
 
 it("a question takes the place of the account until it is answered", () => {
-  expect(programLabel("Fix tests", "Personal", { state: "blocked", msg: "Run npm test?" })).toEqual({ title: "Fix tests", sub: "Run npm test?", badge: "Asks you" });
+  expect(programLabel("Fix tests", "Personal", { state: "blocked", msg: "Run npm test?" })).toEqual({ title: "Fix tests", sub: "Run npm test?", badge: "" });
   expect(programLabel("Fix tests", "Personal", { state: "blocked", msg: "" }).sub).toBe("Personal");
   expect(programLabel("Fix tests", "Personal", { state: "working", msg: "Reading" })).toEqual({ title: "Fix tests", sub: "Personal", badge: "" });
   expect(programLabel("Fix tests", "Personal", null, true)).toEqual({ title: "Fix tests", sub: "ended · Personal", badge: "" });

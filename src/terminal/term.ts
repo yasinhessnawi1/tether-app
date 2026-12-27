@@ -798,6 +798,11 @@ export class TermView {
     if (this.exited) this.restart(say);
   }
 
+  /** Started again it goes on with what was said. */
+  resumes(): boolean {
+    return !!this.spec && (this.hooks.restartSpec?.(this.spec) ?? this.spec).args?.includes("--resume") === true;
+  }
+
   private restart(say: string | null = null): void {
     if (!this.spec || this.disposed || this.starting) return;
     let spec = this.spec;

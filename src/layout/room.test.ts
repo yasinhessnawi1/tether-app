@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { isLow, isSmall, room } from "./room";
+import { isLow, isSmall, moved, room, within } from "./room";
 
 const auto = { hand: null, both: false, last: "claude" } as const;
 const columns = (claude: number, text: number) => Math.floor((claude - 24) / (0.618 * text));
@@ -65,4 +65,20 @@ test("folds the lower part of a low sidebar, sooner with large text", () => {
   expect(isLow(599, 100)).toBe(true);
   expect(isLow(600, 100)).toBe(false);
   expect(isLow(800, 150)).toBe(true);
+});
+
+test.each([
+  ["ArrowLeft", true, 284],
+  ["ArrowRight", true, 316],
+  ["ArrowUp", true, null],
+  ["ArrowUp", false, 284],
+  ["ArrowDown", false, 316],
+  ["ArrowRight", false, null],
+  ["Home", true, 180],
+  ["End", false, 400],
+  ["a", true, null],
+])("%s moves a splitter that stands (%s) to %s", (key, upright, to) => expect(moved({ now: 300, min: 180, max: 400 }, key, upright)).toBe(to));
+test("a splitter stops at its ends", () => {
+  expect([moved({ now: 185, min: 180, max: 400 }, "ArrowLeft", true), moved({ now: 395, min: 180, max: 400 }, "ArrowRight", true)]).toEqual([180, 400]);
+  expect([within({ now: 0, min: 10, max: 90 }, 5), within({ now: 0, min: 10, max: 90 }, 50.4), within({ now: 0, min: 10, max: 5 }, 50)]).toEqual([10, 50, 10]);
 });
