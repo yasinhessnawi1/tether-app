@@ -244,11 +244,15 @@ mod tests {
             assert!(!s.runs(id, "git push origin main") && s.runs(id, "git push origin own"), "{words}");
         }
         assert!(s.runs("p1", "git push origin main"), "the person's own turn may still have a helper at work");
-        // News that Tether tells a session is nobody's either, and leaves the person's Enter alone.
-        s.guard.entered(TAB, false, Key::Sends);
-        s.guard.wrote(TAB, By::Nobody, "There is news on the shelf.", false);
-        assert!(s.prompt("p5", "There is news on the shelf.", "auto") && s.prompt("p6", "And push", "auto"));
-        assert!(!s.runs("p5", "git push origin main") && s.runs("p6", "git push origin main"));
+        // News that Tether tells a session is nobody's either. An Enter from just before it is still on its way; one
+        // that went into the turn before ends with this prompt, as nobody can say whether it was taken in there.
+        for (works, theirs) in [(false, true), (true, false)] {
+            s.guard.entered(TAB, works, Key::Sends);
+            s.guard.wrote(TAB, By::Nobody, "There is news on the shelf.", false);
+            assert!(s.prompt("p5", "There is news on the shelf.", "auto") && s.prompt("p6", "And push", "auto"));
+            assert!(!s.runs("p5", "git push origin main"));
+            assert_eq!(s.runs("p6", "git push origin main"), theirs);
+        }
     }
 
     /// The third line: without rights a session that goes on by itself keeps all that it was opened with.
