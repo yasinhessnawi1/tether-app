@@ -177,7 +177,7 @@ impl Known {
     fn prompt(&mut self, tab: &str, what: &Value, rest: Rest) -> bool {
         let prompt = what["prompt"].as_str().unwrap_or_default();
         let (words, itself) = (Some(mark(prompt)), MACHINE.iter().any(|m| prompt.trim_start().starts_with(m)));
-        let before = self.last(tab);
+        let before = self.before(tab, what);
         let sent = self.sent.entry(tab.into()).or_default();
         for w in sent.iter_mut() {
             w.open &= w.is_near(rest);
@@ -209,7 +209,7 @@ impl Known {
         let known = self.turns.get(tab).and_then(|t| t.iter().rev().find(|(id, _)| what["id"] == id.as_str())).map(|(_, by)| *by);
         let by = known.unwrap_or_else(|| {
             let waits = self.sent.get_mut(tab).and_then(|s| s.iter_mut().find(|w| w.open && w.by == By::Persona)).map(|w| w.open = false);
-            let by = whose(None, waits.is_some(), false, self.last(tab));
+            let by = whose(None, waits.is_some(), false, self.before(tab, what));
             if waits.is_some() {
                 self.begins(tab, what, by);
             }
@@ -226,7 +226,10 @@ impl Known {
         let more = turns.len().saturating_sub(TURNS);
         turns.drain(..more);
         if let Some(session) = what["session"].as_str().filter(|n| !n.is_empty()) {
-            self.sessions.retain(|k| k != session);
+            // Only the person takes it back.
+            if by != By::Nobody {
+                self.sessions.retain(|k| k != session);
+            }
             if by == By::Persona {
                 self.sessions.push(session.into());
                 let more = self.sessions.len().saturating_sub(SESSIONS);
@@ -237,6 +240,12 @@ impl Known {
         for w in self.sent.get_mut(tab).into_iter().flatten() {
             (w.works, w.from) = (true, now());
         }
+    }
+
+    /// Whose the turn before was, in this terminal or in this session wherever that ran.
+    fn before(&self, tab: &str, what: &Value) -> Option<By> {
+        let personas = what["session"].as_str().is_some_and(|s| self.sessions.iter().any(|k| k == s));
+        if personas { Some(By::Persona) } else { self.last(tab) }
     }
 
     fn last(&self, tab: &str) -> Option<By> {
@@ -320,7 +329,7 @@ impl Guard {
         let mut s = self.lock();
         let open = |f: fn(&Sent) -> bool| s.known.sent.get(tab).is_some_and(|sent| sent.iter().any(|w| w.open && w.by == By::Owner && f(w)));
         let has = match key {
-            Key::Now => open(|_| true),
+            Key::Now => works || open(|_| true),
             Key::Bare | Key::Sends => works && (key == Key::Bare || open(|w| w.works && w.words.is_none())),
         };
         if !has {
@@ -529,6 +538,24 @@ mod tests {
         assert_eq!(whose_are(k(601), [("Go on.", REST)]), [Owner]);
     }
 
+    /// It goes on in a terminal where the person had the last word.
+    #[test]
+    fn a_session_of_a_persona_stays_that_in_every_terminal() {
+        let k = |by| Known { sessions: vec!["s".into()], ..known(Some(by), &[]) };
+        for by in [Owner, Nobody] {
+            assert_eq!(whose_are(k(by), [("<task-notification>", REST), ("a timer", REST)]), [Persona, Persona]);
+            assert!(k(by).step(TAB, &json!({ "id": "new", "session": "s", "cwd": "/" })).is_some());
+            assert!(k(by).step(TAB, &json!({ "id": "new", "session": "another", "cwd": "/" })).is_none());
+        }
+        let mut k = Known { sessions: vec!["s".into(), "x".into()], ..known(Some(Owner), &[sent(None, Owner, 1, false)]) };
+        assert!(k.prompt(TAB, &prompt("mine", "auto"), REST));
+        assert_eq!((k.last(TAB), k.sessions), (Some(Owner), vec!["x".to_string()]));
+        // A turn of nobody takes no session off.
+        let mut k = Known { sessions: vec!["s".into()], ..known(None, &[]) };
+        k.begins(TAB, &prompt("x", "auto"), Nobody);
+        assert_eq!(k.sessions, ["s"]);
+    }
+
     #[test]
     fn an_enter_belongs_to_the_next_prompt_and_to_no_later_one() {
         let enter = |s, works| known(None, &[sent(None, Owner, s, works)]);
@@ -558,6 +585,9 @@ mod tests {
             assert_eq!(count(&g), 1, "{key:?}");
         }
         assert_eq!(whose_are(g.lock().known.clone(), [("both of them", WORKS), ("a timer", WORKS)]), [Owner, Nobody]);
+        let g = Guard::default();
+        g.entered(TAB, true, Key::Now);
+        assert_eq!(count(&g), 0, "nothing of the person waits there");
         // A message from a page waits, and "send now" is no other one.
         let g = Guard::default();
         assert!(g.wrote(TAB, Owner, "look", true));

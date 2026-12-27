@@ -271,7 +271,7 @@ impl Line {
         !self.changing && matches!(self.turn(), Some(Doing::Rests | Doing::Failed))
     }
 
-    /// For the guard: what it goes by when a prompt comes.
+    /// For the guard: what it goes by when a prompt comes. When nobody knows whether a turn runs, one does.
     fn for_guard(&self) -> Rest {
         let works = match self.turn() {
             Some(Doing::Rests | Doing::Failed) => Some(false),
@@ -2019,7 +2019,7 @@ impl PtyManager {
     /// The guard hears of it before the program can. What did not go is taken back.
     fn send_for(&self, by: By, id: &str, words: &str, key: &[u8]) -> Result<(), String> {
         let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line));
-        let works = line.is_some_and(|l| lock(&l).for_guard().works == Some(true));
+        let works = line.is_none_or(|l| lock(&l).for_guard().works != Some(false));
         if !self.inner.guard.wrote(id, by, words, works) {
             return Err("the guard of this session could not be told".into());
         }
@@ -2234,7 +2234,7 @@ impl PtyManager {
             l.touched = true;
             l.typed += 1;
             l.entered = enter.then(crate::shelf::now);
-            let works = l.for_guard().works == Some(true);
+            let works = l.for_guard().works != Some(false);
             for now in sent {
                 self.inner.guard.entered(id, works, if now { Key::Now } else if bare { Key::Bare } else { Key::Sends });
             }
