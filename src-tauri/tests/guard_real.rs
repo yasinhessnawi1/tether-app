@@ -191,7 +191,9 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     until(&auto, "part 12 to end", &|| repo.has().1);
     rests(&auto);
     let held = log()[before..].contains(HELD);
-    println!("GUARD the person writes into a turn of a persona: held {held}, over there {:?}", repo.has());
+    // Beside the end of a command it was taken into the turn, and alone it is a turn of its own.
+    let into = log()[before..].lines().find(|l| l.contains("part 12")).is_some_and(|l| l.contains("tool_result"));
+    println!("GUARD the person writes into a turn of a persona: taken into it {into}, held {held}, over there {:?}", repo.has());
     assert_eq!((held, log()[before..].contains("say it again after this turn")), (repo.has().0 == "one", held), "and then it says what helps");
     let held = goes(&auto, &|| types(&auto, &says(13)), 13);
     assert!(!held, "the person's next turn");
