@@ -1238,6 +1238,44 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_look_at_the_sorting() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static BAD: AtomicUsize = AtomicUsize::new(0);
+        let threads: Vec<_> = (0..12).map(|t| std::thread::spawn(move || for n in 0..60 {
+            let dir = temp_dir("memory-look");
+            let (w, now) = (World::new(&dir), shelf::now());
+            w.turn("In Shop the zebra goes out on Friday", "Yes.", now - 5 * HOUR);
+            w.turn("I like short answers, said the yeti", "Good.", now - 4 * HOUR);
+            let first = holds(&w, &ID, "zebra");
+            let [shop, _] = shop_and_barn(&w);
+            drop(w);
+            let talk = dir.join(crate::persona::speak::file(&ID));
+            let text: String = std::fs::read_to_string(&talk).unwrap().lines().filter(|l| !l.contains("\"t\":\"whose\"")).map(|l| format!("{l}\n")).collect();
+            std::fs::write(&talk, &text).unwrap();
+            for round in 0..2 {
+                let w = World::new(&dir);
+                let look = |w: &World| {
+                    let raw = std::fs::read(w.dir.join(file(&ID)));
+                    let at = raw.as_ref().ok().map(|b| b.to_ascii_lowercase()).and_then(|b| b.windows(3).position(|x| x == b"zeb").map(|i| String::from_utf8_lossy(&b[i.saturating_sub(40)..(i + 40).min(b.len())]).into_owned()));
+                    let said = w.all.kept(&ID, &w.dir, |k| k.talk.said().map(|t| (t.n, t.whose.clone())).collect::<Vec<_>>());
+                    format!("zebra {} yeti {} shop {} | read {:?} | near {at:?} | said {said:?} | told {:?} | problem {:?} | key {:?}", holds(w, &ID, "zebra"), holds(w, &ID, "yeti"), holds(w, &Id::Keeper(shop.clone()), "zebra"), raw.as_ref().map(Vec::len).map_err(|e| e.to_string()), w.told(), lock(&w.all.0.memory).iter().map(|(i, h)| (i.to_string(), h.problem.clone(), h.memory.is_some())).collect::<Vec<_>>(), crate::persona::speak::key_of(&w.dir).map(|k| k.len()))
+                };
+                w.all.remember(&ID, &dir);
+                let good = |w: &World| !holds(w, &ID, "zebra") && holds(w, &ID, "yeti") && holds(w, &Id::Keeper(shop.clone()), "zebra");
+                if !first || !good(&w) {
+                    BAD.fetch_add(1, Ordering::SeqCst);
+                    println!("LOOK thread {t} n {n} round {round} first {first}: {}", look(&w));
+                    w.all.remember(&ID, &dir);
+                    println!("LOOK    once more: {}", look(&w));
+                }
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        })).collect();
+        let died = threads.into_iter().filter_map(|t| t.join().err()).count();
+        println!("LOOK over: {} bad of {}, {died} threads died", BAD.load(Ordering::SeqCst), 12 * 60 * 2);
+    }
+
+    #[test]
     fn a_memory_from_before_is_sorted_once() {
         let dir = temp_dir("memory-sorted");
         let (w, now) = (World::new(&dir), shelf::now());

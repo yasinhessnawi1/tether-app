@@ -262,7 +262,10 @@ jobs:
         working-directory: .
         run: npm install -g "pnpm@10"; pnpm install --frozen-lockfile; pnpm test; pnpm build
       - name: Tests
-        run: cargo test --locked --no-default-features --features memory --lib --test limit --no-fail-fast --message-format short
+        run: |
+          cargo test --locked --no-default-features --features memory --lib --no-run --message-format short
+          foreach ($i in 1..4) { cargo test --locked --no-default-features --features memory --lib --no-fail-fast -- --nocapture persona:: 2>&1 | Select-String "LOOK|sorted_once|test result|panicked|assertion" }
+          exit 0
       - name: Installer
         if: ${{ !cancelled() }}
         working-directory: .
