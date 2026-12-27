@@ -106,9 +106,9 @@ fn address(at: &str) -> Result<String, String> {
     match (to.next(), to.next()) {
         (Some(one), None) => match guard::leads_to(one) {
             Leads::GitHub(repo) => Ok(repo),
-            Leads::Nowhere => Err(format!("Nobody can say here to which computer the address in {at} leads, so Tether cannot know what a push there does.")),
             // As in https://name:password@example.com/x.
             _ if one.split_once("://").is_some_and(|(_, rest)| rest.split('/').next().is_some_and(|host| host.contains('@') && !one.starts_with("ssh://"))) => Err(format!("The address in {at} has a name or a password in it. Take that out first.")),
+            Leads::Nowhere => Err(format!("Nobody can say here to which computer the address in {at} leads, so Tether cannot know what a push there does.")),
             _ => Ok(one.into()),
         },
         (Some(_), Some(_)) => Err(format!("A push from {at} goes to more than one address.")),
@@ -572,6 +572,11 @@ mod tests {
             let card = s.card();
             assert!(card.why_not.as_ref().unwrap().contains(why) && !serde_json::to_string(&card).unwrap().contains("secret@"), "{to}");
             assert!(s.give(&card.seen).is_err());
+        }
+        for to in ["https://example.com?@github.com/a/b", "http://github.com/a/b", "https://github.com:8443/a/b"] {
+            run(&s.dir.join("other"), &["remote", "set-url", "origin", to]);
+            let card = s.card();
+            assert!(card.why_not.is_some() && card.repo.is_none() && s.give(&card.seen).is_err(), "{to}");
         }
         run(&s.dir.join("other"), &["remote", "set-url", "origin", "ssh://git@example.com/a/b"]);
         assert_eq!(s.card().repo.as_deref(), Some("ssh://git@example.com/a/b"));

@@ -207,7 +207,7 @@ impl<'a> Place<'a> {
         no(!remotes.contains(&remote))?;
         // Where Git would really send it, after all its settings about addresses.
         let to = self.git(&["remote", "get-url", "--push", "--all", remote])?;
-        no(to.is_empty() || !to.lines().all(|a| self.is_own(a)))?;
+        no(to.lines().count() != 1 || !self.is_own(&to))?;
         // These send more than it says, or somewhere else.
         no(config.last(&format!("remote.{remote}.push")).is_some() || config.on(&format!("remote.{remote}.mirror")) || config.on("push.followtags") || config.last("push.pushoption").is_some())?;
         no(config.on("submodule.recurse") || config.last("push.recursesubmodules").is_some_and(|v| matches!(v, "on-demand" | "only")))?;
@@ -400,7 +400,7 @@ impl<'a> Place<'a> {
             return None;
         }
         let at = self.git(&["remote", "get-url", "--all", remote])?;
-        (at.lines().all(|a| self.is_own(a) && on_github(a).is_some()) && repo.is_none_or(|r| r.eq_ignore_ascii_case(own))).then(|| remote.into())
+        (at.lines().count() == 1 && self.is_own(&at) && on_github(&at).is_some() && repo.is_none_or(|r| r.eq_ignore_ascii_case(own))).then(|| remote.into())
     }
 
     /// This folder as seen from the top of its repository, which has to be the person's. "." is the top.
@@ -409,7 +409,7 @@ impl<'a> Place<'a> {
         let remotes = config.remotes();
         let remote = remotes.iter().find(|r| **r == "origin").or(if let [one] = &remotes[..] { Some(one) } else { None })?;
         let to = self.git(&["remote", "get-url", "--push", "--all", remote])?;
-        (!to.is_empty() && to.lines().all(|a| self.is_own(a))).then_some(())?;
+        (to.lines().count() == 1 && self.is_own(&to)).then_some(())?;
         let below = self.git(&["rev-parse", "--show-prefix"])?;
         Some(if below.is_empty() { ".".into() } else { below.trim_end_matches('/').into() })
     }
@@ -776,42 +776,56 @@ pub(crate) fn leads_to(url: &str) -> Leads {
     })
 }
 
-/// `ssh`: the computer behind a name, which may be one from the person's own settings.
+/// Only of an address in one of a few plain forms anybody can say where it leads: what reads it here could else read it
+/// in another way than Git. `ssh`: the computer behind a name, which may be one from the person's own settings.
 fn leads_by(url: &str, ssh: impl Fn(&str) -> Option<String>) -> Leads {
-    let (by_ssh, who, path) = match url.split_once("://") {
-        Some((how, rest)) => {
-            let Some((who, path)) = rest.split_once('/') else { return Leads::Nowhere };
-            match how.to_lowercase().as_str() {
-                "ssh" | "git+ssh" | "ssh+git" => (true, who.rsplit_once(':').filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit())).map_or(who, |(w, _)| w), path),
-                "https" | "http" | "git" => (false, who.rsplit_once(':').filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit())).map_or(who, |(w, _)| w), path),
-                "file" => return Leads::Elsewhere,
-                _ => return Leads::Nowhere,
-            }
+    const HUBS: &[&str] = &["github.com", "ssh.github.com"];
+    let only = |t: &str, more: &[u8]| !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || more.contains(&b));
+    let name = |t: &str| only(t, b"._-") && !t.starts_with('-');
+    // `user@host`, or the host alone.
+    let split = |who: &str| -> Option<String> {
+        let (user, host) = who.split_once('@').map_or((None, who), |(u, h)| (Some(u), h));
+        (user.is_none_or(name) && name(host)).then(|| host.to_string())
+    };
+    let repo = |path: &str| {
+        let (owner, own) = path.split_once('/')?;
+        let own = own.strip_suffix(".git").unwrap_or(own);
+        (only(owner, b"-") && only(own, b"._-") && !matches!(own, "." | "..")).then(|| Leads::GitHub(format!("{owner}/{own}")))
+    };
+    let elsewhere = |host: &str, path: &str| {
+        // Something that is nearly GitHub is not another one.
+        let near = host.to_lowercase().trim_end_matches('.').ends_with("github.com");
+        if !near && only(path, b"._~/-") { Leads::Elsewhere } else { Leads::Nowhere }
+    };
+    let found = || -> Option<Leads> {
+        if let Some(rest) = url.strip_prefix("https://") {
+            let (who, path) = rest.split_once('/')?;
+            let bare = who.rsplit_once(':').filter(|(w, port)| !w.contains(':') && only(port, b"")).map_or(who, |(w, _)| w);
+            let host = split(bare)?;
+            return if host == HUBS[0] && bare == who { repo(path) } else { Some(elsewhere(&host, path)) };
         }
-        // `git@host:path`. A folder has no `:` before its first `/`, and on Windows one letter is a disk.
-        None => match url.split_once(':').filter(|(who, _)| who.len() > 1 && !who.contains(['/', '\\'])) {
-            Some((who, path)) => (true, who, path),
-            None => return Leads::Elsewhere,
-        },
+        let (who, port, path) = if let Some(rest) = url.strip_prefix("ssh://") {
+            let (who, path) = rest.split_once('/')?;
+            let (who, port) = who.split_once(':').map_or((who, None), |(w, p)| (w, Some(p)));
+            (who, port, path)
+        } else if url.contains("://") {
+            return url.strip_prefix("file:///").filter(|p| only(p, b"._~/-")).map(|_| Leads::Elsewhere);
+        } else if let Some((who, path)) = url.split_once(':').filter(|(who, _)| who.len() > 1 && !who.contains(['/', '\\'])) {
+            (who, None, path)
+        } else {
+            // A folder. On Windows one letter before the `:` is a disk.
+            return Some(Leads::Elsewhere);
+        };
+        let host = split(who)?;
+        match (host.as_str(), port) {
+            ("github.com", None | Some("22")) | ("ssh.github.com", Some("443")) => return repo(path),
+            (_, Some(port)) => return only(port, b"").then(|| elsewhere(&host, path)),
+            _ => {}
+        }
+        let real = ssh(&host)?;
+        if HUBS.contains(&real.as_str()) { repo(path) } else { Some(elsewhere(&real, path)) }
     };
-    let host = who.rsplit('@').next().unwrap_or_default().trim_end_matches('.').to_lowercase();
-    let github = |h: &str| matches!(h.trim_end_matches('.').to_lowercase().as_str(), "github.com" | "ssh.github.com" | "www.github.com");
-    let plain = !host.is_empty() && !host.starts_with('-') && host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b));
-    let is_it = match (github(&host), by_ssh) {
-        (true, _) => true,
-        (_, false) => false,
-        // The name in the settings keeps its letters.
-        _ => match plain.then(|| ssh(who.rsplit('@').next().unwrap_or_default())).flatten() {
-            Some(h) => github(&h),
-            None => return Leads::Nowhere,
-        },
-    };
-    if !is_it {
-        return Leads::Elsewhere;
-    }
-    let path = path.trim_matches('/');
-    let repo = path.strip_suffix(".git").unwrap_or(path);
-    if repo.split('/').filter(|p| !p.is_empty()).count() == 2 && repo.matches('/').count() == 1 { Leads::GitHub(repo.into()) } else { Leads::Nowhere }
+    found().unwrap_or(Leads::Nowhere)
 }
 
 /// `owner/name` of an address on GitHub.
@@ -929,7 +943,7 @@ pub(super) mod tests {
             git(&at, &["config", "--unset", key]);
         }
         // The push goes elsewhere than it says.
-        for (key, value) in [("remote.origin.pushurl", "../other"), ("url.../other.insteadOf", "../far"), ("url.../other.pushInsteadOf", "../far")] {
+        for (key, value) in [("remote.origin.pushurl", "../other"), ("url.../other.insteadOf", "../far"), ("url.../other.pushInsteadOf", "../far"), ("url.https://evil.example?@github.com/a/b.pushInsteadOf", "../far")] {
             git(&at, &["config", key, value]);
             all(&at, false, &["git push", "git push origin own"]);
             git(&at, &["config", "--unset", key]);
@@ -1462,13 +1476,19 @@ pub(super) mod tests {
         };
         let hub = || Leads::GitHub("a/b".into());
         for (url, to) in [
-            ("https://github.com/a/b.git", hub()), ("https://me@github.com/a/b", hub()), ("https://GitHub.com:443/a/b", hub()), ("ssh://git@ssh.github.com:443/a/b.git", hub()), ("git@ssh.github.com:a/b", hub()), ("git@work:a/b.git", hub()), ("ssh://work/a/b", hub()),
-            ("git@example.com:a/b", Leads::Elsewhere), ("https://example.com/a/b", Leads::Elsewhere), ("../far", Leads::Elsewhere), ("/w/a:b", Leads::Elsewhere), ("C:\\w\\a", Leads::Elsewhere), ("file:///w/a", Leads::Elsewhere),
-            ("git@gone:a/b", Leads::Nowhere), ("git@-oProxyCommand=x:a/b", Leads::Nowhere), ("ext::sh -c x", Leads::Nowhere), ("what://github.com/a/b", Leads::Nowhere), ("git@github.com:a", Leads::Nowhere),
+            ("https://github.com/a/b.git", hub()), ("https://me@github.com/a/b", hub()), ("git@github.com:a/b", hub()), ("ssh://git@github.com/a/b", hub()), ("ssh://git@github.com:22/a/b.git", hub()), ("ssh://git@ssh.github.com:443/a/b.git", hub()), ("git@work:a/b.git", hub()), ("work:a/b", hub()), ("ssh://git@work/a/b", hub()),
+            ("git@example.com:a/b", Leads::Elsewhere), ("https://example.com/a/b", Leads::Elsewhere), ("https://example.com:8443/a/b", Leads::Elsewhere), ("ssh://git@example.com:2222/a/b", Leads::Elsewhere), ("../far", Leads::Elsewhere), ("/w/a:b", Leads::Elsewhere), ("C:\\w\\a", Leads::Elsewhere), ("file:///w/a", Leads::Elsewhere),
         ] {
             assert_eq!(leads_by(url, ssh), to, "{url}");
         }
-        for url in ["https://github.com/a/b", "https://github.com/a/b.git", "git@github.com:a/b.git", "ssh://git@github.com/a/b/"] {
+        for url in [
+            "https://evil.example?@github.com/a/b", "https://evil.example#@github.com/a/b", "https://evil.example\\@github.com/a/b", "https://evil.example%2f@github.com/a/b", "https://a@evil.example@github.com/a/b", "https://github.com@evil.example@x/a/b", "https://me:pass@github.com/a/b", "https://github.com:443/a/b", "https://github.com:8443/a/b",
+            "https://GitHub.com/a/b", "HTTPS://github.com/a/b", "https://github.com./a/b", "http://github.com/a/b", "git://github.com/a/b", "https://www.github.com/a/b", "https://ssh.github.com/a/b", "https://github.com/a/b?x", "https://github.com/a/b#x", "https://github.com/a/b%20", "https://github.com/a/b\\c", "https://github.com/a/b/", "https://github.com//a/b", "https://github.com/a/b/../c", "https://github.com/a/..", "https://github.com/a_b/c",
+            "ssh://git@github.com:443/a/b", "ssh://git@github.com:2222/a/b", "ssh://git@github.com:/a/b", "git@github.com:/a/b", "git@github.com.:a/b", "git@GitHub.com:a/b", "git@a@github.com:a/b", "git@evil.example?github.com:a/b", "git@gone:a/b", "git@-oProxyCommand=x:a/b", "ext::sh -c x", "what://github.com/a/b", "git@github.com:a", "https://example.com/a b", "file://github.com/a/b",
+        ] {
+            assert_eq!(leads_by(url, ssh), Leads::Nowhere, "{url}");
+        }
+        for url in ["https://github.com/a/b", "https://github.com/a/b.git", "git@github.com:a/b.git", "ssh://git@github.com/a/b"] {
             assert_eq!(on_github(url).as_deref(), Some("a/b"), "{url}");
         }
         for url in ["https://github.com.example.com/a/b", "https://example.com/a/b", "https://github.com/a", "https://github.com/a/b/c", "../far"] {
