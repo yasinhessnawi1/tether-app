@@ -54,6 +54,7 @@ const KEPT: Record<string, string> = {
   "tether.apps": "apps",
   "tether.project.pages": "project",
   "tether.project.dev": "project",
+  "tether.persona.lines.": "- on the persona's own page",
   "tether.persona.name": "- on the persona's own page",
   "tether.ses.names": "- the name of one session",
   "tether.ses.archive": "- one session put away or kept",

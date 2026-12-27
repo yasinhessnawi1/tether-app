@@ -114,3 +114,10 @@
 .psn-knows > .psn-session > .tk-quiet { margin: -0.3rem -0.8rem 0 0; }
 .psn-answered > summary { cursor: pointer; }
 .psn-answered > .tk-words { margin: 0.8rem 0; font-size: calc(1.3 * var(--u)); line-height: calc(2 * var(--u)); }
+.psn-list-line { position: relative; }
+.psn-list-line > .psn-fold:not([open]) > summary { padding-right: calc(3.6 * var(--u)); }
+.psn-list-line > .tk-quiet { position: absolute; top: 0.4rem; right: -0.8rem; }
+.psn-list-line > .psn-fold[open] + .tk-quiet { display: none; }
+.psn-bar kbd { font: inherit; font-size: calc(1.2 * var(--u)); color: var(--fg-muted); }
+/* The key stands in its title too; the row stays one row. */
+.psn-narrow .psn-bar kbd { display: none; }

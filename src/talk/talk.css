@@ -148,6 +148,8 @@
 .tk-field-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .tk-write { display: block; width: 100%; min-height: 42px; padding: 10px 14px 4px; border: 0; outline: 0; resize: none; background: none; font: calc(15px * var(--text-scale, 1))/calc(24px * var(--text-scale, 1)) var(--font-ui); color: var(--fg); }
 .tk-write::placeholder { color: var(--fg-faint); opacity: 1; }
+/* Nothing to send yet. Half of its colour would leave the word too faint. */
+.tk-box .btn-primary:disabled { border-color: var(--border); background: none; color: var(--fg-muted); opacity: 1; }
 /* Pictures, long texts and what is put aside */
 .tk-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px 0; }
 .tk-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: 28px; padding: 0 2px 0 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-raised); font-size: calc(12px * var(--text-scale, 1)); line-height: calc(18px * var(--text-scale, 1)); color: var(--fg-muted); }

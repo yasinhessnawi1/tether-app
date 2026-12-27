@@ -13,7 +13,7 @@ import { leaving, mountBirth, type Birth } from "./birth";
 import { calmButton } from "./button";
 import { mountKnown, type Known } from "./known";
 import { mountNames } from "./names";
-import { quiet as calmly, type Folds } from "./parts";
+import { foldsOf, quiet as calmly } from "./parts";
 import { buttonsOf, FORGOTTEN, looks, mayWake, needsTerminal, shortTime, signOf, stateLine, USED_WHAT, usedLine } from "./pure";
 import { mountSetup, type Setup } from "./setup";
 import { side, type SideActs } from "./side";
@@ -73,7 +73,7 @@ function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, sho
   let known: Known | null = null;
   /** Who a new one would be, in the same place. */
   let birth: Birth | null = null;
-  const folds: Folds = new Map();
+  const folds = foldsOf(id);
 
   const problem = h("div", { class: "psn-problem", role: "alert" });
   const changed = h("div", null);
@@ -87,7 +87,7 @@ function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, sho
   const retry = small("Try again", () => void act(() => api.personaAgain(id, 100, 30)));
   // Only what the person has to do now has a frame.
   const sleep = calmly(small("Let it sleep", () => void act(() => api.personaEnd(id))));
-  const terminal = small("Terminal", () => toTerminal());
+  const terminal = small("", () => toTerminal());
   /** Accounts on which Claude asks something first. */
   const asks = h("span", { class: "psn-asks" });
   let asksAs = "";
@@ -174,7 +174,7 @@ function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, sho
     terminal.hidden = s.tab === null;
     const word = needed ? "Go to the terminal" : "Terminal";
     terminal.className = needed ? "ses-btn ses-small" : "tk-quiet";
-    if (terminal.textContent !== word) terminal.textContent = word;
+    if (terminal.firstChild?.textContent !== word) terminal.replaceChildren(word, " ", h("kbd", null, IS_MAC ? "⌘E" : "Ctrl+Shift+E"));
     retry.disabled = sleep.disabled = acting;
     if (!acting) toggle.checked = !!shown?.on;
     toggle.disabled = acting;
@@ -345,7 +345,7 @@ function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, sho
       born(id) {
         close();
         // The question is answered for now.
-        folds.delete("keepers");
+        folds.set("keepers", undefined);
         around.go(id);
       },
       failed: (e) => say(errText(e)),
@@ -459,6 +459,12 @@ function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, sho
             if (document.activeElement === document.body) (content.querySelector<HTMLElement>('[data-key="count"]') ?? pane).focus();
           }),
           add: adding,
+          write() {
+            folds.set("list", true);
+            drawn = "";
+            draw();
+            add.focus();
+          },
         }),
       );
       body.scrollTop = at;

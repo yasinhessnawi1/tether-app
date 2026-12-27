@@ -29,6 +29,8 @@ export interface SideActs {
   count(op: "on" | "off" | "delete"): void;
   /** Where a new item is written. It is the same one each time, so what stands in it stays. */
   add: HTMLElement;
+  /** Opens our list with the keyboard in that field. */
+  write(): void;
 }
 
 const small = (label: string, key: string, run: () => void) => h("button", { class: "tk-quiet", type: "button", "data-key": key, onClick: run }, label);
@@ -176,12 +178,18 @@ export function side(s: PersonaShown, acts: SideActs): HTMLElement {
     h(
       "div",
       { class: "psn-folds" },
-      fold(
-        acts.folds,
-        "list",
-        { title: "On our list", says: s.list.length ? s.list.map((i) => i.text).join(" · ") : "nothing yet" },
-        h("ol", { class: "psn-ours" }, s.list.map((i) => item(i, s.list, s, acts))),
-        acts.add,
+      h(
+        "div",
+        { class: "psn-list-line" },
+        fold(
+          acts.folds,
+          "list",
+          // What the person put there is not hidden from them.
+          { title: "On our list", says: s.list.length ? s.list.map((i) => i.text).join(" · ") : "nothing yet", open: s.list.some((i) => i.clicked) },
+          h("ol", { class: "psn-ours" }, s.list.map((i) => item(i, s.list, s, acts))),
+          acts.add,
+        ),
+        h("button", { class: "tk-quiet", type: "button", "aria-label": "Add something to our list", "data-key": "write", onClick: acts.write }, "Add"),
       ),
       still !== null &&
         fold(

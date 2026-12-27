@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { PersonaGoes, PersonaNote, PersonaProject, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn } from "../api";
+import { foldsOf } from "./parts";
 import { ACCOUNT_TEXTS, accountLine, askedFor, busyOf, buttonsOf, calm, changedWords, countedLines, dayKey, dayLine, doingWord, draftOf, emptyLine, folderLine, folderList, fromLine, goesLines, goneLine, hintLine, howLong, isForgotten, keyDoes, kindWord, leftOut, looks, mayWake, missing, movedUp, nameNote, needsTerminal, notedAt, noteActs, noteLine, ordered, partsOf, passedLine, pieces, projectSays, refName, setupTexts, shortTime, signedOut, sorted, stateLine, stillLine, timeOf, tooLong, turnActs, turnLine, usedLine, waitsOf, withOwn, type Draft } from "./pure";
 
 const HOUR = 3_600_000;
@@ -332,6 +333,24 @@ describe("the side", () => {
 
   it("moves an item up", () => {
     expect([movedUp(["a", "b", "c"], "c"), movedUp(["a", "b"], "a"), movedUp(["a", "b"], "x")]).toEqual([["a", "c", "b"], ["a", "b"], ["a", "b"]]);
+  });
+});
+
+describe("the lines that open", () => {
+  it("stay as the person left them, for each persona, also after a restart", () => {
+    const kept = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) });
+    const one = foldsOf("varde");
+    one.set("list", false);
+    one.set("counted", true);
+    one.set("keepers", true);
+    one.set("keepers", undefined);
+    const [again, other] = [foldsOf("varde"), foldsOf("p-1")];
+    expect(["list", "counted", "keepers", "constructor"].map((k) => again.get(k))).toEqual([false, true, undefined, undefined]);
+    expect(other.get("list")).toBeUndefined();
+    kept.set("tether.persona.lines.varde", "nothing of ours");
+    expect(foldsOf("varde").get("list")).toBeUndefined();
+    vi.unstubAllGlobals();
   });
 });
 

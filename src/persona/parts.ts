@@ -8,7 +8,37 @@ export const quiet = <T extends HTMLElement>(button: T): T => {
 };
 
 /** What the person opened and closed, by the key of its line. The side is drawn anew at each change, and this stays. */
-export type Folds = Map<string, boolean>;
+export interface Folds {
+  get(key: string): boolean | undefined;
+  /** undefined: as it is by itself. */
+  set(key: string, open: boolean | undefined): void;
+}
+
+/** More lines than this are of projects that are gone. */
+const MOST = 200;
+/** Of one persona, also after a restart. Only the keys of lines are kept, and no name. */
+export function foldsOf(id: string): Folds {
+  const store = "tether.persona.lines." + id;
+  let all: Record<string, unknown> = {};
+  try {
+    all = Object(JSON.parse(localStorage.getItem(store) ?? "{}"));
+  } catch {
+    /* each as it is by itself */
+  }
+  const own = (key: string) => (Object.prototype.hasOwnProperty.call(all, key) ? all[key] : undefined);
+  return {
+    get: (key) => (typeof own(key) === "boolean" ? (own(key) as boolean) : undefined),
+    set(key, open) {
+      delete all[key];
+      if (open !== undefined) all[key] = open;
+      try {
+        localStorage.setItem(store, JSON.stringify(Object.fromEntries(Object.entries(all).slice(-MOST))));
+      } catch {
+        /* until the restart */
+      }
+    },
+  };
+}
 
 /** A line that opens. `says`: what of it matters while it is closed. */
 export function fold(folds: Folds, key: string, o: { title: string; says?: string; warns?: boolean; open?: boolean; class?: string }, ...inside: (Node | false | null)[]): HTMLDetailsElement {
