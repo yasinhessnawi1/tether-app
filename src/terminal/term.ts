@@ -37,6 +37,8 @@ export interface TermViewHooks {
   onExit?(code: number | null, unseen: boolean): void;
   /** the child's pid once known, null when it is gone */
   onPid?(pid: number | null): void;
+  /** False: it must not start again now. */
+  mayStart?(): boolean;
   /** the spec for 'press Enter to restart'; defaults to the one the view was started with */
   restartSpec?(spec: TermSpec): TermSpec;
   /** what runs in the terminal, as its description says; the spec to go on with, null when nothing is new */
@@ -381,7 +383,6 @@ export class TermView {
   stand(spec: TermSpec): void {
     this.spec = spec;
     this.exited = true;
-    this.term.write("\x1b[2m[press Enter to go on with it now, or close the tab]\x1b[0m\r\n");
     this.notify();
   }
 
@@ -828,7 +829,7 @@ export class TermView {
   }
 
   private restart(say: string | null, by: Author): void {
-    if (!this.spec || this.disposed || this.starting) return;
+    if (!this.spec || this.disposed || this.starting || this.hooks.mayStart?.() === false) return;
     let spec = this.spec;
     try {
       spec = this.hooks.restartSpec?.(spec) ?? spec;

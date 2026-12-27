@@ -31,13 +31,16 @@ export interface TabMeta {
   calls?: boolean;
 }
 
+/** Why a tab stands there without its program, and whether the person can start it from there. */
+export interface Why { says: string; starts: boolean }
+
 /** A terminal that already runs, to be shown in a tab again. */
 export interface KeptTab {
   id: string;
   spec: TermSpec;
   meta: TabMeta;
-  /** It does not run yet, and why. */
-  why?: string;
+  /** It does not run yet. */
+  why?: Why;
 }
 
 /**
@@ -149,7 +152,7 @@ interface Tab {
   /** Of a page: the address it was opened for. */
   opened?: string;
   /** Why nothing runs in it. */
-  why?: string;
+  why?: Why;
 }
 
 /** A program may animate its title; the tab strip follows at most this often. */
@@ -601,7 +604,7 @@ export class TermTabs {
   }
 
   /** Another reason why nothing runs in it. */
-  setWhy(key: string, why: string): void {
+  setWhy(key: string, why: Why): void {
     const tab = this.tabs.find((t) => t.key === key);
     if (!tab?.why) return;
     tab.why = why;
@@ -735,10 +738,10 @@ export class TermTabs {
     if (!what && v?.ended && !v.taken) {
       this.lineFor = "ended";
       this.line.hidden = false;
-      this.line.classList.add("is-hands");
       const why = this.active?.why;
       this.line.classList.toggle("is-why", !!why);
-      this.line.textContent = why ? why + " Click here to go on with it now." : v.resumes() ? "Ended. Click here to resume." : "Ended. Click here to start again.";
+      this.line.classList.toggle("is-hands", !why || why.starts);
+      this.line.textContent = why ? why.says + (why.starts ? " Click here to go on with it now." : "") : v.resumes() ? "Ended. Click here to resume." : "Ended. Click here to start again.";
       return;
     }
     this.lineFor = what;
@@ -1002,7 +1005,7 @@ export class TermTabs {
     });
   }
 
-  private create(spec: TermSpec, meta: TabMeta, attachTo: string | null = null, why?: string): void {
+  private create(spec: TermSpec, meta: TabMeta, attachTo: string | null = null, why?: Why): void {
     const host = h("div", { class: "term-host" });
     const paneEl = h("div", { class: "term-pane" }, host);
     // The pane is laid out (not display:none) while xterm opens in it, so the
@@ -1047,6 +1050,7 @@ export class TermTabs {
           if (tab) this.look(tab);
           this.call(() => this.opts.onPid?.(tab.key, pid, tab.spec));
         },
+        mayStart: () => tab.why?.starts !== false,
         stands: () => standsAt(this.opts.pane, !view.ended, tab.status?.state ?? null),
         restartSpec: (s) => this.opts.restartSpec?.(tab.key, s) ?? s,
         onRuns: (raw, anew, was) => {

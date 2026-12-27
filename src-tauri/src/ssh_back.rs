@@ -120,7 +120,7 @@ enum Do {
 
 const AWAY: &str = "Its computer cannot be reached. It goes on by itself when it can.";
 const ENDING: &str = "Its old Claude still runs there. It goes on here when that one has ended.";
-const RUNS: &str = "Its old Claude still runs there, and a second one beside it would disturb it. It goes on here when that one has ended.";
+const RUNS: &str = "Its old Claude still runs there, and a second one beside it would disturb it. It goes on here when that one has ended. You can end it there, or close this tab.";
 const SIGN_IN: &str = "Its computer asks for a sign-in, or is not known here yet.";
 
 /// A tab for one that is not back yet.
@@ -131,6 +131,8 @@ pub struct Stand {
     pub why: String,
     /// The person has to do something.
     pub asks: bool,
+    /// They can start it from the tab. Not beside an old one.
+    pub starts: bool,
     pub works: bool,
 }
 
@@ -141,7 +143,7 @@ fn stand(r: &Running, why: String) {
     all.retain(|s| s.tab != r.tab);
     // As it starts again: a click in the tab does just that.
     let Some((_, note)) = back(r) else { return };
-    all.push(Stand { tab: r.tab.clone(), note, asks: why != AWAY && why != ENDING, why, works: r.works });
+    all.push(Stand { tab: r.tab.clone(), note, asks: why != AWAY && why != ENDING, starts: why != ENDING && why != RUNS, why, works: r.works });
 }
 
 /// Those that are not back yet.
@@ -208,13 +210,14 @@ pub fn keep(ptys: PtyManager, name: &str, tell: impl Fn(News) + Send + 'static) 
     lost.sort_by_key(|r| !r.works);
     again::lock(&END).left = lost;
     let (list, file) = (ptys.clone(), at.clone());
+    let page = name == WINDOW;
     let _ = std::thread::Builder::new().name("ssh-list".into()).spawn(move || write_down(&list, &file));
     // A machine that does not answer holds up only the others that are to come back.
     let _ = std::thread::Builder::new().name("ssh-back".into()).spawn(move || {
         let mut waits: HashMap<String, Wait> = HashMap::new();
         loop {
             std::thread::sleep(LOOK);
-            if !bring_one(&ptys, &mut waits, &look, &tell) {
+            if !bring_one(&ptys, page, &mut waits, &look, &tell) {
                 return;
             }
         }
@@ -254,7 +257,8 @@ fn write_down(ptys: &PtyManager, at: &std::path::Path) {
 }
 
 /// Looks after the first whose turn it is. False: Tether ends.
-fn bring_one(ptys: &PtyManager, waits: &mut HashMap<String, Wait>, look: &dyn Fn(&Running) -> Result<There, String>, tell: &dyn Fn(News)) -> bool {
+/// `page`: somebody can show a tab that is not back.
+fn bring_one(ptys: &PtyManager, page: bool, waits: &mut HashMap<String, Wait>, look: &dyn Fn(&Running) -> Result<There, String>, tell: &dyn Fn(News)) -> bool {
     let next = {
         let mut end = again::lock(&END);
         if end.closing {
@@ -267,7 +271,11 @@ fn bring_one(ptys: &PtyManager, waits: &mut HashMap<String, Wait>, look: &dyn Fn
         end.left.iter().find(|r| waits.get(&r.session).is_none_or(|w| w.due(Instant::now()))).cloned()
     };
     let Some(mut r) = next else { return true };
-    let does = waits.entry(r.session.clone()).or_default().saw(look(&r), r.tries, Instant::now());
+    let does = match waits.entry(r.session.clone()).or_default().saw(look(&r), r.tries, Instant::now()) {
+        // Without a page nobody could say why it stands there, and a paired device would wait for it in vain.
+        Do::Theirs(_) if !page => Do::Drop,
+        does => does,
+    };
     if does == Do::Later {
         return true;
     }
@@ -295,6 +303,10 @@ fn bring_one(ptys: &PtyManager, waits: &mut HashMap<String, Wait>, look: &dyn Fn
             }
             Ok(None) => gone(&r),
             Err(e) if r.tries < TRIES => eprintln!("session {} did not come back: {e}", r.session),
+            Err(_) if !page => {
+                gone(&r);
+                ptys.give_up(&r.tab);
+            }
             Err(e) => {
                 waits.entry(r.session.clone()).or_default().theirs = true;
                 stand(&r, format!("{}.", e.trim_end_matches('.')));

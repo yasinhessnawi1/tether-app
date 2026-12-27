@@ -532,7 +532,7 @@ export const api = {
     invoke<{ transcript: string; left: string[]; plain: boolean; replaced: number }>("session_move", { request }),
   /** What the person has not heard yet of sessions that did not come back. Each is said once. */
   /** `lines`: said once. `stands`: tabs over ssh that are not back yet, and why. */
-  notBack: () => invoke<{ lines: string[]; stands: { tab: string; note: string; why: string; asks: boolean; works: boolean }[] }>("not_back"),
+  notBack: () => invoke<{ lines: string[]; stands: { tab: string; note: string; why: string; asks: boolean; starts: boolean; works: boolean }[] }>("not_back"),
   /** Lays the files that the last move replaced in a new folder beside the project. Null: there are none. */
   sessionBefore: (machine: MachineId, dir: string) => invoke<Before | null>("session_before", { machine, dir }),
   switchAccount: (machine: MachineId, transcriptPath: string, toConfigDir: string) =>

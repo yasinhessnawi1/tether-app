@@ -49,7 +49,7 @@ import { mountClaudeTabs, mountShellTabs } from "./terminal/index";
 import { mountPersona } from "./persona/index";
 import { mountSwitch, type TalkSwitch } from "./talk/setting";
 import { mountApps } from "./apps/index";
-import type { KeptTab } from "./terminal/tabs";
+import type { KeptTab, Why } from "./terminal/tabs";
 import { FrontBefore, keptMeta, readNote, writeNote, type TabNote } from "./terminal/util";
 import { noteFrom, terminalOf } from "./devices/pure";
 import { machineName } from "./names";
@@ -1097,7 +1097,7 @@ function start(): void {
     }
     ctx.toast(`"${n.title}" was interrupted and is back.`);
   };
-  const placeAgain = (n: TabNote, id: string, why?: string): void => {
+  const placeAgain = (n: TabNote, id: string, why?: Why): void => {
     const tabs = claudeTabs!;
     awaited.delete(n.key);
     tabs.aside(() => {
@@ -1113,8 +1113,8 @@ function start(): void {
     for (const s of all) {
       const n = readNote(s.note);
       if (!n || !claudeTabs || claudeTabs.isRunning(n.key)) continue;
-      if (awaited.has(n.key)) claudeTabs.setWhy(n.key, s.why);
-      else placeAgain(n, s.tab, s.why);
+      if (awaited.has(n.key)) claudeTabs.setWhy(n.key, { says: s.why, starts: s.starts });
+      else placeAgain(n, s.tab, { says: s.why, starts: s.starts });
       awaited.set(n.key, { tab: s.tab, works: s.works });
       const id = (n.extra as TabRec | null | undefined)?.far?.id;
       if (id) claudeTabs.isSession(n.key, id);

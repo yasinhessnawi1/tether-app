@@ -405,14 +405,14 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     const ended: string[] = [];
     const before = inFront();
     let why = "Its computer cannot be reached. It goes on by itself when it can.";
-    let asks = false;
+    let [asks, starts] = [false, true];
     const far = "aaaaaaaa-0000-4000-8000-0000000000fa";
     const note = JSON.stringify({
       v: 1, pane: "claude", key: "far-garden", title: "Water the far beds",
       extra: { machine: "farbox", cwd: "/srv/garden", session: null, keepWorkspace: false, far: { id: far } },
       spec: { machine: "farbox", kind: "claude", cwd: "/srv/garden", args: ["--resume", far] },
     });
-    api.notBack = async () => ({ lines: [], stands: [{ tab: "pty-far-1", note, why, asks, works: true }] });
+    api.notBack = async () => ({ lines: [], stands: [{ tab: "pty-far-1", note, why, asks, starts, works: true }] });
     api.ptyKill = async (id) => void ended.push(id);
     const tabs = () => shown(".lay-claude .term-tab").filter((t) => /Water the far beds/.test(t.textContent ?? ""));
     const queued = () => shown(".wts-row").some((r) => /Water the far beds/.test(r.textContent ?? ""));
@@ -423,6 +423,13 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await click(tabs()[0]);
       await must(() => line() === why + " Click here to go on with it now.", () => "the line says " + JSON.stringify(line()));
       if (queued()) throw new Error("it asks for the person although it goes on by itself");
+      [why, starts] = ["Its old Claude still runs there. It goes on here when that one has ended.", false];
+      await emit("tether://not-back");
+      await must(() => line() === why, () => "beside an old one the line says " + JSON.stringify(line()));
+      await key(KEY.enter);
+      await sleep(200);
+      if (line() !== why) throw new Error("Enter started a second one beside it");
+      starts = true;
       [why, asks] = ["Its computer asks for a sign-in, or is not known here yet.", true];
       await emit("tether://not-back");
       await must(() => line().startsWith(why) && queued(), () => "then the line says " + JSON.stringify(line()) + (queued() ? "" : ", and it is not in Needs you"));

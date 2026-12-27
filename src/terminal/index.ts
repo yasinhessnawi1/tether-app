@@ -6,7 +6,7 @@ import { startPages } from "../remote/pages";
 import { keptPage } from "../remote/pure";
 import { basename, h } from "../dom";
 import { machineName } from "../names";
-import { TermTabs, type Fixed, type Front, type FrontTab, type KeptTab, type OpenTab } from "./tabs";
+import { TermTabs, type Fixed, type Front, type FrontTab, type KeptTab, type OpenTab, type Why } from "./tabs";
 import { isSubcommand } from "../launch";
 import type { MenuItem } from "../ui/menu";
 import { asNow } from "../ui/who";
@@ -103,7 +103,7 @@ export interface ClaudeTabs {
   /** Show terminals that already run (kept over a reload or a restart of Tether). */
   restore(kept: KeptTab[], activeKey: string | null): void;
   /** Another reason why one of those does not run yet. */
-  setWhy(key: string, why: string): void;
+  setWhy(key: string, why: Why): void;
   /** Show a terminal that already runs, whoever opened it. */
   show(kept: KeptTab): void;
   hasPty(id: string): boolean;
