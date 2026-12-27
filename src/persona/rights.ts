@@ -38,6 +38,7 @@ const GAPS = [
   "A message counts as yours when you send it with a key that the terminal shows. With another send key, such as F5, that turn counts as nobody's.",
   "What another service does when a branch moves, such as Vercel, Netlify or Pages. Mark a branch from which it publishes yourself.",
   "A test at a pull request counts as harmless when it names no environment, no secret and no write right. A repository can give all workflows write rights by itself.",
+  "When the part of Tether that looks at a command cannot be started or crashes at once, Claude Code goes on without it.",
   "A turn that starts by itself right after you wrote in the same session can count as yours.",
 ];
 

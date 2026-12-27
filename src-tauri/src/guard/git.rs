@@ -777,7 +777,9 @@ pub(crate) fn leads_to(url: &str, within: Duration) -> Leads {
         let mut c = Command::new("ssh");
         c.arg("-G");
         for (how, what) in [("-l", to.user), ("-p", to.port)] {
-            what.iter().for_each(|w| drop(c.args([how, *w])));
+            if let Some(w) = what {
+                c.args([how, w]);
+            }
         }
         c.arg(to.host);
         let (ok, out, _) = crate::ssh::run_with_timeout(c, None, within).ok()?;
