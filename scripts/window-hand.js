@@ -52,13 +52,10 @@ function run(argv) {
     } else if (verb === "front") tether.frontmost = true;
     else if (verb === "aside") {
       const gone = () => { for (let i = 0; i < 20 && tether.frontmost(); i++) delay(0.1); return !tether.frontmost(); };
-      events.processes.byName("Finder").frontmost = true;
-      // With no window of its own it may stay behind.
-      if (!gone()) {
-        const me = Application.currentApplication();
-        me.includeStandardAdditions = true;
-        me.doShellScript("open -a Finder /Applications");
-      }
+      // As a person does it: a click on the desktop beside the window.
+      const m = main();
+      click(m.at[0] + m.size[0] + 40, m.at[1] + 300);
+      if (!gone()) events.processes.byName("Finder").frontmost = true;
       if (!gone()) throw new Error("the Finder did not come to the front");
     }
     else if (verb === "still-aside") {
