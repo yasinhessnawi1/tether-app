@@ -2146,7 +2146,7 @@ impl PtyManager {
     /// most for a digit: a dialog takes one from about 100 ms after it has come up (measured with the real Claude Code).
     /// `the_look_before_a_digit_is_young` says how long it takes.
     pub(crate) fn press(&self, id: &str, turn: &Turn, way: Way, step: Step, keys: &[u8], safe: bool, says: Option<&str>) -> Result<(), No> {
-        self.look_now(id, false);
+        self.look_now(id, true);
         let typed = lock(&turn.line).typed != turn.typed;
         may(way, step, &self.sees(id, safe, typed, true).ok_or(No::Ended)?)?;
         match says {
@@ -4066,6 +4066,7 @@ mod tests {
             plain: Some(Plain { account: Some("/work".into()), first: First::default(), cmd: sh("echo plain; read x; exit 5") }),
             view: false,
             first: First::default(),
+            tells: None,
         };
         let mut run = Run::start("exit 0");
         let mut start = |cmd: Start| {

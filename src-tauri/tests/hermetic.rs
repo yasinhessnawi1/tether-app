@@ -1935,7 +1935,7 @@ fn far_pages(fx: &Fx, mgr: &pty::PtyManager, there: &pty::PtyManager, machine: &
             if ready(&v) {
                 return v;
             }
-            assert!(Instant::now() < end, "{what}: {}", v["facts"]);
+            assert!(Instant::now() < end, "{what}: {}, held {:?}, does {:?}, rows {:?}", v["facts"], there.held(&tab), there.doing(&tab), v["rows"].as_array().and_then(|r| r.last()));
             std::thread::sleep(Duration::from_millis(40));
         }
     };

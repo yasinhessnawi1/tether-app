@@ -601,7 +601,8 @@ impl Here<'_> {
 
 impl World for Here<'_> {
     fn state(&mut self) -> State {
-        self.ptys.look_now(self.tab, false);
+        // The page may have found the file of a session that has just begun before anybody else looked for it.
+        self.ptys.look_now(self.tab, true);
         let terminal = self.ptys.doing(self.tab);
         super::state_of(terminal, self.its().as_ref().and_then(|f| f.now(terminal)))
     }
