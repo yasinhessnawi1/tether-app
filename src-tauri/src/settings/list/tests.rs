@@ -87,6 +87,10 @@ fn it_fits_narrow_and_low_ones_and_shows_what_is_chosen() {
     }
     s.press(Key::First, 5);
     assert_eq!(plain(&s.draw(40, 12))[2], "Look", "its part stays in sight");
+    let below = |s: &mut Screen, high| plain(&s.draw(40, high)).iter().any(|l| l == "  more below");
+    assert!(below(&mut s, 10) && !below(&mut s, 60));
+    s.press(Key::Last, 5);
+    assert!(!below(&mut s, 10));
 }
 
 #[test]

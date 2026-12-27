@@ -198,6 +198,7 @@ impl Screen {
         let room = page(high);
         // The title of its part stays in sight with the first of it.
         self.top = self.top.min(chosen.saturating_sub(1)).max((chosen + 2).saturating_sub(room).min(chosen)).min(rows.len().saturating_sub(room));
+        let more = rows.len() > self.top + room;
         let mut out = vec![format!("{BOLD}{}{PLAIN}", cut(&format!("Settings of {}", self.all.device), wide)), String::new()];
         out.extend(rows.into_iter().skip(self.top).take(room));
         out.resize(room + 2, String::new());
@@ -207,7 +208,7 @@ impl Screen {
             Some(i) if !i.to.is_empty() => format!("tether settings {} {}", i.word, i.value),
             _ => String::new(),
         };
-        out.push(String::new());
+        out.push(if more { format!("{DIM}{}{PLAIN}", cut("  more below", wide)) } else { String::new() });
         out.push(cut(&say, wide));
         let help = if self.asks.is_some() {
             "y: yes   any other key: no"
