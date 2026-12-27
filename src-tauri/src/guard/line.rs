@@ -7,6 +7,9 @@ pub const LONG: usize = 64 * 1024;
 /// Deeper than anybody writes.
 const DEEP: usize = 32;
 
+/// Stands in the text of a word for what only the shell knows.
+pub const OPEN: char = '\u{1}';
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Word {
     pub text: String,
@@ -27,13 +30,15 @@ pub struct Cmd {
     pub text: String,
     /// It reads a file.
     pub from: Option<Word>,
+    /// The files it writes.
+    pub to: Vec<Word>,
     /// What stands before it goes into it.
     pub piped: bool,
 }
 
 impl Cmd {
     pub fn is_empty(&self) -> bool {
-        self.words.is_empty() && self.text.is_empty()
+        self.words.is_empty() && self.text.is_empty() && self.to.is_empty()
     }
 }
 
@@ -73,6 +78,14 @@ impl Open {
 
     fn word(&mut self) -> &mut Word {
         self.word.get_or_insert_default()
+    }
+
+    /// `var`: more than what another command in the line says.
+    fn opens(&mut self, var: bool) {
+        let w = self.word();
+        w.text.push(OPEN);
+        w.open = true;
+        w.var |= var;
     }
 }
 
@@ -128,7 +141,7 @@ pub fn read(text: &str) -> Option<Vec<Cmd>> {
             '$' if at(i) == '\'' && !o.double => return None,
             '$' if at(i) == '(' && at(i + 1) == '(' => {
                 // A sum. What is run inside is read as well.
-                o.word().open = true;
+                o.opens(false);
                 if depth + 1 >= DEEP {
                     return None;
                 }
@@ -137,7 +150,7 @@ pub fn read(text: &str) -> Option<Vec<Cmd>> {
                 i += 2;
             }
             '$' if at(i) == '(' => {
-                o.word().open = true;
+                o.opens(false);
                 if depth >= DEEP {
                     return None;
                 }
@@ -145,7 +158,7 @@ pub fn read(text: &str) -> Option<Vec<Cmd>> {
                 i += 1;
             }
             '$' if at(i) == '{' => {
-                (o.word().open, o.word().var) = (true, true);
+                o.opens(true);
                 // `${x:-$(…)}` runs something too.
                 let end = c[i..].iter().position(|x| *x == '}')?;
                 if c[i..i + end].iter().any(|x| matches!(x, '(' | '`' | '"' | '\'')) {
@@ -154,7 +167,7 @@ pub fn read(text: &str) -> Option<Vec<Cmd>> {
                 i += end + 1;
             }
             '$' if at(i).is_alphanumeric() || matches!(at(i), '_' | '?' | '!' | '#' | '@' | '*' | '$' | '-') => {
-                (o.word().open, o.word().var) = (true, true);
+                o.opens(true);
                 i += 1;
                 while at(i).is_alphanumeric() || at(i) == '_' {
                     i += 1;
@@ -165,7 +178,7 @@ pub fn read(text: &str) -> Option<Vec<Cmd>> {
             }
             '`' => {
                 // One inside the other needs signs in front, which are read above as a plain one.
-                o.word().open = true;
+                o.opens(false);
                 if depth >= DEEP {
                     return None;
                 }
@@ -241,13 +254,13 @@ pub fn read(text: &str) -> Option<Vec<Cmd>> {
             }
             '<' | '>' => {
                 // `2>`: the number belongs to it.
-                if o.word.as_ref().is_some_and(|w| w.text.bytes().all(|b| b.is_ascii_digit())) {
+                if o.word.as_ref().is_some_and(|w| !w.quoted && !w.open && !w.text.is_empty() && w.text.bytes().all(|b| b.is_ascii_digit())) {
                     o.word = None;
                 }
                 ends_word(o, &mut below, depth);
                 if at(i) == '(' {
                     // A command that stands there as a file.
-                    (o.word().open, o.word().var) = (true, true);
+                    o.opens(true);
                     if depth >= DEEP {
                         return None;
                     }
@@ -271,10 +284,13 @@ pub fn read(text: &str) -> Option<Vec<Cmd>> {
                         To::Out
                     }
                 });
-                // `>&2` and `<&0` name no file.
+                // `>&2` and `<&0` name no file, and `>&name` does.
                 if at(i) == '&' {
                     i += 1;
-                    o.to = Some(To::Out);
+                    let end = c[i..].iter().position(|x| !(x.is_ascii_digit() || *x == '-')).map_or(c.len(), |n| i + n);
+                    let number = end > i && matches!(at(end), '\0' | ' ' | '\t' | '\r' | '\n' | ';' | '&' | '|' | ')' | '<' | '>');
+                    o.to = if number { None } else { Some(To::Out) };
+                    i = if number { end } else { i };
                 }
             }
             '*' | '?' | '[' => {
@@ -311,7 +327,7 @@ fn ends_word(o: &mut Open, below: &mut Vec<Below>, depth: usize) {
     let Some(w) = o.word.take() else { return };
     match o.to.take() {
         None => o.cmd.words.push(w),
-        Some(To::Out) => {}
+        Some(To::Out) => o.cmd.to.push(w),
         Some(To::In) => o.cmd.from = Some(w),
         Some(To::Text) => {
             o.cmd.text.push_str(&w.text);
@@ -349,4 +365,38 @@ fn close(open: &mut Vec<Open>, out: &mut Vec<Cmd>, below: &mut Vec<Below>) -> Op
     }
     ends(&mut o, out, below, depth, false);
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(t: &str) -> Vec<Vec<String>> {
+        read(t).unwrap().into_iter().map(|c| c.words.into_iter().map(|w| w.text.replace(OPEN, "?")).collect()).collect()
+    }
+
+    #[test]
+    fn a_line_is_taken_apart() {
+        for (line, is) in [
+            ("a b;c", vec![vec!["a", "b"], vec!["c"]]),
+            ("a 'b c' \"d e\" f\\ g", vec![vec!["a", "b c", "d e", "f g"]]),
+            ("a && b | c || d & e\nf", vec![vec!["a"], vec!["b"], vec!["c"], vec!["d"], vec!["e"], vec!["f"]]),
+            ("a $X \"$(b c)\"", vec![vec!["b", "c"], vec!["a", "?", "?"]]),
+            ("a 2>&1 >x 2>>y <z b", vec![vec!["a", "b"]]),
+            ("a # b", vec![vec!["a"]]),
+            ("a <<'E' b\nc d\nE\nf", vec![vec!["a", "b"], vec!["f"]]),
+        ] {
+            assert_eq!(words(line), is, "{line}");
+        }
+    }
+
+    #[test]
+    fn only_a_number_before_a_redirection_belongs_to_it() {
+        for (line, is) in [("a \"\">x", vec!["a", ""]), ("a '2'>x", vec!["a", "2"]), ("a $X>x", vec!["a", "?"]), ("a 2>x", vec!["a"]), ("a b2>x", vec!["a", "b2"])] {
+            let all = read(line).unwrap();
+            assert_eq!((words(line).remove(0), all[0].to[0].text.as_str()), (is.iter().map(|w| w.to_string()).collect(), "x"), "{line}");
+        }
+        assert!(read("a >&2 2>&- b").unwrap()[0].to.is_empty());
+        assert_eq!(read("a >&x").unwrap()[0].to[0].text, "x");
+    }
 }

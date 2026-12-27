@@ -18,11 +18,16 @@ pub struct Place<'a> {
     pub cwd: &'a Path,
     /// Its own folder. The command may run in one below it.
     pub root: &'a Path,
-    /// The repository on GitHub that the person gave for this project, as `owner/name`.
+    /// The repository that the person gave for this project: `owner/name` on GitHub, or its whole address. Without
+    /// one nobody can say that a push lands with them.
     pub own: Option<&'a str>,
 }
 
 impl Place<'_> {
+    fn is_own(&self, address: &str) -> bool {
+        self.own.is_some_and(|own| address == own || on_github(address).is_some_and(|r| r.eq_ignore_ascii_case(own)))
+    }
+
     /// Whether all of them hold, so that the command may go on.
     pub fn holds(&self, facts: &[Fact]) -> bool {
         facts.iter().all(|f| self.is(f).is_some())
@@ -33,12 +38,6 @@ impl Place<'_> {
             Fact::Push(p) => self.own_branch(p),
             Fact::Unsaved => self.git(&["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]).filter(String::is_empty).map(drop),
             Fact::Inside(all) => all.iter().all(|p| self.inside(p).is_some()).then_some(()),
-            Fact::Alias(name) => {
-                let all = self.config()?;
-                let Some(is) = all.last(&format!("alias.{}", name.to_lowercase())) else { return Some(()) };
-                let runs = is.strip_prefix('!').map_or_else(|| format!("git {is}"), String::from);
-                judge::is_free(&runs).then_some(())
-            }
             Fact::Pull { repo, texts } => self.pull(repo.as_deref(), texts),
         }
     }
@@ -74,6 +73,9 @@ impl Place<'_> {
             None => of("pushremote").or(config.last("remote.pushdefault")).or(of("remote")).or(if let [one] = remotes[..] { Some(one) } else { remotes.iter().copied().find(|r| *r == "origin") })?,
         };
         no(!remotes.contains(&remote))?;
+        // Where Git would really send it, after all its settings about addresses.
+        let to = self.git(&["remote", "get-url", "--push", "--all", remote])?;
+        no(to.is_empty() || !to.lines().all(|a| self.is_own(a)))?;
         // These send more than it says, or somewhere else.
         no(config.last(&format!("remote.{remote}.push")).is_some() || config.on(&format!("remote.{remote}.mirror")) || config.on("push.followtags"))?;
         no(config.last("push.recursesubmodules").is_some_and(|v| matches!(v, "on-demand" | "only")))?;
@@ -129,10 +131,10 @@ impl Place<'_> {
 
     fn pull(&self, repo: Option<&str>, texts: &[String]) -> Option<()> {
         let own = self.own?;
-        let same = |r: &str| r.eq_ignore_ascii_case(own);
         let config = self.config()?;
         let [remote] = config.remotes()[..] else { return None };
-        (on_github(config.last(&format!("remote.{remote}.url"))?).is_some_and(|r| same(&r)) && repo.is_none_or(same)).then_some(())?;
+        let at = self.git(&["remote", "get-url", "--all", remote])?;
+        (at.lines().all(|a| self.is_own(a) && on_github(a).is_some()) && repo.is_none_or(|r| r.eq_ignore_ascii_case(own))).then_some(())?;
         let top = PathBuf::from(self.git(&["rev-parse", "--show-toplevel"])?);
         // GitHub would ask the people who stand in it.
         if ["CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS"].iter().any(|f| !matches!(top.join(f).try_exists(), Ok(false))) {
@@ -214,9 +216,12 @@ mod tests {
         match look("Bash", &serde_json::json!({ "command": command })) {
             Look::Free => true,
             Look::Held => false,
-            Look::If(facts) => Place { cwd: at, root: at, own: Some("some/one") }.holds(&facts),
+            Look::If(facts) => Place { cwd: at, root: at, own: Some(SIDE) }.holds(&facts) || Place { cwd: at, root: at, own: Some("some/one") }.holds(&facts),
         }
     }
+
+    /// The address of the other side.
+    const SIDE: &str = "../far";
 
     fn all(at: &Path, want: bool, commands: &[&str]) {
         let wrong: Vec<_> = commands.iter().filter(|c| goes(at, c) != want).collect();
@@ -244,6 +249,16 @@ mod tests {
             all(&at, false, &["git push", "git push origin own"]);
             git(&at, &["config", "--unset", key]);
         }
+        // The push goes elsewhere than it says.
+        for (key, value) in [("remote.origin.pushurl", "../other"), ("url.../other.insteadOf", "../far"), ("url.../other.pushInsteadOf", "../far")] {
+            git(&at, &["config", key, value]);
+            all(&at, false, &["git push", "git push origin own"]);
+            git(&at, &["config", "--unset", key]);
+        }
+        // Nobody has said whose it is.
+        let push = [Fact::Push(Push { remote: Some("origin".into()), named: true, from: Some("own".into()), to: None })];
+        assert!(Place { cwd: &at, root: &at, own: Some(SIDE) }.holds(&push));
+        assert!(!Place { cwd: &at, root: &at, own: None }.holds(&push) && !Place { cwd: &at, root: &at, own: Some("some/one") }.holds(&push));
         for name in ["main", "release/1", "production"] {
             git(&at, &["switch", "-qC", name]);
             all(&at, false, &["git push", &format!("git push origin {name}")]);
@@ -294,11 +309,6 @@ mod tests {
             all(&at, true, &["rm link"]);
             all(&at, false, &["rm -rf link/", "rm -rf link/refs"]);
         }
-        git(&at, &["config", "alias.up", "push --force"]);
-        git(&at, &["config", "alias.sh", "!cd x && git push"]);
-        git(&at, &["config", "alias.st", "status -s"]);
-        all(&at, false, &["git up", "git sh"]);
-        all(&at, true, &["git st"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
