@@ -2087,8 +2087,9 @@ impl PtyManager {
         let l = lock(&line);
         match (l.turn(), may(Way::Itself, Step::Put, &sees)) {
             (Some(Doing::Asks), _) => Some(Held::Asks),
-            (Some(Doing::Rests | Doing::Failed), Err(No::Menu | No::NoKey)) => Some(Held::Works),
-            (Some(Doing::Rests | Doing::Failed), _) => (l.touched || l.menu == Menu::Open).then_some(Held::Typed),
+            (Some(Doing::Rests | Doing::Failed), Err(No::Menu)) => Some(Held::Works),
+            (Some(Doing::Rests | Doing::Failed), _) if l.touched || l.menu == Menu::Open => Some(Held::Typed),
+            (Some(Doing::Rests | Doing::Failed), may) => may.err().map(|_| Held::Works),
             _ => Some(Held::Works),
         }
     }

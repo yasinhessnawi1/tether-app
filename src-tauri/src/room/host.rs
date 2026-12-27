@@ -205,13 +205,17 @@ mod tests {
         panic!("it did not come");
     }
 
+    fn quiet(ptys: &PtyManager, tab: &str) {
+        ptys.quiet_file(tab, &std::env::temp_dir().join(format!("tether-host-files-{}", std::process::id())));
+    }
+
     /// A program at a prompt that says it is a session of Claude.
     fn session(ptys: &PtyManager, title: &str, args: &[&str]) -> String {
         let spec = serde_json::from_value(json!({ "machine": "local", "kind": "shell", "cwd": "/", "cols": 200, "rows": 20 })).unwrap();
         let note = json!({ "title": title, "spec": { "kind": "claude", "machine": "local", "cwd": "/", "args": args } }).to_string();
         let tab = ptys.open_unseen(spec, note).unwrap();
         ptys.write(&tab, b"stty -echo; printf '\\033]7501;state=idle\\007'; exec cat\r").unwrap();
-        ptys.quiet_file(&tab, &std::env::temp_dir().join(format!("tether-host-files-{}", std::process::id())));
+        quiet(ptys, &tab);
         until(|| ptys.held(&tab).is_none());
         ptys.rests_long(&tab);
         tab
@@ -242,7 +246,8 @@ mod tests {
         assert!(ask(&b, hook("UserPromptSubmit")).0.contains(crate::room::QUIET));
         assert_eq!(ask(&b, hook("PostToolBatch")).0, "{}", "once");
         assert!(ask(&b, json!({ "op": "read" })).0.contains("for all"));
-        // To one does.
+        // To one does, once its file says that the turn is over that has just begun.
+        quiet(&ptys, &b);
         ask(&a, json!({ "op": "write", "to": "Shop 2", "text": "for you" }));
         until(|| room.show().members.iter().any(|m| m.tab == b && m.unread == 1) && !room.ring(|_| false));
         assert!(ask(&b, json!({ "op": "read" })).0.contains("for you"));
@@ -258,5 +263,6 @@ mod tests {
         assert_eq!(room.tabs(), [a]);
         ptys.kill_all();
         let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("tether-host-files-{}", std::process::id())));
     }
 }
