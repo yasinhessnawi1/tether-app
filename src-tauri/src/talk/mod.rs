@@ -18,7 +18,7 @@ pub mod send;
 pub mod work;
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -196,14 +196,67 @@ fn under(pid: u32, root: u32) -> bool {
     crate::remote::descends_from(pid, &[root].into())
 }
 
-/// Claude's own file for the process in this terminal.
-pub(crate) fn find_file(root: u32) -> Option<PathBuf> {
-    for d in crate::profiles::profile_dirs("local").unwrap_or_default() {
-        if let Some(pid) = topmost(root, &sessions::local_registry(&d.dir), under) {
-            return Some(PathBuf::from(&d.dir).join("sessions").join(format!("{pid}.json")));
-        }
+/// Claude's own file, and the process that it was found for. It speaks for no other one.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Its {
+    pub file: PathBuf,
+    pid: u32,
+    /// When that process began. The number alone is given to another one later.
+    began: Option<i64>,
+}
+
+impl Its {
+    #[cfg(test)]
+    pub fn at(file: PathBuf) -> Its {
+        Its { file, pid: std::process::id(), began: None }
     }
-    None
+
+    pub fn runs(&self) -> bool {
+        // Linux counts it from its own clock, which can be off by a second.
+        let same = self.began.zip(sessions::proc_start_secs(self.pid)).is_none_or(|(a, b)| (a - b).abs() <= 2);
+        crate::os::alive(self.pid) && same
+    }
+}
+
+/// The file of the session in this terminal now. As long as the process of `had` runs there is no other one: its file may
+/// be gone or damaged, and a Claude that it has started itself has a whole one. After its end a new one may have come.
+pub(crate) fn its_file(had: Option<Its>, root: Option<u32>) -> Option<Its> {
+    let dirs = crate::profiles::profile_dirs("local").unwrap_or_default();
+    its_file_in(had, root, &dirs.iter().map(|d| d.dir.as_str()).collect::<Vec<_>>())
+}
+
+fn its_file_in(had: Option<Its>, root: Option<u32>, dirs: &[&str]) -> Option<Its> {
+    let found = root.and_then(|r| find_file(r, dirs));
+    let other = |h: &Its| found.as_ref().is_none_or(|f| f.pid != h.pid);
+    match had {
+        Some(h) if h.runs() && other(&h) => Some(h),
+        _ => found,
+    }
+}
+
+/// In all of the folders at once: one that Claude has started may have its file in another one.
+fn find_file(root: u32, dirs: &[&str]) -> Option<Its> {
+    let mut all: Vec<(RegistryEntry, PathBuf)> = Vec::new();
+    for d in dirs {
+        let folder = Path::new(d).join("sessions");
+        let known = sessions::local_registry(d);
+        for e in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let p = e.path();
+            let pid = p.file_stem().and_then(|s| s.to_str()?.parse::<u32>().ok()).filter(|_| p.extension().is_some_and(|e| e == "json"));
+            let Some(pid) = pid.filter(|pid| !known.iter().any(|e| e.pid == *pid)) else { continue };
+            // Nobody can read it, and it counts all the same, if it is not from before this process.
+            let wrote = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|t| t.as_secs() as i64);
+            let old = wrote.zip(sessions::proc_start_secs(pid)).is_some_and(|(w, s)| w + 2 < s);
+            all.push((RegistryEntry { pid, session_id: String::new(), cwd: String::new(), bridge_session_id: None, alive: crate::os::alive(pid) && !old, updated_ms: None, whole: false }, p));
+        }
+        all.extend(known.into_iter().map(|e| {
+            let p = folder.join(format!("{}.json", e.pid));
+            (e, p)
+        }));
+    }
+    let pid = topmost(root, &all.iter().map(|(e, _)| e.clone()).collect::<Vec<_>>(), under)?;
+    let file = all.into_iter().find(|(e, _)| e.pid == pid && e.alive)?.1;
+    Some(Its { file, pid, began: sessions::proc_start_secs(pid) })
 }
 
 /// The transcript of a session: where its folder says, or wherever it is.
@@ -243,7 +296,7 @@ pub fn unfit(note: &str) -> Option<&'static str> {
 struct View {
     /// What its terminal was started with. Counts only while Claude's own file names no session.
     started: Option<String>,
-    file: Option<PathBuf>,
+    file: Option<Its>,
     session: Option<String>,
     reader: Option<Reader>,
     /// What Claude has said last, as the transcript has it. A text can come through the door after it.
@@ -287,10 +340,10 @@ impl View {
     fn look(&mut self, pid: Option<u32>, terminal: Option<Doing>) -> Seen {
         let read = |p: &PathBuf| std::fs::read_to_string(p).ok().and_then(|t| file_of(&t));
         // Claude writes it a moment after its start, and removes it at its end.
-        let mut its = self.file.as_ref().and_then(read);
-        if its.is_none() && terminal != Some(Doing::Ended) {
-            self.file = pid.and_then(find_file);
-            its = self.file.as_ref().and_then(read);
+        let mut its = self.file.as_ref().and_then(|f| read(&f.file));
+        if terminal != Some(Doing::Ended) && (its.is_none() || self.file.as_ref().is_some_and(|f| !f.runs())) {
+            self.file = its_file(self.file.take(), pid);
+            its = self.file.as_ref().and_then(|f| read(&f.file));
         }
         let mut news = read::News::default();
         let mut broken = None;
@@ -309,7 +362,7 @@ impl View {
         } else {
             // Before the first message there is none.
             let path = match self.file.as_ref().zip(its.as_ref()) {
-                Some((file, f)) => find_transcript(file, f),
+                Some((file, f)) => find_transcript(&file.file, f),
                 None => self.session.as_deref().and_then(sessions::transcript),
             };
             path.map(|path| {
@@ -529,7 +582,11 @@ impl Views {
         }
         // One that is not in front has no view now, but a message may still wait for its end.
         let known = self.get(who, tab).ok().and_then(|v| lock(&v).file.clone());
-        Ok(known.filter(|f| f.is_file()).or_else(|| ptys.pid(tab).and_then(find_file)))
+        let its = match known {
+            Some(k) if k.runs() && k.file.is_file() => Some(k),
+            k => its_file(k, ptys.pid(tab)),
+        };
+        Ok(its.map(|f| f.file))
     }
 
     /// Steps to another permission mode, for the person who has just chosen it. The one it is in then.
@@ -1026,6 +1083,61 @@ mod tests {
         assert_eq!(topmost(1, &[e(3, true), e(2, true), e(9, true)], under), Some(2));
         assert_eq!(topmost(1, &[e(3, true), e(1, true)], under), Some(1));
         assert_eq!(topmost(1, &[e(2, false), e(9, true)], under), None);
+    }
+
+    /// With real processes: a session, one that it has started, and the next one in the same terminal.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_speaks_only_for_the_process_it_was_found_for() {
+        use std::io::BufRead;
+        let dir = std::env::temp_dir().join(format!("tether-its-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sessions")).unwrap();
+        let dirs = [dir.to_str().unwrap()];
+        let script = r#"echo $$; sh -c 'echo $$; sleep 60 & echo $!; wait'; sh -c 'echo $$; exec sleep 60'; :"#;
+        let mut child = std::process::Command::new("/bin/sh").args(["-c", script]).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut next = || lines.next().unwrap().unwrap().trim().parse::<u32>().unwrap();
+        let (root, parent, nested) = (next(), next(), next());
+        let file = |pid: u32| dir.join("sessions").join(format!("{pid}.json"));
+        let whole = |pid: u32| std::fs::write(file(pid), json!({ "pid": pid, "sessionId": "0b0f6c1e-7a52-4d0e-9a51-3f0a8f0e1c17", "cwd": "/w", "status": "idle" }).to_string()).unwrap();
+        let now = |had: Option<&Its>| its_file_in(had.cloned(), Some(root), &dirs);
+
+        // The file of the session is damaged in one way or another, and the one below it is whole.
+        whole(nested);
+        for text in ["{\"sess", "", "{}"] {
+            std::fs::write(file(parent), text).unwrap();
+            assert_eq!(now(None).map(|i| i.pid), Some(parent), "{text:?}");
+        }
+        whole(parent);
+        let its = now(None).unwrap();
+        assert_eq!((its.pid, its.runs()), (parent, true));
+        // It is gone, and the session is not.
+        std::fs::remove_file(file(parent)).unwrap();
+        assert_eq!(now(Some(&its)), Some(its.clone()), "the one below does not speak for it");
+        // The number is that of another process now: what was found for it before is void.
+        let before = Its { began: its.began.map(|t| t - 5000), ..its.clone() };
+        assert!(!before.runs());
+        whole(parent);
+        assert!(now(Some(&before)).is_some_and(|i| i.pid == parent && i.runs()));
+
+        // The session has ended, and the next one stands in the same terminal.
+        for pid in [nested, parent] {
+            // SAFETY: both are children of the program that was started above.
+            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        }
+        let new = next();
+        let end = Instant::now() + Duration::from_secs(5);
+        while its.runs() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(now(Some(&its)), None, "what is left behind is nobody's");
+        whole(new);
+        assert_eq!(now(Some(&its)).map(|i| i.pid), Some(new));
+        // SAFETY: as above.
+        unsafe { libc::kill(new as i32, libc::SIGKILL) };
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

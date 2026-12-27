@@ -311,6 +311,16 @@ fn beside_it(p: &mut Page) {
     // An agent can ask, and no question takes 0.
     p.until("the agent beside it", 10, |f, _| f.state == State::Prompt && f.background && f.agents);
     assert_eq!((p.digit(1, None).out, p.digit(0, None).out), (Outcome::Works, Outcome::Stands));
+    // Words go there as ever, from the page and from the notch: by the key that no question takes.
+    for (text, page) in [("A word beside the agent", true), ("And one from the notch", false)] {
+        assert!(p.look().agents, "the agent is still there");
+        let sent = if page { p.say(text) == Outcome::Sent } else { p.ptys.say(&p.tab, text) == Ok(true) };
+        assert!(sent, "{text}: {}", p.words());
+        p.until("the answer beside the agent", 60, |f, rows| {
+            let at = rows.iter().rposition(|r| r.kind == Kind::Person && r.text == text);
+            f.state == State::Prompt && at.is_some_and(|at| rows[at..].iter().any(|r| r.kind == Kind::Claude))
+        });
+    }
     p.until("the answer to its end", LONG, |f, rows| {
         let end = rows.iter().rposition(|r| r.kind == Kind::Notice && r.text.contains("Speaks slowly"));
         f.state == State::Prompt && !f.background && end.is_some_and(|at| rows[at..].iter().any(|r| r.kind == Kind::Claude))

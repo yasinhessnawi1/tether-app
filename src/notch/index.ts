@@ -237,8 +237,10 @@ function talking(t: Talk): HTMLElement[] {
   }
   const main = button("Send", () => void send(), "nt-main");
   main.disabled = !to && !(p && target === PUT);
+  // It could not go, and the words still stand here.
+  const there = error && to ? button("Open the terminal", () => open(to.id)) : null;
   const a = to && written(to.id);
-  return [said(t), h("div", { class: "nt-options" }, list), ...(a ? reply(a) : []), h("div", { class: "nt-buttons" }, main, space, away)];
+  return [said(t), h("div", { class: "nt-options" }, list), ...(a ? reply(a) : []), h("div", { class: "nt-buttons" }, main, there, space, away)];
 }
 
 /** A no can say why, in the words that were just said. */

@@ -619,10 +619,8 @@ impl Personas {
             let asks = first && !a.tools && (doing == Some(Doing::Asks) || (doing.is_none() && a.since.elapsed() >= MUTE));
             if matches!(doing, Some(Doing::Rests | Doing::Failed)) {
                 a.at_prompt.get_or_insert_with(Instant::now);
-                if std::mem::take(&mut a.typed) {
-                    // Ctrl+U takes them away, or they would go out with the next message.
-                    let _ = self.0.hidden.write(&a.tab, b"\x15");
-                }
+                // They would go out with the next message.
+                a.typed = a.typed && !self.0.hidden.clear(&a.tab);
             }
             (a.session.clone(), a.dir.clone(), doing, a.tools, a.on.config_dir.clone(), first && a.at_prompt.is_some(), asks)
         };

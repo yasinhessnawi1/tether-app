@@ -211,6 +211,7 @@ mod tests {
         let note = json!({ "title": title, "spec": { "kind": "claude", "machine": "local", "cwd": "/", "args": args } }).to_string();
         let tab = ptys.open_unseen(spec, note).unwrap();
         ptys.write(&tab, b"stty -echo; printf '\\033]7501;state=idle\\007'; exec cat\r").unwrap();
+        ptys.quiet_file(&tab, &std::env::temp_dir().join(format!("tether-host-files-{}", std::process::id())));
         until(|| ptys.held(&tab).is_none());
         ptys.rests_long(&tab);
         tab

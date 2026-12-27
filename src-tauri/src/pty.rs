@@ -18,6 +18,7 @@ use crate::peer::term::{is_far, FarTerms};
 use crate::replay::History;
 use crate::tty::{self, Reader, Stop, Tty, Writer};
 use crate::types::{PtyEvent, PtyInfo, PtySpec};
+use crate::gate::{may, Menu, No, Press, Sees, Step, Way};
 use crate::standing::{Beside, Stand};
 use crate::status::{Scanner, State, Waiting};
 use crate::{machines, os, peer, profiles, remote, ssh, util};
@@ -263,11 +264,8 @@ struct Line {
     stand: Stand,
     /// The same for whoever wants to press a key, see `standing::beside`.
     gate: Beside,
-    /// A menu or a dialog is open there, as Claude's own file says.
-    dialog: bool,
-    /// That file is damaged, so nobody says whether a menu is open. Since when, in ms since 1970, and whether
-    /// a turn has ended after that: then none was.
-    doubt: Option<(u64, bool)>,
+    /// Whether a menu or a dialog is open there, as Claude's own file says.
+    menu: Menu,
     /// What the window was told last, and of which program. None: it is told again.
     told: Option<(Option<u32>, crate::talk::State, bool)>,
 }
@@ -311,14 +309,24 @@ impl Line {
         }
     }
 
-    /// As `at_prompt`, and nothing stands there.
-    fn empty(&self) -> bool {
-        self.at_prompt() && !self.touched && !self.dialog && self.ended.is_none()
+    /// What `gate::may` goes by. `safe`: there is a key that sends and answers nothing.
+    fn sees(&self, claude: bool, safe: bool, typed: bool, was: bool) -> Sees {
+        Sees {
+            // Another program is about to stand there.
+            turn: if self.changing { Some(Doing::Ended) } else { self.turn() },
+            rests: matches!(self.state, Some(State::Idle | State::Failed)),
+            menu: self.menu,
+            // Any other program has no agents.
+            beside: if claude { self.gate } else { Beside::Nothing },
+            typed,
+            safe,
+            was,
+        }
     }
 
     /// Its terminal does not tell what it does, or whether its box is empty.
     fn unclear(&self) -> bool {
-        self.ended.is_none() && (matches!(self.state, None | Some(State::Busy)) || self.dialog || (self.touched && self.entered.is_some()))
+        self.ended.is_none() && (matches!(self.state, None | Some(State::Busy)) || !self.menu.shut() || (self.touched && self.entered.is_some()))
     }
 
     /// `beside`: also when something of it runs in the background, which ends with it.
@@ -2066,22 +2074,21 @@ impl PtyManager {
         }
         self.look_now(id, false);
         self.box_is_empty(id);
-        self.put(by, id, &one_line(words), true, before_enter) == Ok(true)
+        self.put(by, id, &one_line(words), Way::Itself, before_enter) == Ok(true)
     }
 
     /// What keeps `nudge` from telling this session something.
     pub fn held(&self, id: &str) -> Option<Held> {
         let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line))?;
         // One that rests is not looked at all the while.
-        if matches!(lock(&line).state, Some(State::Idle | State::Failed)) {
-            self.look_now(id, false);
-        }
+        let rests = lock(&line).at_prompt();
+        let safe = rests && self.look_now(id, true).is_some();
+        let sees = self.sees(id, safe, false, false)?;
         let l = lock(&line);
-        match l.turn() {
-            Some(Doing::Asks) => Some(Held::Asks),
-            // Nobody types into a menu that may be open.
-            Some(Doing::Rests | Doing::Failed) if matches!(l.doubt, Some((_, false))) => Some(Held::Works),
-            Some(Doing::Rests | Doing::Failed) => (l.touched || l.dialog).then_some(Held::Typed),
+        match (l.turn(), may(Way::Itself, Step::Put, &sees)) {
+            (Some(Doing::Asks), _) => Some(Held::Asks),
+            (Some(Doing::Rests | Doing::Failed), Err(No::Menu | No::NoKey)) => Some(Held::Works),
+            (Some(Doing::Rests | Doing::Failed), _) => (l.touched || l.menu == Menu::Open).then_some(Held::Typed),
             _ => Some(Held::Works),
         }
     }
@@ -2095,6 +2102,25 @@ impl PtyManager {
         }
         let beside = lock(&line).stand.beside;
         beside
+    }
+
+    /// See `gate::may`. `typed`: something of the person may stand in its box.
+    fn sees(&self, id: &str, safe: bool, typed: bool, was: bool) -> Option<Sees> {
+        let (line, claude) = lock(&self.inner.entries).get(id).map(|e| (Arc::clone(&e.line), claude_title(&e.note).is_some()))?;
+        let l = lock(&line);
+        Some(l.sees(claude, safe, typed, was))
+    }
+
+    /// Presses a key for the page of a session, or puts words there, if that may be now. `safe`: these keys send, or there is
+    /// a key that will. `says`: what goes with it as the person's own words.
+    pub(crate) fn press(&self, id: &str, turn: &Turn, way: Way, step: Step, keys: &[u8], safe: bool, says: Option<&str>) -> Result<(), No> {
+        self.look_now(id, false);
+        let typed = lock(&turn.line).typed != turn.typed;
+        may(way, step, &self.sees(id, safe, typed, true).ok_or(No::Ended)?)?;
+        match says {
+            Some(words) => self.send_for_person(id, words, keys),
+            None => self.write(id, keys),
+        }.map_err(|_| No::Ended)
     }
 
     /// What runs beside its prompt, looked at now, for whoever wants to press a key that a question could take.
@@ -2145,13 +2171,10 @@ impl PtyManager {
                 tell(id, now.1, now.2);
             }
         }
-        l.dialog = seen.says.status.as_deref() == Some("waiting");
-        l.doubt = seen.says.damaged.then(|| {
-            let (from, over) = l.doubt.unwrap_or((crate::shelf::now(), false));
-            let ended = seen.says.end.over.max(seen.says.end.quiet).is_some_and(|t| t > from) || (l.began > from && l.state == Some(State::Idle));
-            (from, over || (ended && l.at_prompt()))
-        });
-        if l.touched && !l.dialog && l.typed == typed && crate::standing::arrived(l.entered, &seen.says.end) {
+        let (waits, began, rests) = (seen.says.status.as_deref() == Some("waiting"), l.began, l.at_prompt());
+        let own = l.state == Some(State::Idle);
+        l.menu = l.menu.seen(seen.paper, waits, |from| rests && (seen.turned.is_some_and(|t| t > from) || (own && began > from)), crate::shelf::now());
+        if l.touched && l.menu != Menu::Open && l.typed == typed && crate::standing::arrived(l.entered, &seen.says.end) {
             (l.touched, l.sent, l.entered) = (false, false, None);
         }
         seen.key
@@ -2163,7 +2186,7 @@ impl PtyManager {
         let Some(line) = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line)) else { return false };
         let typed = {
             let l = lock(&line);
-            if !l.touched || l.dialog || !l.at_prompt() {
+            if !l.touched || !l.menu.shut() || !l.at_prompt() {
                 return !l.touched;
             }
             l.typed
@@ -2310,75 +2333,64 @@ impl PtyManager {
     }
 
     fn say_and(&self, id: &str, words: &str, pause: impl FnOnce()) -> Result<bool, String> {
-        self.put(By::Owner, id, &one_line(words), false, pause)
+        self.put(By::Owner, id, &one_line(words), Way::Said, pause)
     }
 
     /// Like `say`, for a message that was written elsewhere: its lines stay lines, and it goes to an
     /// empty prompt or nowhere. False: it stands there now, and nothing has sent it.
     pub fn hand(&self, id: &str, words: &str) -> Result<bool, String> {
-        self.put(By::Owner, id, pasteable(words).trim_end(), true, before_enter)
+        self.put(By::Owner, id, pasteable(words).trim_end(), Way::Itself, before_enter)
+    }
+
+    /// Takes away what stands at its prompt. False: not now.
+    pub fn clear(&self, id: &str) -> bool {
+        self.look_now(id, false);
+        self.sees(id, false, true, false).is_some_and(|s| may(Way::Clear, Step::Go, &s).is_ok()) && self.write(id, b"\x15").is_ok()
     }
 
     /// Presses Escape in a program that works. An error when it does not: there Escape means something else.
     pub fn escape(&self, id: &str) -> Result<(), String> {
         if self.doing(id) != Some(Doing::Works) {
-            return Err("it does not work now".into());
+            return Err(No::Rests.words().into());
         }
+        may(Way::Stop, Step::Go, &self.sees(id, false, false, false).ok_or("this session has ended")?).map_err(No::words)?;
         self.write(id, b"\x1b")
     }
 
-    /// `empty`: only at a prompt where nothing stands. `by`: whose words these are.
-    fn put(&self, by: By, id: &str, words: &str, empty: bool, pause: impl FnOnce()) -> Result<bool, String> {
+    /// `by`: whose words these are. Twice it is looked at what may be done there: before the words, and before the key.
+    fn put(&self, by: By, id: &str, words: &str, way: Way, pause: impl FnOnce()) -> Result<bool, String> {
         if words.is_empty() {
             return Err("nothing was said".into());
         }
-        let line = || lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line));
-        let to = line().ok_or("this session has ended")?;
-        // At rest, Enter sends. Beside work in the background a question of an agent may come up at any
-        // moment, and there only a key that says yes to nothing may be pressed.
-        let key = self.look_now(id, true);
-        let (rests, typed);
-        let _saying = {
-            let mut l = lock(&to);
-            (rests, typed) = (matches!(l.state, Some(State::Idle | State::Failed)), l.typed);
-            if empty && !rests && key.is_none() {
-                return Err("this session cannot be told anything while something runs beside it".into());
-            }
-            if l.state == Some(State::Asks) {
-                return Err("this session waits for an answer first".into());
-            }
-            if empty && !l.empty() {
-                return Err("this session does not stand at an empty prompt".into());
-            }
-            if std::mem::replace(&mut l.saying, true) {
-                return Err("this session is being told something else".into());
-            }
-            Saying(Arc::clone(&to))
-        };
+        const GONE: &str = "this session has ended";
+        let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line)).ok_or(GONE)?;
+        let safe = self.look_now(id, true).is_some();
+        let (typed, touched) = { let l = lock(&line); (l.typed, l.touched) };
+        let sees = self.sees(id, safe, touched, false).ok_or(GONE)?;
+        may(way, Step::Put, &sees).map_err(No::words)?;
+        let was = matches!(sees.turn, Some(Doing::Rests | Doing::Failed));
+        if std::mem::replace(&mut lock(&line).saying, true) {
+            return Err("this session is being told something else".into());
+        }
+        let _saying = Saying(Arc::clone(&line));
         self.write(id, format!("\x1b[200~{words}\x1b[201~").as_bytes())?;
         pause();
-        // A session that works may open a dialog any moment, and Enter would say yes to it.
-        // And a draft that stands there would go along.
-        let sends = line().and_then(|l| {
-            let mut l = lock(&l);
-            let own = !l.touched && l.typed == typed && l.ended.is_none() && !l.changing && l.state != Some(State::Asks);
-            let sends = match l.state {
-                // Not certain that no agent runs: then the key that answers nothing, where there is one.
-                Some(State::Idle | State::Failed) => l.empty().then(|| match l.gate {
-                    Beside::Nothing | Beside::Commands => b"\r".to_vec(),
-                    _ => key.unwrap_or_else(|| b"\r".to_vec()),
-                }),
-                // Its turn is over, or it was and something from the background has just begun one: then it
-                // reads this next.
-                _ => key.filter(|_| own && (rests || l.at_prompt() || empty)),
-            };
-            // The words stand there now. With Enter they are gone once it works, and not before;
-            // without it, that is the person's.
-            (l.touched, l.sent, l.entered) = (true, sends.is_some(), sends.as_ref().map(|_| crate::shelf::now()));
-            sends
-        });
-        let Some(sends) = sends else { return Ok(false) };
-        self.send_for(by, id, words, &sends)?;
+        // Anything may have come up while the words went in.
+        let safe = self.look_now(id, true);
+        let theirs = { let l = lock(&line); l.touched || l.typed != typed };
+        let key = match self.sees(id, safe.is_some(), theirs, was).map(|s| may(way, Step::Go, &s)) {
+            Some(Ok(Press::Enter)) => Some(b"\r".to_vec()),
+            Some(Ok(Press::Safe)) => safe,
+            _ => None,
+        };
+        {
+            let mut l = lock(&line);
+            // The words stand there now. With the key they are gone once it works, and not before; without it, that is
+            // the person's.
+            (l.touched, l.sent, l.entered) = (true, key.is_some(), key.as_ref().map(|_| crate::shelf::now()));
+        }
+        let Some(key) = key else { return Ok(false) };
+        self.send_for(by, id, words, &key)?;
         Ok(true)
     }
 
@@ -2496,6 +2508,15 @@ impl PtyManager {
         assert_eq!(std::fs::read_to_string(&door).unwrap(), "{}");
         let _ = std::fs::remove_dir_all(&dir);
         out
+    }
+
+    /// Claude's own file for this one, which says that nothing runs.
+    #[cfg(test)]
+    pub(crate) fn quiet_file(&self, id: &str, dir: &Path) {
+        let file = dir.join("sessions").join(format!("{id}.json"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, serde_json::json!({ "sessionId": "0b0f6c1e-7a52-4d0e-9a51-3f0a8f0e1c16", "cwd": "/", "status": "idle", "statusUpdatedAt": crate::shelf::now() }).to_string()).unwrap();
+        lock(&self.inner.places).insert(id.into(), Arc::new(Mutex::new(crate::standing::Place::at(self.pid(id), file))));
     }
 
     #[cfg(test)]
@@ -3132,6 +3153,19 @@ mod tests {
         let damage = || std::fs::write(&file, format!("{whole}}}")).unwrap();
         damage();
         assert_eq!((mgr.doing(&id), mgr.held(&id), mgr.nudge_news(&id, "news")), (Some(Doing::Rests), Some(Held::Works), false), "a menu may be open");
+        // Nobody else gets by, whatever has become of the file. `cat` would show it.
+        let nobody = |why: &str| {
+            assert!(!mgr.nudge(&id, "bad") && !mgr.nudge_empty(&id, "bad") && mgr.hand(&id, "bad").is_err() && mgr.say(&id, "bad").is_err(), "{why}");
+            std::thread::sleep(Duration::from_millis(100));
+            let shown = String::from_utf8_lossy(&lock(&lock(&mgr.inner.entries)[&id].line).history.replay()).into_owned();
+            assert!(!shown.contains("bad"), "{why}: {shown:?}");
+        };
+        nobody("damaged");
+        std::fs::write(&file, "{\"sess").unwrap();
+        nobody("half a file");
+        std::fs::remove_file(&file).unwrap();
+        nobody("no file any more");
+        assert_eq!(mgr.held(&id), Some(Held::Works));
         // The file is whole again.
         std::fs::write(&file, &whole).unwrap();
         assert_eq!(mgr.held(&id), None);
@@ -3141,6 +3175,76 @@ mod tests {
         std::thread::sleep(Duration::from_millis(5));
         over();
         assert_eq!((mgr.held(&id), mgr.held(&id)), (None, None));
+        mgr.rests_long(&id);
+        assert!(mgr.nudge_news(&id, "news"), "it is not lost");
+        mgr.kill_all();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A question of an agent comes up between the words and the key, and before anybody has heard of it.
+    #[cfg(unix)]
+    #[test]
+    fn enter_never_goes_where_an_agent_could_ask() {
+        let root = std::env::temp_dir().join(format!("tether-enter-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let session = "0b0f6c1e-7a52-4d0e-9a51-3f0a8f0e1c15";
+        std::fs::create_dir_all(root.join("sessions")).unwrap();
+        let file = root.join("sessions/7.json");
+        let says = |status: &str, version: &str| std::fs::write(&file, serde_json::json!({ "sessionId": session, "cwd": "/w", "status": status, "statusUpdatedAt": crate::shelf::now(), "version": version }).to_string()).unwrap();
+        let mgr = PtyManager::default();
+        let note = serde_json::json!({ "title": "Shop", "spec": { "kind": "claude", "cwd": "/w" } }).to_string();
+        // `od` shows what came in, 16 at a time.
+        let open = || {
+            let id = mgr.open(spec("shell", "local", "/"), note.clone(), Box::new(|_| {})).unwrap();
+            mgr.write(&id, b"stty raw -echo; printf '\\033]7501;state=idle:app=claude-code\\007'; exec od -An -c -v\r").unwrap();
+            let end = Instant::now() + Duration::from_secs(10);
+            while mgr.doing(&id) != Some(Doing::Rests) {
+                assert!(Instant::now() < end, "it said nothing");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            lock(&mgr.inner.places).insert(id.clone(), Arc::new(Mutex::new(crate::standing::Place::at(mgr.pid(&id), file.clone()))));
+            id
+        };
+        let keys = |id: &str| {
+            mgr.write(id, b"................").unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            String::from_utf8_lossy(&lock(&lock(&mgr.inner.entries)[id].line).history.replay()).split_whitespace().collect::<String>()
+        };
+        const NEW: &str = "2.1.358";
+        const OLD: &str = "2.0.1";
+        for (at_first, meanwhile, version, want, sent) in [
+            ("idle", "idle", NEW, Ok(true), "030\\r"),
+            ("idle", "idle", OLD, Ok(true), "~\\r"),
+            ("shell", "shell", OLD, Ok(true), "~\\r"),
+            // The agent runs already: only the key that no question takes, or nothing at all.
+            ("busy", "busy", NEW, Ok(true), "030\\r"),
+            ("busy", "busy", OLD, Err(()), ""),
+            // It has begun meanwhile.
+            ("idle", "busy", NEW, Ok(true), "030\\r"),
+            ("idle", "busy", OLD, Ok(false), ""),
+            // Its question is there.
+            ("idle", "waiting", NEW, Ok(false), ""),
+            ("idle", "waiting", OLD, Ok(false), ""),
+            ("busy", "waiting", NEW, Ok(false), ""),
+        ] {
+            for way in [Way::Itself, Way::Said] {
+                says(at_first, version);
+                let id = open();
+                let got = mgr.put(By::Owner, &id, "words", way, || {
+                    before_enter();
+                    says(meanwhile, version);
+                });
+                let why = format!("{at_first}, then {meanwhile}, {version}, {way:?}: {got:?}");
+                assert_eq!(got.map_err(|_| ()), want, "{why}");
+                let shown = keys(&id);
+                assert_eq!(shown.contains("words"), want.is_ok(), "{why}: {shown}");
+                assert!(shown.contains(&format!("{sent}....")) || !sent.is_empty() && shown.contains(sent), "{why}: {shown}");
+                if sent.is_empty() {
+                    assert!(!shown.contains("~\\r") && !shown.contains("030"), "{why}: {shown}");
+                }
+                mgr.kill(&id).unwrap();
+            }
+        }
         mgr.kill_all();
         std::fs::remove_dir_all(&root).unwrap();
     }

@@ -13,9 +13,11 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
 
+use crate::gate::Paper;
 use crate::pty::{Doing, PtyManager};
 use crate::status::State;
 use crate::talk::rows::{self, Kind};
+use crate::talk::{its_file, Its};
 
 const LOOK: Duration = Duration::from_secs(1);
 /// Where to look is looked for this often only.
@@ -235,7 +237,9 @@ pub fn rests_since(status_at: u64, transcript: &std::path::Path) -> Option<u64> 
 pub struct Place {
     /// The program it is about. Another one may take its place in the same terminal.
     pid: Option<u32>,
-    file: Option<PathBuf>,
+    file: Option<Its>,
+    /// The version of this program and where it runs, once a file has said it.
+    knows: Option<(Option<String>, String)>,
     /// The session, and its transcript.
     script: Option<(String, PathBuf)>,
     sought: Option<Instant>,
@@ -251,12 +255,15 @@ pub struct Seen {
     /// The key that sends what stands in its box, and never answers a question. None: it has none, or this
     /// Claude Code is too old for it.
     pub key: Option<Vec<u8>>,
+    pub paper: Paper,
+    /// When a turn was over last.
+    pub turned: Option<u64>,
 }
 
 impl Place {
     #[cfg(test)]
     pub fn at(pid: Option<u32>, file: PathBuf) -> Place {
-        Place { pid, file: Some(file), ..Place::default() }
+        Place { pid, file: Some(Its::at(file)), ..Place::default() }
     }
 
     fn seek(&mut self) -> bool {
@@ -272,22 +279,42 @@ impl Place {
         if self.pid != pid {
             *self = Place { pid, ..Place::default() };
         }
-        let read = |p: &PathBuf| std::fs::read_to_string(p).ok().and_then(|t| crate::talk::file_of(&t));
-        let mut its = self.file.as_ref().and_then(read);
-        if its.is_none() && self.seek() {
-            self.file = pid.and_then(crate::talk::find_file);
-            its = self.file.as_ref().and_then(read);
+        // The session has ended there, and whoever comes next is another one.
+        if self.file.as_ref().is_some_and(|f| !f.runs()) {
+            *self = Place { pid, ..Place::default() };
         }
-        let (Some(file), Some(its)) = (&self.file, its) else { return Seen::default() };
-        let file = file.clone();
-        if self.script.as_ref().is_none_or(|(id, p)| *id != its.session || !p.is_file()) {
-            if self.script.as_ref().is_some_and(|(id, _)| *id != its.session) {
-                (self.script, self.sought) = (None, None);
-            }
-            (self.read, self.end) = (None, End::default());
-            // Before the first message there is none.
-            if self.seek() {
-                self.script = crate::talk::find_transcript(&file, &its).map(|p| (its.session.clone(), p));
+        let read = |p: &Path| {
+            let text = std::fs::read_to_string(p).map_err(|_| Paper::Gone)?;
+            crate::talk::file_of(&text).ok_or(Paper::Damaged)
+        };
+        // Claude may just be writing it.
+        let twice = |p: &Path| read(p).or_else(|_| {
+            std::thread::sleep(Duration::from_millis(20));
+            read(p)
+        });
+        let mut its = self.file.as_ref().map(|f| twice(&f.file));
+        if !matches!(its, Some(Ok(_))) && (self.seek() || keys) {
+            // One that was there and is gone stays one that was there.
+            self.file = its_file(self.file.take(), pid);
+            its = self.file.as_ref().map(|f| twice(&f.file));
+        }
+        let paper = match &its {
+            None => Paper::Never,
+            Some(Err(why)) => *why,
+            Some(Ok(f)) if f.damaged => Paper::Damaged,
+            Some(Ok(_)) => Paper::Whole,
+        };
+        if let (Some(file), Some(Ok(its))) = (self.file.clone(), &its) {
+            self.knows = Some((its.version.clone(), its.cwd.clone()));
+            if self.script.as_ref().is_none_or(|(id, p)| *id != its.session || !p.is_file()) {
+                if self.script.as_ref().is_some_and(|(id, _)| *id != its.session) {
+                    (self.script, self.sought) = (None, None);
+                }
+                (self.read, self.end) = (None, End::default());
+                // Before the first message there is none.
+                if self.seek() {
+                    self.script = crate::talk::find_transcript(&file.file, its).map(|p| (its.session.clone(), p));
+                }
             }
         }
         if let Some((_, script)) = &self.script {
@@ -300,14 +327,16 @@ impl Place {
                 self.full = Some(still_full(self.full, crate::shelf::now()));
             }
         }
-        let key = || {
-            let config = file.parent()?.parent()?;
-            crate::talk::keys::of(config, std::path::Path::new(&its.cwd)).send
-        };
-        let key = if keys && crate::talk::map::sends(its.version.as_deref()) { key() } else { None };
+        // The same program has the same keys, whatever became of its file.
+        let key = self.knows.as_ref().filter(|(version, _)| keys && crate::talk::map::sends(version.as_deref())).and_then(|(_, cwd)| {
+            let config = self.file.as_ref()?.file.parent()?.parent()?;
+            crate::talk::keys::of(config, Path::new(cwd)).send
+        });
+        let turned = self.end.over.max(self.end.quiet);
+        let Some(Ok(its)) = its else { return Seen { key, paper, turned, ..Seen::default() } };
         // One that Claude does not write any more says nothing of now.
         let (status, status_at) = if its.damaged { (None, 0) } else { (its.status, its.status_at) };
-        Seen { says: Says { own: None, own_at: 0, began: 0, status, status_at, waits_for: its.waits_for, damaged: its.damaged, full: self.full, end: self.end.clone() }, key }
+        Seen { says: Says { own: None, own_at: 0, began: 0, status, status_at, waits_for: its.waits_for, damaged: its.damaged, full: self.full, end: self.end.clone() }, key, paper, turned }
     }
 }
 
@@ -470,6 +499,28 @@ mod tests {
             assert_eq!(is(Says { status_at: 0, ..file(None, status) }), Unknown, "it does not say since when");
             assert_eq!(is(Says { full: Some((T - 10, T + 10)), ..file(None, status) }), Unknown, "the disk was full");
         }
+    }
+
+    #[test]
+    fn a_file_that_was_there_is_told_from_one_that_never_was() {
+        let dir = std::env::temp_dir().join(format!("tether-paper-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sessions")).unwrap();
+        let file = dir.join("sessions/7.json");
+        let whole = json!({ "sessionId": "0b0f6c1e-7a52-4d0e-9a51-3f0a8f0e1c14", "cwd": "/w", "status": "idle", "version": "2.1.358" }).to_string();
+        // Nobody has found one for this program.
+        assert_eq!(Place::default().look(None, true).paper, Paper::Never);
+        let mut place = Place::at(None, file.clone());
+        for (text, paper) in [(whole.clone(), Paper::Whole), (format!("{whole}}}"), Paper::Damaged), ("{\"sess".into(), Paper::Damaged), (String::new(), Paper::Damaged), (whole.clone(), Paper::Whole)] {
+            std::fs::write(&file, &text).unwrap();
+            let seen = place.look(None, true);
+            assert_eq!((seen.paper, seen.says.status.is_some()), (paper, paper == Paper::Whole), "{text:?}");
+            assert_eq!(seen.key.as_deref(), Some(&b"\x18\r"[..]), "the program is still the same: {text:?}");
+        }
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!((place.look(None, false).paper, place.look(None, true).paper), (Paper::Gone, Paper::Gone));
+        // Another program in the same terminal begins anew.
+        assert_eq!(place.look(Some(u32::MAX - 7), false).paper, Paper::Never);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

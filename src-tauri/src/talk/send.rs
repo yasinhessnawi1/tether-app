@@ -11,6 +11,7 @@ use serde::Serialize;
 
 use super::{keys, rows, State, WHOLE};
 use crate::pty::{Doing, PtyManager, Turn};
+use crate::gate::{No, Step, Way};
 use crate::standing::Beside;
 
 /// A key that comes with a paste is taken for a part of it.
@@ -62,6 +63,25 @@ pub enum Outcome {
     Runs,
 }
 
+/// Why nothing was pressed.
+impl From<No> for Outcome {
+    fn from(why: No) -> Outcome {
+        match why {
+            No::Ended => Outcome::Ended,
+            No::Asks => Outcome::Asks,
+            No::Works | No::Menu | No::Beside => Outcome::Works,
+            No::Rests => Outcome::Stopped,
+            No::Typed => Outcome::Typed,
+            No::NoKey => Outcome::NoKey,
+        }
+    }
+}
+
+/// The same once our words stand in the box: then only the terminal shows what became of them.
+fn stands(why: No) -> Outcome {
+    if why == No::Ended { Outcome::Ended } else { Outcome::Unproven }
+}
+
 /// Who knows what Claude does, the terminal, and the clock.
 trait World {
     /// From the terminal's word and Claude's file, read now.
@@ -72,7 +92,8 @@ trait World {
     fn touched(&mut self) -> bool;
     /// What stands in the box is ours, or the box is empty again.
     fn touch(&mut self, stands: bool);
-    fn press(&mut self, keys: &[u8]) -> bool;
+    /// Writes these bytes, if that may be at this moment: see `gate`, which is asked here and nowhere before.
+    fn press(&mut self, way: Way, step: Step, keys: &[u8]) -> Result<(), No>;
     /// This message is new in the transcript.
     fn has(&mut self, text: &str) -> bool;
     /// What stands in Claude's box, from the mod. None: it does not say.
@@ -126,6 +147,14 @@ fn free(w: &mut impl World) -> Result<(), Outcome> {
     }
 }
 
+/// The first piece did not go, so nothing of ours stands there.
+fn first(w: &mut impl World, why: No) -> Outcome {
+    if why != No::Typed {
+        w.touch(false);
+    }
+    why.into()
+}
+
 fn paste(text: &str) -> Vec<u8> {
     format!("\x1b[200~{text}\x1b[201~").into_bytes()
 }
@@ -153,19 +182,19 @@ fn live(w: &mut impl World, text: &str, key: &[u8], later: bool) -> Option<Outco
         }
         Fill::Unknown => return Some(Outcome::Unproven),
     }
-    let out = go(w, key, |w| w.submitted(text));
+    let out = go(w, Way::Message, key, |w| w.submitted(text));
     Some(if works && out == Outcome::Sent { Outcome::Handed } else { out })
 }
 
 /// Our words stand in the box: one key, and the proof that they went.
-fn go<W: World>(w: &mut W, key: &[u8], mut gone: impl FnMut(&mut W) -> bool) -> Outcome {
+fn go<W: World>(w: &mut W, way: Way, key: &[u8], mut gone: impl FnMut(&mut W) -> bool) -> Outcome {
     match w.state() {
         State::Ended => return Outcome::Ended,
         State::Asks => return Outcome::Unproven,
         _ => {}
     }
-    if !w.press(key) {
-        return Outcome::Ended;
+    if let Err(why) = w.press(way, Step::Go, key) {
+        return stands(why);
     }
     for _ in 0..PROOF_MS / QUICK_MS {
         if gone(w) {
@@ -203,7 +232,7 @@ fn run(w: &mut impl World, line: &str, key: &[u8], now: bool) -> Option<Outcome>
         }
         Fill::Unknown => return Some(Outcome::Unproven),
     }
-    Some(go(w, key, |w| w.ran(line)))
+    Some(go(w, Way::Message, key, |w| w.ran(line)))
 }
 
 /// Runs a line of the shell: "!" counts only when it is typed. None: it is the person's to send.
@@ -216,9 +245,9 @@ fn shell(w: &mut impl World, line: &str, key: &[u8]) -> Option<Outcome> {
         return Some(why);
     }
     w.touch(true);
-    for keys in [b"!".to_vec(), paste(line)] {
-        if !w.press(&keys) {
-            return Some(Outcome::Ended);
+    for (n, keys) in [b"!".to_vec(), paste(line)].iter().enumerate() {
+        if let Err(why) = w.press(Way::Shell, Step::Put, keys) {
+            return Some(if n == 0 { first(w, why) } else { stands(why) });
         }
         w.wait(PASTE_MS);
         match w.state() {
@@ -231,7 +260,7 @@ fn shell(w: &mut impl World, line: &str, key: &[u8]) -> Option<Outcome> {
     if !w.box_text().is_some_and(|there| same(there.trim_start_matches('!'), line)) {
         return Some(Outcome::Unproven);
     }
-    Some(go(w, key, |w| w.box_text().is_some_and(|t| t.is_empty())))
+    Some(go(w, Way::Shell, key, |w| w.box_text().is_some_and(|t| t.is_empty())))
 }
 
 /// How many pictures stand in this text, and the words beside them.
@@ -265,8 +294,9 @@ fn pictures(w: &mut impl World, files: &[String], text: &str, key: &[u8]) -> Res
     }
     w.touch(true);
     for (n, file) in files.iter().enumerate() {
-        if !w.press(&paste(file)) {
-            return Ok(Outcome::Ended);
+        if let Err(why) = w.press(Way::Message, Step::Put, &paste(file)) {
+            // Before the first one nothing stands there.
+            return Ok(if n == 0 { first(w, why) } else { stands(why) });
         }
         let mut there = String::new();
         for _ in 0..PICTURE_MS / LOOK_MS {
@@ -295,7 +325,7 @@ fn pictures(w: &mut impl World, files: &[String], text: &str, key: &[u8]) -> Res
     if !text.is_empty() && w.add(&format!(" {text}")) != Fill::Done {
         return Ok(Outcome::Unproven);
     }
-    Ok(go(w, key, |w| w.submitted_with(files.len(), text)))
+    Ok(go(w, Way::Message, key, |w| w.submitted_with(files.len(), text)))
 }
 
 const NO_MODE: &str = "Claude Code does not say which mode it is in now. Look in the terminal.";
@@ -336,9 +366,7 @@ fn mode(w: &mut impl World, key: &[u8], want: &str) -> Result<String, String> {
         if is == want || quiet(w).is_err() {
             break;
         }
-        if !w.press(key) {
-            return Err("This session has ended.".into());
-        }
+        w.press(Way::Mode, Step::Go, key).map_err(|why| if why == No::Beside { NOT_SURE } else { why.words() })?;
         let was = is.clone();
         for _ in 0..MODE_MS / LOOK_MS {
             w.wait(LOOK_MS);
@@ -372,8 +400,8 @@ fn message(w: &mut impl World, text: &str, key: &[u8]) -> Outcome {
     }
     // From here on something stands there, whatever happens, until there is a proof.
     w.touch(true);
-    if !w.press(&paste(text)) {
-        return Outcome::Ended;
+    if let Err(why) = w.press(Way::Message, Step::Put, &paste(text)) {
+        return first(w, why);
     }
     w.wait(PASTE_MS);
     // It has begun to ask, or somebody opened a dialog: the terminal comes up, with the text in it.
@@ -383,8 +411,8 @@ fn message(w: &mut impl World, text: &str, key: &[u8]) -> Outcome {
         _ => return Outcome::Unproven,
     }
     // Once. A second one moves the mark of a prompt that has come up meanwhile.
-    if !w.press(key) {
-        return Outcome::Ended;
+    if let Err(why) = w.press(Way::Message, Step::Go, key) {
+        return stands(why);
     }
     for _ in 0..PROOF_MS / LOOK_MS {
         if w.has(text) {
@@ -405,16 +433,18 @@ fn hand(w: &mut impl World, text: &str) -> Outcome {
     // "!" counts only when it is typed.
     let rest = match text.strip_prefix('!') {
         Some(rest) => {
-            if !w.press(b"!") {
-                return Outcome::Ended;
+            if let Err(why) = w.press(Way::Stands, Step::Put, b"!") {
+                return first(w, why);
             }
             w.wait(PASTE_MS);
             rest.trim_start()
         }
         None => text,
     };
-    if !rest.is_empty() && !w.press(&paste(rest)) {
-        return Outcome::Ended;
+    if !rest.is_empty() {
+        if let Err(why) = w.press(Way::Stands, Step::Put, &paste(rest)) {
+            return if rest.len() == text.len() { first(w, why) } else { stands(why) };
+        }
     }
     Outcome::Stands
 }
@@ -428,8 +458,8 @@ fn stop(w: &mut impl World, key: &[u8]) -> Outcome {
         // It has just finished by itself.
         _ => return Outcome::Stopped,
     }
-    if !w.press(key) {
-        return Outcome::Ended;
+    if let Err(why) = w.press(Way::Stop, Step::Go, key) {
+        return why.into();
     }
     for _ in 0..STOP_MS / LOOK_MS {
         w.wait(LOOK_MS);
@@ -474,7 +504,11 @@ fn now(w: &mut impl World, key: &[u8]) -> Outcome {
         State::Asks => return Outcome::Asks,
         _ => return Outcome::Sent,
     }
-    if w.press(key) { Outcome::Sent } else { Outcome::Ended }
+    match w.press(Way::Now, Step::Go, key) {
+        // It has them already.
+        Ok(()) | Err(No::Rests) => Outcome::Sent,
+        Err(why) => why.into(),
+    }
 }
 
 /// So long the lines that the person saw may be ago when their digit goes.
@@ -514,7 +548,7 @@ fn digit(w: &mut impl World, n: u8, fresh: Option<&dyn Fn() -> bool>) -> Outcome
     if !fresh() {
         return Outcome::Busy;
     }
-    if w.press(&[b'0' + n]) { Outcome::Sent } else { Outcome::Ended }
+    w.press(Way::Digit(n), Step::Go, &[b'0' + n]).map_or_else(Outcome::from, |()| Outcome::Sent)
 }
 
 /// The same words, however a terminal passed on their spaces.
@@ -533,6 +567,8 @@ struct Here<'a> {
     script: Option<(PathBuf, u64)>,
     /// The key that sends, and what the person says with it.
     says: Option<(Vec<u8>, String)>,
+    /// There is a key that sends, and no question takes it for an answer.
+    safe: bool,
 }
 
 impl Here<'_> {
@@ -594,11 +630,9 @@ impl World for Here<'_> {
         self.turn.touch(stands);
     }
 
-    fn press(&mut self, keys: &[u8]) -> bool {
-        match &self.says {
-            Some((key, text)) if key == keys => self.ptys.send_for_person(self.tab, text, keys).is_ok(),
-            _ => self.ptys.write(self.tab, keys).is_ok(),
-        }
+    fn press(&mut self, way: Way, step: Step, keys: &[u8]) -> Result<(), No> {
+        let words = self.says.as_ref().filter(|(key, _)| step == Step::Go && key == keys).map(|(_, words)| words.as_str());
+        self.ptys.press(self.tab, &self.turn, way, step, keys, self.safe, words)
     }
 
     fn has(&mut self, text: &str) -> bool {
@@ -773,10 +807,11 @@ fn begin<'a>(ptys: &'a PtyManager, tab: &'a str, file: PathBuf) -> Result<(Here<
             Some(None) => std::thread::sleep(Duration::from_millis(LOOK_MS)),
         }
     };
-    let mut w = Here { ptys, tab, turn, file, script: None, says: None };
+    let mut w = Here { ptys, tab, turn, file, script: None, says: None, safe: false };
     let its = w.its().ok_or(Outcome::Works)?;
     let config = w.file.parent().and_then(|p| p.parent()).map(PathBuf::from).unwrap_or_default();
     let keys = keys::of(&config, std::path::Path::new(&its.cwd));
+    w.safe = keys.send.is_some() && super::map::sends(its.version.as_deref());
     w.script = super::find_transcript(&w.file, &its).and_then(|p| std::fs::metadata(&p).ok().map(|m| (p, m.len())));
     Ok((w, its, keys))
 }
@@ -846,7 +881,7 @@ mod tests {
         fn touch(&mut self, stands: bool) {
             self.touched = stands;
         }
-        fn press(&mut self, keys: &[u8]) -> bool {
+        fn press(&mut self, _: Way, _: Step, keys: &[u8]) -> Result<(), No> {
             self.pressed.push((self.now, keys.to_vec()));
             if keys == KEY && self.empties {
                 self.boxed = Some(String::new());
@@ -859,7 +894,7 @@ mod tests {
                 let picture = text.ends_with(".png") && !self.blind;
                 stands.push_str(if picture { "[Image #7]" } else { text });
             }
-            true
+            Ok(())
         }
         fn has(&mut self, _: &str) -> bool {
             self.row.is_some_and(|at| self.now >= at)
