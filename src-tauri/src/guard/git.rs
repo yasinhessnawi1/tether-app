@@ -1,6 +1,7 @@
 //! What only Git can say about a command: where a push would land, what would be lost, what is in the folder
 //! of the session. It only reads. What it cannot find out counts as no.
 
+use std::cell::Cell;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -21,25 +22,49 @@ pub struct Place<'a> {
     /// The repository that the person gave for this project: `owner/name` on GitHub, or its whole address. Without
     /// one nobody can say that a push lands with them.
     pub own: Option<&'a str>,
+    /// The other side was asked, and gave no answer.
+    pub silent: Cell<bool>,
 }
 
-impl Place<'_> {
+/// What a command that goes on takes to the person's repository.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Went {
+    /// "push", or "pull" for a pull request.
+    pub what: &'static str,
+    pub branch: String,
+    pub commit: String,
+}
+
+impl<'a> Place<'a> {
+    pub fn new(cwd: &'a Path, root: &'a Path, own: Option<&'a str>) -> Place<'a> {
+        Place { cwd, root, own, silent: Cell::new(false) }
+    }
+
     fn is_own(&self, address: &str) -> bool {
         self.own.is_some_and(|own| address == own || on_github(address).is_some_and(|r| r.eq_ignore_ascii_case(own)))
     }
 
-    /// Whether all of them hold, so that the command may go on.
-    pub fn holds(&self, facts: &[Fact]) -> bool {
-        facts.iter().all(|f| self.is(f).is_some())
+    /// None: not all of them hold, so the command may not go on. Else what it takes to the person's repository.
+    pub fn holds(&self, facts: &[Fact]) -> Option<Vec<Went>> {
+        let all: Option<Vec<_>> = facts.iter().map(|f| self.is(f)).collect();
+        Some(all?.into_iter().flatten().collect())
     }
 
-    fn is(&self, fact: &Fact) -> Option<()> {
-        match fact {
-            Fact::Push(p) => self.own_branch(p),
+    fn is(&self, fact: &Fact) -> Option<Option<Went>> {
+        let nothing = match fact {
+            Fact::Push(p) => return self.own_branch(p).map(Some),
+            Fact::Pull { repo, texts } => return self.pull(repo.as_deref(), texts).map(Some),
             Fact::Unsaved => self.git(&["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]).filter(String::is_empty).map(drop),
             Fact::Inside(all) => all.iter().all(|p| self.inside(p).is_some()).then_some(()),
-            Fact::Pull { repo, texts } => self.pull(repo.as_deref(), texts),
-        }
+        };
+        nothing.map(|()| None)
+    }
+
+    /// The branch it stands on and its last commit.
+    fn stands(&self) -> Option<(String, String)> {
+        let said = self.git(&["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"])?;
+        let (commit, branch) = said.split_once('\n')?;
+        Some((branch.trim().strip_prefix("refs/heads/")?.into(), commit.trim().into()))
     }
 
     /// None: it failed, or took too long.
@@ -61,9 +86,9 @@ impl Place<'_> {
     }
 
     /// Only the branch the session stands on, under its own name, and none that is somebody else's too.
-    fn own_branch(&self, p: &Push) -> Option<()> {
+    fn own_branch(&self, p: &Push) -> Option<Went> {
         let config = self.config()?;
-        let branch = self.git(&["symbolic-ref", "--short", "-q", "HEAD"])?;
+        let (branch, commit) = self.stands()?;
         let no = |is: bool| (!is).then_some(());
         no(p.from.as_ref().is_some_and(|f| *f != branch) || p.to.as_ref().is_some_and(|t| *t != branch))?;
         let of = |what: &str| config.last(&format!("branch.{branch}.{what}"));
@@ -90,7 +115,8 @@ impl Place<'_> {
         no(SHARED.contains(&branch.as_str()) || branch.starts_with("release") || config.last("init.defaultbranch") == Some(&branch))?;
         no(self.first_of(remote)? == branch)?;
         // What runs on GitHub's machines with its keys is the person's to change. In a merge only what is new in it.
-        self.git(&["log", "-c", "--full-history", "--format=", "--name-only", "HEAD", "--not", &format!("--remotes={remote}"), "--", ":/.github"]).filter(String::is_empty).map(drop)
+        self.git(&["log", "-c", "--full-history", "--format=", "--name-only", "HEAD", "--not", &format!("--remotes={remote}"), "--", ":/.github"]).filter(String::is_empty)?;
+        Some(Went { what: "push", branch, commit })
     }
 
     /// The branch that the other side shows first.
@@ -99,7 +125,9 @@ impl Place<'_> {
         if let Some(b) = here.as_deref().and_then(|h| h.strip_prefix(remote)?.strip_prefix('/')) {
             return Some(b.into());
         }
-        let far = self.git_within(&["ls-remote", "--symref", remote, "HEAD"], FAR)?;
+        let far = self.git_within(&["ls-remote", "--symref", remote, "HEAD"], FAR);
+        self.silent.set(far.is_none());
+        let far = far?;
         far.lines().find_map(|l| l.strip_prefix("ref: refs/heads/")?.split('\t').next().map(String::from))
     }
 
@@ -129,7 +157,7 @@ impl Place<'_> {
         (below.components().next().is_some() && !below.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))).then_some(real)
     }
 
-    fn pull(&self, repo: Option<&str>, texts: &[String]) -> Option<()> {
+    fn pull(&self, repo: Option<&str>, texts: &[String]) -> Option<Went> {
         let own = self.own?;
         let config = self.config()?;
         let [remote] = config.remotes()[..] else { return None };
@@ -144,7 +172,9 @@ impl Place<'_> {
             let at = self.cwd.join(f);
             std::fs::metadata(&at).is_ok_and(|m| m.is_file() && m.len() <= super::line::LONG as u64) && std::fs::read_to_string(&at).is_ok_and(|t| !judge::calls_somebody(&t))
         };
-        texts.iter().all(quiet).then_some(())
+        texts.iter().all(quiet).then_some(())?;
+        let (branch, commit) = self.stands()?;
+        Some(Went { what: "pull", branch, commit })
     }
 }
 
@@ -172,7 +202,7 @@ impl Config {
 }
 
 /// `owner/name` of an address on GitHub.
-fn on_github(url: &str) -> Option<String> {
+pub(crate) fn on_github(url: &str) -> Option<String> {
     let low = url.to_lowercase();
     let rest = ["https://github.com/", "ssh://git@github.com/", "git@github.com:"].iter().find_map(|b| low.starts_with(b).then(|| &url[b.len()..]))?;
     let rest = rest.trim_end_matches('/');
@@ -216,7 +246,7 @@ pub(super) mod tests {
         match look("Bash", &serde_json::json!({ "command": command })) {
             Look::Free => true,
             Look::Held => false,
-            Look::If(facts) => Place { cwd: at, root: at, own: Some(SIDE) }.holds(&facts) || Place { cwd: at, root: at, own: Some("some/one") }.holds(&facts),
+            Look::If(facts) => Place::new(at, at, Some(SIDE)).holds(&facts).is_some() || Place::new(at, at, Some("some/one")).holds(&facts).is_some(),
         }
     }
 
@@ -257,8 +287,8 @@ pub(super) mod tests {
         }
         // Nobody has said whose it is.
         let push = [Fact::Push(Push { remote: Some("origin".into()), named: true, from: Some("own".into()), to: None })];
-        assert!(Place { cwd: &at, root: &at, own: Some(SIDE) }.holds(&push));
-        assert!(!Place { cwd: &at, root: &at, own: None }.holds(&push) && !Place { cwd: &at, root: &at, own: Some("some/one") }.holds(&push));
+        assert!(Place::new(&at, &at, Some(SIDE)).holds(&push).is_some());
+        assert!(Place::new(&at, &at, None).holds(&push).is_none() && Place::new(&at, &at, Some("some/one")).holds(&push).is_none());
         for name in ["main", "release/1", "production"] {
             git(&at, &["switch", "-qC", name]);
             all(&at, false, &["git push", &format!("git push origin {name}")]);
@@ -270,6 +300,26 @@ pub(super) mod tests {
         git(&dir.join("far"), &["symbolic-ref", "HEAD", "refs/heads/main"]);
         git(&at, &["checkout", "-q", "--detach"]);
         all(&at, false, &["git push origin HEAD", "git push"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_goes_is_named_and_another_side_that_is_silent_is_told_apart() {
+        let (dir, at) = repo("guard-went");
+        let push = [Fact::Push(Push { remote: Some("origin".into()), named: true, from: Some("own".into()), to: None })];
+        let place = Place::new(&at, &at, Some(SIDE));
+        let went = place.holds(&push).unwrap();
+        let head = place.git(&["rev-parse", "HEAD"]).unwrap();
+        assert_eq!(went, [Went { what: "push", branch: "own".into(), commit: head }]);
+        assert_eq!(place.holds(&[Fact::Inside(vec!["a".into()])]), Some(Vec::new()), "that needs no right");
+        assert!(!place.silent.get());
+        // It cannot be asked, and nothing here says what its first branch is.
+        std::fs::rename(dir.join("far"), dir.join("gone")).unwrap();
+        assert!(place.holds(&push).is_none() && place.silent.get());
+        // Once that is known here, nobody has to be asked.
+        git(&at, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+        let place = Place::new(&at, &at, Some(SIDE));
+        assert!(place.holds(&push).is_some() && !place.silent.get());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -321,7 +371,7 @@ pub(super) mod tests {
         git(&at, &["remote", "set-url", "origin", "git@github.com:Some/One.git"]);
         all(&at, true, &[ask, "gh pr create -t x -b y -R some/one"]);
         all(&at, false, &["gh pr create -t x -b y -R other/one", "gh pr create -t x -F missing.md"]);
-        assert!(!Place { cwd: &at, root: &at, own: None }.holds(&[Fact::Pull { repo: None, texts: Vec::new() }]));
+        assert!(Place::new(&at, &at, None).holds(&[Fact::Pull { repo: None, texts: Vec::new() }]).is_none());
         std::fs::write(at.join("body.md"), "For @somebody").unwrap();
         all(&at, false, &[ask]);
         std::fs::write(at.join("CODEOWNERS"), "* @somebody").unwrap();

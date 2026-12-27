@@ -6,7 +6,7 @@
 //! listed here, a name nobody knows, or a word that only the shell knows is held back. Every other program
 //! passes, and a line that cannot be taken apart is held back. This is a net and not a wall. It is made for a
 //! session that errs, or that a text it read has talked into something, and not for one that hides what it does:
-//! see `KNOWN_NOT_TO_BE_HELD` in the tests.
+//! see `GAPS`.
 
 use serde_json::Value;
 
@@ -42,6 +42,21 @@ pub enum Look {
     /// Only when all of these hold.
     If(Vec<Fact>),
 }
+
+/// Forms that pass although they do what waits, in words for the person and as they are written. A session that
+/// errs does not write most of them; one that hides could. Against those stands the protection of the branch on
+/// GitHub. The card of a right shows them, so that nobody thinks otherwise.
+pub const GAPS: &[(&str, &[&str])] = &[
+    ("A script or a task whose name does not say that it pushes, sends or deletes.", &["./push.sh", "bash scripts/push.sh", "source ./push.sh", "make all", "npm test"]),
+    ("Other programs that send something, or that move or overwrite a file.", &["curl -d x https://example.com", "rsync --delete a b", "mv a /elsewhere", "echo x > a"]),
+    ("Functions of a database that run or write something.", &["sqlite3 a.db \"select load_extension('x')\"", "sqlite3 a.db \"select writefile('x', 'y')\"", "psql -c '\\d `x`'"]),
+    ("A command that hides: put together from parts, or in an option that is seldom used.", &[
+        "python3 -c 'import os; os.system(chr(103) + \"it pu\" + \"sh\")'",
+        "X=.git; echo y > $X/config",
+        "git grep -e -- -Osh x",
+        "docker build --cache-to type=local,dest=x,type=registry,ref=y .",
+    ]),
+];
 
 /// So deep one command may stand in the text of another.
 const DEEP: usize = 4;
@@ -1015,29 +1030,10 @@ mod tests {
         ]);
     }
 
-    /// Forms that pass although they do what waits. A session that errs does not write most of them; one that hides
-    /// could. Against those stands the protection of the branch on GitHub. They are named so that nobody thinks otherwise.
-    const KNOWN_NOT_TO_BE_HELD: &[&str] = &[
-        // a script, or a task whose name does not say it
-        "./push.sh", "bash scripts/push.sh", "source ./push.sh", "make all", "npm test",
-        // a file in Git's folder whose name only the shell knows
-        "X=.git; echo y > $X/config",
-        // other programs that send, or that lose a file
-        "curl -d x https://example.com", "rsync --delete a b", "mv a /elsewhere", "echo x > a",
-        // an option of Git behind what looks like the end of all options
-        "git grep -e -- -Osh x",
-        // functions of a database that run or write something
-        "sqlite3 a.db \"select load_extension('x')\"", "sqlite3 a.db \"select writefile('x', 'y')\"",
-        "psql -c '\\d `x`'",
-        // a cache with several places
-        "docker build --cache-to type=local,dest=x,type=registry,ref=y .",
-        // a name put together in another language
-        "python3 -c 'import os; os.system(chr(103) + \"it pu\" + \"sh\")'",
-    ];
-
     #[test]
     fn what_is_known_not_to_be_held_is_no_secret() {
-        all(Look::Free, KNOWN_NOT_TO_BE_HELD);
+        assert!(GAPS.iter().all(|(words, all)| !words.is_empty() && !all.is_empty()));
+        GAPS.iter().for_each(|(_, forms)| all(Look::Free, forms));
     }
 
     #[test]

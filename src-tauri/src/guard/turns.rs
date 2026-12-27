@@ -97,12 +97,27 @@ pub(crate) struct Rest {
 
 /// What the person has given for a project.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Right {
+    pub project: String,
+    /// When.
+    pub at: u64,
+    /// Worktrees of what lies here belong to it wherever they are.
     pub folders: Vec<PathBuf>,
     /// Their repository of it, see `git::Place`.
     pub own: Option<String>,
     /// A persona may set sessions going that ask for no permission.
     pub unasked: bool,
+    /// It ended because Tether started again, and this was the repository. The person has to give it anew. Until
+    /// then the guard looks at the same turns, and lets nothing through that needs a right.
+    pub was: Option<String>,
+}
+
+/// A right that was taken back, with the turns that ran then. They stay looked at to their end.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Over {
+    folders: Vec<PathBuf>,
+    turns: Vec<(String, String)>,
 }
 
 /// Something that begins a turn, once Claude has it.
@@ -170,6 +185,8 @@ struct Known {
     /// The sessions whose last turn was a persona's.
     #[serde(default)]
     sessions: Vec<String>,
+    #[serde(default)]
+    over: Vec<Over>,
 }
 
 impl Known {
@@ -204,8 +221,8 @@ impl Known {
         begins
     }
 
-    /// Whether the guard looks at what this turn does. The inner one: the person's repository.
-    fn step(&mut self, tab: &str, what: &Value) -> Option<Option<String>> {
+    /// Whether the guard looks at what this turn does. The inner one: the right that holds there now.
+    fn step(&mut self, tab: &str, what: &Value) -> Option<Option<Right>> {
         let known = self.turns.get(tab).and_then(|t| t.iter().rev().find(|(id, _)| what["id"] == id.as_str())).map(|(_, by)| *by);
         let by = known.unwrap_or_else(|| {
             let waits = self.sent.get_mut(tab).and_then(|s| s.iter_mut().find(|w| w.open && w.by == By::Persona)).map(|w| w.open = false);
@@ -216,7 +233,7 @@ impl Known {
             by
         });
         let right = self.right(what);
-        (by == By::Persona || (by == By::Nobody && right.is_some())).then(|| right.and_then(|r| r.own.clone()))
+        (by == By::Persona || (by == By::Nobody && (right.is_some() || self.was_looked_at(tab, what)))).then(|| right.cloned())
     }
 
     /// All that is remembered of a turn.
@@ -258,13 +275,52 @@ impl Known {
     }
 
     fn right(&self, what: &Value) -> Option<&Right> {
-        let at: Vec<PathBuf> = ["cwd", "project"].iter().filter_map(|k| what[*k].as_str()).filter(|p| !p.is_empty()).map(real).collect();
-        self.rights.iter().find(|r| r.folders.iter().any(|f| at.iter().any(|a| a.starts_with(f))))
+        if self.rights.is_empty() {
+            return None;
+        }
+        let at = places(what);
+        self.rights.iter().find(|r| lies_in(&at, &r.folders))
+    }
+
+    /// The right was taken back while this turn ran.
+    fn was_looked_at(&self, tab: &str, what: &Value) -> bool {
+        let ran = |o: &&Over| o.turns.iter().any(|(t, id)| t == tab && what["id"] == id.as_str());
+        self.over.iter().filter(ran).any(|o| lies_in(&places(what), &o.folders))
+    }
+
+    fn give(&mut self, rights: Vec<Right>) {
+        let rights = rights.into_iter().map(|r| Right { folders: r.folders.iter().map(real).collect(), ..r }).collect();
+        let before = std::mem::replace(&mut self.rights, rights);
+        let run: Vec<(String, String)> = self.turns.iter().flat_map(|(tab, all)| all.iter().filter(|(_, by)| *by == By::Nobody).map(move |(id, _)| (tab.clone(), id.clone()))).collect();
+        let gone = before.into_iter().filter(|b| !run.is_empty() && !self.rights.iter().any(|r| b.folders.iter().all(|f| r.folders.contains(f))));
+        self.over.extend(gone.map(|b| Over { folders: b.folders, turns: run.clone() }));
+        self.tidy();
+    }
+
+    /// Turns that nobody remembers any more are over.
+    fn tidy(&mut self) {
+        let turns = &self.turns;
+        self.over.retain_mut(|o| {
+            o.turns.retain(|(tab, id)| turns.get(tab).is_some_and(|all| all.iter().any(|(t, _)| t == id)));
+            !o.turns.is_empty()
+        });
     }
 }
 
 fn real(p: impl AsRef<Path>) -> PathBuf {
     crate::os::canonical(&p).unwrap_or_else(|_| p.as_ref().into())
+}
+
+/// Where this happens: the folder, that of the session, and of each the one to which it belongs as a worktree.
+fn places(what: &Value) -> Vec<PathBuf> {
+    let mut at: Vec<PathBuf> = ["cwd", "project"].iter().filter_map(|k| what[*k].as_str()).filter(|p| !p.is_empty()).map(real).collect();
+    let tops: Vec<PathBuf> = at.iter().map(|p| real(crate::shelf::project_of(&p.to_string_lossy(), ""))).collect();
+    at.extend(tops);
+    at
+}
+
+fn lies_in(at: &[PathBuf], folders: &[PathBuf]) -> bool {
+    folders.iter().any(|f| at.iter().any(|a| a.starts_with(f)))
 }
 
 #[derive(Default)]
@@ -285,22 +341,57 @@ impl Guard {
         self.0.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// `dir`: where the guard in a session looks for this Tether. What the one before it left there holds until
-    /// `give` says something else.
+    /// `dir`: where the guard in a session looks for this Tether. What the one before it left there can only
+    /// forbid: every program of the person could have written it, so no right comes from it.
     pub(crate) fn begin(&self, dir: &Path) {
         let mut s = self.lock();
         let file = dir.join(FILE);
-        if let Some(known) = read(&file) {
-            (s.known, s.written) = (known, true);
-        }
+        let known = read(&file);
         s.file = Some(file);
+        if let Some(mut known) = known {
+            for r in &mut known.rights {
+                r.was = r.own.take().or(r.was.take());
+                r.unasked = false;
+            }
+            (s.known, s.written) = (known, true);
+            s.save();
+        }
     }
 
-    /// The projects in which the person has given a right, all of them. Nothing in the window calls this yet.
-    pub fn give(&self, rights: Vec<Right>) {
+    /// The projects in which the person has given a right, all of them. False: it could not be written down, so
+    /// the guard would not know of it without Tether.
+    pub fn give(&self, rights: Vec<Right>) -> bool {
         let mut s = self.lock();
-        s.known.rights = rights.into_iter().map(|r| Right { folders: r.folders.iter().map(real).collect(), ..r }).collect();
-        s.save();
+        s.known.give(rights);
+        s.save()
+    }
+
+    pub fn rights(&self) -> Vec<Right> {
+        self.lock().known.rights.clone()
+    }
+
+    /// Only at the person's own click in the window.
+    pub(crate) fn grant(&self, right: Right) -> Result<(), String> {
+        let mut s = self.lock();
+        let before = s.known.clone();
+        let mut all = before.rights.clone();
+        all.retain(|r| r.project != right.project);
+        all.push(right);
+        s.known.give(all);
+        if s.save() {
+            return Ok(());
+        }
+        s.known = before;
+        Err("It could not be written down, so nothing was given.".into())
+    }
+
+    /// It holds from the next command on, also in a turn that runs.
+    pub(crate) fn take(&self, project: &str) -> Result<(), String> {
+        let mut s = self.lock();
+        let mut all = s.known.rights.clone();
+        all.retain(|r| r.project != project);
+        s.known.give(all);
+        if s.save() { Ok(()) } else { Err("It is taken back. That could not be written down: do not quit Tether before the disk has room again.".into()) }
     }
 
     /// Another program begins in this terminal. What was on its way to the one before is gone.
@@ -370,6 +461,9 @@ impl Guard {
     pub(crate) fn answer(&self, tab: Option<&str>, what: &Value, rest: Rest) -> Value {
         let mut s = self.lock();
         s.heard.insert(tab.unwrap_or_default().into());
+        if what["starts"] == true {
+            return json!({ "guarded": true });
+        }
         let said = answered(&mut s.known, tab, what, rest);
         s.save();
         said
@@ -382,7 +476,8 @@ fn answered(known: &mut Known, tab: Option<&str>, what: &Value, rest: Rest) -> V
         return json!({ "guarded": true, "block": !known.prompt(tab, what, rest) });
     }
     let holds = known.step(tab, what);
-    json!({ "guarded": holds.is_some(), "own": holds.flatten() })
+    let (guarded, right) = (holds.is_some(), holds.flatten().unwrap_or_default());
+    json!({ "guarded": guarded, "own": right.own, "for": right.project })
 }
 
 impl State {
@@ -390,6 +485,7 @@ impl State {
         self.heard.remove(tab);
         self.known.turns.remove(tab);
         self.known.sent.remove(tab);
+        self.known.tidy();
     }
 
     fn sends(&mut self, tab: &str, one: Sent) {
@@ -410,7 +506,7 @@ impl State {
             sent.retain(|w| w.by == By::Persona);
             !sent.is_empty()
         });
-        if !known.rights.is_empty() || !known.sent.is_empty() || !known.sessions.is_empty() || known.turns.values().flatten().any(|(_, by)| *by == By::Persona) {
+        if !known.rights.is_empty() || !known.over.is_empty() || !known.sent.is_empty() || !known.sessions.is_empty() || known.turns.values().flatten().any(|(_, by)| *by == By::Persona) {
             let done = crate::peer::store::write_private(file, &serde_json::to_vec(&known).unwrap_or_default());
             if let Err(e) = &done {
                 eprintln!("tether: what the guard goes by without Tether: {e}");

@@ -10,6 +10,7 @@
 mod git;
 mod judge;
 mod line;
+mod through;
 mod turns;
 
 use std::io::{Read, Write};
@@ -18,6 +19,9 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
+pub(crate) use git::on_github;
+pub use judge::GAPS;
+pub use through::{passed, Passed};
 pub use turns::{By, Guard, Right};
 pub(crate) use turns::{First, Key, Rest};
 
@@ -27,13 +31,16 @@ use judge::Look;
 pub(crate) const OP: &str = "guard";
 /// Those that can do what waits. `Monitor` runs a command as well.
 const TOOLS: &str = "Bash|PowerShell|Monitor|mcp__.*";
+const START: &str = "SessionStart";
 const PROMPT: &str = "UserPromptSubmit";
 const STEP: &str = "PreToolUse";
 /// What Claude gives it, in seconds. Git may have to ask the other side.
 const PROMPT_WITHIN: u32 = 10;
 const STEP_WITHIN: u32 = 60;
 const MOST: u64 = 16 * 1024 * 1024;
-const WAITS: &str = "This waits for the person. Push your own branch by itself, from its folder, or go on with something else. If the person has just asked for this, it goes when they say it again after this turn has ended.";
+const WAITS: &str = "This waits for the person. Push your own branch by itself, from its folder, or go on with something else. If the person has just asked for this, it goes when they say it again after this turn has ended, at the computer it runs on.";
+const SILENT: &str = "This push waits: the other side did not say in time which branch is its first one, so nobody can say that yours is not that one. Try it again later, or go on with something else.";
+const UNWRITTEN: &str = "This waits: what is let through is written down for the person first, and that failed. Go on with something else.";
 const UNASKED: &str = "This session asks for no permission, so only the person sets it going.";
 
 /// Puts the guard beside the hooks that Tether gives a session already, for `claude --settings`.
@@ -51,6 +58,8 @@ pub(crate) fn with(hooks: &mut Value, exe: &str, place: Option<&str>) {
             None => hooks[event] = json!([one]),
         }
     };
+    // So that a session that goes on is known to have a guard before anything is said to it.
+    add(START, None, PROMPT_WITHIN);
     add(PROMPT, None, PROMPT_WITHIN);
     add(STEP, Some(TOOLS), STEP_WITHIN);
 }
@@ -80,6 +89,12 @@ fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value) 
         said.filter(|a| a["guarded"].is_boolean()).or_else(|| turns::alone(dir, tab.as_deref(), &what))
     };
     match said("hook_event_name") {
+        START => {
+            what["starts"] = json!(true);
+            // It goes on whatever is said, and hears nothing of it.
+            crate::ask::room(dir, tab, what);
+            None
+        }
         PROMPT => {
             (what["prompt"], what["mode"]) = (json!(said("prompt")), json!(said("permission_mode")));
             let blocks = ask(what)?["block"] == true;
@@ -93,12 +108,30 @@ fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value) 
             }
             let held = ask(what).filter(|a| a["guarded"] == true)?;
             let own = held["own"].as_str().map(String::from);
-            let place = git::Place { cwd: Path::new(said("cwd")), root: Path::new(project), own: own.as_deref() };
-            let goes = matches!(&look, Look::If(facts) if catch_unwind(AssertUnwindSafe(|| place.holds(facts))).unwrap_or(false));
-            (!goes).then(|| json!({ "hookSpecificOutput": { "hookEventName": STEP, "permissionDecision": "deny", "permissionDecisionReason": WAITS } }))
+            let place = git::Place::new(Path::new(said("cwd")), Path::new(project), own.as_deref());
+            let Look::If(facts) = &look else { return Some(no(WAITS)) };
+            let Some(went) = catch_unwind(AssertUnwindSafe(|| place.holds(facts))).unwrap_or(None) else {
+                return Some(no(if place.silent.get() { SILENT } else { WAITS }));
+            };
+            let through = |w: git::Went| through::Through {
+                at: crate::shelf::now(),
+                project: held["for"].as_str().unwrap_or_default().into(),
+                what: w.what.into(),
+                repo: own.clone().unwrap_or_default(),
+                branch: w.branch,
+                commit: w.commit,
+                folder: said("cwd").into(),
+                session: said("session_id").into(),
+            };
+            let went: Vec<_> = went.into_iter().map(through).collect();
+            (!went.is_empty() && !through::note(dir, &went)).then(|| no(UNWRITTEN))
         }
         _ => None,
     }
+}
+
+fn no(why: &str) -> Value {
+    json!({ "hookSpecificOutput": { "hookEventName": STEP, "permissionDecision": "deny", "permissionDecisionReason": why } })
 }
 
 #[cfg(test)]
@@ -144,7 +177,7 @@ mod tests {
         }
 
         fn give(&self, unasked: bool) {
-            self.guard.give(vec![Right { folders: vec![self.at.clone()], own: Some(SIDE.into()), unasked }]);
+            self.guard.give(vec![Right { project: "p-1".into(), at: 1, folders: vec![self.at.clone()], own: Some(SIDE.into()), unasked, was: None }]);
         }
 
         fn asks(&self, dir: &Path, hook: Value) -> Option<Value> {
@@ -156,6 +189,13 @@ mod tests {
             let no = self.asks(&self.door, json!({ "hook_event_name": PROMPT, "session_id": "s", "prompt_id": id, "prompt": words, "permission_mode": mode, "cwd": self.at }));
             assert!(no.as_ref().is_none_or(|n| n["decision"] == "block" && n["reason"] == UNASKED), "{no:?}");
             no.is_none()
+        }
+
+        /// Why not, if it may not.
+        fn why(&self, dir: &Path, at: &Path, id: &str, command: &str) -> Option<String> {
+            let hook = json!({ "hook_event_name": STEP, "session_id": "s", "prompt_id": id, "tool_name": "Bash", "tool_input": { "command": command }, "permission_mode": "auto", "cwd": at });
+            let no = answer(dir, Some(TAB.into()), at.to_str(), &hook)?;
+            Some(no["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().into())
         }
 
         fn runs_at(&self, dir: &Path, id: &str, mode: &str, command: &str) -> bool {
@@ -409,16 +449,132 @@ mod tests {
         assert!(!runs("p2", "git push origin main") && runs("p2", "git status"), "nobody knows what it said");
         std::fs::remove_file(gone.join("guard.json")).unwrap();
         assert!(runs("p1", "git push origin main"), "nothing is in force");
-        // A Tether that starts again knows what the one before it knew.
+        // A Tether that starts again knows whose the turns were, and the right it has not.
         s.give(false);
         let next = Guard::default();
         next.begin(&s.door);
         let asked = |id: &str| next.answer(Some(TAB), &json!({ "op": OP, "id": id, "cwd": s.at }), Rest::default());
-        assert_eq!((asked("p1"), asked("p2")["guarded"].clone()), (json!({ "guarded": true, "own": SIDE }), json!(false)));
+        assert_eq!((asked("p1"), asked("p2")["guarded"].clone()), (json!({ "guarded": true, "own": null, "for": "p-1" }), json!(false)));
         s.owner("p4");
         s.guard.give(Vec::new());
         s.guard.ends(TAB);
         assert!(!s.door.join("guard.json").exists());
+    }
+
+    #[test]
+    fn a_session_is_known_to_have_a_guard_before_its_first_prompt() {
+        let s = Set::new("guard-start", false);
+        let starts = json!({ "hook_event_name": START, "session_id": "s", "source": "resume", "cwd": s.at });
+        assert!(!s.guard.stands(TAB));
+        assert_eq!(s.asks(&s.door, starts.clone()), None, "what a hook says there Claude would read");
+        assert!(s.guard.stands(TAB));
+        // It is no turn: the next prompt is judged as if nothing had been said.
+        s.owner("p1");
+        assert!(s.runs("p1", "git push origin main"));
+        // Nobody is there, and the session starts all the same.
+        assert_eq!(s.asks(&s.dir.join("gone"), starts), None);
+    }
+
+    #[test]
+    fn taking_back_holds_at_once_in_a_turn_that_runs_too() {
+        let s = Set::new("guard-back-now", true);
+        assert!(s.prompt("p2", "a timer", "auto"));
+        s.persona("p1");
+        assert!(s.runs("p1", "git push origin own") && s.runs("p2", "git push origin own") && !s.runs("p2", "git push origin main"));
+        s.guard.take("another").unwrap();
+        assert!(s.runs("p2", "git push origin own"));
+        s.guard.take("p-1").unwrap();
+        for id in ["p1", "p2"] {
+            assert!(!s.runs(id, "git push origin own") && !s.runs(id, "git push origin main"), "{id}: it began under the right, and loses only what that allowed");
+        }
+        // It does not come back when Tether is gone or starts again.
+        let gone = s.dir.join("gone");
+        std::fs::create_dir_all(&gone).unwrap();
+        std::fs::copy(s.door.join("guard.json"), gone.join("guard.json")).unwrap();
+        assert!(!s.runs_at(&gone, "p2", "auto", "git push origin main"));
+        // Without a right a session has again all that it was opened with, once that turn is over.
+        s.owner("p3");
+        assert!(s.prompt("p4", "a timer", "auto") && s.runs("p4", "git push origin main"));
+        s.guard.ends(TAB);
+        assert!(s.guard.rights().is_empty());
+    }
+
+    #[test]
+    fn a_restart_ends_the_rights_and_a_changed_file_gives_nothing() {
+        let s = Set::new("guard-again", true);
+        s.persona("p1");
+        for change in [false, true] {
+            if change {
+                // As a session could write it.
+                let mut v: Value = serde_json::from_slice(&std::fs::read(s.door.join("guard.json")).unwrap()).unwrap();
+                v["rights"] = json!([{ "project": "p-1", "folders": [s.at], "own": SIDE, "unasked": true, "at": 9 }]);
+                std::fs::write(s.door.join("guard.json"), v.to_string()).unwrap();
+            }
+            let next = Guard::default();
+            next.begin(&s.door);
+            let r = next.rights();
+            assert_eq!((r.len(), r[0].own.as_deref(), r[0].was.as_deref(), r[0].unasked), (1, None, Some(SIDE), false));
+            let asked = next.answer(Some(TAB), &json!({ "id": "p1", "cwd": s.at }), Rest::default());
+            assert_eq!((asked["guarded"].clone(), asked["own"].clone()), (json!(true), Value::Null), "it still forbids");
+            // A second one after that still knows which it was.
+            let third = Guard::default();
+            third.begin(&s.door);
+            assert_eq!(third.rights()[0].was.as_deref(), Some(SIDE));
+            assert!(!std::fs::read_to_string(s.door.join("guard.json")).unwrap().contains(&format!("\"own\":\"{SIDE}")));
+        }
+    }
+
+    #[test]
+    fn a_worktree_elsewhere_belongs_to_it() {
+        let s = Set::new("guard-tree", true);
+        let tree = s.dir.join("tree");
+        git(&s.at, &["worktree", "add", "-q", "-b", "side", tree.to_str().unwrap()]);
+        s.persona("p1");
+        assert_eq!(s.why(&s.door, &tree, "p1", "git push origin side"), None);
+        assert_eq!(s.why(&s.door, &tree, "p1", "git push origin side:main").as_deref(), Some(WAITS));
+        assert_eq!(s.why(&s.door, &tree, "nobody", "git push origin main").as_deref(), Some(WAITS));
+    }
+
+    #[test]
+    fn what_was_let_through_stands_in_a_list_and_else_it_waits() {
+        let s = Set::new("guard-list", true);
+        s.owner("p0");
+        assert!(s.runs("p0", "git push origin main"));
+        assert_eq!(passed(&s.door, "p-1", 9), Ok(Passed::default()), "the person's own turn needs no right");
+        s.persona("p1");
+        assert!(!s.runs("p1", "git push origin main") && s.runs("p1", "rm b") && s.runs("p1", "cargo test"));
+        assert_eq!(passed(&s.door, "p-1", 9).unwrap().all, 0, "nor do these");
+        assert!(s.runs("p1", "git push origin own") && s.runs("p1", "git push 2>&1 | tail -3"));
+        // Also when no Tether is there.
+        let gone = s.dir.join("gone");
+        std::fs::create_dir_all(&gone).unwrap();
+        std::fs::copy(s.door.join("guard.json"), gone.join("guard.json")).unwrap();
+        assert!(s.runs_at(&gone, "p1", "auto", "git push origin own"));
+        assert_eq!(passed(&gone, "p-1", 9).unwrap().all, 1);
+        let said = passed(&s.door, "p-1", 1).unwrap();
+        let t = &said.last[0];
+        assert_eq!((said.all, said.last.len(), said.odd), (2, 1, 0));
+        assert_eq!((t.what.as_str(), t.repo.as_str(), t.branch.as_str(), t.commit.len(), t.at > 0), ("push", SIDE, "own", 40, true));
+        assert_eq!(passed(&s.door, "another", 9).unwrap(), Passed::default());
+        let file = s.door.join("let-through.jsonl");
+        std::fs::write(&file, std::fs::read_to_string(&file).unwrap() + "half\n{}\n").unwrap();
+        assert_eq!((passed(&s.door, "p-1", 9).unwrap().all, passed(&s.door, "p-1", 9).unwrap().odd), (2, 2));
+        // It cannot be written down.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert_eq!(s.why(&s.door, &s.at, "p1", "git push origin own").as_deref(), Some(UNWRITTEN));
+        assert!(passed(&s.door, "p-1", 9).is_err());
+    }
+
+    #[test]
+    fn a_push_says_why_when_the_other_side_is_silent() {
+        let s = Set::new("guard-silent", true);
+        s.persona("p1");
+        std::fs::rename(s.dir.join("far"), s.dir.join("away")).unwrap();
+        assert_eq!(s.why(&s.door, &s.at, "p1", "git push origin own").as_deref(), Some(SILENT));
+        // The person's own turn asks nobody.
+        s.owner("p2");
+        assert_eq!(s.why(&s.door, &s.at, "p2", "git push origin own"), None);
     }
 
     #[test]

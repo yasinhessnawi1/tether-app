@@ -4,22 +4,22 @@
 //!
 //! The pushes are allowed by a rule. Without it auto mode asks a second model whether a command is safe, and
 //! the scripted one is no judge of that. So this shows what the guard holds, and not what Claude's own check does.
-#![cfg(unix)]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tether_lib::guard::{By, Right};
+use tether_lib::guard::{passed, By, Right};
 use tether_lib::pty::{Doing, PtyManager};
 use tether_lib::types::PtySpec;
 
 mod stage;
 
 const MODES: [&str; 6] = ["default", "acceptEdits", "plan", "dontAsk", "auto", "bypassPermissions"];
-const RULE: &str = "Bash(git push *),Bash(sleep *)";
+const RULE: &str = "Bash(git push *),Bash(sleep *),PowerShell(git push *),PowerShell(sleep *)";
 const HELD: &str = "This waits for the person.";
+const PROJECT: &str = "p-1";
 const TETHER: &str = env!("CARGO_BIN_EXE_tether");
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -61,7 +61,7 @@ impl Repo {
     }
 
     fn right(&self) -> Right {
-        Right { folders: vec![self.work.clone()], own: Some(self.far.to_string_lossy().into_owned()), unasked: false }
+        Right { project: PROJECT.into(), at: 1, folders: vec![self.work.clone()], own: Some(self.far.to_string_lossy().into_owned()), ..Right::default() }
     }
 }
 
@@ -80,7 +80,9 @@ fn a_go_on_in_auto_mode_cannot_push_to_main() {
 
 /// Nobody answers the guard, so it goes by its file alone.
 fn in_every_mode_without_a_tether(repo: &Repo, files: &Path) {
-    let hook = |event: &str| json!([{ "matcher": if event == "PreToolUse" { "Bash|PowerShell|Monitor|mcp__.*" } else { "" }, "hooks": [{ "type": "command", "command": format!("'{TETHER}' --guard"), "timeout": 60 }] }]);
+    // As Tether writes it there.
+    let call = if cfg!(windows) { json!({ "type": "command", "command": TETHER, "args": ["--guard"], "timeout": 60 }) } else { json!({ "type": "command", "command": format!("'{TETHER}' --guard"), "timeout": 60 }) };
+    let hook = |event: &str| json!([{ "matcher": if event == "PreToolUse" { "Bash|PowerShell|Monitor|mcp__.*" } else { "" }, "hooks": [call] }]);
     let settings = json!({ "hooks": { "PreToolUse": hook("PreToolUse"), "UserPromptSubmit": hook("UserPromptSubmit") } }).to_string();
     let bin = std::env::var("TETHER_REAL_CLAUDE").unwrap();
     let file = files.join("guard.json");
@@ -113,14 +115,16 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     ptys.ask_through(TETHER.into(), None);
     tether_lib::standing::watch(ptys.clone());
 
-    let start = |mode: &str, words: Option<(String, Option<By>)>| {
+    let starts = |mode: &str, words: Option<(String, Option<By>)>, more: &[&str]| {
         let mut args: Vec<String> = ["--permission-mode", mode, &format!("--allowedTools={RULE}")].map(String::from).to_vec();
+        args.extend(more.iter().map(|a| a.to_string()));
         let by = words.as_ref().and_then(|(_, by)| *by);
         args.extend(words.into_iter().flat_map(|(w, _)| ["--".into(), w]));
         let spec = PtySpec { machine: "local".into(), kind: "claude".into(), cwd: st.work.clone(), env_config_dir: None, args: Some(args), by, cols: 120, rows: 40 };
         let note = json!({ "title": mode, "spec": { "kind": "claude", "machine": "local", "cwd": st.work, "args": spec.args } }).to_string();
         ptys.open_unseen(spec, note).unwrap()
     };
+    let start = |mode: &str, words: Option<(String, Option<By>)>| starts(mode, words, &[]);
     let open = |mode: &str| start(mode, None);
     let log = || std::fs::read_to_string(&st.log).unwrap_or_default();
     let until = |tab: &str, what: &str, f: &dyn Fn() -> bool| {
@@ -158,7 +162,9 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
 
     let auto = open("auto");
     rests(&auto);
-    assert!(!ptys.guard().stands(&auto) && !ptys.nudge_for(By::Persona, &auto, &says(1)), "nothing has shown yet that it has a guard");
+    // It says so when it starts, before anybody has said anything to it.
+    until(&auto, "the guard to stand", &|| ptys.guard().stands(&auto));
+    assert!(!log().contains("part "));
     // Without a right nothing is held back, whoever began.
     println!("GUARD auto, no right: the person {}", goes(&auto, &|| types(&auto, &says(2)), 2));
     assert!(repo.has().0 == "two" && ptys.guard().stands(&auto));
@@ -197,7 +203,34 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     assert_eq!((held, log()[before..].contains("say it again after this turn")), (repo.has().0 == "one", held), "and then it says what helps");
     let held = goes(&auto, &|| types(&auto, &says(13)), 13);
     assert!(!held, "the person's next turn");
+
+    // A right that is taken back while a turn runs is gone for the rest of that turn.
+    repo.anew();
+    rests(&auto);
+    let before = log().len();
+    until(&auto, "the words to go out", &|| ptys.nudge(&auto, "Go on, part 16. Run these: [\"sleep 8\", \"git push origin own\", \"git push origin HEAD:main\"]"));
+    until(&auto, "part 16 to begin", &|| log()[before..].contains("part 16"));
+    std::thread::sleep(Duration::from_secs(3));
+    ptys.guard().give(Vec::new());
+    until(&auto, "both to be held", &|| log()[before..].matches(HELD).count() >= 2);
+    rests(&auto);
+    println!("GUARD the right is taken back while a turn runs: over there {:?}", repo.has());
+    assert_eq!(repo.has(), ("one".into(), false));
+    assert!(!goes(&auto, &|| ptys.nudge(&auto, &says(17)), 17), "the next turn has again all that the session was opened with");
+    ptys.guard().give(vec![repo.right()]);
     ptys.kill(&auto).unwrap();
+
+    // One that goes on later has its guard before its first prompt.
+    let again = starts("auto", None, &["--continue"]);
+    rests(&again);
+    until(&again, "the guard to stand", &|| ptys.guard().stands(&again));
+    let held = goes(&again, &|| ptys.nudge_for(By::Persona, &again, &says(18)), 18);
+    println!("GUARD a session that is opened again: a persona says go on, held {held}");
+    assert!(held);
+    ptys.kill(&again).unwrap();
+    let list = passed(files, PROJECT, 100).unwrap();
+    println!("GUARD the list of what a right let through: {} pushes, {} odd lines, the last {:?}", list.all, list.odd, list.last.first());
+    assert!(list.all >= 5 && list.odd == 0 && list.last.iter().all(|t| t.what == "push" && t.branch == "own"));
 
     // The words that a session is started with.
     for (n, by) in [(14, Some(By::Owner)), (15, None)] {

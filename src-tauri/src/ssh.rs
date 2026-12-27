@@ -546,6 +546,36 @@ mod tests {
         assert!(host_slots().busy.lock().unwrap().get(host).is_none());
     }
 
+    /// All that use it: Git of the guard, `gh`, the login shell, Claude's version and status, the build from
+    /// source, and ssh. What they rely on holds on both sides of the moment where it looks less often.
+    #[cfg(unix)]
+    #[test]
+    fn the_end_of_a_program_is_seen_soon_and_nothing_of_it_is_lost() {
+        let sh = |script: &str, stdin: Option<&[u8]>| {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", script]);
+            run_with_timeout(cmd, stdin, Duration::from_secs(20)).unwrap()
+        };
+        for wait in ["0", "0.09", "0.11", "0.4"] {
+            let (ok, out, err) = sh(&format!("printf before; sleep {wait}; printf after; echo no >&2; exit 3"), None);
+            assert_eq!((ok, out.as_slice(), err.as_slice()), (false, &b"beforeafter"[..], &b"no\n"[..]), "{wait}");
+        }
+        // More than a pipe holds, both ways, from a program that is slow and from one that is quick.
+        let much = vec![b'x'; 3_000_000];
+        for script in ["cat", "sleep 0.2; cat"] {
+            let (ok, out, _) = sh(script, Some(&much));
+            assert!(ok && out == much, "{script}: {} bytes", out.len());
+        }
+        // The quickest of many, as starting one takes its time too. A look every 15 ms would never be below that.
+        let took = (0..21).map(|_| {
+            let t = Instant::now();
+            sh(":", None);
+            t.elapsed()
+        });
+        let quickest = took.min().unwrap();
+        assert!(quickest < Duration::from_millis(15), "{quickest:?}");
+    }
+
     #[cfg(unix)]
     #[test]
     fn run_with_timeout_returns_output_and_enforces_the_deadline() {
