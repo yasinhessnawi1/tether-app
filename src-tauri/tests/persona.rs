@@ -347,10 +347,29 @@ fn it_starts_with_what_the_person_chose_and_nothing_else() {
     let other = tether();
     assert_eq!(other.start(&Id::Varde, &one.dir, &one.accounts, 100, 30), Err("It is awake in another Tether.".into()));
     let project = s.projects[0].id.clone();
-    assert_eq!(other.start(&Id::Keeper(project), &one.dir, &one.accounts, 100, 30), Err("There is only one persona yet.".into()));
+    assert_eq!(other.start(&Id::Keeper(project), &one.dir, &one.accounts, 100, 30), Err("This project has no keeper.".into()));
     one.all.end_all();
     one.until("the lock", 5, || other.start(&Id::Varde, &one.dir, &one.accounts, 100, 30).ok());
     other.end_all();
+}
+
+#[test]
+fn one_gives_way_to_another() {
+    let one = one("gives way", "plain", &[]);
+    one.start().unwrap();
+    one.is("ready");
+    let s = one.all.shown(&Id::Varde, &one.dir, look(), one.accounts.clone(), "/", shelf::now());
+    let p = s.projects.iter().find(|p| p.open).unwrap().clone();
+    let sum = one.all.draft(&one.dir, &p.id, "").unwrap().sha;
+    let keeper = one.all.birth(&one.dir, &p.id, "", &sum).unwrap();
+    assert_eq!(one.all.state(&Id::Varde).state, "ready", "a birth starts nothing and ends nothing");
+    one.all.start(&keeper, &one.dir, &one.accounts, 100, 30).unwrap();
+    assert_eq!((one.all.state(&Id::Varde).state, one.all.state(&keeper).awake), ("asleep", vec![keeper.clone()]));
+    let text = std::fs::read_to_string(one.dir.join(format!("instructions-{keeper}.txt"))).unwrap();
+    assert!(text.starts_with(&format!("You are {}'s keeper. ", p.name)) && text.contains(&format!("You look after {} only.", p.name)), "{text}");
+    one.start().unwrap();
+    assert_eq!(one.all.state(&keeper).awake, [Id::Varde]);
+    one.all.end_all();
 }
 
 fn typed(t: &str) -> Vec<Part> {

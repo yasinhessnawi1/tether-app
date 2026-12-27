@@ -526,9 +526,7 @@ impl Personas {
     }
 
     fn may_hear(&self, id: &Id, dir: &Path) -> Result<(), String> {
-        if *id != Id::Varde {
-            return Err("There is only one persona yet.".into());
-        }
+        self.stands(id, dir)?;
         self.bounds(dir)?.ready()?;
         if is_on(dir) { Ok(()) } else { Err("It is switched off.".into()) }
     }
@@ -571,7 +569,7 @@ impl Personas {
     pub fn change_list(&self, id: &Id, dir: &Path, what: list::Do, items: &[Named]) -> Result<Value, String> {
         let _held = self.files();
         let (known, open) = self.open(id, dir)?;
-        let see = Sight { known: &known, open: &open };
+        let see = Sight::of(id, &known, &open);
         let mut ours: Ours = self.counts(dir, list::FILE)?;
         ours.change(what, items, see, true, shelf::now())?;
         self.keep(dir, list::FILE, &ours)?;
@@ -606,7 +604,7 @@ impl Personas {
         let wishes = self.told_wishes(id, dir, true, &mut lost);
         let now = shelf::now();
         self.kept(id, dir, |k| {
-            let see = seen.as_ref().map(|(known, open)| Sight { known, open });
+            let see = seen.as_ref().map(|(known, open)| Sight { known, open, one: false });
             let back = k.talk.back().filter(|t| t.speaker == Speaker::Owner).filter_map(|t| turn_now(id, t, see)).take(20);
             let before = (!goes_on).then(|| Before { note, back: back.collect() });
             block::start(before, &list, &projects, &memory, &wishes, &lost, now)
@@ -621,7 +619,7 @@ impl Personas {
         };
         match self.counts::<Ours>(dir, list::FILE) {
             Ok(ours) => {
-                let list = ours.shown(Sight { known: &known, open: &open }, false);
+                let list = ours.shown(Sight::of(id, &known, &open), false);
                 (Some((known, open)), list, Vec::new())
             }
             Err(_) => (Some((known, open)), Value::Null, vec!["our list".into()]),

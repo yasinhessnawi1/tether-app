@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use super::{said, ProjectId};
+use super::{said, Id, ProjectId};
 use crate::types::SessionInfo;
 use crate::{os, shelf, ssh};
 
@@ -46,6 +46,14 @@ impl Project {
 pub struct Sight<'a> {
     pub known: &'a Known,
     pub open: &'a [ProjectId],
+    /// It looks after one project, so an item of the list that names none is not for it.
+    pub one: bool,
+}
+
+impl<'a> Sight<'a> {
+    pub fn of(id: &Id, known: &'a Known, open: &'a [ProjectId]) -> Sight<'a> {
+        Sight { known, open, one: *id != Id::Varde }
+    }
 }
 
 /// The one answer to "may this be seen now?", for turns, pieces of the memory, notes and what is on the list.
@@ -183,7 +191,7 @@ pub(crate) mod tests {
         let [shop, barn] = [ProjectId::new(), ProjectId::new()];
         let known: Known = [(&shop, "Shop"), (&barn, "Barn")].map(|(p, n)| (p.clone(), Project { name: n.into(), ..Project::default() })).into();
         let open = [shop.clone()];
-        let now = Some(Sight { known: &known, open: &open });
+        let now = Some(Sight { known: &known, open: &open, one: false });
         let (own, other, both) = ([shop.clone()], [barn.clone()], [shop.clone(), barn.clone()]);
         for (about, text, now, may) in [
             (Some(&own[..]), "In the shop", now, true),

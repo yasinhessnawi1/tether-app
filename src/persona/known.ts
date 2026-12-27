@@ -214,7 +214,7 @@ export function mountKnown(acts: KnownActs): Known {
   return {
     el,
     update(s) {
-      name = s.bounds?.name ?? "It";
+      name = s.name || "It";
       const as = JSON.stringify(s.notes);
       if (as === notesAs) return;
       notesAs = as;

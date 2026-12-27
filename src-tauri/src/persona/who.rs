@@ -1,5 +1,5 @@
-//! Which persona something is about. There is one now, above all projects. Every file and every call
-//! names its persona, so that one for a single project can join later.
+//! Which persona something is about. There is one above all projects, and one for each project for which
+//! the person wants one. Every file and every call names its persona.
 
 use std::fmt;
 
@@ -33,7 +33,7 @@ impl Default for ProjectId {
 pub enum Id {
     /// The one above all projects, whatever name the person gave it.
     Varde,
-    /// The one of a single project. None can be started yet.
+    /// The one of a single project: a keeper.
     Keeper(ProjectId),
 }
 

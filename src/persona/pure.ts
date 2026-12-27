@@ -1,4 +1,4 @@
-import type { PersonaChanged, PersonaGoes, PersonaNote, PersonaPart, PersonaSession, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn, PersonaUsed, PersonaWait } from "../api";
+import type { PersonaChanged, PersonaGoes, PersonaNote, PersonaPart, PersonaSession, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn, PersonaUsed, PersonaWait, PersonaOne } from "../api";
 
 /** Only what stands in the field at first; the person gives it any name. */
 export const NAME = "Varde";
@@ -358,3 +358,13 @@ export function movedUp(ids: readonly string[], id: string): string[] {
 
 /** The same as long as it would look the same: the time of the look and the count alone change nothing. */
 export const looks = (s: PersonaShown): string => JSON.stringify({ ...s, overview: { ...s.overview, at: "" }, today: null });
+
+/** Beside a name in the row. */
+export const nameNote = (o: PersonaOne, awake: boolean): string => [awake && "awake", o.waits && "waits for you"].filter(Boolean).join(", ");
+
+/** The ticked projects without a keeper, the most used first. Only the first few that were worked in are proposed. */
+export function askedFor(all: PersonaShown["projects"]): { first: PersonaShown["projects"]; rest: PersonaShown["projects"] } {
+  const none = all.filter((p) => p.open && !p.has_keeper).sort((a, b) => b.sessions - a.sessions || b.seen - a.seen);
+  const first = none.filter((p) => p.sessions > 0).slice(0, 3);
+  return { first, rest: none.filter((p) => !first.includes(p)) };
+}

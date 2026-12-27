@@ -81,7 +81,8 @@ impl Personas {
         let now = shelf::now();
         self.learnt(dir, &found, &util::home(), now)?;
         let (known, open) = self.open(id, dir)?;
-        let only = a.project.map(|p| list::project(&p, &open)).transpose()?;
+        let own = if let Id::Keeper(p) = id { Some(p.clone()) } else { None };
+        let only = a.project.map(|p| list::project(&p, &open)).transpose()?.or(own);
         found.read_notes(&known, only.as_ref().map_or(&open[..], std::slice::from_ref));
         let all = overview::fit(overview::overview(&found, &known, &open, &mut lock(refs), only.as_ref(), now), overview::MOST);
         self.has_seen(found, now);
@@ -134,7 +135,7 @@ impl Personas {
     fn tool_list(&self, id: &Id, dir: &Path, a: ListArgs) -> Result<Value, String> {
         let _held = self.files();
         let (known, open) = self.open(id, dir)?;
-        let see = Sight { known: &known, open: &open };
+        let see = Sight::of(id, &known, &open);
         let mut ours: Ours = self.counts(dir, list::FILE)?;
         if let Some(what) = a.what {
             ours.change(what, &a.items, see, false, shelf::now())?;
@@ -155,7 +156,7 @@ impl Personas {
         let (known, open) = self.open(id, dir)?;
         let mut ours: Ours = self.counts(dir, list::FILE)?;
         let typed = |words: &str| self.kept(id, dir, |k| k.talk.quoted(words)).ok()?;
-        let left = ours.close(id, a, &lock(refs), Sight { known: &known, open: &open }, typed, shelf::now())?;
+        let left = ours.close(id, a, &lock(refs), Sight::of(id, &known, &open), typed, shelf::now())?;
         self.keep(dir, list::FILE, &ours)?;
         if left.is_empty() {
             return Ok(json!({ "ok": true }));
@@ -167,7 +168,7 @@ impl Personas {
     pub(super) fn last_note(&self, id: &Id, dir: &Path) -> Result<Option<Note>, String> {
         let _held = self.files();
         let (known, open) = self.open(id, dir)?;
-        let note = self.counts::<Ours>(dir, list::FILE)?.note(id, &mut lock(&self.0.refs), Sight { known: &known, open: &open });
+        let note = self.counts::<Ours>(dir, list::FILE)?.note(id, &mut lock(&self.0.refs), Sight::of(id, &known, &open));
         let Some(mut note) = note else { return Ok(None) };
         // Once more in the talk itself: this is said as the owner's word.
         let typed = |words: &str| self.kept(id, dir, |k| k.talk.quoted(words)).ok()?;

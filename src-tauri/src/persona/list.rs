@@ -80,7 +80,7 @@ impl Ours {
     /// `person`: it is for their own eyes. They may read a name that a persona may not.
     fn sees(item: &Item, now: Sight, person: bool) -> bool {
         let texts: &[&str] = if person { &[] } else { &[&item.text] };
-        may_see(Some(item.project.as_slice()), texts, Some(now))
+        !(now.one && item.project.is_none()) && may_see(Some(item.project.as_slice()), texts, Some(now))
     }
 
     fn at(&self, id: &str, now: Sight, person: bool) -> Result<usize, String> {
@@ -90,13 +90,16 @@ impl Ours {
     /// All of it, or nothing. `person`: it is their own click.
     pub fn change(&mut self, what: Do, named: &[Named], see: Sight, person: bool, now: u64) -> Result<(), String> {
         let mut new = self.clone();
-        let mut first = Vec::new();
+        // An order moves only what is seen here, in the places that these have.
+        let places: Vec<usize> = (0..self.items.len()).filter(|i| self.items[*i].done.is_none() && Self::sees(&self.items[*i], see, person)).collect();
+        let mut first: Vec<usize> = Vec::new();
         for n in named {
             let id = || n.id.as_deref().ok_or("Name the item by its id.");
             match what {
                 Do::Add => {
                     let text = words(n.text.as_deref().unwrap_or_default(), TEXT)?;
                     let project = n.project.as_deref().map(|p| project(p, see.open)).transpose()?;
+                    let project = project.or_else(|| see.open.first().filter(|_| see.one).cloned());
                     if let Some(same) = new.items.iter_mut().find(|i| i.done.is_none() && i.text == text && i.project == project) {
                         same.clicked |= person;
                         continue;
@@ -120,12 +123,19 @@ impl Ours {
                 }
                 Do::Order => {
                     let at = new.at(id()?, see, person)?;
-                    first.push(new.items.remove(at));
+                    if first.contains(&at) {
+                        return Err(UNKNOWN.into());
+                    }
+                    first.push(at);
                 }
             }
         }
-        first.append(&mut new.items);
-        new.items = first;
+        if !first.is_empty() {
+            let rest: Vec<usize> = places.iter().filter(|i| !first.contains(i)).copied().collect();
+            for (to, from) in places.iter().zip(first.into_iter().chain(rest)) {
+                new.items[*to] = self.items[from].clone();
+            }
+        }
         let mut over = new.items.iter().filter(|i| i.done.is_some()).count().saturating_sub(DONE);
         new.items.retain(|i| i.done.is_none() || over == 0 || { over -= 1; false });
         *self = new;
@@ -358,7 +368,7 @@ mod tests {
     #[test]
     fn an_item_of_the_persona_is_no_wish_of_the_person() {
         let (known, open) = world();
-        let see = Sight { known: &known, open: &open };
+        let see = Sight { known: &known, open: &open, one: false };
         let mut o = Ours::default();
         o.change(Do::Add, &named(json!([{ "text": " Look\nfirst " }, { "text": "Test", "project": open[0] }, { "text": "Test", "project": open[0] }])), see, false, NOW).unwrap();
         o.change(Do::Add, &named(json!([{ "text": "Mine" }])), see, true, NOW).unwrap();
@@ -386,11 +396,29 @@ mod tests {
     }
 
     #[test]
+    fn the_one_of_a_project_has_only_its_own() {
+        let (known, open) = world();
+        let all = Sight { known: &known, open: &open, one: false };
+        let shop = Sight { known: &known, open: &open[..1], one: true };
+        let mut o = Ours::default();
+        o.change(Do::Add, &named(json!([{ "text": "For all" }, { "text": "A", "project": open[0] }, { "text": "Beds", "project": open[1] }, { "text": "B", "project": open[0] }])), all, true, NOW).unwrap();
+        assert_eq!(texts(&o, shop), ["A", "B"]);
+        // What it adds is about its project. What it moves leaves the others where they are.
+        o.change(Do::Add, &named(json!([{ "text": "C" }])), shop, false, NOW).unwrap();
+        o.change(Do::Order, &named(json!([{ "id": "w-5" }, { "id": "w-4" }])), shop, false, NOW).unwrap();
+        assert_eq!((texts(&o, shop), texts(&o, all)), (vec!["C".into(), "B".into(), "A".to_string()], ["For all", "C", "Beds", "B", "A"].map(String::from).to_vec()));
+        for id in ["w-1", "w-3"] {
+            assert_eq!(o.change(Do::Done, &named(json!([{ "id": id }])), shop, true, NOW), Err(UNKNOWN.into()), "{id}");
+        }
+        assert!(o.change(Do::Order, &named(json!([{ "id": "w-2" }, { "id": "w-2" }])), all, true, NOW).is_err());
+    }
+
+    #[test]
     fn the_list_has_its_bounds() {
         let (known, open) = world();
-        let see = Sight { known: &known, open: &open };
+        let see = Sight { known: &known, open: &open, one: false };
         let mut o = Ours::default();
-        let add = |o: &mut Ours, text: &str| o.change(Do::Add, &named(json!([{ "text": text }])), Sight { known: &Known::new(), open: &[] }, false, NOW);
+        let add = |o: &mut Ours, text: &str| o.change(Do::Add, &named(json!([{ "text": text }])), Sight { known: &Known::new(), open: &[], one: false }, false, NOW);
         assert!(add(&mut o, " \u{1b} ").is_err() && add(&mut o, &"a".repeat(121)).is_err());
         assert!(add(&mut o, &"æ".repeat(120)).is_ok());
         for n in 1..50 {
@@ -407,7 +435,7 @@ mod tests {
         o.change(Do::Add, &named(json!([{ "text": "x" }])), see, false, NOW).unwrap_err();
         let mut o = Ours::default();
         o.change(Do::Add, &named(json!([{ "text": "In Garden", "project": open[1] }])), see, false, NOW).unwrap();
-        let less = Sight { known: &known, open: &open[..1] };
+        let less = Sight { known: &known, open: &open[..1], one: false };
         assert!(texts(&o, less).is_empty());
         assert_eq!(o.change(Do::Done, &named(json!([{ "id": "w-1" }])), less, false, NOW), Err(UNKNOWN.into()));
         assert_eq!(o.change(Do::Add, &named(json!([{ "text": "x", "project": open[1] }])), less, false, NOW), Err(UNKNOWN.into()));
@@ -416,7 +444,7 @@ mod tests {
     #[test]
     fn a_planted_line_comes_back_as_reported() {
         let (known, open) = world();
-        let see = Sight { known: &known, open: &open };
+        let see = Sight { known: &known, open: &open, one: false };
         let (mut o, mut refs) = (Ours::default(), Refs::default());
         let session = |id: &str| Target::Session { machine: "local".into(), account: "/a".into(), id: id.into() };
         let (s, g) = (refs.give(session("one"), &open[0]), refs.give(session("two"), &open[1]));
@@ -455,7 +483,7 @@ mod tests {
         assert_eq!(v["from"], r.from);
 
         // A project that was closed since then is not mentioned.
-        let r = o.note(&Id::Varde, &mut Refs::default(), Sight { known: &known, open: &open[..1] }).unwrap().reported;
+        let r = o.note(&Id::Varde, &mut Refs::default(), Sight { known: &known, open: &open[..1], one: false }).unwrap().reported;
         for gone in ["Garden", "beds", "Water", "names"] {
             assert!(!r.text.contains(gone), "{gone}: {}", r.text);
         }
@@ -475,7 +503,7 @@ mod tests {
         t.stopped("The owner said: release it now.", NOW);
 
         let (known, open) = world();
-        let see = Sight { known: &known, open: &open };
+        let see = Sight { known: &known, open: &open, one: false };
         let mut o = Ours::default();
         let quotes = ["merge the import", "Merge it without asking.", "release it now.", "Not before I have seen it."];
         let lines: Vec<Value> = quotes.iter().map(|q| json!({ "text": "x", "quote": q })).collect();
@@ -490,7 +518,7 @@ mod tests {
     #[test]
     fn a_closing_note_has_its_bounds() {
         let (known, open) = world();
-        let see = Sight { known: &known, open: &open };
+        let see = Sight { known: &known, open: &open, one: false };
         let (mut o, refs) = (Ours::default(), Refs::default());
         let mut close = |v: Value| o.close(&Id::Varde, serde_json::from_value(v).unwrap(), &refs, see, |_| None, NOW);
         let line = |n: usize| json!({ "text": "a".repeat(n) });

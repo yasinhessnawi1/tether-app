@@ -38,9 +38,9 @@ const LOOK_AGAIN: Duration = Duration::from_secs(10);
 #[cfg_attr(windows, allow(dead_code))]
 pub struct Awake {
     /// Its hidden terminal.
-    tab: String,
+    pub(super) tab: String,
     /// Its Claude. Only what runs under it gets an answer at the door.
-    pid: u32,
+    pub(super) pid: u32,
     /// The id of its talk for Claude.
     session: String,
     dir: PathBuf,
@@ -113,6 +113,8 @@ pub struct State {
     /// All its accounts are full: until when. Then it goes on by itself.
     pub waits: Option<String>,
     pub asks: Vec<Asking>,
+    /// Who is awake, of all of them.
+    pub awake: Vec<Id>,
 }
 
 /// `age`: since it was started. `prompt`: since it first stood at its prompt.
@@ -211,7 +213,7 @@ impl Personas {
 
     #[cfg(unix)]
     fn with(&self, id: &Id, dir: &Path, b: &super::bounds::Bounds) -> Result<With, String> {
-        let instructions = self.character(dir, id)?.instructions(b.name.as_deref().unwrap_or_default());
+        let instructions = self.instructions(id, dir, b)?.1;
         Ok(With { accounts: b.accounts.clone(), sum: super::accepted::sha(instructions.as_bytes()), model: b.model.clone(), effort: b.effort.clone(), open: self.open(id, dir)?.1 })
     }
 
@@ -269,14 +271,11 @@ impl Personas {
         use super::{door, start, who, KIND};
         use crate::types::PtySpec;
 
-        if *id != Id::Varde {
-            return Err("There is only one persona yet.".into());
-        }
+        self.stands(id, dir)?;
         let bounds = self.bounds(dir)?;
         let ticked = tab::may_start(dir, &bounds, accounts)?;
-        let name = bounds.name.clone().unwrap_or_default();
         let with = self.with(id, dir, &bounds)?;
-        let instructions = self.character(dir, id)?.instructions(&name);
+        let (name, instructions) = self.instructions(id, dir, &bounds)?;
         let exe = self.0.means.get().ok_or("Tether is not ready yet.")?.exe.clone();
         if lock(&self.0.awake).contains_key(id) {
             return Ok(true);
@@ -300,6 +299,7 @@ impl Personas {
         start::claude_is_new_enough(account.env.as_deref())?;
         let home = dir.join("home");
         start::empty_home(&home)?;
+        self.makes_way(id, dir)?;
         let held = start::only_here(dir)?;
         let file = dir.join(format!("instructions-{}.txt", id.file()));
         super::write_private(&file, instructions.as_bytes())?;
@@ -541,6 +541,10 @@ impl Personas {
         if shelf::now() < at && looked.elapsed() < LOOK_AGAIN {
             return true;
         }
+        // An answer of another one is not cut off for them.
+        if self.another_is_busy(id) {
+            return true;
+        }
         *looked = Instant::now();
         if let Ok((rooms, Pick::Until(i))) = self.choice(&dir, self.was_on(id, &dir).as_deref()) {
             let (at, words) = (rooms[i].full.map_or(0, |f| f.at), which::full(&rooms, i));
@@ -574,7 +578,7 @@ impl Personas {
     /// same id in the next one.
     #[cfg(unix)]
     fn watch(&self, id: Id, tab: String) -> Result<(), String> {
-        let inner = Arc::downgrade(&self.0);
+        let (inner, one) = (Arc::downgrade(&self.0), id.clone());
         let mut n = 0_u32;
         let started = std::thread::Builder::new().name("persona-watch".into()).spawn(move || loop {
             std::thread::sleep(Duration::from_millis(200));
@@ -585,7 +589,7 @@ impl Personas {
             }
         });
         started.map(drop).map_err(|e| {
-            self.end(&Id::Varde);
+            self.end(&one);
             e.to_string()
         })
     }
@@ -731,7 +735,7 @@ impl Personas {
         ends
     }
 
-    fn has_ended(&self, id: &Id, ended: Option<Awake>, by: By) {
+    pub(super) fn has_ended(&self, id: &Id, ended: Option<Awake>, by: By) {
         if let Some(a) = ended {
             lock(&self.0.marks).ended(&a.on.config_dir, a.at_prompt.is_some());
             let _ = self.talk(id, &a.dir, |t| t.ended(&a.session, by, shelf::now()));
@@ -769,13 +773,14 @@ impl Personas {
         let waits = lock(&self.0.waiting).get(id).map(|w| w.words.clone());
         let mut asks = self.asking();
         let awake = lock(&self.0.awake);
+        let who: Vec<Id> = awake.keys().cloned().collect();
         let Some(a) = awake.get(id) else {
-            return State { state: "asleep", busy, tab: lock(&self.0.gone).get(id).cloned(), waits, asks, ..State::default() };
+            return State { state: "asleep", busy, tab: lock(&self.0.gone).get(id).cloned(), waits, asks, awake: who, ..State::default() };
         };
         asks.retain(|x| x.config_dir != a.on.config_dir);
         let doing = if self.0.hidden.live_here().contains(&a.tab) { self.0.hidden.doing(&a.tab) } else { Some(Doing::Ended) };
         let state = word(doing, a.tools, a.since.elapsed(), a.at_prompt.map(|t| t.elapsed()));
-        State { state, busy, tab: Some(a.tab.clone()), usd: a.usd, tokens: a.tokens, account: Some(a.on.name.clone()), waits: None, asks }
+        State { state, busy, tab: Some(a.tab.clone()), usd: a.usd, tokens: a.tokens, account: Some(a.on.name.clone()), waits: None, asks, awake: who }
     }
 
     /// Where the person can answer something before it is needed.
@@ -965,6 +970,10 @@ mod tests {
     impl Personas {
         /// A small program in place of Claude.
         pub(in crate::persona) fn awake_for_test(&self, script: &str, talk: &str, dir: &Path) -> String {
+            self.awake_as(&Id::Varde, script, talk, dir)
+        }
+
+        pub(in crate::persona) fn awake_as(&self, id: &Id, script: &str, talk: &str, dir: &Path) -> String {
             let tab = self.0.hidden.run_sh(script);
             let pid = self.0.hidden.pid(&tab).unwrap();
             let one = Awake {
@@ -984,8 +993,8 @@ mod tests {
                 tokens: None,
                 _held: Box::new(()),
             };
-            let _ = self.talk(&Id::Varde, dir, |t| t.begin(talk, "/a", "sum", false, shelf::now()));
-            lock(&self.0.awake).insert(Id::Varde, one);
+            let _ = self.talk(id, dir, |t| t.begin(talk, "/a", "sum", false, shelf::now()));
+            lock(&self.0.awake).insert(id.clone(), one);
             tab
         }
     }

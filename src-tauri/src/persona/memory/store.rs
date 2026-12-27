@@ -543,7 +543,7 @@ fn may(c: &Chunk, talk: Option<Option<&[ProjectId]>>, beside: &Value, texts: &[&
     if all.is_empty() {
         all.push(taken(c).then_some(&[]));
     }
-    let now = q.known.as_deref().map(|known| Sight { known, open: &q.open });
+    let now = q.known.as_deref().map(|known| Sight { known, open: &q.open, one: false });
     all.into_iter().all(|about| may_see(about, texts, now))
 }
 

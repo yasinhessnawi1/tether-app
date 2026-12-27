@@ -240,7 +240,7 @@ fn words(text: &str, most: usize, what: &str) -> Result<String, String> {
 }
 
 fn sight(open: &Option<(Known, Vec<ProjectId>)>) -> Option<Sight<'_>> {
-    open.as_ref().map(|(known, open)| Sight { known, open })
+    open.as_ref().map(|(known, open)| Sight { known, open, one: false })
 }
 
 fn typed_in(parts: &[Part]) -> String {
@@ -283,7 +283,7 @@ impl Personas {
         let _held = self.files();
         let now = shelf::now();
         let (known, open) = self.open(id, dir)?;
-        let see = Some(Sight { known: &known, open: &open });
+        let see = Some(Sight { known: &known, open: &open, one: false });
         let project = a.project.as_deref().map(|p| project(p, &open)).transpose()?;
         // What was said to the one of a project is about that.
         let project = if let Id::Keeper(own) = id { Some(own.clone()) } else { project };
@@ -366,7 +366,7 @@ impl Personas {
         }
         let known: Known = self.counts(dir, projects::FILE)?;
         let open: Vec<ProjectId> = open.iter().filter(|p| !matches!(id, Id::Keeper(own) if own != *p)).cloned().collect();
-        let see = Some(Sight { known: &known, open: &open });
+        let see = Some(Sight { known: &known, open: &open, one: false });
         let (key, who) = (key_or_none(dir), id.file());
         let mut out = self.kept(id, dir, |k| {
             let turn = |its: &str| k.talk.theirs().find(|t| its.starts_with(&format!("t-{}-", t.at)) && name(t.at, &t.parts, &key, &who) == *its).map(|t| t.n);
@@ -566,7 +566,7 @@ mod tests {
         assert_eq!(w.states(), ["kept", "tried"]);
         let later = |w: &World| {
             let all: Notes = w.all.counts(&dir, FILE).unwrap();
-            all.states(&ID, Some(Sight { known: &Known::new(), open: &[] }), now + TRIED + DAY)
+            all.states(&ID, Some(Sight { known: &Known::new(), open: &[], one: false }), now + TRIED + DAY)
         };
         assert_eq!(later(&w), ["old", "kept"]);
 

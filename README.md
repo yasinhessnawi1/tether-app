@@ -72,6 +72,14 @@ is kept in Varde's own file. When you take the tick from a project, what is in i
 tick it again. Tether goes by the names in your message: when you mean a project and do not name it, the message
 is kept with Varde.
 
+A project can have a persona of its own, its keeper. There is none until you create it: the tab asks for which of
+your ticked projects you want one and names the most used first, you read who it would be, and only the button
+makes it. It is told of its own project and of no other, neither the name nor how many there are, and it finds what you told Varde about
+that project, but not what Varde answered. All of them use the accounts, the model and the switch you chose. One
+is awake at a time: when you turn to another, the one that rests ends its process and keeps its talk, and one that
+is answering is not interrupted. It is called after its project; a name of its own it cannot have yet. The
+personas do not talk to each other.
+
 When you tell it how you want something, it notes your sentence and what it takes from it. That is in use from
 its next answer on, in every talk, and one line under your message has *Undo*. Only a sentence that you typed
 counts, never one that you pasted. At most eight are in use at once, and one that you did not keep ends after 30

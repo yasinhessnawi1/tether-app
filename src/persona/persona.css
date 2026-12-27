@@ -11,12 +11,26 @@
 .psn-screen { flex: 1 1 45%; min-height: 120px; padding: 6px 0 2px 10px; box-sizing: border-box; overflow: hidden; border-bottom: 1px solid var(--border); background: var(--bg); }
 .psn-screen .xterm { height: 100%; }
 .psn-screen .xterm-viewport { background-color: transparent !important; }
+.psn-one { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; outline: none; }
+.psn-one[hidden], .psn-names[hidden] { display: none; }
+.psn-names { flex: none; padding: 6px 20px 0; border-bottom: 1px solid var(--border); }
+.psn-names > .ses-select { margin-bottom: 6px; max-width: 320px; }
+.psn-tabs { display: flex; flex-wrap: wrap; gap: 0 4px; }
+.psn-name { display: flex; align-items: baseline; gap: 6px; padding: 5px 10px 6px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--fg-muted); font: inherit; cursor: pointer; }
+.psn-name:hover { background: var(--bg-hover); }
+.psn-name.is-front { border-bottom-color: var(--accent); color: var(--fg); }
+.psn-keepers { margin-top: 14px; padding: 9px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev); }
+.psn-keepers > summary { font-size: 13px; font-weight: 600; cursor: pointer; }
+.psn-keepers > details > summary { cursor: pointer; }
+.psn-lines { margin: 2px 0 10px; padding-left: 18px; }
+.psn-leave { margin-top: 18px; }
+.psn-birth .psn-add > .ses-input { flex: 1 1 auto; }
 .psn-main { flex: 1 1 auto; min-height: 0; display: flex; }
 .psn-main > [hidden] { display: none; }
 .psn-body { flex: 1 1 340px; min-width: 0; min-height: 0; overflow: auto; }
 .psn-talk { flex: 1.6 1 520px; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .psn-talk:not([hidden]) + .psn-body { border-left: 1px solid var(--border); }
-.psn-narrow > .psn-main { flex-direction: column; }
+.psn-narrow .psn-main { flex-direction: column; }
 .psn-narrow .psn-talk { flex: 1 1 60%; }
 .psn-narrow .psn-talk:not([hidden]) + .psn-body { flex: 1 1 40%; border-left: none; border-top: 1px solid var(--border); }
 .psn-page { max-width: 760px; box-sizing: border-box; margin: 0 auto; padding: 18px 20px 28px; line-height: 1.45; user-select: text; -webkit-user-select: text; }

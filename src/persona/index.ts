@@ -1,5 +1,5 @@
 import "./persona.css";
-import { api, type PersonaChanged, type PersonaEvent, type PersonaShown, type PersonaState } from "../api";
+import { api, type PersonaChanged, type PersonaEvent, type PersonaOne, type PersonaShown, type PersonaState } from "../api";
 import type { AppCtx } from "../ctx";
 import { clear, h } from "../dom";
 import { IS_MAC } from "../platform";
@@ -7,8 +7,10 @@ import { startLogin } from "../sessions/dialogs";
 import { errText } from "../sessions/modal";
 import type { ClaudeTabs } from "../terminal/index";
 import { acceptView } from "./accept";
+import { leaving, mountBirth, type Birth } from "./birth";
 import { calmButton } from "./button";
 import { mountKnown, type Known } from "./known";
+import { mountNames } from "./names";
 import { buttonsOf, looks, mayWake, needsTerminal, stateLine, USED_WHAT, usedLine } from "./pure";
 import { mountSetup, type Setup } from "./setup";
 import { side } from "./side";
@@ -16,8 +18,8 @@ import { mountTalk, type Talk } from "./talk";
 import { mountScreen } from "./terminal";
 import { asNow } from "../ui/who";
 
-/** There is one now, above all projects. */
-const WHO = "varde";
+/** The one above all projects. */
+const VARDE = "varde";
 const EVERY_MS = 60_000;
 /** While it is awake and in front. */
 const STATE_MS = 1000;
@@ -34,11 +36,25 @@ export interface PersonaBusy {
   draft: boolean;
 }
 
-/**
- * The tab of the persona. What stands in it comes from sessions and notes, so it is only ever put in as
- * plain text, and nothing of it leaves the pane: a toast has no word of it, and there is no dialog. To look at the tab starts nobody.
- */
-export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () => void): { toggle(): void; busy(): Promise<PersonaBusy> } {
+/** What the page of one of them says to the row above it. */
+interface Around {
+  shown(s: PersonaShown): void;
+  state(s: PersonaState): void;
+  /** Turns to another one. */
+  go(id: string): void;
+}
+
+interface Page {
+  el: HTMLElement;
+  front(on: boolean): void;
+  focus(): void;
+  name(): string;
+  /** Something stands in a field that was not sent. */
+  draft(): boolean;
+}
+
+/** The page of one persona. Each has all of its own, so what is typed or answered for one never lands at another. */
+function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, showQuestions: () => void): Page {
   let on = false;
   let timer: number | null = null;
   let busy = false;
@@ -51,9 +67,10 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
   let talk: Talk | null = null;
   /** The page "What it knows", while it stands in place of the side. */
   let known: Known | null = null;
+  /** Who a new one would be, in the same place. */
+  let birth: Birth | null = null;
+  const folded: { open: boolean | null } = { open: null };
 
-  const label = h("span", { class: "term-tab-title" }, localStorage.getItem(LS_NAME) || "Persona");
-  const button = h("button", { class: "term-tab", type: "button", role: "tab", title: `All your projects, and a talk about them (${IS_MAC ? "Cmd+J" : "Ctrl+Shift+J"})`, "data-private": "", "data-agent": "never" }, label);
   const problem = h("div", { class: "psn-problem", role: "alert" });
   const changed = h("div", null);
   const content = h("div", null, h("div", { class: "psn-page psn-dim" }, "Looking at your projects."));
@@ -62,8 +79,8 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
   const now = h("span", { class: "psn-what", role: "status" });
   const used = h("span", { class: "psn-dim", title: USED_WHAT });
   const small = (text: string, run: () => void) => h("button", { class: "ses-btn ses-small", type: "button", onClick: run }, text);
-  const retry = small("Try again", () => void act(() => api.personaAgain(WHO, 100, 30)));
-  const sleep = small("Let it sleep", () => void act(() => api.personaEnd(WHO)));
+  const retry = small("Try again", () => void act(() => api.personaAgain(id, 100, 30)));
+  const sleep = small("Let it sleep", () => void act(() => api.personaEnd(id)));
   const terminal = small("Terminal", () => toTerminal());
   /** Accounts on which Claude asks something first. */
   const asks = h("span", { class: "psn-asks" });
@@ -73,9 +90,8 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
   terminal.title = `The real terminal it runs in (${IS_MAC ? "Cmd+E" : "Ctrl+Shift+E"})`;
   const toggle = h("input", { type: "checkbox", role: "switch" });
   const bar = h("div", { class: "psn-bar", hidden: true }, now, used, asks, retry, sleep, terminal, h("label", { class: "psn-switch" }, toggle, "On"));
-  const screen = mountScreen(ctx, WHO, (e) => say(errText(e)));
-  const pane = h("div", { class: "psn-root", tabIndex: -1, "data-private": "", "data-agent": "never" }, problem, bar, screen.el, main);
-  new ResizeObserver(() => pane.classList.toggle("psn-narrow", pane.clientWidth < NARROW)).observe(pane);
+  const screen = mountScreen(ctx, id, (e) => say(errText(e)));
+  const pane = h("div", { class: "psn-one", tabIndex: -1, hidden: true }, problem, bar, screen.el, main);
 
   /** Of a click, until the next one. */
   let failed = "";
@@ -120,13 +136,13 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
     bar.hidden = !there;
     const needed = s !== null && needsTerminal(s.state);
     if (s?.state !== "asleep") note = "";
-    const see = there && s.tab !== null && (wanted || needed);
+    const see = on && there && s.tab !== null && (wanted || needed);
     screen.show(see ? s.tab : null);
     terminal.setAttribute("aria-expanded", String(see));
     if (!there) return;
     const b = buttonsOf(s.state);
     const why = s.state === "asleep" && s.waits === null && shown?.on && shown.whyNot ? " " + shown.whyNot : "";
-    const text = stateLine(s, shown?.bounds?.name ?? (label.textContent || "It"), shown?.on) + note + why;
+    const text = stateLine(s, shown?.name || "It", shown?.on) + note + why;
     // It is read aloud at each change.
     if (now.textContent !== text) now.textContent = text;
     used.textContent = shown ? usedLine(shown.today, s.account) : "";
@@ -137,7 +153,7 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
       asksAs = as;
       asks.replaceChildren(
         ...open.map((a) => {
-          const go = calmButton(`Answer Claude on ${a.name}`, () => void act(() => api.personaAnswer(WHO, a.configDir, 100, 30)));
+          const go = calmButton(`Answer Claude on ${a.name}`, () => void act(() => api.personaAnswer(id, a.configDir, 100, 30)));
           go.title = "Claude asks something on this account before it can be used";
           return go;
         }),
@@ -157,10 +173,11 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
   const lookState = async () => {
     const n = ++asked;
     try {
-      const got = await api.personaState(WHO);
+      const got = await api.personaState(id);
       if (n !== asked) return;
       // When Claude asks something, the button leads to its terminal. A key that was meant for something else must not answer.
       state = got;
+      if (on) around.state(got);
     } catch (e) {
       if (n === asked) say(errText(e));
     }
@@ -201,7 +218,7 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
   const wake = (): boolean => {
     if (waking || acting || !mayWake(shown, state)) return false;
     waking = true;
-    void act(() => api.personaStart(WHO, 100, 30)).finally(() => (waking = false));
+    void act(() => api.personaStart(id, 100, 30)).finally(() => (waking = false));
     return true;
   };
 
@@ -225,7 +242,7 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
   const list = async (op: "add" | "done" | "drop" | "order", items: { id?: string; text?: string }[]) => {
     say("");
     try {
-      const got = await api.personaList(WHO, op, items);
+      const got = await api.personaList(id, op, items);
       if (shown) shown.list = got;
       if (op === "add") add.value = "";
       draw();
@@ -275,7 +292,7 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
   const undo = async (note: string) => {
     say("");
     try {
-      await api.personaNote(WHO, note, "back");
+      await api.personaNote(id, note, "back");
       noted((shown?.notes ?? []).map((n) => (n.id === note ? { ...n, state: "back" } : n)));
     } catch (e) {
       say(errText(e));
@@ -284,7 +301,7 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
 
   const knows = () => {
     known = mountKnown({
-      id: WHO,
+      id,
       close() {
         known = null;
         drawn = "";
@@ -296,13 +313,39 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
       went: () => say(""),
       told: (text) => ctx.toast(text),
       changed: noted,
-      anew: () => api.personaAnew(WHO).finally(() => void lookState()),
+      anew: () => api.personaAnew(id).finally(() => void lookState()),
     });
     say("");
     draw();
     body.scrollTop = 0;
     known?.focus();
   };
+
+  const born = (p: { id: string; name: string }) => {
+    const close = () => {
+      birth = null;
+      drawn = "";
+      draw();
+      [...content.querySelectorAll<HTMLElement>("[data-key]")].find((b) => b.dataset.key === "keeper " + p.id)?.focus();
+    };
+    birth = mountBirth(p, {
+      close,
+      born(id) {
+        close();
+        // The question is answered for now.
+        folded.open = null;
+        around.go(id);
+      },
+      failed: (e) => say(errText(e)),
+      went: () => say(""),
+    });
+    say("");
+    draw();
+    body.scrollTop = 0;
+    birth?.focus();
+  };
+
+  const leave = id === VARDE ? null : leaving(() => void act(() => api.personaLeave(id)).then(() => failed || around.go(VARDE)));
 
   const draw = () => {
     const s = shown;
@@ -312,7 +355,7 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
     const talks = s.setUp && !settings;
     const first = talks && !talk;
     if (first) {
-      talk = mountTalk({ id: WHO, open: (ref) => void open(ref), wake, on: () => turn(true), changed: heard, undo: (n) => void undo(n), failed: (e) => say(errText(e)), went: () => say("") });
+      talk = mountTalk({ id, open: (ref) => void open(ref), wake, on: () => turn(true), changed: heard, undo: (n) => void undo(n), failed: (e) => say(errText(e)), went: () => say("") });
       main.prepend(talk.el);
     }
     if (talk) {
@@ -322,15 +365,6 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
       if (first && document.activeElement === pane) talk.focus();
     }
     drawState();
-    const name = s.bounds?.name;
-    if (name && name !== label.textContent) {
-      label.textContent = name;
-      try {
-        localStorage.setItem(LS_NAME, name);
-      } catch {
-        /* the usual word next time */
-      }
-    }
     if (!s.bounds) {
       setup = null;
       drawn = "";
@@ -338,7 +372,7 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
       return;
     }
     if (!s.setUp || settings) {
-      known = null;
+      known = birth = null;
       if (setup) return setup.update(s);
       setup = mountSetup(s, (saved) => {
         settings = false;
@@ -368,6 +402,11 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
       if (known.el.parentElement !== content) content.replaceChildren(known.el);
       return;
     }
+    if (birth) {
+      drawn = "";
+      if (birth.el.parentElement !== content) content.replaceChildren(birth.el);
+      return;
+    }
     const as = looks(s);
     if (as !== drawn) {
       drawn = as;
@@ -379,7 +418,10 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
           open: (ref) => void open(ref),
           quietStill: () => void quiet(),
           knows,
-          settings: () => ((settings = true), draw()),
+          settings: id === VARDE ? () => ((settings = true), draw()) : null,
+          keeper: born,
+          folded,
+          leave,
           list: (op, ids) => void list(op, ids.map((id) => ({ id }))),
           add: adding,
         }),
@@ -398,11 +440,13 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
     try {
       do {
         again = false;
-        const got = await api.personaShow(WHO);
+        const got = await api.personaShow(id);
         // What was saved meanwhile is not in it.
         if (again) continue;
         shown = got;
-        if (on) draw();
+        if (!on) continue;
+        draw();
+        around.shown(got);
       } while (again && on);
     } catch (e) {
       say(errText(e));
@@ -444,11 +488,11 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
     await look();
   };
 
-  tabs.setFixed({
-    button,
-    pane,
-    shown(front) {
+  return {
+    el: pane,
+    front(front) {
       on = front;
+      pane.hidden = !front;
       if (timer !== null) window.clearInterval(timer);
       timer = front ? window.setInterval(() => void (document.hidden || look()), EVERY_MS) : null;
       void lookState();
@@ -458,13 +502,91 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
     },
     // To stand in the field starts nobody.
     focus: () => (talk && !talk.el.hidden ? talk.focus() : pane.focus({ preventScroll: true })),
+    name: () => shown?.name || "It",
+    draft: () => !!talk?.draft() || add.value.trim() !== "",
+  };
+}
+
+/**
+ * The tab of the persona: the row of names, and the page of the one in front. What stands in it comes from sessions and
+ * notes, so it is only ever put in as plain text, and nothing of it leaves the pane: a toast has no word of it, and there
+ * is no dialog. To look at the tab, or to go from one to another, starts nobody.
+ */
+export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () => void): { toggle(): void; busy(): Promise<PersonaBusy> } {
+  const pages = new Map<string, Page>();
+  let who = VARDE;
+  let on = false;
+  let everyone: PersonaOne[] = [];
+  let awake: string[] = [];
+
+  const label = h("span", { class: "term-tab-title" }, localStorage.getItem(LS_NAME) || "Persona");
+  const button = h("button", { class: "term-tab", type: "button", role: "tab", title: `All your projects, and a talk about them (${IS_MAC ? "Cmd+J" : "Ctrl+Shift+J"})`, "data-private": "", "data-agent": "never" }, label);
+  const names = mountNames((id, stay) => {
+    go(id);
+    if (!stay) page().focus();
+  });
+  const root = h("div", { class: "psn-root", "data-private": "", "data-agent": "never" }, names.el);
+  new ResizeObserver(() => root.classList.toggle("psn-narrow", root.clientWidth < NARROW)).observe(root);
+
+  const row = () => names.draw(everyone, who, awake);
+  const page = (): Page => {
+    let p = pages.get(who);
+    if (p) return p;
+    const id = who;
+    p = mountOne(ctx, tabs, id, {
+      shown(s) {
+        if (id !== who) return;
+        everyone = s.everyone;
+        // The one above all gives the tab its name.
+        const name = everyone.find((o) => o.id === VARDE)?.name;
+        if (name && name !== label.textContent) {
+          label.textContent = name;
+          try {
+            localStorage.setItem(LS_NAME, name);
+          } catch {
+            /* the usual word next time */
+          }
+        }
+        // Its project has no tick any more, or it was given up. What was typed for it stays on its page.
+        if (id !== VARDE && s.bounds && !everyone.some((o) => o.id === id)) return go(VARDE);
+        row();
+      },
+      state(s) {
+        if (id !== who) return;
+        awake = s.awake;
+        row();
+      },
+      go,
+    }, showQuestions);
+    pages.set(id, p);
+    root.append(p.el);
+    return p;
+  };
+  const go = (id: string) => {
+    if (id === who) return;
+    page().front(false);
+    who = id;
+    row();
+    if (on) page().front(true);
+  };
+
+  tabs.setFixed({
+    button,
+    pane: root,
+    shown(front) {
+      on = front;
+      page().front(front);
+    },
+    // To stand in the field starts nobody.
+    focus: () => page().focus(),
   });
 
   return {
     toggle: () => (tabs.fixedInFront() ? tabs.leaveFixed() : tabs.showFixed()),
     async busy() {
-      const answers = await api.personaState(WHO).then((s) => s.busy, () => false);
-      return { name: shown?.bounds?.name ?? (label.textContent || "It"), answers, draft: !!talk?.draft() || add.value.trim() !== "" };
+      const each = await Promise.all([...pages].map(async ([id, p]) => ({ name: p.name(), answers: await api.personaState(id).then((s) => s.busy, () => false), draft: p.draft() })));
+      const first = each.find((b) => b.answers) ?? each.find((b) => b.draft);
+      return { name: first?.name === "It" || !first ? label.textContent || "It" : first.name, answers: each.some((b) => b.answers), draft: each.some((b) => b.draft) };
     },
   };
 }

@@ -1,12 +1,14 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { PersonaGoes, PersonaNote, PersonaProject, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn } from "../api";
-import { ACCOUNT_TEXTS, accountLine, buttonsOf, calm, changedWords, dayKey, dayLine, doingWord, draftOf, emptyLine, folderLine, folderList, fromLine, goesLines, hintLine, howLong, isForgotten, keyDoes, kindWord, leftOut, looks, mayWake, missing, movedUp, needsTerminal, notedAt, noteActs, noteLine, ordered, partsOf, pieces, refName, setupTexts, signedOut, sorted, stateLine, stillLine, timeOf, tooLong, turnActs, turnLine, usedLine, waitsOf, withOwn, type Draft } from "./pure";
+import { ACCOUNT_TEXTS, accountLine, askedFor, buttonsOf, calm, changedWords, dayKey, dayLine, doingWord, draftOf, emptyLine, folderLine, folderList, fromLine, goesLines, hintLine, howLong, isForgotten, keyDoes, kindWord, leftOut, looks, mayWake, missing, movedUp, nameNote, needsTerminal, notedAt, noteActs, noteLine, ordered, partsOf, pieces, refName, setupTexts, signedOut, sorted, stateLine, stillLine, timeOf, tooLong, turnActs, turnLine, usedLine, waitsOf, withOwn, type Draft } from "./pure";
 
 const HOUR = 3_600_000;
-const tick = (id: string, o: Partial<PersonaTick> = {}): PersonaTick => ({ id, name: id, folders: [{ machine: "this computer", here: true, folder: "/w/" + id }], open: false, seen: 1, ...o });
+const tick = (id: string, o: Partial<PersonaTick> = {}): PersonaTick => ({ id, name: id, folders: [{ machine: "this computer", here: true, folder: "/w/" + id }], open: false, seen: 1, sessions: 0, has_keeper: false, ...o });
 const shown = (o: Partial<PersonaShown> = {}): PersonaShown => ({
   id: "varde",
+  name: "Ada",
+  everyone: [],
   setUp: false,
   bounds: { accounts: [], name: null, model: "fable", effort: "medium", projects_open: [], quiet: [] },
   accounts: [{ name: "Main", configDir: "/a/.claude", loggedIn: true }],
@@ -135,7 +137,7 @@ describe("setting up", () => {
 });
 
 describe("the one that is awake", () => {
-  const at = (state: PersonaState["state"], o: Partial<PersonaState> = {}): PersonaState => ({ state, busy: false, tab: "persona-1", usd: null, tokens: null, account: null, waits: null, asks: [], ...o });
+  const at = (state: PersonaState["state"], o: Partial<PersonaState> = {}): PersonaState => ({ state, busy: false, tab: "persona-1", usd: null, tokens: null, account: null, waits: null, asks: [], awake: [], ...o });
 
   it("says what it does and when the person is needed", () => {
     expect(stateLine(at("asleep", { tab: null }), "Ada")).toBe("Ada is asleep.");
@@ -291,5 +293,21 @@ describe("the colours", () => {
     const used = [...css.matchAll(/[{;]\s*color:\s*var\(--([\w-]+)\)/g)].map((m) => m[1]);
     expect([...new Set(used)].filter((c) => !["fg", "fg-muted", "psn-ok", "psn-warn", "danger"].includes(c))).toEqual([]);
     expect(css).not.toContain("--fg-faint");
+  });
+});
+
+describe("the keepers", () => {
+  it("proposes the ticked projects that were used most, and none that has one", () => {
+    const open = { open: true };
+    const all = [tick("a", { ...open, sessions: 1 }), tick("b", { ...open, sessions: 9 }), tick("c", { sessions: 20 }), tick("d", { ...open, sessions: 5, has_keeper: true }), tick("e", { ...open, sessions: 3 }), tick("f", open), tick("g", { ...open, sessions: 2 })];
+    const { first, rest } = askedFor(all);
+    expect(first.map((p) => p.id)).toEqual(["b", "e", "g"]);
+    expect(rest.map((p) => p.id)).toEqual(["a", "f"]);
+    expect(askedFor([tick("f", open)])).toMatchObject({ first: [], rest: [{ id: "f" }] });
+  });
+
+  it("says beside a name who is awake and where something waits", () => {
+    const one = (waits: boolean) => ({ id: "p-1", name: "Shop's keeper", waits });
+    expect([nameNote(one(false), false), nameNote(one(true), false), nameNote(one(true), true)]).toEqual(["", "waits for you", "awake, waits for you"]);
   });
 });

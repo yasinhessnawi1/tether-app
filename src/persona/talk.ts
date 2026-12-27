@@ -100,7 +100,7 @@ export function mountTalk(acts: TalkActs): Talk {
     const as = JSON.stringify(all);
     if ((el as HTMLElement).dataset.is === as) return;
     (el as HTMLElement).dataset.is = as;
-    el.replaceChildren(...all.map((x) => h("div", { class: "psn-became" }, h("span", null, `Noted: “${x.quote}” ${shown?.bounds?.name ?? "It"} took from it: ${x.text}`), calmButton("Undo", () => acts.undo(x.id)))));
+    el.replaceChildren(...all.map((x) => h("div", { class: "psn-became" }, h("span", null, `Noted: “${x.quote}” ${shown?.name || "It"} took from it: ${x.text}`), calmButton("Undo", () => acts.undo(x.id)))));
   };
 
   const noted = (n: number): HTMLElement => {
@@ -360,7 +360,7 @@ export function mountTalk(acts: TalkActs): Talk {
         }
         if (stay) toEnd();
       }
-      none.textContent = emptyLine(s.bounds?.name ?? "It", s.on);
+      none.textContent = emptyLine(s.name || "It", s.on);
       const open = s.projects.filter((p) => p.open);
       const as = JSON.stringify(open.map((p) => [p.id, p.name]));
       if (as !== aboutAs) {
