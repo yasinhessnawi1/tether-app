@@ -37,6 +37,11 @@ describe("what a session may use", () => {
     expect(page).toContain('{ class: "tk-blocks", "data-agent": "never", hidden: true }');
     expect(page).toContain("if (e.isTrusted) void this.restart(go);");
     expect(page.match(/this\.restart\(/g)).toHaveLength(1);
+    // What opens over the box counts only a press of the person's own.
+    const panels = readFileSync("src/talk/panels.ts", "utf8");
+    expect(panels).toContain('{ class: "tk-sheet", role: "dialog", tabIndex: -1, "data-agent": "never", hidden: true }');
+    expect(panels.match(/addEventListener\("click"[^\n]*/g)!.filter((l) => !l.includes("e.isTrusted")), "only the one that closes it").toEqual(['addEventListener("click", () => this.shut());']);
+    expect(panels.match(/addEventListener\("change"[^\n]*/g)!.every((l) => l.includes("e.isTrusted"))).toBe(true);
     // The page and the button to it lie in the pane of a terminal, which is closed to them.
     expect(readFileSync("src/drive/screen.ts", "utf8")).toMatch(/const CLOSED = .*\.term-body/);
     expect(readFileSync("src/terminal/tabs.ts", "utf8")).toContain('this.body = h("div", { class: "term-body" }');

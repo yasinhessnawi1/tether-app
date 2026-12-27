@@ -5,18 +5,36 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // The mod itself, with a Claude Code and a Tether made up here.
 describe("the mod", () => {
   type Hook = (...a: any[]) => any;
-  const load = async (env: Record<string, string>, tether: (path: string, init: any, url: string) => any, file: object = {}) => {
+  const load = async (env: Record<string, string>, tether: (path: string, init: any, url: string) => any, file: object = {}, unknown: string[] = []) => {
     vi.resetModules();
     const { register } = (await import("../../src-tauri/mod/hooks/register.js" as string)) as { register: (on: (e: string, f: Hook) => void) => void };
     const hooks = new Map<string, Hook>();
-    register((e, f) => void hooks.set(e, f));
+    register((e, f) => {
+      if (unknown.includes(e)) throw new Error("no such event");
+      hooks.set(e, f);
+    });
     const filled: unknown[] = [];
+    const asked: unknown[] = [];
+    const state: Record<string, unknown> = {
+      mode: "plan",
+      rules: { rules: [{ behavior: "allow", rule: "Bash(ls)", source: "userSettings", more: 1 }], directories: [] },
+      servers: [{ name: "maps", scope: "user", state: "failed", config: { key: "secret" } }],
+    };
     const $ = {
       env: { get: async (k: string) => env[k] },
       fs: { read: async () => JSON.stringify(file) },
       clock: { after: (ms: number, f: () => void) => void setTimeout(f, ms) },
       http: { fetch: async (url: string, init: any) => tether(new URL(url).pathname, init, url) },
       prompt: { fill: async (a: unknown) => (filled.push(a), { isFilled: true }), read: async () => ({ text: "", cursor: 0 }) },
+      command: { list: async () => Array.from({ length: 1200 }, (_, i) => ({ name: "do-" + i, description: "x".repeat(5000), source: "user" })) },
+      config: { list: async () => [{ key: "verbose", label: "Verbose", kind: "boolean", value: false, provider: {}, isLocked: true }] },
+      session: {
+        usage: async (a: unknown) => (asked.push(a), {
+          context: { tokens: 5, window: 10, percent: 50, breakdown: a ? { categories: [{ name: "Messages", tokens: 4, color: "red" }], memoryFiles: [{ path: "/w/CLAUDE.md", type: "Project", tokens: 1 }] } : undefined },
+          rateLimits: [{ kind: "five_hour", percentUsed: 12, resetsAt: "2030-01-01T00:00:00Z" }], cost: { usd: 1.5 },
+        }),
+      },
+      state: { get: async ({ plugin, key }: { plugin: string; key: string }) => ({ value: plugin === "engine" ? state[key] : undefined }) },
     };
     const run = (e: string, input: object) => hooks.get(e)!($, input, async (x: unknown) => x);
     const step = async (pieces: any[], input: object = { index: 0 }) => {
@@ -29,7 +47,7 @@ describe("the mod", () => {
         out.push(value);
       }
     };
-    return { run, step, filled };
+    return { run, step, filled, asked };
   };
   const text = (t: string, index = 0) => ({ kind: "text", index, text: t });
   const never = () => new Promise(() => {});
@@ -97,7 +115,7 @@ describe("the mod", () => {
   });
 
   it("does what it is told and nothing else", async () => {
-    const orders = [{ id: 1, do: "fill", text: "hey" }, { id: 2, do: "press" }];
+    const orders = [{ id: 1, do: "fill", text: "hey" }, { id: 2, do: "press" }, { id: 3, do: "add", text: " you" }, { id: 4, do: "can" }];
     const said: any[] = [];
     const m = await load({ TETHER_VIEW: "/t/1.sock" }, (path, init) => {
       if (path === "/in") return said.push(...JSON.parse(init.body)), { ok: true, text: "" };
@@ -106,8 +124,50 @@ describe("the mod", () => {
     });
     await m.run("session.start", {});
     await vi.advanceTimersByTimeAsync(100);
-    expect(m.filled).toEqual([{ text: "hey", mode: "replace" }]);
-    expect(said).toEqual([{ what: "answer", id: 1, value: { isFilled: true } }, { what: "answer", id: 2, value: { error: "unknown order" } }]);
+    expect(m.filled).toEqual([{ text: "hey", mode: "replace" }, { text: " you", mode: "append" }]);
+    expect(said).toEqual([
+      { what: "answer", id: 1, value: { isFilled: true } }, { what: "answer", id: 2, value: { error: "unknown order" } },
+      { what: "answer", id: 3, value: { isFilled: true } }, { what: "answer", id: 4, value: { runs: true } },
+    ]);
+  });
+
+  it("gives lists to look at, cut to a size, and never has Anthropic count", async () => {
+    const orders = ["commands", "config", "now", "usage", "mode", "rules", "servers"].map((o, i) => ({ id: i, do: o }));
+    const said: any[] = [];
+    const m = await load({ TETHER_VIEW: "/t/1.sock" }, (path, init) => {
+      if (path === "/in") return said.push(...JSON.parse(init.body)), { ok: true, text: "" };
+      const o = orders.shift();
+      return o ? { ok: true, text: JSON.stringify(o) } : never();
+    });
+    await m.run("session.start", {});
+    await m.step([], { index: 0, effort: "high" });
+    await vi.advanceTimersByTimeAsync(200);
+    const by = (n: number) => said.find((s) => s.what === "answer" && s.id === n)?.value;
+    expect(by(0)).toHaveLength(1000);
+    expect(by(0)[0]).toEqual({ name: "do-0", description: "x".repeat(240), source: "user" });
+    expect(by(1)).toEqual([{ key: "verbose", label: "Verbose", kind: "boolean", value: false, locked: true }]);
+    expect(by(2)).toEqual({ mode: "plan", effort: "high", context: { tokens: 5, window: 10, percent: 50 }, limits: [{ kind: "five_hour", percent: 12, resets: "2030-01-01T00:00:00Z" }] });
+    expect(by(3)).toMatchObject({ parts: [{ name: "Messages", tokens: 4 }], files: [{ path: "/w/CLAUDE.md", type: "Project", tokens: 1 }], cost: { usd: 1.5, unknown: false } });
+    expect(by(4)).toEqual({ mode: "plan" });
+    expect(by(5)).toEqual({ rules: [{ behavior: "allow", rule: "Bash(ls)", source: "userSettings" }], folders: [], more: false });
+    expect(by(6)).toEqual([{ name: "maps", scope: "user", state: "failed" }]);
+    expect(m.asked).toEqual([undefined, { breakdown: "summary" }]);
+  });
+
+  it("says when a command of the person begins, and changes nothing of it", async () => {
+    const said: any[] = [];
+    const m = await load({ TETHER_VIEW: "/t/1.sock" }, (path, init) => (path === "/in" ? (said.push(...JSON.parse(init.body)), { ok: true, text: "" }) : never()));
+    await m.run("session.start", {});
+    const e = { command: "compact", args: "the end", origin: { kind: "composer" }, presentation: {} };
+    expect(await m.run("command.run", e)).toBe(e);
+    await m.run("command.run", { ...e, origin: { kind: "plugin", name: "x" } });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(said).toEqual([{ what: "ran", command: "compact", args: "the end" }]);
+  });
+
+  it("lives in a Claude Code that knows no commands", async () => {
+    const m = await load({}, never, {}, ["command.run"]);
+    expect((await m.step([text("a")])).out).toEqual([text("a")]);
   });
 
   describe("over a port", () => {

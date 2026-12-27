@@ -78,12 +78,16 @@ struct In {
     answers: HashMap<u64, Value>,
     /// What went from Claude's box to Claude last.
     submitted: VecDeque<String>,
+    /// The commands that began by the key of the box, with their words.
+    ran: VecDeque<(String, String)>,
 }
 
 #[derive(Default)]
 struct Door {
     state: Mutex<In>,
     stirred: Condvar,
+    /// One order at a time: there is one place for it, and a list must not take that of a message.
+    one: Mutex<()>,
     /// Of a door that is a port.
     keys: Option<seal::Keys>,
     port: Option<u16>,
@@ -336,8 +340,14 @@ impl Doors {
     /// How much has been submitted there so far, to look behind that.
     pub fn forget_submitted(&self, tab: &str) {
         if let Some(d) = self.get(tab) {
-            lock(&d.state).submitted.clear();
+            let mut s = lock(&d.state);
+            s.submitted.clear();
+            s.ran.clear();
         }
+    }
+
+    pub fn ran(&self, tab: &str, is: impl Fn(&str, &str) -> bool) -> bool {
+        self.get(tab).is_some_and(|d| lock(&d.state).ran.iter().any(|(name, args)| is(name, args)))
     }
 
     pub fn submitted(&self, tab: &str, is: impl Fn(&str) -> bool) -> bool {
@@ -507,6 +517,14 @@ impl Door {
                     }
                     shown = true;
                 }
+                "ran" => {
+                    let of = |k: &str| item[k].as_str().unwrap_or_default().to_string();
+                    s.ran.push_back((of("command"), of("args")));
+                    if s.ran.len() > 8 {
+                        s.ran.pop_front();
+                    }
+                    shown = true;
+                }
                 "answer" => {
                     // Only what was asked for, and nobody has given up on.
                     if let Some(id) = item["id"].as_u64().filter(|id| s.answers.get(id).is_some_and(Value::is_null)) {
@@ -564,6 +582,7 @@ impl Door {
         if !self.live() {
             return None;
         }
+        let _one = lock(&self.one);
         let end = Instant::now() + within;
         let mut s = lock(&self.state);
         s.asked += 1;

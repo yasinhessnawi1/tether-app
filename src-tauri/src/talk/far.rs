@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{lock, send, NOT_SHOWN};
+use super::{lists, lock, send, Message, NOT_SHOWN};
 use crate::peer;
 use crate::pty::PtyManager;
 
@@ -28,6 +28,8 @@ const LONG: Duration = Duration::from_secs(60);
 
 const OLD: &str = "The Tether on the other computer is older than this one and has no pages. Update it there. Until then this session stays in its terminal.";
 const ODD: &str = "The two versions of Tether do not understand each other. Update both. Until then this session stays in its terminal.";
+/// That one knows pages, and not this part of them. The page goes on.
+const NOT_YET: &str = "The Tether on the other computer is older than this one and does not know this yet. Update it there, or do it in the terminal.";
 const NO_LINE: &str = "There is no line to the other computer.";
 
 /// What a paired machine asks. New fields need a default, and new steps are refused by an older Tether.
@@ -40,9 +42,13 @@ pub enum Step {
     Hear { tab: String, #[serde(default)] after: u64, #[serde(default)] wait_ms: u64 },
     Page { tab: String },
     Row { tab: String, row: String },
-    Send { tab: String, text: String, #[serde(default)] empty: bool, #[serde(default)] later: bool },
+    Send { tab: String, #[serde(flatten)] message: Message },
     Stop { tab: String },
+    Now { tab: String },
     Restart { tab: String },
+    List { tab: String, what: String },
+    Mode { tab: String, mode: String },
+    Picture { tab: String, data: String },
     Close { tab: String },
 }
 
@@ -63,8 +69,13 @@ pub fn step(ptys: &PtyManager, from: &str, step: Step) -> Result<Value, String> 
         }
         Step::Page { tab } => views.before_for(from, &tab).and_then(|r| is(serde_json::to_value(r))),
         Step::Row { tab, row } => views.whole_for(from, &tab, &row).and_then(|r| is(serde_json::to_value(r))),
-        Step::Send { tab, text, empty, later } => views.press_for(ptys, from, &tab, send::Do::Say { text: &text, empty, later }).and_then(|o| is(serde_json::to_value(o))),
+        Step::Send { tab, message } => views.send_for(ptys, from, &tab, &message).and_then(|o| is(serde_json::to_value(o))),
+        Step::List { tab, what } => views.list_for(ptys, from, &tab, &what),
+        Step::Mode { tab, mode } => views.mode_for(ptys, from, &tab, &mode).map(Value::String),
+        // Only beside a page that it shows.
+        Step::Picture { tab, data } => if views.shows(from, &tab) { lists::keep(&data).map(Value::String) } else { Err(NOT_SHOWN.into()) },
         Step::Stop { tab } => views.press_for(ptys, from, &tab, send::Do::Stop).and_then(|o| is(serde_json::to_value(o))),
+        Step::Now { tab } => views.press_for(ptys, from, &tab, send::Do::Now).and_then(|o| is(serde_json::to_value(o))),
         Step::Restart { tab } => views.restart(ptys, &tab).map(|()| Value::Null),
         Step::Close { tab } => {
             views.close_for(ptys, from, &tab);
@@ -224,6 +235,15 @@ impl Far {
         }
     }
 
+    /// What came to the pages later. Without it the page goes on, so every reason is said and none is waited out.
+    pub fn more(&self, ptys: &PtyManager, tab: &str, step: impl FnOnce(String) -> Step) -> Result<Value, String> {
+        match self.ask(ptys, tab, step, LONG) {
+            Got::Is(v) => Ok(v),
+            Got::Not(why) if why == ODD => Err(NOT_YET.into()),
+            Got::Not(why) | Got::Away(why) => Err(why),
+        }
+    }
+
     pub fn restart(&self, ptys: &PtyManager, tab: &str) -> Result<(), String> {
         match self.ask(ptys, tab, |tab| Step::Restart { tab }, LONG) {
             Got::Is(_) => Ok(()),
@@ -313,7 +333,11 @@ mod tests {
     fn a_step_can_grow() {
         // from an older one, without what came later; and from a newer one, with more
         let old: Step = serde_json::from_value(json!({ "do": "send", "tab": "pty-1", "text": "Hi" })).unwrap();
-        assert!(matches!(old, Step::Send { empty: false, later: false, .. }));
+        assert!(matches!(old, Step::Send { message: Message { empty: false, later: false, run: None, .. }, .. }));
+        // and what an older one reads of a new message is what it was
+        let plain = Message { text: "Hi".into(), ..Message::default() };
+        assert_eq!(json!(Step::Send { tab: "t".into(), message: plain }), json!({ "do": "send", "tab": "t", "text": "Hi", "empty": false, "later": false }));
+        assert!(serde_json::from_value::<Step>(json!({ "do": "of tomorrow", "tab": "t" })).is_err());
         let new: Step = serde_json::from_value(json!({ "do": "look", "tab": "pty-1", "has": [4, 12], "more": true })).unwrap();
         assert!(matches!(new, Step::Look { has: Some((4, 12)), .. }));
         assert_eq!(json!(Step::Hear { tab: "t".into(), after: 3, wait_ms: 5 }), json!({ "do": "hear", "tab": "t", "after": 3, "waitMs": 5 }));
@@ -342,6 +366,9 @@ mod tests {
             json!({ "do": "hear", "tab": "pty-1", "waitMs": 60_000 }),
             json!({ "do": "send", "tab": "pty-1", "text": "Hi" }),
             json!({ "do": "restart", "tab": "pty-1" }),
+            json!({ "do": "list", "tab": "pty-1", "what": "history" }),
+            json!({ "do": "mode", "tab": "pty-1", "mode": "plan" }),
+            json!({ "do": "picture", "tab": "pty-1", "data": "iVBORw0KGgo=" }),
         ] {
             let said = step(&ptys, "k", serde_json::from_value(ask.clone()).unwrap()).unwrap();
             assert!(said["not"].is_string(), "{ask}: {said}");

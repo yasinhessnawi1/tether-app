@@ -1,6 +1,7 @@
 // CONTRACT FILE -- the only place the frontend talks to the Rust backend.
 import type { Ask } from "./notch/pure";
 import type { Pr } from "./prs/pure";
+import type { ListName } from "./talk/lists";
 import type { Away, Outcome, Row, Seen } from "./talk/pure";
 import type { Memory } from "./memory/pure";
 import type { Disk } from "./disk/pure";
@@ -587,8 +588,17 @@ export const api = {
   /** A row that was cut, whole. */
   talkRow: (tab: string, row: string) => invoke<Row>("talk_row", { tab, row }),
   /** Says something to the session, for the person who has just pressed for it. `empty`: they have looked,
-   *  and nothing stands in Claude's own box. `later`: not while Claude works. */
-  talkSend: (tab: string, text: string, empty: boolean, later: boolean) => invoke<Outcome>("talk_send", { tab, text, empty, later }),
+   *  and nothing stands in Claude's own box. `later`: not while Claude works. `run`: a command may run at
+   *  once; true when Claude has named it as none of its own. `pictures`: names from talkPicture. */
+  talkSend: (tab: string, message: { text: string; empty: boolean; later: boolean; run?: boolean; pictures?: string[] }) => invoke<Outcome>("talk_send", { tab, message }),
+  /** A list for the box, as Claude or its history has it now. Foreign: `lists.ts` looks at it. Rejects with the reason. */
+  talkList: (tab: string, what: ListName) => invoke<unknown>("talk_list", { tab, what }),
+  /** Steps to another permission mode, only for the person who has just chosen it. The mode it is in then. */
+  talkMode: (tab: string, mode: string) => invoke<string>("talk_mode", { tab, mode }),
+  /** What was handed to Claude and waits there goes at once. */
+  talkNow: (tab: string) => invoke<Outcome>("talk_now", { tab }),
+  /** Lays a picture (base64) where the session can read it. Its name, for talkSend. */
+  talkPicture: (tab: string, data: string) => invoke<string>("talk_picture", { tab, data }),
   talkStop: (tab: string) => invoke<Outcome>("talk_stop", { tab }),
   /** Ends the program of a session that rests and resumes the session with what shows its text live. */
   talkRestart: (tab: string) => invoke<void>("talk_restart", { tab }),

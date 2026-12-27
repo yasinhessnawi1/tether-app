@@ -1,0 +1,270 @@
+// What the box of a page offers, worked out without a page. The lists come from Claude Code or from a file that
+// any program can write, so each entry is looked at, and what does not fit is left out.
+import map from "../../compat/claude-code.json";
+import { visible } from "../notch/pure";
+
+export type ListName = "commands" | "config" | "now" | "usage" | "rules" | "servers" | "history" | "history all";
+
+type Obj = Record<string, unknown>;
+const obj = (v: unknown): Obj => (v && typeof v === "object" && !Array.isArray(v) ? (v as Obj) : {});
+const list = (v: unknown): Obj[] => (Array.isArray(v) ? v.map(obj) : []);
+/** One line of foreign words. */
+const line = (v: unknown): string => (typeof v === "string" ? visible(v.replace(/\s+/g, " ").trim()) : "");
+const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
+// ---------------------------------------------------------------- commands
+
+interface Entry { id: string; way: string; bare?: string; to?: string; as?: string }
+const known = new Map((map.entries as Entry[]).filter((e) => e.id.startsWith("command:/")).map((e) => [e.id.slice(8), e]));
+
+export interface Command {
+  /** with its slash */
+  name: string;
+  about: string;
+  /** Claude Code's own; the others are of the person, a plugin or a server, and most are for Claude */
+  own: boolean;
+  /** what a press on it does: `here` opens something on the page */
+  way: "runs" | "here" | "terminal";
+  /** it wants words behind it */
+  words: boolean;
+}
+
+const wayOf = (e: Entry): Command["way"] => (e.way === "view" || e.bare === "view" ? "here" : e.way === "terminal" ? "terminal" : "runs");
+
+/** Without a list from Claude: those that Tether knows, by name alone. */
+export function commandsOf(raw: unknown): Command[] {
+  const here = (e: Entry, name: string, about = ""): Command => ({ name, about, own: true, way: wayOf(e), words: e.bare === "terminal" });
+  if (!Array.isArray(raw)) return [...known].filter(([, e]) => e.way !== "gone" && !e.as).map(([name, e]) => here(e, name));
+  const out = new Map<string, Command>();
+  for (const c of list(raw)) {
+    // It goes into the box as it is.
+    if (typeof c.name !== "string" || !/^[^\s\p{C}/][^\s\p{C}]*$/u.test(c.name) || visible(c.name) !== c.name) continue;
+    const name = "/" + c.name;
+    const e = known.get(name);
+    const about = line(c.description);
+    if (c.source !== "builtin") out.set(name, { name, about, own: false, way: e?.way === "terminal" ? "terminal" : "runs", words: false });
+    // One of its own that nobody knows here is for Claude Code itself, or of a later version.
+    else if (e && e.way !== "gone") out.set(name, here(e, name, about));
+  }
+  return [...out.values()];
+}
+
+const nameOf = (text: string): [string, string] => {
+  const m = /^\s*(\/\S+)\s*([\s\S]*)$/.exec(text);
+  return m ? [m[1], m[2].trim()] : ["", ""];
+};
+
+/** What the page itself has for this line. Null: it goes to Claude. */
+export function ownWay(text: string): string | null {
+  const [name, words] = nameOf(text);
+  const e = known.get(name);
+  return e && !words && (e.way === "view" || e.bare === "view") ? (e.to ?? null) : null;
+}
+
+/** For `run` in talkSend: Claude has named it, and it is none of its own. */
+export const isForeign = (text: string, all: readonly Command[]): boolean => {
+  const [name] = nameOf(text);
+  return all.some((c) => c.name === name && !c.own);
+};
+
+/** It runs at once also while Claude works. */
+export const atOnce = (text: string): boolean => {
+  const [name, words] = nameOf(text);
+  const e = known.get(name) as (Entry & { now?: boolean }) | undefined;
+  return !!e?.now && !!words;
+};
+
+// ---------------------------------------------------------------- the word that is being written
+
+export interface Word { sign: "/" | "@"; from: number; to: number; word: string; /** nothing stands before it */ first: boolean }
+
+/** The word at the mark, when it calls for a menu. */
+export function wordAt(text: string, at: number): Word | null {
+  const m = /(?:^|\s)([/@])("[^"\n]*|[^\s"]*)$/.exec(text.slice(0, at));
+  if (!m) return null;
+  const from = at - m[2].length - 1;
+  const first = !text.slice(0, from).trim();
+  // A path has more than one of them.
+  if (m[1] === "/" && m[2].includes("/")) return null;
+  return { sign: m[1] as "/" | "@", from, to: at, word: m[2].replace(/^"/, ""), first };
+}
+
+/** Those that fit, the closest first. In the middle of a text only what is meant for Claude. */
+export function pick(all: readonly Command[], word: string, first: boolean, most = 60): Command[] {
+  const w = word.toLowerCase();
+  const rank = (c: Command): number => {
+    const name = c.name.slice(1).toLowerCase();
+    if (name === w) return 0;
+    if (name.startsWith(w)) return 1;
+    if (name.split(/[:_-]/).some((p) => p.startsWith(w))) return 2;
+    if (name.includes(w)) return 3;
+    return w.length > 2 && c.about.toLowerCase().includes(w) ? 4 : 9;
+  };
+  return all.filter((c) => first || !c.own).map((c) => ({ c, r: rank(c) })).filter((x) => x.r < 9).sort((a, b) => a.r - b.r || a.c.name.localeCompare(b.c.name)).slice(0, most).map((x) => x.c);
+}
+
+export interface FileHit { path: string; name: string; folder: boolean }
+
+/** The folder that is looked into for what is written behind "@", and what a name there begins with. */
+export function folderOf(word: string): [string, string] {
+  const at = word.lastIndexOf("/");
+  return [word.slice(0, at + 1), word.slice(at + 1)];
+}
+
+export function files(entries: readonly { name: string; isDir: boolean }[], word: string, most = 60): FileHit[] {
+  const [dir, begin] = folderOf(word);
+  const b = begin.toLowerCase();
+  const rank = (n: string): number => (n.startsWith(b) ? 0 : n.includes(b) ? 1 : 9);
+  return entries
+    // One that hides letters could be another file than it seems.
+    .filter((e) => visible(e.name) === e.name && !/["\n]/.test(e.name) && (b.startsWith(".") || !e.name.startsWith(".")) && rank(e.name.toLowerCase()) < 9)
+    .sort((x, y) => rank(x.name.toLowerCase()) - rank(y.name.toLowerCase()) || Number(y.isDir) - Number(x.isDir) || x.name.localeCompare(y.name))
+    .slice(0, most)
+    .map((e) => ({ path: dir + e.name + (e.isDir ? "/" : ""), name: e.name, folder: e.isDir }));
+}
+
+/** As Claude reads it: with quotes where the name has a space. A folder stays open for more. */
+export const mention = (f: FileHit): string => (/\s/.test(f.path) ? `@"${f.path}${f.folder ? "" : '" '}` : `@${f.path}${f.folder ? "" : " "}`);
+
+// ---------------------------------------------------------------- settings
+
+export interface Setting { key: string; label: string; about: string; kind: "boolean" | "choice" | "text" | "number"; value: string | number | boolean; options: string[]; /** why it is not changed here */ fixed: string | null }
+
+/** These decide what Claude may do without a question, or bring one of their own. */
+const RIGHTS = /permission|bypass|sandbox|trust|approv|auto.?mode|auto.?continue|unattended|dangerous|chrome|remote.?control|computer.?use/i;
+
+export function settingsOf(raw: unknown): Setting[] {
+  return list(raw).flatMap((r) => {
+    const key = typeof r.key === "string" ? r.key : "";
+    const label = line(r.label) || line(key);
+    if (!label) return [];
+    const kind = ["boolean", "choice", "text", "number"].includes(String(r.kind)) ? (r.kind as Setting["kind"]) : "text";
+    const plain = ["string", "number", "boolean"].includes(typeof r.value);
+    const value = plain ? (r.value as string | number | boolean) : Array.isArray(r.value) ? r.value.map(line).join(", ") : "";
+    const options = Array.isArray(r.options) ? r.options.filter((o): o is string => typeof o === "string") : [];
+    const fixed = r.locked === true ? "Set by your organisation or a file" : RIGHTS.test(key + " " + label) || !plain || !/^[A-Za-z][\w.-]*$/.test(key) || (kind === "choice" && !options.length) ? "Change it in the terminal" : null;
+    return [{ key, label, about: line(r.description), kind, value, options, fixed }];
+  });
+}
+
+/** The line that changes it. Null: it cannot be written on one line without a doubt. */
+export function changes(s: Setting, to: string | number | boolean): string | null {
+  const v = String(to).trim();
+  const fits = s.kind === "boolean" ? /^(true|false)$/.test(v) : s.kind === "number" ? /^-?\d+(\.\d+)?$/.test(v) : s.kind === "choice" ? s.options.includes(String(to)) : true;
+  return s.fixed || !fits || !/^[^\s\p{C}"'`\\=]{1,500}$/u.test(v) ? null : `/config ${s.key}=${v}`;
+}
+
+export const findSettings = (all: readonly Setting[], words: string): Setting[] => {
+  const w = words.toLowerCase().split(/\s+/).filter(Boolean);
+  return all.filter((s) => w.every((x) => (s.label + " " + s.key + " " + s.about).toLowerCase().includes(x)));
+};
+
+// ---------------------------------------------------------------- mode, context, limits
+
+export const MODES: [string, string, string][] = [
+  ["default", "Ask first", "Claude asks before it changes files or runs commands"],
+  ["acceptEdits", "Accept edits", "Files in this folder are changed without a question"],
+  ["plan", "Plan", "Claude looks and plans, and changes nothing"],
+  ["auto", "Auto", "Claude decides what needs a question. Not every account has it"],
+];
+/** These are only shown. */
+const OTHER: Record<string, string> = { manual: "Ask first", bypassPermissions: "Asks nothing", dontAsk: "Refuses instead of asking" };
+export const modeName = (m: string): string => MODES.find(([id]) => id === m)?.[1] ?? OTHER[m] ?? visible(m);
+/** Claude does more there without a question than in the one that was chosen. */
+export const isWide = (m: string): boolean => m === "bypassPermissions" || m === "auto" || m === "acceptEdits";
+
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max", "auto"];
+export const MODELS: [string, string][] = [["default", "Default"], ["fable", "Fable"], ["opus", "Opus"], ["sonnet", "Sonnet"], ["haiku", "Haiku"]];
+/** A name that can stand behind a command as one word. */
+export const oneWord = (s: string): boolean => /^[\w.:@/[\]-]{1,200}$/.test(s);
+
+export interface Limit { name: string; percent: number; resets: number | null }
+export interface Now { mode: string | null; effort: string | null; tokens: number | null; window: number | null; percent: number | null; limits: Limit[] }
+
+const LIMITS: Record<string, string> = { five_hour: "5 hours", seven_day: "7 days", spend_limit: "Spending" };
+const limitsOf = (raw: unknown): Limit[] =>
+  list(raw).flatMap((l) => {
+    const percent = num(l.percent);
+    const at = typeof l.resets === "string" ? Date.parse(l.resets) : NaN;
+    return percent === null ? [] : [{ name: LIMITS[String(l.kind)] ?? line(l.kind), percent, resets: Number.isNaN(at) ? null : at }];
+  });
+
+export function nowOf(raw: unknown): Now {
+  const v = obj(raw);
+  const c = obj(v.context);
+  const e = typeof v.effort === "number" ? String(v.effort) : line(v.effort);
+  return { mode: typeof v.mode === "string" ? (v.mode === "manual" ? "default" : v.mode) : null, effort: e || null, tokens: num(c.tokens), window: num(c.window), percent: num(c.percent), limits: limitsOf(v.limits) };
+}
+
+/** The limit that is reached first. */
+export const nearest = (all: readonly Limit[]): Limit | null => all.reduce<Limit | null>((a, b) => (a && a.percent >= b.percent ? a : b), null);
+
+export interface Use extends Now { parts: { name: string; tokens: number }[]; files: { path: string; type: string; tokens: number }[]; usd: number | null; /** a price was missing */ unknown: boolean }
+export function useOf(raw: unknown): Use {
+  const v = obj(raw);
+  const parts = list(v.parts).flatMap((p) => (num(p.tokens) === null || !line(p.name) ? [] : [{ name: line(p.name), tokens: num(p.tokens)! }]));
+  const all = list(v.files).flatMap((f) => (typeof f.path === "string" && f.path ? [{ path: f.path, type: line(f.type), tokens: num(f.tokens) ?? 0 }] : []));
+  return { ...nowOf(raw), parts, files: all, usd: num(obj(v.cost).usd), unknown: obj(v.cost).unknown === true };
+}
+
+export const tokens = (n: number): string => (n < 1000 ? String(n) : n < 1e6 ? Math.round(n / 1000) + "k" : (n / 1e6).toFixed(1).replace(".0", "") + "M");
+
+/** When something is over: today by the clock, later with its day. */
+export function when(at: number, now = Date.now()): string {
+  const d = new Date(at);
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return d.toDateString() === new Date(now).toDateString() ? time : d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }) + ", " + time;
+}
+
+// ---------------------------------------------------------------- servers, rules, history
+
+export interface Server { name: string; scope: string; state: string; says: string; /** what can be typed for it */ acts: ["reconnect" | "enable" | "disable", string][]; signIn: boolean }
+const STATES: Record<string, string> = { connected: "Connected", pending: "Connecting", failed: "Failed", "needs-auth": "Needs a sign-in", disabled: "Off" };
+export function serversOf(raw: unknown): Server[] {
+  return list(raw).flatMap((s) => {
+    const name = typeof s.name === "string" ? s.name : "";
+    if (!name) return [];
+    const state = String(s.state);
+    const acts: Server["acts"] = !oneWord(name) || state === "pending" ? [] : state === "disabled" ? [["enable", "Switch on"]] : [["reconnect", "Connect again"], ["disable", "Switch off"]];
+    return [{ name: visible(name), scope: line(s.scope), state, says: STATES[state] ?? line(state), acts, signIn: state === "needs-auth" }];
+  });
+}
+
+export interface Rules { groups: { says: string; rules: { rule: string; source: string }[] }[]; folders: { path: string; source: string }[]; more: boolean }
+export function rulesOf(raw: unknown): Rules {
+  const v = obj(raw);
+  const all = list(v.rules).map((r) => ({ behavior: String(r.behavior), rule: line(r.rule), source: sourceName(line(r.source)) })).filter((r) => r.rule);
+  const of = (b: string, says: string) => ({ says, rules: all.filter((r) => r.behavior === b).map(({ rule, source }) => ({ rule, source })) });
+  return {
+    groups: [of("deny", "Never"), of("ask", "Always asks"), of("allow", "Without a question")].filter((g) => g.rules.length),
+    folders: list(v.folders).map((f) => ({ path: line(f.path), source: sourceName(line(f.source)) })).filter((f) => f.path),
+    more: v.more === true,
+  };
+}
+const SOURCES: Record<string, string> = { userSettings: "your settings", projectSettings: "the project", localSettings: "this folder, only for you", policySettings: "your organisation", flagSettings: "how it was started", cliArg: "how it was started", session: "this session", command: "a command" };
+const sourceName = (s: string): string => SOURCES[s] ?? s;
+
+export interface Said { text: string; at: number; folder: string }
+export const saidOf = (raw: unknown): Said[] => list(raw).flatMap((s) => (typeof s.text === "string" && s.text.trim() ? [{ text: s.text, at: num(s.at) ?? 0, folder: typeof s.folder === "string" ? s.folder : "" }] : []));
+export const findSaid = (all: readonly Said[], words: string): Said[] => {
+  const w = words.toLowerCase().split(/\s+/).filter(Boolean);
+  return all.filter((s) => w.every((x) => s.text.toLowerCase().includes(x)));
+};
+
+// ---------------------------------------------------------------- the whole talk as text
+
+/** What was said, as Markdown: the person's words and Claude's, and one line for each step between them. */
+export function asText(rows: readonly { kind: string; text?: string; name?: string; pictures?: number }[]): string {
+  const out: string[] = [];
+  for (const r of rows) {
+    const text = (r.text ?? "").trim();
+    if (r.kind === "person") out.push("## You\n\n" + (text || (r.pictures ? "(a picture)" : "")));
+    else if (r.kind === "claude" && text) out.push((out.at(-1)?.startsWith("## Claude") || out.at(-1)?.startsWith("- ") ? "" : "## Claude\n\n") + text);
+    else if (r.kind === "tool") out.push("- " + (r.name ?? "a step") + (text ? ": " + text.split("\n")[0].slice(0, 200) : ""));
+    else if ((r.kind === "command" || r.kind === "shell" || r.kind === "output") && text) out.push("```\n" + text.replace(/```/g, "'''") + "\n```");
+  }
+  return out.join("\n\n") + "\n";
+}
+
+/** A paste of so many lines is shown small in the box. */
+export const isLong = (text: string): boolean => text.length > 2000 || text.split("\n").length > 20;

@@ -14,6 +14,8 @@ let planned = false
 let sending = false
 let away = false
 let listening = false
+let runs = false // it hears of commands
+let effort = null // as the last step was sent
 
 const net = () => !!place?.endsWith('.json')
 
@@ -168,10 +170,47 @@ async function listen($) {
   $.clock.after(wait, () => listen($))
 }
 
+const short = (t, most = 240) => (typeof t === 'string' ? t.slice(0, most) : undefined)
+const flat = v => (typeof v === 'string' ? v.slice(0, 2000) : Array.isArray(v) ? v.slice(0, 100).map(o => short(String(o))) : v)
+const limits = all => (all ?? []).slice(0, 10).map(l => ({ kind: l.kind, percent: l.percentUsed, resets: l.resetsAt }))
+
 async function obey($, order) {
   switch (order.do) {
     case 'fill': return await $.prompt.fill({ text: order.text, mode: 'replace' })
     case 'read': return await $.prompt.read()
+    // Behind what stands there: a picture keeps its place.
+    case 'add': return await $.prompt.fill({ text: order.text, mode: 'append' })
+    case 'can': return { runs }
+    // Lists, to look at. None of them changes anything.
+    case 'commands': return (await $.command.list()).slice(0, 1000).map(c => ({ name: short(c.name), description: short(c.description), source: c.source }))
+    case 'config': return (await $.config.list()).slice(0, 300).map(r => ({
+      key: short(r.key), label: short(r.label), description: short(r.description, 600), kind: r.kind, value: flat(r.value), options: r.options?.slice(0, 100).map(o => short(o)), locked: !!r.isLocked,
+    }))
+    case 'now': {
+      const { context, rateLimits } = await $.session.usage()
+      const mode = (await $.state.get({ plugin: 'engine', key: 'mode' })).value
+      return { mode, effort, context: { tokens: context.tokens, window: context.window, percent: context.percent }, limits: limits(rateLimits) }
+    }
+    case 'usage': {
+      // "full" would ask Anthropic to count.
+      const { context, rateLimits, cost } = await $.session.usage({ breakdown: 'summary' })
+      const parts = context.breakdown
+      return {
+        context: { tokens: context.tokens, window: context.window, percent: context.percent },
+        parts: (parts?.categories ?? []).slice(0, 40).map(c => ({ name: short(c.name), tokens: c.tokens })),
+        files: (parts?.memoryFiles ?? []).slice(0, 100).map(f => ({ path: short(f.path, 1000), type: short(f.type), tokens: f.tokens })),
+        limits: limits(rateLimits), cost: cost && { usd: cost.usd, unknown: !!cost.hasUnknownPrice },
+      }
+    }
+    case 'mode': return { mode: (await $.state.get({ plugin: 'engine', key: 'mode' })).value }
+    case 'rules': {
+      const { rules = [], directories = [] } = (await $.state.get({ plugin: 'engine', key: 'rules' })).value ?? {}
+      return {
+        rules: rules.slice(0, 1000).map(r => ({ behavior: r.behavior, rule: short(r.rule, 500), source: short(r.source) })),
+        folders: directories.slice(0, 200).map(d => ({ path: short(d.path, 1000), source: short(d.source) })), more: rules.length > 1000,
+      }
+    }
+    case 'servers': return ((await $.state.get({ plugin: 'engine', key: 'servers' })).value ?? []).slice(0, 200).map(s => ({ name: short(s.name), scope: short(s.scope), state: s.state }))
     default: return { error: 'unknown order' }
   }
 }
@@ -189,6 +228,7 @@ export function register(on) {
     const beneath = next(e)
     // What agents write stands in their own transcripts.
     const mine = place && !e.agentId
+    if (mine) effort = e.effort ?? null
     let block = null
     for await (const piece of beneath) {
       if (mine && piece.kind !== 'engine') {
@@ -214,4 +254,14 @@ export function register(on) {
     note($, 'submit', { text: e.text })
     return next(e)
   })
+  // The proof that a command has begun. An older Claude Code may not know this event.
+  try {
+    on('command.run', async ($, e, next) => {
+      if (e.origin?.kind === 'composer') note($, 'ran', { command: e.command, args: e.args })
+      return next(e)
+    })
+    runs = true
+  } catch {
+    // Its commands stay in the terminal.
+  }
 }
