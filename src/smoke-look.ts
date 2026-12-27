@@ -2142,6 +2142,16 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await write([gives("t9", "printed", {}, 594), answers({ type: "text", text: "It is printed." }, 595)]);
       tells("/runs idle");
       await must(() => shown(".tk-now").length === 0 && /It is printed/.test(page().innerText), "the answer did not come");
+      // "Working" can be there before the message, which goes to the top all the same.
+      tells("/runs busy");
+      await must(() => shown(".tk-now").length === 1, "it does not say that it works");
+      await write([says("On thick paper, please.", 596)]);
+      await must(() => shown(".tk-said").length === 4, "the message after the line Working did not come");
+      const high = () => Math.round(shown(".tk-said")[3].getBoundingClientRect().top - one(".tk-page").getBoundingClientRect().top);
+      await must(() => Math.abs(high() - 16) <= 3, () => "a message that came after the line Working stands " + high() + " points from the top");
+      await write([answers({ type: "text", text: "It is on thick paper." }, 598)]);
+      tells("/runs idle");
+      await must(() => shown(".tk-now").length === 0 && /It is on thick paper/.test(page().innerText), "the answer about the paper did not come");
 
       // Written on the page: it arrives as one message, and the box is empty.
       const said2 = (text: string) => must(() => shown(".tk-said").some((e) => (e.textContent ?? "").endsWith(text)), () => text + " is not on the page; the box says " + JSON.stringify(one(".tk-box").textContent) + ", the line " + JSON.stringify(why()), 9000);

@@ -19,7 +19,7 @@ import { draw, type Hands } from "./draw";
 import { Faces } from "./face";
 import { asText, atOnce, folderOf, nowOf, saidOf, type Now } from "./lists";
 import { Panels } from "./panels";
-import { above, blocks, emptyText, found, grown, isAway, isLive, liveRows, since, stamp, stateWord, unknowns, unsure, type Block, type Facts, type Live, type Outcome, type Row, type Seen } from "./pure";
+import { above, blocks, emptyText, found, grown, isAtEnd, isAway, isLive, liveRows, since, stamp, stateWord, unknowns, unsure, type Block, type Facts, type Live, type Outcome, type Row, type Seen } from "./pure";
 import { Queue, type Waiting } from "./queue";
 import { isHere, maker, seen, wordsOf, type Goes } from "./text";
 
@@ -35,8 +35,6 @@ const STIR_MS = 80;
 const CALM_MS = 300;
 /** Drawn at most ten times a second. */
 const DRAW_MS = 100;
-/** So near to the end counts as at the end. */
-const NEAR = 40;
 /** The paired machine did not answer: it is asked again. */
 const LINE_MS = 3000;
 
@@ -120,6 +118,8 @@ export class TalkPage {
   /** The message of the person that stands at the top until they move the page. */
   private held: string | null = null;
   private heldAt = 0;
+  /** How high the line "Working" was when the page was last at its end. */
+  private lineAtEnd = 0;
   private gone = false;
   private looking = false;
   private again = false;
@@ -759,7 +759,8 @@ export class TalkPage {
   private render(): void {
     this.made = null;
     const all = this.blocks();
-    const wasEnd = this.atEnd();
+    // "Working" may have come before the message that it works on, and that is no step away from the end.
+    const wasEnd = isAtEnd(this.left(), this.now.offsetHeight - this.lineAtEnd);
     if (this.first && all.length) this.sinceLine = since(all, this.kept.last);
     const want = new Set(all.map((b) => b.id));
     for (const [id, d] of this.drawn) if (!want.has(id)) (d.el.remove(), this.drawn.delete(id));
@@ -887,13 +888,16 @@ export class TalkPage {
     window.requestAnimationFrame(() => this.settle());
   }
 
-  private atEnd(): boolean {
+  /** What lies below the window, without the empty room. */
+  private left(): number {
     const s = this.scroller;
-    return s.scrollHeight - s.scrollTop - s.clientHeight - this.room.offsetHeight < NEAR;
+    return s.scrollHeight - s.scrollTop - s.clientHeight - this.room.offsetHeight;
   }
 
   private scrolled(): void {
-    this.below.hidden = this.atEnd();
+    const end = isAtEnd(this.left());
+    this.below.hidden = end;
+    if (end && this.front) this.lineAtEnd = this.now.offsetHeight;
     if (this.earlier && !this.first && this.front && this.scroller.scrollTop < 600) void this.before();
   }
 

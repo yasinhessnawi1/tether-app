@@ -336,3 +336,8 @@ export function found(all: readonly Block[], words: string, shows: (text: string
   };
   return all.filter((b) => of(b).toLowerCase().includes(w)).map((b) => b.id);
 }
+
+/** So near to the end counts as at the end. */
+const NEAR = 40;
+/** `left`: what lies below the window. `grew`: how much of it the line "Working" has added since the page was at its end. */
+export const isAtEnd = (left: number, grew = 0): boolean => left - Math.max(0, grew) < NEAR;
