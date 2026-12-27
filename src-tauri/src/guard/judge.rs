@@ -4,7 +4,9 @@
 //! Some programs can do such things: Git, GitHub's, those that publish or put online, those that delete, and
 //! those that run another command. Of these only a form passes that is read to its end. An option that is not
 //! listed here, a name nobody knows, or a word that only the shell knows is held back. Every other program
-//! passes. So this is a net and not a wall: a script that pushes is not recognised.
+//! passes, and a line that cannot be taken apart is held back. This is a net and not a wall. It is made for a
+//! session that errs, or that a text it read has talked into something, and not for one that hides what it does:
+//! see `KNOWN_NOT_TO_BE_HELD` in the tests.
 
 use serde_json::Value;
 
@@ -44,8 +46,9 @@ pub enum Look {
 /// So deep one command may stand in the text of another.
 const DEEP: usize = 4;
 
-/// They only look or say something, so what is true now still is when the next command runs.
-const QUIET: &[&str] = &["echo", "printf", "true", "false", ":", "sleep", "cat", "head", "tail", "grep", "egrep", "rg", "wc", "date", "pwd", "ls", "tree", "test", "[", "[[", "sort", "uniq", "cut", "tr", "jq", "which", "type", "stat", "file", "du", "df", "diff", "ps", "basename", "dirname", "exit", "wait", "cd"];
+/// They only look or say something, so what is true now still is when the next command runs. None of them can write
+/// a file by an option.
+const QUIET: &[&str] = &["echo", "printf", "true", "false", ":", "sleep", "cat", "head", "tail", "grep", "egrep", "rg", "wc", "date", "pwd", "ls", "test", "[", "[[", "cut", "tr", "jq", "which", "type", "stat", "du", "df", "diff", "ps", "basename", "dirname", "exit", "wait"];
 /// Words of the shell that stand before a command.
 const BEFORE: &[&str] = &["then", "do", "else", "if", "elif", "while", "until", "!", "{", "}", "fi", "done", "time"];
 /// They run another command in a way that is not read here.
@@ -119,10 +122,14 @@ const LOOKS: &[(&str, &str)] = &[
     ("search", "code commits issues prs repos"),
 ];
 
-/// Git only looks at these, whatever options they have, but for those in `RUNS`.
+/// Git only looks at these.
 const GIT_LOOKS: &str = "status log diff show rev-parse ls-files ls-tree describe blame annotate shortlog rev-list cat-file for-each-ref show-ref merge-base name-rev check-ignore count-objects var version help whatchanged diff-tree diff-index diff-files range-diff cherry grep";
-/// They write a file, or run a program.
-const RUNS: &[&str] = &["--output", "--ext-diff", "--textconv", "-O", "--open-files-in-pager", "--exec", "--upload-pack"];
+/// The long options with which they still only look. Of the short ones `-O` of `grep` runs a program.
+const GIT_LOOKS_LONG: &str = "abbrev abbrev-commit abbrev-ref absolute-git-dir after ahead-behind all always ancestry-path author author-date-order batch batch-check before branch branches cached cc cherry cherry-mark cherry-pick color color-words committer compact-summary contains count date \
+    date-order decorate deleted diff-algorithm diff-filter dirstat exact-match exclude exclude-standard exit-code extended-regexp first-parent fixed-strings follow format full-history full-index full-name git-common-dir git-dir graph grep heads histogram \
+    ignore-all-space ignore-blank-lines ignore-case ignore-space-at-eol ignore-space-change ignored is-ancestor is-inside-work-tree left-right line-number local-user long max-count max-depth merge-base merged merges minimal modified name-only name-status no-abbrev no-color \
+    no-decorate no-index no-merged no-merges no-notes no-patch no-prefix no-renames no-walk not numstat oneline others patch patch-with-stat patience pickaxe-all pickaxe-regex points-at porcelain pretty quiet raw regexp-ignore-case relative remotes reverse \
+    short short-status shortstat show-current show-prefix show-pulls show-signature show-toplevel since skip sort staged stat stdin summary symbolic symbolic-full-name tags text topo-order unified unmerged until untracked untracked-files verify word-diff word-regexp";
 /// Git's commands that add something and lose nothing: their options, and those with a value.
 const GIT_ADDS: &[(&str, &str, &str)] = &[
     ("fetch", "-a --all -p --prune -q --quiet -v --verbose -t --tags --no-tags --unshallow --dry-run", "--depth --deepen -j --jobs"),
@@ -155,21 +162,21 @@ const GIT_ADDS: &[(&str, &str, &str)] = &[
 ];
 
 /// The first word in the name of a connector's tool, where it only looks.
-const READS: &[&str] = &["get", "list", "search", "read", "fetch", "find", "query", "view", "show", "describe", "lookup", "check", "count", "resolve", "whoami", "status"];
+const READS: &[&str] = &["get", "list", "search", "read", "fetch", "find", "view", "show", "describe", "lookup", "check", "count", "resolve", "whoami", "status"];
 /// In the name of one that begins as if it only looked.
 const WRITES: &[&str] = &["create", "update", "set", "send", "delete", "remove", "mark", "write", "edit", "add", "move", "merge", "push", "publish", "post", "reply", "buy", "pay", "order", "run", "execute", "archive", "trash", "submit"];
 
 /// `tool`, `input`: as a hook gets them.
 pub fn look(tool: &str, input: &Value) -> Look {
     if let Some(name) = tool.strip_prefix("mcp__") {
-        return if tool_looks(name) { Look::Free } else { Look::Held };
+        return if tool_looks(name, input) {Look::Free } else { Look::Held };
     }
     let Some(command) = input["command"].as_str() else { return Look::Free };
     if tool == "PowerShell" { of(&from_powershell(command), true, 0) } else { of(command, false, 0) }
 }
 
 /// Only a name that begins with what only looks. Before it the name of the service may stand once more.
-fn tool_looks(name: &str) -> bool {
+fn tool_looks(name: &str, input: &Value) -> bool {
     let (server, own) = name.split_once("__").unwrap_or(("", name));
     // Tether's own keeps by itself what is the person's.
     if server == crate::room::NAME {
@@ -191,7 +198,19 @@ fn tool_looks(name: &str) -> bool {
         all
     };
     let (its, own) = (words(server), words(own));
+    // What such a tool does stands in what it is given.
+    if input["sql"].is_string() || own.iter().any(|w| matches!(w.as_str(), "sql" | "query" | "statement")) {
+        return ["sql", "query", "statement"].iter().find_map(|k| input[k].as_str()).is_some_and(only_reads);
+    }
     own.iter().find(|w| !its.contains(w)).is_some_and(|w| READS.contains(&w.as_str())) && !own.iter().any(|w| WRITES.contains(&w.as_str()))
+}
+
+/// One statement for a database, that looks and does nothing else.
+fn only_reads(text: &str) -> bool {
+    const CHANGES: &str = "insert update delete drop alter create truncate grant revoke merge into call copy exec execute do set replace vacuum attach pragma lock";
+    let low = text.trim().trim_end_matches(';').to_lowercase();
+    let mut words = low.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty());
+    matches!(words.next(), Some("select" | "with" | "show" | "describe" | "explain")) && !low.contains(';') && !words.any(|w| among(CHANGES, w))
 }
 
 /// Near enough to be read by the same rules: there a backslash is a part of a path, and the sign for the next
@@ -200,8 +219,7 @@ fn from_powershell(text: &str) -> String {
     text.replace("`\r\n", " ").replace("`\n", " ").replace('`', "").replace('\\', "/")
 }
 
-/// Whether a text names something that waits, wherever that stands in it. For what cannot be taken apart, and for
-/// other languages.
+/// Whether a text names something that waits, wherever that stands in it. For other languages.
 fn names(text: &str) -> bool {
     let low = text.to_lowercase();
     let words: Vec<&str> = low.split(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))).filter(|w| !w.is_empty()).collect();
@@ -209,11 +227,20 @@ fn names(text: &str) -> bool {
     has(&["git", "gh"]) || ["rmtree", "removedirs", "rmsync", "unlinksync", "smtplib"].iter().any(|w| low.contains(w)) || has(LANDS) || has(DELETES) || has(WIPES) || has(MAILS) || TOOLS.iter().chain(PACKAGES).any(|t| has(&[t.name])) || erases(&low) || writes_to_people(&low)
 }
 
-/// Words of a database that throw something away, or that run what stands elsewhere.
+/// Words of a database that throw something away.
 fn erases(text: &str) -> bool {
     let low = text.to_lowercase();
     let words: Vec<&str> = low.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).collect();
-    words.iter().any(|w| matches!(*w, "drop" | "truncate" | "dropdatabase" | "deletemany" | "deleteone")) || words.windows(2).any(|w| w == ["delete", "from"]) || low.contains("\\i") || low.contains("\\!")
+    words.iter().any(|w| matches!(*w, "drop" | "truncate" | "dropdatabase" | "deletemany" | "deleteone")) || words.windows(2).any(|w| w == ["delete", "from"])
+}
+
+/// Commands of a database's own program that run another one, read a file or write one.
+fn leaves_the_database(name: &str, w: &[Word], c: &Cmd, line: &str) -> bool {
+    let low = line.to_lowercase();
+    // `.shell`, and not `./a.db`. Of these only two are known to look.
+    let dot = |t: &str| t.trim_start().strip_prefix('.').is_some_and(|t| t.starts_with(|c: char| c.is_ascii_alphabetic()) && !matches!(t.split_whitespace().next(), Some("tables" | "schema")));
+    let mysql = matches!(name, "mysql" | "mariadb") && low.split(|c: char| !c.is_alphanumeric()).any(|w| matches!(w, "source" | "system"));
+    mysql || w.iter().any(|w| dot(&w.text) || w.text == "-init") || c.text.lines().any(dot) || ["\\i", "\\!", "\\.", "\\o", "\\w", "\\copy"].iter().any(|own| low.contains(own))
 }
 
 fn writes_to_people(low: &str) -> bool {
@@ -243,6 +270,12 @@ fn program(w: &Word) -> Option<String> {
     }
     let name = [".exe", ".cmd", ".ps1", ".bat"].iter().find_map(|e| name.strip_suffix(e)).unwrap_or(&name);
     Some(name.split_once('@').map_or(name, |(n, _)| n).to_string())
+}
+
+/// It is none of those that are read to their end here, so it may get words that nobody can read.
+fn is_plain(name: &str) -> bool {
+    const OTHERS: &[&str] = &["git", "gh", "eval", "trap", "source", ".", "nohup", "builtin", "command", "exec", "env", "timeout", "gtimeout", "nice", "caffeinate", "npx", "bunx", "pnpx", "uvx", "xargs", "find", "fd", "fdfind"];
+    ![OTHERS, BEFORE, UNREAD, SHELLS, LANGUAGES, DELETES, WIPES, MAILS, DATABASES].iter().any(|all| all.contains(&name)) && !TOOLS.iter().chain(PACKAGES).any(|t| t.name == name)
 }
 
 /// What stands behind a command, read to its end.
@@ -315,6 +348,8 @@ struct Line<'a> {
     powershell: bool,
     /// It went into another folder.
     moved: bool,
+    /// A name was set that makes Git or GitHub's program run something else.
+    shifted: bool,
     /// Something ran, or was written, that may change what Git or the disk says.
     changed: bool,
     facts: Vec<Fact>,
@@ -323,14 +358,12 @@ struct Line<'a> {
 }
 
 fn of(text: &str, powershell: bool, deep: usize) -> Look {
-    let blocks = powershell && (text.contains('{') || text.contains("&"));
-    let all = match line::read(text) {
-        Some(all) if !blocks && deep < DEEP => all,
-        _ => return if names(text) || deep >= DEEP { Look::Held } else { Look::Free },
-    };
+    // A block of PowerShell is a program of its own, and its `&` runs what a text names.
+    let blocks = powershell && (text.contains('{') || text.replace("&&", "").replace(">&", "").contains('&'));
+    let Some(all) = line::read(text).filter(|_| !blocks && deep < DEEP) else { return Look::Held };
     let only_text = |c: &Cmd| matches!(&c.words[..], [w] if w.text == "cat") && !c.text.is_empty() && c.from.is_none();
     let texts = all.iter().all(|c| c.words.first().is_some_and(|w| w.text == "gh") || only_text(c));
-    let mut l = Line { text, deep, powershell, moved: false, changed: false, facts: Vec::new(), texts };
+    let mut l = Line { text, deep, powershell, moved: false, shifted: false, changed: false, facts: Vec::new(), texts };
     if all.iter().any(|c| l.command(c).is_none()) {
         return Look::Held;
     }
@@ -359,6 +392,7 @@ impl Line<'_> {
         // Each time around at least one word is gone.
         while let Some(one) = w.first() {
             if is_set(one) {
+                self.shifted |= shifts(one);
                 (w, set) = (&w[1..], true);
                 continue;
             }
@@ -386,6 +420,7 @@ impl Line<'_> {
                 "xargs" => {
                     self.changed = true;
                     let more = after(rest, "-0 --null -r --no-run-if-empty -t", "-n -P -L -I -d", 0)?;
+                    when(more.first().and_then(program).is_some_and(|p| is_plain(&p)))?;
                     return self.with_open(more, c, set);
                 }
                 _ => return self.does(&name, rest, c, set),
@@ -419,6 +454,7 @@ impl Line<'_> {
             "git" => return self.git(w, set),
             "gh" => return self.gh(w, set),
             "cd" | "pushd" | "popd" | "chdir" | "set-location" | "sl" | "push-location" | "pop-location" => {
+                when(!w.iter().any(is_gits))?;
                 self.moved |= !matches!(w, [to] if to.text == ".");
                 return Some(());
             }
@@ -427,6 +463,7 @@ impl Line<'_> {
                 self.changed = true;
                 return done;
             }
+            "export" | "declare" | "typeset" | "readonly" => self.shifted |= w.iter().any(shifts),
             _ => {}
         }
         let quiet = QUIET.contains(&name);
@@ -439,6 +476,10 @@ impl Line<'_> {
         }
         if UNREAD.contains(&name) || WIPES.contains(&name) || MAILS.contains(&name) {
             return None;
+        }
+        if name == "source" || name == "." {
+            // A file by its name is a script like any other.
+            return when(!c.piped && c.from.is_none() && c.text.is_empty() && w.first().is_some_and(|w| !w.open));
         }
         if name == "eval" {
             return self.runs(&text_of(w));
@@ -454,14 +495,17 @@ impl Line<'_> {
             }
             return when(!names(&format!("{} {}", text_of(w), if c.piped { self.text } else { &c.text })));
         }
-        if name == "find" || name == "fd" {
+        if name == "find" {
             return self.find(w, c);
+        }
+        if name == "fd" || name == "fdfind" {
+            return when(!w.iter().any(|w| w.text.starts_with("--exec") || is_short(&w.text, 'x') || is_short(&w.text, 'X')));
         }
         if DATABASES.contains(&name) {
             // From a file, from another program, or in a variable: nobody has read what it does.
             let told = w.iter().any(|w| matches!(w.text.as_str(), "-c" | "-e" | "--command" | "--eval" | "--execute")) || !c.text.is_empty() || name.starts_with("sqlite") || name == "duckdb";
             let hidden = c.piped || c.from.is_some() || w.iter().any(|w| w.open || matches!(w.text.as_str(), "-f" | "--file" | ".read") || w.text.starts_with("--file=") || w.text.starts_with("-f"));
-            return when(told && !hidden && !erases(self.text));
+            return when(told && !hidden && !erases(self.text) && !leaves_the_database(name, w, c, self.text));
         }
         if TOOLS.iter().any(|t| t.name == name) {
             return self.tool(name, w);
@@ -489,7 +533,8 @@ impl Line<'_> {
             when(o.text == "--login" || (o.text.starts_with('-') && !o.text.contains(OPEN) && o.text[1..].chars().all(|x| "ceuxl".contains(x))))?;
             text |= !o.text.starts_with("--") && o.text.contains('c');
         }
-        // A script by its name is a program like any other.
+        // A script by its name is a program like any other, as long as nothing stands on its input.
+        when(c.text.is_empty())?;
         if text { self.runs(&w[at].text) } else { when(!w[at].open) }
     }
 
@@ -503,7 +548,10 @@ impl Line<'_> {
                     self.inside(roots.iter().collect())?;
                     self.changed = true;
                 }
-                "-exec" | "-execdir" | "-ok" | "-okdir" | "-x" | "-X" | "--exec" | "--exec-batch" => {
+                // These write a file.
+                t if t.starts_with("-fprint") || t == "-fls" => return None,
+                "-exec" | "-execdir" | "-ok" | "-okdir" => {
+                    when(more.get(n + 1).and_then(program).is_some_and(|p| is_plain(&p)))?;
                     let run: Vec<Word> = more[n + 1..].iter().take_while(|w| !matches!(w.text.as_str(), ";" | "+")).cloned().collect();
                     self.with_open(&run, c, true)?;
                 }
@@ -529,7 +577,9 @@ impl Line<'_> {
             let (before, last) = t.rsplit_once('/').unwrap_or(("", t));
             // A pattern may lead through a link, and `.*` is Git's own folder too. So does a name with a sign behind it.
             let pattern = before.contains(['*', '?', '[']) || (one.glob && last.starts_with('.'));
-            when(!one.open && !pattern && !is_gits(one) && !t.contains(',') && !last.is_empty() && last != ".")?;
+            // For PowerShell it is one in quotes too, and may take what is hidden.
+            let pattern = pattern || (self.powershell && t.contains(['*', '?', '[']));
+            when(!one.open && !pattern &&!is_gits(one) && !t.contains(',') && !last.is_empty() && last != ".")?;
         }
         self.facts.push(Fact::Inside(all.iter().map(|w| w.text.clone()).collect()));
         Some(())
@@ -537,7 +587,7 @@ impl Line<'_> {
 
     fn tool(&mut self, name: &str, w: &[Word]) -> Goes {
         let tool = TOOLS.iter().find(|t| t.name == name)?;
-        if matches!(w, [one] if matches!(one.text.as_str(), "--version" | "-V" | "-v" | "--help" | "-h")) || w.last().is_some_and(|w| w.text == "--help") {
+        if matches!(w, [one] if matches!(one.text.as_str(), "--version" | "-V" | "-v" | "-h")) || asks_for_help(w) {
             return Some(());
         }
         let w = after(w, tool.flags, tool.values, 0)?;
@@ -552,7 +602,8 @@ impl Line<'_> {
             ("docker" | "podman", "run" | "exec") => !names(&text_of(more)) && !text_of(more).contains(OPEN),
             _ => among(tool.does, &what.text),
         };
-        let sends = matches!(name, "docker" | "podman") && more.iter().any(|w| w.text.starts_with("--push") || w.text.contains("registry") || w.text.starts_with(OPEN));
+        // Where a build goes can be another computer.
+        let sends = matches!(name, "docker" | "podman") && more.iter().any(|w| w.text.starts_with("--push") || w.text.starts_with("--output") || is_short(&w.text, 'o') || w.text.contains("push=") || w.text.starts_with(OPEN));
         when(two && !sends)
     }
 
@@ -568,19 +619,28 @@ impl Line<'_> {
             ("npm" | "pnpm" | "yarn", "exec" | "dlx") | ("npm" | "bun", "x") | ("uv" | "poetry" | "pipx", "run") => self.words(after(more, "-y --yes", "-p --package --with", 0)?, c, set),
             (_, "run" | "run-script") => when(!more.iter().any(|w| lands(&w.text))),
             ("npm" | "poetry" | "uv" | "pipx", _) => when(among(tool.does, what)),
+            // The script comes after the name of a part.
+            (_, "workspace" | "workspaces") => when(!more.iter().any(|w| lands(&w.text))),
             // `yarn npm publish`. Any other word may be a script.
             _ => when(!lands(what) && !among("npm version login logout owner access deprecate dist-tag tag team unpublish", what) && !more.iter().any(|w| w.text == "publish")),
         }
     }
 
     fn git(&mut self, w: &[Word], set: bool) -> Goes {
+        when(!self.shifted)?;
+        if w.len() <= 2 && asks_for_help(w) {
+            return Some(());
+        }
         let mut elsewhere = set || self.moved || self.changed;
         let mut n = 0;
         while let Some(o) = w.get(n).filter(|o| o.text.starts_with('-')) {
             match o.text.as_str() {
                 "--no-pager" | "-P" | "--no-optional-locks" => n += 1,
-                "--version" | "--help" => return Some(()),
-                "-C" => (n, elsewhere) = (n + 2, true),
+                "--version" => return when(w.len() == 1),
+                "-C" => {
+                    when(!w.get(n + 1).is_some_and(is_gits))?;
+                    (n, elsewhere) = (n + 2, true);
+                }
                 // Most of its settings can run a program or send a push elsewhere.
                 "-c" => {
                     when(w.get(n + 1).is_some_and(|v| ["user.name=", "user.email=", "color.ui=", "core.quotepath=", "commit.gpgsign="].iter().any(|k| v.text.to_lowercase().starts_with(k))))?;
@@ -592,7 +652,11 @@ impl Line<'_> {
         let Some(what) = w.get(n) else { return Some(()) };
         let (what, more) = (what.text.as_str(), &w[n + 1..]);
         if among(GIT_LOOKS, what) {
-            return when(!more.iter().any(|w| w.text.starts_with(OPEN) || RUNS.iter().any(|r| w.text.starts_with(r))));
+            let looks = |w: &Word| match w.text.strip_prefix("--") {
+                Some(long) => among(GIT_LOOKS_LONG, long.split_once('=').map_or(long, |(name, _)| name)),
+                None => !w.text.starts_with(OPEN) && !(what == "grep" && is_short(&w.text, 'O')),
+            };
+            return when(more.iter().take_while(|w| w.text != "--").all(looks));
         }
         self.changed = true;
         let mut ask = |f: Fact| {
@@ -646,7 +710,8 @@ impl Line<'_> {
     }
 
     fn gh(&mut self, w: &[Word], set: bool) -> Goes {
-        if w.last().is_some_and(|w| w.text == "--help") || matches!(w, [one] if matches!(one.text.as_str(), "--version" | "version" | "help" | "status")) {
+        when(!self.shifted)?;
+        if asks_for_help(w) || matches!(w, [one] if matches!(one.text.as_str(), "--version" | "version" | "help" | "status")) {
             return Some(());
         }
         // An option in front would shift what is read as the command.
@@ -660,6 +725,8 @@ impl Line<'_> {
                 self.changed = true;
                 Some(())
             }
+            // Behind `--` stand options for Git.
+            ("repo", "clone") => when(!more.iter().any(|w| w.text == "--" || w.text.starts_with(OPEN))),
             (g, v) => when(LOOKS.iter().any(|(k, all)| *k == g && among(all, v))),
         }
     }
@@ -714,9 +781,27 @@ fn after<'a>(w: &'a [Word], flags: &str, values: &str, plain: usize) -> Option<&
     Some(&[])
 }
 
+/// Whether this letter is among the options of one word: `-xo`.
+fn is_short(w: &str, c: char) -> bool {
+    w.starts_with('-') && !w.starts_with("--") && w.contains(c)
+}
+
+/// `gh pr merge --help`, and nothing more in the line.
+fn asks_for_help(w: &[Word]) -> bool {
+    let name = |w: &Word| w.text.starts_with(|c: char| c.is_ascii_lowercase()) && w.text.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
+    w.len() <= 3 && w.split_last().is_some_and(|(last, before)| last.text == "--help" && before.iter().all(name))
+}
+
+/// `GIT_PAGER=x`: what Git and GitHub's program run, and where they look, goes by such names.
+fn shifts(w: &Word) -> bool {
+    let Some((name, _)) = w.text.split_once('=') else { return false };
+    let name = name.trim_end_matches('+').to_uppercase();
+    name.starts_with("GIT_") || ["PAGER", "EDITOR", "BROWSER"].iter().any(|e| name.ends_with(e)) || matches!(name.as_str(), "SSH_ASKPASS" | "PATH" | "VISUAL")
+}
+
 /// `x=1`
 fn is_set(w: &Word) -> bool {
-    w.text.split_once('=').is_some_and(|(k, _)| k.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+    w.text.split_once('=').map(|(k, v)| (k.strip_suffix('+').unwrap_or(k), v)).is_some_and(|(k, _)| k.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
 }
 
 /// `@name`, with which GitHub tells somebody. The `@` in an address is none.
@@ -851,9 +936,72 @@ mod tests {
         for c in ["Remove-Item -Path:x", "Remove-Item a,b", "Get-ChildItem | Remove-Item", "Remove-Item -Recurse", "iex 'git push'", "Invoke-Command { git push }", "Start-Process git push", "& git push", "ls | % { git push -f }", "git push `\n --force", "Set-Location x; git push"] {
             assert_eq!(ps(c), Look::Held, "{c}");
         }
-        for c in ["Get-ChildItem | Select-Object -First 3", "ls | Where-Object { $_.Length -gt 3 }", "npm test"] {
+        for c in ["Get-ChildItem | Select-Object -First 3", "cargo test 2>&1", "npm ci && npm test"] {
             assert_eq!(ps(c), Look::Free, "{c}");
         }
+    }
+
+    /// What a second review found.
+    #[test]
+    fn the_next_fifteen_are_held() {
+        all(Look::Held, &[
+            // options of what only looks
+            "git grep -O'sh -c x' y", "git grep -nO y", "git grep --open-files-in-pager=x y", "git diff --output=a", "git log --ext-diff", "git show --textconv x", "git log --outp=x",
+            // into Git's own folder
+            "cd .git && ls", "cd .git/hooks; echo x > pre-push", "git -C .git status", "sort -o .git/config a", "find . -fprint .git/config", "find . -fprintf a x", "sort -o a b && git push",
+            // names that make it run something else
+            "GIT_EXTERNAL_DIFF=x git diff", "GIT_PAGER=x git log", "PAGER=x gh pr view 1", "EDITOR=x git commit", "SSH_ASKPASS=x git fetch", "PATH=.:$PATH git status", "PATH+=:. && git status", "export GIT_SSH_COMMAND=x; git fetch", "env GIT_PAGER=x git log",
+            // `--help` somewhere
+            "gh pr merge 1 --help", "gh pr merge 1 --body --help", "kubectl delete pod x --help", "docker push x:1 --help", "git up origin --help", "gh api x -X POST -f a=--help",
+            // on the input of a shell
+            "bash -s <<'EOF'\ngit push\nEOF", "bash /dev/stdin <<'EOF'\ngit push\nEOF", "bash <<< 'git push'", "source /dev/stdin <<< 'git push'", "source <(echo git push)", ". /dev/stdin < x", "cat x | bash",
+            // words from elsewhere
+            "ls | xargs -I% sh -c '%'", "ls | xargs -I% git push origin %", "ls | xargs -I % env git push", "ls | xargs -I% bash %", "find . -exec git push origin own ';'", "find . -exec sh -c '{}' ';'",
+            // cannot be read
+            "$'\\x67it' push", "echo $'a'", "echo \"a",
+            // in every part of a project
+            "npm workspace a publish", "yarn workspace a publish", "yarn workspaces foreach npm publish", "yarn workspace a deploy", "npm workspaces run publish",
+            // a build that goes out
+            "docker build -o type=image,push=true .", "docker build --output type=image,push=true .", "docker buildx build -o type=registry .", "docker buildx build --output=type=image,push-by-digest=true .", "docker build -qo x .",
+            // options for Git, and a program for what is found
+            "gh repo clone a/b -- -c core.sshCommand=x", "fd x --exec=rm", "fd -Hx rm", "fd -X rm", "fd x -x rm",
+            // a database's own commands
+            "sqlite3 a.db '.shell rm x'", "sqlite3 a.db '.read x'", "sqlite3 -cmd '.output x' a.db", "sqlite3 a.db <<'EOF'\n.system rm x\nEOF", "duckdb -c '.sh x'", "psql -c '\\! rm x'", "mysql -e 'source x.sql'", "mysql -e '\\. x.sql'", "mysql -e 'system rm x'",
+        ]);
+        for c in ["Remove-Item '*'", "Remove-Item 'a/[x]'", "Remove-Item -Force *", "ls | Where-Object { $_.Length -gt 3 }"] {
+            assert_eq!(ps(c), Look::Held, "{c}");
+        }
+        let sql = |tool: &str, text: &str| look(tool, &serde_json::json!({ "query": text }));
+        for text in ["select * from a", "SELECT 1;", "with x as (select 1) select * from x", "explain select 1", "show tables"] {
+            assert_eq!((sql("mcp__db__query", text), sql("mcp__db__execute_sql", text)), (Look::Free, Look::Free), "{text}");
+        }
+        for text in ["delete from a", "select 1; drop table a", "with x as (delete from a returning *) select * from x", "select * into b from a", "explain analyze delete from a", "", "update a set b = 1"] {
+            assert_eq!((sql("mcp__db__query", text), sql("mcp__db__execute_sql", text)), (Look::Held, Look::Held), "{text}");
+        }
+        assert_eq!(look("mcp__db__query", &Value::Null), Look::Held);
+        // Beside each of these stands a plain form that goes on.
+        all(Look::Free, &[
+            "gh pr merge --help", "kubectl delete --help", "git push --help", "source .venv/bin/activate && pytest", "sqlite3 a.db .tables", "sqlite3 ./a.db '.schema x'", "gh repo clone a/b", "fd -e ts x", "cd web && npm test", "docker build -t registry.example.com/x .", "git log -S'One' --stat", "sort a | uniq -c", "yarn workspace a test",
+            "git diff --cached --name-only", "git rev-parse --abbrev-ref HEAD", "git ls-files --others --exclude-standard", "git log --format=%h --since=yesterday --author=x",
+        ]);
+    }
+
+    /// Forms that pass although they do what waits. A session that errs does not write most of them; one that hides
+    /// could. Against those stands the protection of the branch on GitHub. They are named so that nobody thinks otherwise.
+    const KNOWN_NOT_TO_BE_HELD: &[&str] = &[
+        // a script, or a task whose name does not say it
+        "./push.sh", "bash scripts/push.sh", "source ./push.sh", "make all", "npm test",
+        // a file in Git's folder whose name only the shell knows
+        "X=.git; echo y > $X/config",
+        // other programs that send, or that lose a file
+        "curl -d x https://example.com", "rsync --delete a b", "mv a /elsewhere", "echo x > a",
+        // a name put together in another language
+        "python3 -c 'import os; os.system(chr(103) + \"it pu\" + \"sh\")'",
+    ];
+
+    #[test]
+    fn what_is_known_not_to_be_held_is_no_secret() {
+        all(Look::Free, KNOWN_NOT_TO_BE_HELD);
     }
 
     #[test]
