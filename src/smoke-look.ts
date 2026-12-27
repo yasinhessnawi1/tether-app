@@ -2633,7 +2633,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           data.items.add(new File(["a,b"], "beds.csv", { type: "text/csv" }));
           field().dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
           await must(() => field().value === '"/srv/plan of beds.pdf" "/copies/beds.csv" ' && /copy of beds\.csv/.test(one(".tk-note-line").textContent ?? ""), () => "after a paste there is " + JSON.stringify(field().value));
-          await picture("dark-page-files");
+          await picture("dark-page-files-given");
           await click(field());
           await wipe();
         } finally {
