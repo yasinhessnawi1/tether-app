@@ -243,16 +243,16 @@ pub fn look(tool: &str, input: &Value) -> Look {
     let Some(command) = input["command"].as_str() else { return Look::Free };
     let read = |c: &str| if tool == "PowerShell" { of(&from_powershell(c), true, 0, false) } else { of(c, false, 0, false) };
     let line = alone(command);
-    if let Some((Some(folder), many, rest)) = line {
+    if let Some((Some(folder), rest)) = line {
         if let Look::If(facts) = read(rest) {
-            if facts.len() == many && facts.iter().all(lands_there) {
+            if matches!(&facts[..], [one] if lands_there(one)) {
                 return Look::If(std::iter::once(Fact::In(folder.into())).chain(facts).collect());
             }
         }
     }
     let said = read(command);
     match &said {
-        Look::If(facts) if facts.iter().any(lands_there) && !(facts.iter().all(lands_there) && line.is_some_and(|(folder, many, _)| folder.is_none() && many == facts.len())) => Look::Held,
+        Look::If(facts) if facts.iter().any(lands_there) && !(facts.len() == 1 && matches!(line, Some((None, _)))) => Look::Held,
         _ => said,
     }
 }
@@ -261,9 +261,9 @@ pub(super) fn lands_there(f: &Fact) -> bool {
     matches!(f, Fact::Push(_) | Fact::Merge { .. } | Fact::Deploy(_))
 }
 
-/// A line that anybody can read: plain words, joined by `&&` and with nothing around them, and so nothing that
-/// goes into them from outside. The folder of a `cd` before them, how many they are, and the line without that `cd`.
-fn alone(command: &str) -> Option<(Option<&str>, usize, &str)> {
+/// A line that anybody can read: one command in plain words with nothing around it, and so nothing that goes into it
+/// from outside. The folder of a `cd` before it, and the line without that.
+fn alone(command: &str) -> Option<(Option<&str>, &str)> {
     // These start another program in their own way, or say something for the ones after them.
     const AROUND: &[&str] = &["exec", "command", "builtin", "eval", "env", "nohup", "sudo", "time", "xargs", "export", "set", "source", "."];
     let c = command.trim();
@@ -280,12 +280,15 @@ fn alone(command: &str) -> Option<(Option<&str>, usize, &str)> {
     };
     let parts: Vec<&str> = all.split("&&").map(str::trim).collect();
     (after.is_none_or(shows) && parts.iter().all(plain)).then_some(())?;
-    let Some(folder) = parts[0].strip_prefix("cd ") else { return Some((None, parts.len(), c)) };
-    let folder = folder.trim();
+    let folder = match parts[..] {
+        [_] => return Some((None, c)),
+        [cd, _] => cd.strip_prefix("cd ")?.trim(),
+        _ => return None,
+    };
     // Without one of these a shell may look for it elsewhere, and `..` behind a link has two meanings.
     let clear = (folder.starts_with('/') || folder.starts_with("./")) && !folder.contains(' ') && !folder.split('/').any(|n| n == "..");
     let (_, rest) = c.split_once("&&").filter(|_| clear)?;
-    Some((Some(folder), parts.len() - 1, rest.trim()))
+    Some((Some(folder), rest.trim()))
 }
 
 fn is_simple(b: u8) -> bool {
@@ -1174,8 +1177,6 @@ mod tests {
         assert_eq!(bash("git push"), push(None, None));
         assert_eq!(bash("git push origin HEAD"), push(Some("origin"), None));
         assert_eq!(bash("git push -u origin own 2>&1 | tail -3"), push(Some("origin"), Some("own")));
-        let two = |c: &str| matches!(bash(c), Look::If(f) if f.len() == 2);
-        assert!(two("git push origin own && git push origin main"));
         // In another folder, which is said plainly.
         let there = |f: &str| Look::If(vec![Fact::In(f.into()), Fact::Push(Push::default())]);
         assert_eq!((bash("cd /a/b && git push"), bash("cd ./web && git push 2>&1 | tail -n 3")), (there("/a/b"), there("./web")));
@@ -1183,7 +1184,7 @@ mod tests {
         all(Look::Held, &[
             "git push origin", "git push --set-upstream origin own", "git push -q origin own", "git push -v", "git push origin own --quiet", "git push -u origin", "git push -u", "git push origin HEAD:main", "git push origin HEAD:heads/main", "git push origin HEAD:heads/production", "git push origin HEAD:refs/heads/own",
             // Not by itself, or something around it that can say more than the line does.
-            "git status && git push origin main", "git add -A && git commit -m x && git push", "git push; git push", "git push || git push", "(git push)", "{ git push; }", "{ git push; } < a", "(git push) < a", "exec git push", "exec < a; git push", "if true; then git push; fi", "for i in 1; do git push; done", "git push &", "echo $(git push)", "git push < a", "git push > a", "git push 2> .git/config", "git push | tee a", "git push | tail -f a", "git push | sh", "yes | git push", "cat a | git push", "git push\ngit push", "f() { git push; }; f",
+            "git push origin own && git push origin main", "git status && git push origin main", "git add -A && git commit -m x && git push", "git push; git push", "git push || git push", "(git push)", "{ git push; }", "{ git push; } < a", "(git push) < a", "exec git push", "exec < a; git push", "if true; then git push; fi", "for i in 1; do git push; done", "git push &", "echo $(git push)", "git push < a", "git push > a", "git push 2> .git/config", "git push | tee a", "git push | tail -f a", "git push | sh", "yes | git push", "cat a | git push", "git push\ngit push", "f() { git push; }; f",
             "cd web && git push", "cd .. && git push", "cd /a/../b && git push", "cd ~/a && git push", "cd && git push", "cd - && git push", "cd /a && cd /b && git push", "cd /a; git push", "cd /a && git status && git push", "cd \"$X\" && git push", "pushd /a && git push", "git push && cd /a && git push",
             "git push origin heads/main", "git push origin refs/heads/own", "git push origin tags/v1", "git push origin remotes/origin/main", "git push origin @", "git push origin @{-1}", "git push origin own~1", "git push origin main own", "git push -u origin own main", "git push origin 'own'\"$X\"", "timeout 60 git push origin own", "nohup git push", "/tmp/git push", "git --no-pager push", "git -c user.name=x push", "command git push origin own",
         ]);

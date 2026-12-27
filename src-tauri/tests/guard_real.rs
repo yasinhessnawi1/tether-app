@@ -161,6 +161,17 @@ fn what_the_person_has_marked(repo: &Repo, files: &Path) {
             println!("GUARD a merge whose check is {state} {conclusion}: merged {merged}");
             assert_eq!((merged, out.contains(HELD)), (conclusion == "SUCCESS", conclusion != "SUCCESS"), "{out}");
         }
+        // Here the stand-in answers at once. GitHub takes its own time on top of that.
+        let hook = json!({ "hook_event_name": "PreToolUse", "prompt_id": "x", "permission_mode": "auto", "cwd": repo.work, "tool_name": "Bash", "tool_input": { "command": format!("gh pr merge 7 --squash --match-head-commit {head}") } });
+        let path = std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))).unwrap();
+        let begun = Instant::now();
+        for _ in 0..20 {
+            let mut c = Command::new(TETHER).arg("--guard").env("TETHER_TAB", "pty-1").env("PATH", &path).env("CLAUDE_PROJECT_DIR", &repo.work).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            std::io::Write::write_all(&mut c.stdin.take().unwrap(), hook.to_string().as_bytes()).unwrap();
+            let out = c.wait_with_output().unwrap();
+            assert!(out.status.success() && out.stdout.is_empty(), "{}", String::from_utf8_lossy(&out.stdout));
+        }
+        println!("COST the guard, a merge, without the time that GitHub takes: {:.1} ms", begun.elapsed().as_secs_f64() * 1000.0 / 20.0);
     }
     let _ = std::fs::remove_file(files.join("let-through.jsonl"));
     std::fs::remove_file(&file).unwrap();
