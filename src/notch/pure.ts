@@ -1,4 +1,5 @@
-// What the mark at the top of the screen says. Import-free, so it can be table-tested.
+// What the mark at the top of the screen says. Without a page, so it can be table-tested.
+import { visible } from "../unseen";
 
 export interface Ask { id: number; tab: string | null; session: string; cwd: string; tool: string; input: unknown; /** when it was asked */ at: number; /** "local", or the paired machine it stands on, and its name */ machine: string; label: string; /** too large to be shown: `input` is missing */ long: boolean; /** its machine does not answer now */ away: boolean; /** what it can be answered with; none: an older Tether, which takes a yes and a no */ ways: Way[]; /** the agent that asks; "": the session itself */ agent: string; /** what was answered; whether Claude has taken it is not known yet */ sent: string | null; /** Claude still asks after that */ ignored: boolean; /** Claude may not listen to an answer from here */ doubt: boolean }
 /** One answer that a card offers, as the machine of its session has worked it out. */
@@ -124,12 +125,7 @@ export function wants(a: Ask): string {
   }
 }
 
-// Control characters, text that runs backwards, and everything that looks like nothing or like
-// a plain space. A line break and a tab are what they look like.
-const UNSEEN = /[^\P{C}\n\t]|[\p{Zl}\p{Zp}\u115F\u1160\u3164\uFFA0]|[^\P{Zs} ]/gu;
-
-/** Shows what cannot be seen, as in "<U+202E>". */
-export const visible = (s: string): string => s.replace(UNSEEN, (c) => "<U+" + c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0") + ">");
+export { visible };
 
 /** Everything a yes would allow, unshortened: nobody should say yes to a part. */
 export const details = (a: Ask): string => visible(whole(a));

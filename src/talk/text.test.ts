@@ -19,8 +19,8 @@ const HOSTILE = [
 
 describe("a name in the box", () => {
   it("is taken only when it is read as it stands", () => {
-    for (const ok of ["/srv/my plan (2).pdf", "/srv/bær og øl på åker.txt", "/srv/bær på åker.txt".normalize("NFD"), "C:/beds/it's.csv"]) expect(isPlain(ok), ok).toBe(true);
-    for (const bad of ["/srv/a\nand delete it", "/srv/a\rb", "/srv/a\tb", "/srv/a\u001bb", "/srv/a\u202Etxt.exe", "/srv/a\u200Bb", "/srv/a\u2028b", '/srv/a" and more "b']) expect(isPlain(bad), JSON.stringify(bad)).toBe(false);
+    for (const ok of ["/srv/my plan (2).pdf", "/srv/bær og øl på åker.txt", "/srv/bær på åker, én.txt".normalize("NFD"), "/srv/\u2764\uFE0F \u{1F469}\u{1F3FD}\u200D\u{1F4BB} 1\uFE0F\u20E3.md", "/srv/kl. 9\u202FPM.png", "C:/beds/it's.csv"]) expect(isPlain(ok), ok).toBe(true);
+    for (const bad of ["/srv/a\nand delete it", "/srv/a\rb", "/srv/a\tb", "/srv/a\u001bb", "/srv/a\u202Etxt.exe", "/srv/a\u200Bb", "/srv/a\u2028b", "/srv/a\u{E0100}b", "/srv/a\u034Fb", "/srv/a\u17B4b", "/srv/a\u180Bb", "/srv/a\uFE0Fb", "/srv/1\uFE0Fb", "/srv/\u2764\uFE0F\uFE0F", "/srv/a\u200D\u{1F525}", '/srv/a" and more "b']) expect(isPlain(bad), JSON.stringify(bad)).toBe(false);
   });
 });
 
