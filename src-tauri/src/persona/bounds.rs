@@ -12,8 +12,10 @@ use crate::peer::store::write_private;
 pub const FILE: &str = "bounds.json";
 /// The one line about sessions that stand still.
 pub const STILL: &str = "still";
+/// The small sums of `counting.rs`. Closed, nothing is counted.
+pub const COUNTING: &str = "counting";
 /// Kinds of lines that come without being asked for, and that the person can close.
-const KINDS: [&str; 1] = [STILL];
+const KINDS: [&str; 2] = [STILL, COUNTING];
 
 /// Fields nobody knows are an error: they may be limits of a newer Tether.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

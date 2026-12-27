@@ -306,6 +306,8 @@ export interface PersonaShown {
   notes: PersonaNote[];
   /** What keepers left for the one above, the newest first. At a keeper only its own. */
   passed: PersonaPassed[];
+  /** What was counted on this computer. null at a keeper. */
+  counted: PersonaCounted | null;
   /** The switch. */
   on: boolean;
   today: PersonaUsed;
@@ -329,6 +331,23 @@ export interface PersonaNote {
   /** In use are "tried", which nobody confirmed, and "kept". old: for 30 days nobody confirmed it. full: others are in
       use instead. closed: its project has no tick. */
   state: "tried" | "kept" | "back" | "old" | "full" | "closed";
+}
+
+/** Sums over the last seven days on which something was counted. Numbers only. */
+export interface PersonaCounted {
+  /** Not stopped by the person. It counts only while `PersonaShown.on` holds too. */
+  on: boolean;
+  /** The first of these days, "2026-12-22". */
+  since: string | null;
+  sum: {
+    /** Messages of the person, by the mode they were sent in. */
+    messages: { default: number; acceptEdits: number; plan: number; auto: number; bypass: number; other: number };
+    pushes: number;
+    /** Sessions that stood still for a quarter of an hour, and at what. */
+    stops: { permission: number; question: number; limit: number; broke: number; tasks: number; unclear: number };
+    /** Seconds without the person. */
+    away: { fine: number; tight: number; full: number; asleep: number; notKnown: number };
+  };
 }
 
 /** A note from a keeper to the one above. */
@@ -634,7 +653,9 @@ export const api = {
   personaProjects: (open: string[]) => invoke<void>("persona_projects", { open }),
   personaBounds: (b: { id: PersonaId; accounts: string[]; name: string; model: string; effort: string }) => invoke<void>("persona_bounds", b),
   /** Closes a kind of line that comes by itself, or opens it again. */
-  personaQuiet: (kind: "still", on: boolean) => invoke<void>("persona_quiet", { kind, on }),
+  personaQuiet: (kind: "still" | "counting", on: boolean) => invoke<void>("persona_quiet", { kind, on }),
+  /** Deletes all that was counted. */
+  personaUncount: () => invoke<void>("persona_uncount"),
   /** Only at a click of the person. Rejects with the reason in words. */
   personaStart: (id: PersonaId, cols: number, rows: number) => invoke<void>("persona_start", { id, cols, rows }),
   /** Ends it and starts it anew. Words that wait go on waiting. */

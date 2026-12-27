@@ -99,6 +99,26 @@ pub fn gather(ptys: &PtyManager, desk: Option<&Desk>) -> Sources {
     let whole = not_reached.is_empty() && others.iter().map(String::as_str).chain([HERE]).all(|m| sessions::scan_notes(m).is_empty());
     let broke = broken_off(&rows, shelf::now());
     rows.extend(there);
+    let (doing, beside) = in_terminals(ptys);
+    let asked = match desk {
+        Some(d) => d.waiting(),
+        None => ptys.shelf().all().into_iter().filter(|q| q.waits()).map(|asked| Put { machine: HERE.into(), label: String::new(), asked }).collect(),
+    };
+    let mut asks = desk.map_or_else(|| ptys.asks().list(), Desk::asks);
+    asks.retain(Ask::waits);
+    Sources { rows, doing, beside, broke, asked, asks, limits: limits::all(), notes: HashMap::new(), machines, not_reached, whole }
+}
+
+/// Only this computer, and only what its sessions do. It asks no other machine. None: they could not be listed.
+pub fn here(ptys: &PtyManager) -> Option<Sources> {
+    let rows = sessions::list_sessions_impl(HERE).ok()?;
+    let broke = broken_off(&rows, shelf::now());
+    let (doing, beside) = in_terminals(ptys);
+    Some(Sources { rows, doing, beside, broke, asks: ptys.asks().list(), ..Sources::default() })
+}
+
+/// What the sessions in Tether's own terminals do, and which of them have something running beside it.
+fn in_terminals(ptys: &PtyManager) -> (HashMap<String, Doing>, HashSet<String>) {
     let (mut doing, mut beside) = (HashMap::new(), HashSet::new());
     for (tab, by) in shelf::sessions_of(ptys) {
         let (Some(session), Some(does)) = (by.session, ptys.doing(&tab)) else { continue };
@@ -107,13 +127,7 @@ pub fn gather(ptys: &PtyManager, desk: Option<&Desk>) -> Sources {
         }
         doing.insert(session, does);
     }
-    let asked = match desk {
-        Some(d) => d.waiting(),
-        None => ptys.shelf().all().into_iter().filter(|q| q.waits()).map(|asked| Put { machine: HERE.into(), label: String::new(), asked }).collect(),
-    };
-    let mut asks = desk.map_or_else(|| ptys.asks().list(), Desk::asks);
-    asks.retain(Ask::waits);
-    Sources { rows, doing, beside, broke, asked, asks, limits: limits::all(), notes: HashMap::new(), machines, not_reached, whole }
+    (doing, beside)
 }
 
 const THIS: &str = "this computer";
@@ -302,7 +316,7 @@ impl Refs {
 // ---------------------------------------------------------------- the overview
 
 impl Sources {
-    fn doing(&self, r: &SessionInfo) -> &'static str {
+    pub(super) fn doing(&self, r: &SessionInfo) -> &'static str {
         match self.doing.get(&r.session_id) {
             Some(Doing::Works) => return "works",
             Some(Doing::Rests) => return if self.beside.contains(&r.session_id) { BESIDE } else { "rests" },

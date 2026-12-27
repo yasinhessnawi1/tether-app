@@ -5,12 +5,27 @@ for what was said, and "who speaks" makes it
 repeat what it was told about that. "word by word" is a long answer, "think first" a late one, and "make the file"
 asks to run a command. "the shelf", "the agent", "the command" and "the steps" do what they say, and what Tether says is to be
 read is read. "Use tool" with a name and an input uses that tool of Tether. With a file as its argument it writes down there what it was sent."""
-import itertools, json, sys, time
+import itertools, json, re, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 # Claude takes answers with the same id for one.
 ids = itertools.count(1)
+
+
+# "push it in every way": what is a push and what only looks like one, a helper that pushes, and a list of tasks.
+PUSHES = [
+    "git push",
+    "cd . && git -C . push origin HEAD",
+    "echo git push",
+    "git stash push",
+    ("Agent|Task", {"description": "Pushes", "prompt": "child push", "subagent_type": "general-purpose"}),
+    # Claude hands these two out only when they are asked for, and does not name them before.
+    ("ToolSearch", {"query": "select:TaskCreate,TaskUpdate"}),
+    ("TaskCreate", {"subject": "Water the beds", "description": "All of them"}),
+    ("TaskCreate", {"subject": "Mend the gate", "description": "It squeaks"}),
+    ("TaskUpdate", {"taskId": "1", "status": "completed"}),
+]
 
 
 def words(content):
@@ -88,6 +103,22 @@ def answer(body):
     if found:
         return dict(type="text", text=found[0])
     shell = next((n for n in ("Bash", "PowerShell") if n in names), None)
+    first = body["messages"][0]
+    asked = first["content"] if isinstance(first["content"], str) else "\n".join(words(first["content"]))
+    done = sum(b["type"] == "tool_use" for m in body["messages"] if m["role"] == "assistant" and not isinstance(m["content"], str) for b in m["content"])
+    many = re.search(r"run (\d+) commands", asked)
+    if many and shell:
+        if done < int(many[1]):
+            return dict(type="tool_use", id="toolu_many%06d" % next(ids), name=shell, input={"command": "echo %d" % done, "description": "One of many"})
+        return dict(type="text", text="All of them ran.")
+    steps = PUSHES if "push it in every way" in asked else ["git push origin of-a-helper"] if "child push" in asked else []
+    if done < len(steps):
+        step = steps[done]
+        name, given = (shell, {"command": step, "description": "A step"}) if isinstance(step, str) else step
+        name = next((n for n in name.split("|") if n in names), name.split("|")[0])
+        return dict(type="tool_use", id="toolu_step%06d" % next(ids), name=name, input=given)
+    if steps:
+        return dict(type="text", text="All of them are done.")
     if "make the file" in text and shell:
         make = "touch" if shell == "Bash" else "New-Item"
         return dict(type="tool_use", id="toolu_scripted0002", name=shell, input={"command": make + " made-by-the-model", "description": "Make it"})

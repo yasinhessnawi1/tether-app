@@ -123,6 +123,7 @@ left = lambda n, kind, text: {"id": "m-000000000%d" % n, "from": project, "kind"
 passed = json.dumps({"notes": [left(1, "done", "The legend is drawn. Nobody has looked at it on paper yet."), left(2, "doubt", "The table says twelve beds and the map shows eleven.")]}, indent=2)
 open(place + "/projects.json", "w").write(known)
 open(place + "/passed.json", "w").write(passed)
+open(place + "/counted.json", "w").write(json.dumps({"until": 0, "days": {time.strftime("%Y-%m-%d"): {"messages": {"auto": 38, "plan": 4}, "pushes": 6, "stops": {"permission": 3, "question": 2, "tasks": 4, "unclear": 5}, "away": {"fine": 19800, "tight": 3600, "asleep": 12600}}}}))
 open(place + "/accepted.json", "w").write(json.dumps({"notes.json": notes, "projects.json": known, "passed.json": passed}))
 folder = account + "/projects/" + re.sub("[^A-Za-z0-9]", "-", place + "/home")
 os.makedirs(folder)

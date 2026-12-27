@@ -22,6 +22,7 @@ pub mod block;
 pub mod bounds;
 pub mod budget;
 pub mod character;
+pub mod counting;
 #[cfg(feature = "gui")]
 pub mod commands;
 #[cfg(unix)]
