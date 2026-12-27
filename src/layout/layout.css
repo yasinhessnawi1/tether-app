@@ -20,7 +20,7 @@
 
 /* What is in front. Where it gets narrow the folder goes first, then the machine and the account, then the title.
    So large a number, for a title that is cut by a part of a pixel has its dots already. */
-.top-here { flex: 1 1 40rem; min-width: 0; display: flex; align-items: center; gap: 0.8rem; white-space: nowrap; }
+.top-here { flex: 1 1 40rem; min-width: 0; display: flex; align-items: center; gap: 0.8rem; line-height: 2.8rem; white-space: nowrap; }
 .top-here > span:empty, .top-here [hidden], .top-about > :empty, .top-counts [hidden] { display: none; }
 .top-back[aria-disabled="true"] { opacity: 0.45; background: none; cursor: default; }
 .top-here > .sign { margin-left: 0.4rem; }
@@ -196,7 +196,10 @@
 .lay-split:focus-visible::after {
   background: var(--accent);
 }
-.lay-split:focus-visible { outline-offset: 1px; }
+.lay-split:focus-visible { outline: none; }
+@media (forced-colors: active) {
+  .lay-split:focus-visible { outline: 2px solid Highlight; }
+}
 
 body.lay-dragging,
 body.lay-dragging * {
