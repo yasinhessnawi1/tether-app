@@ -14,6 +14,7 @@ import { nowOf, programFacts, signOf, sinceOf, wordOf, type Doing } from "../ui/
 import { as, who, type Who } from "../ui/who";
 import { CAREFUL_MS, standsAt } from "./gate";
 import { isNews, pageLabel, programLabel } from "./label";
+import { LINE_BROKE, overSsh } from "./line";
 import { TermView, type TermSpec } from "./term";
 import { Usage, along, inOrder, shifted } from "./usage";
 import { broke, cleanTitle, sameSpec, readNote, runsNow, writeNote, type Pane, type ProgramStatus, type TabNote } from "./util";
@@ -90,9 +91,9 @@ export interface TermTabsOptions {
   onPages?(all: PageInfo[]): void;
   /**
    * It ended without anybody wanting that, or, on another machine, for a reason that is not known
-   * (`sure` false). `worked`: in the middle of something. `unseen`: while that machine could not be reached.
+   * (`sure` false), or the line of ssh broke (`line`). `worked`: in the middle of something. `unseen`: while that machine could not be reached.
    */
-  onBroke?(key: string, worked: boolean, sure: boolean, unseen: boolean): void;
+  onBroke?(key: string, worked: boolean, sure: boolean, unseen: boolean, line: boolean): void;
   /** The tab's process ended: by itself (with its code), or because a running tab was closed (null). */
   onExit?(key: string, code: number | null): void;
   /** The pid of the tab's process once known; null when that process is gone. */
@@ -1024,7 +1025,7 @@ export class TermTabs {
         onExit: (code, unseen) => {
           this.call(() => this.opts.onExit?.(tab.key, code));
           const sure = !unseen && broke(code, tab.worked, Date.now() - tab.since);
-          if (sure || (code === null && tab.spec.machine !== "local")) this.call(() => this.opts.onBroke?.(tab.key, tab.worked, sure, unseen));
+          if (sure || (code === null && tab.spec.machine !== "local") || (code === LINE_BROKE && overSsh(tab.spec.machine))) this.call(() => this.opts.onBroke?.(tab.key, tab.worked, sure, unseen, overSsh(tab.spec.machine) && (code === LINE_BROKE || (code === null && tab.worked))));
         },
         onPid: (pid) => {
           if (tab) this.look(tab);

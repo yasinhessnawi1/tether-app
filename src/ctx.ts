@@ -67,8 +67,8 @@ export interface AppEvents {
   /** The person wants to name the session of this Claude tab. */
   "rename-tab": string;
   "rename-session": SessionInfo;
-  /** The Claude in a tab ended and nobody wanted that; `sure` false when it may have been wanted, `unseen` when its machine could not be reached then. */
-  "tab-broke": { key: string; worked: boolean; sure: boolean; unseen: boolean };
+  /** The Claude in a tab ended and nobody wanted that; `sure` false when it may have been wanted, `unseen` when its machine could not be reached then, `line` when the one of ssh broke. */
+  "tab-broke": { key: string; worked: boolean; sure: boolean; unseen: boolean; line: boolean };
   "sessions-changed": { accounts: boolean; /** Only those of this one. */ machine?: string } | null;
   /** What each running session on this Mac uses, by process id, in bytes. */
   memory: Record<string, number>;
@@ -124,7 +124,8 @@ export interface AppCtx {
   command(id: CommandId): void;
   /** Claude's own `/cd`, typed into the session's tab; the person presses Enter. */
   moveSession(s: SessionInfo, dir: string): Promise<void>;
-  /** Types a task into the prompt of a session, opened first if need be; the person presses Enter. False when it could not be. */
+  /** Types a task into the prompt of a session, opened first if need be; the person presses Enter. False when it does not
+   *  stand there: the person has heard why, and it is in the clipboard. Whoever gave it keeps it. */
   handTask(s: SessionInfo, text: string): Promise<boolean>;
   /** The Claude tab in front: its machine, and its session once that is known. Null when none is. */
   inFront(): { machine: string; session: SessionInfo | null } | null;
@@ -144,7 +145,8 @@ export interface AppCtx {
   showTab(pty: string): boolean;
   setWorkspace(ws: Workspace): void;
   getWorkspace(): Workspace | null;
-  /** Type text into the active Claude terminal (e.g. "@src/x.ts "). */
+  /** Puts text into the box of the Claude session in front, and sends nothing. Where that cannot be, the person hears why
+   *  and finds it in the clipboard. */
   sendToClaude(text: string): void;
   /**
    * In the line for messages. hint: something is missing or cannot be done now. info: a note. error: something
