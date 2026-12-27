@@ -9,14 +9,14 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
-use std::sync::MutexGuard;
+use std::sync::{Arc, MutexGuard};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::accepted::{sha, Changed};
 use super::list::project;
-use super::projects::{self, Known};
+use super::projects::{self, Known, Project};
 use super::speak::{name, talkers, whose};
 use super::talk::{self, Label, Part, Speaker, TurnState};
 use super::{lock, said, Id, Personas, ProjectId};
@@ -62,19 +62,30 @@ pub struct Said {
     typed: Option<String>,
     pasted: usize,
     reply: Option<(u64, String)>,
-    open: Vec<String>,
+    /// None: nobody knows.
+    open: Option<Vec<String>>,
     about: Option<String>,
     session: Option<String>,
     /// Whom it was said to, when the file is not that one's own.
     to: Option<String>,
-    /// The projects it is about, when they are several.
-    names: Vec<String>,
+    /// The projects it is about.
+    whose: Vec<String>,
+}
+
+/// What the talk says of a turn now.
+#[derive(Debug)]
+struct Facts {
+    /// By whose names these are, as in the names of the files.
+    file: String,
+    to: String,
+    whose: Vec<String>,
+    open: Option<Vec<String>>,
 }
 
 impl Said {
     /// The turn, and whose file it belongs into.
-    fn of(t: &talk::Turn, key: &str, to: &Id) -> (Id, Said) {
-        let about = t.whose.as_deref().unwrap_or_default();
+    fn of(t: &talk::Turn, key: &str, to: &Id) -> Option<(Id, Said)> {
+        let about = t.whose.as_deref()?;
         let file = if let [one] = about { Id::Keeper(one.clone()) } else { Id::Varde };
         let typed: Vec<&str> = t.parts.iter().filter(|p| matches!(p, Part::Typed(_))).map(|p| p.text()).collect();
         let said = Said {
@@ -84,13 +95,13 @@ impl Said {
             typed: Some(typed.join("\n")).filter(|t| !t.is_empty()),
             // One that may be sent again may get another answer.
             reply: t.answer.clone().filter(|_| matches!(t.state, TurnState::Over(_))),
-            open: t.open.iter().map(ToString::to_string).collect(),
+            open: t.open.as_ref().map(|o| o.iter().map(ToString::to_string).collect()),
             about: t.about.as_ref().map(ToString::to_string),
             session: t.session.clone(),
             to: (*to != file).then(|| to.to_string()),
-            names: if about.len() > 1 { about.iter().map(ToString::to_string).collect() } else { Vec::new() },
+            whose: about.iter().map(ToString::to_string).collect(),
         };
-        (file, said)
+        Some((file, said))
     }
 
     /// Of this the memory has all there is.
@@ -113,6 +124,10 @@ pub struct Search {
     not_in: Option<String>,
     /// It is for the persona of one project.
     single: bool,
+    /// By the name of the turn. What is not in it has only what stands beside the piece.
+    now: Arc<HashMap<String, Facts>>,
+    /// The projects that are not open.
+    closed: Vec<Project>,
     most: usize,
 }
 
@@ -184,7 +199,7 @@ pub(super) fn whose_file(file: &str) -> Option<Id> {
 
 /// Whether damaged files lie there. A turn may have been in another file before, so they count for all.
 pub(super) fn has_damaged(dir: &Path) -> bool {
-    store::there(dir).iter().any(|w| !store::damaged(dir, &w.file()).is_empty())
+    store::there(dir).unwrap_or_default().iter().any(|w| !store::damaged(dir, &w.file()).is_empty())
 }
 
 // ---------------------------------------------------------------- the words
@@ -312,6 +327,10 @@ struct Files<'a> {
     key: String,
     /// All that was said, to whomever, and whose file it belongs into.
     turns: Vec<(Id, Said)>,
+    now: Arc<HashMap<String, Facts>>,
+    known: Known,
+    /// Whose talks cannot be read. Something of them may be missing in a file.
+    unread: Vec<(Id, String)>,
     all: MutexGuard<'a, HashMap<Id, Held>>,
     /// Those that are there.
     there: BTreeSet<Id>,
@@ -360,8 +379,15 @@ impl Files<'_> {
         }
     }
 
+    /// The search, with what is known now of the turns and the projects.
+    fn knows(&self, q: &Search) -> Search {
+        let closed = self.known.iter().filter(|(p, _)| !q.open.contains(&p.to_string())).map(|(_, k)| k.clone()).collect();
+        Search { now: Arc::clone(&self.now), closed, ..q.clone() }
+    }
+
     /// Looks in these for the same, as if they were one.
     fn find(&mut self, which: &[Id], q: &Search) -> Found {
+        let q = &self.knows(q);
         let (mut out, mut files, mut looked) = (Found::default(), Vec::new(), Vec::new());
         for f in which.iter().filter(|f| self.there.contains(*f)).cloned().collect::<Vec<_>>() {
             // Without anything to look for it is only counted.
@@ -382,7 +408,11 @@ impl Files<'_> {
         (out.more, out.hidden, out.shut, out.here) = (best.more, best.hidden, best.shut, best.here);
         for (i, turn, ids) in best.turns {
             match self.with(&files[i], |m| m.turn(&turn, q)) {
-                Ok(t) => out.turns.extend(t.map(|t| (files[i].clone(), t))),
+                Ok(Some(t)) => out.turns.push((files[i].clone(), t)),
+                Ok(None) => {
+                    out.shut += 1;
+                    continue;
+                }
                 Err(why) => out.missed.push((files[i].clone(), why)),
             }
             out.ids.push((files[i].clone(), ids));
@@ -391,17 +421,29 @@ impl Files<'_> {
     }
 
     /// In which of these projects something fits too. Its words come only when the project is named.
-    fn hints(&mut self, projects: Vec<ProjectId>, q: &Search) -> Vec<(ProjectId, usize)> {
+    fn hints(&mut self, projects: Vec<ProjectId>, q: &Search, found: &mut Found) {
         if q.words.is_empty() && q.short.is_empty() && q.days.is_none() {
-            return Vec::new();
+            return;
         }
-        let mut one = |p: &ProjectId| {
+        let q = &self.knows(q);
+        for p in projects {
             let f = Id::Keeper(p.clone());
-            let l: Looked = self.there.contains(&f).then(|| self.with(&f, |m| m.look(q)).ok())??;
+            if !self.there.contains(&f) {
+                continue;
+            }
+            let l: Looked = match self.with(&f, |m| m.look(q)) {
+                Ok(l) => l,
+                Err(why) => {
+                    found.missed.push((f, why));
+                    continue;
+                }
+            };
             let best = store::best(&[l], q);
-            Some(best.turns.len() + best.more).filter(|n| *n > 0)
-        };
-        projects.into_iter().filter_map(|p| one(&p).map(|n| (p, n))).collect()
+            let n = best.turns.len() + best.more;
+            if n > 0 {
+                found.also.push((p, n));
+            }
+        }
     }
 }
 
@@ -457,24 +499,27 @@ impl Personas {
         let key = self.kept(id, dir, |k| k.key())??;
         let known: Known = self.counts(dir, projects::FILE)?;
         let all = lock(&self.0.memory);
-        let mut turns = Vec::new();
+        let (mut turns, mut unread) = (Vec::new(), Vec::new());
         // The others too: a file that was made anew has to have what was said to them.
-        let who: BTreeSet<Id> = talkers(dir).into_iter().chain([id.clone()]).collect();
+        let others = talkers(dir).map_err(|e| format!("the folder of the talks cannot be read: {e}"))?;
+        let who: BTreeSet<Id> = others.into_iter().chain([id.clone()]).collect();
         for one in &who {
             let of = self.kept(one, dir, |k| {
                 k.places(|t| whose(one, &t.parts, t.about.as_ref(), &known));
-                k.talk.said().map(|t| Said::of(t, &key, one)).collect::<Vec<_>>()
+                k.talk.said().filter_map(|t| Said::of(t, &key, one)).collect::<Vec<_>>()
             });
             match of {
                 Ok(some) => turns.extend(some),
                 Err(why) if one == id => return Err(why),
-                Err(_) => {}
+                Err(why) => unread.push((one.clone(), why)),
             }
         }
-        let mut there = store::there(dir);
+        let facts = |(f, t): &(Id, Said)| (t.key.clone(), Facts { file: f.file(), to: t.to.clone().unwrap_or_else(|| f.file()), whose: t.whose.clone(), open: t.open.clone() });
+        let now = Arc::new(turns.iter().map(facts).collect());
+        let mut there = store::there(dir).unwrap_or_default();
         there.insert(id.clone());
         there.extend(turns.iter().map(|(f, _)| f.clone()));
-        let mut files = Files { personas: self, dir, key, turns, all, there, bad: HashMap::new() };
+        let mut files = Files { personas: self, dir, key, turns, now, known, unread, all, there, bad: HashMap::new() };
         for f in files.there.clone() {
             files.settle(&f);
         }
@@ -500,7 +545,8 @@ impl Personas {
         let files = self.files_for(id, dir)?;
         let mut left: Vec<String> = files.bad.iter().map(|(f, why)| format!("{}: {why}.", file(f))).collect();
         left.sort();
-        for f in store::there(dir) {
+        left.extend(files.unread.iter().map(|(w, why)| format!("the talk of {w}: {why}")));
+        for f in store::there(dir).map_err(|e| format!("the folder of the memory cannot be read: {e}"))? {
             left.extend(store::drop_damaged(dir, &f.file()).err().map(|e| format!("a damaged file of the memory could not be deleted: {e}")));
         }
         if left.is_empty() { Ok(()) } else { Err(left.join(" ")) }
@@ -570,7 +616,8 @@ impl Personas {
 
     /// The tool `recall`.
     pub(super) fn tool_recall(&self, id: &Id, dir: &Path, a: RecallArgs) -> Result<Value, String> {
-        let (known, open) = self.open(id, dir).unwrap_or_default();
+        let unknown = |why: &str| format!("Your memory cannot be reached: {why}. So you do not know whether this was said. Tell the owner so.");
+        let (known, open) = self.open(id, dir).map_err(|why| unknown(&why))?;
         let only = a.project.as_deref().map(|p| project(p, &open)).transpose()?;
         let q = Self::search(id, &open, a.search()?);
         let (which, others) = match only {
@@ -581,7 +628,6 @@ impl Personas {
                 Self::which(id, &open, &now.unwrap_or_default())
             }
         };
-        let unknown = |why: &str| format!("Your memory cannot be reached: {why}. So you do not know whether this was said. Tell the owner so.");
         let mut files = self.files_for(id, dir).map_err(|why| unknown(&why))?;
         let mut found = files.find(&which, &q);
         if let Some((_, why)) = found.missed.first().filter(|_| found.missed.len() >= which.iter().filter(|w| files.there.contains(*w)).count()) {
@@ -594,7 +640,8 @@ impl Personas {
                 _ => Ok(()),
             });
         }
-        found.also = files.hints(others, &q);
+        files.hints(others, &q, &mut found);
+        found.missed.append(&mut files.unread);
         let closed = *id == Id::Varde && files.there.iter().any(|f| matches!(f, Id::Keeper(p) if !open.contains(p)));
         drop(files);
         if found.all.0 == 0 && found.also.is_empty() && found.missed.is_empty() && !closed {
@@ -628,7 +675,7 @@ impl Personas {
             left.push(format!("{} of your answers: a project was open then that is closed to you now.", found.hidden));
         }
         if found.shut > 0 {
-            left.push(format!("{} about several projects, of which one is closed to you now.", turns(found.shut)));
+            left.push(format!("{} about a project that is closed to you now, or of which nobody knows what it is about.", turns(found.shut)));
         }
         if closed {
             left.push("What was said about projects that are closed to you.".into());
@@ -647,7 +694,10 @@ impl Personas {
 
     /// Before a talk, one line.
     pub(super) fn memory_line(&self, id: &Id, dir: &Path) -> String {
-        let (_, open) = self.open(id, dir).unwrap_or_default();
+        let open = match self.open(id, dir) {
+            Ok((_, open)) => open,
+            Err(why) => return not_reached(&why),
+        };
         let which = Self::which(id, &open, &open).0;
         let found = match self.files_for(id, dir) {
             Ok(mut files) => files.find(&which, &Search::default()),
@@ -672,14 +722,19 @@ impl Personas {
         let typed: Vec<&str> = l.parts.iter().filter(|p| matches!(p, Part::Typed(_))).map(|p| p.text()).collect();
         let (words, short) = words(&typed.join("\n"), true);
         let not_in = self.kept(id, dir, |k| k.talk.get(l.n).and_then(|t| t.session.clone())).unwrap_or_default();
-        let (known, open) = self.open(id, dir).unwrap_or_default();
+        let (known, open) = match self.open(id, dir) {
+            Ok(both) => both,
+            Err(why) => return vec![not_reached(&why)],
+        };
         let q = Self::search(id, &open, Search { words, short, not_in, most: BEFORE, ..Search::default() });
         let none = q.words.is_empty() && q.short.is_empty();
         let (which, others) = Self::which(id, &open, &whose(id, &l.parts, l.about.as_ref(), &known));
         let mut found = match self.files_for(id, dir) {
             Ok(mut files) => {
-                let found = files.find(&which, &q);
-                Found { also: files.hints(others, &q), ..found }
+                let mut found = files.find(&which, &q);
+                files.hints(others, &q, &mut found);
+                found.missed.append(&mut files.unread);
+                found
             }
             Err(why) => return vec![not_reached(&why)],
         };
@@ -1166,7 +1221,7 @@ pub(super) mod tests {
         ticks(&w, &[barn.clone()]);
         let r = w.recall(json!({ "words": ["zebra", "walrus"] }));
         let left = r["left_out"].as_str().unwrap();
-        assert!(r["found"] == json!([]) && r.get("also_in").is_none() && left.contains("1 turn about several projects") && left.contains("projects that are closed"), "{r}");
+        assert!(r["found"] == json!([]) && r.get("also_in").is_none() && left.contains("1 turn about a project that is closed") && left.contains("projects that are closed"), "{r}");
         assert_eq!(w.recall(json!({ "words": ["zebra"], "project": shop }))["ok"], false);
         // A turn about a closed one goes away with it at once.
         w.turn("The shop also needs a jackal", "I see.", now - HOUR);
@@ -1194,7 +1249,7 @@ pub(super) mod tests {
             let w = World::new(&dir);
             w.all.remember(&ID, &dir);
             assert!(!holds(&w, &ID, "zebra") && holds(&w, &ID, "yeti") && holds(&w, &Id::Keeper(shop.clone()), "zebra"));
-            assert_eq!((w.number("SELECT count(*) FROM memory_chunks"), w.told()), (2, String::new()));
+            assert_eq!((w.number("SELECT count(*) FROM memory_chunks"), w.told(), w.finds("yeti")), (2, String::new(), 1));
         }
         // The project gets another name. What was said stays where it is.
         let w = World::new(&dir);
@@ -1202,6 +1257,77 @@ pub(super) mod tests {
         w.all.keep(&dir, projects::FILE, &known).unwrap();
         assert_eq!(w.recall(json!({ "words": ["zebra"], "project": shop }))["found"].as_array().unwrap().len(), 1);
         done(vec![w]);
+    }
+
+    /// Puts a piece there as a Tether did that wrote less beside it.
+    fn bare(w: &World, id: &Id, turn: &str, text: &str, more: Value) {
+        let mut files = w.all.files_for(&ID, &w.dir).unwrap();
+        let who = id.file();
+        let key = files.key.clone();
+        let at = crate::sessions::iso(shelf::now() - HOUR);
+        files
+            .with(id, |m| {
+                let logical = format!("{who}::episodic::{turn}");
+                rules::Store { db: &m.db, who: &who, kind: "episodic", key: &key }.once(rules::Chunk::new(&logical, text, more.clone(), "user", &at, Some("turn")))?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn what_nobody_can_place_stays_away() {
+        let dir = temp_dir("memory-unknown");
+        let (w, now) = (World::new(&dir), shelf::now());
+        let [shop, barn] = shop_and_barn(&w);
+        w.turn("I like short answers, said the yeti", "Good.", now - 4 * HOUR);
+        let s = Id::Keeper(shop.clone());
+        w.turn("In Shop the zebra goes out on Friday", "Yes.", now - 3 * HOUR);
+        // No talk here has these turns, and nothing beside them says what they are about.
+        bare(&w, &ID, "t-1-aaaaaaaa-owner", "The walrus is new", json!({}));
+        bare(&w, &s, "t-2-aaaaaaaa-owner", "The jackal is new", json!({ "session_id": "x" }));
+        // Another Tether wrote this one whole.
+        bare(&w, &ID, "t-3-aaaaaaaa-owner", "The otter is new", json!({ "whose": "-", "open": "-" }));
+        bare(&w, &ID, "t-4-aaaaaaaa-owner", "The heron is new", json!({ "whose": format!("{shop},{barn}"), "open": "-" }));
+        let r = w.recall(json!({ "words": ["walrus"] }));
+        assert!(r["found"] == json!([]) && r["left_out"].as_str().unwrap().contains("nobody knows"), "{r}");
+        assert_eq!(asks(&w, &s, json!({ "words": ["jackal"] }))["found"], json!([]));
+        assert_eq!((w.finds("otter"), w.finds("heron"), w.finds("yeti")), (1, 1, 1));
+        ticks(&w, &[barn]);
+        assert_eq!((w.finds("otter"), w.finds("heron")), (1, 0));
+        done(vec![w]);
+    }
+
+    #[test]
+    fn a_name_that_comes_later_shuts_too() {
+        let dir = temp_dir("memory-later");
+        let (w, now) = (World::new(&dir), shelf::now());
+        w.turn("The zebra of the shop is ill", "Poor zebra.", now - 4 * HOUR);
+        assert_eq!(w.finds("zebra"), 1);
+        // Written down as being about nothing. Then the project gets its name, and has no tick.
+        let [_, barn] = shop_and_barn(&w);
+        assert_eq!(w.finds("zebra"), 1);
+        ticks(&w, &[barn]);
+        assert_eq!(w.finds("zebra"), 0);
+        assert!(!w.all.before_talk(&ID, &dir, false).unwrap().contains("zebra"));
+        done(vec![w]);
+    }
+
+    #[test]
+    fn what_another_tether_wrote_beside_a_piece_counts_too() {
+        let dir = temp_dir("memory-both");
+        let (w, now) = (World::new(&dir), shelf::now());
+        let [_, barn] = shop_and_barn(&w);
+        w.turn_of(vec![Part::Typed("Look at the zebra".into()), Part::Pasted("It is from Shop, and Barn needs it".into())], "The zebra, I see.", now - HOUR);
+        assert_eq!(w.finds("zebra"), 1);
+        let other = World::new(&dir);
+        assert_eq!(other.finds("zebra"), 1);
+        // The person says in one Tether that the pasted part is theirs. The other one has not heard of it.
+        let n = w.all.page(&ID, &dir, None, 9).unwrap().turns[0].n;
+        w.all.own_words(&ID, &dir, n, 1).unwrap();
+        assert_eq!(w.finds("zebra"), 1);
+        ticks(&w, &[barn]);
+        assert_eq!((w.finds("zebra"), other.finds("zebra")), (0, 0));
+        done(vec![w, other]);
     }
 
     #[test]

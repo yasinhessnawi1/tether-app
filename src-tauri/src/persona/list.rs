@@ -178,9 +178,9 @@ struct Closing {
     lines: Vec<Line>,
     promises: Vec<Promise>,
     look_first: Option<Place>,
-    /// The projects that were open to it.
+    /// The projects that were open to it. None: nobody knows.
     #[serde(default)]
-    open: Vec<ProjectId>,
+    open: Option<Vec<ProjectId>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -292,7 +292,7 @@ impl Ours {
             return Err(format!("All lines together have at most {LINES} characters. These have {long}."));
         }
         let look_first = place(&what.look_first)?;
-        self.closing.insert(who.clone(), Closing { at: now, lines, promises, look_first, open: open.to_vec() });
+        self.closing.insert(who.clone(), Closing { at: now, lines, promises, look_first, open: Some(open.to_vec()) });
         Ok(not_theirs)
     }
 
@@ -302,7 +302,7 @@ impl Ours {
     pub fn note(&self, who: &Id, known: &Known, refs: &mut Refs, open: Open) -> Option<Note> {
         let c = self.closing.get(who)?;
         let sees = |p: &ProjectId| open.contains(p);
-        let all = c.open.iter().all(sees);
+        let all = c.open.as_ref().is_some_and(|o| o.iter().all(sees));
         let there = |from: &Option<Place>| if let Some(Place::There { project, .. } | Place::Project { project }) = from { Some(project.clone()) } else { None };
         let may = |about: &Option<ProjectId>, from: &Option<Place>| {
             let of: Vec<ProjectId> = about.clone().into_iter().chain(there(from)).collect();

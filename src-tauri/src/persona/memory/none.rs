@@ -17,8 +17,8 @@ pub fn best(_: &[Looked], _: &Search) -> Best {
     Best::default()
 }
 
-pub fn there(_: &Path) -> BTreeSet<Id> {
-    BTreeSet::new()
+pub fn there(_: &Path) -> std::io::Result<BTreeSet<Id>> {
+    Ok(BTreeSet::new())
 }
 
 pub fn damaged(_: &Path, _: &str) -> Vec<String> {

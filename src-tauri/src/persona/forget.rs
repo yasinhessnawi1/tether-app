@@ -245,7 +245,7 @@ impl Personas {
         {
             let _held = self.files();
             self.all_agreed(id, dir)?;
-            if !self.counts::<Notes>(dir, notes::FILE)?.has(id, note) {
+            if !self.has_note(id, dir, note)? {
                 return Err("This note is not there any more.".into());
             }
             append(dir, &self.kept(id, dir, |k| k.key())??, &Line { at: shelf::now(), note: Some(note.into()), ..Line::default() })?;

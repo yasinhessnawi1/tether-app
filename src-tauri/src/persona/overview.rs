@@ -67,6 +67,8 @@ pub struct Sources {
     /// The names of the machines.
     pub machines: HashMap<String, String>,
     pub not_reached: Vec<String>,
+    /// Every session is among them, of every machine. If not, nobody can say that there is none with some name.
+    pub whole: bool,
 }
 
 /// The page of a project that says where it stands.
@@ -94,6 +96,7 @@ pub fn gather(ptys: &PtyManager, desk: Option<&Desk>) -> Sources {
         Vec::new()
     });
     not_reached.sort();
+    let whole = not_reached.is_empty() && others.iter().map(String::as_str).chain([HERE]).all(|m| sessions::scan_notes(m).is_empty());
     let broke = broken_off(&rows, shelf::now());
     rows.extend(there);
     let (mut doing, mut beside) = (HashMap::new(), HashSet::new());
@@ -110,7 +113,7 @@ pub fn gather(ptys: &PtyManager, desk: Option<&Desk>) -> Sources {
     };
     let mut asks = desk.map_or_else(|| ptys.asks().list(), Desk::asks);
     asks.retain(Ask::waits);
-    Sources { rows, doing, beside, broke, asked, asks, limits: limits::all(), notes: HashMap::new(), machines, not_reached }
+    Sources { rows, doing, beside, broke, asked, asks, limits: limits::all(), notes: HashMap::new(), machines, not_reached, whole }
 }
 
 const THIS: &str = "this computer";

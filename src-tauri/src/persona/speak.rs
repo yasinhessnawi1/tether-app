@@ -22,7 +22,7 @@ use super::{is_on, lock, overview, said, who, write_private, Id, Personas, Proje
 use crate::shelf;
 
 /// What the last look found counts for so long as news, in milliseconds.
-const FRESH: u64 = 2 * 60_000;
+pub(super) const FRESH: u64 = 2 * 60_000;
 /// Of a file that is shown to the person, in bytes.
 const SHOWN: usize = 200_000;
 /// Begins what is said when words could not be taken out.
@@ -601,8 +601,14 @@ impl Personas {
         let now = shelf::now();
         self.kept(id, dir, |k| {
             // What it said while a project was open to it that is closed now may be about that one.
-            let all = |t: &talk::Turn| t.open.iter().all(|p| open.contains(p));
-            let back = k.talk.back().take(20).cloned().map(|t| if all(&t) { t } else { talk::Turn { answer: None, ..t } });
+            let all = |t: &talk::Turn| t.open.as_ref().is_some_and(|o| o.iter().all(|p| open.contains(p)));
+            // A message about a closed one stays away as a whole. By what was written down, and by the names now.
+            let may = |t: &&talk::Turn| {
+                let named = whose(id, &t.parts, t.about.as_ref(), &known);
+                let was = t.whose.as_deref().map_or(t.speaker != Speaker::Owner, |w| w.iter().all(|p| open.contains(p)));
+                was && named.iter().all(|p| open.contains(p))
+            };
+            let back = k.talk.back().filter(may).take(20).cloned().map(|t| if all(&t) { t } else { talk::Turn { answer: None, ..t } });
             let before = (!goes_on).then(|| Before { note, back: back.collect() });
             block::start(before, &list, &projects, &memory, &wishes, now)
         })
@@ -656,9 +662,8 @@ pub(super) fn whose(id: &Id, parts: &[Part], about: Option<&ProjectId>, known: &
 }
 
 /// Those whose talks lie here.
-pub(super) fn talkers(dir: &Path) -> Vec<Id> {
-    let names = std::fs::read_dir(dir.join("talks")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned());
-    names.filter_map(|n| Id::parse(n.strip_suffix(".jsonl")?)).collect()
+pub(super) fn talkers(dir: &Path) -> std::io::Result<Vec<Id>> {
+    Ok(who::files_in(&dir.join("talks"))?.iter().filter_map(|n| Id::parse(n.strip_suffix(".jsonl")?)).collect())
 }
 
 /// The projects a message is about: those that the person names in their own words, or else the one

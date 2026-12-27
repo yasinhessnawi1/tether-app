@@ -89,6 +89,15 @@ impl TryFrom<String> for Id {
     }
 }
 
+/// The names in a folder. One that is not there has none; one that cannot be read is an error.
+pub fn files_in(folder: &std::path::Path) -> std::io::Result<Vec<String>> {
+    match std::fs::read_dir(folder) {
+        Ok(all) => all.map(|e| Ok(e?.file_name().to_string_lossy().into_owned())).collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
 fn random(bytes: usize) -> Vec<u8> {
     std::iter::repeat_with(|| iroh::SecretKey::generate().to_bytes()).flatten().take(bytes).collect()
 }

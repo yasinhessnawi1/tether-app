@@ -14,8 +14,8 @@ use super::accepted::sha;
 use super::forget::{key_or_none, Forgotten};
 use super::list::project;
 use super::projects::Known;
-use super::speak::{mark, name, whose};
-use super::talk::{Place, Speaker};
+use super::speak::{mark, name, whose, FRESH};
+use super::talk::{Part, Place, Speaker};
 use super::{block, lock, projects, said, Id, Personas, ProjectId};
 use crate::shelf;
 
@@ -66,12 +66,13 @@ struct Note {
     /// To whom they said it.
     #[serde(default = "varde")]
     by: Id,
-    /// It names nothing that the others it is for may not know.
+    /// Tether has seen that neither it nor the message names what the others it is for may not know. When that
+    /// could not be seen, it stays with the one it was said to.
     #[serde(default)]
     all: bool,
-    /// The projects that were open to it then: its own words may be about one of them.
+    /// The projects that were open to it then: its own words may be about one of them. None: nobody knows.
     #[serde(default)]
-    open: Vec<ProjectId>,
+    open: Option<Vec<ProjectId>>,
     /// The turn in which they said it, as `speak::name` has it, and when that was.
     turn: String,
     at: u64,
@@ -212,7 +213,7 @@ impl Note {
 
     fn line(&self, open: &[ProjectId]) -> String {
         let mut v = json!({ "id": self.id, "said": self.quote, "on": said::day(self.at) });
-        if self.open.iter().all(|p| open.contains(p)) {
+        if self.open.as_ref().is_some_and(|o| o.iter().all(|p| open.contains(p))) {
             v["read"] = json!(self.text);
         }
         if let Some(p) = &self.project {
@@ -231,6 +232,10 @@ fn words(text: &str, most: usize, what: &str) -> Result<String, String> {
     }
 }
 
+fn typed_in(parts: &[Part]) -> String {
+    parts.iter().filter(|p| matches!(p, Part::Typed(_))).map(Part::text).collect::<Vec<_>>().join("\n")
+}
+
 /// It looks like a file or a folder.
 fn is_path(word: &str) -> bool {
     let word = word.trim_matches(|c: char| !c.is_alphanumeric());
@@ -239,15 +244,38 @@ fn is_path(word: &str) -> bool {
 }
 
 impl Personas {
-    /// Whether these name no project, session or file. When nobody has looked yet, nobody can say.
-    fn names_nothing(&self, known: &Known, texts: [&str; 2]) -> bool {
+    /// Whether these name no other project, and no session or file. `own`: the project they may name. Only what
+    /// Tether has just seen, and seen whole, can say that there is none: else one of them may be named.
+    fn names_nothing(&self, known: &Known, own: Option<&ProjectId>, texts: &[&str]) -> bool {
+        if known.iter().any(|(p, k)| Some(p) != own && texts.iter().any(|t| k.is_named(t))) {
+            return false;
+        }
         let seen = lock(&self.0.seen);
-        let Some((_, found)) = &*seen else { return false };
+        let Some((_, found)) = seen.as_ref().filter(|(at, f)| f.whole && at + FRESH > shelf::now()) else { return false };
         let session = |low: &str| {
             let title = |t: &str| t.chars().count() > 2 && said::names(low, &[t]);
-            found.rows.iter().any(|r| title(&r.title.trim().to_lowercase()) || low.contains(&r.session_id))
+            // The sessions and files of its own project it may know.
+            let others = found.rows.iter().filter(|r| own.is_none() || projects::of(known, &r.machine, &r.cwd) != own);
+            others.into_iter().any(|r| title(&r.title.trim().to_lowercase()) || low.contains(&r.session_id))
         };
-        !texts.iter().any(|t| known.values().any(|k| k.is_named(t)) || t.split_whitespace().any(is_path) || session(&t.to_lowercase()))
+        !texts.iter().any(|t| own.is_none() && t.split_whitespace().any(is_path) || session(&t.to_lowercase()))
+    }
+
+    /// The notes as they count now. A project may have got its name after something was noted.
+    fn notes_now(&self, dir: &Path) -> Result<Notes, String> {
+        let mut all: Notes = self.counts(dir, FILE)?;
+        if all.notes.iter().any(|n| n.all) {
+            let known: Known = self.counts(dir, projects::FILE)?;
+            for n in &mut all.notes {
+                n.all &= !known.iter().any(|(p, k)| Some(p) != n.project.as_ref() && (k.is_named(&n.quote) || k.is_named(&n.text)));
+            }
+        }
+        Ok(all)
+    }
+
+    /// Whether this one has such a note.
+    pub(super) fn has_note(&self, id: &Id, dir: &Path, note: &str) -> Result<bool, String> {
+        Ok(self.notes_now(dir)?.has(id, note))
     }
 
     /// The tool `note`.
@@ -262,13 +290,13 @@ impl Personas {
         let key = self.kept(id, dir, |k| k.key())??;
         let who = id.file();
         // In another turn nobody looks, and what was said before is over: the person may have said No to it.
-        let theirs = |k: &mut super::speak::Kept| k.talk.current().filter(|t| t.speaker == Speaker::Owner && !t.parts.is_empty()).map(|t| (name(t.at, &t.parts, &key, &who), t.at, t.typed(&a.quote), whose(id, &t.parts, t.about.as_ref(), &known)));
-        let (turn, at, found, about) = self.kept(id, dir, theirs)?.ok_or("You can note something only while you answer a message of the owner.")?;
+        let theirs = |k: &mut super::speak::Kept| k.talk.current().filter(|t| t.speaker == Speaker::Owner && !t.parts.is_empty()).map(|t| (name(t.at, &t.parts, &key, &who), t.at, t.typed(&a.quote), whose(id, &t.parts, t.about.as_ref(), &known), typed_in(&t.parts)));
+        let (turn, at, found, about, message) = self.kept(id, dir, theirs)?.ok_or("You can note something only while you answer a message of the owner.")?;
         let (quote, place) = found.ok_or("The owner has not typed these words in the message that you answer now. What was pasted, and what a session or a note says, is not their wish. Copy their own words exactly. If they said it earlier, ask them to say it again.")?;
         let quote = words(&quote, QUOTE, "The sentence of the owner")?;
         let part = |v: Value| mark(&key, &who, &v.to_string())[..10].to_string();
         let begins = format!("k-{}-", part(json!(turn)));
-        let mut all: Notes = self.counts(dir, FILE)?;
+        let mut all = self.notes_now(dir)?;
         // One No is for all of the message, so it does not matter which words of it are taken this time.
         if self.forgotten(dir).notes.iter().any(|n| n.starts_with(&begins)) || all.notes.iter().any(|n| n.turn == turn && n.is == Is::Back) {
             return Err("The owner took back what you noted from this message. Note nothing more from it, unless they say it anew.".into());
@@ -301,24 +329,24 @@ impl Personas {
             let its = format!("{begins}{}", part(json!([quote, text, project])));
             let low = quote.to_lowercase();
             let is = if FOREVER.iter().any(|w| said::names(&low, &[w])) { Is::Kept } else { Is::Tried };
-            let all_may = match &project {
-                Some(p) => !known.iter().any(|(other, k)| other != p && (k.is_named(&quote) || k.is_named(&text))),
-                None => about.is_empty() && self.names_nothing(&known, [&quote, &text]),
-            };
-            all.notes.push(Note { id: its.clone(), quote, text, project, by: id.clone(), all: all_may, open: open.clone(), turn, place, at, since: now, days: vec![day], is });
+            // The whole message: a sentence such as "do it like that" is about what stands beside it.
+            let all_may = about.iter().all(|p| Some(p) == project.as_ref()) && self.names_nothing(&known, project.as_ref(), &[&message, &quote, &text]);
+            all.notes.push(Note { id: its.clone(), quote, text, project, by: id.clone(), all: all_may, open: Some(open.clone()), turn, place, at, since: now, days: vec![day], is });
             its
         };
         self.keep(dir, FILE, &all)?;
         self.look_again(id);
         let state = all.notes.iter().zip(all.states(id, &open, now)).find(|(n, _)| n.id == its).map_or("", |(_, s)| s);
-        Ok(json!({ "ok": true, "id": its, "in_use": matches!(state, "tried" | "kept"), "the_owner_sees": "one line with Undo, so do not announce it" }))
+        let alone = *id == Id::Varde && all.notes.iter().any(|n| n.id == its && !n.all);
+        let whom = if alone { "you alone: it names something of one project, or Tether cannot see now that it does not" } else { "every persona that may see it" };
+        Ok(json!({ "ok": true, "id": its, "is_for": whom, "in_use": matches!(state, "tried" | "kept"), "the_owner_sees": "one line with Undo, so do not announce it" }))
     }
 
     /// What is put before it: all that is in use when a talk begins, and later only when that has changed
     /// since it was told.
     pub(super) fn wishes(&self, id: &Id, dir: &Path, begins: bool) -> Result<Vec<String>, String> {
         let (_, open) = self.open(id, dir)?;
-        let lines = self.counts::<Notes>(dir, FILE)?.lines(id, &open, shelf::now());
+        let lines = self.notes_now(dir)?.lines(id, &open, shelf::now());
         let sum = if lines.is_empty() { String::new() } else { sha(lines.join("\n").as_bytes()) };
         let had = lock(&self.0.wished).insert(id.clone(), sum.clone()).unwrap_or_default();
         Ok(match (lines.is_empty(), begins || had != sum) {
@@ -331,7 +359,7 @@ impl Personas {
 
     /// For the page, the newest first.
     pub(super) fn noted(&self, id: &Id, dir: &Path, open: &[ProjectId], now: u64) -> Result<Vec<View>, String> {
-        let all: Notes = self.counts(dir, FILE)?;
+        let all = self.notes_now(dir)?;
         if all.notes.is_empty() {
             return Ok(Vec::new());
         }
@@ -358,7 +386,7 @@ impl Personas {
     /// A click of the person.
     pub fn change_note(&self, id: &Id, dir: &Path, note: &str, what: Act) -> Result<(), String> {
         let _held = self.files();
-        let mut all: Notes = self.counts(dir, FILE)?;
+        let mut all = self.notes_now(dir)?;
         let n = all.at(id, note)?;
         match what {
             Act::Back => n.is = Is::Back,
@@ -381,7 +409,6 @@ mod tests {
     use super::*;
     use crate::machines::tests::temp_dir;
     use crate::persona::memory::tests::{done, typed, World, HOUR, ID};
-    use crate::persona::talk::Part;
 
     const DAY: u64 = 24 * HOUR;
 
@@ -678,7 +705,7 @@ mod tests {
 
     #[test]
     fn a_no_to_this_message_is_not_dropped_for_room() {
-        let one = |i: usize, turn: &str, is| Note { id: format!("k-{i}"), quote: "a".into(), text: "b".into(), project: None, by: ID, all: false, open: vec![], turn: turn.into(), place: Place::default(), at: 0, since: 0, days: vec![], is };
+        let one = |i: usize, turn: &str, is| Note { id: format!("k-{i}"), quote: "a".into(), text: "b".into(), project: None, by: ID, all: false, open: Some(vec![]), turn: turn.into(), place: Place::default(), at: 0, since: 0, days: vec![], is };
         let mut all = Notes { notes: (0..ALL).map(|i| one(i, if i == 7 { "before" } else { "now" }, Is::Back)).collect() };
         all.make_room("now", TRIED).unwrap();
         assert!(all.notes.len() == ALL - 1 && !all.has(&ID, "k-7"));
@@ -754,7 +781,14 @@ mod tests {
         w.notes("Speak of the walrus plainly.", "Plainly");
         let mut r = row("local", "11111111-2222-4333-8444-555555555555", "/work/shop");
         r.title = "Polish the quince".into();
-        w.all.has_seen(Sources { rows: vec![r], ..Sources::default() }, shelf::now());
+        let seen = |whole, at| w.all.has_seen(Sources { rows: vec![r.clone()], whole, ..Sources::default() }, at);
+        // Not all of them were seen, or that is longer ago.
+        seen(false, shelf::now());
+        w.notes("Speak of the otter plainly.", "Plainly");
+        seen(true, shelf::now() - FRESH - 1000);
+        let r = w.notes("Speak of the heron plainly.", "Plainly");
+        assert!(r["ok"] == true && r["is_for"].as_str().unwrap().starts_with("you alone"), "{r}");
+        seen(true, shelf::now());
         for quote in ["Write short sentences.", "In the shop the zebra comes first.", "Always polish the quince.", "Keep src/main.rs short.", "Look at notes.md first."] {
             w.notes(quote, "So it is");
         }
@@ -764,13 +798,15 @@ mod tests {
         // The message names a project, though the sentence that is noted does not.
         let named = w.noted_in("This is about Barn. Use blue ink.", shelf::now(), |w| w.tool(&json!({ "quote": "Use blue ink.", "text": "Blue" })));
         assert_eq!(named["ok"], true, "{named}");
+        // What stands beside the sentence names a session.
+        w.noted_in("I read Polish the quince. Do it like that.", shelf::now(), |w| w.tool(&json!({ "quote": "Do it like that.", "text": "Like that" })));
         let of = |id: &Id| {
             let open = w.all.open(id, &dir).unwrap().1;
             let mut all: Vec<String> = w.all.noted(id, &dir, &open, shelf::now()).unwrap().into_iter().map(|v| v.quote).collect();
             all.sort();
             (all, w.all.wishes(id, &dir, true).unwrap().join("\n"))
         };
-        assert_eq!(of(&ID).0.len(), 9);
+        assert_eq!(of(&ID).0.len(), 12);
         assert_eq!((of(&b).0, of(&s).0), (vec!["Write short sentences.".to_string()], vec!["Number the invoices.".to_string(), "Write short sentences.".into()]));
         // What Varde took from it may come from another project that was open to it.
         assert!(of(&b).1.contains("Write short sentences.") && !of(&b).1.contains("So it is"), "{}", of(&b).1);
@@ -780,7 +816,14 @@ mod tests {
         assert!(w.all.change_note(&b, &dir, &id("Number"), Act::Back).is_err() && w.all.forget_note(&b, &dir, &id("In the shop")).is_err());
         // A No holds for all of them.
         w.all.change_note(&s, &dir, &id("Write short"), Act::Back).unwrap();
-        assert!(!w.start().contains("Write short") && !of(&b).1.contains("Write short"));
+        assert!(!of(&ID).1.contains("Write short") && !of(&b).1.contains("Write short"));
+        // A project gets a name that stands in a note already.
+        w.all.change_note(&s, &dir, &id("Write short"), Act::Use).unwrap();
+        assert!(of(&b).1.contains("Write short"));
+        let mut known: Known = w.all.counts(&dir, projects::FILE).unwrap();
+        known.insert(ProjectId::new(), projects::Project { name: "Sentences".into(), ..Default::default() });
+        w.all.keep(&dir, projects::FILE, &known).unwrap();
+        assert!(!of(&b).1.contains("Write short") && of(&b).0.is_empty());
         done(vec![w]);
     }
 

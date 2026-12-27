@@ -11,7 +11,7 @@ use rusqlite::{params, params_from_iter, Connection, ErrorCode, OpenFlags, Trans
 use serde_json::{json, Value};
 
 use super::rules::{self, Chunk, How, No, Store, COLUMNS};
-use super::{Bad, Best, Said, Search, Turn};
+use super::{Bad, Best, Facts, Said, Search, Turn};
 use crate::persona::forget::Forgotten;
 use crate::persona::{said, Id};
 use crate::sessions::{iso, parse_iso_ms};
@@ -88,9 +88,9 @@ fn place(dir: &Path, who: &str) -> PathBuf {
 }
 
 /// All that lie there, also damaged ones, by whose they are.
-pub fn there(dir: &Path) -> BTreeSet<Id> {
-    let names = std::fs::read_dir(dir.join("memory")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned());
-    names.filter_map(|n| Id::parse(n.strip_suffix(".sqlite")?.split("-damaged-").next()?)).collect()
+pub fn there(dir: &Path) -> std::io::Result<BTreeSet<Id>> {
+    let names = crate::persona::who::files_in(&dir.join("memory"))?;
+    Ok(names.iter().filter_map(|n| Id::parse(n.strip_suffix(".sqlite")?.split("-damaged-").next()?)).collect())
 }
 
 /// Files that were damaged and lie beside it.
@@ -326,10 +326,10 @@ impl Memory {
             let state = t.state();
             let meta: BTreeMap<&str, String> = [
                 ("session_id", t.session.clone().unwrap_or_default()),
-                ("open", t.open.join(",")),
+                ("open", t.open.as_deref().map(list).unwrap_or_default()),
                 ("about", t.about.clone().unwrap_or_default()),
                 ("to", t.to.clone().unwrap_or_default()),
-                ("names", t.names.join(",")),
+                ("whose", list(&t.whose)),
                 ("pasted", if t.pasted > 0 { t.pasted.to_string() } else { String::new() }),
             ]
             .into_iter()
@@ -425,7 +425,12 @@ impl Memory {
     pub fn turn(&self, turn: &str, q: &Search) -> Result<Option<Turn>, Bad> {
         let s = Store { db: &self.db, who: &self.who, kind: KIND, key: &self.key };
         let side = |side: &str| -> Result<Option<Chunk>, Bad> { Ok(head(&s, &format!("{turn}-{side}"))?.filter(|c| c.is_own(&s))) };
-        let (owner, reply) = (side("owner")?, side("reply")?.filter(|c| !elsewhere(c, q)));
+        let (owner, reply) = (side("owner")?, side("reply")?);
+        // One side may know more than the other: it was written anew since.
+        if owner.iter().chain(&reply).any(|c| shut(c, q)) {
+            return Ok(None);
+        }
+        let reply = reply.filter(|c| !elsewhere(c, q));
         // What the person took over from somebody else may be a piece by itself.
         let alone = if owner.is_none() && reply.is_none() { head(&s, turn)?.filter(|c| c.is_own(&s)) } else { None };
         let (owner, reply) = match alone {
@@ -500,19 +505,64 @@ pub struct Looked {
     pieces: usize,
 }
 
-/// A reply that was given while a project was open that is closed now may be about that one.
-fn closed(c: &Chunk, q: &Search) -> bool {
-    c.logical.ends_with("-reply") && c.meta["open"].as_str().is_some_and(|o| o.split(',').any(|p| !q.open.iter().any(|x| x == p)))
+/// Ids as they stand beside a piece. None of them is said too, so that a missing field means that nobody knows.
+fn list(ids: &[String]) -> String {
+    if ids.is_empty() { "-".into() } else { ids.join(",") }
 }
 
-/// It names several projects, and one of them is closed now.
+fn listed(v: &Value) -> Option<Vec<&str>> {
+    v.as_str().filter(|s| !s.is_empty()).map(|s| if s == "-" { Vec::new() } else { s.split(',').collect() })
+}
+
+/// What the talk itself says of the turn that this piece is from.
+fn talk_of<'a>(c: &Chunk, q: &'a Search) -> Option<&'a Facts> {
+    q.now.get(turn_of(&c.logical).rsplit("::").next().unwrap_or_default())
+}
+
+/// The person has looked at it and said that it counts.
+fn taken(c: &Chunk) -> bool {
+    c.by.as_deref() == Some("outside")
+}
+
+/// It is about a project that is closed now, or nobody can say that it is not. The talk is asked first. Another
+/// Tether may have written more beside the piece than this one knows, so both have to allow it.
 fn shut(c: &Chunk, q: &Search) -> bool {
-    c.meta["names"].as_str().is_some_and(|n| n.split(',').any(|p| !q.open.iter().any(|x| x == p)))
+    let is_open = |p: &str| q.open.iter().any(|o| o == p);
+    let (talk, beside) = (talk_of(c, q), listed(&c.meta["whose"]));
+    if talk.is_none() && beside.is_none() && !taken(c) {
+        return true;
+    }
+    let file = c.logical.split("::").next().unwrap_or_default();
+    let named = talk.is_some_and(|t| t.file != file || !t.whose.iter().all(|p| is_open(p)));
+    if named || beside.is_some_and(|w| !w.into_iter().all(is_open)) {
+        return true;
+    }
+    // A name that nobody knew when it was said. What the person says to the one of a project itself is for that one.
+    let to_itself = q.single && !elsewhere(c, q) && talk.is_some_and(|t| t.to == file);
+    !to_itself && q.closed.iter().any(|k| k.is_named(&c.text))
+}
+
+/// A reply that was given while a project was open that is closed now may be about that one. So may one of
+/// which nobody knows what was open.
+fn closed(c: &Chunk, q: &Search) -> bool {
+    if !c.logical.ends_with("-reply") {
+        return false;
+    }
+    let all = |open: Vec<&str>| open.iter().all(|p| q.open.iter().any(|o| o == p));
+    match talk_of(c, q) {
+        Some(t) => !t.open.as_ref().is_some_and(|o| all(o.iter().map(String::as_str).collect())),
+        None => !taken(c) && !listed(&c.meta["open"]).is_some_and(all),
+    }
 }
 
 /// What another persona answered, for one that sees a single project: that one may know of others.
 fn elsewhere(c: &Chunk, q: &Search) -> bool {
-    q.single && c.logical.ends_with("-reply") && !c.meta["to"].is_null()
+    let file = c.logical.split("::").next().unwrap_or_default();
+    let other = match talk_of(c, q) {
+        Some(t) => t.to != file,
+        None => !c.meta["to"].is_null() || taken(c),
+    };
+    q.single && c.source == "persona_self" && other
 }
 
 /// The best turns of all files together, as if they were one. The number says which file.
