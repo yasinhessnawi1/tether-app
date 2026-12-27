@@ -531,7 +531,7 @@ fn answered(known: &mut Known, tab: Option<&str>, what: &Value, rest: Rest) -> V
     }
     let holds = known.step(tab, what);
     let (guarded, right) = (holds.is_some(), holds.flatten().unwrap_or_default());
-    json!({ "guarded": guarded, "own": right.own, "for": right.project, "marks": right.marks })
+    json!({ "guarded": guarded, "own": right.own, "for": right.project, "marks": right.marks, "folders": right.folders })
 }
 
 impl State {

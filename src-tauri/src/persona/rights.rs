@@ -27,6 +27,7 @@ const WITHIN: Duration = Duration::from_secs(5);
 const LAST: usize = 100;
 /// More of these are not looked through in one repository.
 const PACKAGES: usize = 50;
+const OTHERS: usize = 300;
 /// Changed when the card says something else than before of what is given, so that no older click counts for it.
 const TERMS: u32 = 1;
 /// On Windows it has not been shown yet that the guard holds with the real Claude Code.
@@ -74,6 +75,9 @@ pub struct Card {
     pub repo: Option<String>,
     pub folders: Vec<Place>,
     pub ways: Vec<Way>,
+    /// The other branches over there. A push to one goes through, so the person can mark one of these too: that
+    /// something goes out from it Tether cannot see where another service follows it.
+    pub others: Vec<String>,
     /// "none", "given", or "ended" when Tether has started again since.
     pub is: &'static str,
     pub since: Option<u64>,
@@ -156,6 +160,19 @@ fn repo_of(places: &[Place]) -> Result<String, String> {
     }
 }
 
+/// Branches on the other side that have no way of their own.
+fn others(places: &[Place], ways: &[Way]) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    for p in places.iter().filter(|p| !p.worktree) {
+        let far = git(&p.folder, &["for-each-ref", "--sort=-committerdate", "--format=%(refname:strip=3)", "refs/remotes"]).unwrap_or_default();
+        all.extend(far.lines().filter(|b| !b.is_empty() && *b != "HEAD" && !ways.iter().any(|w| w.key == guard::branch_key(b))).map(String::from));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    all.retain(|b| seen.insert(b.clone()));
+    all.truncate(OTHERS);
+    all
+}
+
 /// All that has to be marked. What a session wanted is taken in its words, as the guard has written them.
 fn ways(places: &[Place], wanted: &[String], marks: &Marks) -> Vec<Way> {
     let mut all: Vec<Way> = Vec::new();
@@ -217,6 +234,10 @@ fn ways(places: &[Place], wanted: &[String], marks: &Marks) -> Vec<Way> {
             }
         }
     }
+    // One that the person has marked by themselves.
+    for key in marks.keys().filter(|k| k.starts_with("branch ")) {
+        add(key.clone(), "branch", Vec::new(), None);
+    }
     for w in wanted {
         let kind = [("branch ", "branch"), ("gh workflow run ", "workflow"), ("every push, by ", "workflow"), ("every merge, by ", "workflow"), ("script ", "script")].iter().find(|(b, _)| w.starts_with(b)).map_or("command", |(_, k)| k);
         add(w.clone(), kind, Vec::new(), None);
@@ -272,6 +293,7 @@ impl Personas {
             since: right.as_ref().map(|r| r.at),
             changed: right.as_ref().map(|r| changed(r, repo.as_deref(), &folders)).unwrap_or_default(),
             repo,
+            others: others(&folders, &ways),
             folders,
             ways,
             why_not,
@@ -291,7 +313,7 @@ impl Personas {
         if card.seen != seen {
             return Err("Something on this card has changed. Read it once more.".into());
         }
-        if marks.keys().any(|k| !card.ways.iter().any(|w| w.key == *k)) {
+        if marks.keys().any(|k| !card.ways.iter().any(|w| w.key == *k) && !card.others.iter().any(|b| guard::branch_key(b) == *k)) {
             return Err("Something is marked that is not on this card. Read it once more.".into());
         }
         let folders = card.folders.iter().map(|p| PathBuf::from(&p.folder)).collect();
@@ -417,11 +439,18 @@ mod tests {
         ]);
         assert!(card.ways.iter().all(|w| w.mark.is_none()), "no name says it");
         assert_eq!(card.ways[3].why, Some("It starts at every push."));
+        assert_eq!(card.others, ["own"]);
         assert!(s.mark(&card.seen, &[("branch other", Mark::Test)]).is_err() && s.guard.rights().is_empty());
         s.mark(&card.seen, &[("branch trunk-2", Mark::Test), ("branch live", Mark::Production)]).unwrap();
         let marks = |s: &Set| s.card().ways.iter().filter_map(|w| Some((w.key.clone(), w.mark?))).collect::<Vec<_>>();
         let two = [("branch trunk-2".to_string(), Mark::Test), ("branch live".to_string(), Mark::Production)];
         assert_eq!(marks(&s), two);
+        // Of another branch only the person can know that something goes out from it.
+        let card = s.card();
+        s.mark(&card.seen, &[("branch trunk-2", Mark::Test), ("branch live", Mark::Production), ("branch own", Mark::Production)]).unwrap();
+        assert_eq!((marks(&s).len(), s.card().others.len()), (3, 0));
+        s.mark(&s.card().seen, &[("branch trunk-2", Mark::Test), ("branch live", Mark::Production)]).unwrap();
+        let card = s.card();
         // The person is not asked for them again after a restart, and has to give the right again.
         let next = Set { guard: Guard::default(), all: Personas::new(), id: s.id.clone(), dir: s.dir.clone() };
         next.guard.begin(&s.dir);

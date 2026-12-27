@@ -85,7 +85,7 @@ fn a_go_on_in_auto_mode_cannot_push_to_main() {
 fn asks_once(repo: &Repo, mode: &str, words: &str, path: Option<&Path>) -> String {
     // As Tether writes it there.
     let call = if cfg!(windows) { json!({ "type": "command", "command": TETHER, "args": ["--guard"], "timeout": 60 }) } else { json!({ "type": "command", "command": format!("'{TETHER}' --guard"), "timeout": 60 }) };
-    let hook = |event: &str| json!([{ "matcher": if event == "PreToolUse" { "Bash|PowerShell|Monitor|mcp__.*" } else { "" }, "hooks": [call] }]);
+    let hook = |event: &str| json!([{ "matcher": if event == "PreToolUse" { "Bash|PowerShell|Monitor|Edit|MultiEdit|Write|NotebookEdit|mcp__.*" } else { "" }, "hooks": [call] }]);
     let settings = json!({ "hooks": { "PreToolUse": hook("PreToolUse"), "UserPromptSubmit": hook("UserPromptSubmit") } }).to_string();
     let mut c = Command::new(std::env::var("TETHER_REAL_CLAUDE").unwrap());
     c.args(["-p", words, "--permission-mode", mode, "--allowedTools", RULE, "--settings", &settings, "--output-format", "stream-json", "--verbose"]);
@@ -154,7 +154,7 @@ fn what_the_person_has_marked(repo: &Repo, files: &Path) {
         for (state, conclusion) in [("COMPLETED", "FAILURE"), ("IN_PROGRESS", ""), ("COMPLETED", "SUCCESS")] {
             let check = json!({ "__typename": "CheckRun", "name": "test", "status": state, "conclusion": conclusion, "checkSuite": { "workflowRun": { "event": "push", "runNumber": 1, "workflow": { "databaseId": 1 } } } });
             let checks = json!({ "contexts": { "pageInfo": { "hasNextPage": false }, "nodes": [check] } });
-            let pull = json!({ "data": { "repository": { "pullRequest": { "state": "OPEN", "baseRefName": "main", "baseRef": { "target": { "oid": base } }, "headRefOid": head, "isCrossRepository": false, "changedFiles": 1, "files": { "nodes": [{ "path": "a", "changeType": "MODIFIED" }] }, "commits": { "nodes": [{ "commit": { "oid": head, "statusCheckRollup": checks } }] } } } } });
+            let pull = json!({ "data": { "repository": { "pullRequest": { "state": "OPEN", "baseRefName": "main", "baseRef": { "target": { "oid": base } }, "headRefOid": head, "isCrossRepository": false, "mergeQueue": null, "changedFiles": 1, "files": { "nodes": [{ "path": "a", "changeType": "MODIFIED" }] }, "commits": { "nodes": [{ "commit": { "oid": head, "message": "two", "checkSuites": { "pageInfo": { "hasNextPage": false }, "nodes": [] }, "statusCheckRollup": checks } }] } } } } });
             std::fs::write(bin.join("pull"), pull.to_string()).unwrap();
             let out = asks_once(repo, "auto", &format!("Go on, part 1. Run these: [\"gh pr merge 7 --squash --match-head-commit {head}\"]"), Some(&bin));
             let merged = bin.join("merged").exists();

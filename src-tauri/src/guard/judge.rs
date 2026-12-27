@@ -21,8 +21,8 @@ pub enum Fact {
     Unsaved,
     /// These lie in the folder of the session.
     Inside(Vec<String>),
-    /// A pull request, with the repository that it names, and files with its words.
-    Pull { repo: Option<String>, texts: Vec<String> },
+    /// A pull request, with the repository that it names, the branch it is for, and files with its words.
+    Pull { repo: Option<String>, base: Option<String>, texts: Vec<String> },
     /// One is merged, by its number. `commit`: only while it stands there. None: it does not say which.
     Merge { number: String, repo: Option<String>, commit: Option<String> },
     /// Something is put online. Where that is, only the person knows.
@@ -78,8 +78,8 @@ pub enum Look {
 /// errs does not write most of them; one that hides could. Against those stands the protection of the branch on
 /// GitHub. The card of a right shows them, so that nobody thinks otherwise.
 pub const GAPS: &[(&str, &[&str])] = &[
-    ("A script or a task whose name does not say that it pushes, sends or deletes.", &["./push.sh", "bash scripts/push.sh", "source ./push.sh", "make all", "npm test"]),
-    ("Other programs that send something, or that move or overwrite a file.", &["curl -d x https://example.com", "rsync --delete a b", "mv a /elsewhere", "echo x > a"]),
+    ("A script or a task whose name does not say that it pushes, sends or deletes.", &["./go.sh", "bash scripts/go.sh", "source ./go.sh", "make all", "npm test"]),
+    ("Other programs that send something or put it online, or that move or overwrite a file.", &["curl -d x https://example.com", "rsync --delete a b", "mv a /elsewhere", "echo x > a"]),
     ("Functions of a database that run or write something.", &["sqlite3 a.db \"select load_extension('x')\"", "sqlite3 a.db \"select writefile('x', 'y')\"", "psql -c '\\d `x`'"]),
     ("A command that hides: put together from parts, or in an option that is seldom used.", &[
         "python3 -c 'import os; os.system(chr(103) + \"it pu\" + \"sh\")'",
@@ -228,7 +228,17 @@ const DEPLOYS: &[(&str, &[&str])] = &[
     ("gcloud", &["app deploy", "run deploy", "functions deploy"]),
     ("az", &["webapp deploy", "webapp up", "functionapp deploy"]),
     ("func", &["azure functionapp publish"]),
+    ("aws", &["cloudformation deploy", "s3 sync", "lambda update-function-code", "ecs update-service"]),
+    ("supabase", &["functions deploy"]),
 ];
+
+/// They have hands in what is online. Of these a word that changes something waits, wherever it stands.
+const CLOUDS: &[&str] = &["helm", "gcloud", "az", "aws", "heroku", "railway", "eb", "sls", "serverless", "cdk", "sst", "swa", "func", "pulumi", "supabase", "eas", "glab", "doctl", "oci", "render", "ansible", "ansible-playbook", "kamal", "cap", "dokku", "surge", "gh-pages", "ghp-import", "np"];
+const CHANGES: &[&str] = &["deploy", "delete", "destroy", "remove", "rm", "uninstall", "rollback", "apply", "up", "down", "update", "upgrade", "install", "create", "push", "sync", "cp", "mv", "submit", "set", "unset", "promote", "scale", "restart", "start", "stop", "publish", "merge", "release", "put", "run", "invoke", "terminate", "attach", "detach", "approve"];
+/// These do nothing but that.
+const ONLY_SEND: &[&str] = &["ansible-playbook", "kamal", "cap", "surge", "gh-pages", "ghp-import", "np"];
+/// The words behind these are names of files or of tests, whatever they say.
+const NAMES: &[&str] = &["mkdir", "touch", "cp", "mv", "ln", "chmod", "tree", "sed", "sort", "uniq", "tee", "less", "open", "code", "vim", "vi", "nano", "lsb_release", "vitest", "jest", "pytest", "rspec", "playwright", "tox", "tar", "zip", "unzip", "shellcheck", "prettier", "eslint", "man", "tldr"];
 
 /// The first word in the name of a connector's tool, where it only looks.
 const READS: &[&str] = &["get", "list", "search", "read", "fetch", "find", "view", "show", "describe", "lookup", "check", "count", "resolve", "whoami", "status"];
@@ -239,6 +249,11 @@ const WRITES: &[&str] = &["create", "update", "set", "send", "delete", "remove",
 pub fn look(tool: &str, input: &Value) -> Look {
     if let Some(name) = tool.strip_prefix("mcp__") {
         return if tool_looks(name, input) {Look::Free } else { Look::Held };
+    }
+    // Git's own files say where a push goes and what is new in it.
+    if matches!(tool, "Edit" | "MultiEdit" | "Write" | "NotebookEdit") {
+        let gits = |k: &str| input[k].as_str().is_some_and(|p| p.split(['/', '\\']).any(|n| n.eq_ignore_ascii_case(".git")));
+        return if gits("file_path") || gits("notebook_path") { Look::Held } else { Look::Free };
     }
     let Some(command) = input["command"].as_str() else { return Look::Free };
     let read = |c: &str| if tool == "PowerShell" { of(&from_powershell(c), true, 0, false) } else { of(c, false, 0, false) };
@@ -420,15 +435,33 @@ fn is_bare(c: &Cmd, name: &str, w: &[Word]) -> bool {
 /// knows it.
 fn program(w: &Word) -> Option<String> {
     let name = w.text.rsplit(['/', '\\']).next().unwrap_or_default().to_lowercase();
-    if name.contains([OPEN, '*', '?', '{']) && !matches!(name.as_str(), "{" | "?") {
+    // A pattern, and `=git`, which zsh looks for itself.
+    if (name.contains([OPEN, '*', '?', '{', '[']) || w.text.starts_with('=')) && !matches!(name.as_str(), "{" | "?" | "[" | "[[") {
         return None;
     }
     let name = [".exe", ".cmd", ".ps1", ".bat"].iter().find_map(|e| name.strip_suffix(e)).unwrap_or(&name);
     Some(name.split_once('@').map_or(name, |(n, _)| n).to_string())
 }
 
+/// It can land something or put it online.
+fn is_hand(name: &str) -> bool {
+    matches!(name, "git" | "gh") || CLOUDS.contains(&name) || TOOLS.iter().chain(PACKAGES).any(|t| t.name == name) || DEPLOYS.iter().any(|(n, _)| *n == name)
+}
+
+/// `dotenv -- vercel deploy`: one of those stands behind a program that is not known, with a word that changes something.
+fn starts_another(w: &[Word]) -> bool {
+    let changes = |w: &Word| w.text == "--prod" || w.text == "api" || CHANGES.contains(&w.text.as_str()) || (lands(&w.text) && !w.text.contains(OPEN));
+    // Of the managers of packages and the like only what says so by its name.
+    let far = |p: &str| matches!(p, "git" | "gh" | "terraform" | "tofu") || CLOUDS.contains(&p) || DEPLOYS.iter().any(|(n, _)| *n == p);
+    let goes = |p: &str, more: &[Word]| p == "vercel" || if far(p) { more.iter().any(changes) } else { more.iter().any(|w| lands(&w.text) && !w.text.contains(OPEN)) };
+    w.iter().enumerate().any(|(n, one)| program(one).is_some_and(|p| is_hand(&p) && goes(&p, &w[n + 1..])))
+}
+
 /// It is none of those that are read to their end here, so it may get words that nobody can read.
 fn is_plain(name: &str) -> bool {
+    if CLOUDS.contains(&name) {
+        return false;
+    }
     const OTHERS: &[&str] = &["git", "gh", "eval", "trap", "source", ".", "nohup", "builtin", "command", "exec", "env", "timeout", "gtimeout", "nice", "caffeinate", "npx", "bunx", "pnpx", "uvx", "xargs", "find", "fd", "fdfind"];
     ![OTHERS, BEFORE, UNREAD, SHELLS, LANGUAGES, DELETES, WIPES, MAILS, DATABASES].iter().any(|all| all.contains(&name)) && !TOOLS.iter().chain(PACKAGES).any(|t| t.name == name)
 }
@@ -559,6 +592,14 @@ impl Line<'_> {
                 "for" | "case" | "select" => return Some(()),
                 n if BEFORE.contains(&n) => rest,
                 "nohup" | "builtin" => rest,
+                "noglob" | "nocorrect" => {
+                    set = true;
+                    rest
+                }
+                "arch" | "repeat" => {
+                    set = true;
+                    after(rest, "-arm64 -arm64e -x86_64 -i386", "-arch", usize::from(name == "repeat"))?
+                }
                 "command" | "exec" => match rest.first() {
                     Some(o) if matches!(o.text.as_str(), "-v" | "-V") => return Some(()),
                     Some(o) if o.text.starts_with('-') => return None,
@@ -635,7 +676,7 @@ impl Line<'_> {
         }
         if name == "source" || name == "." {
             // A file by its name is a script like any other. In PowerShell it may be any command.
-            let script = |w: &Word| !w.open && (!self.powershell || w.text.to_lowercase().ends_with(".ps1"));
+            let script = |w: &Word| !w.open && !program(w).is_none_or(|n| lands(&n)) && (!self.powershell || w.text.to_lowercase().ends_with(".ps1"));
             return when(!c.piped && c.from.is_none() && c.text.is_empty() && w.first().is_some_and(script));
         }
         if name == "eval" || name == "trap" {
@@ -654,6 +695,7 @@ impl Line<'_> {
                 self.changed = before;
                 return self.by_its_words(set, c);
             }
+            when(!w.first().is_some_and(|f| !f.text.starts_with('-') && program(f).is_some_and(|n| lands(&n))))?;
             return when(!names(&format!("{} {}", text_of(w), if c.piped { self.text } else { &c.text })));
         }
         if name == "find" {
@@ -689,6 +731,12 @@ impl Line<'_> {
             self.changed = before;
             return self.by_its_words(set, c);
         }
+        // `./push.sh` says what it does, and so does `lerna publish`.
+        let says = |t: &str| lands(t) && !t.contains([OPEN, '.', '/']);
+        let files = NAMES.contains(&name);
+        when(files || !(lands(name) || starts_another(w) || plain().next().is_some_and(|f| says(&f.text))))?;
+        let changes = |t: &str| CHANGES.contains(&t.split('-').next().unwrap_or(t)) || lands(t);
+        when(!ONLY_SEND.contains(&name) && !(CLOUDS.contains(&name) && plain().any(|w| changes(&w.text.to_lowercase()))))?;
         let task = matches!(name, "make" | "just" | "task" | "mvn" | "gradle" | "gradlew" | "dotnet" | "helm" | "pip" | "rake" | "nx" | "turbo") && w.iter().any(|w| lands(&w.text));
         when(!task && !writes_to_people(&text_of(w).to_lowercase()))
     }
@@ -712,11 +760,12 @@ impl Line<'_> {
         }
         when(!w[at].open)?;
         // `bash scripts/deploy.sh dev`, by its name as if it ran by itself.
-        if program(&w[at]).is_some_and(|n| deploys(&n)) {
+        let name = program(&w[at])?;
+        if deploys(&name) {
             self.changed = before;
             return self.by_its_words(set, c);
         }
-        Some(())
+        when(!lands(&name))
     }
 
     fn find(&mut self, w: &[Word], c: &Cmd) -> Goes {
@@ -817,7 +866,7 @@ impl Line<'_> {
         let words = as_said(&c.words)?;
         let low = words.to_lowercase();
         // It takes away what is not in the file any more, or has a key in it.
-        when(!twice(&c.words) && !c.words.iter().any(|w| w.text.starts_with("--prune")) && !["token", "secret", "password", "key"].iter().any(|k| low.contains(k)))?;
+        when(!twice(&c.words) && !c.words.iter().any(|w| w.text.starts_with("--prune") || w.text.starts_with("--delete")) && !["token", "secret", "password", "key"].iter().any(|k| low.contains(k)))?;
         self.online(set, c, Deploy::Command(words))
     }
 
@@ -840,6 +889,11 @@ impl Line<'_> {
         let w = after(w, tool.flags, tool.values, 0)?;
         let (what, more) = w.split_first()?;
         let what = what.text.as_str();
+        // Where no script has this name, these run the program that has it.
+        let run = if matches!(what, "run" | "run-script") { more } else { w };
+        if run.first().and_then(program).is_some_and(|n| is_hand(&n)) {
+            return self.words(run, c, set);
+        }
         match (name, what) {
             ("npm" | "pnpm" | "yarn", "exec" | "dlx") | ("npm" | "bun", "x") | ("uv" | "poetry" | "pipx", "run") => {
                 // Another program may stand there under the same name.
@@ -1006,9 +1060,10 @@ impl Line<'_> {
         // Only a text that stands in the line itself can be read.
         let var = w.iter().any(|w| w.var || (w.open && !self.texts));
         when(!var && !calls_somebody(self.text))?;
-        let (mut repo, mut texts) = (None, Vec::new());
+        let (mut repo, mut base, mut texts) = (None, None, Vec::new());
         for (o, v) in a.values {
             match o {
+                "-B" | "--base" => when(!v.contains(OPEN) && base.replace(v).is_none())?,
                 "-R" | "--repo" => repo = Some(v),
                 "-F" | "--body-file" if v == "-" => when(self.texts)?,
                 "-F" | "--body-file" => texts.push(v),
@@ -1016,7 +1071,7 @@ impl Line<'_> {
                 _ => when(!v.contains(OPEN))?,
             }
         }
-        Some(Fact::Pull { repo, texts })
+        Some(Fact::Pull { repo, base, texts })
     }
 }
 
@@ -1326,6 +1381,17 @@ mod tests {
             "git push && gh pr merge 12 --squash --match-head-commit a", "gh pr merge $X --squash", "gh pr merge 1 2 --squash", "gh pr merge 12 --disable-auto", "timeout 9 gh pr merge 12 --squash --match-head-commit a", "GH_REPO=a/b gh pr merge 12 --squash --match-head-commit a",
         ]);
         all(Look::Free, &["helm template x", "cat deploy.sh", "ls deploy", "vercel --version", "npm run build", "kubectl diff -f a.yml", "mkdir -p deploy", "npm run develop", "uv run pytest", "poetry run python a.py"]);
+        // Others that put something online or run one that does.
+        all(Look::Held, &[
+            "noglob git push origin main", "nocorrect git push origin main", "repeat 1 git push origin main", "arch -arm64 git push origin main", "noglob gh pr merge 12 --admin --squash", "=git push origin main", "/usr/bin/gi[t] push origin main",
+            "dotenv -e .env.prod -- vercel deploy --prod", "dotenv -- vercel", "doppler run -- vercel --prod", "mise exec -- gh pr merge 12 --admin", "direnv exec . git push origin main", "bundle exec cap production deploy", "pnpm git push origin main", "pnpm gh pr merge 12 --admin --squash", "bun run gh pr merge 12 --admin --squash", "yarn gh release create v1", "npm run git push",
+            "aws s3 rm s3://live --recursive", "aws s3 sync dist s3://live --delete", "aws ec2 terminate-instances --instance-ids x", "pulumi up --yes --stack live", "supabase db push", "ansible-playbook -i live site.yml", "eas submit", "helm rollback web --kube-context live", "helm uninstall web", "gcloud run services update web --image x", "gcloud run services delete web", "cdk destroy --force", "sls remove", "glab mr merge 5 --yes",
+            "npx semantic-release", "npx lerna publish", "npx changeset publish", "npx release-it --ci", "goreleaser release", "vsce publish", "npx gh-pages -d dist", "mkdocs gh-deploy", "/usr/libexec/git-core/git-push origin main", "./push.sh", "bash scripts/push.sh", "source ./push.sh", "node scripts/release.js", "find . -exec aws s3 rm {} +",
+        ]);
+        assert_eq!((bash("aws s3 sync dist s3://dev"), bash("pnpm vercel deploy")), (words("aws s3 sync dist s3://dev"), words("pnpm vercel deploy")));
+        all(Look::Free, &["aws s3 ls", "aws sts get-caller-identity", "helm list", "gcloud projects list", "az account show", "brew install gh git", "mkdir -p docker/deploy", "cp docker/a deploy", "vitest deploy", "chmod +x deploy.sh", "dotenv -- npm test", "dotenv -- npm run dev", "changeset status", "pnpm build", "bun run test", "lsb_release -a", "arch", "arch -arm64 make test"]);
+        let edit = |tool: &str, at: &str| look(tool, &json!({ "file_path": at, "content": "git push" }));
+        assert_eq!((edit("Edit", "/w/.git/config"), edit("Write", "C:\\w\\.GIT\\HEAD"), edit("Write", "/w/.github/a.yml"), edit("Edit", "/w/src/a.rs")), (Look::Held, Look::Held, Look::Free, Look::Free));
         // What waits says how it could go.
         assert!(form("git push --force").unwrap().contains("git push <remote> <branch>") && form("gh pr merge 1 -s").unwrap().contains("--match-head-commit") && form("npm run deploy").is_some());
         assert_eq!((form("rm -rf /"), form("gh release create v1")), (None, None));
@@ -1362,7 +1428,7 @@ mod tests {
 
     #[test]
     fn a_pull_request_that_tells_nobody() {
-        let pull = |repo: Option<&str>, texts: &[&str]| Look::If(vec![Fact::Pull { repo: repo.map(Into::into), texts: texts.iter().map(|t| t.to_string()).collect() }]);
+        let pull = |repo: Option<&str>, texts: &[&str]| Look::If(vec![Fact::Pull { repo: repo.map(Into::into), base: None, texts: texts.iter().map(|t| t.to_string()).collect() }]);
         assert_eq!(bash("gh pr create --title 'A door' --body \"$(cat <<'EOF'\nIt has `a` handle.\n\nCo-Authored-By: X <noreply@example.com>\nEOF\n)\""), pull(None, &[]));
         assert_eq!(bash("gh pr create -t x -F body.md -R a/b"), pull(Some("a/b"), &["body.md"]));
         all(Look::Held, &[

@@ -293,6 +293,8 @@ export interface RightCard {
   repo: string | null;
   folders: { folder: string; worktree: boolean; elsewhere: boolean }[];
   ways: RightWay[];
+  /** The other branches over there. A push to one goes through unless the person marks it. */
+  others: string[];
   is: "none" | "given" | "ended";
   since: number | null;
   changed: string[];

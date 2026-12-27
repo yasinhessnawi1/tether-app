@@ -36,6 +36,8 @@ const GAPS = [
   "A marked command is known by its words and its folder. What it reaches through a file or a setting elsewhere is not seen.",
   "A workflow is known by its name, its branch and what it is given, and not by its text.",
   "A message counts as yours when you send it with a key that the terminal shows. With another send key, such as F5, that turn counts as nobody's.",
+  "What another service does when a branch moves, such as Vercel, Netlify or Pages. Mark a branch from which it publishes yourself.",
+  "A test at a pull request counts as harmless when it names no environment, no secret and no write right. A repository can give all workflows write rights by itself.",
   "A turn that starts by itself right after you wrote in the same session can count as yours.",
 ];
 
@@ -57,6 +59,25 @@ export function mountRights(project: { id: string; name: string }, acts: Acts): 
   const count = h("span", { class: "psn-dim", role: "status" });
 
   const counts = (c: RightCard) => (count.textContent = notMarked(c.ways, marks));
+
+  /** A branch that the person marks by themselves. */
+  const another = (c: RightCard) => {
+    const left = c.others.filter((b) => !c.ways.some((w) => w.key === "branch " + b));
+    if (!left.length) return null;
+    const pick = h("select", { class: "ses-select", "aria-label": "Mark another branch", "data-key": "another" }, h("option", { value: "" }, "Mark another branch"), left.map((b) => h("option", { value: b }, b)));
+    pick.addEventListener("change", () => {
+      if (!pick.value) return;
+      const key = "branch " + pick.value;
+      const w: RightWay = { key, kind: "branch", starts: [], why: null, wanted: false, mark: null };
+      c.ways.push(w);
+      const row = way(w, c);
+      pick.closest(".psn-way")?.before(row);
+      pick.closest(".psn-way")?.replaceWith(another(c) ?? "");
+      counts(c);
+      row.querySelector("select")?.focus();
+    });
+    return h("div", { class: "psn-session psn-way" }, h("div", { class: "psn-what psn-dim" }, `A push to any other branch goes through, as nothing that is seen here starts from it. Is there one from which something goes out? Then mark it.`), pick);
+  };
 
   const way = (w: RightWay, c: RightCard) => {
     const choice = h(
@@ -115,7 +136,8 @@ export function mountRights(project: { id: string; name: string }, acts: Acts): 
       h("p", { class: "psn-dim" }, "Tether does not guess from a name. Mark each one once. What is not marked waits, and the session is told so."),
       ...kinds.flatMap(([kind, title]) => {
         const all = c.ways.filter((w) => w.kind === kind);
-        return all.length ? [h("h5", null, title), ...all.map((w) => way(w, c))] : [];
+        const more = kind === "branch" ? another(c) : null;
+        return all.length || more ? [h("h5", null, title), ...all.map((w) => way(w, c)), ...there(more)] : [];
       }),
       ...(c.ways.length ? [] : [h("div", { class: "psn-dim" }, "None is found here.")]),
       h("h3", null, "Good to know"),

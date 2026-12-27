@@ -32,7 +32,7 @@ use judge::Look;
 /// What the door is asked.
 pub(crate) const OP: &str = "guard";
 /// Those that can do what waits. `Monitor` runs a command as well.
-const TOOLS: &str = "Bash|PowerShell|Monitor|mcp__.*";
+const TOOLS: &str = "Bash|PowerShell|Monitor|Edit|MultiEdit|Write|NotebookEdit|mcp__.*";
 const START: &str = "SessionStart";
 const PROMPT: &str = "UserPromptSubmit";
 const STEP: &str = "PreToolUse";
@@ -134,7 +134,8 @@ fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value) 
                     return Some(no(&waits));
                 }
             }
-            let place = git::Place::new(&cwd, Path::new(project), own.as_deref(), &marks);
+            let mut place = git::Place::new(&cwd, Path::new(project), own.as_deref(), &marks);
+            place.homes = serde_json::from_value(held["folders"].clone()).unwrap_or_default();
             let through = |w: git::Went| through::Through {
                 at: crate::shelf::now(),
                 project: held["for"].as_str().unwrap_or_default().into(),
@@ -502,7 +503,7 @@ mod tests {
         let next = Guard::default();
         next.begin(&s.door);
         let asked = |id: &str| next.answer(Some(TAB), &json!({ "op": OP, "id": id, "cwd": s.at }), Rest::default());
-        assert_eq!((asked("p1"), asked("p2")["guarded"].clone()), (json!({ "guarded": true, "own": null, "for": "p-1", "marks": {} }), json!(false)));
+        assert_eq!((asked("p1"), asked("p2")["guarded"].clone()), (json!({ "guarded": true, "own": null, "for": "p-1", "marks": {}, "folders": [s.at] }), json!(false)));
         s.owner("p4");
         s.guard.give(Vec::new());
         s.guard.ends(TAB);
