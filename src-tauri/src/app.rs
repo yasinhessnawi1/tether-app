@@ -118,10 +118,10 @@ pub(crate) fn idle_seconds() -> f64 {
 }
 
 #[cfg(windows)]
-use crate::os::idle_seconds;
+pub(crate) use crate::os::idle_seconds;
 
 #[cfg(not(any(target_os = "macos", windows)))]
-fn idle_seconds() -> f64 {
+pub(crate) fn idle_seconds() -> f64 {
     0.0
 }
 
