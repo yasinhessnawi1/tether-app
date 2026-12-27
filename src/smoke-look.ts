@@ -2831,6 +2831,70 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
         } finally {
           api.talkDigit = digit;
         }
+        // Speaking. Claude's voice is made up here: what its lines say, and the words at the end.
+        const heard: string[] = [];
+        const voice = api.talkVoice;
+        try {
+          let can = "off";
+          let words: (got: any) => void = () => {};
+          const footer = (says: string) => new Promise<void>((r) => claude.frontTab()!.view.term.write("\x1b[2J\x1b[H" + rule + "\r\n\u276F \r\n" + rule + "\r\n  " + says + "\r\n", r));
+          api.talkVoice = (async (_: string, act: string) => {
+            if (act === "can") return { can, own: true };
+            heard.push(act);
+            if (act === "on") return (can = "hold"), "sent";
+            if (act === "hold") return new Promise((r) => (words = r));
+            if (act === "quiet") words({ why: null, text: "Water the beds tomorrow", sent: false });
+            return true;
+          }) as typeof api.talkVoice;
+          const speak = () => one(".tk-speak");
+          const held = async (what: "down" | "up") => {
+            const r = speak().getBoundingClientRect();
+            await hand(`${what} ${Math.round(r.left + r.width / 2)} ${Math.round(r.top + r.height / 2)} ${innerHeight}`);
+          };
+          // The page looks again when the person comes back from the terminal.
+          await key(KEY.j, "command");
+          await key(KEY.j, "command");
+          await must(() => speak().textContent === "Speak", () => "the button says " + speak().textContent);
+          await held("down");
+          await held("up");
+          await must(() => /voice is off/.test(shown(".tk-note-line")[0]?.textContent ?? ""), "it does not say that the voice is off");
+          await picture("dark-page-voice-off");
+          await click(one(".tk-note-line button", "Turn it on"));
+          await must(() => speak().textContent === "Speak (Claude)", () => "turned on, the button says " + speak().textContent, 8000);
+          await footer("listening\u2026");
+          await held("down");
+          await must(() => speak().textContent === "Listening", () => "held, the button says " + speak().textContent);
+          await picture("dark-page-voice");
+          await wants("Light");
+          await picture("light-page-voice");
+          await footer("Transcribing\u2026");
+          await held("up");
+          await must(() => speak().textContent === "Writing", () => "let go, the button says " + speak().textContent);
+          await footer("\u23F8 manual mode on");
+          await must(() => field().value === "Water the beds tomorrow", () => "the box holds " + JSON.stringify(field().value));
+          await resize(SMALL);
+          fits("the box with Speak, small");
+          await picture("light-page-voice-small");
+          await resize(LARGE);
+          await wants("Dark");
+          // Space held in the empty box does the same, and leaves no space behind.
+          await click(field());
+          await wipe();
+          await footer("listening\u2026");
+          heard.length = 0;
+          await hand("hold 49 1500");
+          await footer("");
+          await must(() => field().value === "Water the beds tomorrow", () => "after Space the box holds " + JSON.stringify(field().value) + ", and Tether heard " + heard.join());
+          if (heard[0] !== "hold" || !heard.includes("go")) throw new Error("Space did not hold it: " + heard.join());
+          // In words it is a space.
+          await key(KEY.end);
+          heard.length = 0;
+          await hand("hold 49 700");
+          if (heard.length || !/tomorrow {2,}$/.test(field().value)) throw new Error("Space in words: " + JSON.stringify(field().value) + " " + heard.join());
+          await wipe();
+        } finally {
+          api.talkVoice = voice;
+        }
         const mode = () => click(one('.tk-row [data-to="mode"]'));
         await mode();
         await opens("What Claude asks for");
