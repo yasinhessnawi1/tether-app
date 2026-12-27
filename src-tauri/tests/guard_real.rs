@@ -293,6 +293,8 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     println!("GUARD auto, main is marked as test: a persona says go on, held {held}");
     assert!(!held);
     ptys.guard().give(vec![repo.right()]);
+    // What goes on after a persona's turn is still the persona's, until the person says something.
+    assert!(!goes(&auto, &|| types(&auto, &says(27)), 27));
 
     // A right that is taken back while a turn runs is gone for the rest of that turn.
     repo.anew();

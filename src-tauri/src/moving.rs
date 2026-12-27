@@ -560,7 +560,10 @@ fn here(on: &Machine, step: Step) -> Result<Value, String> {
         Step::Left { dir } => out(parcel::left(&full(&dir))?),
         Step::Began { id } => out(crate::guard::began::has(tether, &id)),
         Step::BeganByPersona { id } => {
-            crate::guard::began::room(tether, |s| !sessions::is_gone(s))?;
+            // One that comes back is known here already.
+            if !crate::guard::began::has(tether, &id) {
+                crate::guard::began::room(tether, |s| !sessions::is_gone(s))?;
+            }
             out(crate::guard::began::add(tether, &id)?)
         }
     }
