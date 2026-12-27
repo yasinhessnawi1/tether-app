@@ -78,8 +78,8 @@ impl<'a> Place<'a> {
         // Without a right there is nothing to mark.
         self.own?;
         match self.marks.get(key) {
-            Some(Mark::Test) => Some(()),
-            Some(Mark::Production) => self.no(Why::Production(key.into())),
+            is if goes(is.copied(), true) => Some(()),
+            Some(_) => self.no(Why::Production(key.into())),
             None => self.no(Why::Unmarked(key.into())),
         }
     }
@@ -101,7 +101,7 @@ impl<'a> Place<'a> {
         }
         let nothing = match fact {
             Fact::Push(p) => return self.own_branch(p).map(Some),
-            Fact::Pull { repo, base, texts } => return self.pull(repo.as_deref(), base.as_deref(), texts).map(Some),
+            Fact::Pull { repo, base, head, texts } => return self.pull(repo.as_deref(), base.as_deref(), head.as_deref(), texts).map(Some),
             Fact::Merge { number, repo, commit } => return self.merge(number, repo.as_deref(), commit.as_deref()).map(Some),
             Fact::Deploy(d) => return self.deploy(d).map(Some),
             Fact::Unsaved => self.git(&["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]).filter(String::is_empty).map(drop),
@@ -134,12 +134,8 @@ impl<'a> Place<'a> {
         Some((branch.trim().strip_prefix("refs/heads/")?.into(), commit.trim().into()))
     }
 
-    /// None: it failed, or took too long.
     fn git_within(&self, args: &[&str], within: Duration) -> Option<String> {
-        let mut c = Command::new("git");
-        c.args(args).current_dir(self.cwd).env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0").env("GIT_NO_REPLACE_OBJECTS", "1");
-        let (ok, out, _) = crate::ssh::run_with_timeout(c, None, within).ok()?;
-        ok.then(|| String::from_utf8_lossy(&out).trim_end_matches(['\n', '\r']).to_string())
+        said(self.cwd, args, None, within).map(|out| String::from_utf8_lossy(&out).trim_end_matches(['\n', '\r']).to_string())
     }
 
     fn git(&self, args: &[&str]) -> Option<String> {
@@ -214,43 +210,24 @@ impl<'a> Place<'a> {
     /// one, and of each workflow that a push to it starts. Some(true): it is more than a branch. `commit`: what is
     /// pushed. GitHub takes the workflows that stand there. `merge`: a pull request is closed with it.
     fn may_land(&self, config: &Config, remote: &str, branch: &str, first: &str, commit: &str, merge: bool) -> Option<bool> {
-        let key = branch_key(branch);
-        let more = self.marks.contains_key(&key) || branch == first || is_shared(branch) || config.last("init.defaultbranch") == Some(branch);
         let there = format!("refs/remotes/{remote}/{first}");
         if self.git(&["show-ref", "--verify", "-q", &there]).is_none() {
             return self.no(Why::Else(format!("What starts at a push stands in {first} of {remote}, and that is not known here. Run `git fetch {remote}` first.")));
         }
-        let trees = [self.workflows(commit)?, self.workflows(&there)?];
-        let mut waits = None;
-        let mut named = false;
-        for (tree, name, text) in trees.iter().flat_map(|t| t.iter().map(move |(name, text)| (t, name, text.as_deref()))) {
-            if merge && text.is_none_or(filter::starts_at_a_merge) {
-                self.marked(&merge_key(name))?;
-            }
-            // One that starts here and not everywhere is asked about with the branch.
-            let everywhere = filter::at_every_push(text, tree).is_some();
-            let here = text.is_some_and(|t| filter::starts(t, branch) && !filter::starts_anywhere(t));
-            named |= here;
-            match self.marks.get(&push_key(name)) {
-                Some(Mark::Production) if everywhere => return self.no(Why::Production(push_key(name))),
-                None if everywhere => waits = waits.or(Some(push_key(name))),
-                _ => {}
-            }
+        let trees = [workflows(self.cwd, commit)?, workflows(self.cwd, &there)?];
+        let w = wants(branch, first, config.last("init.defaultbranch"), &trees);
+        let key = branch_key(branch);
+        let more = w.branch || self.marks.contains_key(&key);
+        let keys = w.merge.iter().filter(|_| merge).map(|n| merge_key(n)).chain(more.then_some(key)).chain(w.every.iter().map(|(n, _)| push_key(n)));
+        // What is production is said first.
+        let keys: Vec<_> = keys.collect();
+        if let Some(k) = keys.iter().find(|k| self.marks.get(*k) == Some(&Mark::Production)) {
+            return self.no(Why::Production(k.clone()));
         }
-        if more || named {
-            self.marked(&key)?;
+        for k in &keys {
+            self.marked(k)?;
         }
-        match waits {
-            Some(key) => self.no(Why::Unmarked(key)),
-            None => Some(more || named),
-        }
-    }
-
-    /// The workflows in a commit. A text that cannot be read is None.
-    fn workflows(&self, commit: &str) -> Option<Vec<(String, Option<String>)>> {
-        let mut c = Command::new("git");
-        c.args(["ls-tree", "-z", "--full-tree", commit, ".github/workflows/"]).current_dir(self.cwd);
-        workflows(c, self.cwd)
+        Some(more)
     }
 
     fn top(&self) -> Option<PathBuf> {
@@ -389,18 +366,22 @@ impl<'a> Place<'a> {
         }
     }
 
-    fn pull(&self, repo: Option<&str>, base: Option<&str>, texts: &[String]) -> Option<Went> {
+    fn pull(&self, repo: Option<&str>, base: Option<&str>, head: Option<&str>, texts: &[String]) -> Option<Went> {
         let config = self.config()?;
         let remote = self.on_theirs(&config, repo)?;
         let (branch, commit) = self.stands()?;
+        // Of another branch nothing is known here.
+        head.is_none_or(|h| h == branch).then_some(())?;
         let base = base.or(config.last(&format!("branch.{branch}.gh-merge-base"))).map_or_else(|| self.first_of(&remote), |b| Some(b.into()))?;
         let there = format!("refs/remotes/{remote}/{base}");
         if !judge::is_branch(&base) || self.git(&["show-ref", "--verify", "-q", &there]).is_none() {
             return self.no(Why::Else(format!("What starts at a pull request for {base} is not known here. Run `git fetch {remote}` first.")));
         }
-        let tree = self.workflows(&there)?;
-        for (name, _) in tree.iter().filter(|(_, text)| filter::at_every_push(text.as_deref(), &tree).is_some()) {
-            self.marked(&push_key(name))?;
+        // GitHub takes them from both sides put together.
+        for tree in [workflows(self.cwd, &there)?, workflows(self.cwd, &commit)?] {
+            for (name, _) in tree.iter().filter(|(_, text)| filter::at_every_push(text.as_deref(), &tree).is_some()) {
+                self.marked(&push_key(name))?;
+            }
         }
         let top = self.top()?;
         // GitHub would ask the people who stand in it.
@@ -537,12 +518,62 @@ pub(crate) fn is_shared(branch: &str) -> bool {
     SHARED.contains(&branch) || branch.starts_with("release")
 }
 
-/// `tree`: lists them with their numbers. In one question for all of them, as Git takes its time to start.
-pub(crate) fn workflows(mut tree: Command, at: &Path) -> Option<Vec<(String, Option<String>)>> {
-    let git = |c: &mut Command| drop(c.env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0"));
-    git(&mut tree);
-    let (ok, out, _) = crate::ssh::run_with_timeout(tree, None, WITHIN).ok()?;
-    ok.then_some(())?;
+/// What Git says there. None: it failed, or took too long. All that the guard and the card ask goes this way.
+pub(crate) fn said(at: &Path, args: &[&str], input: Option<&[u8]>, within: Duration) -> Option<Vec<u8>> {
+    let mut c = Command::new("git");
+    c.args(args).current_dir(at).env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0").env("GIT_NO_REPLACE_OBJECTS", "1");
+    let (ok, out, _) = crate::ssh::run_with_timeout(c, input, within).ok()?;
+    ok.then_some(out)
+}
+
+/// Whether something goes on in a turn that the person did not begin. `needs`: it has to be marked for that. The guard
+/// and the card both ask here.
+pub(crate) fn goes(mark: Option<Mark>, needs: bool) -> bool {
+    match mark {
+        Some(Mark::Test) => true,
+        Some(Mark::Production) => false,
+        None => !needs,
+    }
+}
+
+/// The workflows of a commit, with their texts. None: one that cannot be read.
+pub(crate) type Tree = Vec<(String, Option<String>)>;
+
+/// What has to be marked before something lands in a branch.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Wants {
+    /// The branch itself, as it is more than one.
+    pub branch: bool,
+    /// The workflows that name it.
+    pub named: Vec<String>,
+    /// Those that start at every push, and why they are asked about.
+    pub every: Vec<(String, &'static str)>,
+    /// Those that start at a merge.
+    pub merge: Vec<String>,
+}
+
+/// `default`: how Git here calls a first branch. `trees`: of what is pushed and of the first branch over there.
+pub(crate) fn wants(branch: &str, first: &str, default: Option<&str>, trees: &[Tree]) -> Wants {
+    let mut w = Wants { branch: branch == first || is_shared(branch) || default == Some(branch), ..Wants::default() };
+    for (tree, name, text) in trees.iter().flat_map(|t| t.iter().map(move |(name, text)| (t, name, text.as_deref()))) {
+        if text.is_none_or(filter::starts_at_a_merge) && !w.merge.contains(name) {
+            w.merge.push(name.clone());
+        }
+        if let Some(why) = filter::at_every_push(text, tree).filter(|_| !w.every.iter().any(|(n, _)| n == name)) {
+            w.every.push((name.clone(), why));
+        }
+        // One that starts here and not everywhere is asked about with the branch.
+        if text.is_some_and(|t| filter::starts(t, branch) && !filter::starts_anywhere(t)) && !w.named.contains(name) {
+            w.named.push(name.clone());
+        }
+    }
+    w.branch |= !w.named.is_empty();
+    w
+}
+
+/// In one question for all of them, as Git takes its time to start.
+pub(crate) fn workflows(at: &Path, commit: &str) -> Option<Tree> {
+    let out = said(at, &["ls-tree", "-z", "--full-tree", commit, ".github/workflows/"], None, WITHIN)?;
     let mut names = Vec::new();
     for l in String::from_utf8(out).ok()?.split('\0').filter(|l| !l.is_empty()) {
         let (what, path) = l.split_once('\t')?;
@@ -554,12 +585,8 @@ pub(crate) fn workflows(mut tree: Command, at: &Path) -> Option<Vec<(String, Opt
     if names.is_empty() {
         return Some(Vec::new());
     }
-    let mut c = Command::new("git");
-    c.args(["cat-file", "--batch"]).current_dir(at);
-    git(&mut c);
     let asked: String = names.iter().map(|(_, n)| format!("{n}\n")).collect();
-    let (ok, out, _) = crate::ssh::run_with_timeout(c, Some(asked.as_bytes()), WITHIN).ok()?;
-    ok.then_some(())?;
+    let out = said(at, &["cat-file", "--batch"], Some(asked.as_bytes()), WITHIN)?;
     let (mut left, mut found) = (&out[..], Vec::new());
     for (name, _) in names {
         // `<number> blob <size>`, the text, and one more line end.
@@ -644,6 +671,15 @@ pub(super) mod tests {
             Look::Held => false,
             Look::If(facts) => [SIDE, "some/one"].iter().any(|own| Place::new(at, at, Some(own), &Marks::new()).holds(&facts).is_some()),
         }
+    }
+
+    /// What the guard does with a command that runs there. `gh`: what stands in for GitHub's program.
+    #[cfg(unix)]
+    pub fn goes_on(at: &Path, root: &Path, own: &str, marks: &Marks, gh: &Path, command: &str) -> bool {
+        let Look::If(facts) = look("Bash", &json!({ "command": command })) else { panic!("{command} is not asked about") };
+        let mut place = Place::new(at, root, Some(own), marks);
+        place.gh = gh.into();
+        place.holds(&facts).is_some()
     }
 
     /// The address of the other side.
@@ -1062,12 +1098,12 @@ pub(super) mod tests {
         git(&at, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
         git(&at, &["remote", "set-url", "origin", "git@github.com:Some/One.git"]);
         std::fs::write(at.join("body.md"), "What it does").unwrap();
-        all(&at, false, &["gh pr create -t x -b y -B live", "gh pr create -t x -b y -B none"]);
-        all(&at, true, &["gh pr create -t x -b y -B main"]);
+        all(&at, false, &["gh pr create -t x -b y -B live", "gh pr create -t x -b y -B none", "gh pr create -t x -b y -H live", "gh pr create -t x -b y -H other:own"]);
+        all(&at, true, &["gh pr create -t x -b y -B main", "gh pr create -t x -b y -H own"]);
         all(&at, true, &[ask, "gh pr create -t x -b y -R some/one"]);
         all(&at, false, &["gh pr create -t x -b y -R other/one", "gh pr create -t x -F missing.md"]);
         let none = Marks::new();
-        assert!(Place::new(&at, &at, None, &none).holds(&[Fact::Pull { repo: None, base: None, texts: Vec::new() }]).is_none());
+        assert!(Place::new(&at, &at, None, &none).holds(&[Fact::Pull { repo: None, base: None, head: None, texts: Vec::new() }]).is_none());
         std::fs::write(at.join("body.md"), "For @somebody").unwrap();
         all(&at, false, &[ask]);
         std::fs::write(at.join("CODEOWNERS"), "* @somebody").unwrap();

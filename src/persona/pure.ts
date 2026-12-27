@@ -411,9 +411,12 @@ export function mainLine(m: RightMain): string {
   return `Whether GitHub protects ${b} is not known.`;
 }
 
+/** What happens to one that has no mark. */
+export const unmarked = (w: { free: boolean }): string => (w.free ? "Not marked: goes through" : "Not marked: waits");
+
 /** How many still wait for a mark. */
-export function notMarked(ways: { key: string }[], marks: ReadonlyMap<string, unknown>): string {
-  const n = ways.filter((w) => !marks.has(w.key)).length;
+export function notMarked(ways: { key: string; free: boolean }[], marks: ReadonlyMap<string, unknown>): string {
+  const n = ways.filter((w) => !w.free && !marks.has(w.key)).length;
   return n ? `${n} not marked, so ${n === 1 ? "it waits" : "they wait"}.` : "";
 }
 

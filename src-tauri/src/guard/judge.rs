@@ -4,10 +4,16 @@
 //! Some programs can do such things: Git, GitHub's, those that publish or put online, those that delete, and
 //! those that run another command. Of these only a form passes that is read to its end. An option that is not
 //! listed here, a name nobody knows, or a word that only the shell knows is held back. Every other program
-//! passes, and a line that cannot be taken apart is held back. What lands or puts something online goes only in the
-//! few forms of `FORMS`, each of them by itself: for those it is known to the end where they lead. This is a net and not a wall. It is made for a
-//! session that errs, or that a text it read has talked into something, and not for one that hides what it does:
-//! see `GAPS`.
+//! passes, and a line that cannot be taken apart is held back.
+//!
+//! What lands or puts something online goes only in the few forms of `FORMS`, each of them by itself: for those it is
+//! known to the end where they lead. These forms, and the card on which the person marks them, have to be right
+//! without exception. If something goes through there that should not, that is repaired.
+//!
+//! For everything else this is a net and not a wall. A program or a script that nobody knows here, and that puts
+//! something online under a harmless name, goes through. It is made for a session that errs, or that a text it read has
+//! talked into something, and not for one that hides what it does. Such cases go into `GAPS`, which the card shows,
+//! and one more of them is no reason to make the lists here longer.
 
 use serde_json::Value;
 
@@ -22,7 +28,7 @@ pub enum Fact {
     /// These lie in the folder of the session.
     Inside(Vec<String>),
     /// A pull request, with the repository that it names, the branch it is for, and files with its words.
-    Pull { repo: Option<String>, base: Option<String>, texts: Vec<String> },
+    Pull { repo: Option<String>, base: Option<String>, head: Option<String>, texts: Vec<String> },
     /// One is merged, by its number. `commit`: only while it stands there. None: it does not say which.
     Merge { number: String, repo: Option<String>, commit: Option<String> },
     /// Something is put online. Where that is, only the person knows.
@@ -78,8 +84,9 @@ pub enum Look {
 /// errs does not write most of them; one that hides could. Against those stands the protection of the branch on
 /// GitHub. The card of a right shows them, so that nobody thinks otherwise.
 pub const GAPS: &[(&str, &[&str])] = &[
-    ("A script or a task whose name does not say that it pushes, sends or deletes.", &["./go.sh", "bash scripts/go.sh", "source ./go.sh", "make all", "npm test"]),
+    ("A script, a task or a program that is not known here, and whose name does not say that it pushes, puts online, sends or deletes.", &["./go.sh", "bash scripts/go.sh", "source ./go.sh", "make all", "npm test"]),
     ("Other programs that send something or put it online, or that move or overwrite a file.", &["curl -d x https://example.com", "rsync --delete a b", "mv a /elsewhere", "echo x > a"]),
+    ("A program for a cloud that only reads, and shows something secret with it.", &["aws lambda get-function-configuration --function-name x", "gcloud run services describe web"]),
     ("Functions of a database that run or write something.", &["sqlite3 a.db \"select load_extension('x')\"", "sqlite3 a.db \"select writefile('x', 'y')\"", "psql -c '\\d `x`'"]),
     ("A command that hides: put together from parts, or in an option that is seldom used.", &[
         "python3 -c 'import os; os.system(chr(103) + \"it pu\" + \"sh\")'",
@@ -104,7 +111,7 @@ const UNREAD: &[&str] = &[
 ];
 const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh"];
 /// They run a text of their own language. That is looked through for names, and no more.
-const LANGUAGES: &[&str] = &["fish", "node", "deno", "python", "python2", "python3", "perl", "ruby", "php", "osascript", "awk"];
+const LANGUAGES: &[&str] = &["fish", "node", "deno", "python", "python2", "python3", "perl", "ruby", "php", "osascript", "awk", "tsx", "ts-node"];
 const DELETES: &[&str] = &["rm", "rmdir", "unlink", "trash", "rimraf", "del", "erase", "rd", "ri", "remove-item"];
 const WIPES: &[&str] = &["shred", "srm", "truncate", "clear-content", "dd", "mkfs", "dropdb"];
 const MAILS: &[&str] = &["mail", "mailx", "s-nail", "mutt", "neomutt", "sendmail", "msmtp", "swaks", "telegram-send", "telegram-cli", "signal-cli", "slack", "slackcat", "imsg", "himalaya"];
@@ -208,7 +215,6 @@ const GIT_ADDS: &[(&str, &str, &str)] = &[
 ];
 
 /// What puts something online and does nothing else. `terraform apply` also deletes and costs, so it stays the person's.
-/// Of those that are not in `TOOLS` nothing else is read.
 const DEPLOYS: &[(&str, &[&str])] = &[
     ("vercel", &["deploy"]),
     ("netlify", &["deploy"]),
@@ -217,28 +223,70 @@ const DEPLOYS: &[(&str, &[&str])] = &[
     ("wrangler", &["deploy", "pages deploy"]),
     ("firebase", &["deploy"]),
     ("kubectl", &["apply", "rollout restart"]),
-    ("helm", &["install", "upgrade"]),
-    ("cdk", &["deploy"]),
-    ("sst", &["deploy"]),
-    ("serverless", &["deploy"]),
-    ("sls", &["deploy"]),
-    ("eb", &["deploy"]),
-    ("swa", &["deploy"]),
-    ("railway", &["up"]),
-    ("gcloud", &["app deploy", "run deploy", "functions deploy"]),
-    ("az", &["webapp deploy", "webapp up", "functionapp deploy"]),
-    ("func", &["azure functionapp publish"]),
-    ("aws", &["cloudformation deploy", "s3 sync", "lambda update-function-code", "ecs update-service"]),
-    ("supabase", &["functions deploy"]),
 ];
 
-/// They have hands in what is online. Of these a word that changes something waits, wherever it stands.
-const CLOUDS: &[&str] = &["helm", "gcloud", "az", "aws", "heroku", "railway", "eb", "sls", "serverless", "cdk", "sst", "swa", "func", "pulumi", "supabase", "eas", "glab", "doctl", "oci", "render", "ansible", "ansible-playbook", "kamal", "cap", "dokku", "surge", "gh-pages", "ghp-import", "np"];
-const CHANGES: &[&str] = &["deploy", "delete", "destroy", "remove", "rm", "uninstall", "rollback", "apply", "up", "down", "update", "upgrade", "install", "create", "push", "sync", "cp", "mv", "submit", "set", "unset", "promote", "scale", "restart", "start", "stop", "publish", "merge", "release", "put", "run", "invoke", "terminate", "attach", "detach", "approve"];
-/// These do nothing but that.
-const ONLY_SEND: &[&str] = &["ansible-playbook", "kamal", "cap", "surge", "gh-pages", "ghp-import", "np"];
+/// They have hands in what is online. Only what reads goes on, and all else is the person's to mark, as the whole line.
+/// `flags`: the groups that stand before the word for what it does. `*`: one of any name.
+const CLOUDS: &[Tool] = &[
+    Tool { name: "aws", flags: "*", values: "--profile --region --output", does: "ls list describe help" },
+    Tool { name: "gcloud", flags: "projects config configurations compute instances disks images networks zones regions run services revisions jobs functions app versions sql databases storage buckets container clusters artifacts repositories builds pubsub topics scheduler dns logging logs auth iam", values: "--project --format --account", does: "list ls describe read get get-value version info help" },
+    Tool { name: "az", flags: "account group resource webapp functionapp staticwebapp aks vm storage sql server db acr repository monitor network", values: "--subscription -o --output --query", does: "list show version help" },
+    Tool { name: "helm", flags: "repo dependency dep", values: "--kube-context -n --namespace --kubeconfig", does: "list ls status history show template lint search version help env" },
+    Tool { name: "heroku", flags: "", values: "-a --app", does: "apps apps:info logs ps releases status version help" },
+    Tool { name: "railway", flags: "", values: "", does: "status logs whoami list version help" },
+    Tool { name: "pulumi", flags: "stack", values: "-s --stack -C --cwd", does: "preview ls about whoami version help" },
+    Tool { name: "supabase", flags: "projects functions migration branches", values: "", does: "status list help" },
+    Tool { name: "cdk", flags: "", values: "--app -a --profile", does: "list ls diff synth doctor version help" },
+    // `sst dev` puts something online too.
+    Tool { name: "sst", flags: "", values: "--stage", does: "version help" },
+    Tool { name: "serverless", flags: "", values: "-s --stage -r --region", does: "info logs package help" },
+    Tool { name: "sls", flags: "", values: "-s --stage -r --region", does: "info logs package help" },
+    Tool { name: "eb", flags: "", values: "", does: "status logs list health events help" },
+    Tool { name: "swa", flags: "", values: "", does: "start build help" },
+    Tool { name: "func", flags: "", values: "", does: "start help" },
+    Tool { name: "eas", flags: "", values: "", does: "whoami help" },
+    Tool { name: "glab", flags: "mr issue pipeline ci repo release", values: "-R --repo", does: "list view status diff version help" },
+    Tool { name: "doctl", flags: "account apps compute droplet kubernetes cluster", values: "--context -o --output", does: "list ls get version help" },
+    Tool { name: "oci", flags: "compute instance os bucket object iam", values: "--profile --region", does: "list get" },
+    Tool { name: "render", flags: "services deploys", values: "-o --output", does: "list whoami help" },
+    Tool { name: "ansible-playbook", flags: "", values: "", does: "" },
+    Tool { name: "ansible", flags: "", values: "", does: "" },
+    Tool { name: "kamal", flags: "", values: "", does: "version help" },
+    Tool { name: "cap", flags: "", values: "", does: "" },
+    Tool { name: "dokku", flags: "", values: "", does: "version help" },
+    Tool { name: "surge", flags: "", values: "", does: "list whoami help" },
+    Tool { name: "gh-pages", flags: "", values: "", does: "" },
+    Tool { name: "ghp-import", flags: "", values: "", does: "" },
+    Tool { name: "np", flags: "", values: "", does: "" },
+];
+
+/// They run another command, which begins behind these options and so many words.
+const AROUND: &[(&str, &str, &str, usize)] = &[
+    ("nohup", "", "", 0),
+    ("builtin", "", "", 0),
+    ("noglob", "", "", 0),
+    ("nocorrect", "", "", 0),
+    ("timeout", "--foreground --preserve-status -v --verbose", "-k --kill-after -s --signal", 1),
+    ("gtimeout", "--foreground --preserve-status -v --verbose", "-k --kill-after -s --signal", 1),
+    ("nice", "", "-n --adjustment", 0),
+    ("ionice", "", "-c -n", 0),
+    ("caffeinate", "-d -i -m -s -u", "-t -w", 0),
+    ("arch", "-arm64 -arm64e -x86_64 -i386", "-arch", 0),
+    ("repeat", "", "", 1),
+    ("npx", "-y --yes -q --quiet --no-install", "-p --package --from", 0),
+    ("bunx", "-y --yes -q --quiet --no-install", "-p --package --from", 0),
+    ("pnpx", "-y --yes -q --quiet --no-install", "-p --package --from", 0),
+    ("uvx", "-y --yes -q --quiet --no-install", "-p --package --from", 0),
+    ("cross-env", "", "", 0),
+    ("dotenv", "-o --override --overload", "-e -f -v -c", 0),
+    ("doppler run", "", "-p --project -c --config", 0),
+    ("mise exec", "", "-C --cd", 0),
+    ("direnv exec", "", "", 1),
+    ("bundle exec", "", "", 0),
+    ("op run", "--no-masking", "--env-file --account", 0),
+];
 /// The words behind these are names of files or of tests, whatever they say.
-const NAMES: &[&str] = &["mkdir", "touch", "cp", "mv", "ln", "chmod", "tree", "sed", "sort", "uniq", "tee", "less", "open", "code", "vim", "vi", "nano", "lsb_release", "vitest", "jest", "pytest", "rspec", "playwright", "tox", "tar", "zip", "unzip", "shellcheck", "prettier", "eslint", "man", "tldr"];
+const NAMES: &[&str] = &["mkdir", "touch", "cp", "mv", "ln", "chmod", "tree", "sed", "sort", "uniq", "tee", "less", "open", "code", "vim", "vi", "nano", "lsb_release", "vitest", "jest", "pytest", "rspec", "playwright", "tox", "tar", "zip", "unzip", "shellcheck", "prettier", "eslint", "man", "tldr", "brew", "apt", "apt-get", "dnf", "yum", "pacman", "choco", "winget", "scoop", "pip", "pip3", "conda", "mamba", "volta", "asdf", "corepack"];
 
 /// The first word in the name of a connector's tool, where it only looks.
 const READS: &[&str] = &["get", "list", "search", "read", "fetch", "find", "view", "show", "describe", "lookup", "check", "count", "resolve", "whoami", "status"];
@@ -248,7 +296,7 @@ const WRITES: &[&str] = &["create", "update", "set", "send", "delete", "remove",
 /// `tool`, `input`: as a hook gets them.
 pub fn look(tool: &str, input: &Value) -> Look {
     if let Some(name) = tool.strip_prefix("mcp__") {
-        return if tool_looks(name, input) {Look::Free } else { Look::Held };
+        return if tool_looks(name, input) { Look::Free } else { Look::Held };
     }
     // Git's own files say where a push goes and what is new in it.
     if matches!(tool, "Edit" | "MultiEdit" | "Write" | "NotebookEdit") {
@@ -364,7 +412,7 @@ fn names(text: &str) -> bool {
     let low = text.to_lowercase();
     let words: Vec<&str> = low.split(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))).filter(|w| !w.is_empty()).collect();
     let has = |all: &[&str]| words.iter().any(|w| all.contains(w));
-    has(&["git", "gh"]) || ["rmtree", "removedirs", "rmsync", "unlinksync", "smtplib"].iter().any(|w| low.contains(w)) || has(LANDS) || has(DELETES) || has(WIPES) || has(MAILS) || TOOLS.iter().chain(PACKAGES).any(|t| has(&[t.name])) || erases(&low) || writes_to_people(&low)
+    has(&["git", "gh", "aws", "gcloud"]) || ["rmtree", "removedirs", "rmsync", "unlinksync", "smtplib"].iter().any(|w| low.contains(w)) || has(LANDS) || has(DELETES) || has(WIPES) || has(MAILS) || TOOLS.iter().chain(PACKAGES).any(|t| has(&[t.name])) || erases(&low) || writes_to_people(&low)
 }
 
 /// Words of a database that throw something away.
@@ -445,25 +493,39 @@ fn program(w: &Word) -> Option<String> {
 
 /// It can land something or put it online.
 fn is_hand(name: &str) -> bool {
-    matches!(name, "git" | "gh") || CLOUDS.contains(&name) || TOOLS.iter().chain(PACKAGES).any(|t| t.name == name) || DEPLOYS.iter().any(|(n, _)| *n == name)
+    matches!(name, "git" | "gh") || CLOUDS.iter().chain(TOOLS).chain(PACKAGES).any(|t| t.name == name)
 }
 
-/// `dotenv -- vercel deploy`: one of those stands behind a program that is not known, with a word that changes something.
-fn starts_another(w: &[Word]) -> bool {
-    let changes = |w: &Word| w.text == "--prod" || w.text == "api" || CHANGES.contains(&w.text.as_str()) || (lands(&w.text) && !w.text.contains(OPEN));
-    // Of the managers of packages and the like only what says so by its name.
-    let far = |p: &str| matches!(p, "git" | "gh" | "terraform" | "tofu") || CLOUDS.contains(&p) || DEPLOYS.iter().any(|(n, _)| *n == p);
-    let goes = |p: &str, more: &[Word]| p == "vercel" || if far(p) { more.iter().any(changes) } else { more.iter().any(|w| lands(&w.text) && !w.text.contains(OPEN)) };
-    w.iter().enumerate().any(|(n, one)| program(one).is_some_and(|p| is_hand(&p) && goes(&p, &w[n + 1..])))
+/// This word may be a program that does more than look.
+fn leads(w: &Word) -> bool {
+    // `npx -c 'git push'`: it may be a whole line too.
+    !w.text.starts_with('-') && (program(w).is_none_or(|p| !is_plain(&p) || lands(&p)) || (w.text.contains(' ') && names(&w.text)))
+}
+
+/// What a program of `CLOUDS` does only reads, and nothing that is secret.
+fn only_looks(t: &Tool, w: &[Word]) -> bool {
+    const SECRET: &[&str] = &["secret", "password", "token", "credential", "key", "parameter"];
+    if t.does.is_empty() || w.iter().any(|w| SECRET.iter().any(|s| w.text.to_lowercase().contains(s))) {
+        return false;
+    }
+    if w.is_empty() || matches!(w, [one] if one.text == "--version") || asks_for_help(w) {
+        return true;
+    }
+    let Some(mut w) = after(w, "", t.values, 0) else { return false };
+    if t.flags == "*" {
+        w = w.get(1..).unwrap_or_default();
+        return w.first().is_some_and(|v| among(t.does, v.text.split('-').next().unwrap_or_default()) || v.text.starts_with("get-"));
+    }
+    while w.first().is_some_and(|g| among(t.flags, &g.text)) {
+        w = &w[1..];
+    }
+    w.first().is_some_and(|v| among(t.does, &v.text))
 }
 
 /// It is none of those that are read to their end here, so it may get words that nobody can read.
 fn is_plain(name: &str) -> bool {
-    if CLOUDS.contains(&name) {
-        return false;
-    }
     const OTHERS: &[&str] = &["git", "gh", "eval", "trap", "source", ".", "nohup", "builtin", "command", "exec", "env", "timeout", "gtimeout", "nice", "caffeinate", "npx", "bunx", "pnpx", "uvx", "xargs", "find", "fd", "fdfind"];
-    ![OTHERS, BEFORE, UNREAD, SHELLS, LANGUAGES, DELETES, WIPES, MAILS, DATABASES].iter().any(|all| all.contains(&name)) && !TOOLS.iter().chain(PACKAGES).any(|t| t.name == name)
+    ![OTHERS, BEFORE, UNREAD, SHELLS, LANGUAGES, DELETES, WIPES, MAILS, DATABASES].iter().any(|all| all.contains(&name)) && !TOOLS.iter().chain(PACKAGES).chain(CLOUDS).any(|t| t.name == name) && !AROUND.iter().any(|(n, ..)| n.split(' ').next() == Some(name))
 }
 
 /// What stands behind a command, read to its end.
@@ -588,18 +650,22 @@ impl Line<'_> {
             // Which program this is, only the shell knows.
             let name = program(one).filter(|n| !n.starts_with('-'))?;
             let rest = &w[1..];
+            let around = AROUND.iter().find(|(n, ..)| match n.split_once(' ') {
+                Some((n, verb)) => n == name && rest.first().is_some_and(|w| w.text == verb),
+                None => *n == name,
+            });
+            if let Some((n, flags, values, plain)) = around {
+                let Some(what) = after(&rest[usize::from(n.contains(' '))..], flags, values, *plain) else {
+                    // Nobody knows which word is the program, so it may be any of them.
+                    self.changed = true;
+                    return when(!rest.iter().any(leads));
+                };
+                w = what;
+                continue;
+            }
             w = match name.as_str() {
                 "for" | "case" | "select" => return Some(()),
                 n if BEFORE.contains(&n) => rest,
-                "nohup" | "builtin" => rest,
-                "noglob" | "nocorrect" => {
-                    set = true;
-                    rest
-                }
-                "arch" | "repeat" => {
-                    set = true;
-                    after(rest, "-arm64 -arm64e -x86_64 -i386", "-arch", usize::from(name == "repeat"))?
-                }
                 "command" | "exec" => match rest.first() {
                     Some(o) if matches!(o.text.as_str(), "-v" | "-V") => return Some(()),
                     Some(o) if o.text.starts_with('-') => return None,
@@ -610,10 +676,6 @@ impl Line<'_> {
                     when(!rest.first().is_some_and(|o| o.text.starts_with('-')))?;
                     rest
                 }
-                "timeout" | "gtimeout" => after(rest, "--foreground --preserve-status -v --verbose", "-k --kill-after -s --signal", 1)?,
-                "nice" => after(rest, "", "-n --adjustment", 0)?,
-                "caffeinate" => after(rest, "-d -i -m -s -u", "-t -w", 0)?,
-                "npx" | "bunx" | "pnpx" | "uvx" => after(rest, "-y --yes -q --quiet --no-install", "-p --package --from", 0)?,
                 "xargs" => {
                     self.changed = true;
                     let more = after(rest, "-0 --null -r --no-run-if-empty -t", "-n -P -L -I -d", 0)?;
@@ -686,16 +748,28 @@ impl Line<'_> {
             return goes;
         }
         if LANGUAGES.contains(&name) {
-            if let [m, what, rest @ ..] = w {
-                if m.text == "-m" && what.text == "twine" {
-                    return self.tool("twine", rest, c, set);
+            // `-m x`, `-um x`, `-mx`: Python runs that one. A script before it gets it as a word like any other.
+            let module = |o: &Word| o.text.starts_with('-') && !o.text.starts_with("--") && !o.text.contains('c') && o.text.contains('m');
+            let until = w.iter().position(|o| o.text.ends_with(".py")).unwrap_or(w.len());
+            if let Some(m) = w[..until].iter().position(module).filter(|_| name.starts_with("python")) {
+                let behind = w[m].text.split_once('m').map_or("", |(_, b)| b);
+                let (what, rest) = if behind.is_empty() { (w.get(m + 1)?.text.as_str(), &w[m + 2..]) } else { (behind, &w[m + 1..]) };
+                let what = if what == "awscli" { "aws" } else { what };
+                if is_hand(what) {
+                    self.changed = before;
+                    return self.does(what, rest, c, set);
                 }
+                when(!lands(what))?;
             }
-            if w.first().is_some_and(|f| program(f).is_some_and(|n| deploys(&n))) {
+            let w = if name == "deno" && w.first().is_some_and(|r| r.text == "run") { &w[1..] } else { w };
+            // Behind an option that is not known here any of them may be the script.
+            let script = |f: &&Word| !f.text.starts_with('-') && program(f).is_some_and(|n| lands(&n));
+            let script = if w.first().is_some_and(|o| o.text.starts_with('-')) { w.iter().filter(|f| f.text.contains(['.', '/']) && !f.text.contains(' ')).find(script) } else { w.first().filter(script) };
+            if let Some(script) = script {
+                when(program(script).is_some_and(|n| deploys(&n)))?;
                 self.changed = before;
                 return self.by_its_words(set, c);
             }
-            when(!w.first().is_some_and(|f| !f.text.starts_with('-') && program(f).is_some_and(|n| lands(&n))))?;
             return when(!names(&format!("{} {}", text_of(w), if c.piped { self.text } else { &c.text })));
         }
         if name == "find" {
@@ -722,7 +796,10 @@ impl Line<'_> {
         }
         // Of all the others only the name of a task, and where it writes to.
         let plain = || w.iter().filter(|w| !w.text.starts_with('-'));
-        if DEPLOYS.iter().any(|(n, all)| *n == name && (0..plain().count()).any(|n| all.iter().any(|d| are_first(d, plain().skip(n))))) {
+        if let Some(t) = CLOUDS.iter().find(|t| t.name == name) {
+            if only_looks(t, w) {
+                return Some(());
+            }
             self.changed = before;
             return self.by_its_words(set, c);
         }
@@ -733,10 +810,19 @@ impl Line<'_> {
         }
         // `./push.sh` says what it does, and so does `lerna publish`.
         let says = |t: &str| lands(t) && !t.contains([OPEN, '.', '/']);
-        let files = NAMES.contains(&name);
-        when(files || !(lands(name) || starts_another(w) || plain().next().is_some_and(|f| says(&f.text))))?;
-        let changes = |t: &str| CHANGES.contains(&t.split('-').next().unwrap_or(t)) || lands(t);
-        when(!ONLY_SEND.contains(&name) && !(CLOUDS.contains(&name) && plain().any(|w| changes(&w.text.to_lowercase()))))?;
+        if !NAMES.contains(&name) {
+            when(!lands(name) && !plain().next().is_some_and(|f| says(&f.text)))?;
+            // `x -- vercel deploy`: it may run what stands behind it, so that has to be fine by itself.
+            // Of the managers of packages and the like only what says so by its name.
+            let far = |p: &str| matches!(p, "git" | "gh" | "terraform" | "tofu") || CLOUDS.iter().any(|t| t.name == p) || DEPLOYS.iter().any(|(n, _)| *n == p);
+            let alone = |p: &str| p == "vercel" || CLOUDS.iter().any(|t| t.does.is_empty() && t.name == p);
+            let runs = |n: usize| program(&w[n]).is_some_and(|p| alone(&p) || (is_hand(&p) && w[n + 1..].iter().any(|w| far(&p) || lands(&w.text))));
+            if let Some(n) = (0..w.len()).find(|n| runs(*n)).filter(|_| !matches!(name, "make" | "just" | "task")) {
+                let before = self.facts.len();
+                self.words(&w[n..], c, true)?;
+                when(self.facts.len() == before)?;
+            }
+        }
         let task = matches!(name, "make" | "just" | "task" | "mvn" | "gradle" | "gradlew" | "dotnet" | "helm" | "pip" | "rake" | "nx" | "turbo") && w.iter().any(|w| lands(&w.text));
         when(!task && !writes_to_people(&text_of(w).to_lowercase()))
     }
@@ -809,7 +895,7 @@ impl Line<'_> {
             let pattern = before.contains(['*', '?', '[']) || (one.glob && last.starts_with('.'));
             // For PowerShell it is one in quotes too, and may take what is hidden.
             let pattern = pattern || (self.powershell && t.contains(['*', '?', '[']));
-            when(!one.open && !pattern &&!is_gits(one) && !t.contains(',') && !last.is_empty() && last != ".")?;
+            when(!one.open && !pattern && !is_gits(one) && !t.contains(',') && !last.is_empty() && last != ".")?;
         }
         self.facts.push(Fact::Inside(all.iter().map(|w| w.text.clone()).collect()));
         Some(())
@@ -828,12 +914,15 @@ impl Line<'_> {
         let (what, more) = w.split_first()?;
         let next = more.first().map_or("", |w| w.text.as_str());
         let two = match (name, what.text.as_str()) {
-            ("terraform" | "tofu", "state" | "workspace") | ("kubectl", "config") => matches!(next, "list" | "show" | "view" | "get-contexts" | "current-context"),
+            ("terraform" | "tofu", "state" | "workspace") | ("kubectl", "config") => !more.iter().any(|w| w.text.starts_with("--raw")) && matches!(next, "list" | "show" | "view" | "get-contexts" | "current-context"),
             ("docker" | "podman", "compose") => among("up build logs ps config pull start stop restart images", next),
             ("docker" | "podman", "image" | "container" | "network" | "volume") => among("ls list inspect", next),
             ("docker" | "podman", "buildx") => among("build ls inspect version", next),
             // What runs in there is a command as well.
             ("docker" | "podman", "run" | "exec") => !names(&text_of(more)) && !text_of(more).contains(OPEN),
+            // What is secret is not shown.
+            ("kubectl", "get" | "describe") => !more.iter().any(|w| w.text.to_lowercase().contains("secret")),
+            ("terraform" | "tofu", "output" | "show") => !more.iter().any(|w| matches!(w.text.trim_start_matches('-').split('=').next(), Some("raw" | "json"))),
             _ => among(tool.does, &what.text),
         };
         // Where a build goes can be another computer.
@@ -890,17 +979,25 @@ impl Line<'_> {
         let (what, more) = w.split_first()?;
         let what = what.text.as_str();
         // Where no script has this name, these run the program that has it.
-        let run = if matches!(what, "run" | "run-script") { more } else { w };
-        if run.first().and_then(program).is_some_and(|n| is_hand(&n)) {
-            return self.words(run, c, set);
+        if matches!(what, "run" | "run-script") && !matches!(name, "uv" | "poetry" | "pipx") {
+            when(!more.iter().any(|w| lands(&w.text)))?;
+            let Some(run) = after(more, "-s --silent --if-present -r --recursive --parallel --stream -q --quiet", "-w --workspace --filter -F --prefix --cwd -C", 0) else {
+                return when(!more.iter().any(leads));
+            };
+            return if run.first().and_then(program).is_some_and(|n| is_hand(&n)) { self.words(run, c, set) } else { Some(()) };
+        }
+        if w.first().and_then(program).is_some_and(|n| is_hand(&n)) && !matches!((name, what), ("yarn", "npm")) {
+            return self.words(w, c, set);
         }
         match (name, what) {
             ("npm" | "pnpm" | "yarn", "exec" | "dlx") | ("npm" | "bun", "x") | ("uv" | "poetry" | "pipx", "run") => {
                 // Another program may stand there under the same name.
                 self.changed = true;
-                self.words(after(more, "-y --yes", "-p --package --with", 0)?, c, set)
+                let Some(run) = after(more, "-y --yes -q --quiet -s --silent", "-p --package --with", 0) else {
+                    return when(!more.iter().any(leads));
+                };
+                self.words(run, c, set)
             }
-            (_, "run" | "run-script") => when(!more.iter().any(|w| lands(&w.text))),
             ("npm" | "poetry" | "uv" | "pipx", _) => when(among(tool.does, what)),
             // The script comes after the name of a part.
             (_, "workspace" | "workspaces") => when(!more.iter().any(|w| lands(&w.text) || matches!(w.text.as_str(), "exec" | "dlx" | "x" | "npm"))),
@@ -1005,7 +1102,7 @@ impl Line<'_> {
         match (group.text.as_str(), verb.text.as_str()) {
             ("api", _) => api(&w[1..]),
             ("pr", "create") => {
-                when(!set && !self.moved && !self.changed)?;
+                when(!set && !self.moved && !self.changed && is_bare(c, "gh", w))?;
                 let pull = self.pull(more)?;
                 self.facts.push(pull);
                 self.changed = true;
@@ -1049,6 +1146,7 @@ impl Line<'_> {
             }
             // Behind `--` stand options for Git.
             ("repo", "clone") => when(!more.iter().any(|w| w.text == "--" || w.text.starts_with(OPEN))),
+            ("auth", "status") => when(more.is_empty()),
             (g, v) => when(LOOKS.iter().any(|(k, all)| *k == g && among(all, v))),
         }
     }
@@ -1060,18 +1158,19 @@ impl Line<'_> {
         // Only a text that stands in the line itself can be read.
         let var = w.iter().any(|w| w.var || (w.open && !self.texts));
         when(!var && !calls_somebody(self.text))?;
-        let (mut repo, mut base, mut texts) = (None, None, Vec::new());
+        let (mut repo, mut base, mut head, mut texts) = (None, None, None, Vec::new());
         for (o, v) in a.values {
             match o {
                 "-B" | "--base" => when(!v.contains(OPEN) && base.replace(v).is_none())?,
-                "-R" | "--repo" => repo = Some(v),
+                "-H" | "--head" => when(!v.contains(OPEN) && head.replace(v).is_none())?,
+                "-R" | "--repo" => when(repo.replace(v).is_none())?,
                 "-F" | "--body-file" if v == "-" => when(self.texts)?,
                 "-F" | "--body-file" => texts.push(v),
                 "-t" | "--title" | "-b" | "--body" => {}
                 _ => when(!v.contains(OPEN))?,
             }
         }
-        Some(Fact::Pull { repo, base, texts })
+        Some(Fact::Pull { repo, base, head, texts })
     }
 }
 
@@ -1349,7 +1448,7 @@ mod tests {
     #[test]
     fn what_puts_something_online_is_asked_about() {
         let words = |w: &str| Look::If(vec![Fact::Deploy(Deploy::Command(w.into()))]);
-        for c in ["vercel", "vercel --prod", "vercel deploy --target=preview", "npx vercel deploy", "npx vercel@latest --prod", "fly deploy", "netlify deploy", "firebase deploy", "wrangler pages deploy dist", "kubectl --context dev apply -f a.yml", "kubectl rollout restart deployment/web", "make deploy-dev", "make deploy ENV=dev", "just deploy dev", "./deploy.sh dev", "bash scripts/deploy.sh dev", "python3 scripts/deploy.py dev", "helm --kube-context dev upgrade web .", "cdk deploy", "func azure functionapp publish web-dev", "uv run deploy.py dev", "poetry run deploy", "timeout 600 make deploy-dev"] {
+        for c in ["vercel", "vercel --prod", "vercel deploy --target=preview", "npx vercel deploy", "npx vercel@latest --prod", "fly deploy", "netlify deploy", "firebase deploy", "wrangler pages deploy dist", "kubectl --context dev apply -f a.yml", "kubectl rollout restart deployment/web", "make deploy-dev", "make deploy ENV=dev", "just deploy dev", "./deploy.sh dev", "bash scripts/deploy.sh dev", "python3 scripts/deploy.py dev", "helm --kube-context dev upgrade web .", "cdk deploy", "func azure functionapp publish web-dev", "uv run deploy.py dev", "poetry run deploy", "aws s3 rm s3://live --recursive", "aws ec2 terminate-instances --instance-ids x", "pulumi up --yes --stack live", "supabase db push", "ansible-playbook -i live site.yml", "eas submit", "helm rollback web --kube-context live", "helm uninstall web", "gcloud run services update web --image x", "gcloud run services delete web", "cdk destroy --force", "sls remove", "glab mr merge 5 --yes", "npx gh-pages -d dist", "gcloud run deploy list", "az group delete show", "helm uninstall status", "aws s3 rb s3://list", "dotenv -e .env.prod -- vercel deploy --prod", "dotenv -- vercel", "doppler run -- vercel --prod", "bundle exec cap production deploy", "python -m awscli s3 rm x", "python3 -u -m awscli s3 rm x", "python -W ignore -m awscli s3 rm x", "sst dev", "npx tsx scripts/deploy.ts", "deno run -A deploy.ts", "node --env-file=.env scripts/deploy.js dev", "timeout 600 make deploy-dev"] {
             assert_eq!(bash(c), words(c), "{c}");
         }
         assert_eq!(bash("make deploy-dev 2>&1 | tail -5"), words("make deploy-dev"));
@@ -1384,12 +1483,12 @@ mod tests {
         // Others that put something online or run one that does.
         all(Look::Held, &[
             "noglob git push origin main", "nocorrect git push origin main", "repeat 1 git push origin main", "arch -arm64 git push origin main", "noglob gh pr merge 12 --admin --squash", "=git push origin main", "/usr/bin/gi[t] push origin main",
-            "dotenv -e .env.prod -- vercel deploy --prod", "dotenv -- vercel", "doppler run -- vercel --prod", "mise exec -- gh pr merge 12 --admin", "direnv exec . git push origin main", "bundle exec cap production deploy", "pnpm git push origin main", "pnpm gh pr merge 12 --admin --squash", "bun run gh pr merge 12 --admin --squash", "yarn gh release create v1", "npm run git push",
-            "aws s3 rm s3://live --recursive", "aws s3 sync dist s3://live --delete", "aws ec2 terminate-instances --instance-ids x", "pulumi up --yes --stack live", "supabase db push", "ansible-playbook -i live site.yml", "eas submit", "helm rollback web --kube-context live", "helm uninstall web", "gcloud run services update web --image x", "gcloud run services delete web", "cdk destroy --force", "sls remove", "glab mr merge 5 --yes",
-            "npx semantic-release", "npx lerna publish", "npx changeset publish", "npx release-it --ci", "goreleaser release", "vsce publish", "npx gh-pages -d dist", "mkdocs gh-deploy", "/usr/libexec/git-core/git-push origin main", "./push.sh", "bash scripts/push.sh", "source ./push.sh", "node scripts/release.js", "find . -exec aws s3 rm {} +",
+            "mise exec -- gh pr merge 12 --admin", "direnv exec . git push origin main", "pnpm git push origin main", "pnpm gh pr merge 12 --admin --squash", "bun run gh pr merge 12 --admin --squash", "yarn gh release create v1", "npm run git push", "npx gh pr create -t x -b y", "npx -c 'git push'", "npx --what 'gh pr merge 1'", "npm run --silent git push", "python3 -m git push", "python3 -W ignore -m twine upload x", "python3 -um twine upload x", "python3 -mtwine upload x", "x -- aws s3 rm y", "npm run --silent release", "npm run --what x git push", "npx --what x git push", "npx --what x gh-pages", "timeout --what 5 git push", "timeout --what 5 rm -rf /", "nice --what sh a", "x -- git push origin main", "x --y vercel deploy", "x gh-pages", "npm exec --what -- aws s3 rm x", "uv run --what x git push", "nohup git push origin main", "time -p git push", "env -i git push", "xargs --what git push < a",
+            "aws s3 sync dist s3://live --delete", "aws secretsmanager get-secret-value --secret-id x", "aws ecr get-login-password", "aws ssm get-parameter --name x", "gcloud auth print-access-token", "gcloud secrets versions access latest --secret x", "az account get-access-token", "az keyvault secret show --name x", "gh auth token", "gh auth status --show-token", "kubectl get secrets -o yaml", "kubectl describe secret/x", "kubectl config view --raw", "terraform output -raw x", "aws configure get aws_secret_access_key",
+            "npx semantic-release", "npx lerna publish", "npx changeset publish", "npx release-it --ci", "goreleaser release", "vsce publish", "mkdocs gh-deploy", "/usr/libexec/git-core/git-push origin main", "./push.sh", "bash scripts/push.sh", "bash -x scripts/push.sh", "source ./push.sh", "node scripts/release.js", "node --flag scripts/release.js", "node --require ./a.js scripts/release.js", "find . -exec aws s3 rm {} +", "ls | xargs aws s3 rm",
         ]);
         assert_eq!((bash("aws s3 sync dist s3://dev"), bash("pnpm vercel deploy")), (words("aws s3 sync dist s3://dev"), words("pnpm vercel deploy")));
-        all(Look::Free, &["aws s3 ls", "aws sts get-caller-identity", "helm list", "gcloud projects list", "az account show", "brew install gh git", "mkdir -p docker/deploy", "cp docker/a deploy", "vitest deploy", "chmod +x deploy.sh", "dotenv -- npm test", "dotenv -- npm run dev", "changeset status", "pnpm build", "bun run test", "lsb_release -a", "arch", "arch -arm64 make test"]);
+        all(Look::Free, &["aws s3 ls", "aws sts get-caller-identity", "aws --profile dev s3 ls", "aws ec2 describe-instances --region x", "aws help", "helm list", "helm --kube-context dev status web", "gcloud projects list", "gcloud run services describe web", "az account show", "pulumi preview", "cdk diff", "eb status", "glab mr list", "npx --what x tsc", "timeout --what 5 make test", "npm run --silent test", "npm run --what x test", "x -- git status", "x npm start", "x -- npm test", "./build.sh docker web", "make docker web", "pip install uv ansible twine", "volta install npm yarn", "python -m pytest", "python manage.py -m aws", "gcloud config get-value project", "terraform output", "node --flag scripts/build.js", "python -u train.py", "gh auth status", "kubectl get pods", "brew install gh git", "mkdir -p docker/deploy", "cp docker/a deploy", "vitest deploy", "chmod +x deploy.sh", "dotenv -- npm test", "dotenv -- npm run dev", "changeset status", "pnpm build", "bun run test", "lsb_release -a", "arch", "arch -arm64 make test"]);
         let edit = |tool: &str, at: &str| look(tool, &json!({ "file_path": at, "content": "git push" }));
         assert_eq!((edit("Edit", "/w/.git/config"), edit("Write", "C:\\w\\.GIT\\HEAD"), edit("Write", "/w/.github/a.yml"), edit("Edit", "/w/src/a.rs")), (Look::Held, Look::Held, Look::Free, Look::Free));
         // What waits says how it could go.
@@ -1428,7 +1527,7 @@ mod tests {
 
     #[test]
     fn a_pull_request_that_tells_nobody() {
-        let pull = |repo: Option<&str>, texts: &[&str]| Look::If(vec![Fact::Pull { repo: repo.map(Into::into), base: None, texts: texts.iter().map(|t| t.to_string()).collect() }]);
+        let pull = |repo: Option<&str>, texts: &[&str]| Look::If(vec![Fact::Pull { repo: repo.map(Into::into), base: None, head: None, texts: texts.iter().map(|t| t.to_string()).collect() }]);
         assert_eq!(bash("gh pr create --title 'A door' --body \"$(cat <<'EOF'\nIt has `a` handle.\n\nCo-Authored-By: X <noreply@example.com>\nEOF\n)\""), pull(None, &[]));
         assert_eq!(bash("gh pr create -t x -F body.md -R a/b"), pull(Some("a/b"), &["body.md"]));
         all(Look::Held, &[

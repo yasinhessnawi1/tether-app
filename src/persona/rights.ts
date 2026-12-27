@@ -1,7 +1,7 @@
 import { api, type RightCard, type RightMark, type RightWay } from "../api";
 import { h } from "../dom";
 import { calmButton } from "./button";
-import { mainLine, notMarked, throughLine } from "./pure";
+import { mainLine, notMarked, throughLine, unmarked } from "./pure";
 
 export interface Rights {
   el: HTMLElement;
@@ -51,6 +51,8 @@ export function mountRights(project: { id: string; name: string }, acts: Acts): 
   /** As the person has chosen, also when it is drawn again. */
   const marks = new Map<string, RightMark>();
   let first = true;
+  /** All lines that have stood here, so that a mark never goes away with one. */
+  const known = new Map<string, RightWay>();
 
   const back = h("button", { class: "ses-btn ses-small", type: "button", onClick: acts.close }, "Back");
   const main = h("p", { class: "psn-dim", role: "status" });
@@ -68,7 +70,8 @@ export function mountRights(project: { id: string; name: string }, acts: Acts): 
     pick.addEventListener("change", () => {
       if (!pick.value) return;
       const key = "branch " + pick.value;
-      const w: RightWay = { key, kind: "branch", starts: [], why: null, wanted: false, mark: null };
+      const w: RightWay = { key, kind: "branch", starts: [], why: "Say where it goes. Until you do, it counts as production.", wanted: false, free: true, mark: null };
+      marks.set(key, "production");
       c.ways.push(w);
       const row = way(w, c);
       pick.closest(".psn-way")?.before(row);
@@ -76,14 +79,15 @@ export function mountRights(project: { id: string; name: string }, acts: Acts): 
       counts(c);
       row.querySelector("select")?.focus();
     });
-    return h("div", { class: "psn-session psn-way" }, h("div", { class: "psn-what psn-dim" }, `A push to any other branch goes through, as nothing that is seen here starts from it. Is there one from which something goes out? Then mark it.`), pick);
+    return h("div", { class: "psn-session psn-way" }, h("div", { class: "psn-what psn-dim" }, "A push to any other branch goes through, unless it starts something that has no mark. Does something go out from one of them that Tether cannot see? Then mark it."), pick);
   };
 
   const way = (w: RightWay, c: RightCard) => {
+    known.set(w.key, w);
     const choice = h(
       "select",
       { class: "ses-select", "aria-label": `Where this goes: ${w.key}`, "data-key": "way " + w.key },
-      h("option", { value: "" }, "Not marked: waits"),
+      h("option", { value: "" }, unmarked(w)),
       h("option", { value: "test" }, "Test or dev"),
       h("option", { value: "production" }, "Production: waits"),
     );
@@ -116,8 +120,13 @@ export function mountRights(project: { id: string; name: string }, acts: Acts): 
   const draw = (c: RightCard) => {
     if (first) for (const w of c.ways) if (w.mark) marks.set(w.key, w.mark);
     first = false;
-    // What is not there any more is not given.
-    for (const key of [...marks.keys()]) if (!c.ways.some((w) => w.key === key)) marks.delete(key);
+    // What the person has chosen stays, also when it was not given yet and the card does not name it.
+    for (const key of marks.keys()) {
+      const was = known.get(key);
+      if (!was || c.ways.some((w) => w.key === key)) continue;
+      const there = c.others.some((b) => key === "branch " + b);
+      c.ways.push(there ? was : { ...was, why: "This is not found here any more. Take its mark away before you give the right." });
+    }
     const kinds: [RightWay["kind"], string][] = [["branch", "Branches"], ["workflow", "Workflows on GitHub"], ["script", "Scripts"], ["command", "Commands"]];
     const elsewhere = c.folders.filter((f) => f.worktree && f.elsewhere);
     const given = c.is === "given";

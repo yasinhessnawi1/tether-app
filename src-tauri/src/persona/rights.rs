@@ -9,7 +9,6 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -28,6 +27,7 @@ const LAST: usize = 100;
 /// More of these are not looked through in one repository.
 const PACKAGES: usize = 50;
 const OTHERS: usize = 300;
+const TREES: usize = 40;
 /// Changed when the card says something else than before of what is given, so that no older click counts for it.
 const TERMS: u32 = 1;
 /// On Windows it has not been shown yet that the guard holds with the real Claude Code.
@@ -55,6 +55,8 @@ pub struct Way {
     pub why: Option<&'static str>,
     /// A session wanted it.
     pub wanted: bool,
+    /// Without a mark it goes through all the same.
+    pub free: bool,
     pub mark: Option<Mark>,
 }
 
@@ -92,10 +94,7 @@ pub struct Card {
 }
 
 fn git(at: &str, args: &[&str]) -> Option<String> {
-    let mut c = Command::new("git");
-    c.args(args).current_dir(at).env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0");
-    let (ok, out, _) = crate::ssh::run_with_timeout(c, None, WITHIN).ok()?;
-    ok.then(|| String::from_utf8_lossy(&out).into_owned())
+    guard::said(Path::new(at), args, None, WITHIN).map(|out| String::from_utf8_lossy(&out).into_owned())
 }
 
 /// Where Git would send a push from there. Err: why nobody can say, without the address when it has a password.
@@ -160,25 +159,13 @@ fn repo_of(places: &[Place]) -> Result<String, String> {
     }
 }
 
-/// Branches on the other side that have no way of their own.
-fn others(places: &[Place], ways: &[Way]) -> Vec<String> {
-    let mut all: Vec<String> = Vec::new();
-    for p in places.iter().filter(|p| !p.worktree) {
-        let far = git(&p.folder, &["for-each-ref", "--sort=-committerdate", "--format=%(refname:strip=3)", "refs/remotes"]).unwrap_or_default();
-        all.extend(far.lines().filter(|b| !b.is_empty() && *b != "HEAD" && !ways.iter().any(|w| w.key == guard::branch_key(b))).map(String::from));
-    }
-    let mut seen = std::collections::BTreeSet::new();
-    all.retain(|b| seen.insert(b.clone()));
-    all.truncate(OTHERS);
-    all
-}
-
-/// All that has to be marked. What a session wanted is taken in its words, as the guard has written them.
-fn ways(places: &[Place], wanted: &[String], marks: &Marks) -> Vec<Way> {
+/// All that has to be marked, and the names of the other branches over there. What a session wanted is taken in its words, as the guard has written them.
+fn ways(places: &[Place], wanted: &[String], marks: &Marks) -> (Vec<Way>, Vec<String>) {
     let mut all: Vec<Way> = Vec::new();
-    let mut add = |key: String, kind: &'static str, starts: Vec<String>, why: Option<&'static str>| {
+    let mut others: Vec<String> = Vec::new();
+    let mut add = |key: String, kind: &'static str, starts: Vec<String>, why: Option<&'static str>, needs: bool| {
         if !all.iter().any(|w| w.key == key) {
-            all.push(Way { mark: marks.get(&key).copied(), wanted: wanted.contains(&key), key, kind, starts, why });
+            all.push(Way { mark: marks.get(&key).copied(), wanted: wanted.contains(&key), free: guard::goes(None, needs), key, kind, starts, why });
         }
     };
     for p in places.iter().filter(|p| !p.worktree) {
@@ -188,37 +175,36 @@ fn ways(places: &[Place], wanted: &[String], marks: &Marks) -> Vec<Way> {
         let first = far.lines().find_map(|l| l.strip_prefix("HEAD ")).unwrap_or_default().to_string();
         let mut names: Vec<&str> = far.lines().map(|l| l.split(' ').next().unwrap_or_default()).filter(|b| !b.is_empty() && *b != "HEAD").collect();
         names.sort_by_key(|b| (*b != first, *b));
-        // As they stand here and in the first branch over there, which is where the guard reads them.
-        let mut trees: Vec<Vec<(String, Option<String>)>> = Vec::new();
-        for tree in ["HEAD".to_string(), format!("refs/remotes/{}/{first}", remote_of(at).unwrap_or_default())] {
-            let mut c = Command::new("git");
-            c.args(["ls-tree", "-z", "--full-tree", &tree, ".github/workflows/"]).current_dir(at);
-            trees.push(guard::workflows(c, Path::new(at)).unwrap_or_default());
-        }
-        let runs = || trees.iter().flat_map(|t| t.iter().map(move |(n, text)| (n, text.as_deref(), filter::at_every_push(text.as_deref(), t))));
-        let that = |does: &dyn Fn(&str) -> bool| {
-            let mut all: Vec<String> = runs().filter(|(_, t, _)| t.is_none_or(does)).map(|(n, ..)| n.clone()).collect();
-            all.sort();
-            all.dedup();
-            all
-        };
+        let remote = remote_of(at).unwrap_or_default();
+        let default = git(at, &["config", "init.defaultBranch"]).unwrap_or_default();
+        let default = Some(default.trim()).filter(|d| !d.is_empty());
+        // As they stand here, in the first branch over there and in the branch itself. The guard reads what is pushed.
+        let tree = |of: &str| guard::workflows(Path::new(at), of).unwrap_or_default();
+        let known = [tree("HEAD"), tree(&format!("refs/remotes/{remote}/{first}"))];
+        let (own, unread) = trees_of(at, &remote, &names);
+        let mut every: BTreeMap<String, &'static str> = BTreeMap::new();
+        let mut merge = std::collections::BTreeSet::new();
         for b in names {
-            let mut starts: Vec<String> = runs().filter(|(_, t, _)| t.is_some_and(|t| filter::starts(t, b) && !filter::starts_anywhere(t))).map(|(n, ..)| n.clone()).collect();
-            starts.sort();
-            starts.dedup();
-            if b == first || guard::is_shared(b) || !starts.is_empty() {
-                add(guard::branch_key(b), "branch", starts, None);
+            let trees: Vec<guard::Tree> = known.iter().chain(own.get(b)).cloned().collect();
+            let w = guard::wants(b, &first, default, &trees);
+            every.extend(w.every);
+            merge.extend(w.merge);
+            if w.branch {
+                add(guard::branch_key(b), "branch", w.named, None, true);
+            } else if !unread.contains(b) && !others.iter().any(|o| o == b) {
+                others.push(b.into());
             }
         }
-        for (file, _, why) in runs().filter(|(.., why)| why.is_some()) {
-            add(guard::push_key(file), "workflow", Vec::new(), why);
+        for (file, why) in every {
+            add(guard::push_key(&file), "workflow", Vec::new(), Some(why), true);
         }
-        for file in that(&filter::starts_at_a_merge) {
-            add(guard::merge_key(&file), "workflow", Vec::new(), Some("It starts when a pull request is merged or closed."));
+        for file in merge {
+            add(guard::merge_key(&file), "workflow", Vec::new(), Some("It starts when a pull request is merged or closed."), true);
         }
         // Another branch is another one, and the card asks about it once a session wants it.
-        for file in that(&|t| t.contains("workflow_dispatch")).iter().filter(|_| !first.is_empty()) {
-            add(guard::workflow(file, &first), "workflow", Vec::new(), None);
+        let by_hand: std::collections::BTreeSet<&String> = known.iter().flatten().filter(|(_, t)| t.as_ref().is_none_or(|t| t.contains("workflow_dispatch"))).map(|(n, _)| n).collect();
+        for file in by_hand.into_iter().filter(|_| !first.is_empty()) {
+            add(guard::workflow(file, &first), "workflow", Vec::new(), None, true);
         }
         let packages = git(at, &["ls-files", "-z", "--", "package.json", "*/package.json"]).unwrap_or_default();
         for file in packages.split('\0').filter(|f| !f.is_empty()).take(PACKAGES) {
@@ -229,20 +215,44 @@ fn ways(places: &[Place], wanted: &[String], marks: &Marks) -> Vec<Way> {
                 // One that runs before or after another is a part of that.
                 let part = ["pre", "post"].iter().any(|b| name.strip_prefix(b).is_some_and(|n| !known["scripts"][n].is_null()));
                 if let Some(key) = guard::script_key(&package, name).filter(|_| !part) {
-                    add(guard::in_folder(&key, folder), "script", Vec::new(), None);
+                    add(guard::in_folder(&key, folder), "script", Vec::new(), None, true);
                 }
             }
         }
     }
-    // One that the person has marked by themselves.
-    for key in marks.keys().filter(|k| k.starts_with("branch ")) {
-        add(key.clone(), "branch", Vec::new(), None);
-    }
+    let kind = |key: &str| [("branch ", "branch"), ("gh workflow run ", "workflow"), ("every push, by ", "workflow"), ("every merge, by ", "workflow"), ("script ", "script")].iter().find(|(b, _)| key.starts_with(b)).map_or("command", |(_, k)| k);
     for w in wanted {
-        let kind = [("branch ", "branch"), ("gh workflow run ", "workflow"), ("every push, by ", "workflow"), ("every merge, by ", "workflow"), ("script ", "script")].iter().find(|(b, _)| w.starts_with(b)).map_or("command", |(_, k)| k);
-        add(w.clone(), kind, Vec::new(), None);
+        add(w.clone(), kind(w), Vec::new(), None, true);
     }
-    all
+    // What was marked once stays, also when nothing here names it any more. Then such a branch needs no mark.
+    for key in marks.keys() {
+        let gone = kind(key) != "branch";
+        add(key.clone(), kind(key), Vec::new(), gone.then_some("It was marked before, and is not found here any more."), gone);
+    }
+    let own = |b: &String| all.iter().any(|w| w.key == guard::branch_key(b));
+    others.retain(|b| !own(b));
+    others.truncate(OTHERS);
+    (all, others)
+}
+
+/// The workflows of each of these branches over there, and the branches of which they are not read. Most have the same
+/// ones, so few have to be read.
+fn trees_of<'a>(at: &str, remote: &str, names: &[&'a str]) -> (BTreeMap<&'a str, guard::Tree>, Vec<&'a str>) {
+    let asked: String = names.iter().map(|b| format!("refs/remotes/{remote}/{b}:.github/workflows\n")).collect();
+    let said = guard::said(Path::new(at), &["cat-file", "--batch-check=%(objectname)"], Some(asked.as_bytes()), WITHIN).unwrap_or_default();
+    let said = String::from_utf8_lossy(&said).into_owned();
+    let mut read: BTreeMap<&str, guard::Tree> = BTreeMap::new();
+    let (mut all, mut unread) = (BTreeMap::new(), Vec::new());
+    for (b, id) in names.iter().zip(said.lines()).filter(|(_, id)| !id.contains(' ')) {
+        if !read.contains_key(id) && read.len() < TREES {
+            read.insert(id, guard::workflows(Path::new(at), &format!("refs/remotes/{remote}/{b}")).unwrap_or_default());
+        }
+        match read.get(id) {
+            Some(tree) => drop(all.insert(*b, tree.clone())),
+            None => unread.push(*b),
+        }
+    }
+    (all, unread)
 }
 
 /// What is not as it was when the person gave it.
@@ -283,7 +293,7 @@ impl Personas {
             Err(why) => (Passed::default(), Some(why)),
         };
         let none = Marks::new();
-        let ways = ways(&folders, &through.unmarked, right.as_ref().map_or(&none, |r| &r.marks));
+        let (ways, others) = ways(&folders, &through.unmarked, right.as_ref().map_or(&none, |r| &r.marks));
         // Without the marks: those are given with the click.
         let seen = sha(json!([TERMS, project, repo, folders, ways.iter().map(|w| &w.key).collect::<Vec<_>>()]).to_string().as_bytes());
         Ok(Card {
@@ -293,7 +303,7 @@ impl Personas {
             since: right.as_ref().map(|r| r.at),
             changed: right.as_ref().map(|r| changed(r, repo.as_deref(), &folders)).unwrap_or_default(),
             repo,
-            others: others(&folders, &ways),
+            others,
             folders,
             ways,
             why_not,
@@ -328,6 +338,8 @@ pub fn rights_of(guard: &Guard) -> BTreeMap<String, &'static str> {
 
 #[cfg(all(test, unix))]
 mod tests {
+    use std::process::Command;
+
     use super::*;
     use crate::machines::tests::temp_dir;
     use crate::persona::projects::Project;
@@ -449,6 +461,7 @@ mod tests {
         let card = s.card();
         s.mark(&card.seen, &[("branch trunk-2", Mark::Test), ("branch live", Mark::Production), ("branch own", Mark::Production)]).unwrap();
         assert_eq!((marks(&s).len(), s.card().others.len()), (3, 0));
+        assert_eq!(s.card().ways.iter().filter(|w| w.free).map(|w| w.key.as_str()).collect::<Vec<_>>(), ["branch own"], "without its mark that one goes through");
         s.mark(&s.card().seen, &[("branch trunk-2", Mark::Test), ("branch live", Mark::Production)]).unwrap();
         let card = s.card();
         // The person is not asked for them again after a restart, and has to give the right again.
@@ -458,6 +471,76 @@ mod tests {
         // Something new stands there since they read it.
         std::fs::write(shop.join("package.json"), r#"{ "scripts": { "deploy:dev": "put production" } }"#).unwrap();
         assert!(next.give(&card.seen).unwrap_err().contains("Read it once more"));
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    /// For every kind of line, with each of the marks: what the card says of it is what the guard does.
+    #[cfg(unix)]
+    #[test]
+    fn the_card_says_what_the_guard_does() {
+        use std::os::unix::fs::PermissionsExt;
+        let s = Set::new("rights-same");
+        let shop = s.dir.join("shop");
+        std::fs::create_dir_all(shop.join(".github/workflows")).unwrap();
+        for (name, text) in [("live.yml", "on:\n  push:\n    branches: [live]\n"), ("put.yml", "on: workflow_dispatch\n"), ("ci.yml", "on: [push]\n"), ("after.yml", "on:\n  pull_request:\n    types: [closed]\n")] {
+            std::fs::write(shop.join(".github/workflows").join(name), text).unwrap();
+        }
+        std::fs::create_dir_all(shop.join("web")).unwrap();
+        std::fs::write(shop.join("web/package.json"), r#"{ "scripts": { "deploy": "put web" } }"#).unwrap();
+        std::fs::write(shop.join("package.json"), r#"{ "scripts": { "deploy:dev": "put dev" } }"#).unwrap();
+        run(&shop, &["add", "."]);
+        run(&shop, &["commit", "-q", "-m", "two"]);
+        for b in ["trunk-2", "live", "own", "side", "release/1"] {
+            run(&shop, &["update-ref", &format!("refs/remotes/origin/{b}"), "HEAD"]);
+        }
+        run(&shop, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk-2"]);
+        let at = |of: &str| git(shop.to_str().unwrap(), &["rev-parse", of]).unwrap().trim().to_string();
+        let base = at("HEAD");
+        run(&shop, &["switch", "-qc", "own"]);
+        std::fs::write(shop.join("c"), "1").unwrap();
+        run(&shop, &["add", "."]);
+        run(&shop, &["commit", "-q", "-m", "three"]);
+        let head = at("HEAD");
+        let check = json!({ "__typename": "CheckRun", "name": "a", "status": "COMPLETED", "conclusion": "SUCCESS", "checkSuite": { "workflowRun": null } });
+        let last = json!({ "oid": head, "message": "three", "checkSuites": { "pageInfo": { "hasNextPage": false }, "nodes": [] }, "statusCheckRollup": { "contexts": { "pageInfo": { "hasNextPage": false }, "nodes": [check] } } });
+        let pr = json!({ "state": "OPEN", "baseRefName": "trunk-2", "baseRef": { "target": { "oid": base } }, "headRefOid": head, "isCrossRepository": false, "mergeQueue": null, "changedFiles": 1, "files": { "nodes": [{ "path": "c", "changeType": "ADDED" }] }, "commits": { "nodes": [{ "commit": last }] } });
+        std::fs::write(s.dir.join("said"), json!({ "data": { "repository": { "defaultBranchRef": { "name": "trunk-2", "target": { "oid": base } }, "pullRequest": pr } } }).to_string()).unwrap();
+        let gh = s.dir.join("gh");
+        std::fs::write(&gh, "#!/bin/sh\ncat \"$(dirname \"$0\")/said\"\n").unwrap();
+        std::fs::set_permissions(&gh, PermissionsExt::from_mode(0o755)).unwrap();
+        while Command::new(&gh).output().is_err_and(|e| e.kind() == std::io::ErrorKind::ExecutableFileBusy) {
+            std::thread::yield_now();
+        }
+        std::fs::write(s.dir.join("let-through.jsonl"), format!("{}\n", json!({ "at": 1, "project": s.id, "what": "unmarked", "of": "make deploy-dev" }))).unwrap();
+        s.mark(&s.card().seen, &[("branch side", Mark::Test)]).unwrap();
+        let card = s.card();
+        assert_eq!((card.ways.len(), &card.others[..]), (10, &["own".to_string()][..]));
+        let does = |key: &str, mark: Option<Mark>| {
+            // The others are out of the way.
+            let mut marks: Marks = card.ways.iter().filter(|w| w.key != key && !w.free).map(|w| (w.key.clone(), Mark::Test)).collect();
+            marks.extend(mark.map(|m| (key.to_string(), m)));
+            let (folder, command) = match key {
+                k if k.starts_with("branch ") => {
+                    run(&shop, &["switch", "-qC", &k[7..], &head]);
+                    (shop.clone(), format!("git push origin {}", &k[7..]))
+                }
+                k if k.starts_with("every push, by ") => {
+                    run(&shop, &["switch", "-qC", "own", &head]);
+                    (shop.clone(), "git push origin own".into())
+                }
+                k if k.starts_with("every merge, by ") => (shop.clone(), format!("gh pr merge 7 --squash --match-head-commit {head}")),
+                k if k.starts_with("script deploy:dev: ") => (shop.clone(), "npm run deploy:dev".into()),
+                k if k.starts_with("script deploy: ") => (shop.join("web"), "npm run deploy".into()),
+                k => (shop.clone(), k.into()),
+            };
+            guard::goes_on(&folder, &shop, "Some/Shop", &marks, &gh, &command)
+        };
+        let others = card.others.iter().map(|b| (guard::branch_key(b), true));
+        for (key, free) in card.ways.iter().map(|w| (w.key.clone(), w.free)).chain(others) {
+            for mark in [None, Some(Mark::Test), Some(Mark::Production)] {
+                assert_eq!(does(&key, mark), guard::goes(mark, !free), "{key} with {mark:?}");
+            }
+        }
         std::fs::remove_dir_all(&s.dir).unwrap();
     }
 

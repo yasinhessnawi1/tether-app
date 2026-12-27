@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { PersonaGoes, PersonaNote, PersonaProject, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn } from "../api";
-import { ACCOUNT_TEXTS, accountLine, askedFor, buttonsOf, calm, changedWords, countedLines, dayKey, dayLine, doingWord, draftOf, emptyLine, folderLine, folderList, fromLine, goesLines, goneLine, hintLine, howLong, isForgotten, keyDoes, kindWord, leftOut, looks, mainLine, mayWake, missing, movedUp, nameNote, needsTerminal, notedAt, notMarked, noteActs, noteLine, ordered, partsOf, passedLine, pieces, refName, rightsOf, setupTexts, signedOut, sorted, stateLine, stillLine, throughLine, timeOf, tooLong, turnActs, turnLine, usedLine, waitsOf, withOwn, type Draft } from "./pure";
+import { ACCOUNT_TEXTS, accountLine, askedFor, buttonsOf, calm, changedWords, countedLines, dayKey, dayLine, doingWord, draftOf, emptyLine, folderLine, folderList, fromLine, goesLines, goneLine, hintLine, howLong, isForgotten, keyDoes, kindWord, leftOut, looks, mainLine, mayWake, missing, movedUp, nameNote, needsTerminal, notedAt, notMarked, noteActs, noteLine, ordered, partsOf, passedLine, pieces, refName, rightsOf, setupTexts, signedOut, sorted, stateLine, stillLine, throughLine, timeOf, tooLong, turnActs, turnLine, unmarked, usedLine, waitsOf, withOwn, type Draft } from "./pure";
 
 const HOUR = 3_600_000;
 const tick = (id: string, o: Partial<PersonaTick> = {}): PersonaTick => ({ id, name: id, folders: [{ machine: "this computer", here: true, folder: "/w/" + id }], open: false, seen: 1, sessions: 0, has_keeper: false, ...o });
@@ -346,7 +346,8 @@ describe("the keepers", () => {
   });
 
   it("counts what still waits for a mark", () => {
-    const ways = [{ key: "branch main" }, { key: "make deploy" }];
+    const ways = [{ key: "branch main", free: false }, { key: "make deploy", free: false }, { key: "branch side", free: true }];
+    expect(ways.map(unmarked)).toEqual(["Not marked: waits", "Not marked: waits", "Not marked: goes through"]);
     expect([notMarked(ways, new Map()), notMarked(ways, new Map([["branch main", "test"]])), notMarked(ways, new Map([["branch main", 1], ["make deploy", 1]])), notMarked([], new Map())]).toEqual(["2 not marked, so they wait.", "1 not marked, so it waits.", "", ""]);
   });
 

@@ -283,8 +283,8 @@ export interface PersonaOne { id: PersonaId; name: string; waits: boolean }
 export interface PersonaDraft { project: string; name: string; character: { role: string; background: string[]; constraints: string[]; self_facts: string[]; worldview: string[] }; /** What all of them keep to, so Tether adds it. */ shared: string[]; sha: string }
 
 export type RightMark = "test" | "production";
-/** Something that lands or goes online. key: how the guard knows it. starts: workflows that a push to this branch starts. wanted: a session wanted it. */
-export interface RightWay { key: string; kind: "branch" | "workflow" | "script" | "command"; starts: string[]; why: string | null; wanted: boolean; mark: RightMark | null }
+/** Something that lands or goes online. key: how the guard knows it. starts: workflows that a push to this branch starts. wanted: a session wanted it. free: without a mark it goes through all the same. */
+export interface RightWay { key: string; kind: "branch" | "workflow" | "script" | "command"; starts: string[]; why: string | null; wanted: boolean; free: boolean; mark: RightMark | null }
 export interface RightThrough { at: number; what: string; repo: string; branch: string; commit: string; of: string; folder: string; session: string }
 /** What the sessions of a project may do without the person. seen: of exactly this card, for the click. */
 export interface RightCard {

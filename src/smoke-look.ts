@@ -2083,6 +2083,14 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       way.value = to;
       way.dispatchEvent(new Event("change", { bubbles: true }));
     }
+    // Another branch by hand: it is production from the start, and without a mark the card says that it goes through.
+    const pick = choices().find((s) => s.dataset.key === "another");
+    if (!pick || ![...pick.options].some((o) => o.value === "site")) throw new Error("no other branch can be marked");
+    pick.value = "site";
+    pick.dispatchEvent(new Event("change", { bubbles: true }));
+    const site = choices().find((s) => s.dataset.key === "way branch site");
+    if (site?.value !== "production" || document.activeElement !== site || site.options[0].text !== "Not marked: goes through") throw new Error("another branch is not asked about as production");
+    if (env.pictures) await inView('[data-key="way branch site"]', "dark-persona-right-another");
     await sleep(700);
     button("Give this right", ".psn-rights")!.click();
     await sleep(700);
@@ -2090,7 +2098,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     button("Give this right", ".psn-rights")!.focus();
     await key(KEY.enter);
     await must(() => !!button("Take it back", ".psn-rights"), () => "a key does not give it: " + gist(card()) + gist(shown(".psn-problem").map((e) => e.textContent).join(" ")), 15000);
-    if (choices().filter((s) => s.value).length !== 3) throw new Error("the marks are not kept");
+    if (choices().filter((s) => s.value).length !== 4) throw new Error("the marks are not kept");
     if (env.pictures) {
       shown(".psn-body")[0].scrollTop = 0;
       await picture("dark-persona-right-given");

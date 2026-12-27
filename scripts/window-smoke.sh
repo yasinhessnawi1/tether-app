@@ -49,7 +49,7 @@ printf '# Garden map\n\nA plan of the beds, drawn from one table.\n\n| Bed | Pla
 printf 'bed,plant,row\nnorth,beans,3\nsouth,kale,5\n' > "$garden/beds.csv"
 printf 'export const beds = ["north", "south"];\n' > "$garden/src/beds.js"
 printf '# Where it stands\n\nThe beds are drawn. The legend is next.\n' > "$garden/.docs/STATE.md"
-# A real repository, whose other side has workflows and a second branch.
+# A real repository, whose other side has workflows and more branches.
 (
   cd "$garden"
   export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.test GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.test
@@ -62,7 +62,7 @@ printf '# Where it stands\n\nThe beds are drawn. The legend is next.\n' > "$gard
   flow preview.yml 'on: pull_request\njobs:\n  a:\n    environment: preview\n'
   flow print.yml 'on: workflow_dispatch\njobs: {}\n'
   far=$(git commit-tree "$(git write-tree)" -p HEAD -m "Workflows")
-  for b in main live; do git update-ref "refs/remotes/origin/$b" "$far"; done
+  for b in main live site; do git update-ref "refs/remotes/origin/$b" "$far"; done
   git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
 )
 printf '# Tide table\n' > "$tide/README.md"
