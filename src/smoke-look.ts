@@ -428,10 +428,10 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await must(() => line().startsWith(why) && queued(), () => "then the line says " + JSON.stringify(line()) + (queued() ? "" : ", and it is not in Needs you"));
       if (env.pictures) await picture(hd.ctx.theme() + "-not-back");
       if (tabs().length !== 1) throw new Error("it has " + tabs().length + " tabs");
-      claude.closeKey("far-garden");
+      await click(tabs()[0].querySelector<HTMLElement>(".term-tab-close")!);
       await must(() => ended.join() === "pty-far-1" && !queued(), () => "closed, and ended was " + JSON.stringify(ended));
     } finally {
-      claude.closeKey("far-garden");
+      tabs()[0]?.querySelector<HTMLElement>(".term-tab-close")?.click();
       Object.assign(api, { notBack, ptyKill });
     }
     return "it says why, asks only when it must, and is waited for no more once closed";
