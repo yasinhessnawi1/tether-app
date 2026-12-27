@@ -216,6 +216,22 @@ export async function weight(hd: SmokeHandles, check: Check, env: WeightEnv): Pr
     const rests = ((b - a) / (performance.now() - from)) * 100_000;
     return [mb - without, "MB more with a session of " + Math.round(lines.join("\n").length / 1e6) + " MB as a page, which takes " + rests.toFixed(1) + " % of one processor at rest"];
   });
+  await note("load-page", async () => {
+    for (let i = 1; i < TABS; i++) hd.ctx.newSession({ machine: "local", envConfigDir: null, cwd: env.cwd, title: "Session " + i });
+    if (!(await until(() => hd.claude!.runningCount() === TABS, 20_000))) throw new Error("the tabs did not start");
+    (await one(".term-tab", "Weigh the harvest")).click();
+    if (!(await until(() => all(".tk-text").length > 20, 10_000))) throw new Error("the page is not in front");
+    const ids = (await api.ptyList()).map((p) => p.id);
+    await sleep(6000);
+    const [, a] = await outside();
+    const from = performance.now();
+    for (let i = 0; performance.now() - from < 15_000; i++) {
+      for (const id of ids) await api.ptyWrite(id, "one more line of work " + i + "\r");
+      await sleep(250);
+    }
+    const [, b] = await outside();
+    return [((b - a) / (performance.now() - from)) * 100_000, "% of one processor while ten sessions write, one of them as a page"];
+  });
   // The next start begins without it.
   await api.talkSwitch(false);
   hd.claude!.closeAll();
