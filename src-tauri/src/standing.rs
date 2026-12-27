@@ -187,6 +187,16 @@ pub fn stand(s: &Says, now: u64) -> Stand {
     }
 }
 
+/// Whether an agent or a workflow may run beside the prompt, and ask something at any moment. Only Claude's own whole
+/// file can say no: "busy" as long as one runs, "shell" for commands alone, measured. And only while nothing has
+/// happened since it was written.
+pub fn agents(s: &Says) -> bool {
+    let word = s.own_at * u64::from(s.own == Some(State::Busy));
+    let since = [Some(word), Some(s.began), s.end.over, s.end.quiet].into_iter().flatten().max().unwrap_or(0);
+    let none = matches!(s.status.as_deref(), Some("idle" | "shell")) && s.status_at > 0 && s.status_at + SAME >= since;
+    s.damaged || blind(s) || !none
+}
+
 /// For the list of sessions, also those outside Tether: Claude's own file says "busy" while an agent works in the
 /// background, though the session stands at its prompt. When its turn was over; None: a turn runs.
 pub fn rests_since(status_at: u64, transcript: &std::path::Path) -> Option<u64> {
@@ -408,6 +418,28 @@ mod tests {
         let quiet = || End { quiet: Some(T), ..End::default() };
         assert_eq!(is(&says(busy, T, "busy", quiet()), 9000), (Some(Works), None));
         assert_eq!(is(&says(busy, T, "busy", quiet()), 10_000), (Some(Rests), Some(true)));
+    }
+
+    #[test]
+    fn only_a_whole_and_new_file_says_that_no_agent_runs() {
+        let busy = Some(State::Busy);
+        let over = |t| End { over: Some(t), ..End::default() };
+        let shell = |own, own_at| Says { status_at: T, ..says(own, own_at, "shell", over(T - 20)) };
+        for own in [busy, Some(State::Idle), None] {
+            assert!(!agents(&shell(own, T - 10)), "{own:?}: a command runs");
+            assert!(!agents(&Says { status: Some("idle".into()), ..shell(own, T - 10) }), "{own:?}: nothing runs");
+            assert!(agents(&Says { damaged: true, ..shell(own, T - 10) }), "{own:?}: damaged");
+            for status in [None, Some("busy"), Some("waiting"), Some("shells"), Some("Shell"), Some("")] {
+                assert!(agents(&Says { status: status.map(String::from), ..shell(own, T - 10) }), "{own:?}: {status:?}");
+            }
+        }
+        // what happened after it was written
+        assert!(agents(&shell(busy, T + SAME + 1)), "the terminal has said something of what runs");
+        assert!(!agents(&shell(Some(State::Idle), T + 90_000)), "it says again that it rests");
+        assert!(agents(&Says { began: T + SAME + 1, ..shell(Some(State::Idle), T) }), "a turn has begun");
+        assert!(agents(&Says { end: over(T + SAME + 1), ..shell(None, 0) }), "a turn was over");
+        assert!(agents(&Says { status_at: 0, ..shell(None, 0) }), "it does not say since when");
+        assert!(agents(&Says { full: Some((T - 10, T + 10)), ..shell(None, 0) }), "the disk was full");
     }
 
     #[test]

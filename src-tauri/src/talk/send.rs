@@ -88,7 +88,7 @@ trait World {
     fn ran(&mut self, line: &str) -> bool;
     /// Something runs beside the prompt, so a question may come at any moment.
     fn beside(&mut self) -> bool;
-    /// It is, or may be, an agent or a workflow.
+    /// An agent or a workflow may run there.
     fn agents(&mut self) -> bool;
     /// Has the mod put this behind what stands in the box.
     fn add(&mut self, text: &str) -> Fill;
@@ -560,12 +560,11 @@ impl World for Here<'_> {
     fn state(&mut self) -> State {
         self.ptys.look_now(self.tab, false);
         let terminal = self.ptys.doing(self.tab);
-        let status = self.its().filter(|f| !f.damaged || terminal.is_none()).and_then(|f| f.status);
-        super::state_of(terminal, status.as_deref())
+        super::state_of(terminal, self.its().as_ref().and_then(|f| f.now(terminal)))
     }
 
     fn at_prompt(&mut self) -> bool {
-        matches!(self.ptys.doing(self.tab), Some(Doing::Rests | Doing::Failed)) || matches!(self.its().and_then(|f| f.status).as_deref(), Some("idle" | "shell"))
+        matches!(self.ptys.doing(self.tab), Some(Doing::Rests | Doing::Failed)) || matches!(self.its().as_ref().and_then(|f| f.now(None)), Some("idle" | "shell"))
     }
 
     fn touched(&mut self) -> bool {
@@ -631,11 +630,12 @@ impl World for Here<'_> {
     }
 
     fn beside(&mut self) -> bool {
-        self.ptys.beside(self.tab) == Some(true) || self.its().and_then(|f| f.status).as_deref() == Some("shell")
+        // Not known is not no.
+        self.ptys.beside(self.tab) != Some(false) || self.its().and_then(|f| f.status).as_deref() == Some("shell")
     }
 
     fn agents(&mut self) -> bool {
-        super::agents(self.ptys.beside(self.tab), self.its().and_then(|f| f.status).as_deref())
+        self.ptys.agents(self.tab)
     }
 
     fn add(&mut self, text: &str) -> Fill {

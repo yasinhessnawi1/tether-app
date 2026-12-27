@@ -230,6 +230,8 @@ struct Line {
     began: u64,
     /// What `standing` has found out since then, where `state` does not tell.
     stand: Stand,
+    /// No agent runs beside it, as was seen at the last look, see `standing::agents`.
+    calm: bool,
     /// A menu or a dialog is open there, as Claude's own file says.
     dialog: bool,
     /// What the window was told last, and of which program. None: it is told again.
@@ -1428,7 +1430,7 @@ impl PtyManager {
                                 stirs = left || state != l.state;
                                 if scanner.said() {
                                     l.said = crate::shelf::now();
-                                    l.stand = Stand::default();
+                                    (l.stand, l.calm) = (Stand::default(), false);
                                 }
                                 if state == Some(State::Busy) && matches!(l.state, Some(State::Idle | State::Failed)) {
                                     l.began = crate::shelf::now();
@@ -1997,6 +1999,13 @@ impl PtyManager {
         }
     }
 
+    /// Whether an agent or a workflow may run beside its prompt, looked at now.
+    pub fn agents(&self, id: &str) -> bool {
+        self.look_now(id, false);
+        let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line));
+        line.is_none_or(|l| !lock(&l).calm)
+    }
+
     /// The Claude sessions here whose terminal does not tell what they do, or whether their box is empty.
     /// None as in `list_settled`.
     pub(crate) fn unclear(&self) -> Option<Vec<String>> {
@@ -2028,6 +2037,7 @@ impl PtyManager {
         if l.said == said {
             (seen.says.own, seen.says.own_at, seen.says.began) = (l.state, said, began);
             l.becomes(crate::standing::stand(&seen.says, crate::shelf::now()));
+            l.calm = !crate::standing::agents(&seen.says);
             let status = seen.says.status.as_deref();
             let now = (pid, crate::talk::state_of(l.turn(), status), status == Some("shell") || l.stand.beside == Some(true));
             // Under the lock, so that two looks cannot tell it in the wrong order.

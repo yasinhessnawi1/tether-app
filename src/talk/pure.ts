@@ -27,7 +27,7 @@ export interface Facts {
   state: State;
   /** a command runs on beside the prompt */
   background: boolean;
-  /** it is an agent or a workflow, or may be one; an older Tether does not say it */
+  /** an agent or a workflow may run beside it; an older Tether does not say it */
   agents?: boolean;
   waitsFor: string | null;
   /** a card can answer what it waits for; null: Claude does not say what it is */

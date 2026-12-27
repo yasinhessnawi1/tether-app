@@ -88,7 +88,7 @@ export class Around {
     go.addEventListener("click", (e) => e.isTrusted && this.hands.terminal());
     this.above.replaceChildren(
       ...lines.map(drawLine),
-      ...(away.length ? [h("p", { class: "tk-strip-why" }, `${away.map((c) => `${c.digit}: ${c.says}`).join(", ")} ${away.length > 1 ? "go" : "goes"} only from the terminal now. ${f?.agents ? "An agent" : "Claude"} works and could ask you something just as you press.`)] : []),
+      ...(away.length ? [h("p", { class: "tk-strip-why" }, `${away.map((c) => `${c.digit}: ${c.says}`).join(", ")} ${away.length > 1 ? "go" : "goes"} only from the terminal now. ${f?.state === "answers" ? "Claude works" : "An agent may still work beside it"} and could ask you something just as you press.`)] : []),
       ...(s && choices.length ? [h("div", { class: "tk-strip-acts" }, ...choices.filter((c) => !shut(c.digit)).map((c) => {
         const b = h("button", { class: "btn", type: "button", disabled: !free, "data-agent": "never" }, `${c.digit}: ${c.says}`);
         b.dataset.digit = String(c.digit);

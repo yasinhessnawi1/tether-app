@@ -66,7 +66,7 @@ pub struct Facts {
     pub state: State,
     /// A command or a watcher runs on beside the prompt.
     pub background: bool,
-    /// It is, or may be, an agent or a workflow, which can ask something at any moment.
+    /// An agent or a workflow may run beside it, which can ask something at any moment.
     pub agents: bool,
     /// What it waits for, in Claude's words.
     pub waits_for: Option<String>,
@@ -94,11 +94,6 @@ pub struct Facts {
     /// What Claude suggests to say next.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suggests: Option<String>,
-}
-
-/// Claude's file says "shell" only while no agent runs, and "busy" as long as one does: measured.
-fn agents(beside: Option<bool>, status: Option<&str>) -> bool {
-    beside == Some(true) && status != Some("shell")
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -174,6 +169,14 @@ pub(crate) fn file_of(text: &str) -> Option<File> {
     let status = s("status");
     let waits_for = s("waitingFor").filter(|_| status.as_deref() == Some("waiting"));
     Some(File { session, cwd: crate::os::slashes(&s("cwd").unwrap_or_default()), status, status_at: v["statusUpdatedAt"].as_u64().unwrap_or(0), waits_for, version: s("version"), damaged: !whole })
+}
+
+impl File {
+    /// What it says of now, for who wants to press a key. A damaged one is not written any more, and opens nothing.
+    fn now(&self, terminal: Option<Doing>) -> Option<&str> {
+        let status = self.status.as_deref()?;
+        (!self.damaged || (terminal.is_none() && !matches!(status, "idle" | "shell"))).then_some(status)
+    }
 }
 
 /// The account that a terminal was started with.
@@ -473,10 +476,8 @@ impl Views {
                 seen.facts.suggests = ptys.doors().suggests(tab);
             }
         }
-        let beside = ptys.beside(tab);
-        // By the file as it was read here.
-        seen.facts.agents = agents(beside, seen.facts.background.then_some("shell"));
-        seen.facts.background |= beside == Some(true);
+        seen.facts.background |= ptys.beside(tab) == Some(true);
+        seen.facts.agents = ptys.agents(tab);
         if let Some(note) = note {
             let refused = ptys.refuses_mod(&note);
             seen.facts.blocks = blocks_of(seen.facts.version.as_deref(), seen.facts.live, refused, ptys.doors().since(tab), ptys.tells(tab));
@@ -1004,6 +1005,16 @@ mod tests {
         // one brace too many, as such a file was found
         assert_eq!(file_of(&format!("{}}}", json!({ "sessionId": id, "cwd": "/w", "status": "busy" }))).unwrap().session, id);
         assert!(file_of(&json!({ "sessionId": "../../x" }).to_string()).is_none() && file_of("half {").is_none());
+        // A damaged one can close a way for keys, and opens none.
+        for status in ["idle", "shell", "busy", "waiting"] {
+            let whole = json!({ "sessionId": id, "status": status }).to_string();
+            let (whole, damaged) = (file_of(&whole).unwrap(), file_of(&format!("{whole}}}")).unwrap());
+            for terminal in [None, Some(Doing::Rests)] {
+                assert_eq!(whole.now(terminal), Some(status));
+                let closes = terminal.is_none() && !["idle", "shell"].contains(&status);
+                assert_eq!(damaged.now(terminal), closes.then_some(status), "{terminal:?} {status}");
+            }
+        }
     }
 
     #[test]
