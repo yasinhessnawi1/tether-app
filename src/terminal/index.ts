@@ -3,7 +3,7 @@ import { api, type PtySpec, type SessionInfo } from "../api";
 import type { AppCtx, PageInfo, TabSays } from "../ctx";
 import { startPages } from "../remote/pages";
 import { keptPage } from "../remote/pure";
-import { basename } from "../dom";
+import { basename, h } from "../dom";
 import { machineName } from "../names";
 import { TermTabs, type Fixed, type Front, type FrontTab, type KeptTab } from "./tabs";
 import { isSubcommand } from "../launch";
@@ -232,10 +232,11 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
   };
 
   try {
+    const newButton = h("button", { class: "btn", type: "button", onClick: () => ctx.command("new-session") }, "New session");
     tabs = new TermTabs(el, ctx, {
       pane: "claude",
       extra: (key) => opts.extra?.(key),
-      emptyText: "Pick a session on the left, or start a new one.",
+      empty: [h("div", { class: "term-empty-title" }, "No session open"), h("div", null, "Pick a session in the list, or start a new one."), newButton],
       confirmText: "Close this tab? The Claude session stops (it can be resumed later).",
       plusTitle: "New session",
       onPlus: () => {
@@ -416,7 +417,7 @@ export function mountShellTabs(el: HTMLElement, ctx: AppCtx): ShellTabs {
   try {
     tabs = new TermTabs(el, ctx, {
       pane: "shell",
-      emptyText: "No terminal open. Press + to start a shell.",
+      empty: ["No terminal open. Press + to start a shell."],
       confirmText: "Close this tab? The shell and anything running in it stops.",
       plusTitle: "New terminal",
       onPlus: () => {

@@ -36,19 +36,21 @@
   display: none;
 }
 
+/* All are as wide, whatever their use: a place can be learned. */
 .term-tab {
-  flex: 0 0 auto;
-  max-width: 260px;
+  flex: 0 1 22rem;
+  min-width: 12rem;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 0 6px 0 10px;
+  gap: 0.8rem;
+  padding: 0 0.4rem 0 1.2rem;
   border-right: 1px solid var(--border);
   color: var(--fg-muted);
   cursor: default;
   white-space: nowrap;
   position: relative;
 }
+.term-fixed > .term-tab { flex: none; min-width: 0; max-width: 22rem; }
 .term-tab:hover {
   background: var(--bg-hover);
 }
@@ -56,23 +58,27 @@
   background: var(--bg);
   color: var(--fg);
 }
+/* on top of the one in front: in the colour of the keyboard where that is, else grey */
 .term-tab-active::after {
   content: "";
   position: absolute;
   left: 0;
   right: 0;
   top: 0;
-  height: 1px;
+  height: 2px;
+  background: var(--edge);
+}
+/* a web page keeps the keyboard to itself, and then nothing here has it */
+.term-root:focus-within .term-tab-active::after,
+.lay-root:not(:focus-within) .term-tab-page.term-tab-active::after {
   background: var(--accent);
 }
 
-.term-tab-exited .term-tab-title {
-  font-style: italic;
-}
 /* the terminal rang its bell, or waits for an answer, or has finished, and was not looked at since */
 .term-tab-done .term-tab-title,
 .term-tab-bell .term-tab-title {
   color: var(--fg);
+  font-weight: 600;
 }
 .term-tab-badge {
   flex: 0 0 auto;
@@ -93,23 +99,6 @@
   background: var(--signal-wash);
   color: var(--warn);
 }
-/* by use: the tabs that matter most get room, the ones hardly opened give it */
-.term-tab-main {
-  max-width: 340px;
-}
-.term-tab-main .term-tab-title {
-  font-weight: 600;
-  color: var(--fg);
-}
-.term-tab-minor:not(.term-tab-active, .term-tab-waits, .term-tab-bell, .term-tab-busy) {
-  max-width: 130px;
-}
-.term-tab-minor:not(.term-tab-active, .term-tab-waits, .term-tab-bell, .term-tab-busy) .term-tab-sub {
-  display: none;
-}
-.term-tab-minor:not(.term-tab-active, .term-tab-waits, .term-tab-bell, .term-tab-busy) .term-tab-title {
-  color: var(--fg-faint);
-}
 .term-tab-drag {
   z-index: 2;
   background: var(--bg-active);
@@ -117,12 +106,13 @@
 }
 
 .term-tab-title {
-  min-width: 48px;
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .term-tab-sub {
-  flex: 0 4 auto;
+  flex: 1 100 0;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -149,12 +139,12 @@
   place-items: center;
   width: 2.4rem;
   height: 2.4rem;
-  margin: auto -0.4rem auto -0.2rem;
+  margin: auto 0 auto auto;
   visibility: hidden;
 }
 .term-tab:hover .term-tab-close,
 .term-tab-active .term-tab-close,
-.term-tab-close:focus-visible {
+.term-tab:focus-within .term-tab-close {
   visibility: visible;
 }
 .term-tab-close:hover,
@@ -167,9 +157,10 @@
   display: grid;
   place-items: center;
   width: 2.8rem;
-  height: 2.4rem;
-  margin: auto 0.6rem;
+  height: 2.8rem;
+  margin: auto 0.4rem;
 }
+.term-all { margin-left: 0; }
 .term-tab-close:focus-visible,
 .term-plus:focus-visible {
   outline: 2px solid var(--accent);
@@ -189,12 +180,17 @@
   position: absolute;
   inset: 0;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 0.8rem;
   padding: 16px;
   text-align: center;
   color: var(--fg-muted);
 }
+
+.term-empty-title { color: var(--fg); font-size: 1.5rem; font-weight: 600; }
+.term-empty > .btn { margin-top: 0.8rem; }
 
 .term-pane {
   position: absolute;

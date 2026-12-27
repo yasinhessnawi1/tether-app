@@ -1045,7 +1045,7 @@ function start(): void {
       const bridge = rec.session?.live?.bridgeSessionId;
       return {
         account: rec.session?.profileName || rec.account || "",
-        machine: rec.machine === "local" ? "" : machineName(rec.machine),
+        machine: machineName(rec.machine),
         path: rec.cwd,
         shown: shortPath(rec.cwd, homeOf(rec.machine, () => top.look())),
         remote: rec.session && bridge ? { session: rec.session, bridge } : null,

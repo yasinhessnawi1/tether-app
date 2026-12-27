@@ -13,7 +13,6 @@ import { LEVELS, PLACES, needText, newsText, nextOf, pageSays, stateWord, type C
 
 export interface About {
   account: string;
-  /** Empty for this computer. */
   machine: string;
   /** The folder, whole and as it is written for the person. */
   path: string;
