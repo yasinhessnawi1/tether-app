@@ -1,0 +1,324 @@
+//! The right that the person gives a project: its sessions may push the branch they stand on to the person's own
+//! repository, and open a pull request there, also in a turn that the person did not begin. With it the guard
+//! looks at all these turns.
+//!
+//! It is off until the person clicks in the window, and off again when Tether starts anew. It is in force in the
+//! memory of this Tether alone. No tool, no session and no paired machine can ask for it, and it counts for
+//! sessions that run on this computer.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use serde::Serialize;
+use serde_json::json;
+
+use super::accepted::sha;
+use super::projects::{self, Known};
+use super::{Personas, ProjectId};
+use crate::desk::HERE;
+use crate::guard::{self, Guard, Passed, Right, GAPS};
+use crate::{shelf, util};
+
+const WITHIN: Duration = Duration::from_secs(5);
+/// So many of what was let through are shown.
+const LAST: usize = 100;
+/// Changed when the card says something else than before of what is given, so that no older click counts for it.
+const TERMS: u32 = 1;
+/// On Windows it has not been shown yet that the guard holds with the real Claude Code.
+const SHOWN_HERE: bool = !cfg!(windows);
+const NOT_SHOWN: &str = "On Windows this cannot be given yet: nobody has shown there with the real Claude Code that a push to main is held back.";
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Place {
+    pub folder: String,
+    pub worktree: bool,
+    /// It lies outside of the folder that it belongs to.
+    pub elsewhere: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Gap {
+    pub what: &'static str,
+    pub such_as: &'static [&'static str],
+}
+
+/// All that the person is shown before they click.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Card {
+    pub project: ProjectId,
+    pub name: String,
+    /// `owner/name` on GitHub, or the whole address.
+    pub repo: Option<String>,
+    pub folders: Vec<Place>,
+    /// "none", "given", or "ended" when Tether has started again since.
+    pub is: &'static str,
+    pub since: Option<u64>,
+    /// What is not as it was when it was given.
+    pub changed: Vec<String>,
+    pub why_not: Option<String>,
+    pub through: Passed,
+    pub gaps: Vec<Gap>,
+    /// The sum of what is given. A click names it.
+    pub seen: String,
+    pub problem: Option<String>,
+}
+
+fn git(at: &str, args: &[&str]) -> Option<String> {
+    let mut c = Command::new("git");
+    c.args(args).current_dir(at).env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0");
+    let (ok, out, _) = crate::ssh::run_with_timeout(c, None, WITHIN).ok()?;
+    ok.then(|| String::from_utf8_lossy(&out).into_owned())
+}
+
+/// Where Git would send a push from there. Err: why nobody can say, without the address when it has a password.
+fn address(at: &str) -> Result<String, String> {
+    let remotes = git(at, &["remote"]).ok_or(format!("{at} is no Git folder."))?;
+    let remotes: Vec<&str> = remotes.lines().collect();
+    let remote = remotes.iter().find(|r| **r == "origin").or(if let [one] = &remotes[..] { Some(one) } else { None });
+    let remote = remote.ok_or(format!("{at} has no address that a push would go to."))?;
+    let to = git(at, &["remote", "get-url", "--push", "--all", remote]).unwrap_or_default();
+    let mut to = to.lines();
+    match (to.next(), to.next()) {
+        (Some(one), None) => match guard::on_github(one) {
+            Some(repo) => Ok(repo),
+            // As in https://name:password@example.com/x.
+            None if one.split_once("://").is_some_and(|(_, rest)| rest.split('/').next().is_some_and(|host| host.contains('@') && !one.starts_with("ssh://"))) => Err(format!("The address in {at} has a name or a password in it. Take that out first.")),
+            None => Ok(one.into()),
+        },
+        (Some(_), Some(_)) => Err(format!("A push from {at} goes to more than one address.")),
+        _ => Err(format!("{at} has no address that a push would go to.")),
+    }
+}
+
+/// The folders of a project on this computer that are there, each followed by its worktrees.
+fn places(folders: &[String], home: &str) -> Vec<Place> {
+    let mut all: Vec<Place> = Vec::new();
+    for f in folders.iter().filter(|f| Path::new(f).is_dir()) {
+        let top = shelf::project_of(f, home);
+        if top.is_empty() || top == home || !Path::new(&top).is_dir() || all.iter().any(|p| p.folder == top) {
+            continue;
+        }
+        let trees = git(&top, &["worktree", "list", "--porcelain"]).unwrap_or_default();
+        let real = |p: &str| crate::os::canonical(p).unwrap_or_else(|_| PathBuf::from(p));
+        let own = real(&top);
+        all.push(Place { folder: top, worktree: false, elsewhere: false });
+        for t in trees.lines().filter_map(|l| l.strip_prefix("worktree ")) {
+            let at = real(t);
+            if at != own && at.is_dir() && !all.iter().any(|p| real(&p.folder) == at) {
+                all.push(Place { folder: crate::os::slashes(t), worktree: true, elsewhere: !at.starts_with(&own) });
+            }
+        }
+    }
+    all
+}
+
+/// The one repository of all these folders.
+fn repo_of(places: &[Place]) -> Result<String, String> {
+    let mut found: Vec<String> = Vec::new();
+    for p in places.iter().filter(|p| !p.worktree) {
+        let one = address(&p.folder)?;
+        if !found.iter().any(|f| f.eq_ignore_ascii_case(&one)) {
+            found.push(one);
+        }
+    }
+    match &found[..] {
+        [one] => Ok(one.clone()),
+        [] => Err("Its folder is not on this computer.".into()),
+        more => Err(format!("Its folders lead to different repositories: {}. One right is for one repository.", more.join(", "))),
+    }
+}
+
+/// What is not as it was when the person gave it.
+fn changed(right: &Right, repo: Option<&str>, places: &[Place]) -> Vec<String> {
+    let mut all = Vec::new();
+    let was = right.own.as_deref().or(right.was.as_deref()).unwrap_or_default();
+    match repo {
+        Some(now) if !now.eq_ignore_ascii_case(was) => all.push(format!("It was given for {was}. Its folder leads to {now} now.")),
+        None => all.push(format!("It was given for {was}. Its folder leads there no more.")),
+        _ => {}
+    }
+    let real = |p: &str| crate::os::canonical(p).unwrap_or_else(|_| PathBuf::from(p));
+    for p in places.iter().filter(|p| !p.worktree) {
+        let at = real(&p.folder);
+        if !right.folders.iter().any(|f| at.starts_with(f)) {
+            all.push(format!("{} came later and is not part of it.", p.folder));
+        }
+    }
+    all
+}
+
+impl Personas {
+    /// `door`: where the guard writes what it lets through.
+    pub fn right_card(&self, dir: &Path, guard: &Guard, door: &Path, project: &ProjectId) -> Result<Card, String> {
+        let known: Known = self.counts(dir, projects::FILE)?;
+        let p = known.get(project).ok_or("This project is not here any more.")?;
+        let folders = places(p.folders.get(HERE).map_or(&[][..], |f| f.as_slice()), &util::home());
+        let (repo, mut why_not) = match repo_of(&folders) {
+            Ok(r) => (Some(r), None),
+            Err(why) => (None, Some(why)),
+        };
+        if !SHOWN_HERE {
+            why_not = Some(NOT_SHOWN.into());
+        }
+        let right = guard.rights().into_iter().find(|r| r.project == project.to_string());
+        let (through, problem) = match guard::passed(door, &project.to_string(), LAST) {
+            Ok(t) => (t, None),
+            Err(why) => (Passed::default(), Some(why)),
+        };
+        let seen = sha(json!([TERMS, project, repo, folders]).to_string().as_bytes());
+        Ok(Card {
+            project: project.clone(),
+            name: p.name.clone(),
+            is: right.as_ref().map_or("none", |r| if r.own.is_some() { "given" } else { "ended" }),
+            since: right.as_ref().map(|r| r.at),
+            changed: right.as_ref().map(|r| changed(r, repo.as_deref(), &folders)).unwrap_or_default(),
+            repo,
+            folders,
+            why_not,
+            through,
+            gaps: GAPS.iter().map(|(what, such_as)| Gap { what, such_as }).collect(),
+            seen,
+            problem,
+        })
+    }
+
+    /// The person has read the card and clicked. `seen`: of what they read.
+    pub fn right_give(&self, dir: &Path, guard: &Guard, door: &Path, project: &ProjectId, seen: &str) -> Result<(), String> {
+        let card = self.right_card(dir, guard, door, project)?;
+        if let Some(why) = card.why_not {
+            return Err(why);
+        }
+        if card.seen != seen {
+            return Err("Something on this card has changed. Read it once more.".into());
+        }
+        let folders = card.folders.iter().map(|p| PathBuf::from(&p.folder)).collect();
+        guard.grant(Right { project: project.to_string(), at: shelf::now(), folders, own: card.repo, unasked: false, was: None })
+    }
+}
+
+/// For the row of each project: "given" or "ended".
+pub fn rights_of(guard: &Guard) -> BTreeMap<String, &'static str> {
+    guard.rights().into_iter().map(|r| (r.project, if r.own.is_some() { "given" } else { "ended" })).collect()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::machines::tests::temp_dir;
+    use crate::persona::projects::Project;
+
+    fn run(at: &Path, args: &[&str]) {
+        let out = Command::new("git").current_dir(at).args(["-c", "user.name=T", "-c", "user.email=t@example.com"]).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    struct Set {
+        dir: PathBuf,
+        all: Personas,
+        guard: Guard,
+        id: ProjectId,
+    }
+
+    impl Set {
+        fn new(name: &str) -> Set {
+            let dir = crate::os::canonical(temp_dir(name)).unwrap();
+            for shop in ["shop", "other"] {
+                std::fs::create_dir_all(dir.join(shop)).unwrap();
+                run(&dir.join(shop), &["init", "-q", "-b", "main"]);
+                run(&dir.join(shop), &["commit", "-q", "--allow-empty", "-m", "one"]);
+            }
+            run(&dir.join("shop"), &["remote", "add", "origin", "git@github.com:Some/Shop.git"]);
+            let set = Set { all: Personas::new(), guard: Guard::default(), id: ProjectId::new(), dir };
+            set.guard.begin(&set.dir);
+            set.folders(&["shop"]);
+            set
+        }
+
+        fn folders(&self, names: &[&str]) {
+            let folders = names.iter().map(|n| self.dir.join(n).to_string_lossy().into_owned()).collect();
+            let known: Known = [(self.id.clone(), Project { name: "Shop".into(), folders: [(HERE.to_string(), folders)].into(), ..Project::default() })].into();
+            let _held = self.all.files();
+            self.all.keep(&self.dir, projects::FILE, &known).unwrap();
+        }
+
+        fn card(&self) -> Card {
+            self.all.right_card(&self.dir, &self.guard, &self.dir, &self.id).unwrap()
+        }
+
+        fn give(&self, seen: &str) -> Result<(), String> {
+            self.all.right_give(&self.dir, &self.guard, &self.dir, &self.id, seen)
+        }
+    }
+
+    #[test]
+    fn it_is_off_until_a_click_on_exactly_what_was_shown() {
+        let s = Set::new("rights-click");
+        let card = s.card();
+        assert_eq!((card.is, card.repo.as_deref(), card.why_not.as_deref(), card.folders.len()), ("none", Some("Some/Shop"), None, 1));
+        assert_eq!(card.gaps.len(), GAPS.len());
+        assert!(s.give("").is_err() && s.guard.rights().is_empty());
+        // The folder leads elsewhere since the person read it.
+        run(&s.dir.join("shop"), &["remote", "set-url", "origin", "git@github.com:some/else.git"]);
+        assert!(s.give(&card.seen).unwrap_err().contains("Read it once more") && s.guard.rights().is_empty());
+        run(&s.dir.join("shop"), &["remote", "set-url", "origin", "https://github.com/Some/Shop"]);
+        s.give(&card.seen).unwrap();
+        let r = &s.guard.rights()[0];
+        assert_eq!((r.project.clone(), r.own.as_deref(), r.unasked, r.folders.clone()), (s.id.to_string(), Some("Some/Shop"), false, vec![s.dir.join("shop")]));
+        assert_eq!((s.card().is, rights_of(&s.guard)[&s.id.to_string()]), ("given", "given"));
+        // What changed since then is said, and what is in force stays what was clicked.
+        run(&s.dir.join("shop"), &["remote", "set-url", "origin", "git@github.com:some/else.git"]);
+        s.folders(&["shop", "other"]);
+        let now = s.card();
+        assert!(now.changed.len() == 2 && now.changed[0].contains("no more") && now.changed[1].contains("came later"), "{:?}", now.changed);
+        assert_eq!(s.guard.rights()[0].own.as_deref(), Some("Some/Shop"));
+        s.guard.take(&s.id.to_string()).unwrap();
+        assert_eq!((s.card().is, s.guard.rights().len()), ("none", 0));
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_start_asks_again() {
+        let s = Set::new("rights-start");
+        s.give(&s.card().seen).unwrap();
+        let next = Set { guard: Guard::default(), all: Personas::new(), id: s.id.clone(), dir: s.dir.clone() };
+        next.guard.begin(&s.dir);
+        let card = next.card();
+        assert_eq!((card.is, card.changed.len(), next.guard.rights()[0].own.as_deref()), ("ended", 0, None));
+        next.give(&card.seen).unwrap();
+        assert_eq!((next.card().is, next.guard.rights().len()), ("given", 1));
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn worktrees_are_named_and_what_has_no_one_address_gets_nothing() {
+        let s = Set::new("rights-places");
+        run(&s.dir.join("shop"), &["worktree", "add", "-q", "-b", "a", "../far"]);
+        run(&s.dir.join("shop"), &["worktree", "add", "-q", "-b", "b", ".trees/near"]);
+        s.folders(&["shop", "far", "gone"]);
+        let card = s.card();
+        let said: Vec<_> = card.folders.iter().map(|p| (p.folder.strip_prefix(&format!("{}/", s.dir.display())).unwrap(), p.worktree, p.elsewhere)).collect();
+        assert_eq!(said, [("shop", false, false), ("far", true, true), ("shop/.trees/near", true, false)]);
+        s.folders(&["shop", "other"]);
+        assert!(s.card().why_not.unwrap().contains("no address"));
+        run(&s.dir.join("other"), &["remote", "add", "origin", "git@github.com:a/b.git"]);
+        assert!(s.card().why_not.unwrap().contains("Some/Shop, a/b"));
+        s.folders(&["other"]);
+        for (to, why) in [("https://me:secret@example.com/a/b", "password"), ("https://secret@example.com/a", "password")] {
+            run(&s.dir.join("other"), &["remote", "set-url", "origin", to]);
+            let card = s.card();
+            assert!(card.why_not.as_ref().unwrap().contains(why) && !serde_json::to_string(&card).unwrap().contains("secret"), "{to}");
+            assert!(s.give(&card.seen).is_err());
+        }
+        run(&s.dir.join("other"), &["remote", "set-url", "origin", "ssh://git@example.com/a/b"]);
+        assert_eq!(s.card().repo.as_deref(), Some("ssh://git@example.com/a/b"));
+        run(&s.dir.join("other"), &["remote", "set-url", "--add", "origin", "git@github.com:c/d.git"]);
+        assert!(s.card().why_not.unwrap().contains("more than one"));
+        s.folders(&["gone"]);
+        assert!(s.card().why_not.unwrap().contains("not on this computer"));
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+}

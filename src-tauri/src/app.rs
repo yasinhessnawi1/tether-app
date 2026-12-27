@@ -104,6 +104,8 @@ struct UpdateState {
     /// questions and permissions a session here stands still on. A restart would take them out of every place but
     /// its tab for a while, and for good where the helper is of an older Tether.
     asks: usize,
+    /// So many projects have a right. A restart ends them, so it does not come by itself.
+    rights: usize,
 }
 
 /// Seconds since the last key or pointer event on this computer, in any app.
@@ -230,6 +232,7 @@ fn update_state(app: AppHandle) -> UpdateState {
         idle_s: idle_seconds(),
         // One at the end of an answer may rest for hours, and the next Tether finds it again.
         asks: app.state::<pty::PtyManager>().asks().list().iter().filter(|a| a.tool != ask::WRITTEN && a.sent.is_none()).count() + moving::running(),
+        rights: app.state::<pty::PtyManager>().guard().rights().iter().filter(|r| r.own.is_some()).count(),
     }
 }
 
@@ -1317,6 +1320,10 @@ pub fn run() {
             persona::commands::persona_anew,
             persona::commands::persona_draft,
             persona::commands::persona_birth,
+            persona::commands::right_card,
+            persona::commands::right_give,
+            persona::commands::right_take,
+            persona::commands::right_main,
             persona::commands::persona_leave,
             own::commands::own_open,
             own::commands::own_put,

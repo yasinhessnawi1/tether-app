@@ -395,6 +395,60 @@ fn merge(gh: &Gh, m: &Merge) -> Result<(), String> {
     }
 }
 
+/// What GitHub itself does for the main branch of a repository.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Main {
+    pub branch: Option<String>,
+    /// "yes": nothing lands there without a pull request or its checks, whoever pushes. "part": there are rules, and
+    /// the person may get around them. "no". "unknown": it could not be read.
+    pub is: &'static str,
+}
+
+const UNKNOWN: Main = Main { branch: None, is: "unknown" };
+const MAIN: &str = "query($o:String!,$n:String!){repository(owner:$o,name:$n){defaultBranchRef{name branchProtectionRule{isAdminEnforced requiresApprovingReviews requiresStatusChecks} \
+    rules(first:100){pageInfo{hasNextPage} nodes{type repositoryRuleset{bypassActors(first:1){totalCount}}}}}}}";
+
+/// The rules of a branch, as GitHub names them. An account that may not see who gets around them does not see
+/// that number either, and then it counts as somebody.
+fn guarded(main: &Value) -> Main {
+    let Some(branch) = main["name"].as_str() else { return UNKNOWN };
+    let (old, new) = (&main["branchProtectionRule"], main["rules"]["nodes"].as_array());
+    // Neither is there: this GitHub does not say it.
+    if new.is_none() && !old.is_object() {
+        return Main { branch: Some(branch.into()), ..UNKNOWN };
+    }
+    let new = new.map_or(&[][..], |n| n.as_slice());
+    let on = |k: &str| old[k] == json!(true);
+    let stops = |r: &Value| matches!(r["type"].as_str(), Some("PULL_REQUEST" | "REQUIRED_STATUS_CHECKS" | "UPDATE"));
+    let whole = (on("isAdminEnforced") && (on("requiresApprovingReviews") || on("requiresStatusChecks"))) || new.iter().any(|r| stops(r) && r["repositoryRuleset"]["bypassActors"]["totalCount"] == json!(0));
+    let more = main["rules"]["pageInfo"]["hasNextPage"] == json!(true);
+    let is = if whole { "yes" } else if old.is_object() || !new.is_empty() || more { "part" } else { "no" };
+    Main { branch: Some(branch.into()), is }
+}
+
+fn main_with(gh: &Gh, repo: &str) -> Main {
+    let Some((owner, name)) = repo.split_once('/').filter(|_| is_repo(repo)) else { return UNKNOWN };
+    let Ok(accounts) = gh.accounts() else { return UNKNOWN };
+    // One that may see more says it better.
+    let mut best = UNKNOWN;
+    for a in accounts {
+        let Ok(got) = gh.ask(Some(&a), MAIN, json!({ "o": owner, "n": name })) else { continue };
+        let said = guarded(&got["data"]["repository"]["defaultBranchRef"]);
+        if said.is == "yes" {
+            return said;
+        }
+        if best.is == "unknown" {
+            best = said;
+        }
+    }
+    best
+}
+
+#[cfg(feature = "gui")]
+pub fn main_of(repo: &str) -> Main {
+    Gh::here().map_or(UNKNOWN, |gh| main_with(&gh, repo))
+}
+
 #[cfg(feature = "gui")]
 #[tauri::command]
 pub async fn prs_list(repos: Vec<String>) -> Result<Found, String> {
@@ -427,6 +481,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn what_github_says_of_the_main_branch() {
+        let rule = |kind: &str, around: Value| json!({ "type": kind, "repositoryRuleset": { "bypassActors": around } });
+        let none = json!({ "totalCount": 0 });
+        for (old, new, is) in [
+            (Value::Null, json!([]), "no"),
+            (Value::Null, Value::Null, "unknown"),
+            (json!({ "isAdminEnforced": true, "requiresApprovingReviews": true }), json!([]), "yes"),
+            (json!({ "isAdminEnforced": true, "requiresStatusChecks": true }), Value::Null, "yes"),
+            // The person is an admin there, and so are their sessions.
+            (json!({ "isAdminEnforced": false, "requiresApprovingReviews": true }), json!([]), "part"),
+            (json!({ "isAdminEnforced": true, "requiresApprovingReviews": false }), json!([]), "part"),
+            (Value::Null, json!([rule("DELETION", none.clone()), rule("NON_FAST_FORWARD", none.clone())]), "part"),
+            (Value::Null, json!([rule("DELETION", none.clone()), rule("PULL_REQUEST", none)]), "yes"),
+            (Value::Null, json!([rule("PULL_REQUEST", json!({ "totalCount": 1 }))]), "part"),
+            (Value::Null, json!([rule("PULL_REQUEST", Value::Null)]), "part"),
+        ] {
+            let said = guarded(&json!({ "name": "trunk", "branchProtectionRule": old, "rules": { "nodes": new } }));
+            assert_eq!((said.branch.as_deref(), said.is), (Some("trunk"), is), "{old} {new}");
+        }
+        // An empty repository has none, and one that nobody may see says nothing.
+        assert_eq!(guarded(&Value::Null), UNKNOWN);
+    }
+
     #[cfg(unix)]
     mod asked {
         use super::*;
@@ -448,6 +526,8 @@ case "$1 $2" in
      [ -e "$d/later" ] && mv "$d/later" "$d/merged"; exit 0;;
   *mergePullRequest*) [ -e "$d/cut" ] && { mv "$d/cut" "$d/$(cat "$d/cut")"; cat "$d/lost" 2>/dev/null || echo "error connecting to api.github.com" >&2; exit 1; }
      [ "$who" = boss ] && [ ! -e "$d/moved" ] && echo '{"data":{"mergePullRequest":{"pullRequest":{"merged":true}}}}' || { echo '{"data":{"mergePullRequest":null},"errors":[{"type":"UNPROCESSABLE","message":"Head branch was modified. Review and try the merge again."}]}'; exit 1; };;
+  *defaultBranchRef*) [ "$who" = boss ] && n=0 || n=null
+     printf '{"data":{"repository":{"defaultBranchRef":{"name":"main","branchProtectionRule":null,"rules":{"nodes":[{"type":"PULL_REQUEST","repositoryRuleset":{"bypassActors":{"totalCount":%s}}}]}}}}}' $n;;
   *viewerIsAMember*) printf '{"data":{"viewer":{"login":"%s"},"o0":{"login":"Org","viewerIsAMember":true},"o1":{"login":"solo"}}}' "$who";;
   *Y3Vyc29yO*) echo '{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}';;
   *) p=READ; [ "$who" = boss ] && p=WRITE
@@ -486,6 +566,20 @@ esac
             let f = list(&gh, &repos).unwrap();
             assert_eq!((f.me, f.problems.len()), (vec!["guest".to_string()], 1));
             assert!(list(&gh, &["x\" org:y/z".into()]).is_err());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
+        fn the_main_branch_is_only_asked_about() {
+            let (dir, gh) = fake("main");
+            assert_eq!(main_with(&gh, "Org/shop"), Main { branch: Some("main".into()), is: "yes" });
+            let log = std::fs::read_to_string(dir.join("log")).unwrap();
+            assert!(log.lines().count() == 2 && !log.contains("mutation"), "{log}");
+            std::fs::write(dir.join("out-boss"), "").unwrap();
+            assert_eq!(main_with(&gh, "Org/shop").is, "part", "this one may not see who gets around it");
+            for bad in ["../far", "a", "a/b\" x"] {
+                assert_eq!(main_with(&gh, bad), UNKNOWN);
+            }
             std::fs::remove_dir_all(dir).unwrap();
         }
 
