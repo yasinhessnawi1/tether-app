@@ -1,7 +1,7 @@
 import type { PersonaItem, PersonaPassed, PersonaProject, PersonaShown, Reported } from "../api";
 import { h } from "../dom";
 import { calmButton } from "./button";
-import { accountLine, askedFor, doingWord, kindWord, leftOut, movedUp, passedLine, stillLine, waitsOf } from "./pure";
+import { accountLine, askedFor, countedLines, doingWord, kindWord, leftOut, movedUp, passedLine, stillLine, waitsOf } from "./pure";
 
 export interface SideActs {
   /** Goes to what a short name stands for. */
@@ -21,6 +21,8 @@ export interface SideActs {
   list(op: "done" | "drop" | "order", ids: string[]): void;
   /** Deletes what a keeper left. */
   drop(note: PersonaPassed): void;
+  /** Counting on or off, or all of it deleted. */
+  count(op: "on" | "off" | "delete"): void;
   /** Where a new item is written. It is the same one each time, so what stands in it stays. */
   add: HTMLElement;
 }
@@ -89,6 +91,28 @@ function passed(s: PersonaShown, acts: SideActs): HTMLElement | null {
   );
 }
 
+/** What Tether counts for itself, so that the person sees it, can stop it and can delete it. */
+function counted(s: PersonaShown, acts: SideActs): HTMLElement | null {
+  const c = s.counted;
+  if (!c) return null;
+  const lines = countedLines(c);
+  return h(
+    "section",
+    { class: "psn-project psn-counted", "aria-label": "Counted on this computer" },
+    h("h3", null, "Counted on this computer"),
+    lines.map((t) => h("div", null, t)),
+    !lines.length && h("div", { class: "psn-dim" }, c.on && s.on ? "Nothing yet." : "Nothing."),
+    h("div", { class: "psn-dim" }, `${!c.on ? "Counting is off. " : s.on ? "" : `It counts only while ${s.name || "it"} is switched on. `}Only sums of each day, in persona/counted.json: no text, no command, no name. Nothing is done because of them, and ${s.name || "it"} is not told.`),
+    h(
+      "div",
+      { class: "psn-asks" },
+      calmButton(c.on ? "Stop counting" : "Count again", () => acts.count(c.on ? "off" : "on"), "count"),
+      // Also a file that cannot be read can be deleted.
+      (c.since !== null || s.problem !== null) && calmButton("Delete what was counted", () => acts.count("delete"), "uncount"),
+    ),
+  );
+}
+
 /** For which of the ticked projects there could be one of its own. Nothing is made here: the button shows who it would be. */
 function keepers(s: PersonaShown, acts: SideActs): HTMLElement | null {
   const { first, rest } = askedFor(s.projects);
@@ -144,6 +168,7 @@ export function side(s: PersonaShown, acts: SideActs): HTMLElement {
     o.projects.map((p) => project(p, acts)),
     leftOut(o).map((t) => h("div", { class: "psn-dim" }, t)),
     o.accounts.length > 0 && h("section", { class: "psn-project", "aria-label": "Accounts" }, h("h3", null, "Used of each account"), o.accounts.map((a) => h("div", null, accountLine(a), h("span", { class: "psn-dim" }, ", as of " + a.as_of)))),
+    counted(s, acts),
     acts.leave,
   );
 }

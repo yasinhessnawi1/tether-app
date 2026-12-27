@@ -12,7 +12,7 @@ use super::overview::{self, Sources};
 use super::speak::{Event, Page};
 use super::tab::{Account, Shown};
 use super::talk::Part;
-use super::{Id, Personas, ProjectId};
+use super::{counting, Id, Personas, ProjectId};
 use crate::desk::Desk;
 use crate::pty::{self, PtyManager};
 use crate::types::PtyEvent;
@@ -38,6 +38,15 @@ fn look(app: &AppHandle) -> Sources {
 pub fn set_up(app: &AppHandle, exe: String) {
     let looks = app.clone();
     app.state::<Personas>().set_up(exe, move || look(&looks));
+    let app = app.clone();
+    let room = || {
+        let m = crate::memory::look(&[]);
+        counting::Room::of(m.total, m.level, m.top.first().map_or(0, |p| p.bytes))
+    };
+    let count = move || counting::run(&app.state::<Personas>(), || overview::here(&app.state::<PtyManager>()), crate::app::idle_seconds, room);
+    if let Err(e) = std::thread::Builder::new().name("counting".into()).spawn(count) {
+        eprintln!("counting: {e}");
+    }
 }
 
 /// What the tab shows. Looks everywhere, so it takes a moment.
@@ -97,6 +106,14 @@ pub async fn persona_quiet(webview: Webview, personas: State<'_, Personas>, kind
     own(&webview)?;
     let personas = personas.inner().clone();
     off(move || personas.quiet(&super::dir(), &kind, on)).await
+}
+
+/// Deletes all that was counted.
+#[tauri::command]
+pub async fn persona_uncount(webview: Webview, personas: State<'_, Personas>) -> Result<(), String> {
+    own(&webview)?;
+    let personas = personas.inner().clone();
+    off(move || personas.uncount(&super::dir())).await
 }
 
 /// Starts it, at a click.

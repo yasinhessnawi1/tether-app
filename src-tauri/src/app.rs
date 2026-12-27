@@ -1268,6 +1268,7 @@ pub fn run() {
             persona::commands::persona_projects,
             persona::commands::persona_bounds,
             persona::commands::persona_quiet,
+            persona::commands::persona_uncount,
             persona::commands::persona_start,
             persona::commands::persona_again,
             persona::commands::persona_answer,

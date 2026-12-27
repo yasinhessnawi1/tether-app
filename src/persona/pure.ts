@@ -1,4 +1,4 @@
-import type { PersonaChanged, PersonaGoes, PersonaNote, PersonaOne, PersonaPart, PersonaPassed, PersonaSession, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn, PersonaUsed, PersonaWait } from "../api";
+import type { PersonaChanged, PersonaCounted, PersonaGoes, PersonaNote, PersonaOne, PersonaPart, PersonaPassed, PersonaSession, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn, PersonaUsed, PersonaWait } from "../api";
 
 /** Only what stands in the field at first; the person gives it any name. */
 export const NAME = "Varde";
@@ -357,6 +357,27 @@ export const passedLine = (p: PersonaPassed, above: string, now: number): string
     PASSED_IS[p.kind],
     p.told !== null ? `${above} got it ${timeOf(p.told, now)}` : p.open ? `${above} gets it with your next message there` : `${above} does not get it: a project in it has no tick`,
   ].join(". ") + ".";
+
+const MODES: [keyof PersonaCounted["sum"]["messages"], string][] = [["auto", "in auto mode"], ["acceptEdits", "with edits accepted"], ["plan", "in plan mode"], ["default", "in the default mode"], ["bypass", "without permission prompts"], ["other", "in another mode"]];
+
+/** What was counted, in two lines. Empty: nothing yet. */
+export function countedLines(c: PersonaCounted): string[] {
+  const { messages, pushes, stops, away } = c.sum;
+  const all = (o: object) => Object.values(o).reduce((a: number, b: number) => a + b, 0);
+  const [stood, wrote, gone] = [all(stops), all(messages), all(away)];
+  if (!c.since || !(stood || wrote || gone || pushes)) return [];
+  const [, month, day] = c.since.split("-").map(Number);
+  const some = (rows: [number, string][]) => list(rows.filter(([n]) => n > 0).map(([n, what]) => `${n} ${what}`));
+  // Less than a percent is still something.
+  const part = (n: number, of: number) => (n * 100 < of ? "under 1%" : `${Math.floor((n * 100) / of)}%`);
+  const at = some([[stops.permission, "at a permission or a plan"], [stops.question, "at a question"], [stops.limit, "at a limit"], [stops.broke, "after an answer that broke off"], [stops.tasks, "with open tasks on their own list"], [stops.unclear, "with no sign whether work is left"]]);
+  const room = list(([[away.fine, "fine"], [away.tight, "short of memory"], [away.full, "out of memory"], [away.asleep, "asleep"], [away.notKnown, "not known"]] as [number, string][]).filter(([n]) => n > 0).map(([n, what]) => `${part(n, gone)} ${what}`));
+  const modes = list(MODES.filter(([k]) => messages[k] > 0).map(([k, name]) => `${part(messages[k], wrote)} ${name}`));
+  return [
+    `Since ${day} ${MONTHS[month - 1].slice(0, 3)} ` + (stood ? `sessions stood still for 15 minutes ${count(stood, "time")}: ${at}.` : "no session stood still for 15 minutes."),
+    [gone > 0 && `You were away for ${howLong(gone * 1000)}, and this computer was ${room}.`, wrote > 0 && `You sent ${count(wrote, "message")}: ${modes}.`, `Sessions pushed ${count(pushes, "time")}.`].filter(Boolean).join(" "),
+  ];
+}
 
 export interface Waits extends PersonaWait { project: string }
 

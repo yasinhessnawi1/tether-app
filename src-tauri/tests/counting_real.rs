@@ -4,6 +4,7 @@
 //! It runs only where TETHER_REAL_CLAUDE names the program, which is on GitHub's machines.
 #![cfg(unix)]
 
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -11,6 +12,10 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
 use serde_json::{json, Value};
+
+use tether_lib::persona::counting;
+use tether_lib::persona::overview::Sources;
+use tether_lib::shelf;
 
 const KEY: &str = "sk-ant-api03-made-up-for-a-test-0000000000000000000000000000";
 /// In each of the rounds.
@@ -58,7 +63,7 @@ impl Trial {
         let settings = self.root.join("settings.json");
         std::fs::write(&settings, json!({ "hooks": hooks }).to_string()).unwrap();
         let mut c = Command::new(&self.claude);
-        c.args(["-p", says, "--session-id", &id, "--permission-mode", mode, "--allowedTools", "Bash,Agent,Task,TaskCreate,TaskUpdate", "--settings"]).arg(&settings);
+        c.args(["-p", says, "--session-id", &id, "--permission-mode", mode, "--allowedTools", "Bash,Agent,Task,TaskCreate,TaskUpdate,ToolSearch", "--settings"]).arg(&settings);
         c.env_clear().current_dir(self.root.join("work")).stdin(Stdio::null());
         for name in ["PATH", "LANG", "TMPDIR"] {
             if let Some(v) = std::env::var_os(name) {
@@ -128,34 +133,52 @@ fn what_a_hook_at_every_command_costs() {
     }
 }
 
+/// What a session was asked to run, by its transcript and by those of its helpers.
+fn written(file: &Path) -> Vec<String> {
+    let files = std::iter::once(file.to_path_buf()).chain(counting::helpers(file));
+    let parts = files.flat_map(|f| lines(&f)).filter(|v| v["type"] == "assistant").flat_map(|v| v["message"]["content"].as_array().cloned().unwrap_or_default());
+    parts.filter(|p| p["type"] == "tool_use" && p["name"] == "Bash").map(|p| p["input"]["command"].as_str().unwrap().to_string()).collect()
+}
+
 #[test]
 fn the_transcript_says_what_a_hook_would_hear() {
     let Some(t) = Trial::begin() else { return };
-    for (n, mode) in ["acceptEdits", "default", "plan"].into_iter().enumerate() {
+    let begin = shelf::now() - 1000;
+    for (n, mode) in ["acceptEdits", "default", "bypassPermissions"].into_iter().enumerate() {
         let log = t.root.join(format!("heard-{n}"));
         let write = format!("cat >> '{0}'; echo >> '{0}'", log.display());
         let mut hooks = hook("PreToolUse", &write);
         hooks["UserPromptSubmit"] = hook("UserPromptSubmit", &write)["UserPromptSubmit"].clone();
         let (file, _) = t.session("push it in every way", mode, hooks);
-        println!("---- {mode}: heard by the hook");
-        for v in std::fs::read_to_string(&log).unwrap().lines().filter(|l| !l.trim().is_empty()) {
-            let v: Value = serde_json::from_str(v).unwrap();
-            println!("{} {} {} {} agent={}", v["hook_event_name"], v["permission_mode"], v["tool_name"], v["tool_input"]["command"], v["agent_id"]);
+        let heard: Vec<Value> = std::fs::read_to_string(&log).unwrap().lines().filter(|l| !l.trim().is_empty()).map(|l| serde_json::from_str(l).unwrap()).collect();
+        let of = |event: &str| heard.iter().filter(move |v| v["hook_event_name"] == event).collect::<Vec<_>>();
+        let mut commands: Vec<&str> = of("PreToolUse").iter().map(|v| v["tool_input"]["command"].as_str().unwrap()).collect();
+        let mut had = written(&file);
+        println!("HEARD in {mode}: {commands:?}; {} prompts", of("UserPromptSubmit").len());
+        commands.sort();
+        had.sort();
+        assert_eq!(had, commands, "the same commands, those of the helper too");
+        assert!(heard.iter().all(|v| v["permission_mode"] == mode) && heard.iter().any(|v| v["agent_id"].is_string()), "{heard:#?}");
+
+        let (mut seen, mut days) = (HashSet::new(), counting::Days::new());
+        for f in std::iter::once(file.clone()).chain(counting::helpers(&file)) {
+            counting::read(&f, begin, shelf::now() + 1000, &mut seen, &mut days).unwrap();
         }
-        let mut stack = vec![file.with_extension("")];
-        let mut files = vec![file];
-        while let Some(d) = stack.pop() {
-            for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
-                if e.path().is_dir() { stack.push(e.path()) } else { files.push(e.path()) }
-            }
-        }
-        for f in files {
-            println!("---- {mode}: written in {}", f.strip_prefix(&t.root).unwrap().display());
-            if f.extension().is_some_and(|e| e == "jsonl") {
-                for v in lines(&f) {
-                    println!("{}", v.to_string().chars().take(1200).collect::<String>());
-                }
-            }
-        }
+        let sums: Vec<_> = days.values().collect();
+        let modes = |m: &counting::Modes| [m.accept_edits, m.default, m.bypass, m.plan + m.auto + m.other];
+        let mut one = [0; 4];
+        one[n] = 1;
+        // The hook hears the helper that reports back as a prompt too. The person wrote one.
+        assert_eq!((sums.len(), sums[0].pushes, modes(&sums[0].messages)), (1, 3, one), "{mode}: {days:?}");
+
+        // It made two tasks and did one of them. That is what it stops with.
+        let row = json!({
+            "machine": "local", "profileName": "Work", "configDir": "", "envConfigDir": null, "sessionId": "s", "cwd": "/", "title": "", "lastPrompt": null, "gitBranch": null, "updatedAt": 1, "sizeBytes": 1,
+            "transcriptPath": file, "live": { "pid": 1, "status": "idle", "kind": "interactive", "name": null },
+        });
+        let s = Sources { rows: vec![serde_json::from_value(row).unwrap()], ..Sources::default() };
+        let now = shelf::now();
+        let stops = counting::look(&s, now + 10 * 60_000, now + 20 * 60_000);
+        assert_eq!(stops.values().map(|d| d.stops).collect::<Vec<_>>(), [counting::Stops { tasks: 1, ..Default::default() }], "{mode}");
     }
 }

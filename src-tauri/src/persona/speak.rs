@@ -624,6 +624,8 @@ impl Personas {
         }
         let written = write_private(&file, b"off\n");
         self.end_each(By::Person);
+        // If this fails, the counting finds the switch off within a minute and does it then.
+        let _ = self.count_anew(dir);
         written.map_err(|e| format!("It is off now, but it will be on again when Tether starts anew: {e}"))
     }
 

@@ -152,6 +152,7 @@ const COMMANDS: &[&str] = &[
     "persona_draft",
     "persona_birth",
     "persona_leave",
+    "persona_uncount",
     "own_open",
     "own_put",
     "own_share",

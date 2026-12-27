@@ -157,6 +157,7 @@
     "allow-persona-draft",
     "allow-persona-birth",
     "allow-persona-leave",
+    "allow-persona-uncount",
     "allow-own-open",
     "allow-own-put",
     "allow-own-share",

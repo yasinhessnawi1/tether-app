@@ -20,6 +20,8 @@ PUSHES = [
     "echo git push",
     "git stash push",
     ("Agent|Task", {"description": "Pushes", "prompt": "child push", "subagent_type": "general-purpose"}),
+    # Claude hands these two out only when they are asked for, and does not name them before.
+    ("ToolSearch", {"query": "select:TaskCreate,TaskUpdate"}),
     ("TaskCreate", {"subject": "Water the beds", "description": "All of them"}),
     ("TaskCreate", {"subject": "Mend the gate", "description": "It squeaks"}),
     ("TaskUpdate", {"taskId": "1", "status": "completed"}),
@@ -113,9 +115,8 @@ def answer(body):
     if done < len(steps):
         step = steps[done]
         name, given = (shell, {"command": step, "description": "A step"}) if isinstance(step, str) else step
-        name = next((n for n in name.split("|") if n in names), None)
-        # Claude may not offer all of them. Then the place of that step is kept with a command.
-        return dict(type="tool_use", id="toolu_step%06d" % next(ids), name=name or shell, input=given if name else {"command": "echo not offered: " + step[0], "description": "A step"})
+        name = next((n for n in name.split("|") if n in names), name.split("|")[0])
+        return dict(type="tool_use", id="toolu_step%06d" % next(ids), name=name, input=given)
     if steps:
         return dict(type="text", text="All of them are done.")
     if "make the file" in text and shell:
