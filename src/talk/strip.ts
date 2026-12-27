@@ -60,16 +60,24 @@ export function cut(lines: Line[]): Strip | null {
   const [from, to] = rules.slice(-2);
   if (to === undefined || to - from < 2 || !/^[❯>!]/.test(text[from + 1])) return null;
 
+  // A question in a frame, which Claude puts right above its box.
+  let end = from;
+  if (/^╰/.test(text[from - 1] ?? "")) {
+    let top = from - 1;
+    while (top >= 0 && !/^╭/.test(text[top])) top--;
+    if (top >= 0 && from - top <= MOST && text.slice(top + 1, from).every((t) => /^[│╰]/.test(t))) end = top;
+  }
+  const frame = lines.slice(end, from);
   let above: Line[] = [];
   let as: string[] = [];
-  let last = from - 1;
+  let last = end - 1;
   while (last >= 0 && !SAID.test(text[last]) && !TIP.test(text[last])) last--;
   // Without it the note may have begun further up.
   if (last >= 0) {
     if (TIP.test(text[last])) above.push(lines[last]);
-    const start = text.findIndex((t, i) => i > last && i < from && /^\S/.test(t));
-    if (start >= 0 && from - start <= MOST) {
-      const note = lines.slice(start, from).filter((l) => textOf(l).trim() && !EFFORT.test(textOf(l)));
+    const start = text.findIndex((t, i) => i > last && i < end && /^\S/.test(t));
+    if (start >= 0 && end - start <= MOST) {
+      const note = lines.slice(start, end).filter((l) => textOf(l).trim() && !EFFORT.test(textOf(l)));
       as = note.map(textOf);
       above = above.concat(note);
     }
@@ -77,6 +85,9 @@ export function cut(lines: Line[]): Strip | null {
   const choices = as.flatMap(choicesOf);
   // The same digit twice: nobody knows what it does.
   const sure = new Set(choices.map((c) => c.digit)).size === choices.length;
+
+  above = above.concat(frame);
+  as = as.concat(frame.map(textOf));
 
   const below: Line[] = [];
   for (let i = to + 1; i < lines.length; i++) {

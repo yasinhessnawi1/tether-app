@@ -16,13 +16,14 @@ export interface AroundHands {
   front(): boolean;
   /** A card of this session is open. */
   asked(): boolean;
+  terminal(): void;
   /** Says it at the box, with a way to the terminal. */
   say(text: string): void;
   moved(): void;
 }
 
 const WHY: Partial<Record<Outcome, string>> = {
-  works: "Something still runs in this session and could ask you a question at any moment, so no key goes there from here.",
+  works: "Claude or one of its agents works and could ask you something at any moment, so that digit goes only from the terminal.",
   typed: "Something stands in Claude's own box, so the digit would be a part of it.",
   asks: "Claude asks something. Answer that first.",
   nokey: "Tether cannot see whether Claude's own box is empty, so no key goes there from here.",
@@ -73,20 +74,27 @@ export class Around {
     if (!this.hands.front()) return;
     const s = this.read();
     const free = !this.going && !this.hands.asked();
-    const as = JSON.stringify([s, free]);
+    const f = this.facts;
+    // As `send::resting` has it, which decides.
+    const shut = (n: number) => f?.state === "answers" || (!!f?.agents && n !== 0);
+    const as = JSON.stringify([s, free, s?.choices.map((c) => shut(c.digit))]);
     if (as === this.drawn) return;
     this.drawn = as;
     const had = this.above.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.digit : undefined;
     const choices = s?.choices ?? [];
     const lines = (s?.above ?? []).filter((l) => !choices.length || !choices.some((c) => textOf(l).includes(`${c.digit}: ${c.says}`)));
+    const away = choices.filter((c) => shut(c.digit));
+    const go = h("button", { class: "btn", type: "button", "data-agent": "never" }, "Go to the terminal");
+    go.addEventListener("click", (e) => e.isTrusted && this.hands.terminal());
     this.above.replaceChildren(
       ...lines.map(drawLine),
-      ...(s && choices.length ? [h("div", { class: "tk-strip-acts" }, ...choices.map((c) => {
+      ...(away.length ? [h("p", { class: "tk-strip-why" }, `${away.map((c) => `${c.digit}: ${c.says}`).join(", ")} ${away.length > 1 ? "go" : "goes"} only from the terminal now. ${f?.agents ? "An agent" : "Claude"} works and could ask you something just as you press.`)] : []),
+      ...(s && choices.length ? [h("div", { class: "tk-strip-acts" }, ...choices.filter((c) => !shut(c.digit)).map((c) => {
         const b = h("button", { class: "btn", type: "button", disabled: !free, "data-agent": "never" }, `${c.digit}: ${c.says}`);
         b.dataset.digit = String(c.digit);
         b.addEventListener("click", (e) => e.isTrusted && void this.press(c.digit, s.as));
         return b;
-      }))] : []),
+      }), ...(away.length ? [go] : []))] : []),
     );
     this.below.replaceChildren(...(s?.below ?? []).map(drawLine));
     const was = [this.above.hidden, this.below.hidden, this.above.childElementCount, this.below.childElementCount].join();

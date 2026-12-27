@@ -222,6 +222,7 @@ export class TalkPage {
       term: tab.view.term,
       front: () => this.front && !document.hidden,
       asked: () => this.asks.length > 0,
+      terminal: () => this.toTerminal(),
       say: (text) => this.box.say(text, ["Go to the terminal", () => this.toTerminal()]),
       moved: () => this.settleSoon(),
     });

@@ -21,6 +21,14 @@ describe("Claude's lines around its prompt", () => {
     expect(of(SAID, BOX, ["  ⚠ Something new · with a dot", "  ⏸ plan mode on · of tomorrow · ↓ to…"])?.below).toEqual(["  ⚠ Something new · with a dot", "  of tomorrow"]);
     expect(of(SAID.slice(0, 3), ["", "✻ Counting… (3s)", "  ⎿  Tip: Use the tide table", ""], BOX)?.above).toEqual(["  ⎿  Tip: Use the tide table"]);
   });
+  it("are also a question in a frame, right above the box", () => {
+    const frame = ["╭ Allow garden.example in the sandbox?", "╰ ctrl+x y always · ctrl+x d deny"];
+    expect(of(SAID, frame, BOX)).toMatchObject({ above: frame, digits: [], as: frame.join("\n") });
+    expect(of(SAID, NOTE, frame, BOX)).toMatchObject({ above: [...NOTE.slice(0, 2), ...frame], digits: [1, 2, 0] });
+    // One in what was said is not one.
+    expect(of(SAID, frame, [""], BOX)?.above).toEqual([]);
+    expect(of(SAID, ["╭ a", "text", "╰ b"], BOX)?.above).toEqual([]);
+  });
   it("are nothing where the box is not sure", () => {
     expect(of(SAID, NOTE, [RULE, "  Background", "  2 background tasks"])).toBeNull();
     expect(of(SAID, NOTE, [RULE, "  Allow it?", RULE])).toBeNull();

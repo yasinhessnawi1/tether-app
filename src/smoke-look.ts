@@ -2588,11 +2588,12 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       lists.usage = { ...(lists.now as object), parts: [{ name: "System prompt", tokens: 3200 }, { name: "Tools", tokens: 14100 }, { name: "Memory files", tokens: 1900 }, { name: "Messages", tokens: 42100 }], files: [{ path: env.cwd + "/CLAUDE.md", type: "Project", tokens: 1900 }], cost: { usd: 1.42 } };
       let works = false;
       let suggests: string | undefined;
+      let agents = false;
       const real = { list: api.talkList, look: api.talkLook, mode: api.talkMode };
       api.talkList = async (_, what) => lists[what] ?? [];
       api.talkLook = async (tab, had) => {
         const s = await real.look(tab, had);
-        return "facts" in s ? { ...s, facts: { ...s.facts, live: true, blocks: null, suggests, state: works ? "answers" : s.facts.state } } : s;
+        return "facts" in s ? { ...s, facts: { ...s.facts, live: true, blocks: null, suggests, agents, state: works ? "answers" : s.facts.state } } : s;
       };
       try {
         const row = () => one(".tk-row").textContent ?? "";
@@ -2678,6 +2679,18 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           await picture("light-page-strip-small");
           await resize(LARGE);
           await wants("Dark");
+          // An agent beside it could ask something: only 0 stays here.
+          agents = true;
+          await must(() => shown(".tk-strip button").map((b) => b.textContent).join() === "0: Dismiss,Go to the terminal" && /1: Look goes only from the terminal/.test(strip()), () => "beside an agent: " + strip(), 8000);
+          await picture("dark-page-strip-agent");
+          await wants("Light");
+          await resize(SMALL);
+          fits("the strip beside an agent, small");
+          await picture("light-page-strip-agent-small");
+          await resize(LARGE);
+          await wants("Dark");
+          agents = false;
+          await must(() => shown(".tk-strip button").length === 2 && shown(".tk-strip button")[0].textContent === "1: Look", () => "without it: " + strip(), 8000);
           await click(one(".tk-strip button", "1: Look"));
           await must(() => digits.length === 2, () => "pressed was " + JSON.stringify(digits));
           if (JSON.stringify(digits) !== "[[1,null],[1,7]]") throw new Error("pressed was " + JSON.stringify(digits));

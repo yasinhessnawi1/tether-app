@@ -88,6 +88,8 @@ trait World {
     fn ran(&mut self, line: &str) -> bool;
     /// Something runs beside the prompt, so a question may come at any moment.
     fn beside(&mut self) -> bool;
+    /// It is, or may be, an agent or a workflow.
+    fn agents(&mut self) -> bool;
     /// Has the mod put this behind what stands in the box.
     fn add(&mut self, text: &str) -> Fill;
     /// As `submitted`, with so many pictures.
@@ -473,21 +475,22 @@ fn now(w: &mut impl World, key: &[u8]) -> Outcome {
 /// So long the lines that the person saw may be ago when their digit goes.
 const FRESH_MS: u64 = 1000;
 
-/// At its prompt, and nothing runs that could ask at any moment.
-fn resting(w: &mut impl World) -> Result<(), Outcome> {
+/// At its prompt, and nothing runs that could ask at any moment. That is an agent or a workflow: a command or a
+/// watcher asks nothing. 0 may go beside those too: no question takes it for an answer, see trial 24.
+fn resting(w: &mut impl World, n: u8) -> Result<(), Outcome> {
     match w.state() {
         State::Ended => Err(Outcome::Ended),
         State::Asks => Err(Outcome::Asks),
-        State::Prompt | State::Failed if w.at_prompt() && !w.beside() => Ok(()),
+        State::Prompt | State::Failed if w.at_prompt() && (n == 0 || !w.agents()) => Ok(()),
         _ => Err(Outcome::Works),
     }
 }
 
 /// A choice in a note of Claude's screen. The page looks at the screen between two calls: the first, without `fresh`,
-/// only asks whether a digit could go now, and `Stands` is yes. A digit could answer a question, so none goes while
-/// anything runs that could ask one, and none without the mod, which alone knows that the box is empty.
+/// only asks whether a digit could go now, and `Stands` is yes. None goes without the mod, which alone knows that
+/// the box is empty.
 fn digit(w: &mut impl World, n: u8, fresh: Option<&dyn Fn() -> bool>) -> Outcome {
-    if let Err(why) = resting(w) {
+    if let Err(why) = resting(w, n) {
         return why;
     }
     match w.box_text() {
@@ -500,7 +503,7 @@ fn digit(w: &mut impl World, n: u8, fresh: Option<&dyn Fn() -> bool>) -> Outcome
     }
     let Some(fresh) = fresh else { return Outcome::Stands };
     // The answer of the mod took a moment.
-    if let Err(why) = resting(w) {
+    if let Err(why) = resting(w, n) {
         return why;
     }
     if !fresh() {
@@ -629,6 +632,10 @@ impl World for Here<'_> {
 
     fn beside(&mut self) -> bool {
         self.ptys.beside(self.tab) == Some(true) || self.its().and_then(|f| f.status).as_deref() == Some("shell")
+    }
+
+    fn agents(&mut self) -> bool {
+        super::agents(self.ptys.beside(self.tab), self.its().and_then(|f| f.status).as_deref())
     }
 
     fn add(&mut self, text: &str) -> Fill {
@@ -795,6 +802,8 @@ mod tests {
         /// the mod is one from before commands
         old: bool,
         beside: bool,
+        /// only commands
+        commands: bool,
         /// the modes the key goes through, and which one is on
         modes: Vec<&'static str>,
         mode: usize,
@@ -868,6 +877,9 @@ mod tests {
         fn beside(&mut self) -> bool {
             self.beside
         }
+        fn agents(&mut self) -> bool {
+            self.beside && !self.commands
+        }
         fn add(&mut self, text: &str) -> Fill {
             self.boxed.as_mut().unwrap().push_str(text);
             Fill::Done
@@ -929,12 +941,20 @@ mod tests {
         }
         for (mut p, want) in [
             (Play { beside: true, ..rests() }, Outcome::Works),
+            (Play { beside: true, commands: true, boxed: Some("half a".into()), ..rests() }, Outcome::Typed),
             (Play { unsure: true, ..rests() }, Outcome::Works),
             (Play { boxed: Some("half a".into()), ..rests() }, Outcome::Typed),
             (Play { boxed: None, ..rests() }, Outcome::NoKey),
         ] {
             assert_eq!((digit(&mut p, 1, yes), p.pressed.len()), (want, 0));
         }
+        // A command asks nothing, and no question takes 0. While Claude itself works not even that goes.
+        let mut p = Play { beside: true, commands: true, ..rests() };
+        assert_eq!(digit(&mut p, 1, yes), Outcome::Sent);
+        let mut p = Play { beside: true, ..rests() };
+        assert_eq!((digit(&mut p, 0, yes), p.pressed.clone()), (Outcome::Sent, vec![(0, b"0".to_vec())]));
+        let mut p = Play { states: vec![(0, State::Answers)], ..rests() };
+        assert_eq!((digit(&mut p, 0, yes), p.pressed.len()), (Outcome::Works, 0));
     }
 
     /// Whenever a question comes up, no key goes after it was seen, and none a second time.

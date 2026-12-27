@@ -66,6 +66,8 @@ pub struct Facts {
     pub state: State,
     /// A command or a watcher runs on beside the prompt.
     pub background: bool,
+    /// It is, or may be, an agent or a workflow, which can ask something at any moment.
+    pub agents: bool,
     /// What it waits for, in Claude's words.
     pub waits_for: Option<String>,
     /// A card can answer that. None: Claude does not say what it is.
@@ -92,6 +94,11 @@ pub struct Facts {
     /// What Claude suggests to say next.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suggests: Option<String>,
+}
+
+/// Claude's file says "shell" only while no agent runs, and "busy" as long as one does: measured.
+fn agents(beside: Option<bool>, status: Option<&str>) -> bool {
+    beside == Some(true) && status != Some("shell")
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -328,6 +335,7 @@ impl View {
         let facts = Facts {
             state,
             background,
+            agents: false,
             card: its.waits_for.as_deref().map(map::card_for),
             waits_for: its.waits_for,
             session: self.session.clone(),
@@ -465,7 +473,10 @@ impl Views {
                 seen.facts.suggests = ptys.doors().suggests(tab);
             }
         }
-        seen.facts.background |= ptys.beside(tab) == Some(true);
+        let beside = ptys.beside(tab);
+        // By the file as it was read here.
+        seen.facts.agents = agents(beside, seen.facts.background.then_some("shell"));
+        seen.facts.background |= beside == Some(true);
         if let Some(note) = note {
             let refused = ptys.refuses_mod(&note);
             seen.facts.blocks = blocks_of(seen.facts.version.as_deref(), seen.facts.live, refused, ptys.doors().since(tab), ptys.tells(tab));
