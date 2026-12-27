@@ -13,6 +13,8 @@ export const LEVELS = {
   "needs-you": "ask",
   finished: "ask",
   remote: "ask",
+  /** Who has the address can find the session on claude.ai. */
+  "remote-copy": "never",
   /** It puts a path on the clipboard of the person. */
   folder: "each",
 } as const satisfies Record<string, Tier>;

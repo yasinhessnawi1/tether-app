@@ -114,7 +114,7 @@ export function mountTop(here: HTMLElement, counts: HTMLElement, ctx: AppCtx, ho
       at.bottom + 4,
       [
         { facts: [{ name: "Address", text: url, private: true }] },
-        { label: "Copy link", action: () => copy(url, "Copied the claude.ai link") },
+        { label: "Copy link", agent: LEVELS["remote-copy"], action: () => copy(url, "Copied the claude.ai link") },
         { label: "Open in a tab", action: () => ctx.emit("remote-open", { session: r.session, bridgeSessionId: r.bridge }) },
       ],
       LEVELS.remote,
