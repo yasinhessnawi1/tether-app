@@ -2733,7 +2733,7 @@ fn main() {
     enter(&fx);
 
     type Group = (&'static str, fn(&Fx));
-    let groups: [Group; 22] = [
+    let groups: [Group; 23] = [
         ("local_profiles", local_profiles),
         ("login_rules", login_rules),
         ("local_sessions", local_sessions),
