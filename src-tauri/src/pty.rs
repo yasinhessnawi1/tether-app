@@ -234,6 +234,9 @@ struct Line {
     gate: Beside,
     /// A menu or a dialog is open there, as Claude's own file says.
     dialog: bool,
+    /// That file is damaged, so nobody says whether a menu is open. Since when, in ms since 1970, and whether
+    /// a turn has ended after that: then none was.
+    doubt: Option<(u64, bool)>,
     /// What the window was told last, and of which program. None: it is told again.
     told: Option<(Option<u32>, crate::talk::State, bool)>,
 }
@@ -1977,9 +1980,15 @@ impl PtyManager {
     /// What keeps `nudge` from telling this session something.
     pub fn held(&self, id: &str) -> Option<Held> {
         let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line))?;
+        // One that rests is not looked at all the while.
+        if matches!(lock(&line).state, Some(State::Idle | State::Failed)) {
+            self.look_now(id, false);
+        }
         let l = lock(&line);
         match l.turn() {
             Some(Doing::Asks) => Some(Held::Asks),
+            // Nobody types into a menu that may be open.
+            Some(Doing::Rests | Doing::Failed) if matches!(l.doubt, Some((_, false))) => Some(Held::Works),
             Some(Doing::Rests | Doing::Failed) => (l.touched || l.dialog).then_some(Held::Typed),
             _ => Some(Held::Works),
         }
@@ -2045,6 +2054,11 @@ impl PtyManager {
             }
         }
         l.dialog = seen.says.status.as_deref() == Some("waiting");
+        l.doubt = seen.says.damaged.then(|| {
+            let (from, over) = l.doubt.unwrap_or((crate::shelf::now(), false));
+            let ended = seen.says.end.over.max(seen.says.end.quiet).is_some_and(|t| t > from) || (l.began > from && l.state == Some(State::Idle));
+            (from, over || (ended && l.at_prompt()))
+        });
         if l.touched && !l.dialog && l.typed == typed && crate::standing::arrived(l.entered, &seen.says.end) {
             (l.touched, l.sent, l.entered) = (false, false, None);
         }
@@ -2952,6 +2966,55 @@ mod tests {
         row(over());
         mgr.look_now(&id, false);
         assert_eq!(mgr.held(&id), None);
+        mgr.kill_all();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Nobody can say then whether a menu is open. Nothing is typed there by itself until somebody can.
+    #[cfg(unix)]
+    #[test]
+    fn what_waits_for_a_session_with_a_damaged_file_goes_once_it_is_known() {
+        let root = std::env::temp_dir().join(format!("tether-doubt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let session = "0b0f6c1e-7a52-4d0e-9a51-3f0a8f0e1c13";
+        let (file, script) = (root.join("sessions/7.json"), root.join(format!("projects/-w/{session}.jsonl")));
+        for f in [&file, &script] {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        }
+        let whole = serde_json::json!({ "sessionId": session, "cwd": "/w", "status": "idle", "statusUpdatedAt": 1, "version": "2.1.358" }).to_string();
+        let over = || {
+            use std::io::Write;
+            let row = serde_json::json!({ "type": "system", "subtype": "turn_duration", "uuid": "o", "timestamp": crate::sessions::iso(crate::shelf::now()) });
+            writeln!(std::fs::OpenOptions::new().create(true).append(true).open(&script).unwrap(), "{row}").unwrap();
+        };
+        over();
+        let mgr = PtyManager::default();
+        let spec: PtySpec = serde_json::from_value(serde_json::json!({ "machine": "local", "kind": "shell", "cwd": "/", "cols": 80, "rows": 24 })).unwrap();
+        let note = serde_json::json!({ "title": "Shop", "spec": { "kind": "claude", "cwd": "/w" } }).to_string();
+        let id = mgr.open(spec, note, Box::new(|_| {})).unwrap();
+        std::fs::write(&file, &whole).unwrap();
+        mgr.write(&id, b"stty -echo; printf '\\033]7501;state=idle:app=claude-code\\007'; exec cat\r").unwrap();
+        for _ in 0..400 {
+            if mgr.doing(&id) == Some(Doing::Rests) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        lock(&mgr.inner.places).insert(id.clone(), Arc::new(Mutex::new(crate::standing::Place::at(mgr.pid(&id), file.clone()))));
+        assert_eq!((mgr.doing(&id), mgr.held(&id)), (Some(Doing::Rests), None));
+        std::thread::sleep(Duration::from_millis(5));
+        let damage = || std::fs::write(&file, format!("{whole}}}")).unwrap();
+        damage();
+        assert_eq!((mgr.doing(&id), mgr.held(&id), mgr.nudge_news(&id, "news")), (Some(Doing::Rests), Some(Held::Works), false), "a menu may be open");
+        // The file is whole again.
+        std::fs::write(&file, &whole).unwrap();
+        assert_eq!(mgr.held(&id), None);
+        damage();
+        assert_eq!(mgr.held(&id), Some(Held::Works));
+        // Or a new turn is over, and it rests.
+        std::thread::sleep(Duration::from_millis(5));
+        over();
+        assert_eq!((mgr.held(&id), mgr.held(&id)), (None, None));
         mgr.kill_all();
         std::fs::remove_dir_all(&root).unwrap();
     }
