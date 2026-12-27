@@ -50,7 +50,7 @@ function run(argv) {
       const m = main();
       click(m.at[0] + x, m.at[1] + m.size[1] - high + y, rest[3] === "right");
     } else if (verb === "front") tether.frontmost = true;
-    else if (verb === "aside") Application("Finder").activate();
+    else if (verb === "aside") events.processes.byName("Finder").frontmost = true;
     else if (verb === "still-aside") {
       if (tether.frontmost()) throw new Error("Tether came to the front");
     } else if (verb === "mark") return mark().join();
