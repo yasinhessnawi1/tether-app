@@ -18,7 +18,7 @@ use super::accepted::sha;
 use super::projects::{self, Known};
 use super::{Personas, ProjectId};
 use crate::desk::HERE;
-use crate::guard::{self, filter, Guard, Mark, Marks, Passed, Right, GAPS};
+use crate::guard::{self, Guard, Mark, Marks, Passed, Right, GAPS};
 use crate::{shelf, util};
 
 const WITHIN: Duration = Duration::from_secs(5);
@@ -191,7 +191,7 @@ fn ways(places: &[Place], wanted: &[String], marks: &Marks) -> (Vec<Way>, Vec<St
             merge.extend(w.merge);
             if w.branch {
                 add(guard::branch_key(b), "branch", w.named, None, true);
-            } else if !unread.contains(b) && !others.iter().any(|o| o == b) {
+            } else if !unread.contains(&b) && !others.iter().any(|o| o == b) {
                 others.push(b.into());
             }
         }
