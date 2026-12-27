@@ -41,6 +41,8 @@ export class Work {
   private drawn = "";
   private timer = 0;
   private round = 0;
+  /** A message is on its way. */
+  private telling = false;
   /** What was just told to stop. */
   private readonly stopping = new Set<string>();
   /** The ones that have ended are unfolded. */
@@ -110,6 +112,8 @@ export class Work {
     this.back.hidden = !at;
     this.title.textContent = at ? at.name : "Work";
     this.foot.hidden = true;
+    // The button that was pressed goes with it, and a key after that is still one for this panel.
+    if (this.el.contains(document.activeElement)) this.el.focus({ preventScroll: true });
     this.inside.replaceChildren(h("p", null, "One moment."));
     void this.look();
   }
@@ -155,7 +159,7 @@ export class Work {
     el.replaceChildren(...make().filter((x): x is Node | string => !!x));
     this.settle();
     el.scrollTop = this.at && (first || end) ? el.scrollHeight : first ? 0 : at;
-    if (had) (([...el.querySelectorAll<HTMLElement>("[data-key]")].find((b) => b.dataset.key === key) ?? this.el).focus({ preventScroll: true }));
+    if (had) (([...el.querySelectorAll<HTMLElement>("[data-key]")].find((b) => b.dataset.key === key && !(b as HTMLButtonElement).disabled) ?? this.el).focus({ preventScroll: true }));
   }
 
   // -------------------------------------------------------------- the list
@@ -231,20 +235,19 @@ export class Work {
   private drawFoot(): void {
     const t = this.at && !this.at.agent ? this.all.find((x) => x.id === this.at!.id) : null;
     // What was begun stays, also when the agent has just ended.
-    this.foot.hidden = t?.what !== "agent" || !this.can || (!t.runs && !this.write.value);
-    this.send.disabled = !t?.runs;
+    this.foot.hidden = t?.what !== "agent" || t.inside || !this.can || (!t.runs && !this.write.value);
+    this.send.disabled = !t?.runs || this.telling;
   }
 
   private async tell(): Promise<void> {
     const at = this.at;
     const text = this.write.value.trim();
     if (!at || at.agent || !text || this.send.disabled) return;
-    this.send.disabled = this.write.readOnly = true;
+    this.telling = this.send.disabled = this.write.readOnly = true;
     this.note.textContent = "";
     const why = await api.talkTask(this.hands.pty, at.id, { act: "tell", text }).then((v) => (v === "told" ? "" : "Claude did not take the message."), (e: unknown) => seen(errText(e)));
-    this.write.readOnly = false;
-    if (this.at !== at) return;
-    this.send.disabled = false;
+    this.telling = this.write.readOnly = false;
+    if (this.at !== at) return this.drawFoot();
     this.note.textContent = why || "Sent. The agent reads it after its next step.";
     if (!why) this.write.value = "";
     void this.look();

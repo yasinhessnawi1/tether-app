@@ -101,6 +101,8 @@ fn news_reaches_the_real_claude() {
 
     s.sends("Ask the shelf");
     s.until("the question", 60, |s| s.ptys.shelf().all().len() == 1 && s.rests());
+    // What Claude says at the end of each turn of what runs beside it.
+    s.until("that nothing runs", 10, |s| s.ptys.work().named(&s.tab) == Some(vec![]));
     s.sends("Start the agent");
     s.until("its turn is over and the agent works", 60, |s| s.rests() && s.ptys.beside(&s.tab) == Some(true));
     // Nothing changes while it is looked at, and nobody would lose the agent.
@@ -118,6 +120,8 @@ fn news_reaches_the_real_claude() {
     s.until("its turn is over and a command runs too", 60, |s| s.sent("Start the command") && s.rests());
     s.hears("a word beside a background command", "second word", 60);
     s.until("the prompt again", 60, Session::rests);
+
+    s.until("that the command runs", 10, |s| s.ptys.work().named(&s.tab) == Some(vec!["Waits".into()]));
 
     // In the middle of a long turn, while a draft stands at the prompt.
     let steps = |s: &Session| s.heard().iter().filter(|l| l.contains("a step is done")).count();

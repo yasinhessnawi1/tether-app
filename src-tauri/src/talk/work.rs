@@ -126,6 +126,11 @@ impl Works {
         its.list = Some((now, list));
     }
 
+    /// The names in Claude's last list. None: it has not said one.
+    pub fn named(&self, tab: &str) -> Option<Vec<String>> {
+        self.of(tab).list.map(|(_, all)| all.into_iter().map(|n| n.name).collect())
+    }
+
     fn stopped(&self, tab: &str, id: &str, now: u64) {
         lock(&self.0).entry(tab.into()).or_default().stopped.push((id.into(), now));
     }
@@ -588,7 +593,7 @@ impl Here<'_> {
         match act {
             Act::Read { agent } => self.read(item, thing.as_ref(), agent.as_deref()),
             _ if !item.runs => Err(OVER.into()),
-            Act::Stop if item.inside => Err("It is a part of this answer. Stop the answer to end it.".into()),
+            _ if item.inside => Err("It is a part of this answer, and only the answer can be stopped.".into()),
             Act::Stop => self.stop(id),
             Act::Tell { .. } if item.what != What::Agent => Err("Only an agent can be written to.".into()),
             Act::Tell { text } => self.tell(id, text),

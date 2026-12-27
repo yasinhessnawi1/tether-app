@@ -298,8 +298,11 @@ fn beside_it(p: &mut Page) {
     assert_eq!(act(p, id, Act::Tell { text: "Look at the gate, too".into() }), Ok("told".into()));
     let rows = act(p, id, Act::Read { agent: None }).unwrap();
     assert_eq!((rows["rows"][0]["kind"].as_str(), rows["rows"][0]["name"].as_str(), rows["rows"][0]["text"].as_str()), (Some("notice"), Some("lead"), Some("Speak word by word")), "{rows}");
-    found(p, "Speaks slowly", false, LONG);
-    p.rests("the answer to its end");
+    p.until("the answer to its end", LONG, |f, rows| {
+        let end = rows.iter().rposition(|r| r.kind == Kind::Notice && r.text.contains("Speaks slowly"));
+        f.state == State::Prompt && !f.background && end.is_some_and(|at| rows[at..].iter().any(|r| r.kind == Kind::Claude))
+    });
+    found(p, "Speaks slowly", false, 5);
     let rows = act(p, id, Act::Read { agent: None }).unwrap();
     assert!(rows.to_string().contains("Look at the gate, too"), "the agent has read it: {rows}");
     starts(p, "And start a slow agent again");

@@ -1049,7 +1049,7 @@ impl PtyManager {
         &self.inner.views
     }
 
-    pub(crate) fn work(&self) -> &crate::talk::work::Works {
+    pub fn work(&self) -> &crate::talk::work::Works {
         &self.inner.work
     }
 
