@@ -20,6 +20,7 @@ import type {
 import { h, basename, shortPath, slashes } from "./dom";
 import { IDS, commandOf, isCommand, nextPart, type CommandId, type Part } from "./commands";
 import { mountMenuBar } from "./menubar";
+import { farRow, overSsh, startedId, startsNew, untilFree } from "./terminal/line";
 import { asksAccounts, closeOrder, elsewhereText, isBackground, isSubcommand, openPlan, quitQuestion, rowIsAll, runBy, tabSubtitle } from "./launch";
 import type { Pane } from "./launch";
 import { buildLayout } from "./layout/layout";
@@ -86,6 +87,8 @@ interface TabRec {
   account?: string;
   /** A sign-in runs in it. */
   login?: boolean;
+  /** Over ssh: the session in it, and its process there once the list has shown it. */
+  far?: { id: string; pid?: number };
 }
 
 /** Held down, Cmd+W must not close one tab after the other. */
@@ -295,6 +298,11 @@ function start(): void {
       ctx.toast("The Claude panel is not available", "error");
       return;
     }
+    if (overSsh(spec.machine) && !rec.login) {
+      if (startsNew(spec.args)) spec = { ...spec, args: ["--session-id", crypto.randomUUID(), ...(spec.args ?? [])] };
+      const id = startedId(spec.args);
+      if (id) rec.far = { id };
+    }
     // before open(): it activates the tab synchronously, and the activation reads the record
     tabRecs.set(meta.key, rec);
     claudeTabs.open(spec, { ...meta, session: rec.session });
@@ -319,6 +327,26 @@ function start(): void {
       if (row?.live?.bridgeSessionId && rec.session === had && tabRecs.get(key) === rec) onClaudeSession(key, row);
     } catch {
       /* no link in the header then */
+    }
+  };
+
+  /** Which session each tab over ssh runs, also after a /clear: its process there stays the same. */
+  const learnFar = (all: readonly SessionInfo[]): void => {
+    for (const [key, rec] of tabRecs) {
+      const far = rec.far;
+      if (!far) continue;
+      if (!claudeTabs?.isRunning(key)) {
+        delete far.pid;
+        continue;
+      }
+      const row = farRow(all, rec.machine, far);
+      if (!row?.live) continue;
+      const known = far.id === row.sessionId && far.pid === row.live.pid && rec.session?.sessionId === far.id;
+      claudeTabs.isSession(key, row.sessionId);
+      stuck.delete(key);
+      if (known) continue;
+      rec.far = { id: row.sessionId, pid: row.live.pid };
+      onClaudeSession(key, row);
     }
   };
 
@@ -409,7 +437,7 @@ function start(): void {
     }
     const why = await typeInto(s, "/cd " + dir);
     if (why === "outside") ctx.toast("This session runs outside Tether. Type /cd and the folder there.", "hint");
-    else if (why === "busy") ctx.toast("Claude is not ready for a move yet. Try again when it waits for you.", "hint");
+    else if (why) ctx.toast("The session was not moved. " + why, "hint");
     else if (why === null) ctx.toast("Press Enter in the session to move it");
   };
 
@@ -419,15 +447,24 @@ function start(): void {
       ctx.toast("Read it, then press Enter to give it to this session");
       return true;
     }
-    if (why === "failed") return false;
-    // a session that works or asks something would take the letters as answers
+    if (why === "") return false;
     await api.clipboardWrite(text);
-    ctx.toast(why === "outside" ? "This session runs outside Tether. The task is copied: paste it there." : "This session is busy. The task is copied: paste it when Claude waits for you.");
-    return true;
+    ctx.toast((why === "outside" ? "This session runs outside Tether." : why) + " The task is copied: paste it there later.", "hint");
+    return false;
   };
 
-  /** Types into the prompt of a session that waits, and sends nothing. Null, or why it did not. */
-  const typeInto = async (s: SessionInfo, text: string): Promise<null | "outside" | "busy" | "failed"> => {
+  /** Lays words into the box of the session in front: its page, or its prompt where the backend says that they may go
+   *  there now. Null, or why not; then nothing was written. */
+  const layInFront = async (text: string, key?: string): Promise<string | null> => {
+    const at = claudeTabs?.front();
+    if (at?.kind !== "tab" || !at.pty || (key && at.key !== key)) return "No Claude session is open in front.";
+    if (talk?.now()?.put(text)) return null;
+    return api.talkLay(at.pty, text).then(() => null, errText);
+  };
+
+  /** Lays words into the box of a session that waits, and sends nothing. Null, "outside", or why it did not; "" when the
+   *  person has heard that already. */
+  const typeInto = async (s: SessionInfo, text: string): Promise<string | null> => {
     const now = async () => (await api.listSessions(s.machine)).find((x) => sessionKey(x) === sessionKey(s)) ?? s;
     const go = asNow();
     try {
@@ -441,16 +478,15 @@ function start(): void {
         }
       }
       const key = tabRunning(at);
-      if (key === null || !atPrompt(at.live)) return "busy";
-      go(() => {
+      if (key === null || !atPrompt(at.live)) return "Claude does not wait for you there now.";
+      return await go(() => {
         claudeTabs?.activate(key);
-        // not sent: something half-written may stand in the prompt
-        ctx.sendToClaude(text);
+        layout.ask("claude");
+        return layInFront(text, key);
       });
-      return null;
     } catch (e) {
       ctx.toast("Could not reach the session: " + errLine(e), "error");
-      return "failed";
+      return "";
     }
   };
 
@@ -764,9 +800,14 @@ function start(): void {
     }
   };
 
+  /** Tabs over ssh that wait for an old Claude which does not end. Their terminal has no name any more. */
+  const STUCK = "stuck ";
+  const stuck = new Map<string, { title: string; since: number; why: string }>();
+
   const ctx: AppCtx = {
     endSession,
     nameTabs(all) {
+      learnFar(all);
       for (const s of all) {
         const key = s.live ? tabRunning(s) : null;
         if (key !== null) claudeTabs?.setName(key, s.ownTitle === undefined ? undefined : s.title);
@@ -780,7 +821,10 @@ function start(): void {
       return key === null ? null : (claudeTabs?.says(key) ?? null);
     },
     asking: () =>
-      (claudeTabs?.asking() ?? []).map(({ key, ...t }) => {
+      [
+        ...(claudeTabs?.asking() ?? []),
+        ...[...stuck].filter(([key]) => claudeTabs?.has(key) && !claudeTabs.isRunning(key)).map(([key, s]) => ({ key, tab: STUCK + key, title: s.title, error: false, msg: "", since: s.since, why: s.why })),
+      ].map(({ key, ...t }) => {
         const rec = tabRecs.get(key);
         return { ...t, machine: rec?.machine ?? "local", id: rec?.session?.sessionId ?? null };
       }),
@@ -792,7 +836,7 @@ function start(): void {
       const rec = activeClaudeKey !== null && claudeTabs?.has(activeClaudeKey) ? tabRecs.get(activeClaudeKey) : undefined;
       return rec ? { machine: rec.machine, session: rec.session } : null;
     },
-    showTab: (pty) => claudeTabs?.showPty(pty) ?? false,
+    showTab: (pty) => (pty.startsWith(STUCK) ? claudeTabs?.activate(pty.slice(STUCK.length)) : claudeTabs?.showPty(pty)) ?? false,
     openSession(s: SessionInfo) {
       openSession(s).catch((e: unknown) => {
         void log("error", "openSession: " + errText(e));
@@ -871,8 +915,11 @@ function start(): void {
         return;
       }
       layout.ask("claude");
-      if (talk?.now()?.put(text)) return;
-      claudeTabs.sendText(text);
+      void layInFront(text).then(async (why) => {
+        if (why === null) return;
+        await api.clipboardWrite(text);
+        ctx.toast(why + " The text is copied, to paste it there later.", "hint");
+      }).catch((e: unknown) => ctx.toast(errText(e), "error"));
     },
     toast: messages.say,
     heard: messages.heard,
@@ -952,6 +999,12 @@ function start(): void {
       },
       onSession: onClaudeSession,
       onRuns: onCarried,
+      newId(key) {
+        const id = crypto.randomUUID();
+        const rec = tabRecs.get(key);
+        if (rec) rec.far = { id };
+        return id;
+      },
       extra: (key) => tabRecs.get(key) ?? null,
       focusPage: () => talk?.now()?.focus() ?? false,
       entries: (key, spec) => talk?.entry(key, spec, () => claudeTabs?.activate(key)) ?? [],
@@ -1121,7 +1174,56 @@ function start(): void {
     claudeTabs.revive(key, worked ? goOn.trim() : null);
     ctx.toast(`"${title}" broke down and is back.`);
   };
-  ctx.on("tab-broke", (b) => void bringBack(b.key, b.worked, b.sure, b.unseen));
+  /** Tabs whose line broke: how often it was tried, whether it was at work, and how often it ended at once although the line was there. */
+  const lines = new Map<string, { n: number; worked: boolean; short: number; waits: boolean }>();
+  /** The same session again once the line of ssh is back, however long that takes. Nothing is ended over there. */
+  const lineBack = async (key: string, worked: boolean, long: boolean): Promise<void> => {
+    const rec = tabRecs.get(key);
+    const id = claudeTabs?.sessionOf(key) ?? rec?.far?.id ?? rec?.session?.sessionId;
+    const had = lines.get(key);
+    // One that never came up is the person's to look at.
+    if (!rec || !id || had?.waits || (!long && !had)) return;
+    const at = long ? { n: 0, worked, short: 0, waits: true } : { n: had!.n + 1, worked: worked || had!.worked, short: had!.short + 1, waits: true };
+    lines.set(key, at);
+    const title = rec.session?.title ?? "The session";
+    const there = machineName(rec.machine);
+    const need = (why: string) => {
+      stuck.set(key, { title, since: Date.now(), why });
+      ctx.emit("tab-says", undefined);
+    };
+    if (at.short >= 3) {
+      lines.delete(key);
+      return need(`It ended three times in a row right after it was started again on ${there}. Press Enter in its tab to try once more.`);
+    }
+    if (long) ctx.toast(`The line to ${there} broke. "${title}" goes on by itself when it is back.`);
+    let row: SessionInfo | undefined;
+    const free = await untilFree({
+      async look() {
+        try {
+          row = (await api.listSessions(rec.machine)).find((r) => r.sessionId === id);
+          return row?.live ? "runs" : "free";
+        } catch {
+          return "away";
+        }
+      },
+      waits: () => tabRecs.get(key) === rec && !!claudeTabs?.has(key) && !claudeTabs.isRunning(key),
+      stuck: () => need(`Its old Claude still runs on ${there}, and a second one beside it would disturb it. It goes on here when that one has ended. You can end it there${row?.live ? ` (process ${row.live.pid})` : ""}, or close this tab.`),
+      sleep: (ms) => new Promise((r) => window.setTimeout(r, ms)),
+      now: Date.now,
+    }, at.n);
+    at.waits = false;
+    if (stuck.delete(key)) ctx.emit("tab-says", undefined);
+    if (!free) return void lines.delete(key);
+    // Without a conversation there is nothing to go on with, and it begins as it did before.
+    if (row) claudeTabs?.isSession(key, id);
+    claudeTabs?.revive(key, row && at.worked ? goOn.trim() : null);
+    ctx.toast(`The line to ${there} is back, and "${title}" too.`);
+  };
+  ctx.on("tab-broke", (b) => void (b.line ? lineBack(b.key, b.worked, b.sure) : bringBack(b.key, b.worked, b.sure, b.unseen)));
+  ctx.on("tab-gone", (key) => {
+    lines.delete(key);
+    if (stuck.delete(key)) ctx.emit("tab-says", undefined);
+  });
   ctx.on("rename-tab", (key) => {
     const s = tabRecs.get(key)?.session;
     if (s) ctx.emit("rename-session", s);

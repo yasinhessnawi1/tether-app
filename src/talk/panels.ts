@@ -3,12 +3,12 @@
 import { api } from "../api";
 import { h } from "../dom";
 import { IS_MAC } from "../platform";
-import { changes, EFFORTS, findSaid, findSettings, isWide, modeName, MODELS, MODES, oneWord, rulesOf, saidOf, serversOf, settingsOf, tokens, useOf, when, type Command, type Limit, type ListName, type Now, type Rules, type Said, type Server, type Setting, type Use } from "./lists";
+import { asksOf, changes, COLOURS, EFFORTS, findOffers, findSaid, findSettings, isWide, modeName, MODELS, MODES, oneWord, placeOf, pluginsOf, rulesOf, saidOf, serversOf, settingsOf, signs, skillsOf, staysFor, tokens, useOf, when, type Asks, type Command, type Limit, type ListName, type Now, type Offer, type Plugin, type Rules, type Said, type Server, type Setting, type Use } from "./lists";
 import type { Facts, Outcome } from "./pure";
 import { seen } from "./text";
 
 /** Everything `to` in `compat/claude-code.json` may name. The last ones are parts of the page or the box. */
-export const CONTROLS = ["mode", "model", "effort", "fast", "style", "settings", "usage", "servers", "rules", "memory", "history", "help", "export", "copy", "fold", "now", "work", "pictures", "menu", "aside", "send", "line", "stop"] as const;
+export const CONTROLS = ["mode", "model", "effort", "fast", "style", "settings", "usage", "servers", "plugins", "skills", "status", "theme", "color", "rules", "memory", "history", "help", "export", "copy", "fold", "now", "work", "pictures", "menu", "aside", "send", "line", "stop"] as const;
 
 export interface PanelHands {
   pty: string;
@@ -35,6 +35,7 @@ export interface PanelHands {
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const ran = (o: Outcome | null): boolean => o === "sent" || o === "handed";
 const notYet = (o: Outcome | null): string => (o === "works" ? "It goes when Claude has finished." : "Nothing was changed.");
+type Change = Parameters<typeof api.talkPlugin>[1];
 type Part = Node | string | null | false;
 
 export class Panels {
@@ -75,6 +76,12 @@ export class Panels {
       case "settings": return this.settings(words);
       case "usage": return this.usage();
       case "servers": return this.servers();
+      case "plugins": return this.plugins();
+      case "skills": return this.skills();
+      case "status": return this.status();
+      case "theme": return this.settings("theme");
+      case "color": return this.colour();
+      case "stay": return this.stay(words);
       case "rules": return this.rules();
       case "memory": return this.memory();
       case "history": return this.history(words);
@@ -362,6 +369,173 @@ export class Panels {
           h("span", null, s.signIn && this.toTerminal("Sign in, in the terminal", "/mcp"), ...s.acts.filter(([a]) => !(s.signIn && a === "reconnect")).map(([a, label]) => this.button(label, () => void act(`/mcp ${a} ${s.name}`), "tk-quiet", { "aria-label": `${label}: ${s.name}` })))),
       )),
       this.acts(this.button("Look again", () => this.servers(), "tk-quiet"), this.toTerminal("Their tools, in the terminal", "/mcp")),
+    );
+  }
+
+  // -------------------------------------------------------------- small ones
+
+  private skills(): void {
+    const title = "Skills and commands";
+    void this.list("commands", title, "/skills").then((raw) => {
+      if (!raw) return;
+      const all = skillsOf(raw);
+      const find = h("input", { class: "tk-field", type: "text", placeholder: "Find a skill", "aria-label": "Find a skill", spellcheck: false, autocomplete: "off", "data-first": "" });
+      const rows = h("div", { class: "tk-rows" });
+      const fill = () => {
+        const words = find.value.toLowerCase().split(/\s+/).filter(Boolean);
+        const some = all.filter((s) => words.every((w) => (s.name + " " + s.about).toLowerCase().includes(w)));
+        rows.replaceChildren(...some.slice(0, 200).map((s) => {
+          const b = this.button("", () => (this.shut(), this.hands.fill(s.name + " "), this.hands.focus()), "tk-line-button is-high", { title: "Puts it into the box" });
+          b.replaceChildren(h("span", null, s.name, h("small", null, [s.about, s.from && "from " + s.from].filter(Boolean).join(" · "))));
+          return b;
+        }), ...(some.length ? [] : [this.p(all.length ? "None has these words." : "Nothing was added to Claude Code's own commands.")]));
+      };
+      find.addEventListener("input", fill);
+      fill();
+      this.draw(title, find, rows, this.acts(this.toTerminal("Switch them on or off, in the terminal", "/skills")));
+    });
+  }
+
+  private status(): void {
+    const f = this.hands.facts();
+    const now = this.hands.now();
+    const row = (what: string, is: string | null | undefined) => is && h("div", { class: "tk-set" }, h("div", null, what), h("span", { class: "tk-fixed" }, seen(is)));
+    this.draw(
+      "This session",
+      h("div", { class: "tk-rows" },
+        row("Claude Code", f?.version), row("Model", f?.model), row("Asks for", now?.mode && modeName(now.mode)), row("Effort", now?.effort), row("Folder", f?.cwd), row("Branch", f?.branch), row("Session", f?.session),
+        row("Link to this page", f?.live ? "live" : "from its file only")),
+      this.acts(this.button("Context and limits", () => this.show("usage"), "tk-quiet"), this.button("MCP servers", () => this.show("servers"), "tk-quiet"), this.toTerminal("Account and connection, in the terminal", "/status")),
+    );
+  }
+
+  private colour(): void {
+    this.draw("Colour of this session", this.p("Claude Code colours its own box in the terminal with it."), h("div", { class: "tk-pills" }, ...COLOURS.map((c) => this.choice(c, "", false, () => void this.run("/color " + c)))));
+  }
+
+  /** What has no safe way here says why, and goes there without being sent. */
+  private stay(name: string): void {
+    this.draw(`${name} is in the terminal`, this.p(staysFor(name)), this.p("It is typed there for you. Press Enter there to run it."), this.acts(this.button("Open in the terminal", () => (this.shut(), this.hands.terminal(name)), "btn", { "data-first": "" })));
+  }
+
+  // -------------------------------------------------------------- plugins
+
+  private plugins(says = "", changed = false): void {
+    void this.list("plugins", "Plugins", "/plugin").then((raw) => raw && this.drawPlugins(pluginsOf(raw).installed, says, changed));
+  }
+
+  private drawPlugins(all: Plugin[], says: string, changed: boolean): void {
+    const act = async (p: Plugin, to: "enable" | "disable" | "update") => {
+      const mine = this.round;
+      this.waits(to === "update" ? `Looks for a newer ${p.name}. This can take a minute.` : "One moment.");
+      const got = await this.change({ act: to, id: p.id, ...(to === "update" ? { scope: p.scope } : {}) });
+      if (mine !== this.round) return;
+      this.became(p.name, got, { act: to, id: p.id, ...(to === "update" ? { scope: p.scope } : {}) }, changed);
+    };
+    const row = (p: Plugin) => h("div", { class: "tk-set" },
+      h("div", null, h("span", { class: "tk-dot" + (p.errors.length ? " is-failed" : p.on ? "" : " is-open") }), p.name,
+        h("small", null, [p.on ? "On" : "Off", p.version, placeOf(p.scope), "from " + p.from].filter(Boolean).join(" · ")),
+        p.about && h("small", null, p.about),
+        ...p.errors.map((e) => h("small", { class: "tk-warn" }, e)), ...p.notes.map((n) => h("small", null, n))),
+      h("span", null,
+        p.updates && this.button("Update", () => void act(p, "update"), "tk-quiet", { "aria-label": `Update ${p.name}` }),
+        p.can && this.button(p.on ? "Switch off" : "Switch on", () => void act(p, p.on ? "disable" : "enable"), "tk-quiet", { "aria-label": `${p.on ? "Switch off" : "Switch on"}: ${p.name}` })));
+    this.draw(
+      "Plugins",
+      h("p", { role: "status" }, says),
+      changed && this.acts(this.p("This session goes on with the old ones until it reloads them."), this.button("Reload them now", () => void this.run("/reload-plugins"))),
+      !all.length && this.p("No plugin is installed."),
+      h("div", { class: "tk-rows" }, ...all.map(row)),
+      this.acts(this.button("Add a plugin", () => this.offers(), "btn"), this.button("Look again", () => this.plugins("", changed), "tk-quiet"), this.toTerminal("Marketplaces and more, in the terminal", "/plugin")),
+    );
+  }
+
+  /** While something is done nothing else is pressed. */
+  private waits(says: string): void {
+    for (const b of this.el.querySelectorAll<HTMLButtonElement>(".tk-sheet-in button")) b.disabled = true;
+    const at = this.el.querySelector('[role="status"]');
+    if (at) at.textContent = says;
+  }
+
+  private async change(c: Change): Promise<{ ok: boolean; says: string; asks: Asks | null; terminal: boolean }> {
+    try {
+      const v = (await api.talkPlugin(this.hands.pty, c)) as { ok?: unknown; says?: unknown; asks?: unknown; terminal?: unknown } | null;
+      const asks = v?.asks ? asksOf(v.asks) : null;
+      const terminal = v?.terminal === true || (!!v?.asks && !asks);
+      return { ok: v?.ok === true, says: seen(typeof v?.says === "string" ? v.says : v?.ok === true ? "Done." : "Nothing was changed."), asks, terminal };
+    } catch (e) {
+      return { ok: false, says: seen(errText(e)), asks: null, terminal: false };
+    }
+  }
+
+  private offers(words = ""): void {
+    const title = "Add a plugin";
+    void this.list("plugins offered", title, "/plugin").then((raw) => {
+      if (!raw) return;
+      const all = pluginsOf(raw).offered;
+      const find = h("input", { class: "tk-field", type: "text", value: words, placeholder: "Find a plugin", "aria-label": "Find a plugin", spellcheck: false, autocomplete: "off", "data-first": "" });
+      const rows = h("div", { class: "tk-rows" });
+      const fill = () => {
+        const some = findOffers(all, find.value);
+        rows.replaceChildren(
+          ...some.slice(0, 60).map((o) => h("div", { class: "tk-set" }, h("div", null, o.name, h("small", null, [o.about, "from " + o.from].filter(Boolean).join(" · "))), this.button("Install …", () => this.install(o, find.value), "tk-quiet", { "aria-label": `Install ${o.name} …` }))),
+          ...(some.length > 60 ? [this.p(`${some.length - 60} more. Write a word to find them.`)] : []),
+          ...(some.length ? [] : [this.p(all.length ? "No plugin has these words." : "Your marketplaces offer nothing more. A marketplace is added in the terminal.")]),
+        );
+      };
+      find.addEventListener("input", fill);
+      fill();
+      this.draw(title, find, rows, this.acts(this.button("Back", () => this.plugins(), "tk-quiet"), this.toTerminal("Add a marketplace, in the terminal", "/plugin marketplace add")));
+    });
+  }
+
+  private install(o: Offer, words: string): void {
+    const back = this.button("Back", () => this.offers(words), "tk-quiet", { "data-first": "" });
+    const title = `Install ${o.name}?`;
+    if (!o.source) return this.draw(title, this.p("Where its files come from cannot be shown here in full. Read it in the terminal, and install it there if you agree."), this.acts(this.toTerminal("Open in the terminal", "/plugin"), back));
+    this.draw(
+      title,
+      o.about && this.p(o.about),
+      this.p("Its files come from:"),
+      this.exactly(o.source),
+      this.p(`This is what the marketplace "${o.from}" says.` + (o.market ? ` The marketplace itself is ${o.market}.` : " Where the marketplace itself comes from is not known here.")),
+      this.p("It will be on in all projects of this account. A plugin can run commands on the computer of this session with your rights. Which commands, hooks and servers it brings is not said before it is there, and Tether has not checked it. Install it only if you trust who made it."),
+      h("p", { role: "status" }),
+      this.acts(this.button("Install", () => void this.put(o.name, { act: "install", id: o.id, scope: "user" })), back),
+    );
+  }
+
+  /** All of it, and how much there is below what fits. */
+  private exactly(text: string): HTMLElement {
+    const lines = text.split("\n").length;
+    const long = text.length > 300 || lines > 6;
+    const box = h("pre", { class: "tk-pre", tabIndex: 0 }, signs(text));
+    return h("div", null, box, (long || lines > 1 || text.includes("\t")) && h("small", null, [long && `${text.length} characters${lines > 1 ? ` in ${lines} lines` : ""}: scroll to read all of it.`, lines > 1 && "\u23CE is a new line.", text.includes("\t") && "\u21E5 is a tab."].filter(Boolean).join(" ")));
+  }
+
+  private async put(name: string, c: Change): Promise<void> {
+    const mine = this.round;
+    this.waits("One moment. This can take a minute.");
+    const got = await this.change(c);
+    if (mine === this.round) this.became(name, got, c);
+  }
+
+  private became(name: string, got: Awaited<ReturnType<Panels["change"]>>, c: Change, changed = false): void {
+    if (got.asks) this.asksToRun(name, got.asks, c);
+    else if (got.terminal) this.draw(`${name} runs a command`, this.p(got.says), this.acts(this.toTerminal("Open in the terminal", "/plugin"), this.button("Back", () => this.plugins("", changed), "tk-quiet")));
+    else this.plugins(got.says, changed || got.ok);
+  }
+
+  /** Its marketplace wants a command to be run for it. Only this very command is then allowed. */
+  private asksToRun(name: string, asks: Asks, c: Change): void {
+    this.draw(
+      `${name} runs a command`,
+      !!c.accept && this.p("This is not the command you said yes to: it has changed since. Read it again.", "tk-warn"),
+      this.p("To put this plugin there, its marketplace wants to run this on the computer of this session, with your rights:"),
+      this.exactly(asks.command),
+      ...asks.more.map(([what, is]) => h("div", null, h("small", null, what), this.exactly(is))),
+      h("p", { role: "status" }),
+      this.acts(this.button("Run it", () => void this.put(name, { ...c, accept: asks })), this.button("Do not run it", () => this.plugins("Nothing was changed."), "tk-quiet", { "data-first": "" })),
     );
   }
 

@@ -119,6 +119,8 @@ export function card(a: Ask, of: { n: number; all: number }, hands: CardHands): 
   if (a.long) what = [h("p", null, "It is too long to show here. Read it in the terminal.")];
   // Word for word, a plan too: as a page it could hide what a yes agrees to.
   else what = exact(details(a));
+  const about = !a.long && (a.tool === "Bash" || a.tool === "PowerShell") ? (a.input as { description?: unknown } | null)?.description : null;
+  if (typeof about === "string" && about.trim()) what.push(h("p", { class: "tk-of-claude" }, "Claude's own words for it: " + visible(about)));
   el.append(head, ...what);
   if (a.doubt) el.append(h("p", { class: "tk-warn" }, DOUBT));
   if (a.ways.length) {

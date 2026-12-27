@@ -10,6 +10,7 @@ import { TermTabs, type Fixed, type Front, type FrontTab, type KeptTab, type Ope
 import { isSubcommand } from "../launch";
 import type { MenuItem } from "../ui/menu";
 import { asNow } from "../ui/who";
+import { overSsh } from "./line";
 import type { TermSpec } from "./term";
 import { resumeArgs, type TabNote } from "./util";
 
@@ -39,6 +40,8 @@ export interface ClaudeTabsOptions {
   onExit?(key: string, code: number | null): void;
   /** What the next page should get back with this tab. */
   extra?(key: string): unknown;
+  /** A tab over ssh begins another session: its id. */
+  newId?(key: string): string;
   /** See `TermTabsOptions`. */
   focusPage?(): boolean;
   entries?(key: string, spec: TermSpec): MenuItem[];
@@ -72,6 +75,8 @@ export interface ClaudeTabs {
   tabForPid(pid: number): string | null;
   /** The session id the list last showed for this local tab's process; null until known. */
   sessionOf(key: string): string | null;
+  /** The list of another machine shows this session in the tab. Started again it goes on with that. */
+  isSession(key: string, id: string): void;
   /**
    * Close the active tab; a running one asks first. Resolves true once it is closed, false when declined or there is no tab.
    * `end`: a program that another device has taken over ends too, and asks first as well.
@@ -263,7 +268,7 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
       entries: (key, spec) => opts.entries?.(key, spec) ?? [],
       onExit: (key, code) => opts.onExit?.(key, code),
       onRuns: (key, note, moved) => opts.onRuns?.(key, note, moved),
-      onBroke: (key, worked, sure, unseen) => ctx.emit("tab-broke", { key, worked, sure, unseen }),
+      onBroke: (key, worked, sure, unseen, line) => ctx.emit("tab-broke", { key, worked, sure, unseen, line }),
       onPage: (page) => ctx.emit("page-active", page),
       onPageUrl: (page, url) => ctx.emit("page-url", { page, url }),
       onPageClosed: (page) => ctx.emit("page-closed", page),
@@ -297,7 +302,11 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
       },
       restartSpec: (key, spec) => {
         const id = sessionOfKey.get(key);
-        return id && !isSubcommand(spec.args) ? { ...spec, args: resumeArgs(spec.args, id) } : spec;
+        if (isSubcommand(spec.args)) return spec;
+        if (id) return { ...spec, args: resumeArgs(spec.args, id) };
+        // Nobody has seen its conversation, and its id may be used up.
+        const at = overSsh(spec.machine) ? (spec.args?.indexOf("--session-id") ?? -1) : -1;
+        return at < 0 ? spec : { ...spec, args: spec.args!.map((a, i) => (i === at + 1 ? (opts.newId?.(key) ?? crypto.randomUUID()) : a)) };
       },
     });
     ctx.on("tabs-aside", (ids) => tabs?.setAside(ids));
@@ -342,6 +351,7 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
     says: (key) => tabs?.says(key) ?? null,
     asking: () => tabs?.whoAsk() ?? [],
     isRunning: (key) => tabs?.isRunning(key) ?? false,
+    isSession: (key, id) => void sessionOfKey.set(key, id),
     revive: (key, say) => tabs?.revive(key, say),
     renote(key) {
       tabs?.renote(key);
