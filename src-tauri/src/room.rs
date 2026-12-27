@@ -1926,6 +1926,7 @@ pub mod commands {
             move || drop(a.emit_to(MAIN_WINDOW, "tether://room", ())),
         );
         app.manage(lead);
+        let _ = app.emit_to(MAIN_WINDOW, "tether://room", ());
     }
 
     /// A session as the page names it, as the room does.
@@ -1941,8 +1942,10 @@ pub mod commands {
         tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
     }
 
+    /// The page may ask before `open` is done. It hears of that and asks again.
     #[tauri::command]
-    pub fn room_show(room: State<'_, Arc<Room>>, ptys: State<'_, PtyManager>, lead: State<'_, Lead>) -> Shown {
+    pub fn room_show(app: AppHandle, room: State<'_, Arc<Room>>, ptys: State<'_, PtyManager>) -> Shown {
+        let lead = app.try_state::<Lead>();
         host::keep(&room, &ptys);
         let far = ptys.far_places().unwrap_or_default();
         let mut all = room.show();
@@ -1963,7 +1966,7 @@ pub mod commands {
             if local {
                 m.held = if room.spoken_to(&m.tab) { ptys.held(&m.tab) } else { ptys.held_from_news(&m.tab) };
             } else if m.unread > 0 {
-                m.held = lead.held(&m.tab);
+                m.held = lead.as_ref().and_then(|l| l.held(&m.tab));
             }
             if let Some(id) = here(&m.tab) {
                 m.tab = id;
