@@ -584,7 +584,10 @@ impl Personas {
         }
         let mut files = match self.files_for(id, dir) {
             Ok(files) => files,
-            Err(why) => return (vec![format!("Its memory cannot be reached: {why}")], theirs),
+            Err(why) => {
+                let again = if why.contains("tried again") { "" } else { ". It is tried again with the next message." };
+                return (vec![format!("Its memory cannot be reached: {why}{again}")], theirs);
+            }
         };
         for f in files.there.clone().into_iter().filter(|f| *id == Id::Varde || f == id) {
             let foreign = files.with(&f, |m| m.foreign()).unwrap_or_default();
