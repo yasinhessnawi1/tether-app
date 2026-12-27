@@ -9,6 +9,7 @@ import { folder, isWritten, type Ask } from "../notch/pure";
 import { IS_MAC, appKeys, mainKey } from "../platform";
 import { machineName } from "../names";
 import type { FrontTab } from "../terminal/tabs";
+import { DROPPED, type Dropped } from "../terminal/term";
 import { icon } from "../ui/icons";
 import { onlyStill } from "../ui/still";
 import { who } from "../ui/who";
@@ -22,6 +23,7 @@ import { Panels } from "./panels";
 import { above, blocks, emptyText, found, grown, isAtEnd, isAway, isLive, liveRows, since, stamp, stateWord, unknowns, unsure, type Block, type Facts, type Live, type Outcome, type Row, type Seen } from "./pure";
 import { Queue, type Waiting } from "./queue";
 import { isHere, maker, seen, wordsOf, type Goes } from "./text";
+import { Runs } from "./runs";
 import { Work } from "./work";
 
 const KEY = IS_MAC ? "⌘J" : "Ctrl+Shift+J";
@@ -91,6 +93,8 @@ export class TalkPage {
   private readonly panels: Panels;
   /** What runs beside it, at the side. */
   private readonly work: Work;
+  /** The same in short, under the box. */
+  private readonly runs: Runs;
   private readonly toWork = h("button", { class: "tk-quiet tk-to-work", type: "button", "data-agent": "never", "aria-expanded": "false" }, "Work");
   /** Mode, effort, context and limits, as Claude said them last. */
   private said: Now | null = null;
@@ -162,6 +166,9 @@ export class TalkPage {
       folder: (path) => this.folder(path),
       history: () => api.talkList(pty, "history").then(saidOf),
       picture: (data) => api.talkPicture(pty, data),
+      down: () => this.runs.enter(),
+      give: (what) => api.talkFile(pty, what),
+      pickFiles: () => ctx.pickFiles({ title: "Give Claude files" }),
     }, () => this.settleSoon());
     this.panels = new Panels({
       pty,
@@ -191,6 +198,20 @@ export class TalkPage {
       focus: () => this.focus(),
       moved: () => this.beside(),
       front: () => this.front && !document.hidden && !this.facts?.away,
+      seen: (all) => this.runs.take(all),
+    });
+    this.runs = new Runs({
+      pty,
+      front: () => this.front && !document.hidden && !this.facts?.away,
+      open: (id) => {
+        const t = id ? this.runs.of(id) : null;
+        if (id === null) (this.work.shut(), this.focus());
+        else if (t) this.work.open(t);
+        else this.work.show();
+      },
+      current: () => this.work.current,
+      focus: () => this.focus(),
+      moved: () => this.settleSoon(),
     });
     this.toWork.addEventListener("click", (e) => e.isTrusted && this.work.toggle());
     const toTerminal = h("button", { class: "tk-quiet", type: "button", title: `The same session in its terminal (${KEY})` }, "Terminal ", h("kbd", null, KEY));
@@ -212,7 +233,7 @@ export class TalkPage {
       h("div", { class: "tk-head" }, this.name, this.where, this.state, this.unfoldAll, this.toWork, toTerminal),
       this.blocky,
       h("div", { class: "tk-body" }, this.finder, this.addressBar, this.scroller, this.below),
-      h("div", { class: "tk-foot" }, this.cards, this.panels.el, this.box.el),
+      h("div", { class: "tk-foot" }, this.cards, this.panels.el, this.box.el, this.runs.el),
       this.work.el,
     );
     this.settleCards = onlyStill(this.cards, "button");
@@ -250,6 +271,13 @@ export class TalkPage {
       if (e.deltaY < 0) this.follow = false;
     });
     on(this.scroller, "mousedown", () => (this.held = null));
+    on(this.el, DROPPED, (e: CustomEvent<Dropped>) => {
+      const { paths, path, text } = e.detail;
+      if (paths.length) void this.box.addFiles(paths.map(slashes));
+      else if (path) this.box.putPath(path);
+      else if (text) this.box.put(text);
+      this.focus();
+    });
     on(this.below, "click", () => this.toEnd());
     // With a suggestion of the system in it the first Escape would only put that away.
     for (const a of ["autocomplete", "autocorrect", "autocapitalize"]) this.findIn.setAttribute(a, "off");
@@ -304,6 +332,7 @@ export class TalkPage {
     this.settleCards();
     this.panels.shut();
     this.work.shut();
+    this.runs.end();
     this.tab.pane.classList.remove("tk-front");
     for (const el of [this.el, this.why, this.back]) el.remove();
     void api.talkClose(this.pty).catch(() => {});
@@ -704,6 +733,7 @@ export class TalkPage {
     this.judge();
     this.head();
     this.drawBlocky();
+    this.runs.see(this.facts);
     if (seen.facts.state !== "answers") this.stopped = false;
     this.box.see(this.facts);
     const at = JSON.stringify([seen.facts.live, seen.facts.state, seen.facts.session, seen.facts.mode]);
@@ -906,6 +936,7 @@ export class TalkPage {
   /** The panel at the side begins under the head. In a narrow page it leaves the box and the questions free. */
   private beside(): void {
     const on = this.work.isOpen;
+    this.runs.draw();
     this.el.classList.toggle("has-side", on);
     this.toWork.setAttribute("aria-expanded", String(on));
     if (!on) return;
@@ -1030,6 +1061,8 @@ export class TalkPage {
       if (e.key === "Escape" && !e.isComposing) (take(), this.work.escape());
       return;
     }
+    // Back into the box. It stops nothing either.
+    if (this.runs.el.contains(e.target as Node) && e.key === "Escape") return void (take(), this.focus());
     if (!field) this.held = null;
     if (main && e.key.toLowerCase() === "f") {
       take();

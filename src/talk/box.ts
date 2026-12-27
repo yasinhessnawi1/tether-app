@@ -22,11 +22,16 @@ export interface BoxHands {
   history(): Promise<Said[]>;
   /** Lays a picture where the session can read it. Its name. */
   picture(data: string): Promise<string>;
+  /** Into what stands under the box. False: nothing is there. */
+  down(): boolean;
+  give(what: { path: string } | { name: string; data: string }): Promise<{ path?: string; picture?: string; data?: string }>;
+  pickFiles(): Promise<string[]>;
 }
 
 const LATER = IS_MAC ? "⌘⏎" : "Ctrl+Shift+⏎";
 /** A box of more lines scrolls. */
 const MOST_PX = 240;
+const MOST_BYTES = 10 * 1024 * 1024;
 const KINDS = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
 const base64 = (f: Blob): Promise<string> =>
@@ -48,7 +53,6 @@ export class Box {
   private readonly go = h("button", { class: "btn btn-primary", type: "button", "data-agent": "never" }, "Send");
   private readonly stopIt = h("button", { class: "btn", type: "button", "data-agent": "never", hidden: true, title: "Stop this answer (Esc)" }, "Stop");
   private readonly row = h("div", { class: "tk-row", role: "group", "aria-label": "How Claude works here" });
-  private readonly chooser = h("input", { type: "file", accept: KINDS.join(","), multiple: true, hidden: true });
   private busy = false;
   private facts: Facts | null = null;
   private now: Now | null = null;
@@ -60,6 +64,9 @@ export class Box {
   private round = 0;
   private past: Said[] = [];
   private pastAt = -1;
+  private readonly sets: (text: string) => void;
+  /** Files on their way to the session. */
+  private readonly comes: string[] = [];
 
   constructor(private readonly queue: Queue, private readonly hands: BoxHands, private readonly changed: () => void) {
     this.field.rows = 1;
@@ -76,13 +83,8 @@ export class Box {
     // A button that goes away with its press leaves the keyboard here.
     this.go.addEventListener("click", () => (this.focus(), this.send(false)));
     this.stopIt.addEventListener("click", () => (this.focus(), hands.stop()));
-    this.chooser.addEventListener("change", () => {
-      for (const f of this.chooser.files ?? []) void this.addPicture(f);
-      this.chooser.value = "";
-      this.focus();
-    });
-    this.el = h("div", { class: "tk-box", "data-agent": "never" }, this.list, this.note, this.menu.el, h("div", { class: "tk-field-box" }, this.chips, this.field, h("div", { class: "tk-box-foot" }, this.hint, this.stopIt, this.go)), this.row, this.chooser);
-    queue.box = (text) => {
+    this.el = h("div", { class: "tk-box", "data-agent": "never" }, this.list, this.note, this.menu.el, h("div", { class: "tk-field-box" }, this.chips, this.field, h("div", { class: "tk-box-foot" }, this.hint, this.stopIt, this.go)), this.row);
+    queue.box = this.sets = (text) => {
       this.field.value = text;
       this.menu.shut();
       this.drawChips();
@@ -223,7 +225,10 @@ export class Box {
     const only = !e.metaKey && !e.altKey && !e.shiftKey;
     const own = (run: () => void) => (e.preventDefault(), run());
     const empty = !this.field.value;
-    if (e.key === "j" && e.ctrlKey && only) own(() => this.put("\n"));
+    // On the page alone: Claude sees it once it is sent.
+    if (empty && this.suggested && only && !e.ctrlKey && (e.key === "Tab" || e.key === "ArrowRight")) own(() => this.fill(this.suggested));
+    else if (e.key === "ArrowDown" && !e.ctrlKey && only && this.pastAt < 0 && this.field.selectionStart === this.field.value.length && this.hands.down()) e.preventDefault();
+    else if (e.key === "j" && e.ctrlKey && only) own(() => this.put("\n"));
     else if (e.key === "s" && e.ctrlKey && only) own(() => this.aside());
     else if (e.key === "r" && e.ctrlKey && only) own(() => this.hands.sheet("history", this.field.value));
     // With a question there the keyboard walks back to its card, and no mode can be changed.
@@ -267,15 +272,79 @@ export class Box {
 
   private paste(e: ClipboardEvent): void {
     const data = e.clipboardData;
-    const pictures = [...(data?.files ?? [])].filter((f) => f.type.startsWith("image/"));
+    const all = [...(data?.files ?? [])];
     const text = data?.getData("text/plain") ?? "";
-    if (pictures.length && !text) {
+    // With files a file manager puts their names there. A program that gives text and its picture means the text.
+    const names = text.split(/\r\n?|\n/).filter(Boolean).map((l) => l.split(/[\\/]/).pop());
+    if (all.length && (!text || names.every((n) => all.some((f) => f.name === n)))) {
       e.preventDefault();
-      for (const f of pictures) void this.addPicture(f);
+      for (const f of all) void (KINDS.includes(f.type) ? this.addPicture(f) : this.addPasted(f));
     } else if (isLong(text)) {
       e.preventDefault();
       this.put(this.queue.fold(text.replace(/\r\n?/g, "\n")));
     }
+  }
+
+  /** Files of this computer: a path for a session here, a copy for one elsewhere, and pictures as pictures. */
+  async addFiles(paths: readonly string[]): Promise<void> {
+    for (const path of paths) {
+      const name = path.split("/").pop() || path;
+      const done = this.adding(name);
+      try {
+        const got = await this.hands.give({ path });
+        if (got.picture && this.facts?.live) {
+          const kind = KINDS.find((k) => k.endsWith(got.picture!.split(".").pop()!.replace("jpg", "jpeg"))) ?? "";
+          this.queue.pictures.push({ name: got.picture, title: name, url: `data:${kind};base64,${got.data ?? ""}` });
+        } else this.putPath(got.path ?? path);
+      } catch (e) {
+        this.wrong(name, e);
+      }
+      done();
+    }
+  }
+
+  /** Nobody says where it came from, so the session gets a copy. */
+  private async addPasted(f: File): Promise<void> {
+    if (f.size > MOST_BYTES) return this.say(`${f.name} is larger than 10 MB. Drop it here, or choose it with "+ File".`);
+    const done = this.adding(f.name);
+    try {
+      this.putPath((await this.hands.give({ name: f.name, data: await base64(f) })).path ?? "");
+      this.say(`Claude gets a copy of ${f.name}. Drop the file here if it should work on the file itself.`);
+    } catch (e) {
+      this.wrong(f.name, e);
+    }
+    done();
+  }
+
+  /** A path that the session knows. */
+  putPath(path: string): void {
+    // Another page of the same session is there by now, with the words that were written since.
+    if (path && !this.el.isConnected) return this.later(` "${path}" `);
+    const at = this.field.selectionStart;
+    // In quotes: a path at the beginning would look like a command.
+    if (path) this.put((at && !/\s$/.test(this.field.value.slice(0, at)) ? " " : "") + `"${path}" `);
+  }
+
+  private later(words: string): void {
+    const { queue } = this;
+    queue.write(queue.kept.draft + words);
+    // Its own box is not on any page any more, and this sets the one that is.
+    if (queue.box !== this.sets) queue.box?.(queue.kept.draft);
+  }
+
+  private adding(name: string): () => void {
+    this.comes.push(name);
+    this.drawChips();
+    this.fit();
+    return () => {
+      this.comes.splice(this.comes.indexOf(name), 1);
+      this.drawChips();
+      this.fit();
+    };
+  }
+
+  private wrong(name: string, e: unknown): void {
+    this.say(`${name} was not added: ${e instanceof Error ? e.message : String(e)}`);
   }
 
   private async addPicture(f: File): Promise<void> {
@@ -315,7 +384,8 @@ export class Box {
       })),
     );
     const aside = this.queue.kept.aside ? [h("span", { class: "tk-chip" }, h("span", null, "Put aside"), this.small("Bring back", "Ctrl+S", () => this.aside()))] : [];
-    const all = [...pictures, ...folds, ...aside];
+    const comes = this.comes.map((name) => h("span", { class: "tk-chip" }, h("span", null, "Adding " + seen(name))));
+    const all = [...pictures, ...comes, ...folds, ...aside];
     const had = this.chips.contains(document.activeElement);
     this.chips.hidden = !all.length;
     this.chips.replaceChildren(...all);
@@ -327,7 +397,7 @@ export class Box {
   private send(later: boolean): void {
     const written = this.field.value;
     const pictures = this.queue.pictures.map((p) => p.name);
-    if ((!written.trim() && !pictures.length) || this.busy || this.off || pictures.includes("")) return;
+    if ((!written.trim() && !pictures.length) || this.busy || this.off || this.comes.length || pictures.includes("")) return;
     this.say("");
     this.menu.shut();
     const text = this.queue.unfold(written);
@@ -350,7 +420,7 @@ export class Box {
     this.field.style.height = "auto";
     this.field.style.height = Math.min(MOST_PX, this.field.scrollHeight) + "px";
     const { pictures } = this.queue;
-    this.go.disabled = this.busy || (!this.field.value.trim() && !pictures.length) || this.off || pictures.some((p) => !p.name);
+    this.go.disabled = this.busy || (!this.field.value.trim() && !pictures.length) || this.off || !!this.comes.length || pictures.some((p) => !p.name);
   }
 
   /** Nothing can be sent now. What is written stays. */
@@ -358,16 +428,23 @@ export class Box {
     return this.facts?.state === "ended" || !!this.facts?.away;
   }
 
+  /** In the empty box, dim. It is only a word of Claude's until the person takes it. */
+  private get suggested(): string {
+    return this.facts?.state === "prompt" && !this.facts.away ? seen(this.facts.suggests ?? "").trim() : "";
+  }
+
   private draw(): void {
     const s = this.facts?.state;
+    this.field.placeholder = this.suggested || "Message Claude";
+    this.field.setAttribute("aria-description", this.suggested ? "Suggested: " + this.suggested + ". Tab takes it." : "");
     const { all, held } = this.queue;
-    const as = JSON.stringify([s, this.facts?.live, this.facts?.away, this.busy, held, all]);
+    const as = JSON.stringify([s, this.facts?.live, this.facts?.away, this.busy, held, all, this.suggested]);
     if (as === this.shown) return;
     this.shown = as;
     this.stopIt.hidden = s !== "answers" || !!this.facts?.away;
     const next = s === "answers" && this.facts?.live;
     this.go.textContent = this.busy ? "Sending" : (s === "answers" && !next) || s === "asks" ? "When finished" : "Send";
-    this.hint.textContent = this.facts?.away ? "No line to the other computer. What you write stays here." : next ? `⏎ Claude reads it next · ${LATER} when finished` : s === "answers" ? `⏎ or ${LATER}: sent when Claude has finished` : s === "asks" ? "Sent after your answer" : s === "ended" ? "This session has ended" : "/ commands · @ files · ? help";
+    this.hint.textContent = this.facts?.away ? "No line to the other computer. What you write stays here." : next ? `⏎ Claude reads it next · ${LATER} when finished` : s === "answers" ? `⏎ or ${LATER}: sent when Claude has finished` : s === "asks" ? "Sent after your answer" : s === "ended" ? "This session has ended" : this.suggested ? "Tab takes the suggestion · / commands · @ files" : "/ commands · @ files · ? help";
     this.list.hidden = !all.length;
     const act = (label: string, title: string, run: () => void) => this.small(label, title, () => {
       run();
@@ -405,8 +482,8 @@ export class Box {
       b.addEventListener("click", () => this.hands.sheet(to));
       return b;
     };
-    const add = h("button", { class: "tk-quiet", type: "button", title: "Add a picture", "aria-label": "Add a picture", disabled: off, "data-agent": "never" }, "+ Picture");
-    add.addEventListener("click", (e) => e.isTrusted && this.chooser.click());
+    const add = h("button", { class: "tk-quiet", type: "button", title: "Give Claude files or pictures. You can also drop or paste them here.", "aria-label": "Add files or pictures", disabled: off, "data-agent": "never" }, "+ File");
+    add.addEventListener("click", (e) => e.isTrusted && void this.hands.pickFiles().then((all) => (this.focus(), this.addFiles(all))));
     const had = this.row.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.to : undefined;
     this.row.replaceChildren(
       button("mode", mode ? modeName(mode) : "Mode", "What Claude asks for", mode === "bypassPermissions"),

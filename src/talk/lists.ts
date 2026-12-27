@@ -275,6 +275,12 @@ export interface Task {
   reads: boolean;
   model: string;
   tokens: number | null;
+  /** what it does now, in Claude's words */
+  does: string;
+  /** for something, or for its turn */
+  waits: boolean;
+  /** of the agents of a workflow that have begun: how many are done, and how many there are */
+  done: [number, number] | null;
 }
 
 export const KINDS = { command: "Command", watcher: "Watcher", agent: "Agent", workflow: "Workflow", other: "Work" } as const;
@@ -287,19 +293,27 @@ export function tasksOf(raw: unknown): { tasks: Task[]; can: boolean } {
     const what = t.what as Task["what"];
     const kind = Object.hasOwn(KINDS, what) ? what : "other";
     const command = line(t.command);
-    return [{ id: t.id, what: kind, name: line(t.name) || command || KINDS[kind], command, at: num(t.at) ?? 0, runs: t.runs === true, how: line(t.how), inside: t.inside === true, reads: t.reads === true, model: line(t.model), tokens: num(t.tokens) }];
+    const [done, begun] = Array.isArray(t.done) ? t.done.map(num) : [null, null];
+    return [{ id: t.id, what: kind, name: line(t.name) || command || KINDS[kind], command, at: num(t.at) ?? 0, runs: t.runs === true, how: line(t.how), inside: t.inside === true, reads: t.reads === true, model: line(t.model), tokens: num(t.tokens), does: line(t.does), waits: t.waits === true, done: done !== null && begun ? [done, begun] : null }];
   });
   return { tasks, can: v.can === true };
 }
 
 const HOW: Record<string, string> = { completed: "finished", failed: "failed", killed: "stopped", stopped: "stopped" };
 
+/** How long it has run; empty for less than a minute, or when nobody knows. */
+export function ranFor(at: number, now: number): string {
+  const min = at ? Math.floor((now - at) / 60000) : 0;
+  return min < 1 ? "" : min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
+}
+
+export const farOf = (t: Task): string => (t.done ? `${t.done[0]} of ${t.done[1]} agents done` : "");
+
 /** The line under its name. */
 export function saysOf(t: Task, now: number): string {
-  const min = t.at ? Math.floor((now - t.at) / 60000) : 0;
-  const since = min < 1 ? "" : min < 60 ? ` for ${min} min` : ` for ${Math.floor(min / 60)} h ${min % 60} min`;
-  const does = t.runs ? "runs" + since : (HOW[t.how] ?? "ended");
-  return [KINDS[t.what], does, t.inside && "a part of this answer", t.model, t.tokens && tokens(t.tokens) + " tokens"].filter(Boolean).join(" · ");
+  const since = ranFor(t.at, now);
+  const does = t.runs ? (t.waits ? "waits" : "runs") + (since && ` for ${since}`) : (HOW[t.how] ?? "ended");
+  return [KINDS[t.what], does, t.runs && farOf(t), t.inside && "a part of this answer", t.model, t.tokens && tokens(t.tokens) + " tokens"].filter(Boolean).join(" · ");
 }
 
 /** What one of them has given so far: printed text, a conversation, or the agents of a workflow. */

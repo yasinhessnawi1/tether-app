@@ -169,7 +169,11 @@ function claimDrop(): boolean {
   return true;
 }
 
-function viewAt(x: number, y: number): TermView | null {
+/** What was dropped beside the terminals, for the part of the window that lies there. `paths` are files of this computer. */
+export const DROPPED = "tether-dropped";
+export interface Dropped { paths: string[]; /** a row of the file tree, or text of the window */ path?: string; text?: string }
+
+function elementAt(x: number, y: number): Element | null {
   // wry reports points although Tauri labels them physical; if that is ever corrected the
   // position falls outside the page on a Retina display and is scaled back here.
   const dpr = window.devicePixelRatio || 1;
@@ -177,7 +181,10 @@ function viewAt(x: number, y: number): TermView | null {
     x /= dpr;
     y /= dpr;
   }
-  const el = document.elementFromPoint(x, y);
+  return document.elementFromPoint(x, y);
+}
+
+function viewAt(el: Element | null): TermView | null {
   if (!el) return null;
   for (const v of liveViews) if (v.contains(el)) return v;
   return null;
@@ -203,8 +210,15 @@ function wireNativeDrop(): void {
       .onDragDropEvent((ev) => {
         const p = ev.payload;
         if (p.type !== "drop") return;
-        const view = viewAt(p.position.x, p.position.y);
-        if (!view || !claimDrop()) return;
+        const el = elementAt(p.position.x, p.position.y);
+        const view = viewAt(el);
+        if (!el || !claimDrop()) return;
+        if (!view) {
+          const detail: Dropped = { paths: p.paths, path: dragged?.path ?? undefined, text: dragged?.text ?? undefined };
+          el.dispatchEvent(new CustomEvent(DROPPED, { bubbles: true, detail }));
+          dragged = null;
+          return;
+        }
         if (p.paths.length) view.dropPaths(p.paths);
         else if (dragged?.path) view.dropPaths([dragged.path]);
         else if (dragged?.text) view.dropText(dragged.text);

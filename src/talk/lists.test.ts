@@ -125,14 +125,16 @@ describe("what runs beside a session", () => {
   it("names each, and says how it stands", () => {
     const { tasks, can } = tasksOf({ can: true, items: [
       { id: "b1", what: "command", name: "", command: "npm run dev", at: 0, runs: true, how: "", inside: false, reads: true },
-      { id: "a1", what: "agent", name: "Looks", at: 1000, runs: true, how: "", inside: true, reads: true, model: "haiku", tokens: 12400 },
+      { id: "a1", what: "agent", name: "Looks", at: 1000, runs: true, how: "", inside: true, reads: true, model: "haiku", tokens: 12400, does: "Counts\nherons" },
+      { id: "w1", what: "workflow", name: "Two", at: 1000, runs: true, how: "", waits: true, done: [1, 3] },
       { id: "m1", what: "watcher", name: "Watches", at: 1000, runs: false, how: "killed" },
       { id: "x1", what: "toString", name: "", runs: false, how: "" },
       { name: "without an id" }, 4,
     ] });
     expect(can).toBe(true);
-    expect(tasks.map((t) => t.name)).toEqual(["npm run dev", "Looks", "Watches", "Work"]);
-    expect(tasks.map((t) => saysOf(t, 1000 + 65 * 60000))).toEqual(["Command · runs", "Agent · runs for 1 h 5 min · a part of this answer · haiku · 12k tokens", "Watcher · stopped", "Work · ended"]);
+    expect(tasks.map((t) => t.name)).toEqual(["npm run dev", "Looks", "Two", "Watches", "Work"]);
+    expect([tasks[1].does, tasks[2].done, tasks[1].done]).toEqual(["Counts herons", [1, 3], null]);
+    expect(tasks.map((t) => saysOf(t, 1000 + 65 * 60000))).toEqual(["Command · runs", "Agent · runs for 1 h 5 min · a part of this answer · haiku · 12k tokens", "Workflow · waits for 1 h 5 min · 1 of 3 agents done", "Watcher · stopped", "Work · ended"]);
     expect(tasksOf(null)).toEqual({ tasks: [], can: false });
   });
 

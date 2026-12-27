@@ -20,6 +20,8 @@ export interface WorkHands {
   moved(): void;
   /** The page is in front, and somebody can see it. */
   front(): boolean;
+  /** What there is, as it was seen just now, and the one that is read. */
+  seen(all: readonly Task[]): void;
 }
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -77,6 +79,22 @@ export class Work {
     this.el.focus({ preventScroll: true });
   }
 
+  /** The one that is read; null when the panel is shut or shows them all. */
+  get current(): string | null {
+    return this.at?.id ?? null;
+  }
+
+  /** Straight to one of them. */
+  open(t: Task): void {
+    if (!t.reads) return this.show();
+    if (!this.isOpen) {
+      this.el.hidden = false;
+      this.hands.moved();
+    }
+    this.go({ id: t.id, agent: null, name: t.name });
+    this.el.focus({ preventScroll: true });
+  }
+
   shut(): void {
     if (!this.isOpen) return;
     const had = this.el.contains(document.activeElement);
@@ -115,6 +133,8 @@ export class Work {
     // The button that was pressed goes with it, and a key after that is still one for this panel.
     if (this.el.contains(document.activeElement)) this.el.focus({ preventScroll: true });
     this.inside.replaceChildren(h("p", null, "One moment."));
+    // Which one is open stands under the box too.
+    this.hands.moved();
     void this.look();
   }
 
@@ -131,6 +151,7 @@ export class Work {
         const now = tasksOf(await api.talkList(this.hands.pty, "work"));
         if (mine !== this.round) return;
         [this.all, this.can] = [now.tasks, now.can];
+        this.hands.seen(this.all);
         const at = this.at;
         if (at) {
           const gave = gaveOf(await api.talkTask(this.hands.pty, at.id, { act: "read", ...(at.agent ? { agent: at.agent } : {}) }));
@@ -191,6 +212,7 @@ export class Work {
       { class: "tk-task" },
       h("div", null, h("i", { class: "tk-dot" + (t.runs ? " is-open" : t.how === "failed" ? " is-failed" : " is-none"), "aria-hidden": "true" }), h("b", null, t.name)),
       h("small", null, saysOf(t, now)),
+      t.runs && t.does && h("small", null, "Now: " + t.does),
       t.command && t.command !== t.name && h("code", null, t.command),
       h("div", { class: "tk-acts" }, stop, open, stop && t.what === "agent" && h("span", { class: "tk-faint" }, "Claude will answer to this.")),
     );
