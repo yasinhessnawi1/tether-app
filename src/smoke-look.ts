@@ -2167,6 +2167,19 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     return "set up, shown, one message forgotten, and left by keyboard";
   });
 
+  await check("a turn without its guard", async () => {
+    const rows = () => shown(".wts-row").filter((e) => /guard was not there/.test(e.textContent ?? ""));
+    const all = await api.ptyList();
+    const map = all.find((p) => /Draw the garden map/.test(p.note)) ?? all[0];
+    if (!map) throw new Error("no terminal runs");
+    await emit("tether://missed", { [map.id]: { at: Date.now(), text: "A persona set this going, and Tether's guard was not there. Tether has stopped it." } });
+    await must(() => rows().length === 1, () => "it does not stand under Needs you: " + gist(shown(".wts").map((e) => e.textContent).join(" ")));
+    if (env.pictures) await picture("dark-guard-missed");
+    await emit("tether://missed", {});
+    await must(() => rows().length === 0, "it stays after the person has seen to it");
+    return "it needs the person, until they have seen to it";
+  });
+
   await check("the agents", async () => {
     const app = await api.appEnv("TETHER_SMOKE_APP");
     const [map, colours] = ["Draw the garden map", "Give every plant its colour"];

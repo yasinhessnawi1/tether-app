@@ -786,7 +786,7 @@ function start(): void {
       // Before what the terminal says itself.
       const alone = (claudeTabs?.list() ?? []).flatMap((t) => {
         const m = t.pty === null ? undefined : missed[t.pty];
-        return m ? [{ key: t.key, tab: t.pty!, title: t.title, error: true, msg: m.text, since: m.at }] : [];
+        return m ? [{ key: t.key, tab: t.pty!, title: t.title, error: true, msg: m.text, since: m.at, own: true }] : [];
       });
       return [...alone, ...told.filter((t) => !missed[t.tab])].map(({ key, ...t }) => {
         const rec = tabRecs.get(key);

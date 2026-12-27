@@ -6,7 +6,7 @@ import { quoted } from "../ui/messages-pure";
 /** A session of the list whose sign says that it waits, or that something broke. */
 export interface FromList { machine: string; id: string; title: string; error: boolean; /** since when the registry says that it waits; 0: it does not. That outlasts a restart, what a tab says does not. */ since: number; /** its account is signed out, as Tether itself found out */ signedOut?: string | null }
 /** A tab whose program says so of itself. What it says is only text: any printed file can send it. */
-export interface FromTab { tab: string; machine: string; /** null until its session is known */ id: string | null; title: string; error: boolean; msg: string; since: number }
+export interface FromTab { tab: string; machine: string; /** null until its session is known */ id: string | null; title: string; error: boolean; msg: string; since: number; /** Tether says it, and not what runs there */ own?: boolean }
 
 export interface Sources { asks: readonly Ask[]; list: readonly FromList[]; tabs: readonly FromTab[]; /** a room of the agents has used up its messages */ room: boolean }
 
@@ -90,7 +90,7 @@ export function queue(s: Sources, seen: ReadonlyMap<string, number> = new Map())
     out.set(key, {
       key, kind: "terminal", ask: had?.ask ?? null, at: t.since, tab: t.tab, error: t.error,
       title: titles.get(key) ?? t.title,
-      text: said ? "says " + quoted(short(said)) : t.error ? "Stopped with an error in its tab" : "Waits for you in its tab",
+      text: t.own ? said : said ? "says " + quoted(short(said)) : t.error ? "Stopped with an error in its tab" : "Waits for you in its tab",
       session: t.id === null ? null : { machine: t.machine, id: t.id },
       mark: { ask: "", said, since: 0 },
     });
