@@ -856,6 +856,7 @@ mod tests {
             next = ask(at.clone());
         }
         assert_eq!(both.map(|t| t.join().unwrap()), [Some(json!("one")), Some(json!("two"))]);
+        until(|| lock(&doors.get("1").unwrap().state).waits);
         doors.end("1");
         assert!(next.join().unwrap().is_empty());
     }
