@@ -173,7 +173,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
   const signs = new Map<string, Sign>();
   /** Those of all that run, as the last redraw had them. */
   let drawnSigns = "";
-  const liveSigns = () => allSessions().map((s) => saysOf(s).sign).filter((x) => x !== "closed").join();
+  const liveSigns = () => allSessions().map(saysOf).filter((x) => x.sign !== "closed").map((x) => x.sign + (x.beside ? "+" : "")).join();
   /** The words that say more than when a session was used, and what each is by now. */
   let words: [HTMLElement, () => string][] = [];
 

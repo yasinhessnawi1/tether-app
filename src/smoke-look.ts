@@ -2228,6 +2228,44 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     return "two sessions told three things and wrote in a room, the person answered both ways and took one out";
   });
 
+  await check("one word for what a session does", async () => {
+    // Its row, its tab and the top bar, with a terminal that says nothing, as on Windows: only Claude's own file speaks.
+    const title = "Pick a font";
+    await open(title);
+    const signIn = (el: HTMLElement) => el.querySelector<HTMLElement>(".sign")?.dataset.sign;
+    const row = () => one(".ses-row", title);
+    const tab = () => one(".lay-claude .term-tab", title);
+    const bar = () => one(".top-here .top-state").textContent ?? "";
+    const tells = (line: string) => claude.sendText(line + "\r");
+    const took: number[] = [];
+    // Sooner than the list is read again, which is every 15 seconds.
+    const all3 = async (after: string, sign: string, word: string) => {
+      const from = performance.now();
+      tells(after);
+      await must(() => signIn(tab()) === sign && signIn(row()) === sign && bar() === word && signIn(one(".top-here")) === sign, () => `after ${after}: the bar says ${JSON.stringify(bar())}, the tab has ${signIn(tab())}, the row ${signIn(row())} and ${JSON.stringify(row().querySelector(".ses-time")?.textContent)}, not ${sign} and "${word}"`, 4000);
+      took.push(performance.now() - from);
+    };
+    const more = "ready, more in the background";
+    await all3("/runs busy", "work", "working");
+    await all3("/runs shell", "ready", more);
+    await all3("/runs waiting", "needs", "asks");
+    await all3("/runs idle", "ready", "ready");
+    // As on a Mac: the terminal says "working" also while only something beside the prompt works.
+    tells("/runs shell");
+    await all3("/state working", "ready", more);
+    for (let i = 0; i < 2; i++) {
+      await all3("/runs busy", "work", "working");
+      await all3("/runs shell", "ready", more);
+    }
+    await all3("/state blocked", "needs", "asks");
+    tells("/runs gone");
+    tells("/exit");
+    await must(() => tab().classList.contains("term-tab-exited") && bar() === "ended", () => "after its end the bar says " + bar());
+    await click(tab().querySelector<HTMLElement>(".term-tab-close")!);
+    await must(() => !shown(".lay-claude .term-tab").some((e) => (e.textContent ?? "").includes(title)), "its tab stayed");
+    return took.length + " changes, the slowest after " + Math.round(Math.max(...took)) + " ms";
+  });
+
   await check("a session as a page", async () => {
     if (!env.pictures) throw new Skip("TETHER_SMOKE_PICTURES is not set");
     const app = await api.appEnv("TETHER_SMOKE_APP");
@@ -2411,12 +2449,15 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       tells("/runs busy");
       await write([says("Print it on one page, please.", 590), uses("t9", "Bash", { command: "npm run print" }, 592)]);
       await must(() => shown(".tk-said").length === 3 && shown(".tk-now").length === 1 && /Working/.test(one(".tk-state").textContent ?? ""), () => "while it works the page shows " + gist(one(".tk-page").innerText.slice(-300)));
+      const agree = (word: string, sign: string) => must(() => one(".top-state").textContent === word && [tab(), one(".ses-row", name)].every((e) => e.querySelector<HTMLElement>(".sign")?.dataset.sign === sign), () => "the page says " + one(".tk-state").textContent + ", the bar " + one(".top-state").textContent);
+      await agree("working", "work");
       const top = shown(".tk-said")[2].getBoundingClientRect().top - one(".tk-page").getBoundingClientRect().top;
       if (Math.abs(top - 16) > 3) throw new Error("the new message stands " + Math.round(top) + " points from the top, scrolled to " + one(".tk-page").scrollTop + " of " + one(".tk-page").scrollHeight + " in " + one(".tk-page").clientHeight + (below ? ", from further up" : ", from the end"));
       await picture("dark-page-working");
       await write([gives("t9", "printed", {}, 594), answers({ type: "text", text: "It is printed." }, 595)]);
       tells("/runs idle");
       await must(() => shown(".tk-now").length === 0 && /It is printed/.test(page().innerText), "the answer did not come");
+      await agree("ready", "ready");
       // "Working" can be there before the message, which goes to the top all the same.
       tells("/runs busy");
       await must(() => shown(".tk-now").length === 1, "it does not say that it works");

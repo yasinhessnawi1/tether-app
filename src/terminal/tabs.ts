@@ -1,4 +1,4 @@
-import { api } from "../api";
+import { api, type SessionInfo } from "../api";
 import { keyText, stepped } from "../commands";
 import type { AppCtx, PageInfo, TabSays } from "../ctx";
 import { PageView } from "../remote/pages";
@@ -10,7 +10,7 @@ import { siteName } from "../look/pure";
 import { IS_MAC } from "../platform";
 import { icon, setSign, sign, type Sign } from "../ui/icons";
 import { openMenu, type MenuItem, type MenuLine } from "../ui/menu";
-import { programFacts, signOf, wordOf } from "../ui/signs";
+import { nowOf, programFacts, signOf, sinceOf, wordOf, type Doing } from "../ui/signs";
 import { as, who, type Who } from "../ui/who";
 import { CAREFUL_MS, standsAt } from "./gate";
 import { isNews, pageLabel, programLabel } from "./label";
@@ -130,10 +130,15 @@ interface Tab {
   termTitle: string;
   titleTimer: number | null;
   status: ProgramStatus | null;
-  /** When the state of `status` began, in ms; 0 for one that is older than this page. */
+  /** What its page says, while that is in front, and what the registry does. */
+  page: Doing | null;
+  live: SessionInfo["live"];
+  /** Its account is at a limit. */
+  limited: boolean;
+  /** What it does, from all who say something about it. */
+  now: ReturnType<typeof nowOf>;
+  /** When that began, in ms; 0 for what is older than this page. */
   statusAt: number;
-  /** Only something in the background works, though it says that it works. */
-  beside: boolean;
   /** It was working when its program ended. */
   worked: boolean;
   /** When its program started here; 0 for one that ran before. */
@@ -344,7 +349,7 @@ export class TermTabs {
     const t = this.active;
     if (!t) return null;
     if (t.view instanceof PageView) return { kind: "page", page: t.view.info, opened: t.opened ?? "" };
-    return { kind: "tab", key: t.key, pty: t.view.ptyId, title: t.titleEl.textContent ?? "", sign: t.signEl.dataset.sign as Sign, since: t.statusAt, beside: t.beside };
+    return { kind: "tab", key: t.key, pty: t.view.ptyId, title: t.titleEl.textContent ?? "", sign: t.signEl.dataset.sign as Sign, since: this.sinceOf(t), beside: t.now.beside };
   }
 
   /** The other tabs that stopped, rang or have news, and were not looked at since. Whether a session needs the person is known elsewhere; of a terminal only here. */
@@ -548,8 +553,11 @@ export class TermTabs {
       termTitle: "",
       titleTimer: null,
       status: null,
+      page: null,
+      live: null,
+      limited: false,
+      now: nowOf({}),
       statusAt: 0,
-      beside: false,
       worked: false,
       since: 0,
       opened: info.home ?? info.url,
@@ -1018,7 +1026,10 @@ export class TermTabs {
           const sure = !unseen && broke(code, tab.worked, Date.now() - tab.since);
           if (sure || (code === null && tab.spec.machine !== "local")) this.call(() => this.opts.onBroke?.(tab.key, tab.worked, sure, unseen));
         },
-        onPid: (pid) => this.call(() => this.opts.onPid?.(tab.key, pid, tab.spec)),
+        onPid: (pid) => {
+          if (tab) this.look(tab);
+          this.call(() => this.opts.onPid?.(tab.key, pid, tab.spec));
+        },
         stands: () => standsAt(this.opts.pane, !view.ended, tab.status?.state ?? null),
         restartSpec: (s) => this.opts.restartSpec?.(tab.key, s) ?? s,
         onRuns: (raw, anew, was) => {
@@ -1051,7 +1062,7 @@ export class TermTabs {
       this.toast("Could not create terminal: " + String(e));
       return;
     }
-    tab = { key: meta.key, spec, meta, view, ...els, paneEl, termTitle: "", titleTimer: null, status: null, statusAt: 0, beside: false, worked: false, since: attachTo === null ? Date.now() : 0 };
+    tab = { key: meta.key, spec, meta, view, ...els, paneEl, termTitle: "", titleTimer: null, status: null, page: null, live: null, limited: false, now: nowOf({}), statusAt: 0, worked: false, since: attachTo === null ? Date.now() : 0 };
     this.showTitle(tab);
     this.tabs.push(tab);
 
@@ -1082,13 +1093,13 @@ export class TermTabs {
   says(key: string): TabSays | null {
     const tab = this.tabs.find((t) => t.key === key);
     if (!tab || !(tab.view instanceof TermView) || !tab.view.running) return null;
-    return { state: this.stateOf(tab), since: tab.statusAt, news: this.hasNews(tab) };
+    return { state: tab.now.state, since: this.sinceOf(tab), news: this.hasNews(tab), beside: tab.now.beside };
   }
 
   /** Those whose program says that it waits, or that something broke. */
   whoAsk(): { key: string; tab: string; title: string; error: boolean; msg: string; since: number }[] {
     return this.tabs.flatMap((t) => {
-      const state = t.view instanceof TermView && t.view.running ? this.stateOf(t) : null;
+      const state = t.view instanceof TermView && t.view.running ? (t.status?.state ?? null) : null;
       if ((state !== "blocked" && state !== "error") || t.view.ptyId === null) return [];
       return [{ key: t.key, tab: t.view.ptyId, title: t.titleEl.textContent ?? "", error: state === "error", msg: t.status?.msg ?? "", since: t.statusAt }];
     });
@@ -1103,16 +1114,45 @@ export class TermTabs {
   }
   private isAside = (tab: Tab): boolean => tab.view.ptyId !== null && this.later.has(tab.view.ptyId);
 
-  private stateOf = (tab: Tab): string | null => (tab.beside && tab.status?.state === "working" ? "idle" : (tab.status?.state ?? null));
+  private sinceOf = (tab: Tab): number => sinceOf(tab.now.state, tab.statusAt, tab.live);
 
+  /** By terminal: the backend may speak before the tab knows which one it has. */
+  private readonly doing = new Map<string, Doing>();
+  setDoing(pty: string, doing: Doing): void {
+    this.doing.set(pty, doing);
+    for (const t of this.tabs) if (t.view.ptyId === pty) this.look(t);
+  }
   /** As the list of sessions knows it. */
-  setBeside(key: string, beside: boolean): void {
+  setLive(key: string, live: SessionInfo["live"], limited: boolean): void {
     const tab = this.tabs.find((t) => t.key === key);
-    if (!tab || tab.beside === beside) return;
-    tab.beside = beside;
-    tab.tabEl.classList.toggle("term-tab-busy", this.stateOf(tab) === "working");
+    if (!tab || (tab.limited === limited && tab.live?.status === live?.status && tab.live?.statusAt === live?.statusAt)) return;
+    [tab.live, tab.limited] = [live, limited];
+    this.look(tab);
+  }
+  setPage(key: string, page: Doing | null): void {
+    const tab = this.tabs.find((t) => t.key === key);
+    if (!tab) return;
+    tab.page = page;
+    this.look(tab);
+  }
+
+  /** What it does now. `old`: that has begun before this page was there. */
+  private judge(tab: Tab, old = false): void {
+    const { ptyId } = tab.view;
+    const now = nowOf({ page: tab.page, own: tab.status?.state, doing: ptyId === null ? null : this.doing.get(ptyId), live: tab.live });
+    // Known for the first time, and not by the terminal itself: it may have begun long ago.
+    if (now.state !== tab.now.state) tab.statusAt = old || now.state === null || (tab.now.state === null && !tab.status) ? 0 : Date.now();
+    tab.now = now;
+    tab.tabEl.classList.toggle("term-tab-busy", now.state === "working");
+    tab.tabEl.classList.toggle("term-tab-waits", now.state === "blocked" || now.state === "error");
+  }
+  private look(tab: Tab): void {
+    if (!(tab.view instanceof TermView) || !tab.view.running) return;
+    const was = JSON.stringify(tab.now);
+    this.judge(tab);
     this.paint(tab);
     this.showTitle(tab);
+    if (JSON.stringify(tab.now) !== was) this.ctx.emit("tab-says", undefined);
     this.moved();
   }
 
@@ -1125,7 +1165,7 @@ export class TermTabs {
     const page = tab.view instanceof PageView;
     const ended = tab.tabEl.classList.contains("term-tab-exited");
     const was = tab.signEl.dataset.sign;
-    const is = signOf({ ...programFacts(this.stateOf(tab)), finished: this.hasNews(tab), page, ended, runs: !page && !ended });
+    const is = signOf({ ...programFacts(tab.now.state), finished: this.hasNews(tab), limited: tab.limited, page, ended, runs: !page && !ended });
     setSign(tab.signEl, is === "needs" && this.isAside(tab) ? "later" : is, tab.statusAt > 0);
     if (was !== tab.signEl.dataset.sign && this.opts.pane === "claude") this.ctx.emit("tab-says", undefined);
   }
@@ -1134,13 +1174,16 @@ export class TermTabs {
   private statusChanged(tab: Tab, s: ProgramStatus | null, old = false): void {
     // the first onState comes before `tab` is assigned
     if (!tab) return;
-    if (s?.state !== tab.status?.state && s?.state === "working") tab.beside = false;
-    if (tab.status?.state !== s?.state) tab.statusAt = old || !s ? 0 : Date.now();
+    // A turn begins: what the registry has said was before that. The backend hears of it by itself.
+    if (s?.state === "working" && s.state !== tab.status?.state && !old) tab.live = null;
+    if (!s) {
+      if (tab.view.ptyId !== null) this.doing.delete(tab.view.ptyId);
+      tab.live = tab.page = null;
+    }
     tab.status = s;
+    this.judge(tab, old);
     const cls = tab.tabEl.classList;
     const waits = s?.state === "blocked" || s?.state === "error";
-    cls.toggle("term-tab-busy", this.stateOf(tab) === "working");
-    cls.toggle("term-tab-waits", waits);
     cls.toggle("term-tab-done", s?.state === "done");
     if (waits) cls.add("term-tab-bell");
     else if (s) cls.remove("term-tab-bell");
@@ -1165,8 +1208,9 @@ export class TermTabs {
   /** What it does, in words. */
   private wordFor(tab: Tab): string {
     if (tab.tabEl.classList.contains("term-tab-exited")) return "ended";
-    const said = tab.status?.state === "done" ? "done" : signOf(programFacts(this.stateOf(tab)));
-    return tab.beside ? "ready, more in the background" : said === "closed" ? "" : wordOf(said, { since: tab.statusAt });
+    const { state, beside } = tab.now;
+    const said = state === "done" ? "done" : signOf(programFacts(state));
+    return beside ? "ready, more in the background" : said === "closed" ? "" : wordOf(said, { since: this.sinceOf(tab) });
   }
 
   /** The terminal's own title when it has one, else the title the tab was opened with. */
@@ -1271,6 +1315,7 @@ export class TermTabs {
     const idx = this.tabs.indexOf(tab);
     if (idx < 0) return;
     this.tabs.splice(idx, 1);
+    if (tab.view.ptyId !== null) this.doing.delete(tab.view.ptyId);
     const wasRunning = tab.view.running;
     if (tab.titleTimer !== null) clearTimeout(tab.titleTimer);
     try {

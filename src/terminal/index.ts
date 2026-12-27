@@ -1,5 +1,6 @@
 import "./terminal.css";
 import { api, type PtySpec, type SessionInfo } from "../api";
+import type { Doing } from "../ui/signs";
 import type { AppCtx, PageInfo, TabSays } from "../ctx";
 import { startPages } from "../remote/pages";
 import { keptPage } from "../remote/pure";
@@ -56,7 +57,9 @@ export interface ClaudeTabs {
   renote(key: string): void;
   setName(key: string, name: string | undefined): void;
   /** Whether only something in the background works there. */
-  setBeside(key: string, beside: boolean): void;
+  setLive(key: string, live: SessionInfo["live"], limited: boolean): void;
+  /** The backend has found out what the session in this terminal does. */
+  setDoing(pty: string, doing: Doing): void;
   says(key: string): TabSays | null;
   /** The tabs whose program says that it waits, or that something broke. */
   asking(): ReturnType<TermTabs["whoAsk"]>;
@@ -298,6 +301,7 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
       },
     });
     ctx.on("tabs-aside", (ids) => tabs?.setAside(ids));
+    ctx.on("talk-says", ({ key, says }) => tabs?.setPage(key, says));
     ctx.on("sessions-changed", learnSoon);
     const strip = tabs;
     ctx.on("page-open", (want) => strip.openPage(want));
@@ -333,7 +337,8 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
       tabs?.closeAll();
     },
     setName: (key, name) => tabs?.setName(key, name),
-    setBeside: (key, beside) => tabs?.setBeside(key, beside),
+    setLive: (key, live, limited) => tabs?.setLive(key, live, limited),
+    setDoing: (pty, doing) => tabs?.setDoing(pty, doing),
     says: (key) => tabs?.says(key) ?? null,
     asking: () => tabs?.whoAsk() ?? [],
     isRunning: (key) => tabs?.isRunning(key) ?? false,

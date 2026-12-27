@@ -32,7 +32,7 @@ import { mountMemory } from "./memory";
 import { mountDisk } from "./disk";
 import { mountSource } from "./source";
 import { mountUpdates, takeReopen } from "./update";
-import { sessionKey, untilEnded, whenQuiet, withName } from "./sessions/pure";
+import { limitNow, sessionKey, untilEnded, whenQuiet, withName } from "./sessions/pure";
 import { mountFileTree } from "./files/index";
 import { mountPrs } from "./prs/index";
 import { mountShelf } from "./shelf/index";
@@ -60,7 +60,7 @@ import { type Look, keepLook, look, onContrast, onSystemTheme, putLook, systemAs
 import { MOST_APART, Once, SIZES, nextSize, type Step } from "./look/pure";
 import { IS_MAC } from "./platform";
 import { sizePage } from "./remote/pages";
-import { atPrompt, besideOf } from "./ui/signs";
+import { atPrompt, besideOf, type Doing } from "./ui/signs";
 import { ROOM, keyOf } from "./waits/pure";
 import { PERSON, answered, as, asNow, byMenu, watchHands, who } from "./ui/who";
 
@@ -764,7 +764,7 @@ function start(): void {
       for (const s of all) {
         const key = s.live ? tabRunning(s) : null;
         if (key !== null) claudeTabs?.setName(key, s.ownTitle === undefined ? undefined : s.title);
-        if (key !== null) claudeTabs?.setBeside(key, besideOf(s.live));
+        if (key !== null) claudeTabs?.setLive(key, s.live, limitNow(s, Date.now()) !== null);
       }
     },
     tabSays(s) {
@@ -1373,6 +1373,7 @@ function start(): void {
   onAppEvent("tether://not-back", notBack);
   notBack();
   listen<string>("tether://not-carried", (e) => ctx.toast("A session at its limit could not go on by itself: " + e.payload, "error")).catch((e: unknown) => void log("error", "listen not-carried: " + errText(e)));
+  listen<Doing & { id: string }>("tether://doing", ({ payload: { id, ...doing } }) => claudeTabs?.setDoing(id, doing)).catch((e: unknown) => void log("error", "listen doing: " + errText(e)));
   // from the menu bar, or its key on a Mac
   listen<string>("tether://command", ({ payload: id }) => {
     if (isCommand(id)) run(id, "menu");

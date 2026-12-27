@@ -3,6 +3,7 @@ import type { PtyInfo, SessionInfo } from "./api";
 import type { CommandId } from "./commands";
 import type { Kind, Notice } from "./ui/messages-pure";
 import type { EntryId, SettingsPart } from "./settings/pure";
+import type { Doing } from "./ui/signs";
 import type { FromTab } from "./waits/pure";
 
 export interface Workspace { machine: string; root: string; }
@@ -33,7 +34,7 @@ export interface ChooseOpts { title?: string; choices: Choice[]; cancelLabel?: s
 export interface FileNotice { text: string; actions: { id: string; label: string; run(): void }[]; }
 
 /** `state` in the program's own terms; `since` when it began, in ms, or 0 when that is not known. `news`: nobody has looked since it stopped. */
-export interface TabSays { state: string | null; since: number; news: boolean }
+export interface TabSays { state: string | null; since: number; news: boolean; /** something of it runs in the background */ beside: boolean }
 
 /** Answers for confirm, choose and pickPath in a smoke run, where nobody can click a dialog. */
 export interface DialogScript {
@@ -92,6 +93,8 @@ export interface AppEvents {
   "tabs-aside": string[];
   /** The program of a Claude tab does something else now, or is another one. */
   "tab-told": string;
+  /** The page of a Claude tab is in front and says this of its session; null: it is not in front any more, or does not know. */
+  "talk-says": { key: string; says: Doing | null };
   "tab-gone": string;
   /** Show this session's claude.ai page: in its account's Remote view when that is set up, else the browser. */
   /** Show a Claude artifact in the Remote view of the account that can see it. */

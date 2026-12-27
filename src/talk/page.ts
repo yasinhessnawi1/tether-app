@@ -240,7 +240,7 @@ export class TalkPage {
     on(this.findIn, "keydown", (e: KeyboardEvent) => {
       if (e.key === "Enter" && !e.isComposing) this.findStep(e.shiftKey ? -1 : 1);
     });
-    on(document, "visibilitychange", () => !document.hidden && this.soon());
+    on(document, "visibilitychange", () => (this.tell(), !document.hidden && this.soon()));
     this.offs.push(this.ctx.on("text-size", () => this.box.fit()));
     const size = new ResizeObserver(() => this.settle());
     size.observe(this.scroller);
@@ -279,6 +279,7 @@ export class TalkPage {
   end(): void {
     if (this.gone) return;
     this.gone = true;
+    this.tell();
     if (!this.first) this.kept.last = this.blocks().filter((b) => !isLive(b.id)).pop()?.id ?? null;
     for (const t of [this.stirTimer, this.calmTimer, this.timer, this.faceTimer, this.drawTimer, ...this.after]) window.clearTimeout(t);
     for (const off of this.offs) off();
@@ -352,6 +353,18 @@ export class TalkPage {
       else (document.activeElement as HTMLElement | null)?.blur();
     }
     if (changes && view) (this.unseen ? this.openEnd() : this.settle());
+    this.tell();
+  }
+
+  /** The tab, the top bar and the list say the same as this page, while it is in front. */
+  private toldIs = "null";
+  private tell(): void {
+    const f = this.front && !this.gone && !document.hidden ? this.facts : null;
+    const says = f && !f.away && !f.broken ? { state: f.state, background: f.background } : null;
+    const is = JSON.stringify(says);
+    if (is === this.toldIs) return;
+    this.toldIs = is;
+    this.ctx.emit("talk-says", { key: this.tab.key, says });
   }
 
   private judge(): void {
@@ -856,6 +869,7 @@ export class TalkPage {
     this.state.classList.toggle("is-needed", needs);
     // Read aloud only when it is another word.
     if (this.state.textContent !== word) this.state.textContent = word;
+    this.tell();
   }
 
   /** A page opens at its end. */
