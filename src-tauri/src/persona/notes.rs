@@ -66,7 +66,7 @@ struct Note {
     /// To whom they said it.
     #[serde(default = "varde")]
     by: Id,
-    /// It names nothing that one of the others may not know.
+    /// It names nothing that the others it is for may not know.
     #[serde(default)]
     all: bool,
     /// The projects that were open to it then: its own words may be about one of them.
@@ -203,7 +203,7 @@ const NONE: &str = "  how the owner wants it: none of what you noted is in use a
 
 impl Note {
     fn is_for(&self, who: &Id) -> bool {
-        self.by == *who || matches!(who, Id::Keeper(own) if self.project.as_ref().map_or(self.all, |p| p == own))
+        self.by == *who || self.all && matches!(who, Id::Keeper(own) if self.project.as_ref().is_none_or(|p| p == own))
     }
 
     fn is_old(&self, now: u64) -> bool {
@@ -301,8 +301,11 @@ impl Personas {
             let its = format!("{begins}{}", part(json!([quote, text, project])));
             let low = quote.to_lowercase();
             let is = if FOREVER.iter().any(|w| said::names(&low, &[w])) { Is::Kept } else { Is::Tried };
-            let everywhere = project.is_none() && about.is_empty() && self.names_nothing(&known, [&quote, &text]);
-            all.notes.push(Note { id: its.clone(), quote, text, project, by: id.clone(), all: everywhere, open: open.clone(), turn, place, at, since: now, days: vec![day], is });
+            let all_may = match &project {
+                Some(p) => !known.iter().any(|(other, k)| other != p && (k.is_named(&quote) || k.is_named(&text))),
+                None => about.is_empty() && self.names_nothing(&known, [&quote, &text]),
+            };
+            all.notes.push(Note { id: its.clone(), quote, text, project, by: id.clone(), all: all_may, open: open.clone(), turn, place, at, since: now, days: vec![day], is });
             its
         };
         self.keep(dir, FILE, &all)?;
@@ -756,6 +759,8 @@ mod tests {
             w.notes(quote, "So it is");
         }
         w.note(json!({ "quote": "Number the invoices.", "text": "Numbers", "project": shop }));
+        // Noted for the wrong one.
+        w.note(json!({ "quote": "In the barn the walrus sleeps.", "text": "It sleeps", "project": shop }));
         // The message names a project, though the sentence that is noted does not.
         let named = w.noted_in("This is about Barn. Use blue ink.", shelf::now(), |w| w.tool(&json!({ "quote": "Use blue ink.", "text": "Blue" })));
         assert_eq!(named["ok"], true, "{named}");
@@ -765,7 +770,7 @@ mod tests {
             all.sort();
             (all, w.all.wishes(id, &dir, true).unwrap().join("\n"))
         };
-        assert_eq!(of(&ID).0.len(), 8);
+        assert_eq!(of(&ID).0.len(), 9);
         assert_eq!((of(&b).0, of(&s).0), (vec!["Write short sentences.".to_string()], vec!["Number the invoices.".to_string(), "Write short sentences.".into()]));
         // What Varde took from it may come from another project that was open to it.
         assert!(of(&b).1.contains("Write short sentences.") && !of(&b).1.contains("So it is"), "{}", of(&b).1);

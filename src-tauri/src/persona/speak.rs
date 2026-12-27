@@ -649,7 +649,9 @@ pub(super) fn whose(id: &Id, parts: &[Part], about: Option<&ProjectId>, known: &
     }
     let named = |k: &Project| parts.iter().any(|part| matches!(part, Part::Typed(t) if k.is_named(t)));
     let mut all: Vec<ProjectId> = known.iter().filter(|(_, k)| named(k)).map(|(p, _)| p.clone()).collect();
-    all.extend(about.filter(|p| !all.contains(p)).cloned().collect::<Vec<_>>());
+    if let Some(p) = about.filter(|p| !all.contains(p)) {
+        all.push(p.clone());
+    }
     all
 }
 
