@@ -262,6 +262,13 @@ mod tests {
         let start = w.all.before_talk(&id, &dir, false).unwrap();
         let all = [start.clone(), tool("list", json!({})).to_string(), tool("recall", json!({ "words": ["zebra", "walrus"] })).to_string()].join("\n");
         assert!(start.contains("Feed it") && start.contains("Shop"), "{start}");
+        // Nor how many there are.
+        let (mut known, open) = w.all.open(&id, &dir).unwrap();
+        let now = shelf::now();
+        known.values_mut().for_each(|p| p.seen = now);
+        let hidden = |only: Option<&ProjectId>| crate::persona::overview::overview(&Default::default(), &known, &open, &mut Default::default(), only, now)["hidden_projects"].as_u64();
+        assert_eq!((hidden(None), hidden(Some(&shop)).unwrap_or(0)), (Some(1), 0));
+        assert!(!start.contains("other project") && !start.contains("hidden"), "{start}");
         assert!(!["Barn", "walrus", "zebra", "lynx", barn.to_string().as_str()].iter().any(|x| all.contains(x)), "{all}");
         done(vec![w]);
     }
@@ -274,6 +281,9 @@ mod tests {
         let asks = |p: &ProjectId| w.all.tool(&Id::Keeper(p.clone()), &dir, &Default::default(), "recall", &json!({ "words": ["zebra"] })).to_string();
         assert!(asks(&shop).contains("goes out on Friday") && !asks(&shop).contains("walrus"));
         assert!(!asks(&barn).contains("goes out on Friday"));
+        // A word that only the answer has finds nothing.
+        let found = w.all.tool(&Id::Keeper(shop.clone()), &dir, &Default::default(), "recall", &json!({ "words": ["walrus"] })).to_string();
+        assert!(!found.contains("zebra") && !found.contains("Barn"), "{found}");
         done(vec![w]);
     }
 

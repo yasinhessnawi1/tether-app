@@ -158,6 +158,8 @@ const TETHER: &str = env!("CARGO_BIN_EXE_tether");
 /// A persona with a folder of its own, for which everything is chosen and the switch is on.
 struct One {
     all: Personas,
+    /// To whom the person speaks.
+    who: Id,
     dir: PathBuf,
     accounts: Vec<Account>,
 }
@@ -171,7 +173,7 @@ fn one(name: &str, mode: &str, todo: &[Value]) -> One {
     // Only in the home folder it is one of the accounts whose sessions Tether lists.
     let account = fx.root.join(if name.contains('/') { ".claude-work".into() } else { format!("accounts/{name}") }).to_string_lossy().into_owned();
     let account = Account { name: "Work".into(), config_dir: account.clone(), logged_in: true, env: Some(account) };
-    let one = One { all: tether(), dir, accounts: vec![account] };
+    let one = One { all: tether(), who: Id::Varde, dir, accounts: vec![account] };
     let first = one.all.shown(&Id::Varde, &one.dir, look(), one.accounts.clone(), &fx.root.to_string_lossy(), shelf::now());
     assert!(!first.can_start, "nothing is chosen yet");
     one.all.tick(&one.dir, first.projects.iter().map(|p| p.id.clone()).collect()).unwrap();
@@ -191,11 +193,11 @@ fn tether() -> Personas {
 
 impl One {
     fn start(&self) -> Result<(), String> {
-        self.all.start(&Id::Varde, &self.dir, &self.accounts, 100, 30)
+        self.all.start(&self.who, &self.dir, &self.accounts, 100, 30)
     }
 
     fn state(&self) -> &'static str {
-        self.all.state(&Id::Varde).state
+        self.all.state(&self.who).state
     }
 
     fn log(&self) -> Vec<Value> {
@@ -225,11 +227,11 @@ impl One {
 
     fn say(&self, parts: &[Part]) -> u64 {
         let accounts = self.accounts.clone();
-        self.all.say(&Id::Varde, &self.dir, parts.to_vec(), None, move || Ok(accounts)).unwrap()
+        self.all.say(&self.who, &self.dir, parts.to_vec(), None, move || Ok(accounts)).unwrap()
     }
 
     fn turns(&self) -> Vec<Value> {
-        let page = self.all.page(&Id::Varde, &self.dir, None, 100).unwrap();
+        let page = self.all.page(&self.who, &self.dir, None, 100).unwrap();
         serde_json::to_value(page.turns).unwrap().as_array().unwrap().clone()
     }
 
@@ -466,7 +468,7 @@ fn an_answer_is_stopped_and_the_next_message_goes_out() {
     let left = one.turn(next);
     assert_eq!((&left["state"], &left["end"]["why"], &left["answer"]["text"]), (&json!("held"), &json!("Tether ended before it was answered."), &json!("The first line.")));
     assert!(!one.all.state(&Id::Varde).busy);
-    let after = One { all: tether(), dir: one.dir.clone(), accounts: one.accounts.clone() };
+    let after = One { all: tether(), who: Id::Varde, dir: one.dir.clone(), accounts: one.accounts.clone() };
     assert_eq!((&after.turn(next)["state"], &after.turn(n)["state"]), (&json!("held"), &json!("over")));
 }
 
@@ -629,11 +631,29 @@ fn before_a_limit_the_next_turn_is_on_the_next_account() {
     assert_eq!(one.went(), ["A", "C"]);
     // After a sleep too, and in the next Tether.
     one.all.end(&Id::Varde);
-    let next = One { all: tether(), dir: one.dir.clone(), accounts: one.accounts.clone() };
+    let next = One { all: tether(), who: Id::Varde, dir: one.dir.clone(), accounts: one.accounts.clone() };
     assert_eq!(next.answered("Five"), Vec::<String>::new());
     assert_eq!(next.starts().pop(), Some(("C".into(), talk, true)));
     assert_eq!(next.turns().iter().filter(|t| t["moved"] != json!([])).count(), 1, "the line is kept with the talk");
     next.all.end_all();
+}
+
+#[test]
+fn a_keeper_moves_before_a_limit_too() {
+    let mut one = several("keeper moves", &[("A", "plain"), ("B", "plain")]);
+    let s = one.all.shown(&Id::Varde, &one.dir, look(), one.accounts.clone(), "/", shelf::now());
+    let project = s.projects.iter().find(|p| p.open).unwrap().id.clone();
+    let sum = one.all.draft(&one.dir, &project, "").unwrap().sha;
+    one.who = one.all.birth(&one.dir, &project, "", &sum).unwrap();
+    assert_eq!(one.answered("The zebra goes out on Friday"), Vec::<String>::new());
+    one.used("A", 92, 900);
+    assert_eq!(one.answered("Two"), ["Went on with B, because A has used 92% of its 5-hour limit."]);
+    let starts = one.starts();
+    assert_eq!((starts.len(), &starts[1]), (2, &("B".to_string(), starts[0].1.clone(), true)), "the same conversation");
+    let found = one.all.tool(&one.who, &one.dir, &Default::default(), "recall", &json!({ "words": ["zebra"] }));
+    assert!(found.to_string().contains("goes out on Friday"), "{found}");
+    assert_eq!(one.all.state(&Id::Varde).awake, [one.who.clone()]);
+    one.all.end_all();
 }
 
 #[test]
@@ -904,7 +924,7 @@ fn a_talk_goes_on_after_a_restart() {
     one.again();
 
     // A new Tether reads the file and goes on in the same conversation.
-    let next = One { all: tether(), dir: one.dir.clone(), accounts: one.accounts.clone() };
+    let next = One { all: tether(), who: Id::Varde, dir: one.dir.clone(), accounts: one.accounts.clone() };
     assert_eq!(next.turn(n)["answer"], one.turn(n)["answer"]);
     let m = next.say(&typed("And now?"));
     assert_eq!(m, n + 1);

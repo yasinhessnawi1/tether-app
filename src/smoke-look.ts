@@ -1614,7 +1614,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await key(KEY.escape);
     await must(() => shown(".psn-known").length === 0 && shown(".psn-project").length > 0, "Escape does not lead back to the side");
     // One for the garden: read first, then made by a click, and looked at by keyboard. Nobody wakes.
-    const rootText = () => shown(".psn-root").map((e) => e.textContent).join(" ");
+    const rootText = () => shown(".psn-one").map((e) => e.textContent).join(" ");
     const names = () => shown(".psn-name").map((e) => e.textContent ?? "");
     if (names().length) throw new Error("there is a keeper that nobody made: " + names().join(", "));
     const inView = async (part: string, name: string) => {
@@ -1634,7 +1634,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await inView(".psn-birth .psn-foot", "dark-persona-birth-end");
     }
     await press("Create this keeper", ".psn-birth");
-    await must(() => names().length === 2 && shown(".psn-name.is-front")[0]?.textContent === "garden-map's keeper" && /garden-map's keeper/.test(shown(".psn-head h2")[0]?.textContent ?? ""), () => "it is not there: " + gist(rootText()), 15000);
+    await must(() => names().length === 2 && /^garden-map's keeper/.test(shown(".psn-name.is-front")[0]?.textContent ?? "") && /garden-map's keeper/.test(shown(".psn-head h2")[0]?.textContent ?? ""), () => "it is not there: " + gist(rootText()), 15000);
     if (button("Settings", ".psn-head") || /Use small words/.test(rootText())) throw new Error("the keeper shows what is not its own: " + gist(rootText()));
     if (env.pictures) {
       await picture("dark-persona-keeper");
