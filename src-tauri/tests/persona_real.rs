@@ -194,6 +194,18 @@ fn it_listens_answers_and_goes_on() {
     assert_eq!((&t["end"]["end"], &t["answer"]["text"]), (&json!("answered"), &json!("The scripted answer.")), "{t}");
     let all = one.turns();
     assert!(all.len() == 4 + more.len() + pasted.len() && all.iter().all(|t| t["speaker"] == "owner"), "{all:#?}");
+
+    // It notes a wish, and has it before it in the next message. Forgotten, and in a new talk, it has not.
+    let noted = one.answered("Use small words. Please note it down.");
+    assert_eq!(noted["end"]["end"], "answered", "{noted}");
+    let t = one.answered("So how do I want it?");
+    assert!(t["answer"]["text"].as_str().unwrap_or_default().contains("Use small words."), "{t}");
+    let goes = one.all.forget(&Id::Varde, &one.dir, noted["n"].as_u64().unwrap(), noted["at"].as_u64().unwrap(), &one.accounts).unwrap();
+    println!("       where Claude has it: {:?}", goes.transcripts);
+    assert!(goes.notes == ["Small words"] && goes.transcripts.iter().any(|f| std::fs::read_to_string(f).unwrap().contains("Please note it down")), "{goes:?}");
+    one.all.anew(&Id::Varde, &one.dir).unwrap();
+    let t = one.answered("Tell me, how do I want it now?");
+    assert_eq!(t["answer"]["text"], "Nothing is there.", "{t}");
     one.all.end_all();
     let _ = model.kill();
     let _ = model.wait();

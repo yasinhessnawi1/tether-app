@@ -65,7 +65,18 @@ you then say nothing there. Tether does not list that transcript among your sess
 does not delete it. Its memory, `persona/memory`, has the same words once more, in a file made to be searched.
 Before you say something it looks there for your words, and it can look for others itself; it finds words, not
 meanings, and says when it finds nothing. When that file is lost or damaged, it is made again from the talk.
-When a program changes the settings, the projects, the list, the talk or the memory in `persona`, that
+
+When you tell it how you want something, it notes your sentence and what it takes from it. That is in use from
+its next answer on, in every talk, and one line under your message has *Undo*. Only a sentence that you typed
+counts, never one that you pasted. At most eight are in use at once, and one that you did not keep ends after 30
+days. Under *What it knows* you see them all, keep them or take them back, and there you can have a note or a
+message forgotten. A forgotten message is deleted with its answer from the talk, the memory, the notes and the
+list, also in another Tether that is open on this computer and when an old copy of these files is put back. What
+stays in `persona/forgotten.jsonl` says only that something was forgotten, and when. Claude's own transcript of
+that talk still has the text; Tether shows where it lies and does not write into it. The persona may still have
+it in its head until you begin a new talk, for which there is a button.
+
+When a program changes the settings, the projects, the list, the notes, the talk or the memory in `persona`, that
 counts only after you have seen it and clicked. A program that also forges what Tether keeps there to notice
 this (`accepted.json`, `key`) is not stopped.
 

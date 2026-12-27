@@ -2,14 +2,20 @@
 //! persona starts there.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use super::{Bad, Found, Said, Search};
+use crate::persona::forget::Forgotten;
 
 /// There is none.
 pub enum Memory {}
 
 pub fn damaged(_: &Path, _: &str) -> Vec<String> {
     Vec::new()
+}
+
+pub fn drop_damaged(_: &Path, _: &str) -> std::io::Result<()> {
+    Ok(())
 }
 
 impl Memory {
@@ -25,7 +31,11 @@ impl Memory {
         match *self {}
     }
 
-    pub fn save(&mut self, _: Vec<Said>) -> Result<(), Bad> {
+    pub fn forget(&mut self, _: &Forgotten) -> Result<(), Bad> {
+        match *self {}
+    }
+
+    pub fn save(&mut self, _: Vec<Said>, _: impl Fn() -> Arc<Forgotten>) -> Result<(), Bad> {
         match *self {}
     }
 

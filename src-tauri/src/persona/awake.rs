@@ -133,7 +133,7 @@ fn word(doing: Option<Doing>, tools: bool, age: Duration, prompt: Option<Duratio
 }
 
 /// A talk that Claude can take up again has a transcript in its account.
-fn transcript(account: &str, session: &str) -> Option<PathBuf> {
+pub(super) fn transcript(account: &str, session: &str) -> Option<PathBuf> {
     let file = Some(format!("{session}.jsonl")).filter(|_| crate::sessions::is_uuid(session))?;
     let projects = std::fs::read_dir(Path::new(account).join("projects")).into_iter().flatten().flatten();
     projects.into_iter().map(|p| p.path().join(&file)).find(|p| std::fs::metadata(p).is_ok_and(|m| m.len() > 0))
@@ -956,7 +956,7 @@ mod tests {
 
     #[test]
     fn only_a_change_is_not_done_twice() {
-        for (name, args, is) in [("overview", json!({}), false), ("read", json!({ "id": "s-1" }), false), ("list", json!({}), false), ("recall", json!({ "words": ["cart"] }), false), ("list", json!({ "do": "add" }), true), ("close_talk", json!({}), true), ("act", json!({}), true)] {
+        for (name, args, is) in [("overview", json!({}), false), ("read", json!({ "id": "s-1" }), false), ("list", json!({}), false), ("recall", json!({ "words": ["cart"] }), false), ("note", json!({}), true), ("list", json!({ "do": "add" }), true), ("close_talk", json!({}), true), ("act", json!({}), true)] {
             assert_eq!(tools_change(name, &args), is, "{name} {args}");
         }
     }

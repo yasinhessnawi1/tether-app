@@ -8,6 +8,7 @@ import { errText } from "../sessions/modal";
 import type { ClaudeTabs } from "../terminal/index";
 import { acceptView } from "./accept";
 import { calmButton } from "./button";
+import { mountKnown, type Known } from "./known";
 import { buttonsOf, looks, mayWake, needsTerminal, stateLine, USED_WHAT, usedLine } from "./pure";
 import { mountSetup, type Setup } from "./setup";
 import { side } from "./side";
@@ -35,7 +36,7 @@ export interface PersonaBusy {
 
 /**
  * The tab of the persona. What stands in it comes from sessions and notes, so it is only ever put in as
- * plain text, and nothing of it leaves the pane: no toast, no dialog. To look at the tab starts nobody.
+ * plain text, and nothing of it leaves the pane: a toast has no word of it, and there is no dialog. To look at the tab starts nobody.
  */
 export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () => void): { toggle(): void; busy(): Promise<PersonaBusy> } {
   let on = false;
@@ -48,6 +49,8 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
   let setup: Setup | null = null;
   let settings = false;
   let talk: Talk | null = null;
+  /** The page "What it knows", while it stands in place of the side. */
+  let known: Known | null = null;
 
   const label = h("span", { class: "term-tab-title" }, localStorage.getItem(LS_NAME) || "Persona");
   const button = h("button", { class: "term-tab", type: "button", role: "tab", title: `All your projects, and a talk about them (${IS_MAC ? "Cmd+J" : "Ctrl+Shift+J"})`, "data-private": "", "data-agent": "never" }, label);
@@ -261,6 +264,46 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
     if (view) changed.append(view);
   };
 
+  /** They are drawn at once: to look everywhere takes a moment. */
+  const noted = (notes: PersonaShown["notes"]) => {
+    if (!shown) return;
+    shown.notes = notes;
+    talk?.update(shown);
+    known?.update(shown);
+  };
+
+  const undo = async (note: string) => {
+    say("");
+    try {
+      await api.personaNote(WHO, note, "back");
+      noted((shown?.notes ?? []).map((n) => (n.id === note ? { ...n, state: "back" } : n)));
+    } catch (e) {
+      say(errText(e));
+    }
+  };
+
+  const knows = () => {
+    known = mountKnown({
+      id: WHO,
+      close() {
+        known = null;
+        drawn = "";
+        draw();
+        body.scrollTop = 0;
+        content.querySelector<HTMLElement>("[data-key=knows]")?.focus();
+      },
+      failed: (e) => say(errText(e)),
+      went: () => say(""),
+      told: (text) => ctx.toast(text),
+      changed: noted,
+      anew: () => api.personaAnew(WHO).finally(() => void lookState()),
+    });
+    say("");
+    draw();
+    body.scrollTop = 0;
+    known?.focus();
+  };
+
   const draw = () => {
     const s = shown;
     if (!s) return;
@@ -269,7 +312,7 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
     const talks = s.setUp && !settings;
     const first = talks && !talk;
     if (first) {
-      talk = mountTalk({ id: WHO, open: (ref) => void open(ref), wake, on: () => turn(true), changed: heard, failed: (e) => say(errText(e)), went: () => say("") });
+      talk = mountTalk({ id: WHO, open: (ref) => void open(ref), wake, on: () => turn(true), changed: heard, undo: (n) => void undo(n), failed: (e) => say(errText(e)), went: () => say("") });
       main.prepend(talk.el);
     }
     if (talk) {
@@ -295,6 +338,7 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
       return;
     }
     if (!s.setUp || settings) {
+      known = null;
       if (setup) return setup.update(s);
       setup = mountSetup(s, (saved) => {
         settings = false;
@@ -318,6 +362,12 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
       return;
     }
     setup = null;
+    if (known) {
+      drawn = "";
+      known.update(s);
+      if (known.el.parentElement !== content) content.replaceChildren(known.el);
+      return;
+    }
     const as = looks(s);
     if (as !== drawn) {
       drawn = as;
@@ -328,6 +378,7 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
         side(s, {
           open: (ref) => void open(ref),
           quietStill: () => void quiet(),
+          knows,
           settings: () => ((settings = true), draw()),
           list: (op, ids) => void list(op, ids.map((id) => ({ id }))),
           add: adding,

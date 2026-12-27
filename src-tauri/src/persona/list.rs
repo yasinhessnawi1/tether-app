@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::forget::Forgotten;
 use super::overview::{Refs, Target, UNKNOWN};
 use super::projects::Known;
 use super::{said, Id, ProjectId};
@@ -127,6 +128,24 @@ impl Ours {
         new.items.retain(|i| i.done.is_none() || over == 0 || { over -= 1; false });
         *self = new;
         Ok(())
+    }
+
+    /// What this one put on the list by itself between these two times: the id, since when, and the text.
+    pub fn added(&self, from: u64, to: u64) -> Vec<(String, u64, String)> {
+        self.items.iter().filter(|i| !i.clicked && (from..=to).contains(&i.since)).map(|i| (i.id.clone(), i.since, i.text.clone())).collect()
+    }
+
+    /// When the note of its last talk was written, and when the person typed what is quoted there.
+    pub fn closed(&self, who: &Id) -> Option<(u64, Vec<u64>)> {
+        self.closing.get(who).map(|c| (c.at, c.lines.iter().filter_map(|l| l.quote.as_ref().map(|q| q.1)).collect()))
+    }
+
+    /// Takes out what was forgotten. True: there was something.
+    pub fn forget(&mut self, gone: &Forgotten) -> bool {
+        let had = (self.items.len(), self.closing.len());
+        self.items.retain(|i| !gone.items.contains(&(i.id.clone(), i.since)));
+        self.closing.retain(|_, c| !gone.closing.contains(&c.at));
+        had != (self.items.len(), self.closing.len())
     }
 
     /// The open items, in their order.
@@ -421,7 +440,7 @@ mod tests {
         assert!(r.text.contains("Promised for 2026-12-28: Look at the import"));
         assert!(!serde_json::to_string(&o).unwrap().contains("quote") && note.quotes.is_empty());
         // It stands in the block of the next talk as one string under "reported", and nowhere else.
-        let block = crate::persona::block::start(Some(crate::persona::block::Before { note: Some(note), back: Vec::new() }), &json!([]), &[], "", NOW);
+        let block = crate::persona::block::start(Some(crate::persona::block::Before { note: Some(note), back: Vec::new() }), &json!([]), &[], "", &[], NOW);
         assert_eq!(block.matches("speaker: owner").count(), 1);
         let line = block.lines().find(|l| l.contains("speaker: owner")).unwrap();
         let v: Value = serde_json::from_str(line.trim().strip_prefix("reported: ").unwrap()).unwrap();
