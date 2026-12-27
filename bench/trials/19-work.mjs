@@ -11,7 +11,7 @@ export const minutes = 12;
 const files = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }).map(String) : []);
 const script = `export const meta = { name: 'two-looks', description: 'Looks twice', phases: [{ title: 'Look' }, { title: 'Tell' }] }
 phase('Look')
-const all = await parallel([() => agent('play:slow-one', { label: 'first look' }), () => agent('play:slow-two', { label: 'second look' })])
+const all = await parallel([() => agent('play:slow-one', { label: 'first look' }), () => agent('play:slow-two', { label: 'second look' }), () => agent('play:quick', { label: 'quick look' })])
 phase('Tell')
 return all
 `;
@@ -21,7 +21,7 @@ export async function run(t) {
   const plays = {
     watcher: [{ tools: [{ name: "Monitor", input: { description: "Watches", command: "for i in $(seq 60); do echo tick $i; sleep 3; done", timeout_ms: 300000 } }] }, { text: "I watch." }],
     workflow: [{ tools: [{ name: "Workflow", input: { script } }] }, { text: "It runs." }],
-    "slow-one": slow, "slow-two": slow,
+    "slow-one": slow, "slow-two": slow, quick: [{ text: "Seen." }],
     again: [{ text: "Again." }],
   };
   const hooks = (h) => ({ PermissionRequest: [{ hooks: [h] }], Stop: [{ hooks: [{ ...h, args: [h.args[0], "Stop"], timeout: 10 }] }] });
