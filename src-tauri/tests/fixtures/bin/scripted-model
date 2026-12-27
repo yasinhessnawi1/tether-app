@@ -78,6 +78,10 @@ def answer(body):
         return dict(type="tool_use", id="toolu_scripted0003", name="mcp__persona__recall", input={"words": ["list", "liste"]})
     if "note it down" in text and "mcp__persona__note" in names and not any(b["type"] == "tool_result" for b in new):
         return dict(type="tool_use", id="toolu_scripted0004", name="mcp__persona__note", input={"quote": "Use small words.", "text": "Small words"})
+    if "tell the one above" in text and "mcp__persona__pass_on" in names and not any(b["type"] == "tool_result" for b in new):
+        return dict(type="tool_use", id="toolu_scripted0005", name="mcp__persona__pass_on", input={"text": "The cart loses its order", "kind": "doubt"})
+    if "what did a keeper leave" in text:
+        return dict(type="text", text="\n".join(l.strip() for l in text.split("\n") if "not the owner" in l) or "Nothing is there.")
     if "how do I want it" in text:
         return dict(type="text", text="\n".join(l.strip() for l in text.split("\n") if '"said":' in l) or "Nothing is there.")
     found = [json.dumps(b["content"]) for b in new if b["type"] == "tool_result" and "looked_through" in json.dumps(b["content"])]

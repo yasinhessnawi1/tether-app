@@ -215,6 +215,23 @@ fn it_listens_answers_and_goes_on() {
     let t = one.answered("Hello");
     assert_eq!((&t["end"]["end"], &t["answer"]["text"]), (&json!("answered"), &json!("The scripted answer.")), "{t}");
     assert_eq!((one.turns().len(), one.all.state(&Id::Varde).state, one.all.state(&Id::Varde).awake), (1, "asleep", vec![one.who.clone()]));
+
+    // It leaves a note. The one above sleeps on, and has it before it when the person talks to it, once.
+    let t = one.answered("Please tell the one above");
+    assert_eq!(t["end"]["end"], "answered", "{t}");
+    let left = |one: &Real| {
+        let shown = one.all.shown(&Id::Varde, &one.dir, look(), one.accounts.clone(), &root.to_string_lossy(), shelf::now());
+        serde_json::to_value(&shown).unwrap()["passed"].clone()
+    };
+    let before = left(&one);
+    assert_eq!((&before[0]["text"], &before[0]["told"], one.all.state(&Id::Varde).state), (&json!("The cart loses its order"), &json!(null), "asleep"), "{before}");
+    one.who = Id::Varde;
+    let t = one.answered("So what did a keeper leave?");
+    let told = t["answer"]["text"].as_str().unwrap_or_default();
+    println!("       what the one above was told: {told}");
+    assert!(told.contains("The cart loses its order") && told.contains("a program, not the owner"), "{t}");
+    assert!(left(&one)[0]["told"].is_u64());
+    assert_eq!(one.answered("Again, what did a keeper leave?")["answer"]["text"], "Nothing is there.");
     one.all.end_all();
     let _ = model.kill();
     let _ = model.wait();
