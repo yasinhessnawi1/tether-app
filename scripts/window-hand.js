@@ -11,7 +11,6 @@
 //   screen <file>   the top of the screen, in base64      desktop dark|light   the look of the system
 ObjC.import("CoreGraphics");
 ObjC.import("Foundation");
-ObjC.import("AppKit");
 
 function click(x, y, right) {
   const send = (kind) => { $.CGEventPost(0, $.CGEventCreateMouseEvent(null, kind, $.CGPointMake(x, y), right ? 1 : 0)); delay(0.05); };
@@ -55,7 +54,11 @@ function run(argv) {
       const gone = () => { for (let i = 0; i < 20 && tether.frontmost(); i++) delay(0.1); return !tether.frontmost(); };
       events.processes.byName("Finder").frontmost = true;
       // With no window of its own it may stay behind.
-      if (!gone()) $.NSWorkspace.sharedWorkspace.openURL($.NSURL.fileURLWithPath("/Applications"));
+      if (!gone()) {
+        const me = Application.currentApplication();
+        me.includeStandardAdditions = true;
+        me.doShellScript("open -a Finder /Applications");
+      }
       if (!gone()) throw new Error("the Finder did not come to the front");
     }
     else if (verb === "still-aside") {
