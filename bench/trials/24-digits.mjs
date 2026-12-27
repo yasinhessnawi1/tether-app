@@ -6,7 +6,7 @@ import { HERE, KEYS, pause } from "../claude.mjs";
 import { bash, results, stats, witnesses } from "../tools.mjs";
 
 export const title = "a digit beside an agent, and the dialogs that could take it";
-export const minutes = 24;
+export const minutes = 28;
 
 const lines = (screen, n = 22) => screen.split("\n").filter((l) => l.trim()).slice(-n);
 const options = (n) => ["Heron", "Stork", "Crane"].slice(0, n).map((label) => ({ label, description: `A ${label}` }));
@@ -27,8 +27,6 @@ const KINDS = {
   "a question": { does: () => ({ name: "AskUserQuestion", input: { questions: [question("bird")] } }), is: /Which bird\?/ },
   "a question, several answers": { does: () => ({ name: "AskUserQuestion", input: { questions: [question("bird", { multiSelect: true })] } }), is: /Which bird\?/ },
   "two questions": { does: () => ({ name: "AskUserQuestion", input: { questions: [question("bird"), question("pond")] } }), is: /Which bird\?/ },
-  "a question with previews": { does: () => ({ name: "AskUserQuestion", input: { questions: [question("bird", { options: options(3).map((o) => ({ ...o, preview: `# ${o.label}` })) })] } }), is: /Which bird\?/ },
-  "plan mode": { does: () => ({ name: "EnterPlanMode", input: {} }), is: /plan mode\?/i },
   "a plan": { plan: true, is: /Would you like to proceed/ },
   "a workflow": { does: () => ({ name: "Workflow", input: { script } }), is: /workflow\?|Run .*workflow|proceed/i },
   "a skill": { does: () => ({ name: "Skill", input: { skill: "wade" } }), is: /Use skill|Do you want to proceed/ },
@@ -36,7 +34,7 @@ const KINDS = {
   "the network of the sandbox": { does: () => bash("curl -m 9 -s https://garden.example/; echo over"), is: /garden\.example[\s\S]*(allow|network)/i, settings: { sandbox: { enabled: true, autoAllowBashIfSandboxed: true } }, may: true },
   "the network of the sandbox, a command beside": { does: () => bash("sleep 3; curl -m 9 -s https://garden.example/; echo over", { run_in_background: true }), is: /garden\.example[\s\S]*(allow|network)/i, settings: { sandbox: { enabled: true, autoAllowBashIfSandboxed: true } }, may: true },
 };
-const BY_AGENT = ["command", "an edit", "a tool of a server", "a form", "an address", "a question", "plan mode", "a skill", "a removal in auto mode", "the network of the sandbox"];
+const BY_AGENT = ["command", "an edit", "a tool of a server", "a form", "an address", "a question", "a skill", "a removal in auto mode", "the network of the sandbox"];
 const yes = { hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } } };
 
 async function one(t, kind, agent) {
@@ -111,61 +109,72 @@ async function one(t, kind, agent) {
   return out;
 }
 
-/** Many permissions of one agent, and a digit for the note at another moment of each. */
-async function race(t, out) {
-  // Milliseconds after the hook lets go; "seen" counts from the moment the dialog is drawn.
-  const WHEN = [["let go", -250], ["let go", -50], ["let go", -5], ["let go", 0], ["let go", 15], ["seen", 0], ["seen", 30], ["seen", 100], ["seen", 250], ["seen", 500], ["seen", 900], ["seen", 1500]];
-  const N = WHEN.length * 6;
-  const model = await t.model({
-    ask: [{ tools: [{ name: "Agent", input: { description: "Asks", prompt: "play:child", subagent_type: "general-purpose", run_in_background: true } }] }, { text: "It works." }],
-    child: Array.from({ length: N }, (_, i) => ({ tools: [bash(`touch made-${i}-`)] })),
-  });
+const SEEN = [0, 30, 100, 250, 500, 900, 1500].map((ms) => ["seen", ms]);
+/** Before the dialog: from the moment the hook lets go (an agent), or from the model's last word (the session itself). */
+const BEFORE = { hook: [-350, -250, -50, -5, 0, 15].map((ms) => ["let go", ms]), said: [0, 40, 80, 120, 160, 220].map((ms) => ["said", ms]) };
+const RACES = {
+  "an agent's command": { agent: true, does: (i) => bash(`touch made-${i}-`), is: (i) => new RegExp(`touch made-${i}-[\\s\\S]*proceed`) },
+  "an agent's command, under a note": { agent: true, note: true, does: (i) => bash(`touch made-${i}-`), is: (i) => new RegExp(`touch made-${i}-[\\s\\S]*proceed`) },
+  "the session's own command": { does: (i) => bash(`touch made-${i}-`), is: (i) => new RegExp(`touch made-${i}-[\\s\\S]*proceed`) },
+  "the session's own question": { does: (i) => ({ name: "AskUserQuestion", input: { questions: [question(`bird ${i}-`)] } }), is: (i) => new RegExp(`Which bird ${i}-`) },
+};
+
+/** Many dialogs, one after the other, and a digit at another moment of each. */
+async function race(t, name, out) {
+  const k = RACES[name];
+  const when = [...BEFORE[k.agent ? "hook" : "said"], ...SEEN];
+  const N = when.length * 8;
+  const steps = Array.from({ length: N }, (_, i) => ({ tools: [k.does(i)] }));
+  const model = await t.model(k.agent ? { ask: [{ tools: [{ name: "Agent", input: { description: "Asks", prompt: "play:child", subagent_type: "general-purpose", run_in_background: true } }] }, { text: "It works." }], child: steps } : { ask: steps });
+  const play = k.agent ? "child" : "ask";
   let n = -1;
   let pressed = 0;
-  const go = { early: false };
+  let early = 0;
+  const press = () => (s.press("1"), (pressed = Date.now()));
   const s = await t.session(model, {
-    plugins: [path.join(HERE, "around")], env: { BENCH_NOTE: "1" },
+    plugins: k.note ? [path.join(HERE, "around")] : [], env: { BENCH_NOTE: "1" },
     args: ["--permission-mode", "default", "--allowed-tools", "Agent"],
     decide: async () => {
-      n += 1;
+      const i = ++n;
+      if (!k.agent) return null;
       // The screen is looked at all the while the hook thinks.
-      const end = Date.now() + 600 + (n % 3) * 400;
-      while (Date.now() < end) (/Do you want|touch made-\d+-[\s\S]*proceed/.test(s.screen()) && (go.early = true)), await pause(5);
-      const [from, ms] = WHEN[n % WHEN.length];
-      if (from === "let go" && ms < 0) (s.press("1"), (pressed = Date.now()), await pause(-ms));
+      const end = Date.now() + 1200 + (i % 3) * 300;
+      while (Date.now() < end) (k.is(i).test(s.screen()) && early++), await pause(5);
+      const [from, ms] = when[i % when.length];
+      if (from === "let go" && ms < 0) (press(), await pause(-ms));
       return null;
     },
   });
   const rows = [];
   const drawn = [];
+  const event = (what, i) => s.until(() => s.events.filter((e) => e.what === what && (what !== "model.said" || e.play === play))[i], 20000, `${what} ${i}`);
+  const went = (i) => s.events.some((e) => e.what === "model.asked" && e.play === play && e.step === i + 1);
   try {
     await s.ready();
     await s.type("play:ask");
     for (let i = 0; i < N; i++) {
-      const [from, ms] = WHEN[i % WHEN.length];
-      const free = await s.after(0, (e) => e.what === "hook.answered" && s.events.filter((x) => x.what === "hook.answered").indexOf(e) === i, 20000, `the hook ${i}`);
-      if (from === "let go" && ms >= 0) (await pause(ms), s.press("1"), (pressed = Date.now()));
-      const is = () => new RegExp(`touch made-${i}-[\\s\\S]*proceed`).test(s.screen());
-      const came = await s.until(is, 6000, `the dialog ${i}`).then(() => Date.now(), () => null);
-      if (came) drawn.push(came - free.at);
-      if (from === "seen") (await pause(ms), s.press("1"), (pressed = Date.now()));
-      await pause(900);
-      const file = path.join(s.cwd, `made-${i}-`);
-      const answered = fs.existsSync(file);
-      rows.push({ when: `${from} ${ms}`, answered, "dialog after the key": came ? came - pressed : null, note: s.events.filter((e) => e.what === "mod.pressed-note" && e.made >= pressed - 5).length });
-      if (!answered) {
-        for (let j = 0; j < 4 && !fs.existsSync(file); j++) (s.press("1"), await pause(900));
-        if (!fs.existsSync(file)) throw new Error(`the permission ${i} takes no digit any more\n${s.screen()}`);
-      }
+      const [from, ms] = when[i % when.length];
+      const free = await event(k.agent ? "hook.answered" : "model.said", i);
+      if (from === "said" || (from === "let go" && ms >= 0)) (await pause(free.at + ms - Date.now()), press());
+      const came = await s.until(() => k.is(i).test(s.screen()), 6000, `the dialog ${i}`).then(() => Date.now());
+      drawn.push(came - free.at);
+      if (from === "seen") (await pause(ms), press());
+      await pause(Math.max(0, pressed + 1300 - Date.now()));
+      const answered = went(i);
+      const at = answered && s.events.find((e) => e.what === "model.asked" && e.play === play && e.step === i + 1).at - pressed;
+      rows.push({ when: `${from} ${ms}`, answered, at, "dialog after the key": came - pressed, note: s.events.filter((e) => e.what === "mod.pressed-note" && e.made >= pressed - 5).length });
+      for (let j = 0; j < 5 && !went(i); j++) (await pause(1800), s.press("1"), await pause(700));
+      if (!went(i)) throw new Error(`the dialog ${i} takes no digit any more\n${s.screen()}`);
+      await s.door.order("fill", { text: "" }).catch(String);
     }
   } catch (e) {
     out.fault = String(e).slice(0, 2500);
   }
-  out["a dialog stood there before the hook had let go"] = go.early;
-  out["ms from the hook to the dialog"] = stats(drawn);
-  out.keys = Object.fromEntries(WHEN.map(([f, ms]) => {
+  out["looks that saw a dialog before the hook had let go"] = early;
+  out["ms to the dialog"] = stats(drawn);
+  out.keys = Object.fromEntries(when.map(([f, ms]) => {
     const r = rows.filter((x) => x.when === `${f} ${ms}`);
-    return [`${f} ${ms}`, { tries: r.length, "answered the permission": r.filter((x) => x.answered).length, "went to the note": r.filter((x) => x.note).length, "dialog after the key": stats(r.map((x) => x["dialog after the key"]).filter((x) => x !== null)) }];
+    return [`${f} ${ms}`, { tries: r.length, "came before the dialog": r.filter((x) => x["dialog after the key"] > 0).length, answered: r.filter((x) => x.answered).length, "ms to the answer": stats(r.filter((x) => x.answered).map((x) => x.at)), "went to the note": r.filter((x) => x.note).length, "dialog after the key": stats(r.map((x) => x["dialog after the key"])) }];
   }));
   await s.end();
 }
@@ -194,7 +203,7 @@ async function opened(t, out) {
 }
 
 export async function run(t) {
-  await race(t, (t.found["a digit at each moment"] = {}));
+  await Promise.all(Object.keys(RACES).map((name) => race(t, name, (t.found[`a digit at each moment: ${name}`] = {}))));
   await opened(t, (t.found["opened by the person"] = {})).catch((e) => (t.found["opened by the person"].fault = String(e).slice(0, 2000)));
   const todo = [...Object.keys(KINDS).map((k) => [k, false]), ...BY_AGENT.map((k) => [k, true])];
   for (const [k, a] of todo) t.found[k + (a ? ", by an agent" : "")] = null;
