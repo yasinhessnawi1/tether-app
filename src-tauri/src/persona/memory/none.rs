@@ -21,7 +21,7 @@ pub fn there(_: &Path) -> std::io::Result<BTreeSet<Id>> {
     Ok(BTreeSet::new())
 }
 
-pub fn names(_: &Path) -> HashSet<String> {
+pub fn names(_: &Path, _: &str) -> HashSet<String> {
     HashSet::new()
 }
 

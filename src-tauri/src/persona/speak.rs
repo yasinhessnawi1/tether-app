@@ -77,7 +77,7 @@ pub(super) fn key_of(dir: &Path) -> Option<String> {
 }
 
 /// Two Tethers may begin at once. They need the same one, or each takes the other for a stranger.
-fn make_key(dir: &Path) -> Result<String, String> {
+pub(super) fn make_key(dir: &Path) -> Result<String, String> {
     let (key, at) = (who::random_hex(32), dir.join(KEY));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -126,7 +126,7 @@ pub struct Kept {
     unsaved: Vec<String>,
     /// The last line was cut off. The next one does not join it.
     cut: bool,
-    /// So many lines about what was forgotten it knows of, and their words are out of it and of its file.
+    /// Up to this generation of what was forgotten the words are out of it and of its file.
     gone: usize,
     problem: Option<String>,
     watcher: Option<Watcher>,
@@ -150,7 +150,7 @@ impl Kept {
         let (own, others): (Vec<&str>, Vec<&str>) = text.lines().partition(|l| self.is_own(l));
         self.talk = Talk::load(&own.join("\n"));
         if self.back {
-            let (has, who) = (super::memory::names(&self.dir), self.id.file());
+            let (has, who) = (super::memory::names(&self.dir, self.key.as_deref().unwrap_or_default()), self.id.file());
             let key = self.key.clone().unwrap_or_default();
             drop(self.talk.forget(|t| !has.contains(&name(t.at, &t.parts, &key, &who))));
         }
@@ -163,7 +163,7 @@ impl Kept {
     }
 
     /// All words of the file count again.
-    pub(super) fn gives_back(&mut self) -> Result<(), String> {
+    fn gives_back(&mut self) -> Result<(), String> {
         if !self.unsaved.is_empty() {
             self.save();
             self.problem.clone().map_or(Ok(()), Err)?;
@@ -242,7 +242,7 @@ impl Kept {
     /// The words of what was forgotten go out of the talk and out of its file, whoever wrote them there
     /// again: an older Tether, one that did not know yet, or a copy that was put back.
     fn forgets(&mut self, gone: &Forgotten) {
-        if gone.count == self.gone {
+        if gone.generation == self.gone {
             return;
         }
         let Some(key) = self.key.clone().or_else(|| key_of(&self.dir)) else { return };
@@ -251,7 +251,7 @@ impl Kept {
         let new = self.talk.forget(|t| is(t.at, &t.parts));
         let done = self.clear_file(is);
         if done.is_ok() {
-            self.gone = gone.count;
+            self.gone = gone.generation;
             self.problem.take_if(|p| p.starts_with(NOT_OUT));
         }
         self.carry_out(new);
@@ -269,7 +269,7 @@ impl Kept {
 
     /// Whether the words of what was forgotten are out of the file.
     pub(super) fn has_forgotten(&self, gone: &Forgotten) -> bool {
-        self.gone == gone.count
+        self.gone == gone.generation
     }
 
     fn clear_file(&mut self, is: impl Fn(u64, &[Part]) -> bool) -> Result<(), String> {
@@ -422,13 +422,18 @@ pub struct Page {
 impl Personas {
     pub(super) fn kept<T>(&self, id: &Id, dir: &Path, f: impl FnOnce(&mut Kept) -> T) -> Result<T, String> {
         let gone = self.forgotten(dir);
-        // Asked only for one that is read now.
-        let back = !lock(&self.0.talks).contains_key(id) && self.is_shorter(dir);
+        // Asked only for one that is read now, or that waits for the answer.
+        let ask = lock(&self.0.talks).get(id).is_none_or(|k| k.back);
+        let back = ask && self.is_broken(dir);
         let mut talks = lock(&self.0.talks);
         let kept = match talks.entry(id.clone()) {
             Entry::Occupied(e) => e.into_mut(),
             Entry::Vacant(e) => e.insert(Kept::open(dir, id, back)?),
         };
+        // Whoever is awake goes on in what it has.
+        if kept.back && !back && !kept.talk.runs() && !kept.talk.busy() {
+            kept.gives_back()?;
+        }
         kept.forgets(&gone);
         Ok(f(kept))
     }

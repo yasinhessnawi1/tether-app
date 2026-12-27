@@ -157,7 +157,7 @@ struct Inner {
     means: OnceLock<Means>,
     /// What the person agreed to, once it is read.
     accepted: Mutex<Option<accepted::Accepted>>,
-    /// So many lines about what was forgotten were heeded in it.
+    /// Up to this generation what was forgotten is out of it.
     scrubbed: AtomicUsize,
     /// What was forgotten, and how its file stood then. Taken last, and nothing else while it is held.
     forgotten: Mutex<Option<forget::Read>>,

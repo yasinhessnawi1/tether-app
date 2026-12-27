@@ -1071,6 +1071,11 @@ impl Talk {
         all
     }
 
+    /// Its Claude is there.
+    pub fn runs(&self) -> bool {
+        self.run.is_some()
+    }
+
     /// The turn under way.
     pub fn current(&self) -> Option<&Turn> {
         self.now.as_ref().and_then(|x| self.turns.get(&x.n))

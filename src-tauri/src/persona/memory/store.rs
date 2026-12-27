@@ -80,7 +80,7 @@ pub struct Memory {
     has: HashSet<(String, usize, bool)>,
     /// Turns that belong into another file, and are not in this one.
     apart: HashSet<String>,
-    /// So many lines about what was forgotten were heeded in it.
+    /// Up to this generation what was forgotten is out of it.
     gone: usize,
 }
 
@@ -94,15 +94,26 @@ pub fn there(dir: &Path) -> std::io::Result<BTreeSet<Id>> {
     Ok(names.iter().filter_map(|n| Id::parse(n.strip_suffix(".sqlite")?.split("-damaged-").next()?)).collect())
 }
 
-/// What the turns are called of which something is in one of the files. One that cannot be read has none.
-pub fn names(dir: &Path) -> HashSet<String> {
+/// What the turns are called of which Tether itself put something into one of the files. One that cannot be read has
+/// none, and without a key nobody can say what is Tether's.
+pub fn names(dir: &Path, key: &str) -> HashSet<String> {
     let of = |who: &Id| -> rusqlite::Result<Vec<String>> {
-        let db = Connection::open_with_flags(place(dir, &who.file()), OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        let who = who.file();
+        let db = Connection::open_with_flags(place(dir, &who), OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         db.busy_timeout(BUSY)?;
-        let mut all = db.prepare("SELECT DISTINCT substr(logical_id, 1, length(logical_id)-6) FROM memory_chunks WHERE kind=?")?;
-        let names = all.query_map([KIND], |r| r.get(0))?.collect();
-        names
+        let s = Store { db: &db, who: &who, kind: KIND, key };
+        let begins = format!("{who}::{KIND}::");
+        let name = |c: &Chunk| {
+            let side = c.logical.strip_prefix(&begins)?;
+            side.strip_suffix("-owner").or(side.strip_suffix("-reply")).map(String::from)
+        };
+        let mut q = db.prepare(&format!("SELECT {COLUMNS} FROM memory_chunks WHERE persona_id=? AND kind=?"))?;
+        let all: Vec<Chunk> = q.query_map([who.as_str(), KIND], Chunk::read)?.collect::<Result<_, _>>()?;
+        Ok(all.iter().filter(|c| c.is_own(&s)).filter_map(name).collect())
     };
+    if key.is_empty() {
+        return HashSet::new();
+    }
     there(dir).unwrap_or_default().iter().filter_map(|w| of(w).ok()).flatten().collect()
 }
 
@@ -277,7 +288,7 @@ impl Memory {
 
     /// Takes out what was forgotten, in every version, and what somebody else wrote in its place.
     pub fn forget(&mut self, gone: &Forgotten) -> Result<(), Bad> {
-        if gone.count == self.gone {
+        if gone.generation == self.gone {
             return Ok(());
         }
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -293,7 +304,7 @@ impl Memory {
         }
         s.forget(&ids)?;
         tx.commit()?;
-        self.gone = gone.count;
+        self.gone = gone.generation;
         Ok(())
     }
 
@@ -565,7 +576,8 @@ fn shut(c: &Chunk, q: &Search) -> bool {
     let file = c.logical.split("::").next().unwrap_or_default();
     // What the person says to the one of a project is for that one, whatever it names.
     let to_itself = q.single && !elsewhere(c, q) && talk.is_some_and(|t| t.to == file);
-    let texts: &[&str] = if to_itself { &[] } else { &[&c.text] };
+    // An answer that is not shown says nothing by its words. What it was about is asked all the same.
+    let texts: &[&str] = if to_itself || elsewhere(c, q) { &[] } else { &[&c.text] };
     talk.is_some_and(|t| t.file != file) || !may(c, talk.map(|t| Some(&t.whose[..])), &c.meta["whose"], texts, q)
 }
 

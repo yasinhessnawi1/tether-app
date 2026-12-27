@@ -193,8 +193,8 @@ pub(super) fn file(id: &Id) -> String {
 }
 
 /// What the turns are called that have words in one of the files.
-pub(super) fn names(dir: &Path) -> HashSet<String> {
-    store::names(dir)
+pub(super) fn names(dir: &Path, key: &str) -> HashSet<String> {
+    store::names(dir, key)
 }
 
 /// Whose file this is.

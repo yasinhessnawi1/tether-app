@@ -20,6 +20,9 @@ use super::{lock, Id, Personas};
 use crate::peer::store::write_private;
 
 const FILE: &str = "accepted.json";
+/// Under this the last mark of the list of what was forgotten stands, see `Forgotten::marks`. It is no file: a Tether
+/// from before would take it for one and offer to write it.
+pub(super) const LIST: &str = "forgotten.last";
 /// A longer file is not shown, so it cannot be taken over either.
 const SHOWN: u64 = 200_000;
 
@@ -54,9 +57,9 @@ fn stands(file: &Path, was: Option<&String>) -> (Option<String>, String) {
     (bytes.and_then(|b| String::from_utf8(b).ok()), sum)
 }
 
-/// So many lines the list of what was forgotten had. One that nobody can read is more than any.
-fn noted(all: &Accepted) -> usize {
-    all.get(forget::FILE).map_or(0, |n| n.parse().unwrap_or(usize::MAX))
+/// Whether the list of what was forgotten still has all that it had. More lines after these are fine.
+fn whole(all: &Accepted, gone: &Forgotten) -> bool {
+    all.get(LIST).is_none_or(|m| gone.marks.contains(m))
 }
 
 /// The text of one of these files without what was forgotten. None: there is nothing of it in there.
@@ -66,7 +69,7 @@ fn scrubbed(file: &str, text: &str, gone: &Forgotten) -> Option<String> {
         forget(&mut all).then(|| serde_json::to_string_pretty(&all).ok())?
     }
     match file {
-        _ if gone.count == 0 => None,
+        _ if gone.generation == 0 => None,
         list::FILE => without(text, |all: &mut Ours| all.forget(gone)),
         notes::FILE => without(text, |all: &mut Notes| all.forget(gone)),
         _ => None,
@@ -86,13 +89,13 @@ impl Personas {
             self.0.scrubbed.store(0, Ordering::SeqCst);
         }
         let all = held.get_or_insert_default();
-        if gone.lines > noted(all) {
+        if let Some(last) = gone.marks.last().filter(|m| all.get(LIST) != Some(*m) && whole(all, &gone)) {
             let mut new = all.clone();
-            new.insert(forget::FILE.into(), gone.lines.to_string());
+            new.insert(LIST.into(), last.clone());
             super::write(&dir.join(FILE), &new)?;
             *all = new;
         }
-        if self.0.scrubbed.load(Ordering::SeqCst) != gone.count {
+        if self.0.scrubbed.load(Ordering::SeqCst) != gone.generation {
             // An older Tether, or a copy that was put back, may have brought the words again.
             let new: Vec<(String, String)> = all.iter().filter_map(|(file, text)| Some((file.clone(), scrubbed(file, text, &gone)?))).collect();
             let changes = !new.is_empty();
@@ -106,26 +109,35 @@ impl Personas {
                     write_private(&at, text.as_bytes())?;
                 }
             }
-            self.0.scrubbed.store(gone.count, Ordering::SeqCst);
+            self.0.scrubbed.store(gone.generation, Ordering::SeqCst);
         }
         Ok(all)
     }
 
-    /// The list of what was forgotten has fewer lines than before, or cannot be read. Without an answer it counts as that.
-    pub(super) fn is_shorter(&self, dir: &Path) -> bool {
-        let lines = self.forgotten(dir).lines;
-        self.agreed(dir, &mut lock(&self.0.accepted)).map_or(true, |all| lines < noted(all))
+    /// Lines are missing in the list of what was forgotten, or are not as they were, or nobody can read it. Without an
+    /// answer it counts as that.
+    pub(super) fn is_broken(&self, dir: &Path) -> bool {
+        let gone = self.forgotten(dir);
+        self.agreed(dir, &mut lock(&self.0.accepted)).map_or(true, |all| !whole(all, &gone))
     }
 
-    /// The person has seen that it is shorter.
-    pub(super) fn agrees_shorter(&self, dir: &Path, sum: &str) -> Result<(), String> {
-        if !self.is_shorter(dir) {
+    /// The person has seen that. Under `files`.
+    pub(super) fn agrees_broken(&self, dir: &Path, sum: &str) -> Result<(), String> {
+        let mut held = lock(&self.0.accepted);
+        let had = self.agreed(dir, &mut held)?;
+        let gone = self.forgotten(dir);
+        if whole(had, &gone) {
             return Err("This file has not changed.".into());
         }
         if stands(&dir.join(forget::FILE), None).1 != sum {
             return Err("It has changed again. Look at it once more.".into());
         }
-        self.accept(dir, forget::FILE, self.forgotten(dir).lines.to_string()).map(drop)
+        let mut all = had.clone();
+        all.remove(LIST);
+        all.extend(gone.marks.last().map(|m| (LIST.to_string(), m.clone())));
+        super::write(&dir.join(FILE), &all)?;
+        *had = all;
+        Ok(())
     }
 
     /// What counts of a file that Tether itself writes into: the list and the projects.
@@ -218,9 +230,9 @@ impl Personas {
             let (is, sha) = stands(&dir.join(file), was);
             Changed { file: file.into(), was: was.cloned(), is, sha }
         };
-        let mut all: Vec<Changed> = agreed.iter().filter(|(file, _)| *file != forget::FILE).map(|(file, text)| of(file, Some(text))).filter(|c| c.is != c.was).collect();
+        let mut all: Vec<Changed> = agreed.iter().filter(|(file, _)| *file != LIST).map(|(file, text)| of(file, Some(text))).filter(|c| c.is != c.was).collect();
         let own = [bounds::FILE, list::FILE, notes::FILE, projects::FILE];
-        if self.is_shorter(dir) {
+        if self.is_broken(dir) {
             all.push(Changed { file: forget::FILE.into(), was: None, is: None, sha: stands(&dir.join(forget::FILE), None).1 });
         }
         all.extend(own.into_iter().filter(|f| !agreed.contains_key(*f) && dir.join(f).exists()).map(|f| of(f, None)));
@@ -234,7 +246,7 @@ impl Personas {
             return self.accept_lines(&of, dir, sum, take);
         }
         if file == forget::FILE {
-            return self.accept_shorter(dir, sum);
+            return self.accept_broken(dir, sum);
         }
         if let Some(of) = super::memory::whose_file(file) {
             return self.accept_memory(&of, dir, sum, take);
