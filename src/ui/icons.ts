@@ -5,6 +5,7 @@ import "./icons.css";
 const ICONS = {
   side: '<rect x="1.8" y="2.8" width="12.4" height="10.4" rx="2"/><path d="M6.2 2.8v10.4"/>',
   panel: '<rect x="1.8" y="2.8" width="12.4" height="10.4" rx="2"/><path d="M1.8 9.4h12.4"/>',
+  settings: '<path d="M2 4.5h7M12.5 4.5H14M2 11.5h1.5M7 11.5h7"/><circle cx="10.7" cy="4.5" r="1.7"/><circle cx="5.2" cy="11.5" r="1.7"/>',
   plus: '<path d="M8 3v10M3 8h10"/>',
   x: '<path d="m4.5 4.5 7 7M11.5 4.5l-7 7"/>',
   up: '<path d="M8 13V3M4 7l4-4 4 4"/>',
@@ -22,6 +23,8 @@ const ICONS = {
   find: '<circle cx="7" cy="7" r="4"/><path d="m10 10 3.5 3.5"/>',
   more: '<path d="M3.5 8h.01M8 8h.01M12.5 8h.01" stroke-width="2.4"/>',
   link: '<path d="M6.8 9.2a2.6 2.6 0 0 0 3.7 0l2-2a2.6 2.6 0 0 0-3.7-3.7l-.9.9M9.2 6.8a2.6 2.6 0 0 0-3.7 0l-2 2a2.6 2.6 0 0 0 3.7 3.7l.9-.9"/>',
+  file: '<path d="M4 2h5l3 3v9H4ZM9 2v3h3"/>',
+  folder: '<path d="M2 12.5v-9h4.2l1.5 1.8H14v7.2Z"/>',
   people: '<circle cx="6" cy="5.5" r="2.3"/><path d="M1.8 13c.3-2.4 2-3.8 4.2-3.8s3.9 1.4 4.2 3.8M10.6 3.4a2.2 2.2 0 0 1 0 4.2M12.2 9.6c1.2.5 1.9 1.7 2.1 3.4"/>',
 };
 const SIGNS = {

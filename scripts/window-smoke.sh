@@ -210,7 +210,7 @@ for r in $runs; do
       fi
       port=$((20000 + $$ % 20000))
       python3 -m http.server $port --bind 127.0.0.1 --directory "$fx/web" > "$out/web.log" 2>&1 & alive="$alive $!"
-      run look look "$passed" TETHER_SMOKE_PAGE="http://127.0.0.1:$port/" TETHER_SMOKE_HAND="$fx/hand" TETHER_SMOKE_PICTURES="$fx/scratch" TETHER_SMOKE_TIMEOUT_MS=780000
+      run look look "$passed" TETHER_SMOKE_PAGE="http://127.0.0.1:$port/" TETHER_SMOKE_HAND="$fx/hand" TETHER_SMOKE_PICTURES="$fx/scratch" TETHER_SMOKE_TIMEOUT_MS=1080000
       # Everything can run here: what is skipped was not looked at.
       if grep ' skipped (' "$out/look.log"; then echo "look: something was left out"; bad=1; fi
       made=0

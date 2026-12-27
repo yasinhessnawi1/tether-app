@@ -1,0 +1,28 @@
+.go .ses-modal-head { display: none; }
+.go .ses-modal-body { display: flex; flex-direction: column; padding: 0; overflow: hidden; font-size: 1.3rem; }
+.go-find { flex: none; display: flex; align-items: center; gap: 0.8rem; padding: 1.2rem 1.6rem; border-bottom: 1px solid var(--border); color: var(--fg-muted); }
+.go-find:focus-within { box-shadow: inset 0 -2px 0 var(--accent); }
+.go-find > .icon { flex: none; width: 1.6rem; height: 1.6rem; }
+.go .go-field { flex: 1; min-width: 0; height: 2.8rem; padding: 0; border: 0; background: none; color: var(--fg); font-size: 1.5rem; outline: none; }
+.go .go-field:focus { border: 0; outline: none; box-shadow: none; }
+.go-field::placeholder { color: var(--fg-muted); opacity: 1; }
+.go kbd { flex: none; padding: 0.1rem 0.6rem; border: 1px solid var(--border); border-radius: 4px; color: var(--fg-muted); font: 1.2rem var(--font-ui); }
+.go-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0.4rem 0.8rem 0.8rem; scroll-padding: 3rem 0 0.8rem; }
+.go-list:empty { display: none; }
+.go-list h3 { display: flex; justify-content: space-between; gap: 1.2rem; padding: 0.8rem 0.8rem 0.2rem; color: var(--fg-muted); font-size: 1.2rem; line-height: 1.6rem; font-weight: 600; }
+.go-list h3 > span { font-weight: 400; }
+.go-row { position: relative; display: flex; align-items: center; gap: 0.8rem; min-height: 2.8rem; padding: 0.2rem 0.8rem; border-radius: 0.6rem; white-space: nowrap; cursor: pointer; }
+.go-row:hover { background: var(--bg-hover); }
+.go-row[aria-selected="true"] { background: var(--bg-active); }
+.go-row[aria-selected="true"]::before { content: ""; position: absolute; left: 0; top: 0.4rem; bottom: 0.4rem; width: 3px; border-radius: 2px; background: var(--accent); }
+.go-row > .icon { flex: none; width: 1.4rem; height: 1.4rem; margin: 0 -0.1rem; color: var(--fg-muted); }
+/* The title gets the room first. */
+.go-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.go-more { flex: 1 99999 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--fg-muted); font-size: 1.2rem; }
+.go-on { flex: none; color: var(--fg-muted); font-size: 1.2rem; }
+.go-lines { flex: none; visibility: hidden; width: 2.4rem; height: 2.4rem; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; color: var(--fg-muted); }
+.go-lines > .icon { width: 1.4rem; height: 1.4rem; }
+.go-row:is(:hover, [aria-selected="true"]) > .go-lines { visibility: visible; }
+.go-lines:hover { color: var(--fg); }
+.go-none { padding: 1.2rem 1.6rem; color: var(--fg-muted); }
+.go-none:empty { display: none; }

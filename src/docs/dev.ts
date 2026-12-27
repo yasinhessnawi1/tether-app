@@ -20,7 +20,7 @@ export const siteOf = (root: string, machine = "local") => "project:" + machine 
 const tabKey = (root: string) => "dev:" + root;
 
 /** The Dev button of a project on this Mac: a dot that says whether the server answers, and a click that gets it going. */
-export function mountDev(ctx: AppCtx): { button(root: string): Entry; stop(): void } {
+export function mountDev(ctx: AppCtx): { button(root: string): Entry; /** The same without the button, for the settings. */ entry(root: string): Entry; stop(): void } {
   const starting = new Set<string>();
   const finding = new Set<string>();
   let timer = 0;
@@ -35,6 +35,7 @@ export function mountDev(ctx: AppCtx): { button(root: string): Entry; stop(): vo
     const { [root]: _, ...rest } = servers();
     localStorage.setItem(LS_DEV, JSON.stringify(s ? { ...rest, [root]: s } : rest));
     refresh();
+    ctx.emit("choices-moved", undefined);
   };
 
   const openPage = (root: string, url: string) => ctx.emit("page-open", { configDir: "", name: basename(root), url, site: siteOf(root) });
@@ -128,7 +129,22 @@ export function mountDev(ctx: AppCtx): { button(root: string): Entry; stop(): vo
     ask(root, g ?? { command: "", address: "" }, g ? "Suggested from package.json. " : "");
   };
 
+  const open = (root: string) => {
+    const s = servers()[root];
+    void (s ? start(root, s) : guess(root));
+  };
+  const menu = (root: string) => {
+    const s = servers()[root];
+    return [
+      { label: s ? "Edit..." : "Set up...", action: () => (s ? ask(root, { command: s.command, address: s.url ?? "" }) : void guess(root)) },
+      { label: "Let Claude find it", action: () => void find(root) },
+      { label: "Stop", disabled: !ctx.hasShell(tabKey(root)), action: () => (ctx.closeShell(tabKey(root)), window.setTimeout(refresh, 800)) },
+      { label: "Forget the command", disabled: !s, action: () => save(root, null) },
+    ];
+  };
+
   return {
+    entry: (root) => ({ el: h("span"), label: "Dev server", open: () => open(root), menu: () => menu(root) }),
     stop: () => window.clearTimeout(timer),
     button(root) {
       const dot = h("span", { class: "docs-dot" });
@@ -148,21 +164,8 @@ export function mountDev(ctx: AppCtx): { button(root: string): Entry; stop(): vo
       };
       const again = () => void look();
       refresh = again;
-      const open = () => {
-        const s = servers()[root];
-        void (s ? start(root, s) : guess(root));
-      };
-      const menu = () => {
-        const s = servers()[root];
-        return [
-          { label: s ? "Edit..." : "Set up...", action: () => (s ? ask(root, { command: s.command, address: s.url ?? "" }) : void guess(root)) },
-          { label: "Let Claude find it", action: () => void find(root) },
-          { label: "Stop", disabled: !ctx.hasShell(tabKey(root)), action: () => (ctx.closeShell(tabKey(root)), window.setTimeout(again, 800)) },
-          { label: "Forget the command", disabled: !s, action: () => save(root, null) },
-        ];
-      };
       again();
-      return { el, label: "Dev", open, menu };
+      return { el, label: "Dev", open: () => open(root), menu: () => menu(root) };
     },
   };
 }

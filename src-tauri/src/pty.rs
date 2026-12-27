@@ -232,6 +232,8 @@ struct Line {
     stand: Stand,
     /// A menu or a dialog is open there, as Claude's own file says.
     dialog: bool,
+    /// What the window was told last, and of which program. None: it is told again.
+    told: Option<(Option<u32>, crate::talk::State, bool)>,
 }
 
 impl Line {
@@ -431,6 +433,7 @@ pub struct Handed {
 }
 
 type Entries = Arc<Mutex<HashMap<String, Entry>>>;
+type OnDoing = Box<dyn Fn(&str, crate::talk::State, bool) + Send + Sync>;
 
 #[derive(Default)]
 struct Inner {
@@ -478,6 +481,7 @@ struct Inner {
     views: crate::talk::Views,
     /// Where to look for the session in each of them, see `standing`.
     places: Mutex<HashMap<String, Arc<Mutex<crate::standing::Place>>>>,
+    on_doing: Arc<OnceLock<OnDoing>>,
     /// The terminals were handed over: they are elsewhere for a moment, not gone.
     moving: AtomicBool,
     /// Held while a program is exchanged. In the middle of it there is nothing to hand over.
@@ -1379,6 +1383,7 @@ impl PtyManager {
     ) -> Result<(), String> {
         let (terminals, asks) = (Arc::downgrade(&self.inner), self.inner.asks.clone());
         let waiting = Arc::clone(&self.inner.waiting);
+        let on_doing = Arc::clone(&self.inner.on_doing);
         let reader_id = id.to_string();
         let signs_in = lock(&self.inner.entries).get(id).and_then(|e| profiles::signs_in(&e.note));
         // Only such a one holds on to the table.
@@ -1421,6 +1426,11 @@ impl PtyManager {
                                 }
                                 if state == Some(State::Busy) && matches!(l.state, Some(State::Idle | State::Failed)) {
                                     l.began = crate::shelf::now();
+                                }
+                                // At once, and the next look says whether it is only something beside the prompt.
+                                if let (true, Some(tell)) = (state == Some(State::Busy) && l.state != state, on_doing.get()) {
+                                    l.told = Some((None, crate::talk::State::Answers, false));
+                                    tell(&reader_id, crate::talk::State::Answers, false);
                                 }
                                 if state != l.state {
                                     (l.state, l.since) = (state, Some(Instant::now()));
@@ -1502,6 +1512,8 @@ impl PtyManager {
         let first = {
             // One lock for both: no byte is in the replay and in the queue, or in neither.
             let mut l = lock(line);
+            // A new page has heard nothing yet.
+            l.told = None;
             let first = had.map(|(cols, rows, note)| (l.history.replay(), cols, rows, note));
             let ended = l.ended.clone().filter(|_| !l.changing);
             let out = (ended.is_none().then_some(tx), Arc::clone(&flow));
@@ -2010,6 +2022,13 @@ impl PtyManager {
         if l.said == said {
             (seen.says.own, seen.says.own_at, seen.says.began) = (l.state, said, began);
             l.becomes(crate::standing::stand(&seen.says, crate::shelf::now()));
+            let status = seen.says.status.as_deref();
+            let now = (pid, crate::talk::state_of(l.turn(), status), status == Some("shell") || l.stand.beside == Some(true));
+            // Under the lock, so that two looks cannot tell it in the wrong order.
+            if let Some(tell) = self.inner.on_doing.get().filter(|_| l.told != Some(now)) {
+                l.told = Some(now);
+                tell(id, now.1, now.2);
+            }
         }
         l.dialog = seen.says.status.as_deref() == Some("waiting");
         if l.touched && !l.dialog && l.typed == typed && crate::standing::arrived(l.entered, &seen.says.end) {
@@ -2076,6 +2095,11 @@ impl PtyManager {
     pub fn tells(&self, id: &str) -> bool {
         let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line));
         line.is_some_and(|l| lock(&l).state.is_some())
+    }
+
+    /// `f` hears what a session here does, each time that is something else: from all who say something about it.
+    pub fn on_doing(&self, f: impl Fn(&str, crate::talk::State, bool) + Send + Sync + 'static) {
+        let _ = self.inner.on_doing.set(Box::new(f));
     }
 
     /// Whether a turn runs there, see `standing`. None: not known yet, or it is not on this machine.
@@ -2849,6 +2873,9 @@ mod tests {
         let over = || serde_json::json!({ "type": "system", "subtype": "turn_duration", "uuid": "o", "timestamp": time(), "pendingBackgroundAgentCount": 1 });
 
         let mgr = PtyManager::default();
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let t = Arc::clone(&told);
+        mgr.on_doing(move |_, state, beside| lock(&t).push((state, beside)));
         let spec: PtySpec = serde_json::from_value(serde_json::json!({ "machine": "local", "kind": "shell", "cwd": "/", "cols": 200, "rows": 24 })).unwrap();
         let note = serde_json::json!({ "title": "Shop", "spec": { "kind": "claude", "cwd": "/w" } }).to_string();
         let shown = Arc::new(Mutex::new(String::new()));
@@ -2882,6 +2909,15 @@ mod tests {
         mgr.look_now(&id, false);
         assert_eq!((mgr.doing(&id), mgr.beside(&id), mgr.held(&id)), (Some(Doing::Rests), Some(true), None));
         assert!(!mgr.leavable(&id, false) && mgr.leavable(&id, true), "the agent would be lost");
+        // The window hears it although the terminal goes on saying "working"; before that from the terminal and from the first look.
+        assert_eq!(*lock(&told), [(crate::talk::State::Answers, false), (crate::talk::State::Answers, false), (crate::talk::State::Prompt, true)]);
+        std::thread::sleep(Duration::from_millis(5));
+        row(person(3, "and now"));
+        mgr.look_now(&id, false);
+        assert_eq!(lock(&told).last(), Some(&(crate::talk::State::Answers, false)), "a new turn beside the agent");
+        std::thread::sleep(Duration::from_millis(5));
+        row(over());
+        mgr.look_now(&id, false);
         assert_eq!(mgr.held_from_news(&id), Some(Held::Works), "its last answer may ask something");
         mgr.rests_long(&id);
         // A draft is not sent along.
@@ -3931,6 +3967,30 @@ mod windows_tests {
             std::thread::sleep(Duration::from_millis(50));
             !crate::os::alive(pid)
         })
+    }
+
+    /// Claude has never been seen to report there what it does, so only its own file speaks.
+    #[test]
+    fn the_window_hears_of_a_session_whose_terminal_says_nothing() {
+        use crate::talk::State;
+        let root = std::env::temp_dir().join(format!("tether-silent-{}", std::process::id()));
+        let file = root.join("sessions/7.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mut run = Run::start("echo up& set /p x=");
+        run.pump(20, |r| r.text().contains("up"));
+        run.mgr.set_note(&run.id, serde_json::json!({ "title": "Shop", "spec": { "kind": "claude", "cwd": "/w" } }).to_string());
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let t = Arc::clone(&told);
+        run.mgr.on_doing(move |_, state, beside| lock(&t).push((state, beside)));
+        lock(&run.mgr.inner.places).insert(run.id.clone(), Arc::new(Mutex::new(crate::standing::Place::at(run.mgr.pid(&run.id), file.clone()))));
+        for status in ["busy", "busy", "waiting", "shell", "idle"] {
+            std::fs::write(&file, serde_json::json!({ "sessionId": "0b0f6c1e-7a52-4d0e-9a51-3f0a8f0e1c12", "cwd": "/w", "status": status, "version": "2.1.358" }).to_string()).unwrap();
+            assert!(run.mgr.unclear().unwrap().contains(&run.id), "it is looked at all the while");
+            run.mgr.look_now(&run.id, false);
+        }
+        assert_eq!(*lock(&told), [(State::Answers, false), (State::Asks, false), (State::Prompt, true), (State::Prompt, false)]);
+        run.mgr.kill(&run.id).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

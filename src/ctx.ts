@@ -2,6 +2,8 @@
 import type { PtyInfo, SessionInfo } from "./api";
 import type { CommandId } from "./commands";
 import type { Kind, Notice } from "./ui/messages-pure";
+import type { EntryId, SettingsPart } from "./settings/pure";
+import type { Doing } from "./ui/signs";
 import type { FromTab } from "./waits/pure";
 
 export interface Workspace { machine: string; root: string; }
@@ -32,7 +34,7 @@ export interface ChooseOpts { title?: string; choices: Choice[]; cancelLabel?: s
 export interface FileNotice { text: string; actions: { id: string; label: string; run(): void }[]; }
 
 /** `state` in the program's own terms; `since` when it began, in ms, or 0 when that is not known. `news`: nobody has looked since it stopped. */
-export interface TabSays { state: string | null; since: number; news: boolean }
+export interface TabSays { state: string | null; since: number; news: boolean; /** something of it runs in the background */ beside: boolean }
 
 /** Answers for confirm, choose and pickPath in a smoke run, where nobody can click a dialog. */
 export interface DialogScript {
@@ -81,6 +83,8 @@ export interface AppEvents {
   "tab-says": void;
   /** What the menu bar can do, or has a tick at, may be something else now. */
   "menu-moved": void;
+  /** What the settings show is something else now: the apps, the buttons of the project, what is shared with other machines. */
+  "choices-moved": void;
   /** Terminal, files and web pages have another size of text. */
   "text-size": void;
   /** The Claude tab in front, by its key; null when a web page is, the persona, or nothing. */
@@ -89,6 +93,8 @@ export interface AppEvents {
   "tabs-aside": string[];
   /** The program of a Claude tab does something else now, or is another one. */
   "tab-told": string;
+  /** The page of a Claude tab is in front and says this of its session; null: it is not in front any more, or does not know. */
+  "talk-says": { key: string; says: Doing | null };
   "tab-gone": string;
   /** Show this session's claude.ai page: in its account's Remote view when that is set up, else the browser. */
   /** Show a Claude artifact in the Remote view of the account that can see it. */
@@ -112,6 +118,8 @@ export interface AppCtx {
   tabSays(s: SessionInfo): TabSays | null;
   /** The tabs whose program says that it waits, or that something broke. */
   asking(): FromTab[];
+  /** Opens the settings at this part, or at this entry. */
+  settings(at?: SettingsPart | EntryId): void;
   /** As its line in the menu bar does it. */
   command(id: CommandId): void;
   /** Claude's own `/cd`, typed into the session's tab; the person presses Enter. */

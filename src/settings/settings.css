@@ -1,0 +1,38 @@
+/* As high for each part, so that nothing jumps. */
+.set.ses-modal-backdrop { padding-top: 10vh; }
+.set .ses-modal { max-height: 80vh; }
+.set .ses-modal-body { display: flex; flex: 0 1 62rem; padding: 0; overflow: hidden; font-size: 1.3rem; }
+.set nav { flex: none; width: 15rem; padding: 0.8rem; overflow-y: auto; border-right: 1px solid var(--border); }
+.set nav > button { display: block; width: 100%; min-height: 2.8rem; padding: 0.2rem 1rem; border: 0; border-radius: 0.6rem; background: none; color: var(--fg-muted); font: inherit; text-align: left; cursor: pointer; }
+.set nav > button:hover { background: var(--bg-hover); color: var(--fg); }
+.set nav > button[aria-current] { background: var(--bg-active); color: var(--fg); font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); }
+.set section { flex: 1; min-width: 0; padding: 0.4rem 2rem 2rem; overflow-y: auto; overscroll-behavior: contain; }
+.set-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.8rem 1.6rem; min-height: 4.4rem; padding: 0.8rem 0; }
+.set-row + .set-row, .set-block + *, .set-row + .set-block { border-top: 1px solid var(--border); }
+.set-name { flex: 1 1 18rem; min-width: 0; }
+.set-block { padding: 1.2rem 0; }
+.set-block > h3 { margin-bottom: 0.6rem; font-size: 1.3rem; font-weight: 600; }
+.set-block > .ses-hint { margin-bottom: 0.8rem; }
+.set-pick { display: flex; flex: none; border: 1px solid var(--edge); border-radius: var(--radius); overflow: hidden; background: var(--bg-input); }
+.set-pick button { height: 2.6rem; padding: 0 1rem; border: 0; background: none; color: var(--fg-muted); font: inherit; font-size: 1.2rem; white-space: nowrap; cursor: pointer; }
+.set-pick button + button { border-left: 1px solid var(--border); }
+.set-pick button:hover { background: var(--bg-hover); color: var(--fg); }
+.set-pick button[aria-pressed="true"] { background: var(--bg-active); color: var(--fg); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
+.set-pick button:focus-visible { outline-offset: -2px; }
+.set input[role="switch"] { width: 1.6rem; height: 1.6rem; margin: 0; accent-color: var(--accent); }
+.set .ses-select { flex: none; }
+.set .ses-btn[aria-disabled="true"] { color: var(--fg-faint); }
+.set-steps { color: var(--fg-muted); font-size: 1.2rem; text-align: center; }
+.set-row[data-setting="apart"] .set-steps { min-width: 9rem; }
+.set-ticks { display: flex; flex-wrap: wrap; gap: 0.8rem 1.6rem; }
+.set-tick { display: inline-flex; align-items: center; gap: 0.6rem; }
+.set-also { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.8rem; padding-top: 1.2rem; }
+.set-line { display: flex; align-items: center; justify-content: space-between; gap: 0.8rem; min-height: 3.2rem; }
+.set-line > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.set-line > .ses-btn { height: 2.4rem; }
+.set-list > div:last-child:not(.set-line) { padding-top: 0.6rem; }
+.set-keys { width: 100%; border-collapse: collapse; }
+.set-keys th { padding: 0.5rem 1.2rem 0.5rem 0; font-weight: 400; text-align: left; }
+.set-keys td { text-align: right; white-space: nowrap; }
+.set-keys tr + tr > * { border-top: 1px solid var(--border); }
+.set-keys kbd { margin-left: 0.6rem; padding: 0.1rem 0.6rem; border: 1px solid var(--border); border-radius: 4px; color: var(--fg-muted); font: 1.2rem var(--font-ui); }

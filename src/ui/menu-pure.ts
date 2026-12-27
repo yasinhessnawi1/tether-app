@@ -9,7 +9,8 @@ export function stepIn(count: number, at: number, key: string): number | null {
   return key === "End" ? count - 1 : null;
 }
 
-const plain = (s: string) => s.toLocaleLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
+/** Without case and accents, as somebody types it. */
+export const plain = (s: string): string => s.toLocaleLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
 
 /**
  * The next line that begins with what was typed; null when none does. One letter, also typed again and

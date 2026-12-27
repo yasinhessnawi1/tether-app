@@ -173,6 +173,8 @@ export interface Layout {
   claudeEl: HTMLElement;
   shellEl: HTMLElement;
   /** The top bar: what is in front, and who else waits or is done. */
+  goBtn: HTMLElement;
+  settingsBtn: HTMLElement;
   hereEl: HTMLElement;
   countsEl: HTMLElement;
   toggleSidebar(): void;
@@ -224,6 +226,10 @@ export function buildLayout(app: HTMLElement): Layout {
   const countsEl = h("div", { class: "top-counts" });
   const btnSidebar = iconBtn("side", `Toggle sidebar (${keyText("sidebar", IS_MAC)})`);
   const btnShell = iconBtn("panel", `Toggle shell panel (${keyText("panel", IS_MAC)} or Ctrl+\`)`);
+  const goBtn = h("button", { class: "top-go", type: "button", title: `Go to anything (${keyText("go", IS_MAC)})`, "aria-label": "Go to anything", "aria-haspopup": "dialog", "data-agent": LEVELS.go }, icon("find"), h("span", null, "Go to anything"), h("kbd", null, keyText("go", IS_MAC)));
+  const settingsBtn = iconBtn("settings", `Settings (${keyText("settings", IS_MAC)})`);
+  settingsBtn.dataset.agent = LEVELS.settings;
+  settingsBtn.setAttribute("aria-haspopup", "dialog");
   btnSidebar.dataset.agent = LEVELS.sidebar;
   btnShell.dataset.agent = LEVELS.panel;
   const sides = ([["file", "File", "Show the file"], ["both", "Both", "Show them side by side all the same"], ["claude", "Claude", "Show Claude"]] as const).map(([show, label, title]) => {
@@ -240,7 +246,7 @@ export function buildLayout(app: HTMLElement): Layout {
   /** There while a file and Claude do not fit side by side. */
   const pick = h("div", { class: "lay-room lay-hidden", role: "group", "aria-label": "File and Claude", "data-agent": LEVELS.room }, ...sides.map(([, b]) => b));
   // What is in front takes the room that is left, so nothing beside it moves when a count or the switch comes.
-  const top = h("div", { class: "lay-top", "data-part": "top" }, btnSidebar, hereEl, countsEl, pick, btnShell);
+  const top = h("div", { class: "lay-top", "data-part": "top" }, btnSidebar, goBtn, hereEl, countsEl, pick, btnShell, settingsBtn);
   top.setAttribute("data-tauri-drag-region", "");
 
   // sidebar
@@ -475,6 +481,8 @@ export function buildLayout(app: HTMLElement): Layout {
     editorEl,
     claudeEl,
     shellEl,
+    goBtn,
+    settingsBtn,
     hereEl,
     countsEl,
     toggleSidebar,

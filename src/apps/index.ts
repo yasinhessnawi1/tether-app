@@ -5,17 +5,19 @@ import { openForm } from "../docs/form";
 import { h } from "../dom";
 import { errText } from "../sessions/modal";
 import { icon } from "../ui/icons";
+import type { MenuLine } from "../ui/menu";
 import { lineOf, type Entry } from "../ui/fit";
 import { APPS, APP_IDS, entryName, entrySite, parseApps, sameEntry, type AppEntry } from "./pure";
 
 export const LS_APPS = "tether.apps";
 
 /** The person's apps, the same at every project: real pages in tabs, or in the browser. The links of the project in front stand in the line above, see docs/bar.ts. */
-export function mountApps(ctx: AppCtx): HTMLElement {
+export function mountApps(ctx: AppCtx): { el: HTMLElement; all(): Entry[]; more(): MenuLine[] } {
   const list = () => parseApps(localStorage.getItem(LS_APPS));
   const save = (next: AppEntry[]) => {
     localStorage.setItem(LS_APPS, JSON.stringify(next));
     draw();
+    ctx.emit("choices-moved", undefined);
   };
   const browser = (url: string) => void openUrl(url).catch((e) => ctx.toast("Could not open the browser: " + errText(e), "error"));
 
@@ -41,11 +43,11 @@ export function mountApps(ctx: AppCtx): HTMLElement {
       },
     });
 
-  const line = lineOf("apps-row", "More apps", () =>
+  const more = (): MenuLine[] =>
     APP_IDS.map((app) => ({ app, account: "" }))
       .filter((e) => !list().some((x) => sameEntry(x, e)))
-      .map((e) => ({ label: "Add " + entryName(e), action: () => save([...list(), e]) })),
-  );
+      .map((e) => ({ label: "Add " + entryName(e), action: () => save([...list(), e]) }));
+  const line = lineOf("apps-row", "More apps", more);
   const entry = (e: AppEntry): Entry => {
     const tab = entrySite(e) !== null;
     return {
@@ -65,5 +67,5 @@ export function mountApps(ctx: AppCtx): HTMLElement {
   };
   const draw = () => line.set(null, list().map(entry));
   draw();
-  return line.el;
+  return { el: line.el, all: () => list().map(entry), more };
 }
