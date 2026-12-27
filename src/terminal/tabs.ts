@@ -6,6 +6,7 @@ import { pageFor } from "../remote/pure";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { h } from "../dom";
 import { PLACES } from "../layout/bar";
+import { siteName } from "../look/pure";
 import { IS_MAC } from "../platform";
 import { icon, setSign, sign, type Sign } from "../ui/icons";
 import { openMenu, type MenuItem, type MenuLine } from "../ui/menu";
@@ -55,6 +56,9 @@ export type Front =
   /** `opened`: the address its tab was opened for. */
   | { kind: "page"; page: PageInfo; opened: string }
   | { kind: "place"; name: Fixed["name"] };
+
+/** One of the open tabs, for a list of them. `about`: what stands beside its title. */
+export interface OpenTab { key: string; pty: string | null; title: string; about: string; sign: Sign; front: boolean; /** Back leads to it. */ before: boolean }
 
 /** A terminal in front, for the page that lies in its pane. */
 export interface FrontTab {
@@ -350,6 +354,22 @@ export class TermTabs {
       if (t === this.active || !this.hasNews(t) || this.isAside(t) || (this.opts.pane === "claude" && has("term-tab-waits"))) return [];
       return [{ key: t.key, title: t.titleEl.textContent ?? "", finished: has("term-tab-done") }];
     });
+  }
+
+  /** All of them, the one that was in front last first. */
+  list(): OpenTab[] {
+    const last = this.last;
+    const order = [...this.recent.filter((t): t is Tab => !("name" in t) && this.there(t))];
+    return [...order, ...this.tabs.filter((t) => !order.includes(t))].map((t) => ({
+      key: t.key,
+      pty: t.view.ptyId,
+      title: t.titleEl.textContent ?? "",
+      // A page calls itself what it likes; where it is cannot be made up.
+      about: t.view instanceof PageView ? siteName(t.view.info.url) : [this.wordFor(t), t.subEl.textContent].filter(Boolean).join(", "),
+      sign: t.signEl.dataset.sign as Sign,
+      front: t === this.active,
+      before: t === last,
+    }));
   }
 
   canStep(): boolean {

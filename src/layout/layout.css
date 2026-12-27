@@ -18,6 +18,12 @@
 }
 .lay-top .icon-btn { width: 2.8rem; height: 2.8rem; border-radius: var(--radius); }
 
+.top-go { flex: none; display: flex; align-items: center; gap: 0.8rem; height: 2.8rem; padding: 0 0.8rem; border: 1px solid var(--edge); border-radius: var(--radius); background: var(--bg-input); color: var(--fg-muted); white-space: nowrap; }
+.top-go:hover { background: var(--bg-hover); color: var(--fg); }
+.top-go > .icon { flex: none; width: 1.4rem; height: 1.4rem; }
+.top-go > kbd { font: 1.2rem var(--font-ui); }
+[data-room="small"] .top-go > :not(.icon) { display: none; }
+
 /* What is in front. Where it gets narrow the folder goes first, then the machine and the account, then the title.
    So large a number, for a title that is cut by a part of a pixel has its dots already. */
 .top-here { flex: 1 1 40rem; min-width: 0; display: flex; align-items: center; gap: 0.8rem; line-height: 2.8rem; white-space: nowrap; }

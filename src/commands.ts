@@ -51,6 +51,7 @@ export const COMMANDS = {
   phone: none,
   room: none,
   "memory-map": none,
+  go: both("P"),
   back: both("L"),
   part: both("E"),
   "tab-next": { mac: ["Ctrl+Tab"], other: ["Ctrl+Tab"] },
@@ -70,8 +71,63 @@ export type CommandId = keyof typeof COMMANDS;
 export const IDS = Object.keys(COMMANDS) as CommandId[];
 export const isCommand = (id: string): id is CommandId => Object.hasOwn(COMMANDS, id);
 
-/** For what comes later: go to anything, the settings, and read or terminal. Nothing else may take them. */
-export const RESERVED = [both("P"), both(","), both("I")];
+/** What each is called where it does not stand in the menu bar: there the heading above it says the rest. */
+export const NAMES: Record<CommandId, string> = {
+  new: "New idea or task…",
+  "new-session": "New session…",
+  "new-terminal": "New terminal",
+  "save-pdf": "Save as PDF…",
+  close: "Close tab",
+  find: "Find…",
+  sidebar: "Sidebar",
+  panel: "Terminal panel",
+  face: "Session as page, or all projects",
+  projects: "All projects",
+  "text-larger": "Larger text",
+  "text-smaller": "Smaller text",
+  "text-usual": "Usual text size",
+  "size-90": "Text size: 90%",
+  "size-100": "Text size: 100%",
+  "size-110": "Text size: 110%",
+  "size-125": "Text size: 125%",
+  "size-150": "Text size: 150%",
+  "size-175": "Text size: 175%",
+  "size-200": "Text size: 200%",
+  "files-larger": "Terminal and files larger",
+  "files-smaller": "Terminal and files smaller",
+  "theme-system": "Theme: as the system",
+  "theme-light": "Theme: light",
+  "theme-dark": "Theme: dark",
+  contrast: "More contrast",
+  "terminal-dark": "Terminal always dark",
+  "colours-before": "Colours of before",
+  "cursor-blinks": "Cursor blinks",
+  calm: "Nothing moves",
+  pages: "Sessions as pages…",
+  "machine-add": "Add a machine…",
+  "machines-check": "Check the connections…",
+  "same-settings": "Same settings…",
+  phone: "Your phone…",
+  room: "Agents",
+  "memory-map": "Memory map…",
+  go: "Go to anything…",
+  back: "Tab before, and back",
+  part: "Next part of the window",
+  "tab-next": "Next tab",
+  "tab-previous": "Previous tab",
+  "tab-1": "Tab 1",
+  "tab-2": "Tab 2",
+  "tab-3": "Tab 3",
+  "tab-4": "Tab 4",
+  "tab-5": "Tab 5",
+  "tab-6": "Tab 6",
+  "tab-7": "Tab 7",
+  "tab-8": "Tab 8",
+  "tab-9": "Tab 9",
+};
+
+/** For what comes later: the settings, and read or terminal. Nothing else may take them. */
+export const RESERVED = [both(","), both("I")];
 
 /** Letters by what they type, digits by where they lie: on some keyboards they type something else, and with Shift on all. */
 function fits(e: Keys, written: string): boolean {

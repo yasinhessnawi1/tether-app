@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { COMMANDS, RESERVED, commandOf, isCommand, keyText, nextPart, stepped, type CommandId, type Part } from "./commands";
+import { COMMANDS, NAMES, RESERVED, commandOf, isCommand, keyText, nextPart, stepped, type CommandId, type Part } from "./commands";
 import { SIZES } from "./look/pure";
 import { keyAction } from "./terminal/keys";
 
@@ -35,6 +35,8 @@ describe("the keys", () => {
     ["a French digit", press("Cmd+1", { key: "&" }), true, "tab-1"],
     ["a digit of the number pad", press("Cmd+1", { code: "Numpad1" }), true, null],
     ["the key left of 1 on a Norwegian Mac", press("Ctrl+x", { key: "§", code: "Backquote" }), true, "panel"],
+    ["what prints elsewhere", press("Cmd+P"), true, "go"],
+    ["a program's own Ctrl+P", press("Ctrl+P"), false, null],
     ["with Caps Lock", press("Cmd+L", { key: "L" }), true, "back"],
     ["Shift tells two apart on a Mac", press("Cmd+Shift+N"), true, "new-session"],
     ["and nothing is taken that has none", press("Cmd+Shift+L"), true, null],
@@ -62,6 +64,12 @@ describe("the menu bar", () => {
     const other = (id: string, first?: string) => ({ "text-larger": "Ctrl++", "text-smaller": "Ctrl+-", "text-usual": "Ctrl+0" })[id] ?? first ?? "";
     expect(lines.map(([id, , mac, elsewhere]) => [id, mac, elsewhere]).sort()).toEqual(all.map(([id, c]) => [id, c.mac[0] ?? "", other(id, c.other[0])]).sort());
     expect(lines.every(([id, label]) => isCommand(id) && !!label)).toBe(true);
+  });
+
+  it("calls them what the rest of the window calls them", () => {
+    const other = lines.filter(([id, label]) => !NAMES[id as CommandId].toLowerCase().endsWith(label.toLowerCase()));
+    expect(other).toEqual([]);
+    expect(new Set(Object.values(NAMES)).size).toBe(all.length);
   });
 
   it("has each size of text", () => {

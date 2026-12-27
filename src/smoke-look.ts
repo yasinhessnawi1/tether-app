@@ -32,7 +32,7 @@ const must = async (what: () => boolean, why: string | (() => string), ms = 5000
 const named = (el: Element | null): string => (el ? el.tagName.toLowerCase() + (el.className ? "." + String(el.className).split(" ").join(".") : "") : "nothing");
 
 // Key codes of a Mac.
-const KEY = { tab: "48", escape: "53", enter: "36", backquote: "50", b: "11", e: "14", l: "37", t: "17", one: "18", two: "19", nine: "25", n: "45", w: "13", j: "38", equal: "24", minus: "27", zero: "29", down: "125", up: "126", home: "115", end: "119", q: "12", f: "3", left: "123", right: "124", f10: "109" };
+const KEY = { tab: "48", escape: "53", enter: "36", backquote: "50", b: "11", e: "14", l: "37", t: "17", one: "18", two: "19", nine: "25", n: "45", w: "13", j: "38", equal: "24", minus: "27", zero: "29", down: "125", up: "126", home: "115", end: "119", q: "12", f: "3", p: "35", del: "51", left: "123", right: "124", f10: "109" };
 
 export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<void> {
   const claude = hd.claude!;
@@ -912,7 +912,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await must(() => /Draw the garden map/.test(text(".top-title")) && text(".top-state") === "ready", () => "it says " + text(".top-here"));
     const about = shown(".top-about > *").map((e) => e.textContent ?? "");
     if (about.length !== 3 || about.some((t) => !t) || !/garden-map$/.test(about[2])) throw new Error("account, machine and folder are " + about.join(" | "));
-    for (const [sel, level] of [[".lay-top > [title^='Toggle sidebar']", "free"], [".lay-top > [title^='Toggle shell']", "free"], [".top-back", "ask"], [".top-folder", "each"]] as const)
+    for (const [sel, level] of [[".top-go", "never"], [".lay-top > [title^='Toggle sidebar']", "free"], [".lay-top > [title^='Toggle shell']", "free"], [".top-back", "ask"], [".top-folder", "each"]] as const)
       if (one(sel).dataset.agent !== level) throw new Error(sel + " is " + one(sel).dataset.agent);
 
     // Back leads to what was in front, and names it before.
@@ -991,6 +991,105 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await key(KEY.b, "command");
     await resize(LARGE);
     return "says " + about.join(", ");
+  });
+
+  await check("go to anything", async () => {
+    const tab = (title: string) => one(".lay-claude .term-tab", title);
+    const field = () => one(".go-field") as HTMLInputElement;
+    const chosen = () => one('.go-row[aria-selected="true"]').textContent ?? "";
+    const heads = () => shown(".go-list h3").map((e) => e.firstChild?.textContent).join();
+    const opens = async () => {
+      await key(KEY.p, "command");
+      await must(() => dialogTitle() === "Go to anything" && document.activeElement === field(), () => "Cmd+P opened " + dialogTitle() + ", the keyboard is in " + named(document.activeElement));
+    };
+    const looksFor = async (words: string) => {
+      field().select();
+      await hand("type " + words);
+    };
+    await click(tab("Give every plant its colour"));
+    await click(tab("Draw the garden map"));
+    await opens();
+    if (dialog()!.dataset.agent !== "never") throw new Error("a session may press in it");
+    if (field().value) throw new Error("the field holds " + field().value);
+    // Nothing typed: who needs the person comes first, then where they came from.
+    if (!/^Needs you,Before this,Open/.test(heads()) || !chosen().includes("Read the tide table")) throw new Error("at first it has " + heads() + ", chosen is " + chosen());
+    if (new Set(shown(".go-row").map((r) => r.querySelector(".go-title")?.textContent)).size !== shown(".go-row").length) throw new Error("something stands there twice");
+    if (env.pictures) {
+      const usual = hd.ctx.theme();
+      for (const theme of [usual === "dark" ? "light" : "dark", usual] as const) {
+        document.documentElement.dataset.theme = theme;
+        hd.ctx.emit("theme", theme);
+        await picture(theme + "-go");
+      }
+    }
+    await key(KEY.down);
+    if (!chosen().includes("Give every plant")) throw new Error("the arrow down led to " + chosen());
+    await key(KEY.enter);
+    await must(() => !dialog() && inFront().includes("Give every plant"), () => "Enter led to " + inFront());
+    await keyboardIn(".lay-claude", "after Enter");
+
+    // By some letters, in any order, of the title and of what stands beside it.
+    await opens();
+    await looksFor("map draw");
+    await must(() => shown(".go-row").length === 1 && chosen().includes("Draw the garden map"), () => "for 'map draw' there is " + gist(shown(".go-row").map((r) => r.textContent).join("; ")));
+    // What can be done with it, and back to the field.
+    await key(KEY.right);
+    await must(() => shown(".ses-menu").length === 1 && !!document.activeElement?.closest(".ses-menu"), "the arrow right opened no menu");
+    if (shown(".ses-menu-item").some((e) => e.dataset.agent !== "never")) throw new Error("a session may press in the menu");
+    if (env.pictures) await picture(hd.ctx.theme() + "-go-menu");
+    await key(KEY.escape);
+    await must(() => !shown(".ses-menu").length && document.activeElement === field(), () => "after the menu the keyboard is in " + named(document.activeElement) + ", the dialog is " + dialogTitle());
+    // It asks what its own line asks.
+    await key(KEY.right);
+    await click(one(".ses-menu-item", "Rename"));
+    await must(() => dialogTitle() === "Rename session", () => "Rename opened " + dialogTitle());
+    await key(KEY.escape);
+    await noDialog();
+
+    // A command, a file of the list, a project.
+    await opens();
+    await looksFor("contrast");
+    await key(KEY.enter);
+    await must(() => document.documentElement.dataset.contrast === "more", "no more contrast");
+    await opens();
+    await looksFor("contrast");
+    await must(() => /on$/.test(chosen()), () => "it does not say that it is on: " + chosen());
+    await key(KEY.enter);
+    await must(() => !document.documentElement.dataset.contrast, "more contrast stayed");
+    await opens();
+    await looksFor("readme");
+    await must(() => heads() === "Files", () => "for a file there is " + heads());
+    await key(KEY.enter);
+    await must(() => hd.editor!.count() === 1, "the file did not open");
+    await closeFiles();
+    await opens();
+    await looksFor("harbour");
+    await must(() => shown(".go-row").length > 1, () => "for 'harbour' there is " + heads());
+    if (env.pictures) await picture(hd.ctx.theme() + "-go-letters");
+    // Words that fit nothing begin something new.
+    await looksFor("water the kale");
+    await must(() => !shown(".go-row").length && /Nothing fits/.test(one(".go-none").textContent ?? ""), "it does not say that nothing fits");
+    if (env.pictures) await picture(hd.ctx.theme() + "-go-nothing");
+    await key(KEY.enter);
+    await must(() => dialogTitle() === "New idea or task" && dialog()!.querySelector("textarea")!.value === "water the kale", () => "Enter opened " + dialogTitle());
+    dialog()!.querySelector("textarea")!.select();
+    await key(KEY.del);
+    await key(KEY.escape);
+    await noDialog();
+
+    // By its button, in a small window and with large text; and a click beside it closes it.
+    await wants("150%");
+    await resize(SMALL);
+    await click(one(".top-go"));
+    await must(() => dialogTitle() === "Go to anything", "its button opened nothing");
+    const r = dialog()!.getBoundingClientRect();
+    if (r.left < 0 || r.right > innerWidth || r.bottom > innerHeight) throw new Error("it does not fit a small window");
+    if (env.pictures) await picture(hd.ctx.theme() + "-go-small-text-150");
+    await hand(`click 12 ${innerHeight - 12} ${innerHeight}`);
+    await noDialog();
+    await wants("100%");
+    await resize(LARGE);
+    return "by letters, arrows, Enter and its menu";
   });
 
   await check("splitters", async () => {
@@ -1583,6 +1682,13 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       hd.ctx.scriptDialogs({});
     }
     said.push("Escape leaves the question at quitting");
+    await intoPage();
+    await key(KEY.p, "command");
+    await must(() => dialogTitle() === "Go to anything" && document.hasFocus() && !!document.activeElement?.matches(".go-field"), () => "Cmd+P in a web page: " + dialogTitle() + ", the keyboard is in " + named(document.activeElement) + ", the window has it: " + document.hasFocus());
+    await hand("type garden");
+    await must(() => shown(".go-row").some((r) => (r.textContent ?? "").includes(new URL(env.page!).host)), () => "a web page does not say where it is: " + gist(shown(".go-row").map((r) => r.textContent).join("; ")));
+    await key(KEY.escape);
+    await noDialog();
     // It is remembered for the site, and not for the terminals.
     await click(one(".lay-claude .term-tab-active"), "right");
     await click(menuEntry("Larger"));

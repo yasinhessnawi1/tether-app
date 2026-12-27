@@ -5,7 +5,7 @@ import { startPages } from "../remote/pages";
 import { keptPage } from "../remote/pure";
 import { basename, h } from "../dom";
 import { machineName } from "../names";
-import { TermTabs, type Fixed, type Front, type FrontTab, type KeptTab } from "./tabs";
+import { TermTabs, type Fixed, type Front, type FrontTab, type KeptTab, type OpenTab } from "./tabs";
 import { isSubcommand } from "../launch";
 import type { MenuItem } from "../ui/menu";
 import { asNow } from "../ui/who";
@@ -83,6 +83,7 @@ export interface ClaudeTabs {
   backTo(): string | null;
   front(): Front | null;
   news(): ReturnType<TermTabs["news"]>;
+  list(): OpenTab[];
   canStep(): boolean;
   /** Finds in the terminal in front. */
   find(): void;
@@ -131,6 +132,7 @@ export interface ShellTabs {
   closeAll(): void;
   requestCloseActive(): Promise<boolean>;
   news(): ReturnType<TermTabs["news"]>;
+  list(): OpenTab[];
   activate(key: string): boolean;
   step(by: 1 | -1): void;
   canStep(): boolean;
@@ -354,6 +356,7 @@ export function mountClaudeTabs(el: HTMLElement, ctx: AppCtx, opts: ClaudeTabsOp
     backTo: () => tabs?.backTo() ?? null,
     front: () => tabs?.front() ?? null,
     news: () => tabs?.news() ?? [],
+    list: () => tabs?.list() ?? [],
     canStep: () => tabs?.canStep() ?? false,
     find: () => tabs?.find(),
     requestCloseActive(end) {
@@ -463,6 +466,7 @@ export function mountShellTabs(el: HTMLElement, ctx: AppCtx): ShellTabs {
     canStep: () => tabs?.canStep() ?? false,
     find: () => tabs?.find(),
     news: () => tabs?.news() ?? [],
+    list: () => tabs?.list() ?? [],
     activate: (key) => tabs?.activateKey(key) ?? false,
     requestCloseActive() {
       return tabs ? tabs.requestCloseActive() : Promise.resolve(false);

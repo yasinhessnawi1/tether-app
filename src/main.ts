@@ -41,6 +41,7 @@ import { openCheckDialog } from "./devices/check";
 import { openPhoneDialog } from "./devices/phone";
 import { openOwnDialog } from "./own/dialog";
 import { openIdea } from "./idea/index";
+import { openGo } from "./go";
 import { startDrive } from "./drive/index";
 import { mountClaudeTabs, mountShellTabs } from "./terminal/index";
 import { mountPersona } from "./persona/index";
@@ -1038,6 +1039,12 @@ function start(): void {
 
   ctx.on("editor-tabs", (n) => layout.setEditorVisible(n > 0));
 
+  /** One of the tabs, here or in the terminal panel. */
+  const goToTab = (key: string) => {
+    if (claudeTabs?.activate(key)) return;
+    layout.setShellVisible(true);
+    shellTabs?.activate(key);
+  };
   const top = mountTop(layout.hereEl, layout.countsEl, ctx, {
     front: () => claudeTabs?.front() ?? null,
     about(key) {
@@ -1062,11 +1069,7 @@ function start(): void {
     },
     waiting: () => sessions?.needs() ?? [],
     news: () => [...(claudeTabs?.news() ?? []), ...(shellTabs?.news() ?? [])],
-    goTo(key) {
-      if (claudeTabs?.activate(key)) return;
-      layout.setShellVisible(true);
-      shellTabs?.activate(key);
-    },
+    goTo: goToTab,
     seen: () => document.hasFocus() && layout.claudeEl.offsetParent !== null,
   });
   // A file or the sidebar takes its place, or gives it back.
@@ -1193,6 +1196,7 @@ function start(): void {
   };
 
   layout.onToggleShell(toggleShell);
+  layout.goBtn.addEventListener("click", () => ctx.command("go"));
   layout.onRoom((show) => show === "claude" && claudeTabs?.focus());
 
   // ---- closing a tab, quitting -------------------------------------------
@@ -1373,6 +1377,34 @@ function start(): void {
 
   // ---- commands: the keys and the menu -----------------------------------
 
+  const openGoHere = () => {
+    const [on, off] = [ticks(), cannot()];
+    openGo(ctx, {
+      needs: () => sessions?.needs() ?? [],
+      news: () => [...(claudeTabs?.news() ?? []), ...(shellTabs?.news() ?? [])],
+      tabs() {
+        const own = (claudeTabs?.list() ?? []).map((t) => {
+          const rec = tabRecs.get(t.key);
+          return { ...t, session: rec?.session ? keyOf(rec.machine, rec.session.sessionId) : null };
+        });
+        return [...own, ...(shellTabs?.list() ?? []).map((t) => ({ ...t, session: null, before: false, front: t.front && !own.length }))];
+      },
+      sessions: () => sessions?.all() ?? [],
+      lines: (s) => sessions?.lines(s) ?? [],
+      files() {
+        const { files, active } = editor?.files() ?? { files: [], active: -1 };
+        return [...files.filter((_, i) => i !== active), ...files.slice(Math.max(0, active), active + 1)].map((f) => ({ ...f, open: true })).concat((fileTree?.files() ?? []).map((f) => ({ ...f, open: false })));
+      },
+      commands: () => IDS.filter((id) => !off[id]).map((id) => ({ id, on: on[id] ?? null })),
+      showTab: goToTab,
+      showFolder(at) {
+        ctx.setWorkspace(at);
+        layout.showLower("files");
+      },
+      newSessionIn: (at) => sessions?.newSessionIn(at),
+    });
+  };
+
   const does: Record<CommandId, () => void> = {
     new: () => void openIdea(ctx).catch((e: unknown) => ctx.toast("Could not start: " + errText(e), "error")),
     "new-session": () => sessions?.newSession(),
@@ -1412,6 +1444,7 @@ function start(): void {
     phone: () => void openPhoneDialog(ctx),
     room: () => agents?.show(),
     "memory-map": () => void openMind(ctx),
+    go: openGoHere,
     back: () => claudeTabs?.goBack(),
     part: toNextPart,
     "tab-next": () => stepTab(1),
@@ -1463,6 +1496,7 @@ function start(): void {
       "files-larger": apart >= MOST_APART,
       "files-smaller": apart <= -MOST_APART,
       pages: !talk,
+      phone: !IS_MAC,
       back: !claudeTabs?.canGoBack(),
       part: !ownPart() && !partAfter(),
       "tab-next": !canStep(),

@@ -72,6 +72,9 @@ interface MachineState {
 /** `away`: its machine does not answer. */
 interface RowSays { sign: Sign; since: number; away?: boolean; beside?: boolean }
 
+/** A session of the list. `also`: more words that a search finds it by. */
+export interface Known { s: SessionInfo; title: string; account: string; /** its folder, as it is written for the person */ folder: string; archived: boolean; sign: Sign; also: string }
+
 const LS_VIEW = "tether.ses.view";
 const LS_OPEN = "tether.ses.open";
 const LS_LIMITS = "tether.ses.limits";
@@ -132,7 +135,7 @@ async function copyText(text: string): Promise<void> {
 }
 
 /** `showQuestion`: its card under Questions. */
-export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (a: Ask) => void): { /** The dialog for an empty session. */ newSession(): void; /** Claude's questions, as Questions has them. */ asks(all: Ask[]): void; /** Opens the room of the agents that waits for the person, or null. */ room(open: (() => void) | null): void; /** The lower part of the sidebar is folded, so there is room. */ tall(on: boolean): void; refresh(): Promise<void>; /** Goes on with a session under the account of this name; the person has agreed. */ continueWith(s: SessionInfo, account: string): Promise<void>; /** Those that run on this Mac. */ live(): SessionInfo[]; /** Who needs the person now. */ needs: Waits["now"]; addMachine(): void } {
+export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (a: Ask) => void): { /** The dialog for an empty session. */ newSession(): void; /** Claude's questions, as Questions has them. */ asks(all: Ask[]): void; /** Opens the room of the agents that waits for the person, or null. */ room(open: (() => void) | null): void; /** The lower part of the sidebar is folded, so there is room. */ tall(on: boolean): void; refresh(): Promise<void>; /** Goes on with a session under the account of this name; the person has agreed. */ continueWith(s: SessionInfo, account: string): Promise<void>; /** Those that run on this Mac. */ live(): SessionInfo[]; /** Who needs the person now. */ needs: Waits["now"]; addMachine(): void; /** All that are loaded, as the list calls them. */ all(): Known[]; /** What can be done with one, as its menu has it. */ lines(s: SessionInfo): MenuLine[]; newSessionIn(at: { machine: string; cwd: string }): void } {
   let memory: Record<string, number> = {};
   const memoryOf = (s: SessionInfo) => (s.live && s.machine === "local" ? (memory[s.live.pid] ?? 0) : 0);
   let machines: Machine[] = [];
@@ -334,13 +337,14 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
     if (keys.length > 2000) for (const k of keys.slice(0, keys.length - 1500)) delete openState[k];
     lsSet(LS_OPEN, JSON.stringify(openState));
   };
+  /** Everything that a search finds a session by. */
+  const wordsOf = (s: SessionInfo): string => {
+    const p = profileOf(s.machine, s.configDir);
+    return [s.title, s.ownTitle, s.cwd, s.lastPrompt, s.profileName, p?.name, p?.email, p?.org, s.gitBranch, s.sessionId, s.machine].filter(Boolean).join("\n");
+  };
   const matches = (s: SessionInfo, q: string): boolean => {
     if (!q) return true;
-    const p = profileOf(s.machine, s.configDir);
-    const hay = [s.title, s.ownTitle, s.cwd, s.lastPrompt, s.profileName, p?.name, p?.email, p?.org, s.gitBranch, s.sessionId, s.machine]
-      .filter(Boolean)
-      .join("\n")
-      .toLowerCase();
+    const hay = wordsOf(s).toLowerCase();
     return q.split(/\s+/).every((w) => hay.includes(w));
   };
   const titleOf = (s: SessionInfo) => (s.title || s.lastPrompt || "").trim() || "Session " + s.sessionId.slice(0, 8);
@@ -582,6 +586,9 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
   }
 
   function sessionMenu(s: SessionInfo, x: number, y: number): void {
+    openMenu(x, y, sessionLines(s), "ask");
+  }
+  function sessionLines(s: SessionInfo): MenuLine[] {
     const kindOf = (id: string) => machines.find((m) => m.id === id)?.kind;
     const noFolder = !s.cwd ? "it has none" : s.cwdMissing ? "it is gone" : null;
     const unwritten = s.transcriptPath ? null : "nothing is written yet";
@@ -631,7 +638,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
         ),
       );
     }
-    openMenu(x, y, items, "ask");
+    return items;
   }
 
   // ---------------------------------------------------------------- rendering
@@ -1594,6 +1601,18 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
       if (why) throw new Error(why);
     },
     addMachine,
+    all: () =>
+      allSessions().map((s) => ({
+        s,
+        title: titleOf(s),
+        account: s.profileName || accountName(s.machine, s.configDir),
+        folder: shortPath(s.cwd, state.get(s.machine)?.home),
+        archived: archivedWhy(s) !== null,
+        sign: saysOf(s).sign,
+        also: wordsOf(s),
+      })),
+    lines: sessionLines,
+    newSessionIn: (at) => openNewSessionDialog(ctx, dialogData, at),
     newSession: () => openNewSessionDialog(ctx, dialogData),
     asks: waits.asks,
     needs: waits.now,

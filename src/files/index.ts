@@ -58,6 +58,8 @@ export function mountFileTree(
   refresh(): void;
   /** The active Claude tab changed; null when there is none. */
   setClaudeTarget(target: ClaudeTarget | null): void;
+  /** The files that are listed now, with those in open folders. */
+  files(): { machine: string; path: string; root: string }[];
   /** A message in place of the tree (the Remote tab's session is on no known machine); null takes it away. */
   setNotice(notice: FileNotice | null): void;
 } {
@@ -522,6 +524,7 @@ export function mountFileTree(
       }
     },
     refresh,
+    files: () => (ws ? visible().flatMap(({ entry }) => (entry.isDir ? [] : [{ machine: ws!.machine, path: entry.path, root: ws!.root }])) : []),
     setClaudeTarget(target) {
       claudeTarget = target ? { machine: target.machine, cwd: target.cwd } : null;
     },
