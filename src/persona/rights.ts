@@ -36,8 +36,6 @@ const GAPS = [
   "A marked command is known by its words and its folder. What it reaches through a file or a setting elsewhere is not seen.",
   "A workflow is known by its name, its branch and what it is given, and not by its text.",
   "A message counts as yours when you send it with a key that the terminal shows. With another send key, such as F5, that turn counts as nobody's.",
-  "A push to a branch that is marked as test also merges a pull request whose commits are in it, whatever its checks say.",
-  "A pull request for which somebody has turned on GitHub's auto-merge lands by itself after a push to it.",
   "What another service does when a branch moves, such as Vercel, Netlify or Pages. Mark a branch from which it publishes yourself.",
   "A test at a pull request counts as harmless when it names no environment, no secret and no write right. A repository can give all workflows write rights by itself.",
   "A turn that starts by itself right after you wrote in the same session can count as yours.",

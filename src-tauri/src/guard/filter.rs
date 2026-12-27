@@ -51,6 +51,9 @@ fn reaches(text: &str, others: &[(String, Option<String>)], deep: u32) -> Option
     if text.contains("write-all") || WRITES.iter().any(|k| given(k, Some("write"))) {
         return Some("It starts at a push to a pull request and may write on GitHub or sign in elsewhere.");
     }
+    if SAYS.iter().any(|k| given(k, Some("write"))) {
+        return Some("It starts at a push to a pull request and may write comments.");
+    }
     for l in text.lines().filter(|l| l.contains(".github/workflows/") && l.contains("uses")) {
         let name = l.split_once("uses").and_then(|(_, r)| word(r.trim_start_matches(['"', '\'']).trim_start().strip_prefix(':')?));
         let called = name.as_deref().and_then(|n| n.strip_prefix(HERE)).and_then(|n| others.iter().find(|(o, _)| o.to_lowercase() == n));
@@ -66,8 +69,10 @@ fn reaches(text: &str, others: &[(String, Option<String>)], deep: u32) -> Option
     None
 }
 
-/// What a workflow can be given for GitHub. With some of them it writes to people.
-const WRITES: &[&str] = &["id-token", "contents", "packages", "deployments", "actions", "checks", "statuses", "pages", "pull-requests", "issues", "discussions", "security-events", "attestations", "repository-projects", "models"];
+/// What a workflow can be given for GitHub.
+const WRITES: &[&str] = &["id-token", "contents", "packages", "deployments", "actions", "checks", "statuses", "pages", "security-events", "attestations", "repository-projects", "models"];
+/// With these it writes to people.
+const SAYS: &[&str] = &["pull-requests", "issues", "discussions"];
 
 fn has(text: &str, w: &str) -> bool {
     text.split(|c: char| !c.is_alphanumeric() && c != '_').any(|x| x == w)
@@ -382,8 +387,8 @@ mod tests {
             ("    permissions:\n      deployments: write\n", "may write"),
             ("    permissions:\n      actions: write\n", "may write"),
             ("    permissions:\n      checks: write\n", "may write"),
-            ("    permissions:\n      pull-requests: write\n", "may write"),
-            ("    permissions: { issues: write }\n", "may write"),
+            ("    permissions:\n      pull-requests: write\n", "may write comments"),
+            ("    permissions: { issues: write }\n", "may write comments"),
             ("  b:\n    uses: ./.github/workflows/live.yml\n", "names an environment"),
             ("  b:\n    uses: ./.github/workflows/odd.yml\n", "cannot be read"),
             ("  b:\n    uses: ./.github/workflows/none.yml\n", "cannot be read"),

@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 
 pub(crate) use git::{branch_key, goes, in_folder, merge_key, on_github, push_key, said, script_key, wants, workflows, Tree};
 #[cfg(all(test, unix))]
-pub(crate) use git::tests::{answers, goes_on};
+pub(crate) use git::tests::{goes_on, over, stand_in};
 pub(crate) use judge::{deploys, workflow};
 pub use judge::GAPS;
 pub use through::{passed, Passed};
@@ -45,7 +45,7 @@ const MOST: u64 = 16 * 1024 * 1024;
 const WAITS: &str = "This waits for the person. Push your own branch by itself, from its folder, or go on with something else.";
 /// Behind each of these.
 const AGAIN: &str = "If the person has just asked for this, it goes when they say it again after this turn has ended, at the computer it runs on.";
-const SILENT: &str = "This waits for the person. The other side did not say in time which branch is its first one, so nobody can say that yours is not that one. Try it again later, or go on with something else.";
+const SILENT: &str = "This waits for the person. The other side did not say in time how this branch stands there: which one is its first branch, and which pull requests are open for it. Try it again later, or go on with something else.";
 const UNWRITTEN: &str = "This waits for the person. What is let through is written down for the person first, and that failed. Go on with something else.";
 const UNASKED: &str = "This session asks for no permission, so only the person sets it going.";
 
@@ -155,7 +155,9 @@ fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value) 
                     // The card asks the person about it. It waits also when that cannot be written down.
                     through::note(dir, &[through(git::Went { what: through::UNMARKED, of: of.clone(), ..git::Went::default() })]);
                 }
-                return Some(no(&why.map_or(waits, |why| because(Some(why)))));
+                let also = place.also.take();
+                let why = why.map_or(waits, |why| because(Some(why)));
+                return Some(no(&if also.is_empty() { why } else { format!("{why} {also}") }));
             };
             let went: Vec<_> = went.into_iter().map(through).collect();
             (!went.is_empty() && !through::note(dir, &went)).then(|| no(UNWRITTEN))
