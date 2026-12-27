@@ -10,7 +10,7 @@ import { openMenu, type MenuFacts, type MenuItem, type MenuLine } from "../ui/me
 import { sessionSays, wordOf } from "../ui/signs";
 import { askedIdeas, newButton, openIdea } from "../idea";
 import { keyText } from "../commands";
-import { mountWaits } from "../waits/index";
+import { mountWaits, type Waits } from "../waits/index";
 import { keyOf, ROOM } from "../waits/pure";
 import type { Ask } from "../notch/pure";
 import { size, worthShowing } from "../memory/pure";
@@ -132,7 +132,7 @@ async function copyText(text: string): Promise<void> {
 }
 
 /** `showQuestion`: its card under Questions. */
-export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (a: Ask) => void): { /** The dialog for an empty session. */ newSession(): void; /** Claude's questions, as Questions has them. */ asks(all: Ask[]): void; /** Opens the room of the agents that waits for the person, or null. */ room(open: (() => void) | null): void; /** The lower part of the sidebar is folded, so there is room. */ tall(on: boolean): void; refresh(): Promise<void>; /** Goes on with a session under the account of this name; the person has agreed. */ continueWith(s: SessionInfo, account: string): Promise<void>; /** Those that run on this Mac. */ live(): SessionInfo[]; addMachine(): void } {
+export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (a: Ask) => void): { /** The dialog for an empty session. */ newSession(): void; /** Claude's questions, as Questions has them. */ asks(all: Ask[]): void; /** Opens the room of the agents that waits for the person, or null. */ room(open: (() => void) | null): void; /** The lower part of the sidebar is folded, so there is room. */ tall(on: boolean): void; refresh(): Promise<void>; /** Goes on with a session under the account of this name; the person has agreed. */ continueWith(s: SessionInfo, account: string): Promise<void>; /** Those that run on this Mac. */ live(): SessionInfo[]; /** Who needs the person now. */ needs: Waits["now"]; addMachine(): void } {
   let memory: Record<string, number> = {};
   const memoryOf = (s: SessionInfo) => (s.live && s.machine === "local" ? (memory[s.live.pid] ?? 0) : 0);
   let machines: Machine[] = [];
@@ -241,6 +241,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
       ctx.emit("tabs-aside", tabs);
       scheduleRender();
     },
+    changed: () => ctx.emit("needs-you", undefined),
     below: () => (lines().find((r) => r.tabIndex === 0) ?? lines()[0])?.focus(),
   });
   const root = h(
@@ -1595,6 +1596,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
     addMachine,
     newSession: () => openNewSessionDialog(ctx, dialogData),
     asks: waits.asks,
+    needs: waits.now,
     room(open) {
       openRoom = open;
       waits.room(!!open);

@@ -17,6 +17,8 @@ export interface WaitsHost {
   showQuestion(a: Ask): void;
   /** Others are put aside than before. `tabs`: their terminals here. */
   moved(tabs: string[]): void;
+  /** Others wait than before, or in another order. */
+  changed(): void;
   /** Down from the last row. */
   below(): void;
 }
@@ -29,6 +31,8 @@ export interface Waits {
   room(waits: boolean): void;
   /** The person has put this one aside, and it asks nothing new. */
   aside(key: string): boolean;
+  /** Who waits now, the most urgent first. */
+  now(): { key: string; tab: string | null; open(): void }[];
   /** The times go on. */
   times(): void;
   /** The keyboard comes up from the list. False: nothing is here. */
@@ -78,6 +82,7 @@ export function mountWaits(host: WaitsHost): Waits {
     }
   };
 
+  const who = (all: Wait[]) => all.map((w) => w.key + " " + (w.tab ?? "")).join("\n");
   const look = () => {
     const now = Date.now();
     const found = queue({ asks, list: host.list(), tabs: host.tabs(), room }, seen);
@@ -90,6 +95,7 @@ export function mountWaits(host: WaitsHost): Waits {
     const keys = Object.keys(later);
     if (keys.length) store(laterNow(later, found, new Set([...host.known(keys), ROOM]), now));
     asked = new Map(found.flatMap((w) => (w.tab === null ? [] : [[w.tab, w.text] as const])));
+    const before = who(waiting);
     waiting = found.filter((w) => !later[w.key]);
     put = found.filter((w) => later[w.key]);
     const tabs = put.flatMap((w) => (w.tab === null ? [] : [w.tab]));
@@ -98,6 +104,7 @@ export function mountWaits(host: WaitsHost): Waits {
       told = which;
       host.moved(tabs);
     }
+    if (who(waiting) !== before) host.changed();
     draw();
   };
 
@@ -279,6 +286,7 @@ export function mountWaits(host: WaitsHost): Waits {
       look();
     },
     aside: (key) => key in later,
+    now: () => waiting.map((w) => ({ key: w.key, tab: w.tab, open: () => host.open(today(w)) })),
     times,
     fromBelow() {
       const last = goOf(rowsNow().pop());

@@ -5,8 +5,9 @@ import { PageView } from "../remote/pages";
 import { pageFor } from "../remote/pure";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { h } from "../dom";
+import { PLACES } from "../layout/bar";
 import { IS_MAC } from "../platform";
-import { icon, setSign, sign } from "../ui/icons";
+import { icon, setSign, sign, type Sign } from "../ui/icons";
 import { openMenu, type MenuItem } from "../ui/menu";
 import { programFacts, signOf, wordOf } from "../ui/signs";
 import { as, who, type Who } from "../ui/who";
@@ -47,6 +48,13 @@ export interface Fixed {
   shown(on: boolean): void;
   focus(): void;
 }
+
+/** What is in front, for the top bar. */
+export type Front =
+  | { kind: "tab"; key: string; pty: string | null; title: string; sign: Sign; since: number; beside: boolean }
+  /** `opened`: the address its tab was opened for. */
+  | { kind: "page"; page: PageInfo; opened: string }
+  | { kind: "place"; name: Fixed["name"] };
 
 /** A terminal in front, for the page that lies in its pane. */
 export interface FrontTab {
@@ -125,6 +133,8 @@ interface Tab {
   worked: boolean;
   /** When its program started here; 0 for one that ran before. */
   since: number;
+  /** Of a page: the address it was opened for. */
+  opened?: string;
 }
 
 /** A program may animate its title; the tab strip follows at most this often. */
@@ -151,8 +161,6 @@ export class TermTabs {
   private readonly stripTabs: HTMLElement;
   private readonly body: HTMLElement;
   private readonly empty: HTMLElement;
-  /** How many other tabs wait for the person; a click goes to the next one, also when it is scrolled away. */
-  private readonly waiting: HTMLElement;
   /** tabs with a question on screen, so a second Cmd+W does not stack another */
   private readonly asking = new Set<Tab>();
   private readonly usage: Usage;
@@ -205,9 +213,7 @@ export class TermTabs {
       },
       icon("plus"),
     );
-    this.waiting = h("button", { class: "term-waiting", type: "button", title: "Go to the next tab that waits for you", onClick: () => this.nextWaiting() });
-    this.waiting.style.display = "none";
-    this.strip = h("div", { class: "term-strip", "data-part": opts.pane === "shell" ? "terminals" : "tabs", "data-agent": "free" }, this.stripTabs, this.waiting, plus);
+    this.strip = h("div", { class: "term-strip", "data-part": opts.pane === "shell" ? "terminals" : "tabs", "data-agent": "free" }, this.stripTabs, plus);
     this.empty = h("div", { class: "term-empty" }, opts.emptyText);
     this.body = h("div", { class: "term-body" }, this.empty, this.line);
     this.line.hidden = true;
@@ -266,6 +272,29 @@ export class TermTabs {
     return this.last !== undefined;
   }
 
+  /** What `goBack` leads to, by its name. */
+  backTo(): string | null {
+    const to = this.last;
+    return to ? ("name" in to ? PLACES[to.name] : (to.titleEl.textContent ?? "")) : null;
+  }
+
+  front(): Front | null {
+    if (this.fixedOn) return { kind: "place", name: this.fixedOn.name };
+    const t = this.active;
+    if (!t) return null;
+    if (t.view instanceof PageView) return { kind: "page", page: t.view.info, opened: t.opened ?? "" };
+    return { kind: "tab", key: t.key, pty: t.view.ptyId, title: t.titleEl.textContent ?? "", sign: t.signEl.dataset.sign as Sign, since: t.statusAt, beside: t.beside };
+  }
+
+  /** The other tabs that stopped, rang or have news, and were not looked at since. Whether a session needs the person is known elsewhere; of a terminal only here. */
+  news(): { key: string; title: string; finished: boolean }[] {
+    return this.tabs.flatMap((t) => {
+      const has = (cls: string) => t.tabEl.classList.contains(cls);
+      if (t === this.active || !this.hasNews(t) || this.isAside(t) || (this.opts.pane === "claude" && has("term-tab-waits"))) return [];
+      return [{ key: t.key, title: t.titleEl.textContent ?? "", finished: has("term-tab-done") }];
+    });
+  }
+
   canStep(): boolean {
     return this.tabs.length > (this.active ? 1 : 0);
   }
@@ -303,7 +332,7 @@ export class TermTabs {
       this.empty.style.display = "none";
       this.markFixed(f, true);
       this.say(null);
-      this.countWaiting();
+      this.moved();
       this.call(() => this.opts.onPage?.(null));
       this.call(() => this.opts.onActivate?.(null, null));
       this.call(() => f.shown(true));
@@ -319,6 +348,7 @@ export class TermTabs {
     if (back) return this.activate(back);
     this.hideFixed();
     this.empty.style.display = "";
+    this.moved();
   }
 
   private hideFixed(): void {
@@ -424,7 +454,7 @@ export class TermTabs {
           if (this.showTitle(tab)) this.pagesChanged();
           if (this.active !== tab && isNews(was, tab.badgeEl.textContent ?? "")) tabEl.classList.add("term-tab-bell");
           this.paint(tab);
-          this.countWaiting();
+          this.moved();
         },
         onUrl: (url) => {
           if (info.url !== url) {
@@ -444,6 +474,7 @@ export class TermTabs {
       beside: false,
       worked: false,
       since: 0,
+      opened: info.home ?? info.url,
     };
     this.tabs.push(tab);
     this.showTitle(tab);
@@ -646,6 +677,11 @@ export class TermTabs {
   }
 
   // --------------------------------------------------------------- private
+
+  /** The top bar may have to say something else. */
+  private moved(): void {
+    this.ctx.emit("front-says", undefined);
+  }
 
   private keys(): string[] {
     return this.tabs.map((t) => t.key);
@@ -890,7 +926,7 @@ export class TermTabs {
           // a waiting session in a background tab would otherwise look like an idle one
           if (this.active !== tab) tabEl.classList.add("term-tab-bell");
           this.paint(tab);
-          this.countWaiting();
+          this.moved();
         },
         onExit: (code, unseen) => {
           this.call(() => this.opts.onExit?.(tab.key, code));
@@ -954,25 +990,7 @@ export class TermTabs {
     tab.tabEl.classList.remove("term-tab-bell", "term-tab-done");
     this.paint(tab);
     tab.view.markSeen();
-    this.countWaiting();
-  }
-
-  /** Tabs other than the one in front that wait for an answer, or have news. */
-  private waitingTabs(): Tab[] {
-    return this.tabs.filter((t) => t !== this.active && !this.isAside(t) && (t.tabEl.classList.contains("term-tab-bell") || t.tabEl.classList.contains("term-tab-waits")));
-  }
-
-  private countWaiting(): void {
-    const n = this.waitingTabs().length;
-    this.waiting.style.display = n ? "" : "none";
-    this.waiting.textContent = n + " waiting";
-  }
-
-  private nextWaiting(): void {
-    const all = this.waitingTabs();
-    const from = this.active ? this.tabs.indexOf(this.active) : -1;
-    const next = all.find((t) => this.tabs.indexOf(t) > from) ?? all[0];
-    if (next) this.activate(next);
+    this.moved();
   }
 
   /** What the tab with this key says of itself, for the list. */
@@ -996,7 +1014,7 @@ export class TermTabs {
   setAside(ids: readonly string[]): void {
     this.later = new Set(ids);
     for (const t of this.tabs) this.paint(t);
-    this.countWaiting();
+    this.moved();
   }
   private isAside = (tab: Tab): boolean => tab.view.ptyId !== null && this.later.has(tab.view.ptyId);
 
@@ -1010,6 +1028,7 @@ export class TermTabs {
     tab.tabEl.classList.toggle("term-tab-busy", this.stateOf(tab) === "working");
     this.paint(tab);
     this.showTitle(tab);
+    this.moved();
   }
 
   private hasNews(tab: Tab): boolean {
@@ -1044,7 +1063,7 @@ export class TermTabs {
     else this.paint(tab);
     this.showTitle(tab);
     this.call(() => this.opts.onStatus?.(tab.key));
-    this.countWaiting();
+    this.moved();
   }
 
   private titleChanged(tab: Tab, raw: string): void {
@@ -1064,7 +1083,10 @@ export class TermTabs {
     const page = tab.view instanceof PageView ? tab.view.info : null;
     const { title, sub, badge } = page ? pageLabel(page) : programLabel(tab.meta.name || tab.termTitle || tab.meta.title, tab.meta.subtitle, st, tab.tabEl.classList.contains("term-tab-exited"));
     const changed = tab.titleEl.textContent !== title;
-    if (changed) tab.titleEl.textContent = title;
+    if (changed) {
+      tab.titleEl.textContent = title;
+      if (tab === this.active) this.moved();
+    }
     if (tab.subEl.textContent !== sub) tab.subEl.textContent = sub;
     if (tab.badgeEl.textContent !== badge) tab.badgeEl.textContent = badge;
     const said = st?.state === "done" ? "done" : signOf(programFacts(this.stateOf(tab)));
@@ -1172,7 +1194,7 @@ export class TermTabs {
       this.call(() => this.opts.onExit?.(tab.key, null));
     }
     this.call(() => this.opts.onClosed?.(tab.key));
-    this.countWaiting();
+    this.moved();
     if (this.active === tab) {
       this.say(null);
       this.active = null;

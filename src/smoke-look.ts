@@ -109,7 +109,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     const kinds = ["mousedown", "contextmenu"] as const;
     for (const t of kinds) window.addEventListener(t, hear, true);
     try {
-      const at = one(".lay-ws");
+      const at = one(".top-title");
       await click(at);
       await click(at, "right");
       await until(() => heard.some((h) => h.startsWith("contextmenu")), 1000);
@@ -144,8 +144,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       trying = still = false;
       if (!clicks && !/^pictures/.test(name)) throw new Error("not tried, no click reaches the page");
       for (let i = 0; i < 3 && dialog(); i++) dialog()!.querySelector<HTMLElement>(".ses-modal-head button")?.click();
-      if (!shown(".lay-sidebar").length) one(".lay-top-actions [title^='Toggle sidebar']").click();
-      if (shown(".lay-shell").length) one(".lay-top-actions [title^='Toggle shell']").click();
+      if (!shown(".lay-sidebar").length) one(".lay-top [title^='Toggle sidebar']").click();
+      if (shown(".lay-shell").length) one(".lay-top [title^='Toggle shell']").click();
       shown("[data-action=search-end]")[0]?.click();
       one(".ses-toggle button", "Accounts").click();
       await closeFiles();
@@ -514,7 +514,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await click(one(".lay-claude .term-tab", "Draw the garden map"));
     await keyboardIn(".lay-claude", "after a click on the tab");
     // A press that is not the person's hides the panel, and they type on where they were.
-    one(".lay-top-actions [title^='Toggle shell']").click();
+    one(".lay-top [title^='Toggle shell']").click();
     await must(() => !shown(".lay-shell").length, "the panel stayed");
     await keyboardIn(".lay-claude", "with the panel hidden by somebody else");
     hd.shell!.closeAll();
@@ -716,7 +716,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     const read = hd.shell!.screenText().split("\n").filter((l) => !l.includes("grep")).join(" ");
     if (!read.includes("beds could not be saved") || /Close this message|button "The beds/.test(read)) throw new Error("of the line a session reads: " + gist(read, 12));
     hd.shell!.closeAll();
-    if (shown(".lay-shell").length) one(".lay-top-actions [title^='Toggle shell']").click();
+    if (shown(".lay-shell").length) one(".lay-top [title^='Toggle shell']").click();
     hd.hush();
     await click(one(".lay-claude .term-tab", "Draw the garden map"));
     return "an error keeps the line, a page has one place in the list, and a step finds what the line did not show";
@@ -829,7 +829,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await closed("Escape");
       // On the name in the top bar, where a click does nothing of its own.
       await openMenu();
-      await click(one(".lay-brand"));
+      await click(one(".top-title"));
       await closed("a click beside it");
       // By keyboard alone: the first line that can be used, the last, back to the first, and a letter.
       await openMenu();
@@ -978,7 +978,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   /** Everything that must be there in any window can be seen and is not covered. */
   const reachable = (): string => {
     const cut: string[] = [];
-    const need = [".lay-top-actions .icon-btn", ".idea-open", ".ses-toolbar button", ".lay-tab", ".lay-fold", ".docs-links button", ".apps-row button"];
+    const need = [".lay-top > .icon-btn", ".top-back", ".idea-open", ".ses-toolbar button", ".lay-tab", ".lay-fold", ".docs-links button", ".apps-row button"];
     if (/claude/.test(sides())) need.push(".lay-claude .term-tab-active", ".lay-claude .term-plus");
     if (/file/.test(sides())) need.push(".ed-tab.is-active");
     if (sides() === "file " || (hd.editor!.count() && sides() === "claude")) need.push(".lay-room button");
@@ -1170,7 +1170,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       if (is !== wanted) throw new Error("dimmed text is " + is + ", not " + wanted);
       await save("terminal-panel");
       hd.shell!.closeAll();
-      if (shown(".lay-shell").length) one(".lay-top-actions [title^='Toggle shell']").click();
+      if (shown(".lay-shell").length) one(".lay-top [title^='Toggle shell']").click();
 
       for (const [name, path] of files) {
         const had = hd.editor!.count();
@@ -1326,7 +1326,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
 
   await check("the menu bar", async () => {
     if (!claude.count()) await open("Draw the garden map");
-    if (all(".lay-top-actions button").length !== 2) throw new Error("the top bar has " + all(".lay-top-actions button").map((b) => b.title));
+    if (all(".lay-top > .icon-btn").length !== 2) throw new Error("the top bar has " + all(".lay-top > .icon-btn").map((b) => b.title));
     await view("Devices");
     const left = shown(".dev-add button").map((b) => b.textContent);
     if (String(left) !== "Add a machine…") throw new Error("below the devices: " + left);
@@ -1377,7 +1377,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await must(() => hd.shell!.count() === had + 1, "no new terminal");
     await stands("Close Tab", true, "with a terminal");
     hd.shell!.closeAll();
-    if (shown(".lay-shell").length) one(".lay-top-actions [title^='Toggle shell']").click();
+    if (shown(".lay-shell").length) one(".lay-top [title^='Toggle shell']").click();
 
     // What opens a dialog, and nothing else while it is up.
     for (const [words, title] of [["Add a Machine…", "Add a machine"], ["New Idea or Task…", "New idea or task"], ["New Session…", "New Claude session"]]) {
@@ -2066,7 +2066,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await must(() => hd.shell!.screenText().includes("steps-42"), "the steps did not end", 20000);
       if (/two rows|It is printed|Open all steps/.test(hd.shell!.screenText())) throw new Error("another session can read the page: " + gist(hd.shell!.screenText(), 20));
       hd.shell!.closeAll();
-      if (shown(".lay-shell").length) one(".lay-top-actions [title^='Toggle shell']").click();
+      if (shown(".lay-shell").length) one(".lay-top [title^='Toggle shell']").click();
       await click(one(".lay-claude .term-tab", "Count the rows"));
 
       // A dialog that no card can answer: the terminal by itself, and the keyboard only for who asks for it.
@@ -2100,7 +2100,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       return "read, found, answered, given way and come back";
     } finally {
       tells("/runs gone");
-      if (shown(".lay-shell").length) one(".lay-top-actions [title^='Toggle shell']").click();
+      if (shown(".lay-shell").length) one(".lay-top [title^='Toggle shell']").click();
       if (hd.ctx.theme() !== "dark") await wants("Dark");
       await wants("Sessions as pages");
       await must(() => dialogTitle() === "Sessions as pages", "the setting did not open again");

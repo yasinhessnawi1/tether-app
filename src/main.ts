@@ -23,6 +23,7 @@ import { mountMenuBar } from "./menubar";
 import { asksAccounts, closeOrder, elsewhereText, isBackground, isSubcommand, openPlan, quitQuestion, rowIsAll, runBy, tabSubtitle } from "./launch";
 import type { Pane } from "./launch";
 import { buildLayout } from "./layout/layout";
+import { mountTop } from "./layout/top";
 import { mountSessionsPanel } from "./sessions/index";
 import { openMind } from "./mind/index";
 import { mountAgents } from "./agents/index";
@@ -31,7 +32,6 @@ import { mountMemory } from "./memory";
 import { mountDisk } from "./disk";
 import { mountSource } from "./source";
 import { mountUpdates, takeReopen } from "./update";
-import { claudeCodeUrl } from "./remote/pure";
 import { sessionKey, untilEnded, whenQuiet, withName } from "./sessions/pure";
 import { mountFileTree } from "./files/index";
 import { mountPrs } from "./prs/index";
@@ -79,6 +79,8 @@ interface TabRec {
   session: SessionInfo | null;
   /** The file tree does not follow this tab (the login tab runs in the home folder). */
   keepWorkspace: boolean;
+  /** The account it was opened with, until its session is known. */
+  account?: string;
   /** A sign-in runs in it. */
   login?: boolean;
 }
@@ -140,27 +142,19 @@ function start(): void {
 
   const messages = mountMessages(layout.messagesEl);
 
-  const updateWorkspaceLabel = () => {
-    if (!workspace) {
-      layout.setWorkspaceLabel(null, "");
-      return;
-    }
-    const ws = workspace;
-    layout.setWorkspaceLabel(ws.machine, shortPath(ws.root, homes.get(ws.machine) ?? null));
-    if (!homes.has(ws.machine)) {
-      homes.set(ws.machine, null);
-      api.fsHome(ws.machine).then(
+  /** The home folder there, for paths that begin with ~. Asked once; `then` when it has come. */
+  const homeOf = (machine: string, then: () => void): string | null => {
+    if (!homes.has(machine)) {
+      homes.set(machine, null);
+      api.fsHome(machine).then(
         (home) => {
-          homes.set(ws.machine, home);
-          if (workspace && workspace.machine === ws.machine) {
-            layout.setWorkspaceLabel(workspace.machine, shortPath(workspace.root, home));
-          }
+          homes.set(machine, home);
+          then();
         },
-        () => {
-          homes.delete(ws.machine);
-        },
+        () => void homes.delete(machine),
       );
     }
+    return homes.get(machine) ?? null;
   };
 
   // Module handles; any of them stays null when its mount failed.
@@ -817,7 +811,7 @@ function start(): void {
           title: o.title ?? "New session",
           subtitle: tabSubtitle(o.machine, o.profileName, folder),
         },
-        { machine: o.machine, cwd: o.cwd, session: null, keepWorkspace: !!o.keepWorkspace, login: o.args?.[0] === "auth" },
+        { machine: o.machine, cwd: o.cwd, session: null, keepWorkspace: !!o.keepWorkspace, account: o.profileName, login: o.args?.[0] === "auth" },
       );
       // Show the new session in the list once claude has registered it. Not for a login:
       // that is noticed when its tab exits; asking now would only cache 'not logged in'.
@@ -852,7 +846,6 @@ function start(): void {
     setWorkspace(ws: Workspace) {
       if (workspace && workspace.machine === ws.machine && workspace.root === ws.root) return;
       workspace = { machine: ws.machine, root: ws.root };
-      updateWorkspaceLabel();
       try {
         fileTree?.setRoot(workspace);
       } catch (e) {
@@ -1044,46 +1037,31 @@ function start(): void {
 
   ctx.on("editor-tabs", (n) => layout.setEditorVisible(n > 0));
 
-  // The claude.ai link of the session the active tab hosts, from its Remote Control registration.
-  const rcText = h("span", { class: "rc-bar-link" });
-  const rcCopy = h("button", { class: "ses-btn ses-small", type: "button", title: "Copy the claude.ai link" }, "Copy");
-  const rcOpen = h("button", { class: "ses-btn ses-small", type: "button", title: "Show it in a tab of its own" }, "Open");
-  const rcBar = h("div", { class: "rc-bar", role: "status" }, h("span", { class: "rc-bar-label" }, "Remote Control"), rcText, rcCopy, rcOpen);
-  rcBar.style.display = "none";
-  layout.claudeEl.parentElement?.insertBefore(rcBar, layout.claudeEl);
-  let rcSession: SessionInfo | null = null;
-  const showRcBar = (s: SessionInfo | null): void => {
-    const bridge = s?.live?.bridgeSessionId ?? null;
-    rcSession = bridge ? s : null;
-    const shown = !!bridge;
-    rcBar.style.display = shown ? "" : "none";
-    layout.claudeEl.classList.toggle("lay-under-bar", shown);
-    if (bridge) {
-      const url = claudeCodeUrl(bridge);
-      rcText.textContent = url.replace(/^https:\/\//, "");
-      rcText.title = url;
-      rcBar.setAttribute("data-bridge", bridge);
-    } else {
-      rcBar.removeAttribute("data-bridge");
-    }
-  };
-  rcCopy.addEventListener("click", () => {
-    const bridge = rcSession?.live?.bridgeSessionId;
-    if (!bridge) return;
-    navigator.clipboard.writeText(claudeCodeUrl(bridge)).then(
-      () => {
-        ctx.toast("Copied the claude.ai link");
-        rcCopy.textContent = "Copied";
-        window.setTimeout(() => (rcCopy.textContent = "Copy"), 1500);
-      },
-      (e: unknown) => ctx.toast("Could not copy: " + errLine(e), "error"),
-    );
+  const top = mountTop(layout.hereEl, layout.countsEl, ctx, {
+    front: () => claudeTabs?.front() ?? null,
+    about(key) {
+      const rec = tabRecs.get(key);
+      if (!rec) return null;
+      const bridge = rec.session?.live?.bridgeSessionId;
+      return {
+        account: rec.session?.profileName || rec.account || "",
+        machine: rec.machine === "local" ? "" : machineName(rec.machine),
+        path: rec.cwd,
+        shown: shortPath(rec.cwd, homeOf(rec.machine, () => top.look())),
+        remote: rec.session && bridge ? { session: rec.session, bridge } : null,
+      };
+    },
+    back: () => claudeTabs?.backTo() ?? null,
+    goBack: () => claudeTabs?.goBack(),
+    waiting: () => sessions?.needs() ?? [],
+    news: () => [...(claudeTabs?.news() ?? []), ...(shellTabs?.news() ?? [])],
+    goTo(key) {
+      if (claudeTabs?.activate(key)) return;
+      layout.setShellVisible(true);
+      shellTabs?.activate(key);
+    },
+    seen: () => document.hasFocus() && layout.claudeEl.offsetParent !== null,
   });
-  rcOpen.addEventListener("click", () => {
-    const bridge = rcSession?.live?.bridgeSessionId;
-    if (rcSession && bridge) ctx.emit("remote-open", { session: rcSession, bridgeSessionId: bridge });
-  });
-  ctx.on("active-session", (s) => showRcBar(s));
   const brokeAt = new Map<string, number[]>();
   /** The Claude of a tab broke down: the same session goes on, three times in ten minutes at most. */
   const bringBack = async (key: string, worked: boolean, sure: boolean, unseen: boolean): Promise<void> => {

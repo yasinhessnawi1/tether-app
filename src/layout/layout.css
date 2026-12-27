@@ -8,63 +8,48 @@
 
 .lay-top {
   flex: none;
-  height: 36px;
+  height: 4rem;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 0 8px 0 12px;
+  gap: 0.8rem;
+  padding: 0 0.8rem;
   background: var(--bg-elev);
   border-bottom: 1px solid var(--border);
 }
-.lay-brand {
-  font-weight: 600;
-  letter-spacing: 0.2px;
-  color: var(--fg);
-  flex: none;
-}
-.lay-ws {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--fg-muted);
-  overflow: hidden;
-  white-space: nowrap;
-}
-.lay-ws-machine {
-  flex: none;
-  padding: 0 6px;
-  height: 18px;
-  line-height: 16px;
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  font-size: 12px;
-  color: var(--fg-muted);
-}
-.lay-ws-path {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-family: var(--font-mono);
-  font-size: 12px;
-}
-.lay-top-actions {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-.lay-top-actions .icon-btn {
-  width: 26px;
-  height: 24px;
-}
+.lay-top .icon-btn { width: 2.8rem; height: 2.8rem; border-radius: var(--radius); }
+
+/* What is in front. Where it gets narrow the folder goes first, then the machine and the account, then the title. */
+.top-here { flex: 1 1 40rem; min-width: 0; display: flex; align-items: center; gap: 0.8rem; white-space: nowrap; }
+.top-here > span:empty, .top-here [hidden], .top-about > :empty, .top-counts [hidden] { display: none; }
+.top-back[aria-disabled="true"] { opacity: 0.45; background: none; cursor: default; }
+.top-here > .sign { margin-left: 0.4rem; }
+.top-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.top-state { flex: none; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+.top-state.is-asking { color: var(--fg); }
+.lay-top .top-remote { width: 2.4rem; height: 2.4rem; margin: 0 -0.4rem; }
+.top-about { flex: 0 100 auto; min-width: 0; height: 2.8rem; display: flex; flex-wrap: wrap; column-gap: 1.2rem; overflow: hidden; color: var(--fg-muted); line-height: 2.8rem; }
+.top-here:not([data-kind="tab"]) .top-about { display: none; }
+.top-about > * { flex: 0 1 auto; min-width: 0; max-width: 32rem; height: 2.8rem; overflow: hidden; text-overflow: ellipsis; }
+.top-folder { border-radius: 4px; }
+.top-folder:hover { color: var(--fg); }
+.top-folder:focus-visible { outline-offset: -2px; }
+/* the end of a host says whose it is, so what is cut off is its beginning */
+.top-host { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
+.top-moved { flex: 0 100 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--warn); }
+
+.top-counts { flex: none; display: flex; gap: 0.8rem; }
+.top-counts:not(:has(> :not([hidden]))) { display: none; }
+.top-count { display: inline-flex; align-items: center; gap: 0.6rem; height: 2.8rem; padding: 0 1rem; border: 1px solid transparent; border-radius: var(--radius); color: var(--fg-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.top-count:hover { background: var(--bg-hover); color: var(--fg); }
+.top-needs-you { border-color: var(--signal-line); background: var(--signal-wash); color: var(--fg); font-weight: 600; }
+[data-room="small"] .top-word { display: none; }
 
 .lay-room {
   flex: none;
   display: flex;
-  height: 24px;
+  height: 2.8rem;
   border: 1px solid var(--edge);
-  border-radius: 4px;
+  border-radius: var(--radius);
   overflow: hidden;
 }
 .lay-room button {
@@ -252,25 +237,6 @@ body.lay-dragging embed {
   user-select: text;
   -webkit-user-select: text;
 }
-
-/* the claude.ai link of the session the active tab hosts */
-.rc-bar {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 28px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 8px;
-  font-size: 12px;
-  color: var(--fg-muted);
-  border-bottom: 1px solid var(--border);
-}
-.rc-bar-label { flex: none; }
-.rc-bar-link { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; -webkit-user-select: text; }
-.lay-mount.lay-under-bar { top: 28px; }
 
 .lay-lower-head { height: 3.2rem; padding: 0 0.4rem 0 0.8rem; gap: 0.4rem; }
 .lay-tabs { flex: 1; min-width: 0; height: 100%; display: flex; gap: 12px; overflow-x: auto; scrollbar-width: none; }

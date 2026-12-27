@@ -93,22 +93,6 @@
   background: var(--signal-wash);
   color: var(--warn);
 }
-.term-waiting {
-  flex: 0 0 auto;
-  margin: auto 0 auto 6px;
-  padding: 0 8px;
-  border: 1px solid var(--warn);
-  border-radius: 9px;
-  background: none;
-  color: var(--warn);
-  font: inherit;
-  font-size: 12px;
-  line-height: 18px;
-  cursor: pointer;
-}
-.term-waiting:hover {
-  background: var(--bg-hover);
-}
 /* by use: the tabs that matter most get room, the ones hardly opened give it */
 .term-tab-main {
   max-width: 340px;

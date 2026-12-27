@@ -1,10 +1,10 @@
-import { machineName } from "../names";
 import "./layout.css";
 import { keyText } from "../commands";
 import { h } from "../dom";
 import { look, textPixels } from "../look";
 import { IS_MAC } from "../platform";
 import { icon, type Icon } from "../ui/icons";
+import { LEVELS } from "./bar";
 import { HAND_CLAUDE, HAND_FILE, isLow, isSmall, room, type Side } from "./room";
 
 const STORE_KEY = "tether.layout";
@@ -120,6 +120,9 @@ export interface Layout {
   editorEl: HTMLElement;
   claudeEl: HTMLElement;
   shellEl: HTMLElement;
+  /** The top bar: what is in front, and who else waits or is done. */
+  hereEl: HTMLElement;
+  countsEl: HTMLElement;
   toggleSidebar(): void;
   setShellVisible(v: boolean): void;
   shellVisible(): boolean;
@@ -131,7 +134,6 @@ export interface Layout {
   textChanged(): void;
   /** The person pressed File, Both or Claude. */
   onRoom(cb: (show: Side | "both") => void): void;
-  setWorkspaceLabel(machine: string | null, path: string): void;
   onToggleShell(cb: () => void): void;
 }
 
@@ -166,10 +168,12 @@ export function buildLayout(app: HTMLElement): Layout {
   const shellEl = mount();
 
   // top bar
-  const wsMachine = h("span", { class: "lay-ws-machine lay-hidden" });
-  const wsPath = h("span", { class: "lay-ws-path" }, "No workspace");
+  const hereEl = h("div", { class: "top-here" });
+  const countsEl = h("div", { class: "top-counts" });
   const btnSidebar = iconBtn("side", `Toggle sidebar (${keyText("sidebar", IS_MAC)})`);
   const btnShell = iconBtn("panel", `Toggle shell panel (${keyText("panel", IS_MAC)} or Ctrl+\`)`);
+  btnSidebar.dataset.agent = LEVELS.sidebar;
+  btnShell.dataset.agent = LEVELS.panel;
   const sides = ([["file", "File", "Show the file"], ["both", "Both", "Show them side by side all the same"], ["claude", "Claude", "Show Claude"]] as const).map(([show, label, title]) => {
     const b = h("button", { type: "button", title }, label);
     b.addEventListener("click", () => {
@@ -182,17 +186,10 @@ export function buildLayout(app: HTMLElement): Layout {
     return [show, b] as const;
   });
   /** There while a file and Claude do not fit side by side. */
-  const pick = h("div", { class: "lay-room lay-hidden", role: "group", "aria-label": "File and Claude" }, ...sides.map(([, b]) => b));
-  const top = h(
-    "div",
-    { class: "lay-top" },
-    h("span", { class: "lay-brand" }, "Tether"),
-    h("div", { class: "lay-ws" }, wsMachine, wsPath),
-    pick,
-    h("div", { class: "lay-top-actions" }, btnSidebar, btnShell),
-  );
+  const pick = h("div", { class: "lay-room lay-hidden", role: "group", "aria-label": "File and Claude", "data-agent": LEVELS.room }, ...sides.map(([, b]) => b));
+  // What is in front takes the room that is left, so nothing beside it moves when a count or the switch comes.
+  const top = h("div", { class: "lay-top", "data-part": "top" }, btnSidebar, hereEl, countsEl, pick, btnShell);
   top.setAttribute("data-tauri-drag-region", "");
-  Object.assign(top.dataset, { part: "top", agent: "free" });
 
   // sidebar
   const secSessions = h(
@@ -424,6 +421,8 @@ export function buildLayout(app: HTMLElement): Layout {
     editorEl,
     claudeEl,
     shellEl,
+    hereEl,
+    countsEl,
     toggleSidebar,
     setShellVisible(v) {
       if (st.shellVisible === v) return;
@@ -447,18 +446,6 @@ export function buildLayout(app: HTMLElement): Layout {
     textChanged: apply,
     onRoom(cb) {
       roomCb = cb;
-    },
-    setWorkspaceLabel(machine, path) {
-      if (machine === null) {
-        wsMachine.classList.add("lay-hidden");
-        wsPath.textContent = "No workspace";
-        wsPath.title = "";
-        return;
-      }
-      wsMachine.classList.remove("lay-hidden");
-      wsMachine.textContent = machineName(machine);
-      wsPath.textContent = path;
-      wsPath.title = path;
     },
     onToggleShell(cb) {
       toggleShellCb = cb;
