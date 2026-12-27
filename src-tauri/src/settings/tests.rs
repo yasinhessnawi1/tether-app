@@ -280,7 +280,7 @@ fn what_another_device_says_is_clean_wherever_it_is_shown() {
         let e = arrived::<Done>(&Text::new(bad), Err(bad.into())).unwrap_err();
         clean(&e);
         assert_eq!(e.lines().count(), 1);
-        clean(&arrived::<Done>(&Text::new(bad), Ok(json!([bad]))).unwrap_err());
+        clean(&arrived::<Done>(&Text::new(bad), Ok(json!(bad))).unwrap_err());
         clean(&format!("{all:?}{done:?}"));
         for e in [find(&all.settings, "nothing").unwrap_err(), choose(&all.settings[0], "nothing").unwrap_err(), find(&all.settings, bad).map(|i| i.word.to_string()).unwrap_or_else(|e| e)] {
             clean(&e);
