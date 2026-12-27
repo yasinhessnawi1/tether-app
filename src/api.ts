@@ -639,6 +639,8 @@ export const api = {
   /** What was handed to Claude and waits there goes at once. */
   talkNow: (tab: string) => invoke<Outcome>("talk_now", { tab }),
   /** Lays a picture (base64) where the session can read it. Its name, for talkSend. */
+  /** A file for the session, by its path here or by what was pasted. Where it lies there, or the name of a picture and what it shows. */
+  talkFile: (tab: string, what: { path: string } | { name: string; data: string }) => invoke<{ path?: string; picture?: string; data?: string }>("talk_file", { tab, ...what }),
   talkPicture: (tab: string, data: string) => invoke<string>("talk_picture", { tab, data }),
   talkStop: (tab: string) => invoke<Outcome>("talk_stop", { tab }),
   /** Ends the program of a session that rests and resumes the session with what shows its text live. */

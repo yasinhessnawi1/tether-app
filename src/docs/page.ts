@@ -1,6 +1,7 @@
 // A project's own page: where it is, whether it is behind the notes, and who may bring it up to date.
 import { api, type DirEntry } from "../api";
 import type { AppCtx } from "../ctx";
+import { seen } from "../unseen";
 import { hasControlChars } from "../files/paths";
 import { HERE } from "../platform";
 import { DASHBOARD_FILE, DOCS_TOOL, ONLINE_FILE, PAGE_FILE, artifactUrl, behind, type Behind } from "./pure";
@@ -63,7 +64,7 @@ async function sum(machine: string, path: string): Promise<string | null> {
  */
 export async function askInFront(ctx: AppCtx, task: string): Promise<void> {
   // a line break in a folder's name would press it for them
-  if (hasControlChars(task)) return ctx.toast("Not sent: the folder name contains control characters", "hint");
+  if (hasControlChars(task) || seen(task) !== task) return ctx.toast("Not sent: the folder name contains characters that cannot be shown", "hint");
   const front = ctx.inFront();
   if (!front) return ctx.toast("Bring a Claude session on " + HERE + " to the front first", "hint");
   if (front.machine !== "local") return ctx.toast("The session in front runs on another machine, and this folder is on " + HERE + ". Bring a session of " + HERE + " to the front first.", "hint");

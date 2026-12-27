@@ -939,8 +939,9 @@ fn offered(offer: &Value, cwd: &str, edits: bool) -> Option<(String, String)> {
         }
         _ => return None,
     };
-    let what = crate::telegram::visible(&what.join("\n"));
-    (!what.is_empty() && what.len() <= MOST_RULE).then(|| (label.into(), format!("{what}\n{kept}")))
+    let what = what.join("\n");
+    // A rule for always is only offered when all of it can be read.
+    (!what.is_empty() && crate::unseen::visible(&what) == what && what.len() <= MOST_RULE).then(|| (label.into(), format!("{what}\n{kept}")))
 }
 
 fn with_edits(offers: &[Value]) -> bool {
@@ -1429,8 +1430,12 @@ mod tests {
         let mut long = suggested();
         long[0]["rules"][0]["ruleContent"] = json!("x".repeat(MOST_RULE));
         assert!(offered(&long[0], "/w", false).is_none(), "nobody reads that on a card");
-        long[0]["rules"][0]["ruleContent"] = json!("a\u{202e}b");
-        assert!(offered(&long[0], "/w", false).unwrap().1.starts_with("Bash(a<U+202E>b)"));
+        for hidden in ["a\u{202e}b", "a\u{e0100}b", "a\u{34f}b", "a\u{a0}b"] {
+            long[0]["rules"][0]["ruleContent"] = json!(hidden);
+            assert!(offered(&long[0], "/w", false).is_none(), "{hidden:?}");
+        }
+        long[0]["rules"][0]["ruleContent"] = json!("cat bær*");
+        assert!(offered(&long[0], "/w", false).unwrap().1.starts_with("Bash(cat bær*)"));
     }
 
     /// The bench gives the real Claude Code what stands in this file.

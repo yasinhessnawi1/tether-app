@@ -11,7 +11,7 @@ export const minutes = 12;
 const files = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }).map(String) : []);
 const script = `export const meta = { name: 'two-looks', description: 'Looks twice', phases: [{ title: 'Look' }, { title: 'Tell' }] }
 phase('Look')
-const all = await parallel([() => agent('play:slow-one', { label: 'first look' }), () => agent('play:slow-two', { label: 'second look' })])
+const all = await parallel([() => agent('play:quick', { label: 'quick look' }), () => agent('play:slow-one', { label: 'first look' }), () => agent('play:slow-two', { label: 'second look' })])
 phase('Tell')
 return all
 `;
@@ -21,7 +21,7 @@ export async function run(t) {
   const plays = {
     watcher: [{ tools: [{ name: "Monitor", input: { description: "Watches", command: "for i in $(seq 60); do echo tick $i; sleep 3; done", timeout_ms: 300000 } }] }, { text: "I watch." }],
     workflow: [{ tools: [{ name: "Workflow", input: { script } }] }, { text: "It runs." }],
-    "slow-one": slow, "slow-two": slow,
+    "slow-one": slow, "slow-two": slow, quick: [{ text: "Seen." }],
     again: [{ text: "Again." }],
   };
   const hooks = (h) => ({ PermissionRequest: [{ hooks: [h] }], Stop: [{ hooks: [{ ...h, args: [h.args[0], "Stop"], timeout: 10 }] }] });
@@ -50,6 +50,8 @@ export async function run(t) {
     out["files while it runs"] = beside();
     const wf = files(project).find((f) => /workflows\/wf_[^/]*\.json$/.test(f.replaceAll("\\", "/")));
     out["the workflow's file while it runs"] = wf ? fs.readFileSync(path.join(project, wf), "utf8").slice(0, 2500) : null;
+    const log = files(project).find((f) => f.endsWith("journal.jsonl"));
+    out["the workflow's journal while it runs"] = log ? fs.readFileSync(path.join(project, log), "utf8").split("\n").slice(0, 12).map((l) => l.slice(0, 400)) : null;
     const tmp = s.events.map((e) => e.row && JSON.stringify(e.row).match(/"([^"]+\.output)"/)?.[1]).find(Boolean);
     out["an output file is named"] = tmp ?? null;
     out.file = s.file?.status;

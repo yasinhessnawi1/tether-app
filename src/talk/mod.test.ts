@@ -28,7 +28,7 @@ describe("the mod", () => {
       prompt: { fill: async (a: unknown) => (filled.push(a), { isFilled: true }), read: async () => ({ text: "", cursor: 0 }) },
       command: { list: async () => Array.from({ length: 1200 }, (_, i) => ({ name: "do-" + i, description: "x".repeat(5000), source: "user" })) },
       config: { list: async () => [{ key: "verbose", label: "Verbose", kind: "boolean", value: false, provider: {}, isLocked: true }] },
-      agent: { list: async () => [{ id: "a1", description: "Looks", status: "running", startTime: 7, model: "m", tokenCount: 3, prompt: "a secret" }] },
+      agent: { list: async () => [{ id: "a1", description: "Looks", status: "running", startTime: 7, model: "m", tokenCount: 3, taskStatus: "running", label: "Counts herons", prompt: "a secret" }] },
       tool: { call: async (a: any) => (asked.push(a), a.task_id === "b1" ? { result: { task_id: "b1", command: "a secret" }, text: "ok" } : { result: "Error: no such task", isError: true }) },
       session: {
         send: async (a: unknown) => (asked.push(a), { isDelivered: true }),
@@ -168,10 +168,21 @@ describe("the mod", () => {
     await m.run("session.start", {});
     await vi.advanceTimersByTimeAsync(200);
     expect(said.filter((s) => s.what === "answer").map((s) => s.value)).toEqual([
-      [{ id: "a1", description: "Looks", status: "running", at: 7, model: "m", tokens: 3 }],
+      [{ id: "a1", description: "Looks", status: "running", task: "running", label: "Counts herons", at: 7, model: "m", tokens: 3 }],
       { stopped: "b1" }, { error: "Error: no such task" }, { delivered: true },
     ]);
     expect(m.asked).toEqual([{ tool: "TaskStop", task_id: "b1" }, { tool: "TaskStop", task_id: "b2" }, { to: { agentId: "a1" }, text: "Look" }]);
+  });
+
+  it("passes on what Claude suggests to say, once it stands in the box", async () => {
+    const said: any[] = [];
+    const m = await load({ TETHER_VIEW: "/t/1.sock" }, (path, init) => (path === "/in" ? (said.push(...JSON.parse(init.body)), { ok: true, text: "" }) : never()));
+    await m.run("session.start", {});
+    await m.run("prompt.suggest", { text: "not shown", isShown: false });
+    const e = { text: "count the herons", isShown: true };
+    expect(await m.run("prompt.suggest", e)).toBe(e);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(said).toEqual([{ what: "suggest", text: "count the herons" }]);
   });
 
   it("says when a command of the person begins, and changes nothing of it", async () => {

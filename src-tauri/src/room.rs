@@ -394,14 +394,9 @@ fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
-/// Signs that nobody sees, or that turn the ones beside them round.
-fn unseen(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
-}
-
 /// One line that cannot end itself, neither in text for a machine nor in a list.
 pub(crate) fn one_line(text: &str, most: usize) -> String {
-    let text: String = text.chars().map(|c| if c == '"' || (unseen(c) && c.is_control()) { ' ' } else { c }).filter(|c| !unseen(*c)).collect();
+    let text: String = text.chars().map(|c| if c == '"' || c.is_control() { ' ' } else { c }).filter(|c| c.is_whitespace() || !crate::unseen::is_unseen(*c)).collect();
     text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(most).collect::<String>().trim_end().into()
 }
 
@@ -1926,6 +1921,7 @@ pub mod commands {
             move || drop(a.emit_to(MAIN_WINDOW, "tether://room", ())),
         );
         app.manage(lead);
+        let _ = app.emit_to(MAIN_WINDOW, "tether://room", ());
     }
 
     /// A session as the page names it, as the room does.
@@ -1941,8 +1937,10 @@ pub mod commands {
         tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
     }
 
+    /// The page may ask before `open` is done. It hears of that and asks again.
     #[tauri::command]
-    pub fn room_show(room: State<'_, Arc<Room>>, ptys: State<'_, PtyManager>, lead: State<'_, Lead>) -> Shown {
+    pub fn room_show(app: AppHandle, room: State<'_, Arc<Room>>, ptys: State<'_, PtyManager>) -> Shown {
+        let lead = app.try_state::<Lead>();
         host::keep(&room, &ptys);
         let far = ptys.far_places().unwrap_or_default();
         let mut all = room.show();
@@ -1963,7 +1961,7 @@ pub mod commands {
             if local {
                 m.held = if room.spoken_to(&m.tab) { ptys.held(&m.tab) } else { ptys.held_from_news(&m.tab) };
             } else if m.unread > 0 {
-                m.held = lead.held(&m.tab);
+                m.held = lead.as_ref().and_then(|l| l.held(&m.tab));
             }
             if let Some(id) = here(&m.tab) {
                 m.tab = id;
@@ -2952,7 +2950,7 @@ mod tests {
 
     #[test]
     fn no_name_passes_for_the_person() {
-        for (name, is) in [("You", "You (session)"), (" the\u{200b} PERSON\n", "the PERSON (session)"), ("Everyone", "Everyone (session)"), ("Tether", "Tether (session)"), ("\u{202e}", "session"), ("Yourself", "Yourself")] {
+        for (name, is) in [("You", "You (session)"), (" the\u{200b} PERSON\n", "the PERSON (session)"), ("own\u{34f}er\u{e0100}", "owner (session)"), ("a\u{a0}b", "a b"), ("Everyone", "Everyone (session)"), ("Tether", "Tether (session)"), ("\u{202e}", "session"), ("Yourself", "Yourself")] {
             assert_eq!(plain(name), is);
         }
         let r = room();

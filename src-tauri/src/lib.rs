@@ -70,6 +70,7 @@ pub mod talk;
 pub mod telegram;
 pub mod tty;
 pub mod types;
+pub mod unseen;
 pub mod update;
 pub mod util;
 #[cfg(all(windows, feature = "gui"))]

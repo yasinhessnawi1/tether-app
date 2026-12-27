@@ -163,6 +163,8 @@ export interface AppCtx {
   setFileNotice(notice: FileNotice | null): void;
   /** Ask for a path; null when cancelled. */
   pickPath(kind: PickPathKind, opts?: PickPathOpts): Promise<string | null>;
+  /** Any number of files; none when cancelled. */
+  pickFiles(opts?: PickPathOpts): Promise<string[]>;
   /**
    * Smoke runs only: from now on confirm and pickPath are answered by `script` and no dialog is shown.
    * A question the script does not answer counts as cancelled. With null they are shown again.
