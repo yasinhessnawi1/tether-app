@@ -712,7 +712,7 @@ mod tests {
         let one = |i: usize, turn: &str, is| Note { id: format!("k-{i}"), quote: "a".into(), text: "b".into(), project: None, by: ID, all: false, open: Some(vec![]), turn: turn.into(), place: Place::default(), at: 0, since: 0, days: vec![], is };
         let mut all = Notes { notes: (0..ALL).map(|i| one(i, if i == 7 { "before" } else { "now" }, Is::Back)).collect() };
         all.make_room("now", TRIED).unwrap();
-        assert!(all.notes.len() == ALL - 1 && !all.has(&ID, "k-7"));
+        assert!(all.notes.len() == ALL - 1 && !all.has(&ID, "k-7", None));
         // Nor what the person confirmed.
         all.notes.push(one(ALL, "before", Is::Kept));
         assert!(all.make_room("now", TRIED).is_err() && all.notes.len() == ALL);

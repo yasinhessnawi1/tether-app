@@ -679,7 +679,10 @@ fn turn_now(id: &Id, t: &talk::Turn, now: Option<Sight>) -> Option<talk::Turn> {
     if !may_see(about.as_deref(), &typed, now) {
         return None;
     }
-    let answer = t.answer.clone().filter(|(_, a)| may_see(t.open.as_deref(), if look { &[a.as_str()] } else { &[] }, now));
+    let answer = t.answer.clone().filter(|(_, a)| {
+        let said = look.then_some(a.as_str());
+        may_see(t.open.as_deref(), said.as_slice(), now)
+    });
     Some(talk::Turn { answer, ..t.clone() })
 }
 
