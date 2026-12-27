@@ -154,7 +154,7 @@ export class Panels {
     this.draw(
       "What Claude asks for",
       says && this.p(says, "tk-warn"),
-      !is && this.p("Claude does not say which mode it is in now." + (last ? ` With your last message it was "${modeName(last)}".` : "")),
+      !is && !says && this.p("Claude does not say which mode it is in now." + (last ? ` With your last message it was "${modeName(last)}".` : "")),
       is && !known && this.p(`It is in "${modeName(is)}" now. That one can only be chosen in the terminal.`),
       ...MODES.map(([id, label, about]) => this.choice(label, about, id === is, () => void this.toMode(id))),
       this.acts(this.toTerminal("Other modes, in the terminal")),

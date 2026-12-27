@@ -2097,6 +2097,34 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
         const row = () => one(".tk-row").textContent ?? "";
         await must(() => /Accept edits.*Effort high.*61k of 200k.*5 hours 84%/.test(row()), () => "under the box stands " + row(), 8000);
         await picture("dark-page-row");
+        // A picture and a long text from the clipboard.
+        const keeps = api.talkPicture;
+        api.talkPicture = async () => "0a.png";
+        try {
+          const canvas = document.createElement("canvas");
+          canvas.width = canvas.height = 40;
+          canvas.getContext("2d")!.fillStyle = "seagreen";
+          canvas.getContext("2d")!.fillRect(0, 0, 40, 40);
+          const drawn = await new Promise<Blob>((r) => canvas.toBlob((b) => r(b!), "image/png"));
+          const pastes = (fill: (d: DataTransfer) => void) => {
+            const data = new DataTransfer();
+            fill(data);
+            field().dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+          };
+          pastes((d) => d.items.add(new File([drawn], "beds.png", { type: "image/png" })));
+          pastes((d) => d.setData("text/plain", "a row\n".repeat(40)));
+          await must(() => shown(".tk-chip").length === 2 && /beds\.png/.test(one(".tk-chips").textContent ?? "") && /^\[Pasted text 1, 41 lines\]$/.test(field().value), () => "after pasting there is " + one(".tk-chips").textContent + " and " + JSON.stringify(field().value));
+          await picture("dark-page-pasted");
+          await wants("Light");
+          await picture("light-page-pasted");
+          await wants("Dark");
+          await click(one(".tk-chip .tk-quiet[title^=Remove]"));
+          await click(field());
+          await wipe();
+          await must(() => !shown(".tk-chip").length, "the pasted things stayed");
+        } finally {
+          api.talkPicture = keeps;
+        }
         const mode = () => click(one('.tk-row [data-to="mode"]'));
         await mode();
         await opens("What Claude asks for");

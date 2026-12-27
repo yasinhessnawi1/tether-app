@@ -170,6 +170,8 @@
 .tk-menu-line span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-muted); }
 .tk-menu-line em { flex: none; font-style: normal; font-size: calc(12px * var(--text-scale, 1)); color: var(--fg-faint); }
 .tk-sheet { flex: 0 1 auto; display: flex; flex-direction: column; width: 100%; min-height: 0; max-width: calc(680px * var(--text-scale, 1)); margin: 8px auto 2px; border: 1px solid var(--border); border-radius: 8px; outline: 0; background: var(--bg-raised); font-size: calc(13px * var(--text-scale, 1)); line-height: calc(20px * var(--text-scale, 1)); }
+/* The keyboard is brought there by the page, and the ring for that is not drawn by itself. */
+.tk-sheet-in button:focus, .tk-sheet-in input[type="checkbox"]:focus, .tk-sheet-in summary:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .tk-sheet-head { flex: none; display: flex; align-items: center; justify-content: space-between; padding: 8px 8px 4px 16px; }
 .tk-sheet h2 { margin: 0; font-size: calc(14px * var(--text-scale, 1)); font-weight: 600; }
 .tk-sheet h3 { margin: 10px 0 4px; font-size: calc(13px * var(--text-scale, 1)); font-weight: 600; }
@@ -178,6 +180,8 @@
 .tk-sheet p.tk-warn { color: var(--warn); }
 .tk-sheet p.tk-warn:empty { display: none; }
 .tk-sheet small { display: block; font-size: calc(12px * var(--text-scale, 1)); line-height: calc(17px * var(--text-scale, 1)); color: var(--fg-muted); }
+/* Only the way to the terminal stands apart. */
+.tk-sheet .tk-acts > .tk-quiet:not(:last-child) { margin-left: 0; }
 .tk-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .tk-pills .tk-choice { width: auto; margin: 0; padding: 5px 12px; }
 .tk-rows { margin-top: 8px; }
@@ -191,7 +195,7 @@
 .tk-fixed { text-align: right; }
 .tk-fixed b { font-weight: 500; }
 .tk-line-button { display: flex; align-items: baseline; justify-content: space-between; gap: 14px; width: 100%; padding: 6px 8px; border: 0; border-top: 1px solid var(--border); background: none; font: inherit; color: var(--fg); text-align: left; cursor: pointer; }
-.tk-line-button:hover, .tk-line-button:focus-visible { background: var(--bg-hover); }
+.tk-line-button:hover, .tk-line-button:focus { background: var(--bg-hover); }
 .tk-line-button > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tk-line-button > small { flex: 0 1 auto; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tk-use { margin-bottom: 10px; font-variant-numeric: tabular-nums; }

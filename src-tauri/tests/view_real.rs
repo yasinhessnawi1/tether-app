@@ -269,6 +269,15 @@ fn by_the_box(p: &mut Page) {
     let gives = if cfg!(windows) { "by-the-page" } else { "by-the-42" };
     p.until("what the shell says", 30, |f, rows| f.state == State::Prompt && rows.iter().any(|r| r.kind != Kind::Person && r.text.contains(gives)));
 
+    // What waits in Claude goes at once, long before the end of an answer of half a minute.
+    assert_eq!(p.say("Tell me word by word"), Outcome::Sent);
+    p.until("its words", 30, |f, _| f.state == State::Answers);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(p.say("Hurry up"), Outcome::Handed);
+    assert_eq!(p.press(Do::Now), Outcome::Sent);
+    p.until("the hurry", 15, |_, rows| rows.iter().any(|r| r.kind == Kind::Person && r.text == "Hurry up"));
+    p.rests("the end of the hurry");
+
     // What opens a dialog of its own waits for the person's Enter.
     assert_eq!(p.press(Do::Run { text: "/resume", empty: false, known: false }), Outcome::Stands);
     p.types(b"\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f");
