@@ -541,6 +541,9 @@ impl Guard {
     /// Tether is about to send these words there; `unsent` takes it back. False: the guard could not know of it
     /// without Tether, so they must not go.
     pub(crate) fn wrote(&self, tab: &str, by: By, words: &str, works: bool) -> bool {
+        if by == By::Owner {
+            self.seen_to(tab);
+        }
         let goes = {
             let mut s = self.lock();
             s.sends(tab, Sent::new(Some(words), by, works, NEAR));
@@ -618,7 +621,7 @@ impl Guard {
         self.tell(all);
     }
 
-    /// The person has seen to it, or the guard is there again.
+    /// The person has seen to it.
     fn seen_to(&self, tab: &str) {
         let mut s = self.lock();
         if s.missed.remove(tab).is_some() {
@@ -632,9 +635,6 @@ impl Guard {
     pub(crate) fn answer(&self, tab: Option<&str>, what: &Value, rest: Rest) -> Value {
         if what["there"] == true {
             return json!({ "there": true });
-        }
-        if what["prompt"].is_string() {
-            self.seen_to(tab.unwrap_or_default());
         }
         let mut s = self.lock();
         s.heard.insert(tab.unwrap_or_default().into());
@@ -805,6 +805,7 @@ mod tests {
             if stops {
                 prompt();
                 assert_eq!(hears(json!({ "id": "a", "cwd": "/" }))["guarded"], true);
+                assert_eq!(told.lock().unwrap().len(), times, "it stands there until the person has seen to it");
             }
             g.entered(TAB, false, Key::Sends);
             assert_eq!(told.lock().unwrap().last(), Some(&None));
