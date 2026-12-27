@@ -273,7 +273,7 @@ export function serversOf(raw: unknown): Server[] {
   });
 }
 
-export interface Plugin { id: string; name: string; from: string; version: string; scope: string; on: boolean; errors: string[]; notes: string[]; /** it can be switched, or updated, from here */ can: boolean; updates: boolean }
+export interface Plugin { id: string; name: string; about: string; from: string; version: string; scope: string; on: boolean; errors: string[]; notes: string[]; /** it can be switched, or updated, from here */ can: boolean; updates: boolean }
 export interface Offer { id: string; name: string; from: string; about: string; version: string; count: number; /** where its files come from; "": that cannot be shown in full */ source: string; /** where its marketplace comes from */ market: string }
 /** A command that a plugin wants to run to put itself there. The yes goes back with all of it. */
 export interface Asks { command: string; more: [string, string][]; mark: string }
@@ -288,7 +288,7 @@ export function pluginsOf(raw: unknown): { installed: Plugin[]; offered: Offer[]
       const scope = String(p.scope);
       const [name, from] = parts(String(p.id));
       const placed = ["user", "project", "local"].includes(scope);
-      return { id: String(p.id), name, from, version: line(p.version), scope, on: p.on === true, errors: texts(p.errors), notes: texts(p.notes), can: (placed || scope === "synced") && p.required !== true, updates: (placed && from !== "skills-dir") || scope === "managed" };
+      return { id: String(p.id), name: from === "builtin" ? line(p.name) || name : name, about: line(p.about), from: from === "builtin" ? "Claude Code" : from, version: p.version === "unknown" ? "" : line(p.version), scope, on: p.on === true, errors: texts(p.errors), notes: texts(p.notes), can: (placed || scope === "synced") && p.required !== true, updates: (placed && !["skills-dir", "builtin"].includes(from)) || scope === "managed" };
     }).sort((a, b) => Number(b.errors.length > 0) - Number(a.errors.length > 0) || a.name.localeCompare(b.name)),
     offered: list(v.offered).filter((p) => own(p.id)).map((p) => {
       const [name, from] = parts(String(p.id));

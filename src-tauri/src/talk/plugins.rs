@@ -82,7 +82,7 @@ fn installed(all: &Value, cwd: &str) -> Vec<Value> {
     let some = all.as_array().into_iter().flatten().filter(|p| p["id"].is_string() && within(p)).take(MOST);
     some.map(|p| {
         json!({
-            "id": p["id"], "version": text(&p["version"], 60), "scope": text(&p["scope"], 20), "on": p["enabled"] == true,
+            "id": p["id"], "name": text(&p["displayName"], 100), "about": text(&p["summary"], 300), "version": text(&p["version"], 60), "scope": text(&p["scope"], 20), "on": p["enabled"] == true,
             "errors": texts(&p["errors"]), "notes": texts(&p["notes"]), "required": p["requiredByOrganization"] == true,
         })
     })
@@ -245,6 +245,7 @@ mod tests {
         ]);
         let got = installed(&all, "/srv/garden/beds");
         assert_eq!(got.iter().map(|p| p["id"].as_str().unwrap()).collect::<Vec<_>>(), ["heron@shop", "reed@shop"]);
+        assert_eq!(installed(&json!([{ "id": "a@builtin", "displayName": "Notes", "summary": "Reads notes" }]), "/")[0]["name"], "Notes");
         assert!(!json!(got).to_string().contains("secret") && got[0]["errors"] == json!(["It is broken"]) && got[1]["on"] == false);
         assert_eq!(offered(&json!([{ "pluginId": "a@b", "description": "x", "source": {} }, {}])).len(), 1);
     }

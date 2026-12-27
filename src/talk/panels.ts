@@ -435,6 +435,7 @@ export class Panels {
     const row = (p: Plugin) => h("div", { class: "tk-set" },
       h("div", null, h("span", { class: "tk-dot" + (p.errors.length ? " is-failed" : p.on ? "" : " is-open") }), p.name,
         h("small", null, [p.on ? "On" : "Off", p.version, placeOf(p.scope), "from " + p.from].filter(Boolean).join(" · ")),
+        p.about && h("small", null, p.about),
         ...p.errors.map((e) => h("small", { class: "tk-warn" }, e)), ...p.notes.map((n) => h("small", null, n))),
       h("span", null,
         p.updates && this.button("Update", () => void act(p, "update"), "tk-quiet", { "aria-label": `Update ${p.name}` }),
