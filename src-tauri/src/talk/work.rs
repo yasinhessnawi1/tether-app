@@ -463,6 +463,18 @@ fn last_of_line(text: &str) -> String {
     text.split('\n').map(|l| l.trim_end_matches('\r').rsplit('\r').next().unwrap_or_default()).collect::<Vec<_>>().join("\n")
 }
 
+/// A message to it on its way. Claude writes that down as a word of its own, with a frame for the model around it.
+fn led(v: &Value) -> Option<String> {
+    let a = &v["attachment"];
+    let text = match v["type"].as_str()? {
+        "user" if v["origin"]["kind"] == "coordinator" => v["message"]["content"].as_str()?,
+        "attachment" if a["type"] == "queued_command" && a["origin"]["kind"] == "coordinator" => a["prompt"].as_str()?,
+        _ => return None,
+    };
+    let text = text.strip_prefix("The coordinator sent a message while you were working:\n").unwrap_or(text);
+    Some(text.strip_suffix("\n\nAddress this before completing your current task.").unwrap_or(text).into())
+}
+
 /// The end of what an agent has done, as rows of a page.
 fn talk(path: &Path) -> Result<Value, String> {
     let len = match std::fs::symlink_metadata(path) {
@@ -475,6 +487,9 @@ fn talk(path: &Path) -> Result<Value, String> {
     let mut out = Vec::new();
     for (_, line) in all.into_iter().skip(usize::from(from > 0)) {
         let Ok(mut v) = serde_json::from_slice::<Value>(line) else { continue };
+        if let Some(told) = led(&v) {
+            v = json!({ "type": "user", "uuid": v["uuid"], "timestamp": v["timestamp"], "message": { "content": told } });
+        }
         // All of its lines are said to stand beside the conversation, and here they are the conversation.
         if let Some(o) = v.as_object_mut() {
             o.remove("isSidechain");
@@ -814,8 +829,13 @@ mod tests {
         put(&path, &[
             json!({ "type": "user", "uuid": "u1", "isSidechain": true, "message": { "content": "Look at the beds" } }),
             json!({ "type": "assistant", "uuid": "u2", "isSidechain": true, "message": { "content": [{ "type": "text", "text": "x".repeat(TEXT + 5) }] } }),
+            json!({ "type": "attachment", "uuid": "u3", "isSidechain": true, "attachment": { "type": "queued_command", "prompt": "And the gate", "origin": { "kind": "coordinator" }, "isMeta": true } }),
+            json!({ "type": "user", "uuid": "u4", "isSidechain": true, "isMeta": true, "origin": { "kind": "coordinator" }, "message": { "content": "The coordinator sent a message while you were working:\nAnd the fence\n\nAddress this before completing your current task." } }),
         ]);
         let v = talk(&path).unwrap();
+        for (at, text) in [(2, "And the gate"), (3, "And the fence")] {
+            assert_eq!((v["rows"][at]["name"].as_str(), v["rows"][at]["text"].as_str()), (Some("lead"), Some(text)), "{v}");
+        }
         assert_eq!((v["rows"][0]["kind"].as_str(), v["rows"][0]["name"].as_str(), v["cut"].as_bool()), (Some("notice"), Some("lead"), Some(false)));
         assert!(v["rows"][1]["text"].as_str().unwrap().ends_with("x…") && v["rows"][1].get("whole").is_none());
         assert!(talk(&d.0.join("agent-a2.jsonl")).is_err());
