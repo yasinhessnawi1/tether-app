@@ -237,11 +237,13 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
         true
     };
 
+    // What went before stands in the same log.
+    let before = log().len();
     let auto = open("auto");
     rests(&auto);
     // It says so when it starts, before anybody has said anything to it.
     until(&auto, "the guard to stand", &|| ptys.guard().stands(&auto));
-    assert!(!log().contains("part "));
+    assert!(!log()[before..].contains("part "));
     // Without a right nothing is held back, whoever began.
     println!("GUARD auto, no right: the person {}", goes(&auto, &|| types(&auto, &says(2)), 2));
     assert!(repo.has().0 == "two" && ptys.guard().stands(&auto));
