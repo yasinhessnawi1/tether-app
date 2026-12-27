@@ -19,10 +19,11 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-pub(crate) use git::on_github;
+pub(crate) use git::{branch_key, is_shared, on_github, script_key, starts, workflows};
+pub(crate) use judge::{deploys, workflow};
 pub use judge::GAPS;
 pub use through::{passed, Passed};
-pub use turns::{By, Guard, Right};
+pub use turns::{By, Guard, Mark, Marks, Right};
 pub(crate) use turns::{First, Key, Rest};
 
 use judge::Look;
@@ -38,9 +39,11 @@ const STEP: &str = "PreToolUse";
 const PROMPT_WITHIN: u32 = 10;
 const STEP_WITHIN: u32 = 60;
 const MOST: u64 = 16 * 1024 * 1024;
-const WAITS: &str = "This waits for the person. Push your own branch by itself, from its folder, or go on with something else. If the person has just asked for this, it goes when they say it again after this turn has ended, at the computer it runs on.";
-const SILENT: &str = "This push waits: the other side did not say in time which branch is its first one, so nobody can say that yours is not that one. Try it again later, or go on with something else.";
-const UNWRITTEN: &str = "This waits: what is let through is written down for the person first, and that failed. Go on with something else.";
+const WAITS: &str = "This waits for the person. Push your own branch by itself, from its folder, or go on with something else.";
+/// Behind each of these.
+const AGAIN: &str = "If the person has just asked for this, it goes when they say it again after this turn has ended, at the computer it runs on.";
+const SILENT: &str = "This waits for the person. The other side did not say in time which branch is its first one, so nobody can say that yours is not that one. Try it again later, or go on with something else.";
+const UNWRITTEN: &str = "This waits for the person. What is let through is written down for the person first, and that failed. Go on with something else.";
 const UNASKED: &str = "This session asks for no permission, so only the person sets it going.";
 
 /// Puts the guard beside the hooks that Tether gives a session already, for `claude --settings`.
@@ -108,11 +111,10 @@ fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value) 
             }
             let held = ask(what).filter(|a| a["guarded"] == true)?;
             let own = held["own"].as_str().map(String::from);
-            let place = git::Place::new(Path::new(said("cwd")), Path::new(project), own.as_deref());
+            // Of an older one, or one that nobody can read, nothing is marked.
+            let marks: Marks = serde_json::from_value(held["marks"].clone()).unwrap_or_default();
+            let place = git::Place::new(Path::new(said("cwd")), Path::new(project), own.as_deref(), &marks);
             let Look::If(facts) = &look else { return Some(no(WAITS)) };
-            let Some(went) = catch_unwind(AssertUnwindSafe(|| place.holds(facts))).unwrap_or(None) else {
-                return Some(no(if place.silent.get() { SILENT } else { WAITS }));
-            };
             let through = |w: git::Went| through::Through {
                 at: crate::shelf::now(),
                 project: held["for"].as_str().unwrap_or_default().into(),
@@ -120,8 +122,17 @@ fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value) 
                 repo: own.clone().unwrap_or_default(),
                 branch: w.branch,
                 commit: w.commit,
+                of: w.of,
                 folder: said("cwd").into(),
                 session: said("session_id").into(),
+            };
+            let Some(went) = catch_unwind(AssertUnwindSafe(|| place.holds(facts))).unwrap_or(None) else {
+                let why = place.why.take();
+                if let Some(git::Why::Unmarked(of)) = &why {
+                    // The card asks the person about it. It waits also when that cannot be written down.
+                    through::note(dir, &[through(git::Went { what: through::UNMARKED, of: of.clone(), ..git::Went::default() })]);
+                }
+                return Some(no(&because(why)));
             };
             let went: Vec<_> = went.into_iter().map(through).collect();
             (!went.is_empty() && !through::note(dir, &went)).then(|| no(UNWRITTEN))
@@ -130,7 +141,19 @@ fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value) 
     }
 }
 
+fn because(why: Option<git::Why>) -> String {
+    const ELSE: &str = "Go on with something else.";
+    match why {
+        None => WAITS.into(),
+        Some(git::Why::Silent) => SILENT.into(),
+        Some(git::Why::Unmarked(of)) => format!("This waits for the person. They have not marked yet whether \"{of}\" goes to test or dev, or to production. They can do that in Tether, on the card for the right of this project. {ELSE}"),
+        Some(git::Why::Production(of)) => format!("This waits for the person. They have marked \"{of}\" as production. {ELSE}"),
+        Some(git::Why::Checks(why)) => format!("This waits for the person. {why} Look at the pull request, or try it again when its checks have passed."),
+    }
+}
+
 fn no(why: &str) -> Value {
+    let why = format!("{why} {AGAIN}");
     json!({ "hookSpecificOutput": { "hookEventName": STEP, "permissionDecision": "deny", "permissionDecisionReason": why } })
 }
 
@@ -145,6 +168,10 @@ mod tests {
 
     const MODES: &[&str] = &["default", "acceptEdits", "plan", "dontAsk", "auto", "bypassPermissions", "something-new"];
     const TAB: &str = "pty-1";
+
+    fn unmarked(of: &str) -> String {
+        because(Some(git::Why::Unmarked(of.into())))
+    }
 
     /// A session in a repository, and the Tether that it asks.
     struct Set {
@@ -177,7 +204,7 @@ mod tests {
         }
 
         fn give(&self, unasked: bool) {
-            self.guard.give(vec![Right { project: "p-1".into(), at: 1, folders: vec![self.at.clone()], own: Some(SIDE.into()), unasked, was: None }]);
+            self.guard.give(vec![Right { project: "p-1".into(), at: 1, folders: vec![self.at.clone()], own: Some(SIDE.into()), unasked, ..Right::default() }]);
         }
 
         fn asks(&self, dir: &Path, hook: Value) -> Option<Value> {
@@ -195,12 +222,12 @@ mod tests {
         fn why(&self, dir: &Path, at: &Path, id: &str, command: &str) -> Option<String> {
             let hook = json!({ "hook_event_name": STEP, "session_id": "s", "prompt_id": id, "tool_name": "Bash", "tool_input": { "command": command }, "permission_mode": "auto", "cwd": at });
             let no = answer(dir, Some(TAB.into()), at.to_str(), &hook)?;
-            Some(no["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().into())
+            Some(no["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().strip_suffix(AGAIN).unwrap().trim_end().into())
         }
 
         fn runs_at(&self, dir: &Path, id: &str, mode: &str, command: &str) -> bool {
             let no = self.asks(dir, json!({ "hook_event_name": STEP, "prompt_id": id, "tool_name": "Bash", "tool_input": { "command": command }, "permission_mode": mode, "cwd": self.at }));
-            assert!(no.as_ref().is_none_or(|n| n["hookSpecificOutput"]["permissionDecision"] == "deny" && n["hookSpecificOutput"]["permissionDecisionReason"] == WAITS), "{no:?}");
+            assert!(no.as_ref().is_none_or(|n| n["hookSpecificOutput"]["permissionDecision"] == "deny" && n["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().starts_with(WAITS.split_inclusive('.').next().unwrap())), "{no:?}");
             no.is_none()
         }
 
@@ -531,8 +558,8 @@ mod tests {
         git(&s.at, &["worktree", "add", "-q", "-b", "side", tree.to_str().unwrap()]);
         s.persona("p1");
         assert_eq!(s.why(&s.door, &tree, "p1", "git push origin side"), None);
-        assert_eq!(s.why(&s.door, &tree, "p1", "git push origin side:main").as_deref(), Some(WAITS));
-        assert_eq!(s.why(&s.door, &tree, "nobody", "git push origin main").as_deref(), Some(WAITS));
+        assert_eq!(s.why(&s.door, &tree, "p1", "git push origin side:main"), Some(unmarked("branch main")));
+        assert_eq!(s.why(&s.door, &tree, "nobody", "git push origin main"), Some(unmarked("branch main")));
         // Git can write the way there as seen from the worktree.
         let near = s.dir.join("near");
         git(&s.at, &["-c", "worktree.useRelativePaths=true", "worktree", "add", "-q", "-b", "near", near.to_str().unwrap()]);
@@ -543,16 +570,65 @@ mod tests {
         }
         s.persona("p2");
         assert_eq!(s.why(&s.door, &near, "p2", "git push origin near"), None);
-        assert_eq!(s.why(&s.door, &near, "nobody", "git push origin near:main").as_deref(), Some(WAITS));
+        assert_eq!(s.why(&s.door, &near, "nobody", "git push origin near:main"), Some(unmarked("branch main")));
         // Where the way leads nowhere it may be a worktree of this project, and another repository is none.
         let (lost, other) = (s.dir.join("lost"), s.dir.join("other"));
         std::fs::create_dir_all(&lost).unwrap();
         std::fs::write(lost.join(".git"), "gitdir: ../nowhere/.git/worktrees/x\n").unwrap();
-        assert_eq!(s.why(&s.door, &lost, "nobody", "git push origin main").as_deref(), Some(WAITS));
+        s.owner("p3");
+        assert_eq!(s.why(&s.door, &lost, "a timer", "git push origin main").as_deref(), Some(WAITS));
         git(&s.dir, &["init", "-q", other.to_str().unwrap()]);
-        assert_eq!(s.why(&s.door, &other, "nobody", "git push origin main"), None);
+        assert_eq!(s.why(&s.door, &other, "another timer", "git push origin main"), None);
         s.guard.give(Vec::new());
-        assert_eq!(s.why(&s.door, &lost, "another", "git push origin main"), None, "nobody has given a right");
+        assert_eq!(s.why(&s.door, &lost, "a third", "git push origin main"), None, "nobody has given a right");
+    }
+
+    /// The person has said where it goes: then a session does in a turn of a persona what it does in theirs.
+    #[test]
+    fn what_is_marked_as_test_goes_and_production_waits() {
+        let s = Set::new("guard-marks", true);
+        std::fs::write(s.at.join("package.json"), r#"{ "scripts": { "deploy:dev": "put dev", "deploy:prod": "put prod", "deploy:new": "put new" } }"#).unwrap();
+        git(&s.at, &["branch", "-q", "production"]);
+        let marks = |all: &[(&str, Mark)]| s.guard.give(vec![Right { project: "p-1".into(), at: 1, folders: vec![s.at.clone()], own: Some(SIDE.into()), marks: all.iter().map(|(k, m)| (k.to_string(), *m)).collect(), ..Right::default() }]);
+        marks(&[("branch main", Mark::Test), ("branch production", Mark::Production), ("script deploy:dev: put dev", Mark::Test), ("script deploy:prod: put prod", Mark::Production), ("make deploy-dev", Mark::Test)]);
+        s.persona("p1");
+        assert!(s.prompt("p2", "a timer", "auto"));
+        let production = |of: &str| Some(because(Some(git::Why::Production(of.into()))));
+        for id in ["p1", "p2"] {
+            for goes in ["git push origin own", "git push origin HEAD:main", "git push origin main", "npm run deploy:dev", "make deploy-dev"] {
+                assert_eq!(s.why(&s.door, &s.at, id, goes), None, "{id}: {goes}");
+            }
+            assert_eq!(s.why(&s.door, &s.at, id, "git push origin HEAD:production"), production("branch production"));
+            assert_eq!(s.why(&s.door, &s.at, id, "npm run deploy:prod"), production("script deploy:prod: put prod"));
+            assert_eq!(s.why(&s.door, &s.at, id, "npm run deploy:new"), Some(unmarked("script deploy:new: put new")));
+            assert_eq!(s.why(&s.door, &s.at, id, "git push origin HEAD:release/2"), Some(unmarked("branch release/2")));
+            for never in ["git push --force origin own", "git push -f origin HEAD:main", "git push origin :own", "git push --tags", "git push origin v1", "npm publish", "gh release create v1", "gh secret set X", "gh pr comment 1 -b x", "terraform apply"] {
+                assert_eq!(s.why(&s.door, &s.at, id, never).as_deref(), Some(WAITS), "{id}: {never}");
+            }
+        }
+        // What waited stands on the card once, with what went.
+        let said = passed(&s.door, "p-1", 99).unwrap();
+        assert_eq!(said.unmarked, ["branch release/2", "script deploy:new: put new"]);
+        assert_eq!((said.all, said.last[0].what.as_str(), said.last[0].of.as_str(), said.last[2].branch.as_str()), (10, "deploy", "make deploy-dev", "main"));
+        // The script does something else now, so it is another one.
+        std::fs::write(s.at.join("package.json"), r#"{ "scripts": { "predeploy:dev": "x", "deploy:dev": "put dev" } }"#).unwrap();
+        assert_eq!(s.why(&s.door, &s.at, "p1", "npm run deploy:dev"), Some(unmarked("script deploy:dev: x ; put dev")));
+        // What runs on GitHub's machines stays the person's, wherever it is pushed.
+        std::fs::create_dir_all(s.at.join(".github/workflows")).unwrap();
+        std::fs::write(s.at.join(".github/workflows/live.yml"), "on:\n  push:\n    branches: [ live ]\n").unwrap();
+        assert_eq!(s.why(&s.door, &s.at, "p1", "git push origin HEAD:live"), Some(unmarked("branch live")), "something starts there");
+        git(&s.at, &["add", ".github"]);
+        git(&s.at, &["commit", "-q", "-m", "a workflow"]);
+        for no in ["git push origin own", "git push origin HEAD:main"] {
+            assert_eq!(s.why(&s.door, &s.at, "p1", no).as_deref(), Some(WAITS), "{no}");
+        }
+        // The person pushed it to its own branch. In main it is still new.
+        git(&s.at, &["push", "-q", "origin", "own"]);
+        assert_eq!((s.why(&s.door, &s.at, "p1", "git push origin own"), s.why(&s.door, &s.at, "p1", "git push origin HEAD:main").as_deref()), (None, Some(WAITS)));
+        // Without a right marks mean nothing.
+        s.guard.give(Vec::new());
+        s.persona("p3");
+        assert!(["git push origin HEAD:main", "npm run deploy:dev", "gh pr merge 1"].iter().all(|c| s.why(&s.door, &s.at, "p3", c).as_deref() == Some(WAITS)));
     }
 
     #[test]

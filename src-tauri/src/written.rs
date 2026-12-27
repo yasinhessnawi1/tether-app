@@ -273,10 +273,10 @@ mod tests {
         assert_eq!(ptys.doing(&id), Some(Doing::Rests));
         let ask = |tab: &str| Ask { id: 1, tab: Some(tab.into()), session: SESSION.into(), cwd: "/".into(), tool: crate::ask::WRITTEN.into(), input: serde_json::json!({ "answer": "a" }), at: 0, machine: String::new(), label: String::new(), ..Ask::default() };
         assert_eq!(stands(&ptys, &ask(&id)), None);
-        assert!(tell(&ptys, &ask(&id), "yes").unwrap_err().contains("gone on"));
-        assert!(tell(&ptys, &ask("pty-none"), "yes").is_err());
+        assert!(tell(&ptys, &ask(&id), "yes", crate::guard::By::Owner).unwrap_err().contains("gone on"));
+        assert!(tell(&ptys, &ask("pty-none"), "yes", crate::guard::By::Owner).is_err());
         ptys.typed(&id, b"x");
-        assert!(tell(&ptys, &ask(&id), "yes").unwrap_err().contains("prompt"));
+        assert!(tell(&ptys, &ask(&id), "yes", crate::guard::By::Owner).unwrap_err().contains("prompt"));
         let _ = ptys.kill(&id);
     }
 }

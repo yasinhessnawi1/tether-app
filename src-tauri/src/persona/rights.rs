@@ -1,6 +1,7 @@
-//! The right that the person gives a project: its sessions may push the branch they stand on to the person's own
-//! repository, and open a pull request there, also in a turn that the person did not begin. With it the guard
-//! looks at all these turns.
+//! The right that the person gives a project: its sessions may push, merge when the checks passed, and deploy to
+//! test and dev, also in a turn that the person did not begin. What is test and what is production is not guessed:
+//! the person marks each branch and each deploy that is found here, and what is not marked waits. With a right the
+//! guard looks at all these turns.
 //!
 //! It is off until the person clicks in the window, and off again when Tether starts anew. It is in force in the
 //! memory of this Tether alone. No tool, no session and no paired machine can ask for it, and it counts for
@@ -18,7 +19,7 @@ use super::accepted::sha;
 use super::projects::{self, Known};
 use super::{Personas, ProjectId};
 use crate::desk::HERE;
-use crate::guard::{self, Guard, Passed, Right, GAPS};
+use crate::guard::{self, Guard, Mark, Marks, Passed, Right, GAPS};
 use crate::{shelf, util};
 
 const WITHIN: Duration = Duration::from_secs(5);
@@ -38,6 +39,20 @@ pub struct Place {
     pub elsewhere: bool,
 }
 
+/// Something that lands or goes online, which the person marks.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Way {
+    /// How the guard knows it: "branch main", or the words of a command.
+    pub key: String,
+    /// "branch", "workflow", "script" or "command".
+    pub kind: &'static str,
+    /// The workflows that name this branch.
+    pub starts: Vec<String>,
+    /// A session wanted it.
+    pub wanted: bool,
+    pub mark: Option<Mark>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Gap {
@@ -54,6 +69,7 @@ pub struct Card {
     /// `owner/name` on GitHub, or the whole address.
     pub repo: Option<String>,
     pub folders: Vec<Place>,
+    pub ways: Vec<Way>,
     /// "none", "given", or "ended" when Tether has started again since.
     pub is: &'static str,
     pub since: Option<u64>,
@@ -132,6 +148,48 @@ fn repo_of(places: &[Place]) -> Result<String, String> {
     }
 }
 
+/// All that has to be marked. What a session wanted is taken in its words, as the guard has written them.
+fn ways(places: &[Place], wanted: &[String], marks: &Marks) -> Vec<Way> {
+    let mut all: Vec<Way> = Vec::new();
+    let mut add = |key: String, kind: &'static str, starts: Vec<String>| {
+        if !all.iter().any(|w| w.key == key) {
+            all.push(Way { mark: marks.get(&key).copied(), wanted: wanted.contains(&key), key, kind, starts });
+        }
+    };
+    for p in places.iter().filter(|p| !p.worktree) {
+        let at = p.folder.as_str();
+        let runs = guard::workflows(Path::new(at)).unwrap_or_default();
+        let far = git(at, &["for-each-ref", "--format=%(refname:strip=3) %(symref:strip=3)", "refs/remotes"]).unwrap_or_default();
+        // The first branch stands there as `HEAD main`.
+        let first = far.lines().find_map(|l| l.strip_prefix("HEAD ")).unwrap_or_default().to_string();
+        let mut names: Vec<&str> = far.lines().map(|l| l.split(' ').next().unwrap_or_default()).filter(|b| !b.is_empty() && *b != "HEAD").collect();
+        names.sort_by_key(|b| (*b != first, *b));
+        for b in names {
+            let starts = guard::starts(&runs, b);
+            if b == first || guard::is_shared(b) || !starts.is_empty() {
+                add(guard::branch_key(b), "branch", starts);
+            }
+        }
+        for (file, _) in runs.iter().filter(|(_, text)| text.contains("workflow_dispatch")) {
+            add(guard::workflow(file), "workflow", Vec::new());
+        }
+        let package = std::fs::read_to_string(Path::new(at).join("package.json")).unwrap_or_default();
+        let known: serde_json::Value = serde_json::from_str(&package).unwrap_or_default();
+        for name in known["scripts"].as_object().into_iter().flat_map(|s| s.keys()).filter(|n| guard::deploys(n)) {
+            // One that runs before or after another is a part of that.
+            let part = ["pre", "post"].iter().any(|b| name.strip_prefix(b).is_some_and(|n| !known["scripts"][n].is_null()));
+            if let Some(key) = guard::script_key(&package, name).filter(|_| !part) {
+                add(key, "script", Vec::new());
+            }
+        }
+    }
+    for w in wanted {
+        let kind = [("branch ", "branch"), ("gh workflow run ", "workflow"), ("script ", "script")].iter().find(|(b, _)| w.starts_with(b)).map_or("command", |(_, k)| k);
+        add(w.clone(), kind, Vec::new());
+    }
+    all
+}
+
 /// What is not as it was when the person gave it.
 fn changed(right: &Right, repo: Option<&str>, places: &[Place]) -> Vec<String> {
     let mut all = Vec::new();
@@ -169,7 +227,10 @@ impl Personas {
             Ok(t) => (t, None),
             Err(why) => (Passed::default(), Some(why)),
         };
-        let seen = sha(json!([TERMS, project, repo, folders]).to_string().as_bytes());
+        let none = Marks::new();
+        let ways = ways(&folders, &through.unmarked, right.as_ref().map_or(&none, |r| &r.marks));
+        // Without the marks: those are given with the click.
+        let seen = sha(json!([TERMS, project, repo, folders, ways.iter().map(|w| &w.key).collect::<Vec<_>>()]).to_string().as_bytes());
         Ok(Card {
             project: project.clone(),
             name: p.name.clone(),
@@ -178,6 +239,7 @@ impl Personas {
             changed: right.as_ref().map(|r| changed(r, repo.as_deref(), &folders)).unwrap_or_default(),
             repo,
             folders,
+            ways,
             why_not,
             through,
             gaps: GAPS.iter().map(|(what, such_as)| Gap { what, such_as }).collect(),
@@ -186,8 +248,8 @@ impl Personas {
         })
     }
 
-    /// The person has read the card and clicked. `seen`: of what they read.
-    pub fn right_give(&self, dir: &Path, guard: &Guard, door: &Path, project: &ProjectId, seen: &str) -> Result<(), String> {
+    /// The person has read the card and clicked. `seen`: of what they read. `marks`: as they stood there.
+    pub fn right_give(&self, dir: &Path, guard: &Guard, door: &Path, project: &ProjectId, seen: &str, marks: Marks) -> Result<(), String> {
         let card = self.right_card(dir, guard, door, project)?;
         if let Some(why) = card.why_not {
             return Err(why);
@@ -195,8 +257,11 @@ impl Personas {
         if card.seen != seen {
             return Err("Something on this card has changed. Read it once more.".into());
         }
+        if marks.keys().any(|k| !card.ways.iter().any(|w| w.key == *k)) {
+            return Err("Something is marked that is not on this card. Read it once more.".into());
+        }
         let folders = card.folders.iter().map(|p| PathBuf::from(&p.folder)).collect();
-        guard.grant(Right { project: project.to_string(), at: shelf::now(), folders, own: card.repo, unasked: false, was: None })
+        guard.grant(Right { project: project.to_string(), at: shelf::now(), folders, own: card.repo, marks, ..Right::default() })
     }
 }
 
@@ -250,7 +315,11 @@ mod tests {
         }
 
         fn give(&self, seen: &str) -> Result<(), String> {
-            self.all.right_give(&self.dir, &self.guard, &self.dir, &self.id, seen)
+            self.mark(seen, &[])
+        }
+
+        fn mark(&self, seen: &str, marks: &[(&str, Mark)]) -> Result<(), String> {
+            self.all.right_give(&self.dir, &self.guard, &self.dir, &self.id, seen, marks.iter().map(|(k, m)| (k.to_string(), *m)).collect())
         }
     }
 
@@ -277,6 +346,45 @@ mod tests {
         assert_eq!(s.guard.rights()[0].own.as_deref(), Some("Some/Shop"));
         s.guard.take(&s.id.to_string()).unwrap();
         assert_eq!((s.card().is, s.guard.rights().len()), ("none", 0));
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn the_person_marks_what_is_found_and_nothing_is_guessed() {
+        let s = Set::new("rights-marks");
+        let shop = s.dir.join("shop");
+        std::fs::create_dir_all(shop.join(".github/workflows")).unwrap();
+        std::fs::write(shop.join(".github/workflows/live.yml"), "on:\n  push:\n    branches: [live]\n").unwrap();
+        std::fs::write(shop.join(".github/workflows/put.yml"), "on: workflow_dispatch\n").unwrap();
+        std::fs::write(shop.join("package.json"), r#"{ "scripts": { "build": "x", "deploy:dev": "put dev", "predeploy:dev": "x", "deploy-and-publish": "y" } }"#).unwrap();
+        for b in ["trunk-2", "live", "own", "release/1"] {
+            run(&shop, &["update-ref", &format!("refs/remotes/origin/{b}"), "HEAD"]);
+        }
+        run(&shop, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk-2"]);
+        std::fs::write(s.dir.join("let-through.jsonl"), format!("{}\n", json!({ "at": 1, "project": s.id, "what": "unmarked", "of": "make deploy-dev" }))).unwrap();
+        let card = s.card();
+        let said: Vec<_> = card.ways.iter().map(|w| (w.key.as_str(), w.kind, w.wanted, w.starts.len())).collect();
+        assert_eq!(said, [
+            ("branch trunk-2", "branch", false, 0),
+            ("branch live", "branch", false, 1),
+            ("branch release/1", "branch", false, 0),
+            ("gh workflow run put.yml", "workflow", false, 0),
+            ("script deploy:dev: x ; put dev", "script", false, 0),
+            ("make deploy-dev", "command", true, 0),
+        ]);
+        assert!(card.ways.iter().all(|w| w.mark.is_none()), "no name says it");
+        assert!(s.mark(&card.seen, &[("branch other", Mark::Test)]).is_err() && s.guard.rights().is_empty());
+        s.mark(&card.seen, &[("branch trunk-2", Mark::Test), ("branch live", Mark::Production)]).unwrap();
+        let marks = |s: &Set| s.card().ways.iter().filter_map(|w| Some((w.key.clone(), w.mark?))).collect::<Vec<_>>();
+        let two = [("branch trunk-2".to_string(), Mark::Test), ("branch live".to_string(), Mark::Production)];
+        assert_eq!(marks(&s), two);
+        // The person is not asked for them again after a restart, and has to give the right again.
+        let next = Set { guard: Guard::default(), all: Personas::new(), id: s.id.clone(), dir: s.dir.clone() };
+        next.guard.begin(&s.dir);
+        assert_eq!((marks(&next), next.card().is), (two.to_vec(), "ended"));
+        // Something new stands there since they read it.
+        std::fs::write(shop.join("package.json"), r#"{ "scripts": { "deploy:dev": "put production" } }"#).unwrap();
+        assert!(next.give(&card.seen).unwrap_err().contains("Read it once more"));
         std::fs::remove_dir_all(&s.dir).unwrap();
     }
 

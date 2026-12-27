@@ -114,9 +114,9 @@ pub async fn persona_right_card(webview: Webview, app: AppHandle, project: Proje
 
 /// Only at the person's own click on that card. `seen`: the sum of what stood there.
 #[tauri::command]
-pub async fn persona_right_give(webview: Webview, app: AppHandle, project: ProjectId, seen: String) -> Result<(), String> {
+pub async fn persona_right_give(webview: Webview, app: AppHandle, project: ProjectId, seen: String, marks: crate::guard::Marks) -> Result<(), String> {
     own(&webview)?;
-    off(move || app.state::<Personas>().right_give(&super::dir(), app.state::<PtyManager>().guard(), &machines::config_dir(), &project, &seen)).await
+    off(move || app.state::<Personas>().right_give(&super::dir(), app.state::<PtyManager>().guard(), &machines::config_dir(), &project, &seen, marks)).await
 }
 
 /// Holds from the next command of a session on.

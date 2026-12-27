@@ -22,6 +22,20 @@ pub enum Fact {
     Inside(Vec<String>),
     /// A pull request, with the repository that it names, and files with its words.
     Pull { repo: Option<String>, texts: Vec<String> },
+    /// One is merged. `which`: as it is named; None: that of the branch the session stands on.
+    Merge { which: Option<String>, repo: Option<String> },
+    /// Something is put online. Where that is, only the person knows.
+    Deploy(Deploy),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Deploy {
+    /// By its words.
+    Command(String),
+    /// A script of `package.json`, with the words behind it. What it does stands there.
+    Script { name: String, more: String },
+    /// One that runs on GitHub's machines.
+    Workflow { words: String, repo: Option<String> },
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -176,6 +190,29 @@ const GIT_ADDS: &[(&str, &str, &str)] = &[
     ("rm", "--cached -r -q --quiet -n --dry-run --ignore-unmatch", ""),
 ];
 
+/// What puts something online and does nothing else. `terraform apply` also deletes and costs, so it stays the person's.
+/// Of those that are not in `TOOLS` nothing else is read.
+const DEPLOYS: &[(&str, &[&str])] = &[
+    ("vercel", &["deploy"]),
+    ("netlify", &["deploy"]),
+    ("fly", &["deploy"]),
+    ("flyctl", &["deploy"]),
+    ("wrangler", &["deploy", "pages deploy"]),
+    ("firebase", &["deploy"]),
+    ("kubectl", &["apply", "rollout restart"]),
+    ("helm", &["install", "upgrade"]),
+    ("cdk", &["deploy"]),
+    ("sst", &["deploy"]),
+    ("serverless", &["deploy"]),
+    ("sls", &["deploy"]),
+    ("eb", &["deploy"]),
+    ("swa", &["deploy"]),
+    ("railway", &["up"]),
+    ("gcloud", &["app deploy", "run deploy", "functions deploy"]),
+    ("az", &["webapp deploy", "webapp up", "functionapp deploy"]),
+    ("func", &["azure functionapp publish"]),
+];
+
 /// The first word in the name of a connector's tool, where it only looks.
 const READS: &[&str] = &["get", "list", "search", "read", "fetch", "find", "view", "show", "describe", "lookup", "check", "count", "resolve", "whoami", "status"];
 /// In the name of one that begins as if it only looked.
@@ -283,6 +320,19 @@ fn lands(name: &str) -> bool {
     name.contains(OPEN) || name.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| LANDS.contains(&w))
 }
 
+/// The same, and nothing in the name says more than that something is put online: `deploy:dev`, and not `release:dev`.
+pub fn deploys(name: &str) -> bool {
+    let low = name.to_lowercase();
+    let mut words = low.split(|c: char| !c.is_alphanumeric()).filter(|w| LANDS.contains(w)).peekable();
+    !name.contains(OPEN) && words.peek().is_some() && words.all(|w| w == "deploy")
+}
+
+/// These words as one text that means the same again. None: only the shell knows one, or it could be read in two ways.
+fn as_said(w: &[Word]) -> Option<String> {
+    let plain = |w: &Word| !w.open && !w.var && !w.glob && !w.text.is_empty() && w.text.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'\'' | b'"' | b'\\' | b'`' | b'$'));
+    w.iter().all(plain).then(|| text_of(w))
+}
+
 /// The name of a program, without its folder, its ending and the version that is asked for. None: only the shell
 /// knows it.
 fn program(w: &Word) -> Option<String> {
@@ -375,6 +425,8 @@ struct Line<'a> {
     /// Something ran, or was written, that may change what Git or the disk says.
     changed: bool,
     facts: Vec<Fact>,
+    /// The program that is read now, as it is written.
+    said: String,
     /// Whatever else runs in the line only gives a text that stands in it.
     texts: bool,
 }
@@ -386,7 +438,7 @@ fn of(text: &str, powershell: bool, deep: usize, shifted: bool) -> Look {
     let Some(all) = line::read(text).filter(|_| !blocks && deep < DEEP) else { return Look::Held };
     let only_text = |c: &Cmd| matches!(&c.words[..], [w] if w.text == "cat") && !c.text.is_empty() && c.from.is_none();
     let texts = all.iter().all(|c| c.words.first().is_some_and(|w| w.text == "gh") || only_text(c));
-    let mut l = Line { text, deep, powershell, moved: false, shifted, changed: false, facts: Vec::new(), texts };
+    let mut l = Line { text, deep, powershell, moved: false, shifted, changed: false, facts: Vec::new(), said: String::new(), texts };
     if all.iter().any(|c| l.command(c).is_none()) {
         return Look::Held;
     }
@@ -446,7 +498,10 @@ impl Line<'_> {
                     when(more.first().and_then(program).is_some_and(|p| is_plain(&p)))?;
                     return self.with_open(more, c, set);
                 }
-                _ => return self.does(&name, rest, c, set),
+                _ => {
+                    self.said = one.text.clone();
+                    return self.does(&name, rest, c, set);
+                }
             };
         }
         // Only names were given something, for all that follows.
@@ -489,13 +544,13 @@ impl Line<'_> {
             "export" | "declare" | "typeset" | "readonly" => self.shifted |= w.iter().any(shifts),
             _ => {}
         }
-        let quiet = QUIET.contains(&name);
+        let (quiet, before) = (QUIET.contains(&name), self.changed);
         // Git's settings and its hooks are not written on the way.
         when(quiet || !w.iter().any(is_gits) || (name == "find" && !w.iter().any(|w| w.text.starts_with("-exec") || w.text == "-delete")))?;
         // To look for files changes nothing. What it does with them is read below.
         self.changed |= !quiet && name != "find";
         if SHELLS.contains(&name) {
-            return self.shell(w, c);
+            return self.shell(w, c, set, before);
         }
         if UNREAD.contains(&name) || WIPES.contains(&name) || MAILS.contains(&name) {
             return None;
@@ -514,8 +569,12 @@ impl Line<'_> {
         if LANGUAGES.contains(&name) {
             if let [m, what, rest @ ..] = w {
                 if m.text == "-m" && what.text == "twine" {
-                    return self.tool("twine", rest);
+                    return self.tool("twine", rest, set);
                 }
+            }
+            if w.first().is_some_and(|f| program(f).is_some_and(|n| deploys(&n))) {
+                self.changed = before;
+                return self.by_its_words(set, w);
             }
             return when(!names(&format!("{} {}", text_of(w), if c.piped { self.text } else { &c.text })));
         }
@@ -531,21 +590,32 @@ impl Line<'_> {
             let hidden = c.piped || c.from.is_some() || w.iter().any(|w| w.open || matches!(w.text.as_str(), "-f" | "--file" | ".read") || w.text.starts_with("--file=") || w.text.starts_with("-f"));
             return when(told && !hidden && !erases(self.text) && !leaves_the_database(name, w, c, self.text));
         }
-        if TOOLS.iter().any(|t| t.name == name) {
-            return self.tool(name, w);
-        }
-        if PACKAGES.iter().any(|t| t.name == name) {
-            return self.packages(name, w, c, set);
+        if TOOLS.iter().any(|t| t.name == name) || PACKAGES.iter().any(|t| t.name == name) {
+            // What it may have changed is not before it.
+            self.changed = before;
+            let goes = if TOOLS.iter().any(|t| t.name == name) { self.tool(name, w, set) } else { self.packages(name, w, c, set) };
+            self.changed = true;
+            return goes;
         }
         if quiet {
             return Some(());
         }
         // Of all the others only the name of a task, and where it writes to.
+        let plain = || w.iter().filter(|w| !w.text.starts_with('-'));
+        if DEPLOYS.iter().any(|(n, all)| *n == name && (0..plain().count()).any(|n| all.iter().any(|d| are_first(d, plain().skip(n))))) {
+            self.changed = before;
+            return self.by_its_words(set, w);
+        }
+        let named = if matches!(name, "make" | "just" | "task") { w.iter().filter(|w| lands(&w.text)).map(|w| w.text.as_str()).collect() } else if lands(name) { vec![name] } else { Vec::new() };
+        if !named.is_empty() && named.iter().all(|n| deploys(n)) {
+            self.changed = before;
+            return self.by_its_words(set, w);
+        }
         let task = matches!(name, "make" | "just" | "task" | "mvn" | "gradle" | "gradlew" | "dotnet" | "helm" | "pip" | "rake" | "nx" | "turbo") && w.iter().any(|w| lands(&w.text));
         when(!task && !writes_to_people(&text_of(w).to_lowercase()))
     }
 
-    fn shell(&mut self, w: &[Word], c: &Cmd) -> Goes {
+    fn shell(&mut self, w: &[Word], c: &Cmd, set: bool, before: bool) -> Goes {
         // What comes from another program is not read here, and neither is a file it is given.
         when(!c.piped && c.from.is_none())?;
         // The value of `-c` stands behind the options, so it is no value of its own.
@@ -559,7 +629,17 @@ impl Line<'_> {
         }
         // A script by its name is a program like any other, as long as nothing stands on its input.
         when(c.text.is_empty())?;
-        if text { self.runs(&w[at].text) } else { when(!w[at].open) }
+        if text {
+            return self.runs(&w[at].text);
+        }
+        when(!w[at].open)?;
+        // `bash scripts/deploy.sh dev`, by its name as if it ran by itself.
+        if program(&w[at]).is_some_and(|n| deploys(&n)) {
+            self.changed = before;
+            self.said = w[at].text.clone();
+            return self.by_its_words(set, &w[at + 1..]);
+        }
+        Some(())
     }
 
     fn find(&mut self, w: &[Word], c: &Cmd) -> Goes {
@@ -609,10 +689,15 @@ impl Line<'_> {
         Some(())
     }
 
-    fn tool(&mut self, name: &str, w: &[Word]) -> Goes {
+    fn tool(&mut self, name: &str, w: &[Word], set: bool) -> Goes {
         let tool = TOOLS.iter().find(|t| t.name == name)?;
+        let all = w;
         if matches!(w, [one] if matches!(one.text.as_str(), "--version" | "-V" | "-v" | "-h")) || asks_for_help(w) {
             return Some(());
+        }
+        // Alone it puts online what lies in the folder.
+        if name == "vercel" && w.iter().all(|w| w.text.starts_with("--")) {
+            return self.by_its_words(set, all);
         }
         let w = after(w, tool.flags, tool.values, 0)?;
         let (what, more) = w.split_first()?;
@@ -627,6 +712,9 @@ impl Line<'_> {
             _ => among(tool.does, &what.text),
         };
         // Where a build goes can be another computer.
+        if !two && DEPLOYS.iter().any(|(n, all)| *n == name && all.iter().any(|d| are_first(d, w.iter()))) {
+            return self.by_its_words(set, all);
+        }
         let sends = matches!(name, "docker" | "podman") && more.iter().any(|w| w.text.starts_with("--push") || w.text.starts_with("--output") || is_short(&w.text, 'o') || w.text.contains("push=") || w.text.starts_with(OPEN));
         let stays = |to: &str| to.starts_with("type=local") || to.starts_with("type=inline");
         let keeps = more.iter().enumerate().all(|(n, w)| match w.text.strip_prefix("--cache-to") {
@@ -637,8 +725,37 @@ impl Line<'_> {
         when(two && !sends && keeps)
     }
 
+    /// What only the person can place: it has to stand by itself, in the folder of the session.
+    fn online(&mut self, set: bool, what: Deploy) -> Goes {
+        when(!set && !self.moved && !self.changed && !self.shifted && self.deep == 0)?;
+        self.facts.push(Fact::Deploy(what));
+        self.changed = true;
+        Some(())
+    }
+
+    /// `w`: behind the program.
+    fn by_its_words(&mut self, set: bool, w: &[Word]) -> Goes {
+        let words = as_said(&[&[Word { text: self.said.clone(), ..Word::default() }][..], w].concat())?;
+        let low = words.to_lowercase();
+        // It takes away what is not in the file any more, gets what nobody has read, or has a key in it.
+        when(!w.iter().any(|w| w.text == "-" || w.text.starts_with("--prune")) && !["token", "secret", "password", "key"].iter().any(|k| low.contains(k)))?;
+        self.online(set, Deploy::Command(words))
+    }
+
     fn packages(&mut self, name: &str, w: &[Word], c: &Cmd, set: bool) -> Goes {
         let tool = PACKAGES.iter().find(|t| t.name == name)?;
+        // `npm run deploy:dev`, `yarn deploy:dev`
+        let script = match w {
+            [run, script, more @ ..] if matches!(run.text.as_str(), "run" | "run-script") => Some((script, more)),
+            [script, more @ ..] if matches!(name, "pnpm" | "yarn" | "bun") && !script.text.starts_with('-') => Some((script, more)),
+            _ => None,
+        };
+        // An option of its own, before `--`, may lead to another folder.
+        let as_it_is = |more: &[Word]| !more.iter().take_while(|w| w.text != "--").any(|w| w.text.starts_with('-')) && !more.iter().any(|w| lands(&w.text));
+        if let Some((script, more)) = script.filter(|(s, more)| deploys(&s.text) && as_it_is(more)) {
+            let name = as_said(std::slice::from_ref(script))?;
+            return self.online(set, Deploy::Script { name, more: as_said(more)? });
+        }
         if w.is_empty() || matches!(w, [one] if matches!(one.text.as_str(), "--version" | "-v" | "--help")) {
             return Some(());
         }
@@ -646,7 +763,11 @@ impl Line<'_> {
         let (what, more) = w.split_first()?;
         let what = what.text.as_str();
         match (name, what) {
-            ("npm" | "pnpm" | "yarn", "exec" | "dlx") | ("npm" | "bun", "x") | ("uv" | "poetry" | "pipx", "run") => self.words(after(more, "-y --yes", "-p --package --with", 0)?, c, set),
+            ("npm" | "pnpm" | "yarn", "exec" | "dlx") | ("npm" | "bun", "x") | ("uv" | "poetry" | "pipx", "run") => {
+                // Another program may stand there under the same name.
+                self.changed = true;
+                self.words(after(more, "-y --yes", "-p --package --with", 0)?, c, set)
+            }
             (_, "run" | "run-script") => when(!more.iter().any(|w| lands(&w.text))),
             ("npm" | "poetry" | "uv" | "pipx", _) => when(among(tool.does, what)),
             // The script comes after the name of a part.
@@ -755,6 +876,36 @@ impl Line<'_> {
                 self.changed = true;
                 Some(())
             }
+            ("pr", "merge") => {
+                when(!set && !self.moved && !self.changed)?;
+                // Without `--admin`, which passes GitHub's own rules, and `--delete-branch`.
+                let a = args(more, "-s --squash -m --merge -r --rebase --auto", "-t --subject -b --body -R --repo --match-head-commit")?;
+                when(a.plain.len() < 2 && !more.iter().any(|w| w.open || w.var) && !calls_somebody(self.text))?;
+                let repo = a.values.iter().find(|(o, _)| matches!(*o, "-R" | "--repo")).map(|(_, v)| v.clone());
+                self.facts.push(Fact::Merge { which: a.plain.first().map(|w| w.text.clone()), repo });
+                self.changed = true;
+                Some(())
+            }
+            ("workflow", "run") => {
+                let a = args(more, "", "-r --ref -f --raw-field -F --field -R --repo")?;
+                let [one] = a.plain[..] else { return None };
+                as_said(more)?;
+                let (mut fields, mut repo) = (Vec::new(), None);
+                for (o, v) in a.values {
+                    match o {
+                        "-R" | "--repo" => repo = Some(v),
+                        // Which branch it takes is the session's to say, and where it goes stands in the fields.
+                        "-r" | "--ref" => {}
+                        _ => {
+                            // `x=@file`: nobody reads that here.
+                            when(!v.contains("=@"))?;
+                            fields.push(format!(" -f {v}"));
+                        }
+                    }
+                }
+                fields.sort();
+                self.online(set, Deploy::Workflow { words: workflow(&one.text) + &fields.concat(), repo })
+            }
             // Behind `--` stand options for Git.
             ("repo", "clone") => when(!more.iter().any(|w| w.text == "--" || w.text.starts_with(OPEN))),
             (g, v) => when(LOOKS.iter().any(|(k, all)| *k == g && among(all, v))),
@@ -780,6 +931,16 @@ impl Line<'_> {
         }
         Some(Fact::Pull { repo, texts })
     }
+}
+
+/// How a workflow without fields is named among the marks.
+pub fn workflow(file: &str) -> String {
+    format!("gh workflow run {file}")
+}
+
+/// Whether these stand first: `pages deploy`.
+fn are_first<'a>(all: &str, mut w: impl Iterator<Item = &'a Word>) -> bool {
+    all.split(' ').all(|a| w.next().is_some_and(|w| w.text == a))
 }
 
 /// What stands behind the options of a program that runs another one, and behind `plain` words more. None: an option
@@ -1030,6 +1191,36 @@ mod tests {
         ]);
     }
 
+    /// Where these go only the person can say.
+    #[test]
+    fn what_puts_something_online_is_asked_about() {
+        let words = |w: &str| Look::If(vec![Fact::Deploy(Deploy::Command(w.into()))]);
+        for c in ["vercel", "vercel --prod", "vercel deploy --target=preview", "fly deploy", "wrangler pages deploy dist", "kubectl --context dev apply -f a.yml", "kubectl rollout restart deployment/web", "make deploy-dev", "just deploy dev", "./deploy.sh dev", "python3 scripts/deploy.py dev", "netlify deploy", "firebase deploy", "vercel@latest --prod", "helm --kube-context dev upgrade web .", "cdk deploy", "func azure functionapp publish web-dev"] {
+            assert_eq!(bash(c), words(c), "{c}");
+        }
+        assert_eq!(bash("bash scripts/deploy.sh dev 2>&1 | tail -5"), words("scripts/deploy.sh dev"));
+        assert_eq!(bash("npx vercel deploy"), words("vercel deploy"));
+        let script = |name: &str, more: &str| Look::If(vec![Fact::Deploy(Deploy::Script { name: name.into(), more: more.into() })]);
+        assert_eq!(bash("npm run deploy:dev"), script("deploy:dev", ""));
+        assert_eq!(bash("npm run deploy -- --env dev"), script("deploy", "-- --env dev"));
+        assert_eq!((bash("pnpm deploy:dev"), bash("yarn run deploy_test web")), (script("deploy:dev", ""), script("deploy_test", "web")));
+        let runs = |w: &str, repo: Option<&str>| Look::If(vec![Fact::Deploy(Deploy::Workflow { words: w.into(), repo: repo.map(Into::into) })]);
+        assert_eq!(bash("gh workflow run deploy.yml"), runs(&workflow("deploy.yml"), None));
+        assert_eq!(bash("gh workflow run deploy.yml --ref own -F b=2 -f a=1 -R some/one"), runs("gh workflow run deploy.yml -f a=1 -f b=2", Some("some/one")));
+        let merge = |which: Option<&str>| Look::If(vec![Fact::Merge { which: which.map(Into::into), repo: None }]);
+        assert_eq!((bash("gh pr merge 12 --squash"), bash("gh pr merge --merge --auto"), bash("gh pr merge 12 -s -t 'fix: a door'")), (merge(Some("12")), merge(None), merge(Some("12"))));
+        all(Look::Held, &[
+            // more than that
+            "npm run release:dev", "npm run deploy-and-publish", "make deploy release", "terraform apply", "terraform destroy", "kubectl delete -f a.yml", "kubectl apply --prune -f a.yml", "kubectl apply -f -", "vercel --token=x", "vercel remove x", "docker push x", "npm publish", "gh release create v1", "gh secret set X", "gh api -X PUT repos/a/b/branches/main/protection",
+            // not by itself, or not as it stands
+            "npm run build && npm run deploy:dev", "cd web && npm run deploy:dev", "ENV=production npm run deploy", "npm run deploy --prefix ../other", "npm --prefix x run deploy:dev", "npm run \"$X\"", "make \"deploy-$X\"", "sh -c 'npm run deploy:dev'", "npm exec vercel deploy", "npm run deploy:dev $X", "make deploy ENV=$X", "xargs make deploy < a",
+            "gh workflow run deploy.yml -F a=@x", "gh workflow run", "gh workflow run a.yml --json", "gh workflow run deploy.yml -f a=$X", "gh workflow disable ci.yml",
+            // a merge that passes the rules, deletes, or tells somebody
+            "gh pr merge 12 --admin", "gh pr merge 12 -sd", "gh pr merge 12 --squash --delete-branch", "gh pr merge 12 -b 'for @somebody'", "git push && gh pr merge 12", "gh pr merge $X", "gh pr merge 1 2", "gh pr merge 12 --disable-auto",
+        ]);
+        all(Look::Free, &["helm template x", "cat deploy.sh", "ls deploy", "vercel --version", "npm run build", "kubectl diff -f a.yml", "mkdir -p deploy", "npm run develop"]);
+    }
+
     #[test]
     fn what_is_known_not_to_be_held_is_no_secret() {
         assert!(GAPS.iter().all(|(words, all)| !words.is_empty() && !all.is_empty()));
@@ -1043,9 +1234,9 @@ mod tests {
             "git push --no-verify", "git push -o merge_request.merge_when_pipeline_succeeds origin own", "git -C . push", "git -c push.default=upstream push", "GIT_DIR=x git push", "cd . .; git push", "cd sub && git push", "git push origin $BRANCH", "git push origin \"$(git branch --show-current)\"",
             "sh -c 'git push'", "bash -c \"cd x && git push\"", "echo 'git push' | sh", "bash < x", "eval git push", "xargs git push < x", "git switch main && git push", "git add . && git push", "$GIT push", "git $WHAT", "\\git push -f", "'git' push -f", "sudo git push", "/usr/bin/git push -f", "timeout 60 git push -f",
             "(git push -f)", "x=$(git push -f)", "echo `git push -f`", "if true; then git push -f; fi", "{ git push -f; }", "cat <<EOF\n$(git push)\nEOF", "bash <<'EOF'\ngit push\nEOF", "git push \\\n --force", "ssh host git push", "git subtree push --prefix x origin main", "case a in a) git push -f;; esac", "git fetch origin +a:main", "git rebase -x 'git push' main", "git submodule foreach git push",
-            "gh pr merge 1", "gh pr merge --auto", "gh release create v1", "gh workflow run x", "gh api -X PUT repos/a/b/pulls/1/merge", "gh api repos/a/b/issues -f title=x", "gh api graphql -f query='mutation { x }'", "gh api --method=DELETE x", "gh api -X $M x", "gh alias set x y", "gh repo delete a/b", "gh $X",
-            "npm publish", "pnpm -r publish", "yarn npm publish", "bun publish", "cargo publish", "npm run deploy", "npm run deploy:web", "pnpm release", "npm version patch", "make deploy", "twine upload dist/*", "python -m twine upload dist/*", "docker push x", "docker buildx build --push .", "vercel", "vercel --prod", "npx vercel@latest --prod", "pnpm dlx wrangler deploy", "netlify deploy", "fly deploy",
-            "firebase deploy", "kubectl apply -f x", "terraform apply",
+            "gh release create v1", "gh api -X PUT repos/a/b/pulls/1/merge", "gh api repos/a/b/issues -f title=x", "gh api graphql -f query='mutation { x }'", "gh api --method=DELETE x", "gh api -X $M x", "gh alias set x y", "gh repo delete a/b", "gh $X",
+            "npm publish", "pnpm -r publish", "yarn npm publish", "bun publish", "cargo publish", "pnpm release", "npm version patch", "twine upload dist/*", "python -m twine upload dist/*", "docker push x", "docker buildx build --push .", "pnpm dlx wrangler deploy",
+            "terraform apply",
         ]);
     }
 

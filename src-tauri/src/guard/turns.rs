@@ -18,7 +18,7 @@
 //! Known not to be seen: the person writes in a terminal, Claude takes it into the turn that runs, and the next
 //! turn starts itself within moments after that one. Its words do not say so, and by row 4 it is the person's.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -95,6 +95,17 @@ pub(crate) struct Rest {
     pub rested: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mark {
+    /// Test or dev.
+    Test,
+    Production,
+}
+
+/// By the words of the command, or "branch main".
+pub type Marks = BTreeMap<String, Mark>;
+
 /// What the person has given for a project.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -108,6 +119,8 @@ pub struct Right {
     pub own: Option<String>,
     /// A persona may set sessions going that ask for no permission.
     pub unasked: bool,
+    /// Where each branch and each deploy goes, as the person has said it. What does not stand here waits.
+    pub marks: Marks,
     /// It ended because Tether started again, and this was the repository. The person has to give it anew. Until
     /// then the guard looks at the same turns, and lets nothing through that needs a right.
     pub was: Option<String>,
@@ -518,7 +531,7 @@ fn answered(known: &mut Known, tab: Option<&str>, what: &Value, rest: Rest) -> V
     }
     let holds = known.step(tab, what);
     let (guarded, right) = (holds.is_some(), holds.flatten().unwrap_or_default());
-    json!({ "guarded": guarded, "own": right.own, "for": right.project })
+    json!({ "guarded": guarded, "own": right.own, "for": right.project, "marks": right.marks })
 }
 
 impl State {

@@ -10,17 +10,21 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 const FILE: &str = "let-through.jsonl";
+pub(super) const UNMARKED: &str = "unmarked";
+const MOST_UNMARKED: usize = 50;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Through {
     pub at: u64,
     pub project: String,
-    /// "push", or "pull" for a pull request.
+    /// "push", "pull" for a pull request, "merge" or "deploy". "unmarked": it waited, as the person has not said where
+    /// `of` goes.
     pub what: String,
     pub repo: String,
     pub branch: String,
     pub commit: String,
+    pub of: String,
     pub folder: String,
     pub session: String,
 }
@@ -33,6 +37,8 @@ pub struct Passed {
     pub all: usize,
     /// Lines that nobody can read. Then something else has written there.
     pub odd: usize,
+    /// What sessions wanted and what waited because it is not marked, each once.
+    pub unmarked: Vec<String>,
 }
 
 /// False: not all of it stands there.
@@ -57,6 +63,11 @@ pub fn passed(dir: &Path, project: &str, most: usize) -> Result<Passed, String> 
     for line in text.split(|b| *b == b'\n').rev().filter(|l| !l.is_empty()) {
         match serde_json::from_slice::<Through>(line) {
             Ok(t) if t.at == 0 => said.odd += 1,
+            Ok(t) if t.project == project && t.what == UNMARKED => {
+                if said.unmarked.len() < MOST_UNMARKED && !t.of.is_empty() && !said.unmarked.contains(&t.of) {
+                    said.unmarked.push(t.of);
+                }
+            }
             Ok(t) if t.project == project => {
                 said.all += 1;
                 if said.last.len() < most {
