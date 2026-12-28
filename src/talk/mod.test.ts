@@ -30,6 +30,12 @@ describe("the mod", () => {
       config: { list: async () => [{ key: "verbose", label: "Verbose", kind: "boolean", value: false, provider: {}, isLocked: true }] },
       agent: { list: async () => [{ id: "a1", description: "Looks", status: "running", startTime: 7, model: "m", tokenCount: 3, taskStatus: "running", label: "Counts herons", prompt: "a secret" }] },
       tool: { call: async (a: any) => (asked.push(a), a.task_id === "b1" ? { result: { task_id: "b1", command: "a secret" }, text: "ok" } : { result: "Error: no such task", isError: true }) },
+      model: { fork: async ({ prompt }: { prompt: string }) => {
+        if (prompt === "throws") throw new Error("Not today.");
+        if (prompt === "none") return { isAnswered: false, reason: "nothing-to-fork" };
+        await new Promise((r) => setTimeout(r, 55000));
+        return { isAnswered: true, text: prompt + ", but here" };
+      } },
       session: {
         send: async (a: unknown) => (asked.push(a), { isDelivered: true }),
         usage: async (a: unknown) => (asked.push(a), {
@@ -155,6 +161,23 @@ describe("the mod", () => {
     expect(by(5)).toEqual({ rules: [{ behavior: "allow", rule: "Bash(ls)", source: "userSettings" }], folders: [], more: false });
     expect(by(6)).toEqual([{ name: "maps", scope: "user", state: "failed" }]);
     expect(m.asked).toEqual([undefined, { breakdown: "summary" }]);
+  });
+
+  it("asks beside the talk without holding up the next order", async () => {
+    const orders = [{ id: 1, do: "beside", name: "a", prompt: "late" }, { id: 2, do: "beside", name: "b", prompt: "none" }, { id: 3, do: "beside", name: "c", prompt: "throws" }, { id: 4, do: "read" }];
+    const said: any[] = [];
+    const m = await load({ TETHER_VIEW: "/t/1.sock" }, async (path, init) => {
+      if (path === "/orders") return orders.length ? { ok: true, text: JSON.stringify(orders.shift()) } : never();
+      said.push(...JSON.parse(init.body));
+      return { ok: true, text: "" };
+    });
+    await m.run("session.start", { cwd: "/" });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(said.filter((s) => s.what === "answer").map((s) => s.id)).toEqual([1, 2, 3, 4]);
+    expect(said.filter((s) => s.what === "beside")).toEqual([{ what: "beside", name: "b", why: "nothing-to-fork" }, { what: "beside", name: "c", why: "Not today." }]);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(said.at(-1)).toEqual({ what: "beside", name: "a", text: "late, but here" });
+    expect(m.filled).toEqual([]);
   });
 
   it("says what agents run, and stops or writes to the one that is named", async () => {

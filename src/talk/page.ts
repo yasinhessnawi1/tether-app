@@ -18,10 +18,11 @@ import { who } from "../ui/who";
 import { highlightCode, sanitized } from "../viewer/markdown";
 import { Box, type Saying } from "./box";
 import { card } from "./cards";
-import { draw, type Hands } from "./draw";
+import type { Values } from "./form";
+import { draw, words as asWords, type Hands } from "./draw";
 import { Faces } from "./face";
 import { asText, atOnce, folderOf, nowOf, ranThere, saidOf, type Now } from "./lists";
-import { Panels } from "./panels";
+import { Panels, type Beside } from "./panels";
 import { above, blocks, emptyText, found, grown, isAtEnd, isAway, isLive, liveRows, since, stamp, stateWord, unknowns, unsure, type Block, type Facts, type Live, type Outcome, type Row, type Seen } from "./pure";
 import { Queue, type Waiting } from "./queue";
 import { isHere, maker, seen, wordsOf, type Goes } from "./text";
@@ -65,6 +66,12 @@ export interface Kept {
   unsure: { text: string; knew: string[] } | null;
   /** the terminal it was seen in last */
   pty: string;
+  /** what the person has put into the forms of tool servers that are open, by the number of their question */
+  forms: Map<number, Values>;
+  /** questions beside the talk, with their answers */
+  besides: Beside[];
+  /** The person sees the page, or the terminal in its place. Also after they have gone to another tab. */
+  paged(on: boolean): void;
 }
 
 export const LOST = "Nothing says that your message arrived. Look whether it stands in Claude's box here.";
@@ -196,6 +203,8 @@ export class TalkPage {
       fill: (t) => this.box.fill(t),
       focus: () => this.focus(),
       work: () => this.work.show(),
+      besides: kept.besides,
+      words: (text) => asWords(text, this.hands),
       open: (path) => isHere(path) && ctx.openFile(tab.spec.machine, slashes(path)),
       everything: () => this.everything(),
       copy: (t) => this.hands.copy(t),
@@ -438,6 +447,7 @@ export class TalkPage {
       if (view) this.focus();
       else (document.activeElement as HTMLElement | null)?.blur();
     }
+    this.kept.paged(view);
     if (changes && view) this.around.soon();
     if (changes && view) (this.unseen ? this.openEnd() : this.settle());
     this.tell();
@@ -1092,6 +1102,12 @@ export class TalkPage {
         terminal: () => this.toTerminal(),
         failed: (e) => this.ctx.toast("The answer was not taken: " + errText(e), "error"),
         answered: () => void this.lookAsks(),
+        values: () => {
+          const { forms } = this.kept;
+          if (!forms.has(a.id)) forms.set(a.id, new Map());
+          return forms.get(a.id)!;
+        },
+        open: (url) => openUrl(url),
       });
       // Its machine does not answer now, and an answer would be lost.
       el.inert = a.away;
@@ -1099,6 +1115,7 @@ export class TalkPage {
       else this.cards.append(el);
       this.drawnCards.set(a.id, { as, el });
     });
+    for (const id of this.kept.forms.keys()) if (!this.asks.some((a) => a.id === id)) this.kept.forms.delete(id);
     this.settleCards();
   }
 

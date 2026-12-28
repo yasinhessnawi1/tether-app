@@ -53,7 +53,7 @@ export const DIALOGS = [
   { name: "key", is: /use this API key|custom API key/i, choose: /^Yes/ },
   { name: "security notes", is: /Security notes[\s\S]*Press Enter/i, press: "\r" },
   { name: "terminal setup", is: /terminal setup/i, choose: /No|later/ },
-  { name: "trust", is: /trust this folder/i, choose: /^Yes/ },
+  { name: "trust", is: /trust this (folder|repository)/i, choose: /^Yes/ },
 ];
 
 export class Session {

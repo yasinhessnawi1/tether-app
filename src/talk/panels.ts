@@ -8,7 +8,7 @@ import type { Facts, Outcome } from "./pure";
 import { seen } from "./text";
 
 /** Everything `to` in `compat/claude-code.json` may name. The last ones are parts of the page or the box. */
-export const CONTROLS = ["mode", "model", "effort", "fast", "style", "settings", "usage", "servers", "plugins", "skills", "status", "theme", "color", "rules", "memory", "history", "help", "export", "copy", "fold", "now", "work", "pictures", "menu", "aside", "send", "line", "stop"] as const;
+export const CONTROLS = ["mode", "model", "effort", "fast", "style", "settings", "usage", "servers", "plugins", "skills", "status", "theme", "color", "rules", "memory", "history", "help", "export", "copy", "fold", "now", "work", "pictures", "menu", "aside", "send", "line", "stop", "beside"] as const;
 
 export interface PanelHands {
   pty: string;
@@ -30,11 +30,16 @@ export interface PanelHands {
   told(mode: string | null): Promise<void>;
   /** What runs beside the session. */
   work(): void;
+  /** Questions beside the talk, the last one at the end. They outlive the page, and no restart. */
+  besides: Beside[];
+  /** Claude's words, as the page shows them. */
+  words(text: string): HTMLElement;
 }
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const ran = (o: Outcome | null): boolean => o === "sent" || o === "handed";
 const notYet = (o: Outcome | null): string => (o === "works" ? "It goes when Claude has finished." : "Nothing was changed.");
+export interface Beside { id: string; question: string; /** null: it has not come yet */ answer: string | null; /** there is none, and this is why */ why?: string }
 type Change = Parameters<typeof api.talkPlugin>[1];
 type Part = Node | string | null | false;
 
@@ -87,6 +92,7 @@ export class Panels {
       case "history": return this.history(words);
       case "help": return this.help();
       case "export": return this.export();
+      case "beside": return this.beside(words);
     }
     this.is = "";
   }
@@ -595,6 +601,75 @@ export class Panels {
     }, (e) => mine === this.round && list.replaceChildren(this.p(seen(errText(e)))));
   }
 
+  // -------------------------------------------------------------- a question beside the talk
+
+  private beside(words = ""): void {
+    const mine = this.round;
+    const all = this.hands.besides;
+    const field = h("textarea", { class: "tk-field tk-beside-ask", rows: 2, placeholder: "Your question", "aria-label": "A question beside the talk", "data-first": "" });
+    const rows = h("div", { class: "tk-beside", role: "log", "aria-label": "Questions beside the talk" });
+    const drawn = new Map<string, string>();
+    const show = () => {
+      for (const b of all) {
+        const as = JSON.stringify(b);
+        if (drawn.get(b.id) === as) continue;
+        const had = rows.querySelector(`[data-id="${b.id}"]`);
+        const el = h("section", { "data-id": b.id }, h("h3", null, seen(b.question)), b.answer !== null ? this.hands.words(b.answer) : this.p(b.why ?? "Claude thinks about it.", b.why ? "tk-warn" : ""), b.answer !== null && h("div", { class: "tk-under" }, this.button("Copy", () => this.hands.copy(b.answer!), "tk-quiet")));
+        if (had) had.replaceWith(el);
+        else rows.append(el);
+        drawn.set(b.id, as);
+        el.scrollIntoView({ block: "nearest" });
+      }
+    };
+    const wait = async (b: Beside) => {
+      while (mine === this.round && b.answer === null && !b.why) {
+        try {
+          const v = (await api.talkBeside(this.hands.pty, b.id)) as { text?: unknown; why?: unknown } | null;
+          if (typeof v?.text === "string") b.answer = v.text;
+          else if (v) b.why = typeof v.why === "string" ? v.why : "Claude gave no answer.";
+        } catch (e) {
+          b.why = errText(e);
+        }
+      }
+      if (mine === this.round) show();
+    };
+    const ask = async () => {
+      const question = field.value.trim();
+      if (!question) return;
+      const b: Beside = { id: crypto.randomUUID().replace(/-/g, ""), question, answer: null };
+      field.value = "";
+      all.push(b);
+      if (all.length > 20) all.shift();
+      show();
+      try {
+        await api.talkBeside(this.hands.pty, b.id, question);
+      } catch (e) {
+        b.why = errText(e);
+        // It is not lost.
+        if (mine === this.round && !field.value) field.value = question;
+      }
+      void wait(b);
+    };
+    field.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" || e.shiftKey || e.isComposing || !e.isTrusted) return;
+      e.preventDefault();
+      void ask();
+    });
+    this.draw(
+      "A question beside the talk",
+      this.p("A copy of this talk answers, and nothing of it stays in the session. It uses no tools. It does not know the questions that you asked here before. It counts towards your limits like a message."),
+      rows,
+      h("div", { class: "tk-own" }, field, this.button("Ask", () => void ask(), "btn btn-primary")),
+      this.acts(this.toTerminal("Ask in the terminal", "/btw")),
+    );
+    show();
+    for (const b of all) if (b.answer === null && !b.why) void wait(b);
+    if (words) {
+      field.value = words;
+      void ask();
+    }
+  }
+
   // -------------------------------------------------------------- help, and the whole talk
 
   private help(): void {
@@ -604,7 +679,7 @@ export class Panels {
       ["/", "Commands"], ["@", "Files"], ["!", "A command of the shell"], ["↑", "What you said before, in an empty box"], ["Ctrl+R", "Find what you said before"],
       ["Ctrl+S", "Put the draft aside, and back"], ["Shift+Tab", "What Claude asks for"], [IS_MAC ? "⌘V" : "Ctrl+V", "Also a picture"], [IS_MAC ? "⌘F" : "Ctrl+Shift+F", "Find on this page"], [IS_MAC ? "⌘J" : "Ctrl+Shift+J", "The terminal, and back"],
     ];
-    const go: [string, string][] = [["settings", "Settings"], ["usage", "Context and limits"], ["work", "Work"], ["servers", "MCP servers"], ["rules", "What Claude may do"], ["memory", "Memory files"], ["export", "Save this conversation"]];
+    const go: [string, string][] = [["settings", "Settings"], ["usage", "Context and limits"], ["work", "Work"], ["beside", "Ask beside the talk"], ["servers", "MCP servers"], ["rules", "What Claude may do"], ["memory", "Memory files"], ["export", "Save this conversation"]];
     const all = this.hands.commands();
     this.draw(
       "Help",

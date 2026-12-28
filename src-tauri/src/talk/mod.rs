@@ -5,6 +5,7 @@
 //! terminal, when the person has pressed for it. Every session of this machine has a page, whenever it began. A session that began while this was on has a mod that
 //! passes on what Claude writes while it is written (`door`); any other goes by its transcript.
 
+pub mod beside;
 pub mod door;
 pub mod far;
 pub(crate) mod keys;
@@ -930,6 +931,37 @@ pub mod commands {
                 f.more(&p, &tab, |tab| Step::Digit { tab, digit, at })
             } else {
                 plain(v.digit_for(&p, "", &tab, digit, at))
+            }
+        })
+        .await
+    }
+
+    /// A question beside the talk, see `beside`. Without one: the answer to `id`, or null when it has not come yet.
+    #[tauri::command]
+    pub async fn talk_beside(ptys: Kept<'_, PtyManager>, far: Kept<'_, Arc<Far>>, tab: String, id: String, question: Option<String>) -> Result<Value, String> {
+        let (p, f) = (ptys.inner().clone(), far.inner().clone());
+        away(move || {
+            if !is_on() {
+                Err(OFF.into())
+            } else if is_far(&tab) {
+                f.more(&p, &tab, |tab| Step::Beside { tab, id, question })
+            } else {
+                beside::step(p.doors(), &tab, &id, question.as_deref())
+            }
+        })
+        .await
+    }
+
+    /// Whether the person sees the page of this session: only then a form of a tool server stands on it.
+    #[tauri::command]
+    pub async fn talk_forms(ptys: Kept<'_, PtyManager>, far: Kept<'_, Arc<Far>>, tab: String, on: bool) -> Result<(), String> {
+        let (p, f) = (ptys.inner().clone(), far.inner().clone());
+        away(move || {
+            if is_far(&tab) {
+                f.more(&p, &tab, |tab| Step::Forms { tab, on }).map(|_| ())
+            } else {
+                p.asks().page("", &tab, on);
+                Ok(())
             }
         })
         .await

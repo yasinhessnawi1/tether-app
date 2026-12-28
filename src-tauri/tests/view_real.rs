@@ -17,7 +17,7 @@ use tether_lib::pty::{Doing, PtyManager};
 use tether_lib::talk::rows::{Kind, Row};
 use tether_lib::talk::send::{Digit, Do, Outcome};
 use tether_lib::talk::work::Act;
-use tether_lib::talk::{lists, Facts, Message, State, Views};
+use tether_lib::talk::{beside, lists, Facts, Message, State, Views};
 use tether_lib::types::{PtyEvent, PtySpec};
 use tether_lib::os;
 
@@ -357,6 +357,21 @@ fn by_the_box(p: &mut Page) {
     assert!(list(p, "commands").as_array().unwrap().iter().any(|c| c["name"] == "compact"));
     assert_eq!(list(p, "now")["mode"], "default");
     assert!(list(p, "history").as_array().unwrap().iter().any(|h| h["text"] == "Without it, then"));
+
+    // A question beside the talk: it is answered, and nothing of it stays in the session.
+    let rows = p.rows.len();
+    let ask = |id: &str, q: Option<&str>| beside::step(p.ptys.doors(), &p.tab, id, q);
+    ask("a1", Some("What was the word?")).unwrap();
+    ask("a2", Some("And the other one?")).unwrap();
+    let from = Instant::now();
+    for id in ["a2", "a1"] {
+        let v = std::iter::repeat_with(|| ask(id, None).unwrap()).take(4).find(|v| !v.is_null()).expect("no answer beside the talk");
+        assert_eq!(v, json!({ "text": "The scripted answer." }));
+    }
+    eprintln!("beside the talk: two answers after {} ms", from.elapsed().as_millis());
+    std::thread::sleep(Duration::from_secs(1));
+    p.look();
+    assert_eq!((p.rows.len(), p.look().state), (rows, State::Prompt), "{:#?}", p.rows);
 
     // A setting is changed by its command, and Claude's own list says so.
     let verbose = |p: &Page| list(p, "config").as_array().unwrap().iter().find(|r| r["key"] == "verbose").map(|r| r["value"].clone());

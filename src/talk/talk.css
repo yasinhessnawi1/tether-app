@@ -140,6 +140,19 @@
 .tk-field::placeholder { color: var(--fg-faint); opacity: 1; }
 .tk-question + .tk-question { margin-top: 12px; }
 .tk-own { display: flex; gap: 8px; margin-bottom: 8px; }
+.tk-beside { display: grid; gap: 14px; max-height: 45vh; overflow-y: auto; margin-bottom: 10px; }
+.tk-beside:empty { display: none; }
+.tk-beside h3 { margin: 0 0 4px; font-size: calc(13px * var(--text-scale, 1)); font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
+textarea.tk-beside-ask { height: auto; min-height: calc(48px * var(--text-scale, 1)); resize: vertical; }
+.tk-form { display: grid; gap: 12px; margin: 4px 0 10px; }
+.tk-form-row { display: grid; gap: 4px; min-width: 0; }
+.tk-form-row > label, .tk-form-name { font-weight: 600; overflow-wrap: anywhere; }
+.tk-form-row small { font-size: calc(12px * var(--text-scale, 1)); font-weight: 400; color: var(--fg-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.tk-form-row .tk-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.tk-form-own .tk-quiet { padding: 0 6px; }
+.tk-card p.tk-form-says { max-height: 25vh; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tk-form-url { display: block; margin: 0 0 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); overflow-wrap: anywhere; user-select: text; }
+.tk-card p.tk-warn:empty { display: none; }
 .tk-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .tk-acts > .tk-quiet { margin-left: auto; }
 
