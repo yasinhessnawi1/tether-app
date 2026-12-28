@@ -51,6 +51,8 @@ const LOOK_CALMLY: Duration = Duration::from_secs(2);
 /// In auto mode the terminal asks at the same time as the hook, or the hook is not heard.
 const CONFIRMED: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 700 });
 /// More than any question; a file that Claude wants to write comes along in full.
+/// Where a Tether says how it is asked.
+pub(crate) const FILE: &str = "ask.json";
 const MAX_ASK: u64 = 16 * 1024 * 1024;
 const HELLO_WITHIN: Duration = Duration::from_secs(5);
 const ROOM_WITHIN: Duration = Duration::from_secs(15);
@@ -97,7 +99,7 @@ pub fn new_key() -> String {
 }
 
 fn address_file(dir: &Path) -> PathBuf {
-    dir.join("ask.json")
+    dir.join(FILE)
 }
 
 /// Where the helpers of a session find their Tether: `place` is for one without a room of its own.

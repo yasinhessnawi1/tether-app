@@ -179,7 +179,7 @@ fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value, 
             let its_own = if names(&hook["tool_input"], said("transcript_path")) {
                 Some(ITS_OWN)
             } else {
-                in_folder_of_tether(&hook["tool_input"], Path::new(said("cwd")), dir).then_some(FOLDER)
+                in_folder_of_tether(&hook["tool_input"], Path::new(said("cwd")), dir, &crate::util::home()).then_some(FOLDER)
             };
             if look == Look::Free && its_own.is_none() && turns::asks_in(mode) {
                 return None;
@@ -281,16 +281,19 @@ fn names(input: &Value, transcript: &str) -> bool {
     }
 }
 
-/// Whether a command or an edit names the folder in which Tether keeps its files, as a whole or by its last part, or one
-/// of the two files by which the guard goes. Or it happens in there. More of a command is not understood.
-fn in_folder_of_tether(input: &Value, cwd: &Path, dir: &Path) -> bool {
-    let all = plain(&dir.to_string_lossy());
-    let top = all.strip_suffix(&format!("/{}", crate::lent::PLACE)).or_else(|| all.strip_suffix(&format!("/{}", crate::lent::ALONE))).unwrap_or(&all);
+/// The files that the guard goes by.
+const FILES: [&str; 4] = [turns::FILE, began::FILE, through::FILE, crate::ask::FILE];
+
+/// Whether a command or an edit names the folder in which Tether keeps its files, as a whole, from the home folder on or
+/// by its last part, or one of those by which the guard goes. Or it happens in there. More of a command is not understood.
+fn in_folder_of_tether(input: &Value, cwd: &Path, dir: &Path, home: &str) -> bool {
+    let [all, here, home] = [&dir.to_string_lossy(), &cwd.to_string_lossy(), home].map(plain);
+    let top = [crate::lent::PLACE, crate::lent::ALONE].iter().find_map(|p| all.strip_suffix(p)?.strip_suffix('/')).unwrap_or(&all);
+    let from_home = top.strip_prefix(&home).map(|t| t.trim_start_matches('/')).filter(|t| t.contains('/'));
     let last = top.rsplit('/').next().unwrap_or_default();
-    // Where the project itself lies in a folder with that name, only the whole path says which one is meant.
-    let here = plain(&cwd.to_string_lossy());
+    // Where the project itself lies in a folder with that name, the last part alone does not say which one is meant.
     let own = part(&here, last, true);
-    here == top || here.starts_with(&format!("{top}/")) || says(input, &|s| part(s, "guard.json", false) || part(s, "ask.json", false) || part(s, top, false) || (!own && part(s, last, true)))
+    here == top || here.starts_with(&format!("{top}/")) || says(input, &|s| FILES.iter().any(|f| part(s, f, false)) || part(s, top, false) || from_home.is_some_and(|f| part(s, f, true)) || (!own && part(s, last, true)))
 }
 
 /// A path however a shell or a system writes it.
@@ -834,6 +837,23 @@ mod tests {
         for (tool, input, cwd) in &all {
             assert!(does("p2", tool, input, cwd), "the person may: {input}");
         }
+    }
+
+    #[test]
+    fn the_folder_of_tether_is_known_by_what_people_write() {
+        let names = |command: &str, cwd: &str, dir: &str| in_folder_of_tether(&json!({ "command": command }), Path::new(cwd), Path::new(dir), "/home/x");
+        let (dir, mac) = ("/home/x/.config/tether", "/home/x/Library/Application Support/tether");
+        for cwd in ["/home/x/w/shop", "/home/x/w/tether"] {
+            for yes in ["rm ~/.config/tether/began.json", "rm ~/.config/tether/config.json", "rm $HOME/.config/tether/config.json", "rm \"$HOME\"/.config/tether/config.json", "rm -r /home/x/.config/tether", "cat ../guard.json", "rm let-through.jsonl"] {
+                assert!(names(yes, cwd, dir) && names(yes, cwd, &format!("{dir}/lent")), "{cwd}: {yes}");
+            }
+            assert!(names("ls ~/Library/Application\\ Support/tether", cwd, mac) && names("ls ~/Library/'Application Support'/tether", cwd, mac));
+            for no in ["cargo test", "echo tether", "rm ~/.config/tether-old/config.json", "cat x/.config/other"] {
+                assert!(!names(no, cwd, dir), "{cwd}: {no}");
+            }
+        }
+        assert!(names("rm ../tether/config.json", "/home/x/w/shop", dir) && !names("cat ../tether/a.rs", "/home/x/w/tether", dir));
+        assert!(names("ls", dir, dir) && names("ls", "/home/x/.config/tether/hold", dir));
     }
 
     /// One of an older Tether, that knew no marks.

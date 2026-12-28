@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::marks::{Marks, Spoke};
+use super::marks::{Spoke, Spoken};
 use super::record::{Kind, Seen, Start};
 use crate::shelf::now;
 
@@ -58,7 +58,7 @@ const START: u64 = 1_000;
 const MACHINE: &[&str] = &["<task-notification", "<agent-message", "<cross-session-message", "<teammate-message", "<system-reminder", "[SYSTEM NOTIFICATION", "Another Claude session sent"];
 /// Claude asks for permission in these, or has its own check. Any other one is taken for one without.
 const ASKS: &[&str] = &["default", "acceptEdits", "plan", "dontAsk", "auto"];
-const FILE: &str = "guard.json";
+pub(super) const FILE: &str = "guard.json";
 const UNSAID: &str = "A persona has spoken in this session, and Claude has not written down who began this turn, or not in a way that Tether knows.";
 
 /// The one with the least rights first.
@@ -234,8 +234,8 @@ struct Known {
     /// Only what Tether typed for nobody comes into the file.
     sent: HashMap<String, Vec<Sent>>,
     /// A file that does not speak of them is of an older Tether, and says nothing about them.
-    #[serde(default = "Marks::lost")]
-    marks: Marks,
+    #[serde(default = "Spoken::lost")]
+    marks: Spoken,
     over: Vec<Over>,
     #[serde(skip)]
     here: HashMap<String, Here>,
@@ -604,7 +604,7 @@ impl Guard {
         // so if it is missing, it was lost.
         let is_none = |file: PathBuf| matches!(std::fs::symlink_metadata(file), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
         let first = [file.clone(), dir.join(super::through::FILE), s.home().join(super::began::FILE)].into_iter().all(is_none);
-        let mut known = read(&file).unwrap_or_else(|| Known { marks: if first { Marks::default() } else { Marks::lost() }, ..Known::default() });
+        let mut known = read(&file).unwrap_or_else(|| Known { marks: if first { Spoken::default() } else { Spoken::lost() }, ..Known::default() });
         for r in &mut known.rights {
             r.was = r.own.take().or(r.was.take());
             r.unasked = false;
@@ -991,7 +991,7 @@ fn read(file: &Path) -> Option<Known> {
 
 /// The same answer when no Tether is there. If the file is missing or damaged, what it said is lost.
 pub(super) fn alone(dir: &Path, tab: Option<&str>, what: &Value) -> Value {
-    let mut known = read(&dir.join(FILE)).unwrap_or_else(|| Known { marks: Marks::lost(), ..Known::default() });
+    let mut known = read(&dir.join(FILE)).unwrap_or_else(|| Known { marks: Spoken::lost(), ..Known::default() });
     known.alone = true;
     answered(&mut known, tab, what, Rest::default())
 }
@@ -1238,7 +1238,7 @@ mod tests {
                         // Nobody can read it, or the file that says it was lost.
                         for lost in [false, true] {
                             let mut k = k.clone();
-                            (k.known, k.marks) = (HashMap::new(), if lost { Marks::lost() } else { Marks::default() });
+                            (k.known, k.marks) = (HashMap::new(), if lost { Spoken::lost() } else { Spoken::default() });
                             let said = k.who_began(TAB, &if lost { what(true) } else { json!({ "id": "two", "turn": "two", "session": "s", "seen": null, "last": true }) });
                             let (by, why) = said.unwrap();
                             let owner = lost && who == Who::Owner && has == Has::It;
@@ -1487,7 +1487,7 @@ mod tests {
         assert_eq!(k.step(TAB, &step), Ok(None));
         // Without a Tether that could know more it is looked at.
         assert_eq!(Known { alone: true, ..k.clone() }.step(TAB, &step), Err(Unread { once: false }));
-        assert_eq!(Known { marks: Marks::lost(), ..Known::default() }.step(TAB, &step), Err(Unread { once: false }));
+        assert_eq!(Known { marks: Spoken::lost(), ..Known::default() }.step(TAB, &step), Err(Unread { once: false }));
         k.marks.at("s", 1, false, Some(1));
         assert_eq!(k.step(TAB, &step), Err(Unread { once: false }));
         let mut k = Known { rights: vec![right()], ..Known::default() };

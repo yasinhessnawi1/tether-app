@@ -49,16 +49,16 @@ struct Given {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub(super) struct Marks {
+pub(super) struct Spoken {
     /// By session, the newest last.
     given: Vec<(String, Given)>,
     /// What was known until then is gone. It says nothing of a session that began later.
     lost: Option<u64>,
 }
 
-impl Marks {
-    pub fn lost() -> Marks {
-        Marks { lost: Some(now()), ..Marks::default() }
+impl Spoken {
+    pub fn lost() -> Spoken {
+        Spoken { lost: Some(now()), ..Spoken::default() }
     }
 
     /// Whether a persona has ever spoken in this session. `seen`: what Claude's record says, None if nobody can read it.
@@ -79,7 +79,7 @@ impl Marks {
     }
 
     pub fn is_empty(&self) -> bool {
-        *self == Marks::default()
+        *self == Spoken::default()
     }
 
     fn of(&self, session: &str) -> Option<&Given> {
@@ -177,7 +177,7 @@ impl Marks {
 }
 
 #[cfg(test)]
-impl Marks {
+impl Spoken {
     /// Whether it holds now.
     pub fn holds(&self, session: &str) -> bool {
         self.of(session).is_some_and(|g| g.ended.is_none())
@@ -200,12 +200,12 @@ mod tests {
     #[test]
     fn whether_a_persona_spoke_here() {
         let seen = |persona: Option<u64>, from: Option<u64>| Seen { persona, from, ..Seen::default() };
-        let whole = Marks::default();
-        let mut marked = Marks::default();
+        let whole = Spoken::default();
+        let mut marked = Spoken::default();
         marked.at("s", 50, false, None);
-        let mut ended = Marks::default();
+        let mut ended = Spoken::default();
         ended.at("s", 50, false, Some(60));
-        let lost = Marks { lost: Some(100), ..Marks::default() };
+        let lost = Spoken { lost: Some(100), ..Spoken::default() };
         for (name, marks, seen, is) in [
             ("the mark", &marked, Some(seen(None, Some(1))), Spoke::Yes),
             ("the mark, and nobody can read", &marked, None, Spoke::Yes),
@@ -238,7 +238,7 @@ mod tests {
 
     #[test]
     fn one_that_has_ended_makes_room_first() {
-        let mut m = Marks::default();
+        let mut m = Spoken::default();
         m.at("old", 1, false, None);
         m.at("over", 2, false, Some(3));
         for n in 0..SESSIONS - 1 {
