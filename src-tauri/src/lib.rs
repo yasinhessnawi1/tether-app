@@ -53,6 +53,7 @@ pub mod replay;
 #[cfg(feature = "gui")]
 pub mod selftest;
 pub mod sessions;
+pub mod settings;
 pub mod news;
 pub mod shelf;
 #[cfg(any(feature = "gui", test))]

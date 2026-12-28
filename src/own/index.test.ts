@@ -118,6 +118,30 @@ describe("the settings in the page", () => {
     expect(heard).toHaveBeenCalledTimes(1);
   });
 
+  it("of this device alone move to the file once, and the page keeps a copy for the first moment", async () => {
+    store.set("tether.look.size", "125");
+    store.set("tether.look.contrast", "more");
+    store.set("tether.own.theme", "dark");
+    let own = await fresh();
+    await own.loadOwn();
+    expect([own.mine().here.size, own.mine().here.contrast, own.mine().theme]).toEqual([125, true, null]);
+    expect(store.get("tether.own.theme")).toBe("system");
+    own.putOwn([{ kind: "here", key: "size", value: 90 }, { kind: "choice", key: "theme", value: "light" }]);
+    await settle();
+    expect(back.file.find((e) => e[1] === "size")).toEqual(["here", "size", 90]);
+    expect([JSON.parse(store.get("tether.own.here")!).size, store.get("tether.own.theme"), store.get("tether.look.size")]).toEqual([90, "light", "125"]);
+    // Changed in a terminal while the window was closed.
+    back.file = back.file.map((e) => (e[1] === "size" ? ["here", "size", 150] : e));
+    own = await fresh();
+    await own.loadOwn();
+    expect([own.mine().here.size, own.mine().here.contrast, own.mine().theme]).toEqual([150, true, "light"]);
+    // The file cannot be read: as it was last.
+    back.fail = "no access";
+    own = await fresh();
+    await own.loadOwn();
+    expect([own.mine().here.size, own.mine().here.contrast, own.mine().theme]).toEqual([150, true, "light"]);
+  });
+
   it("say when another computer changed something, and only then", async () => {
     const own = await fresh();
     await own.loadOwn();

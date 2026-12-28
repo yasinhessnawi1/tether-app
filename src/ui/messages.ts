@@ -15,6 +15,8 @@ export interface MessageLine {
   /** What a page or a session says: its words stand in quotes in `text`. `from` is its one place in the list. */
   heard(from: string, text: string): void;
   notice(id: string, what: Omit<Notice, "id"> | null): void;
+  /** From before the window was open: in the list only. */
+  earlier(text: string, at: number): void;
   /** For steps that wait for a word: where the messages are, and Tether's own since then. */
   mark(): number;
   since(mark: number): string[];
@@ -161,6 +163,10 @@ export function mountMessages(el: HTMLElement): MessageLine {
       all.notice(id, what);
       draw();
       if (what && what.text !== had?.text) tell(what.text, "info");
+    },
+    earlier(words, at) {
+      all.add(words, at).shown = true;
+      draw();
     },
     mark: () => all.mark(),
     since: (mark) => all.since(mark),

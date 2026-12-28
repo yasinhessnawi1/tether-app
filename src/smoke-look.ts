@@ -1225,13 +1225,13 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await click(one('.set [data-setting="theme"] button', other === "Light" ? "Dark" : "Light"));
     const box = (id: string) => of(id).querySelector<HTMLInputElement>("input")!;
     await click(box("contrast"));
-    await must(() => root.contrast === "more" && box("contrast").checked && localStorage.getItem("tether.look.contrast") === "more", "no more contrast");
+    await must(() => root.contrast === "more" && box("contrast").checked && mine().here.contrast, "no more contrast");
     await click(box("contrast"));
     await must(() => !root.contrast && !box("contrast").checked, "more contrast stayed");
     await click(one('.set [data-setting="apart"] button', "Larger"));
     await must(() => /1 step larger/.test(of("apart").textContent ?? ""), () => "terminal and files say " + of("apart").textContent);
     await click(one('.set [data-setting="apart"] button', "Smaller"));
-    await must(() => /as the rest/.test(of("apart").textContent ?? "") && localStorage.getItem("tether.look.apart") === null, "terminal and files did not come back");
+    await must(() => /as the rest/.test(of("apart").textContent ?? "") && mine().here.apart === 0, "terminal and files did not come back");
     await part("Sessions");
     const days = of("archive").querySelector("select")!;
     const had = days.value;
@@ -1242,9 +1242,9 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       if (String(mine().archiveDays) !== v) throw new Error("the archive takes " + mine().archiveDays + " days, not " + v);
     }
     await click(box("sorted"));
-    await must(() => localStorage.getItem("tether.tabs.claude.sorted") === "1", "the tabs do not sort themselves");
+    await must(() => mine().here["sorted-claude"], "the tabs do not sort themselves");
     await click(box("sorted"));
-    await must(() => localStorage.getItem("tether.tabs.claude.sorted") === "0", "the tabs still sort themselves");
+    await must(() => !mine().here["sorted-claude"], "the tabs still sort themselves");
     // What has a dialog of its own opens over it, and leads back.
     await part("Machines");
     await click(one('.set [data-setting="same-settings"] button'));
@@ -1774,6 +1774,10 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await view("Devices");
     const left = shown(".dev-add button").map((b) => b.textContent);
     if (String(left) !== "Add a machine…") throw new Error("below the devices: " + left);
+    await click(one('.dev-card[data-machine="local"] .dev-set'));
+    await must(() => dialogTitle() === "Settings", () => "the button of this device opened " + dialogTitle());
+    await key(KEY.escape);
+    await noDialog();
     await view("Accounts");
     const stands = async (words: string, can: boolean, when: string) => {
       if ((await inMenuBar(words)).can !== can) throw new Error(words + (can ? " is grey " : " is not grey ") + when);

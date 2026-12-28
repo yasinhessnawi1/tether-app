@@ -29,6 +29,11 @@ export interface Machine { id: MachineId; label: string; kind: "local" | "ssh" |
 /** What a machine says about itself. `direct`: the connection to it needs no relay; null for this one. */
 export interface About { os: string; arch: string; version: string; claude: boolean; direct: boolean | null; }
 
+/** One setting as a device shows it, which may be older or newer than this one. `to` empty: only shown, with `where` it is done. */
+export interface SettingOf { word: string; name: string; part: string; value: string; now: string; to: [word: string, text: string][]; where: string }
+export interface SettingsOf { settings: SettingOf[]; changes: { at: number; text: string }[]; note: string }
+export interface SettingDone { name: string; before: string; now: string; note: string; ask: string }
+
 export interface UpdateState { version: string; ready: string | null; /** why `ready` could not take over when it tried; without one, what became of a newer one that was taken back */ failed: string | null; focused: boolean; fullscreen: boolean; here: boolean; idleS: number; /** sessions that stand still on a question */ asks: number; }
 
 export interface Paired { machine: MachineId; name: string; controlsMe: boolean; iControl: boolean; }
@@ -580,6 +585,14 @@ export const api = {
   /** The person's yes or no to the same settings on their computers, for this one. */
   ownShare: (on: boolean) => invoke<void>("own_share", { on }),
   ownAbout: () => invoke<OwnAbout>("own_about"),
+  /** One that the backend changes, by its words in settings/table.json. `note`: what follows from it. */
+  settingsSet: (word: string, to: string) => invoke<SettingDone>("settings_set", { machine: null, word, to, sure: true }),
+  /** Those of a paired device, asked now. */
+  settingsOf: (machine: MachineId) => invoke<SettingsOf>("settings_of", { machine }),
+  /** With `ask` in the answer nothing was changed: the person has to say yes to it first, then `sure`. */
+  settingsSetOn: (machine: MachineId, word: string, to: string, sure: boolean) => invoke<SettingDone>("settings_set", { machine, word, to, sure }),
+  /** What other computers changed in the settings here, the newest last. */
+  settingsChanges: () => invoke<{ at: number; text: string }[]>("settings_changes"),
   /** What Claude remembers on this computer, per account. */
   mindMap: () => invoke<Mind[]>("mind_map"),
   /** The rooms where sessions of different accounts write to each other. Without a room it is Everyone. */
