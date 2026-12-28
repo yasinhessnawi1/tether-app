@@ -1,0 +1,45 @@
+{
+  "theme": { "part": "look", "name": "Theme", "level": "never", "also": "light dark system colours", "set": [
+    { "word": "theme", "at": ["choice", "theme"], "usual": "system", "to": [["system", null, "as the system"], ["light", "light", "light"], ["dark", "dark", "dark"]] }] },
+  "size": { "part": "look", "name": "Text size", "level": "never", "also": "larger smaller zoom", "set": [
+    { "word": "text-size", "at": ["here", "size"], "usual": "100", "to": [["90", 90, "90%"], ["100", 100, "100%"], ["110", 110, "110%"], ["125", 125, "125%"], ["150", 150, "150%"], ["175", 175, "175%"], ["200", 200, "200%"]] }] },
+  "apart": { "part": "look", "name": "Terminal and files", "level": "never", "also": "text size larger smaller", "set": [
+    { "word": "terminal-text", "at": ["here", "apart"], "usual": "same", "to": [["smaller-2", -2, "2 steps smaller"], ["smaller", -1, "1 step smaller"], ["same", 0, "as the rest"], ["larger", 1, "1 step larger"], ["larger-2", 2, "2 steps larger"]] }] },
+  "contrast": { "part": "look", "name": "More contrast", "level": "never", "command": true, "set": [
+    { "word": "more-contrast", "at": ["here", "contrast"], "usual": "off", "to": [["on", true, "on"], ["off", false, "off"]] }] },
+  "terminal-dark": { "part": "look", "name": "Terminal always dark", "level": "never", "command": true, "set": [
+    { "word": "terminal-dark", "at": ["here", "terminal-dark"], "usual": "off", "to": [["on", true, "on"], ["off", false, "off"]] }] },
+  "colours-before": { "part": "look", "name": "Colours of before", "level": "never", "command": true, "set": [
+    { "word": "colours-before", "at": ["here", "colours-before"], "usual": "off", "to": [["on", true, "on"], ["off", false, "off"]] }] },
+  "cursor-blinks": { "part": "look", "name": "Cursor blinks", "level": "never", "command": true, "set": [
+    { "word": "cursor-blinks", "at": ["here", "cursor-blinks"], "usual": "off", "to": [["on", true, "on"], ["off", false, "off"]] }] },
+  "calm": { "part": "look", "name": "Nothing moves", "level": "never", "command": true, "set": [
+    { "word": "nothing-moves", "at": ["here", "calm"], "usual": "off", "to": [["on", true, "on"], ["off", false, "off"]] }] },
+  "keys": { "part": "keys", "name": "All keys", "level": "free", "also": "shortcuts keyboard", "show": { "word": "keys", "where": "Settings, Keys, in the window" } },
+  "phone": { "part": "attention", "name": "Your phone", "level": "never", "command": true, "mac": true, "show": { "word": "phone", "where": "Settings, Attention, in the window" } },
+  "messages": { "part": "attention", "name": "The last messages", "level": "never", "also": "errors notes", "show": { "word": "messages", "where": "at the bottom left of the window" } },
+  "calls": { "part": "attention", "name": "A session that calls you", "level": "free", "mac": true, "also": "aloud voice sound", "show": { "word": "calls", "where": "a right click on the tab of a session" } },
+  "pages": { "part": "sessions", "name": "Sessions as pages", "level": "never", "command": true, "set": [
+    { "word": "session-pages", "at": ["config", "session_view"], "usual": "off", "everywhere": true, "to": [["on", true, "on"], ["off", false, "off"]] }] },
+  "archive": { "part": "sessions", "name": "Archive inactive sessions", "level": "never", "also": "days weeks", "set": [
+    { "word": "archive-after", "at": ["choice", "archiveDays"], "usual": "14", "to": [["7", 7, "after 1 week"], ["14", 14, "after 2 weeks"], ["30", 30, "after 30 days"], ["never", 0, "never"]] }] },
+  "sorted": { "part": "sessions", "name": "Keep tabs sorted by use", "level": "never", "also": "order terminals", "set": [
+    { "word": "sort-sessions", "name": "Sessions sorted by use", "at": ["here", "sorted-claude"], "usual": "off", "to": [["on", true, "on"], ["off", false, "off"]] },
+    { "word": "sort-terminals", "name": "Terminals sorted by use", "at": ["here", "sorted-shell"], "usual": "off", "to": [["on", true, "on"], ["off", false, "off"]] }] },
+  "switch": { "part": "sessions", "name": "Switch at a limit", "level": "never", "also": "combination accounts usage", "show": { "word": "switch-at-limit", "where": "Settings, Sessions, in the window", "everywhere": true } },
+  "accounts": { "part": "accounts", "name": "Your accounts", "level": "each", "also": "log in remote control remove", "show": { "word": "accounts", "where": "Settings, Accounts, in the window", "everywhere": true } },
+  "account-add": { "part": "accounts", "name": "Add an account", "level": "each", "also": "config folder log in", "show": { "word": "add-account", "where": "Settings, Accounts, in the window" } },
+  "machines": { "part": "machines", "name": "Your machines", "level": "each", "also": "paired ssh remove devices", "show": { "word": "machines", "where": "tether status, tether remove", "everywhere": true } },
+  "machine-add": { "part": "machines", "name": "Add a machine", "level": "each", "command": true, "show": { "word": "add-machine", "where": "tether pair, tether join", "everywhere": true } },
+  "connections": { "part": "machines", "name": "Check the connections", "level": "never", "command": true, "show": { "word": "connections", "where": "tether check", "everywhere": true } },
+  "same-settings": { "part": "machines", "name": "Same settings on my machines", "level": "never", "command": true, "set": [
+    { "word": "same-settings", "at": ["share", ""], "usual": "off", "near": true, "to": [["on", true, "on"], ["off", false, "off"]] }] },
+  "start": { "part": "machines", "name": "Starts with the computer", "level": "never", "notMac": true, "also": "autostart service restart boot reachable", "set": [
+    { "word": "starts-with-computer", "at": ["service", "starts"], "usual": "on", "everywhere": true, "ask": { "off": "After its next restart this device cannot be reached until somebody starts Tether there." }, "to": [["on", true, "on"], ["off", false, "off"]] }] },
+  "apps": { "part": "apps", "name": "Your apps", "level": "never", "also": "buttons web mail calendar sidebar", "show": { "word": "apps", "where": "Settings, Apps, in the window" } },
+  "project": { "part": "apps", "name": "Buttons of the project in front", "level": "never", "also": "links dev server address", "show": { "word": "project-buttons", "where": "Settings, Apps, in the window" } },
+  "version": { "part": "about", "name": "Version", "level": "free", "show": { "word": "version", "where": "tether update, or Check for Updates in the menu", "everywhere": true } },
+  "updates": { "part": "about", "name": "Updates", "level": "never", "also": "new version check", "set": [
+    { "word": "updates", "at": ["here", "updates"], "usual": "by-themselves", "everywhere": true, "to": [["by-themselves", true, "by themselves"], ["when-i-say", false, "only when I say"]] }] },
+  "command": { "part": "about", "name": "The tether command", "level": "never", "mac": true, "also": "terminal shell path link cli", "show": { "word": "command", "where": "Settings, About, in the window" } }
+}

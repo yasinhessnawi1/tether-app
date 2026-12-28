@@ -1,5 +1,6 @@
 import { api, type UpdateState } from "../api";
 import type { AppCtx } from "../ctx";
+import { mine } from "../own";
 import { errText, isModalOpen } from "../sessions/modal";
 import { mayRestart, parseReopen, restartQuestion, type Reopen } from "./pure";
 
@@ -51,7 +52,7 @@ export function mountUpdates(ctx: AppCtx, host: UpdateHost): Updates {
     if (s.failed) ctx.toast(`Tether ${s.ready} could not take over, so ${s.version} runs on. ${s.failed}`, "error");
     ready = {
       text: `Tether ${s.ready} is ready`,
-      title: s.failed ? "It could not take over the last time. Click to try again." : "Restart now, or leave it: it changes by itself while you are away. Your sessions keep running.",
+      title: s.failed ? "It could not take over the last time. Click to try again." : mine().here.updates ? "Restart now, or leave it: it changes by itself while you are away. Your sessions keep running." : "Restart when it suits you. Your sessions keep running.",
     };
     put();
   };
@@ -86,7 +87,7 @@ export function mountUpdates(ctx: AppCtx, host: UpdateHost): Updates {
     const s = await api.updateState();
     if (s.focused) used = Date.now();
     show(s);
-    if (!s.ready || Date.now() < notBefore) return;
+    if (!s.ready || Date.now() < notBefore || !mine().here.updates) return;
     const p = await host.persona();
     const m = { persona: !!p && (p.answers || p.draft), dirty: host.dirty(), asking: isModalOpen() || s.asks > 0, pages: host.pages(), ...s, failed: s.failed !== null, awayS: (Date.now() - used) / 1000 };
     // The person left it in front: it comes back in front.
@@ -102,7 +103,7 @@ export function mountUpdates(ctx: AppCtx, host: UpdateHost): Updates {
         const v = await api.updateCheck();
         await quietly();
         const s = await api.updateState();
-        ctx.toast(v ? `Tether ${v} is ready. It changes by itself while you are away.` : `Tether ${s.version} is the newest version.`);
+        ctx.toast(v ? `Tether ${v} is ready. ${mine().here.updates ? "It changes by itself while you are away." : "Click Restart to change to it."}` : `Tether ${s.version} is the newest version.`);
       } catch (e) {
         ctx.toast("Could not look for a new version: " + errText(e), "error");
       }

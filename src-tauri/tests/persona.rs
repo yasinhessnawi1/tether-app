@@ -472,6 +472,31 @@ fn an_answer_is_stopped_and_the_next_message_goes_out() {
     assert_eq!((&after.turn(next)["state"], &after.turn(n)["state"]), (&json!("held"), &json!("over")));
 }
 
+/// The stand-in answers like this in the real window, so what it does there is looked at here first.
+#[test]
+fn an_answer_grows_with_the_short_names_of_the_overview() {
+    let one = one("grows", "grows", &[]);
+    let (tx, rx) = mpsc::channel();
+    one.all.watch_talk(&Id::Varde, &one.dir, Box::new(move |e| drop(tx.send(serde_json::to_value(e).unwrap())))).unwrap();
+    let n = one.say(&typed("Where does it stand?"));
+    let answer = one.turned(n, "over")["answer"].clone();
+    let text = answer["text"].as_str().unwrap();
+    let live: Vec<String> = rx.try_iter().filter(|e| e["kind"] == "live").map(|e| e["text"].as_str().unwrap().to_string()).collect();
+    assert!(live.len() > 5 && live.windows(2).all(|w| w[1].len() > w[0].len() && w[1].starts_with(&w[0])), "{live:#?}");
+    let names = answer["names"].as_object().unwrap();
+    assert!(!names.is_empty() && names.iter().all(|(id, name)| text.contains(&format!("[{id}")) && name == "Good morning"), "{answer}");
+    // The page of what it knows has the whole answer, and what its short names stood for.
+    let said = serde_json::to_value(one.all.known_to(&Id::Varde, &one.dir, "", None, 5).unwrap()).unwrap()["said"][0].clone();
+    assert_eq!((&said["answer"], &said["names"]), (&answer["text"], &answer["names"]));
+
+    let n = one.say(&typed("Take your time"));
+    one.until("the half of it", 20, || Some(one.turn(n)).filter(|t| t["live"].as_str().is_some_and(|l| l.contains("says the session"))));
+    one.all.stop(&Id::Varde, &one.dir).unwrap();
+    assert_eq!(one.turned(n, "over")["end"]["end"], "stopped");
+    one.is("ready");
+    one.all.end_all();
+}
+
 /// What the person saves counts from the next message on, also when it is awake.
 #[test]
 fn another_choice_ends_the_one_that_runs() {

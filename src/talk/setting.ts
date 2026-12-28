@@ -1,6 +1,7 @@
 // The switch for sessions as pages, and the ways to it: in the menu of a tab and of a row, over the terminal,
 // and in the menu of the look. Off: nothing of `index.ts` is loaded, and nothing asks for it.
 import "./setting.css";
+import { listen } from "@tauri-apps/api/event";
 import { api, type PtySpec } from "../api";
 import type { AppCtx } from "../ctx";
 import { h } from "../dom";
@@ -77,6 +78,16 @@ export function mountSwitch(ctx: AppCtx, tabs: TalkTabs): TalkSwitch {
     void api.log("error", "talk: " + errText(e));
     ctx.toast("The pages of sessions could not be loaded: " + errText(e), "error");
   }).then(offerIt);
+
+  // Switched in a terminal, or from another computer.
+  void listen("tether://own", async () => {
+    await ready;
+    const is = await api.talkOn();
+    if (is === on) return;
+    on = is;
+    await follow();
+    offerIt();
+  }).catch((e: unknown) => void api.log("error", "listen talk: " + errText(e)));
 
   /** Resolves with whether they are on in the end. */
   const dialog = () => new Promise<boolean>((done) => {

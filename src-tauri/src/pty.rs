@@ -271,6 +271,8 @@ struct Line {
     /// Over ssh: what the start has still to say about the Claude there, and then the key that sends and answers nothing.
     tells: Option<crate::talk::keys::Tells>,
     key: Option<Vec<u8>>,
+    /// Its process there.
+    there: Option<u32>,
     /// What the window was told last, and of which program. None: it is told again.
     told: Option<(Option<u32>, crate::talk::State, bool)>,
 }
@@ -506,6 +508,8 @@ pub struct Handed {
     /// See `Line`. The program stays the same, and so does its key.
     #[serde(default)]
     key: Option<Vec<u8>>,
+    #[serde(default)]
+    there: Option<u32>,
     #[serde(skip)]
     tells: Option<crate::talk::keys::Tells>,
     ended: Option<Ended>,
@@ -654,7 +658,7 @@ fn local_cwd(cwd: &str, is_claude: bool) -> Result<String, String> {
 }
 
 /// `cd` target for a remote sh: quoted, except a leading `~` which must stay expandable.
-fn remote_cd_target(cwd: &str) -> String {
+pub(crate) fn remote_cd_target(cwd: &str) -> String {
     if cwd.is_empty() || cwd == "~" {
         "\"$HOME\"".to_string()
     } else if let Some(rest) = cwd.strip_prefix("~/") {
@@ -1271,6 +1275,7 @@ impl PtyManager {
             touched: false,
             entered: None,
             key: None,
+            there: None,
             tells: tells.as_deref().map(crate::talk::keys::Tells::new),
             ended: None,
             history: Vec::new(),
@@ -1394,14 +1399,14 @@ impl PtyManager {
     /// Puts a terminal in the table and starts reading it. With a page, output goes there
     /// from the first byte on; without one it is kept until a page attaches.
     fn install(&self, h: Handed, leader: Option<Leader>, shows: Shows, since: Option<Since>, plain: Option<Plain>) -> Result<Option<Page>, String> {
-        let Handed { id, pid, seat, cols, rows, note, waits, state, touched, entered, key, tells, ended, history, master, .. } = h;
+        let Handed { id, pid, seat, cols, rows, note, waits, state, touched, entered, key, there, tells, ended, history, master, .. } = h;
         let master = master.ok_or("the terminal came without its descriptor")?;
         if let Some(p) = pid.filter(|_| ended.is_none()) {
             self.inner.guard.runs(&id, p, crate::sessions::proc_start_secs(p));
         }
         let (writer, (reader, stop)) = (master.writer()?, master.reader(pid)?);
 
-        let mut line = Line { waits, state, touched, entered, key, tells, ended, since: Some(Instant::now()), refused: crate::shelf::now(), ..Line::default() };
+        let mut line = Line { waits, state, touched, entered, key, there, tells, ended, since: Some(Instant::now()), refused: crate::shelf::now(), ..Line::default() };
         line.history.push(&history);
         let line = Arc::new(Mutex::new(line));
         let reaped = Arc::new(Mutex::new(leader.is_none()));
@@ -1533,8 +1538,8 @@ impl PtyManager {
                             let tx = {
                                 let mut l = lock(&line);
                                 l.history.push(&buf[..n]);
-                                if let Some(key) = l.tells.as_mut().and_then(|t| t.feed(&buf[..n])) {
-                                    (l.tells, l.key) = (None, key);
+                                if let Some(told) = l.tells.as_mut().and_then(|t| t.feed(&buf[..n])) {
+                                    (l.tells, l.key, l.there) = (None, told.key, told.pid);
                                 }
                                 l.waits = waits.unwrap_or(l.waits);
                                 // Nothing said yet: what it said before the last update holds.
@@ -1877,6 +1882,7 @@ impl PtyManager {
                     touched: l.touched,
                     entered: l.entered,
                     key: l.key.clone(),
+                    there: l.there,
                     tells: None,
                     ended: l.ended.clone(),
                     history: l.history.replay(),
@@ -1959,6 +1965,7 @@ impl PtyManager {
                 touched: about.touched.unwrap_or(true),
                 entered: None,
                 key: None,
+                there: None,
                 tells: None,
                 ended: about.ended,
                 history,
@@ -2336,11 +2343,27 @@ impl PtyManager {
         let _ = self.inner.on_doing.set(Box::new(f));
     }
 
+    /// Every session over ssh, as this side knows it.
+    pub(crate) fn over_ssh(&self) -> Vec<crate::over_ssh::Tab> {
+        lock(&self.inner.entries).iter().filter_map(|(id, e)| {
+            let (machine, dir) = crate::over_ssh::place(&e.note)?;
+            let l = lock(&e.line);
+            Some(crate::over_ssh::Tab { id: id.clone(), machine, dir, pid: l.there, doing: l.turn(), since: l.since, key: l.key.is_some(), told: l.tells.is_none() })
+        }).collect()
+    }
+
     /// Whether a turn runs there, see `standing`. None: not known yet, or it is not on this machine.
     pub fn doing(&self, id: &str) -> Option<Doing> {
         let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line))?;
         let l = lock(&line);
         l.turn()
+    }
+
+    /// The code it ended with. None: it runs, or a signal ended it.
+    pub(crate) fn ended_with(&self, id: &str) -> Option<i32> {
+        let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line))?;
+        let l = lock(&line);
+        l.ended.as_ref()?.code
     }
 
     /// The session itself has just made a step, so a turn runs. `standing` hears of it here, where no file says it.

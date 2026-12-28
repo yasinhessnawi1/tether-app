@@ -37,6 +37,8 @@ export interface TermViewHooks {
   onExit?(code: number | null, unseen: boolean): void;
   /** the child's pid once known, null when it is gone */
   onPid?(pid: number | null): void;
+  /** False: it must not start again now. */
+  mayStart?(): boolean;
   /** the spec for 'press Enter to restart'; defaults to the one the view was started with */
   restartSpec?(spec: TermSpec): TermSpec;
   /** what runs in the terminal, as its description says; the spec to go on with, null when nothing is new */
@@ -90,9 +92,9 @@ type Mode = "dark" | "light";
 
 /** Light or dark for a terminal in `el`, which can stay dark in a light window. */
 export function putMode(el: HTMLElement, window: Mode): Mode {
-  if (look().darkTerminal) el.dataset.theme = "dark";
+  if (look()["terminal-dark"]) el.dataset.theme = "dark";
   else delete el.dataset.theme;
-  return look().darkTerminal ? "dark" : window;
+  return look()["terminal-dark"] ? "dark" : window;
 }
 
 /** The colours of a terminal in `el`, as tokens.css has them there now. */
@@ -301,7 +303,7 @@ export class TermView {
       fontSize: textPixels(),
       // the DOM renderer draws box and block glyphs from the font: taller rows leave gaps
       lineHeight: 1.0,
-      cursorBlink: look().blink,
+      cursorBlink: look()["cursor-blinks"],
       scrollback: 5000,
       allowProposedApi: true,
       // Option is a third-level shift: on the Norwegian layout it types @ | \ { } [ ] ~.
@@ -375,6 +377,13 @@ export class TermView {
   /** `say`: the first message, for this start only. `by`: whose the words are that it starts with. */
   start(spec: TermSpec, say: string | null, by: Author): Promise<void> {
     return this.connect(spec, null, say, by);
+  }
+
+  /** Nothing runs in it yet; it starts when the person wants it to. */
+  stand(spec: TermSpec): void {
+    this.spec = spec;
+    this.exited = true;
+    this.notify();
   }
 
   /** Show a terminal that already runs, with what it has shown so far. */
@@ -820,7 +829,7 @@ export class TermView {
   }
 
   private restart(say: string | null, by: Author): void {
-    if (!this.spec || this.disposed || this.starting) return;
+    if (!this.spec || this.disposed || this.starting || this.hooks.mayStart?.() === false) return;
     let spec = this.spec;
     try {
       spec = this.hooks.restartSpec?.(spec) ?? spec;
@@ -1289,7 +1298,7 @@ export class TermView {
       const mode = putMode(pane, window);
       this.term.options.theme = buildTheme(pane);
       this.term.options.minimumContrastRatio = leastContrast(mode);
-      this.term.options.cursorBlink = look().blink;
+      this.term.options.cursorBlink = look()["cursor-blinks"];
       this.tell(this.ground.is(mode));
     });
   }

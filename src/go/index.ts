@@ -2,7 +2,7 @@
 // It shows what is loaded already and asks for nothing new. What it lists is taken once, when it opens, so that
 // no row moves under the hand. A row does what its own button does, and asks what that asks.
 import "./go.css";
-import type { SessionInfo } from "../api";
+import type { Machine, SessionInfo } from "../api";
 import { NAMES, keyText, type CommandId } from "../commands";
 import type { AppCtx } from "../ctx";
 import { basename, h, relTime } from "../dom";
@@ -12,6 +12,7 @@ import { IS_MAC } from "../platform";
 import type { Known } from "../sessions";
 import { errText, openModal } from "../sessions/modal";
 import { settingsToFind } from "../settings";
+import { openSettingsOf } from "../settings/of";
 import { PARTS } from "../settings/pure";
 import type { OpenTab } from "../terminal/tabs";
 import { icon, sign, type Icon, type Sign } from "../ui/icons";
@@ -24,6 +25,7 @@ export interface GoHost {
   needs: Waits["now"];
   /** Those that finished or have news, and were not looked at since. */
   news(): { key: string }[];
+  machines(): Machine[];
   /** The sessions first, then the terminals. `session`: the one that runs in it, as "Needs you" calls it. */
   tabs(): (OpenTab & { session: string | null })[];
   sessions(): Known[];
@@ -135,6 +137,7 @@ function rowsOf(ctx: AppCtx, host: GoHost): Row[] {
       run: () => ctx.command(c.id),
     })),
     ...settingsToFind().map((e): Row => ({ group: "settings", id: "set:" + e.id, title: e.name, more: "Settings, " + PARTS[e.part], also: e.also, hidden: true, icon: "settings", run: () => ctx.settings(e.id) })),
+    ...host.machines().filter((x) => x.kind !== "ssh").map((x): Row => ({ group: "settings", id: "set-of:" + x.id, title: "Settings of " + (x.label || x.id), more: x.kind === "local" ? "This computer" : "", also: "device machine", hidden: true, icon: "settings", run: () => openSettingsOf(ctx, x) })),
   ];
 }
 

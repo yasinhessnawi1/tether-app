@@ -186,7 +186,28 @@ pub fn parse_login_env(out: &[u8]) -> Option<Env> {
 /// (nvm and similar tools are set up in the interactive start-up file).
 #[cfg(unix)]
 fn capture_login_env() -> Option<Env> {
-    let mut cmd = Command::new(login_shell(std::env::var("SHELL").ok().as_deref()));
+    login_env_from(&login_shell(std::env::var("SHELL").ok().as_deref()), None)
+}
+
+/// The person's shell, and where it looks for programs in a terminal that is not one of Tether's. Asked anew.
+#[cfg(all(unix, any(feature = "gui", test)))]
+pub fn own_path() -> Option<(String, String)> {
+    let shell = login_shell(std::env::var("SHELL").ok().as_deref());
+    // As the system starts it: what this app has in its PATH may come from a terminal of Tether.
+    let env = login_env_from(&shell, Some("/usr/bin:/bin:/usr/sbin:/sbin"))?;
+    let path = get(&env, "PATH")?.to_string();
+    Some((shell, path))
+}
+
+#[cfg(all(windows, feature = "gui"))]
+pub fn own_path() -> Option<(String, String)> {
+    None
+}
+
+#[cfg(unix)]
+fn login_env_from(shell: &str, path: Option<&str>) -> Option<Env> {
+    let mut cmd = Command::new(shell);
+    cmd.envs(path.map(|p| ("PATH", p)));
     cmd.args(["-l", "-i", "-c", "printf '\\n@@TETHER_ENV\\n'; /usr/bin/env -0"]);
     cmd.current_dir(home());
     // Without a controlling terminal the interactive shell cannot stop itself, or the app, by
@@ -244,6 +265,18 @@ fn fallback_env(own: Env, home: &str) -> Env {
     env
 }
 
+/// The app of a Mac puts no `tether` in the terminal, so its own terminals find it beside the app: last, after
+/// whatever else has the name.
+fn with_tether(mut env: Env) -> Env {
+    let beside = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.to_str()?.to_string()));
+    if let Some(dir) = beside.filter(|d| cfg!(target_os = "macos") && d.ends_with(".app/Contents/MacOS")) {
+        let path = merge_path(get(&env, "PATH").unwrap_or(""), &dir);
+        env.retain(|(k, _)| k != "PATH");
+        env.push(("PATH".into(), path));
+    }
+    env
+}
+
 /// What children start from: the login shell's environment, read once. Started
 /// from Finder the app itself has launchd's environment, without the user's
 /// PATH and exports, so hooks and MCP servers would not find their tools.
@@ -251,7 +284,7 @@ fn child_env_source() -> &'static Env {
     static ENV: OnceLock<Env> = OnceLock::new();
     ENV.get_or_init(|| {
         let own: Env = std::env::vars().collect();
-        match capture_login_env() {
+        with_tether(match capture_login_env() {
             Some(captured) => {
                 LOGIN_ENV_CAPTURED.store(true, Ordering::Relaxed);
                 login_env_for(captured, &own)
@@ -261,7 +294,7 @@ fn child_env_source() -> &'static Env {
                 eprintln!("environment: the login shell gave no environment within 5 s; tabs get the app's own plus the usual tool folders");
                 fallback_env(own, &home())
             }
-        }
+        })
     })
 }
 
@@ -588,6 +621,16 @@ mod tests {
         assert_eq!(behind_script(cmd.text()), cmd.text());
         assert_eq!(behind_script("/x/claude".into()), "/x/claude");
         std::fs::remove_dir_all(&npm).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn where_a_terminal_of_the_person_looks_is_not_where_this_program_does() {
+        let env = login_env_from("/bin/sh", Some("/usr/bin:/bin:/made-up")).unwrap();
+        let path = get(&env, "PATH").unwrap();
+        let own = std::env::var("PATH").unwrap();
+        assert!(path.contains("/bin") && !path.contains("target/debug"), "{path}, this one: {own}");
+        assert!(own_path().is_some_and(|(shell, path)| shell.starts_with('/') && !path.is_empty()));
     }
 
     #[cfg(windows)]

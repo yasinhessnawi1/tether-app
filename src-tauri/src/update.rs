@@ -233,6 +233,25 @@ fn tidy(dir: &Path, kind: &str, keep: &Path) {
     }
 }
 
+/// For the commands in a terminal: they are programs of their own and know nothing of `READY`.
+fn waiting_file() -> PathBuf {
+    crate::machines::config_dir().join("new-version.txt")
+}
+
+pub fn note_waiting(version: &str) {
+    if std::fs::read_to_string(waiting_file()).is_ok_and(|v| v == version) {
+        return;
+    }
+    if let Err(e) = crate::peer::store::write_private(&waiting_file(), version.as_bytes()) {
+        eprintln!("a new version could not be noted: {e}");
+    }
+}
+
+/// A newer version than this one that was found here and has not taken over.
+pub fn waiting() -> Option<String> {
+    std::fs::read_to_string(waiting_file()).ok().filter(|v| newer(v, HERE))
+}
+
 static READY: Mutex<Option<Ready>> = Mutex::new(None);
 
 pub fn ready() -> Option<Ready> {

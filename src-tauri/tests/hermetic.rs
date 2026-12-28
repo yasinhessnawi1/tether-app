@@ -26,7 +26,7 @@ use tether_lib::types::{PtyEvent, PtySpec, SessionInfo};
 use tether_lib::peer::{self, code::Code, net::{Me, Net, Reach}, service::Local, store::{identity, Peer, Store}};
 use tether_lib::own::{self, Met, Own, Said};
 use tether_lib::talk::{work::Act, far::{Far, Step, STEP}, Facts, Message, State, Views};
-use tether_lib::{again, carry, fsops, keeper, machines, moving, pdf, profiles, pty, remote, sessions, ssh, switch, talk, util};
+use tether_lib::{again, carry, ssh_back, fsops, keeper, machines, moving, pdf, profiles, pty, remote, sessions, ssh, switch, talk, util};
 
 // ---------------------------------------------------------------- fixture
 
@@ -799,6 +799,86 @@ fn local_sessions(fx: &Fx) {
     sessions::end_impl("local", ID_FAR, pid).unwrap();
     assert!(!waits.join().unwrap().success());
     fs::remove_file(file).unwrap();
+}
+
+/// The same for what ran over ssh. Before `comes_back`, which says that this Tether ends.
+fn comes_back_over_ssh(fx: &Fx) {
+    let id = "bbbbbbbb-0000-4000-8000-0000000000bb";
+    let dir = format!("{}/files", fx.rhome);
+    let said = format!("{}/.claude/projects/{}/{id}.jsonl", fx.rhome, encode_cwd(&dir));
+    write(&said, user_line("a task", &dir));
+    let one = |id: &str, tab: &str| {
+        let note = serde_json::json!({ "v": 1, "pane": "claude", "key": tab, "title": "Far", "extra": { "far": { "id": id, "pid": 7 } },
+            "spec": { "machine": "devvm", "kind": "claude", "cwd": dir, "args": ["--session-id", id, "--permission-mode", "plan", "--", "Build it"] } });
+        serde_json::json!({ "session": id, "tab": tab, "note": note.to_string(), "works": true, "tries": 0 })
+    };
+    let file = machines::config_dir().join(ssh_back::WINDOW);
+    // The second one still runs over there, and the third has said nothing yet.
+    let at = |id: &str, tab: &str, host: &str| {
+        let mut r = one(id, tab);
+        r["note"] = r["note"].as_str().unwrap().replace("\"devvm\"", &format!("\"{host}\"")).into();
+        r
+    };
+    let lost = [
+        one(id, "pty-801"),
+        one(RID_PLAIN, "pty-802"),
+        one("bbbbbbbb-0000-4000-8000-0000000000cc", "pty-803"),
+        at("bbbbbbbb-0000-4000-8000-0000000000dd", "pty-804", "devvm.newkey"),
+        at("bbbbbbbb-0000-4000-8000-0000000000ee", "pty-805", "devvm.down"),
+    ];
+    write(&file, serde_json::to_vec(&lost).unwrap());
+    let before = claude_log(&fx.rhome).len();
+    let mgr = pty::PtyManager::default();
+    let (tx, came) = mpsc::channel();
+    ssh_back::keep(mgr.clone(), ssh_back::WINDOW, move |news| {
+        if let again::News::Back(id) = news {
+            let _ = tx.send(id);
+        }
+    });
+    assert_eq!(came.recv_timeout(Duration::from_secs(20)).unwrap(), "pty-801", "in the terminal it had");
+    let end = Instant::now() + Duration::from_secs(10);
+    let runs = || claude_log(&fx.rhome)[before..].iter().map(|l| l.2.clone()).filter(|a| a != "--version").collect::<Vec<_>>();
+    while runs().is_empty() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let args = runs().pop().expect("it started there");
+    assert!(args.starts_with(&format!("--resume {id} --permission-mode plan ")) && args.contains("-- [From Tether, not typed by the person]") && !args.contains("Build it"), "{args}");
+    assert!(mgr.expected("pty-802"), "it is waited for");
+    let end = Instant::now() + Duration::from_secs(20);
+    let stands = || {
+        let mut all: Vec<_> = ssh_back::stands(&mgr).into_iter().map(|s| (s.tab, s.asks)).collect();
+        all.sort();
+        all
+    };
+    while stands().len() < 3 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(stands(), [("pty-802".to_string(), false), ("pty-804".to_string(), true), ("pty-805".to_string(), false)], "each tab stands there with its reason");
+    mgr.kill("pty-804").unwrap();
+    mgr.kill("pty-805").unwrap();
+    assert_eq!(stands().len(), 1, "their tabs were closed");
+
+    let kept = || -> Vec<String> {
+        let all: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        all.iter().map(|r| format!("{}-{}", &r["session"].as_str().unwrap()[34..], r["tries"])).collect()
+    };
+    let until = |want: &[&str], what: &str| {
+        let end = Instant::now() + Duration::from_secs(12);
+        while kept() != want {
+            assert!(Instant::now() < end, "{what}: {:?}, not {want:?}", kept());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    until(&["01-0", "bb-1"], "both are written down, and that one was tried once");
+    assert_eq!(runs().len(), 1, "no second one beside one that runs");
+    mgr.write("pty-801", b"/broke\r").unwrap();
+    std::thread::sleep(Duration::from_secs(5));
+    until(&["01-0", "bb-1"], "a line that broke is no end");
+    mgr.kill("pty-801").unwrap();
+    until(&["01-0"], "the person closed it");
+    mgr.kill("pty-802").unwrap();
+    until(&[], "closed before its turn");
+    fs::remove_dir_all(Path::new(&said).parent().unwrap()).unwrap();
 }
 
 /// Tether, or the computer, went down while sessions ran: the next Tether resumes them.
@@ -1862,6 +1942,7 @@ fn remote_pty(fx: &Fx) {
     assert_eq!(tells(None), (true, true));
     assert_eq!(tells(Some("{ broken")), (false, false), "without a key nothing is written");
     fs::remove_file(&keys).unwrap();
+    goes_on_over_ssh(fx, &mgr, &dir);
     fs::remove_file(&idle).unwrap();
 
     // With no account given the variable stays unset on the remote side.
@@ -1890,6 +1971,82 @@ fn remote_pty(fx: &Fx) {
         assert!(n.text().contains("claude not found on bare"), "{}", n.text());
     }
     assert_eq!(mgr.live_count(), 0);
+}
+
+/// Over ssh: it goes on when its limit is over and after a broken answer, and only over a line that is open.
+fn goes_on_over_ssh(fx: &Fx, mgr: &pty::PtyManager, dir: &str) {
+    let id = "bbbbbbbb-0000-4000-8000-0000000000aa";
+    let said = format!("{}/.claude/projects/{}/{id}.jsonl", fx.rhome, encode_cwd(dir));
+    let mut t = Term::open(mgr, spec("devvm", "claude", dir, None, &["--resume", id])).unwrap();
+    let tab = t.id.clone();
+    mgr.set_note(&tab, serde_json::json!({ "v": 1, "pane": "claude", "key": "k", "title": "App", "spec": { "machine": "devvm", "kind": "claude", "cwd": dir, "args": [] } }).to_string());
+    assert!(t.wait_for("FAKE CLAUDE ready", 15.0), "{}", t.text());
+    let does = |want: pty::Doing| {
+        let end = Instant::now() + Duration::from_secs(10);
+        while mgr.doing(&tab) != Some(want) {
+            assert!(Instant::now() < end, "{want:?}: {:?}", mgr.doing(&tab));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let own = format!("{}/.claude/sessions", fx.rhome);
+    let ours = || -> Vec<PathBuf> {
+        let all = fs::read_dir(&own).into_iter().flatten().flatten().map(|f| f.path());
+        all.filter(|p| fs::read_to_string(p).is_ok_and(|s| s.contains(id) && s.contains("\"idle\""))).collect()
+    };
+    mgr.write(&tab, b"/runs idle\r").unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    while ours().is_empty() {
+        assert!(Instant::now() < end, "its own file");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // What it says of itself opens and closes its box again after what was typed here.
+    let settle = |state: &str, want: pty::Doing| {
+        mgr.write(&tab, b"/state working\r").unwrap();
+        does(pty::Doing::Works);
+        mgr.write(&tab, format!("/state {state}\r").as_bytes()).unwrap();
+        does(want);
+    };
+    settle("idle", pty::Doing::Rests);
+
+    let now = 1_797_071_500;
+    let add = |line: &str| write(Path::new(&said), format!("{line}\n"));
+    let told = std::cell::RefCell::new(Vec::new());
+    let tell = |_: &str, why: Option<&str>| told.borrow_mut().push(why.map(str::to_string));
+    let looks = || ssh_log(fx).iter().filter(|(h, kind, _)| h == "devvm" && kind == "batch").count();
+
+    add(&format!(r#"{{"type":"assistant","timestamp":"2026-12-12T10:30:31.000Z","isApiErrorMessage":true,"error":"rate_limit","quotaLimits":{{"resetsAt":{},"rateLimitType":"five_hour"}},"message":{{"content":[{{"type":"text","text":"You've hit your session limit"}}]}}}}"#, now + 3600));
+    let mut all = tether_lib::over_ssh::All::default();
+    let noline = fx.root.join("log/noline");
+    write(&noline, "");
+    let n = looks();
+    all.round(mgr, now, &tell);
+    all.round(mgr, now + 5, &tell);
+    assert_eq!(looks(), n, "without an open line nothing is asked");
+    fs::remove_file(&noline).unwrap();
+    all.round(mgr, now + 70, &tell);
+    assert_eq!(looks(), n + 1);
+    all.round(mgr, now + 3500, &tell);
+    assert_eq!(looks(), n + 1, "it waits for the end of the limit without looking");
+    all.round(mgr, now + 3640, &tell);
+    assert_eq!(looks(), n + 2);
+    assert!(t.wait_for("The limit is over", 10.0), "{}", t.text());
+
+    // An answer that broke off.
+    settle("error", pty::Doing::Failed);
+    add(r#"{"type":"assistant","timestamp":"2026-12-12T12:30:31.000Z","isApiErrorMessage":true,"error":"server_error","message":{"model":"<synthetic>","content":[{"type":"text","text":"API Error"}]}}"#);
+    write(Path::new(&fx.rhome).join(".local/bin/getent"), "#!/bin/sh\nexit 0\n");
+    fs::set_permissions(Path::new(&fx.rhome).join(".local/bin/getent"), fs::Permissions::from_mode(0o755)).unwrap();
+    all.round(mgr, now + 4000, &tell);
+    all.round(mgr, now + 4016, &tell);
+    assert!(t.wait_for("Your last answer broke off", 10.0), "{}", t.text());
+    fs::remove_file(Path::new(&fx.rhome).join(".local/bin/getent")).unwrap();
+    assert!(told.borrow().is_empty(), "{:?}", told.borrow());
+
+    mgr.kill(&tab).unwrap();
+    fs::remove_dir_all(Path::new(&said).parent().unwrap()).unwrap();
+    for f in ours() {
+        fs::remove_file(f).unwrap();
+    }
 }
 
 /// Remote Control ids mapped to where they run: registry files of every local
@@ -2605,11 +2762,12 @@ fn main() {
     enter(&fx);
 
     type Group = (&'static str, fn(&Fx));
-    let groups: [Group; 22] = [
+    let groups: [Group; 23] = [
         ("local_profiles", local_profiles),
         ("login_rules", login_rules),
         ("local_sessions", local_sessions),
         ("local_pty", local_pty),
+        ("comes_back_over_ssh", comes_back_over_ssh),
         ("comes_back", comes_back),
         ("carries_on", carries_on),
         ("pages", pages),

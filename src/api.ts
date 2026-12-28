@@ -29,6 +29,13 @@ export interface Machine { id: MachineId; label: string; kind: "local" | "ssh" |
 /** What a machine says about itself. `direct`: the connection to it needs no relay; null for this one. */
 export interface About { os: string; arch: string; version: string; claude: boolean; direct: boolean | null; }
 
+export type CommandFound = { state: "found" | "other" | "add" | "taken"; at: string } | { state: "line"; line: string; file: string } | { state: "unknown" | "notInstalled" };
+
+/** One setting as a device shows it, which may be older or newer than this one. `to` empty: only shown, with `where` it is done. */
+export interface SettingOf { word: string; name: string; part: string; value: string; now: string; to: [word: string, text: string][]; where: string }
+export interface SettingsOf { settings: SettingOf[]; changes: { at: number; text: string }[]; note: string }
+export interface SettingDone { name: string; before: string; now: string; note: string; ask: string }
+
 export interface UpdateState { version: string; ready: string | null; /** why `ready` could not take over when it tried; without one, what became of a newer one that was taken back */ failed: string | null; focused: boolean; fullscreen: boolean; here: boolean; idleS: number; /** sessions that stand still on a question */ asks: number; /** projects whose sessions may push and deploy: that ends when Tether starts again */ rights: number; }
 
 export interface Paired { machine: MachineId; name: string; controlsMe: boolean; iControl: boolean; }
@@ -396,7 +403,7 @@ export interface PersonaPassed {
 }
 
 /** A message of the person, cut short. */
-export interface PersonaSaid { n: number; at: number; text: string; pasted: number; answer: string | null }
+export interface PersonaSaid { n: number; at: number; text: string; pasted: number; answer: string | null; /** what the short names in the answer stood for */ names: Record<string, string> }
 
 /** What goes when a message is forgotten, and what stays: transcripts are Claude's own files. */
 export interface PersonaGoes { notes: string[]; passed: string[]; items: string[]; closing: boolean; damaged: boolean; transcripts: string[]; in_head: boolean }
@@ -560,7 +567,8 @@ export const api = {
   sessionMove: (request: { from: MachineId; to: MachineId; session: string; transcript: string; dir: string; toDir: string; toConfig: string; project: boolean }) =>
     invoke<{ transcript: string; left: string[]; plain: boolean; replaced: number }>("session_move", { request }),
   /** What the person has not heard yet of sessions that did not come back. Each is said once. */
-  notBack: () => invoke<string[]>("not_back"),
+  /** `lines`: said once. `stands`: tabs over ssh that are not back yet, and why. */
+  notBack: () => invoke<{ lines: string[]; stands: { tab: string; note: string; why: string; asks: boolean; starts: boolean; works: boolean }[] }>("not_back"),
   /** Lays the files that the last move replaced in a new folder beside the project. Null: there are none. */
   sessionBefore: (machine: MachineId, dir: string) => invoke<Before | null>("session_before", { machine, dir }),
   switchAccount: (machine: MachineId, transcriptPath: string, toConfigDir: string) =>
@@ -608,6 +616,18 @@ export const api = {
   /** The person's yes or no to the same settings on their computers, for this one. */
   ownShare: (on: boolean) => invoke<void>("own_share", { on }),
   ownAbout: () => invoke<OwnAbout>("own_about"),
+  /** One that the backend changes, by its words in settings/table.json. `note`: what follows from it. */
+  settingsSet: (word: string, to: string) => invoke<SettingDone>("settings_set", { machine: null, word, to, sure: true }),
+  /** Those of a paired device, asked now. */
+  settingsOf: (machine: MachineId) => invoke<SettingsOf>("settings_of", { machine }),
+  /** With `ask` in the answer nothing was changed: the person has to say yes to it first, then `sure`. */
+  settingsSetOn: (machine: MachineId, word: string, to: string, sure: boolean) => invoke<SettingDone>("settings_set", { machine, word, to, sure }),
+  /** Whether the person's own terminals on this Mac find `tether`. */
+  commandLook: () => invoke<CommandFound>("command_look"),
+  /** Puts the link. For the person's click alone. */
+  commandAdd: () => invoke<CommandFound>("command_add"),
+  /** What other computers changed in the settings here, the newest last. */
+  settingsChanges: () => invoke<{ at: number; text: string }[]>("settings_changes"),
   /** What Claude remembers on this computer, per account. */
   mindMap: () => invoke<Mind[]>("mind_map"),
   /** The rooms where sessions of different accounts write to each other. Without a room it is Everyone. */
