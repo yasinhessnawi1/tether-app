@@ -1,5 +1,6 @@
+import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
-import { beforeLine, leftLine, onShelf, proposed, replacedLine, shelfLine } from "./pure";
+import { beforeLine, brokeLine, leftLine, onShelf, proposed, replacedLine, shelfLine } from "./pure";
 
 test("the same place below the other home folder", () => {
   expect(proposed("/Users/me/dev/shop", "/Users/me", "/home/me")).toBe("/home/me/dev/shop");
@@ -41,4 +42,11 @@ test("what stayed behind is named", () => {
   expect(leftLine(["a", "b", "c", "d", "e", "f", "g"])).toContain("a, b, c, d, e and 2 more.");
   expect(leftLine([], true)).toBe("");
   expect(leftLine([".env", "node_modules/"], true)).toBe("Not moved, because it looks like a key, can be made again, leads out of the folder, or is in a .gitignore: .env, node_modules/.");
+});
+
+test("does not say that a move failed when that is not known", () => {
+  const why = /NOT_KNOWN: &str = "([^"]+)"/.exec(readFileSync("src-tauri/src/moving.rs", "utf8"))![1];
+  expect(brokeLine("Fix the build", "Desk", why)).toBe(`Moving "Fix the build" to Desk: ${why}`);
+  // Nor beside it.
+  expect(readFileSync("src/move/index.ts", "utf8")).not.toContain("was not moved");
 });

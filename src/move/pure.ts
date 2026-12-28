@@ -8,6 +8,9 @@ export function proposed(cwd: string, home: string, there: string): string {
   return t + "/" + (c.split("/").pop() || "project");
 }
 
+/** A move that ended with an error. Whether the session arrived is not always known, so only the error says it. */
+export const brokeLine = (title: string, to: string, why: string): string => `Moving "${title}" to ${to}: ${why}`;
+
 /** What the project over there lost to the one that came. */
 export function replacedLine(n: number): string {
   if (!n) return "";
