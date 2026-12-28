@@ -364,7 +364,10 @@ export async function runSmoke(mode: string, hd: SmokeHandles): Promise<void> {
       /** The stand-in for claude in the shell, for Windows: it shows all that it is given, as cat -v does, and says what it is told to. */
       const rawProgram = async (use: (says: (text: string) => void) => Promise<void>): Promise<void> => {
         const shell = hd.shell!;
-        shell.sendText("clear; & " + shq((await env("TETHER_CLAUDE_BIN")) ?? "") + "\r");
+        // What an earlier one has said must be gone: text sent before the program runs goes to PowerShell.
+        shell.sendText("clear\r");
+        if (!(await until(() => !shell.screenText().includes("FAKE CLAUDE"), 5000))) throw new Error("the screen was not cleared: " + gist(shell.screenText()));
+        shell.sendText("& " + shq((await env("TETHER_CLAUDE_BIN")) ?? "") + "\r");
         if (!(await until(() => shell.screenText().includes("FAKE CLAUDE ready"), 10000))) throw new Error("the stand-in did not start; screen: " + gist(shell.screenText()));
         try {
           // An answer that came before stands in its line, and Enter ends that.
