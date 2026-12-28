@@ -132,7 +132,7 @@ impl<'a> Place<'a> {
             Fact::Pull { repo, base, head, texts } => return self.pull(repo.as_deref(), base.as_deref(), head.as_deref(), texts).map(Some),
             Fact::Merge { number, repo, commit } => return self.merge(number, repo.as_deref(), commit.as_deref()).map(Some),
             Fact::Deploy(d) => return self.deploy(d).map(Some),
-            Fact::Unsaved => self.git(&["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]).filter(String::is_empty).map(drop),
+            Fact::Unsaved => is_saved(&self.top()?, &|| self.left(WITHIN), 0),
             Fact::In(_) => Some(()),
             Fact::Inside(all) => all.iter().all(|p| self.inside(p).is_some()).then_some(()),
         };
@@ -657,11 +657,42 @@ pub(crate) fn is_shared(branch: &str) -> bool {
     SHARED.contains(&branch) || branch.starts_with("release")
 }
 
-/// What Git says there. None: it failed, or took too long. All that the guard and the card ask goes this way.
+/// Whether a commit has all that lies there. A repository inside it is looked at by itself: Git would go into it with
+/// what that one names.
+fn is_saved(top: &Path, left: &dyn Fn() -> Duration, depth: usize) -> Option<()> {
+    said(top, &["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=dirty"], None, left())?.is_empty().then_some(())?;
+    let all = String::from_utf8(said(top, &["ls-files", "-s", "-z"], None, left())?).ok()?;
+    let inner = all.split('\0').filter(|l| l.starts_with("160000 ")).filter_map(|l| l.split_once('\t')).map(|(_, name)| top.join(name)).filter(|p| p.join(".git").symlink_metadata().is_ok());
+    let mut inner = inner.peekable();
+    (depth < 5 || inner.peek().is_none()).then_some(())?;
+    inner.all(|p| is_saved(&p, left, depth + 1).is_some()).then_some(())
+}
+
+/// The programs through which the settings there send a file when Git reads it, each with nothing in its place.
+fn unfiltered(at: &Path, within: Duration) -> Option<Vec<String>> {
+    let all = String::from_utf8(said(at, &["config", "-z", "--name-only", "--list"], None, within)?).ok()?;
+    let names: std::collections::BTreeSet<&str> = all.split('\0').filter_map(|k| k.strip_prefix("filter.")?.rsplit_once('.')).map(|(name, _)| name).collect();
+    // Such a name cannot be said in one line.
+    (!names.iter().any(|n| n.contains('='))).then_some(())?;
+    Some(names.iter().flat_map(|n| ["clean=", "smudge=", "process=", "required=false"].map(|k| format!("filter.{n}.{k}"))).collect())
+}
+
+/// What Git says there. None: it failed, or took too long. All that the guard, the card and a persona ask goes this way.
+/// Nobody has asked for this look, so no program runs that the repository names: no hook, nothing that watches or
+/// changes its files, nothing that checks a signature, and nothing that fetches what is missing.
 pub(crate) fn said(at: &Path, args: &[&str], input: Option<&[u8]>, within: Duration) -> Option<Vec<u8>> {
+    let begun = Instant::now();
     let mut c = Command::new("git");
+    c.args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "log.showSignature=false"]);
+    // Only this one reads the files themselves.
+    if args.first() == Some(&"status") {
+        for set in unfiltered(at, within)? {
+            c.args(["-c", &set]);
+        }
+    }
+    let within = within.saturating_sub(begun.elapsed());
     // With these two set otherwise it would not name all that has changed.
-    c.args(["-c", "diff.relative=false", "-c", "log.showRoot=true"]).args(args).current_dir(at).env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0").env("GIT_NO_REPLACE_OBJECTS", "1");
+    c.env("GIT_ALLOW_PROTOCOL", "none").args(["-c", "diff.relative=false", "-c", "log.showRoot=true"]).args(args).current_dir(at).env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0").env("GIT_NO_REPLACE_OBJECTS", "1");
     let (ok, out, _) = crate::ssh::run_with_timeout(c, input, within).ok()?;
     ok.then_some(out)
 }
@@ -1374,6 +1405,98 @@ pub(super) mod tests {
             all(&at, true, &["rm link"]);
             all(&at, false, &["rm -rf link/", "rm -rf link/refs"]);
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A program that leaves a file beside it when it runs. It signs as well, so that there is a signature to look at.
+    #[cfg(unix)]
+    pub fn leaves_a_mark(program: &Path) {
+        let left = program.with_extension("ran");
+        std::fs::write(program, format!("#!/bin/sh\necho ran >> '{}'\necho '[GNUPG:] SIG_CREATED x' >&2\nprintf -- '-----BEGIN PGP SIGNATURE-----\\nx\\n-----END PGP SIGNATURE-----\\n'\n", left.display())).unwrap();
+        std::fs::set_permissions(program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn signed(at: &Path, program: &Path) {
+        write(at, ".gitattributes", "* filter=some.one\n");
+        git(at, &["config", "gpg.program", program.to_str().unwrap()]);
+        git(at, &["commit", "-qS", "--allow-empty", "-m", "signed"]);
+    }
+
+    /// The settings of this repository name it wherever a look could run one.
+    #[cfg(unix)]
+    pub fn names(at: &Path, program: &Path) {
+        let program = program.to_str().unwrap();
+        for (key, value) in [("core.fsmonitor", program), ("filter.some.one.clean", program), ("filter.some.one.process", program), ("filter.some.one.required", "true"), ("log.showSignature", "true"), ("remote.gone.url", &format!("ext::{program}")), ("remote.gone.promisor", "true"), ("protocol.ext.allow", "always")] {
+            git(at, &["config", key, value]);
+        }
+    }
+
+    /// Of the same length and at another time, so Git has to read it.
+    #[cfg(unix)]
+    fn touch(file: &Path, s: u64) {
+        std::fs::File::options().write(true).open(file).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(s)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_look_runs_nothing_that_the_repository_names() {
+        let (dir, at) = repo("guard-programs");
+        // With another one inside it, which names them too.
+        git(&dir, &["init", "-q", "-b", "main", "work/inner"]);
+        let inner = at.join("inner");
+        write(&inner, "c", "1");
+        let (program, ran) = (dir.join("program"), dir.join("program.ran"));
+        leaves_a_mark(&program);
+        signed(&inner, &program);
+        signed(&at, &program);
+        names(&inner, &program);
+        names(&at, &program);
+        std::fs::remove_file(&ran).unwrap();
+        let missing = "0000000000000000000000000000000000000001";
+        let looks: [&[&str]; 3] = [&["status", "--porcelain"], &["log", "-1", "--format=%B"], &["ls-tree", missing]];
+        for (n, look) in looks.iter().enumerate() {
+            for (m, file) in [at.join("a"), inner.join("c")].iter().enumerate() {
+                touch(file, 1_000_000 + (n * 2 + m) as u64);
+            }
+            let _ = Command::new("git").current_dir(&at).args(*look).output().unwrap();
+            assert!(ran.exists(), "{look:?} runs it where nothing is in the way");
+            std::fs::remove_file(&ran).unwrap();
+        }
+        touch(&at.join("a"), 2_000_000);
+        for look in looks {
+            said(&at, look, None, WITHIN);
+            assert!(!ran.exists(), "{look:?}");
+        }
+        touch(&inner.join("c"), 2_000_001);
+        assert!(is_saved(&at, &|| WITHIN, 0).is_some(), "it has read both, and nothing has changed");
+        assert!(!ran.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_lies_in_a_repository_inside_counts() {
+        let (dir, at) = repo("guard-inner");
+        git(&dir, &["init", "-q", "-b", "main", "work/inner"]);
+        let inner = at.join("inner");
+        write(&inner, "c", "1");
+        git(&at, &["add", "inner"]);
+        git(&at, &["commit", "-qm", "inner"]);
+        let saved = |from: &Path| Place::new(from, &at, None, &Marks::new()).is(&Fact::Unsaved).is_some();
+        assert!(saved(&at));
+        std::fs::write(inner.join("new"), "1").unwrap();
+        assert!(!saved(&at), "a file that no commit has");
+        std::fs::remove_file(inner.join("new")).unwrap();
+        std::fs::write(inner.join("c"), "2").unwrap();
+        assert!(!saved(&at), "a changed one");
+        git(&inner, &["commit", "-qam", "2"]);
+        assert!(!saved(&at), "a commit that the outer one does not know");
+        git(&at, &["add", "inner"]);
+        git(&at, &["commit", "-qm", "2"]);
+        assert!(saved(&at));
+        std::fs::create_dir(at.join("sub")).unwrap();
+        std::fs::write(at.join("new"), "1").unwrap();
+        assert!(!saved(&at.join("sub")), "from a folder in it the whole counts");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
