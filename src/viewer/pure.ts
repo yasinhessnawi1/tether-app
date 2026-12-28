@@ -382,6 +382,20 @@ export function folderUrl(root: string, dir: string): string {
   return root.replace(/%2F$/i, "") + dir.split("/").map(encodeURIComponent).join("/") + "/";
 }
 
+/**
+ * A page for a new frame on Windows. What such a frame asks for in its first moment never reaches Tether, so the
+ * page's pictures, styles and scripts would be missing. This one asks at `files` until something answers, whatever
+ * it says, and then writes the page in its own place: a second page in the frame would be a step to go back.
+ */
+export function onceHeard(page: string, files: string): string {
+  const text = (t: string): string => JSON.stringify(t).replace(/</g, "\\u003c");
+  return (
+    "<!doctype html><script>(function(p,u,n){function w(){document.open();document.write(p);document.close()}" +
+    "(function t(){fetch(u,{mode:'no-cors'}).then(w,function(){if(++n<100)setTimeout(t,10);else w()})})()})(" +
+    text(page) + "," + text(files) + ",0)</" + "script>"
+  );
+}
+
 function escAttr(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
