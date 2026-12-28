@@ -4,7 +4,7 @@ import { api, type AskAnswer, type ShelfAnswer } from "../api";
 import type { AppCtx } from "../ctx";
 import { basename, clear, h, relTime } from "../dom";
 import { machineName } from "../names";
-import { answers, details, DOUBT, folder, questionsOf, replyOf, visible, waits, wants, waysOf, writtenOf, yesOrNo, type Ask, type Way } from "../notch/pure";
+import { answers, details, DOUBT, folder, isForm, questionsOf, replyOf, visible, waits, wants, waysOf, writtenOf, yesOrNo, type Ask, type Way } from "../notch/pure";
 import { errText } from "../sessions/modal";
 import { answerText, history, inTurn, isHere, keyOf, onItsWay, parts, queue, soonHeard, unread, type Item } from "./pure";
 import { onlyStill } from "../ui/still";
@@ -125,11 +125,12 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
     if (a.sent !== null) return h("section", { class: "shf-card is-stop is-given" }, top, h("div", { class: "shf-answer" }, "Sent: " + visible(a.sent)));
     const { yes, words, no, terminal } = waysOf(a);
     const way = (w: Way, words?: string) => answerAsk(a, { kind: "way", way: w.id, words });
-    const last = terminal && small(terminal.label, () => {
+    // A form is filled in on the page of its session.
+    const last = isForm(a) ? small("Fill it in", show, true) : terminal && small(terminal.label, () => {
       const go = asNow();
       void way(terminal).then((done) => (done ? go(() => showAsk(a)) : undefined));
     }, terminal.main);
-    if (last) last.title = "This card goes, and the terminal alone asks";
+    if (last && !isForm(a)) last.title = "This card goes, and the terminal alone asks";
     const written = writtenOf(a);
     if (written) {
       // All of the reply: what a yes would allow may stand above the question, or in the code below it.

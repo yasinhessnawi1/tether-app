@@ -3215,6 +3215,66 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await click(yes());
       await must(() => claude.screenText().replace(/\n/g, "").includes('SAID:{"hookSpecificOutput"') && !card(), () => "the answer did not arrive; screen: " + gist(claude.screenText()), 15000);
 
+      // The form of a tool server: filled in here, checked, and sent as it is. Without a page Claude's own form would come.
+      const formed = (more: object) => api.fsWriteText("local", ask, JSON.stringify({ session_id: "aaaaaaaa-0000-4000-8000-000000000008", cwd: env.cwd, hook_event_name: "Elicitation", mcp_server_name: "garden", ...more }));
+      const heard = () => claude.screenText().replace(/\n/g, "");
+      await formed({ mode: "form", message: "Which bed shall I plant?\nIt takes a **minute**.", requested_schema: { type: "object", properties: {
+        zone: { type: "string", title: "Zone", description: "Where the bed lies", oneOf: [{ const: "n", title: "North" }, { const: "s", title: "South" }] },
+        bed: { type: "string", title: "Bed", minLength: 2 },
+        rows: { type: "integer", title: "Rows", minimum: 1, maximum: 9, default: 3 },
+        wet: { type: "boolean", title: "Wet soil" },
+        tools: { type: "array", title: "Tools", items: { type: "string", enum: ["rake", "hoe", "fork"] } },
+      }, required: ["zone", "bed"] } });
+      tells("/asks " + app + " " + ask);
+      await must(() => !!card() && !!page() && !!shown(".tk-form").length, () => "no form on the page; the line says " + JSON.stringify(why()), 10000);
+      if (!/garden asks you/.test(card().textContent ?? "") || !/\*\*minute\*\*/.test(card().textContent ?? "")) throw new Error("the form is not there word for word: " + gist(card().textContent ?? ""));
+      const rowOf = (name: string) => [...card().querySelectorAll<HTMLElement>(".tk-form-row")].find((r) => r.textContent!.startsWith(name))!;
+      const entry = (name: string) => rowOf(name).querySelector("input")!;
+      if (entry("Rows").value || card().querySelector('[aria-pressed="true"]')) throw new Error("something was filled in by itself");
+      await picture("dark-page-form");
+      await wants("Light");
+      await picture("light-page-form");
+      await wants("Dark");
+      await sleep(CAREFUL_MS + 200);
+      await click(one(".tk-card .btn-primary", "Send"));
+      await must(() => /Zone: this is needed/.test(card().textContent ?? ""), "it does not say what is missing");
+      await click([...rowOf("Zone").querySelectorAll("button")].find((b) => b.textContent === "North")!);
+      await click(entry("Bed"));
+      await hand("type x");
+      await click(one(".tk-card .btn-primary", "Send"));
+      await must(() => /Bed: at least 2 letters/.test(card().textContent ?? ""), () => "a wrong value went, or nobody says so: " + gist(card()?.textContent ?? ""));
+      await click(entry("Bed"));
+      await hand("type yz");
+      await click(one(".tk-form-own button", "Use it"));
+      if (entry("Rows").value !== "3") throw new Error("the suggestion was not taken");
+      await resize(SMALL);
+      await sleep(200);
+      await picture("dark-page-form-small");
+      await resize(LARGE);
+      // The person goes to the terminal, so Claude's own form comes: the hook ends without a word.
+      await key(KEY.j, "command");
+      await must(() => !page(), "the terminal did not come");
+      await must(() => /SAID:\s*(?!\{)/.test(heard().split("/asks ").pop() ?? ""), () => "the form was held for the terminal: " + gist(claude.screenText()), 10000);
+      await key(KEY.j, "command");
+      await comes("after the form");
+      tells("/asks " + app + " " + ask);
+      await must(() => !!card() && !!shown(".tk-form").length, "no form the second time", 10000);
+      await sleep(CAREFUL_MS + 200);
+      await click([...rowOf("Zone").querySelectorAll("button")].find((b) => b.textContent === "South")!);
+      await click(entry("Bed"));
+      await hand("type the long one");
+      await click(one(".tk-card .btn-primary", "Send"));
+      await must(() => !card() && heard().includes('"content":{"bed":"the long one","zone":"s"}'), () => "the form did not arrive; screen: " + gist(claude.screenText()), 15000);
+
+      // An address: all of it, opened only by the person's click.
+      await formed({ mode: "url", message: "Sign in at the garden.", url: "https://garden.example/sign-in?for=the-beds-behind-the-house&and=" + "x".repeat(120), elicitation_id: "e1" });
+      tells("/asks " + app + " " + ask);
+      await must(() => !!card() && !!shown(".tk-form-url").length, "no card for the address", 10000);
+      await picture("dark-page-form-address");
+      await sleep(CAREFUL_MS + 200);
+      await click(one(".tk-card .btn", "Decline"));
+      await must(() => !card() && heard().includes('"action":"decline"'), () => "the no did not arrive; screen: " + gist(claude.screenText()), 15000);
+
       // A plan stands there word for word, with what a page made of it would swallow.
       await api.fsWriteText("local", ask, JSON.stringify({ session_id: "aaaaaaaa-0000-4000-8000-000000000008", cwd: env.cwd, permission_mode: "plan", transcript_path: was, hook_event_name: "PermissionRequest", tool_name: "ExitPlanMode", tool_input: { plan: "# The legend\n\n" + Array.from({ length: 24 }, (_, i) => i + 1 + ". Draw row " + (i + 1)).join("\n") + "\n\n[x]: https://example.test 'swallowed words'\n<!-- unseen words -->" }, permission_suggestions: [] }));
       tells("/asks " + app + " " + ask);

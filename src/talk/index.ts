@@ -12,6 +12,8 @@ import { Queue, restored } from "./queue";
 const KEEP = "tether.talk";
 /** So often one that is not in front is asked whether it takes what waits for it. */
 const ASIDE_MS = 2000;
+/** So often a paired machine hears that its page is still here. After 150 seconds without it, it counts as gone. */
+const HERE_MS = 30_000;
 
 export interface TalkTabs {
   /** The session in front; null for a web page, the persona, or nothing. */
@@ -94,6 +96,18 @@ export function mountTalk(ctx: AppCtx, tabs: TalkTabs): Talk {
     }
   }, ASIDE_MS);
 
+  /** Which terminals have been told that the person sees their page. Only those get the form of a tool server. */
+  const paged = new Map<string, string>();
+  const tellPaged = (key: string, pty: string, on: boolean) => {
+    if (on ? paged.get(key) === pty : !paged.has(key)) return;
+    if (on) paged.set(key, pty);
+    else paged.delete(key);
+    void api.talkForms(pty, on).catch(() => {});
+  };
+  const here = window.setInterval(() => {
+    for (const pty of paged.values()) void api.talkForms(pty, true).catch(() => {});
+  }, HERE_MS);
+
   const change = () => {
     const tab = tabs.frontTab();
     const pty = tab?.view.ptyId ?? null;
@@ -105,7 +119,7 @@ export function mountTalk(ctx: AppCtx, tabs: TalkTabs): Talk {
     if (!k) {
       const was = saved[tab.key] as { face?: unknown } | undefined;
       const faces = new Faces(was?.face === "terminal" ? "terminal" : "view", (why) => void api.talkCount(why, []).catch(() => {}));
-      kept.set(tab.key, (k = { faces, last: null, unfolded: new Set(), unsure: null, queue: new Queue(restored(was), save), handed: [], pty }));
+      kept.set(tab.key, (k = { faces, last: null, unfolded: new Set(), unsure: null, queue: new Queue(restored(was), save), handed: [], pty, forms: new Map(), paged: (on) => tellPaged(tab.key, kept.get(tab.key)?.pty ?? pty, on) }));
     }
     k.pty = pty;
     const p = new TalkPage(ctx, tab, pty, k);
@@ -145,6 +159,7 @@ export function mountTalk(ctx: AppCtx, tabs: TalkTabs): Talk {
       if (tabs.frontTab()?.key === key) (change(), page?.soon());
     }),
     ctx.on("tab-gone", (key) => {
+      kept.get(key)?.paged(false);
       kept.delete(key);
       delete saved[key];
       save();
@@ -180,9 +195,11 @@ export function mountTalk(ctx: AppCtx, tabs: TalkTabs): Talk {
     },
     end() {
       window.clearInterval(aside);
+      window.clearInterval(here);
       for (const off of offs) off();
       page?.end();
       page = null;
+      for (const k of kept.values()) k.paged(false);
     },
   };
 }
