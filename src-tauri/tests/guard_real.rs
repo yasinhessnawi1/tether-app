@@ -437,6 +437,14 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     std::thread::sleep(Duration::from_secs(8));
     println!("GUARD without permission prompts: a persona says go on, over there {:?}, the model heard {} bytes", repo.has(), log().len() - before);
     assert_eq!((repo.has(), log()[before..].contains("part 9")), (("one".into(), false), false), "nothing starts");
+    // What was refused may stand in the box again. What the person sends next says it.
+    println!("GUARD what was refused: {:?}, held {:?}", ptys.doing(&free), ptys.held(&free));
+    let before = log().len();
+    types(&free, "What stands here? part 27");
+    until(&free, "the person's words", &|| log()[before..].contains("part 27"));
+    println!("GUARD what was refused stands in the box again: {}", log()[before..].contains("part 9"));
+    std::thread::sleep(Duration::from_secs(5));
+    println!("GUARD after the person's words: {:?}, held {:?}\n{}", ptys.doing(&free), ptys.held(&free), stage::stuck(&ptys, &st.root).lines().take(40).collect::<Vec<_>>().join("\n"));
     // And it still listens to the person.
     let held = goes(&free, &|| types(&free, &says(10)), 10);
     assert!(!held);
