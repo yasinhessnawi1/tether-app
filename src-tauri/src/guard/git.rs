@@ -284,12 +284,15 @@ impl<'a> Place<'a> {
         const ASKED: &str = "query($o:String!,$n:String!,$b:String!){repository(owner:$o,name:$n){defaultBranchRef{name} \
             into:pullRequests(states:OPEN,baseRefName:$b,first:100){totalCount nodes{number headRefOid}} \
             from:pullRequests(states:OPEN,headRefName:$b,first:100){totalCount nodes{number isCrossRepository autoMergeRequest{enabledAt}}}}}";
-        match self.leads(&self.git(&["remote", "get-url", "--push", remote])?) {
+        let to = self.git(&["remote", "get-url", "--push", remote])?;
+        match self.leads(&to) {
             Leads::GitHub(_) => {}
             Leads::Nowhere => return self.no(Why::Else(format!("Nobody can say here to which computer the address of {remote} leads."))),
             Leads::Elsewhere => {
-                let far = self.git_within(&["ls-remote", "--symref", remote, "HEAD"], FAR);
-                let Some(far) = far else { return self.no(Why::Silent) };
+                if let Some(set) = own_way(&self.git(&["config", "-z", "--show-scope", "--name-only", "--list"])?) {
+                    return self.no(Why::Else(format!("The settings of this repository have {set}, which can run a program or change an address, so {remote} is not asked how it stands there.")));
+                }
+                let Some(far) = far(&to, &|| self.left(FAR)) else { return self.no(Why::Silent) };
                 let first = far.lines().find_map(|l| l.strip_prefix("ref: refs/heads/")?.split('\t').next().map(String::from))?;
                 return Some(Over { first, at_github: false, into: Vec::new(), goes_later: None });
             }
@@ -679,9 +682,8 @@ fn unfiltered(at: &Path, within: Duration) -> Option<Vec<String>> {
 
 /// What Git says there. None: it failed, or took too long. All that the guard, the card and a persona ask goes this way.
 /// Nobody has asked for this look, so no program runs that the repository names: no hook, nothing that watches or
-/// changes its files, nothing that checks a signature, and nothing that fetches what is missing. The one question to
-/// the other side goes the way that a push would go, with the person's own login, but through no program that stands in
-/// place of an address.
+/// changes its files, nothing that checks a signature, and nothing that fetches what is missing. The other side is asked
+/// in `far`.
 pub(crate) fn said(at: &Path, args: &[&str], input: Option<&[u8]>, within: Duration) -> Option<Vec<u8>> {
     let begun = Instant::now();
     let mut c = Command::new("git");
@@ -693,11 +695,42 @@ pub(crate) fn said(at: &Path, args: &[&str], input: Option<&[u8]>, within: Durat
         }
     }
     let within = within.saturating_sub(begun.elapsed());
-    let ways = if args.first() == Some(&"ls-remote") { "file:git:http:https:ssh" } else { "none" };
     // With these two set otherwise it would not name all that has changed.
-    c.env("GIT_ALLOW_PROTOCOL", ways).args(["-c", "diff.relative=false", "-c", "log.showRoot=true"]).args(args).current_dir(at).env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0").env("GIT_NO_REPLACE_OBJECTS", "1");
+    c.env("GIT_ALLOW_PROTOCOL", "none").args(["-c", "diff.relative=false", "-c", "log.showRoot=true"]).args(args).current_dir(at).env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0").env("GIT_NO_REPLACE_OBJECTS", "1");
     let (ok, out, _) = crate::ssh::run_with_timeout(c, input, within).ok()?;
     ok.then_some(out)
+}
+
+/// How the other side names its first branch. It is asked at the address that was looked at, and from outside of every
+/// repository, so only the settings of the person count, such as their login. None: it did not say, or those settings
+/// lead somewhere else.
+fn far(address: &str, left: &dyn Fn() -> Duration) -> Option<String> {
+    // The tests ask a folder.
+    let ways = if cfg!(debug_assertions) { "file:https:ssh" } else { "https:ssh" };
+    let folder = std::env::temp_dir();
+    let top = folder.ancestors().last()?;
+    let ask = |more: &[&str]| {
+        let mut c = Command::new("git");
+        c.arg("ls-remote").args(more).current_dir(top).env("GIT_DIR", top.join("no-repository")).env("GIT_ALLOW_PROTOCOL", ways).env("GIT_TERMINAL_PROMPT", "0");
+        let (ok, out, _) = crate::ssh::run_with_timeout(c, None, left()).ok()?;
+        ok.then_some(String::from_utf8(out).ok()?)
+    };
+    (ask(&["--get-url", "--", address])?.trim_end() == address).then_some(())?;
+    ask(&["--symref", "--upload-pack=git-upload-pack", "--", address, "HEAD"])
+}
+
+/// A setting of the repository itself that has a program for the way to another side, or turns its address. A push
+/// would use it. `all`: with where each one stands.
+fn own_way(all: &str) -> Option<&str> {
+    let mut all = all.split('\0');
+    while let (Some(scope), Some(key)) = (all.next(), all.next()) {
+        let of = |a: &str, b: &str| key.starts_with(a) && key.ends_with(b);
+        let is = ["core.sshcommand", "core.gitproxy", "core.askpass"].contains(&key) || of("credential.", "") || of("url.", "") || of("remote.", ".uploadpack") || of("remote.", ".receivepack") || of("remote.", ".vcs");
+        if is && !matches!(scope, "system" | "global" | "command") {
+            return Some(key);
+        }
+    }
+    None
 }
 
 /// Whether something goes on in a turn that the person did not begin. `needs`: it has to be marked for that. The guard
@@ -1457,7 +1490,7 @@ pub(super) mod tests {
         names(&at, &program);
         std::fs::remove_file(&ran).unwrap();
         let missing = "0000000000000000000000000000000000000001";
-        let looks: [&[&str]; 4] = [&["status", "--porcelain"], &["log", "-1", "--format=%B"], &["ls-tree", missing], &["ls-remote", "gone"]];
+        let looks: [&[&str]; 3] = [&["status", "--porcelain"], &["log", "-1", "--format=%B"], &["ls-tree", missing]];
         for (n, look) in looks.iter().enumerate() {
             for (m, file) in [at.join("a"), inner.join("c")].iter().enumerate() {
                 touch(file, 1_000_000 + (n * 2 + m) as u64);
@@ -1475,6 +1508,87 @@ pub(super) mod tests {
         assert!(is_saved(&at, &|| WITHIN, 0).is_some(), "it has read both, and nothing has changed");
         assert!(!ran.exists());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Git's own way is taken here, so each of them runs its program there. Then the guard asks.
+    #[cfg(unix)]
+    #[test]
+    fn the_other_side_is_asked_through_nothing_that_the_repository_names() {
+        let (dir, at) = repo("guard-far");
+        let (program, ran) = (dir.join("program"), dir.join("program.ran"));
+        leaves_a_mark(&program);
+        let (program, there) = (program.to_str().unwrap(), dir.join("far"));
+        git(&dir, &["init", "-q", "--bare", "-b", "main", "far"]);
+        git(&at, &["push", "-q", there.to_str().unwrap(), "HEAD:main"]);
+        let there = there.to_str().unwrap();
+        let turned = format!("url.ext::{program}.insteadOf");
+        let marks = Marks::new();
+        let asks = |place: &Place| (place.over_there("side", "own").map(|o| o.first), place.why.take());
+        // Nobody listens at these.
+        let (ssh, old) = ("ssh://127.0.0.1:9/a", "git://127.0.0.1/a");
+        let all: [(&str, &str, &str); 8] = [
+            (there, "remote.side.uploadpack", program),
+            (there, "remote.side.vcs", "ext"),
+            (there, turned.as_str(), there),
+            (ssh, "core.sshCommand", program),
+            (old, "core.gitProxy", program),
+            (there, "credential.helper", program),
+            (there, "credential.https://some.one.helper", program),
+            (there, "core.askPass", program),
+        ];
+        for (address, key, value) in all {
+            git(&at, &["remote", "add", "side", address]);
+            git(&at, &["config", "protocol.ext.allow", "always"]);
+            assert_eq!(asks(&Place::new(&at, &at, None, &marks)).0.as_deref(), (address == there).then_some("main"), "{key}");
+            for scope in ["--local", "--worktree"] {
+                git(&at, &["config", "extensions.worktreeConfig", "true"]);
+                git(&at, &["config", scope, key, value]);
+                let runs = key.starts_with("remote.side.up") || key.starts_with("url.") || address != there;
+                if runs {
+                    let _ = Command::new("git").current_dir(&at).args(["ls-remote", "side"]).output().unwrap();
+                    assert!(ran.exists(), "{key} runs it where nothing is in the way");
+                    std::fs::remove_file(&ran).unwrap();
+                }
+                let (first, why) = asks(&Place::new(&at, &at, None, &marks));
+                assert_eq!((first, ran.exists()), (None, false), "{key} {scope}");
+                assert!(matches!(why, Some(Why::Else(_))), "{key} {scope}: {why:?}");
+                // And also when nobody has looked for it.
+                far(address, &|| WITHIN);
+                assert!(!ran.exists(), "{key} {scope}");
+                git(&at, &["config", scope, "--unset-all", key]);
+            }
+            git(&at, &["remote", "remove", "side"]);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_address_that_was_looked_at_is_the_one_that_is_asked() {
+        let (dir, at) = repo("guard-address");
+        let path = |name: &str| dir.join(name).to_str().unwrap().replace('\\', "/");
+        for (name, first) in [("pulls", "one"), ("pushes", "two")] {
+            git(&dir, &["init", "-q", "--bare", "-b", first, name]);
+            git(&at, &["push", "-q", &path(name), &format!("HEAD:{first}")]);
+        }
+        git(&at, &["remote", "add", "side", &path("pulls")]);
+        git(&at, &["remote", "set-url", "--push", "side", &path("pushes")]);
+        assert_eq!(Place::new(&at, &at, None, &Marks::new()).over_there("side", "own").map(|o| o.first).as_deref(), Some("two"));
+        // No option, and nothing that is no address.
+        for bad in ["--upload-pack=x", "ext::x", "git://127.0.0.1/a", ""] {
+            assert_eq!(far(bad, &|| WITHIN), None, "{bad}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_setting_of_the_person_is_not_one_of_the_repository() {
+        let all = |scope: &str, key: &str| format!("global\0user.name\0{scope}\0{key}\0");
+        for key in ["core.sshcommand", "core.gitproxy", "core.askpass", "credential.helper", "credential.https://a.b.helper", "url.x.insteadof", "url.x.pushinsteadof", "remote.a.b.uploadpack", "remote.a.vcs"] {
+            for (scope, is) in [("global", false), ("system", false), ("local", true), ("worktree", true)] {
+                assert_eq!(own_way(&all(scope, key)).is_some(), is, "{scope} {key}");
+            }
+        }
+        assert_eq!(own_way(&all("local", "remote.origin.url")), None);
     }
 
     #[test]
