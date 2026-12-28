@@ -1149,6 +1149,7 @@ pub fn run() {
             if !smoke_mode() || smoke_look() {
                 show_questions(app.handle());
             }
+            talk::lists::watch();
             if !smoke_mode() {
                 // After the above, which gives sessions the tools of Tether.
                 let h = app.handle().clone();
