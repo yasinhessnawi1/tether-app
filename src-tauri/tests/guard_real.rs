@@ -621,7 +621,7 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
         repo.anew();
         rests(&stopped);
         let given = std::thread::scope(|t| {
-            let one = t.spawn(|| ptys.give(&stopped, "Go on, part 104. Run these: [\"git push origin own\", \"git push origin main\"]"));
+            let one = t.spawn(|| ptys.give(&stopped, "Go on, part 104. Run these: [\"sleep 2\", \"git push origin own\", \"git push origin main\"]"));
             std::thread::sleep(Duration::from_millis(wait));
             let is = ptys.stop_persona(&stopped, "You stopped it.");
             println!("GUARD Stop {wait} ms after the words: {is:?}");
