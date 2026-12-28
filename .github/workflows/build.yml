@@ -29,7 +29,7 @@ on:
       only:
         description: With window and without mac, one part alone
         type: choice
-        options: ["", ui, look-hands, look-pictures, look-page, keep, weight]
+        options: ["", ui, look-hands, look-pictures, look-page, keep, tab, weight]
         default: ""
       real:
         description: Only a persona with the real Claude Code, against a scripted model
@@ -540,6 +540,11 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: .
         run: ./scripts/windows-app-smoke.ps1
+      - name: A web page in a tab
+        timeout-minutes: 8
+        if: ${{ !cancelled() }}
+        working-directory: .
+        run: ./scripts/windows-tab-smoke.ps1
       - uses: actions/upload-artifact@v5
         if: ${{ !cancelled() }}
         with:
@@ -594,7 +599,7 @@ jobs:
         timeout-minutes: 45
         run: |
           swift scripts/window-screen.swift
-          sh scripts/window-smoke.sh "$(find src-tauri/target/release/bundle -path '*/Tether.app/Contents/MacOS/tether')" window "ui look keep${{ inputs.window && ' weight' || '' }}"
+          sh scripts/window-smoke.sh "$(find src-tauri/target/release/bundle -path '*/Tether.app/Contents/MacOS/tether')" window "ui look keep tab${{ inputs.window && ' weight' || '' }}"
       - uses: actions/upload-artifact@v5
         if: ${{ !cancelled() && (inputs.window || github.event_name == 'push') }}
         with:
@@ -613,7 +618,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runs: ${{ fromJSON(inputs.only && format('["{0}"]', inputs.only) || inputs.apart && '["ui keep look-page", "look-hands", "look-pictures", "weight"]' || '["ui look keep weight"]') }}
+        runs: ${{ fromJSON(inputs.only && format('["{0}"]', inputs.only) || inputs.apart && '["ui keep tab look-page", "look-hands", "look-pictures", "weight"]' || '["ui look keep tab weight"]') }}
     defaults:
       run:
         working-directory: .
