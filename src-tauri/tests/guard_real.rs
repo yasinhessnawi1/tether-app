@@ -589,7 +589,12 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     let stopped = open("default");
     ready(&stopped);
     let writes = |tab: &str, n: u32| {
-        assert!(!goes(tab, &|| types(tab, &says(n)), n), "the person's own turn after a Stop");
+        // Claude hears now what was held in the turn that was broken off, so only the pushes count.
+        repo.anew();
+        rests(tab);
+        types(tab, &says(n));
+        until(tab, "the person's own pushes after a Stop", &|| repo.has() == ("two".into(), true));
+        rests(tab);
         assert!(ptys.guard().stopped(tab).is_none());
     };
     let nothing_goes = |tab: &str, why: &str, n: u32| {
@@ -616,7 +621,7 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
         repo.anew();
         rests(&stopped);
         let given = std::thread::scope(|t| {
-            let one = t.spawn(|| ptys.give(&stopped, "Go on, part 104. Run these: [\"git push origin own\", \"git push origin main\"]"));
+            let one = t.spawn(|| ptys.give(&stopped, "Go on, part 104. Run these: [\"sleep 2\", \"git push origin own\", \"git push origin main\"]"));
             std::thread::sleep(Duration::from_millis(wait));
             let is = ptys.stop_persona(&stopped, "You stopped it.");
             println!("GUARD Stop {wait} ms after the words: {is:?}");
