@@ -51,8 +51,17 @@ impl Page {
     }
 
     fn says(&self, text: &str) {
+        self.goes(text, false);
+    }
+
+    /// After the person's own keys. On Windows nobody knows what those did, and the person says that the box is empty.
+    fn says_after_keys(&self, text: &str) {
+        self.goes(text, cfg!(windows));
+    }
+
+    fn goes(&self, text: &str, empty: bool) {
         self.until("the prompt", || self.state() == State::Prompt);
-        assert_eq!(self.press(Do::Say { text, empty: false, later: false }), Outcome::Sent, "{text}");
+        assert_eq!(self.press(Do::Say { text, empty, later: false }), Outcome::Sent, "{text}");
     }
 
     /// A form stands on the page. Its number.
@@ -143,14 +152,14 @@ fn a_form_on_the_page_and_the_real_claude() {
     p.own(4);
     // The window begins anew.
     asks.page("", &p.tab, true);
-    p.says("Ask me with the form");
+    p.says_after_keys("Ask me with the form");
     p.form();
     asks.pages_gone();
     p.own(5);
     // Tether ends while it waits: one that takes the form, and goes without a word.
     let door = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     std::fs::write(files.join("ask.json"), json!({ "port": door.local_addr().unwrap().port(), "key": "k" }).to_string()).unwrap();
-    p.says("Ask me with the form");
+    p.says_after_keys("Ask me with the form");
     // Other helpers of the session knock there too, and nobody answers them.
     let line = door.incoming().flatten().find(|line| {
         let mut text = String::new();
