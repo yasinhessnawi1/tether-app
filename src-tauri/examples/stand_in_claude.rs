@@ -124,6 +124,8 @@ mod on_windows {
                     let (tether, asked) = rest.split_once(' ').unwrap_or((rest, ""));
                     say(&format!("TOLD:{}\r\n", through(tether, "--room", format!("{asked}\n").as_bytes(), 1)));
                 }
+                // Escape is written \e, and the bell \a.
+                ("/prints", _) => say(&format!("{}\r\n", rest.replace("\\e", "\x1b").replace("\\a", "\x07"))),
                 ("/state", _) => say(&format!("\x1b]7501;state={rest}\x07")),
                 ("/runs", _) => {
                     let (status, waits) = rest.split_once(' ').unwrap_or((rest, ""));

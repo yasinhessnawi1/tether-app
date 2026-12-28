@@ -235,11 +235,16 @@ export async function runSmoke(mode: string, hd: SmokeHandles): Promise<void> {
         }
       });
       ack();
+      // Windows asks the terminal first what it is, and waits; PowerShell takes some seconds to its prompt.
+      if (IS_WINDOWS) {
+        if (await until(() => out.includes("\x1b[c"), 1500)) await api.ptyWrite(id, "\x1b[?1;2c");
+        await until(() => /PS .*> /.test(out), 15000);
+      }
       await sleep(800);
       await api.ptyWrite(id, "echo tether-$((6*7))-ok\r");
       const seen = await until(() => out.includes("tether-42-ok"), 10000);
       await api.ptyKill(id).catch(() => {});
-      if (!seen) throw new Error("the echo never came back");
+      if (!seen) throw new Error("the echo never came back, only " + JSON.stringify(out.slice(-300)));
     });
 
     await check("fs", async () => String((await api.fsList("local", home)).length));
@@ -354,15 +359,45 @@ export async function runSmoke(mode: string, hd: SmokeHandles): Promise<void> {
         return "1.6 MB in " + (Date.now() - t0) + " ms";
       });
 
+      /** The stand-in for claude in the shell, for Windows: it shows all that it is given, as cat -v does, and says what it is told to. */
+      const rawProgram = async (use: (says: (text: string) => void) => Promise<void>): Promise<void> => {
+        const shell = hd.shell!;
+        shell.sendText("clear; & " + shq((await env("TETHER_CLAUDE_BIN")) ?? "") + "\r");
+        if (!(await until(() => shell.screenText().includes("FAKE CLAUDE ready"), 10000))) throw new Error("the stand-in did not start; screen: " + gist(shell.screenText()));
+        try {
+          // An answer that came before stands in its line, and Enter ends that.
+          await use((text) => shell.sendText("\r/prints " + text + "\r"));
+        } finally {
+          shell.sendText("\r/exit\r");
+          await sleep(500);
+        }
+      };
+
+      await check("a program stops", async () => {
+        if (!hd.shell || hd.shell.count() !== 1) throw new Skip("no shell tab");
+        hd.shell.sendText("clear; " + (IS_WINDOWS ? "ping -n 60 127.0.0.1" : "echo from; sleep 60") + "\r");
+        if (!(await until(() => /from/i.test(hd.shell!.screenText().replace(/.*sleep 60.*/, "")), 5000))) throw new Error("it did not start; screen: " + gist(hd.shell.screenText()));
+        hd.shell.sendText("\x03");
+        await sleep(500);
+        hd.shell.sendText("echo stopped-$((40+2))-ok\r");
+        if (!(await until(() => hd.shell!.screenText().includes("stopped-42-ok"), 5000))) throw new Error("Ctrl+C did not stop it; screen: " + gist(hd.shell.screenText(), 12));
+      });
+
       await check("terminal answers", async () => {
         // A program asks who the terminal is and whether it takes status reports.
         if (!hd.shell || hd.shell.count() !== 1) throw new Skip("no shell tab");
+        if (IS_WINDOWS) {
+          // PowerShell does not get such an answer from Windows, a program with a raw terminal does.
+          await rawProgram(async (says) => {
+            says("\\e[>0q");
+            if (!(await until(() => hd.shell!.screenText().includes("P>|xterm.js("), 5000))) throw new Error("no name; screen: " + gist(hd.shell!.screenText(), 12));
+            says("\\e]7501;?\\a");
+            if (!(await until(() => /\^\[\]7501;\?/.test(hd.shell!.screenText()), 5000))) throw new Error("no status answer; screen: " + gist(hd.shell!.screenText(), 12));
+          });
+          return;
+        }
         const ask = (q: string, tag: string) =>
-          hd.shell!.sendText(
-            IS_WINDOWS
-              ? "clear; " + prints(q) + `; sleep 1; $r = ''; while ([Console]::KeyAvailable) { $r += [Console]::ReadKey($true).KeyChar }; echo "${tag}:$($r -replace '[\\x1b\\\\]')"\r`
-              : "clear; s=$(stty -g); stty raw -echo min 0 time 10; " + prints(q) + "; r=$(dd bs=64 count=1 2>/dev/null); stty $s; echo \"" + tag + ":$(printf %s \"$r\" | tr -d '\\033\\\\')\"\r",
-          );
+          hd.shell!.sendText("clear; s=$(stty -g); stty raw -echo min 0 time 10; " + prints(q) + "; r=$(dd bs=64 count=1 2>/dev/null); stty $s; echo \"" + tag + ":$(printf %s \"$r\" | tr -d '\\033\\\\')\"\r");
         ask("\x1b[>0q", "name");
         if (!(await until(() => hd.shell!.screenText().includes("name:P>|xterm.js("), 5000))) throw new Error("no name; screen: " + gist(hd.shell.screenText()));
         ask("\x1b]7501;?\x07", "status");
@@ -389,40 +424,43 @@ export async function runSmoke(mode: string, hd: SmokeHandles): Promise<void> {
         const row = Array.from(document.querySelectorAll<HTMLElement>(".ft-row")).find((r) => /\.(md|txt|json|toml|sh)$/.test(r.dataset.path ?? ""));
         const path = row?.dataset.path;
         if (!path || /[^\w/.-]/.test(path.replace(/^[A-Z]:/, ""))) throw new Skip("no plain text file in the tree");
-        // There the stand-in for claude shows what it is given, as cat -v does.
-        const shows = IS_WINDOWS ? "& " + shq((await env("TETHER_CLAUDE_BIN")) ?? "") : "cat -v";
-        hd.shell.sendText("clear; " + prints("\x1b[?1000h\x1b[?1006h" + path + "\n") + "; " + shows + "\r");
-        const rows = () => Array.from(document.querySelectorAll<HTMLElement>(".lay-shell .xterm-rows > div"));
-        const line = () => rows().find((r) => (r.textContent ?? "").startsWith(path.slice(0, 40)));
-        if (!(await until(() => !!line(), 5000))) throw new Error("the path was not printed; screen: " + gist(hd.shell.screenText()));
-        await sleep(300);
-        const at = line()!.getBoundingClientRect();
-        const target = document.querySelector<HTMLElement>(".lay-shell .xterm-screen")!;
-        const fire = (type: string, held: boolean) =>
-          target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: type === "mousedown" ? 1 : 0, clientX: at.left + 60, clientY: at.top + at.height / 2, ...main(held) }));
-        const clicks = () => (hd.shell!.screenText().match(/\^\[\[<0;/g) ?? []).length;
-        try {
-          const before = hd.editor.count();
+        const mouse = async (look: () => Promise<void>) => {
+          if (IS_WINDOWS) return rawProgram(async (says) => (says("\\e[?1000h\\e[?1006h" + path), await look().finally(() => says("\\e[?1000l\\e[?1006l"))));
+          hd.shell!.sendText("clear; " + prints("\x1b[?1000h\x1b[?1006h" + path + "\n") + "; cat -v\r");
+          await look().finally(async () => {
+            hd.shell!.sendText("\x03");
+            await sleep(200);
+            hd.shell!.sendText(prints("\x1b[?1000l\x1b[?1006l") + "; clear\r");
+          });
+        };
+        const editor = hd.editor;
+        await mouse(async () => {
+          const rows = () => Array.from(document.querySelectorAll<HTMLElement>(".lay-shell .xterm-rows > div"));
+          const line = () => rows().find((r) => (r.textContent ?? "").startsWith(path.slice(0, 40)));
+          if (!(await until(() => !!line(), 5000))) throw new Error("the path was not printed; screen: " + gist(hd.shell!.screenText()));
+          await sleep(300);
+          const at = line()!.getBoundingClientRect();
+          const target = document.querySelector<HTMLElement>(".lay-shell .xterm-screen")!;
+          const fire = (type: string, held: boolean) =>
+            target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: type === "mousedown" ? 1 : 0, clientX: at.left + 60, clientY: at.top + at.height / 2, ...main(held) }));
+          const clicks = () => (hd.shell!.screenText().match(/\^\[\[<0;/g) ?? []).length;
+          const before = editor.count();
           fire("mousemove", false);
           await sleep(300);
           fire("mousedown", false);
           fire("mouseup", false);
-          if (!(await until(() => clicks() > 0, 3000))) throw new Error("the program got no plain click; screen: " + gist(hd.shell.screenText()));
+          if (!(await until(() => clicks() > 0, 3000))) throw new Error("the program got no plain click; screen: " + gist(hd.shell!.screenText()));
           await sleep(300);
-          if (hd.editor.count() !== before) throw new Error("a plain click opened the file");
+          if (editor.count() !== before) throw new Error("a plain click opened the file");
           const n = clicks();
           fire("mousemove", true);
           await sleep(200);
           fire("mousedown", true);
           fire("mouseup", true);
-          if (!(await until(() => hd.editor!.count() === before + 1, 5000))) throw new Error("Cmd+click did not open " + path);
+          if (!(await until(() => editor.count() === before + 1, 5000))) throw new Error("Cmd+click did not open " + path);
           await sleep(300);
           if (clicks() !== n) throw new Error("the program heard the Cmd+click");
-        } finally {
-          hd.shell.sendText("\x03");
-          await sleep(200);
-          hd.shell.sendText(prints("\x1b[?1000l\x1b[?1006l") + "; clear\r");
-        }
+        });
         return path;
       });
 
