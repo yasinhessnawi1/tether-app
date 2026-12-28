@@ -208,6 +208,23 @@ export function writeNote(n: TabNote): string {
   return JSON.stringify({ v: 1, ...n });
 }
 
+/** For a terminal whose note cannot be read, so that a tab shows and ends it. Null when it belongs to another device. */
+export function strayNote(id: string, text: string): TabNote | null {
+  const read = (): { title?: unknown; spec?: { machine?: unknown; cwd?: unknown } | null } | null => {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return null;
+    }
+  };
+  const was = read();
+  const machine = was?.spec?.machine;
+  if (!id.startsWith("far-") && typeof machine === "string" && machine.startsWith("peer:")) return null;
+  const words = (v: unknown, or: string) => (typeof v === "string" && v ? v : or);
+  // Never as a session: nothing is known of what runs in it.
+  return { pane: "shell", key: "stray:" + id, title: words(was?.title, "From an earlier Tether"), spec: { kind: "shell", machine: words(machine, "local"), cwd: words(was?.spec?.cwd, "") } };
+}
+
 /** Null when it is not a note this build can use: an older or newer Tether may have written it. */
 export function readNote(text: string): TabNote | null {
   try {
