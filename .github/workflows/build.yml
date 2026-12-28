@@ -546,11 +546,18 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: .
         run: ./scripts/windows-app-smoke.ps1
+      # The job above has the program without a window, and that one has few settings.
+      - name: All settings in a terminal
+        timeout-minutes: 20
+        if: ${{ !cancelled() }}
+        run: $env:TETHER_PICTURES = "C:/t"; cargo test --locked --test settings
       - uses: actions/upload-artifact@v5
         if: ${{ !cancelled() }}
         with:
           name: windows-live
-          path: C:/t/*.png
+          path: |
+            C:/t/*.png
+            C:/t/*.ansi
           retention-days: 7
 
   # The full check and the app, away from the owner's Mac: a release build needs more memory
