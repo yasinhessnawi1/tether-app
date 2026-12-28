@@ -363,6 +363,8 @@ impl Known {
             _ if own.into.is_some() => By::Persona,
             Some(by @ (By::Persona | By::Owner)) => by,
             _ if own.kind == Kind::Odd => return None,
+            // Nobody can say who spoke last.
+            _ if record.cut && self.has_mark(session, true) => By::Persona,
             _ => self.went_before(tab, session, own.at, &record.before),
         };
         Some((by, own.words.clone(), own.at))
@@ -925,6 +927,10 @@ fn answered(known: &mut Known, tab: Option<&str>, what: &Value, rest: Rest) -> V
         known.prompt(tab, what, rest);
         return json!({ "guarded": true });
     }
+    // What is free elsewhere is looked at only where a persona has spoken.
+    if what["free"] == true && !known.has_mark(what["session"].as_str().unwrap_or_default(), true) {
+        return json!({ "guarded": false });
+    }
     let holds = match known.step(tab, what) {
         Ok(holds) => holds,
         Err(Unread { once }) => return json!({ "guarded": true, "record": true, "once": once, "known": known.read(tab, what) }),
@@ -1014,13 +1020,6 @@ impl State {
     }
 }
 
-/// Whether a persona has ever given words in this session, for a hook that asks nobody else. A file that cannot be read
-/// says yes.
-pub(super) fn has_mark(dir: &Path, session: &str) -> bool {
-    let file = dir.join(FILE);
-    !matches!(std::fs::symlink_metadata(&file), Err(e) if e.kind() == std::io::ErrorKind::NotFound) && read(&file).is_none_or(|k| k.has_mark(session, true))
-}
-
 /// Whether Claude asks for permission in this mode.
 pub(super) fn asks_in(mode: &str) -> bool {
     ASKS.contains(&mode)
@@ -1031,13 +1030,18 @@ fn read(file: &Path) -> Option<Known> {
 }
 
 /// The same answer when no Tether is there. A file that cannot be read forbids every command that waits: it
-/// stands there only while something is given. None: nothing is in force.
+/// stands there only while something is given. Without a file nothing is in force. In both cases nothing is done in a
+/// session in which a persona has ever spoken, by Claude's own record. None: nothing is in force.
 pub(super) fn alone(dir: &Path, tab: Option<&str>, what: &Value) -> Option<Value> {
     let file = dir.join(FILE);
-    if matches!(std::fs::symlink_metadata(&file), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
-        return None;
+    if let Some(mut known) = read(&file) {
+        return Some(answered(&mut known, tab, what, Rest::default()));
     }
-    Some(read(&file).map_or_else(|| json!({ "guarded": true }), |mut known| answered(&mut known, tab, what, Rest::default())))
+    if super::record::had_a_persona(Path::new(what["file"].as_str().unwrap_or_default())) {
+        return Some(json!({ "guarded": true, "persona": true, "lost": true }));
+    }
+    let away = matches!(std::fs::symlink_metadata(&file), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    (!away).then(|| json!({ "guarded": what["free"] != true }))
 }
 
 #[cfg(test)]
@@ -1556,7 +1560,7 @@ mod tests {
         g.begin(&dir);
         g.entered(TAB, false, Key::Sends);
         g.answer(Some(TAB), &json!({ "prompt": "My own words", "id": "a", "session": "s" }), REST);
-        assert!(!dir.join(FILE).exists() && !has_mark(&dir, "s"), "nothing is in force");
+        assert!(!dir.join(FILE).exists(), "nothing is in force");
         let at = g.gives(TAB, "Go on.").unwrap();
         g.wrote(TAB, Owner, "More of mine", false);
         g.wrote(TAB, Nobody, "News", false);
@@ -1565,7 +1569,7 @@ mod tests {
         assert_eq!(g.answer(Some(TAB), &json!({ "id": "a", "session": "s", "record": record, "cwd": PATH }), REST)["guarded"], false);
         let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
         assert!(["My own words", "More of mine"].iter().all(|w| !text.contains(&mark(w)) && !text.contains(w)), "{text}");
-        assert!(text.contains(&mark("News")) && has_mark(&dir, "s") && !has_mark(&dir, "x"));
+        assert!(text.contains(&mark("News")) && read(&dir.join(FILE)).unwrap().has_mark("s", true));
         // A command of the same turn, and one of a turn that nobody has heard of.
         let asked = |id: &str, record: &Record| alone(&dir, Some(TAB), &json!({ "id": id, "session": "s", "record": record, "last": true, "cwd": PATH })).unwrap();
         assert_eq!(asked("a", &record)["guarded"], false);
@@ -1578,7 +1582,7 @@ mod tests {
         let old = json!({ "rights": [right()], "turns": { TAB: [["a", "owner"]] }, "sent": {}, "sessions": ["s"] });
         assert_eq!(serde_json::from_value::<Known>(old).unwrap().rights, [right()]);
         std::fs::write(dir.join(FILE), "half").unwrap();
-        assert!(has_mark(&dir, "x"), "nobody knows what it said");
+        assert_eq!(asked("b", &Record::default())["guarded"], true, "nobody knows what it said");
         // What cannot be written down is not given.
         std::fs::remove_file(dir.join(FILE)).unwrap();
         std::fs::create_dir_all(dir.join(FILE).join("x")).unwrap();

@@ -4,7 +4,7 @@
 //! asked about. A fork copies the older records and gives them the name of its own first turn, but not a new time. A
 //! helper that outlives its turn is asked about under the name of the next one, and its own file has the right one.
 
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -16,8 +16,7 @@ const OURS: &str = "tether-view";
 const ITSELF: &[&str] = &["task-notification", "scheduled-trigger", "peer", "peer-send-message", "projects-relay", "channel", "coordinator", "observer", "observer-activity", "plugin"];
 /// Read from the end, and more each time until it is there. A record that lies further back counts as none.
 const STEPS: [u64; 3] = [256 * 1024, 4 * 1024 * 1024, 64 * 1024 * 1024];
-/// So many turns before it are looked at, as far as they lie in what is read. All of them can have begun by themselves,
-/// and then the mark of the session says the rest.
+/// So many turns before it are kept, and of older ones those in which somebody spoke.
 const BEFORE: usize = 12;
 /// The same for those after it.
 const AFTER: usize = 32;
@@ -57,6 +56,8 @@ pub(super) struct Record {
     pub before: Vec<Start>,
     /// Those after it, the newest first. Without `own` those that are there.
     pub after: Vec<Start>,
+    /// Nobody has spoken in what was read before it, and more lies further back.
+    pub cut: bool,
     /// The file was read up to here. Claude only adds to it, so the next look goes on from there.
     pub to: u64,
 }
@@ -103,11 +104,31 @@ fn read(transcript: &Path, id: &str) -> Record {
     for most in STEPS {
         let Some((tail, to)) = bytes(transcript, |len| Some(len.saturating_sub(most))) else { return Record::default() };
         record = Record { to, ..find_in(&tail, id).0 };
-        if (record.own.is_some() && !record.before.is_empty()) || (tail.len() as u64) < most {
-            break;
+        if (record.own.is_some() && spoken(&record.before)) || (tail.len() as u64) < most {
+            return record;
         }
     }
+    record.cut = true;
     record
+}
+
+/// Whether anybody spoke in one of these, or something began it that nobody knows. What lies before that says nothing.
+fn spoken(all: &[Start]) -> bool {
+    all.iter().any(|s| s.kind != Kind::Itself || s.into.is_some())
+}
+
+/// Whether a persona has ever spoken in this session. One that is not there yet has had none, and one that nobody can
+/// read may have.
+pub(super) fn had_a_persona(transcript: &Path) -> bool {
+    let file = match std::fs::File::open(transcript) {
+        Ok(file) => file,
+        Err(e) => return transcript.is_absolute() && e.kind() != std::io::ErrorKind::NotFound,
+    };
+    let is = |line: &[u8]| {
+        let said = std::str::from_utf8(line).is_ok_and(|l| l.contains(OURS) && l.contains("\"origin\""));
+        said && serde_json::from_slice::<Value>(line).is_ok_and(|v| came_into(&v).is_some() || start(&v).is_some_and(|s| s.kind == Kind::Persona))
+    };
+    std::io::BufReader::new(file).split(b'\n').any(|line| line.map_or(true, |l| is(&l)))
 }
 
 /// None: it has to be read as a whole.
@@ -158,8 +179,10 @@ fn find_in(tail: &[u8], id: &str) -> (Record, Option<u64>) {
                 if same {
                     start.id.clear();
                 }
-                record.before.push(start);
-                if record.before.len() == BEFORE {
+                if record.before.len() < BEFORE || spoken(std::slice::from_ref(&start)) {
+                    record.before.push(start);
+                }
+                if record.before.len() >= BEFORE && spoken(&record.before) {
                     break;
                 }
             }
