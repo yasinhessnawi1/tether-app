@@ -13,8 +13,8 @@ import { answers, details, DOUBT, first, folder, level, linesBelow, meant, meant
 const CALM_MS = 600;
 
 const root = document.getElementById("notch")!;
-// Drawn anew each time: a button is the same one while it says the same about the same question.
 noUnseen();
+// Drawn anew each time: a button is the same one while it says the same about the same question.
 const watch = onlyStill(root, ".nt-option, .nt-answer, .nt-main", (b) => shown + " " + b.textContent);
 let state: NotchState = { asks: [], waiting: [], put: [], limits: [], talk: null, sessions: [], seen: false };
 let chosen = new Map<string, string[]>();
