@@ -23,7 +23,7 @@ pub fn when() -> When {
     if cfg!(windows) {
         return windows::when();
     }
-    if installed() { When::Start } else { When::Never }
+    if installed() && unit_path().is_some_and(|p| p.with_file_name("default.target.wants").join(UNIT).symlink_metadata().is_ok()) { When::Start } else { When::Never }
 }
 
 /// Whether systemd took the service over from here. With files of its own somewhere else this is a
@@ -63,10 +63,16 @@ fn unit(exe: &Path) -> String {
     )
 }
 
-/// Starts the service now and at every start of the machine. False where systemd cannot.
+/// Starts the service now, and at every start of the machine unless the person does not want that. False where systemd cannot.
 pub fn start(exe: &Path) -> bool {
     if cfg!(windows) && std::env::var_os("TETHER_CONFIG_DIR").is_none() {
-        return windows::start(exe);
+        let started = windows::start(exe);
+        if !crate::settings::starts() {
+            if let Err(e) = windows::at_start(false) {
+                eprintln!("tether: {e}");
+            }
+        }
+        return started;
     }
     // With files of its own somewhere else this is a test, and not the machine's Tether.
     if !cfg!(target_os = "linux") || std::env::var_os("TETHER_CONFIG_DIR").is_some() || !systemctl(&["show-environment"]) {
@@ -76,11 +82,23 @@ pub fn start(exe: &Path) -> bool {
     let written = crate::peer::store::write_private(&path, unit(exe).as_bytes()).is_ok();
     // Without lingering it would end with the last login, and wait for the next one after a restart.
     let _ = Command::new("loginctl").arg("enable-linger").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    if written && systemctl(&["daemon-reload"]) && systemctl(&["enable", "--now", UNIT]) {
+    if written && systemctl(&["daemon-reload"]) && systemctl(if crate::settings::starts() { &["enable", "--now", UNIT] } else { &["start", UNIT] }) {
         return true;
     }
     remove();
     false
+}
+
+/// Whether the service starts with the machine from now on. The one that runs stays, and where there is none
+/// this counts once there is.
+pub fn at_start(on: bool) -> Result<(), String> {
+    if std::env::var_os("TETHER_CONFIG_DIR").is_some() {
+        return Ok(());
+    }
+    if cfg!(windows) {
+        return windows::at_start(on);
+    }
+    if !installed() || systemctl(&[if on { "enable" } else { "disable" }, UNIT]) { Ok(()) } else { Err("systemd did not change what it starts. Nothing was changed.".into()) }
 }
 
 /// Starts the service the way the machine does, where that is set up. Only so does it outlive
@@ -151,6 +169,18 @@ try {
 Unregister-ScheduledTask -TaskName Tether -Confirm:$false -ErrorAction SilentlyContinue
 Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name TetherService -ErrorAction SilentlyContinue"#;
 
+    const TASK_ON: &str = "$ErrorActionPreference = 'Stop'; Enable-ScheduledTask -TaskName Tether | Out-Null";
+    const TASK_OFF: &str = "$ErrorActionPreference = 'Stop'; Disable-ScheduledTask -TaskName Tether | Out-Null";
+    const SIGNIN_ON: &str = r#"
+$ErrorActionPreference = 'Stop'
+$run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+if (-not (Test-Path $run)) { New-Item -Path $run | Out-Null }
+New-ItemProperty -Path $run -Name TetherService -Value ('conhost.exe --headless "' + $env:TETHER_EXE + '" serve --log') -PropertyType String -Force | Out-Null"#;
+    const SIGNIN_OFF: &str = r"Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name TetherService -ErrorAction SilentlyContinue";
+
+    /// How it was set up. With `OFF` before it: the person does not want it to start.
+    const OFF: &str = "off-";
+
     fn mark() -> PathBuf {
         crate::machines::config_dir().join("autostart.txt")
     }
@@ -168,6 +198,23 @@ Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' 
             return None;
         }
         Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    pub fn at_start(on: bool) -> Result<(), String> {
+        let said = std::fs::read_to_string(mark()).unwrap_or_default();
+        let (is_on, how) = said.trim().strip_prefix(OFF).map_or((true, said.trim()), |how| (false, how));
+        if how.is_empty() || is_on == on {
+            return Ok(());
+        }
+        let script = match (how == "task", on) {
+            (true, true) => TASK_ON,
+            (true, false) => TASK_OFF,
+            (false, true) => SIGNIN_ON,
+            (false, false) => SIGNIN_OFF,
+        };
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        powershell(script, &exe).ok_or("Windows did not change what it starts. Nothing was changed. Try it in a terminal of an administrator.")?;
+        crate::peer::store::write_private(&mark(), format!("{}{how}", if on { "" } else { OFF }).as_bytes())
     }
 
     pub fn when() -> When {
@@ -195,7 +242,7 @@ Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' 
     }
 
     pub fn remove() {
-        if when() != When::Never {
+        if mark().exists() {
             powershell(REMOVE, Path::new(""));
             let _ = std::fs::remove_file(mark());
         }

@@ -1,6 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../api";
-import { before, changed, changedBefore, read, remembered, signature, whole, type Change, type Entries, type Mine } from "./pure";
+import { LS_HERE } from "../look/pure";
+import { before, changed, changedBefore, lastKnown, LS_THEME, read, remembered, signature, whole, type Change, type Entries, type Mine } from "./pure";
 
 /** What the old keys held when they were last looked at. */
 const LS_BEFORE = "tether.own.before";
@@ -28,6 +29,12 @@ const get = (key: string): string | null => {
 function set(next: Entries): void {
   all = next;
   now = read(all);
+  try {
+    localStorage.setItem(LS_HERE, JSON.stringify(now.here));
+    localStorage.setItem(LS_THEME, now.theme ?? "system");
+  } catch {
+    /* the next start changes its look once it has read the file */
+  }
 }
 
 /** Another state of the file. Whoever shows something of it hears that only when it is another one. */
@@ -45,21 +52,28 @@ const inTurn = <T>(f: () => Promise<T>): Promise<T> => {
 
 function reload(): void {
   void inTurn(async () => {
-    const shown = await api.ownOpen(null);
+    const file = await api.ownOpen(null);
     // A change made meanwhile is not in it yet: read again after that one is written.
     if (writing > 0) missed = true;
-    else take(shown.all);
+    else take(file.all);
   }).catch(() => undefined); // what is on screen stands
+}
+
+/** The theme as it was last. */
+function shown(): Change[] {
+  const theme = get(LS_THEME);
+  return theme === null ? [] : [{ kind: "choice", key: "theme", value: theme === "system" ? null : theme }];
 }
 
 /** The settings, before anything is drawn. Never rejects: then those from before are used. */
 export async function loadOwn(): Promise<void> {
   const old = before(get);
-  const kept = old.map((o): Entries[number] => [o.kind, o.key, o.value]);
+  const known = lastKnown(old, get);
+  const kept = changed(known.filter((o) => o.value !== null).map((o): Entries[number] => [o.kind, o.key, o.value]), shown());
   let done = false;
   let late = false;
   const open = inTurn(async () => {
-    const shown = await api.ownOpen(old);
+    const file = await api.ownOpen(known);
     const since = changedBefore(get(LS_BEFORE), old);
     if (since.length) await api.ownPut(since);
     try {
@@ -67,11 +81,11 @@ export async function loadOwn(): Promise<void> {
     } catch {
       /* what an older Tether changes is then not seen */
     }
-    const next = changed(shown.all, since);
+    const next = changed(file.all, since);
     if (late) take(next);
     else set(next);
     done = true;
-    if (shown.damaged) say("Tether's own settings could not be read. The file was kept as " + shown.damaged + ", and the settings from before are back. Sharing is off.");
+    if (file.damaged) say("Tether's own settings could not be read. The file was kept as " + file.damaged + ", and the settings from before are back. Sharing is off.");
   }).catch((e: unknown) => {
     say("Tether's own settings could not be read: " + String(e));
   });

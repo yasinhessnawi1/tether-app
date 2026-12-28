@@ -81,7 +81,7 @@ pub fn wait(every: Duration) -> bool {
 /// What the open app found, for the one who asked.
 pub fn say(found: &Result<Option<update::Ready>, String>) {
     let text = match found {
-        Ok(Some(new)) => format!("Tether {} is ready. Click Restart in Tether, or leave it: it changes by itself while you are away.", new.version),
+        Ok(Some(new)) => format!("Tether {} is ready. Click Restart in Tether{}.", new.version, if crate::settings::updates_alone() { ", or leave it: it changes by itself while you are away" } else { "" }),
         Ok(None) => format!("Tether {} is the newest version.", update::HERE),
         Err(e) => format!("Could not look for a new version: {e}"),
     };

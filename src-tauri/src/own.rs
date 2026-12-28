@@ -20,6 +20,8 @@ use crate::shelf::now;
 
 /// All that is ever shared. What is not named here stays on its computer.
 const KINDS: [&str; 4] = ["name", "mark", "button", "choice"];
+/// What each device has for itself, as `settings::fits` allows it. It never travels.
+pub(crate) const HERE: &str = "here";
 /// Of each kind the newest are kept.
 const KEEP: usize = 5000;
 /// The longest key, and the longest value.
@@ -41,6 +43,10 @@ const GONE: &str = "Tether's file for its settings is not there. Open Tether aga
 pub struct Entry {
     at: u64,
     value: Value,
+}
+
+fn is_kind(kind: &str) -> bool {
+    kind == HERE || KINDS.contains(&kind)
 }
 
 /// By kind and key.
@@ -157,6 +163,11 @@ pub struct Own {
     clock: fn() -> u64,
     met: Mutex<HashMap<EndpointId, (Met, u64)>>,
     asking: Mutex<HashMap<EndpointId, u64>>,
+}
+
+pub(crate) fn stamp(path: &std::path::Path) -> Option<(SystemTime, u64)> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.modified().ok()?, m.len()))
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -347,7 +358,7 @@ impl Own {
     }
 
     /// The name of the file is not a plain "settings": the folder may be one the person chose.
-    fn path(&self) -> PathBuf {
+    pub(crate) fn path(&self) -> PathBuf {
         self.dir.join("own-settings.json")
     }
 
@@ -381,7 +392,7 @@ impl Own {
     }
 
     /// Held while the file is read and written, among all processes; never while waiting for another computer.
-    fn turn(&self) -> Result<File, String> {
+    pub(crate) fn turn(&self) -> Result<File, String> {
         let path = self.path().with_extension("lock");
         let fail = |e: std::io::Error| format!("{}: {e}", path.display());
         std::fs::create_dir_all(&self.dir).map_err(fail)?;
@@ -407,12 +418,44 @@ impl Own {
         Ok(out)
     }
 
+    /// For a change before any window was open here: makes the file when there is none.
+    pub(crate) fn made(&self) -> Result<(), String> {
+        if self.read()?.is_none() {
+            self.open(Some(Vec::new()))?;
+        }
+        Ok(())
+    }
+
+    /// What one is set to, null when nothing is, whether sharing is on, and where a damaged file was put: that is
+    /// only done with `mend`, by a program that has no window which would say so.
+    pub(crate) fn now(&self, mend: bool) -> Result<(impl Fn(&str, &str) -> Value, bool, Option<String>), String> {
+        let mut damaged = None;
+        let data = match self.load() {
+            Ok(data) => data.unwrap_or_default(),
+            Err(Bad::Damaged) if mend => {
+                damaged = self.open(Some(Vec::new()))?.damaged;
+                self.read()?.unwrap_or_default()
+            }
+            Err(_) => self.read()?.unwrap_or_default(),
+        };
+        let share = data.share;
+        Ok((move |kind: &str, key: &str| data.all.get(kind).and_then(|all| all.get(key)).map_or(Value::Null, |e| e.value.clone()), share, damaged))
+    }
+
+    /// Changes one and says what it was, both under one lock.
+    pub(crate) fn set(&self, kind: &str, key: &str, value: Value) -> Result<Value, String> {
+        let mut was = Value::Null;
+        self.put_and(vec![Change { kind: kind.into(), key: key.into(), value, quiet: false }], |had| was = had)?;
+        Ok(was)
+    }
+
     /// The settings as they are. With `old`, what the page kept before: entries that are not in the
     /// file yet are brought along, and a file that is damaged is put aside for a new one.
     pub fn open(&self, old: Option<Vec<Old>>) -> Result<Shown, String> {
         let living = |data: &Data, damaged| Shown {
             all: KINDS
                 .iter()
+                .chain([&HERE])
                 .flat_map(|kind| data.all.get(*kind).into_iter().flatten().map(move |(key, e)| (kind.to_string(), key.clone(), e.value.clone())))
                 .filter(|(.., value)| !value.is_null())
                 .collect(),
@@ -433,7 +476,7 @@ impl Own {
             }
         };
         let mut data = had.clone().unwrap_or_default();
-        for o in old.into_iter().filter(|o| KINDS.contains(&o.kind.as_str()) && !o.value.is_null()) {
+        for o in old.into_iter().filter(|o| is_kind(&o.kind) && (o.kind != HERE || crate::settings::fits(&o.key, &o.value)) && !o.value.is_null()) {
             let e = Entry { at: o.at.unwrap_or(OLD).clamp(OLD, LAST), value: o.value };
             let all = data.all.entry(o.kind).or_default();
             if all.get(&o.key).is_none_or(|had| had.at < e.at) {
@@ -449,13 +492,18 @@ impl Own {
 
     /// Changes made on this computer. Each is newer than what it changes, whatever the clocks say.
     pub fn put(&self, changes: Vec<Change>) -> Result<(), String> {
-        if let Some(c) = changes.iter().find(|c| !KINDS.contains(&c.kind.as_str())) {
-            return Err(format!("no such setting: {}", c.kind));
+        self.put_and(changes, |_| ())
+    }
+
+    fn put_and(&self, changes: Vec<Change>, mut had_been: impl FnMut(Value)) -> Result<(), String> {
+        if let Some(c) = changes.iter().find(|c| !is_kind(&c.kind) || (c.kind == HERE && !crate::settings::fits(&c.key, &c.value))) {
+            return Err(format!("no such setting: {} {}", c.kind, c.key));
         }
         self.change(|data| {
             for c in changes {
                 let all = data.all.entry(c.kind).or_default();
                 let had = all.get(&c.key);
+                had_been(had.map_or(Value::Null, |h| h.value.clone()));
                 if had.map_or(&Value::Null, |h| &h.value) == &c.value {
                     continue;
                 }
@@ -469,10 +517,16 @@ impl Own {
 
     /// The person's yes or no, for this computer. What is here stays here either way.
     pub fn share(&self, on: bool) -> Result<(), String> {
+        self.share_and(on).map(drop)
+    }
+
+    /// Says whether it was on.
+    pub(crate) fn share_and(&self, on: bool) -> Result<bool, String> {
         // What was there before entries had a time: of two computers, the one with the earlier yes
         // counts. In seconds, so that it stays older than any real change.
         let first = (LAST.saturating_sub((self.clock)()) / 1000).max(OLD);
-        self.change(|data| {
+        let was = self.change(|data| {
+            let was = data.share;
             if on && !data.share {
                 for kind in KINDS {
                     for e in data.all.get_mut(kind).into_iter().flat_map(|all| all.values_mut()).filter(|e| e.at == OLD) {
@@ -482,11 +536,11 @@ impl Own {
             }
             data.share = on;
             data.declined = !on;
-            Ok(())
+            Ok(was)
         })?;
         lock(&self.met).clear();
         lock(&self.asking).clear();
-        Ok(())
+        Ok(was)
     }
 
     fn sharing(&self) -> Result<bool, String> {
@@ -599,8 +653,7 @@ impl Own {
     }
 
     fn stamp(&self) -> Option<(SystemTime, u64)> {
-        let m = std::fs::metadata(self.path()).ok()?;
-        Some((m.modified().ok()?, m.len()))
+        stamp(&self.path())
     }
 
     /// Swaps with one computer after another, for as long as Tether runs. What one brings is a
@@ -644,15 +697,15 @@ pub fn here() -> &'static Own {
     })
 }
 
-/// Swaps with the other computers from now on. `changed` hears of every change of the file, also of
-/// one that another Tether on this computer made.
+/// Swaps with the other computers from now on. `changed` hears of every change of the settings, also of
+/// one that another Tether on this computer made, or `tether settings` in a terminal.
 pub fn watch(changed: impl Fn() + Send + 'static) {
     std::thread::spawn(|| here().keep_together());
     std::thread::spawn(move || {
-        let mut seen = here().stamp();
+        let mut seen = crate::settings::stamp();
         loop {
-            std::thread::sleep(Duration::from_secs(2));
-            let stamp = here().stamp();
+            std::thread::sleep(Duration::from_millis(400));
+            let stamp = crate::settings::stamp();
             if stamp != seen {
                 seen = stamp;
                 changed();

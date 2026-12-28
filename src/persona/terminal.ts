@@ -36,7 +36,7 @@ export function mountScreen(ctx: AppCtx, id: string, say: (e: unknown) => void):
     const t = new Terminal({
       fontFamily: "ui-monospace, Menlo, Monaco, monospace",
       fontSize: textPixels(1),
-      cursorBlink: look().blink,
+      cursorBlink: look()["cursor-blinks"],
       scrollback: 5000,
       allowProposedApi: true,
       macOptionIsMeta: false,
@@ -115,7 +115,7 @@ export function mountScreen(ctx: AppCtx, id: string, say: (e: unknown) => void):
     const offTheme = ctx.on("theme", (mode) => requestAnimationFrame(() => {
       t.options.minimumContrastRatio = leastContrast(putMode(el, mode));
       t.options.theme = buildTheme(el);
-      t.options.cursorBlink = look().blink;
+      t.options.cursorBlink = look()["cursor-blinks"];
     }));
     const offSize = ctx.on("text-size", () => requestAnimationFrame(fitNow));
 

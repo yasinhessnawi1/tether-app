@@ -56,18 +56,14 @@ import { machineName } from "./names";
 import goOn from "./go-on.txt?raw";
 import { runSmoke, type SmokeHandles } from "./smoke";
 import { followOwn, loadOwn, mine, onOwn, putOwn } from "./own";
-import type { Theme } from "./own/pure";
-import { type Look, keepLook, look, onContrast, onSystemTheme, putLook, systemAsks, systemTheme } from "./look";
-import { MOST_APART, Once, SIZES, nextSize, type Step } from "./look/pure";
+import { LS_OLD_THEME, LS_THEME, type Theme } from "./own/pure";
+import { look, lookAgain, onContrast, onSystemTheme, putLook, systemAsks, systemTheme } from "./look";
+import { HERE, MOST_APART, Once, SIZES, nextSize, type Here, type Step } from "./look/pure";
 import { IS_MAC } from "./platform";
 import { sizePage } from "./remote/pages";
 import { atPrompt, besideOf, type Doing } from "./ui/signs";
 import { ROOM, keyOf } from "./waits/pure";
 import { PERSON, answered, as, asNow, byMenu, watchHands, who } from "./ui/who";
-
-/** The theme of the last start, for the moment before the settings are read. Up to 0.16 it was kept in the other key. */
-const THEME_KEY = "tether.own.theme";
-const OLD_THEME_KEY = "tether.theme";
 
 // The viewer stack (editor, Markdown, highlighter) is half of the bundle and unused until a file is opened.
 type EditorArea = ReturnType<typeof import("./viewer/index").mountEditorArea>;
@@ -115,9 +111,8 @@ function log(level: "info" | "warn" | "error", message: string): Promise<void> {
 }
 
 function initialTheme(): Theme {
-  if (look().system) return systemTheme();
   try {
-    const t = localStorage.getItem(THEME_KEY) ?? localStorage.getItem(OLD_THEME_KEY);
+    const t = localStorage.getItem(LS_THEME) ?? localStorage.getItem(LS_OLD_THEME);
     if (t === "dark" || t === "light") return t;
   } catch {
     /* ignore */
@@ -136,7 +131,8 @@ function start(): void {
 
   watchHands();
 
-  let theme: Theme = mine().theme ?? initialTheme();
+  let theme: Theme = mine().theme ?? systemTheme();
+  lookAgain(mine().here);
   document.documentElement.dataset.theme = theme;
 
   const app = document.getElementById("app") ?? document.body.appendChild(h("div", { id: "app" }));
@@ -1274,35 +1270,36 @@ function start(): void {
   const setTheme = (to: Theme) => {
     theme = to;
     document.documentElement.dataset.theme = theme;
-    try {
-      localStorage.setItem(THEME_KEY, theme);
-    } catch {
-      /* ignore */
-    }
     ctx.emit("theme", theme);
   };
   /** null: as the system has it, now and whenever it changes. */
   const chooseTheme = (to: Theme | null) => {
-    keepLook({ system: to === null });
-    setTheme(to ?? systemTheme());
     putOwn([{ kind: "choice", key: "theme", value: to }]);
+    setTheme(to ?? systemTheme());
   };
-  onSystemTheme(() => look().system && setTheme(systemTheme()));
+  onSystemTheme(() => mine().theme === null && setTheme(systemTheme()));
 
-  const changeText = (to: Partial<Look>) => {
-    keepLook(to);
-    layout.textChanged();
-    ctx.emit("text-size", undefined);
+  /** Draws what is kept now: the text only when its size is another one. */
+  const drawLook = () => {
+    const had = look();
+    const to = mine().here;
+    if (HERE.every((k) => had[k] === to[k])) return;
+    lookAgain(to);
+    if (had.size !== to.size || had.apart !== to.apart) {
+      layout.textChanged();
+      ctx.emit("text-size", undefined);
+    }
+    ctx.emit("theme", theme);
+  };
+  const changeLook = (to: Partial<Here>) => {
+    putOwn(Object.entries(to).map(([key, value]) => ({ kind: "here", key, value })));
+    drawLook();
   };
   /** Larger, smaller, or as usual: of the web page that has the keyboard, else of all. */
   const changeSize = (step: Step) => {
     const at = focusedPane();
     if ((at === null || at === "claude") && sizePage(step)) return;
-    changeText({ size: nextSize(look().size, step) });
-  };
-  const changeLook = (to: Partial<Look>) => {
-    keepLook(to);
-    ctx.emit("theme", theme);
+    changeLook({ size: nextSize(look().size, step) });
   };
   onContrast(() => {
     putLook();
@@ -1310,15 +1307,24 @@ function start(): void {
   });
   followOwn((text) => ctx.toast(text, "error"));
   onOwn(() => ctx.emit("choices-moved", undefined));
+  // What other computers changed in the settings here. Those from before are in the list already.
+  let told: number | null = null;
+  const tellChanges = () =>
+    api.settingsChanges().then((all) => {
+      for (const c of all) {
+        if (told === null) messages.earlier(c.text, c.at);
+        else if (c.at > told) messages.say(c.text);
+      }
+      told = all.at(-1)?.at ?? told ?? 0;
+    }).catch((e: unknown) => void log("error", "changes of the settings: " + errText(e)));
+  void tellChanges();
+  void listen("tether://own", tellChanges).catch((e: unknown) => void log("error", "listen settings: " + errText(e)));
   onOwn(() => {
-    const to = mine().theme;
-    if (!to) return;
-    // Chosen on another computer, and later than what this one had.
-    if (look().system) {
-      keepLook({ system: false });
-      ctx.emit("menu-moved", undefined);
-    }
+    // Chosen in a terminal, or on another computer.
+    const to = mine().theme ?? systemTheme();
+    drawLook();
     if (to !== theme) setTheme(to);
+    ctx.emit("menu-moved", undefined);
   });
 
   const toggleShell = () => {
@@ -1549,6 +1555,7 @@ function start(): void {
   const openGoHere = () => {
     const [on, off] = [ticks(), cannot()];
     openGo(ctx, {
+      machines: () => sessions?.data.machines() ?? [],
       needs: () => sessions?.needs() ?? [],
       news: () => [...(claudeTabs?.news() ?? []), ...(shellTabs?.news() ?? [])],
       tabs() {
@@ -1590,22 +1597,22 @@ function start(): void {
     "text-smaller": () => changeSize(-1),
     "text-usual": () => changeSize(0),
     settings: () => ctx.settings(),
-    "size-90": () => changeText({ size: 90 }),
-    "size-100": () => changeText({ size: 100 }),
-    "size-110": () => changeText({ size: 110 }),
-    "size-125": () => changeText({ size: 125 }),
-    "size-150": () => changeText({ size: 150 }),
-    "size-175": () => changeText({ size: 175 }),
-    "size-200": () => changeText({ size: 200 }),
-    "files-larger": () => look().apart < MOST_APART && changeText({ apart: look().apart + 1 }),
-    "files-smaller": () => look().apart > -MOST_APART && changeText({ apart: look().apart - 1 }),
+    "size-90": () => changeLook({ size: 90 }),
+    "size-100": () => changeLook({ size: 100 }),
+    "size-110": () => changeLook({ size: 110 }),
+    "size-125": () => changeLook({ size: 125 }),
+    "size-150": () => changeLook({ size: 150 }),
+    "size-175": () => changeLook({ size: 175 }),
+    "size-200": () => changeLook({ size: 200 }),
+    "files-larger": () => look().apart < MOST_APART && changeLook({ apart: look().apart + 1 }),
+    "files-smaller": () => look().apart > -MOST_APART && changeLook({ apart: look().apart - 1 }),
     "theme-system": () => chooseTheme(null),
     "theme-light": () => chooseTheme("light"),
     "theme-dark": () => chooseTheme("dark"),
     contrast: () => changeLook({ contrast: !look().contrast }),
-    "terminal-dark": () => changeLook({ darkTerminal: !look().darkTerminal }),
-    "colours-before": () => changeLook({ before: !look().before }),
-    "cursor-blinks": () => changeLook({ blink: !look().blink }),
+    "terminal-dark": () => changeLook({ "terminal-dark": !look()["terminal-dark"] }),
+    "colours-before": () => changeLook({ "colours-before": !look()["colours-before"] }),
+    "cursor-blinks": () => changeLook({ "cursor-blinks": !look()["cursor-blinks"] }),
     calm: () => changeLook({ calm: !look().calm }),
     pages: () => talk?.ask(),
     "machine-add": () => sessions?.addMachine(),
@@ -1632,19 +1639,20 @@ function start(): void {
   };
   /** The ones with a tick, and whether they have it. */
   const ticks = (): Partial<Record<CommandId, boolean>> => {
-    const { contrast, before, darkTerminal, system, size, blink, calm } = look();
+    const now = look();
+    const system = mine().theme === null;
     const asks = systemAsks();
     return {
       "theme-system": system,
       "theme-light": !system && theme === "light",
       "theme-dark": !system && theme === "dark",
-      contrast: contrast || asks.contrast,
-      "terminal-dark": darkTerminal,
-      "colours-before": before,
-      "cursor-blinks": blink,
-      calm: calm || asks.calm,
+      contrast: now.contrast || asks.contrast,
+      "terminal-dark": now["terminal-dark"],
+      "colours-before": now["colours-before"],
+      "cursor-blinks": now["cursor-blinks"],
+      calm: now.calm || asks.calm,
       pages: talk?.on ?? false,
-      ...Object.fromEntries(SIZES.map((s) => ["size-" + s, s === size])),
+      ...Object.fromEntries(SIZES.map((s) => ["size-" + s, s === now.size])),
     };
   };
   /** Those that could do nothing now. All others always can. */
