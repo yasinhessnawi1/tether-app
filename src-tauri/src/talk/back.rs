@@ -27,6 +27,8 @@ const TALKS: Duration = Duration::from_secs(20);
 const MOST: u64 = 100 * 1024 * 1024;
 const MOST_ALL: u64 = 500 * 1024 * 1024;
 const MOST_FILES: usize = 500;
+/// Where the copies lie, in Tether's own folder. `tether uninstall` deletes it with all that is in it.
+pub const FOLDER: &str = "went-back";
 const KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 pub const BESIDE: &str = "Something still runs beside this session and could change files too. Go back when it has finished.";
@@ -92,6 +94,10 @@ struct Set {
     /// Whole only when Claude has finished: only then it can be undone.
     done: bool,
     files: Vec<Copied>,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 fn hash(bytes: &[u8]) -> String {
@@ -181,15 +187,9 @@ fn kept_since(script: &str, to: &str) -> HashMap<PathBuf, bool> {
     all
 }
 
-#[cfg(unix)]
+/// On Windows only a file can be asked.
 fn may_write(folder: &Path) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    std::ffi::CString::new(folder.as_os_str().as_bytes()).is_ok_and(|p| unsafe { libc::access(p.as_ptr(), libc::W_OK) } == 0)
-}
-
-#[cfg(not(unix))]
-fn may_write(_: &Path) -> bool {
-    true
+    cfg!(windows) || os::may_write(folder)
 }
 
 /// What lies there now, when it is a file that can be written, in its own folder and through no link.
@@ -249,7 +249,7 @@ impl Plan {
 }
 
 fn folder() -> PathBuf {
-    crate::machines::config_dir().join("back")
+    crate::machines::config_dir().join(FOLDER)
 }
 
 fn is_id(id: &str) -> bool {
@@ -264,21 +264,33 @@ fn load(dir: &Path) -> Option<Set> {
     serde_json::from_slice(&std::fs::read(dir.join("set.json")).ok()?).ok()
 }
 
-/// Old ones go, and the oldest when there are too many.
-fn clean(dir: &Path) {
+fn age(at: u64) -> Duration {
+    Duration::from_millis(now_ms().saturating_sub(at))
+}
+
+/// Old ones go, and the oldest when there are too many. One that was never finished goes by the age of its folder.
+fn clean(all: &Path) {
     let size = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum::<u64>();
-    let mut all: Vec<(Duration, u64, PathBuf)> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| {
-        let age = SystemTime::now().duration_since(e.metadata().ok()?.modified().ok()?).unwrap_or_default();
-        Some((age, size(&e.path()), e.path()))
+    let mut sets: Vec<(Duration, u64, PathBuf)> = std::fs::read_dir(all).into_iter().flatten().flatten().filter(|e| is_id(&e.file_name().to_string_lossy())).filter_map(|e| {
+        let made = || SystemTime::now().duration_since(e.metadata().ok()?.modified().ok()?).ok();
+        Some((load(&e.path()).map(|s| age(s.at)).or_else(made).unwrap_or_default(), size(&e.path()), e.path()))
     }).collect();
-    all.sort();
+    sets.sort();
     let mut sum = 0;
-    for (age, size, path) in all {
+    for (age, size, path) in sets {
         sum += size;
-        if age > KEPT || sum > MOST_ALL - MOST {
+        if age >= KEPT || sum > MOST_ALL - MOST {
             let _ = std::fs::remove_dir_all(path);
         }
     }
+}
+
+/// Cleans when Tether starts, and then each hour: a computer that sleeps does not count a whole day.
+pub fn watch() {
+    let _ = std::thread::Builder::new().name("copies".into()).spawn(|| loop {
+        clean(&folder());
+        std::thread::sleep(Duration::from_secs(60 * 60));
+    });
 }
 
 /// Lays a copy of each file aside. All of them, or none.
@@ -286,6 +298,8 @@ fn copy(all: &Path, session: &str, files: &[Now]) -> Result<(PathBuf, Set), Stri
     clean(all);
     let dir = all.join(&crate::ask::new_key()[..24]);
     let lay = || -> Result<Set, String> {
+        crate::moving::private_dir(all)?;
+        crate::moving::private_dir(&dir)?;
         let mut copied = Vec::new();
         for (n, f) in files.iter().enumerate() {
             if let Some(text) = &f.text {
@@ -294,7 +308,7 @@ fn copy(all: &Path, session: &str, files: &[Now]) -> Result<(PathBuf, Set), Stri
             let folder = f.path.parent().and_then(|p| p.canonicalize().ok()).map(plain).ok_or("its folder is gone")?;
             copied.push(Copied { path: f.path.clone(), folder, was: f.text.as_deref().map(hash), now: None, mode: mode(&f.path) });
         }
-        let set = Set { session: session.into(), at: SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64), done: false, files: copied };
+        let set = Set { session: session.into(), at: now_ms(), done: false, files: copied };
         save(&dir, &set)?;
         Ok(set)
     };
@@ -355,7 +369,7 @@ fn go(all: &Path, session: &str, plan: &Plan, does: impl FnOnce() -> Result<Valu
 /// Puts the copies back, each where nothing has changed since.
 fn undo(all: &Path, session: &str, id: &str) -> Result<Value, String> {
     let dir = Some(all.join(id)).filter(|_| is_id(id)).ok_or("This is nothing that can be undone.")?;
-    let mut set = load(&dir).filter(|s| s.done && s.session == session).ok_or("The copies are not there any more.")?;
+    let mut set = load(&dir).filter(|s| s.done && s.session == session && age(s.at) < KEPT).ok_or("The copies are not there any more.")?;
     let (mut done, mut left) = (Vec::new(), Vec::new());
     for (n, c) in set.files.iter_mut().enumerate().filter(|(_, c)| c.now != c.was) {
         let path = c.path.to_string_lossy().into_owned();
@@ -401,7 +415,7 @@ fn put_back(copy: &Path, c: &Copied) -> Result<&'static str, String> {
 /// The newest one of this session that can be undone.
 fn last(all: &Path, session: &str) -> Value {
     let sets = std::fs::read_dir(all).into_iter().flatten().flatten().filter_map(|e| Some((load(&e.path())?, e.file_name().to_string_lossy().into_owned())));
-    let newest = sets.filter(|(s, _)| s.done && s.session == session).max_by_key(|(s, _)| s.at);
+    let newest = sets.filter(|(s, _)| s.done && s.session == session && age(s.at) < KEPT).max_by_key(|(s, _)| s.at);
     newest.map_or(Value::Null, |(s, id)| {
         let files: Vec<_> = s.files.iter().filter(|c| c.now != c.was).map(|c| c.path.to_string_lossy().into_owned()).collect();
         json!({ "undo": id, "at": s.at, "files": files })
@@ -604,9 +618,10 @@ mod tests {
         let id = v["undo"].as_str().unwrap();
         assert_eq!(last(&all, "s")["undo"], id);
         assert_eq!(last(&all, "another"), Value::Null);
-        #[cfg(unix)]
+        only_the_person(&all, true);
+        only_the_person(&all.join(id), true);
         for f in std::fs::read_dir(all.join(id)).unwrap().flatten() {
-            assert_eq!(std::os::unix::fs::PermissionsExt::mode(&f.metadata().unwrap().permissions()) & 0o777, 0o600, "{:?}", f.path());
+            only_the_person(&f.path(), false);
         }
         assert!(undo(&all, "another", id).is_err() && undo(&all, "s", "../x").is_err());
         let u = undo(&all, "s", id).unwrap();
@@ -614,6 +629,44 @@ mod tests {
         assert_eq!([p.text("bed.txt"), p.text("new.txt"), p.text("gone.txt")], [Some("kale\n".into()), Some("by Claude\n".into()), None]);
         assert_eq!(last(&all, "s"), Value::Null, "once");
         assert!(undo(&all, "s", id).is_err());
+    }
+
+    #[cfg(unix)]
+    fn only_the_person(p: &Path, folder: bool) {
+        let mode = std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(p).unwrap().permissions());
+        assert_eq!(mode & 0o777, if folder { 0o700 } else { 0o600 }, "{}", p.display());
+    }
+
+    /// They take over the rights of the person's own folder, as Tether's folder does. Everyone (WD), signed-in people
+    /// (AU), users (BU) and guests (BG) are not among them.
+    #[cfg(windows)]
+    fn only_the_person(p: &Path, _: bool) {
+        let acl = Command::new("powershell").args(["-NoProfile", "-Command", "(Get-Acl -LiteralPath $env:AT).Sddl"]).env("AT", p).output().unwrap();
+        let acl = String::from_utf8_lossy(&acl.stdout).trim().to_string();
+        assert!(acl.contains("D:") && !["WD", "AU", "BU", "BG"].iter().any(|who| acl.contains(&format!(";;;{who})"))), "{}: {acl}", p.display());
+    }
+
+    #[test]
+    fn an_old_copy_is_never_offered_and_goes_away() {
+        let p = project("old");
+        let all = p.root.join("back");
+        let v = go(&all, "s", &p.plan(&ALL).unwrap(), || p.claude()).unwrap();
+        let (dir, id) = (all.join(v["undo"].as_str().unwrap()), v["undo"].as_str().unwrap());
+        let made = |ago: Duration| {
+            let mut set = load(&dir).unwrap();
+            set.at = now_ms() - ago.as_millis() as u64;
+            save(&dir, &set).unwrap();
+        };
+        made(KEPT - Duration::from_secs(60));
+        std::fs::create_dir(all.join("of-somebody-else")).unwrap();
+        clean(&all);
+        assert_eq!(last(&all, "s")["undo"], id);
+        made(KEPT);
+        assert_eq!(last(&all, "s"), Value::Null);
+        assert!(undo(&all, "s", id).unwrap_err().contains("not there any more"));
+        assert_eq!(p.text("bed.txt").unwrap(), "bean\n");
+        clean(&all);
+        assert!(!dir.exists() && all.join("of-somebody-else").exists());
     }
 
     #[test]
