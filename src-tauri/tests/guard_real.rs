@@ -649,7 +649,12 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
             ptys.write(&stopped, b"\x1b").unwrap();
         }
         rests(&stopped);
-        println!("GUARD a No, on the card {card}: over there {:?}, {:?}", repo.has(), ptys.give(&stopped, &says(n + 1)));
+        // In the terminal Claude writes the No down a moment later, so words can still go, and are turned back.
+        let given = ptys.give(&stopped, &says(n + 1));
+        std::thread::sleep(Duration::from_secs(3));
+        rests(&stopped);
+        println!("GUARD a No, on the card {card}: over there {:?}, {given:?}", repo.has());
+        assert!(!log()[before..].contains(&format!("part {}", n + 1)), "Claude has heard none of it: {}", &log()[before..]);
         assert_eq!((repo.has(), Path::new(&st.work).join(format!("made-{n}")).exists()), (("one".into(), false), false), "{}", &log()[before..]);
         nothing_goes(&stopped, "said No", n + 1);
         writes(&stopped, n + 2);
