@@ -133,6 +133,9 @@ def answer(body):
         return dict(type="tool_use", id="toolu_step%06d" % next(ids), name=name, input=given)
     if steps:
         return dict(type="text", text="All of them are done.")
+    if "Use this: {" in text and not any(b["type"] == "tool_result" for b in new):
+        what = json.JSONDecoder().raw_decode(text.split("Use this: ", 1)[1])[0]
+        return dict(type="tool_use", id="toolu_this%06d" % next(ids), name=what["name"], input=what["input"])
     if "make the file" in text and shell:
         make = "touch" if shell == "Bash" else "New-Item"
         return dict(type="tool_use", id="toolu_scripted0002", name=shell, input={"command": make + " made-by-the-model", "description": "Make it"})

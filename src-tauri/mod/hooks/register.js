@@ -229,6 +229,16 @@ async function obey($, order) {
       )
       return { begun: true }
     }
+    // The person has pressed for it, in Tether. The talk ends before this prompt then; Claude refuses it under a turn.
+    case 'back': {
+      const rows = await $.session.messages({ id: order.session })
+      const n = Array.isArray(rows) ? rows.findIndex(r => r.role === 'user' && r.handle === order.to) : -1
+      if (n < 0) return { error: 'gone' }
+      if (n === 0) return { error: 'first' }
+      if (order.look) return { can: true }
+      await $.session.load({ id: order.session, messages: rows.slice(0, n) })
+      return { back: true }
+    }
     default: return { error: 'unknown order' }
   }
 }

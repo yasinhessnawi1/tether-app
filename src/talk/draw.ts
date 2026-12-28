@@ -1,5 +1,6 @@
 // The blocks of a session's page as elements. What stands in them is foreign text: it goes in as text,
 // or as HTML that `text.ts` made and the sanitizer has seen.
+import { isPlace } from "./back";
 import { h, type Child } from "../dom";
 import { visible } from "../notch/pure";
 import { HERE } from "../platform";
@@ -16,6 +17,8 @@ export interface Hands {
   address(to: Goes): void;
   /** the whole text of a row that was cut */
   whole(row: Row): void;
+  /** The person wants to go back to before this message of theirs. */
+  back?(row: Row): void;
   /** what the person has unfolded, by id */
   unfolded: Set<string>;
   /** all of it is unfolded */
@@ -122,7 +125,7 @@ export function draw(b: Block, hands: Hands): HTMLElement {
   const block = (cls: string, ...inside: Child[]) => h("div", { class: "tk-block " + cls }, inside);
   switch (b.kind) {
     case "said":
-      return block("tk-said", row.at > 0 && h("time", null, time(row.at)), seen(text), pictures(row), rest(row, hands));
+      return block("tk-said", row.at > 0 && h("time", null, time(row.at)), seen(text), pictures(row), rest(row, hands), hands.back && isPlace(row) && h("div", { class: "tk-under" }, button("Go back to here", "Look at what would change, before anything does", () => hands.back!(row))));
     case "text":
       return block("tk-text", words(text, hands), rest(row, hands), h("div", { class: "tk-under" }, button("Copy", "Copy this text", () => hands.copyWords(text))));
     case "ran":

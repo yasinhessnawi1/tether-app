@@ -2167,6 +2167,12 @@ impl PtyManager {
         }.map_err(|_| No::Ended)
     }
 
+    /// It is at its prompt, asks nothing, and nothing runs beside it. For what is no key and still must not come in between.
+    pub(crate) fn rests(&self, id: &str) -> Result<(), No> {
+        self.look_now(id, true);
+        may(Way::Mode, Step::Go, &self.sees(id, false, false, true).ok_or(No::Ended)?).map(|_| ())
+    }
+
     /// What runs beside its prompt, looked at now, for whoever wants to press a key that a question could take.
     pub fn gate(&self, id: &str) -> Beside {
         self.look_now(id, false);

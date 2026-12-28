@@ -74,7 +74,7 @@ const STAYS: Record<string, string> = {
   "/sandbox": REACH, "/chrome": REACH, "/ide": REACH, "/remote-control": REACH, "/remote-env": REACH, "/access": REACH,
   "/background": ENDS, "/desktop": ENDS, "/teleport": ENDS, "/restart": ENDS, "/stop": ENDS,
   "/exit": "It ends this session. Closing its tab does the same.", "/resume": "It puts another conversation in the place of this one. Your other sessions are also in the sidebar, and open in tabs of their own.",
-  "/rewind": LATER, "/diff": LATER,
+  "/diff": LATER,
   "/voice": "It turns Claude's voice on or off, for all your sessions of this account. To speak from here, hold Speak at the box.",
   "/voice call": "You talk with Claude out loud there. Claude Code says there what it needs and what it costs.",
   "/tui": SCREEN, "/scroll-speed": SCREEN, "/keybindings": SCREEN, "/feedback": REPORT, "/bug": REPORT,

@@ -144,6 +144,15 @@
 .tk-beside:empty { display: none; }
 .tk-beside h3 { margin: 0 0 4px; font-size: calc(13px * var(--text-scale, 1)); font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
 textarea.tk-beside-ask { height: auto; min-height: calc(48px * var(--text-scale, 1)); resize: vertical; }
+.tk-said:hover .tk-under { opacity: 1; }
+.tk-said .tk-under { margin: 2px 0 -6px; }
+.tk-back { max-height: 40vh; overflow-y: auto; }
+.tk-back-to { margin: 0 0 10px; padding-left: 10px; border-left: 2px solid var(--border); overflow-wrap: anywhere; }
+.tk-back-last { margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.tk-back-files { max-height: 30vh; margin: 6px 0 10px; padding: 0; overflow-y: auto; list-style: none; }
+.tk-back-files li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 14px; padding: 4px 0; border-top: 1px solid var(--border); }
+.tk-back-files code { min-width: 0; overflow-wrap: anywhere; }
+.tk-back-files small { color: var(--fg-muted); overflow-wrap: anywhere; }
 .tk-form { display: grid; gap: 12px; margin: 4px 0 10px; }
 .tk-form-row { display: grid; gap: 4px; min-width: 0; }
 .tk-form-row > label, .tk-form-name { font-weight: 600; overflow-wrap: anywhere; }

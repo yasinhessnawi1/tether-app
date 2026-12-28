@@ -129,6 +129,10 @@ export class Box {
   }
 
   /** In place of all that stands there: something the person said before, with whatever hides in it made visible. */
+  get isEmpty(): boolean {
+    return !this.field.value.trim();
+  }
+
   fill(text: string): void {
     this.field.value = seen(text);
     this.field.setSelectionRange(this.field.value.length, this.field.value.length);

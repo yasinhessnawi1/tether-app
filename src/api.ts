@@ -1,4 +1,5 @@
 // CONTRACT FILE -- the only place the frontend talks to the Rust backend.
+import type { BackAct } from "./talk/back";
 import type { Ask } from "./notch/pure";
 import type { Pr } from "./prs/pure";
 import type { Asks, ListName } from "./talk/lists";
@@ -670,6 +671,8 @@ export const api = {
   talkStop: (tab: string) => invoke<Outcome>("talk_stop", { tab }),
   /** Ends the program of a session that rests and resumes the session with what shows its text live. */
   talkRestart: (tab: string) => invoke<void>("talk_restart", { tab }),
+  /** Going back to an earlier message; all but looking only for the person who has just pressed. */
+  talkBack: (tab: string, act: BackAct) => invoke<unknown>("talk_back", { tab, act }),
   /** A question beside the talk. Without one: its answer, or null when that has not come yet. */
   talkBeside: (tab: string, id: string, question?: string) => invoke<unknown>("talk_beside", { tab, id, question: question ?? null }),
   /** This session's page is what the person sees: only then the form of a tool server stands on it. */

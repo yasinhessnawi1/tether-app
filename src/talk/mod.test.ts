@@ -37,6 +37,8 @@ describe("the mod", () => {
         return { isAnswered: true, text: prompt + ", but here" };
       } },
       session: {
+        messages: async () => ["user", "assistant", "user", "assistant"].map((role, i) => ({ role, handle: "h" + (i + 1) })),
+        load: async (a: unknown) => (asked.push(a), { id: "s" }),
         send: async (a: unknown) => (asked.push(a), { isDelivered: true }),
         usage: async (a: unknown) => (asked.push(a), {
           context: { tokens: 5, window: 10, percent: 50, breakdown: a ? { categories: [{ name: "Messages", tokens: 4, color: "red" }], memoryFiles: [{ path: "/w/CLAUDE.md", type: "Project", tokens: 1 }] } : undefined },
@@ -161,6 +163,23 @@ describe("the mod", () => {
     expect(by(5)).toEqual({ rules: [{ behavior: "allow", rule: "Bash(ls)", source: "userSettings" }], folders: [], more: false });
     expect(by(6)).toEqual([{ name: "maps", scope: "user", state: "failed" }]);
     expect(m.asked).toEqual([undefined, { breakdown: "summary" }]);
+  });
+
+  it("goes back only to a message that is there, and looks without doing it", async () => {
+    const back = (id: number, to: string, look = false) => ({ id, do: "back", session: "s", to, look });
+    const orders = [back(1, "h1"), back(2, "h9"), back(3, "h2"), back(4, "h3", true), back(5, "h3")];
+    const said: any[] = [];
+    const m = await load({ TETHER_VIEW: "/t/1.sock" }, async (path, init) => {
+      if (path === "/orders") return orders.length ? { ok: true, text: JSON.stringify(orders.shift()) } : never();
+      said.push(...JSON.parse(init.body));
+      return { ok: true, text: "" };
+    });
+    await m.run("session.start", { cwd: "/" });
+    await vi.advanceTimersByTimeAsync(3000);
+    // h2 is Claude's.
+    expect(said.filter((s) => s.what === "answer").map((s) => s.value)).toEqual([{ error: "first" }, { error: "gone" }, { error: "gone" }, { can: true }, { back: true }]);
+    expect(m.asked).toEqual([{ id: "s", messages: [{ role: "user", handle: "h1" }, { role: "assistant", handle: "h2" }] }]);
+    expect(m.filled).toEqual([]);
   });
 
   it("asks beside the talk without holding up the next order", async () => {

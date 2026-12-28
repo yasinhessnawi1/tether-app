@@ -3,12 +3,13 @@
 import { api } from "../api";
 import { h } from "../dom";
 import { IS_MAC } from "../platform";
+import { files, firstLine, HOW, lastOf, lookOf, placesOf, wentOf, type Change as Moved, type Left } from "./back";
 import { asksOf, changes, COLOURS, EFFORTS, findOffers, findSaid, findSettings, isWide, modeName, MODELS, MODES, oneWord, placeOf, pluginsOf, rulesOf, saidOf, serversOf, settingsOf, signs, skillsOf, staysFor, tokens, useOf, when, type Asks, type Command, type Limit, type ListName, type Now, type Offer, type Plugin, type Rules, type Said, type Server, type Setting, type Use } from "./lists";
-import type { Facts, Outcome } from "./pure";
+import type { Facts, Outcome, Row } from "./pure";
 import { seen } from "./text";
 
 /** Everything `to` in `compat/claude-code.json` may name. The last ones are parts of the page or the box. */
-export const CONTROLS = ["mode", "model", "effort", "fast", "style", "settings", "usage", "servers", "plugins", "skills", "status", "theme", "color", "rules", "memory", "history", "help", "export", "copy", "fold", "now", "work", "pictures", "menu", "aside", "send", "line", "stop", "beside"] as const;
+export const CONTROLS = ["mode", "model", "effort", "fast", "style", "settings", "usage", "servers", "plugins", "skills", "status", "theme", "color", "rules", "memory", "history", "help", "export", "copy", "fold", "now", "work", "pictures", "menu", "aside", "send", "line", "stop", "beside", "back"] as const;
 
 export interface PanelHands {
   pty: string;
@@ -32,10 +33,15 @@ export interface PanelHands {
   work(): void;
   /** Questions beside the talk, the last one at the end. They outlive the page, and no restart. */
   besides: Beside[];
+  /** All that the page has of the talk. */
+  said(): readonly Row[];
+  /** Into the box, if nothing stands there. */
+  draft(text: string): void;
   /** Claude's words, as the page shows them. */
   words(text: string): HTMLElement;
 }
 
+const BACK = "Go back to an earlier message";
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const ran = (o: Outcome | null): boolean => o === "sent" || o === "handed";
 const notYet = (o: Outcome | null): string => (o === "works" ? "It goes when Claude has finished." : "Nothing was changed.");
@@ -93,6 +99,7 @@ export class Panels {
       case "help": return this.help();
       case "export": return this.export();
       case "beside": return this.beside(words);
+      case "back": return void this.places();
     }
     this.is = "";
   }
@@ -670,6 +677,118 @@ export class Panels {
     }
   }
 
+  // -------------------------------------------------------------- back to an earlier message
+
+  /** The person's own messages, and the last time that can be undone. */
+  private async places(): Promise<void> {
+    const mine = this.round;
+    const all = placesOf(this.hands.said());
+    this.draw(BACK, this.p("One moment."));
+    const last = await api.talkBack(this.hands.pty, { do: "last" }).then(lastOf, () => null);
+    if (mine !== this.round) return;
+    this.draw(
+      BACK,
+      last && h("section", { class: "tk-back-last" }, this.p(`You went back at ${new Date(last.at).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}. The copies of ${files(last.files.length)} from before are still here.`), this.moved(last.files.map((path) => ({ path, says: "" }))), this.acts(this.button("Undo it", () => void this.undo(last.undo)))),
+      this.p(all.length ? "Choose a message. You see what would change before anything does." : "You have said nothing here yet that Claude could go back to."),
+      h("div", { class: "tk-rows tk-back" }, ...all.map((r) => {
+        const b = this.button("", () => this.back(r), "tk-line-button");
+        b.replaceChildren(h("span", null, firstLine(r)), h("small", null, r.at ? new Date(r.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""));
+        return b;
+      })),
+      this.acts(this.toTerminal("Go back in the terminal", "/rewind")),
+    );
+  }
+
+  private moved(all: { path: string; says: string }[]): HTMLElement {
+    return h("ul", { class: "tk-back-files", tabIndex: 0, "aria-label": "Files" }, ...all.map((f) => h("li", null, h("code", null, seen(f.path)), f.says && h("small", null, f.says))));
+  }
+
+  /** What going back to before this message would change. */
+  back(row: Row, other?: unknown): void {
+    this.is = "back";
+    const mine = ++this.round;
+    const quote = h("blockquote", { class: "tk-back-to" }, firstLine(row));
+    if (other === undefined) {
+      this.draw(BACK, quote, this.p("Claude Code looks what would change."));
+      void api.talkBack(this.hands.pty, { do: "look", to: row.id }).then((v) => v ?? {}, (e) => ({ why: errText(e) })).then((v) => mine === this.round && this.back(row, v));
+      return;
+    }
+    const look = lookOf(other);
+    const has = "files" in look && look.files.length > 0;
+    const talk = this.button("Only the talk", () => void this.go(row, null, true), has ? "btn" : "btn btn-primary");
+    this.draw(
+      BACK,
+      quote,
+      (other as { late?: unknown }).late === true && h("p", { class: "tk-warn", role: "alert" }, "Something has changed since you looked, so nothing was done. This is how it stands now."),
+      "why" in look && this.p("The files stay as they are. " + seen(look.why)),
+      "files" in look && !has && this.p("No file that Claude has changed is different from then."),
+      "files" in look && has && h("section", null,
+        h("h3", null, `${files(look.files.length)} would change (+${look.inserted} −${look.deleted} lines)`),
+        this.moved(look.files.map((f) => ({ path: f.path, says: HOW[f.how][0] }))),
+        this.p("Each file goes back whole, also what you or somebody else has written in it since. What commands have done to other files stays. Tether lays a copy aside first, so you can undo this for a week.")),
+      this.p("The talk would end before this message, for Claude too. The undo does not bring it back."),
+      this.acts(
+        "files" in look && has && this.button("Files and talk", () => void this.go(row, look.mark, true), "btn btn-primary"),
+        "files" in look && has && this.button("Only the files", () => void this.go(row, look.mark, false)),
+        talk,
+        this.button("Cancel", () => this.shut(), "btn", { "data-first": "" }),
+        this.toTerminal("Go back in the terminal", "/rewind"),
+      ),
+    );
+  }
+
+  private async go(row: Row, mark: string | null, talk: boolean): Promise<void> {
+    this.is = "back";
+    this.round++;
+    this.draw(BACK, this.p("One moment."));
+    let v: unknown;
+    try {
+      v = await api.talkBack(this.hands.pty, { do: "go", to: row.id, mark, talk });
+    } catch (e) {
+      return this.went(h("p", { class: "tk-warn", role: "alert" }, "Tether does not say that it went back. " + seen(errText(e))), null);
+    }
+    const now = (v as { other?: object } | null)?.other;
+    if (now) return this.back(row, { ...now, late: true });
+    const w = wentOf(v);
+    if (w?.talk && !row.whole && !row.pictures && row.text) this.hands.draft(row.text);
+    if (!w) return this.went(h("p", { class: "tk-warn", role: "alert" }, "Tether could not read what came of it. Look at your files, and in the terminal."), null);
+    this.went(
+      h("div", null,
+        w.why && h("p", { class: "tk-warn", role: "alert" }, "Claude Code says: " + seen(w.why)),
+        ...this.outcome(w.done, w.left),
+        talk && h("p", { class: w.talk ? "" : "tk-warn" }, w.talk ? "The talk ends before this message now. Your message stands in the box, if that was empty." : "The talk stays as it is. " + seen(w.talkWhy ?? "Not all of the files went back."))),
+      w.undo,
+    );
+  }
+
+  private async undo(id: string): Promise<void> {
+    this.is = "back";
+    this.round++;
+    this.draw(BACK, this.p("One moment."));
+    try {
+      const w = wentOf(await api.talkBack(this.hands.pty, { do: "undo", id }));
+      this.went(w ? h("div", null, h("h3", null, w.left.length ? "Not all of it could be undone" : "It is undone"), ...this.outcome(w.done, w.left)) : h("p", { class: "tk-warn" }, "Tether could not read what came of it. Look at your files."), w?.undo ?? null);
+    } catch (e) {
+      this.went(h("p", { class: "tk-warn", role: "alert" }, "Nothing was undone. " + seen(errText(e))), id);
+    }
+  }
+
+  private outcome(done: Moved[], left: Left[]): Part[] {
+    return [
+      done.length > 0 && h("h3", null, `Changed: ${files(done.length)}`),
+      done.length > 0 && this.moved(done.map((f) => ({ path: f.path, says: HOW[f.how][1] }))),
+      left.length > 0 && h("h3", { class: "tk-warn" }, `Not changed: ${files(left.length)}`),
+      left.length > 0 && this.moved(left.map((f) => ({ path: f.path, says: seen(f.why) }))),
+    ];
+  }
+
+  /** It is shown also when the sheet was closed meanwhile: nobody should have to guess what became of the files. */
+  private went(what: HTMLElement, undo: string | null): void {
+    this.is = "back";
+    this.round++;
+    this.draw(BACK, what, this.acts(this.button("Done", () => this.shut(), "btn btn-primary", { "data-first": "" }), undo !== null && this.button("Undo", () => void this.undo(undo))));
+  }
+
   // -------------------------------------------------------------- help, and the whole talk
 
   private help(): void {
@@ -679,7 +798,7 @@ export class Panels {
       ["/", "Commands"], ["@", "Files"], ["!", "A command of the shell"], ["↑", "What you said before, in an empty box"], ["Ctrl+R", "Find what you said before"],
       ["Ctrl+S", "Put the draft aside, and back"], ["Shift+Tab", "What Claude asks for"], [IS_MAC ? "⌘V" : "Ctrl+V", "Also a picture"], [IS_MAC ? "⌘F" : "Ctrl+Shift+F", "Find on this page"], [IS_MAC ? "⌘J" : "Ctrl+Shift+J", "The terminal, and back"],
     ];
-    const go: [string, string][] = [["settings", "Settings"], ["usage", "Context and limits"], ["work", "Work"], ["beside", "Ask beside the talk"], ["servers", "MCP servers"], ["rules", "What Claude may do"], ["memory", "Memory files"], ["export", "Save this conversation"]];
+    const go: [string, string][] = [["settings", "Settings"], ["usage", "Context and limits"], ["work", "Work"], ["beside", "Ask beside the talk"], ["back", "Go back"], ["servers", "MCP servers"], ["rules", "What Claude may do"], ["memory", "Memory files"], ["export", "Save this conversation"]];
     const all = this.hands.commands();
     this.draw(
       "Help",

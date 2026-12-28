@@ -167,6 +167,7 @@ export class TalkPage {
       copy: (t) => void api.clipboardWrite(t).catch((e) => ctx.toast("Could not copy: " + errText(e), "error")),
       copyWords: (t) => this.hands.copy(bare.text(t)),
       whole: (row) => void this.whole(row),
+      back: (row) => this.panels.back(row),
       unfolded: kept.unfolded,
       all: false,
     };
@@ -204,6 +205,8 @@ export class TalkPage {
       focus: () => this.focus(),
       work: () => this.work.show(),
       besides: kept.besides,
+      said: () => this.rows,
+      draft: (t) => this.box.isEmpty && this.box.fill(t),
       words: (text) => asWords(text, this.hands),
       open: (path) => isHere(path) && ctx.openFile(tab.spec.machine, slashes(path)),
       everything: () => this.everything(),
@@ -215,7 +218,7 @@ export class TalkPage {
       },
     });
     // What is unfolded there is no matter of the page.
-    const inWork: Hands = { ...this.hands, unfolded: new Set(), whole: () => {} };
+    const inWork: Hands = { ...this.hands, unfolded: new Set(), whole: () => {}, back: undefined };
     this.work = new Work({
       pty,
       draw: (b) => draw(b, inWork),
