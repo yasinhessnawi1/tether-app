@@ -20,6 +20,9 @@ import { type Box, gist, leftOf, type LookPart } from "./smoke-rules";
 import { CAREFUL_MS } from "./terminal/gate";
 import { as } from "./ui/who";
 
+/** `show_questions` in app.rs stops before it opens the way in for a session's questions and tools, unless it is on a Mac. */
+const NO_DOOR = "only on a Mac the window hears its own sessions' questions and tools, so far";
+
 export interface LookEnv { hand: string | null; pictures: string | null; cwd: string; page: string | null; /** null: all of it */ part: LookPart | null; /** The rest of the screen may be shown: nobody works at it. */ screen: boolean }
 
 const all = (sel: string): HTMLElement[] => Array.from(document.querySelectorAll<HTMLElement>(sel));
@@ -2000,6 +2003,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   });
 
   await check("cards", async () => {
+    if (!IS_MAC) throw new Skip(NO_DOOR);
     // Real questions, over the real way in. The stand-in prints what its hook was told.
     if (!env.pictures) throw new Skip("TETHER_SMOKE_PICTURES is not set");
     const app = await api.appEnv("TETHER_SMOKE_APP");
@@ -2524,6 +2528,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   });
 
   await check("the agents", async () => {
+    if (!IS_MAC) throw new Skip(NO_DOOR);
     const app = await api.appEnv("TETHER_SMOKE_APP");
     const [map, colours] = ["Draw the garden map", "Give every plant its colour"];
     for (const title of [map, colours]) if (!shown(".lay-claude .term-tab").some((e) => e.textContent?.includes(title))) await open(title);
@@ -3911,8 +3916,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   };
 
   await check("answers on the page", async () => {
-    // Elsewhere the window has no way in for the questions of its own sessions, see `show_questions`.
-    if (!IS_MAC) throw new Skip("only a Mac shows the questions of its own sessions");
+    if (!IS_MAC) throw new Skip(NO_DOOR);
     return paged(answers);
   });
 
