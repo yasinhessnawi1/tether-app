@@ -8,6 +8,8 @@ export interface Left { path: string; why: string }
 /** `mark` stands for all of it as it was looked at. */
 export interface Look { files: Change[]; inserted: number; deleted: number; mark: string }
 export interface Went { done: Change[]; left: Left[]; undo: string | null; why: string | null; talk: boolean; talkWhy: string | null }
+/** The talk ends here since the person went back, until they say something new. */
+export interface Cut { /** the message that it went back to */ said: string; went: Went; undone: boolean; /** the messages of the person that the page had */ knew: string[] }
 export interface Last { undo: string; at: number; files: string[] }
 
 type Loose = Record<string, unknown> | null | undefined;
@@ -39,6 +41,12 @@ export function lastOf(v: unknown): Last | null {
   const files = all(o?.files, (f) => text(f));
   return files?.length && text(o?.undo) ? { undo: o!.undo as string, at: Number(o!.at) || 0, files } : null;
 }
+
+/** The person has said something new since, so the talk goes on. */
+export const goesOn = (cut: Cut, rows: readonly Row[]): boolean => {
+  const last = [...rows].reverse().find((r) => r.kind === "person");
+  return !!last && !cut.knew.includes(last.id);
+};
 
 export const files = (n: number): string => (n === 1 ? "1 file" : n + " files");
 

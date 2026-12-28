@@ -3,7 +3,7 @@
 import { api } from "../api";
 import { h } from "../dom";
 import { IS_MAC } from "../platform";
-import { files, firstLine, HOW, lastOf, lookOf, placesOf, wentOf, type Change as Moved, type Left } from "./back";
+import { files, firstLine, HOW, lastOf, lookOf, placesOf, wentOf, type Change as Moved, type Cut, type Left, type Went } from "./back";
 import { asksOf, changes, COLOURS, EFFORTS, findOffers, findSaid, findSettings, isWide, modeName, MODELS, MODES, oneWord, placeOf, pluginsOf, rulesOf, saidOf, serversOf, settingsOf, signs, skillsOf, staysFor, tokens, useOf, when, type Asks, type Command, type Limit, type ListName, type Now, type Offer, type Plugin, type Rules, type Said, type Server, type Setting, type Use } from "./lists";
 import type { Facts, Outcome, Row } from "./pure";
 import { seen } from "./text";
@@ -35,6 +35,10 @@ export interface PanelHands {
   besides: Beside[];
   /** All that the page has of the talk. */
   said(): readonly Row[];
+  /** The talk ends at this message now. The page shows it there. */
+  cut(said: string, went: Went): void;
+  /** The files of the last going back are as they were before it. */
+  undone(id: string): void;
   /** Into the box, if nothing stands there. */
   draft(text: string): void;
   /** Claude's words, as the page shows them. */
@@ -752,13 +756,29 @@ export class Panels {
     const w = wentOf(v);
     if (w?.talk && !row.whole && !row.pictures && row.text) this.hands.draft(row.text);
     if (!w) return this.went(h("p", { class: "tk-warn", role: "alert" }, "Tether could not read what came of it. Look at your files, and in the terminal."), null);
+    if (w.talk) {
+      this.hands.cut(firstLine(row), w);
+      return this.shut();
+    }
     this.went(
       h("div", null,
         w.why && h("p", { class: "tk-warn", role: "alert" }, "Claude Code says: " + seen(w.why)),
         ...this.outcome(w.done, w.left),
-        talk && h("p", { class: w.talk ? "" : "tk-warn" }, w.talk ? "The talk ends before this message now. Your message stands in the box, if that was empty." : "The talk stays as it is. " + seen(w.talkWhy ?? "Not all of the files went back."))),
+        talk && h("p", { class: "tk-warn" }, "The talk stays as it is. " + seen(w.talkWhy ?? "Not all of the files went back."))),
       w.undo,
     );
+  }
+
+  /** Where the talk ends now, in place of what came after it. */
+  ends(cut: Cut): HTMLElement[] {
+    const { went, undone } = cut;
+    return [
+      h("h2", null, "You went back to before this message"),
+      h("blockquote", { class: "tk-back-to" }, cut.said),
+      ...(undone ? [this.p("The files are again as they were before you went back.")] : this.outcome(went.done, went.left).filter((p) => p instanceof Node) as HTMLElement[]),
+      this.p("The talk ends here now, for Claude too." + (went.undo && !undone ? " Undo brings back the files, not the talk." : "")),
+      ...(went.undo && !undone ? [this.acts(this.button("Undo", () => void this.undo(went.undo!)))] : []),
+    ];
   }
 
   private async undo(id: string): Promise<void> {
@@ -767,6 +787,7 @@ export class Panels {
     this.draw(BACK, this.p("One moment."));
     try {
       const w = wentOf(await api.talkBack(this.hands.pty, { do: "undo", id }));
+      if (w && !w.left.length) this.hands.undone(id);
       this.went(w ? h("div", null, h("h3", null, w.left.length ? "Not all of it could be undone" : "It is undone"), ...this.outcome(w.done, w.left)) : h("p", { class: "tk-warn" }, "Tether could not read what came of it. Look at your files."), w?.undo ?? null);
     } catch (e) {
       this.went(h("p", { class: "tk-warn", role: "alert" }, "Nothing was undone. " + seen(errText(e))), id);

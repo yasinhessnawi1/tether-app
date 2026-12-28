@@ -27,6 +27,9 @@ struct Page {
 impl Page {
     fn look(&mut self) -> Facts {
         let seen = self.views.look(&self.ptys, &self.tab, None).unwrap();
+        if seen.anew {
+            self.rows.clear();
+        }
         self.rows.retain(|r| !seen.gone.contains(&r.id));
         self.rows.extend(seen.rows);
         seen.facts
@@ -153,20 +156,34 @@ fn back_to_an_earlier_message_and_the_real_claude() {
     p.until("the prompt after Stop", |f, _| f.state == State::Prompt);
     std::thread::sleep(Duration::from_secs(1));
 
-    // Files and talk. What somebody has written into "my bed.txt" since goes too, and the look has named it. The page shows the shorter talk once there is something new in it, and the session goes on.
+    // Files and talk. What somebody has written into "my bed.txt" since goes too, and the look has named it. The session goes on.
     let v = look(&p, &made);
     let v = p.go(&made, Some(&v["mark"]), true);
     assert_eq!((files(&v["done"]), &v["talk"]), (is(&[("my bed.txt", "changed"), ("new.txt", "deleted")]), &json!(true)), "{v}");
     assert_eq!((p.text("my bed.txt").as_deref(), p.text("new.txt")), (Some("kale\n"), None));
+    // Its page is shorter at once, and stays so while nothing is said.
+    let said = |p: &Page| p.rows.iter().filter(|r| r.kind == Kind::Person).map(|r| r.text.clone()).collect::<Vec<_>>();
+    p.until("the shorter page", |_, rows| !rows.iter().any(|r| r.text == "Thank you"));
+    assert!(p.rows.iter().any(|r| r.text.contains("my bed.txt")) && !said(&p).iter().any(|t| t.contains("new.txt") || t == "Tell me word by word"), "{:#?}", said(&p));
+    let short = said(&p);
     p.says("And on from here");
-    let said: Vec<_> = p.rows.iter().filter(|r| r.kind == Kind::Person).map(|r| r.text.clone()).collect();
-    assert!(!said.iter().any(|t| t == "Thank you" || t.contains("new.txt")), "{said:#?}");
-    assert!(said.iter().any(|t| t == "Hello there") && said.last().unwrap() == "And on from here", "{said:#?}");
+    assert_eq!(said(&p), [short, vec!["And on from here".to_string()]].concat());
     // Only the talk.
     let v = p.go(&read, None, true);
     assert_eq!((v["done"].as_array().unwrap().len(), &v["talk"]), (0, &json!(true)));
     assert_eq!(p.text("my bed.txt").as_deref(), Some("kale\n"));
     p.says("Once more");
     assert_eq!(p.rows.iter().filter(|r| r.kind == Kind::Person).map(|r| r.text.as_str()).collect::<Vec<_>>(), ["Hello there", "Once more"]);
+
+    // It ends before the next message, and the person returns: what Claude has then stands on the page.
+    let v = p.go(&p.rows.iter().find(|r| r.text == "Once more").unwrap().id.clone(), None, true);
+    assert_eq!(v["talk"], json!(true));
+    p.until("the shorter page again", |_, rows| !rows.iter().any(|r| r.text == "Once more"));
+    p.views.restart(&p.ptys, &p.tab).unwrap();
+    p.until("the mod after the return", |f, _| f.live && f.state == State::Prompt);
+    eprintln!("after the return the page has {:?}", said(&p));
+    p.says("Back again");
+    eprintln!("and after the next message {:?}", said(&p));
+    assert_eq!(said(&p).last().unwrap(), "Back again");
     p.ptys.kill_all();
 }

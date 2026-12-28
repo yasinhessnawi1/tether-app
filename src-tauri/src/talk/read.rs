@@ -107,6 +107,12 @@ pub struct Reader {
     /// Complete lines that could not be read, and those that could.
     bad: usize,
     good: usize,
+    /// Where the last message begins that the person has written.
+    said_at: u64,
+    /// Lines that are over since Tether itself took the talk back.
+    over: HashSet<String>,
+    /// The person wrote on from one of those: they are not over.
+    again: bool,
 }
 
 /// The complete lines of `bytes`, each with its offset, and how long they are together.
@@ -173,7 +179,7 @@ impl Reader {
     pub fn open(path: PathBuf) -> std::io::Result<(Reader, News)> {
         let end = std::fs::metadata(&path)?.len();
         let (start, bytes) = window(&path, end)?;
-        let mut r = Reader { path, at: start, start, chain: Chain::default(), hangs: None, says: Says::default(), bad: 0, good: 0 };
+        let mut r = Reader { path, at: start, start, chain: Chain::default(), hangs: None, says: Says::default(), bad: 0, good: 0, said_at: 0, over: HashSet::new(), again: false };
         let news = r.take(&bytes);
         Ok((r, news))
     }
@@ -191,7 +197,7 @@ impl Reader {
     fn take(&mut self, bytes: &[u8]) -> News {
         let (all, whole) = lines(bytes);
         let mut news = News::default();
-        for (_, text) in all {
+        for (at, text) in all {
             if text.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
@@ -206,6 +212,14 @@ impl Reader {
             }
             let Some(line) = rows::line(&v, LONGEST) else { continue };
             if self.chain.links.contains_key(&line.id) {
+                continue;
+            }
+            if line.begins {
+                self.said_at = self.at + at as u64;
+            }
+            if line.parent.as_ref().is_some_and(|p| self.over.contains(p)) {
+                self.again |= line.begins;
+                self.over.insert(line.id);
                 continue;
             }
             if let (true, Some(parent)) = (line.begins, &line.parent) {
@@ -233,10 +247,7 @@ impl Reader {
     pub fn more(&mut self) -> std::io::Result<News> {
         let len = std::fs::metadata(&self.path)?.len();
         if len < self.at {
-            let (new, mut news) = Reader::open(self.path.clone())?;
-            *self = new;
-            news.anew = true;
-            return Ok(news);
+            return self.anew();
         }
         if len == self.at {
             return Ok(News::default());
@@ -245,7 +256,8 @@ impl Reader {
         loop {
             let bytes = part(&self.path, self.at, len.min(self.at + step))?;
             if bytes.contains(&b'\n') || self.at + step >= len {
-                return Ok(self.take(&bytes));
+                let news = self.take(&bytes);
+                return if self.again { self.anew() } else { Ok(news) };
             }
             if step >= NO_LINE {
                 self.at += step;
@@ -256,13 +268,54 @@ impl Reader {
         }
     }
 
+    fn anew(&mut self) -> std::io::Result<News> {
+        let (new, mut news) = Reader::open(self.path.clone())?;
+        *self = new;
+        news.anew = true;
+        Ok(news)
+    }
+
+    /// Tether took the talk back to before the message `to` when the file was `at` long. Claude writes that down with the
+    /// next message, and then the file says it itself.
+    pub fn leave(&mut self, to: &str, at: u64, news: &mut News) -> std::io::Result<()> {
+        if self.said_at >= at || self.over.contains(to) {
+            return Ok(());
+        }
+        if !self.chain.links.contains_key(to) && self.start > 0 {
+            // All that is shown came after it.
+            *news = self.anew()?;
+            while !self.chain.links.contains_key(to) && self.start > 0 {
+                let mut rows = self.before()?;
+                rows.append(&mut news.rows);
+                news.rows = rows;
+            }
+        }
+        self.over.insert(to.into());
+        for (id, rows) in &self.chain.lines {
+            let up = self.chain.links.get(id).and_then(|l| l.parent.as_ref());
+            if id == to || up.is_some_and(|p| self.over.contains(p)) {
+                self.over.insert(id.clone());
+                news.gone.extend(rows.iter().cloned());
+            }
+        }
+        self.chain.lines.retain(|(id, _)| !self.over.contains(id));
+        self.chain.links.retain(|id, _| !self.over.contains(id));
+        news.rows.retain(|r| !news.gone.contains(&r.id));
+        Ok(())
+    }
+
+    /// It shows less than the file says.
+    pub fn left(&self, at: u64) -> bool {
+        !self.over.is_empty() && self.said_at < at
+    }
+
     /// The messages before the first one that is shown.
     pub fn before(&mut self) -> std::io::Result<Vec<Row>> {
         if self.start == 0 {
             return Ok(Vec::new());
         }
         let (start, bytes) = window(&self.path, self.start)?;
-        let mut r = Reader { path: self.path.clone(), at: start, start, chain: Chain::default(), hangs: None, says: Says::default(), bad: 0, good: 0 };
+        let mut r = Reader { path: self.path.clone(), at: start, start, chain: Chain::default(), hangs: None, says: Says::default(), bad: 0, good: 0, said_at: 0, over: HashSet::new(), again: false };
         let mut news = r.take(&bytes);
         if let Some(parent) = &self.hangs {
             let (gone, _) = r.chain.back_to(parent, false);
@@ -396,6 +449,62 @@ mod tests {
         assert_eq!(r.more().unwrap().gone, ["y", "g"]);
         let (_, news) = Reader::open(m.path.clone()).unwrap();
         assert_eq!(ids(&news.rows), ["a", "b", "z", "zz", "h"]);
+    }
+
+    #[test]
+    fn a_talk_that_tether_took_back_is_shorter_at_once() {
+        let m = made("leave");
+        m.put(&[person("a", None, "1"), claude("b", "a", "2"), person("c", Some("b"), "3"), claude("d", "c", "4")]);
+        let long = |m: &Made| std::fs::metadata(&m.path).unwrap().len();
+        let at = long(&m);
+        let (mut r, _) = Reader::open(m.path.clone()).unwrap();
+        let mut news = News::default();
+        r.leave("c", at, &mut news).unwrap();
+        assert_eq!((news.gone, r.left(at)), (vec!["c".to_string(), "d".into()], true));
+        // Once is enough, and what is still written about the old part is not shown.
+        let mut news = News::default();
+        r.leave("c", at, &mut news).unwrap();
+        assert_eq!(news, News::default());
+        m.put(&[note("late", "d"), note("n", "b")]);
+        assert_eq!(ids(&r.more().unwrap().rows), ["n"]);
+        // Somebody opens it now.
+        let (mut other, mut news) = Reader::open(m.path.clone()).unwrap();
+        other.leave("c", at, &mut news).unwrap();
+        assert_eq!(ids(&news.rows), ["a", "b", "n"]);
+        // The next message. From then on the file says it itself.
+        m.put(&[person("e", Some("n"), "3 again"), claude("f", "e", "5")]);
+        let news = r.more().unwrap();
+        assert_eq!((ids(&news.rows), news.gone.len(), news.anew, r.left(at)), (vec!["e", "f"], 0, false, false));
+        let (mut other, mut news) = Reader::open(m.path.clone()).unwrap();
+        other.leave("c", at, &mut news).unwrap();
+        assert_eq!((ids(&news.rows), other.left(at)), (vec!["a", "b", "n", "e", "f"], false));
+    }
+
+    #[test]
+    fn a_talk_that_went_on_as_it_was_is_shown_whole() {
+        let m = made("leave-not");
+        m.put(&[person("a", None, "1"), claude("b", "a", "2"), person("c", Some("b"), "3"), claude("d", "c", "4")]);
+        let at = std::fs::metadata(&m.path).unwrap().len();
+        let (mut r, _) = Reader::open(m.path.clone()).unwrap();
+        r.leave("c", at, &mut News::default()).unwrap();
+        m.put(&[person("e", Some("d"), "5")]);
+        let news = r.more().unwrap();
+        assert_eq!((ids(&news.rows), news.anew), (vec!["a", "b", "c", "d", "e"], true));
+        let mut news = News::default();
+        r.leave("c", at, &mut news).unwrap();
+        assert_eq!(news, News::default());
+    }
+
+    #[test]
+    fn a_talk_taken_back_to_before_the_window() {
+        let m = made("leave-far");
+        let all: Vec<String> = (0..80).flat_map(|n| [person(&format!("p{n}"), (n > 0).then(|| format!("c{}", n - 1)).as_deref(), "go"), claude(&format!("c{n}"), &format!("p{n}"), "ok")]).collect();
+        m.put(&all);
+        let at = std::fs::metadata(&m.path).unwrap().len();
+        let (mut r, _) = Reader::open(m.path.clone()).unwrap();
+        let mut news = News::default();
+        r.leave("p2", at, &mut news).unwrap();
+        assert_eq!((ids(&news.rows), news.anew, r.earlier()), (vec!["p0", "c0", "p1", "c1"], true, false));
     }
 
     #[test]

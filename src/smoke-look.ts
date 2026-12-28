@@ -3361,12 +3361,31 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
         const many = Array.from({ length: 40 }, (_, i) => ({ path: `/garden/beds/bed ${i + 1}.txt`, how: i === 0 ? "deleted" : i === 1 ? "back" : "changed" }));
         let late = true;
         let kept = false;
+        let both = false;
+        let over: string[] = [];
+        let again = false;
+        const look = api.talkLook;
+        api.talkLook = async (tab, had) => {
+          const s = await look(tab, had);
+          if (!("facts" in s)) return s;
+          if (again) {
+            const all = await api.talkOpen(tab);
+            again = false;
+            return { ...all, facts: s.facts, anew: true };
+          }
+          return { ...s, gone: over.splice(0) };
+        };
         api.talkBack = async (_, act) => {
           acts.push(act.do + ("mark" in act ? " " + act.mark + " " + act.talk : ""));
           await sleep(50);
           if (act.do === "last") return kept ? { undo: "a".repeat(24), at: Date.now(), files: many.slice(0, 39).map((f) => f.path) } : null;
           if (act.do === "look") return { files: many, inserted: 61, deleted: 12, mark: "m1" };
           if (act.do === "undo") return { done: many.slice(0, 39), left: [], undo: null, why: null };
+          if (both && act.do === "go") {
+            const ids = shown(".tk-col > [data-id]").map((e) => e.dataset.id!);
+            over = ids.slice(ids.indexOf(act.to));
+            return { done: many.slice(0, 39), left: [], undo: "b".repeat(24), why: null, talk: true };
+          }
           if (late) return (late = false), { other: { files: many, inserted: 62, deleted: 12, mark: "m2" } };
           kept = true;
           return { done: many.slice(0, 39), left: [{ path: many[39].path, why: "Claude Code left it as it was." }], undo: "a".repeat(24), why: null };
@@ -3407,8 +3426,40 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           await says(/It is undone[^]*Changed: 39 files/);
           if (acts.join() !== "last,look,go m1 true,go m2 true,last,undo") throw new Error("it asked for " + acts.join());
           await shuts();
+          // The talk goes back too: the old messages leave at once, and in their place stands what was done.
+          both = true;
+          const ends = () => shown(".tk-ends")[0]?.textContent ?? "";
+          await hand("type /rewind");
+          await key(KEY.escape);
+          await key(KEY.enter);
+          await opens(BACK);
+          await must(() => shown(".tk-back .tk-line-button").length > 1, "no message can be chosen the second time");
+          await click(shown(".tk-back .tk-line-button")[0]);
+          await says(/40 files would change/);
+          await click(one(".tk-sheet button", "Files and talk"));
+          await must(() => /And one for the wall[^]*Changed: 39 files[^]*The talk ends here now/.test(ends()) && !sheet(), () => "where the talk ends stands " + gist(ends()));
+          await must(() => !/Done: And one for the wall/.test(page().innerText) && /Done: Print two copies/.test(page().innerText), "the old messages are still there");
+          await must(() => field().value === "And one for the wall", () => "the box holds " + field().value);
+          await picture("dark-page-back-ends");
+          await wants("Light");
+          await picture("light-page-back-ends");
+          await wants("Dark");
+          await resize(SMALL);
+          await picture("dark-page-back-ends-small");
+          fits("where the talk ends, small");
+          await resize(LARGE);
+          await click(one(".tk-ends button", "Undo"));
+          await says(/It is undone[^]*Changed: 39 files/);
+          if (!/The files are again as they were/.test(ends()) || shown(".tk-ends button").length) throw new Error("after the undo it says " + gist(ends()));
+          await click(one(".tk-sheet button", "Done"));
+          field().value = "";
+          field().dispatchEvent(new Event("input", { bubbles: true }));
+          // Another Claude has the whole talk again.
+          again = true;
+          await must(() => !shown(".tk-ends").length && /Done: And one for the wall/.test(page().innerText), "the whole talk did not come again");
         } finally {
           api.talkBack = back;
+          api.talkLook = look;
         }
       } finally {
         api.talkList = real.list;
