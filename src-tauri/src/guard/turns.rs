@@ -609,7 +609,7 @@ impl Guard {
     pub(crate) fn entered(&self, tab: &str, works: bool, key: Key) {
         self.seen_to(tab);
         let mut s = self.lock();
-        s.known.laid.entry(tab.into()).or_default().enter();
+        s.known.laid.entry(tab.into()).or_default().enter(works);
         let open = |f: fn(&Sent) -> bool| s.known.sent.get(tab).is_some_and(|sent| sent.iter().any(|w| w.open && w.by == By::Owner && f(w)));
         let has = match key {
             Key::Now => works || open(|_| true),
@@ -643,7 +643,7 @@ impl Guard {
         let goes = {
             let mut s = self.lock();
             let laid = s.known.laid.entry(tab.into()).or_default();
-            if by == By::Persona { laid.key() } else { laid.enter() }
+            if by == By::Persona { laid.key() } else { laid.enter(works) }
             s.sends(tab, Sent::new(Some(words), by, works, NEAR));
             by != By::Persona || s.save()
         };
@@ -1120,6 +1120,8 @@ mod tests {
         queue: Vec<(String, bool)>,
         /// Another hook has refused a prompt, and nobody has looked yet.
         unseen: bool,
+        /// What the turn has that runs, until something answers it.
+        runs: String,
     }
 
     impl Play {
@@ -1133,7 +1135,7 @@ mod tests {
 
         fn key(&self) -> String {
             let sent = self.known.sent.get(TAB).into_iter().flatten().map(|w| (w.by, w.open, w.works, w.words.is_some())).collect::<Vec<_>>();
-            format!("{} {:?} {} {} {sent:?} {:?}", self.boxed, self.queue, self.unseen, self.known.laid.get(TAB).map(|l| l.key_of()).unwrap_or_default(), self.known.last(TAB))
+            format!("{} {:?} {} {} {} {sent:?} {:?}", self.boxed, self.queue, self.unseen, self.runs, self.known.laid.get(TAB).map(|l| l.key_of()).unwrap_or_default(), self.known.last(TAB))
         }
 
         /// All that can happen next, each with its name.
@@ -1166,6 +1168,12 @@ mod tests {
                 // What `PtyManager::empties` makes sure of.
                 add("empty", self.with(|g, _| g.emptied(TAB)).0);
             }
+            if !self.runs.is_empty() {
+                add("break off", Play { boxed: self.runs.clone() + &self.boxed, runs: String::new(), ..self.clone() });
+            }
+            if !self.runs.is_empty() || (!self.boxed.is_empty() && self.queue.is_empty()) {
+                add("notice", self.with(|g, p| { g.answer(Some(TAB), &json!({ "prompt": "<task-notification>x", "id": "new", "session": "s", "mode": "auto", "cwd": "/" }), rest()); p.runs.clear(); }).0);
+            }
             if self.unseen {
                 add("look", self.with(|g, p| { g.refused(TAB, now()); p.unseen = false; }).0);
             }
@@ -1185,6 +1193,7 @@ mod tests {
                         // Tether sends nothing for a persona while an Enter of the person has not arrived.
                         assert!(!blocks && p.known.last(TAB) == Some(Owner), "a message of the person is held: {name}");
                     }
+                    p.runs = if blocks || refused { String::new() } else { has.clone() };
                     if blocks || refused {
                         p.boxed = has.clone() + &p.boxed;
                         p.unseen = !blocks;
@@ -1196,8 +1205,8 @@ mod tests {
         }
     }
 
-    /// Every order of what can happen to a box: words of a persona are laid, sent or not sent, refused and put back, the
-    /// person types, sends and deletes, prompts wait, the box is read as empty, and new words come.
+    /// Every order of what can happen to a box: words of a persona are laid, sent or not sent, refused or broken off
+    /// and put back, the person types, sends and deletes, prompts wait, the box is read as empty, and new words come.
     #[test]
     fn in_no_order_do_words_of_a_persona_count_as_the_persons() {
         let (mut now, mut seen) = (vec![(String::new(), Play::default())], std::collections::HashSet::new());

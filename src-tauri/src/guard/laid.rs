@@ -1,7 +1,9 @@
 //! The words that Tether puts into Claude's box for a persona, and when they are gone from there.
 //!
 //! One rule: they are written down before they go in, and that ends in two ways only. A prompt that has all of them
-//! begins, and its turn is the persona's. Or the box is read as empty while nobody can put anything into it. A key
+//! begins, its turn is the persona's, and the next prompt of a person has none of them: when a turn is broken off
+//! before Claude has answered, its words stand in the box again (seen with the real Claude Code), and the person sends
+//! all that stands there. Or the box is read as empty while nobody can put anything into it. A key
 //! that failed, the time, and another prompt of the person end nothing. As long as they are written down, a prompt
 //! with a piece of them is the persona's. In doubt that is too often, and then something waits for the person.
 
@@ -39,7 +41,8 @@ enum Stage {
     Keyed,
     /// The person has pressed one.
     Entered,
-    /// Their prompt began. Another hook can still have refused it, and the next prompt says that none did.
+    /// Their prompt began. Another hook can still have refused it, or somebody breaks it off, and then they stand in the
+    /// box again. The next prompt of a person says whether they did.
     Begun,
 }
 
@@ -141,9 +144,13 @@ impl Laid {
         }
     }
 
-    /// Somebody else sends what stands in the box.
-    pub(super) fn enter(&mut self) {
+    /// Somebody else sends what stands in the box. `works`: into a turn that runs. When that is broken off later, the
+    /// prompt of this Enter says nothing about what stands in the box then.
+    pub(super) fn enter(&mut self, works: bool) {
         self.others += 1;
+        for w in self.texts.iter_mut().filter(|w| w.stage == Stage::Begun) {
+            w.doubt |= works;
+        }
         for w in self.texts.iter_mut().filter(|w| w.stage == Stage::Laid) {
             w.stage = Stage::Entered;
         }
@@ -160,11 +167,23 @@ impl Laid {
     /// A prompt has come. Some: it has words of a persona, and whether the person sent it. A refusal of the one before
     /// has to be known by now.
     pub(super) fn comes(&mut self, prompt: &str) -> Option<bool> {
-        self.texts.retain(|w| w.stage != Stage::Begun);
         if is_machine(prompt) {
             return None;
         }
-        let theirs = self.finds(prompt);
+        let (begun, rest) = std::mem::take(&mut self.texts).into_iter().partition(|w| w.stage == Stage::Begun);
+        self.texts = rest;
+        let mut theirs = self.finds(prompt);
+        // Only the person can have sent those again.
+        if theirs.is_none() && !Vec::is_empty(&begun) {
+            let text = letters(prompt);
+            for mut w in begun {
+                let has = Words::lies_in(&w, &text).is_some();
+                theirs = theirs.or(has.then_some(true));
+                if has || std::mem::take(&mut w.doubt) {
+                    self.texts.push(w);
+                }
+            }
+        }
         if theirs != Some(false) {
             self.others = self.others.saturating_sub(1);
         }
@@ -221,6 +240,42 @@ mod tests {
     /// Claude runs all hooks of a prompt at once. Another one can have refused it before the guard is even asked, and
     /// Claude's line about it is older then.
     #[test]
+    fn words_of_a_turn_that_was_broken_off_are_still_known() {
+        const WORDS: &str = "Go on with the next step on your list.";
+        let begun = || {
+            let mut laid = Laid::default();
+            assert!(laid.lay(WORDS, true));
+            laid.key();
+            assert_eq!(laid.comes(WORDS), Some(false));
+            laid
+        };
+        for also in ["", " Thank you."] {
+            let mut laid = begun();
+            // Something of Claude's own may come between.
+            assert_eq!(laid.comes("<task-notification>It is done.</task-notification>"), None);
+            // And they can be broken off again.
+            for _ in 0..2 {
+                laid.enter(false);
+                assert_eq!(laid.comes(&format!("{WORDS}{also}")), Some(true));
+            }
+        }
+        let mut laid = begun();
+        laid.enter(false);
+        assert_eq!((laid.comes("Something else."), laid.is_none()), (None, true), "the person sends all that stands there");
+        // That one was sent before the turn was broken off, so it says nothing.
+        let mut laid = begun();
+        laid.enter(true);
+        assert_eq!(laid.comes("Something else."), None);
+        laid.enter(false);
+        assert_eq!(laid.comes(WORDS), Some(true));
+        // The same words once more, from a persona.
+        let mut laid = begun();
+        assert!(laid.lay(WORDS, true));
+        laid.key();
+        assert_eq!((laid.comes(WORDS), laid.texts.len()), (Some(false), 1));
+    }
+
+    #[test]
     fn a_refusal_that_is_older_than_the_question_counts() {
         const WORDS: &str = "Go on with the next step on your list.";
         for seen_before in [false, true] {
@@ -236,7 +291,7 @@ mod tests {
             if !seen_before {
                 laid.refused(at);
             }
-            laid.enter();
+            laid.enter(false);
             assert!(laid.comes(&format!("{WORDS} Thank you.")).is_some(), "they stood in the box: {seen_before}");
         }
         // One of a prompt before these words says nothing about them.
