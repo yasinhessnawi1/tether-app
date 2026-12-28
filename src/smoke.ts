@@ -287,14 +287,17 @@ export async function runSmoke(mode: string, hd: SmokeHandles): Promise<void> {
           if (!(await until(() => !!list()?.querySelector(".ses-arch-set"), 3000))) throw new Error("the archive did not show");
           const groups = Array.from(list()?.querySelectorAll(".ses-account .ses-head-count") ?? []).reduce((a, e) => a + Number(e.textContent), 0);
           if (groups !== n) throw new Error("the groups hold " + groups + " sessions, the button says " + n);
-          // one out and back in: only this run's own store changes
-          const row = list()?.querySelector<HTMLElement>(".ses-row [data-action=unarchive]");
+          // one out: only this run's own store changes. The button comes with the pointer.
+          const one = () => list()?.querySelector<HTMLElement>(".ses-row [data-action=unarchive]");
+          for (const r of one() ? [] : (list()?.querySelectorAll(".ses-row") ?? [])) r.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+          const row = one();
+          if (n && !row) throw new Error("no session in the archive has a button that takes it out");
           if (row) {
             row.click();
             const left = () => Array.from(list()?.querySelectorAll(".ses-account .ses-head-count") ?? []).reduce((a, e) => a + Number(e.textContent), 0);
             if (!(await until(() => left() === n - 1, 3000))) throw new Error("moving a session out changed nothing");
           }
-          return n + " sessions" + (row ? ", one moved out" : "");
+          return n + " sessions" + (row ? ", one moved out" : ", none to move out");
         } finally {
           // The list is drawn anew, and this line with it.
           document.querySelector<HTMLElement>(".ses-foot")?.click();
