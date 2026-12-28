@@ -854,9 +854,10 @@ async function viewerFiles(
     const outside = assetUrl(need() + "/outside.svg");
     const sibling = assetUrl(dir + "-inside.svg");
     const page = [
-      "<!doctype html><html><body><h1>Preview fixture</h1><script>",
+      "<!doctype html><html><body><h1>Preview fixture</h1><img src='inside.svg?first' onload='window.first=1' onerror='window.first=0'><script>",
       "var r = { tetherSmoke: 1, ran: true, inside: '', outside: '', sibling: '' };",
-      "var left = 3;",
+      "var left = 4;",
+      "addEventListener('load', function () { r.first = window.first; done(); });",
       "addEventListener('securitypolicyviolation', function (e) { r.why = (r.why || '') + ' ' + e.effectiveDirective + ' refused ' + e.blockedURI; });",
       "function done() { if (--left === 0) parent.postMessage(r, '*'); }",
       "function probe(key, src) { var i = new Image();",
@@ -907,6 +908,25 @@ async function viewerFiles(
     }
     const got = report as unknown as { sibling: string };
     if (got.sibling !== "blocked") throw new Error("a file beside the page's folder was not refused (" + got.sibling + ")");
+    // A new frame each time, and what stands in the page is there from the start. Going back stays what it was.
+    const body = document.querySelector<HTMLElement>(".ed-html")!.parentElement!;
+    const press = (text: string) => Array.from(document.querySelectorAll<HTMLElement>(".ed-banner button")).find((b) => b.offsetParent && b.textContent === text)?.click();
+    const steps = history.length;
+    window.addEventListener("message", onMessage);
+    try {
+      for (let n = 0; n < 8; n++) {
+        press("Stop");
+        await until(() => body.querySelector("iframe")?.getAttribute("sandbox") === "allow-scripts", 3000);
+        report = null;
+        press("Run this page");
+        await until(() => report !== null, 5000);
+        const seen = report as (PreviewReport & { first?: number }) | null;
+        if (seen?.first !== 1 || seen.inside !== "loaded") throw new Error("frame " + n + " got its picture: at first " + (seen?.first ?? "nothing said") + ", later " + seen?.inside);
+      }
+    } finally {
+      window.removeEventListener("message", onMessage);
+    }
+    if (history.length !== steps) throw new Error("the frames left " + (history.length - steps) + " steps to go back");
     return "still at first; then the script ran, own folder loads, other folders refused";
   });
 
