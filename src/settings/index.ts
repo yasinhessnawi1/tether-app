@@ -1,7 +1,7 @@
 // The settings: what can be chosen, gathered in one window. Nothing is kept here. A choice does what its line in the
 // menu bar or its own button does, and what has a dialog of its own is a button that opens it.
 import "./settings.css";
-import { api } from "../api";
+import { api, type CommandFound } from "../api";
 import { COMMANDS, IDS, NAMES, keysText, type CommandId } from "../commands";
 import type { AppCtx } from "../ctx";
 import { h } from "../dom";
@@ -14,6 +14,7 @@ import { errText, isModalOpen, openModal } from "../sessions/modal";
 import { ARCHIVE_DAYS, archiveDaysText, parseArchiveDays } from "../sessions/pure";
 import type { Entry } from "../ui/fit";
 import { openMenu, type MenuLine } from "../ui/menu";
+import { commandText } from "./command";
 import { manage } from "./manage";
 import { partsNav } from "./parts";
 import { ENTRIES, PARTS, PART_IDS, entries, type EntryId, type SettingsPart } from "./pure";
@@ -212,6 +213,29 @@ export function openSettings(ctx: AppCtx, host: SettingsHost, at?: SettingsPart 
     return [block("apps", "They stand at the bottom of the sidebar, the same at every project.", apps), block("project", "Its web pages at the bottom of the sidebar, and its Dev server above the files.", project)];
   };
 
+  /** `tether` in the person's own terminals. Only their click adds it. */
+  const commandRow = () => {
+    const says = h("div", { class: "ses-hint", role: "status", tabindex: "-1" }, "Looking…");
+    const line = h("div");
+    const add = button("Add it", () => {
+      add.disabled = true;
+      void api.commandAdd().then((f) => (show(f), says.focus()), (e: unknown) => {
+        add.disabled = false;
+        ctx.toast(errText(e), "error");
+      });
+    });
+    const show = (f: CommandFound) => {
+      says.textContent = commandText(f);
+      line.replaceChildren(...(f.state === "line" ? [h("code", { class: "set-code" }, f.line)] : []));
+      if (f.state === "add") el.append(add);
+      else add.remove();
+    };
+    const el = row("command", "");
+    el.querySelector(".set-name")!.append(says, line);
+    void api.commandLook().then(show, (e: unknown) => (says.textContent = errText(e)));
+    return el;
+  };
+
   const aboutPart = () => {
     const version = h("span", { class: "set-steps" });
     void api.updateState().then((s) => (version.textContent = s.version), (e: unknown) => (version.textContent = errText(e)));
@@ -227,7 +251,7 @@ export function openSettings(ctx: AppCtx, host: SettingsHost, at?: SettingsPart 
           }),
           button("Check now", () => host.update()),
         ),
-      )];
+      ), IS_MAC ? commandRow() : null];
   };
 
   const draws: Record<SettingsPart, () => (Node | null)[]> = {
