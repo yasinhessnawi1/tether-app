@@ -3928,6 +3928,9 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     // Nothing the person wrote goes away, and nothing goes by itself.
     const page = () => shown(".tk")[0];
     const field = () => one(".tk-write") as HTMLTextAreaElement;
+    /** The page stands there a moment before its box does. */
+    const holds = () => (shown(".tk-write")[0] as HTMLTextAreaElement | undefined)?.value;
+    await must(() => holds() !== undefined, () => "the page has no box: " + page()?.innerText.slice(-300), 9000);
     const tells = (line: string) => claude.sendText(line + "\r");
     const heard = () => claude.screenText().replace(/\n/g, "");
     // The draft: another tab, the list of what was said before, and Up while that is fetched.
@@ -3936,7 +3939,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await click(one(".lay-claude .term-tab:not(.term-tab-active)"));
     await must(() => !inFront().includes(name), "no other tab came to the front");
     await click(one(".lay-claude .term-tab", name));
-    await must(() => !!page() && field().value === "half a line", () => "after another tab the box has " + JSON.stringify(shown(".tk-write").map((e) => (e as HTMLTextAreaElement).value)), 9000);
+    await must(() => holds() === "half a line", () => "after another tab the box has " + JSON.stringify(shown(".tk-write").map((e) => (e as HTMLTextAreaElement).value)), 9000);
     let slow = 0;
     api.talkList = async (tab, what) => {
       if (!what.startsWith("history")) return real.list(tab, what);
@@ -3950,7 +3953,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     find().dispatchEvent(new Event("input"));
     await must(() => shown(".tk-line-button").some((e) => /Said long ago/.test(e.textContent ?? "")), "the list does not have it");
     await click(one(".tk-line-button", "Said long ago"));
-    await must(() => field().value === "Said long ago", () => "the box has " + JSON.stringify(field().value));
+    await must(() => holds() === "Said long ago", () => "the box has " + JSON.stringify(field().value));
     await must(() => shown(".tk-chip").some((e) => /Put aside/.test(e.textContent ?? "")), "the draft went without a word");
     const empty = () => {
       field().value = "";
@@ -3958,7 +3961,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     };
     empty();
     await click(one(".tk-chip button", "Bring back"));
-    await must(() => field().value === "half a line", () => "the draft came back as " + JSON.stringify(field().value));
+    await must(() => holds() === "half a line", () => "the draft came back as " + JSON.stringify(field().value));
     empty();
     slow = 1500;
     await click(field());
@@ -3969,7 +3972,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     empty();
     slow = 0;
     await key(KEY.up);
-    await must(() => field().value === "Said long ago", () => "Up in an empty box gives " + JSON.stringify(field().value));
+    await must(() => holds() === "Said long ago", () => "Up in an empty box gives " + JSON.stringify(field().value));
     empty();
 
     // Escape closes what is open first. Only then it stops the answer, once.
@@ -4001,7 +4004,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await must(() => !tab(), "its tab stayed");
     await open(name);
     tells("/runs idle");
-    await must(() => !!page() && field().value === "half a thought", () => "the draft did not come back: " + JSON.stringify(shown(".tk-write").map((e) => (e as HTMLTextAreaElement).value)), 9000);
+    await must(() => holds() === "half a thought", () => "the draft did not come back: " + JSON.stringify(shown(".tk-write").map((e) => (e as HTMLTextAreaElement).value)), 9000);
     await must(() => /Not sent/.test(shown(".tk-waiting-head")[0]?.textContent ?? "") && /wait for it/.test(shown(".tk-wait")[0]?.textContent ?? ""), "the message that waited did not come back");
     await sleep(4000);
     if (heard().includes("wait for it") || !shown(".tk-wait").length) throw new Error("it went by itself");
