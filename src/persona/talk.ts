@@ -1,6 +1,7 @@
 import { api, type PersonaEvent, type PersonaShown, type PersonaTurn } from "../api";
 import { clear, h } from "../dom";
 import { calmButton } from "./button";
+import { quiet } from "./parts";
 import { dayKey, dayLine, emptyLine, fromLine, goneLine, hintLine, isForgotten, keyDoes, notedAt, partsOf, timeOf, tooLong, turnActs, turnLine, type Block } from "./pure";
 import type { Look } from "./words";
 
@@ -53,12 +54,12 @@ export function mountTalk(acts: TalkActs): Talk {
   let loaded = false;
   let early: PersonaEvent[] = [];
 
-  const older = h("button", { class: "ses-btn ses-small psn-older", type: "button", hidden: true, onClick: () => void more() }, "Show older messages");
-  const list = h("div", { class: "psn-turns" });
+  const older = h("button", { class: "tk-quiet psn-older", type: "button", hidden: true, onClick: () => void more() }, "Show older messages");
+  const list = h("div", { class: "psn-turns tk-col" });
   const none = h("p", { class: "psn-dim psn-none" });
   /** Only whole answers are read aloud, not each line as it comes. */
   const aloud = h("div", { class: "psn-aloud", "aria-live": "polite" });
-  const scroll = h("div", { class: "psn-scroll", tabIndex: 0, role: "log", "aria-live": "off", "aria-label": "The talk" }, older, none, list);
+  const scroll = h("div", { class: "psn-scroll tk-page", tabIndex: 0, role: "log", "aria-live": "off", "aria-label": "The talk" }, older, none, list);
 
   const atEnd = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < NEAR;
   const toEnd = () => (scroll.scrollTop = scroll.scrollHeight);
@@ -94,7 +95,7 @@ export function mountTalk(acts: TalkActs): Talk {
     const as = JSON.stringify(all);
     if ((el as HTMLElement).dataset.is === as) return;
     (el as HTMLElement).dataset.is = as;
-    el.replaceChildren(...all.map((x) => h("div", { class: "psn-became" }, h("span", null, `Noted: “${x.quote}” ${shown?.name || "It"} took from it: ${x.text}`), calmButton("Undo", () => acts.undo(x.id)))));
+    el.replaceChildren(...all.map((x) => h("div", { class: "psn-became" }, h("span", null, `Noted: “${x.quote}” ${shown?.name || "It"} took from it: ${x.text}`), quiet(calmButton("Undo", () => acts.undo(x.id))))));
   };
 
   const noted = (n: number): HTMLElement => {
@@ -117,17 +118,18 @@ export function mountTalk(acts: TalkActs): Talk {
         { class: "psn-pasted" },
         h("summary", null, `${t.speaker === "owner" ? "Pasted" : "It says"}, ${lines} ${lines === 1 ? "line" : "lines"}: `, h("span", { class: "psn-dim" }, p.pasted.trim().split("\n")[0].slice(0, 80))),
         h("pre", null, p.pasted),
-        t.speaker === "owner" && calmButton("These are my words", () => run(api.personaWords(acts.id, t.n, i))),
+        t.speaker === "owner" && quiet(calmButton("These are my words", () => run(api.personaWords(acts.id, t.n, i)))),
       );
     });
     return h(
       "article",
       { class: `psn-turn is-${t.speaker} is-${t.state}`, "data-n": t.n },
       t.moved.map((m) => h("div", { class: "psn-dim psn-moved" }, m)),
-      h("div", { class: "psn-said" }, from && h("div", { class: "psn-dim" }, from), t.speaker !== "tether" && parts, h("div", { class: "psn-dim psn-time" }, timeOf(t.at, now))),
+      // What the person said looks as on the page of a session. What Tether asked is no message of theirs.
+      h("div", { class: "psn-said" + (t.speaker === "tether" ? "" : " tk-said") }, h("time", { title: new Date(t.at).toLocaleString() }, timeOf(t.at, now)), from && h("div", { class: "psn-dim" }, from), t.speaker !== "tether" && parts),
       answer(t, was),
       (line !== null || back !== null) &&
-        h("div", { class: "psn-became" }, line !== null && h("span", null, line), send !== null && calmButton(send, () => run(api.personaSend(acts.id, t.n))), back !== null && calmButton(back, () => run(api.personaUnsay(acts.id, t.n)))),
+        h("div", { class: "psn-became" }, line !== null && h("span", null, line), send !== null && calmButton(send, () => run(api.personaSend(acts.id, t.n))), back !== null && quiet(calmButton(back, () => run(api.personaUnsay(acts.id, t.n))))),
       noted(t.n),
     );
   };
@@ -243,14 +245,14 @@ export function mountTalk(acts: TalkActs): Talk {
   /** Writing starts it once. When that fails, the next click or sending tries again, not each key. */
   let woke = false;
   const above = h("div", { class: "psn-blocks" });
-  const field = h("textarea", { class: "ses-input psn-write", rows: 2, "aria-label": "Your message", "aria-describedby": "psn-hint" });
-  const about = h("select", { class: "ses-select psn-about", "aria-label": "About which project" });
+  const field = h("textarea", { class: "tk-write psn-write", rows: 1, "aria-label": "Your message", "aria-describedby": "psn-hint" });
+  const about = h("select", { class: "tk-quiet psn-about", "aria-label": "About which project" });
   let aboutAs = "";
-  const hint = h("span", { class: "psn-dim psn-hint", id: "psn-hint" });
-  const send = h("button", { class: "ses-btn ses-primary", type: "button", onClick: () => void go() }, "Send");
-  const turnOn = h("button", { class: "ses-btn", type: "button", hidden: true, onClick: () => acts.on() }, "Switch it on");
-  const stop = h("button", { class: "ses-btn", type: "button", hidden: true, onClick: () => run(api.personaStop(acts.id)) }, "Stop");
-  const write = h("div", { class: "psn-field-all" }, above, field, h("div", { class: "psn-foot" }, send, turnOn, stop, about, hint));
+  const hint = h("span", { class: "tk-faint psn-hint", id: "psn-hint" });
+  const send = h("button", { class: "btn btn-primary", type: "button", onClick: () => void go() }, "Send");
+  const turnOn = h("button", { class: "btn", type: "button", hidden: true, onClick: () => acts.on() }, "Switch it on");
+  const stop = h("button", { class: "btn", type: "button", hidden: true, onClick: () => run(api.personaStop(acts.id)) }, "Stop");
+  const write = h("div", { class: "tk-foot" }, h("div", { class: "tk-box psn-box" }, h("div", { class: "tk-field-box" }, above, field, h("div", { class: "tk-box-foot" }, hint, turnOn, stop, send)), h("div", { class: "tk-row" }, about)));
 
   const fit = () => {
     const parts = partsOf(blocks, field.value);
@@ -260,7 +262,7 @@ export function mountTalk(acts: TalkActs): Talk {
     const text = why ?? hintLine(!!shown?.on);
     if (hint.textContent !== text) hint.textContent = text;
     field.style.height = "auto";
-    field.style.height = Math.min(220, field.scrollHeight + 2) + "px";
+    field.style.height = Math.min(240, field.scrollHeight) + "px";
   };
 
   const drawBlocks = () => {
@@ -272,8 +274,8 @@ export function mountTalk(acts: TalkActs): Talk {
           "div",
           { class: "psn-block" + (b.own ? " is-own" : "") },
           h("div", { class: "psn-what" }, h("b", null, b.own ? "Your words" : "Pasted"), h("span", { class: "psn-dim" }, ` ${lines} ${lines === 1 ? "line" : "lines"}`), h("pre", { tabIndex: 0 }, b.text)),
-          !b.own && calmButton("These are my words", () => ((b.own = true), drawBlocks(), field.focus())),
-          h("button", { class: "ses-btn ses-small", type: "button", "aria-label": "Take this out", onClick: () => ((blocks = blocks.filter((_, k) => k !== i)), drawBlocks(), field.focus()) }, "Remove"),
+          !b.own && quiet(calmButton("These are my words", () => ((b.own = true), drawBlocks(), field.focus()))),
+          h("button", { class: "tk-quiet", type: "button", "aria-label": "Take this out", onClick: () => ((blocks = blocks.filter((_, k) => k !== i)), drawBlocks(), field.focus()) }, "Remove"),
         ),
       );
     });
@@ -362,6 +364,7 @@ export function mountTalk(acts: TalkActs): Talk {
         }
         if (stay) toEnd();
       }
+      field.placeholder = `Message ${s.name || "it"}`;
       none.textContent = emptyLine(s.name || "It", s.on, s.id === "varde" ? undefined : (s.projects[0]?.name ?? "its project"));
       const open = s.projects.filter((p) => p.open);
       // All that is said to the one of a project is about that one.

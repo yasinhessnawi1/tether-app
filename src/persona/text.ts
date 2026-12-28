@@ -68,9 +68,9 @@ export function fullName(p: Ref, where: Where): string {
   return `${kind}${project ? " in " + project : ""}, ${p.ref}${p.name ? ". " + (p.ref.startsWith("d-") ? "" : "It says: ") + p.name : ""}${p.opens ? "" : ". It cannot be opened from here any more"}`;
 }
 
-/** `then`: what follows it without a space stays on its line. A button is made of it only in the page. */
-const mark = (p: Ref, where: Where, then: string): string =>
-  `<span class="psn-ref-in"><span class="psn-ref${p.opens ? "" : " is-gone"}" data-ref="${escapeHtml(p.ref)}" title="${escapeHtml(fullName(p, where))}">${escapeHtml(shortName(p, where))}</span>${escapeHtml(then)}</span>`;
+/** `then`: what follows it without a space stays on its line. `pair`: only a space, and then another one. A button is made of it only in the page. */
+const mark = (p: Ref, where: Where, then: string, pair: boolean): string =>
+  `<span class="psn-ref-in${pair ? " is-pair" : ""}"><span class="psn-ref${p.opens ? "" : " is-gone"}" data-ref="${escapeHtml(p.ref)}" title="${escapeHtml(fullName(p, where))}">${escapeHtml(shortName(p, where))}</span>${escapeHtml(then)}</span>`;
 
 let look: Look = { at: 0, since: 0, known: {}, where: {} };
 
@@ -99,7 +99,7 @@ export function answers(code?: (text: string, lang: string) => string): Words {
             else {
               const next = all[i + 1];
               own.markup = p.ref;
-              own.meta = { html: mark(p, look.where, next && "text" in next ? ends(next.text) : "") };
+              own.meta = { html: mark(p, look.where, next && "text" in next ? ends(next.text) : "", !!next && "text" in next && next.text === " " && !!all[i + 2]) };
             }
             return own;
           });
