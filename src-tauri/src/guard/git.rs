@@ -41,6 +41,8 @@ pub struct Place<'a> {
     /// After this nothing goes through any more.
     pub until: Instant,
     addresses: RefCell<BTreeMap<String, Leads>>,
+    /// The folder of Tether's own files.
+    pub dir: PathBuf,
     /// GitHub's program.
     gh: PathBuf,
 }
@@ -84,7 +86,7 @@ pub struct Went {
 
 impl<'a> Place<'a> {
     pub fn new(cwd: &'a Path, root: &'a Path, own: Option<&'a str>, marks: &'a Marks) -> Place<'a> {
-        Place { cwd, root, own, marks, homes: vec![root.into()], why: RefCell::new(None), also: RefCell::default(), until: Instant::now() + WHOLE, addresses: RefCell::default(), gh: "gh".into() }
+        Place { cwd, root, own, marks, homes: vec![root.into()], why: RefCell::new(None), also: RefCell::default(), until: Instant::now() + WHOLE, addresses: RefCell::default(), dir: if cfg!(test) { std::env::temp_dir().join("tether-guard-far") } else { crate::machines::config_dir() }, gh: "gh".into() }
     }
 
     fn no<T>(&self, why: Why) -> Option<T> {
@@ -114,6 +116,9 @@ impl<'a> Place<'a> {
 
     /// None: not all of them hold, so the command may not go on. Else what it takes to the person's repository.
     pub fn holds(&self, facts: &[Fact]) -> Option<Vec<Went>> {
+        if let Some(name) = std::env::vars_os().find_map(|(k, _)| turns_git(&k.to_string_lossy())) {
+            return self.no(Why::Else(format!("This session was started with {name}, and nobody can say here where Git goes with that.")));
+        }
         let all: Option<Vec<_>> = facts.iter().map(|f| self.is(f)).collect();
         if Instant::now() >= self.until {
             self.also.take();
@@ -292,7 +297,10 @@ impl<'a> Place<'a> {
                 if let Some(set) = own_way(&self.git(&["config", "-z", "--show-scope", "--name-only", "--list"])?) {
                     return self.no(Why::Else(format!("The settings of this repository have {set}, which can run a program or change an address, so {remote} is not asked how it stands there.")));
                 }
-                let Some(far) = far(&to, &|| self.left(FAR)) else { return self.no(Why::Silent) };
+                // The folder that a test asks is named as seen from here.
+                let folder = self.cwd.join(&to);
+                let to = if cfg!(debug_assertions) && folder.is_dir() { folder.to_string_lossy().into_owned() } else { to };
+                let Some(far) = far(&self.dir, &to, &|| self.left(FAR)) else { return self.no(Why::Silent) };
                 let first = far.lines().find_map(|l| l.strip_prefix("ref: refs/heads/")?.split('\t').next().map(String::from))?;
                 return Some(Over { first, at_github: false, into: Vec::new(), goes_later: None });
             }
@@ -680,13 +688,33 @@ fn unfiltered(at: &Path, within: Duration) -> Option<Vec<String>> {
     Some(names.iter().flat_map(|n| ["clean=", "smudge=", "process=", "required=false"].map(|k| format!("filter.{n}.{k}"))).collect())
 }
 
+/// Git with nothing that it takes from the variables around it.
+fn plain_git() -> Command {
+    let mut c = Command::new("git");
+    for (k, _) in std::env::vars_os().filter(|(k, _)| k.to_string_lossy().to_uppercase().starts_with("GIT_")) {
+        c.env_remove(k);
+    }
+    c.env("GIT_TERMINAL_PROMPT", "0");
+    c
+}
+
+/// A variable with which the Git of a session goes to another place than the one that is looked at here. The two for ssh
+/// are looked at with the address.
+fn turns_git(name: &str) -> Option<String> {
+    const FINE: &[&str] = &["EDITOR", "SEQUENCE_EDITOR", "PAGER", "MERGE_AUTOEDIT", "TERMINAL_PROMPT", "ASKPASS", "OPTIONAL_LOCKS", "SSH", "SSH_COMMAND"];
+    let name = name.to_uppercase();
+    let of = name.strip_prefix("GIT_")?;
+    let who = |w: &str| of.strip_prefix(w).is_some_and(|t| ["NAME", "EMAIL", "DATE"].contains(&t));
+    (!FINE.contains(&of) && !who("AUTHOR_") && !who("COMMITTER_")).then_some(name)
+}
+
 /// What Git says there. None: it failed, or took too long. All that the guard, the card and a persona ask goes this way.
 /// Nobody has asked for this look, so no program runs that the repository names: no hook, nothing that watches or
 /// changes its files, nothing that checks a signature, and nothing that fetches what is missing. The other side is asked
 /// in `far`.
 pub(crate) fn said(at: &Path, args: &[&str], input: Option<&[u8]>, within: Duration) -> Option<Vec<u8>> {
     let begun = Instant::now();
-    let mut c = Command::new("git");
+    let mut c = plain_git();
     c.args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "log.showSignature=false"]);
     // Only this one reads the files themselves.
     if args.first() == Some(&"status") {
@@ -696,22 +724,24 @@ pub(crate) fn said(at: &Path, args: &[&str], input: Option<&[u8]>, within: Durat
     }
     let within = within.saturating_sub(begun.elapsed());
     // With these two set otherwise it would not name all that has changed.
-    c.env("GIT_ALLOW_PROTOCOL", "none").args(["-c", "diff.relative=false", "-c", "log.showRoot=true"]).args(args).current_dir(at).env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0").env("GIT_NO_REPLACE_OBJECTS", "1");
+    c.env("GIT_ALLOW_PROTOCOL", "none").args(["-c", "diff.relative=false", "-c", "log.showRoot=true"]).args(args).current_dir(at).env("GIT_OPTIONAL_LOCKS", "0").env("GIT_NO_REPLACE_OBJECTS", "1");
     let (ok, out, _) = crate::ssh::run_with_timeout(c, input, within).ok()?;
     ok.then_some(out)
 }
 
 /// How the other side names its first branch. It is asked at the address that was looked at, and from outside of every
 /// repository, so only the settings of the person count, such as their login. None: it did not say, or those settings
-/// lead somewhere else.
-fn far(address: &str, left: &dyn Fn() -> Duration) -> Option<String> {
+/// lead somewhere else. `dir`: of Tether's own files, where nobody else can put anything.
+fn far(dir: &Path, address: &str, left: &dyn Fn() -> Duration) -> Option<String> {
     // The tests ask a folder.
     let ways = if cfg!(debug_assertions) { "file:https:ssh" } else { "https:ssh" };
-    let folder = std::env::temp_dir();
-    let top = folder.ancestors().last()?;
+    let apart = dir.join("apart");
+    crate::moving::private_dir(&apart).ok()?;
+    let none = apart.join("no-repository");
+    none.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound).then_some(())?;
     let ask = |more: &[&str]| {
-        let mut c = Command::new("git");
-        c.arg("ls-remote").args(more).current_dir(top).env("GIT_DIR", top.join("no-repository")).env("GIT_ALLOW_PROTOCOL", ways).env("GIT_TERMINAL_PROMPT", "0");
+        let mut c = plain_git();
+        c.arg("ls-remote").args(more).current_dir(&apart).env("GIT_DIR", &none).env("GIT_ALLOW_PROTOCOL", ways);
         let (ok, out, _) = crate::ssh::run_with_timeout(c, None, left()).ok()?;
         ok.then_some(String::from_utf8(out).ok()?)
     };
@@ -1523,6 +1553,7 @@ pub(super) mod tests {
         let there = there.to_str().unwrap();
         let turned = format!("url.ext::{program}.insteadOf");
         let marks = Marks::new();
+        let place = || Place { dir: dir.clone(), ..Place::new(&at, &at, None, &marks) };
         let asks = |place: &Place| (place.over_there("side", "own").map(|o| o.first), place.why.take());
         // Nobody listens at these.
         let (ssh, old) = ("ssh://127.0.0.1:9/a", "git://127.0.0.1/a");
@@ -1539,7 +1570,7 @@ pub(super) mod tests {
         for (address, key, value) in all {
             git(&at, &["remote", "add", "side", address]);
             git(&at, &["config", "protocol.ext.allow", "always"]);
-            assert_eq!(asks(&Place::new(&at, &at, None, &marks)).0.as_deref(), (address == there).then_some("main"), "{key}");
+            assert_eq!(asks(&place()).0.as_deref(), (address == there).then_some("main"), "{key}");
             for scope in ["--local", "--worktree"] {
                 git(&at, &["config", "extensions.worktreeConfig", "true"]);
                 git(&at, &["config", scope, key, value]);
@@ -1549,11 +1580,11 @@ pub(super) mod tests {
                     assert!(ran.exists(), "{key} runs it where nothing is in the way");
                     std::fs::remove_file(&ran).unwrap();
                 }
-                let (first, why) = asks(&Place::new(&at, &at, None, &marks));
+                let (first, why) = asks(&place());
                 assert_eq!((first, ran.exists()), (None, false), "{key} {scope}");
                 assert!(matches!(why, Some(Why::Else(_))), "{key} {scope}: {why:?}");
                 // And also when nobody has looked for it.
-                far(address, &|| WITHIN);
+                far(&dir, address, &|| WITHIN);
                 assert!(!ran.exists(), "{key} {scope}");
                 git(&at, &["config", scope, "--unset-all", key]);
             }
@@ -1572,12 +1603,28 @@ pub(super) mod tests {
         }
         git(&at, &["remote", "add", "side", &path("pulls")]);
         git(&at, &["remote", "set-url", "--push", "side", &path("pushes")]);
-        assert_eq!(Place::new(&at, &at, None, &Marks::new()).over_there("side", "own").map(|o| o.first).as_deref(), Some("two"));
+        let marks = Marks::new();
+        let place = Place { dir: dir.clone(), ..Place::new(&at, &at, None, &marks) };
+        assert_eq!(place.over_there("side", "own").map(|o| o.first).as_deref(), Some("two"));
         // No option, and nothing that is no address.
         for bad in ["--upload-pack=x", "ext::x", "git://127.0.0.1/a", ""] {
-            assert_eq!(far(bad, &|| WITHIN), None, "{bad}");
+            assert_eq!(far(&dir, bad, &|| WITHIN), None, "{bad}");
         }
+        // Nor where somebody has put a repository.
+        assert!(far(&dir, &path("pushes"), &|| WITHIN).is_some());
+        std::fs::create_dir(dir.join("apart/no-repository")).unwrap();
+        assert_eq!(far(&dir, &path("pushes"), &|| WITHIN), None);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_variable_that_leads_git_elsewhere_is_known() {
+        for bad in ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_PARAMETERS", "GIT_EXEC_PATH", "GIT_NAMESPACE", "git_dir"] {
+            assert_eq!(turns_git(bad), Some(bad.to_uppercase()));
+        }
+        for fine in ["GIT_EDITOR", "GIT_ASKPASS", "GIT_AUTHOR_NAME", "GIT_COMMITTER_EMAIL", "GIT_SSH_COMMAND", "PATH", "GITHUB_TOKEN"] {
+            assert_eq!(turns_git(fine), None, "{fine}");
+        }
     }
 
     #[test]

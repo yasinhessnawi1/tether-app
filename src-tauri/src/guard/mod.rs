@@ -199,6 +199,7 @@ fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value, 
                 }
             }
             let mut place = git::Place::new(&cwd, Path::new(project), own.as_deref(), &marks);
+            place.dir = dir.into();
             place.until = begun + git::WHOLE;
             place.homes = serde_json::from_value(held["folders"].clone()).unwrap_or_default();
             let through = |w: git::Went| through::Through {
