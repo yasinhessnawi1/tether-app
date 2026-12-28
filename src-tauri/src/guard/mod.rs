@@ -578,23 +578,25 @@ mod tests {
         assert!(s.runs("p1", "git push origin main"));
     }
 
-    /// What ran, what was given and what became of it. None of these sessions has a right, so only what counts as a
+    const PUSH: &str = "git push origin main";
+
+    /// A person's turn has ended the mark, and then one began by itself. No right is given, so only what counts as a
     /// persona's is held.
+    fn runs_by_itself(name: &str) -> Set {
+        let s = Set::new(name, false);
+        s.persona("one");
+        s.owner("two");
+        assert!(!s.runs("one", PUSH) && s.runs("two", PUSH));
+        s.prompt("runs", "<task-notification>");
+        assert!(s.runs("runs", PUSH), "it began after the person's turn");
+        std::thread::sleep(Duration::from_millis(3));
+        s
+    }
+
+    /// The mod says that Claude did not take them, and Claude has: only a turn of the person ends the mark.
     #[test]
-    fn a_giving_leaves_no_turn_free_that_may_have_its_words() {
-        const PUSH: &str = "git push origin main";
-        let new = |name: &str| {
-            let s = Set::new(name, false);
-            s.persona("one");
-            s.owner("two");
-            assert!(!s.runs("one", PUSH) && s.runs("two", PUSH));
-            s.prompt("runs", "<task-notification>");
-            assert!(s.runs("runs", PUSH), "it began after the person's turn");
-            std::thread::sleep(Duration::from_millis(3));
-            s
-        };
-        // The mod says that Claude did not take them, and Claude has: only a turn of the person ends the mark.
-        let s = new("guard-row-1");
+    fn words_that_are_said_to_be_refused_can_have_come() {
+        let s = runs_by_itself("guard-row-1");
         let at = s.guard.gives(TAB, "Go on.").unwrap();
         s.guard.not_given(TAB, at, "no");
         s.begins("later", "<task-notification>");
@@ -604,16 +606,24 @@ mod tests {
         assert!(s.runs("mine", PUSH));
         s.prompt("after", "<task-notification>");
         assert!(s.runs("after", PUSH), "the person has ended it");
-        // A turn that ran before, while nobody knows where the words are.
-        let s = new("guard-row-2");
+    }
+
+    /// A turn that ran before, while nobody knows where the words are.
+    #[test]
+    fn a_turn_that_runs_while_words_are_given_may_have_them() {
+        let s = runs_by_itself("guard-row-2");
         let at = s.guard.gives(TAB, "Go on.").unwrap();
         assert!(!s.runs("runs", PUSH), "a turn that runs while words are given");
         s.guard.not_given(TAB, at, "no");
         assert!(!s.runs("runs", PUSH), "they can have come all the same");
         s.owner("mine");
         assert!(s.runs("mine", PUSH) && s.runs("runs", PUSH), "nothing of a persona came into it");
-        // The person has spoken, and has a turn that was looked at already. Then they come into that one.
-        let s = new("guard-row-4");
+    }
+
+    /// The person has spoken, and has a turn that was looked at already. Then they come into that one.
+    #[test]
+    fn words_that_come_into_a_turn_judged_before_are_seen() {
+        let s = runs_by_itself("guard-row-4");
         let at = s.guard.gives(TAB, "Go on.").unwrap();
         s.guard.not_given(TAB, at, "no");
         s.owner("mine");
@@ -625,9 +635,13 @@ mod tests {
         assert!(!s.runs("after", PUSH), "a persona spoke last");
         s.owner("next");
         assert!(s.runs("next", PUSH));
-        // They came into the turn that ran, also when that was the person's.
+    }
+
+    /// They came into the turn that ran, also when that was the person's.
+    #[test]
+    fn words_that_came_into_a_turn_make_it_a_personas() {
         for (n, of) in ["runs", "mine"].iter().enumerate() {
-            let s = new(&format!("guard-row-3-{n}"));
+            let s = runs_by_itself(&format!("guard-row-3-{n}"));
             if *of == "mine" {
                 s.owner("mine");
                 assert!(s.runs("mine", PUSH));
