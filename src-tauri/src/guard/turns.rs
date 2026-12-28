@@ -187,6 +187,8 @@ struct Turn {
 #[serde(default)]
 struct Given {
     at: u64,
+    /// The first of all that were given since the person's last turn. What began before that is not a persona's.
+    since: u64,
     tab: String,
     words: String,
     /// They have not come yet: Claude has written nothing of them.
@@ -336,7 +338,7 @@ impl Known {
         let by = match self.sees(tab, session, own, record.before.first()) {
             Some(by @ (By::Persona | By::Owner)) => by,
             _ if own.kind == Kind::Odd => return None,
-            _ => self.went_before(tab, session, &record.before),
+            _ => self.went_before(tab, session, own.at, &record.before),
         };
         Some((by, own.words.clone()))
     }
@@ -353,11 +355,11 @@ impl Known {
             (By::Persona, Some(g)) => {
                 g.open &= start.at < g.at;
                 if g.ended.is_some_and(|e| start.at > e) {
-                    (g.at, g.ended) = (start.at, None);
+                    (g.at, g.since, g.ended) = (start.at, start.at, None);
                 }
             }
             // Nobody knows of it, as when the file was lost.
-            (By::Persona, None) if !session.is_empty() => self.marks(session, Given { at: start.at, tab: tab.into(), heard: true, ..Given::default() }),
+            (By::Persona, None) if !session.is_empty() => self.marks(session, Given { at: start.at, since: start.at, tab: tab.into(), heard: true, ..Given::default() }),
             (By::Owner, Some(g)) if !g.open && start.at > g.at && g.ended.is_none() => g.ended = Some(start.at),
             _ => {}
         }
@@ -383,8 +385,8 @@ impl Known {
         if its.peek().is_some() && its.all(|by| by == By::Owner) { By::Owner } else { By::Nobody }
     }
 
-    /// Row 3: `before` has the newest first.
-    fn went_before(&self, tab: &str, session: &str, before: &[Start]) -> By {
+    /// Row 3, for one that began at `at`. `before` has the newest first.
+    fn went_before(&self, tab: &str, session: &str, at: u64, before: &[Start]) -> By {
         let ended = self.given.iter().find(|(s, _)| s == session).and_then(|(_, g)| g.ended).unwrap_or(0);
         for (n, start) in before.iter().enumerate() {
             match start.kind {
@@ -395,7 +397,8 @@ impl Known {
                 Kind::Typed | Kind::Itself => {}
             }
         }
-        if self.has_mark(session, false) { By::Persona } else { By::Nobody }
+        let marked = self.given.iter().any(|(s, g)| s == session && g.ended.is_none() && at >= g.since);
+        if marked { By::Persona } else { By::Nobody }
     }
 
     fn given_mut(&mut self, session: &str) -> Option<&mut Given> {
@@ -759,8 +762,8 @@ impl Guard {
     }
 
     /// Before Tether's mod gives these words of a persona to the session in this terminal: from here on it has the mark.
-    /// Err: they must not be given, and why.
-    pub fn gives(&self, tab: &str, words: &str) -> Result<(), String> {
+    /// Its number, for `not_given`. Err: they must not be given, and why.
+    pub(crate) fn gives(&self, tab: &str, words: &str) -> Result<u64, String> {
         let mut s = self.lock();
         let session = s.known.here.get(tab).map(|h| h.session.clone()).filter(|n| !n.is_empty()).ok_or("Tether does not know yet which session this is.")?;
         let before = s.known.given.clone();
@@ -769,24 +772,32 @@ impl Guard {
         if old.as_ref().is_some_and(|g| g.open) {
             return Err("Other words of a persona are on their way there.".into());
         }
-        s.known.marks(&session, Given { at: now(), tab: tab.into(), words: mark(words), open: true, heard: false, ended: None, before: old });
+        // Never the same as that of the one before.
+        let at = now().max(old.as_ref().map_or(0, |g| g.at + 1));
+        let since = old.as_ref().filter(|g| g.ended.is_none()).map_or(at, |g| g.since);
+        s.known.marks(&session, Given { at, since, tab: tab.into(), words: mark(words), open: true, heard: false, ended: None, before: old });
         if s.save() {
-            return Ok(());
+            return Ok(at);
         }
         s.known.given = before;
         Err("The guard could not write that down, so nothing was given.".into())
     }
 
     /// Claude did not take them. What a persona gave there before still counts.
-    pub fn not_given(&self, tab: &str) {
+    pub(crate) fn not_given(&self, tab: &str, at: u64) {
         let mut s = self.lock();
-        let Some(session) = s.known.here.get(tab).map(|h| h.session.clone()) else { return };
-        if let Some(g) = s.known.given_mut(&session).filter(|g| g.open) {
-            match g.before.take() {
-                Some(before) => *g = *before,
-                None => s.known.given.retain(|(n, _)| *n != session),
-            }
+        let Some(n) = s.known.given.iter().position(|(_, g)| g.tab == tab && g.open && g.at == at) else { return };
+        match s.known.given[n].1.before.take() {
+            Some(before) => s.known.given[n].1 = *before,
+            None => drop(s.known.given.remove(n)),
         }
+        s.save();
+    }
+
+    /// Nobody knows whether Claude has them. The mark stays, and others can be given.
+    pub(crate) fn may_be_given(&self, tab: &str, at: u64) {
+        let mut s = self.lock();
+        s.known.given.iter_mut().filter(|(_, g)| g.tab == tab && g.at == at).for_each(|(_, g)| g.open = false);
         s.save();
     }
 
@@ -1083,14 +1094,14 @@ mod tests {
         assert!(g.gives(TAB, "Go on.").is_err(), "nobody knows the session");
         hears(json!({ "starts": true, "session": "s" }));
         // It was there at the prompt.
-        g.gives(TAB, "Go on.").unwrap();
+        let at = g.gives(TAB, "Go on.").unwrap();
         assert!(g.waits() == [TAB] && g.gives(TAB, "And this.").is_err(), "one at a time");
         g.no_sign(TAB, Some(true), 1000, never);
         prompt();
         assert!(g.waits().is_empty());
         g.no_sign(TAB, Some(true), 90_000, never);
         assert!(told.lock().unwrap().is_empty() && g.stands(TAB));
-        g.not_given(TAB);
+        g.not_given(TAB, at);
         // It was not, three ways.
         for (works, stops, says) in [(true, true, "has stopped it"), (true, false, "could not stop it"), (false, true, "is over")] {
             hears(json!({ "starts": true, "session": "s" }));
@@ -1201,7 +1212,7 @@ mod tests {
                         k.came.insert(TAB.into(), before.and_then(|b| come(b, "one", T)).into_iter().chain(come(who, "two", T + 60_000)).collect());
                         if marked {
                             // It was given before all of this.
-                            k.marks("s", Given { at: T - 1000, tab: TAB.into(), ..Given::default() });
+                            k.marks("s", Given { at: T - 1000, since: T - 1000, tab: TAB.into(), ..Given::default() });
                         }
                         let before_it: Vec<Start> = before.map(|b| start(b, T)).into_iter().collect();
                         let record = match has {
@@ -1256,7 +1267,7 @@ mod tests {
 
         fn gives(&mut self) {
             self.at += 10_000;
-            self.known.marks(self.name, Given { at: self.at, tab: TAB.into(), open: true, words: mark("Go on."), ..Given::default() });
+            self.known.marks(self.name, Given { at: self.at, since: self.at, tab: TAB.into(), open: true, words: mark("Go on."), ..Given::default() });
         }
 
         fn turn(&mut self, id: &str, kind: Kind, by: By, words: &str) {
@@ -1345,6 +1356,7 @@ mod tests {
     fn a_helper_belongs_to_the_turn_that_started_it() {
         let mut s = Session::new();
         s.turn("a", Kind::Typed, Owner, "Look.");
+        s.turn("a2", Kind::Itself, Nobody, "x");
         assert_eq!((s.is("a", Some(("h0", None))), s.is("a", Some(("h1", Some("a"))))), (Owner, Owner), "no persona was ever here");
         s.gives();
         s.turn("b", Kind::Persona, Persona, "Go on.");
@@ -1399,26 +1411,45 @@ mod tests {
         let g = Guard::default();
         g.answer(Some(TAB), &json!({ "starts": true, "session": "s" }), REST);
         let marks = || { let s = g.lock(); (s.known.has_mark("s", false), s.known.has_mark("s", true)) };
-        g.gives(TAB, "Go on.").unwrap();
+        let one = g.gives(TAB, "Go on.").unwrap();
         assert_eq!(marks(), (true, true));
-        g.not_given(TAB);
+        g.not_given(TAB, one);
         assert_eq!(marks(), (false, false));
         g.lock().known.marks("s", Given { at: 1, ended: Some(2), ..Given::default() });
-        g.gives(TAB, "Go on.").unwrap();
-        assert_eq!(marks(), (true, true));
-        g.not_given(TAB);
+        let two = g.gives(TAB, "Go on.").unwrap();
+        g.not_given(TAB, one);
+        assert_eq!(marks(), (true, true), "that was another one");
+        g.not_given(TAB, two);
         assert_eq!(marks(), (false, true));
-        // One that has come cannot be taken back.
-        g.gives(TAB, "Go on.").unwrap();
-        g.lock().known.given_mut("s").unwrap().open = false;
-        g.not_given(TAB);
+        // Nobody knows, or they have come: then they cannot be taken back.
+        let three = g.gives(TAB, "Go on.").unwrap();
+        g.may_be_given(TAB, three);
+        g.not_given(TAB, three);
         assert_eq!(marks(), (true, true));
+        assert!(g.gives(TAB, "And this.").unwrap() > three);
         // The session goes on in another terminal, and a persona gave it words here.
         g.ends(TAB);
         g.starts("pty-2", &First { session: Some("s".into()), ..First::default() });
         assert_eq!(g.answer(Some("pty-2"), &json!({ "id": "x", "session": "s", "last": true }), REST)["persona"], true);
         // By the box nothing of a persona goes, whoever asks for it.
         assert!(!g.wrote(TAB, Persona, "Go on.", false) && g.wrote(TAB, Owner, "Go on.", false));
+    }
+
+    /// A command can be the first one of its turn long after that began.
+    #[test]
+    fn a_turn_from_before_the_words_of_a_persona_is_not_theirs() {
+        let mut s = Session::new();
+        s.turn("a", Kind::Itself, Nobody, "x");
+        s.gives();
+        s.turn("b", Kind::Itself, Nobody, "y");
+        assert_eq!((s.is("a", None), s.is("b", None)), (Nobody, Persona));
+        // The marks of several come from the first of them.
+        let g = Guard::default();
+        g.answer(Some(TAB), &json!({ "starts": true, "session": "s" }), REST);
+        let at = g.gives(TAB, "One.").unwrap();
+        g.may_be_given(TAB, at);
+        g.gives(TAB, "Two.").unwrap();
+        assert_eq!(g.lock().known.given_mut("s").unwrap().since, at);
     }
 
     #[test]
@@ -1491,7 +1522,7 @@ mod tests {
         g.entered(TAB, false, Key::Sends);
         g.answer(Some(TAB), &json!({ "prompt": "My own words", "id": "a", "session": "s" }), REST);
         assert!(!dir.join(FILE).exists() && !has_mark(&dir, "s"), "nothing is in force");
-        g.gives(TAB, "Go on.").unwrap();
+        let at = g.gives(TAB, "Go on.").unwrap();
         g.wrote(TAB, Owner, "More of mine", false);
         g.wrote(TAB, Nobody, "News", false);
         let start = |kind, words: &str| Start { kind, at: now(), words: mark(words), ..Start::default() };
@@ -1516,7 +1547,7 @@ mod tests {
         // What cannot be written down is not given.
         std::fs::remove_file(dir.join(FILE)).unwrap();
         std::fs::create_dir_all(dir.join(FILE).join("x")).unwrap();
-        g.not_given(TAB);
+        g.not_given(TAB, at);
         let before = g.lock().known.given.clone();
         assert!(g.gives(TAB, "Go on.").is_err());
         assert_eq!(g.lock().known.given, before);

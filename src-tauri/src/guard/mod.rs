@@ -800,13 +800,14 @@ mod tests {
         std::fs::create_dir_all(&lost).unwrap();
         std::fs::write(lost.join(".git"), "gitdir: ../nowhere/.git/worktrees/x\n").unwrap();
         s.owner("p3");
-        for id in ["a timer", "another timer", "a third"] {
+        for id in ["a timer", "another timer"] {
             s.prompt(id, "<task-notification>");
         }
         assert_eq!(s.why(&s.door, &lost, "a timer", "git push origin main").as_deref(), Some(WAITS));
         git(&s.dir, &["init", "-q", other.to_str().unwrap()]);
         assert_eq!(s.why(&s.door, &other, "another timer", "git push origin main"), None);
         s.guard.give(Vec::new());
+        s.prompt("a third", "<task-notification>");
         assert_eq!(s.why(&s.door, &lost, "a third", "git push origin main"), None, "nobody has given a right");
     }
 

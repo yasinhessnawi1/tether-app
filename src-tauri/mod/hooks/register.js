@@ -1,5 +1,6 @@
 // Tether's ear in a session it shows as a page. It passes on what Claude writes while it is written, and
-// puts into Claude's box what the person sends there. It changes nothing, decides nothing, and never
+// puts into Claude's box what the person sends there. Words of a persona it gives to Claude itself, which then
+// says in the session and in its transcript that they came from here. It changes nothing, decides nothing, and never
 // waits for Tether. See src/talk/door.rs in Tether for the other end.
 
 const GATHER = 50 // ms that pieces are collected
@@ -184,6 +185,13 @@ async function obey($, order) {
       if (!text || (typeof order.text === 'string' && text !== order.text)) return { taken: false, empty: text === '' }
       await $.prompt.fill({ text: '', mode: 'replace' })
       return { taken: (await $.prompt.read()).text === '' }
+    }
+    // Words that the person did not write. Claude can keep them until a turn is over, or not take them, so what became of
+    // them is said later.
+    case 'give': {
+      const said = why => note($, 'given', { n: order.n, why: short(why, 600) })
+      Promise.resolve().then(() => $.prompt.submit({ text: order.text })).then(r => said(r?.drop), e => said(String(e?.message ?? e)))
+      return { given: true }
     }
     // Behind what stands there: a picture keeps its place.
     case 'add': return await $.prompt.fill({ text: order.text, mode: 'append' })

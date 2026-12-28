@@ -85,6 +85,15 @@ struct In {
     suggests: Option<String>,
     /// The commands that began by the key of the box, with their words.
     ran: VecDeque<(String, String)>,
+    /// What became of words that were given, until somebody has heard of it.
+    given: Vec<Given>,
+}
+
+/// Claude has taken words that were given to it, or `why` not.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Given {
+    pub n: u64,
+    pub why: Option<String>,
 }
 
 #[derive(Default)]
@@ -107,12 +116,14 @@ struct Door {
 }
 
 type Heard = Box<dyn Fn(&str) + Send + Sync>;
+type Gave = Box<dyn Fn(&str, Given) + Send + Sync>;
 
 #[derive(Default)]
 struct All {
     open: Mutex<HashMap<String, (Arc<Door>, PathBuf)>>,
     /// Who is told that something has come for the page in front.
     heard: OnceLock<Heard>,
+    gave: OnceLock<Gave>,
 }
 
 /// The doors by terminal. Without one it costs nothing.
@@ -208,6 +219,10 @@ impl Doors {
         let _ = self.0.heard.set(Box::new(f));
     }
 
+    pub fn on_given(&self, f: impl Fn(&str, Given) + Send + Sync + 'static) {
+        let _ = self.0.gave.set(Box::new(f));
+    }
+
     /// Opens the door of a terminal, and says where it is.
     pub fn open(&self, dir: &Path, tab: &str) -> std::io::Result<PathBuf> {
         let mut open = lock(&self.0.open);
@@ -229,7 +244,16 @@ impl Doors {
             let took = |line: Box<dyn Line>| {
                 let (all, here, name) = (all.clone(), Arc::clone(&here), name.clone());
                 let _ = std::thread::Builder::new().name("view-one".into()).spawn(move || {
-                    if !here.take(line).unwrap_or(false) {
+                    let shown = here.take(line).unwrap_or(false);
+                    let given = std::mem::take(&mut lock(&here.state).given);
+                    if let Some(all) = all.upgrade().filter(|_| !given.is_empty()) {
+                        for one in given {
+                            if let Some(gave) = all.gave.get() {
+                                gave(&name, one);
+                            }
+                        }
+                    }
+                    if !shown {
                         return;
                     }
                     *lock(&here.heard.0) += 1;
@@ -546,6 +570,11 @@ impl Door {
                         s.answers.insert(id, item["value"].clone());
                     }
                 }
+                "given" => {
+                    if let Some(n) = item["n"].as_u64() {
+                        s.given.push(Given { n, why: item["why"].as_str().map(String::from) });
+                    }
+                }
                 "row" => shown = true,
                 "over" => {
                     shown = true;
@@ -755,6 +784,21 @@ pub(crate) mod tests {
             assert!(Instant::now() < end, "it did not come");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn what_became_of_given_words_is_told_whether_a_page_is_shown_or_not() {
+        let f = folder("given");
+        let doors = Doors::default();
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let t = Arc::clone(&told);
+        doors.on_given(move |tab, one| t.lock().unwrap().push((tab.to_string(), one)));
+        let at = doors.open(&f.0, "1").unwrap();
+        post(&at, json!([{ "what": "given", "n": 7 }, { "what": "given", "n": 8, "why": "stopped" }, { "what": "given" }]));
+        until(|| told.lock().unwrap().len() == 2);
+        assert_eq!(*told.lock().unwrap(), [("1".to_string(), Given { n: 7, why: None }), ("1".into(), Given { n: 8, why: Some("stopped".into()) })]);
+        post(&at, json!([{ "what": "row" }]));
+        assert_eq!(told.lock().unwrap().len(), 2, "each is told once");
     }
 
     #[test]

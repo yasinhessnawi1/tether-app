@@ -2177,6 +2177,42 @@ impl PtyManager {
         crate::guard::is_there(exe, place.as_deref(), Some(id))
     }
 
+    /// Gives a session words of a persona, through Tether's mod. Claude says there from whom they are, and never takes them
+    /// for the person's. Nothing goes through the box, and where the mod is not there nothing goes at all. Err: why not.
+    pub fn give(&self, id: &str, words: &str) -> Result<(), String> {
+        const NOT_TAKEN: &str = "This session did not take the words.";
+        let words = one_line(words);
+        let words = words.trim();
+        if words.is_empty() || words.starts_with('/') {
+            return Err("There is nothing to say, or it is a command. A persona gives none.".into());
+        }
+        self.guard_of(id)?;
+        if !self.inner.doors.live(id) {
+            return Err("Tether's part in this session is not there, so a persona cannot write to it.".into());
+        }
+        self.look_now(id, false);
+        self.box_is_empty(id);
+        if self.held(id).is_some() {
+            return Err("This session is not at rest, or something of the person stands at its prompt.".into());
+        }
+        // Nobody else says something there meanwhile.
+        let Some(Some(_turn)) = self.turn(id) else { return Err("This session is being told something else.".into()) };
+        let at = self.inner.guard.gives(id, words)?;
+        let said = self.inner.doors.order(id, serde_json::json!({ "do": "give", "text": words, "n": at }), Duration::from_secs(3));
+        match said {
+            Some(v) if v["given"] == true => Ok(()),
+            // An older mod, which knows no such order.
+            Some(_) => {
+                self.inner.guard.not_given(id, at);
+                Err(NOT_TAKEN.into())
+            }
+            None => {
+                self.inner.guard.may_be_given(id, at);
+                Err("This session has not answered. Look whether it goes on.".into())
+            }
+        }
+    }
+
     /// Turns that a persona set going need a sign of the guard.
     pub(crate) fn look_for_signs(&self) {
         for id in self.inner.guard.waits() {
@@ -2631,6 +2667,12 @@ impl PtyManager {
         let _ = self.inner.ask_hook.set((exe, place.map(String::from)));
         self.inner.guard.begin(&crate::ask::door(place));
         let terminals = Arc::downgrade(&self.inner);
+        let guard = Arc::downgrade(&self.inner);
+        self.inner.doors.on_given(move |tab, given| {
+            if let Some(inner) = guard.upgrade().filter(|_| given.why.is_some()) {
+                inner.guard.not_given(tab, given.n);
+            }
+        });
         self.inner.asks.on_guard(move |tab, what| {
             let Some(inner) = terminals.upgrade() else { return serde_json::Value::Null };
             let line = tab.and_then(|t| lock(&inner.entries).get(t).map(|e| Arc::clone(&e.line)));
