@@ -158,7 +158,7 @@ mod imp {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::Foundation::{SetHandleInformation, FILETIME, HANDLE_FLAG_INHERIT, HWND, INVALID_HANDLE_VALUE, LPARAM, STILL_ACTIVE};
-    use windows_sys::Win32::System::Console::{AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+    use windows_sys::Win32::System::Console::{AttachConsole, GetStdHandle, SetConsoleCtrlHandler, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
     use windows_sys::Win32::System::SystemInformation::GetTickCount;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -346,6 +346,13 @@ mod imp {
     pub fn spawn_free(cmd: &mut Command) -> std::io::Result<std::process::Child> {
         const ALONE: u32 = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
         cmd.creation_flags(ALONE | CREATE_BREAKAWAY_FROM_JOB).spawn().or_else(|_| cmd.creation_flags(ALONE).spawn())
+    }
+
+    /// The programs started from now on stop on Ctrl+C. What `spawn_free` starts would not, nor anything under it,
+    /// and the holder of every terminal is started like that.
+    pub fn stops_on_ctrl_c() {
+        // SAFETY: only takes numbers.
+        unsafe { SetConsoleCtrlHandler(None, 0) };
     }
 
     /// Reads and writes in the terminal of the program that started this one. What was sent to a
