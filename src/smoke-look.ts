@@ -3813,7 +3813,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await api.fsWriteText("local", was, '{"permissionMode":"default"}\n');
     const calm = () => sleep(CAREFUL_MS + 200);
     const asks = async (tool: string, input: object, offers: object[] = []) => {
-      await api.fsWriteText("local", file, JSON.stringify({ session_id: "aaaaaaaa-0000-4000-8000-000000000012", cwd: env.cwd, permission_mode: "default", transcript_path: was, hook_event_name: "PermissionRequest", tool_name: tool, tool_input: input, permission_suggestions: offers }));
+      await api.fsWriteText("local", file, JSON.stringify({ session_id: "aaaaaaaa-0000-4000-8000-000000000007", cwd: env.cwd, permission_mode: "default", transcript_path: was, hook_event_name: "PermissionRequest", tool_name: tool, tool_input: input, permission_suggestions: offers }));
       tells("/asks " + app + " " + file);
       await must(() => !!card() && !!page(), () => "no card on the page for " + tool + "; screen: " + gist(claude.screenText()), 10000);
       await calm();
@@ -3826,7 +3826,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await click(one(".ses-modal .ses-primary", "Switch on"));
     await noDialog();
     const real = { show: api.askShow, list: api.talkList, stop: api.talkStop };
-    const name = "Move the compost";
+    const name = "Name the beds"; // in sight without scrolling
     try {
       await open(name);
       tells("/runs idle");
