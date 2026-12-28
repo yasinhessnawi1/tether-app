@@ -213,6 +213,7 @@ impl Personas {
             scrubbed: AtomicUsize::new(0),
             forgotten: Mutex::default(),
             wished: Mutex::default(),
+            acts: Mutex::default(),
             files: Mutex::default(),
             refs: Mutex::default(),
             memory: Mutex::default(),

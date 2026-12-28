@@ -608,7 +608,7 @@ mod tests {
         assert!(set.go());
         *set.files.borrow_mut() = Some("two".into());
         assert!(set.go());
-        let ptys = PtyManager::new();
+        let ptys = PtyManager::default();
         guards(&set, &ptys);
         assert!(set.all.stop_act(&set.dir, &ptys, 9).is_err());
         assert_eq!(set.all.stop_act(&set.dir, &ptys, 1), Ok(false));
@@ -636,10 +636,10 @@ mod tests {
     fn a_stop_outlives_a_new_start_until_the_person_writes() {
         let set = Set::new("acts-again");
         assert!(set.go());
-        let ptys = PtyManager::new();
+        let ptys = PtyManager::default();
         guards(&set, &ptys);
         assert_eq!(set.all.stop_act(&set.dir, &ptys, 1), Ok(false));
-        let next = PtyManager::new();
+        let next = PtyManager::default();
         guards(&set, &next);
         for n in 0..2 {
             for guard in [ptys.guard(), next.guard()] {
@@ -672,7 +672,7 @@ mod tests {
             let set = Set::new("acts-way");
             // It has an older one to be stopped by.
             assert!(set.go());
-            let ptys = PtyManager::new();
+            let ptys = PtyManager::default();
             guards(&set, &ptys);
             let guard = ptys.guard();
             guard.give(set.guard.rights());
@@ -729,7 +729,7 @@ mod tests {
         git(&at, &["add", "."]);
         git(&at, &["commit", "-qm", "1"]);
         guard::leaves_a_mark(&program);
-        guard::names(&at, &program);
+        guard::names_programs(&at, &program);
         std::fs::write(at.join("a"), "2").unwrap();
         let _ = std::process::Command::new("git").current_dir(&at).arg("status").output().unwrap();
         assert!(ran.exists(), "it runs where nothing is in the way");
