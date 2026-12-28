@@ -47,6 +47,14 @@ fn find_on_path(name: &str, path: &str) -> Option<String> {
         .map(|p| p.text())
 }
 
+/// For the system's own quit question, where no page is there to say it.
+#[cfg(any(feature = "gui", test))]
+pub fn told_if_not_kept(kept: Result<(), String>, tell: impl FnOnce(String)) {
+    if let Err(e) = kept {
+        tell(format!("The sessions could not be kept running, so Tether did not quit. Nothing has ended.\n\n{e}"));
+    }
+}
+
 /// The shell a terminal tab runs, and its argument.
 pub fn shell(env: &[(String, String)]) -> (String, &'static str) {
     if cfg!(windows) {
@@ -421,6 +429,18 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn when_the_terminals_are_not_kept_somebody_hears_it() {
+        told_if_not_kept(Ok(()), |_| panic!("nothing to say"));
+        let mut heard = String::new();
+        told_if_not_kept(Err("no room on the disk".into()), |why| heard = why);
+        assert!(heard.contains("Nothing has ended") && heard.contains("no room on the disk"), "{heard}");
+        // The question itself needs a window, so this much is read from its text.
+        let app = include_str!("app.rs");
+        let asked = &app[app.find("quit_answer(&answer)").unwrap()..];
+        assert!(asked[..asked.find("None => {}").unwrap()].contains(".show(|_| {})"));
+    }
+
     #[test]
     fn a_program_that_was_just_written_can_be_started_while_others_start() {
         let dir = temp_dir("written");
