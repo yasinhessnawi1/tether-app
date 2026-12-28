@@ -912,33 +912,58 @@ async function viewerFiles(
 
   await check("many frames", async () => {
     const dir = need() + "/page";
-    const page = [
-      "<!doctype html><html><body><img src='inside.svg?tag' onload='window.tag=1' onerror='window.tag=0'><script>",
-      "var t0 = Date.now(), from = performance.now(), tries = 0, first = '';",
-      "function go() { tries++; var i = new Image(); i.onload = function () { end('loaded') }; i.onerror = function () { if (!first) first = 'failed after ' + Math.round(performance.now() - from); if (tries < 60) setTimeout(go, 50); else end('never') }; i.src = 'inside.svg?' + tries; }",
-      "function end(how) { setTimeout(function () { var e = performance.getEntriesByType('resource').map(function (r) { return r.name.split('?')[1] + ':' + r.responseStatus + ':' + Math.round(r.startTime) + '-' + Math.round(r.duration) }); parent.postMessage({ tetherSmoke: 7, t0: t0, how: how, tries: tries, ms: Math.round(performance.now() - from), first: first, tag: window.tag, e: e.slice(0, 5).join(' ') }, '*') }, 200) }",
-      "go();",
-      "</" + "script></body></html>",
-    ].join("\n");
-    await api.fsWriteText("local", dir + "/many.html", page);
-    const all: string[] = [];
-    let got: unknown = null;
-    const onMessage = (ev: MessageEvent) => {
-      if ((ev.data as { tetherSmoke?: number } | null)?.tetherSmoke === 7) got = ev.data;
+    const base = folderUrl(api.fileUrl("/"), dir);
+    const probe = (n: number) => "<img src='inside.svg?tag" + n + "' onload='window.tag=1' onerror='window.tag=0'><script>" +
+      "var from = performance.now(), tries = 0;" +
+      "function go() { tries++; var i = new Image(); i.onload = end; i.onerror = function () { if (tries < 60) setTimeout(go, 20); else end() }; i.src = 'inside.svg?" + n + "-' + tries; }" +
+      "function end() { setTimeout(function () { parent.postMessage({ tetherSmoke: 7, n: " + n + ", tries: tries, ms: Math.round(performance.now() - from), tag: window.tag }, '*') }, 100) } go();</" + "script>";
+    const doc = (body: string) => "<!doctype html><html><head><base href=\"" + base + "\"></head><body>" + body + "</body></html>";
+    const wait = (ms: number) => "<script>var w = performance.now(); while (performance.now() - w < " + ms + ");</" + "script>";
+    const quote = (t: string) => JSON.stringify(t).replace(/</g, "\\u003c");
+    const loaded = (f: HTMLIFrameElement) => new Promise<void>((r) => f.addEventListener("load", () => r(), { once: true }));
+    const place = () => {
+      const f = document.createElement("iframe");
+      f.setAttribute("sandbox", "allow-scripts");
+      f.style.cssText = "position:fixed;left:0;top:0;width:200px;height:100px";
+      return f;
     };
-    window.addEventListener("message", onMessage);
-    const body = await openInEditor2(hd, dir + "/many.html", (b) => !!b.querySelector("iframe, .ed-msg"));
-    const press = (text: string) => Array.from(body.querySelectorAll<HTMLElement>(".ed-banner button")).find((b) => b.textContent === text)?.click();
-    for (let n = 0; n < 20; n++) {
-      got = null;
-      press("Run this page");
-      await until(() => got !== null, 8000);
-      all.push(n + " " + JSON.stringify(got));
-      press("Stop");
-      await sleep(n % 2 ? 1500 : 100);
+    const twice = async (n: number, ms: number) => {
+      const f = place();
+      f.srcdoc = "<!doctype html><p>wait</p>";
+      const l = loaded(f);
+      document.body.append(f);
+      await l;
+      if (ms) await sleep(ms);
+      f.srcdoc = doc(probe(n));
+      return f;
+    };
+    const ways: Record<string, (n: number) => Promise<HTMLIFrameElement>> = {
+      plain: async (n) => { const f = place(); f.srcdoc = doc(probe(n)); document.body.append(f); return f; },
+      twice: (n) => twice(n, 0),
+      "twice after 150": (n) => twice(n, 150),
+      "blocks 100": async (n) => { const f = place(); f.srcdoc = doc(wait(100) + probe(n)); document.body.append(f); return f; },
+      "writes after 100": async (n) => { const f = place(); f.srcdoc = doc("<script>setTimeout(function () { document.open(); document.write(" + quote(doc(probe(n))) + "); document.close() }, 100)</" + "script>"); document.body.append(f); return f; },
+      "writes when a picture came": async (n) => { const f = place(); f.srcdoc = doc("<script>(function t(k) { var i = new Image(); i.onload = function () { document.open(); document.write(" + quote(doc(probe(n))) + "); document.close() }; i.onerror = function () { setTimeout(function () { t(k + 1) }, 10) }; i.src = 'inside.svg?w" + n + "-' + k })(0)</" + "script>"); document.body.append(f); return f; },
+    };
+    let n = 0;
+    for (const [name, make] of Object.entries(ways)) {
+      const all: string[] = [];
+      for (let k = 0; k < 10; k++) {
+        const mine = ++n;
+        let got: { tries: number; ms: number; tag?: number } | null = null;
+        const hear = (ev: MessageEvent) => { if ((ev.data as { n?: number } | null)?.n === mine) got = ev.data as typeof got; };
+        window.addEventListener("message", hear);
+        const from = performance.now();
+        const f = await make(mine);
+        await until(() => got !== null, 5000);
+        window.removeEventListener("message", hear);
+        const g = got as { tries: number; ms: number; tag?: number } | null;
+        all.push(g ? (g.tag ?? "-") + "/" + g.tries + "/" + Math.round(performance.now() - from) : "none");
+        f.remove();
+        await sleep(k % 2 ? 700 : 50);
+      }
+      void api.log("info", "many " + name + " (tag loaded/tries/ms): " + all.join(" "));
     }
-    window.removeEventListener("message", onMessage);
-    for (const a of all) void api.log("info", "many " + a);
     throw new Error("only measured");
   });
 
