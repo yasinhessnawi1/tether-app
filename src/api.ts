@@ -29,6 +29,8 @@ export interface Machine { id: MachineId; label: string; kind: "local" | "ssh" |
 /** What a machine says about itself. `direct`: the connection to it needs no relay; null for this one. */
 export interface About { os: string; arch: string; version: string; claude: boolean; direct: boolean | null; }
 
+export type CommandFound = { state: "found" | "other" | "add" | "taken"; at: string } | { state: "line"; line: string; file: string } | { state: "unknown" | "notInstalled" };
+
 /** One setting as a device shows it, which may be older or newer than this one. `to` empty: only shown, with `where` it is done. */
 export interface SettingOf { word: string; name: string; part: string; value: string; now: string; to: [word: string, text: string][]; where: string }
 export interface SettingsOf { settings: SettingOf[]; changes: { at: number; text: string }[]; note: string }
@@ -591,6 +593,10 @@ export const api = {
   settingsOf: (machine: MachineId) => invoke<SettingsOf>("settings_of", { machine }),
   /** With `ask` in the answer nothing was changed: the person has to say yes to it first, then `sure`. */
   settingsSetOn: (machine: MachineId, word: string, to: string, sure: boolean) => invoke<SettingDone>("settings_set", { machine, word, to, sure }),
+  /** Whether the person's own terminals on this Mac find `tether`. */
+  commandLook: () => invoke<CommandFound>("command_look"),
+  /** Puts the link. For the person's click alone. */
+  commandAdd: () => invoke<CommandFound>("command_add"),
   /** What other computers changed in the settings here, the newest last. */
   settingsChanges: () => invoke<{ at: number; text: string }[]>("settings_changes"),
   /** What Claude remembers on this computer, per account. */

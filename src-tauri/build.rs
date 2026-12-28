@@ -166,6 +166,8 @@ const COMMANDS: &[&str] = &[
     "own_put",
     "own_share",
     "own_about",
+    "command_look",
+    "command_add",
     "settings_changes",
     "settings_of",
     "settings_set",

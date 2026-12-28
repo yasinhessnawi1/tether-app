@@ -133,7 +133,7 @@ some company networks block these, and then only their IT can allow it.
 
 `tether settings` shows and changes the settings in a terminal, with `--on <device>` those of a paired computer or
 server; `tether settings updates when-i-say` keeps a server at its version until `tether update`. On a Mac the command
-is there in the terminals of Tether. What gives rights is only shown, and a Claude session changes nothing with it.
+is there in the terminals of Tether; Settings, About, adds it to your own. What gives rights is only shown, and a Claude session changes nothing with it.
 
 Where a pairing or a connection does not work, `tether check` in a terminal, or "Check the Connections" in
 the menu Devices, goes through it step by step: this Tether, the two servers, and each paired machine. It says what works,

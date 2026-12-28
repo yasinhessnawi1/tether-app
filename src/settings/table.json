@@ -40,5 +40,6 @@
   "project": { "part": "apps", "name": "Buttons of the project in front", "level": "never", "also": "links dev server address", "show": { "word": "project-buttons", "where": "Settings, Apps, in the window" } },
   "version": { "part": "about", "name": "Version", "level": "free", "show": { "word": "version", "where": "tether update, or Check for Updates in the menu", "everywhere": true } },
   "updates": { "part": "about", "name": "Updates", "level": "never", "also": "new version check", "set": [
-    { "word": "updates", "at": ["here", "updates"], "usual": "by-themselves", "everywhere": true, "to": [["by-themselves", true, "by themselves"], ["when-i-say", false, "only when I say"]] }] }
+    { "word": "updates", "at": ["here", "updates"], "usual": "by-themselves", "everywhere": true, "to": [["by-themselves", true, "by themselves"], ["when-i-say", false, "only when I say"]] }] },
+  "command": { "part": "about", "name": "The tether command", "level": "never", "mac": true, "also": "terminal shell path link cli", "show": { "word": "command", "where": "Settings, About, in the window" } }
 }
