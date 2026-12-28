@@ -3,7 +3,9 @@ import { api, type About, type Machine, type SessionInfo } from "../api";
 import type { AppCtx } from "../ctx";
 import { h, shortPath } from "../dom";
 import { errText } from "../sessions/modal";
-import { setSign, sign } from "../ui/icons";
+import { LEVELS } from "../layout/bar";
+import { openSettingsOf } from "../settings/of";
+import { icon, setSign, sign } from "../ui/icons";
 import { openAccountsDialog } from "./accounts";
 import { openOwnDialog } from "../own/dialog";
 import { askingText } from "../own/pure";
@@ -79,10 +81,12 @@ export function mountDevicesPane(ctx: AppCtx, data: DevicesData): DevicesPane {
     const list = h("div", { class: "dev-list" });
     const accounts = h("button", { class: "dev-link", type: "button", title: "Sign in your Claude accounts on this machine" }, "Accounts");
     accounts.addEventListener("click", () => openAccountsDialog(ctx, m));
+    const settings = h("button", { class: "ses-icon-btn dev-set", type: "button", title: "Settings of " + (m.label || m.id), "aria-label": "Settings of " + (m.label || m.id), "aria-haspopup": "dialog", "data-agent": LEVELS.settings }, icon("settings"));
+    settings.addEventListener("click", () => openSettingsOf(ctx, m));
     const box = h(
       "section",
       { class: "dev-card" },
-      h("div", { class: "dev-head" }, mark, h("span", { class: "dev-name" }, m.label || m.id), m.kind === "peer" ? accounts : null, info),
+      h("div", { class: "dev-head" }, mark, h("div", { class: "dev-what" }, h("span", { class: "dev-name" }, m.label || m.id), m.kind === "peer" ? accounts : null, info), settings),
       h("div", { class: "dev-row" }, folder, term, claude),
       form,
       list,

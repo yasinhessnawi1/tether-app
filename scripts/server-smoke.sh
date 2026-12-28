@@ -39,6 +39,12 @@ grep -q "Paired with" "$work/pair.log" || fail "not paired"
 for _ in $(seq 1 80); do a status > "$work/status.log"; ! grep -q "online for paired" "$work/status.log" || break; sleep 0.25; done
 grep -q "online for paired" "$work/status.log" || fail "not online"
 if [ "$sd" ]; then
+  # Not started with the machine any more, and again: the service itself runs on.
+  a settings starts-with-computer off | grep -q "cannot be reached" || fail "nothing says what that means"
+  [ "$(systemctl --user is-enabled tether)" = disabled ] && systemctl --user is-active tether >/dev/null || fail "off: still started with the machine, or stopped"
+  a settings starts-with-computer | grep -q "[*] off" || fail "off is not kept"
+  a settings starts-with-computer on >/dev/null
+  [ "$(systemctl --user is-enabled tether)" = enabled ] && systemctl --user is-active tether >/dev/null || fail "on: not started with the machine"
   # Where the machine does not let it stay after the last logout, it says so.
   mkdir "$work/fake"; printf '#!/bin/sh\necho Linger=no\n' > "$work/fake/loginctl"; chmod +x "$work/fake/loginctl"
   if grep -q enable-linger "$work/pair.log" "$work/status.log"; then fail "it may stay, and says that it may not"; fi
@@ -50,6 +56,9 @@ if [ "$sd" ]; then
 fi
 name=$(b status | sed -n 's/^  \(.*\)  (.*/\1/p')
 b check "$name" || fail "no answer"
+# The settings there are the person's: their own computers may change them, a server may not.
+if b settings --on "$name" session-pages on > "$work/settings.log" 2>&1; then fail "a server changed the settings of another one"; fi
+grep -q "no server" "$work/settings.log" || fail "it does not say why"
 # Not through b: the pid must be the program's own.
 HOME="$work/b" SHELL=/bin/sh "$bin" serve > "$work/serve.log" 2>&1 & serve=$!
 for _ in $(seq 1 40); do grep -q ": online as" "$work/serve.log" && break; sleep 0.25; done
@@ -75,6 +84,10 @@ grep -q "It keeps control of this machine" "$work/join2.log" || fail "join took 
 wait $pairing || fail "the second pairing"
 [ "$(cut -d' ' -f1 "$lock")" = "$before" ] || fail "the service went offline for a join"
 a status | grep "both ways" >/dev/null || fail "not both ways"
+# Asked through the service.
+other=$(a status | sed -n 's/^  \(.*\)  (.*/\1/p')
+if a settings --on "$other" > "$work/settings.log" 2>&1; then fail "a server reads the settings of another one"; fi
+grep -q "no server" "$work/settings.log" || fail "not asked through the service"
 
 # One account that was signed in through Tether, and one that was there before.
 if [ -z "$sd" ]; then

@@ -9,7 +9,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
-use crate::{again, ask, call, carry, cli, desk, dictate, disk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, news, notch, over_ssh, own, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, sessions, shelf, source, ssh_back, standing, switch, talk, telegram, update, util, written};
+use crate::{again, ask, call, carry, cli, desk, dictate, disk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, news, notch, over_ssh, own, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, sessions, settings, shelf, source, ssh_back, standing, switch, talk, telegram, update, util, written};
 
 pub const MAIN_WINDOW: &str = "main";
 /// What a line of the menu does, by its id in src/commands.ts.
@@ -296,7 +296,10 @@ fn keep_looking(app: AppHandle) {
                 crate::word::say(&found);
             }
             match found {
-                Ok(Some(_)) => drop(app.emit(EVENT_UPDATE_READY, ())),
+                Ok(Some(new)) => {
+                    update::note_waiting(&new.version);
+                    drop(app.emit(EVENT_UPDATE_READY, ()));
+                }
                 Ok(None) => {}
                 Err(e) => eprintln!("no look for a new version: {e}"),
             }
@@ -1339,6 +1342,9 @@ pub fn run() {
             own::commands::own_put,
             own::commands::own_share,
             own::commands::own_about,
+            settings::commands::settings_changes,
+            settings::commands::settings_of,
+            settings::commands::settings_set,
             update_state,
             update_check,
             update_restart,
@@ -1378,7 +1384,7 @@ pub fn run() {
             }
             save_frame();
             // The person quit with a new version ready: the next start is that one.
-            if let (Some(new), false) = (update::ready(), SWAPPING.load(Ordering::SeqCst)) {
+            if let (Some(new), false) = (update::ready().filter(|_| settings::updates_alone()), SWAPPING.load(Ordering::SeqCst)) {
                 if let Err(e) = update::swap_after_exit(&new, update::Open::No) {
                     eprintln!("the new version is not in place yet: {e}");
                 }

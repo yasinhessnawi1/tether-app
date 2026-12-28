@@ -65,6 +65,11 @@ name = "limit"
 path = "tests/limit.rs"
 harness = false
 
+[[test]]
+name = "settings"
+path = "tests/settings.rs"
+harness = false
+
 [profile.dev]
 debug = 0
 incremental = true
