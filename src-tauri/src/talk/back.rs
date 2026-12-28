@@ -640,10 +640,12 @@ mod tests {
     /// They take over the rights of the person's own folder, as Tether's folder does. Everyone (WD), signed-in people
     /// (AU), users (BU) and guests (BG) are not among them.
     #[cfg(windows)]
-    fn only_the_person(p: &Path, _: bool) {
-        let acl = Command::new("powershell").args(["-NoProfile", "-Command", "(Get-Acl -LiteralPath $env:AT).Sddl"]).env("AT", p).output().unwrap();
-        let acl = String::from_utf8_lossy(&acl.stdout).trim().to_string();
-        assert!(acl.contains("D:") && !["WD", "AU", "BU", "BG"].iter().any(|who| acl.contains(&format!(";;;{who})"))), "{}: {acl}", p.display());
+    fn only_the_person(p: &Path, folder: bool) {
+        // Get-Acl stands in a module, which this PowerShell does not find under a newer one.
+        let ask = format!("[IO.{}]::GetAccessControl($env:AT).Sddl", if folder { "Directory" } else { "File" });
+        let out = Command::new("powershell").args(["-NoProfile", "-Command", &ask]).env("AT", p).output().unwrap();
+        let acl = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        assert!(acl.contains("D:") && !["WD", "AU", "BU", "BG"].iter().any(|who| acl.contains(&format!(";;;{who})"))), "{}: {acl} {}", p.display(), String::from_utf8_lossy(&out.stderr));
     }
 
     #[test]
