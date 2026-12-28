@@ -83,8 +83,8 @@ function Run-Window($name, $checks, $more) {
 try {
   foreach ($r in $runs -split ' ') {
     As-New
-    New-Item -ItemType Directory -Force "$fx\scratch\frames\.docs\dashboard", "$fx\scratch\frames\held\.docs\dashboard" | Out-Null
-    if ($r -eq 'ui') { Run-Window ui 'ui,viewer,hostile' @{} }
+    New-Item -ItemType Directory -Force "$fx\scratch\frames\.docs\dashboard", "$fx\scratch\frames\held\.docs\dashboard", "$fx\scratch\frames\more-pk\.docs\dashboard", "$fx\scratch\frames\more-pn\.docs\dashboard" | Out-Null
+    if ($r -eq 'ui') { Run-Window ui 'ui,viewer,hostile' @{ TETHER_SMOKE_HAND = "$fx\hand".Replace('\', '/'); TETHER_SMOKE_TIMEOUT_MS = '900000' } }
     elseif ($r -match '^look-(hands|pictures|page)$') {
       Run-Window $r look @{ TETHER_SMOKE_PART = $Matches[1]; TETHER_SMOKE_SCREEN = '1'; TETHER_SMOKE_PAGE = 'http://127.0.0.1:8140/'; TETHER_SMOKE_HAND = "$fx\hand".Replace('\', '/'); TETHER_SMOKE_PICTURES = "$fx\scratch".Replace('\', '/'); TETHER_SMOKE_TIMEOUT_MS = '600000' }
     } else { throw "unknown run: $r" }

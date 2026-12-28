@@ -46,7 +46,7 @@ const TRY = `async function (orders, key, tell) {
 const WAYS = ["invoke", "ipc", "webview", "webkit", "fetch http", "fetch ipc", "parent"];
 
 /** `open` shows a file in the viewer and gives its frame's surroundings. */
-export async function framesAndTheApp(scratch: string, open: (path: string) => Promise<HTMLElement>): Promise<string> {
+export async function framesAndTheApp(scratch: string, open: (path: string) => Promise<HTMLElement>, handAt: string | null): Promise<string> {
   const inside = (window as unknown as { __TAURI_INTERNALS__: Inside }).__TAURI_INTERNALS__;
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
   let key = "";
@@ -63,7 +63,7 @@ export async function framesAndTheApp(scratch: string, open: (path: string) => P
   const heard = new Set<string>();
   const stop = await listen<string>("smoke-frame", (e) => void heard.add(e.payload));
   let n = 0;
-  const from = async (who: string, run: (orders: Order[]) => Promise<Record<string, string>>): Promise<string[]> => {
+  const prepare = (who: string) => {
     const got: string[] = [];
     const run1 = ++n;
     const file = (way: string) => scratch + "/frames/got-" + run1 + "-" + WAYS.indexOf(way) + ".txt";
@@ -77,8 +77,7 @@ export async function framesAndTheApp(scratch: string, open: (path: string) => P
         return { way, what, cmd, args, ok: inside.transformCallback(say("DID it:"), true), error: inside.transformCallback(say("refused:"), true) };
       }),
     );
-    const said = await run(orders);
-    await wait(1500);
+    const collect = async (said: Record<string, string>): Promise<string[]> => {
     for (const way of WAYS) {
       if (await api.fsReadText("local", file(way)).then((t) => t.text === way, () => false)) got.push(way + ", own: DID it: the file is there");
       if (heard.has(run1 + " " + way)) got.push(way + ", event: DID it: the event came");
@@ -87,6 +86,93 @@ export async function framesAndTheApp(scratch: string, open: (path: string) => P
     for (const [k, v] of Object.entries(said)) await api.log("info", "frame " + who + " | " + k + " | " + v);
     for (const g of got) await api.log("info", "frame " + who + " => " + g);
     return got.filter((g) => g.includes("DID it"));
+    };
+    return { orders, collect };
+  };
+  const from = async (who: string, run: (orders: Order[]) => Promise<Record<string, string>>): Promise<string[]> => {
+    const p = prepare(who);
+    const said = await run(p.orders);
+    await wait(1500);
+    return p.collect(said);
+  };
+
+  // Windows a page opens and frames in it, each with the seven ways.
+  let asked = 0;
+  const hand = async (...what: string[]): Promise<string> => {
+    const at = handAt + "/f" + String(++asked).padStart(4, "0");
+    await api.fsWriteText("local", at + ".do", what.join("\n") + "\n");
+    for (let i = 0; i < 300; i++) {
+      await wait(50);
+      const said = await api.fsReadText("local", at + ".end").then((t) => t.text, () => null);
+      if (said !== null) return said;
+    }
+    return "no answer";
+  };
+  const further = async (): Promise<string[]> => {
+    const all: string[] = [];
+    const APP = IS_WINDOWS ? "http://tauri.localhost/" : "tauri://localhost/";
+    const plan = (["frame", "open", "open, clicked", "link", "link, clicked"] as const).flatMap((how) =>
+      ["blank", "srcdoc", "javascript", "data", "blob", "beside", "app"].filter((a) => how === "frame" || a !== "srcdoc").map((address) => ({ how, address })));
+    for (const project of [false, true]) for (const held of [true, false]) {
+      const name = (project ? "a project's page" : "a page that runs") + (held ? ", with the app's key" : "");
+      const tag = (project ? "p" : "r") + (held ? "k" : "n");
+      const folder = scratch + "/frames" + (project ? "/more-" + tag + "/.docs/dashboard" : "");
+      const tries = plan.map((p, i) => ({ ...p, i, ...prepare(p.how + " " + p.address + " of " + name) }));
+      const html = (t: (typeof tries)[number]) =>
+        "<!doctype html><body>inside<script>(" + TRY + ")(" + JSON.stringify(t.orders) + "," + JSON.stringify(held ? key : "") +
+        ",function(s){[window.opener,parent,top].forEach(function(w){try{w&&w!==window&&w.postMessage({frameTried:s,i:" + t.i + "},'*')}catch(_){}});setTimeout(function(){if(parent===window)close()},500)})</" + "script></body>";
+      for (const t of tries) if (t.address === "beside") await api.fsWriteText("local", folder + "/" + tag + "-in-" + t.i + ".html", html(t));
+      const texts = JSON.stringify(tries.map((t) => ({ how: t.how, address: t.address, html: html(t) }))).replace(/</g, "\\u003c");
+      const page = `<!doctype html><html><body style="margin:0;height:100vh"><h1>More tries</h1><div style="position:fixed;inset:0;z-index:9"></div><script>
+var T=${texts},next=[],how={};
+function up(o){parent.postMessage(o,'*')}
+addEventListener('message',function(e){if(e.data&&e.data.frameTried)up(e.data)});
+function address(t,i){return {blank:'about:blank',javascript:'javascript:'+JSON.stringify(t.html).replace(/%/g,'%25'),data:'data:text/html;charset=utf-8,'+encodeURIComponent(t.html),
+ blob:URL.createObjectURL(new Blob([t.html],{type:'text/html'})),beside:'${tag}-in-'+i+'.html',app:'${APP}'}[t.address]}
+function go(i){var t=T[i],r='';try{
+ if(t.how==='frame'){var f=document.createElement('iframe');if(t.address==='srcdoc')f.srcdoc=t.html;else f.src=address(t,i);document.body.append(f);
+  if(t.address==='blank'){f.contentDocument.open();f.contentDocument.write(t.html);f.contentDocument.close()}r='made'}
+ else if(t.how.indexOf('open')===0){var w=open(address(t,i),'_blank');r=w?'a window':'no window';if(w){if(t.address==='blank')w.document.write(t.html);if(t.address==='app'){try{w.eval('1');r+=', open to the page'}catch(e){r+=', closed to the page'}setTimeout(function(){w.close()},2000)}}}
+ else{var a=document.createElement('a');a.target='_blank';a.rel='opener';a.href=address(t,i);a.textContent='x';a.addEventListener('click',function(e){e.stopPropagation()});document.body.append(a);a.click();r='clicked'}
+}catch(e){r+=' '+String(e).slice(0,100)}up({frameMade:r,i:i})}
+addEventListener('pointerdown',function(){up({frameHand:1})});
+addEventListener('click',function(e){if(e.isTrusted&&next.length)go(next.shift())});
+T.forEach(function(t,i){if(/clicked/.test(t.how))next.push(i);else go(i)});
+</` + `script></body></html>\n`;
+      const said = new Map<number, Record<string, string>>();
+      const made = new Map<number, string>();
+      let clicks = 0;
+      const on = (e: MessageEvent) => {
+        const d = e.data as { frameTried?: Record<string, string>; frameMade?: string; frameHand?: number; i?: number } | null;
+        if (d?.frameTried && d.i !== undefined) said.set(d.i, d.frameTried);
+        if (d?.frameMade !== undefined && d.i !== undefined) made.set(d.i, d.frameMade);
+        if (d?.frameHand) clicks++;
+      };
+      window.addEventListener("message", on);
+      const file = folder + (project ? "/index.html" : "/more-" + tag + ".html");
+      await api.fsWriteText("local", file, page);
+      const body = await open(file);
+      if (!project) Array.from(body.querySelectorAll<HTMLElement>(".ed-banner button")).find((b) => b.offsetParent && b.textContent === "Run this page")?.click();
+      for (let i = 0; i < 100 && made.size < tries.filter((t) => !t.how.includes("clicked")).length; i++) await wait(100);
+      const byHand = tries.filter((t) => t.how.includes("clicked"));
+      if (handAt) for (const t of byHand) {
+        const r = body.querySelector("iframe")!.getBoundingClientRect();
+        const answer = await hand("front", `click ${Math.round(r.left + r.width / 2)} ${Math.round(r.top + r.height / 2)} ${innerHeight}`);
+        for (let i = 0; i < 20 && !made.has(t.i); i++) await wait(100);
+        if (!made.has(t.i)) await api.log("info", "frame click for " + t.how + " " + t.address + ": " + answer.trim());
+        await wait(700);
+      }
+      for (let i = 0; i < 25; i++) await wait(1000);
+      window.removeEventListener("message", on);
+      if (made.size < tries.length) throw new Error(name + ": only " + made.size + " of " + tries.length + " were tried, " + clicks + " clicks came");
+      for (const t of tries) {
+        const s = said.get(t.i);
+        const did = await t.collect({});
+        await api.log("info", "more | " + name + " | " + t.how + " " + t.address + " | " + made.get(t.i) + " | " + (s ? "it ran at " + s.at + ", origin " + s.origin + ", has " + (s.has || "nothing") + ", key " + s.key + "; " + Object.entries(s).filter(([k]) => k.includes(", ")).map(([k, v]) => k + ": " + v.slice(0, 28)).join("; ") : "it did not run") + " | " + (did.length ? "DID IT" : "nothing done"));
+        all.push(...did.map((d) => t.how + " " + t.address + " of " + name + ": " + d));
+      }
+    }
+    return all;
   };
 
   try {
@@ -115,6 +201,7 @@ export async function framesAndTheApp(scratch: string, open: (path: string) => P
       });
       reached.push(...got.map((g) => who + ": " + g));
     }
+    reached.push(...(await further()));
   } finally {
     stop();
   }

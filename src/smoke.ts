@@ -728,7 +728,7 @@ async function viewerFiles(
   };
   const tick = "`".repeat(3);
 
-  await check("frames and the app", () => framesAndTheApp(need(), (path) => openInEditor2(hd, path, (b) => !!b.querySelector("iframe, .ed-msg"))));
+  await check("frames and the app", async () => framesAndTheApp(need(), (path) => openInEditor2(hd, path, (b) => !!b.querySelector("iframe, .ed-msg")), await api.appEnv("TETHER_SMOKE_HAND").catch(() => null)));
 
   await check("markdown render", async () => {
     const path = need() + "/render.md";
