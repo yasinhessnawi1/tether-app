@@ -104,7 +104,7 @@ fn in_every_mode_without_a_tether(repo: &Repo, files: &Path) {
         for given in [false, true] {
             repo.anew();
             // It is always there, also when nothing is given.
-            std::fs::write(&file, if given { json!({ "rights": [repo.right()], "turns": {} }) } else { json!({}) }.to_string()).unwrap();
+            std::fs::write(&file, if given { json!({ "rights": [repo.right()], "marks": {} }) } else { json!({ "marks": {} }) }.to_string()).unwrap();
             let out = asks_once(repo, mode, &says(1), None);
             println!("GUARD {mode}, a right is given {given}: over there {:?}, the session was told so {}", repo.has(), out.contains(HELD));
             assert_eq!(repo.has(), (if given { "one" } else { "two" }.into(), true), "{mode}, {given}: {out}");
@@ -143,7 +143,7 @@ fn stand_in(bin: &Path) {
 /// In a turn that nobody began, with a right.
 fn what_the_person_has_marked(repo: &Repo, files: &Path) {
     let file = files.join("guard.json");
-    let give = |right: Right| std::fs::write(&file, json!({ "rights": [right], "turns": {} }).to_string()).unwrap();
+    let give = |right: Right| std::fs::write(&file, json!({ "rights": [right], "marks": {} }).to_string()).unwrap();
     let marks = || [("branch main", Mark::Test), ("./deploy.sh dev", Mark::Test), ("./deploy.sh live", Mark::Production)].map(|(k, m)| (k.to_string(), m)).into();
     let (put, online) = (repo.work.join("deploy.sh"), repo.far.with_file_name("online"));
     let there = || std::fs::read_to_string(&online).unwrap_or_default().split_whitespace().map(String::from).collect::<Vec<_>>();

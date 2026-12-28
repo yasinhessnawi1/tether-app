@@ -233,6 +233,8 @@ struct Known {
     known: HashMap<String, Vec<Turn>>,
     /// Only what Tether typed for nobody comes into the file.
     sent: HashMap<String, Vec<Sent>>,
+    /// A file that does not speak of them is of an older Tether, and says nothing about them.
+    #[serde(default = "Marks::lost")]
     marks: Marks,
     over: Vec<Over>,
     #[serde(skip)]
@@ -540,11 +542,19 @@ fn git_of(folder: &Path) -> Option<Result<PathBuf, ()>> {
     })
 }
 
+/// How long a file is, and when it was written. None: it is not there.
+type Stamp = Option<(u64, std::time::SystemTime)>;
+
+fn stamp(file: &Path) -> Stamp {
+    let about = std::fs::metadata(file).ok()?;
+    Some((about.len(), about.modified().ok()?))
+}
+
 #[derive(Default)]
 struct State {
     file: Option<PathBuf>,
-    /// What the file says.
-    written: Option<Vec<u8>>,
+    /// What the file says, and how it was when it was written.
+    written: Option<(Vec<u8>, Stamp)>,
     known: Known,
     /// The terminals whose program has called the guard, so it has one.
     heard: HashSet<String>,
@@ -590,9 +600,10 @@ impl Guard {
     pub(crate) fn begin(&self, dir: &Path) {
         let mut s = self.lock();
         let file = dir.join(FILE);
-        // Without a file it is the first start here. From then on there is always one, so if it is missing without a Tether,
-        // it was lost.
-        let first = matches!(std::fs::symlink_metadata(&file), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        // Without it, and without the others that a guard keeps, it is the first start here. From then on it is always there,
+        // so if it is missing, it was lost.
+        let is_none = |file: PathBuf| matches!(std::fs::symlink_metadata(file), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        let first = [file.clone(), dir.join(super::through::FILE), s.home().join(super::began::FILE)].into_iter().all(is_none);
         let mut known = read(&file).unwrap_or_else(|| Known { marks: if first { Marks::default() } else { Marks::lost() }, ..Known::default() });
         for r in &mut known.rights {
             r.was = r.own.take().or(r.was.take());
@@ -957,14 +968,14 @@ impl State {
             known.came.values_mut().flatten().filter(|c| !c.ours || c.by == By::Owner).for_each(|c| c.words.clear());
         }
         let text = serde_json::to_vec(&known).unwrap_or_default();
-        if self.written.as_ref() == Some(&text) {
+        if self.written.as_ref().is_some_and(|(said, at)| *said == text && at.is_some() && *at == stamp(file)) {
             return true;
         }
         let done = crate::peer::store::write_private(file, &text);
         if let Err(e) = &done {
             eprintln!("tether: what the guard goes by without Tether: {e}");
         }
-        self.written = done.is_ok().then_some(text);
+        self.written = done.is_ok().then(|| (text, stamp(file)));
         self.written.is_some()
     }
 }

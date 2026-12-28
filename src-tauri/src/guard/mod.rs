@@ -281,13 +281,16 @@ fn names(input: &Value, transcript: &str) -> bool {
     }
 }
 
-/// Whether a command or an edit names the folder in which Tether keeps its files, or happens in it.
+/// Whether a command or an edit names the folder in which Tether keeps its files, as a whole or by its last part, or one
+/// of the two files by which the guard goes. Or it happens in there. More of a command is not understood.
 fn in_folder_of_tether(input: &Value, cwd: &Path, dir: &Path) -> bool {
-    let home = plain(&crate::util::home());
-    [dir.to_path_buf(), crate::machines::config_dir()].iter().filter(|d| d.is_absolute()).any(|d| {
-        let name = plain(&d.to_string_lossy());
-        cwd.starts_with(d) || says(input, &name) || name.strip_prefix(&home).is_some_and(|n| n.len() > 1 && says(input, n))
-    })
+    let all = plain(&dir.to_string_lossy());
+    let top = all.strip_suffix(&format!("/{}", crate::lent::PLACE)).or_else(|| all.strip_suffix(&format!("/{}", crate::lent::ALONE))).unwrap_or(&all);
+    let last = top.rsplit('/').next().unwrap_or_default();
+    // Where the project itself lies in a folder with that name, only the whole path says which one is meant.
+    let here = plain(&cwd.to_string_lossy());
+    let own = part(&here, last, true);
+    here == top || here.starts_with(&format!("{top}/")) || says(input, &|s| part(s, "guard.json", false) || part(s, "ask.json", false) || part(s, top, false) || (!own && part(s, last, true)))
 }
 
 /// A path however a shell or a system writes it.
@@ -295,15 +298,20 @@ fn plain(text: &str) -> String {
     text.replace("\\ ", " ").replace('\\', "/").replace(['"', '\''], "").to_lowercase()
 }
 
-/// Whether this folder stands in it, and not another one whose name only begins so.
-fn says(input: &Value, folder: &str) -> bool {
+/// Whether this stands in it as a whole. `path`: and with something before or behind it, so that it is no word.
+fn part(text: &str, name: &str, path: bool) -> bool {
+    let whole = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric() && !matches!(c, '-' | '_' | '.'));
+    !name.is_empty() && text.match_indices(name).any(|(n, _)| {
+        let (before, behind) = (text[..n].chars().next_back(), text[n + name.len()..].chars().next());
+        whole(before) && whole(behind) && (!path || before == Some('/') || behind == Some('/'))
+    })
+}
+
+fn says(input: &Value, is: &dyn Fn(&str) -> bool) -> bool {
     match input {
-        Value::String(s) => {
-            let s = plain(s);
-            s.match_indices(folder).any(|(n, f)| !s[n + f.len()..].starts_with(|c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.')))
-        }
-        Value::Array(all) => all.iter().any(|v| says(v, folder)),
-        Value::Object(all) => all.values().any(|v| says(v, folder)),
+        Value::String(s) => is(&plain(s)),
+        Value::Array(all) => all.iter().any(|v| says(v, is)),
+        Value::Object(all) => all.values().any(|v| says(v, is)),
         _ => false,
     }
 }
