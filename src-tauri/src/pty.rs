@@ -334,18 +334,16 @@ impl Line {
     }
 
     /// A prompt was refused: its words stand in the box again (seen with the real Claude Code), whoever sent them.
-    /// Returns those of Tether.
-    fn is_refused(&mut self, at: u64) -> Option<Ours> {
+    fn is_refused(&mut self, at: u64) {
         self.refused = at;
         let ours = self.ours.as_mut().filter(|o| o.at <= at).map(|o| {
             o.back = Some(at);
-            o.clone()
+            o.at
         });
         // Unless the person has sent what stands there since.
-        if self.entered.is_none_or(|e| e <= at || ours.as_ref().is_some_and(|o| o.at == e)) {
+        if self.entered.is_none_or(|e| e <= at || ours == Some(e)) {
             (self.touched, self.sent, self.entered) = (true, false, None);
         }
-        ours
     }
 
     /// Its terminal does not tell what it does, or whether its box is empty.
@@ -2214,11 +2212,9 @@ impl PtyManager {
                 continue;
             }
             let said = self.inner.doors.order(id, serde_json::json!({ "do": "take", "text": o.words }), Duration::from_millis(1500));
-            if said.is_some_and(|v| v["taken"] == true) {
-                // The guard first: until it knows, the person's own next words could be taken for those.
-                if !self.emptied(id) {
-                    turn.touch(false);
-                }
+            // Also when an earlier try has taken them.
+            if said.is_some_and(|v| v["taken"] == true || v["empty"] == true) {
+                self.empties(id, &turn);
             }
         }
     }
@@ -2348,15 +2344,20 @@ impl PtyManager {
         if l.touched && l.menu != Menu::Open && l.typed == typed && crate::standing::arrived(l.entered, &seen.says.end) {
             (l.touched, l.sent, l.entered) = (false, false, None);
         }
-        let refused = seen.says.end.refused.filter(|at| *at > l.refused).and_then(|at| l.is_refused(at));
+        // The guard hears it under the lock: the next prompt asks here first.
+        let refused = seen.says.end.refused.filter(|at| *at > l.refused);
+        let missed = refused.is_some_and(|at| {
+            l.is_refused(at);
+            self.inner.guard.refused(id, at)
+        });
         let now = crate::shelf::now();
         // It has arrived, or something else became of it.
         if l.ours.as_ref().is_some_and(|o| if o.back.is_some() { !l.touched && crate::standing::arrived(o.back, &seen.says.end) } else { now.saturating_sub(o.at) > FOLLOWS || (seen.says.end.refused.is_none() && crate::standing::arrived(Some(o.at), &seen.says.end)) }) {
             l.ours = None;
         }
-        if let Some(o) = refused.filter(|o| o.by == By::Persona) {
+        if missed {
             drop(l);
-            self.inner.guard.refused(id, &o.words);
+            self.inner.guard.tell_missed();
             l = lock(&line);
         }
         // Over ssh there is no file of it here, and the start has said it.
@@ -2366,61 +2367,53 @@ impl PtyManager {
     /// Whether the box of this session is empty, from the one who sees it: the ear that a session has that
     /// is shown as a page. It clears what was only guessed from the keys.
     fn box_is_empty(&self, id: &str) -> bool {
-        let Some(line) = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line)) else { return false };
-        let typed = {
-            let l = lock(&line);
-            if !l.touched || !l.menu.shut() || !l.at_prompt() || crate::shelf::now().saturating_sub(l.refused) < PUT_BACK {
-                return !l.touched;
-            }
-            l.typed
-        };
-        if !self.inner.doors.live(id) {
-            return false;
+        match self.turn(id) {
+            Some(Some(turn)) => self.empties(id, &turn),
+            _ => false,
         }
-        let said = self.inner.doors.order(id, serde_json::json!({ "do": "read" }), Duration::from_millis(1500));
-        let empty = said.is_some_and(|v| v["text"].as_str() == Some(""));
-        let mut l = lock(&line);
-        if empty && l.typed == typed {
-            let theirs = l.entered.is_none() && l.ours.as_ref().is_some_and(|o| o.back.is_some());
-            (l.touched, l.sent, l.entered) = (false, false, None);
-            if theirs {
-                drop(l);
-                self.emptied(id);
-                l = lock(&line);
-            }
-        }
-        !l.touched
     }
 
-    /// The only one who tells the guard that a persona's words are gone from this box: it is seen empty, nothing is on
-    /// its way out of it, and nothing on its way back.
-    pub(crate) fn emptied(&self, id: &str) -> bool {
-        let Some(line) = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line)) else { return false };
-        let still = |l: &Line| l.entered.is_none() && l.ours.as_ref().is_none_or(|o| o.back.is_some());
+    /// The same for whoever has the turn there, so nobody else puts words into the box meanwhile. Only here the guard
+    /// hears that the words of a persona are gone from it, and as long as it does not know that, the box is not empty.
+    pub(crate) fn empties(&self, id: &str, turn: &Turn) -> bool {
+        let line = &turn.line;
+        let theirs = self.inner.guard.expects(id);
+        // Nothing is on its way out of the box, or back into it.
+        let quiet = |l: &Line| l.entered.is_none() && l.rested.is_some_and(|r| r.elapsed() >= Duration::from_millis(PUT_BACK));
+        let ready = |l: &Line| l.menu.shut() && l.at_prompt() && crate::shelf::now().saturating_sub(l.refused) >= PUT_BACK && (!theirs || quiet(l));
         let before = {
-            let l = lock(&line);
-            if !still(&l) || crate::shelf::now().saturating_sub(l.refused) < PUT_BACK {
-                return false;
+            let l = lock(line);
+            if !(l.touched || theirs) || !ready(&l) {
+                return !l.touched;
             }
             (l.typed, l.refused)
         };
-        let said = self.inner.doors.order(id, serde_json::json!({ "do": "read" }), Duration::from_millis(1500));
-        self.look_now(id, false);
-        let mut l = lock(&line);
-        if said.is_none_or(|v| v["text"].as_str() != Some("")) || !still(&l) || (l.typed, l.refused) != before {
-            return false;
+        if !self.inner.doors.live(id) {
+            return !lock(line).touched;
         }
-        (l.touched, l.sent, l.ours) = (false, false, None);
-        // Under the lock, so that no refusal comes between.
-        self.inner.guard.emptied(id);
-        true
+        let said = self.inner.doors.order(id, serde_json::json!({ "do": "read" }), Duration::from_millis(1500));
+        let empty = said.is_some_and(|v| v["text"].as_str() == Some(""));
+        self.look_now(id, false);
+        let mut l = lock(line);
+        if empty && ready(&l) && (l.typed, l.refused) == before {
+            if theirs {
+                // Under the lock, so that no key and no refusal comes between.
+                self.inner.guard.emptied(id);
+            }
+            (l.touched, l.sent, l.entered) = (false, false, None);
+            l.ours = None;
+        }
+        !l.touched
     }
 
     /// Waits until Claude has put back what it refused last.
     pub(crate) fn put_back(&self, id: &str) {
         self.look_now(id, false);
-        let refused = lock(&self.inner.entries).get(id).map_or(0, |e| lock(&e.line).refused);
-        std::thread::sleep(Duration::from_millis(PUT_BACK.saturating_sub(crate::shelf::now().saturating_sub(refused))));
+        let since = lock(&self.inner.entries).get(id).map(|e| {
+            let l = lock(&e.line);
+            crate::shelf::now().saturating_sub(l.refused).min(l.rested.map_or(PUT_BACK, |r| r.elapsed().as_millis() as u64))
+        });
+        std::thread::sleep(Duration::from_millis(PUT_BACK.saturating_sub(since.unwrap_or(PUT_BACK))));
     }
 
     /// What keeps news of others from this session. A question at the end of its answer does too: once
@@ -2628,7 +2621,8 @@ impl PtyManager {
         }
         let _saying = Saying(Arc::clone(&line));
         // Before they stand there: whoever sends them then, they are the persona's.
-        if by == By::Persona && !self.inner.guard.lays(id, words) {
+        let rest = lock(&line).for_guard();
+        if by == By::Persona && !self.inner.guard.lays(id, words, rest) {
             return Err("the guard of this session does not take these words".into());
         }
         let ours = |back: Option<u64>| (by != By::Owner).then(|| Ours { words: words.into(), by, who: None, typed, at: crate::shelf::now(), back });
@@ -2681,10 +2675,7 @@ impl PtyManager {
             let said = inner.guard.answer(tab, what, rest);
             // Claude's own line about it comes a moment later.
             if let Some(line) = line.filter(|_| said["block"] == true) {
-                let ours = lock(&line).is_refused(crate::shelf::now());
-                if let (Some(tab), Some(o)) = (tab, ours.filter(|o| o.by == By::Persona)) {
-                    inner.guard.refused(tab, &o.words);
-                }
+                lock(&line).is_refused(crate::shelf::now());
             }
             said
         });
@@ -3436,17 +3427,18 @@ mod tests {
             crate::talk::door::tests::mod_calls(&at, "/in", &serde_json::json!([{ "what": "answer", "id": order["id"], "value": { "text": "" } }]).to_string());
         });
         until(&|| mgr.inner.doors.live(&id), "the mod");
-        assert!(!mgr.emptied(&id) && mgr.guard().expects(&id), "they come back in a moment");
+        let empties = || mgr.box_is_empty(&id);
+        assert!(!empties() && mgr.guard().expects(&id), "they come back in a moment");
         mgr.put_back(&id);
         comes.store(true, Ordering::SeqCst);
-        assert!(!mgr.emptied(&id) && mgr.guard().expects(&id), "a refusal came while it was read");
+        assert!(!empties() && mgr.guard().expects(&id), "a refusal came while it was read");
         mgr.put_back(&id);
         until(&|| mgr.inner.doors.live(&id), "the mod again");
-        assert!(mgr.emptied(&id) && !mgr.guard().expects(&id) && mgr.theirs(&id).is_none());
+        assert!(empties() && !mgr.guard().expects(&id) && mgr.theirs(&id).is_none());
         // On their way there is nothing in the box either.
         assert_eq!(mgr.put(By::Persona, &id, GO, Way::Itself, || {}), Ok(true));
         until(&|| mgr.inner.doors.live(&id), "the mod once more");
-        assert!(!mgr.emptied(&id) && mgr.guard().expects(&id));
+        assert!(!empties() && mgr.guard().expects(&id));
         mgr.inner.doors.end(&id);
         let _ = reads.join();
         mgr.kill_all();

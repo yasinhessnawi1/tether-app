@@ -767,7 +767,7 @@ pub fn press(ptys: &PtyManager, tab: &str, file: PathBuf, what: Do, afar: bool) 
             let out = clear(&mut w);
             // Where nobody can read the box, the guard goes on knowing what stood there.
             if out == Outcome::Emptied {
-                ptys.emptied(tab);
+                ptys.empties(tab, &w.turn);
             }
             return Ok(out);
         }

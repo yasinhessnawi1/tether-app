@@ -11,6 +11,7 @@ pub(crate) mod filter;
 pub(crate) mod began;
 mod git;
 mod judge;
+mod laid;
 mod line;
 mod through;
 mod turns;
@@ -31,7 +32,8 @@ pub(crate) use judge::{deploys, workflow};
 pub use judge::GAPS;
 pub use through::{passed, Passed};
 pub use turns::{By, Guard, Mark, Marks, Right};
-pub(crate) use turns::{like_machine, First, Key, Rest};
+pub(crate) use laid::like_machine;
+pub(crate) use turns::{First, Key, Rest};
 
 use judge::Look;
 
