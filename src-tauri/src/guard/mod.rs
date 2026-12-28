@@ -679,6 +679,30 @@ mod tests {
         assert!(!s.runs("two", "npm publish"), "what came since then is seen");
     }
 
+    /// Where a session asks for nothing, its Tether says what a turn may do, and not a file that can be away.
+    #[test]
+    fn a_file_that_is_away_frees_no_turn_of_a_persona() {
+        let s = Set::new("guard-away", false);
+        s.persona("p1");
+        std::fs::remove_file(s.door.join("guard.json")).unwrap();
+        assert!(!s.runs_at(&s.door, "p1", "bypassPermissions", "ls"));
+        // And no Tether is there. Claude's own record says that a persona has spoken in this session.
+        let gone = s.dir.join("gone");
+        std::fs::create_dir_all(&gone).unwrap();
+        let both = |mode: &str| ["bypassPermissions", "auto"].map(|m| s.runs_at(&gone, "p1", m, if m == mode { "ls" } else { "npm publish" }));
+        assert_eq!(both("bypassPermissions"), [false, false], "it is not there");
+        std::fs::write(gone.join("guard.json"), "").unwrap();
+        assert_eq!(both("bypassPermissions"), [false, false], "nobody can read it");
+        // In a session of the person alone everything goes on as it did.
+        let s = Set::new("guard-away-mine", false);
+        s.owner("o1");
+        std::fs::create_dir_all(&gone).unwrap();
+        let _ = std::fs::remove_file(gone.join("guard.json"));
+        assert!(s.runs_at(&gone, "o1", "bypassPermissions", "ls") && s.runs_at(&gone, "o1", "auto", "npm publish"));
+        std::fs::write(gone.join("guard.json"), "").unwrap();
+        assert!(s.runs_at(&gone, "o1", "bypassPermissions", "ls"));
+    }
+
     #[test]
     fn a_turn_of_a_persona_does_not_touch_the_record_of_its_session() {
         let s = Set::new("guard-own", false);

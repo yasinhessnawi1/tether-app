@@ -270,6 +270,21 @@ pub(super) mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Who spoke before can lie far back, behind much that Claude did and many turns that began by themselves.
+    #[test]
+    fn it_looks_back_until_somebody_has_spoken() {
+        let dir = crate::machines::tests::temp_dir("record-far-back");
+        let at = dir.join("t.jsonl");
+        let much = json!({ "type": "user", "message": { "content": "x".repeat(300 * 1024) } }).to_string() + "\n";
+        let many: String = (0..20).map(|n| line(&format!("n{n}"), itself(), 3000 + n, "z")).collect();
+        for between in [much.clone(), many.clone(), much + &many] {
+            std::fs::write(&at, line("p", given(), 2000, "Go on.") + &between + &line("x", itself(), 5000, "z") + &line("own", itself(), 6000, "z")).unwrap();
+            let r = read(&at, "own");
+            assert!(r.own.is_some() && r.before.iter().any(|s| s.kind == Kind::Persona), "{} lie before it", r.before.len());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     fn kinds(r: &Record) -> (Option<Kind>, Vec<Kind>, bool) {
         (r.own.as_ref().map(|s| s.kind), r.before.iter().map(|s| s.kind).collect(), r.twice)
     }
