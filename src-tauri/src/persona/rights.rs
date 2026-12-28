@@ -413,6 +413,12 @@ mod tests {
         let r = &s.guard.rights()[0];
         assert_eq!((r.project.clone(), r.own.as_deref(), r.unasked, r.folders.clone()), (s.id.to_string(), Some("Some/Shop"), false, vec![s.dir.join("shop")]));
         assert_eq!((s.card().is, rights_of(&s.guard)[&s.id.to_string()]), ("given", "given"));
+        // A right alone sets nothing going. That is a tick of its own, and it is taken back the same way.
+        assert!(!s.guard.rights()[0].goes && !s.card().goes);
+        for goes in [true, false] {
+            s.all.right_give(&s.dir, &s.guard, &s.dir, &s.id, &s.card().seen, Marks::new(), goes).unwrap();
+            assert_eq!((s.guard.rights()[0].goes, s.card().goes), (goes, goes));
+        }
         // What changed since then is said, and what is in force stays what was clicked.
         run(&s.dir.join("shop"), &["remote", "set-url", "origin", "git@github.com:some/else.git"]);
         s.folders(&["shop", "other"]);

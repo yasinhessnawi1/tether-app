@@ -28,6 +28,8 @@ use serde_json::{json, Value};
 pub(crate) use git::{branch_key, goes, in_folder, merge_key, leads_to, push_key, said, script_key, wants, workflows, Leads, Tree};
 #[cfg(all(test, unix))]
 pub(crate) use git::tests::{goes_on, over, stand_in};
+#[cfg(all(test, unix))]
+pub(crate) use git::tests::{leaves_a_mark, names};
 pub(crate) use judge::{deploys, workflow};
 pub use judge::GAPS;
 pub use through::{passed, Passed};
@@ -624,13 +626,13 @@ mod tests {
             if change {
                 // As a session could write it.
                 let mut v: Value = serde_json::from_slice(&std::fs::read(s.door.join("guard.json")).unwrap()).unwrap();
-                v["rights"] = json!([{ "project": "p-1", "folders": [s.at], "own": SIDE, "unasked": true, "at": 9 }]);
+                v["rights"] = json!([{ "project": "p-1", "folders": [s.at], "own": SIDE, "unasked": true, "goes": true, "at": 9 }]);
                 std::fs::write(s.door.join("guard.json"), v.to_string()).unwrap();
             }
             let next = Guard::default();
             next.begin(&s.door);
             let r = next.rights();
-            assert_eq!((r.len(), r[0].own.as_deref(), r[0].was.as_deref(), r[0].unasked), (1, None, Some(SIDE), false));
+            assert_eq!((r.len(), r[0].own.as_deref(), r[0].was.as_deref(), r[0].unasked || r[0].goes), (1, None, Some(SIDE), false));
             let asked = next.answer(Some(TAB), &json!({ "id": "p1", "cwd": s.at }), Rest::default());
             assert_eq!((asked["guarded"].clone(), asked["own"].clone()), (json!(true), Value::Null), "it still forbids");
             // A second one after that still knows which it was.

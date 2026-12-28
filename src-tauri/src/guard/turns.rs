@@ -219,6 +219,10 @@ struct Known {
     sessions: Vec<String>,
     #[serde(default)]
     over: Vec<Over>,
+    /// By session, when the person sent the newest prompt that began a turn there. Not in the file: it can only
+    /// forbid, and this lets something go on.
+    #[serde(skip)]
+    spoke: BTreeMap<String, u64>,
 }
 
 impl Known {
@@ -240,6 +244,13 @@ impl Known {
         let owner = sent.iter().position(|w| w.open && w.by == By::Owner && !itself && !(w.works && before == Some(By::Persona)));
         let by = whose(same.map(|n| sent[n].by), waits.is_some(), owner.is_some(), before.or(missed.then_some(By::Persona)));
         let by = if theirs.is_some() || (missed && by == By::Nobody) { By::Persona } else { by };
+        if let (By::Owner, Some(n), Some(session)) = (by, same.or(owner), what["session"].as_str()) {
+            self.spoke.insert(session.into(), sent[n].at);
+            if self.spoke.len() > SESSIONS {
+                let oldest = self.spoke.iter().min_by_key(|(_, at)| **at).map(|(s, _)| s.clone());
+                self.spoke.retain(|s, _| Some(s) != oldest.as_ref());
+            }
+        }
         match (same, waits, owner) {
             _ if theirs == Some(true) => {
                 // With the Enter that sent them.
@@ -560,6 +571,11 @@ impl Guard {
     /// Whose the last turn in this terminal was.
     pub(crate) fn whose(&self, tab: &str) -> Option<By> {
         self.lock().known.last(tab)
+    }
+
+    /// When the person sent the newest prompt of theirs that began a turn in this session. None: not since Tether runs.
+    pub(crate) fn spoke(&self, session: &str) -> Option<u64> {
+        self.lock().known.spoke.get(session).copied()
     }
 
     pub fn rights(&self) -> Vec<Right> {

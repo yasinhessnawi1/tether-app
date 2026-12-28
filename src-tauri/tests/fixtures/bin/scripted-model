@@ -203,7 +203,8 @@ class Model(BaseHTTPRequestHandler):
             time.sleep(15)
         # What an agent is told may stand before other words.
         begins = body.get("stream") and not any(m["role"] == "assistant" for m in body["messages"]) and "Speak word by word" in json.dumps(body["messages"])
-        if begins or slow and "word by word" in slow:
+        told = slow and "From Tether, not typed" in slow and "answer slowly from now on" in json.dumps(body["messages"])
+        if begins or told or slow and "word by word" in slow:
             return self.slowly(body)
         stop = "tool_use" if block["type"] == "tool_use" else "end_turn"
         usage = dict(input_tokens=100, output_tokens=20, cache_creation_input_tokens=0, cache_read_input_tokens=0)

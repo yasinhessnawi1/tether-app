@@ -8,9 +8,9 @@
 //! Each act is written down before it is done, without a word of the session, so that nobody is told twice without
 //! anything having changed, and so that the person sees it and can stop it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -34,8 +34,10 @@ const EACH: usize = 3;
 const ALL: usize = 12;
 /// So many are kept.
 const KEPT: usize = 200;
-/// Files that are looked at for a change.
-const FILES: usize = 2000;
+/// In a folder with more files than this nobody says whether something has changed.
+const FILES: usize = 200_000;
+/// So long after a session was told, its turn may still have to begin. Stop waits for that.
+const ON_ITS_WAY: Duration = Duration::from_secs(10);
 /// An account that has used more of its hours or its week is left to the person, in percent.
 const HOURS: f64 = 80.0;
 const WEEK: f64 = 70.0;
@@ -71,6 +73,14 @@ pub struct Act {
 #[serde(default)]
 struct Acts {
     all: Vec<Act>,
+    /// By session, when the person stopped it. Only what they send there after that ends it.
+    stopped: BTreeMap<String, u64>,
+}
+
+impl Acts {
+    fn is_stopped(&self, session: &str, guard: &Guard) -> bool {
+        self.stopped.get(session).is_some_and(|at| guard.spoke(session).is_none_or(|s| s <= *at))
+    }
 }
 
 /// For the page.
@@ -111,10 +121,6 @@ struct Found {
     /// Its last words. None: something came after them, such as a stop.
     says: Option<String>,
     mode: Option<String>,
-    /// None: nobody can say later whether something has changed.
-    files: Option<String>,
-    /// Whose its last turn was.
-    last: Option<By>,
     full: bool,
 }
 
@@ -125,9 +131,8 @@ fn speaks_to_them(text: &str) -> bool {
     text.trim().chars().rev().take(600).any(|c| matches!(c, '?' | '？')) || ["you", "your", "yours", "me", "du", "deg", "din", "ditt", "dine", "dere"].iter().any(|w| words.contains(w))
 }
 
-/// Why this session is told nothing. `since`: when the person went.
-fn why_not(f: &Found, before: &[&Act], since: u64, now: u64) -> Option<&'static str> {
-    let last = before.last();
+/// Why this session is told nothing.
+fn why_not(f: &Found, now: u64) -> Option<&'static str> {
     let when = [
         (!f.rests, "It does not rest at an empty prompt."),
         (f.waits, "It waits for an answer."),
@@ -136,42 +141,44 @@ fn why_not(f: &Found, before: &[&Act], since: u64, now: u64) -> Option<&'static 
         (f.says.as_deref().is_none_or(speaks_to_them), "It was stopped, or it speaks to the person."),
         (!f.mode.as_deref().is_some_and(|m| m != "plan" && guard::asks(m)), "It is in a mode in which nobody else sets it going."),
         (f.full, "Its account has little left."),
-        (f.files.is_none(), "Nobody can say whether something changes there."),
-        (last.is_some_and(|a| a.state == State::Stopped) && f.last != Some(By::Owner), "The person stopped it."),
-        (last.is_some_and(|a| Some(&a.before) == f.files.as_ref()), "Nothing has changed since it was told last."),
-        (before.iter().filter(|a| a.at >= since).count() >= EACH, "It was told often enough."),
     ];
     when.into_iter().find(|(no, _)| *no).map(|(_, why)| why)
 }
 
-/// The commit and all files that are not in it, as they stand in this folder.
+/// The commit, and how long and how old each file is, without those that Git leaves out. Git is not asked what has
+/// changed: for that it would read files through programs that the repository names. None: nobody can say later
+/// whether something has changed.
 fn files(at: &str) -> Option<String> {
-    let git = |args: &[&str]| guard::said(Path::new(at), args, None, WITHIN);
-    let top = String::from_utf8(git(&["rev-parse", "--show-toplevel"])?).ok()?;
-    let mut all = git(&["rev-parse", "HEAD"])?;
-    let changed = git(&["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"])?;
-    for file in changed.split(|b| *b == 0).filter(|f| f.len() > 3).take(FILES) {
-        all.extend(file);
-        let m = std::fs::metadata(Path::new(top.trim_end()).join(String::from_utf8_lossy(&file[3..]).as_ref()));
+    let top = String::from_utf8(guard::said(Path::new(at), &["rev-parse", "--show-toplevel"], None, WITHIN)?).ok()?;
+    let top = Path::new(top.trim_end_matches(['\n', '\r']));
+    let mut all = guard::said(top, &["rev-parse", "HEAD"], None, WITHIN)?;
+    let names = guard::said(top, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"], None, WITHIN)?;
+    let names: Vec<&[u8]> = names.split(|b| *b == 0).filter(|f| !f.is_empty()).collect();
+    (names.len() <= FILES).then_some(())?;
+    for name in names {
+        all.extend(name);
+        let m = std::fs::symlink_metadata(top.join(String::from_utf8_lossy(name).as_ref()));
         all.extend(format!("{:?}\0", m.ok().map(|m| (m.len(), m.modified().ok()))).bytes());
     }
     Some(sha(&all))
 }
 
+/// The screen first: where that says no, nothing is read.
 fn look(ptys: &PtyManager, s: &Sources, r: &SessionInfo, tab: &str) -> Found {
+    if ptys.doing(tab) != Some(Doing::Rests) || ptys.beside(tab) != Some(false) || ptys.held(tab).is_some() {
+        return Found::default();
+    }
     let lines = parsed(&sessions::tail_from(Path::new(&r.transcript_path), TAIL).unwrap_or_default());
     let end = end_of(&lines);
     let asked = s.asks.iter().any(|a| a.session == r.session_id) || ptys.shelf().all().iter().any(|q| q.waits() && q.by.session.as_deref() == Some(&r.session_id));
     let used = crate::limits::known(&r.config_dir, r.env_config_dir.is_none());
     Found {
-        rests: ptys.doing(tab) == Some(Doing::Rests) && ptys.beside(tab) == Some(false) && ptys.held(tab).is_none(),
+        rests: true,
         at: end.at,
         open: end.open,
         waits: asked || !end.pending.is_empty(),
         says: sessions::last_answer(&r.session_id).map(|a| a.text),
         mode: lines.iter().rev().find_map(|v: &Value| v["permissionMode"].as_str()).map(String::from),
-        files: files(&r.cwd),
-        last: ptys.guard().whose(tab),
         full: r.limit.is_some() || used.iter().any(|w| w.percent >= if w.name == "week" { WEEK } else { HOURS }),
     }
 }
@@ -185,18 +192,32 @@ impl Personas {
         if name.is_empty() { Err("It has no name.".into()) } else { Ok((id, name)) }
     }
 
-    fn wrote_act(&self, dir: &Path, f: impl FnOnce(&mut Vec<Act>)) -> Result<(), String> {
+    fn wrote_act(&self, dir: &Path, f: impl FnOnce(&mut Acts)) -> Result<(), String> {
         let _held = self.files();
         let mut acts: Acts = self.counts(dir, FILE)?;
-        f(&mut acts.all);
+        f(&mut acts);
         let over = acts.all.len().saturating_sub(KEPT);
         acts.all.drain(..over);
         self.keep(dir, FILE, &acts)
     }
 
-    /// Tells at most one session to go on. `idle`: seconds without the person. `read` looks at a session, `tell` says it.
+    /// Where the person has written since they stopped it, that Stop is over, also after a new start of Tether.
+    fn goes_again(&self, dir: &Path, guard: &Guard) -> Result<(), String> {
+        let acts: Acts = self.counts(dir, FILE)?;
+        if acts.stopped.keys().all(|s| acts.is_stopped(s, guard)) {
+            return Ok(());
+        }
+        // Read again under the lock: they may have stopped it once more.
+        self.wrote_act(dir, |a| {
+            let over: Vec<String> = a.stopped.keys().filter(|s| !a.is_stopped(s, guard)).cloned().collect();
+            a.stopped.retain(|s, _| !over.contains(s));
+        })
+    }
+
+    /// Tells at most one session to go on. `idle`: seconds without the person. `read` looks at a session, `sum` at its
+    /// files, `tell` says it. What costs least is asked first.
     #[allow(clippy::too_many_arguments)]
-    fn acts_once(&self, dir: &Path, guard: &Guard, s: &Sources, tabs: &[(String, String)], idle: f64, now: u64, read: &dyn Fn(&SessionInfo, &str) -> Found, tell: &dyn Fn(&str, &str, &str) -> bool) -> Result<Option<u64>, String> {
+    fn acts_once(&self, dir: &Path, guard: &Guard, s: &Sources, tabs: &[(String, String)], idle: f64, now: u64, read: &dyn Fn(&SessionInfo, &str) -> Found, sum: &dyn Fn(&str) -> Option<String>, tell: &dyn Fn(&str, &str, &str) -> bool) -> Result<Option<u64>, String> {
         if !is_on(dir) || idle < AWAY {
             return Ok(None);
         }
@@ -216,24 +237,29 @@ impl Personas {
             let at = crate::os::canonical(&r.cwd).unwrap_or_else(|_| r.cwd.clone().into());
             let Some(right) = given.iter().find(|g| g.project == project.to_string() && g.folders.iter().any(|f| at.starts_with(f))) else { continue };
             let Some((tab, _)) = tabs.iter().find(|(_, session)| *session == r.session_id) else { continue };
-            // Cheap, so before anything is read.
-            if s.doing(r) != "rests" {
+            if s.doing(r) != "rests" || before.is_stopped(&r.session_id, guard) {
+                continue;
+            }
+            let had: Vec<&Act> = before.all.iter().filter(|a| a.session == r.session_id).collect();
+            if had.iter().filter(|a| a.at >= since).count() >= EACH {
                 continue;
             }
             let found = read(r, tab);
-            let had: Vec<&Act> = before.all.iter().filter(|a| a.session == r.session_id).collect();
-            if why_not(&found, &had, since, now).is_some() {
+            if why_not(&found, now).is_some() {
                 continue;
             }
+            // Without a change it is not told twice.
+            let Some(files) = sum(&r.cwd).filter(|f| had.last().is_none_or(|a| a.before != *f)) else { continue };
             let (who, name) = self.who_acts(dir, project)?;
             let n = before.all.iter().map(|a| a.n).max().unwrap_or(0) + 1;
-            let act = Act { n, at: now, who, project: project.clone(), session: r.session_id.clone(), open: found.open, before: found.files.unwrap_or_default(), state: State::Will };
-            self.wrote_act(dir, |all| all.push(act))?;
-            // Read once more: the person may have taken it back or switched it off meanwhile.
+            let act = Act { n, at: now, who, project: project.clone(), session: r.session_id.clone(), open: found.open, before: files, state: State::Will };
+            self.wrote_act(dir, |a| a.all.push(act))?;
+            // Read once more: the person may have taken it back, switched it off or stopped it meanwhile.
             let still = is_on(dir) && guard.rights().iter().any(|g| g.project == right.project && g.goes && g.own.is_some());
+            let still = still && !self.counts::<Acts>(dir, FILE)?.is_stopped(&r.session_id, guard);
             let told = still && tell(tab, &name, &go_on(&name));
-            self.wrote_act(dir, |all| {
-                if let Some(a) = all.iter_mut().find(|a| a.n == n && a.state == State::Will) {
+            self.wrote_act(dir, |acts| {
+                if let Some(a) = acts.all.iter_mut().find(|a| a.n == n && a.state == State::Will) {
                     a.state = if told { State::Told } else { State::Not };
                 }
             })?;
@@ -265,22 +291,29 @@ impl Personas {
             .collect())
     }
 
-    /// The person stops it. Its turn ends when it is still the one that began so, and it is told nothing more.
+    /// The person stops it. It is told nothing more until they write there themselves, and its turn ends when it is
+    /// still the one that began so. Words that are on their way right now are waited for.
     pub fn stop_act(&self, dir: &Path, ptys: &PtyManager, n: u64) -> Result<(), String> {
-        let mut session = None;
-        self.wrote_act(dir, |all| {
-            let of = all.iter().find(|a| a.n == n).map(|a| a.session.clone());
-            // Of all that this one was told: the newest is what is looked at.
-            for a in all.iter_mut().filter(|a| Some(&a.session) == of.as_ref()) {
-                a.state = State::Stopped;
+        let mut of = None;
+        self.wrote_act(dir, |acts| {
+            of = acts.all.iter().find(|a| a.n == n).map(|a| (a.session.clone(), a.at));
+            let Some((session, last)) = &mut of else { return };
+            for a in acts.all.iter_mut().filter(|a| a.session == *session) {
+                (a.state, *last) = (State::Stopped, a.at);
             }
-            session = of;
+            acts.stopped.insert(session.clone(), shelf::now());
         })?;
-        let session = session.ok_or("This is not here any more.")?;
-        let tab = tabs(ptys).into_iter().find(|(_, s)| *s == session).map(|(t, _)| t);
-        match tab.filter(|t| ptys.guard().whose(t) == Some(By::Persona) && ptys.doing(t) == Some(Doing::Works)) {
-            Some(tab) => ptys.escape(&tab),
-            None => Ok(()),
+        let (session, last) = of.ok_or("This is not here any more.")?;
+        let Some((tab, _)) = tabs(ptys).into_iter().find(|(_, s)| *s == session) else { return Ok(()) };
+        let begun = Instant::now();
+        let fresh = shelf::now().saturating_sub(last) < ON_ITS_WAY.as_millis() as u64;
+        loop {
+            let ends = (ptys.guard().whose(&tab) == Some(By::Persona) && ptys.doing(&tab) == Some(Doing::Works)).then(|| ptys.escape(&tab));
+            match ends {
+                Some(Ok(())) => return Ok(()),
+                end if !fresh || begun.elapsed() > ON_ITS_WAY => return end.unwrap_or(Ok(())),
+                _ => std::thread::sleep(Duration::from_millis(100)),
+            }
         }
     }
 }
@@ -292,7 +325,7 @@ fn tabs(ptys: &PtyManager) -> Vec<(String, String)> {
 /// One look, with the real terminals.
 pub fn once(all: &Personas, dir: &Path, ptys: &PtyManager, idle: f64, now: u64) -> Result<Option<u64>, String> {
     let Some(s) = super::overview::here(ptys) else { return Ok(None) };
-    all.acts_once(dir, ptys.guard(), &s, &tabs(ptys), idle, now, &|r, tab| look(ptys, &s, r, tab), &|tab, who, words| ptys.nudge_as(who, tab, words))
+    all.acts_once(dir, ptys.guard(), &s, &tabs(ptys), idle, now, &|r, tab| look(ptys, &s, r, tab), &files, &|tab, who, words| ptys.nudge_as(who, tab, words))
 }
 
 /// For as long as Tether runs. It looks at nothing while no project has it, or while the person is there.
@@ -302,7 +335,14 @@ pub fn run(all: &Personas, ptys: &PtyManager, idle: impl Fn() -> f64, room: impl
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let (dir, gone) = (super::dir(), idle());
             let given = || ptys.guard().rights().iter().any(|r| r.goes && r.own.is_some());
-            if gone < AWAY || !given() || !is_on(&dir) || room() != Some(Room::Fine) {
+            if !given() {
+                return;
+            }
+            // Also while they are here: a new start forgets that they have written.
+            if let Err(e) = all.goes_again(&dir, ptys.guard()) {
+                eprintln!("acts: {e}");
+            }
+            if gone < AWAY || !is_on(&dir) || room() != Some(Room::Fine) {
                 return;
             }
             // The person may have come back while it was looked.
@@ -329,16 +369,12 @@ mod tests {
     const GONE: f64 = 3600.0;
 
     fn good() -> Found {
-        Found { rests: true, at: NOW - STOOD, open: 2, says: Some("The first two are done.".into()), mode: Some("auto".into()), files: Some("one".into()), last: Some(By::Owner), ..Found::default() }
-    }
-
-    fn act(n: u64, at: u64, before: &str, state: State) -> Act {
-        Act { n, at, who: Id::Varde, project: ProjectId::parse("p-00000001").unwrap(), session: "s".into(), open: 1, before: before.into(), state }
+        Found { rests: true, at: NOW - STOOD, open: 2, says: Some("The first two are done.".into()), mode: Some("auto".into()), ..Found::default() }
     }
 
     #[test]
     fn only_one_that_stopped_with_work_left_is_told() {
-        let no = |f: Found| why_not(&f, &[], NOW - 3_600_000, NOW).is_some();
+        let no = |f: Found| why_not(&f, NOW).is_some();
         assert!(!no(good()));
         for (why, f) in [
             ("it works, or something stands in its box", Found { rests: false, ..good() }),
@@ -352,7 +388,6 @@ mod tests {
             ("no mode is known", Found { mode: None, ..good() }),
             ("a mode that nobody knows", Found { mode: Some("new".into()), ..good() }),
             ("its account is nearly used up", Found { full: true, ..good() }),
-            ("no Git", Found { files: None, ..good() }),
         ] {
             assert!(no(f), "{why}");
         }
@@ -369,34 +404,6 @@ mod tests {
         for says in ["The first two are done, three are left.", "I asked for your list.\n\nThe parser is written. Next is the page."] {
             assert!(!speaks_to_them(says), "{says}");
         }
-    }
-
-    #[test]
-    fn no_change_no_second_go_on() {
-        let since = NOW - 3_600_000;
-        let not = |f: &Found, had: &[Act]| why_not(f, &had.iter().collect::<Vec<_>>(), since, NOW);
-        let had = act(1, since + 1, "one", State::Told);
-        assert!(not(&good(), &[had.clone()]).is_some());
-        // Not even when it is not known whether it was told, or when nothing went in.
-        assert!([State::Will, State::Not].iter().all(|s| not(&good(), &[Act { state: *s, ..had.clone() }]).is_some()));
-        let next = Found { files: Some("two".into()), last: Some(By::Persona), ..good() };
-        assert_eq!(not(&next, &[had.clone()]), None);
-        // However much changes, no more than this in one absence.
-        let many: Vec<Act> = (0..EACH as u64).map(|n| act(n, since + n, "old", State::Told)).collect();
-        assert!(not(&next, &many).is_some());
-        assert_eq!(not(&next, &many[1..]), None);
-        let long_ago: Vec<Act> = many.iter().map(|a| Act { at: since - 1, ..a.clone() }).collect();
-        assert_eq!(not(&next, &long_ago), None);
-    }
-
-    #[test]
-    fn what_the_owner_stopped_stays_stopped() {
-        let stopped = act(1, 1, "one", State::Stopped);
-        let next = |last| Found { files: Some("two".into()), last, ..good() };
-        for last in [None, Some(By::Nobody), Some(By::Persona)] {
-            assert!(why_not(&next(last), &[&stopped], NOW, NOW).is_some(), "{last:?}");
-        }
-        assert_eq!(why_not(&next(Some(By::Owner)), &[&stopped], NOW, NOW), None, "they have set it going again themselves");
     }
 
     #[test]
@@ -448,6 +455,7 @@ mod tests {
         s: Sources,
         told: RefCell<Vec<(String, String)>>,
         found: RefCell<Found>,
+        files: RefCell<Option<String>>,
         takes: Cell<bool>,
         idle: Cell<f64>,
     }
@@ -465,7 +473,7 @@ mod tests {
             let live = crate::types::LiveInfo { pid: 1, status: "idle".into(), kind: "interactive".into(), name: None, job_id: None, bridge_session_id: None, status_at: None };
             let row = SessionInfo { updated_at: NOW, transcript_path: "/x".into(), live: Some(live), ..row(HERE, "one", &crate::os::slashes(&shop.to_string_lossy())) };
             let s = Sources { rows: vec![row], doing: [("one".to_string(), Doing::Rests)].into(), ..Sources::default() };
-            let set = Set { dir, all, guard: Guard::default(), id, s, told: RefCell::default(), found: RefCell::new(good()), takes: Cell::new(true), idle: Cell::new(GONE) };
+            let set = Set { dir, all, guard: Guard::default(), id, s, told: RefCell::default(), found: RefCell::new(good()), files: RefCell::new(Some("one".into())), takes: Cell::new(true), idle: Cell::new(GONE) };
             set.gives(true);
             set
         }
@@ -487,7 +495,7 @@ mod tests {
                 self.told.borrow_mut().push((tab.into(), who.into()));
                 self.takes.get()
             };
-            self.all.acts_once(&self.dir, &self.guard, &self.s, &[("t1".into(), "one".into())], self.idle.get(), now, &|_, _| self.found.borrow().clone(), &tell).unwrap().is_some()
+            self.all.acts_once(&self.dir, &self.guard, &self.s, &[("t1".into(), "one".into())], self.idle.get(), now, &|_, _| self.found.borrow().clone(), &|_| self.files.borrow().clone(), &tell).unwrap().is_some()
         }
 
         fn states(&self) -> Vec<State> {
@@ -518,6 +526,8 @@ mod tests {
         assert_eq!(*set.told.borrow(), [("t1".to_string(), "Ada".to_string())]);
         assert_eq!(set.states(), [State::Told]);
         assert!(!set.go(), "and not again without a change");
+        *set.files.borrow_mut() = None;
+        assert!(!set.go(), "nobody can say whether something has changed");
         std::fs::remove_dir_all(&set.dir).unwrap();
     }
 
@@ -554,7 +564,7 @@ mod tests {
         let set = Set::new("acts-many");
         let mut told = 0;
         for n in 0..40u64 {
-            set.found.borrow_mut().files = Some(n.to_string());
+            *set.files.borrow_mut() = Some(n.to_string());
             told += usize::from(set.go());
         }
         assert_eq!(told, EACH);
@@ -562,14 +572,15 @@ mod tests {
         let set = Set::new("acts-not");
         set.takes.set(false);
         for n in 0..40u64 {
-            set.found.borrow_mut().files = Some(n.to_string());
+            *set.files.borrow_mut() = Some(n.to_string());
             assert!(!set.go());
         }
         assert_eq!(set.states(), [State::Not; EACH]);
+        assert!(!set.at(NOW + 1), "and without a change not again either");
         // The person was here, and is gone again.
         let later = NOW + 2 * 3_600_000;
         set.takes.set(true);
-        set.found.borrow_mut().files = Some("new".into());
+        *set.files.borrow_mut() = Some("new".into());
         assert!(set.at(later));
         std::fs::remove_dir_all(&set.dir).unwrap();
     }
@@ -581,7 +592,7 @@ mod tests {
             set.guard.give(vec![]);
             good()
         };
-        let did = set.all.acts_once(&set.dir, &set.guard, &set.s, &[("t1".into(), "one".into())], GONE, NOW, &read, &|_, _, _| panic!("it was taken back")).unwrap();
+        let did = set.all.acts_once(&set.dir, &set.guard, &set.s, &[("t1".into(), "one".into())], GONE, NOW, &read, &|_| Some("one".into()), &|_, _, _| panic!("it was taken back")).unwrap();
         assert_eq!((did, set.states()), (None, vec![State::Not]));
         std::fs::remove_dir_all(&set.dir).unwrap();
     }
@@ -597,7 +608,7 @@ mod tests {
             std::fs::write(accepted.join("x"), "").unwrap();
             good()
         };
-        let did = set.all.acts_once(&set.dir, &set.guard, &set.s, &[("t1".into(), "one".into())], GONE, NOW, &read, &|_, _, _| panic!("nobody could see it later"));
+        let did = set.all.acts_once(&set.dir, &set.guard, &set.s, &[("t1".into(), "one".into())], GONE, NOW, &read, &|_| Some("one".into()), &|_, _, _| panic!("nobody could see it later"));
         assert!(did.is_err());
         std::fs::remove_dir_all(&set.dir).unwrap();
     }
@@ -606,13 +617,13 @@ mod tests {
     fn a_stop_counts_for_all_that_the_session_was_told() {
         let set = Set::new("acts-stop");
         assert!(set.go());
-        set.found.borrow_mut().files = Some("two".into());
+        *set.files.borrow_mut() = Some("two".into());
         assert!(set.go());
         let ptys = PtyManager::new();
         assert!(set.all.stop_act(&set.dir, &ptys, 9).is_err());
         set.all.stop_act(&set.dir, &ptys, 1).unwrap();
         assert_eq!(set.states(), [State::Stopped; 2]);
-        *set.found.borrow_mut() = Found { files: Some("three".into()), last: Some(By::Persona), ..good() };
+        *set.files.borrow_mut() = Some("three".into());
         assert!(!set.go());
         let shown = set.all.acts(&Id::Varde, &set.dir, &ptys, &[("one".into(), "Write the\nparser".into())]).unwrap();
         assert_eq!((shown.len(), shown[0].n, shown[0].who.as_str(), shown[0].works), (2, 2, "Ada", false));
@@ -621,5 +632,132 @@ mod tests {
         let file = std::fs::read_to_string(set.dir.join(FILE)).unwrap();
         assert!(!file.contains("parser") && !file.contains("From Tether"), "no word of the session: {file}");
         std::fs::remove_dir_all(&set.dir).unwrap();
+    }
+
+    /// What can happen around a Stop, in every order. The person's words of before do not end it, however late their
+    /// turn begins, and their next ones do.
+    #[test]
+    fn only_new_words_of_the_person_end_a_stop() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Do {
+            /// The person sends something, and its turn begins.
+            Writes,
+            Begins,
+            /// A persona's turn begins, or one of nobody.
+            Persona,
+            Itself,
+            Stop,
+            /// Tether starts again, and the look before it saw everything.
+            Again,
+        }
+        use Do::*;
+        let set = Set::new("acts-orders");
+        let ptys = PtyManager::new();
+        let mut n = 0;
+        let mut plays = |order: &[Do]| {
+            set.all.keep(&set.dir, FILE, &Acts::default()).unwrap();
+            let mut guard = Guard::default();
+            let give = |g: &Guard| g.give(set.guard.rights());
+            give(&guard);
+            let act = Act { n: 1, at: 1, who: Id::Varde, project: set.id.clone(), session: "one".into(), open: 1, before: "old".into(), state: State::Told };
+            set.all.wrote_act(&set.dir, |a| a.all.push(act)).unwrap();
+            let (mut waits, mut stopped) = (None, false);
+            for (at, what) in order.iter().enumerate() {
+                std::thread::sleep(Duration::from_millis(2));
+                n += 1;
+                let begins = |g: &Guard, words: &str| drop(g.answer(Some("t1"), &serde_json::json!({ "prompt": words, "id": n.to_string(), "session": "one", "mode": "auto", "cwd": "/" }), crate::guard::Rest { works: Some(false), rested: None }));
+                match what {
+                    Writes => {
+                        guard.wrote("t1", By::Owner, &format!("Mine {n}."), false);
+                        waits = Some((at, format!("Mine {n}.")));
+                    }
+                    Begins => {
+                        let Some((sent, words)) = waits.take() else { continue };
+                        begins(&guard, &words);
+                        stopped &= !order[..sent].contains(&Stop) || order[sent..at].contains(&Stop);
+                    }
+                    // Nothing of a persona's is laid behind an Enter of the person, see `pty`.
+                    Persona if waits.is_some() => {}
+                    Persona => {
+                        let words = go_on("Ada");
+                        guard.lays("t1", &words, crate::guard::Rest::default());
+                        guard.wrote("t1", By::Persona, &words, false);
+                        begins(&guard, &words);
+                    }
+                    Itself => begins(&guard, "<task-notification>It is done.</task-notification>"),
+                    Stop => {
+                        set.all.stop_act(&set.dir, &ptys, 1).unwrap();
+                        stopped = true;
+                    }
+                    Again => {
+                        set.all.goes_again(&set.dir, &guard).unwrap();
+                        guard = Guard::default();
+                        give(&guard);
+                        // What was on its way is not known any more.
+                        waits = None;
+                    }
+                }
+                let is = set.all.counts::<Acts>(&set.dir, FILE).unwrap().is_stopped("one", &guard);
+                assert_eq!(is, stopped, "{:?}", &order[..=at]);
+            }
+            let told = set.all.acts_once(&set.dir, &guard, &set.s, &[("t1".into(), "one".into())], GONE, NOW, &|_, _| good(), &|_| Some("new".into()), &|_, _, _| true).unwrap();
+            assert_eq!(told.is_none(), stopped, "{order:?}");
+        };
+        // As the finding says it.
+        plays(&[Writes, Begins, Persona, Stop]);
+        let all = [Writes, Begins, Persona, Itself, Stop, Again];
+        for mut k in 0..all.len().pow(3) {
+            let order: Vec<Do> = (0..3).map(|_| { let d = all[k % all.len()]; k /= all.len(); d }).collect();
+            if order.contains(&Stop) {
+                plays(&order);
+                plays(&[&[Writes, Begins][..], &order, &[Writes, Begins]].concat());
+            }
+        }
+        std::fs::remove_dir_all(&set.dir).unwrap();
+    }
+
+    #[test]
+    fn a_stop_while_it_is_on_its_way() {
+        let set = Set::new("acts-on-its-way");
+        let ptys = PtyManager::new();
+        let once = |files: &str, stops: &dyn Fn(), tell: &dyn Fn(&str, &str, &str) -> bool| {
+            let sum = |_: &str| {
+                stops();
+                Some(files.to_string())
+            };
+            set.all.acts_once(&set.dir, &set.guard, &set.s, &[("t1".into(), "one".into())], GONE, NOW, &|_, _| good(), &sum, tell).unwrap()
+        };
+        let stop = || set.all.stop_act(&set.dir, &ptys, 1).unwrap();
+        // While it goes in: it stays stopped, whatever became of the words.
+        assert_eq!(once("one", &|| (), &|_, _, _| { stop(); true }), Some(1));
+        assert_eq!(set.states(), [State::Stopped]);
+        assert_eq!(once("two", &|| (), &|_, _, _| panic!("it was stopped")), None);
+        // Just before, when another look has already begun.
+        set.all.wrote_act(&set.dir, |a| a.stopped.clear()).unwrap();
+        assert_eq!(once("three", &stop, &|_, _, _| panic!("it was stopped meanwhile")), None);
+        assert_eq!(set.states(), [State::Stopped, State::Not]);
+        std::fs::remove_dir_all(&set.dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_look_at_the_files_runs_nothing() {
+        let dir = temp_dir("acts-programs");
+        let (at, program, ran) = (dir.join("work"), dir.join("program"), dir.join("program.ran"));
+        std::fs::create_dir(&at).unwrap();
+        git(&at, &["init", "-q"]);
+        std::fs::write(at.join(".gitattributes"), "* filter=some.one\n").unwrap();
+        std::fs::write(at.join("a"), "1").unwrap();
+        git(&at, &["add", "."]);
+        git(&at, &["commit", "-qm", "1"]);
+        guard::leaves_a_mark(&program);
+        guard::names(&at, &program);
+        std::fs::write(at.join("a"), "2").unwrap();
+        let _ = std::process::Command::new("git").current_dir(&at).arg("status").output().unwrap();
+        assert!(ran.exists(), "it runs where nothing is in the way");
+        std::fs::remove_file(&ran).unwrap();
+        std::fs::write(at.join("a"), "3").unwrap();
+        assert!(files(at.to_str().unwrap()).is_some() && !ran.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

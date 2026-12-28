@@ -119,11 +119,35 @@ fn a_session_with_open_tasks_goes_on_once() {
     assert_eq!(second, Some(2));
     until("the words again", &|| told() == 2);
     rests();
+    // The person wrote there before, and that turn ends no Stop.
     all.stop_act(&dir, &ptys, 2).unwrap();
     std::fs::write(work.join("a"), "333").unwrap();
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!((look(GONE), told()), (None, 2), "what the person stopped stays stopped");
+
+    // They write there again, so it may go on. This time they stop it while the words are on their way.
+    types("Now answer slowly from now on.", true);
+    until("the person's next words", &|| log().contains("slowly from now on"));
+    rests();
+    std::thread::sleep(Duration::from_secs(2));
+    let third = std::thread::scope(|s| {
+        let goes = s.spawn(|| look(GONE));
+        until("it to be written down", &|| all.acts(&Id::Varde, &dir, &ptys, &[]).unwrap().iter().any(|a| a.n == 3));
+        let begun = Instant::now();
+        all.stop_act(&dir, &ptys, 3).unwrap();
+        println!("ACTS stopped on its way, after {} ms", begun.elapsed().as_millis());
+        goes.join().unwrap()
+    });
+    // Its answer would take half a minute.
+    let begun = Instant::now();
+    until("its end", &|| ptys.doing(&tab) != Some(Doing::Works));
+    println!("ACTS the third look told session {third:?}, it was told {} times, and its turn ended {} ms after the Stop", told(), begun.elapsed().as_millis());
+    assert!(begun.elapsed() < Duration::from_secs(10));
+    std::fs::write(work.join("a"), "4444").unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    let had = told();
+    assert_eq!((look(GONE), told()), (None, had), "and it stays stopped");
     let shown = all.acts(&Id::Varde, &dir, &ptys, &[]).unwrap();
     println!("ACTS the page shows {:?}", shown.iter().map(|a| (a.n, a.open, a.state)).collect::<Vec<_>>());
-    assert!(shown.len() == 2 && shown.iter().all(|a| a.state == State::Stopped && a.who == "Ada" && a.open == 1));
+    assert!(shown.len() == 3 && shown.iter().all(|a| a.state == State::Stopped && a.who == "Ada" && a.open == 1));
 }
