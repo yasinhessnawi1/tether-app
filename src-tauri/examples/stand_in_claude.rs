@@ -9,6 +9,14 @@ fn main() {
     on_windows::main()
 }
 
+/// As the mod of a session writes to Tether.
+#[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../src/talk/seal.rs"]
+mod seal;
+#[cfg(windows)]
+use tether_lib::ask;
+
 #[cfg(windows)]
 mod on_windows {
     use std::{
@@ -90,6 +98,22 @@ mod on_windows {
             let _ = fs::write(&new, text).and_then(|()| fs::rename(&new, &at));
         }
 
+        /// What is written, while it is written: `items` as the mod says them, to the port that Tether's file names.
+        fn writes(&self, items: &str) {
+            let told = env::var("TETHER_VIEW").ok().and_then(|f| fs::read(f).ok()).and_then(|t| serde_json::from_slice::<serde_json::Value>(&t).ok());
+            let Some((port, key)) = told.as_ref().and_then(|t| Some((t["port"].as_u64()? as u16, t["key"].as_str()?))) else { return };
+            let body = crate::seal::Keys::new(key).to_tether.close("/in", items.as_bytes());
+            if let Ok(mut line) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+                let _ = line.set_read_timeout(Some(Duration::from_secs(2)));
+                let _ = write!(line, "POST /in HTTP/1.1\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+                let _ = line.read_to_end(&mut Vec::new());
+            }
+        }
+
+        fn piece(&self, text: &str) {
+            self.writes(&serde_json::json!([{ "what": "piece", "block": self.turns.to_string(), "text": text }]).to_string());
+        }
+
         /// A message: it is said, worked on, and answered.
         fn answer(&mut self, text: &str) {
             self.turns += 1;
@@ -97,11 +121,16 @@ mod on_windows {
             say("\x1b]7501;state=working\x07");
             self.is("busy", "");
             append(&self.transcript, &format!("{{\"type\":\"user\",\"uuid\":\"cccccccc-0000-4000-8000-{n:012}\",\"timestamp\":\"{at}\",\"message\":{{\"role\":\"user\",\"content\":\"{text}\"}}}}\n"));
-            sleep(Duration::from_secs(6));
+            sleep(Duration::from_secs(1));
+            self.piece("Done: ");
+            sleep(Duration::from_secs(1));
+            self.piece(text);
+            sleep(Duration::from_secs(4));
             append(
                 &self.transcript,
                 &format!("{{\"type\":\"assistant\",\"uuid\":\"dddddddd-0000-4000-8000-{n:012}\",\"timestamp\":\"{at}\",\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"Done: {text}\"}}]}}}}\n"),
             );
+            self.writes(r#"[{"what":"end"},{"what":"over"}]"#);
             self.is("idle", "");
             say("\x1b]7501;state=idle\x07");
         }
