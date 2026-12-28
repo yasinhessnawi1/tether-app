@@ -61,7 +61,8 @@ function Run-Window($name, $checks, $more) {
     TETHER_SMOKE = $checks; TETHER_CLAUDE_BIN = "$fx\bin\claude.exe".Replace('\', '/'); TETHER_SMOKE_CLAUDE_MARK = 'FAKE CLAUDE ready'; TETHER_SMOKE_EXPECT_SESSIONS = "$n"
     TETHER_SMOKE_CWD = "$home_\code\garden-map".Replace('\', '/'); TETHER_SMOKE_FILE = "$home_\code\garden-map\README.md".Replace('\', '/'); TETHER_SMOKE_FILE_TEXT = 'Garden map'
     TETHER_SMOKE_SCRATCH = "$fx\scratch".Replace('\', '/'); TETHER_SMOKE_APP = $app.Replace('\', '/'); TETHER_SMOKE_TIMEOUT_MS = '240000'; PATH = "$fx\bin;$env:PATH"
-  } + $more
+  }
+  foreach ($k in $more.Keys) { $set[$k] = $more[$k] }
   $was = @{}
   foreach ($k in $set.Keys) { $was[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $set[$k]) }
   $p = Start-Process $app -PassThru -RedirectStandardError "$out\$name.log" -RedirectStandardOutput "$out\$name-out.log"
