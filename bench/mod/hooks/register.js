@@ -80,6 +80,22 @@ async function obey($, order) {
     case 'servers': return (await $.state.get({ plugin: 'engine', key: 'servers' })).value
     case 'tell': return await $.session.send({ to: { agentId: order.to }, text: order.text })
     case 'stop': return await $.tool.call({ tool: 'TaskStop', task_id: order.task })
+    case 'rows': return await $.session.messages(order.id ? { id: order.id } : {})
+    case 'load': {
+      const rows = await $.session.messages({ id: order.id })
+      const all = Array.isArray(rows) ? rows : []
+      const upTo = all.findIndex(r => r.role === 'user' && r.text.includes(order.before))
+      return { of: all.length, kept: upTo, came: await $.session.load({ id: order.id, messages: all.slice(0, upTo) }) }
+    }
+    // Not waited for: other orders go on while the model thinks.
+    case 'fork': {
+      const { name, prompt, effort } = order
+      const from = Date.now()
+      $.model.fork({ prompt, ...(effort ? { effort } : {}) }).then(
+        reply => note($, 'fork', { name, ms: Date.now() - from, reply }),
+        error => note($, 'fork', { name, ms: Date.now() - from, error: String(error?.message ?? error) }))
+      return { begun: true }
+    }
     case 'runtime': return await runtime($, order.file)
     default: return { error: 'unknown order' }
   }
