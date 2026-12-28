@@ -2881,10 +2881,14 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           await picture("dark-page-voice-off");
           await click(one(".tk-note-line button", "Turn it on"));
           await must(() => speak().textContent === "Speak (Claude)", () => "turned on, the button says " + speak().textContent, 8000);
-          await footer("listening\u2026");
           await held("down");
+          await must(() => speak().textContent === "Keep holding", () => "pressed, the button says " + speak().textContent + ", and Tether heard " + heard.join());
+          const stood = speak().getBoundingClientRect().bottom;
+          await footer("listening\u2026");
           await must(() => speak().textContent === "Listening", () => "held, the button says " + speak().textContent + ", the box holds " + JSON.stringify(field().value) + ", and Tether heard " + heard.join());
           if (/listening/.test(strip())) throw new Error("the line of the voice stands there twice");
+          await sleep(400);
+          if (Math.abs(speak().getBoundingClientRect().bottom - stood) > 1) throw new Error("the button moved away from under the finger");
           await picture("dark-page-voice");
           await wants("Light");
           await picture("light-page-voice");
