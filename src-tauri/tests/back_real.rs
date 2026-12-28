@@ -145,17 +145,19 @@ fn back_to_an_earlier_message_and_the_real_claude() {
     assert_eq!(p.views.press(&p.ptys, &p.tab, Do::Say { text: "Tell me word by word", empty: false, later: false }).unwrap(), Outcome::Sent);
     p.until("its work", |f, _| f.state == State::Answers);
     let v = look(&p, &made);
-    assert!(p.act(Act::Go { to: made.clone(), mark: v["mark"].as_str().map(String::from), talk: false }).is_err());
-    assert_eq!(p.text("new.txt").as_deref(), Some("by Claude\n"));
+    assert_eq!(p.look().state, State::Answers);
+    let why = p.act(Act::Go { to: made.clone(), mark: v["mark"].as_str().map(String::from), talk: false }).unwrap_err();
+    assert_eq!((p.look().state, why.as_str()), (State::Answers, "This session works now."));
+    assert_eq!((p.text("my bed.txt").as_deref(), p.text("new.txt").as_deref()), (Some("kale\nmine\n"), Some("by Claude\n")));
     assert_eq!(p.views.press(&p.ptys, &p.tab, Do::Stop).unwrap(), Outcome::Stopped);
     p.until("the prompt after Stop", |f, _| f.state == State::Prompt);
     std::thread::sleep(Duration::from_secs(1));
 
-    // Files and talk. The page shows the shorter talk once there is something new in it, and the session goes on.
+    // Files and talk. What somebody has written into "my bed.txt" since goes too, and the look has named it. The page shows the shorter talk once there is something new in it, and the session goes on.
     let v = look(&p, &made);
     let v = p.go(&made, Some(&v["mark"]), true);
-    assert_eq!((files(&v["done"]), &v["talk"]), (is(&[("new.txt", "deleted")]), &json!(true)), "{v}");
-    assert_eq!((p.text("my bed.txt").as_deref(), p.text("new.txt")), (Some("kale\nmine\n"), None));
+    assert_eq!((files(&v["done"]), &v["talk"]), (is(&[("my bed.txt", "changed"), ("new.txt", "deleted")]), &json!(true)), "{v}");
+    assert_eq!((p.text("my bed.txt").as_deref(), p.text("new.txt")), (Some("kale\n"), None));
     p.says("And on from here");
     let said: Vec<_> = p.rows.iter().filter(|r| r.kind == Kind::Person).map(|r| r.text.clone()).collect();
     assert!(!said.iter().any(|t| t == "Thank you" || t.contains("new.txt")), "{said:#?}");
@@ -163,7 +165,7 @@ fn back_to_an_earlier_message_and_the_real_claude() {
     // Only the talk.
     let v = p.go(&read, None, true);
     assert_eq!((v["done"].as_array().unwrap().len(), &v["talk"]), (0, &json!(true)));
-    assert_eq!(p.text("my bed.txt").as_deref(), Some("kale\nmine\n"));
+    assert_eq!(p.text("my bed.txt").as_deref(), Some("kale\n"));
     p.says("Once more");
     assert_eq!(p.rows.iter().filter(|r| r.kind == Kind::Person).map(|r| r.text.as_str()).collect::<Vec<_>>(), ["Hello there", "Once more"]);
     p.ptys.kill_all();
