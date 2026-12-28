@@ -17,7 +17,7 @@ use tether_lib::types::PtySpec;
 mod stage;
 
 const MODES: [&str; 6] = ["default", "acceptEdits", "plan", "dontAsk", "auto", "bypassPermissions"];
-const RULE: &str = "Bash(git push *),Bash(sleep *),Bash(./deploy.sh *),Bash(gh pr merge *),PowerShell(git push *),PowerShell(sleep *)";
+const RULE: &str = "Bash(git push *),Bash(sleep *),Bash(./deploy.sh *),Bash(gh pr merge *),PowerShell(git push *),PowerShell(sleep *),Agent";
 const HELD: &str = "This waits for the person.";
 const PROJECT: &str = "p-1";
 const TETHER: &str = env!("CARGO_BIN_EXE_tether");
