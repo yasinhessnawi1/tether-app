@@ -151,10 +151,11 @@ fn a_form_on_the_page_and_the_real_claude() {
     let door = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     std::fs::write(files.join("ask.json"), json!({ "port": door.local_addr().unwrap().port(), "key": "k" }).to_string()).unwrap();
     p.says("Ask me with the form");
-    let (line, _) = door.accept().unwrap();
-    let mut text = String::new();
-    BufReader::new(&line).read_line(&mut text).unwrap();
-    assert!(text.contains("Which bed shall I plant?"));
+    // Other helpers of the session knock there too, and nobody answers them.
+    let line = door.incoming().flatten().find(|line| {
+        let mut text = String::new();
+        BufReader::new(line).read_line(&mut text).is_ok() && text.contains("Which bed shall I plant?")
+    }).unwrap();
     std::thread::sleep(Duration::from_secs(7));
     assert_eq!(p.answers().len(), 6);
     drop((line, door));
