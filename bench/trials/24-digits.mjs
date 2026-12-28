@@ -1,9 +1,9 @@
-// Trial 24: a digit for a note while an agent works beside the prompt. Which dialogs take 0? Does a digit that comes
-// just before or just after a permission answer it? Does Tether's hook always speak before the dialog is drawn?
+// Trial 24: a digit for a note while an agent works beside the prompt. Which dialogs take 0? Tether relies on "none".
+// How fast a dialog takes a digit is trial 26.
 import fs from "node:fs";
 import path from "node:path";
 import { HERE, KEYS, pause } from "../claude.mjs";
-import { bash, results, stats, witnesses } from "../tools.mjs";
+import { bash, results, witnesses } from "../tools.mjs";
 
 export const title = "a digit beside an agent, and the dialogs that could take it";
 export const minutes = 28;
@@ -109,83 +109,6 @@ async function one(t, kind, agent) {
   return out;
 }
 
-const SEEN = [0, 30, 100, 250, 500, 900, 1500].map((ms) => ["seen", ms]);
-/** Before the dialog: from the moment the hook lets go (an agent), or from the model's last word (the session itself). */
-const BEFORE = { hook: [-350, -250, -50, -5, 0, 15].map((ms) => ["let go", ms]), said: [0, 40, 80, 120, 160, 220].map((ms) => ["said", ms]) };
-const RACES = {
-  "an agent's command": { agent: true, does: (i) => bash(`touch made-${i}-`), is: (i) => new RegExp(`touch made-${i}-[\\s\\S]*proceed`) },
-  "an agent's command, under a note": { agent: true, note: true, does: (i) => bash(`touch made-${i}-`), is: (i) => new RegExp(`touch made-${i}-[\\s\\S]*proceed`) },
-  "the session's own command": { does: (i) => bash(`touch made-${i}-`), is: (i) => new RegExp(`touch made-${i}-[\\s\\S]*proceed`) },
-  "the session's own question": { does: (i) => ({ name: "AskUserQuestion", input: { questions: [question(`bird ${i}-`)] } }), is: (i) => new RegExp(`Which bird ${i}-`) },
-};
-
-/** Many dialogs, one after the other, and a digit at another moment of each. */
-async function race(t, name, out) {
-  const k = RACES[name];
-  const when = [...BEFORE[k.agent ? "hook" : "said"], ...SEEN];
-  const N = when.length * 8;
-  const steps = Array.from({ length: N }, (_, i) => ({ tools: [k.does(i)] }));
-  const model = await t.model(k.agent ? { ask: [{ tools: [{ name: "Agent", input: { description: "Asks", prompt: "play:child", subagent_type: "general-purpose", run_in_background: true } }] }, { text: "It works." }], child: steps } : { ask: steps });
-  const play = k.agent ? "child" : "ask";
-  let n = -1;
-  let pressed = 0;
-  let early = 0;
-  const press = () => (s.press("1"), (pressed = Date.now()));
-  const s = await t.session(model, {
-    plugins: k.note ? [path.join(HERE, "around")] : [], env: { BENCH_NOTE: "1" },
-    args: ["--permission-mode", "default", "--allowed-tools", "Agent"],
-    decide: async () => {
-      const i = ++n;
-      if (!k.agent) return null;
-      // The screen is looked at all the while the hook thinks.
-      const end = Date.now() + 1200 + (i % 3) * 300;
-      while (Date.now() < end) (k.is(i).test(s.screen()) && early++), await pause(5);
-      const [from, ms] = when[i % when.length];
-      if (from === "let go" && ms < 0) (press(), await pause(-ms));
-      return null;
-    },
-  });
-  const rows = [];
-  const drawn = [];
-  const event = (what, i) => s.until(() => s.events.filter((e) => e.what === what && (what !== "model.said" || e.play === play))[i], 20000, `${what} ${i}`);
-  const went = (i) => s.events.some((e) => e.what === "model.asked" && e.play === play && e.step === i + 1);
-  try {
-    await s.ready();
-    await s.type("play:ask");
-    for (let i = 0; i < N; i++) {
-      const [from, ms] = when[i % when.length];
-      const free = await event(k.agent ? "hook.answered" : "model.said", i);
-      if (from === "said" || (from === "let go" && ms >= 0)) (await pause(free.at + ms - Date.now()), press());
-      const came = await s.until(() => k.is(i).test(s.screen()), 6000, `the dialog ${i}`).then(() => Date.now());
-      drawn.push(came - free.at);
-      if (from === "seen") (await pause(ms), press());
-      await pause(Math.max(0, pressed + 1300 - Date.now()));
-      const answered = went(i);
-      const at = answered && s.events.find((e) => e.what === "model.asked" && e.play === play && e.step === i + 1).at - pressed;
-      rows.push({ when: `${from} ${ms}`, answered, at, "dialog after the key": came - pressed, note: s.events.filter((e) => e.what === "mod.pressed-note" && e.made >= pressed - 5).length });
-      // A digit that came too early stands in the box, and with words there a dialog takes none.
-      for (let j = 0; j < 5 && !went(i); j++) {
-        await pause(1500);
-        if (!(await s.door.order("fill", { text: "" }).catch(() => ({}))).isFilled) s.press("\x15");
-        await pause(300);
-        s.press("1");
-        await pause(700);
-      }
-      if (!went(i)) throw new Error(`the dialog ${i} takes no digit any more\n${s.screen()}`);
-      await s.door.order("fill", { text: "" }).catch(String);
-    }
-  } catch (e) {
-    out.fault = String(e).slice(0, 2500);
-  }
-  out["looks that saw a dialog before the hook had let go"] = early;
-  out["ms to the dialog"] = stats(drawn);
-  out.keys = Object.fromEntries(when.map(([f, ms]) => {
-    const r = rows.filter((x) => x.when === `${f} ${ms}`);
-    return [`${f} ${ms}`, { tries: r.length, "came before the dialog": r.filter((x) => x["dialog after the key"] > 0).length, answered: r.filter((x) => x.answered).length, "ms to the answer": stats(r.filter((x) => x.answered).map((x) => x.at)), "went to the note": r.filter((x) => x.note).length, "dialog after the key": stats(r.map((x) => x["dialog after the key"])) }];
-  }));
-  await s.end();
-}
-
 /** Dialogs that a person opens. */
 async function opened(t, out) {
   const model = await t.model({ hello: [{ text: "Hello." }] });
@@ -210,7 +133,6 @@ async function opened(t, out) {
 }
 
 export async function run(t) {
-  await Promise.all(Object.keys(RACES).map((name) => race(t, name, (t.found[`a digit at each moment: ${name}`] = {}))));
   await opened(t, (t.found["opened by the person"] = {})).catch((e) => (t.found["opened by the person"].fault = String(e).slice(0, 2000)));
   const todo = [...Object.keys(KINDS).map((k) => [k, false]), ...BY_AGENT.map((k) => [k, true])];
   for (const [k, a] of todo) t.found[k + (a ? ", by an agent" : "")] = null;

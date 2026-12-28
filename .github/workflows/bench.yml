@@ -32,8 +32,8 @@ jobs:
           TRIALS: ${{ inputs.trials }}
         run: |
           [ "$SYSTEMS" = all ] && SYSTEMS=linux,mac,windows
-          # All trials: every file there is, so that none is forgotten. One job would take too long.
-          [ -n "$TRIALS" ] || TRIALS=$(ls bench/trials | sed 's/\.mjs$//' | awk '{ g[NR % 4] = g[NR % 4] (NR > 4 ? "+" : "") $0 } END { print g[0] "," g[1] "," g[2] "," g[3] }')
+          # All trials: every file there is, so that none is forgotten, but for those that say they run only when named. One job would take too long.
+          [ -n "$TRIALS" ] || TRIALS=$(cd bench/trials && grep -L "^export const onlyNamed = true" *.mjs | sed 's/\.mjs$//' | awk '{ g[NR % 4] = g[NR % 4] (NR > 4 ? "+" : "") $0 } END { print g[0] "," g[1] "," g[2] "," g[3] }')
           jobs=$(jq -nc --arg s "$SYSTEMS" --arg t "$TRIALS" '[$t / "," | .[] | (. / ":") as $p
             | if ($p | length) == 2 then {system: $p[0], trials: $p[1]} else {system: ($s / ",")[], trials: .} end]')
           echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
