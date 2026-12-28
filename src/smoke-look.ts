@@ -3872,7 +3872,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await must(() => !!card() && !!page(), () => "no card on the page for " + tool + "; the last lines: " + gist(claude.screenText().trim().split("\n").slice(-8).join("\n"), 8), 10000);
       await calm();
     };
-    const arrives = (what: string) => must(() => !card() && heard().includes(what), () => what + " did not arrive; " + cardsAt() + "; the line says " + JSON.stringify(shown(".tk-note-line").map((e) => e.textContent)) + "; the end of the screen: " + gist(claude.screenText().slice(-900), 14), 15000);
+    const arrives = (what: string) => must(() => !card() && heard().includes(what), () => what + " did not arrive; " + cardsAt() + "; the line says " + JSON.stringify(shown(".tk-note-line").map((e) => e.textContent)) + "; what came: " + JSON.stringify((heard().split("/asks ").pop() ?? "").slice(0, 700)), 15000);
     const ask = (question: string, multiSelect: boolean, ...labels: string[]) => ({ question, header: "", multiSelect, options: labels.map((label) => ({ label, description: "" })) });
 
     // No, with the reason. Never a yes.

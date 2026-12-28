@@ -1121,6 +1121,7 @@ export class TalkPage {
       void api.log("error", "talk, questions: " + errText(e));
     }
     if (this.gone) return;
+    this.around.now();
     this.drawCards();
     if (this.facts) {
       this.head();
