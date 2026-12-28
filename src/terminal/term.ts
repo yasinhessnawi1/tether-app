@@ -602,6 +602,11 @@ export class TermView {
     this.enqueue(text, false);
   }
 
+  /** Another machine shows it by its folder. */
+  private get onWindows(): boolean {
+    return /^[A-Za-z]:[\\/]/.test(this.spec?.cwd ?? "") || (IS_WINDOWS && this.spec?.machine === "local");
+  }
+
   /** Paths dropped on this terminal: typed shell-quoted, as a real terminal does. */
   dropPaths(paths: string[]): void {
     if (this.disposed || !this.running || !paths.length) return;
@@ -610,7 +615,7 @@ export class TermView {
       this.safe(() => this.ctx.toast(NOT_PLAIN, "hint"));
       return;
     }
-    this.sendText(paths.map(shellEscape).join(" ") + " ");
+    this.sendText(paths.map((p) => shellEscape(p, this.onWindows)).join(" ") + " ");
     this.focus();
   }
 
@@ -1157,7 +1162,7 @@ export class TermView {
     }
 
     // a shell tab's current folder is unknown, so only absolute and ~/ paths are linked there
-    const hits = findPaths(text, { relative: spec.kind === "claude", windows: /^[A-Za-z]:\//.test(spec.cwd) || (IS_WINDOWS && spec.machine === "local") });
+    const hits = findPaths(text, { relative: spec.kind === "claude", windows: this.onWindows });
     if (!hits.length) return undefined;
     const cellAt = (off: number): number => {
       let lo = 0;

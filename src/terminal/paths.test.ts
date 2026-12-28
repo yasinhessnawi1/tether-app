@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { findPaths, hasControlChars, normalizePath, resolvePath, shellEscape, stripControlChars } from "./paths";
 
@@ -154,6 +155,23 @@ describe("shellEscape", () => {
     ["a#b", "'a#b'"],
   ])("%j -> %s", (s, want) => {
     expect(shellEscape(s)).toBe(want);
+  });
+});
+
+describe("shellEscape for PowerShell", () => {
+  it.each([
+    ["", "''"],
+    ["C:/w/a.txt", "C:/w/a.txt"],
+    ["C:\\w\\a-b.txt", "C:\\w\\a-b.txt"],
+    ["C:/w/it's.txt", "'C:/w/it''s.txt'"],
+    ["C:/w/it\u2019s.txt", "'C:/w/it\u2019\u2019s.txt'"],
+    ["C:/w/$HOME.txt", "'C:/w/$HOME.txt'"],
+    ["C:/w/a b", "'C:/w/a b'"],
+    ["a,b", "'a,b'"],
+    ["@a", "'@a'"],
+  ])("%j -> %s", (s, want) => expect(shellEscape(s, true)).toBe(want));
+  it("is taken for a terminal on Windows", () => {
+    expect(readFileSync("src/terminal/term.ts", "utf8")).toContain("shellEscape(p, this.onWindows)");
   });
 });
 
