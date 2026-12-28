@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { expect, it } from "vitest";
 
 /** One rem is 10 px at the usual size (base.css), and grows with the text. These are still in px: who changes one takes it off the list. */
-const LATER = ["agents", "base", "devices", "docs", "drive", "files", "idea", "layout", "mind", "own", "persona", "prs", "sessions", "setting", "shelf", "talk", "terminal", "viewer"];
+const LATER = ["agents", "devices", "docs", "drive", "files", "idea", "layout", "mind", "own", "persona", "prs", "sessions", "setting", "shelf", "talk", "terminal", "viewer"];
 
 /** Lines, rings and corners are as thin on large text. */
 const LINES = /^(?:border(?:-(?:top|right|bottom|left|radius|width|image|(?:top|bottom)-(?:left|right)-radius))*|outline(?:-offset|-width)?|box-shadow|text-(?:decoration(?:-thickness)?|underline-offset)|stroke-width|column-rule)$/;
@@ -11,7 +11,10 @@ const THIN = 4;
 /** What is measured by the window or the system, and not by the text. */
 const KEPT = [
   "tokens.css --radius: 6px",
-  "tokens.css --tab-h: 36px",
+  "base.css font-size: 10px", // this says what a rem is
+  "base.css --text: 13px", // look/index.ts sets it
+  "base.css width: 10px", // the scrollbars
+  "base.css height: 10px",
   "notch.css font-size: 10px",
   "notch.css width: 10px", // the scrollbar
 ];
