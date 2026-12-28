@@ -149,7 +149,7 @@ jobs:
           sudo pip3 install --break-system-packages pyte
           export TETHER_REAL_CLAUDE=$HOME/.local/bin/claude
           $TETHER_REAL_CLAUDE --version
-          python3 -u trial/trial.py
+          python3 -u ../trial/trial.py
 
   # Types, tests and build of the page.
   page:
