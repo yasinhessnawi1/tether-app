@@ -1027,7 +1027,27 @@ fn also_at(ptys: &pty::PtyManager, place: &str) {
     }
 }
 
+/// What the person types reaches Claude as they typed it: no curly quotes, and "--all" keeps its two dashes.
+/// WebKit asks for these before it asks the system. Only for this run, nothing is written down.
+#[cfg(target_os = "macos")]
+fn words_stay() {
+    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+    // SAFETY: public methods of Foundation with their documented signatures. The strings end with a zero.
+    unsafe {
+        let no: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: false];
+        let all: Retained<AnyObject> = msg_send![class!(NSMutableDictionary), dictionary];
+        for name in [c"WebAutomaticQuoteSubstitutionEnabled", c"WebAutomaticDashSubstitutionEnabled"] {
+            let name: Retained<AnyObject> = msg_send![class!(NSString), stringWithUTF8String: name.as_ptr()];
+            let _: () = msg_send![&*all, setObject: &*no, forKey: &*name];
+        }
+        let settings: Retained<AnyObject> = msg_send![class!(NSUserDefaults), standardUserDefaults];
+        let _: () = msg_send![&*settings, registerDefaults: &*all];
+    }
+}
+
 pub fn run() {
+    #[cfg(target_os = "macos")]
+    words_stay();
     let _only = (!smoke_mode()).then(only_one);
     start_smoke_deadline();
     if !smoke_mode() {
