@@ -824,6 +824,9 @@ fn serve_file(app: &AppHandle, ours: bool, request: &tauri::http::Request<Vec<u8
     let range = request.headers().get("range").and_then(|r| r.to_str().ok());
     let head = request.method() == tauri::http::Method::HEAD;
     let found = served::answer(request.uri().path(), head, range, page.as_deref(), |p| may_show(app, p), tauri::utils::mime_type::MimeType::parse);
+    if smoke_mode() {
+        eprintln!("asked at {} ours {ours} {} range {range:?}: {} with {} bytes", crate::shelf::now(), request.uri(), found.status, found.body.len());
+    }
     let mut answer = tauri::http::Response::builder().status(found.status);
     for (name, value) in found.headers {
         answer = answer.header(name, value);

@@ -910,6 +910,38 @@ async function viewerFiles(
     return "still at first; then the script ran, own folder loads, other folders refused";
   });
 
+  await check("many frames", async () => {
+    const dir = need() + "/page";
+    const page = [
+      "<!doctype html><html><body><img src='inside.svg?tag' onload='window.tag=1' onerror='window.tag=0'><script>",
+      "var t0 = Date.now(), from = performance.now(), tries = 0, first = '';",
+      "function go() { tries++; var i = new Image(); i.onload = function () { end('loaded') }; i.onerror = function () { if (!first) first = 'failed after ' + Math.round(performance.now() - from); if (tries < 60) setTimeout(go, 50); else end('never') }; i.src = 'inside.svg?' + tries; }",
+      "function end(how) { setTimeout(function () { var e = performance.getEntriesByType('resource').map(function (r) { return r.name.split('?')[1] + ':' + r.responseStatus + ':' + Math.round(r.startTime) + '-' + Math.round(r.duration) }); parent.postMessage({ tetherSmoke: 7, t0: t0, how: how, tries: tries, ms: Math.round(performance.now() - from), first: first, tag: window.tag, e: e.slice(0, 5).join(' ') }, '*') }, 200) }",
+      "go();",
+      "</" + "script></body></html>",
+    ].join("\n");
+    await api.fsWriteText("local", dir + "/many.html", page);
+    const all: string[] = [];
+    let got: unknown = null;
+    const onMessage = (ev: MessageEvent) => {
+      if ((ev.data as { tetherSmoke?: number } | null)?.tetherSmoke === 7) got = ev.data;
+    };
+    window.addEventListener("message", onMessage);
+    const body = await openInEditor2(hd, dir + "/many.html", (b) => !!b.querySelector("iframe, .ed-msg"));
+    const press = (text: string) => Array.from(body.querySelectorAll<HTMLElement>(".ed-banner button")).find((b) => b.textContent === text)?.click();
+    for (let n = 0; n < 20; n++) {
+      got = null;
+      press("Run this page");
+      await until(() => got !== null, 8000);
+      all.push(n + " " + JSON.stringify(got));
+      press("Stop");
+      await sleep(n % 2 ? 1500 : 100);
+    }
+    window.removeEventListener("message", onMessage);
+    for (const a of all) void api.log("info", "many " + a);
+    throw new Error("only measured");
+  });
+
   await check("json tree", async () => {
     const path = need() + "/tree.json";
     await api.fsWriteText("local", path, JSON.stringify({ name: "smoke", list: Array.from({ length: 250 }, (_, i) => i) }));
