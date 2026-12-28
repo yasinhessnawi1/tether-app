@@ -53,7 +53,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api } from "./api";
 import type { AppCtx } from "./ctx";
 import { IS_MAC, IS_WINDOWS } from "./platform";
-import { folderUrl } from "./viewer/pure";
+import { folderUrl, onceHeard } from "./viewer/pure";
 import { claudeScreenVerdict, editorVerdict, gist, lookPart, pageVerdict, parseModes, previewVerdict, type OwnPageReport, type PreviewReport } from "./smoke-rules";
 
 interface TabsForSmoke {
@@ -927,6 +927,7 @@ async function viewerFiles(
       f.style.cssText = "position:fixed;left:0;top:0;width:200px;height:100px";
       return f;
     };
+    void 0;
     const twice = async (n: number, ms: number) => {
       const f = place();
       f.srcdoc = "<!doctype html><p>wait</p>";
@@ -939,21 +940,19 @@ async function viewerFiles(
     };
     const ways: Record<string, (n: number) => Promise<HTMLIFrameElement>> = {
       plain: async (n) => { const f = place(); f.srcdoc = doc(probe(n)); document.body.append(f); return f; },
-      twice: (n) => twice(n, 0),
-      "about:blank, 0": async (n) => { const f = place(); document.body.append(f); await sleep(0); f.srcdoc = doc(probe(n)); return f; },
-      "about:blank, 60": async (n) => { const f = place(); document.body.append(f); await sleep(60); f.srcdoc = doc(probe(n)); return f; },
-      "held open": async (n) => {
+      "own address": async (n) => { const f = place(); f.src = "http://page.localhost/x?" + encodeURIComponent(doc(probe(n))); document.body.append(f); return f; },
+      "once heard": async (n) => { const f = place(); f.srcdoc = onceHeard(doc(probe(n)), api.fileUrl("")); document.body.append(f); return f; },
+      "twice, own address": async (n) => {
         const f = place();
-        f.srcdoc = "<!doctype html><script>document.open(); document.write('<p>'); parent.postMessage({ held: " + n + " }, '*')</" + "script>";
-        const said = new Promise<void>((r) => { const h = (e: MessageEvent) => { if ((e.data as { held?: number } | null)?.held === n) { window.removeEventListener("message", h); r(); } }; window.addEventListener("message", h); });
+        f.src = "http://page.localhost/x?" + encodeURIComponent("<p>wait</p>");
+        const l = loaded(f);
         document.body.append(f);
-        await Promise.race([said, sleep(1500)]);
-        f.srcdoc = doc(probe(n));
+        await l;
+        f.contentWindow!.location.replace("http://page.localhost/x?" + encodeURIComponent(doc(probe(n))));
         return f;
       },
-      "writes at load": async (n) => { const f = place(); f.srcdoc = "<!doctype html><script>addEventListener('load', function () { document.open(); document.write(" + quote(doc(probe(n))) + "); document.close() })</" + "script>"; document.body.append(f); return f; },
-      "writes 0 after load": async (n) => { const f = place(); f.srcdoc = "<!doctype html><script>addEventListener('load', function () { setTimeout(function () { document.open(); document.write(" + quote(doc(probe(n))) + "); document.close() }) })</" + "script>"; document.body.append(f); return f; },
     };
+    void twice;
     let n = 0;
     for (const [name, make] of Object.entries(ways)) {
       const all: string[] = [];

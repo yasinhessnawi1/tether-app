@@ -1087,6 +1087,11 @@ pub fn run() {
         tauri::async_runtime::spawn_blocking(move || responder.respond(serve_file(&app, ours, &request)));
     });
     let builder = if cfg!(windows) {
+        // Only measured: the text of the page stands in the address.
+        let builder = builder.register_uri_scheme_protocol("page", |_, request| {
+            let html = served::named(&format!("/{}", request.uri().query().unwrap_or_default())).unwrap_or_default();
+            tauri::http::Response::builder().header("content-type", "text/html; charset=utf-8").body(html.into_bytes()).unwrap()
+        });
         builder.register_asynchronous_uri_scheme_protocol("pdf", |ctx, request, responder| {
             let (app, ours) = (ctx.app_handle().clone(), ctx.webview_label() == MAIN_WINDOW);
             std::thread::spawn(move || responder.respond(pdf_answer(request.uri().path(), |p| ours && may_show(&app, p.as_ref()))));
