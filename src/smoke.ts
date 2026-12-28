@@ -51,6 +51,7 @@
 import { emit } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api } from "./api";
+import { framesAndTheApp } from "./smoke-frame";
 import type { AppCtx } from "./ctx";
 import { IS_MAC, IS_WINDOWS } from "./platform";
 import { folderUrl } from "./viewer/pure";
@@ -787,6 +788,8 @@ async function viewerFiles(
     return scratch.replace(/\/+$/, "");
   };
   const tick = "`".repeat(3);
+
+  await check("frames and the app", async () => framesAndTheApp(need(), (path) => openInEditor2(hd, path, (b) => !!b.querySelector("iframe, .ed-msg")), await api.appEnv("TETHER_SMOKE_HAND").catch(() => null)));
 
   await check("markdown render", async () => {
     const path = need() + "/render.md";
