@@ -1271,9 +1271,11 @@ mod tests {
                             assert_eq!(k.clone().whose(TAB, &what(false)), Err(Unread { once: false }), "it is waited for: {name}");
                         }
                         assert_eq!(k.whose(TAB, &what(true)), Ok(is), "{name}");
-                        // Asked again it is the same, and waited for no second time.
+                        // Asked again it is the same, and waited for no second time. In a session that has had the mark
+                        // the record says it once more.
+                        let had = marked || before == Some(Who::Persona);
                         let again = k.whose(TAB, &json!({ "id": "two", "session": "s" }));
-                        assert_eq!(again, if has == Has::It && (is == Persona || !marked) { Ok(is) } else { Err(Unread { once: true }) }, "{name}");
+                        assert_eq!(again, if has == Has::It && (is == Persona || !had) { Ok(is) } else { Err(Unread { once: true }) }, "{name}");
                         assert_eq!(k.step(TAB, &what(true)).unwrap(), (is != Owner).then(|| (is == Persona, Some(right()))), "{name}");
                     }
                 }
