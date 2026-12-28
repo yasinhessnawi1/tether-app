@@ -281,7 +281,7 @@ impl Desk {
         if let Some(far) = lock(&self.0.far_asks).get_mut(&machine) {
             // It stays as sent until that machine says what became of it. An older one never does,
             // and offers no ways.
-            let over = |a: &Ask| a.ways.is_empty() || a.tool == ask::WRITTEN || matches!(answer, ask::Answer::Way { way, .. } if way == ask::TERMINAL);
+            let over = |a: &Ask| a.ways.is_empty() || a.tool == ask::WRITTEN || a.tool == ask::FORM || matches!(answer, ask::Answer::Way { way, .. } if way == ask::TERMINAL);
             far.all.retain(|f| f.ask.id != id || !over(&f.ask));
             if let Some(f) = far.all.iter_mut().find(|f| f.ask.id == id) {
                 // Unless it has said so already.

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::ask::{Answer, Ask, Way, PLAN, TERMINAL, UNREAD, WRITTEN};
+use crate::ask::{Answer, Ask, Way, FORM, PLAN, TERMINAL, UNREAD, WRITTEN};
 use crate::desk::{Desk, Put, HERE};
 use crate::shelf;
 use crate::unseen::visible;
@@ -227,6 +227,7 @@ fn wants(tool: &str) -> String {
         "AskUserQuestion" => "Claude has a question".into(),
         "ExitPlanMode" => "Claude has a plan for you to read".into(),
         WRITTEN => "Claude ended its answer with a question".into(),
+        FORM => "A tool server asks you something".into(),
         t => format!("Claude wants to use {t}"),
     }
 }
@@ -234,6 +235,9 @@ fn wants(tool: &str) -> String {
 /// Everything a yes would allow.
 fn details(ask: &Ask) -> String {
     let i = &ask.input;
+    if let (FORM, Ok(form)) = (ask.tool.as_str(), serde_json::from_value::<crate::form::Form>(i.clone())) {
+        return format!("{}:\n{}\n\nFill it in on the page of the session.", visible(&form.server), crate::form::words(&form));
+    }
     let s = |k: &str| i[k].as_str();
     // What is asked for beside it: running outside the sandbox, for one.
     let more = |shown: &[&str]| -> String {

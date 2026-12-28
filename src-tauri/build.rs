@@ -109,6 +109,7 @@ const COMMANDS: &[&str] = &[
     "talk_mode",
     "talk_digit",
     "talk_voice",
+    "talk_forms",
     "dictate",
     "talk_lay",
     "talk_task",

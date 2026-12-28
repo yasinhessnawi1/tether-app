@@ -114,6 +114,7 @@
     "allow-talk-mode",
     "allow-talk-digit",
     "allow-talk-voice",
+    "allow-talk-forms",
     "allow-dictate",
     "allow-talk-lay",
     "allow-talk-task",

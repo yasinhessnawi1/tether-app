@@ -140,6 +140,9 @@ def answer(body):
         return dict(type="tool_use", id="toolu_beside%06d" % next(ids), name=shell, input={"command": "echo it-has-begun; sleep 600", "description": "Waits long", "run_in_background": True})
     if "start a slow agent" in text and "Agent" in names:
         return dict(type="tool_use", id="toolu_beside%06d" % next(ids), name="Agent", input={"description": "Speaks slowly", "prompt": "Speak word by word", "subagent_type": "general-purpose", "run_in_background": True})
+    for tool in ("form", "address"):
+        if "Ask me with the " + tool in text and "mcp__garden__" + tool in names and not any(b["type"] == "tool_result" for b in new):
+            return dict(type="tool_use", id="toolu_garden%06d" % next(ids), name="mcp__garden__" + tool, input={})
     if "who speaks" in text:
         said = [l.strip() for l in text.split("\n") if l.strip().startswith(("speaker:", "[pasted ", "[end of pasted ")) or "pasted_content" in l]
         return dict(type="text", text="\n".join(["marked: %s" % ("<pasted_content" in text)] + said))

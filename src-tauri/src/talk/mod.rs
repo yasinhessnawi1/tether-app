@@ -935,6 +935,21 @@ pub mod commands {
         .await
     }
 
+    /// Whether the person sees the page of this session: only then a form of a tool server stands on it.
+    #[tauri::command]
+    pub async fn talk_forms(ptys: Kept<'_, PtyManager>, far: Kept<'_, Arc<Far>>, tab: String, on: bool) -> Result<(), String> {
+        let (p, f) = (ptys.inner().clone(), far.inner().clone());
+        away(move || {
+            if is_far(&tab) {
+                f.more(&p, &tab, |tab| Step::Forms { tab, on }).map(|_| ())
+            } else {
+                p.asks().page("", &tab, on);
+                Ok(())
+            }
+        })
+        .await
+    }
+
     /// The microphone is at this computer: a session elsewhere has none of it. "held", "go", "quiet" and "unsure" are what the
     /// page says while another call holds the key.
     #[tauri::command]
