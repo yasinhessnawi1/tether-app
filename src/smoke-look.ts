@@ -3979,6 +3979,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     let stops = 0;
     api.talkStop = async () => (stops++, "runs");
     tells("/runs busy");
+    // The terminal is believed first, and after a question it has said that it rests.
+    tells("/state working");
     await must(() => shown(".tk-box .btn").some((e) => e.textContent === "Stop"), "there is no Stop while it answers", 9000);
     await click(field());
     field().dispatchEvent(new KeyboardEvent("keydown", { key: "r", ctrlKey: true, bubbles: true, cancelable: true }));
