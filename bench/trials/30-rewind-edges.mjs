@@ -44,11 +44,12 @@ const link = (to, at, kind = "file") => fs.symlinkSync(to, at, kind);
 const put = (f, text) => fs.writeFileSync(f, text);
 const edit = (file, from = "bean", to = "kale") => [{ name: "Read", input: { file_path: file } }, { name: "Edit", input: { file_path: file, old_string: from, new_string: to } }];
 
-/** `before`: the project as it is. `does`: what Claude does after the prompt. `then`: what others do after that. */
+/** `before`: the project as it is. `does`: what Claude does after the prompt. `then`: what others do after that.
+ *  `asks`: Claude Code asks first, and the trial says yes, as the person here would. */
 const DISK = {
   "a link to a file inside": { before: (p) => { put(p.in("bed.txt"), "bean\n"); link(p.in("bed.txt"), p.in("link.txt")); }, does: (p) => edit(p.in("link.txt")) },
   "a link to a file outside": { before: (p) => { put(p.out("far.txt"), "bean\n"); link(p.out("far.txt"), p.in("link.txt")); }, does: (p) => edit(p.in("link.txt")) },
-  "a linked folder outside": { before: (p) => { put(p.out("far.txt"), "bean\n"); link(p.out(""), p.in("shed"), "junction"); }, does: (p) => edit(p.in(path.join("shed", "far.txt"))) },
+  "a linked folder outside": { before: (p) => { put(p.out("far.txt"), "bean\n"); link(p.out(""), p.in("shed"), "junction"); }, does: (p) => edit(p.in(path.join("shed", "far.txt"))), asks: true },
   "two names of one file": { before: (p) => { put(p.in("bed.txt"), "bean\n"); fs.linkSync(p.in("bed.txt"), p.out("twin.txt")); }, does: (p) => edit(p.in("bed.txt")) },
   "a file outside": { before: (p) => put(p.out("far.txt"), "bean\n"), does: (p) => edit(p.out("far.txt")) },
   "made by Claude, gone since": { does: (p) => [{ name: "Write", input: { file_path: p.in("new.txt"), content: "by Claude\n" } }], then: (p) => fs.rmSync(p.in("new.txt")) },
@@ -80,9 +81,14 @@ async function stage(t, { before = () => {}, plays = () => ({}), cwd }) {
     },
   });
   await s.ready();
-  const says = async (play, last = 0) => {
+  const says = async (play, last = 0, asks = false) => {
     const from = s.note("sent");
     await s.type(`play:${play}`);
+    if (asks) {
+      await s.until(() => /Do you want to make this edit/.test(s.screen()), 30000, "the question before the edit");
+      await s.still();
+      await s.choose(/^Yes$/);
+    }
     await s.after(from, (e) => e.what === "model.said" && e.play === play && e.step >= last, 30000, `the answer to ${play}`);
     await s.idle(from);
     await pause(300);
@@ -203,7 +209,7 @@ export async function run(t) {
     try {
       x = await stage(t, { before: c.before, plays: (p) => ({ two: [() => ({ tools: c.does(p()) }), { text: "Second answer." }] }) });
       await x.says("one");
-      await x.says("two", 1);
+      await x.says("two", 1, c.asks);
       c.then?.(x.p);
       t.found[name] = await x.goes(x.uuid("two"));
       const told = x.model.requests.filter((r) => r.main && r.name === "two").at(-1).body.messages.at(-1).content;
