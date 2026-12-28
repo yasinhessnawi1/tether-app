@@ -137,9 +137,9 @@ mod on_windows {
         }
     }
 
-    /// What Tether's own program says to this. Its input stays open for `wait` seconds.
+    /// What Tether's own program says to this, at the door of a Tether that keeps no rooms and is not online. Its input stays open for `wait` seconds.
     fn through(tether: &str, how: &str, input: &[u8], wait: u64) -> String {
-        let Ok(mut child) = Command::new(tether).arg(how).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn() else { return format!("{tether} did not start") };
+        let Ok(mut child) = Command::new(tether).args([how, "alone"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn() else { return format!("{tether} did not start") };
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(input);
             sleep(Duration::from_secs(wait));

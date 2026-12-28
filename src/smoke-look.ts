@@ -20,9 +20,6 @@ import { type Box, gist, leftOf, type LookPart } from "./smoke-rules";
 import { CAREFUL_MS } from "./terminal/gate";
 import { as } from "./ui/who";
 
-/** Off the Mac the app opens its way in for questions and tools with `lent::open`, and a smoke run leaves that out. */
-const NO_DOOR = "the window run opens no way in for questions off the Mac; the app itself does";
-
 export interface LookEnv { hand: string | null; pictures: string | null; cwd: string; page: string | null; /** null: all of it */ part: LookPart | null; /** The rest of the screen may be shown: nobody works at it. */ screen: boolean }
 
 const all = (sel: string): HTMLElement[] => Array.from(document.querySelectorAll<HTMLElement>(sel));
@@ -2008,7 +2005,6 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   });
 
   await check("cards", async () => {
-    if (!IS_MAC) throw new Skip(NO_DOOR);
     // Real questions, over the real way in. The stand-in prints what its hook was told.
     if (!env.pictures) throw new Skip("TETHER_SMOKE_PICTURES is not set");
     const app = await api.appEnv("TETHER_SMOKE_APP");
@@ -3926,10 +3922,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     return "no, always, a number, own words and a half-filled card";
   };
 
-  await check("answers on the page", async () => {
-    if (!IS_MAC) throw new Skip(NO_DOOR);
-    return paged(answers);
-  });
+  await check("answers on the page", () => paged(answers));
 
   await check("drafts on the page", () => paged(async (name, real) => {
     // Nothing the person wrote goes away, and nothing goes by itself.
