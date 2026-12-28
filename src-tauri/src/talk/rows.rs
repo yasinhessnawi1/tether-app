@@ -81,6 +81,8 @@ pub struct Line {
     pub parent: Option<String>,
     /// The person wrote it. What came after its parent is no longer part of the conversation.
     pub begins: bool,
+    /// Neither the person nor Claude said it: a note of the program.
+    pub beside: bool,
     pub rows: Vec<Row>,
     pub says: Says,
 }
@@ -449,7 +451,7 @@ pub fn line(v: &Value, most: usize) -> Option<Line> {
         }
     }
     let parent = v["parentUuid"].as_str().map(String::from);
-    Some(Line { id, parent, begins, rows: m.rows, says })
+    Some(Line { id, parent, begins, beside: matches!(kind, "system" | "attachment"), rows: m.rows, says })
 }
 
 #[cfg(test)]
