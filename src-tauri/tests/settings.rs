@@ -231,8 +231,51 @@ fn main() {
     t.press(b"\x1b");
     t.ends();
 
+    #[cfg(unix)]
+    by_the_link(&root);
     let _ = std::fs::remove_dir_all(&root);
     println!("settings: ok");
+}
+
+/// Started by the link that Settings makes on a Mac, from an app that is made up here, in a home that is too.
+#[cfg(unix)]
+fn by_the_link(root: &Path) {
+    let root = root.canonicalize().unwrap();
+    assert!(root.starts_with(std::env::temp_dir().canonicalize().unwrap()), "only a home that is made up: {}", root.display());
+    let home = Home(root.join("linked"));
+    let exe = home.0.join("Applications/Tether.app/Contents/MacOS/tether");
+    let (link, other) = (home.0.join(".local/bin/tether"), home.0.join("bin/tether"));
+    for f in [&exe, &link, &other] {
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    }
+    std::fs::copy(TETHER, &exe).unwrap();
+    std::os::unix::fs::symlink(&exe, &link).unwrap();
+    std::fs::write(&other, "not from Tether").unwrap();
+    let by_link = |args: &[&str]| {
+        let mut c = home.command(&link, args);
+        for v in ["XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"] {
+            c.env_remove(v);
+        }
+        let (ok, out, err) = said(c);
+        assert!(ok, "{args:?}: {out}{err}");
+        out
+    };
+    assert_eq!(by_link(&["version"]), format!("tether {}\n", env!("CARGO_PKG_VERSION")));
+    assert!(by_link(&["settings"]).contains("session-pages"));
+    assert!(by_link(&["settings", "session-pages", "on"]).contains("is now: on"));
+    let out = by_link(&["uninstall", "--yes"]);
+    assert!(out.contains("Tether is gone from this machine."), "{out}");
+    assert!(!home.0.join("files/config.json").exists());
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "not from Tether");
+    if cfg!(target_os = "macos") {
+        assert!(!link.is_symlink() && out.contains(&format!("The link {} is gone.", link.display())), "{out}");
+    }
+    if cfg!(feature = "gui") {
+        // It knows its own place, and not only the link's.
+        assert!(out.contains(&format!("Now delete the app itself: {}", exe.display())) && exe.exists(), "{out}");
+    } else {
+        assert!(!exe.exists());
+    }
 }
 
 /// What a terminal got, to be looked at: `TETHER_PICTURES` is a folder.

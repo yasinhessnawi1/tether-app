@@ -91,8 +91,13 @@ fn unfolded(text: &str, pasted: &Value) -> String {
     out.chars().take(LONG).collect()
 }
 
+const PICTURES: &str = "pictures";
+const FILES: &str = "files";
+/// What the person gives to sessions lies in these, in Tether's folder.
+const GIVEN: [&str; 2] = [PICTURES, FILES];
+
 fn pictures() -> PathBuf {
-    machines::config_dir().join("pictures")
+    machines::config_dir().join(PICTURES)
 }
 
 /// The kinds that Claude Code takes, by their first bytes.
@@ -115,14 +120,58 @@ pub fn keep(data: &str) -> Result<String, String> {
     keep_in(&pictures(), data)
 }
 
+/// Tether has named it: a picture of its own, one that was never finished, or the folder of one file. People have these
+/// two folders under names that anybody could use, so nothing else in them is touched.
+fn is_ours(e: &std::fs::DirEntry) -> bool {
+    let name = e.file_name().to_string_lossy().into_owned();
+    let (id, kind) = name.split_once('.').map_or((name.as_str(), None), |(id, kind)| (id, Some(kind)));
+    let ours = id.len() == 24 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let half = |k: &str| k.strip_prefix("tmp-").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    ours && e.file_type().is_ok_and(|t| match kind {
+        None => t.is_dir(),
+        Some(k) => t.is_file() && (["png", "jpg", "gif", "webp"].contains(&k) || half(k)),
+    })
+}
+
+fn take_away(e: &std::fs::DirEntry) -> std::io::Result<()> {
+    if e.file_type()?.is_dir() { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) }
+}
+
+fn ours_in(dir: &Path) -> impl Iterator<Item = std::fs::DirEntry> {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().filter(is_ours)
+}
+
 /// One that waits for its message no longer.
 fn clean(dir: &Path) {
-    for old in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+    for old in ours_in(dir) {
         let age = old.metadata().and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok());
         if age.is_some_and(|a| a > KEPT) {
-            let _ = if old.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir_all(old.path()) } else { std::fs::remove_file(old.path()) };
+            let _ = take_away(&old);
         }
     }
+}
+
+/// Cleans when Tether starts, and then each hour: a computer that sleeps does not count a whole day.
+pub fn watch() {
+    let _ = std::thread::Builder::new().name("given files".into()).spawn(|| loop {
+        GIVEN.iter().for_each(|d| clean(&machines::config_dir().join(d)));
+        std::thread::sleep(Duration::from_secs(60 * 60));
+    });
+}
+
+/// For `tether uninstall`: all that people gave to sessions here, whatever its age. What could not be deleted.
+pub fn delete_given(config: &Path) -> Vec<String> {
+    let mut left = Vec::new();
+    for dir in GIVEN.map(|d| config.join(d)) {
+        for e in ours_in(&dir) {
+            if let Err(why) = take_away(&e) {
+                left.push(format!("{}: {why}", e.path().display()));
+            }
+        }
+        // Only when nothing is in it.
+        let _ = std::fs::remove_dir(&dir);
+    }
+    left
 }
 
 const TOO_BIG: &str = "This file is larger than 10 MB.";
@@ -175,7 +224,7 @@ pub fn give(path: &str, far: Option<&dyn Fn(String, String) -> Result<String, St
 
 /// Lays a copy of a file where the session can read it. Its path.
 pub fn copy(name: &str, data: &str) -> Result<String, String> {
-    copy_in(&machines::config_dir().join("files"), name, data)
+    copy_in(&machines::config_dir().join(FILES), name, data)
 }
 
 fn copy_in(dir: &Path, name: &str, data: &str) -> Result<String, String> {
@@ -223,6 +272,64 @@ pub fn picture(name: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_tether_has_named_goes_away() {
+        let dir = std::env::temp_dir().join(format!("tether-given-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (p, f) = (dir.join(PICTURES), dir.join(FILES));
+        let b64 = |b: &[u8]| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b);
+        let id = |c: &str| c.repeat(24);
+        let give = || {
+            let picture = p.join(keep_in(&p, &b64(b"\x89PNG and more")).unwrap());
+            (picture, PathBuf::from(copy_in(&f, "notes.txt", &b64(b"words")).unwrap()))
+        };
+        let (picture, file) = give();
+        std::fs::write(p.join(id("a") + ".tmp-7"), "half").unwrap();
+        // The person's own, some of them with names that are nearly like Tether's.
+        let own = [p.join("holiday.png"), p.join(id("A") + ".png"), p.join(id("b") + ".txt"), p.join(id("b") + ".tmp-x"), p.join(id("b")), f.join("notes.txt"), f.join("mine/notes.txt"), f.join("abc/notes.txt")];
+        for o in &own {
+            std::fs::create_dir_all(o.parent().unwrap()).unwrap();
+            std::fs::write(o, "mine").unwrap();
+        }
+        // Young: a session may still need it.
+        for d in [&p, &f] {
+            clean(d);
+        }
+        assert!(picture.exists() && file.exists());
+        assert_eq!(delete_given(&dir), Vec::<String>::new());
+        assert!(!picture.exists() && !file.parent().unwrap().exists() && !p.join(id("a") + ".tmp-7").exists());
+        assert!(own.iter().all(|o| o.exists()), "{own:?}");
+        for o in &own {
+            std::fs::remove_file(o).unwrap();
+        }
+        for d in ["mine", "abc"] {
+            std::fs::remove_dir(f.join(d)).unwrap();
+        }
+        give();
+        assert_eq!(delete_given(&dir), Vec::<String>::new());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "an empty folder goes too");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_was_given_goes_after_a_week_and_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("tether-given-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let make = |name: &str, ago: Duration| {
+            let at = dir.join(name);
+            std::fs::write(&at, "x").unwrap();
+            std::fs::File::options().write(true).open(&at).unwrap().set_modified(SystemTime::now() - ago).unwrap();
+            at
+        };
+        let (hour, a, b) = (Duration::from_secs(3600), "a".repeat(24), "b".repeat(24));
+        let (young, old, own) = (make(&(a + ".png"), KEPT - hour), make(&(b + ".png"), KEPT + hour), make("holiday.png", KEPT + hour));
+        clean(&dir);
+        assert!(young.exists() && !old.exists() && own.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn what_was_said_before_comes_from_this_folder_and_once() {

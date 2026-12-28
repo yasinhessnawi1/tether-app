@@ -34,7 +34,7 @@ function createZoom(): Zoom {
   const out = button("−", () => set(zoomStep(shown(), -1)), "Smaller");
   const size = button("Fit", () => set(scale === null ? 1 : null), "Between fitting the tab and full size");
   const into = button("+", () => set(zoomStep(shown(), 1)), "Larger");
-  size.style.minWidth = "48px";
+  size.style.minWidth = "4.8rem";
 
   const paint = (): void => {
     size.textContent = scale === null ? "Fit" : Math.round(scale * 100) + "%";

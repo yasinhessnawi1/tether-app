@@ -9,7 +9,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
-use crate::{again, ask, call, carry, cli, desk, dictate, disk, drive, picture, fsops, idea, keeper, lent, link, machines, memory, moving, news, notch, over_ssh, own, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, sessions, settings, shelf, source, ssh_back, standing, switch, talk, telegram, update, util, written};
+use crate::{again, ask, call, carry, cli, desk, dictate, disk, drive, picture, fsops, idea, keeper, lent, link, machines, memory, moving, news, notch, over_ssh, own, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, served, sessions, settings, shelf, source, ssh_back, standing, switch, talk, telegram, update, util, written};
 
 pub const MAIN_WINDOW: &str = "main";
 /// What a line of the menu does, by its id in src/commands.ts.
@@ -788,28 +788,10 @@ fn quit_without_page(app: &AppHandle, request: u64) {
 // Navigation guard
 // ---------------------------------------------------------------------------
 
-/// The file the path of an `asset:` address names: without the first `/`, percent signs decoded.
-fn asset_file(path: &str) -> Option<String> {
-    let mut rest = path.strip_prefix('/')?.as_bytes();
-    let mut out = Vec::with_capacity(rest.len());
-    let hex = |c: u8| (c as char).to_digit(16);
-    while let [first, tail @ ..] = rest {
-        if *first != b'%' {
-            out.push(*first);
-            rest = tail;
-            continue;
-        }
-        let [a, b, after @ ..] = tail else { return None };
-        out.push((hex(*a)? * 16 + hex(*b)?) as u8);
-        rest = after;
-    }
-    String::from_utf8(out).ok()
-}
-
 /// The PDF such a path names, by its name and by how it starts. By its name alone, HTML in it would run as a page.
 fn pdf_file(path: &str) -> Option<String> {
     use std::io::Read;
-    let path = asset_file(path).filter(|p| p.to_ascii_lowercase().ends_with(".pdf"))?;
+    let path = served::named(path).filter(|p| p.to_ascii_lowercase().ends_with(".pdf"))?;
     let mut head = [0; 5];
     // a pipe of that name would hold the window
     let pdf = std::fs::metadata(&path).is_ok_and(|m| m.is_file()) && std::fs::File::open(&path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && &head == b"%PDF-";
@@ -827,6 +809,30 @@ fn pdf_answer(path: &str, allowed: impl Fn(&str) -> bool) -> tauri::http::Respon
     answer.headers_mut().insert("content-type", tauri::http::HeaderValue::from_static(kind));
     answer.headers_mut().insert("x-content-type-options", tauri::http::HeaderValue::from_static("nosniff"));
     answer
+}
+
+/// Whether the app's own page may show a file.
+fn may_show(app: &AppHandle, path: &std::path::Path) -> bool {
+    app.asset_protocol_scope().is_allowed(path) && !served::is_own(path, &machines::config_dir())
+}
+
+/// The origin of the app's own page.
+fn page_origin(app: &AppHandle) -> String {
+    let dev = app.config().build.dev_url.as_ref().filter(|_| tauri::is_dev());
+    dev.map_or_else(|| if cfg!(windows) { "http://tauri.localhost" } else { "tauri://localhost" }.into(), |d| d.origin().ascii_serialization())
+}
+
+/// What the address of files answers, see `served`.
+fn serve_file(app: &AppHandle, ours: bool, request: &tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Vec<u8>> {
+    let page = ours.then(|| page_origin(app));
+    let range = request.headers().get("range").and_then(|r| r.to_str().ok());
+    let head = request.method() == tauri::http::Method::HEAD;
+    let found = served::answer(request.uri().path(), head, range, page.as_deref(), |p| may_show(app, p), tauri::utils::mime_type::MimeType::parse);
+    let mut answer = tauri::http::Response::builder().status(found.status);
+    for (name, value) in found.headers {
+        answer = answer.header(name, value);
+    }
+    answer.body(found.body).unwrap_or_default()
 }
 
 /// The only places a frame of the window may load. wry asks for every frame, not only the top one
@@ -1077,10 +1083,14 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
     let builder = builder.activate_ignoring_other_apps(!quiet);
+    let builder = builder.register_asynchronous_uri_scheme_protocol("asset", |ctx, request, responder| {
+        let (app, ours) = (ctx.app_handle().clone(), ctx.webview_label() == MAIN_WINDOW);
+        tauri::async_runtime::spawn_blocking(move || responder.respond(serve_file(&app, ours, &request)));
+    });
     let builder = if cfg!(windows) {
         builder.register_asynchronous_uri_scheme_protocol("pdf", |ctx, request, responder| {
             let (app, ours) = (ctx.app_handle().clone(), ctx.webview_label() == MAIN_WINDOW);
-            std::thread::spawn(move || responder.respond(pdf_answer(request.uri().path(), |p| ours && app.asset_protocol_scope().is_allowed(p))));
+            std::thread::spawn(move || responder.respond(pdf_answer(request.uri().path(), |p| ours && may_show(&app, p.as_ref()))));
         })
     } else {
         builder
@@ -1157,6 +1167,7 @@ pub fn run() {
             if !smoke_mode() || smoke_look() {
                 show_questions(app.handle());
             }
+            talk::lists::watch();
             if !smoke_mode() {
                 // After the above, which gives sessions the tools of Tether.
                 let h = app.handle().clone();

@@ -375,6 +375,17 @@ export function whenQuiet(ms: number, what: (name: string) => void): (name: stri
   };
 }
 
+/**
+ * Gives a session that runs to another account. `link` first: when that fails, it runs on and has lost
+ * nothing. And once more after its end: until then it may have made the folder for what belongs to it.
+ * Null: it did not end.
+ */
+export async function handOver(link: () => Promise<string>, end: (() => Promise<boolean>) | null): Promise<string | null> {
+  const path = await link();
+  if (!end) return path;
+  return (await end()) ? link().catch(() => path) : null;
+}
+
 /** What waits for the person, then what runs, then the newest. */
 export function byUse(a: SessionInfo, b: SessionInfo): number {
   const rank = (s: SessionInfo) => (!s.live ? 0 : s.live.status === "waiting" ? 2 : 1);

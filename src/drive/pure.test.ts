@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { byName, findSessions, onShow, plain, sessionLine, tierOf, waitText } from "./pure";
+import { byName, doSteps, findSessions, HEARD_MS, LATE, left, onShow, plain, sessionLine, tierOf, waitText } from "./pure";
 
 const s = (sessionId: string, title: string) => ({ sessionId, title, profileName: "Work", cwd: "/h/me/shop", machine: "local", updatedAt: 1, live: null });
 
@@ -57,6 +57,41 @@ describe("what a session may use", () => {
     // The queue itself is closed: neither read nor pressed.
     expect(readFileSync("src/drive/screen.ts", "utf8")).toMatch(/const CLOSED = PRIVATE \+ ", " \+ QUEUE/);
     expect(readFileSync("src/waits/index.ts", "utf8")).toContain('"aria-label": "Needs you", "data-agent": "never"');
+  });
+
+  it("reads no card in the tab Questions", () => {
+    const screen = readFileSync("src/drive/screen.ts", "utf8");
+    expect(screen).toMatch(/const CLOSED = .* CARDS \+/);
+    expect(screen).toContain('const CARDS = ".shf-list";');
+    expect(readFileSync("src/shelf/index.ts", "utf8")).toContain('const list = h("div", { class: "shf-list", "data-agent": "never" });');
+  });
+
+  it("leaves the steps after that", async () => {
+    let now = 1000;
+    const did: unknown[] = [];
+    const run = async (s: unknown) => {
+      did.push(s);
+      if (s === "bad") throw new Error("no");
+      now += s === "slow" ? HEARD_MS : 1;
+      return "did " + s;
+    };
+    const all = (...steps: string[]) => doSteps(steps, 1000, () => now, run, String);
+    expect(await all("a", "b")).toEqual({ out: ["1. did a", "2. did b"], wrong: false });
+    expect(await all("a", "bad", "c")).toEqual({ out: ["1. did a", "2. Error: no The step after this was not done."], wrong: true });
+    did.length = 0;
+    expect(await all("slow", "x", "y", "z")).toEqual({ out: ["1. did slow", "2. " + LATE + " The 2 steps after this were not done."], wrong: true });
+    expect(did).toEqual(["slow"]);
+    // It waited too long behind the steps of another session.
+    expect(await all("x")).toEqual({ out: [LATE], wrong: true });
+    expect(did).toEqual(["slow"]);
+  });
+
+  it("does nothing once the session has heard that time is up", () => {
+    expect(left(1000, 1000)).toBe(HEARD_MS);
+    expect(left(1000, 1000 + HEARD_MS - 1)).toBe(1);
+    expect(left(1000, 1000 + HEARD_MS)).toBe(0);
+    const waits = /DONE_WITHIN: Duration = Duration::from_secs\((\d+)\)/.exec(readFileSync("src-tauri/src/drive.rs", "utf8"));
+    expect(Number(waits![1]) * 1000 - HEARD_MS).toBeGreaterThanOrEqual(5000);
   });
 
   it("asks before a closed session is started", () => {

@@ -270,7 +270,7 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
     const fit = () => {
       go.disabled = !text.value.trim();
       text.style.height = "auto";
-      if (text.scrollHeight) text.style.height = Math.min(160, text.scrollHeight + 2) + "px";
+      if (text.scrollHeight) text.style.height = `min(16rem, ${text.scrollHeight + 2}px)`;
       text.style.overflowY = text.scrollHeight > 160 ? "auto" : "";
     };
     text.addEventListener("input", () => {

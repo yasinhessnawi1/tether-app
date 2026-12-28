@@ -1790,7 +1790,7 @@ putLook();
 loadOwn().then(start).catch((e: unknown) => {
   void log("error", "startup failed: " + errText(e));
   const pre = document.createElement("pre");
-  pre.style.cssText = "padding:16px;white-space:pre-wrap;user-select:text";
+  pre.style.cssText = "padding:1.6rem;white-space:pre-wrap;user-select:text";
   pre.textContent = "Tether failed to start\n\n" + errText(e);
   document.body.appendChild(pre);
 });

@@ -9,11 +9,11 @@
 
 .ft-head {
   flex: none;
-  height: 26px;
+  height: 2.6rem;
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 0 6px 0 10px;
+  gap: 0.4rem;
+  padding: 0 0.6rem 0 1rem;
   border-bottom: 1px solid var(--border);
 }
 .ft-head-name {
@@ -26,27 +26,27 @@
 }
 .ft-head-machine {
   flex: none;
-  padding: 0 6px;
-  height: 18px;
-  line-height: 16px;
+  padding: 0 0.6rem;
+  height: 1.8rem;
+  line-height: 1.6rem;
   border: 1px solid var(--border);
   border-radius: 8px;
-  font-size: 12px;
+  font-size: 1.2rem;
   color: var(--fg-muted);
 }
 .ft-list {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
-  padding: 2px 0 8px;
+  padding: 0.2rem 0 0.8rem;
   outline: none;
 }
 
 .ft-row {
   display: flex;
   align-items: center;
-  height: 24px;
-  padding-right: 8px;
+  height: 2.4rem;
+  padding-right: 0.8rem;
   white-space: nowrap;
   cursor: pointer;
 }
@@ -82,8 +82,8 @@
 .ft-note {
   display: flex;
   align-items: center;
-  min-height: 24px;
-  padding: 2px 8px 2px 0;
+  min-height: 2.4rem;
+  padding: 0.2rem 0.8rem 0.2rem 0;
   color: var(--fg-faint);
   font-style: italic;
 }
@@ -101,11 +101,11 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  padding: 1.6rem;
   text-align: center;
   color: var(--fg-faint);
 }
 
-.ft-notice-box { display: flex; flex-direction: column; align-items: center; gap: 10px; max-width: 320px; }
+.ft-notice-box { display: flex; flex-direction: column; align-items: center; gap: 1rem; max-width: 32rem; }
 .ft-notice-text { white-space: pre-line; color: var(--fg-muted); line-height: 1.45; }
-.ft-notice-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+.ft-notice-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; justify-content: center; }

@@ -462,11 +462,11 @@ export function manage(ctx: AppCtx, data: DialogData, modal: { isOpen(): boolean
         "div",
         { class: "ses-add", "data-setting": "machine-add" },
         h("div", { class: "ses-sec-title" }, "Add machine"),
-        h("div", { class: "ses-inline", style: { marginBottom: "10px" } }, pairBtn, h("div", { class: "ses-hint" }, "Tether runs on both. Full access to its terminals, files and sessions, no ssh needed.")),
-        h("div", { class: "ses-hint", style: { marginBottom: "4px" } }, "Or a machine without Tether, over ssh:"),
+        h("div", { class: "ses-inline", style: { marginBottom: "1rem" } }, pairBtn, h("div", { class: "ses-hint" }, "Tether runs on both. Full access to its terminals, files and sessions, no ssh needed.")),
+        h("div", { class: "ses-hint", style: { marginBottom: "0.4rem" } }, "Or a machine without Tether, over ssh:"),
         h("div", { class: "ses-inline" }, hostIn, addBtn),
         dl,
-        h("div", { class: "ses-hint", style: { marginTop: "8px" } }, "Uses your ssh config and keys. Nothing is installed on the remote machine."),
+        h("div", { class: "ses-hint", style: { marginTop: "0.8rem" } }, "Uses your ssh config and keys. Nothing is installed on the remote machine."),
       ),
     );
   }
