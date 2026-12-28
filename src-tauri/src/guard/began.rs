@@ -8,7 +8,7 @@ use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
-const FILE: &str = "began.json";
+pub(super) const FILE: &str = "began.json";
 /// With more no persona starts another one.
 const MOST: usize = 2000;
 pub(crate) const FULL: &str = "Tether remembers the sessions that personas started, and there are too many of them now. None is started until some of those are deleted.";

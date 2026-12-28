@@ -2234,7 +2234,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     }
     await press("See the card", ".psn-may");
     await must(() => /branch live/.test(card()) && !!button("Give this right", ".psn-rights"), () => "the card does not come: " + gist(card(), 30) + gist(shown(".psn-problem").map((e) => e.textContent).join(" ")), 15000);
-    for (const what of ["Not given.", "example-org/garden-map", "branch main", "every push, by preview.yml", "names an environment", "gh workflow run print.yml --ref main", "make deploy-dev", "A session wanted this.", "5 not marked", "Merge of #12 into main", "GitHub"]) if (!card().includes(what)) throw new Error(`the card does not say ${what}: ` + gist(card(), 40));
+    for (const what of ["Not given.", "example-org/garden-map", "branch main", "every push, by preview.yml", "names an environment", "gh workflow run print.yml --ref main", "make deploy-dev", "A session wanted this.", "These worktrees lie elsewhere", "trees/new-beds", "5 not marked", "Merge of #12 into main", "GitHub"]) if (!card().includes(what)) throw new Error(`the card does not say ${what}: ` + gist(card(), 40));
     const choices = () => all(".psn-way select") as HTMLSelectElement[];
     if (/every push, by test\.yml/.test(card())) throw new Error("an ordinary test has to be marked");
     if (env.pictures) {

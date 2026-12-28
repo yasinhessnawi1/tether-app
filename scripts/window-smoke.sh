@@ -57,6 +57,8 @@ printf '# Where it stands\n\nThe beds are drawn. The legend is next.\n' > "$gard
   cd "$garden"
   export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.test GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.test
   git init -q && git add . && git commit -qm "The beds"
+  # A second folder of it, that the card names by itself.
+  git worktree add -q -b new-beds "$home/trees/new-beds"
   export GIT_INDEX_FILE=$home/far-index
   git read-tree HEAD
   flow() { git update-index --add --cacheinfo "100644,$(printf "$2" | git hash-object -w --stdin),.github/workflows/$1"; }

@@ -3218,7 +3218,7 @@ mod tests {
             let ask = |what: serde_json::Value| self.mgr.guard().answer(Some(&self.id), &what, lock(&lock(&self.mgr.inner.entries)[&self.id].line).for_guard());
             self.mgr.guard().give(vec![crate::guard::Right { folders: vec!["/".into()], ..Default::default() }]);
             ask(serde_json::json!({ "prompt": prompt, "id": "a", "cwd": "/", "mode": "auto" }));
-            ask(serde_json::json!({ "id": "a", "cwd": "/", "last": true }))["guarded"] == false
+            ask(serde_json::json!({ "id": "a", "cwd": "/", "seen": {}, "last": true }))["guarded"] == false
         }
 
         fn start(script: &str) -> Run {

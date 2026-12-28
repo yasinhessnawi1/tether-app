@@ -42,7 +42,8 @@ const GAPS = [
   "A test at a pull request counts as harmless when it names no environment, no secret and no write right. A repository can give all workflows write rights by itself.",
   "When the guard of Tether cannot be started, sessions that you opened yourself go on without it.",
   "If the list of the sessions that a persona started is ever damaged, those go on without the guard too when it cannot be started. The card says so then.",
-  "Who began a turn is read from the file in which Claude writes down the session. A turn of a persona may not name that file. A command that hides how it changes it is not seen.",
+  "Who began a turn is read from the file in which Claude writes down the session. A turn of a persona may name neither that file nor Tether's own folder. A command that hides how it changes them is not seen.",
+  "If Tether's own file about this was deleted while Tether was closed, a turn of a persona that still runs in a project without a right is not seen as one.",
 ];
 
 const there = (...all: (HTMLElement | false | null)[]) => all.filter((x) => !!x) as HTMLElement[];
