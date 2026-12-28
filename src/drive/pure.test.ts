@@ -59,6 +59,13 @@ describe("what a session may use", () => {
     expect(readFileSync("src/waits/index.ts", "utf8")).toContain('"aria-label": "Needs you", "data-agent": "never"');
   });
 
+  it("reads no card in the tab Questions", () => {
+    const screen = readFileSync("src/drive/screen.ts", "utf8");
+    expect(screen).toMatch(/const CLOSED = .* CARDS \+/);
+    expect(screen).toContain('const CARDS = ".shf-list";');
+    expect(readFileSync("src/shelf/index.ts", "utf8")).toContain('const list = h("div", { class: "shf-list", "data-agent": "never" });');
+  });
+
   it("asks before a closed session is started", () => {
     expect(readFileSync("src/sessions/index.ts", "utf8")).toContain('ctx.showPage(s), { agent: s.live ? undefined : "each" }');
     expect(readFileSync("src/sessions/index.ts", "utf8")).toContain('"data-agent": s.live ? "free" : "each"');

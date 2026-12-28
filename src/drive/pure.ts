@@ -34,6 +34,9 @@ export function byName<T extends { name: string }>(all: readonly T[], name: stri
 /** What `look` says of "Needs you": how many there are, and what the session that looks asks itself. Never what others ask. */
 export const waitText = (n: number, own: string | null): string => (n === 1 ? "1 session needs" : n + " sessions need") + " the person." + (own ? " You ask: " + own : "");
 
+/** In the place of the cards in the tab Questions. */
+export const CARDS_TEXT = "What sessions ask is the person's alone. Your own questions: shelf_read.";
+
 export const listed = (all: readonly Thing[]): string => all.slice(0, 12).map((t) => `[${t.at}] ${t.kind} "${t.name}"`).join(", ") + (all.length > 12 ? ", …" : "");
 
 export interface Row { sessionId: string; title: string; profileName: string; cwd: string; machine: string; updatedAt: number; live?: { status: string } | null }
