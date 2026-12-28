@@ -168,8 +168,9 @@ async function race(t, name, out) {
       for (let j = 0; j < 5 && !went(i); j++) {
         await pause(1500);
         if (/Send or clear your message/.test(s.screen())) (s.press("\x15"), await pause(2000));
-        s.press("1");
-        await pause(700);
+        // An answer can take its time, and the next digit would then answer the next dialog.
+        if (!went(i) && k.is(i).test(s.screen())) s.press("1");
+        await s.until(() => went(i), 4000, `the answer to dialog ${i}`).catch(() => {});
       }
       if (!went(i)) throw new Error(`the dialog ${i} takes no digit any more\n${s.screen()}`);
       await s.door.order("fill", { text: "" }).catch(String);
