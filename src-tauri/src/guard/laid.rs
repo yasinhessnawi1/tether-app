@@ -211,3 +211,40 @@ impl Laid {
         format!("{} {:?}", self.others, self.texts.iter().map(|w| (w.long, w.stage, w.doubt)).collect::<Vec<_>>())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Claude runs all hooks of a prompt at once. Another one can have refused it before the guard is even asked, and
+    /// Claude's line about it is older then.
+    #[test]
+    fn a_refusal_that_is_older_than_the_question_counts() {
+        const WORDS: &str = "Go on with the next step on your list.";
+        for seen_before in [false, true] {
+            let mut laid = Laid::default();
+            assert!(laid.lay(WORDS, true));
+            laid.key();
+            let at = now();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            if seen_before {
+                laid.refused(at);
+            }
+            assert!(laid.comes(WORDS).is_some());
+            if !seen_before {
+                laid.refused(at);
+            }
+            laid.enter();
+            assert!(laid.comes(&format!("{WORDS} Thank you.")).is_some(), "they stood in the box: {seen_before}");
+        }
+        // One of a prompt before these words says nothing about them.
+        let mut laid = Laid::default();
+        let at = now();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(laid.lay(WORDS, true));
+        laid.key();
+        laid.comes(WORDS);
+        laid.refused(at);
+        assert_eq!((laid.comes("Something else."), laid.is_none()), (None, true));
+    }
+}

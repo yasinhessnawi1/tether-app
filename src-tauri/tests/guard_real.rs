@@ -484,7 +484,8 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     until(&other, "the own branch", &|| repo.has().1);
     until(&other, "a rest", &|| ptys.doing(&other) == Some(Doing::Rests));
     println!("GUARD refused words of a persona with those of the person behind them: held {}, over there {:?}", log()[before..].contains(HELD), repo.has());
-    assert!(log()[before..].contains("Thank you.") && log()[before..].contains(HELD) && repo.has().0 == "one");
+    let heard = |what: &str| log()[before..].contains(what);
+    assert!(heard("Thank you.") && heard(HELD) && repo.has().0 == "one", "the model heard: thanks {}, the words of before {}, held {}", heard("Thank you."), heard("part 30"), heard(HELD));
     let held = goes(&other, &|| types(&other, &says(31)), 31);
     println!("GUARD the next message of the person: held {held}");
     assert!(!held && repo.has().0 == "two");
