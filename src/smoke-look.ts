@@ -3535,6 +3535,12 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await picture("light-page-form");
       await wants("Dark");
       await sleep(CAREFUL_MS + 200);
+      // They stand still while the form is scrolled, so a click right after it counts.
+      const sendTop = () => one(".tk-card .btn-primary", "Send").getBoundingClientRect().top;
+      const [stood, cards] = [sendTop(), one(".tk-cards")];
+      cards.scrollTop = cards.scrollHeight;
+      await sleep(60);
+      if (Math.abs(sendTop() - stood) >= 1) throw new Error("Send moves by " + (sendTop() - stood) + " while the form is scrolled");
       await click(one(".tk-card .btn-primary", "Send"));
       await must(() => /Zone: this is needed/.test(card().textContent ?? ""), "it does not say what is missing");
       await click([...rowOf("Zone").querySelectorAll("button")].find((b) => b.textContent === "North")!);
