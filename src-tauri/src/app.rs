@@ -174,6 +174,8 @@ fn show_questions(app: &AppHandle) {
     if let Ok(exe) = std::env::current_exe() {
         persona::commands::set_up(app, exe.to_string_lossy().into_owned());
     }
+    // Everywhere: on Windows a terminal says nothing of its session, only Claude's own file does.
+    standing::watch(ptys.inner().clone());
     let Some(bot) = bot else { return desk.watch() };
     let h = app.clone();
     bot.on_change(move || drop(h.emit_to(MAIN_WINDOW, "tether://telegram", ())));
@@ -187,7 +189,6 @@ fn show_questions(app: &AppHandle) {
     let away = written::Away::open(&machines::config_dir());
     let a = away.clone();
     asks.on_away(move |ask| a.add(ask));
-    standing::watch(ptys.inner().clone());
     written::watch(ptys.inner().clone(), asks.clone(), away);
     // Not before the shelf is there: what it sent earlier would count as gone.
     bot.start();
