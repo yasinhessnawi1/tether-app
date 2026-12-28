@@ -1,5 +1,6 @@
 // What the person has written and not sent yet: the draft, and the messages that wait until Claude has
 // finished. Tether has the only list of these that can be changed; what Claude has is gone.
+import type { Left } from "./left";
 import type { Facts } from "./pure";
 
 /** `pictures`: names of pictures that lie on the machine of the session. `foreign`: a command that is none of Claude's own. */
@@ -83,6 +84,26 @@ export class Queue {
     if (this.kept.pasted) this.kept.pasted = aside ? Object.fromEntries(this.folds(aside).map((f) => [f.mark, f.text])) : {};
     this.write("");
     this.box?.("");
+  }
+
+  /** The words of an earlier tab of this session come back. Nothing of it goes by itself. */
+  back(l: Left): void {
+    const { kept } = this;
+    const now = [kept.draft, kept.aside ?? ""];
+    const long = (t: string) => Object.entries(l.pasted).reduce((s, [mark, text]) => s.replace(mark, () => text), t);
+    const texts = [l.draft, l.aside ?? ""].filter((t) => t.trim());
+    if (now.every((t) => !t.trim()) && !Object.keys(kept.pasted ?? {}).length) {
+      kept.pasted = { ...l.pasted };
+      kept.draft = texts.shift() ?? "";
+      kept.aside = texts.shift() ?? null;
+    } else {
+      // The person has begun anew: that stays in the box.
+      if (!kept.draft.trim()) kept.draft = long(texts.shift() ?? "");
+      if (texts.length && !kept.aside?.trim()) kept.aside = long(texts.shift()!);
+    }
+    for (const w of [...texts.map((t) => ({ text: long(t), foreign: false })), ...l.waiting]) this.add(w.text, [], w.foreign);
+    this.hold(true);
+    this.box?.(kept.draft);
   }
 
   get all(): readonly Waiting[] {

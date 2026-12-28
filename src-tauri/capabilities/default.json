@@ -115,6 +115,8 @@
     "allow-talk-digit",
     "allow-talk-voice",
     "allow-talk-forms",
+    "allow-talk-left",
+    "allow-talk-leave",
     "allow-talk-back",
     "allow-talk-beside",
     "allow-dictate",

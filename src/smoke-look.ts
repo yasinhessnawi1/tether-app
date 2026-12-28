@@ -3949,7 +3949,28 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await click(field());
       await key(KEY.escape);
       await must(() => stops === 1, "Escape did not stop the answer");
-      return "no, always, a number, own words and a half-filled card; the draft stayed; Escape stops last";
+
+      // The tab is closed with a draft and a message that waits. Its session brings both back, and sends neither.
+      await click(field());
+      await hand("type wait for it");
+      await key(KEY.enter, "command");
+      await must(() => shown(".tk-wait").some((e) => /wait for it/.test(e.textContent ?? "")), "the message does not wait");
+      await hand("type half a thought");
+      tells("/runs gone");
+      tells("/exit");
+      const tab = () => shown(".lay-claude .term-tab").find((e) => (e.textContent ?? "").includes(name));
+      await must(() => !!tab()?.classList.contains("term-tab-exited"), "it did not end");
+      await click(tab()!.querySelector<HTMLElement>(".term-tab-close")!);
+      await must(() => !tab(), "its tab stayed");
+      await open(name);
+      tells("/runs idle");
+      await must(() => !!page() && field().value === "half a thought", () => "the draft did not come back: " + JSON.stringify(shown(".tk-write").map((e) => (e as HTMLTextAreaElement).value)), 9000);
+      await must(() => /Not sent/.test(shown(".tk-waiting-head")[0]?.textContent ?? "") && /wait for it/.test(shown(".tk-wait")[0]?.textContent ?? ""), "the message that waited did not come back");
+      await sleep(4000);
+      if (heard().includes("wait for it") || !shown(".tk-wait").length) throw new Error("it went by itself");
+      await click(one(".tk-wait button", "Remove"));
+      empty();
+      return "no, always, a number, own words and a half-filled card; the draft stayed, also through a closed tab; Escape stops last";
     } finally {
       Object.assign(api, { askShow: real.show, talkList: real.list, talkStop: real.stop });
       await emit("tether://asks");

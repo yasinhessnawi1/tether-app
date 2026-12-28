@@ -10,6 +10,7 @@ pub mod beside;
 pub mod door;
 pub mod far;
 pub(crate) mod keys;
+pub mod left;
 pub mod lists;
 pub mod map;
 pub mod plugins;
@@ -976,6 +977,17 @@ pub mod commands {
             }
         })
         .await
+    }
+
+    /// What was written in tabs that are gone.
+    #[tauri::command]
+    pub async fn talk_left() -> Result<Value, String> {
+        away(|| Ok(left::read(&crate::machines::config_dir()))).await
+    }
+
+    #[tauri::command]
+    pub async fn talk_leave(all: Value) -> Result<(), String> {
+        away(move || left::write(&crate::machines::config_dir(), &all)).await
     }
 
     /// Whether the person sees the page of this session: only then a form of a tool server stands on it.

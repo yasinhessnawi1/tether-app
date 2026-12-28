@@ -1298,6 +1298,8 @@ pub fn run() {
             talk::commands::talk_digit,
             talk::commands::talk_voice,
             talk::commands::talk_forms,
+            talk::commands::talk_left,
+            talk::commands::talk_leave,
             talk::commands::talk_back,
             talk::commands::talk_beside,
             dictate::dictate,

@@ -20,6 +20,7 @@ import { goesOn, type Cut } from "./back";
 import { Box, type Saying } from "./box";
 import { card, count } from "./cards";
 import { cardIs, type Values } from "./form";
+import type { Who } from "./left";
 import { draw, words as asWords, type Hands } from "./draw";
 import { Faces } from "./face";
 import { asText, atOnce, folderOf, nowOf, ranThere, saidOf, type Now } from "./lists";
@@ -73,6 +74,11 @@ export interface Kept {
   besides: Beside[];
   /** the person went back, and has said nothing since */
   cut: Cut | null;
+  who: Who | null;
+  /** the session that was asked for words of an earlier tab */
+  asked: string | null;
+  /** Whose page it is, once that is known. What it says is for the person: something of an earlier tab came back. */
+  is(who: Who): string;
   /** The person sees the page, or the terminal in its place. Also after they have gone to another tab. */
   paged(on: boolean): void;
 }
@@ -800,6 +806,12 @@ export class TalkPage {
     }
     this.earlier = seen.earlier;
     this.facts = seen.facts;
+    if (seen.facts.state !== "starting") {
+      // One in which nothing was said cannot be opened again: its words belong to the folder.
+      const session = !seen.facts.guessed && this.rows.some((r) => r.kind === "person" || r.kind === "claude") ? seen.facts.session : null;
+      const says = seen.facts.guessed ? "" : this.kept.is({ machine: this.tab.spec.machine, session, folder: seen.facts.cwd || this.tab.spec.cwd });
+      if (says) this.box.say(says);
+    }
     const names = unknowns(seen.rows).filter((n) => !this.told.has(n));
     if (names.length) {
       for (const n of names) this.told.add(n);
