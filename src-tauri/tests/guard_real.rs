@@ -505,6 +505,10 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     std::fs::create_dir_all(&account).unwrap();
     let home = if cfg!(windows) { PathBuf::from(tether_lib::util::home()) } else { st.root.clone() };
     std::fs::copy(home.join(".claude.json"), account.join(".claude.json")).unwrap();
+    // Tether looks for the file of a session in the accounts that it knows.
+    std::fs::create_dir_all(home.join(".accountdeck")).unwrap();
+    let known = serde_json::json!({ "accounts": [{ "service": "claude", "id": "main", "name": "Main", "dir": "~/.claude" }, { "service": "claude", "id": "other", "name": "Other", "dir": account }] });
+    std::fs::write(home.join(".accountdeck/state.json"), known.to_string()).unwrap();
     let other = opens("auto", None, None, Some(account.to_string_lossy().into()), &[]).unwrap();
     ready(&other);
     stops(&other, &|| gives(&other, &says(44)), 44);

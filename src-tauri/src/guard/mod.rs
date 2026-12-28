@@ -12,6 +12,7 @@ pub(crate) mod began;
 mod git;
 mod judge;
 mod line;
+mod marks;
 mod record;
 mod through;
 mod turns;
@@ -67,8 +68,8 @@ const SAYS_SO: Duration = Duration::from_secs(5);
 const RECORD: Duration = Duration::from_secs(1);
 const LOOKS_AGAIN: Duration = Duration::from_millis(25);
 const UNASKED: &str = "This waits for the person. A persona set this going, and this session asks for no permission, so nothing is done here in this turn. Say what you would do, and end the turn.";
-const LOST: &str = "This waits for the person. A persona has spoken in this session, and Tether, which knows whose turn this is, is not there. Open Tether and go on in this session from there.";
 const ITS_OWN: &str = "This waits for the person. It names the file in which Claude writes down this session, and by that Tether knows who began a turn. Go on without that file.";
+const FOLDER: &str = "This waits for the person. It names the folder in which Tether keeps what it goes by. Go on without that folder.";
 
 /// Puts the guard beside the hooks that Tether gives a session already, for `claude --settings`. `kept`: a persona
 /// started the session. That one stops when the guard cannot run. In one of the person that would stop them too.
@@ -148,10 +149,10 @@ fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value, 
     let begun = Instant::now();
     let said = |k: &str| hook[k].as_str().unwrap_or_default();
     let project = project.filter(|p| !p.is_empty()).unwrap_or(said("cwd"));
-    let mut what = json!({ "op": OP, "id": said("prompt_id"), "session": said("session_id"), "cwd": said("cwd"), "project": project, "file": said("transcript_path") });
+    let mut what = json!({ "op": OP, "id": said("prompt_id"), "session": said("session_id"), "cwd": said("cwd"), "project": project });
     let ask = |what: Value| {
         let said = crate::ask::room(dir, tab.clone(), what.clone()).and_then(|a| serde_json::from_str::<Value>(&a).ok());
-        said.filter(|a| a["guarded"].is_boolean()).or_else(|| turns::alone(dir, tab.as_deref(), &what))
+        said.filter(|a| a["guarded"].is_boolean()).unwrap_or_else(|| turns::alone(dir, tab.as_deref(), &what))
     };
     match said("hook_event_name") {
         START => {
@@ -175,19 +176,25 @@ fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value, 
             // Most commands end here, and Tether is not even asked. A fault in here is not a yes.
             let look = catch_unwind(|| judge::look(said("tool_name"), &hook["tool_input"])).unwrap_or(Look::Held);
             let mode = said("permission_mode");
-            let its_own = names(&hook["tool_input"], said("transcript_path"));
-            let free = look == Look::Free && !its_own;
-            if free && turns::asks_in(mode) {
+            let its_own = if names(&hook["tool_input"], said("transcript_path")) {
+                Some(ITS_OWN)
+            } else {
+                in_folder_of_tether(&hook["tool_input"], Path::new(said("cwd")), dir).then_some(FOLDER)
+            };
+            if look == Look::Free && its_own.is_none() && turns::asks_in(mode) {
                 return None;
             }
-            (what["mode"], what["agent"], what["free"]) = (json!(mode), json!(said("agent_id")), json!(free));
-            let mut held = ask(what.clone())?;
+            (what["mode"], what["agent"]) = (json!(mode), json!(said("agent_id")));
+            let mut held = ask(what.clone());
             let till = Instant::now() + RECORD;
+            if held["record"] == true {
+                what["turn"] = json!(record::turn_of(hook));
+            }
             while held["record"] == true {
-                let (record, comes) = record::of(hook, serde_json::from_value(held["known"].take()).ok());
-                what["record"] = json!(record);
-                what["last"] = json!(!comes || held["once"] == true || Instant::now() >= till);
-                held = ask(what.clone())?;
+                let known = serde_json::from_value(held["known"].take()).unwrap_or_default();
+                what["seen"] = json!(record::read_on(Path::new(said("transcript_path")), known));
+                what["last"] = json!(what["turn"].is_null() || held["once"] == true || Instant::now() >= till);
+                held = ask(what.clone());
                 if held["record"] == true {
                     std::thread::sleep(LOOKS_AGAIN);
                 }
@@ -196,14 +203,14 @@ fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value, 
                 return None;
             }
             known.store(true, Ordering::SeqCst);
-            if held["lost"] == true {
-                return Some(no(LOST));
-            }
+            // If nobody can say who began the turn, the session hears that too.
+            let doubt = held["why"].as_str().map(|w| format!(" {w}")).unwrap_or_default();
+            let no = |why: &str| no(&format!("{why}{doubt}"));
             if held["asks"] == false {
                 return Some(no(UNASKED));
             }
-            if its_own && held["persona"] == true {
-                return Some(no(ITS_OWN));
+            if let Some(why) = its_own.filter(|_| held["persona"] == true) {
+                return Some(no(why));
             }
             if look == Look::Free {
                 return None;
@@ -211,7 +218,7 @@ fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value, 
             let ask_at = |cwd: &Path| {
                 let mut what = what.clone();
                 (what["cwd"], what["project"]) = (json!(cwd), json!(cwd));
-                ask(what).unwrap_or_default()
+                ask(what)
             };
             let own = held["own"].as_str().map(String::from);
             // Of an older one, or one that nobody can read, nothing is marked.
@@ -270,6 +277,33 @@ fn names(input: &Value, transcript: &str) -> bool {
         Value::String(s) => !name.is_empty() && s.contains(name),
         Value::Array(all) => all.iter().any(|v| names(v, transcript)),
         Value::Object(all) => all.values().any(|v| names(v, transcript)),
+        _ => false,
+    }
+}
+
+/// Whether a command or an edit names the folder in which Tether keeps its files, or happens in it.
+fn in_folder_of_tether(input: &Value, cwd: &Path, dir: &Path) -> bool {
+    let home = plain(&crate::util::home());
+    [dir.to_path_buf(), crate::machines::config_dir()].iter().filter(|d| d.is_absolute()).any(|d| {
+        let name = plain(&d.to_string_lossy());
+        cwd.starts_with(d) || says(input, &name) || name.strip_prefix(&home).is_some_and(|n| n.len() > 1 && says(input, n))
+    })
+}
+
+/// A path however a shell or a system writes it.
+fn plain(text: &str) -> String {
+    text.replace("\\ ", " ").replace('\\', "/").replace(['"', '\''], "").to_lowercase()
+}
+
+/// Whether this folder stands in it, and not another one whose name only begins so.
+fn says(input: &Value, folder: &str) -> bool {
+    match input {
+        Value::String(s) => {
+            let s = plain(s);
+            s.match_indices(folder).any(|(n, f)| !s[n + f.len()..].starts_with(|c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.')))
+        }
+        Value::Array(all) => all.iter().any(|v| says(v, folder)),
+        Value::Object(all) => all.values().any(|v| says(v, folder)),
         _ => false,
     }
 }
@@ -373,8 +407,8 @@ mod tests {
 
         /// What this Tether says of a command of a turn.
         fn asked(&self, guard: &Guard, id: &str) -> Value {
-            let (record, _) = record::of(&json!({ "transcript_path": self.transcript(), "prompt_id": id }), None);
-            guard.answer(Some(TAB), &json!({ "op": OP, "id": id, "session": "s", "cwd": self.at, "record": record, "last": true, "mode": "auto" }), Rest::default())
+            let seen = record::read_on(&self.transcript(), None);
+            guard.answer(Some(TAB), &json!({ "op": OP, "id": id, "turn": id, "session": "s", "cwd": self.at, "seen": seen, "last": true, "mode": "auto" }), Rest::default())
         }
 
         /// Why not, if it may not.
@@ -504,7 +538,11 @@ mod tests {
                 }
             }
         }
-        assert!(!s.door.join("guard.json").exists(), "nothing is given, so nothing is written");
+        let file = s.door.join("guard.json");
+        let (at, text) = (std::fs::metadata(&file).unwrap().modified().unwrap(), std::fs::read_to_string(&file).unwrap());
+        s.owner("p3");
+        assert!(s.runs("p3", "git push origin main"));
+        assert_eq!((std::fs::metadata(&file).unwrap().modified().unwrap(), std::fs::read_to_string(&file).unwrap()), (at, text), "nothing is given, so nothing is written");
         // Another project has a right, and this one has none.
         s.guard.give(vec![Right { folders: vec![s.dir.join("far")], ..Right::default() }]);
         assert!(s.runs("p1", "git push origin main"));
@@ -698,14 +736,17 @@ mod tests {
         assert_eq!(both("bypassPermissions"), [false, false], "it is not there");
         std::fs::write(gone.join("guard.json"), "").unwrap();
         assert_eq!(both("bypassPermissions"), [false, false], "nobody can read it");
-        // In a session of the person alone everything goes on as it did.
-        let s = Set::new("guard-away-mine", false);
-        s.owner("o1");
-        std::fs::create_dir_all(&gone).unwrap();
-        let _ = std::fs::remove_file(gone.join("guard.json"));
-        assert!(s.runs_at(&gone, "o1", "bypassPermissions", "ls") && s.runs_at(&gone, "o1", "auto", "npm publish"));
-        std::fs::write(gone.join("guard.json"), "").unwrap();
-        assert!(s.runs_at(&gone, "o1", "bypassPermissions", "ls"));
+        // With the file goes what Tether has typed for nobody, so then nobody can say it of a session of the person either.
+        // They hear why. With their Tether there, all goes on as it did.
+        let mine = Set::new("guard-away-mine", false);
+        mine.owner("o1");
+        std::fs::remove_file(mine.door.join("guard.json")).unwrap();
+        assert!(mine.runs("o1", "npm publish") && mine.runs_at(&mine.door, "o1", "bypassPermissions", "ls"));
+        for lost in [true, false] {
+            if lost { std::fs::remove_file(gone.join("guard.json")).unwrap() } else { std::fs::write(gone.join("guard.json"), "").unwrap() }
+            assert!(mine.why(&gone, &mine.at, "o1", "npm publish").unwrap().ends_with("was lost, so this turn counts as one of a persona."));
+            assert!(mine.runs_at(&gone, "o1", "auto", "cargo test"));
+        }
     }
 
     /// Nobody has a mark of it. Claude's own record says that a persona has spoken there.
@@ -908,7 +949,7 @@ mod tests {
         let runs = |id: &str, c: &str| s.runs_at(&gone, id, "auto", c);
         assert!(!runs("p1", "git push origin main") && runs("p2", "git push origin main") && runs("p3", "git push origin main"));
         std::fs::write(gone.join("guard.json"), "half").unwrap();
-        assert!(!runs("p2", "git push origin main") && runs("p2", "git status"), "nobody knows what it said");
+        assert!(!runs("p2", "git push origin main") && runs("p2", "git status"), "nobody knows what it said, and so not who typed");
         std::fs::remove_file(gone.join("guard.json")).unwrap();
         assert!(!runs("p1", "git push origin main"), "a persona has spoken there, and nobody knows whose turn it is");
         // A Tether that starts again knows whose the turns were, and the right it has not.
