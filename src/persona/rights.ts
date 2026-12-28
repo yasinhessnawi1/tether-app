@@ -29,7 +29,7 @@ const NEVER = [
 const KNOW = [
   "It counts for turns that a persona or nobody began, in sessions on this computer. In your own turns nothing changes.",
   "While it is given, Tether looks at every turn here that you did not begin, also those that go on by themselves.",
-  "The session still keeps to its own mode. Tether only stops holding it back.",
+  "The session still keeps to its own mode. Tether only stops holding it back. Where a session asks for no permission at all, a turn that a persona began changes nothing.",
   "A push, a merge or a deploy goes only by itself in its line and in a few plain forms. Every other one waits, and the session is told the form.",
   "It ends when Tether starts again. What you have marked is kept, and counts once you give it again.",
   "Taking it back holds from the next command on, also in a turn that runs. What runs already is not stopped.",
@@ -42,7 +42,7 @@ const GAPS = [
   "A test at a pull request counts as harmless when it names no environment, no secret and no write right. A repository can give all workflows write rights by itself.",
   "When the guard of Tether cannot be started, sessions that you opened yourself go on without it.",
   "If the list of the sessions that a persona started is ever damaged, those go on without the guard too when it cannot be started. The card says so then.",
-  "A turn that starts by itself right after you wrote in the same session can count as yours.",
+  "Who began a turn is read from the file in which Claude writes down the session. A turn of a persona may not name that file. A command that hides how it changes it is not seen.",
 ];
 
 const there = (...all: (HTMLElement | false | null)[]) => all.filter((x) => !!x) as HTMLElement[];
