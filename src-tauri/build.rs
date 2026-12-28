@@ -52,7 +52,6 @@ const COMMANDS: &[&str] = &[
     "fs_read_text",
     "fs_write_text",
     "fs_local_path",
-    "frame_page",
     "fs_stat",
     "fs_download",
     "export_pdf",

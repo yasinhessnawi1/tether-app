@@ -859,7 +859,6 @@ async function viewerFiles(
       "var left = 4;",
       "addEventListener('load', function () { r.first = window.first; done(); });",
       "addEventListener('securitypolicyviolation', function (e) { r.why = (r.why || '') + ' ' + e.effectiveDirective + ' refused ' + e.blockedURI; });",
-      "r.origin = String(self.origin);",
       "function done() { if (--left === 0) parent.postMessage(r, '*'); }",
       "function probe(key, src) { var i = new Image();",
       "  i.onload = function () { r[key] = 'loaded'; done(); };",
@@ -907,8 +906,7 @@ async function viewerFiles(
       const here = await fetch(inside).then((r) => "answers " + r.status, String);
       throw new Error(v.why + "; its policy: " + ((report as { why?: string } | null)?.why ?? "said nothing") + "; to Tether's own page " + inside + " " + here);
     }
-    const got = report as unknown as { sibling: string; origin: string };
-    if (got.origin !== "null") throw new Error("the page has an origin, " + got.origin);
+    const got = report as unknown as { sibling: string };
     if (got.sibling !== "blocked") throw new Error("a file beside the page's folder was not refused (" + got.sibling + ")");
     // A new frame each time, and what stands in the page is there from the start. Going back stays what it was.
     const body = document.querySelector<HTMLElement>(".ed-html")!.parentElement!;

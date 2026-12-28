@@ -17,7 +17,6 @@ pub mod drive;
 #[cfg(feature = "gui")]
 pub mod picture;
 pub mod fsops;
-pub mod framed;
 pub mod gate;
 pub mod goahead;
 pub mod guard;
