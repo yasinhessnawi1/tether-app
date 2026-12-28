@@ -13,6 +13,8 @@ export function cleanTitle(raw: string): string {
     .replace(/\s+/g, " ")
     .trim();
   if (/^claude(?: code)?$/i.test(t)) return "";
+  // Windows calls every terminal after its program at first: "Administrator: C:\Program Files\PowerShell\7\pwsh.exe".
+  if (/^(?:\p{L}+: )?[a-z]:[\\/][^:*?"<>|]*\.(?:exe|cmd|bat|com)$/iu.test(t)) return "";
   return t.length > 120 ? t.slice(0, 120) : t;
 }
 

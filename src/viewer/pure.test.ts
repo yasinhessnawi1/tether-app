@@ -10,6 +10,7 @@ import {
   detectEol,
   extOf,
   fileUrlOf,
+  folderUrl,
   fitScale,
   frontMatterToFence,
   hasMath,
@@ -654,6 +655,18 @@ describe("markdown source helpers", () => {
     for (const attr of ["action", "formaction", "usemap"]) expect(MD_SANITIZE.FORBID_ATTR).toContain(attr);
     expect(MD_SANITIZE.SANITIZE_NAMED_PROPS).toBe(true);
     expect(ID_PREFIX).toBe("user-content-");
+  });
+});
+
+describe("folderUrl", () => {
+  it.each([
+    ["asset://localhost/%2F", "/a b/c", "asset://localhost//a%20b/c/"],
+    ["http://asset.localhost/%2F", "D:/a b/c", "http://asset.localhost/D%3A/a%20b/c/"],
+    ["http://asset.localhost/%2F", "//server/a", "http://asset.localhost///server/a/"],
+  ])("%s with %s", (root, dir, want) => {
+    expect(folderUrl(root, dir)).toBe(want);
+    // The file is what stands after the first slash.
+    expect(decodeURIComponent(new URL("x.svg", want).pathname).slice(1)).toBe(dir + "/x.svg");
   });
 });
 

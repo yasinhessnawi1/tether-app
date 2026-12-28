@@ -64,7 +64,12 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await sleep(80);
     return said.slice(2).trim();
   };
-  const key = (code: string, ...mods: string[]) => hand("key " + code + (mods.length ? " " + mods.join(",") : ""));
+  /** Written as on a Mac. Elsewhere Tether's keys have Ctrl+Shift, and those for the size of text Ctrl. */
+  const held = (code: string, mods: string[]) => {
+    if (IS_MAC || !mods.includes("command")) return mods;
+    return code === KEY.minus || code === KEY.zero ? ["control"] : ["control", "shift"];
+  };
+  const key = (code: string, ...mods: string[]) => hand("key " + code + (mods.length ? " " + held(code, mods).join(",") : ""));
   const click = async (el: HTMLElement, button = "left"): Promise<void> => {
     el.scrollIntoView({ block: "nearest", inline: "nearest" });
     await sleep(60);
@@ -2670,10 +2675,17 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     const tells = (line: string) => claude.sendText(line + "\r");
     const took: number[] = [];
     // Sooner than the list is read again, which is every 15 seconds.
+    const at = env.cwd.replace(/\/code\/.*/, "/.claude/sessions");
+    const written = async () => Promise.all((await api.fsList("local", at)).filter((f) => f.name.endsWith(".json")).map(async (f) => ({ path: at + "/" + f.name, text: (await api.fsReadText("local", at + "/" + f.name)).text, when: f.mtime ?? 0 })));
     const all3 = async (after: string, sign: string, word: string) => {
       const from = performance.now();
       tells(after);
-      await must(() => signIn(tab()) === sign && signIn(row()) === sign && bar() === word && signIn(one(".top-here")) === sign, () => `after ${after}: the bar says ${JSON.stringify(bar())}, the tab has ${signIn(tab())}, the row ${signIn(row())} and ${JSON.stringify(row().querySelector(".ses-time")?.textContent)}, not ${sign} and "${word}"`, 4000);
+      const seen = must(() => signIn(tab()) === sign && signIn(row()) === sign && bar() === word && signIn(one(".top-here")) === sign, () => `after ${after}: the bar says ${JSON.stringify(bar())}, the tab has ${signIn(tab())}, the row ${signIn(row())} and ${JSON.stringify(row().querySelector(".ses-time")?.textContent)}, not ${sign} and "${word}"`, 4000);
+      await seen.catch(async (e) => {
+        const pids = (await api.ptyList()).map((t) => t.pid);
+        const files = await written().catch((why) => [{ path: String(why), text: "" }]);
+        throw new Error(`${e instanceof Error ? e.message : e}; the terminals run as ${pids.join(" ")}; ${files.map((f) => f.path.split("/").pop() + " says " + (/"status":"(\w*)"/.exec(f.text)?.[1] ?? "nothing")).join(", ") || "no file"}`);
+      });
       took.push(performance.now() - from);
     };
     const more = "ready, more in the background";
@@ -2683,8 +2695,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await all3("/runs idle", "ready", "ready");
     // A turn that ends while something else is in front: finished, until somebody looks. Its own file says so alone.
     await all3("/runs busy", "work", "working");
-    const at = env.cwd.replace(/\/code\/.*/, "/.claude/sessions");
-    const files = await Promise.all((await api.fsList("local", at)).filter((f) => f.name.endsWith(".json")).map(async (f) => ({ path: at + "/" + f.name, text: (await api.fsReadText("local", at + "/" + f.name)).text, when: f.mtime ?? 0 })));
+    const files = await written();
     const its = files.filter((f) => /"status":"busy"/.test(f.text) && /"waitingFor":""/.test(f.text)).sort((a, b) => b.when - a.when)[0];
     if (!its) throw new Error("no file of a session that works in " + at + ": " + files.map((f) => f.path).join(" "));
     const tabs = claude.count();
@@ -4053,6 +4064,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     if (env.pictures) await picture("dark-empty");
   });
   await check("the notch", async () => {
+    if (!IS_MAC) throw new Skip("only a Mac has it");
     return checkNotch(async (name) => {
       if (env.pictures) await picture("notch-" + name);
     });
@@ -4061,6 +4073,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   if (env.screen)
     await check("the notch on the screen", async () => {
       // The real one: it grows when another app is in front, its buttons count, and Tether stays where it is.
+      if (!IS_MAC) throw new Skip("only a Mac has it");
       if (!env.pictures) throw new Skip("TETHER_SMOKE_PICTURES is not set");
       const app = await api.appEnv("TETHER_SMOKE_APP");
       const title = "Draw the garden map";

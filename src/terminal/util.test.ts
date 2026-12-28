@@ -18,6 +18,11 @@ describe("cleanTitle", () => {
     ["", ""],
     ["✳ ", ""],
     ["Åpne filen", "Åpne filen"],
+    // As Windows calls a terminal whose program has said nothing yet.
+    ["C:\\Users\\ada\\.local\\bin\\claude.exe", ""],
+    ["Administrator: C:/Program Files/PowerShell/7/pwsh.exe", ""],
+    ["Look at C:\\tools\\a.exe", "Look at C:\\tools\\a.exe"],
+    ["C:\\Users\\ada\\garden", "C:\\Users\\ada\\garden"],
   ])("%j -> %j", (raw, want) => {
     expect(cleanTitle(raw)).toBe(want);
   });
