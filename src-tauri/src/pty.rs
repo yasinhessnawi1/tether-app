@@ -475,6 +475,18 @@ pub enum Doing {
 /// So long the keys of the person are not read again.
 const KEYS_KNOWN: Duration = Duration::from_secs(20);
 
+/// What became of the words of a persona when the person stopped it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Stopped {
+    /// Nothing of a persona's ran. What was on its way does not begin.
+    Before,
+    /// Its turn was broken off.
+    Broken,
+    /// Its turn could not be broken off safely. It does nothing more.
+    Held,
+}
+
 /// Why a session cannot be told something now.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -2197,6 +2209,11 @@ impl PtyManager {
         if self.held(id).is_some() {
             return Err(NO_REST.into());
         }
+        // Where nobody is asked, nothing of a persona's is done.
+        let mode = self.inner.doors.order(id, serde_json::json!({ "do": "now" }), Duration::from_secs(3)).and_then(|v| v["mode"].as_str().map(String::from));
+        if !mode.is_some_and(|m| crate::guard::asks_in(&m)) {
+            return Err("This session asks for no permission, or does not say whether it does. A persona sets nothing going there.".into());
+        }
         // Nobody else says something there meanwhile.
         let Some(Some(turn)) = self.turn(id) else { return Err("This session is being told something else.".into()) };
         let at = self.inner.guard.gives(id, words)?;
@@ -2220,6 +2237,25 @@ impl PtyManager {
                 Err(SILENT.into())
             }
         }
+    }
+
+    /// The person stops what personas do there, until they write there again. Err: it holds, and could not be written down.
+    pub fn stop_persona(&self, id: &str, why: &str) -> Result<Stopped, String> {
+        // First the guard: whatever begins from here on does nothing.
+        let written = self.inner.guard.stop(id, why);
+        // Claude writes down who began a turn a moment after it has begun.
+        let till = Instant::now() + Duration::from_millis(500);
+        let is = loop {
+            self.look_now(id, false);
+            if self.doing(id) == Some(Doing::Works) && self.inner.guard.is_a_personas(id) {
+                break if self.escape(id).is_ok() { Stopped::Broken } else { Stopped::Held };
+            }
+            if !self.inner.guard.waits().iter().any(|t| t == id) || Instant::now() >= till {
+                break Stopped::Before;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        written.map(|()| is)
     }
 
     /// Turns that a persona set going need a sign of the guard.
@@ -2680,6 +2716,12 @@ impl PtyManager {
         self.inner.doors.on_given(move |tab, given| {
             if let (Some(inner), Some(why)) = (guard.upgrade(), &given.why) {
                 inner.guard.not_given(tab, given.n, why);
+            }
+        });
+        let guard = Arc::downgrade(&self.inner);
+        self.inner.asks.on_no(move |ask| {
+            if let (Some(inner), Some(tab)) = (guard.upgrade(), &ask.tab) {
+                inner.guard.said_no(tab);
             }
         });
         self.inner.asks.on_guard(move |tab, what| {

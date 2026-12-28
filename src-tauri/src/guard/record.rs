@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// A line without one of these says nothing here.
+const LOOKED_FOR: [&str; 3] = ["\"origin\"", "\"user-rejected\"", "\"hook:PermissionRequest\""];
 /// The mod of Tether, as Claude names it. Only words of a persona go through it.
 const OURS: &str = "tether-view";
 /// What begins a turn without a person. A kind that does not stand here says nothing.
@@ -57,6 +59,8 @@ pub(super) struct Record {
     pub before: Vec<Start>,
     /// Those after it, the newest first. Without `own` those that are there.
     pub after: Vec<Start>,
+    /// When the person last said No to a permission.
+    pub no: Option<u64>,
     /// The file was read up to here. Claude only adds to it, so the next look goes on from there.
     pub to: u64,
 }
@@ -119,6 +123,7 @@ fn goes_on(transcript: &Path, id: &str, mut known: Record) -> Option<Record> {
     new.own.is_none().then_some(())?;
     let last = known.after.first_mut().unwrap_or(own);
     last.into = into.or(last.into);
+    known.no = new.no.max(known.no);
     known.after.splice(..0, new.after);
     known.after.truncate(AFTER);
     known.to = to;
@@ -141,14 +146,15 @@ fn find_in(tail: &[u8], id: &str) -> (Record, Option<u64>) {
     let mut record = Record::default();
     // It stands behind the start of the turn into which it came.
     let mut into = None;
-    for line in tail.rsplit(|b| *b == b'\n').filter(|l| std::str::from_utf8(l).is_ok_and(|l| l.contains("\"origin\""))) {
+    for line in tail.rsplit(|b| *b == b'\n').filter(|l| std::str::from_utf8(l).is_ok_and(|l| LOOKED_FOR.iter().any(|w| l.contains(w)))) {
         let Ok(v) = serde_json::from_slice::<Value>(line) else { continue };
+        record.no = record.no.max(said_no(&v));
         let Some(mut start) = start(&v) else {
             into = into.or_else(|| came_into(&v));
             continue;
         };
         start.into = into.take();
-        let same = v["promptId"] == id;
+        let same = !id.is_empty() && v["promptId"] == id;
         match &record.own {
             None if same => record.own = Some(start),
             None if record.after.len() < AFTER => record.after.push(start),
@@ -166,6 +172,36 @@ fn find_in(tail: &[u8], id: &str) -> (Record, Option<u64>) {
         }
     }
     (record, into)
+}
+
+/// In the terminal, or through a hook that answers for the person, as Tether's card does.
+fn said_no(v: &Value) -> Option<u64> {
+    let by_hook = v["permissionDecision"]["decision"] == "reject" && v["permissionDecision"]["reasonCode"] == "hook:PermissionRequest";
+    (v["type"] == "user" && (v["toolDenialKind"] == "user-rejected" || by_hook)).then_some(())?;
+    crate::sessions::parse_iso_ms(v["timestamp"].as_str()?)
+}
+
+/// The newest turns, for whoever wants to begin one. None: nobody can read it. One that is not there yet has none.
+pub(super) fn newest(transcript: &Path) -> Option<Record> {
+    if matches!(std::fs::symlink_metadata(transcript), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        return Some(Record::default());
+    }
+    let mut record = Record::default();
+    for most in STEPS {
+        let (tail, to) = bytes(transcript, |len| Some(len.saturating_sub(most)))?;
+        record = Record { to, ..find_in(&tail, "").0 };
+        if !record.after.is_empty() || (tail.len() as u64) < most {
+            break;
+        }
+    }
+    // A helper asks for itself, and the answer stands in its own file.
+    record.no = record.no.max(nos_of(&transcript.with_extension("").join("subagents"), 0));
+    Some(record)
+}
+
+fn nos_of(folder: &Path, deep: usize) -> Option<u64> {
+    let all = std::fs::read_dir(folder).ok().filter(|_| deep < 3)?;
+    all.flatten().filter_map(|e| if e.path().is_dir() { nos_of(&e.path(), deep + 1) } else { find_in(&bytes(&e.path(), |len| Some(len.saturating_sub(STEPS[0])))?.0, "").0.no }).max()
 }
 
 fn is_ours(origin: &Value) -> bool {
@@ -267,6 +303,34 @@ pub(super) mod tests {
         assert_eq!(of(&hook, Some(known.clone())).0.after.len(), 1);
         std::fs::write(&at, all + &line("b", typed(), 5000, "v")).unwrap();
         assert_eq!(of(&hook, Some(known)).0.own.unwrap().at, 5000);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_no_of_the_person_is_known() {
+        let dir = crate::machines::tests::temp_dir("record-no");
+        let at = dir.join("t.jsonl");
+        assert_eq!(newest(&at), Some(Record::default()), "nothing has been said there yet");
+        let no = |t: u64, what: Value| {
+            let mut v = json!({ "type": "user", "timestamp": crate::sessions::iso(t), "toolUseResult": "Error" });
+            v.as_object_mut().unwrap().extend(what.as_object().unwrap().clone());
+            v.to_string() + "\n"
+        };
+        let terminal = json!({ "toolDenialKind": "user-rejected" });
+        let card = json!({ "toolDenialKind": "permission-rule", "permissionDecision": { "decision": "reject", "source": "hook", "reasonCode": "hook:PermissionRequest" } });
+        let rule = json!({ "toolDenialKind": "permission-rule", "permissionDecision": { "decision": "reject", "source": "config" } });
+        let guard = json!({ "toolDenialKind": "permission-rule", "permissionDecision": { "decision": "reject", "source": "hook", "reasonCode": "hook:PreToolUse" } });
+        for (what, is) in [(&terminal, Some(2000)), (&card, Some(2000)), (&rule, None), (&guard, None)] {
+            std::fs::write(&at, line("a", typed(), 1000, "x") + &no(2000, what.clone()) + &line("b", itself(), 3000, "y")).unwrap();
+            let r = newest(&at).unwrap();
+            assert_eq!((r.no, r.own.is_some(), r.after.len()), (is, false, 2), "{what}");
+        }
+        // To a helper.
+        let helpers = dir.join("t/subagents");
+        std::fs::create_dir_all(&helpers).unwrap();
+        std::fs::write(helpers.join("agent-h.jsonl"), no(2500, terminal)).unwrap();
+        assert_eq!(newest(&at).unwrap().no, Some(2500));
+        assert_eq!(newest(&dir), None, "a folder is no transcript");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -58,6 +58,9 @@ const MACHINE: &[&str] = &["<task-notification", "<agent-message", "<cross-sessi
 /// Claude asks for permission in these, or has its own check. Any other one is taken for one without.
 const ASKS: &[&str] = &["default", "acceptEdits", "plan", "dontAsk", "auto"];
 const FILE: &str = "guard.json";
+const SAID_NO: &str = "You said No to a permission there.";
+const UNKNOWN: &str = "Tether cannot tell from Claude's record who spoke last in this session.";
+const NO_SESSION: &str = "Tether does not know yet which session this is.";
 
 /// The one with the least rights first.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -216,10 +219,22 @@ impl Given {
     }
 }
 
+/// The person has stopped what personas do in a session. Until they write there again nothing of one goes there.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Stop {
+    at: u64,
+    why: String,
+    /// When the person's own turn began that ended it.
+    over: Option<u64>,
+}
+
 /// The session in a terminal.
 #[derive(Clone, Debug)]
 struct Here {
     session: String,
+    /// Where Claude writes it down. None: no guard has said so yet.
+    file: Option<PathBuf>,
     /// When it was started there. None: no guard heard that. A record that is older is a copy in a fork.
     since: Option<u64>,
 }
@@ -265,6 +280,8 @@ struct Known {
     /// By session, the newest last.
     given: Vec<(String, Given)>,
     over: Vec<Over>,
+    /// By session, the newest last.
+    stops: Vec<(String, Stop)>,
     #[serde(skip)]
     here: HashMap<String, Here>,
 }
@@ -277,12 +294,17 @@ struct Unread {
 
 impl Known {
     /// A prompt has come. Whose it is counts only where Claude's record says nothing.
-    fn prompt(&mut self, tab: &str, what: &Value, rest: Rest) {
+    /// Whether it begins. Only words of a persona do not, once the person has stopped it.
+    fn prompt(&mut self, tab: &str, what: &Value, rest: Rest) -> bool {
         let prompt = what["prompt"].as_str().unwrap_or_default();
         let (words, itself) = (mark(prompt), is_machine(prompt));
         if let Some(g) = what["session"].as_str().and_then(|s| self.given_mut(s)).filter(|g| g.open && !g.heard && g.words == words) {
             g.heard = true;
-            return;
+            let stopped = self.stopped(what["session"].as_str().unwrap_or_default()).is_some();
+            return !stopped;
+        }
+        if let (Some(session), Ok(record)) = (what["session"].as_str(), serde_json::from_value::<Record>(what["record"].clone())) {
+            self.replay(tab, session, &record);
         }
         let sent = self.sent.entry(tab.into()).or_default();
         for w in sent.iter_mut() {
@@ -306,6 +328,7 @@ impl Known {
         }
         let id = what["id"].as_str().unwrap_or_default().into();
         push(self.came.entry(tab.into()).or_default(), Came { id, by, words, ours, at: now() });
+        true
     }
 
     /// Whose the turn is that this command belongs to.
@@ -350,10 +373,7 @@ impl Known {
 
     /// Rows 1 to 3, with the words that began it and when. None: it says nothing.
     fn recorded(&mut self, tab: &str, session: &str, record: &Record) -> Option<(By, String, u64)> {
-        let all: Vec<&Start> = record.after.iter().chain(&record.own).chain(&record.before).collect();
-        for (n, start) in all.iter().enumerate().rev() {
-            self.sees(tab, session, start, all.get(n + 1).copied());
-        }
+        self.replay(tab, session, record);
         let since = self.here.get(tab).filter(|h| h.session == session).and_then(|h| h.since);
         let own = record.own.as_ref().filter(|own| match since {
             Some(since) => own.at + START >= since,
@@ -368,6 +388,40 @@ impl Known {
         Some((by, own.words.clone(), own.at))
     }
 
+    /// What all of this says about the mark and a Stop, the oldest first.
+    fn replay(&mut self, tab: &str, session: &str, record: &Record) {
+        let all: Vec<&Start> = record.after.iter().chain(&record.own).chain(&record.before).collect();
+        let mut spoke = 0;
+        for (n, start) in all.iter().enumerate().rev() {
+            if self.sees(tab, session, start, all.get(n + 1).copied()) {
+                spoke = spoke.max(start.at);
+            }
+        }
+        if let Some(no) = record.no.filter(|no| *no > spoke) {
+            if self.stop_of(session).is_none_or(|s| s.over.is_some_and(|o| no > o)) {
+                self.stop(session, no, SAID_NO);
+            }
+        }
+    }
+
+    fn stop_of(&self, session: &str) -> Option<&Stop> {
+        self.stops.iter().find(|(s, _)| s == session).map(|(_, s)| s)
+    }
+
+    /// Why nothing of a persona goes there now.
+    fn stopped(&self, session: &str) -> Option<&str> {
+        self.stop_of(session).filter(|s| s.over.is_none()).map(|s| s.why.as_str())
+    }
+
+    fn stop(&mut self, session: &str, at: u64, why: &str) {
+        self.stops.retain(|(s, _)| s != session);
+        self.stops.push((session.into(), Stop { at, why: why.into(), over: None }));
+        if self.stops.len() > SESSIONS {
+            let n = self.stops.iter().position(|(_, s)| s.over.is_some()).unwrap_or(0);
+            self.stops.remove(n);
+        }
+    }
+
     /// Who began this one, by itself. None: nobody did, or nobody can say.
     fn began(&self, tab: &str, start: &Start, before: Option<&Start>) -> Option<By> {
         match start.kind {
@@ -377,9 +431,13 @@ impl Known {
         }
     }
 
-    /// What this turn says about the mark.
-    fn sees(&mut self, tab: &str, session: &str, start: &Start, before: Option<&Start>) {
+    /// What this turn says about the mark and a Stop. True: the person began it.
+    fn sees(&mut self, tab: &str, session: &str, start: &Start, before: Option<&Start>) -> bool {
         let began = self.began(tab, start, before).map(|by| (by, start.at));
+        let theirs = matches!(began, Some((By::Owner, _)));
+        if theirs {
+            self.stops.iter_mut().filter(|(s, is)| s == session && is.over.is_none() && start.at > is.at).for_each(|(_, is)| is.over = Some(start.at));
+        }
         for (by, at) in began.into_iter().chain(start.into.map(|at| (By::Persona, at))) {
             match (by, self.given_mut(session)) {
                 (By::Persona, Some(g)) => {
@@ -396,6 +454,7 @@ impl Known {
                 _ => {}
             }
         }
+        theirs
     }
 
     /// Whether the person has typed this, or Tether for nobody.
@@ -453,7 +512,7 @@ impl Known {
 
     /// This session is in the terminal now. One that goes on there from another, as after /clear and in a fork, takes the
     /// mark along.
-    fn is_here(&mut self, tab: &str, session: &str, starts: bool) {
+    fn is_here(&mut self, tab: &str, session: &str, file: Option<PathBuf>, starts: bool) {
         let before = self.here.get(tab).cloned();
         let same = before.as_ref().is_some_and(|h| h.session == session);
         if let Some(b) = before.as_ref().filter(|b| !same && !b.session.is_empty()) {
@@ -461,9 +520,13 @@ impl Known {
             if let Some(given) = has.filter(|_| !self.has_mark(session, false)) {
                 self.marks(session, given);
             }
+            if let Some(stop) = self.stop_of(&b.session).filter(|s| s.over.is_none()).cloned() {
+                self.stop(session, stop.at, &stop.why);
+            }
         }
-        let since = if starts { Some(now()) } else { before.filter(|_| same).and_then(|h| h.since) };
-        self.here.insert(tab.into(), Here { session: session.into(), since });
+        let same = before.filter(|_| same);
+        let since = if starts { Some(now()) } else { same.as_ref().and_then(|h| h.since) };
+        self.here.insert(tab.into(), Here { session: session.into(), file: file.or(same.and_then(|h| h.file)), since });
     }
 
     /// Whether the guard looks at what this turn does, and whether a persona began it. The last one: the right that holds
@@ -740,7 +803,7 @@ impl Guard {
             s.kept.insert(tab.into(), true);
         }
         if let Some(session) = &first.session {
-            s.known.here.insert(tab.into(), Here { session: session.clone(), since: None });
+            s.known.here.insert(tab.into(), Here { session: session.clone(), file: None, since: None });
         }
         if let Some(words) = &first.words {
             s.sends(tab, Sent::new(Some(words), first.by, false, LONG));
@@ -798,8 +861,23 @@ impl Guard {
     /// Before Tether's mod gives these words of a persona to the session in this terminal: from here on it has the mark.
     /// Its number, for `not_given`. Err: they must not be given, and why.
     pub(crate) fn gives(&self, tab: &str, words: &str) -> Result<u64, String> {
+        // Read without the lock: every session waits for that.
+        let here = |s: &State| s.known.here.get(tab).filter(|h| !h.session.is_empty()).cloned();
+        let was = here(&self.lock()).ok_or(NO_SESSION)?;
+        let record = was.file.as_deref().and_then(super::record::newest);
         let mut s = self.lock();
-        let session = s.known.here.get(tab).map(|h| h.session.clone()).filter(|n| !n.is_empty()).ok_or("Tether does not know yet which session this is.")?;
+        let session = here(&s).filter(|h| h.session == was.session).ok_or(NO_SESSION)?.session;
+        if let Some(record) = &record {
+            s.known.replay(tab, &session, record);
+        }
+        // A Stop that comes from here on finds the mark, and the guard turns the words back at their prompt.
+        if let Some(why) = s.known.stopped(&session) {
+            return Err(format!("{why} A persona writes there again once you have."));
+        }
+        let odd = record.as_ref().is_none_or(|r| r.after.first().map_or(r.to > 0, |s| s.kind == Kind::Odd && s.into.is_none()));
+        if odd && s.known.has_mark(&session, true) {
+            return Err(format!("{UNKNOWN} A persona writes there again once you have."));
+        }
         let before = s.known.given.clone();
         let old = s.known.given_mut(&session).cloned();
         if old.as_ref().is_some_and(|g| g.open) {
@@ -815,6 +893,38 @@ impl Guard {
         }
         s.known.given = before;
         Err("The guard could not write that down, so nothing was given.".into())
+    }
+
+    /// The person stops what personas do in the session of this terminal. From here on none gives words there, words that
+    /// wait do not begin, and a turn of one does nothing more, until the person writes there. Before anything of it is
+    /// broken off. Err: it could not be written down, and holds as long as Tether runs.
+    pub(crate) fn stop(&self, tab: &str, why: &str) -> Result<(), String> {
+        let mut s = self.lock();
+        let session = s.known.here.get(tab).map(|h| h.session.clone()).filter(|n| !n.is_empty()).ok_or(NO_SESSION)?;
+        s.known.stop(&session, now(), why);
+        if s.save() { Ok(()) } else { Err("It is stopped. That could not be written down: do not quit Tether before the disk has room again.".into()) }
+    }
+
+    /// The person said No to a permission in this terminal. Where no persona ever was, Claude's record says it to the
+    /// first that comes.
+    pub(crate) fn said_no(&self, tab: &str) {
+        let ever = { let s = self.lock(); s.known.here.get(tab).is_some_and(|h| s.known.has_mark(&h.session, true)) };
+        if ever {
+            let _ = self.stop(tab, SAID_NO).inspect_err(|e| eprintln!("tether: a No to a persona: {e}"));
+        }
+    }
+
+    /// Why no persona writes there now. None: nobody has stopped it.
+    pub fn stopped(&self, tab: &str) -> Option<String> {
+        let s = self.lock();
+        s.known.here.get(tab).and_then(|h| s.known.stopped(&h.session)).map(String::from)
+    }
+
+    /// Whether the newest turn there was begun by words of a persona, or has them in it.
+    pub(crate) fn is_a_personas(&self, tab: &str) -> bool {
+        let file = self.lock().known.here.get(tab).and_then(|h| h.file.clone());
+        let newest = file.and_then(|f| super::record::newest(&f)).and_then(|r| r.after.into_iter().next());
+        newest.is_some_and(|s| s.kind == Kind::Persona || s.into.is_some())
     }
 
     /// Nobody waits for them any more, and others can be given. The mark stays: Claude may have them all the same.
@@ -907,7 +1017,7 @@ impl Guard {
         if let (Some(tab), Some(session)) = (tab, what["session"].as_str().filter(|n| !n.is_empty())) {
             s.is_the_same(tab, session);
             // After a compaction it is the same one, and what ran before still counts.
-            s.known.is_here(tab, session, what["starts"] == true && what["source"] != "compact");
+            s.known.is_here(tab, session, what["file"].as_str().map(PathBuf::from).filter(|f| f.is_absolute()), what["starts"] == true && what["source"] != "compact");
         }
         if what["starts"] == true {
             s.save();
@@ -922,8 +1032,8 @@ impl Guard {
 fn answered(known: &mut Known, tab: Option<&str>, what: &Value, rest: Rest) -> Value {
     let tab = tab.unwrap_or_default();
     if what["prompt"].is_string() {
-        known.prompt(tab, what, rest);
-        return json!({ "guarded": true });
+        let begins = known.prompt(tab, what, rest);
+        return json!({ "guarded": true, "block": !begins });
     }
     let holds = match known.step(tab, what) {
         Ok(holds) => holds,
@@ -931,7 +1041,7 @@ fn answered(known: &mut Known, tab: Option<&str>, what: &Value, rest: Rest) -> V
     };
     let guarded = holds.is_some();
     let (persona, right) = holds.map(|(p, r)| (p, r.unwrap_or_default())).unwrap_or_default();
-    json!({ "guarded": guarded, "persona": persona, "asks": !persona || known.may(what), "own": right.own, "for": right.project, "marks": right.marks, "folders": right.folders })
+    json!({ "guarded": guarded, "persona": persona, "asks": !persona || known.may(what), "stopped": known.stopped(what["session"].as_str().unwrap_or_default()).filter(|_| persona), "own": right.own, "for": right.project, "marks": right.marks, "folders": right.folders })
 }
 
 impl State {
@@ -992,7 +1102,7 @@ impl State {
     fn save(&mut self) -> bool {
         let Some(file) = &self.file else { return true };
         let k = &self.known;
-        if !k.rights.is_empty() || !k.over.is_empty() || !k.given.is_empty() {
+        if !k.rights.is_empty() || !k.over.is_empty() || !k.given.is_empty() || !k.stops.is_empty() {
             let mut known = k.clone();
             known.sent.retain(|_, sent| {
                 sent.retain(|w| w.by == By::Nobody);
@@ -1021,8 +1131,14 @@ pub(super) fn has_mark(dir: &Path, session: &str) -> bool {
     !matches!(std::fs::symlink_metadata(&file), Err(e) if e.kind() == std::io::ErrorKind::NotFound) && read(&file).is_none_or(|k| k.has_mark(session, true))
 }
 
+/// The same for a Stop that holds.
+pub(super) fn is_stopped(dir: &Path, session: &str) -> bool {
+    let file = dir.join(FILE);
+    !matches!(std::fs::symlink_metadata(&file), Err(e) if e.kind() == std::io::ErrorKind::NotFound) && read(&file).is_none_or(|k| k.stopped(session).is_some())
+}
+
 /// Whether Claude asks for permission in this mode.
-pub(super) fn asks_in(mode: &str) -> bool {
+pub(crate) fn asks_in(mode: &str) -> bool {
     ASKS.contains(&mode)
 }
 
@@ -1294,7 +1410,7 @@ mod tests {
     impl Session {
         fn new() -> Session {
             let mut s = Session { known: Known { rights: vec![right()], ..Known::default() }, starts: Vec::new(), name: "s", at: now() - 1_000_000 };
-            s.known.is_here(TAB, "s", false);
+            s.known.is_here(TAB, "s", None, false);
             s
         }
 
@@ -1413,7 +1529,7 @@ mod tests {
         let old: Vec<Start> = s.starts.iter().map(|(_, s)| s.clone()).collect();
         for (heard, by) in [(true, Err(Unread { once: false })), (false, Err(Unread { once: false }))] {
             let mut k = s.known.clone();
-            k.is_here(TAB, "fork", heard);
+            k.is_here(TAB, "fork", None, heard);
             assert!(k.has_mark("fork", false));
             let record = Record { own: Some(old[0].clone()), twice: true, before: old[1..].to_vec(), ..Record::default() };
             assert_eq!(k.clone().whose(TAB, &json!({ "id": "f", "session": "fork", "record": record })), by, "that is an old one");
@@ -1425,7 +1541,7 @@ mod tests {
         }
         // After /clear nothing of it is recorded any more.
         let mut k = s.known.clone();
-        k.is_here(TAB, "cleared", true);
+        k.is_here(TAB, "cleared", None, true);
         let notice = Record { own: Some(Start { kind: Kind::Itself, at: now() + 10, words: mark("x"), ..Start::default() }), ..Record::default() };
         assert_eq!(k.whose(TAB, &json!({ "id": "c", "session": "cleared", "record": notice })), Ok(Persona));
         // After a compaction it is the same session, and its start is no other one.

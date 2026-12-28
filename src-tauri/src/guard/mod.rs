@@ -32,7 +32,7 @@ pub(crate) use judge::{deploys, workflow};
 pub use judge::GAPS;
 pub use through::{passed, Passed};
 pub use turns::{By, Guard, Mark, Marks, Right};
-pub(crate) use turns::{First, Key, Rest};
+pub(crate) use turns::{asks_in, First, Key, Rest};
 
 use judge::Look;
 
@@ -67,6 +67,7 @@ const SAYS_SO: Duration = Duration::from_secs(5);
 const RECORD: Duration = Duration::from_secs(1);
 const LOOKS_AGAIN: Duration = Duration::from_millis(25);
 const UNASKED: &str = "This waits for the person. A persona set this going, and this session asks for no permission, so nothing is done here in this turn. Say what you would do, and end the turn.";
+const STOPPED: &str = "This waits for the person. They have stopped what a persona set going here, so nothing more of it is done. End the turn.";
 const ITS_OWN: &str = "This waits for the person. It names the file in which Claude writes down this session, and by that Tether knows who began a turn. Go on without that file.";
 
 /// Puts the guard beside the hooks that Tether gives a session already, for `claude --settings`. `kept`: a persona
@@ -147,7 +148,7 @@ fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value, 
     let begun = Instant::now();
     let said = |k: &str| hook[k].as_str().unwrap_or_default();
     let project = project.filter(|p| !p.is_empty()).unwrap_or(said("cwd"));
-    let mut what = json!({ "op": OP, "id": said("prompt_id"), "session": said("session_id"), "cwd": said("cwd"), "project": project });
+    let mut what = json!({ "op": OP, "id": said("prompt_id"), "session": said("session_id"), "cwd": said("cwd"), "project": project, "file": said("transcript_path") });
     let ask = |what: Value| {
         let said = crate::ask::room(dir, tab.clone(), what.clone()).and_then(|a| serde_json::from_str::<Value>(&a).ok());
         said.filter(|a| a["guarded"].is_boolean()).or_else(|| turns::alone(dir, tab.as_deref(), &what))
@@ -167,15 +168,19 @@ fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value, 
         }
         PROMPT => {
             what["prompt"] = json!(said("prompt"));
-            ask(what);
-            None
+            // What the person has said before counts for a turn that begins by itself.
+            if turns::has_mark(dir, said("session_id")) {
+                what["record"] = json!(record::newest(Path::new(said("transcript_path"))).unwrap_or_default());
+            }
+            let blocks = ask(what)?["block"] == true;
+            blocks.then(|| json!({ "decision": "block", "reason": STOPPED, "hookSpecificOutput": { "hookEventName": PROMPT, "suppressOriginalPrompt": true } }))
         }
         STEP => {
             // Most commands end here, and Tether is not even asked. A fault in here is not a yes.
             let look = catch_unwind(|| judge::look(said("tool_name"), &hook["tool_input"])).unwrap_or(Look::Held);
             let mode = said("permission_mode");
             let its_own = names(&hook["tool_input"], said("transcript_path"));
-            if look == Look::Free && !its_own && (turns::asks_in(mode) || !turns::has_mark(dir, said("session_id"))) {
+            if look == Look::Free && !its_own && !turns::is_stopped(dir, said("session_id")) && (turns::asks_in(mode) || !turns::has_mark(dir, said("session_id"))) {
                 return None;
             }
             (what["mode"], what["agent"]) = (json!(mode), json!(said("agent_id")));
@@ -194,6 +199,9 @@ fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value, 
                 return None;
             }
             known.store(true, Ordering::SeqCst);
+            if held["stopped"].is_string() {
+                return Some(no(STOPPED));
+            }
             if held["asks"] == false {
                 return Some(no(UNASKED));
             }
@@ -677,6 +685,77 @@ mod tests {
         assert!(least < Duration::from_millis(20), "{whole:?}, and then {least:?}");
         s.writes(&record::tests::into(record::tests::given(), crate::shelf::now() + 1, "Go on."));
         assert!(!s.runs("two", "npm publish"), "what came since then is seen");
+    }
+
+    /// What the person stopped does nothing more until they write there again, whoever goes on, also with another Tether.
+    #[test]
+    fn a_stop_holds_until_the_person_writes_again() {
+        for (n, by_no) in [false, true].into_iter().enumerate() {
+            let s = Set::new(&format!("guard-stop-{n}"), true);
+            s.persona("p1");
+            assert!(s.runs("p1", "ls") && s.runs("p1", "git push origin own"));
+            std::thread::sleep(Duration::from_millis(3));
+            if by_no {
+                s.guard.said_no(TAB);
+            } else {
+                s.guard.stop(TAB, "You stopped it.").unwrap();
+            }
+            let why = |id: &str, command: &str| s.why(&s.door, &s.at, id, command);
+            let said = STOPPED.to_string();
+            for command in ["ls", "cargo test", "git push origin own", "git push origin main"] {
+                assert_eq!(why("p1", command).as_ref(), Some(&said), "{command}");
+            }
+            s.prompt("t", "<task-notification>");
+            assert_eq!(why("t", "ls").as_ref(), Some(&said), "what goes on by itself after it");
+            assert!(s.guard.gives(TAB, "Go on.").is_err() && s.guard.stopped(TAB).is_some());
+            let next = Guard::default();
+            next.begin(&s.door);
+            next.answer(Some(TAB), &json!({ "starts": true, "session": "s", "source": "resume", "file": s.transcript() }), Rest::default());
+            assert!(next.gives(TAB, "Go on.").is_err());
+            s.owner("mine");
+            assert!(["ls", "git push origin main"].iter().all(|c| s.runs("mine", c)), "the person's own turn");
+            assert_eq!(why("p1", "ls"), None, "it is over");
+            assert!(s.guard.stopped(TAB).is_none() && s.guard.gives(TAB, "Go on.").is_ok());
+        }
+    }
+
+    /// Stop comes while the words are on their way.
+    #[test]
+    fn words_that_wait_do_not_begin_after_a_stop() {
+        let s = Set::new("guard-stop-waits", true);
+        s.guard.answer(Some(TAB), &json!({ "starts": true, "session": "s", "file": s.transcript() }), Rest::default());
+        let hook = |id: &str, words: &str| json!({ "hook_event_name": PROMPT, "session_id": "s", "prompt_id": id, "prompt": words, "cwd": s.at, "transcript_path": s.transcript() });
+        s.guard.gives(TAB, "Go on.").unwrap();
+        s.guard.stop(TAB, "You stopped it.").unwrap();
+        assert_eq!(s.asks(&s.door, hook("x", "Words of the person")), None, "no prompt of the person is held");
+        let no = s.asks(&s.door, hook("a", "Go on.")).unwrap();
+        assert!(no["decision"] == "block" && no["reason"] == STOPPED && no["hookSpecificOutput"]["suppressOriginalPrompt"] == true);
+        // Should they have begun all the same, they do nothing.
+        s.writes(&record::tests::line("a", record::tests::given(), crate::shelf::now(), "Go on."));
+        assert!(!s.runs("a", "ls"));
+    }
+
+    /// A No stands in Claude's record, also when no persona was there then. A form that nobody knows says nothing.
+    #[test]
+    fn before_words_are_given_the_record_is_read() {
+        let s = Set::new("guard-newest", false);
+        s.guard.answer(Some(TAB), &json!({ "starts": true, "session": "s", "file": s.transcript() }), Rest::default());
+        let no = || json!({ "type": "user", "toolDenialKind": "user-rejected", "timestamp": crate::sessions::iso(crate::shelf::now()) }).to_string() + "\n";
+        s.owner("one");
+        std::thread::sleep(Duration::from_millis(3));
+        s.writes(&no());
+        s.prompt("t", "<task-notification>");
+        assert!(s.guard.gives(TAB, "Go on.").unwrap_err().contains("said No"));
+        s.owner("two");
+        let at = s.guard.gives(TAB, "Go on.").unwrap();
+        s.guard.not_given(TAB, at, "");
+        // A newer Claude Code writes something else there.
+        let odd = json!({ "kind": "something-new" });
+        std::thread::sleep(Duration::from_millis(3));
+        s.writes(&record::tests::line("o", odd.clone(), crate::shelf::now(), "x"));
+        assert!(s.guard.gives(TAB, "Go on.").unwrap_err().contains("who spoke last"));
+        s.owner("three");
+        assert!(s.guard.gives(TAB, "Go on.").is_ok());
     }
 
     #[test]

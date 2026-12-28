@@ -345,6 +345,7 @@ struct Open {
 type OnChange = Box<dyn Fn() + Send + Sync>;
 type OnOver = Box<dyn Fn(Over) + Send + Sync>;
 type OnWords = Arc<dyn Fn(&Ask, &str, By) -> Result<(), String> + Send + Sync>;
+type OnNo = Arc<dyn Fn(&Ask) + Send + Sync>;
 type OnAway = Box<dyn Fn(&Ask) + Send + Sync>;
 type OnLook = Arc<dyn Fn(&Ask) -> Look + Send + Sync>;
 type OnGuard = Arc<dyn Fn(Option<&str>, &Value) -> Value + Send + Sync>;
@@ -362,6 +363,7 @@ struct Inner {
     over: Mutex<Option<OnOver>>,
     words: Mutex<Option<OnWords>>,
     away: Mutex<Option<OnAway>>,
+    no: Mutex<Option<OnNo>>,
     /// Where it listens already: the folder, and what stands there.
     doors: Mutex<HashMap<PathBuf, String>>,
     look: Mutex<Option<OnLook>>,
@@ -409,6 +411,11 @@ impl Asks {
     /// The person has put a question at the end of an answer away.
     pub fn on_away(&self, f: impl Fn(&Ask) + Send + Sync + 'static) {
         *lock(&self.0.away) = Some(Box::new(f));
+    }
+
+    /// `f` hears of each No of the person, before Claude does.
+    pub(crate) fn on_no(&self, f: impl Fn(&Ask) + Send + Sync + 'static) {
+        *lock(&self.0.no) = Some(Arc::new(f));
     }
 
     /// `f` says whether the session of a question asks its person now.
@@ -692,6 +699,11 @@ impl Asks {
             (line, reply)
         };
         self.changed();
+        let no = lock(&self.0.no).clone();
+        if let Some(f) = no.filter(|_| by == By::Owner && reply.as_ref().is_some_and(|r| r["behavior"] == "deny")) {
+            // Before Claude hears it and goes on.
+            f(&ask);
+        }
         // Without a word the helper ends, and Claude asks in its terminal alone.
         let out = reply.as_ref().map(|d| json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": d } }).to_string()).unwrap_or_default();
         let sent = line.write_all(format!("{out}\n").as_bytes());
