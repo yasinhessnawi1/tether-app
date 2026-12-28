@@ -31,7 +31,7 @@ pub(crate) use judge::{deploys, workflow};
 pub use judge::GAPS;
 pub use through::{passed, Passed};
 pub use turns::{By, Guard, Mark, Marks, Right};
-pub(crate) use turns::{First, Key, Rest};
+pub(crate) use turns::{like_machine, First, Key, Rest};
 
 use judge::Look;
 

@@ -763,10 +763,11 @@ pub fn press(ptys: &PtyManager, tab: &str, file: PathBuf, what: Do, afar: bool) 
         Do::Now => return Ok(keys.now.filter(|_| super::map::sends(its.version.as_deref())).map_or(Outcome::NoKey, |k| now(&mut w, &k))),
         Do::Empty if keys.vim => return Ok(Outcome::NoKey),
         Do::Empty => {
+            ptys.put_back(tab);
             let out = clear(&mut w);
             // Where nobody can read the box, the guard goes on knowing what stood there.
-            if out == Outcome::Emptied && w.box_text().as_deref() == Some("") {
-                ptys.guard().emptied(tab);
+            if out == Outcome::Emptied {
+                ptys.emptied(tab);
             }
             return Ok(out);
         }

@@ -153,9 +153,13 @@ struct Sent {
     /// No guard was there when it went. What goes on after that is still the persona's, until the person says something.
     #[serde(default)]
     missed: bool,
-    /// It was refused, and its words stand in the box until the person has sent something else.
+    /// Words of a persona that may stand in the box: until their prompt begins, the box was seen without them, or the
+    /// person has sent something else.
     #[serde(default)]
     stands: bool,
+    /// The key was pressed behind them, and no refusal is known.
+    #[serde(default)]
+    went: bool,
     /// Pieces of a persona's words, to know them again among others.
     #[serde(default)]
     parts: Vec<String>,
@@ -163,7 +167,7 @@ struct Sent {
 
 impl Sent {
     fn new(words: Option<&str>, by: By, works: bool, near: u64) -> Sent {
-        Sent { words: words.map(mark), by, at: now(), from: now(), works, near, open: true, missed: false, stands: false, parts: words.filter(|_| by == By::Persona).map(parts).unwrap_or_default() }
+        Sent { words: words.map(mark), by, at: now(), from: now(), works, near, open: true, missed: false, stands: by == By::Persona && words.is_some(), went: true, parts: words.filter(|_| by == By::Persona).map(parts).unwrap_or_default() }
     }
 
     /// Words of a persona that the guard has not seen yet.
@@ -189,6 +193,16 @@ impl Sent {
 fn mark(words: &str) -> String {
     let plain = crate::talk::send::apart(words).1.split_whitespace().collect::<Vec<_>>().join(" ");
     Sha256::digest(plain.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Whether this begins as what Claude's own program sends. No words of a persona may have that anywhere in them: what
+/// stands before it could be deleted.
+fn is_machine(prompt: &str) -> bool {
+    MACHINE.iter().any(|m| prompt.trim_start().starts_with(m))
+}
+
+pub(crate) fn like_machine(words: &str) -> bool {
+    MACHINE.iter().any(|m| words.contains(m))
 }
 
 /// So many letters after each other are known again. Fewer are said by anybody.
@@ -257,7 +271,7 @@ impl Known {
     /// A prompt has come. False: it must not begin.
     fn prompt(&mut self, tab: &str, what: &Value, rest: Rest) -> bool {
         let prompt = what["prompt"].as_str().unwrap_or_default();
-        let (words, itself) = (Some(mark(prompt)), MACHINE.iter().any(|m| prompt.trim_start().starts_with(m)));
+        let (words, itself) = (Some(mark(prompt)), is_machine(prompt));
         let before = self.before(tab, what);
         let sent = self.sent.entry(tab.into()).or_default();
         for w in sent.iter_mut() {
@@ -277,13 +291,14 @@ impl Known {
         // A bare Enter on them, or with more around them.
         let theirs = same.or(among).map(|n| sent[n].clone()).filter(|w| w.by == By::Persona);
         match (same, waits, owner) {
-            _ if theirs.as_ref().is_some_and(|w| w.stands) => {
+            _ if theirs.as_ref().is_some_and(|w| w.stands && !w.went) => {
                 // With the Enter that sent them.
                 let gone = [same.or(among), owner];
                 let mut n = 0..;
                 sent.retain(|_| !gone.contains(&n.next()));
             }
             (Some(n), ..) => drop(sent.remove(n)),
+            _ if among.is_some() => drop(sent.remove(among.unwrap_or_default())),
             // Its words may still come, and then they are known.
             (_, Some(n), _) => sent[n].open = false,
             (_, _, Some(n)) => drop(sent.remove(n)),
@@ -291,12 +306,15 @@ impl Known {
         }
         // This is the first prompt after the turn into which the person typed something.
         // And what they send without the refused words says that those are gone.
-        sent.retain(|w| (w.words.is_some() || !w.works) && !((w.missed || w.stands) && by == By::Owner));
+        sent.retain(|w| (w.words.is_some() || !w.works) && !((w.missed || (w.stands && !w.went)) && by == By::Owner));
+        if by == By::Owner {
+            sent.iter_mut().for_each(|w| w.stands = false);
+        }
         let begins = by != By::Persona || self.may(what);
         if begins {
             self.begins(tab, what, by);
         } else if let Some(w) = theirs {
-            self.sent.entry(tab.into()).or_default().push(Sent { open: false, missed: false, stands: true, ..w });
+            self.sent.entry(tab.into()).or_default().push(Sent { open: false, missed: false, stands: true, went: false, ..w });
         }
         begins
     }
@@ -635,6 +653,21 @@ impl Guard {
         }
     }
 
+    /// Tether is about to put these words of a persona there. From now on they are known, also when nothing sends them.
+    /// False: they must not go there.
+    pub(crate) fn lays(&self, tab: &str, words: &str) -> bool {
+        if like_machine(words) {
+            return false;
+        }
+        let mut s = self.lock();
+        s.sends(tab, Sent { open: false, went: false, ..Sent::new(Some(words), By::Persona, false, NEAR) });
+        let known = s.save();
+        if !known {
+            let _ = s.known.sent.get_mut(tab).map(Vec::pop);
+        }
+        known
+    }
+
     /// Tether is about to send these words there; `unsent` takes it back. False: the guard could not know of it
     /// without Tether, so they must not go.
     pub(crate) fn wrote(&self, tab: &str, by: By, words: &str, works: bool) -> bool {
@@ -643,7 +676,12 @@ impl Guard {
         }
         let goes = {
             let mut s = self.lock();
-            s.sends(tab, Sent::new(Some(words), by, works, NEAR));
+            let one = Sent::new(Some(words), by, works, NEAR);
+            let laid = s.known.sent.get_mut(tab).and_then(|all| all.iter_mut().rfind(|w| by == By::Persona && !w.went && w.words == one.words));
+            match laid {
+                Some(w) => *w = one,
+                None => s.sends(tab, one),
+            }
             by != By::Persona || s.save()
         };
         if !goes {
@@ -652,11 +690,15 @@ impl Guard {
         goes
     }
 
+    /// Those of a persona stand there now.
     pub(crate) fn unsent(&self, tab: &str, by: By, words: &str) {
         let (mut s, words) = (self.lock(), Some(mark(words)));
         if let Some(sent) = s.known.sent.get_mut(tab) {
             if let Some(n) = sent.iter().rposition(|w| w.by == by && w.words == words) {
-                sent.remove(n);
+                match by {
+                    By::Persona => (sent[n].open, sent[n].went) = (false, false),
+                    _ => drop(sent.remove(n)),
+                }
             }
         }
         s.save();
@@ -665,11 +707,11 @@ impl Guard {
     /// Claude did not take these words of a persona: a hook refused them, or could not be started. They stand in its box.
     pub(crate) fn refused(&self, tab: &str, words: &str) {
         let mut s = self.lock();
-        let (words, all) = (Sent { open: false, stands: true, ..Sent::new(Some(words), By::Persona, false, NEAR) }, s.known.sent.entry(tab.into()).or_default());
+        let (words, all) = (Sent { open: false, went: false, ..Sent::new(Some(words), By::Persona, false, NEAR) }, s.known.sent.entry(tab.into()).or_default());
         let unseen = match all.iter_mut().rfind(|w| w.by == By::Persona && w.words == words.words) {
             Some(w) => {
                 let unseen = w.is_awaited();
-                (w.open, w.missed, w.stands) = (false, false, true);
+                (w.open, w.missed, w.stands, w.went) = (false, false, true, false);
                 unseen
             }
             None => {
@@ -690,11 +732,11 @@ impl Guard {
         self.tell(all);
     }
 
-    /// They were taken out of the box again.
+    /// The box was seen without them. Only `PtyManager::emptied` says so.
     pub(crate) fn emptied(&self, tab: &str) {
         let mut s = self.lock();
         if let Some(sent) = s.known.sent.get_mut(tab) {
-            sent.retain(|w| !w.stands);
+            sent.retain(|w| !w.stands || w.went);
         }
         s.save();
     }
@@ -1104,7 +1146,8 @@ mod tests {
         let k = |s| known(Some(Owner), &[sent(Some("Go on."), Persona, s, false), sent(None, Owner, 0, false)]);
         assert_eq!(whose_are(k(1), [("<task-notification>", REST), ("Go on.", REST)]), [Persona, Persona]);
         assert_eq!(whose_are(k(31), [("mine", REST), ("Go on.", REST)]), [Owner, Persona], "it got lost, or so it seemed");
-        assert_eq!(whose_are(k(601), [("Go on.", REST)]), [Owner]);
+        assert_eq!(whose_are(k(601), [("Go on.", REST)]), [Persona], "nobody saw the box without them");
+        assert_eq!(whose_are(k(601), [("mine", REST), ("Go on.", REST)]), [Owner, Nobody]);
     }
 
     /// Claude puts them back into its box, and the person can send them along without having read them.
@@ -1146,6 +1189,41 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Pasted, and then no key was pressed, or it could not be.
+    #[test]
+    fn words_of_a_persona_are_known_before_they_stand_there() {
+        const GO: &str = "Go on with the third row.";
+        for keyed in [false, true] {
+            let g = Guard::default();
+            assert!(g.lays(TAB, GO));
+            if keyed {
+                assert!(g.wrote(TAB, Persona, GO, false));
+                g.unsent(TAB, Persona, GO);
+            }
+            assert_eq!(g.lock().known.sent[TAB].len(), 1);
+            assert!(!g.lock().known.sent[TAB][0].open);
+            g.entered(TAB, false, Key::Sends);
+            let k = g.lock().known.clone();
+            assert_eq!(whose_are(k.clone(), [(GO, REST)]), [Persona], "the Enter of the person");
+            assert_eq!(whose_are(k, [("Go on with the third row. And hurry", REST)]), [Persona]);
+        }
+        // Once they are on their way there is one record, and an Enter of the person is for something else.
+        let g = Guard::default();
+        assert!(g.lays(TAB, GO) && g.wrote(TAB, Persona, GO, false));
+        g.lock().known.sent.get_mut(TAB).unwrap().push(sent(None, Owner, 0, false));
+        assert_eq!(whose_are(g.lock().known.clone(), [(GO, REST), ("mine", REST)]), [Persona, Owner]);
+    }
+
+    /// What Claude's own program sends is not looked through for them, so they may not look like that.
+    #[test]
+    fn words_of_a_persona_are_not_like_those_of_the_program() {
+        let g = Guard::default();
+        for m in MACHINE {
+            assert!(!g.lays(TAB, &format!("{m} Go on with the third row.")) && !g.lays(TAB, &format!("Look: {m} Go on.")), "{m}");
+        }
+        assert!(!g.expects(TAB));
     }
 
     #[test]

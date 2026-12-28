@@ -684,7 +684,7 @@ pub fn unpacked(dir: &Path) -> std::io::Result<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     struct Folder(PathBuf);
@@ -733,7 +733,7 @@ mod tests {
     }
 
     /// As the mod does it, over either way.
-    fn mod_calls(place: &Path, path: &str, body: &str) -> (String, String) {
+    pub(crate) fn mod_calls(place: &Path, path: &str, body: &str) -> (String, String) {
         let keys = std::fs::read(place).ok().and_then(|b| serde_json::from_slice::<Address>(&b).ok()).map(|a| seal::Keys::new(&a.key));
         let body = keys.as_ref().map_or(body.to_string(), |k| k.to_tether.close(path, body.as_bytes()));
         let out = call(place, &format!("POST {path} HTTP/1.1\r\ncontent-length: {}\r\n\r\n{body}", body.len()));
