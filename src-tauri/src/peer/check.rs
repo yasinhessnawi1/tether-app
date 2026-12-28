@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use iroh::EndpointId;
+use iroh::{EndpointId, Watcher};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -25,6 +25,10 @@ const ANSWER_WAIT: Duration = Duration::from_secs(20);
 const OLD_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 /// A connection starts through a relay while the two look for a direct way.
 const DIRECT_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+/// So long is looked how a machine answers while something large comes from it.
+const BUSY: Duration = Duration::from_secs(6);
+/// Until that has begun to come.
+const BUSY_FIRST: Duration = Duration::from_millis(700);
 /// Longer than all steps together.
 pub const WITHIN: Duration = Duration::from_secs(75);
 
@@ -125,7 +129,10 @@ fn say_servers(names: Option<Trouble>, relay: Option<Trouble>, internet: bool) -
 /// Whether the name service tells others where this machine is.
 async fn address(net: &Net, reach: &Reach) -> Option<Line> {
     Some(match reach.names(net.endpoint())?.look(net.id()).await {
-        Ok(Some(l)) if l.fresh() => line(true, "The address of this machine is listed, so paired machines can find it.", ""),
+        Ok(Some(l)) if l.fresh() => {
+            let home = net.endpoint().home_relay_status().get().iter().find(|r| r.is_connected()).and_then(|r| r.url().host_str().map(String::from));
+            line(true, format!("The address of this machine is listed, with {}, so paired machines can find it.", relay_name(home.as_deref())), "")
+        }
         _ => line(
             false,
             "The address of this machine is not listed, or out of date, so paired machines may not find it.",
@@ -170,10 +177,46 @@ async fn machine(net: Arc<Net>, reach: Reach, p: Peer) -> Line {
     let t1 = Instant::now();
     let _ = net.call(p.id, "about", Value::Null, OLD_WAIT).await;
     let (second, direct) = (t1.elapsed(), direct());
-    say_answer(name, about.as_ref(), first, second, direct)
+    let relay = net.relay(&p.id);
+    let busy = if direct { None } else { busy(&net, p.id).await };
+    let way = if direct { "directly".to_string() } else { format!("through {}", relay_name(relay.as_deref())) };
+    say_answer(name, about.as_ref(), (first, second, busy), direct, &way)
 }
 
-fn say_answer(name: &str, about: Option<&About>, first: Duration, second: Duration, direct: bool) -> Line {
+/// The longest answer while something large comes on the same line. None: it was not large.
+async fn busy(net: &Net, id: EndpointId) -> Option<Duration> {
+    let rounds = async {
+        tokio::time::sleep(BUSY_FIRST).await;
+        let until = Instant::now() + BUSY;
+        let mut worst = Duration::ZERO;
+        while Instant::now() < until {
+            let t = Instant::now();
+            let _ = net.call(id, "about", Value::Null, until - t).await;
+            worst = worst.max(t.elapsed());
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        worst
+    };
+    let mut worst = None;
+    tokio::select! {
+        w = rounds => worst = Some(w),
+        () = net.burden(id, ANSWER_WAIT) => {}
+    }
+    worst
+}
+
+/// Where it stands. They are the public ones of iroh, so this says nothing about anybody.
+fn relay_name(host: Option<&str>) -> &'static str {
+    match host.and_then(|h| h.split(['.', '-']).next()) {
+        Some("euc1") => "a relay in Europe",
+        Some("use1") => "a relay in the eastern US",
+        Some("usw1") => "a relay in the western US",
+        Some("aps1") => "a relay in Asia",
+        _ => "a relay",
+    }
+}
+
+fn say_answer(name: &str, about: Option<&About>, (first, second, busy): (Duration, Duration, Option<Duration>), direct: bool, way: &str) -> Line {
     let mut help = Vec::new();
     // What the other machine says about itself is its own text.
     let version: String = about.map(|a| a.version.chars().filter(|c| c.is_ascii_alphanumeric() || ".-".contains(*c)).take(20).collect()).unwrap_or_default();
@@ -196,10 +239,10 @@ fn say_answer(name: &str, about: Option<&About>, first: Duration, second: Durati
         }
         Some(_) => {}
     }
-    let way = if direct { "directly" } else { "through a relay" };
+    let busy = busy.map_or(String::new(), |b| format!(", and up to {} ms while something large comes", b.as_millis()));
     line(
         true,
-        format!("{name} answers{what}. Connected in {} ms, {way}; an answer takes {} ms.", first.as_millis(), second.as_millis()),
+        format!("{name} answers{what}. Connected in {} ms, {way}; an answer takes {} ms{busy}.", first.as_millis(), second.as_millis()),
         &help.join(" "),
     )
 }
@@ -470,17 +513,19 @@ mod tests {
     fn what_another_machine_says_stays_in_its_place() {
         let ms = Duration::from_millis;
         let about = |version: &str, os: &str| About { os: os.into(), arch: String::new(), version: version.into(), claude: false, direct: None };
-        let l = say_answer("pc", Some(&about(env!("CARGO_PKG_VERSION"), "windows")), ms(812), ms(24), true);
+        let l = say_answer("pc", Some(&about(env!("CARGO_PKG_VERSION"), "windows")), (ms(812), ms(24), None), true, "directly");
         assert!(l.text.ends_with("on Windows. Connected in 812 ms, directly; an answer takes 24 ms.") && l.help.is_none(), "{l:?}");
-        let l = say_answer("pc", Some(&about("0.1.0\nNO evil", "<b>")), ms(1), ms(1), false);
+        let l = say_answer("pc", Some(&about("0.1.0\nNO evil", "<b>")), (ms(1), ms(1), Some(ms(9))), false, "through a relay in Europe");
         assert!(!l.text.contains('\n') && l.text.contains("another system. Connected"), "{l:?}");
+        assert!(l.text.ends_with("through a relay in Europe; an answer takes 1 ms, and up to 9 ms while something large comes."), "{l:?}");
+        assert_eq!([relay_name(Some("use1-1.relay.n0.iroh.link")), relay_name(Some("elsewhere.example")), relay_name(None)], ["a relay in the eastern US", "a relay", "a relay"]);
         assert!(l.help.as_deref().is_some_and(|h| h.contains("only slower") && h.contains("Update both")), "{l:?}");
         // The advice is one that can be followed on that system.
-        let help = |version: &str, os: &str| say_answer("other", Some(&about(version, os)), ms(1), ms(1), true).help.unwrap();
+        let help = |version: &str, os: &str| say_answer("other", Some(&about(version, os)), (ms(1), ms(1), None), true, "directly").help.unwrap();
         assert!(help("0.1.0", "macos").ends_with("Update other with Check for Updates in Tether's menu."));
         assert!(help("0.1.0", "linux").ends_with("Update other in a terminal with tether update."));
         assert!(help("99.0.0", "linux").ends_with(&format!("Update this machine {}.", update_on(std::env::consts::OS))));
-        assert!(say_answer("pc", None, ms(1), ms(1), true).help.is_some());
+        assert!(say_answer("pc", None, (ms(1), ms(1), None), true, "directly").help.is_some());
     }
 
     #[test]

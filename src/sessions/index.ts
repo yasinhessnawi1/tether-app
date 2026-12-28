@@ -41,6 +41,8 @@ import {
   resumeCommand,
   sessionKey,
   sessionsSignature,
+  farDue,
+  inTurn,
   pollDelay,
   sshPromptHint,
   stepTo,
@@ -49,6 +51,8 @@ import {
 import type { AccountLimit, ArchiveWhy } from "./pure";
 import { FILE_MANAGER, HERE, Here, IS_MAC } from "../platform";
 import { asNow, who } from "../ui/who";
+import { listen } from "@tauri-apps/api/event";
+import { typedAt } from "../terminal/typed";
 
 type View = "account" | "project" | "recent" | "devices" | "remote" | "archive";
 
@@ -68,7 +72,8 @@ interface MachineState {
   failures: number; // failed scans in a row
   okAt: number; // when it last answered
   lastAt: number;
-  nextAt: number; // earliest unattended scan of an ssh machine
+  nextAt: number; // earliest unattended scan of another machine
+  changed: boolean; // something happened on this paired machine since its list came
 }
 
 /** `away`: its machine does not answer. */
@@ -99,6 +104,8 @@ const REFRESH_MS = 15000;
 const SAID_MS = 400;
 const CONNECT_RETRY_MS = [4000, 8000, 15000, 30000];
 const PROFILES_MIN_MS = 60000;
+/** A paired machine that is opened in the list is asked again when its list is older than this. */
+const OPENED_MS = 30_000;
 /** What the arrow keys go through in the list. */
 const STOPS = ".ses-row, .ses-head, .ses-more, .ses-foot";
 const FRESH_MS = 3 * 24 * 3600 * 1000;
@@ -269,7 +276,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
     if (!s) {
       s = {
         sessions: null, error: null, profiles: null, home: null, notes: [], loaded: false, sig: "",
-        inflight: null, rerun: false, profInflight: null, profForceAgain: false, profAt: 0, failures: 0, okAt: 0, lastAt: 0, nextAt: 0,
+        inflight: null, rerun: false, profInflight: null, profForceAgain: false, profAt: 0, failures: 0, okAt: 0, lastAt: 0, nextAt: 0, changed: false,
       };
       state.set(id, s);
     }
@@ -520,7 +527,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
       // check above already allows only the active tab's own process.
       const live = s.machine === "local" ? s.live : null;
       go(() => ctx.openSession({ ...s, configDir: t.configDir, envConfigDir: t.envConfigDir, profileName: t.name, transcriptPath: path || s.transcriptPath, live }));
-      void refreshAll(false);
+      void refreshAll(false, s.machine);
       return null;
     } catch (e) {
       return no(`Could not continue with ${target.name}: ${errText(e)}`);
@@ -805,7 +812,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
   const silent = (machine: string): boolean => {
     const m = machines.find((x) => x.id === machine);
     const ms = state.get(machine);
-    return !!m && !!ms?.error && m.kind !== "local" && Date.now() - ms.okAt > pollDelay(m.kind, 0);
+    return !!m && !!ms?.error && m.kind !== "local" && Date.now() - ms.okAt > (m.kind === "peer" ? REFRESH_MS : pollDelay(m.kind, 0));
   };
   const wordFor = (said: RowSays, used: number) => (said.away ? "not reachable" : wordOf(said.sign, { since: said.since, used, beside: said.beside }));
   /** The word of a row; updateTimes() keeps its time true. */
@@ -1089,7 +1096,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
               h("span", { class: "ses-head-count" }, ms.sessions ? String(current.length) : ""),
             ], m.kind === "ssh" ? "ssh " + m.id : m.kind === "peer" ? "Paired machine" : Here, (nowOpen) => {
               // a collapsed ssh machine is not polled; catch up when it is opened
-              if (nowOpen && m.kind !== "local" && !ms.inflight && Date.now() >= ms.nextAt) void loadSessions(m);
+              if (nowOpen && m.kind !== "local" && !ms.inflight && Date.now() >= (m.kind === "peer" ? ms.lastAt + OPENED_MS : ms.nextAt)) void loadSessions(m);
             }),
           );
         }
@@ -1316,6 +1323,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
       ms.rerun = true;
       return ms.inflight;
     }
+    ms.changed = false;
     const run = async (): Promise<void> => {
       let sessions: SessionInfo[] | null = null;
       let error: string | null = null;
@@ -1413,17 +1421,23 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
     return p;
   }
 
-  /** Asked for by the user or by a change in the app: every machine, at once. `only`: the one whose accounts `force` is about. */
+  /** One paired machine after the other: their lists are long, and a relay passes on little. */
+  const farTurn = inTurn();
+  const loadInTurn = (m: Machine): Promise<void> => (m.kind === "peer" ? farTurn("far", () => loadSessions(m)) : loadSessions(m));
+
+  /** Asked for by the user or by a change in the app: every machine. `only`: the change is about this one, and no other paired machine is asked. */
   function refreshAll(force: boolean, only?: string): Promise<void> {
     spinning++;
     moreBtn.classList.add("ses-spin");
     return loadMachines()
       .then(() =>
         Promise.all(
-          machines.map((m) => {
-            void loadProfiles(m, force && (only === undefined || only === m.id));
-            return loadSessions(m);
-          }),
+          machines
+            .filter((m) => m.kind !== "peer" || only === undefined || only === m.id)
+            .map((m) => {
+              void loadProfiles(m, force && (only === undefined || only === m.id));
+              return loadInTurn(m);
+            }),
         ),
       )
       .then(
@@ -1441,9 +1455,10 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
   }
 
   /**
-   * Unattended refresh. This Mac every 15 s. An ssh machine only while the
-   * window has focus, every 2 minutes (longer after errors), and not while its
-   * group is collapsed: a poll keeps the connection, and maybe the machine, awake.
+   * Unattended refresh. This Mac every 15 s. Another machine only while the window has focus and
+   * its group is not collapsed: an ssh one every 2 minutes (longer after errors), since a poll
+   * keeps the connection, and maybe the machine, awake; a paired one as farDue says, and never
+   * two at once.
    */
   const autoRefresh = (onFocus: boolean) => {
     if (document.visibilityState !== "visible") return;
@@ -1455,10 +1470,15 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
     for (const m of machines) {
       const ms = st(m.id);
       if (m.kind !== "local") {
-        // coming back to the window is a reason to look again, but not at a host that keeps failing
-        const due = onFocus && ms.failures === 0 ? ms.lastAt + REFRESH_MS : ms.nextAt;
         // collapsed only hides the machine in the project view; the recent view lists it all the same
-        if (!document.hasFocus() || now < due || (view === "project" && machineCollapsed(m))) continue;
+        if (!document.hasFocus() || (view === "project" && machineCollapsed(m))) continue;
+        if (m.kind === "peer") {
+          if (machines.some((x) => x.kind === "peer" && st(x.id).inflight) || !farDue(now, { ...ms, typed: typedAt(m.id) })) continue;
+        } else {
+          // coming back to the window is a reason to look again, but not at a host that keeps failing
+          const due = onFocus && ms.failures === 0 ? ms.lastAt + REFRESH_MS : ms.nextAt;
+          if (now < due) continue;
+        }
       }
       if (now - ms.profAt > PROFILES_MIN_MS) void loadProfiles(m, false);
       if (!ms.inflight) void loadSessions(m);
@@ -1534,6 +1554,11 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
     window.addEventListener("blur", release);
 
     // a login or logout ends with this event, so the login state is asked again, not taken from the cache
+    // Its shelf, or a question of one of its sessions: told by a small request that waits there.
+    void listen<string>("tether://shelf", (e) => {
+      const ms = state.get(e.payload);
+      if (ms) ms.changed = true;
+    }).catch((e: unknown) => void api.log("error", "listen shelf: " + errText(e)));
     ctx.on("sessions-changed", (p) => void refreshAll(p?.accounts === true, p?.machine));
     ctx.on("memory", (m) => {
       const shown = (x: Record<string, number>) => Object.entries(x).filter(([, b]) => worthShowing(b)).map(([p, b]) => p + size(b)).sort().join();

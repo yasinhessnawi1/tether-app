@@ -51,6 +51,7 @@
     "allow-pty-ack",
     "allow-pty-pid",
     "allow-pty-seen",
+    "allow-pty-look",
     "allow-clipboard-write",
     "allow-fs-home",
     "allow-fs-list",

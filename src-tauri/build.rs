@@ -46,6 +46,7 @@ const COMMANDS: &[&str] = &[
     "pty_ack",
     "pty_pid",
     "pty_seen",
+    "pty_look",
     "clipboard_write",
     "fs_home",
     "fs_list",

@@ -1234,6 +1234,7 @@ pub fn run() {
             pty::pty_ack,
             pty::pty_pid,
             pty::pty_seen,
+            pty::pty_look,
             pty::clipboard_write,
             fsops::fs_home,
             fsops::fs_list,

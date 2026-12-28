@@ -11,6 +11,7 @@ import type { AppCtx } from "../ctx";
 import { look, textPixels } from "../look";
 import { Ground } from "./ground";
 import { restHidden } from "./rest";
+import { typedNow } from "./typed";
 import { Gate, inputPress, keyPress, type At, type Press } from "./gate";
 import { keyAction } from "./keys";
 import { clipboardText, fileUriPath, parseStatus, signInUrl, UNSEEN, type ProgramStatus } from "./util";
@@ -263,6 +264,8 @@ export class TermView {
   private sentRows = 0;
   private resizeTimer: number | null = null;
   private wasVisible = false;
+  /** What was last said of it with ptyLook. */
+  private told: { id: string; on: boolean } | null = null;
   private ro: ResizeObserver | null = null;
   private offTheme: (() => void) | null = null;
   private readonly gate = new Gate();
@@ -540,6 +543,7 @@ export class TermView {
       return;
     }
     this.id = id;
+    this.tellLook();
     if (attachTo === null) {
       this.sentCols = cols;
       this.sentRows = rows;
@@ -655,6 +659,7 @@ export class TermView {
     requestAnimationFrame(() => {
       if (this.disposed) return;
       this.wasVisible = this.isVisible();
+      this.tellLook();
       this.doFit();
       this.safe(() => this.term.refresh(0, Math.max(0, this.term.rows - 1)));
       if (focus) this.focus();
@@ -855,6 +860,7 @@ export class TermView {
       if (d === "\r" || d === "\n" || d === "\r\n") this.restart(null, "owner");
       return;
     }
+    if (this.spec) typedNow(this.spec.machine);
     // before the PTY id is known keystrokes simply wait in the queue
     this.enqueue(d, binary);
   }
@@ -1261,6 +1267,7 @@ export class TermView {
       this.resizeTimer = null;
       if (this.disposed) return;
       const vis = this.isVisible();
+      this.tellLook();
       if (vis) {
         // Only here: xterm cannot measure letters that are not on screen.
         this.safe(() => this.term.options.fontSize !== textPixels() && (this.term.options.fontSize = textPixels()));
@@ -1270,6 +1277,15 @@ export class TermView {
       }
       this.wasVisible = vis;
     }, 60);
+  }
+
+  /** A terminal of another machine is told whether it is looked at. */
+  private tellLook(): void {
+    const id = this.id;
+    const on = this.isVisible();
+    if (!id || !this.spec || this.spec.machine === "local" || (this.told?.id === id && this.told.on === on)) return;
+    this.told = { id, on };
+    api.ptyLook(id, on).catch(() => {});
   }
 
   private doFit(): void {
