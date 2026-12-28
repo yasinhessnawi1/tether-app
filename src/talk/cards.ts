@@ -3,6 +3,7 @@
 import { api, type AskAnswer } from "../api";
 import { h } from "../dom";
 import { answers, beside, details, DOUBT, linesBelow, questionsOf, visible, waysOf, wants, yesOrNo, type Ask, type Way } from "../notch/pure";
+import { drawForm, formOf, type Values } from "./form";
 
 export interface CardHands {
   /** The terminal, for the person who asked for it. */
@@ -10,6 +11,9 @@ export interface CardHands {
   /** An answer did not go through. */
   failed(why: unknown): void;
   answered(): void;
+  /** What the person has put into a form so far. It outlives the card. */
+  values(): Values;
+  open(url: string): Promise<void>;
 }
 
 /** The text, and how much of it still lies below. */
@@ -68,6 +72,26 @@ export function card(a: Ask, of: { n: number; all: number }, hands: CardHands): 
     });
     return f;
   };
+
+  const form = formOf(a);
+  if (form) {
+    head.append(h("small", null, " a tool server, for this session"));
+    const accept = async (content: Record<string, unknown>): Promise<string | null> => {
+      if (el.inert) return null;
+      el.inert = true;
+      try {
+        await api.askAnswer(a.id, { kind: "form", content });
+        hands.answered();
+        return null;
+      } catch (e) {
+        return e instanceof Error ? e.message : String(e);
+      } finally {
+        el.inert = false;
+      }
+    };
+    el.append(head, ...drawForm(form, hands.values(), a.machine !== "local", { accept, open: (url) => hands.open(url), others: no.map((w) => btn(w.label, () => void way(w))), terminal: toTerminal }));
+    return el;
+  }
 
   const qs = questionsOf(a);
   if (qs) {

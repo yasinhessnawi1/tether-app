@@ -6,7 +6,7 @@ import { clear, h } from "../dom";
 import { lookAgain, onContrast } from "../look";
 import { icon, sign } from "../ui/icons";
 import { onlyStill } from "../ui/still";
-import { answers, details, DOUBT, first, folder, level, linesBelow, meant, meantFor, putAnswer, putKey, questionsOf, isAsk, isOld, isWritten, replyOf, resting, restKey, signFor, tail, talkTo, visible, wants, waysOf, where, writtenOf, yesOrNo, type Ask, type Limits, type NotchState, type Put, type Question, type Talk, type Way } from "./pure";
+import { answers, details, DOUBT, first, folder, level, linesBelow, meant, meantFor, putAnswer, putKey, questionsOf, isAsk, isForm, isOld, isWritten, replyOf, resting, restKey, signFor, tail, talkTo, visible, wants, waysOf, where, writtenOf, yesOrNo, type Ask, type Limits, type NotchState, type Put, type Question, type Talk, type Way } from "./pure";
 
 /** A card that has just come cannot be answered yet: the click was meant for what was there before. */
 const CALM_MS = 600;
@@ -97,7 +97,8 @@ function question(a: Ask, qs: Question[]): HTMLElement[] {
 function buttons(a: Ask, first: HTMLElement[]): HTMLElement {
   const { terminal } = waysOf(a);
   // The question goes from here, and stands in the terminal alone. Without a tab here there is no terminal to show.
-  const there = terminal && a.tab !== null && !a.away && !a.sent;
+  // A form is filled in on the page, and that is where Open leads.
+  const there = terminal && !isForm(a) && a.tab !== null && !a.away && !a.sent;
   const last = there
     ? button("In the terminal", () => void way(a, terminal).then((done) => { if (done) open(a.tab); }), terminal.main ? "nt-main nt-answer" : "nt-answer")
     : button("Open", () => open(a.tab), a.ignored ? "nt-main" : "");

@@ -63,6 +63,8 @@ pub struct Part {
 
 /// The most of a suggested prompt, in letters.
 const SUGGESTED: usize = 500;
+/// So many answers beside the talk are kept for the page.
+const BESIDE: usize = 20;
 
 #[derive(Default)]
 struct In {
@@ -85,6 +87,8 @@ struct In {
     suggests: Option<String>,
     /// The commands that began by the key of the box, with their words.
     ran: VecDeque<(String, String)>,
+    /// Answers to questions beside the talk, by their names, see `beside`.
+    beside: VecDeque<(String, Value)>,
 }
 
 #[derive(Default)]
@@ -355,6 +359,29 @@ impl Doors {
         self.get(tab).is_some_and(|d| lock(&d.state).ran.iter().any(|(name, args)| is(name, args)))
     }
 
+    /// The answer to a question beside the talk, waited for so long. It stays, for a page that is read anew.
+    pub fn beside(&self, tab: &str, name: &str, most: Duration) -> Option<Value> {
+        let gone = || Some(json!({ "why": "gone" }));
+        let Some(d) = self.get(tab) else { return gone() };
+        let end = Instant::now() + most;
+        let mut s = lock(&d.state);
+        loop {
+            if let Some((_, v)) = s.beside.iter().find(|(n, _)| n == name) {
+                return Some(v.clone());
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if d.shut.load(Ordering::SeqCst) {
+                return gone();
+            }
+            if left.is_zero() {
+                drop(s);
+                // The mod that was asked is not there any more.
+                return if d.live() { None } else { gone() };
+            }
+            s = d.stirred.wait_timeout(s, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+
     pub fn suggests(&self, tab: &str) -> Option<String> {
         self.get(tab).and_then(|d| lock(&d.state).suggests.clone())
     }
@@ -539,6 +566,12 @@ impl Door {
                         s.ran.pop_front();
                     }
                     shown = true;
+                }
+                "beside" => {
+                    s.beside.push_back((item["name"].as_str().unwrap_or_default().into(), item.clone()));
+                    if s.beside.len() > BESIDE {
+                        s.beside.pop_front();
+                    }
                 }
                 "answer" => {
                     // Only what was asked for, and nobody has given up on.
@@ -874,6 +907,27 @@ mod tests {
         until(|| lock(&doors.get("1").unwrap().state).waits);
         doors.end("1");
         assert!(next.join().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_answer_beside_the_talk_waits_for_whoever_asked() {
+        let f = folder("beside");
+        let doors = Doors::default();
+        let at = doors.open(&f.0, "1").unwrap();
+        let d = doors.clone();
+        let waits = std::thread::spawn(move || d.beside("1", "b", Duration::from_secs(5)));
+        post(&at, json!([{ "what": "beside", "name": "a", "text": "One" }, { "what": "beside", "name": "b", "why": "api-error" }]));
+        assert_eq!(waits.join().unwrap().unwrap()["why"], "api-error");
+        for _ in 0..2 {
+            assert_eq!(doors.beside("1", "a", Duration::ZERO).unwrap()["text"], "One", "a page that is read anew finds it again");
+        }
+        let next = std::thread::spawn({ let at = at.clone(); move || mod_calls(&at, "/orders", "") });
+        until(|| doors.live("1"));
+        assert_eq!(doors.beside("1", "c", Duration::from_millis(20)), None, "not yet");
+        assert!(doors.texts("1").is_empty(), "nothing of it stands in the talk");
+        doors.end("1");
+        assert_eq!(doors.beside("1", "c", Duration::ZERO).unwrap()["why"], "gone");
+        let _ = next.join();
     }
 
     #[test]

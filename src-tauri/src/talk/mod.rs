@@ -5,6 +5,8 @@
 //! terminal, when the person has pressed for it. Every session of this machine has a page, whenever it began. A session that began while this was on has a mod that
 //! passes on what Claude writes while it is written (`door`); any other goes by its transcript.
 
+pub mod back;
+pub mod beside;
 pub mod door;
 pub mod far;
 pub(crate) mod keys;
@@ -635,6 +637,15 @@ impl Views {
         plugins::change(&plugins::Here { account: account(ptys, tab), cwd: its.cwd }, change)
     }
 
+    /// Going back to an earlier message, for the person who has pressed for it, see `back`.
+    pub fn back_for(&self, ptys: &PtyManager, who: &str, tab: &str, act: &back::Act) -> Result<Value, String> {
+        let file = self.its_file(ptys, who, tab)?.ok_or("Claude is still starting.")?;
+        let its = std::fs::read_to_string(&file).ok().and_then(|t| file_of(&t)).ok_or("Claude is still starting.")?;
+        let script = find_transcript(&file, &its).ok_or("Nothing was said in this session yet.")?;
+        let rests = || ptys.rests(tab).map_err(|why| if why == crate::gate::No::Beside { back::BESIDE.to_string() } else { why.words().to_string() });
+        back::act(&back::Session { here: plugins::Here { account: account(ptys, tab), cwd: its.cwd }, id: its.session, tab, script, doors: ptys.doors(), rests: &rests }, act)
+    }
+
     fn work<T>(&self, ptys: &PtyManager, who: &str, tab: &str, f: impl FnOnce(work::Here, &Mutex<work::Scan>) -> Result<T, String>) -> Result<T, String> {
         let file = self.its_file(ptys, who, tab)?.ok_or("Claude is still starting.")?;
         let view = self.get(who, tab)?;
@@ -905,6 +916,22 @@ pub mod commands {
         .await
     }
 
+    /// Only the page of a session calls it, when the person has pressed there.
+    #[tauri::command]
+    pub async fn talk_back(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, far: Kept<'_, Arc<Far>>, tab: String, act: back::Act) -> Result<Value, String> {
+        let (p, v, f) = (ptys.inner().clone(), views.inner().clone(), far.inner().clone());
+        away(move || {
+            if !is_on() {
+                Err(OFF.into())
+            } else if is_far(&tab) {
+                f.slow(&p, &tab, |tab| Step::Back { tab, act })
+            } else {
+                v.back_for(&p, "", &tab, &act)
+            }
+        })
+        .await
+    }
+
     #[tauri::command]
     pub async fn talk_mode(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, far: Kept<'_, Arc<Far>>, tab: String, mode: String) -> Result<Value, String> {
         let (p, v, f) = (ptys.inner().clone(), views.inner().clone(), far.inner().clone());
@@ -930,6 +957,37 @@ pub mod commands {
                 f.more(&p, &tab, |tab| Step::Digit { tab, digit, at })
             } else {
                 plain(v.digit_for(&p, "", &tab, digit, at))
+            }
+        })
+        .await
+    }
+
+    /// A question beside the talk, see `beside`. Without one: the answer to `id`, or null when it has not come yet.
+    #[tauri::command]
+    pub async fn talk_beside(ptys: Kept<'_, PtyManager>, far: Kept<'_, Arc<Far>>, tab: String, id: String, question: Option<String>) -> Result<Value, String> {
+        let (p, f) = (ptys.inner().clone(), far.inner().clone());
+        away(move || {
+            if !is_on() {
+                Err(OFF.into())
+            } else if is_far(&tab) {
+                f.more(&p, &tab, |tab| Step::Beside { tab, id, question })
+            } else {
+                beside::step(p.doors(), &tab, &id, question.as_deref())
+            }
+        })
+        .await
+    }
+
+    /// Whether the person sees the page of this session: only then a form of a tool server stands on it.
+    #[tauri::command]
+    pub async fn talk_forms(ptys: Kept<'_, PtyManager>, far: Kept<'_, Arc<Far>>, tab: String, on: bool) -> Result<(), String> {
+        let (p, f) = (ptys.inner().clone(), far.inner().clone());
+        away(move || {
+            if is_far(&tab) {
+                f.more(&p, &tab, |tab| Step::Forms { tab, on }).map(|_| ())
+            } else {
+                p.asks().page("", &tab, on);
+                Ok(())
             }
         })
         .await

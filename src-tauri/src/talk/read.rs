@@ -51,7 +51,7 @@ impl Chain {
         self.lines.push((line.id.clone(), line.rows.iter().map(|r| r.id.clone()).collect()));
     }
 
-    /// The person wrote on from `parent`: what hangs below it is over. Its rows are returned and forgotten.
+    /// The person wrote on from `parent`, or the talk was taken back to it: what hangs below it is over. Its rows are returned and forgotten.
     ///
     /// Claude may put a note of its own first where the person went back to, and hang the message on that. So other
     /// messages beside such notes are over too. The second: the line all of this hangs on, when it stands before what was read.
@@ -208,14 +208,14 @@ impl Reader {
             if self.chain.links.contains_key(&line.id) {
                 continue;
             }
-            if let (true, Some(parent)) = (line.begins, &line.parent) {
+            if let (true, Some(parent)) = (line.begins || line.back, &line.parent) {
                 let (gone, unread) = self.chain.back_to(parent, self.start > 0);
                 self.hangs = unread.or(self.hangs.take());
                 news.rows.retain(|r| !gone.contains(&r.id));
                 news.gone.extend(gone);
             }
             if self.chain.lines.is_empty() {
-                self.hangs = line.parent.clone().filter(|_| line.begins);
+                self.hangs = line.parent.clone().filter(|_| line.begins || line.back);
             }
             self.chain.add(&line);
             let Says { model, context, mode, branch } = line.says;
@@ -399,6 +399,28 @@ mod tests {
     }
 
     #[test]
+    fn a_talk_that_was_taken_back_is_shorter_at_once() {
+        let m = made("taken-back");
+        let back = |id: &str, parent: &str| json!({ "type": "system", "subtype": "informational", "uuid": id, "parentUuid": parent, "content": "tether-view: rewound the conversation" }).to_string();
+        m.put(&[person("a", None, "1"), claude("b", "a", "2"), note("n", "b"), person("c", Some("n"), "3"), claude("d", "c", "4")]);
+        let (mut r, _) = Reader::open(m.path.clone()).unwrap();
+        // Any other note takes nothing away.
+        m.put(&[note("o", "n")]);
+        assert_eq!(r.more().unwrap().gone.len(), 0);
+        m.put(&[back("x", "n")]);
+        let news = r.more().unwrap();
+        assert_eq!((ids(&news.rows), news.gone), (vec!["x"], vec!["c".to_string(), "d".into(), "o".into()]));
+        // The same for a page that is opened then, and the next message changes nothing of it.
+        let (mut other, news) = Reader::open(m.path.clone()).unwrap();
+        assert_eq!(ids(&news.rows), ["a", "b", "n", "x"]);
+        m.put(&[person("e", Some("x"), "3 again")]);
+        for r in [&mut r, &mut other] {
+            let news = r.more().unwrap();
+            assert_eq!((ids(&news.rows), news.gone.len()), (vec!["e"], 0));
+        }
+    }
+
+    #[test]
     fn a_note_beside_tools_takes_none_of_them_away() {
         let m = made("side-note");
         m.put(&[person("a", None, "1"), tool("t1", "a", "x"), tool("t2", "t1", "y"), result("r1", "t1", "x"), note("n", "t1"), person("c", Some("n"), "next")]);
@@ -474,6 +496,12 @@ mod tests {
         let news = r.more().unwrap();
         assert_eq!((ids(&news.rows), news.gone.len()), (vec!["n", "z"], 120));
         assert_eq!(ids(&r.before().unwrap()), ["p0", "c0", "p1", "c1", "p2", "c2", "p3", "c3"]);
+
+        // And a talk that was taken back further still, for a page that is opened then.
+        m.put(&[json!({ "type": "system", "subtype": "informational", "uuid": "y", "parentUuid": "c2", "content": "tether-view: rewound the conversation" }).to_string()]);
+        let (mut r, news) = Reader::open(m.path.clone()).unwrap();
+        assert_eq!((ids(&news.rows), r.earlier()), (vec!["y"], true));
+        assert_eq!(ids(&r.before().unwrap()), ["p0", "c0", "p1", "c1", "p2", "c2"]);
     }
 
     #[test]

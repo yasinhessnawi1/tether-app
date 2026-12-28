@@ -1139,6 +1139,7 @@ pub fn run() {
                 // Whoever held a button there holds it no more.
                 dictate::page_gone(webview.app_handle());
                 talk::page_gone();
+                webview.state::<pty::PtyManager>().asks().pages_gone();
             }
         })
         .setup(|app| {
@@ -1162,6 +1163,7 @@ pub fn run() {
             if !smoke_mode() || smoke_look() {
                 show_questions(app.handle());
             }
+            talk::back::watch();
             talk::lists::watch();
             if !smoke_mode() {
                 // After the above, which gives sessions the tools of Tether.
@@ -1294,6 +1296,9 @@ pub fn run() {
             talk::commands::talk_mode,
             talk::commands::talk_digit,
             talk::commands::talk_voice,
+            talk::commands::talk_forms,
+            talk::commands::talk_back,
+            talk::commands::talk_beside,
             dictate::dictate,
             talk::commands::talk_lay,
             talk::commands::talk_task,

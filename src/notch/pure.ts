@@ -58,6 +58,11 @@ export function writtenOf(a: Ask): string | null {
   return a.tool === WRITTEN && Array.isArray(all) ? str(obj(all[0]).question) || null : null;
 }
 
+/** The form of a tool server, or an address that it wants opened. It is filled in on the page of its session. */
+export const isForm = (a: Ask): boolean => a.tool === "Elicitation";
+
+export const messageOf = (a: Ask): string => str(obj(a.input).message);
+
 export const isWritten = (a: Ask): boolean => a.tool === WRITTEN;
 
 /** The whole reply, where it says more than its question: what a yes would allow may stand above it, or in the code below it. */
@@ -102,12 +107,13 @@ export function waysOf(a: Ask): { yes: Way[]; words: Way | null; no: Way[]; term
 export const DOUBT = "Claude may take this answer in its terminal only. If so, you see it here.";
 
 /** Whether a yes or no here is enough, on a card without ways. A plan is read in the terminal, and so is what cannot be shown. */
-export const yesOrNo = (a: Ask): boolean => !a.long && a.tool !== "AskUserQuestion" && a.tool !== "ExitPlanMode" && !isWritten(a);
+export const yesOrNo = (a: Ask): boolean => !a.long && a.tool !== "AskUserQuestion" && a.tool !== "ExitPlanMode" && !isWritten(a) && !isForm(a);
 
 const MCP = /^mcp__(.+?)__(.+)$/;
 
 /** What Claude wants to do, in a few words. */
 export function wants(a: Ask): string {
+  if (isForm(a)) return (str(obj(a.input).server).replace(/_/g, " ") || "A tool server") + " asks you";
   const m = MCP.exec(a.tool);
   if (m) return "Use " + m[2].replace(/_/g, " ") + " from " + m[1].replace(/_/g, " ");
   switch (a.tool) {
@@ -133,6 +139,10 @@ export const details = (a: Ask): string => visible(whole(a));
 
 function whole(a: Ask): string {
   const i = obj(a.input);
+  if (isForm(a)) {
+    const fields = (Array.isArray(i.fields) ? i.fields : []).map((f) => "• " + str(obj(f).title) + (obj(f).required === true ? "" : " (if you like)"));
+    return [str(i.message), str(i.url), ...fields, "", "Answer it on the page of the session."].filter((l, n, all) => l || n === all.length - 2).join("\n");
+  }
   const everywhere = a.tool === "Edit" && i.replace_all === true;
   const part = (sign: string, v: unknown): string => (typeof v === "string" ? "\n" + sign + " " + lines(v) : "");
   // What is asked for beside it: running outside the sandbox, for one. And what should be text and is not: it is shown raw.

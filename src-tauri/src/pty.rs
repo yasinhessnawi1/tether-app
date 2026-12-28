@@ -232,6 +232,8 @@ struct Line {
     waits: bool,
     /// What it said last about itself, seen by the person or not. None: nothing yet.
     state: Option<State>,
+    /// The form of a tool server waits for the person. Claude itself says that it works, all the while.
+    form: bool,
     /// Something was typed or put there that no Enter has sent: a draft may stand there, or a
     /// menu may be open.
     touched: bool,
@@ -295,6 +297,9 @@ impl Line {
     fn turn(&self) -> Option<Doing> {
         if self.ended.is_some() {
             return Some(Doing::Ended);
+        }
+        if self.form {
+            return Some(Doing::Asks);
         }
         match self.state {
             Some(State::Idle) => Some(Doing::Rests),
@@ -2162,6 +2167,12 @@ impl PtyManager {
         }.map_err(|_| No::Ended)
     }
 
+    /// It is at its prompt, asks nothing, and nothing runs beside it. For what is no key and still must not come in between.
+    pub(crate) fn rests(&self, id: &str) -> Result<(), No> {
+        self.look_now(id, true);
+        may(Way::Mode, Step::Go, &self.sees(id, false, false, true).ok_or(No::Ended)?).map(|_| ())
+    }
+
     /// What runs beside its prompt, looked at now, for whoever wants to press a key that a question could take.
     pub fn gate(&self, id: &str) -> Beside {
         self.look_now(id, false);
@@ -2473,6 +2484,27 @@ impl PtyManager {
     fn look_after_asks(&self) {
         let terminals = Arc::downgrade(&self.inner);
         self.inner.asks.on_look(move |ask| terminals.upgrade().map_or(Default::default(), |inner| PtyManager { inner }.look(ask)));
+        let terminals = Arc::downgrade(&self.inner);
+        self.inner.asks.on_form(move |tab| {
+            if let Some(inner) = terminals.upgrade() {
+                PtyManager { inner }.formed(tab);
+            }
+        });
+    }
+
+    /// A form came or went in this terminal. While it is there, no key goes in.
+    fn formed(&self, id: &str) {
+        let Some(line) = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line)) else { return };
+        {
+            let mut l = lock(&line);
+            let before = l.turn();
+            // Asked under this lock: of two that come at once, the last one here is right.
+            l.form = self.inner.asks.form_in(id);
+            if l.turn() != before {
+                l.since = Some(Instant::now());
+            }
+        }
+        self.look_now(id, false);
     }
 
     /// Whether the session of a question asks its person now, by its terminal and by Claude's own file.
@@ -3464,6 +3496,37 @@ mod tests {
         for r in [&mut r, &mut r2] {
             r.pump(Duration::from_millis(300), true, |r| r.text().contains("bad-"));
             assert!(!r.text().contains("bad-"), "nobody pressed Enter: {:?}", r.text());
+        }
+    }
+
+    #[test]
+    fn no_key_goes_in_while_a_form_waits() {
+        let says = |state: &str| format!("printf '\\033]7501;state={state}\\007'");
+        for (state, was) in [("working", Doing::Works), ("idle", Doing::Rests)] {
+            let mut r = Run::start(&format!("stty -echo; {}; echo up; read a; echo \"bad-$a\"", says(state)));
+            r.pump(Duration::from_secs(5), true, |r| r.text().contains("up"));
+            assert_eq!(r.mgr.doing(&r.id), Some(was));
+            let dir = std::env::temp_dir().join(format!("tether-form-{state}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            r.mgr.asks().listen(&dir, "k".into()).unwrap();
+            r.mgr.look_after_asks();
+            r.mgr.asks().page("", &r.id, true);
+            let (d, id) = (dir.clone(), r.id.clone());
+            let hook = r#"{"hook_event_name":"Elicitation","mcp_server_name":"garden","message":"?","mode":"form","requested_schema":{"type":"object","properties":{}}}"#;
+            let helper = std::thread::spawn(move || crate::ask::put(&d, Some(id), hook));
+            let is = |d: Doing| (0..200).any(|_| { std::thread::sleep(Duration::from_millis(10)); r.mgr.doing(&r.id) == Some(d) });
+            assert!(is(Doing::Asks), "{state}");
+            assert!(!r.mgr.nudge(&r.id, "news") && r.mgr.escape(&r.id).is_err() && r.mgr.hand(&r.id, "words").is_err());
+            assert_eq!(r.mgr.say(&r.id, "go on").ok().filter(|sent| *sent), None);
+            for (way, step) in [(Way::Itself, Step::Go), (Way::Said, Step::Put), (Way::Message, Step::Go), (Way::Mode, Step::Go), (Way::Digit(0), Step::Go), (Way::Voice, Step::Go), (Way::Stop, Step::Go), (Way::Now, Step::Go), (Way::Clear, Step::Go)] {
+                assert_eq!(may(way, step, &r.mgr.sees(&r.id, true, false, true).unwrap()), Err(No::Asks), "{way:?}");
+            }
+            r.mgr.asks().page("", &r.id, false);
+            assert_eq!(helper.join().unwrap().as_deref(), Some("\n"));
+            assert!(is(was), "{state}: as before");
+            r.pump(Duration::from_millis(300), true, |r| r.text().contains("bad-"));
+            assert!(!r.text().contains("bad-"), "{:?}", r.text());
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 

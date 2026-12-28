@@ -1,4 +1,5 @@
 // CONTRACT FILE -- the only place the frontend talks to the Rust backend.
+import type { BackAct } from "./talk/back";
 import type { Ask } from "./notch/pure";
 import type { Pr } from "./prs/pure";
 import type { Asks, ListName } from "./talk/lists";
@@ -146,7 +147,7 @@ export interface RoomIdea { id: number; text: string; /** the session that wrote
 
 export interface ShelfAnswer { choice: string | null; comment: string; /** the person did what was asked */ done: boolean; /** the person does not want to answer */ dropped: boolean; at: number }
 /** What a session asked and could work without for a while. */
-export type AskAnswer = { kind: "allow" } | { kind: "deny" } | { kind: "choose"; answers: Record<string, string> } | { kind: "words"; text: string } | { kind: "way"; way: string; words?: string };
+export type AskAnswer = { kind: "allow" } | { kind: "deny" } | { kind: "choose"; answers: Record<string, string> } | { kind: "words"; text: string } | { kind: "way"; way: string; words?: string } | { kind: "form"; content: Record<string, unknown> };
 
 /** Something a session tells the person by itself. All of it is its own words, but for who and where. */
 export interface NewsCard {
@@ -676,6 +677,12 @@ export const api = {
   talkStop: (tab: string) => invoke<Outcome>("talk_stop", { tab }),
   /** Ends the program of a session that rests and resumes the session with what shows its text live. */
   talkRestart: (tab: string) => invoke<void>("talk_restart", { tab }),
+  /** Going back to an earlier message; all but looking only for the person who has just pressed. */
+  talkBack: (tab: string, act: BackAct) => invoke<unknown>("talk_back", { tab, act }),
+  /** A question beside the talk. Without one: its answer, or null when that has not come yet. */
+  talkBeside: (tab: string, id: string, question?: string) => invoke<unknown>("talk_beside", { tab, id, question: question ?? null }),
+  /** This session's page is what the person sees: only then the form of a tool server stands on it. */
+  talkForms: (tab: string, on: boolean) => invoke<void>("talk_forms", { tab, on }),
   talkClose: (tab: string) => invoke<void>("talk_close", { tab }),
   /** Counts why the terminal came up, and the names of what is not known. Never words of a session. */
   talkCount: (why: string, unknown: string[]) => invoke<void>("talk_count", { why, unknown }),

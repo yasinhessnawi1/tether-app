@@ -194,6 +194,7 @@ fn serve() -> Result<(), String> {
     say("starting");
     crate::talk::lists::watch();
     let follows = leaving(&dir);
+    crate::talk::back::watch();
     let ptys = PtyManager::default();
     let back = keeper::claim(&ptys);
     // After a crash of the window its sessions wait for the next one, where the person sees them.
@@ -801,8 +802,9 @@ fn delete_files(dir: &Path, keep: &[&str]) -> Vec<String> {
     };
     let mut left = crate::talk::lists::delete_given(dir);
     let _ = std::fs::remove_dir_all(dir.join("update"));
-    // What sessions of a room asked through, what was on its way in a move, and what moves kept.
-    for d in [crate::lent::PLACE, crate::lent::ALONE, crate::limits::PLACE, crate::persona::PLACE, crate::room::FOLDER, "moving", "plain"] {
+    // What sessions of a room asked through, the copies from before going back, what was on its way in a move, and
+    // what moves kept.
+    for d in [crate::lent::PLACE, crate::lent::ALONE, crate::limits::PLACE, crate::persona::PLACE, crate::room::FOLDER, crate::talk::back::FOLDER, "moving", "plain"] {
         if keep.contains(&d) {
             let _ = std::fs::remove_dir(dir.join(d));
             continue;
@@ -971,7 +973,7 @@ mod tests {
         for f in ["config.json", "identity.key", "peers.json", "peers.tmp-7", "online.lock", "keep-1.sock", "ask.json", "room.json", "rooms.json", "rooms.damaged", "lent.json", "moved.json", "telegram.json", "telegram.sent.json", "shelf.json", "shelf.damaged", "news.json", "news.lock", crate::again::WINDOW, crate::again::SERVICE, crate::ssh_back::WINDOW, crate::ssh_back::SERVICE, "running.tmp-7", "own-settings.json", "own-settings.lock", "own-settings.json.bad-7", "settings-from-afar.json", "new-version.txt", "window.lock", "uninstall.log", "notes.txt", "own-notes.json", "configs"] {
             std::fs::write(dir.join(f), "x").unwrap();
         }
-        for d in ["lent", "alone", "limits", "persona/home", "rooms", "moving/x", "plain/y"] {
+        for d in ["lent", "alone", "limits", "persona/home", "rooms", "went-back/0", "moving/x", "plain/y"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
             std::fs::write(dir.join(d).join("ask.json"), "x").unwrap();
         }
@@ -984,7 +986,7 @@ mod tests {
         assert!(!dir.join("pictures").exists());
         assert_eq!(std::fs::read_dir(dir.join("files")).unwrap().map(|f| f.unwrap().file_name()).collect::<Vec<_>>(), ["of-the-person.txt"]);
         std::fs::remove_dir_all(dir.join("files")).unwrap();
-        assert!(dir.join("plain/y/ask.json").exists() && !dir.join("moving").exists());
+        assert!(dir.join("plain/y/ask.json").exists() && !dir.join("moving").exists() && !dir.join("went-back").exists());
         assert!(dir.join(LOG).exists() && !dir.join("config.json").exists());
         assert!(delete_files(&dir, &[]).is_empty());
         let mut stay: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();

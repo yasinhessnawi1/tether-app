@@ -2,7 +2,7 @@
 // finished, Stop, and under the box how Claude works now.
 import { h } from "../dom";
 import { IS_MAC, mainKey } from "../platform";
-import { commandsOf, files, folderOf, isForeign, isLong, mention, modeName, nearest, ownWay, pick, tokens, when, wordAt, type Command, type Now, type Said } from "./lists";
+import { commandsOf, files, folderOf, isForeign, isLong, mention, modeName, nearest, ownWay, pick, tokens, when, wordAt, wordsOf, type Command, type Now, type Said } from "./lists";
 import { Menu } from "./menu";
 import type { Facts } from "./pure";
 import type { Picture, Queue } from "./queue";
@@ -129,6 +129,10 @@ export class Box {
   }
 
   /** In place of all that stands there: something the person said before, with whatever hides in it made visible. */
+  get isEmpty(): boolean {
+    return !this.field.value.trim();
+  }
+
   fill(text: string): void {
     this.field.value = seen(text);
     this.field.setSelectionRange(this.field.value.length, this.field.value.length);
@@ -452,7 +456,7 @@ export class Box {
     const own = pictures.length ? null : ownWay(text);
     if (own) {
       this.queue.sent(written);
-      return this.hands.sheet(own, own === "stay" ? text.trim() : undefined);
+      return this.hands.sheet(own, own === "stay" ? text.trim() : wordsOf(text) || undefined);
     }
     if (later && this.facts?.state !== "prompt") {
       this.queue.add(text, pictures, this.foreign(text));

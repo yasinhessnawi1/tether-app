@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{lists, lock, plugins, send, work, Message, NOT_SHOWN};
+use super::{back, beside, lists, lock, plugins, send, work, Message, NOT_SHOWN};
 use crate::peer;
 use crate::pty::PtyManager;
 
@@ -56,6 +56,12 @@ pub enum Step {
     File { tab: String, name: String, data: String },
     /// Words for its prompt that the person sends, see `PtyManager::lay`.
     Lay { tab: String, text: String },
+    /// A question beside the talk, see `beside`. Without one: the answer to `id`.
+    Beside { tab: String, id: String, #[serde(default)] question: Option<String> },
+    /// Going back to an earlier message, see `back`.
+    Back { tab: String, act: back::Act },
+    /// Its page is what the person sees there, see `Asks::page`. Said again while it is.
+    Forms { tab: String, on: bool },
     Close { tab: String },
 }
 
@@ -89,6 +95,9 @@ pub fn step(ptys: &PtyManager, from: &str, step: Step) -> Result<Value, String> 
         Step::Now { tab } => views.press_for(ptys, from, &tab, send::Do::Now).and_then(|o| is(serde_json::to_value(o))),
         Step::Lay { tab, text } => ptys.lay(&tab, &text).map(|()| Value::Null),
         Step::Restart { tab } => views.restart(ptys, &tab).map(|()| Value::Null),
+        Step::Beside { tab, id, question } => if views.shows(from, &tab) { beside::step(ptys.doors(), &tab, &id, question.as_deref()) } else { Err(NOT_SHOWN.into()) },
+        Step::Back { tab, act } => views.back_for(ptys, from, &tab, &act),
+        Step::Forms { tab, on } => ptys.note(&tab).map(|_| ptys.asks().page(from, &tab, on)).map(|()| Value::Null).ok_or_else(|| "this session has ended".into()),
         Step::Close { tab } => {
             views.close_for(ptys, from, &tab);
             Ok(Value::Null)
