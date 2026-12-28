@@ -256,6 +256,8 @@ struct Line {
     /// When the person last pressed Enter, if nothing was typed since. ms since 1970. What stood there is
     /// gone once something of theirs has arrived after it, see `standing::arrived`.
     entered: Option<u64>,
+    /// The last refusal of a prompt that was seen, or when this terminal came here. ms since 1970.
+    refused: u64,
     /// When it has said something of itself last. ms since 1970; 0 before.
     said: u64,
     /// When it went from rest to work last, as it says itself. ms since 1970; 0 before.
@@ -324,6 +326,15 @@ impl Line {
             typed,
             safe,
             was,
+        }
+    }
+
+    /// A prompt was refused: its words stand in the box again (seen with the real Claude Code), whoever sent them.
+    fn is_refused(&mut self, at: u64) {
+        self.refused = at;
+        // Unless the person has sent what stands there since.
+        if self.entered.is_none_or(|e| e <= at) {
+            (self.touched, self.sent, self.entered) = (true, false, None);
         }
     }
 
@@ -1390,7 +1401,7 @@ impl PtyManager {
         }
         let (writer, (reader, stop)) = (master.writer()?, master.reader(pid)?);
 
-        let mut line = Line { waits, state, touched, entered, key, tells, ended, since: Some(Instant::now()), ..Line::default() };
+        let mut line = Line { waits, state, touched, entered, key, tells, ended, since: Some(Instant::now()), refused: crate::shelf::now(), ..Line::default() };
         line.history.push(&history);
         let line = Arc::new(Mutex::new(line));
         let reaped = Arc::new(Mutex::new(leader.is_none()));
@@ -2253,6 +2264,9 @@ impl PtyManager {
         if l.touched && l.menu != Menu::Open && l.typed == typed && crate::standing::arrived(l.entered, &seen.says.end) {
             (l.touched, l.sent, l.entered) = (false, false, None);
         }
+        if let Some(at) = seen.says.end.refused.filter(|at| *at > l.refused) {
+            l.is_refused(at);
+        }
         // Over ssh there is no file of it here, and the start has said it.
         seen.key.or_else(|| l.key.clone().filter(|_| keys))
     }
@@ -2493,8 +2507,13 @@ impl PtyManager {
         self.inner.asks.on_guard(move |tab, what| {
             let Some(inner) = terminals.upgrade() else { return serde_json::Value::Null };
             let line = tab.and_then(|t| lock(&inner.entries).get(t).map(|e| Arc::clone(&e.line)));
-            let rest = line.map(|l| lock(&l).for_guard()).unwrap_or_default();
-            inner.guard.answer(tab, what, rest)
+            let rest = line.as_ref().map(|l| lock(l).for_guard()).unwrap_or_default();
+            let said = inner.guard.answer(tab, what, rest);
+            // Claude's own line about it comes a moment later.
+            if let Some(line) = line.filter(|_| said["block"] == true) {
+                lock(&line).is_refused(crate::shelf::now());
+            }
+            said
         });
         self.look_after_asks();
     }
@@ -3201,6 +3220,22 @@ mod tests {
         assert_eq!(mgr.held(&id), Some(Held::Typed), "nothing says yet that it went");
         std::thread::sleep(Duration::from_millis(5));
         row(person(2, "news"));
+        row(over());
+        mgr.look_now(&id, false);
+        assert_eq!(mgr.held(&id), None);
+        // Words that a hook refused stand in the box again, and nothing goes after them until the person has sent them.
+        assert!(mgr.nudge(&id, "more"));
+        std::thread::sleep(Duration::from_millis(5));
+        row(serde_json::json!({ "type": "system", "subtype": "informational", "uuid": "r", "timestamp": time(), "content": "UserPromptSubmit operation blocked by hook:\nNo." }));
+        assert_eq!((mgr.held(&id), mgr.nudge(&id, "and more")), (Some(Held::Typed), false));
+        let line = Arc::clone(&lock(&mgr.inner.entries)[&id].line);
+        assert_eq!((lock(&line).touched, lock(&line).entered), (true, None));
+        std::thread::sleep(Duration::from_millis(5));
+        mgr.typed(&id, b"\r");
+        mgr.look_now(&id, false);
+        assert!(lock(&line).entered.is_some(), "that one is seen");
+        std::thread::sleep(Duration::from_millis(5));
+        row(person(4, "more"));
         row(over());
         mgr.look_now(&id, false);
         assert_eq!(mgr.held(&id), None);

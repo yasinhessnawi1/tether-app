@@ -36,6 +36,9 @@ const QUIET: u64 = 10_000;
 /// So late a full disk may be seen.
 const LATE: u64 = 5000;
 
+/// So begins what Claude writes when a hook refuses a prompt, or could not be started and blocks then.
+const REFUSED: &str = "UserPromptSubmit operation blocked";
+
 /// What the end of a transcript says. Times are ms since 1970.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct End {
@@ -47,6 +50,8 @@ pub struct End {
     quiet: Option<u64>,
     /// The last time something of the person arrived.
     said: Option<u64>,
+    /// A prompt was refused by a hook then, and nothing has arrived since. Claude puts its words back into the box.
+    pub(crate) refused: Option<u64>,
 }
 
 /// Text that a program left in the person's place, and that begins no turn.
@@ -69,6 +74,9 @@ pub fn end_of(tail: &[u8]) -> End {
         if end.said.is_none() {
             let of_the_person = |r: &rows::Row| matches!(r.kind, Kind::Person | Kind::Command | Kind::Shell);
             end.said = at.filter(|_| rows::line(&v, 64).is_some_and(|l| l.rows.iter().any(of_the_person)));
+            if end.refused.is_none() && v["type"] == "system" && v["content"].as_str().is_some_and(|c| c.starts_with(REFUSED)) {
+                end.refused = at;
+            }
         }
         if !settled {
             let content = &v["message"]["content"];
@@ -383,10 +391,10 @@ mod tests {
     #[test]
     fn a_line_ends_each_turn() {
         let some = |s: u64| Some(T + s * 1000);
-        assert_eq!(end(&[person(1, "go"), claude(2, "end_turn"), over(3), json!({ "type": "mode" })]), End { over: some(3), alone: false, quiet: None, said: some(1) });
-        assert_eq!(end(&[over(3), person(4, "and?")]), End { over: None, alone: false, quiet: None, said: some(4) });
+        assert_eq!(end(&[person(1, "go"), claude(2, "end_turn"), over(3), json!({ "type": "mode" })]), End { over: some(3), said: some(1), ..End::default() });
+        assert_eq!(end(&[over(3), person(4, "and?")]), End { said: some(4), ..End::default() });
         assert_eq!(end(&[person(1, "go"), claude(2, "tool_use")]).quiet, None);
-        assert_eq!(end(&[person(1, "go"), claude(2, "end_turn")]), End { over: None, alone: false, quiet: some(2), said: some(1) });
+        assert_eq!(end(&[person(1, "go"), claude(2, "end_turn")]), End { quiet: some(2), said: some(1), ..End::default() });
         assert_eq!(end(&[over(3), person(4, "x"), person(5, "[Request interrupted by user for tool use]")]).over, some(5));
         // what an agent of its own does is no turn of the session
         let mut child = claude(9, "tool_use");
@@ -395,7 +403,7 @@ mod tests {
         // its report begins one
         let mut news = person(6, "<task-notification>\n<summary>Done</summary></task-notification>");
         news["origin"] = json!({ "kind": "task-notification" });
-        assert_eq!(end(&[person(1, "go"), over(3), news]), End { over: None, alone: false, quiet: None, said: some(1) });
+        assert_eq!(end(&[person(1, "go"), over(3), news]), End { said: some(1), ..End::default() });
         assert_eq!(end_of(b""), End::default());
         // what runs beside the prompt then
         for (key, n, alone) in [("pendingBackgroundAgentCount", 1, false), ("pendingWorkflowCount", 2, false), ("pendingWorkflowCount", 0, true), ("durationMs", 9, true)] {
@@ -404,6 +412,16 @@ mod tests {
             line[key] = json!(n);
             assert_eq!(end(&[line]).alone, alone, "{key} {n}");
         }
+    }
+
+    #[test]
+    fn a_refused_prompt_is_seen_until_something_arrives() {
+        let no = |s: u64| json!({ "type": "system", "subtype": "informational", "timestamp": at(s), "content": "UserPromptSubmit operation blocked by hook:\nNot now." });
+        let (some, all) = (|s: u64| Some(T + s * 1000), [person(1, "go"), over(3), no(4), json!({ "type": "mode" })]);
+        assert_eq!(end(&all), End { over: some(3), said: some(1), refused: some(4), ..End::default() });
+        assert_eq!(end(&[&all[..], &[no(5)]].concat()).refused, some(5));
+        assert_eq!(end(&[&all[..], &[person(6, "well")]].concat()).refused, None);
+        assert_eq!(end(&[no(4)]).refused, some(4), "nothing was ever said there");
     }
 
     #[test]
