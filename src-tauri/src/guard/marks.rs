@@ -20,7 +20,7 @@ use crate::shelf::now;
 
 /// So many sessions are remembered. Those with the person's own turn after it go first.
 const SESSIONS: usize = 400;
-const UNREAD: &str = "Tether could not read the file in which Claude writes down this session, so this turn counts as one of a persona.";
+pub(super) const UNREAD: &str = "Tether could not read the file in which Claude writes down this session, so this turn counts as one of a persona.";
 const LOST: &str = "The file in which Tether keeps who spoke in which session was lost, so this turn counts as one of a persona.";
 const STOP_LOST: &str = "The file in which Tether keeps what you stopped was lost.";
 

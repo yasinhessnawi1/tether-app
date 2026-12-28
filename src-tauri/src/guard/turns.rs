@@ -62,6 +62,8 @@ pub(super) const FILE: &str = "guard.json";
 const SAID_NO: &str = "You said No to a permission there.";
 const UNKNOWN: &str = "Tether cannot tell from Claude's record who spoke last in this session, or whether you said No there.";
 const NO_SESSION: &str = "Tether does not know yet which session this is.";
+/// The turns whose record did not come while no Tether was there. Each is waited for once.
+const WAITED: &str = "waited-for.json";
 const UNSAID: &str = "A persona has spoken in this session, and Claude has not written down who began this turn, or not in a way that Tether knows.";
 
 /// The one with the least rights first.
@@ -1036,7 +1038,17 @@ fn answered(known: &mut Known, tab: Option<&str>, what: &Value, rest: Rest) -> V
     let right = right.unwrap_or_default();
     let session = what["session"].as_str().unwrap_or_default();
     let stopped = known.marks.stopped(session, known.seen.get(session)).filter(|_| persona);
-    json!({ "guarded": guarded, "persona": persona, "stopped": stopped, "why": why, "asks": !persona || known.may(what), "own": right.own, "for": right.project, "marks": right.marks, "folders": right.folders })
+    json!({ "guarded": guarded, "persona": persona, "stopped": stopped, "why": why.map(|w| helps(w, known.alone)), "asks": !persona || known.may(what), "own": right.own, "for": right.project, "marks": right.marks, "folders": right.folders })
+}
+
+/// First what the person can do, and then why it waits.
+fn helps(why: &str, alone: bool) -> String {
+    let does = match why {
+        super::marks::UNREAD => "do this step yourself in a terminal",
+        _ if alone => "open Tether, and say it again in a message of its own",
+        _ => "say it again in a message of its own",
+    };
+    format!("To the person: {does}. {why}")
 }
 
 impl State {
@@ -1138,6 +1150,16 @@ pub(super) fn is_quiet(dir: &Path, session: &str) -> bool {
 pub(super) fn alone(dir: &Path, tab: Option<&str>, what: &Value) -> Value {
     let mut known = read(&dir.join(FILE)).unwrap_or_else(|| Known { marks: Spoken::lost(), ..Known::default() });
     known.alone = true;
+    let names: Vec<&str> = ["agent", "id"].iter().filter_map(|k| what[*k].as_str()).filter(|n| !n.is_empty()).collect();
+    let Some(name) = names.first().map(|n| n.to_string()) else { return answered(&mut known, tab, what, Rest::default()) };
+    let mut waited: Vec<String> = std::fs::read(dir.join(WAITED)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    if waited.contains(&name) {
+        // It says only that nobody waits again. Who began the turn it does not say.
+        push(known.known.entry(tab.unwrap_or_default().into()).or_default(), Turn { id: name, persona: false });
+    } else if what["waited"] == true {
+        push(&mut waited, name);
+        let _ = crate::peer::store::write_private(&dir.join(WAITED), &serde_json::to_vec(&waited).unwrap_or_default());
+    }
     answered(&mut known, tab, what, Rest::default())
 }
 
@@ -1628,6 +1650,17 @@ mod tests {
         assert_eq!(g.lock().known.marks.since("s"), Some(at));
     }
 
+    /// The first words of the reason are what the person can do.
+    #[test]
+    fn a_reason_begins_with_what_helps() {
+        let marks = Spoken::lost();
+        let why = |seen: Option<&Seen>, alone| if let Spoke::Unknown(w) = marks.spoke_here("s", seen) { helps(w, alone) } else { panic!() };
+        let old = seen(&[]);
+        for (said, first) in [(why(Some(&old), false), "say it again in a message"), (why(Some(&old), true), "open Tether, and say it again"), (why(None, true), "do this step yourself"), (helps(UNSAID, false), "say it again in a message")] {
+            assert!(said.starts_with(&format!("To the person: {first}")), "{said}");
+        }
+    }
+
     #[test]
     fn a_session_with_neither_a_right_nor_a_mark_waits_for_nothing() {
         let step = json!({ "id": "x", "session": "s", "cwd": PATH });
@@ -1712,7 +1745,7 @@ mod tests {
         // A command of the same turn, and one of a turn that nobody has heard of.
         let asked = |id: &str| alone(&dir, Some(TAB), &json!({ "id": id, "turn": id, "session": "s", "seen": said, "last": true, "cwd": PATH }));
         assert_eq!(asked("a")["guarded"], false);
-        assert_eq!((&asked("b")["persona"], &asked("b")["why"]), (&json!(true), &json!(UNSAID)));
+        assert_eq!((&asked("b")["persona"], &asked("b")["why"]), (&json!(true), &json!(helps(UNSAID, true))));
         // The next Tether knows the mark.
         let next = Guard::default();
         next.begin(&dir);

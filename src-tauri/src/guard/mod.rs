@@ -199,7 +199,8 @@ fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value, 
             while held["record"] == true {
                 let known = serde_json::from_value(held["known"].take()).unwrap_or_default();
                 what["seen"] = json!(record::read_on(Path::new(said("transcript_path")), known));
-                what["last"] = json!(what["turn"].is_null() || held["once"] == true || Instant::now() >= till);
+                what["waited"] = json!(Instant::now() >= till);
+                what["last"] = json!(what["turn"].is_null() || held["once"] == true || what["waited"] == true);
                 held = ask(what.clone());
                 if held["record"] == true {
                     std::thread::sleep(LOOKS_AGAIN);
@@ -209,9 +210,9 @@ fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value, 
                 return None;
             }
             known.store(true, Ordering::SeqCst);
-            // If nobody can say who began the turn, the session hears that too.
-            let doubt = held["why"].as_str().map(|w| format!(" {w}")).unwrap_or_default();
-            let no = |why: &str| no(&format!("{why}{doubt}"));
+            // If nobody can say who began the turn, that comes first, with what helps.
+            let doubt = held["why"].as_str().map(|w| format!("{w} ")).unwrap_or_default();
+            let no = |why: &str| no(&format!("{doubt}{why}"));
             if held["stopped"].is_string() {
                 return Some(no(STOPPED));
             }
@@ -440,7 +441,7 @@ mod tests {
 
         fn runs_at(&self, dir: &Path, id: &str, mode: &str, command: &str) -> bool {
             let no = self.asks(dir, json!({ "hook_event_name": STEP, "session_id": "s", "transcript_path": self.transcript(), "prompt_id": id, "tool_name": "Bash", "tool_input": { "command": command }, "permission_mode": mode, "cwd": self.at }));
-            assert!(no.as_ref().is_none_or(|n| n["hookSpecificOutput"]["permissionDecision"] == "deny" && n["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().starts_with(WAITS.split_inclusive('.').next().unwrap())), "{no:?}");
+            assert!(no.as_ref().is_none_or(|n| n["hookSpecificOutput"]["permissionDecision"] == "deny" && n["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains(WAITS.split_inclusive('.').next().unwrap())), "{no:?}");
             no.is_none()
         }
 
@@ -639,6 +640,25 @@ mod tests {
         s.begins("p1", "Push it to main");
         s.writes(&record::tests::line("p1", json!({ "kind": "of-next-year" }), crate::shelf::now(), "x"));
         assert!(s.runs("p1", "git push origin main"));
+    }
+
+    /// No Tether is there, and the record of a turn does not come: that is waited for once.
+    #[test]
+    fn without_a_tether_a_record_is_waited_for_once_too() {
+        let s = Set::new("guard-once", true);
+        let gone = s.dir.join("gone");
+        std::fs::create_dir_all(&gone).unwrap();
+        std::fs::copy(s.door.join("guard.json"), gone.join("guard.json")).unwrap();
+        s.owner("o");
+        let took = |id: &str| {
+            let begun = Instant::now();
+            assert!(!s.runs_at(&gone, id, "auto", PUSH), "{id}");
+            begun.elapsed() >= RECORD
+        };
+        assert_eq!(["a", "a", "a", "b", "b"].map(took), [true, false, false, true, false]);
+        // What comes after all is seen, and the note frees nothing.
+        s.writes(&record::tests::line("a", record::tests::given(), crate::shelf::now(), "Go on."));
+        assert!(!took("a") && s.why(&gone, &s.at, "a", PUSH).unwrap().starts_with("This waits"));
     }
 
     const PUSH: &str = "git push origin main";
@@ -892,7 +912,7 @@ mod tests {
         assert!(!file.exists(), "the old one would say that nothing was stopped");
         let gone = s.dir.join("gone");
         std::fs::create_dir_all(&gone).unwrap();
-        assert!(s.why(&gone, &s.at, "p1", "ls").unwrap().starts_with(STOPPED));
+        assert!(s.why(&gone, &s.at, "p1", "ls").unwrap().contains(STOPPED));
         s.owner("mine");
         assert!(s.runs("mine", PUSH));
     }
@@ -919,7 +939,7 @@ mod tests {
         assert!(mine.runs("o1", "npm publish") && mine.runs_at(&mine.door, "o1", "bypassPermissions", "ls"));
         for lost in [true, false] {
             if lost { std::fs::remove_file(gone.join("guard.json")).unwrap() } else { std::fs::write(gone.join("guard.json"), "").unwrap() }
-            assert!(mine.why(&gone, &mine.at, "o1", "npm publish").unwrap().ends_with("was lost, so this turn counts as one of a persona."));
+            assert!(mine.why(&gone, &mine.at, "o1", "npm publish").unwrap().starts_with("To the person: open Tether, and say it again in a message of its own. The file in which"));
             assert!(mine.runs_at(&gone, "o1", "auto", "cargo test"));
         }
     }
