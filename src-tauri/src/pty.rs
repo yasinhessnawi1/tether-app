@@ -32,7 +32,10 @@ const QUEUE_CHUNKS: usize = 32;
 const BATCH_WAIT: Duration = Duration::from_millis(2);
 const BATCH_BYTES: usize = 64 * 1024;
 /// No more is sent while this many bytes are unacknowledged by the page.
-const HIGH_WATER: u64 = 512 * 1024;
+pub(crate) const HIGH_WATER: u64 = 512 * 1024;
+/// For a page behind a line on which little fits: so much at once, and so much more read from the
+/// program before it waits. Every key stands behind that.
+const NARROW_BYTES: usize = 8 * 1024;
 /// How long a closed tab's process gets to leave after SIGHUP.
 const KILL_GRACE: Duration = Duration::from_secs(3);
 /// How long whoever opens its session again waits for that.
@@ -52,6 +55,10 @@ struct Flow {
 struct FlowState {
     sent: u64,
     acked: u64,
+    /// Read from the program and not yet with the sender.
+    queued: usize,
+    /// Little fits on the line to the page.
+    narrow: bool,
     /// The tab is gone: nothing waits for it and nothing more is sent.
     closed: bool,
     /// Closed because another page took over, not because the program ended.
@@ -77,6 +84,31 @@ impl Flow {
         }
         s.sent += bytes;
         true
+    }
+
+    /// Before `bytes` go to the sender: waits while enough is there for a narrow line.
+    fn queue(&self, bytes: usize) {
+        let mut s = lock(&self.state);
+        while !s.closed && s.narrow && s.queued >= NARROW_BYTES {
+            s = self.changed.wait(s).unwrap_or_else(|p| p.into_inner());
+        }
+        s.queued += bytes;
+    }
+
+    fn unqueue(&self, bytes: usize) {
+        let mut s = lock(&self.state);
+        s.queued = s.queued.saturating_sub(bytes);
+        self.changed.notify_all();
+    }
+
+    fn narrow(&self, on: bool) {
+        lock(&self.state).narrow = on;
+        self.changed.notify_all();
+    }
+
+    /// The longest batch for this page.
+    fn batch(&self) -> usize {
+        if lock(&self.state).narrow { NARROW_BYTES } else { BATCH_BYTES }
     }
 
     fn ack(&self, bytes: u64) {
@@ -1496,9 +1528,10 @@ impl PtyManager {
                 let mut scanner = Scanner::default();
                 // A Windows console asks where the cursor is, once, and starts no program before the answer.
                 let mut begins = cfg!(windows);
-                let page = |l: &Line| l.out.as_ref().and_then(|(tx, _)| tx.clone());
+                let page = |l: &Line| l.out.as_ref().and_then(|(tx, flow)| Some((tx.clone()?, Arc::clone(flow))));
                 let first = page(&lock(&line)).filter(|_| clear);
-                if let Some(tx) = first {
+                if let Some((tx, flow)) = first {
+                    flow.queue(2);
                     let _ = tx.send(b"\x1bc".to_vec());
                 }
                 loop {
@@ -1570,7 +1603,8 @@ impl PtyManager {
                             }
                             // Outside the lock: this may wait. It fails when the page is gone,
                             // and the next page finds these bytes in the history.
-                            if let Some(tx) = tx {
+                            if let Some((tx, flow)) = tx {
+                                flow.queue(n);
                                 let _ = tx.send(buf[..n].to_vec());
                             }
                         }
@@ -1654,7 +1688,8 @@ impl PtyManager {
                 while open && !flow.replaced() {
                     let Ok(mut batch) = rx.recv() else { break };
                     let deadline = Instant::now() + BATCH_WAIT;
-                    while batch.len() < BATCH_BYTES {
+                    let most = flow.batch();
+                    while batch.len() < most {
                         let left = deadline.saturating_duration_since(Instant::now());
                         match rx.recv_timeout(left) {
                             Ok(more) => batch.extend_from_slice(&more),
@@ -1665,6 +1700,7 @@ impl PtyManager {
                             }
                         }
                     }
+                    flow.unqueue(batch.len());
                     if let Some(note) = flow.anew() {
                         on_event(PtyEvent::Runs { note, anew: true });
                     }
@@ -2010,6 +2046,13 @@ impl PtyManager {
         }
         if let Some(flow) = self.flow(id) {
             flow.ack(bytes);
+        }
+    }
+
+    /// Whether little fits on the line to the page that shows it.
+    pub fn narrow(&self, id: &str, on: bool) {
+        if let Some(flow) = self.flow(id) {
+            flow.narrow(on);
         }
     }
 

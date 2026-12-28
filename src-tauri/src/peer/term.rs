@@ -17,10 +17,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::net::Net;
 use super::wire;
-use crate::pty::{OnEvent, PtyManager};
+use crate::pty::{OnEvent, PtyManager, HIGH_WATER};
 use crate::types::{PtyEvent, PtyInfo, PtySpec};
 
 const ID_PREFIX: &str = "far-";
@@ -42,6 +43,10 @@ const GONE: &str = "no such pty";
 /// looked at. What is not read is not in the line either, so no key stands behind it. This holds
 /// an older Tether over there too.
 const UNSEEN_RATE: f64 = 20.0 * 1024.0;
+/// Over a relay so much of what the page has is not acknowledged. The other side sends no more
+/// than `HIGH_WATER` ahead, so what a program that floods its terminal has ahead of the next key
+/// is only the rest. An older Tether over there obeys too.
+const HELD_BACK: u64 = HIGH_WATER - 16 * 1024;
 /// At a quit each machine gets this long to be reached and to end what runs there.
 const QUIT_WAIT: Duration = Duration::from_secs(3);
 const REMOVED: &str = "The pairing with this machine has ended, so this tab no longer shows it. The program runs on there.";
@@ -167,6 +172,7 @@ pub async fn serve(mgr: PtyManager, start: Start, mut tx: SendStream, mut rx: Re
                     }
                 }
                 Some(b'V') => mgr.seen(&id),
+                Some(b'L') => mgr.narrow(&id, m.get(1) == Some(&1)),
                 Some(b'K') => return drop(mgr.kill(&id)),
                 _ => {}
             }
@@ -186,6 +192,8 @@ enum Ask {
     Send(Vec<u8>),
     /// What the person typed, and when.
     Typed(Instant, Vec<u8>),
+    /// The page has so many more bytes.
+    Ack(u64),
     Resize(u16, u16),
     /// The person has it before them, or not any more.
     Look(bool),
@@ -230,6 +238,34 @@ fn let_down(page: &Mutex<Option<OnEvent>>) {
     }
 }
 
+/// What came from a terminal's page while there was no line.
+enum Meanwhile {
+    /// Nobody can ask any more.
+    Over,
+    End(End),
+    /// At once, for a person who waits.
+    Now,
+    Wait,
+}
+
+fn meanwhile(ask: Option<Ask>, size: &mut Option<(u16, u16)>, looks: &mut bool) -> Meanwhile {
+    match ask {
+        None => Meanwhile::Over,
+        Some(Ask::Kill) => Meanwhile::End(End::Killed),
+        Some(Ask::Leave) => Meanwhile::End(End::Left),
+        Some(Ask::Attach) => Meanwhile::End(End::Again),
+        Some(Ask::Resize(c, r)) => {
+            *size = Some((c, r));
+            Meanwhile::Wait
+        }
+        Some(Ask::Look(on)) => {
+            *looks = on;
+            if on { Meanwhile::Now } else { Meanwhile::Wait }
+        }
+        Some(Ask::Send(_) | Ask::Typed(..) | Ask::Ack(_)) => Meanwhile::Wait,
+    }
+}
+
 /// When the next piece of the terminals that nobody looks at may be read, for each machine.
 #[derive(Default)]
 struct Pace(Mutex<BTreeMap<EndpointId, tokio::time::Instant>>);
@@ -262,6 +298,8 @@ pub struct FarTerms {
     /// The table was emptied for that one.
     kept: Arc<AtomicBool>,
     pace: Arc<Pace>,
+    /// After a lost line, those that nobody looks at come back one after the other.
+    back: Arc<Mutex<BTreeMap<EndpointId, Arc<Semaphore>>>>,
 }
 
 pub fn is_far(id: &str) -> bool {
@@ -282,7 +320,7 @@ enum End {
 
 impl FarTerms {
     pub fn new(net: Arc<Net>, rt: Handle, file: PathBuf) -> FarTerms {
-        let far = FarTerms { net, rt, table: Arc::default(), file, kept: Arc::default(), pace: Arc::default() };
+        let far = FarTerms { net, rt, table: Arc::default(), file, kept: Arc::default(), pace: Arc::default(), back: Arc::default() };
         let saved: Vec<SavedFar> = std::fs::read(&far.file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         for s in saved {
             far.insert(s.peer, s.remote, s.note, None, None);
@@ -344,15 +382,15 @@ impl FarTerms {
     }
 
     pub fn ack(&self, id: &str, bytes: u64) {
-        let _ = self.ask(id, Ask::Send([b"A".as_slice(), &bytes.to_be_bytes()].concat()));
+        let _ = self.ask(id, Ask::Ack(bytes));
     }
 
     pub fn seen(&self, id: &str) {
         let _ = self.ask(id, Ask::Send(b"V".to_vec()));
     }
 
-    /// Whether the person looks at it now. One they do not look at waits with coming back after a
-    /// lost connection: all it has shown would be sent again.
+    /// Whether the person looks at it now. After a lost connection those they do not look at come
+    /// back one after the other: all they have shown is sent again.
     pub fn look(&self, id: &str, on: bool) {
         let _ = self.ask(id, Ask::Look(on));
     }
@@ -474,8 +512,8 @@ impl FarTerms {
         let mut wanted = line.is_some();
         // Until the page says otherwise.
         let mut looks = true;
-        // The line broke, and it comes back when the person looks.
-        let mut waits = false;
+        // Its turn to come back, until everything it had shown is here.
+        let mut back: Option<OwnedSemaphorePermit> = None;
         let mut pause = RETRY_FIRST;
         // The person has been told why nothing moves.
         let mut told = false;
@@ -487,7 +525,7 @@ impl FarTerms {
                 Some((tx, rx)) => {
                     pause = RETRY_FIRST;
                     told = false;
-                    self.show(peer, tx, rx, &mut asked, &mut size, &mut looks, blind, &tell).await
+                    self.show(peer, tx, rx, &mut asked, &mut size, &mut looks, &mut back, blind, &tell).await
                 }
                 None if !wanted => match asked.recv().await {
                     Some(Ask::Attach) => End::Again,
@@ -498,14 +536,34 @@ impl FarTerms {
                     }
                     Some(Ask::Look(on)) => {
                         looks = on;
-                        if !(on && waits) {
-                            continue;
-                        }
-                        End::Again
+                        continue;
                     }
                     Some(_) => continue,
                     None => return,
                 },
+                None if !looks && lost.is_some() && back.is_none() => {
+                    let turns = Arc::clone(lock(&self.back).entry(peer).or_insert_with(|| Arc::new(Semaphore::new(1))));
+                    let turn = turns.acquire_owned();
+                    tokio::pin!(turn);
+                    let end = loop {
+                        tokio::select! {
+                            got = &mut turn => {
+                                back = got.ok();
+                                break None;
+                            }
+                            ask = asked.recv() => match meanwhile(ask, &mut size, &mut looks) {
+                                Meanwhile::Over => return,
+                                Meanwhile::End(e) => break Some(e),
+                                Meanwhile::Now => break None,
+                                Meanwhile::Wait => {}
+                            }
+                        }
+                    };
+                    match end {
+                        Some(e) => e,
+                        None => continue,
+                    }
+                }
                 None => {
                     let start = Start::Attach { id: remote.clone(), packs: true };
                     match self.net.terminal(peer, &start, CALL_WAIT).await {
@@ -528,43 +586,26 @@ impl FarTerms {
                             pause = (pause * 2).min(RETRY_LAST);
                             let mut end = None;
                             while let Ok(ask) = tokio::time::timeout_at(until, asked.recv()).await {
-                                end = match ask {
-                                    None => return,
-                                    Some(Ask::Kill) => Some(End::Killed),
-                                    Some(Ask::Leave) => Some(End::Left),
-                                    Some(Ask::Attach) => Some(End::Again),
-                                    Some(Ask::Resize(c, r)) => {
-                                        size = Some((c, r));
-                                        None
-                                    }
-                                    Some(Ask::Look(on)) => {
-                                        looks = on;
-                                        // At once, for a person who waits.
-                                        if on {
-                                            break;
-                                        }
-                                        None
-                                    }
-                                    Some(Ask::Send(_) | Ask::Typed(..)) => None,
-                                };
-                                if end.is_some() {
-                                    break;
+                                match meanwhile(ask, &mut size, &mut looks) {
+                                    Meanwhile::Over => return,
+                                    Meanwhile::End(e) => end = Some(e),
+                                    Meanwhile::Now => {}
+                                    Meanwhile::Wait => continue,
                                 }
+                                break;
                             }
                             match end {
                                 Some(e) => e,
-                                None => {
-                                    (waits, wanted) = (!looks, looks);
-                                    continue;
-                                }
+                                None => continue,
                             }
                         }
                     }
                 }
             };
+            back = None;
             match end {
-                End::Again => (wanted, waits) = (true, false),
-                End::Left => (wanted, waits) = (false, false),
+                End::Again => wanted = true,
+                End::Left => wanted = false,
                 End::Lost if !paired() => {
                     self.forget(n);
                     return let_down(&page);
@@ -572,7 +613,7 @@ impl FarTerms {
                 End::Lost => {
                     told = true;
                     lost = Some(tokio::time::Instant::now());
-                    (waits, wanted) = (!looks, looks);
+                    wanted = true;
                     note("connection lost; the program keeps running and this tab reconnects by itself");
                 }
                 End::Exited(code) => {
@@ -597,6 +638,7 @@ impl FarTerms {
         asked: &mut UnboundedReceiver<Ask>,
         size: &mut Option<(u16, u16)>,
         looks: &mut bool,
+        back: &mut Option<OwnedSemaphorePermit>,
         blind: Option<Instant>,
         tell: &impl Fn(PtyEvent),
     ) -> End {
@@ -631,7 +673,15 @@ impl FarTerms {
             Some((c, r)) => wire::send_bytes(&mut tx, &size_message(c, r)).await.is_err(),
             None => false,
         };
+        // Taken from the page and not yet acknowledged over there.
+        let mut held = 0;
+        let mut narrow = false;
         let end = loop {
+            if narrow != self.net.is_narrow(&peer) && !deaf {
+                narrow = !narrow;
+                // An older one takes no notice.
+                deaf = wire::send_bytes(&mut tx, &[b'L', u8::from(narrow)]).await.is_err();
+            }
             tokio::select! {
                 e = events.recv() => match e {
                     Some(PtyEvent::Exit { code }) => break End::Exited(code),
@@ -640,7 +690,11 @@ impl FarTerms {
                         tell(PtyEvent::Taken);
                         break End::Left;
                     }
-                    Some(e) => tell(e),
+                    Some(e) => {
+                        tell(e);
+                        // What it had shown comes first, as one piece.
+                        *back = None;
+                    }
                     None => break End::Lost,
                 },
                 ask = asked.recv() => {
@@ -652,7 +706,19 @@ impl FarTerms {
                         Some(Ask::Look(on)) => {
                             *looks = on;
                             seen.send_replace(on);
+                            if on {
+                                *back = None;
+                            }
                             continue;
+                        }
+                        Some(Ask::Ack(n)) => {
+                            held += n;
+                            let keep = if narrow { held.min(HELD_BACK) } else { 0 };
+                            let has = std::mem::replace(&mut held, keep) - keep;
+                            if has == 0 {
+                                continue;
+                            }
+                            [b"A".as_slice(), &has.to_be_bytes()].concat()
                         }
                         Some(Ask::Send(m) | Ask::Typed(_, m)) => m,
                         Some(Ask::Resize(c, r)) => {
@@ -756,25 +822,27 @@ mod tests {
 
         /// A program there that says again what it is told.
         fn open(&self) -> (String, Arc<Mutex<Page>>) {
-            let page = Arc::new(Mutex::new(Page::default()));
-            let p = Arc::clone(&page);
-            let spec = serde_json::from_value(json!({ "machine": "peer:x", "kind": "shell", "cwd": "/", "cols": 200, "rows": 20 })).unwrap();
-            let id = self
-                .far
-                .open(self.there.id(), spec, "a note".into(), Box::new(move |e| {
-                    let mut p = lock(&p);
-                    match e {
-                        PtyEvent::Data { data } => p.text += &String::from_utf8_lossy(&STANDARD.decode(data).unwrap()),
-                        PtyEvent::Replay { .. } => p.replays += 1,
-                        PtyEvent::Exit { code } => p.exit = Some(code),
-                        _ => {}
-                    }
-                }))
-                .unwrap();
-            self.far.write(&id, b"stty -echo; printf 'rea''dy'; exec cat\r").unwrap();
-            until(|| lock(&page).text.contains("ready"));
-            (id, page)
+            echoes(&self.far, self.there.id())
         }
+    }
+
+    fn echoes(far: &FarTerms, peer: EndpointId) -> (String, Arc<Mutex<Page>>) {
+        let page = Arc::new(Mutex::new(Page::default()));
+        let p = Arc::clone(&page);
+        let spec = serde_json::from_value(json!({ "machine": "peer:x", "kind": "shell", "cwd": "/", "cols": 200, "rows": 20 })).unwrap();
+        let on_event = Box::new(move |e| {
+            let mut p = lock(&p);
+            match e {
+                PtyEvent::Data { data } => p.text += &String::from_utf8_lossy(&STANDARD.decode(data).unwrap()),
+                PtyEvent::Replay { .. } => p.replays += 1,
+                PtyEvent::Exit { code } => p.exit = Some(code),
+                _ => {}
+            }
+        });
+        let id = far.open(peer, spec, "a note".into(), on_event).unwrap();
+        far.write(&id, b"stty -echo; printf 'rea''dy'; exec cat\r").unwrap();
+        until(|| lock(&page).text.contains("ready"));
+        (id, page)
     }
 
     fn until(what: impl Fn() -> bool) {
@@ -805,20 +873,110 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_nobody_looks_at_comes_back_when_somebody_does() {
+    fn tabs_nobody_looks_at_come_back_by_themselves_and_leave_the_line_to_the_other() {
+        use std::io::Write;
+        for far_old in [true, false] {
+            let (near, beyond) = Slow::two(false, far_old);
+            let t = Two::over(Reach::Slow(near), Reach::Slow(beyond));
+            let ((id, page), hidden) = (t.open(), [t.open(), t.open()]);
+            for (h, had) in &hidden {
+                t.far.write(h, format!("{}all\n", noise()).as_bytes()).unwrap();
+                until(|| lock(had).text.contains("all\r\n"));
+                t.far.look(h, false);
+            }
+            let key = |n: usize| {
+                let since = Instant::now();
+                t.far.write(&id, format!("key {n}.\n").as_bytes()).unwrap();
+                until(|| lock(&page).text.contains(&format!("key {n}.")));
+                since.elapsed().as_millis()
+            };
+            key(0);
+            let alone = key(1);
+            std::thread::sleep(Duration::from_millis(200));
+            t.here.hang_up();
+            until(|| lock(&page).replays == 1);
+            let back = || hidden.iter().filter(|(_, p)| lock(p).replays == 1).count();
+            let mut each = Vec::new();
+            until(|| {
+                each.push(key(2 + each.len()));
+                back() == 2
+            });
+            let _ = writeln!(std::io::stderr(), "a key while two hidden tabs come back, the far side old {far_old}: {alone} ms alone, {each:?}");
+            // The first may stand behind its own tab coming back.
+            assert!(each[1..].iter().all(|ms| *ms < alone + 400), "{alone} {each:?}");
+            // Its end is heard, though nobody looked.
+            for (h, p) in &hidden {
+                t.far.write(h, b"\x04").unwrap();
+                until(|| lock(p).exit == Some(Some(0)));
+            }
+            t.runs.ptys.kill_all();
+        }
+    }
+
+    #[test]
+    fn a_look_does_not_wait_for_the_turn_of_a_tab() {
         let t = Two::new();
-        let ((hidden, away), (_, seen)) = (t.open(), t.open());
+        let (hidden, away) = t.open();
         t.far.look(&hidden, false);
         std::thread::sleep(Duration::from_millis(200));
+        // Another one is at it, and takes long.
+        let turns = Arc::new(Semaphore::new(0));
+        lock(&t.far.back).insert(t.there.id(), Arc::clone(&turns));
         t.here.hang_up();
-        until(|| lock(&seen).replays == 1);
-        std::thread::sleep(Duration::from_millis(1500));
-        assert_eq!(lock(&away).replays, 0, "nobody looks at it");
+        until(|| lock(&away).text.contains("connection lost"));
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(lock(&away).replays, 0, "it is not its turn");
         t.far.look(&hidden, true);
         until(|| lock(&away).replays == 1);
         t.far.write(&hidden, b"still there\n").unwrap();
         until(|| lock(&away).text.contains("still there"));
         t.runs.ptys.kill_all();
+    }
+
+    /// Keys in a terminal whose program writes as fast as it can.
+    fn in_a_flood(old: bool, far_old: bool, keys: usize) -> Vec<u128> {
+        let (near, beyond) = Slow::two(old, far_old);
+        let t = Two::over(Reach::Slow(near), Reach::Slow(beyond));
+        let text = Arc::new(Mutex::new(String::new()));
+        let id = Arc::new(std::sync::OnceLock::<String>::new());
+        let spec = serde_json::from_value(json!({ "machine": "peer:x", "kind": "shell", "cwd": "/", "cols": 200, "rows": 20 })).unwrap();
+        let page = {
+            let (text, id, far) = (Arc::clone(&text), Arc::clone(&id), t.far.clone());
+            // As the window does: it says what it has.
+            Box::new(move |e| if let PtyEvent::Data { data } = e {
+                let bytes = STANDARD.decode(data).unwrap();
+                *lock(&text) += &String::from_utf8_lossy(&bytes);
+                if let Some(id) = id.get() {
+                    far.ack(id, bytes.len() as u64);
+                }
+            })
+        };
+        id.set(t.far.open(t.there.id(), spec, String::new(), page).unwrap()).unwrap();
+        let id = id.get().unwrap();
+        t.far.write(id, b"stty -echo; od -An -v -tx1 /dev/urandom & exec cat\r").unwrap();
+        std::thread::sleep(Duration::from_secs(5));
+        let each = (0..keys)
+            .map(|n| {
+                let since = Instant::now();
+                t.far.write(id, format!("key {n}.\n").as_bytes()).unwrap();
+                while !lock(&text).contains(&format!("key {n}.")) {
+                    assert!(since.elapsed() < Duration::from_secs(90), "the key did not come back");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                since.elapsed().as_millis()
+            })
+            .collect();
+        t.runs.ptys.kill_all();
+        each
+    }
+
+    #[test]
+    fn a_key_in_a_flood_waits_only_for_a_little_of_it() {
+        use std::io::Write;
+        let (before, only_here, both) = (in_a_flood(true, true, 1), in_a_flood(false, true, 3), in_a_flood(false, false, 8));
+        let _ = writeln!(std::io::stderr(), "a key in a flooded terminal: both old {before:?}, this side new {only_here:?}, both new {both:?}");
+        assert!(only_here.iter().max() < before.iter().max(), "{before:?} {only_here:?}");
+        assert!(both.iter().all(|ms| *ms < 2000), "{both:?}");
     }
 
     /// One key alone, and each of some beside five terminals that write as fast as they can.
@@ -908,6 +1066,78 @@ mod tests {
         drop(go);
         t.far.let_go(&stuck);
         t.runs.ptys.kill_all();
+    }
+
+    /// `TETHER_OLD` runs a released 0.24.1 on a network from which nothing but a relay is reached,
+    /// with many sessions: `scripts/old-far-side.sh`.
+    #[test]
+    #[ignore = "needs a network and a released Tether"]
+    fn a_released_0_24_1_on_the_other_side_of_a_real_relay() {
+        use std::io::{BufRead, BufReader};
+        const LONG: Duration = Duration::from_secs(90);
+        let old = std::env::var("TETHER_OLD").unwrap();
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap();
+        let dir = temp_dir("far-real");
+        let store = Arc::new(Store::open(&dir).unwrap());
+        let me = Me { name: "here".into(), server: false };
+        let net = rt.block_on(Net::start(identity(&dir).unwrap(), Reach::Internet, me, store, Arc::new(Runs::default()))).unwrap();
+        rt.block_on(net.found(true));
+        let mut pairing = std::process::Command::new(&old).arg("pair").stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let mut said = BufReader::new(pairing.stdout.take().unwrap()).lines();
+        let code = said.find_map(|l| Some(l.unwrap().split_once("Pairing code:")?.1.trim().to_string())).expect("no code");
+        let rest = std::thread::spawn(move || said.map_while(Result::ok).for_each(|l| println!("{l}")));
+        let code = super::super::code::Code::parse(&code).unwrap();
+        // It may take a moment until the relay knows where the code leads.
+        let joining = (0..10).find_map(|_| rt.block_on(net.join(&code)).ok()).expect("not joined");
+        let peer = rt.block_on(net.finish(joining, false)).unwrap().id;
+        assert!(pairing.wait().unwrap().success());
+        rest.join().unwrap();
+
+        let ask = |method: &str| rt.block_on(net.call(peer, method, Value::Null, LONG));
+        let about = (0..30).find_map(|_| ask("about").map_err(|_| std::thread::sleep(Duration::from_secs(1))).ok()).expect("it does not come online");
+        println!("over there: {about}");
+        let far = FarTerms::new(Arc::clone(&net), rt.handle().clone(), dir.join("far-terminals.json"));
+        let (id, page) = echoes(&far, peer);
+        assert!(net.is_narrow(&peer), "it is reached without a relay, so this shows nothing");
+        let key = |n: usize| {
+            let since = Instant::now();
+            far.write(&id, format!("key {n}.\n").as_bytes()).unwrap();
+            until(|| lock(&page).text.contains(&format!("key {n}.")));
+            std::thread::sleep(Duration::from_millis(100));
+            since.elapsed().as_millis() - 100
+        };
+        let alone: Vec<_> = (0..10).map(key).collect();
+        let list = rt.spawn({
+            let net = Arc::clone(&net);
+            async move {
+                let since = Instant::now();
+                let list = net.call(peer, "list_sessions", Value::Null, LONG).await.unwrap();
+                (since.elapsed(), list.to_string().len(), list.as_array().unwrap().len())
+            }
+        });
+        let mut beside = Vec::new();
+        while !list.is_finished() {
+            beside.push(key(10 + beside.len()));
+        }
+        let list = rt.block_on(list).unwrap();
+        // Five that are busy, and nobody looks at them.
+        let lines = noise();
+        let busy: Vec<_> = (0..5).map(|_| echoes(&far, peer)).collect();
+        for (b, _) in &busy {
+            far.look(b, false);
+            far.write(b, lines.as_bytes()).unwrap();
+        }
+        let busy: Vec<_> = (1000..1015).map(key).collect();
+        println!("a key over a real relay to 0.24.1: alone {alone:?}; beside {} sessions ({} bytes, {:?}) {beside:?}; beside five busy ones {busy:?}", list.2, list.1, list.0);
+        assert!(list.2 >= 700, "{}", list.2);
+        let most = alone.iter().max().unwrap() + 1000;
+        assert!(beside.iter().chain(&busy).all(|ms| *ms < most), "slower than {most}");
+        far.kill_all();
+    }
+
+    /// Lines that hardly get smaller by packing.
+    fn noise() -> String {
+        (0..300).map(|n| format!("{:x}\n", (n as u128 + 7).pow(15))).collect()
     }
 
     #[test]
