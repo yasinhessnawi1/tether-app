@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { expect, it } from "vitest";
 
 /** One rem is 10 px at the usual size (base.css), and grows with the text. These are still in px: who changes one takes it off the list. */
-const LATER = ["agents", "devices", "docs", "drive", "files", "idea", "mind", "own", "persona", "prs", "setting", "shelf", "talk", "viewer"];
+const LATER = ["agents", "devices", "docs", "drive", "files", "idea", "mind", "own", "persona", "prs", "setting", "shelf", "talk"];
 
 /** Lines, rings and corners are as thin on large text. */
 const LINES = /^(?:border(?:-(?:top|right|bottom|left|radius|width|image|(?:top|bottom)-(?:left|right)-radius))*|outline(?:-offset|-width)?|box-shadow|text-(?:decoration(?:-thickness)?|underline-offset)|stroke-width|column-rule)$/;
@@ -20,11 +20,12 @@ const KEPT = [
   "notch.css width: 10px", // the scrollbar
 ];
 
-/** The sizes in px that should be rem. The distance to the edge of the window may be px: calc(100vw - 8px). */
+/** The sizes in px that should be rem. The distance to the edge of the window may be px: calc(100vw - 8px).
+    And --text is px: it is the size of terminal and files, which has steps of its own. */
 function wrong(css: string, file: string): string[] {
   const bare = css.replace(/\/\*[\s\S]*?\*\//g, "").replace(/url\([^)]*\)/g, "");
   return [...bare.matchAll(/([\w-]+)\s*:\s*([^;{}]+)(?=[;}])/g)].flatMap(([, name, value]) => {
-    const sizes = [...value.replace(/calc\(100d?v[wh] - [\d.]+px\)/g, "").matchAll(/(-?[\d.]+)px/g)].map((m) => Math.abs(Number(m[1])));
+    const sizes = [...value.replace(/calc\(100d?v[wh] - [\d.]+px\)|max\(12px, var\(--text\) [-+] \dpx\)/g, "").matchAll(/(-?[\d.]+)px/g)].map((m) => Math.abs(Number(m[1])));
     const line = `${file} ${name}: ${value.trim()}`;
     // A shadow that something floats on is no ring, and stands in tokens.css.
     return LINES.test(name) || name === "--shadow" || sizes.every((n) => n <= THIN) || KEPT.includes(line) ? [] : [line];
