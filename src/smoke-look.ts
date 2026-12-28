@@ -3190,6 +3190,48 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
         await key(KEY.enter);
         await must(() => /for the wall$/.test(field().value) && document.activeElement === field(), "it was not taken into the box");
         await wipe();
+
+        // A question beside the talk, also while Claude works: its words come back as the page shows Claude's, and stay
+        // here when the sheet is closed. Nothing of it goes to the session.
+        const beside = api.talkBeside;
+        const told: string[] = [];
+        let ready = false;
+        api.talkBeside = async (_, id, question) => {
+          if (question !== undefined) return void told.push(id + " " + question);
+          await sleep(100);
+          return !ready ? null : told.findIndex((t) => t.startsWith(id)) === 0 ? { text: "The table has **two** rows:\n\n1. the header\n2. the total" } : { why: "Claude could not be reached, or did not take the question." };
+        };
+        try {
+          const before = claude.screenText();
+          await hand("type /btw how many rows are it?");
+          await key(KEY.enter);
+          await opens("A question beside the talk");
+          await must(() => told.length === 1 && told[0].endsWith(" how many rows are it?") && /Claude thinks about it/.test(sheet().textContent ?? ""), () => "it asked " + told.join() + "; " + sheet().textContent);
+          if (!/does not know the questions that you asked here before/.test(sheet().textContent ?? "")) throw new Error("it does not say what the copy knows");
+          if (field().value) throw new Error("the question still stands in the box");
+          ready = true;
+          await must(() => sheet().querySelector(".tk-beside strong")?.textContent === "two", () => "the answer is " + sheet().textContent);
+          await hand("type and the last?");
+          await key(KEY.enter);
+          await must(() => /could not be reached/.test(sheet().textContent ?? "") && sheet().querySelectorAll(".tk-beside section").length === 2, () => "without an answer it says " + sheet().textContent);
+          await picture("dark-page-beside");
+          await wants("Light");
+          await picture("light-page-beside");
+          await wants("Dark");
+          await resize(SMALL);
+          await picture("dark-page-beside-small");
+          await resize(LARGE);
+          await shuts();
+          await hand("type /btw");
+          await key(KEY.escape);
+          await key(KEY.enter);
+          await opens("A question beside the talk");
+          if (sheet().querySelectorAll(".tk-beside section").length !== 2 || told.length !== 2) throw new Error("the answers are gone, or it asked again");
+          await shuts();
+          if (claude.screenText() !== before) throw new Error("something of it went to the terminal: " + gist(claude.screenText()));
+        } finally {
+          api.talkBeside = beside;
+        }
       } finally {
         api.talkList = real.list;
         api.talkLook = real.look;

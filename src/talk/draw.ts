@@ -58,7 +58,7 @@ const pictures = (row: Row): Child => !!row.pictures && h("div", { class: "tk-fa
 const plain = (text: string, cls = ""): HTMLElement => h("pre", { class: ("tk-pre " + cls).trim() }, seen(text));
 
 /** Claude's words. A click on a link asks `goes` again: only that decides. */
-function words(text: string, hands: Hands): HTMLElement {
+export function words(text: string, hands: Hands): HTMLElement {
   const el = h("div", { class: "tk-words" }, hands.html(text));
   for (const head of el.querySelectorAll<HTMLElement>(".tk-code-head")) head.append(button("Copy", "Copy this code", () => hands.copy(head.nextElementSibling?.textContent ?? "")));
   const press = (e: Event) => {

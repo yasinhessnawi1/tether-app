@@ -218,6 +218,17 @@ async function obey($, order) {
       }
     }
     case 'servers': return ((await $.state.get({ plugin: 'engine', key: 'servers' })).value ?? []).slice(0, 200).map(s => ({ name: short(s.name), scope: short(s.scope), state: s.state }))
+    // A question of the person beside the talk. A copy answers it, and nothing of it stays here. It may take minutes, so it
+    // is not waited for: other orders go on.
+    case 'beside': {
+      if (typeof $.model?.fork !== 'function') return { error: 'no fork' }
+      const { name, prompt } = order
+      Promise.resolve($.model.fork({ prompt })).then(
+        r => note($, 'beside', r?.isAnswered ? { name, text: String(r.text ?? '').slice(0, 100000) } : { name, why: short(String(r?.reason ?? ''), 300) }),
+        error => note($, 'beside', { name, why: short(String(error?.message ?? error), 300) }),
+      )
+      return { begun: true }
+    }
     default: return { error: 'unknown order' }
   }
 }

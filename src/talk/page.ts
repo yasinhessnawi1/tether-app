@@ -19,10 +19,10 @@ import { highlightCode, sanitized } from "../viewer/markdown";
 import { Box, type Saying } from "./box";
 import { card } from "./cards";
 import type { Values } from "./form";
-import { draw, type Hands } from "./draw";
+import { draw, words as asWords, type Hands } from "./draw";
 import { Faces } from "./face";
 import { asText, atOnce, folderOf, nowOf, ranThere, saidOf, type Now } from "./lists";
-import { Panels } from "./panels";
+import { Panels, type Beside } from "./panels";
 import { above, blocks, emptyText, found, grown, isAtEnd, isAway, isLive, liveRows, since, stamp, stateWord, unknowns, unsure, type Block, type Facts, type Live, type Outcome, type Row, type Seen } from "./pure";
 import { Queue, type Waiting } from "./queue";
 import { isHere, maker, seen, wordsOf, type Goes } from "./text";
@@ -68,6 +68,8 @@ export interface Kept {
   pty: string;
   /** what the person has put into the forms of tool servers that are open, by the number of their question */
   forms: Map<number, Values>;
+  /** questions beside the talk, with their answers */
+  besides: Beside[];
   /** The person sees the page, or the terminal in its place. Also after they have gone to another tab. */
   paged(on: boolean): void;
 }
@@ -201,6 +203,8 @@ export class TalkPage {
       fill: (t) => this.box.fill(t),
       focus: () => this.focus(),
       work: () => this.work.show(),
+      besides: kept.besides,
+      words: (text) => asWords(text, this.hands),
       open: (path) => isHere(path) && ctx.openFile(tab.spec.machine, slashes(path)),
       everything: () => this.everything(),
       copy: (t) => this.hands.copy(t),

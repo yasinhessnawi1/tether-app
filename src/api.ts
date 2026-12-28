@@ -670,6 +670,8 @@ export const api = {
   talkStop: (tab: string) => invoke<Outcome>("talk_stop", { tab }),
   /** Ends the program of a session that rests and resumes the session with what shows its text live. */
   talkRestart: (tab: string) => invoke<void>("talk_restart", { tab }),
+  /** A question beside the talk. Without one: its answer, or null when that has not come yet. */
+  talkBeside: (tab: string, id: string, question?: string) => invoke<unknown>("talk_beside", { tab, id, question: question ?? null }),
   /** This session's page is what the person sees: only then the form of a tool server stands on it. */
   talkForms: (tab: string, on: boolean) => invoke<void>("talk_forms", { tab, on }),
   talkClose: (tab: string) => invoke<void>("talk_close", { tab }),

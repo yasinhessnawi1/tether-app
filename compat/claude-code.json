@@ -22,7 +22,7 @@
   {"id":"command:/bg","way":"terminal","leaves":true,"as":"command:/background"},
   {"id":"command:/big-bets","way":"text"},
   {"id":"command:/branch","way":"text"},
-  {"id":"command:/btw","way":"terminal"},
+  {"id":"command:/btw","way":"view","to":"beside","words":true},
   {"id":"command:/buddy","way":"terminal"},
   {"id":"command:/bug","way":"terminal"},
   {"id":"command:/cd","way":"text"},

@@ -140,6 +140,10 @@
 .tk-field::placeholder { color: var(--fg-faint); opacity: 1; }
 .tk-question + .tk-question { margin-top: 12px; }
 .tk-own { display: flex; gap: 8px; margin-bottom: 8px; }
+.tk-beside { display: grid; gap: 14px; max-height: 45vh; overflow-y: auto; margin-bottom: 10px; }
+.tk-beside:empty { display: none; }
+.tk-beside h3 { margin: 0 0 4px; font-size: calc(13px * var(--text-scale, 1)); font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
+textarea.tk-beside-ask { height: auto; min-height: calc(48px * var(--text-scale, 1)); resize: vertical; }
 .tk-form { display: grid; gap: 12px; margin: 4px 0 10px; }
 .tk-form-row { display: grid; gap: 4px; min-width: 0; }
 .tk-form-row > label, .tk-form-name { font-weight: 600; overflow-wrap: anywhere; }

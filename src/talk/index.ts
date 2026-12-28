@@ -119,7 +119,7 @@ export function mountTalk(ctx: AppCtx, tabs: TalkTabs): Talk {
     if (!k) {
       const was = saved[tab.key] as { face?: unknown } | undefined;
       const faces = new Faces(was?.face === "terminal" ? "terminal" : "view", (why) => void api.talkCount(why, []).catch(() => {}));
-      kept.set(tab.key, (k = { faces, last: null, unfolded: new Set(), unsure: null, queue: new Queue(restored(was), save), handed: [], pty, forms: new Map(), paged: (on) => tellPaged(tab.key, kept.get(tab.key)?.pty ?? pty, on) }));
+      kept.set(tab.key, (k = { faces, last: null, unfolded: new Set(), unsure: null, queue: new Queue(restored(was), save), handed: [], pty, forms: new Map(), besides: [], paged: (on) => tellPaged(tab.key, kept.get(tab.key)?.pty ?? pty, on) }));
     }
     k.pty = pty;
     const p = new TalkPage(ctx, tab, pty, k);

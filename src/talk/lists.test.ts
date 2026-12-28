@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ranThere, asksOf, skillsOf, staysFor, asText, atOnce, changes, commandsOf, files, findSaid, gaveOf, isForeign, isLong, mention, modeName, nearest, nowOf, ownWay, findOffers, pick, pluginsOf, rulesOf, saidOf, saysOf, serversOf, settingsOf, signs, tasksOf, tokens, useOf, wordAt } from "./lists";
+import { ranThere, asksOf, skillsOf, staysFor, asText, atOnce, changes, commandsOf, files, findSaid, gaveOf, isForeign, isLong, mention, modeName, nearest, nowOf, ownWay, findOffers, pick, pluginsOf, rulesOf, saidOf, saysOf, serversOf, settingsOf, signs, tasksOf, tokens, useOf, wordAt, wordsOf } from "./lists";
 import type { Row } from "./pure";
 
 const RLO = String.fromCodePoint(0x202e);
@@ -34,6 +34,9 @@ describe("commands", () => {
     expect(ownWay("/model opus")).toBeNull();
     expect(ownWay("/compact")).toBeNull();
     expect(ownWay("Hello")).toBeNull();
+    // Its question goes along to the page's own sheet.
+    expect([ownWay("/btw"), ownWay("/btw what was it?\nAnd why?")]).toEqual(["beside", "beside"]);
+    expect([wordsOf("/btw  what was it?\nAnd why? "), wordsOf("/btw"), wordsOf("no command")]).toEqual(["what was it?\nAnd why?", "", ""]);
     expect(ownWay("/team:review")).toBeNull();
   });
   it("says which one is none of Claude's own, and which runs while it works", () => {
