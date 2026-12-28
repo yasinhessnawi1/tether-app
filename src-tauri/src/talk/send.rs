@@ -931,7 +931,7 @@ pub struct Spoken {
 
 pub(super) fn press_voice(ptys: &PtyManager, tab: &str, file: PathBuf, held: &super::voice::Held) -> Result<Spoken, String> {
     let not = |why| Ok(Spoken { why: Some(why), text: Some(String::new()), sent: false });
-    let (mut w, its, keys) = match begin(ptys, tab, file) {
+    let (mut w, its, keys) = match begin(ptys, tab, file, false) {
         Ok(all) => all,
         Err(why) => return not(why),
     };
@@ -952,7 +952,7 @@ pub(super) fn press_voice(ptys: &PtyManager, tab: &str, file: PathBuf, held: &su
 
 /// Turns Claude's own dictation on, held and not tapped, for the person who has just pressed for that.
 pub(super) fn voice_on(ptys: &PtyManager, tab: &str, file: PathBuf) -> Outcome {
-    let (mut w, its, keys) = match begin(ptys, tab, file) {
+    let (mut w, its, keys) = match begin(ptys, tab, file, false) {
         Ok(all) => all,
         Err(why) => return why,
     };
