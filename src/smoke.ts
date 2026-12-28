@@ -385,24 +385,27 @@ export async function runSmoke(mode: string, hd: SmokeHandles): Promise<void> {
         if (!(await until(() => hd.shell!.screenText().includes("stopped-42-ok"), 5000))) throw new Error("Ctrl+C did not stop it; screen: " + gist(hd.shell.screenText(), 12));
       });
 
+      const asks = (q: string, tag: string) =>
+        hd.shell!.sendText("clear; s=$(stty -g); stty raw -echo min 0 time 10; " + prints(q) + "; r=$(dd bs=64 count=1 2>/dev/null); stty $s; echo \"" + tag + ":$(printf %s \"$r\" | tr -d '\\033\\\\')\"\r");
       await check("terminal answers", async () => {
-        // A program asks who the terminal is and whether it takes status reports.
+        // A program asks who the terminal is.
         if (!hd.shell || hd.shell.count() !== 1) throw new Skip("no shell tab");
         if (IS_WINDOWS) {
           // PowerShell does not get such an answer from Windows, a program with a raw terminal does.
           await rawProgram(async (says) => {
             says("\\e[>0q");
             if (!(await until(() => hd.shell!.screenText().includes("P>|xterm.js("), 5000))) throw new Error("no name; screen: " + gist(hd.shell!.screenText(), 12));
-            says("\\e]7501;?\\a");
-            if (!(await until(() => /\^\[\]7501;\?/.test(hd.shell!.screenText()), 5000))) throw new Error("no status answer; screen: " + gist(hd.shell!.screenText(), 12));
           });
           return;
         }
-        const ask = (q: string, tag: string) =>
-          hd.shell!.sendText("clear; s=$(stty -g); stty raw -echo min 0 time 10; " + prints(q) + "; r=$(dd bs=64 count=1 2>/dev/null); stty $s; echo \"" + tag + ":$(printf %s \"$r\" | tr -d '\\033\\\\')\"\r");
-        ask("\x1b[>0q", "name");
+        asks("\x1b[>0q", "name");
         if (!(await until(() => hd.shell!.screenText().includes("name:P>|xterm.js("), 5000))) throw new Error("no name; screen: " + gist(hd.shell.screenText()));
-        ask("\x1b]7501;?\x07", "status");
+      });
+
+      await check("terminal takes status", async () => {
+        if (!hd.shell || hd.shell.count() !== 1) throw new Skip("no shell tab");
+        if (IS_WINDOWS) throw new Skip("the console of Windows keeps this answer from the program");
+        asks("\x1b]7501;?\x07", "status");
         if (!(await until(() => hd.shell!.screenText().includes("status:]7501;?"), 5000))) throw new Error("no status answer; screen: " + gist(hd.shell.screenText()));
       });
 
