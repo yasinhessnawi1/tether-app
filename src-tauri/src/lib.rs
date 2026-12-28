@@ -18,7 +18,6 @@ pub mod drive;
 pub mod picture;
 pub mod fsops;
 pub mod form;
-pub mod framed;
 pub mod gate;
 pub mod goahead;
 pub mod guard;

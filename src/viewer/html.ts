@@ -5,7 +5,7 @@ import { h, clear, dirname } from "../dom";
 import type { Viewer, ViewerHost } from "./types";
 import { createDual } from "./dual";
 import { button, errText, refInside } from "./ui";
-import { calmStyles, doctypeOf, folderUrl, hasFrames, isHtmlDocument, isStill, linkOf, pageFolder, wantsToRun, wrapHtml } from "./pure";
+import { calmStyles, doctypeOf, folderUrl, hasFrames, isHtmlDocument, isStill, linkOf, onceHeard, pageFolder, wantsToRun, wrapHtml } from "./pure";
 import { askInFront, pageState, type PageState } from "../docs/page";
 import { projectPage, updateTask } from "../docs/pure";
 import { IS_WINDOWS } from "../platform";
@@ -121,17 +121,6 @@ export function createHtmlViewer(host: ViewerHost): Viewer {
   // Links clicked in the preview, as its link script reports them.
   let frame: HTMLIFrameElement | null = null;
   let key = "";
-  /** Windows: the address of the page in the frame, see framed.rs. */
-  let address: string | null = null;
-  let gone = false;
-  const moveTo = async (page: string | null): Promise<string> => {
-    const before = address;
-    address = page === null || gone ? null : crypto.randomUUID();
-    const now = address;
-    if (before) void api.framePage(before, null).catch(() => {});
-    if (now) await api.framePage(now, page);
-    return now ?? "";
-  };
   /** The page in the frame is a still one. */
   let isStillPage = false;
   /** The still page has loaded. */
@@ -198,8 +187,7 @@ export function createHtmlViewer(host: ViewerHost): Viewer {
       const mine = crypto.randomUUID();
       // of another machine only the page itself is here
       const page = wrapHtml(mode === "still" ? still(text) : text, host.ctx.theme(), dirUrl(dir), mine, mode, dirUrl(here ? root : dir));
-      if (IS_WINDOWS) f.src = "http://page.localhost/" + (await moveTo(page));
-      else f.srcdoc = page;
+      f.srcdoc = IS_WINDOWS ? onceHeard(page, api.fileUrl("")) : page;
       f.addEventListener("load", () => {
         // The frame went to another page after all, and that one is not still: back to this one.
         if (frame === f && isStillPage && settled) dual.rerender();
@@ -223,8 +211,6 @@ export function createHtmlViewer(host: ViewerHost): Viewer {
   dual.dispose = () => {
     window.removeEventListener("message", onMessage);
     frame = null;
-    gone = true;
-    void moveTo(null);
     disposeDual();
   };
   return dual;

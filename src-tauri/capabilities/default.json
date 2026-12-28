@@ -57,7 +57,6 @@
     "allow-fs-read-text",
     "allow-fs-write-text",
     "allow-fs-local-path",
-    "allow-frame-page",
     "allow-fs-stat",
     "allow-fs-download",
     "allow-export-pdf",
