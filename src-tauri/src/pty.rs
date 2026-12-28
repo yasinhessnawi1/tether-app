@@ -2215,8 +2215,10 @@ impl PtyManager {
             }
             let said = self.inner.doors.order(id, serde_json::json!({ "do": "take", "text": o.words }), Duration::from_millis(1500));
             if said.is_some_and(|v| v["taken"] == true) {
-                turn.touch(false);
-                self.emptied(id);
+                // The guard first: until it knows, the person's own next words could be taken for those.
+                if !self.emptied(id) {
+                    turn.touch(false);
+                }
             }
         }
     }

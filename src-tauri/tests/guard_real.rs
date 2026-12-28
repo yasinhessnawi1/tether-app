@@ -453,6 +453,9 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     views.open(&ptys, &free).unwrap();
     assert_eq!(views.look(&ptys, &free, None).unwrap().facts.theirs.as_deref(), Some("a persona"));
     assert_eq!(views.press(&ptys, &free, Do::Empty), Ok(Outcome::Emptied));
+    // Nobody can read the box here, so the guard knows it from a message without any of those words.
+    types(&free, "What else is in this folder? part 36");
+    until(&free, "the person's own words", &|| log()[before..].contains("part 36"));
     let held = goes(&free, &|| types(&free, &says(10)), 10);
     let left = log()[before..].contains("part 9") || log()[before..].contains("part 27");
     println!("GUARD the box is emptied by the person: something is left {left}, held {held}");
