@@ -410,8 +410,28 @@ export function fileIn(folder: string, from: string, ref: string): string | null
   }
 }
 
+/**
+ * What may still be written into a page, in letters. It counts each time a text is written, not each file: one
+ * small picture can be named a thousand times. The first that does not fit ends it.
+ */
+export function roomFor(max: number): { left(): number; take(text: string | null): string | null } {
+  let left = max;
+  return {
+    left: () => left,
+    take: (text) => {
+      if (text === null || left <= 0) return null;
+      left = text.length <= left ? left - text.length : 0;
+      return left > 0 ? text : null;
+    },
+  };
+}
+
+/** A style sheet as it can stand in a <style>: nothing in it looks like a tag. */
+export const inStyle = (css: string): string => css.replace(/<(?=[a-z/!?])/gi, "\\3c ");
+
 /** A style sheet with the files it names put into it. What `load` has not stays as it is. Fit to stand in a <style>. */
 export async function sheetWithFiles(css: string, load: (ref: string) => Promise<string | null>): Promise<string> {
+  css = inStyle(css);
   let out = "";
   let at = 0;
   for (const m of css.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^"'()\s]+))\s*\)/gi)) {
@@ -419,7 +439,7 @@ export async function sheetWithFiles(css: string, load: (ref: string) => Promise
     out += css.slice(at, m.index) + (data ? 'url("' + data + '")' : m[0]);
     at = m.index + m[0].length;
   }
-  return (out + css.slice(at)).replace(/<(?=[a-z/!?])/gi, "\\3c ");
+  return out + css.slice(at);
 }
 
 function escAttr(s: string): string {
