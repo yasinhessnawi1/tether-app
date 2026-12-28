@@ -106,7 +106,7 @@ fn what_somebody_else_changed_leaves_the_person_where_they_are() {
     s.renew(s.all.clone());
     assert!(!s.say.is_empty());
     let mut other = s.all.clone();
-    other.settings[0].value = Word::new("off");
+    other.settings[0].value = Word::new("on");
     s.renew(other);
     assert!(s.say.is_empty(), "it says what is not so any more");
     s.renew(Listed::default());
