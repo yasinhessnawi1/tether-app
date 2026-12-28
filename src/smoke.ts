@@ -235,8 +235,9 @@ export async function runSmoke(mode: string, hd: SmokeHandles): Promise<void> {
         }
       });
       ack();
-      // Windows asks the terminal first what it is, and waits; PowerShell takes some seconds to its prompt.
+      // Windows asks the terminal first where the cursor is and what it is, and waits; PowerShell takes some seconds to its prompt.
       if (IS_WINDOWS) {
+        if (await until(() => out.includes("\x1b[6n"), 5000)) await api.ptyWrite(id, "\x1b[1;1R");
         if (await until(() => out.includes("\x1b[c"), 1500)) await api.ptyWrite(id, "\x1b[?1;2c");
         await until(() => /PS .*> /.test(out), 15000);
       }
