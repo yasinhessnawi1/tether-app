@@ -888,6 +888,7 @@ async function viewerFiles(
       if (!body.querySelector("iframe")) throw new Error("the preview made no frame");
       await sleep(1500);
       if (report) throw new Error("the page's script ran before anybody asked for it");
+      if (IS_WINDOWS && !/<img[^>]*src="data:image\/svg/.test(body.querySelector("iframe")!.srcdoc)) throw new Error("the still page does not carry its picture");
       const run = Array.from(body.querySelectorAll<HTMLElement>(".ed-banner button")).find((b) => b.textContent === "Run this page");
       if (!run) throw new Error("there is no button to run the page");
       run.click();
