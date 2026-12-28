@@ -37,6 +37,8 @@ pub mod memory;
 pub mod notch;
 #[cfg(feature = "gui")]
 pub mod dictate;
+#[cfg(any(all(target_os = "macos", feature = "gui"), test))]
+pub mod ear;
 #[cfg(feature = "gui")]
 pub mod speech;
 #[cfg(any(feature = "gui", test))]
