@@ -5,7 +5,7 @@ import { h, clear, dirname } from "../dom";
 import type { Viewer, ViewerHost } from "./types";
 import { createDual } from "./dual";
 import { button, errText, refInside } from "./ui";
-import { calmStyles, doctypeOf, fillFrame, folderUrl, hasFrames, isHtmlDocument, isStill, linkOf, pageFolder, wantsToRun, wrapHtml } from "./pure";
+import { calmStyles, doctypeOf, folderUrl, hasFrames, isHtmlDocument, isStill, linkOf, onceHeard, pageFolder, wantsToRun, wrapHtml } from "./pure";
 import { askInFront, pageState, type PageState } from "../docs/page";
 import { projectPage, updateTask } from "../docs/pure";
 import { IS_WINDOWS } from "../platform";
@@ -186,7 +186,8 @@ export function createHtmlViewer(host: ViewerHost): Viewer {
       f.setAttribute("referrerpolicy", "no-referrer");
       const mine = crypto.randomUUID();
       // of another machine only the page itself is here
-      fillFrame(f, wrapHtml(mode === "still" ? still(text) : text, host.ctx.theme(), dirUrl(dir), mine, mode, dirUrl(here ? root : dir)), IS_WINDOWS);
+      const page = wrapHtml(mode === "still" ? still(text) : text, host.ctx.theme(), dirUrl(dir), mine, mode, dirUrl(here ? root : dir));
+      f.srcdoc = IS_WINDOWS ? onceHeard(page, api.fileUrl("")) : page;
       f.addEventListener("load", () => {
         // The frame went to another page after all, and that one is not still: back to this one.
         if (frame === f && isStillPage && settled) dual.rerender();

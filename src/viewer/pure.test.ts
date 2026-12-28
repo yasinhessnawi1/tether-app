@@ -10,7 +10,6 @@ import {
   detectEol,
   extOf,
   fileUrlOf,
-  fillFrame,
   folderUrl,
   fitScale,
   frontMatterToFence,
@@ -28,6 +27,7 @@ import {
   mermaidFetches,
   namesOwnHost,
   networkRefs,
+  onceHeard,
   pageCsp,
   parseDelimited,
   hasFrames,
@@ -659,35 +659,31 @@ describe("markdown source helpers", () => {
   });
 });
 
-describe("fillFrame", () => {
-  const frame = (): { srcdoc: string; addEventListener: HTMLIFrameElement["addEventListener"]; loads(): void } => {
-    let heard: (() => void)[] = [];
-    return {
-      srcdoc: "",
-      addEventListener: (_: string, f: unknown, o?: unknown) => {
-        expect(o).toEqual({ once: true });
-        heard.push(f as () => void);
-      },
-      loads: () => {
-        const now = heard;
-        heard = [];
-        now.forEach((f) => f());
-      },
+describe("onceHeard", () => {
+  const PAGE = "<!doctype html><p>\"x\" \u2028</p><script>1</script>";
+  const run = async (answers: (n: number) => boolean): Promise<{ asked: string[]; wrote: string[] }> => {
+    const html = onceHeard(PAGE, "http://asset.localhost/");
+    const code = /^<!doctype html><script>((?:(?!<\/).)*)<\/script>$/s.exec(html)![1];
+    const asked: string[] = [];
+    const wrote: string[] = [];
+    const document = { open: () => wrote.push("open"), write: (t: string) => wrote.push(t), close: () => wrote.push("close") };
+    const fetch = (u: string, o: { mode: string }): Promise<void> => {
+      asked.push(o.mode + " " + u);
+      return answers(asked.length) ? Promise.resolve() : Promise.reject(new Error("nobody"));
     };
+    new Function("document", "fetch", "setTimeout", code)(document, fetch, (f: () => void) => queueMicrotask(f));
+    await new Promise((r) => setTimeout(r, 20));
+    return { asked, wrote };
   };
-  it("shows the page at once, and on Windows after an empty one", () => {
-    const mac = frame();
-    fillFrame(mac, "<p>x</p>", false);
-    expect(mac.srcdoc).toBe("<p>x</p>");
-    const win = frame();
-    fillFrame(win, "<p>x</p>", true);
-    expect(win.srcdoc).toBe("<!doctype html>");
-    win.loads();
-    expect(win.srcdoc).toBe("<p>x</p>");
-    // Wherever the page goes then, it is not put there again.
-    win.srcdoc = "elsewhere";
-    win.loads();
-    expect(win.srcdoc).toBe("elsewhere");
+  it("writes the page once its first question is answered", async () => {
+    const { asked, wrote } = await run((n) => n === 3);
+    expect(asked).toEqual(Array(3).fill("no-cors http://asset.localhost/"));
+    expect(wrote).toEqual(["open", PAGE, "close"]);
+  });
+  it("does not wait for ever", async () => {
+    const { asked, wrote } = await run(() => false);
+    expect(asked).toHaveLength(100);
+    expect(wrote).toEqual(["open", PAGE, "close"]);
   });
 });
 
