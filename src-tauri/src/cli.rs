@@ -720,6 +720,14 @@ fn uninstall(yes: bool, keep_logins: bool) -> Result<(), String> {
         left.push(format!("{}: {e}", fsops::cache_dir().display()));
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    if cfg!(target_os = "macos") {
+        for link in crate::link::remove(Path::new(&crate::util::home()), &exe) {
+            match link {
+                Ok(at) => println!("The link {} is gone.", at.display()),
+                Err(e) => left.push(e),
+            }
+        }
+    }
     if cfg!(feature = "gui") {
         by_hand = true;
         println!("Now delete the app itself: {}", exe.display());

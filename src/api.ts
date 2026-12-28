@@ -29,6 +29,8 @@ export interface Machine { id: MachineId; label: string; kind: "local" | "ssh" |
 /** What a machine says about itself. `direct`: the connection to it needs no relay; null for this one. */
 export interface About { os: string; arch: string; version: string; claude: boolean; direct: boolean | null; }
 
+export type CommandFound = { state: "found" | "other" | "add" | "taken"; at: string } | { state: "line"; line: string; file: string } | { state: "unknown" | "notInstalled" };
+
 /** One setting as a device shows it, which may be older or newer than this one. `to` empty: only shown, with `where` it is done. */
 export interface SettingOf { word: string; name: string; part: string; value: string; now: string; to: [word: string, text: string][]; where: string }
 export interface SettingsOf { settings: SettingOf[]; changes: { at: number; text: string }[]; note: string }
@@ -372,7 +374,7 @@ export interface PersonaPassed {
 }
 
 /** A message of the person, cut short. */
-export interface PersonaSaid { n: number; at: number; text: string; pasted: number; answer: string | null }
+export interface PersonaSaid { n: number; at: number; text: string; pasted: number; answer: string | null; /** what the short names in the answer stood for */ names: Record<string, string> }
 
 /** What goes when a message is forgotten, and what stays: transcripts are Claude's own files. */
 export interface PersonaGoes { notes: string[]; passed: string[]; items: string[]; closing: boolean; damaged: boolean; transcripts: string[]; in_head: boolean }
@@ -591,6 +593,10 @@ export const api = {
   settingsOf: (machine: MachineId) => invoke<SettingsOf>("settings_of", { machine }),
   /** With `ask` in the answer nothing was changed: the person has to say yes to it first, then `sure`. */
   settingsSetOn: (machine: MachineId, word: string, to: string, sure: boolean) => invoke<SettingDone>("settings_set", { machine, word, to, sure }),
+  /** Whether the person's own terminals on this Mac find `tether`. */
+  commandLook: () => invoke<CommandFound>("command_look"),
+  /** Puts the link. For the person's click alone. */
+  commandAdd: () => invoke<CommandFound>("command_add"),
   /** What other computers changed in the settings here, the newest last. */
   settingsChanges: () => invoke<{ at: number; text: string }[]>("settings_changes"),
   /** What Claude remembers on this computer, per account. */
@@ -650,6 +656,11 @@ export const api = {
   /** A digit for a note on Claude's screen. First without `at`: "stands" says that one could go now. Then with the `at` it gave,
    *  once the screen was looked at again. Only for the person who has just pressed it. */
   talkDigit: (tab: string, digit: number, at?: number) => invoke<{ out: Outcome; at: number }>("talk_digit", { tab, digit, at: at ?? null }),
+  /** Claude's own dictation. "can": whether the page can use it, "on": turns it on. "hold" lasts as long as the person
+   *  speaks; meanwhile "held", "go" (let go) "quiet" (Claude writes nothing down any more) and "unsure" (its lines never said that it does) say how it goes. */
+  talkVoice: <T = boolean>(tab: string, act: "can" | "on" | "hold" | "held" | "go" | "quiet" | "unsure") => invoke<T>("talk_voice", { tab, act }),
+  /** Tether's own, on a Mac. Its words come with the event tether://dictate. Without "held" it ends after a moment. */
+  dictate: (act: "start" | "held" | "stop" | "cancel", id: number) => invoke<void>("dictate", { act, id }),
   /** Lays words at the prompt of a session; the person sends them. Rejects with the reason, and then nothing was written. */
   talkLay: (tab: string, text: string) => invoke<void>("talk_lay", { tab, text }),
   /** Reads, stops or writes to one of what runs beside a session; the last two only for the person who has just pressed.
