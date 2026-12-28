@@ -306,9 +306,9 @@ pub(super) mod tests {
             assert_eq!(find_in(line("a", origin.clone(), 1, "x").as_bytes(), "a").0.own.map(|s| s.kind), kind, "{origin}");
         }
         assert_eq!(find_in(line("a", typed(), 1, "x").replace("\"timestamp\"", "\"when\"").as_bytes(), "a").0.own, None);
-        assert_eq!(of(&json!({})), (Record::default(), false));
+        assert_eq!(of(&json!({}), None), (Record::default(), false));
         let nowhere = std::env::temp_dir().join("tether-no-such-folder/s.jsonl");
-        assert_eq!(of(&json!({ "transcript_path": nowhere, "prompt_id": "a" })), (Record::default(), true), "it may still come");
+        assert_eq!(of(&json!({ "transcript_path": nowhere, "prompt_id": "a" }), None), (Record::default(), true), "it may still come");
     }
 
     #[test]
@@ -319,10 +319,10 @@ pub(super) mod tests {
         let long = json!({ "type": "user", "promptId": "b", "toolUseResult": "x".repeat(1000) }).to_string() + "\n";
         std::fs::write(&file, line("a", typed(), 1, "x") + &line("b", given(), 2, "y") + &long.repeat(6000)).unwrap();
         let hook = |id: &str, agent: Option<&str>| json!({ "transcript_path": file, "prompt_id": id, "agent_id": agent });
-        assert_eq!(kinds(&of(&hook("b", None)).0), (Some(Kind::Persona), vec![Kind::Typed], false));
+        assert_eq!(kinds(&of(&hook("b", None), None).0), (Some(Kind::Persona), vec![Kind::Typed], false));
         // A fork: all of them have one name, and the newest is the last.
         std::fs::write(&file, line("f", typed(), 1, "x") + &line("f", given(), 2, "y")).unwrap();
-        assert_eq!(kinds(&of(&hook("f", None)).0), (Some(Kind::Persona), vec![Kind::Typed], true));
+        assert_eq!(kinds(&of(&hook("f", None), None).0), (Some(Kind::Persona), vec![Kind::Typed], true));
         // A helper has the name of the turn that started it, in its own file.
         std::fs::write(&file, line("a", given(), 1, "x") + &line("b", typed(), 2, "y")).unwrap();
         let helper = |at: &str, deep: u32| {
@@ -333,7 +333,7 @@ pub(super) mod tests {
         helper("w/1/agent-h2", 1);
         helper("agent-h3", 2);
         for (agent, kind) in [("h1", Some(Kind::Persona)), ("h2", Some(Kind::Persona)), ("h3", None), ("h4", None), ("../h1", None)] {
-            assert_eq!(kinds(&of(&hook("b", Some(agent))).0).0, kind, "{agent}");
+            assert_eq!(kinds(&of(&hook("b", Some(agent)), None).0).0, kind, "{agent}");
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

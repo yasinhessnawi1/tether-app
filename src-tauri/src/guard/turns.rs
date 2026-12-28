@@ -1306,13 +1306,13 @@ mod tests {
             if kind != Kind::Persona {
                 push(self.known.came.entry(TAB.into()).or_default(), Came { id: id.into(), by, words: mark(words), ours: false, at: self.at + 30 });
             }
-            self.starts.insert(0, (id.into(), Start { id: id.into(), kind, at: self.at, words: mark(words) }));
+            self.starts.insert(0, (id.into(), Start { id: id.into(), kind, at: self.at, words: mark(words), into: None }));
         }
 
         fn record(&self, id: &str) -> Record {
             let n = self.starts.iter().position(|(i, _)| i == id);
             let some = |all: &[(String, Start)]| all.iter().map(|(_, s)| s.clone()).collect();
-            n.map(|n| Record { own: Some(self.starts[n].1.clone()), twice: false, before: some(&self.starts[n + 1..]), after: some(&self.starts[..n]) }).unwrap_or_default()
+            n.map(|n| Record { own: Some(self.starts[n].1.clone()), twice: false, before: some(&self.starts[n + 1..]), after: some(&self.starts[..n]), to: 0 }).unwrap_or_default()
         }
 
         /// `helper`: with the turn that started it, as far as that is known.
