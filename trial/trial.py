@@ -30,8 +30,17 @@ def look(path):
     except Exception as e:
         return repr(e)
     return {"own": own, "last": last, "lines": n}
+def waits():
+    import time
+    t = time.time()
+    while time.time() - t < 8:
+        l = look(d["transcript_path"])
+        if isinstance(l, dict) and l["own"]:
+            break
+        time.sleep(0.01)
+    return [round((time.time() - t) * 1000), l]
 if name in ("UserPromptSubmit", "PreToolUse"):
-    open(r + "/hooks.jsonl", "a").write(json.dumps({"event": name, "id": str(d.get("prompt_id"))[:4], "what": d.get("prompt") or d["tool_input"].get("command") or "agent", "agent": d.get("agent_id"), "source": d.get("source"), "file": os.path.basename(d["transcript_path"])[:8], "sees": look(d["transcript_path"])}) + "\\n")
+    open(r + "/hooks.jsonl", "a").write(json.dumps({"event": name, "id": str(d.get("prompt_id"))[:4], "what": d.get("prompt") or d["tool_input"].get("command") or "agent", "agent": d.get("agent_id"), "source": d.get("source"), "file": os.path.basename(d["transcript_path"])[:8], "sees": waits() if name == "PreToolUse" else None}) + "\\n")
 if d["hook_event_name"] == "UserPromptSubmit" and os.path.exists(r + "/block"):
     print(json.dumps({"decision": "block", "reason": "Held.", "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True}}))
 """)
@@ -169,21 +178,6 @@ tell(s, "A typed")
 s.give(do="submit", text="P " + run("true given"))
 time.sleep(4)
 tell(s, "B given by the mod")
-s.give(do="submit", text="P " + run("sleep 5; true p1", "sleep 5; true p2", "true p3"))
-time.sleep(2)
-s.says(run("sleep 3; true mine-into-it", "true mine-2"))
-time.sleep(18)
-tell(s, "C the person writes into the turn of the mod")
-s.says(run("sleep 5; true m1", "sleep 5; true m2", "true m3"))
-time.sleep(2)
-s.give(do="submit", text="P " + run("true waited"))
-time.sleep(18)
-tell(s, "D the mod gives one while the person's turn runs")
-s.says(run("sleep 5; true n1", "sleep 5; true n2", "true n3"))
-time.sleep(2)
-s.give(do="submit", text="P " + run("true went-into", "true went-into-2"), wait=False)
-time.sleep(18)
-tell(s, "D2 the same, into it")
 s.says("word by word")
 time.sleep(2)
 s.says(run("true typed-queued"))
@@ -208,18 +202,6 @@ tell(s, "F3 it was the mod's, and ends after a turn of the person")
 s.give(do="submit", text="P " + run("AGENT true child-of-p", "true p-after-child"))
 time.sleep(12)
 tell(s, "G a helper in the mod's turn")
-s.give(do="submit", text="P " + run("BG AGENT sleep 8; true late-child-1; true late-child-2"))
-time.sleep(4)
-s.says(run("true mine-meanwhile"))
-time.sleep(18)
-tell(s, "G2 a helper of the mod's turn outlives it, and the person has written")
-s.give(do="submit", text="P think first")
-time.sleep(2)
-s.keys("\x1b")
-time.sleep(2)
-s.give(do="submit", text="P " + run("true after-escape"))
-time.sleep(4)
-tell(s, "K after Escape")
 s.ends()
 BASE[0] = 1000
 s = Session("--resume", ONE, *MORE)
