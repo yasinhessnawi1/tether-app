@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import type { PersonaGoes, PersonaNote, PersonaProject, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn } from "../api";
 import { foldsOf } from "./parts";
-import { ACCOUNT_TEXTS, accountLine, askedFor, busyOf, buttonsOf, calm, changedWords, countedLines, dayKey, dayLine, doingWord, draftOf, emptyLine, folderLine, folderList, fromLine, goesLines, goneLine, hintLine, howLong, isForgotten, keyDoes, kindWord, leftOut, looks, mainLine, mayWake, missing, movedUp, nameNote, needsTerminal, noteActs, notedAt, noteLine, notMarked, ordered, partsOf, passedLine, pieces, projectSays, protectionPage, refName, rightsOf, setupTexts, shortTime, signedOut, sorted, stateLine, stillLine, throughLine, timeOf, tooLong, turnActs, turnLine, type Draft, unmarked, usedLine, waitsOf, withOwn } from "./pure";
+import { ACCOUNT_TEXTS, accountLine, actLine, askedFor, busyOf, buttonsOf, calm, changedWords, countedLines, dayKey, dayLine, doingWord, draftOf, emptyLine, folderLine, folderList, fromLine, goesLines, goneLine, hintLine, howLong, isForgotten, keyDoes, kindWord, leftOut, looks, mainLine, mayWake, missing, movedUp, nameNote, needsTerminal, noteActs, notedAt, noteLine, notMarked, ordered, partsOf, passedLine, pieces, projectSays, protectionPage, refName, rightsOf, setupTexts, shortTime, signedOut, sorted, stateLine, stillLine, throughLine, timeOf, tooLong, turnActs, turnLine, type Draft, unmarked, usedLine, waitsOf, withOwn } from "./pure";
 
 const HOUR = 3_600_000;
 const tick = (id: string, o: Partial<PersonaTick> = {}): PersonaTick => ({ id, name: id, folders: [{ machine: "this computer", here: true, folder: "/w/" + id }], open: false, seen: 1, sessions: 0, has_keeper: false, ...o });
@@ -23,6 +23,7 @@ const shown = (o: Partial<PersonaShown> = {}): PersonaShown => ({
   passed: [],
   counted: null,
   rights: {},
+  acts: [],
   on: false,
   today: { usd: 0, turns: 0 },
   changed: [],
@@ -403,6 +404,15 @@ describe("the keepers", () => {
     expect(throughLine({ ...t, what: "push", of: "" }, t.at)).toContain("Push of main at 0123456, from /w/a");
     expect(throughLine({ ...t, what: "merge", of: "#7" }, t.at)).toContain("Merge of #7 into main at 0123456");
     expect(throughLine({ ...t, what: "deploy", of: "make deploy-dev", commit: "" }, t.at)).toContain("Deploy: make deploy-dev, from");
+  });
+
+  it("says of a session that was told to go on what became of it", () => {
+    const a = { n: 1, at: 1, who: "Ada", project: "p", title: null, open: 1, state: "told" as const, works: true };
+    expect(actLine(a, a.at)).toMatch(/^Ada told it to go on, \d\d:\d\d, with 1 task open\. It works on that now\.$/);
+    expect(actLine({ ...a, works: false, open: 2 }, a.at)).toMatch(/2 tasks open\. It has stopped again\.$/);
+    expect(actLine({ ...a, state: "stopped" }, a.at)).toContain("You stopped it.");
+    for (const state of ["not", "will", "before"] as const) expect(actLine({ ...a, state }, a.at)).toMatch(/^Ada wanted it to go on/);
+    expect(looks(shown({ acts: [a] }))).not.toBe(looks(shown({ acts: [{ ...a, works: false }] })));
   });
 
   it("says beside a name who is awake and where something waits", () => {

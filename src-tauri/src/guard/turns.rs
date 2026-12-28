@@ -61,6 +61,7 @@ const ASKS: &[&str] = &["default", "acceptEdits", "plan", "dontAsk", "auto"];
 pub(super) const FILE: &str = "guard.json";
 const SAID_NO: &str = "You said No to a permission there.";
 const UNKNOWN: &str = "Tether cannot tell from Claude's record who spoke last in this session, or whether you said No there.";
+const UNWRITTEN: &str = "It is stopped. That could not be written down: do not quit Tether before the disk has room again.";
 const NO_SESSION: &str = "Tether does not know yet which session this is.";
 const UNSAID: &str = "A persona has spoken in this session, and Claude has not written down who began this turn, or not in a way that Tether knows.";
 
@@ -137,6 +138,8 @@ pub struct Right {
     pub own: Option<String>,
     /// A persona may set sessions going that ask for no permission.
     pub unasked: bool,
+    /// A persona may tell a session here to go on while the person is away, see `persona::acts`.
+    pub goes: bool,
     /// Where each branch and each deploy goes, as the person has said it. What does not stand here waits.
     pub marks: Marks,
     /// It ended because Tether started again, and this was the repository. The person has to give it anew. Until
@@ -649,7 +652,7 @@ impl Guard {
         let mut known = read(&file).unwrap_or_else(|| Known { marks: if first { Spoken::default() } else { Spoken::lost() }, ..Known::default() });
         for r in &mut known.rights {
             r.was = r.own.take().or(r.was.take());
-            r.unasked = false;
+            (r.unasked, r.goes) = (false, false);
         }
         (s.known, s.file) = (known, Some(file));
         s.save();
@@ -864,20 +867,32 @@ impl Guard {
     /// wait do not begin, and a turn of one does nothing more, until the person writes there. Before anything of it is
     /// broken off. If it cannot be written down it holds as long as Tether runs, and the person hears of it.
     pub(crate) fn stop(&self, tab: &str, why: &str) -> Result<(), String> {
-        const UNWRITTEN: &str = "It is stopped. That could not be written down: do not quit Tether before the disk has room again.";
+        let session = self.lock().known.here.get(tab).map(|h| h.session.clone()).filter(|n| !n.is_empty()).ok_or(NO_SESSION)?;
+        let Err(e) = self.stop_in(&session, why) else { return Ok(()) };
         let mut s = self.lock();
-        let session = s.known.here.get(tab).map(|h| h.session.clone()).filter(|n| !n.is_empty()).ok_or(NO_SESSION)?;
-        s.known.marks.stop(&session, now(), why);
+        s.missed.insert(tab.into(), Missed { at: now(), text: UNWRITTEN.into() });
+        let all = s.missed.clone();
+        drop(s);
+        self.tell(all);
+        Err(e)
+    }
+
+    /// The same for a session, wherever it is.
+    pub(crate) fn stop_in(&self, session: &str, why: &str) -> Result<(), String> {
+        let mut s = self.lock();
+        s.known.marks.stop(session, now(), why);
         if s.save() {
             return Ok(());
         }
         // The old one says nothing of it. A file that is missing counts as a Stop.
         let _ = s.file.as_ref().map(std::fs::remove_file);
-        s.missed.insert(tab.into(), Missed { at: now(), text: UNWRITTEN.into() });
-        let all = s.missed.clone();
-        drop(s);
-        self.tell(all);
         Err(UNWRITTEN.into())
+    }
+
+    /// Why no persona writes in this session now.
+    pub(crate) fn stopped_in(&self, session: &str) -> Option<String> {
+        let s = self.lock();
+        s.known.marks.stopped(session, s.known.seen.get(session)).map(String::from)
     }
 
     /// The person said No to a permission in this terminal. Where no persona ever was, Claude's record says it to the
@@ -891,9 +906,8 @@ impl Guard {
 
     /// Why no persona writes there now. None: nobody has stopped it.
     pub fn stopped(&self, tab: &str) -> Option<String> {
-        let s = self.lock();
-        let session = &s.known.here.get(tab)?.session;
-        s.known.marks.stopped(session, s.known.seen.get(session)).map(String::from)
+        let session = self.lock().known.here.get(tab)?.session.clone();
+        self.stopped_in(&session)
     }
 
     /// Whether the newest turn there was begun by words of a persona, or has them in it.

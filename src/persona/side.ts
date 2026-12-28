@@ -1,9 +1,9 @@
-import type { PersonaItem, PersonaPassed, PersonaProject, PersonaSession, PersonaShown, Reported } from "../api";
+import type { PersonaAct, PersonaItem, PersonaPassed, PersonaProject, PersonaSession, PersonaShown, Reported } from "../api";
 import { h } from "../dom";
 import type { Sign } from "../ui/icons";
 import { calmButton } from "./button";
 import { fold, line, quiet, type Folds } from "./parts";
-import { accountLine, askedFor, busyOf, countedLines, doingWord, kindWord, leftOut, movedUp, passedLine, projectSays, rightsOf, shortTime, stillLine, timeOf, waitsOf } from "./pure";
+import { accountLine, actLine, askedFor, busyOf, countedLines, doingWord, kindWord, leftOut, movedUp, passedLine, projectSays, rightsOf, shortTime, stillLine, timeOf, waitsOf } from "./pure";
 
 export interface SideActs {
   /** Goes to what a short name stands for. */
@@ -25,6 +25,8 @@ export interface SideActs {
   knows(): void;
   /** Changes the list, as the person's own wish. */
   list(op: "done" | "drop" | "order", ids: string[]): void;
+  /** Ends what a persona set going. */
+  stop(act: PersonaAct): void;
   /** Deletes what a keeper left. */
   drop(note: PersonaPassed): void;
   /** Counting on or off, or all of it deleted. */
@@ -109,6 +111,25 @@ function passed(s: PersonaShown, acts: SideActs): HTMLElement | null {
     ...first.map(row),
     rest.length > 0 && h("details", null, h("summary", { class: "psn-dim", "data-key": "passed more" }, `${rest.length} more`), rest.map(row)),
     h("div", { class: "psn-dim" }, `Their own words, not yours. They allow nothing and wake nobody. What ${above} got may still be in its talk after you delete it here.`),
+  );
+}
+
+/** What was done while the person was away. A Stop counts for the session, also while its words are on their way. */
+function done(s: PersonaShown, acts: SideActs): HTMLElement | null {
+  if (!s.acts.length) return null;
+  const now = Date.now();
+  const row = (a: PersonaAct) => {
+    const name = [a.title ?? "A session that is not here any more", s.projects.find((p) => p.id === a.project)?.name].filter(Boolean).join(", ");
+    return h("div", { class: "psn-session" }, h("div", { class: "psn-what" }, h("div", null, name), h("div", { class: "psn-dim" }, actLine(a, now))), (a.state === "told" || a.state === "will") && quiet(calmButton("Stop", () => acts.stop(a), "act " + a.n)));
+  };
+  const [first, rest] = [s.acts.slice(0, 5), s.acts.slice(5)];
+  const works = s.acts.filter((a) => a.works).length;
+  return fold(
+    acts.folds,
+    "acts",
+    { title: "Told to go on without you", says: works ? `${works} ${works === 1 ? "works" : "work"} now` : timeOf(s.acts[0].at, now), open: works > 0, class: "psn-did" },
+    ...first.map(row),
+    rest.length > 0 && h("details", null, h("summary", { class: "psn-dim", "data-key": "acts more" }, `${rest.length} more`), rest.map(row)),
   );
 }
 
@@ -223,6 +244,7 @@ export function side(s: PersonaShown, acts: SideActs): HTMLElement {
           s.still.length > 5 && h("div", { class: "psn-dim" }, `${s.still.length - 5} more.`),
           acts.settings && h("div", { class: "psn-acts" }, small("Not this kind", "quiet", acts.quietStill)),
         ),
+      done(s, acts),
       passed(s, acts),
     ),
     (o.projects.length > 0 || left.length > 0) &&

@@ -34,6 +34,8 @@
 .tk-block { margin-bottom: 14px; font-size: calc(15px * var(--text-scale, 1)); line-height: calc(24px * var(--text-scale, 1)); overflow-wrap: anywhere; content-visibility: auto; contain-intrinsic-size: auto 60px; }
 .tk-said { margin: 28px 0 14px; padding: 10px 14px; border-radius: 8px; background: var(--bg-raised); white-space: pre-wrap; }
 .tk-col > .tk-said:first-child { margin-top: 0; }
+.tk-said.is-theirs { background: none; border: 1px solid var(--border); color: var(--fg-muted); }
+.tk-from { font-size: calc(12px * var(--text-scale, 1)); color: var(--fg-muted); margin-bottom: 4px; }
 .tk-said time { float: right; margin-left: 12px; font-size: calc(12px * var(--text-scale, 1)); color: var(--fg-faint); }
 .tk-new { font-size: calc(12px * var(--text-scale, 1)); line-height: calc(18px * var(--text-scale, 1)); color: var(--fg-faint); }
 .tk-block.is-found { outline: 2px solid var(--accent); outline-offset: 6px; border-radius: 2px; }

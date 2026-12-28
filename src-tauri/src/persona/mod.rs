@@ -16,6 +16,7 @@ use crate::pty::PtyManager;
 use crate::{machines, sessions, ssh, util};
 
 mod accepted;
+pub mod acts;
 pub mod answers;
 pub mod awake;
 pub mod block;
@@ -173,6 +174,8 @@ struct Inner {
     wished: Mutex<HashMap<Id, String>>,
     /// Held from reading a file until it is written again. Before `memory` and `talks`, when they are held too.
     files: Mutex<()>,
+    /// Held while a session is told to go on, until what became of it is written down. Before `files`.
+    acts: Mutex<()>,
     /// The short names, the same on the page and in the talk.
     refs: Mutex<overview::Refs>,
     /// What they remember. Taken alone or after `awake` or `files`, and before `talks`.

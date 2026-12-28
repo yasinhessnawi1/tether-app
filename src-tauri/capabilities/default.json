@@ -171,6 +171,7 @@
     "allow-persona-right-card",
     "allow-persona-right-give",
     "allow-persona-right-take",
+    "allow-persona-act-stop",
     "allow-persona-right-main",
     "allow-persona-leave",
     "allow-persona-uncount",

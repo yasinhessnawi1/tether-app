@@ -29,7 +29,7 @@ const PACKAGES: usize = 50;
 const OTHERS: usize = 300;
 const TREES: usize = 40;
 /// Changed when the card says something else than before of what is given, so that no older click counts for it.
-const TERMS: u32 = 1;
+const TERMS: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Place {
@@ -87,6 +87,12 @@ pub struct Card {
     pub gaps: Vec<Gap>,
     /// Sessions that a persona started and that the guard does not hold as the others.
     pub loose: Vec<String>,
+    /// A persona may tell sessions here to go on while the person is away.
+    pub goes: bool,
+    /// Who would do that.
+    pub goer: String,
+    /// Why nobody would, on this computer.
+    pub goes_not: Option<&'static str>,
     /// The sum of what is given. A click names it.
     pub seen: String,
     pub problem: Option<String>,
@@ -305,6 +311,9 @@ impl Personas {
             ways,
             why_not,
             through,
+            goes: right.as_ref().is_some_and(|r| r.goes && r.own.is_some()),
+            goer: self.who_acts(dir, project).map_or_else(|_| "The persona".into(), |(_, name)| name),
+            goes_not: (!cfg!(any(target_os = "macos", windows))).then_some("Here Tether cannot see that you are away, so it does nothing yet."),
             loose: guard.loose(),
             gaps: GAPS.iter().map(|(what, such_as)| Gap { what, such_as }).collect(),
             seen,
@@ -313,7 +322,7 @@ impl Personas {
     }
 
     /// The person has read the card and clicked. `seen`: of what they read. `marks`: as they stood there.
-    pub fn right_give(&self, dir: &Path, guard: &Guard, door: &Path, project: &ProjectId, seen: &str, marks: Marks) -> Result<(), String> {
+    pub fn right_give(&self, dir: &Path, guard: &Guard, door: &Path, project: &ProjectId, seen: &str, marks: Marks, goes: bool) -> Result<(), String> {
         let card = self.right_card(dir, guard, door, project)?;
         if let Some(why) = card.why_not {
             return Err(why);
@@ -325,7 +334,7 @@ impl Personas {
             return Err("Something is marked that is not on this card. Read it once more.".into());
         }
         let folders = card.folders.iter().map(|p| PathBuf::from(&p.folder)).collect();
-        guard.grant(Right { project: project.to_string(), at: shelf::now(), folders, own: card.repo, marks, ..Right::default() })
+        guard.grant(Right { project: project.to_string(), at: shelf::now(), folders, own: card.repo, marks, goes, ..Right::default() })
     }
 }
 
@@ -385,7 +394,7 @@ mod tests {
         }
 
         fn mark(&self, seen: &str, marks: &[(&str, Mark)]) -> Result<(), String> {
-            self.all.right_give(&self.dir, &self.guard, &self.dir, &self.id, seen, marks.iter().map(|(k, m)| (k.to_string(), *m)).collect())
+            self.all.right_give(&self.dir, &self.guard, &self.dir, &self.id, seen, marks.iter().map(|(k, m)| (k.to_string(), *m)).collect(), false)
         }
     }
 
@@ -404,6 +413,12 @@ mod tests {
         let r = &s.guard.rights()[0];
         assert_eq!((r.project.clone(), r.own.as_deref(), r.unasked, r.folders.clone()), (s.id.to_string(), Some("Some/Shop"), false, vec![s.dir.join("shop")]));
         assert_eq!((s.card().is, rights_of(&s.guard)[&s.id.to_string()]), ("given", "given"));
+        // A right alone sets nothing going. That is a tick of its own, and it is taken back the same way.
+        assert!(!s.guard.rights()[0].goes && !s.card().goes);
+        for goes in [true, false] {
+            s.all.right_give(&s.dir, &s.guard, &s.dir, &s.id, &s.card().seen, Marks::new(), goes).unwrap();
+            assert_eq!((s.guard.rights()[0].goes, s.card().goes), (goes, goes));
+        }
         // What changed since then is said, and what is in force stays what was clicked.
         run(&s.dir.join("shop"), &["remote", "set-url", "origin", "git@github.com:some/else.git"]);
         s.folders(&["shop", "other"]);

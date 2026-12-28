@@ -310,11 +310,19 @@ export interface RightCard {
   gaps: { what: string; suchAs: string[] }[];
   /** Sessions that a persona started and that the guard does not hold as the others. */
   loose: string[];
+  /** A persona may tell sessions here to go on while the person is away, who that is, and why nobody would on this computer. */
+  goes: boolean;
+  goer: string;
+  goesNot: string | null;
   seen: string;
   problem: string | null;
 }
 /** Whether GitHub protects the first branch. part: some may pass it by. */
 export interface RightMain { branch: string | null; is: "yes" | "part" | "no" | "unknown" }
+
+/** A session that was told to go on. will: about to be, and nobody knows whether it was. not: something came in between.
+    works: it works in the turn that began so. */
+export interface PersonaAct { n: number; at: number; who: string; project: string; title: string | null; open: number; state: "will" | "told" | "not" | "stopped" | "before"; works: boolean }
 
 export interface PersonaStill { id: string; project: string; name: string; title: string; since: number }
 
@@ -346,6 +354,8 @@ export interface PersonaShown {
   counted: PersonaCounted | null;
   /** By project. */
   rights: Record<string, "given" | "ended">;
+  /** What was done without the person, the newest first. */
+  acts: PersonaAct[];
   /** The switch. */
   on: boolean;
   today: PersonaUsed;
@@ -782,8 +792,11 @@ export const api = {
   /** Who the keeper of this project would be. Writes nothing. */
   personaRightCard: (project: string) => invoke<RightCard>("persona_right_card", { project }),
   /** Only at the person's own click on that card. */
-  personaRightGive: (project: string, seen: string, marks: Record<string, RightMark>) => invoke<void>("persona_right_give", { project, seen, marks }),
+  personaRightGive: (project: string, seen: string, marks: Record<string, RightMark>, goes: boolean) => invoke<void>("persona_right_give", { project, seen, marks, goes }),
   personaRightTake: (project: string) => invoke<void>("persona_right_take", { project }),
+  /** Ends the turn of that session when it is still the one that began so. It is told nothing more. */
+  /** True: the session had not begun with it. */
+  personaActStop: (n: number) => invoke<boolean>("persona_act_stop", { n }),
   personaRightMain: (repo: string) => invoke<RightMain>("persona_right_main", { repo }),
   personaDraft: (project: string, goal: string) => invoke<PersonaDraft>("persona_draft", { project, goal }),
   /** Only at the click of the person, with the sum of what they read. */

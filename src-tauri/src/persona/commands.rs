@@ -44,6 +44,10 @@ pub fn set_up(app: &AppHandle, exe: String) {
         let m = crate::memory::look(&[]);
         counting::Room::of(m.total, m.level, m.top.first().map_or(0, |p| p.bytes))
     };
+    let acts = app.clone();
+    if let Err(e) = std::thread::Builder::new().name("acts".into()).spawn(move || super::acts::run(&acts.state::<Personas>(), &acts.state::<PtyManager>(), crate::app::idle_seconds, room)) {
+        eprintln!("acts: {e}");
+    }
     let count = move || counting::run(&app.state::<Personas>(), || overview::here(&app.state::<PtyManager>()), crate::app::idle_seconds, room);
     if let Err(e) = std::thread::Builder::new().name("counting".into()).spawn(count) {
         eprintln!("counting: {e}");
@@ -55,8 +59,15 @@ pub fn set_up(app: &AppHandle, exe: String) {
 pub async fn persona_show(webview: Webview, app: AppHandle, id: Id) -> Result<Shown, String> {
     own(&webview)?;
     off(move || {
-        let mut shown = app.state::<Personas>().shown(&id, &super::dir(), look(&app), here()?, &util::home(), shelf::now());
-        shown.rights = rights::rights_of(app.state::<PtyManager>().guard());
+        let found = look(&app);
+        let titles: Vec<(String, String)> = found.rows.iter().map(|r| (r.session_id.clone(), r.title.clone())).collect();
+        let mut shown = app.state::<Personas>().shown(&id, &super::dir(), found, here()?, &util::home(), shelf::now());
+        let ptys = app.state::<PtyManager>();
+        shown.rights = rights::rights_of(ptys.guard());
+        match app.state::<Personas>().acts(&id, &super::dir(), &ptys, &titles) {
+            Ok(all) => shown.acts = all,
+            Err(e) => shown.problem = Some(shown.problem.map_or(e.clone(), |p| format!("{p} {e}"))),
+        }
         Ok(shown)
     })
     .await
@@ -114,9 +125,9 @@ pub async fn persona_right_card(webview: Webview, app: AppHandle, project: Proje
 
 /// Only at the person's own click on that card. `seen`: the sum of what stood there.
 #[tauri::command]
-pub async fn persona_right_give(webview: Webview, app: AppHandle, project: ProjectId, seen: String, marks: crate::guard::Marks) -> Result<(), String> {
+pub async fn persona_right_give(webview: Webview, app: AppHandle, project: ProjectId, seen: String, marks: crate::guard::Marks, goes: bool) -> Result<(), String> {
     own(&webview)?;
-    off(move || app.state::<Personas>().right_give(&super::dir(), app.state::<PtyManager>().guard(), &machines::config_dir(), &project, &seen, marks)).await
+    off(move || app.state::<Personas>().right_give(&super::dir(), app.state::<PtyManager>().guard(), &machines::config_dir(), &project, &seen, marks, goes)).await
 }
 
 /// Holds from the next command of a session on.
@@ -124,6 +135,13 @@ pub async fn persona_right_give(webview: Webview, app: AppHandle, project: Proje
 pub async fn persona_right_take(webview: Webview, app: AppHandle, project: ProjectId) -> Result<(), String> {
     own(&webview)?;
     off(move || app.state::<PtyManager>().guard().take(&project.to_string())).await
+}
+
+/// Ends what a persona set going, and that session is told nothing more by one. True: it had not begun.
+#[tauri::command]
+pub async fn persona_act_stop(webview: Webview, app: AppHandle, n: u64) -> Result<bool, String> {
+    own(&webview)?;
+    off(move || app.state::<Personas>().stop_act(&super::dir(), &app.state::<PtyManager>(), n)).await
 }
 
 /// Whether GitHub guards the main branch there. Only asks.

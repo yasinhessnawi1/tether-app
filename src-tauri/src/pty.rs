@@ -475,6 +475,9 @@ pub enum Doing {
 /// So long the keys of the person are not read again.
 const KEYS_KNOWN: Duration = Duration::from_secs(20);
 
+/// Words of a persona went to a session, and nobody knows whether it has them.
+pub(crate) const SILENT: &str = "This session has not answered. Look whether it goes on.";
+
 /// What became of the words of a persona when the person stopped it.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -2193,7 +2196,6 @@ impl PtyManager {
     /// for the person's. Nothing goes through the box, and where the mod is not there nothing goes at all. Err: why not.
     pub fn give(&self, id: &str, words: &str) -> Result<(), String> {
         const NOT_TAKEN: &str = "This session did not take the words.";
-        const SILENT: &str = "This session has not answered. Look whether it goes on.";
         const NO_REST: &str = "This session is not at rest, or something of the person stands at its prompt.";
         let words = one_line(words);
         let words = words.trim();

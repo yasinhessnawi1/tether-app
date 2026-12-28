@@ -171,7 +171,11 @@ line = lambda n, what, **more: json.dumps({"at": at + n * 60000, "project": proj
 open(os.path.dirname(place) + "/let-through.jsonl", "w").write(line(1, "push", branch="legend", commit="4f1d2c3b5a69788796a5b4c3d2e1f00112233445") + line(2, "merge", branch="main", commit="4f1d2c3b5a69788796a5b4c3d2e1f00112233445", of="#12") + line(3, "unmarked", of="make deploy-dev"))
 open(place + "/passed.json", "w").write(passed)
 open(place + "/counted.json", "w").write(json.dumps({"until": 0, "days": {time.strftime("%Y-%m-%d"): {"messages": {"auto": 38, "plan": 4}, "pushes": 6, "stops": {"permission": 3, "question": 2, "tasks": 4, "unclear": 5}, "away": {"fine": 19800, "tight": 3600, "asleep": 12600}}}}))
-open(place + "/accepted.json", "w").write(json.dumps({"notes.json": notes, "projects.json": known, "passed.json": passed}))
+# A session that a persona told to go on, twice. It is not on this computer any more.
+told = lambda n, state: {"n": n, "at": at + n * 60000, "who": "varde", "project": project, "session": "s", "open": n + 1, "before": str(n), "state": state}
+acts = json.dumps({"all": [told(1, "not"), told(2, "told")]}, indent=2)
+open(place + "/acts.json", "w").write(acts)
+open(place + "/accepted.json", "w").write(json.dumps({"notes.json": notes, "projects.json": known, "passed.json": passed, "acts.json": acts}))
 folder = account + "/projects/" + re.sub("[^A-Za-z0-9]", "-", place + "/home")
 os.makedirs(folder)
 open(folder + "/" + session + ".jsonl", "w").write("{}\n")
