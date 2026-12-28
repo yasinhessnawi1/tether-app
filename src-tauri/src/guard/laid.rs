@@ -49,6 +49,8 @@ struct Words {
     long: usize,
     whole: String,
     pieces: Vec<String>,
+    /// When they went in, or when Tether pressed the key. Not when their prompt began: Claude runs all hooks of a prompt
+    /// at once, and another one may have refused it before the guard was asked.
     at: u64,
     stage: Stage,
     /// Something of somebody else was on its way when these came into the box. It can have the same words, so a prompt
@@ -183,7 +185,7 @@ impl Laid {
         let ends = whole.max_by_key(|n| (self.texts[*n].long, self.texts[*n].stage == Stage::Keyed, std::cmp::Reverse(*n)));
         let entered = ends.map_or_else(|| found.iter().any(|(n, _)| self.texts[*n].stage != Stage::Keyed), |n| self.texts[n].stage == Stage::Entered);
         if let Some(n) = ends {
-            (self.texts[n].stage, self.texts[n].at) = (Stage::Begun, now());
+            self.texts[n].stage = Stage::Begun;
         }
         Some(entered)
     }
