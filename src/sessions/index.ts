@@ -29,6 +29,7 @@ import {
   accountKey,
   archiveWhy,
   byUse,
+  handOver,
   limitNow,
   limitText,
   noteLimits,
@@ -509,12 +510,11 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
         await go(() => startLogin(ctx, s.machine, t.name, t.envConfigDir));
         return why;
       }
-      if (runs) {
-        if (!(await ctx.endSession(s, true))) return "It is still running.";
-        s = { ...s, live: null };
-      }
-      // a no-op when the account's folder already resolves to the same file
-      const path = await api.switchAccount(s.machine, s.transcriptPath, t.configDir);
+      // The link is a no-op when the account's folder already resolves to the same file.
+      const was = s;
+      const path = await handOver(() => api.switchAccount(was.machine, was.transcriptPath, t.configDir), runs ? () => ctx.endSession(was, true) : null);
+      if (path === null) return "It is still running.";
+      if (runs) s = { ...s, live: null };
       // A local live pid tells openSession whether the process is the tab it closes or a
       // second writer elsewhere. Over ssh the pid cannot be matched to a tab, and the
       // check above already allows only the active tab's own process.

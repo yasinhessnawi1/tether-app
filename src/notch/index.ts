@@ -6,7 +6,7 @@ import { clear, h } from "../dom";
 import { lookAgain, onContrast } from "../look";
 import { icon, sign } from "../ui/icons";
 import { onlyStill } from "../ui/still";
-import { answers, details, DOUBT, first, folder, level, linesBelow, meant, putAnswer, questionsOf, isAsk, isForm, isOld, isWritten, replyOf, resting, restKey, signFor, tail, talkTo, visible, wants, waysOf, where, writtenOf, yesOrNo, type Ask, type Limits, type NotchState, type Put, type Question, type Talk, type Way } from "./pure";
+import { answers, details, DOUBT, first, folder, level, linesBelow, meant, meantFor, putAnswer, putKey, questionsOf, isAsk, isForm, isOld, isWritten, replyOf, resting, restKey, signFor, tail, talkTo, visible, wants, waysOf, where, writtenOf, yesOrNo, type Ask, type Limits, type NotchState, type Put, type Question, type Talk, type Way } from "./pure";
 
 /** A card that has just come cannot be answered yet: the click was meant for what was there before. */
 const CALM_MS = 600;
@@ -23,8 +23,7 @@ let ready = 0;
 let error = "";
 /** An answer is on its way, perhaps to another machine. */
 let going = false;
-/** The session that gets the words; empty: the first one. PUT: the question that is shown. */
-const PUT = "put";
+/** The session that gets the words, or `putKey` of a question that was put aside; empty: the first one. */
 let target = "";
 /** What was said and is already in the choice below it. */
 let used = "";
@@ -219,16 +218,18 @@ function talking(t: Talk): HTMLElement[] {
   const space = h("span", { class: "nt-space" });
   const away = button(t.stage === "heard" ? "Throw away" : "Close", () => void hush(), "nt-quiet");
   if (t.stage !== "heard") return [said(t), h("div", { class: "nt-buttons" }, space, away)];
-  const p = thePut();
+  // Another one may have come in front since: the words stay with the one they were for.
+  const p = meantFor(state.put, target, thePut());
   if (!state.sessions.length && !p) return [said(t), h("div", { class: "nt-where" }, "No session on this Mac can take it now."), h("div", { class: "nt-buttons" }, space, away)];
   // A question that was not shown may be hours old: the words are not for it unless the person says so.
   const r = theRest();
   const sessions = talkTo(state.sessions, state.seen && r && isAsk(r) && !first(state) ? r.tab : null);
   // never on to another session by itself: the click was meant for the one that was marked
-  target ||= sessions[0]?.id ?? PUT;
+  target ||= sessions[0]?.id ?? putKey(p!);
+  const forPut = p !== undefined && target === putKey(p);
   const to = state.sessions.find((s) => s.id === target);
   const send = async (): Promise<void> => {
-    if (p && target === PUT) return answerPut(p, putAnswer(p, t.text));
+    if (p && forPut) return answerPut(p, putAnswer(p, t.text));
     if (!to || performance.now() < ready) return;
     ready = performance.now() + CALM_MS;
     try {
@@ -246,10 +247,10 @@ function talking(t: Talk): HTMLElement[] {
   const list = sessions.slice(0, 6).map((s) => choice(s === to, () => { target = s.id; draw(); }, s.title, asked(s.id)));
   if (p) {
     const as = putAnswer(p, t.text).choice;
-    list.unshift(choice(target === PUT, () => { target = PUT; draw(); }, "Answer " + p.id + (as ? ": " + visible(as) : " in these words"), h("small", null, visible(p.ask))));
+    list.unshift(choice(forPut, () => { target = putKey(p); draw(); }, "Answer " + p.id + (as ? ": " + visible(as) : " in these words"), h("small", null, visible(p.ask))));
   }
   const main = button("Send", () => void send(), "nt-main");
-  main.disabled = !to && !(p && target === PUT);
+  main.disabled = !to && !forPut;
   // It could not go, and the words still stand here.
   const there = error && to ? button("Open the terminal", () => open(to.id)) : null;
   const a = to && written(to.id);

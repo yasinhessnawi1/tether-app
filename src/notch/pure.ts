@@ -201,6 +201,9 @@ export function putAnswer(p: Put, said: string): { choice: string | null; commen
   return { choice, comment: choice ? "" : said.trim() };
 }
 
+/** The question put aside that words are for: the one they were meant for, as long as it waits. */
+export const meantFor = (put: Put[], target: string, shown: Put | undefined): Put | undefined => put.find((p) => putKey(p) === target) ?? shown;
+
 const words = (s: string): string[] => s.toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "").match(/[\p{L}\p{N}]+/gu) ?? [];
 const NUMBERS = [["1", "one", "first"], ["2", "two", "second"], ["3", "three", "third"], ["4", "four", "fourth"]];
 /** Said around a name without changing what is meant. */

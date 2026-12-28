@@ -1845,6 +1845,27 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     return "three buttons at the top, one below the devices, and " + (await menuBar()).length + " lines";
   });
 
+  await check("what sessions ask, for another session", async () => {
+    await lower("Questions", ".shf-root");
+    const list = one(".shf-list");
+    const card = document.createElement("section");
+    card.className = "shf-card";
+    card.innerHTML = '<div class="shf-ask">Which harbour comes first?</div><button type="button">The north one</button>';
+    list.prepend(card);
+    const { look: read, find } = await import("./drive/screen");
+    const said = read("side", () => false);
+    let found: string;
+    try {
+      found = "found " + find({ name: "The north one" }, () => false).textContent;
+    } catch (e) {
+      found = String(e);
+    }
+    card.remove();
+    if (/harbour|north/.test(said) || !said.includes("shelf_read")) throw new Error("a session reads: " + said);
+    if (found.startsWith("found") || found.includes('] button "The north one"')) throw new Error("a session finds it: " + found);
+    return "not read, not found";
+  });
+
   await check("size of a web page", async () => {
     // The page says how wide it finds itself. Nothing is put into it: its web view shows it larger.
     if (!env.page) throw new Error("TETHER_SMOKE_PAGE is not set");
