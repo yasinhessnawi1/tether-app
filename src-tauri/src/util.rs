@@ -428,7 +428,6 @@ mod tests {
         d
     }
 
-    #[cfg(unix)]
     #[test]
     fn when_the_terminals_are_not_kept_somebody_hears_it() {
         told_if_not_kept(Ok(()), |_| panic!("nothing to say"));
@@ -441,6 +440,7 @@ mod tests {
         assert!(asked[..asked.find("None => {}").unwrap()].contains(".show(|_| {})"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_program_that_was_just_written_can_be_started_while_others_start() {
         let dir = temp_dir("written");
