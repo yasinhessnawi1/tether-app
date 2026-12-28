@@ -218,7 +218,7 @@ impl Personas {
             let at = crate::os::canonical(&r.cwd).unwrap_or_else(|_| r.cwd.clone().into());
             let Some(right) = given.iter().find(|g| g.project == project.to_string() && g.folders.iter().any(|f| at.starts_with(f))) else { continue };
             let Some((tab, _)) = tabs.iter().find(|(_, session)| *session == r.session_id) else { continue };
-            if s.doing(r) != "rests" || guard.stopped_in(&r.session_id).is_some() {
+            if s.doing.get(&r.session_id) != Some(&Doing::Rests) || s.doing(r) != "rests" || guard.stopped_in(&r.session_id).is_some() {
                 continue;
             }
             let had: Vec<&Act> = before.all.iter().filter(|a| a.session == r.session_id).collect();
