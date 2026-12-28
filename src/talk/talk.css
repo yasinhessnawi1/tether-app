@@ -144,8 +144,9 @@
 .tk-beside:empty { display: none; }
 .tk-beside h3 { margin: 0 0 4px; font-size: calc(13px * var(--text-scale, 1)); font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
 textarea.tk-beside-ask { height: auto; min-height: calc(48px * var(--text-scale, 1)); resize: vertical; }
-.tk-said:hover .tk-under { opacity: 1; }
-.tk-said .tk-under { margin: 2px 0 -6px; }
+.tk-back-here { float: right; margin-left: 12px; opacity: 0; user-select: none; -webkit-user-select: none; }
+.tk-back-here .tk-quiet { padding: 0 6px; font-size: calc(12px * var(--text-scale, 1)); }
+.tk-said:hover .tk-back-here, .tk-back-here:focus-within { opacity: 1; }
 .tk-back { max-height: 40vh; overflow-y: auto; }
 .tk-back-to { margin: 0 0 10px; padding-left: 10px; border-left: 2px solid var(--border); overflow-wrap: anywhere; }
 .tk-back-last { margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }

@@ -3232,6 +3232,62 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
         } finally {
           api.talkBeside = beside;
         }
+
+        // Back to an earlier message: every file by its name before a yes, what was done after it, and an undo.
+        const back = api.talkBack;
+        const acts: string[] = [];
+        const many = Array.from({ length: 40 }, (_, i) => ({ path: `/garden/beds/bed ${i + 1}.txt`, how: i === 0 ? "deleted" : i === 1 ? "back" : "changed" }));
+        let late = true;
+        let kept = false;
+        api.talkBack = async (_, act) => {
+          acts.push(act.do + ("mark" in act ? " " + act.mark + " " + act.talk : ""));
+          await sleep(50);
+          if (act.do === "last") return kept ? { undo: "a".repeat(24), at: Date.now(), files: many.slice(0, 39).map((f) => f.path) } : null;
+          if (act.do === "look") return { files: many, inserted: 61, deleted: 12, mark: "m1" };
+          if (act.do === "undo") return { done: many.slice(0, 39), left: [], undo: null, why: null };
+          if (late) return (late = false), { other: { files: many, inserted: 62, deleted: 12, mark: "m2" } };
+          kept = true;
+          return { done: many.slice(0, 39), left: [{ path: many[39].path, why: "Claude Code left it as it was." }], undo: "a".repeat(24), why: null };
+        };
+        const BACK = "Go back to an earlier message";
+        const says = (what: RegExp) => must(() => what.test(sheet()?.textContent ?? ""), () => "it does not say " + what + ": " + gist(sheet()?.textContent ?? "nothing"));
+        try {
+          await hand("type /rewind");
+          await key(KEY.escape);
+          await key(KEY.enter);
+          await opens(BACK);
+          await must(() => shown(".tk-back .tk-line-button").length > 1, "no message can be chosen");
+          await picture("dark-page-back-list");
+          await click(shown(".tk-back .tk-line-button")[0]);
+          await says(/40 files would change/);
+          if (shown(".tk-back-files li").length !== 40 || !/bed 40\.txt/.test(sheet().textContent ?? "")) throw new Error("not every file is named");
+          await must(() => document.activeElement?.textContent === "Cancel", () => "the keyboard is in " + named(document.activeElement));
+          await picture("dark-page-back");
+          await wants("Light");
+          await picture("light-page-back");
+          await wants("Dark");
+          await resize(SMALL);
+          await picture("dark-page-back-small");
+          fits("going back, small");
+          await resize(LARGE);
+          await click(one(".tk-sheet button", "Files and talk"));
+          await says(/Something has changed since you looked, so nothing was done/);
+          await click(one(".tk-sheet button", "Files and talk"));
+          await says(/Changed: 39 files[^]*Not changed: 1 file[^]*bed 40[^]*The talk stays as it is/);
+          await picture("dark-page-back-done");
+          await click(one(".tk-sheet button", "Done"));
+          await must(() => !sheet(), "it does not close");
+          await hand("type /undo");
+          await key(KEY.escape);
+          await key(KEY.enter);
+          await says(/You went back at/);
+          await click(one(".tk-sheet button", "Undo it"));
+          await says(/It is undone[^]*Changed: 39 files/);
+          if (acts.join() !== "last,look,go m1 true,go m2 true,last,undo") throw new Error("it asked for " + acts.join());
+          await shuts();
+        } finally {
+          api.talkBack = back;
+        }
       } finally {
         api.talkList = real.list;
         api.talkLook = real.look;

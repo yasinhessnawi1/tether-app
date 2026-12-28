@@ -125,7 +125,7 @@ export function draw(b: Block, hands: Hands): HTMLElement {
   const block = (cls: string, ...inside: Child[]) => h("div", { class: "tk-block " + cls }, inside);
   switch (b.kind) {
     case "said":
-      return block("tk-said", row.at > 0 && h("time", null, time(row.at)), seen(text), pictures(row), rest(row, hands), hands.back && isPlace(row) && h("div", { class: "tk-under" }, button("Go back to here", "Look at what would change, before anything does", () => hands.back!(row))));
+      return block("tk-said", row.at > 0 && h("time", null, time(row.at)), hands.back && isPlace(row) && h("span", { class: "tk-back-here" }, button("Go back to here", "Look at what would change, before anything does", () => hands.back!(row))), seen(text), pictures(row), rest(row, hands));
     case "text":
       return block("tk-text", words(text, hands), rest(row, hands), h("div", { class: "tk-under" }, button("Copy", "Copy this text", () => hands.copyWords(text))));
     case "ran":
