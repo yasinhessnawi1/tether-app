@@ -1,7 +1,12 @@
 //! What goes over a stream: a length, then that many bytes.
 
+use std::future::Future;
+
 use iroh::endpoint::{RecvStream, SendStream};
 use serde::{de::DeserializeOwned, Serialize};
+
+/// So much of a message is read at once.
+const PIECE: usize = 2 * 1024;
 
 /// Longer than any reply. A length above this is a broken or hostile sender.
 pub const MAX_FRAME: usize = 64 * 1024 * 1024;
@@ -39,6 +44,11 @@ pub async fn send_bytes(to: &mut SendStream, bytes: &[u8]) -> Result<(), String>
 }
 
 pub async fn recv_bytes(from: &mut RecvStream, max: usize) -> Result<Vec<u8>, String> {
+    recv_paced(from, max, |_| std::future::ready(())).await
+}
+
+/// `pace` is asked before each piece of a message, with the most that it may have.
+pub async fn recv_paced<F: Future<Output = ()>>(from: &mut RecvStream, max: usize, pace: impl Fn(usize) -> F) -> Result<Vec<u8>, String> {
     let mut len = [0u8; 4];
     from.read_exact(&mut len).await.map_err(|e| e.to_string())?;
     let len = u32::from_be_bytes(len) as usize;
@@ -48,7 +58,9 @@ pub async fn recv_bytes(from: &mut RecvStream, max: usize) -> Result<Vec<u8>, St
     // Grows with what arrives, not with what the sender claims.
     let mut out = Vec::new();
     while out.len() < len {
-        match from.read_chunk(len - out.len()).await.map_err(|e| e.to_string())? {
+        let next = (len - out.len()).min(PIECE);
+        pace(next).await;
+        match from.read_chunk(next).await.map_err(|e| e.to_string())? {
             Some(chunk) => out.extend_from_slice(&chunk),
             None => return Err("the connection ended in the middle of a message".into()),
         }

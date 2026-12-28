@@ -704,6 +704,11 @@ impl Net {
         self.reach.direct(&conn)
     }
 
+    /// Whether the way to a machine is one on which little fits.
+    pub(super) fn is_narrow(&self, id: &EndpointId) -> bool {
+        !self.reach.old() && self.is_direct(id) == Some(false)
+    }
+
     /// The host of the relay that the open connection to a machine goes through.
     pub(super) fn relay(&self, id: &EndpointId) -> Option<String> {
         let conn = self.line(id)?;
@@ -1024,6 +1029,7 @@ mod tests {
         let whole = long.await.unwrap();
         assert!(line.passed.load(std::sync::atomic::Ordering::SeqCst) > 400_000, "it went another way");
         let ms: Vec<_> = each.iter().map(Duration::as_millis).collect();
+        assert!((old && far_old) || each[4..].iter().all(|t| *t < alone + Duration::from_millis(400)), "{alone:?} {ms:?}");
         let _ = writeln!(std::io::stderr(), "each key beside a long answer, this side old {old}, the far side old {far_old}: {ms:?}");
         (alone, worst, whole)
     }
@@ -1042,8 +1048,14 @@ mod tests {
             let _ = writeln!(std::io::stderr(), "a key beside a long answer, {who}: {alone:?} alone, {worst:?} beside it, which took {whole:?}");
         }
         assert!(before.1 > Duration::from_secs(3), "the line is not slow: {before:?}");
-        for (alone, worst, whole) in [only_here, only_there, both] {
-            assert!(worst < alone + Duration::from_millis(400), "{alone:?} {worst:?}");
+        for ((alone, worst, whole), most) in [
+            (only_here, 400),
+            // An older one that asks limits nothing, so the other side has to find out first how
+            // much the line takes: the first second is slower.
+            (only_there, 800),
+            (both, 400),
+        ] {
+            assert!(worst < alone + Duration::from_millis(most), "{alone:?} {worst:?}");
             assert!(whole < before.2 * 3 / 2, "{whole:?} instead of {:?}", before.2);
         }
     }

@@ -37,6 +37,11 @@ const KILL_TRIES: u32 = 40;
 /// Longest single piece of input: a large paste.
 const MAX_INPUT: usize = 32 * 1024 * 1024;
 const GONE: &str = "no such pty";
+/// Over a relay, all terminals of one machine that nobody looks at are read no faster than this
+/// together, in bytes a second. A relay passes on about 50 KB/s: the rest is for the one that is
+/// looked at. What is not read is not in the line either, so no key stands behind it. This holds
+/// an older Tether over there too.
+const UNSEEN_RATE: f64 = 20.0 * 1024.0;
 /// At a quit each machine gets this long to be reached and to end what runs there.
 const QUIT_WAIT: Duration = Duration::from_secs(3);
 const REMOVED: &str = "The pairing with this machine has ended, so this tab no longer shows it. The program runs on there.";
@@ -225,6 +230,21 @@ fn let_down(page: &Mutex<Option<OnEvent>>) {
     }
 }
 
+/// When the next piece of the terminals that nobody looks at may be read, for each machine.
+#[derive(Default)]
+struct Pace(Mutex<BTreeMap<EndpointId, tokio::time::Instant>>);
+
+impl Pace {
+    /// Those who ask one after the other get their turns one after the other.
+    fn turn(&self, peer: EndpointId, bytes: usize, now: tokio::time::Instant) -> tokio::time::Instant {
+        let mut all = lock(&self.0);
+        let next = all.entry(peer).or_insert(now);
+        let turn = (*next).max(now);
+        *next = turn + Duration::from_secs_f64(bytes as f64 / UNSEEN_RATE);
+        turn
+    }
+}
+
 #[derive(Default)]
 struct Table {
     next: u64,
@@ -241,6 +261,7 @@ pub struct FarTerms {
     file: PathBuf,
     /// The table was emptied for that one.
     kept: Arc<AtomicBool>,
+    pace: Arc<Pace>,
 }
 
 pub fn is_far(id: &str) -> bool {
@@ -261,7 +282,7 @@ enum End {
 
 impl FarTerms {
     pub fn new(net: Arc<Net>, rt: Handle, file: PathBuf) -> FarTerms {
-        let far = FarTerms { net, rt, table: Arc::default(), file, kept: Arc::default() };
+        let far = FarTerms { net, rt, table: Arc::default(), file, kept: Arc::default(), pace: Arc::default() };
         let saved: Vec<SavedFar> = std::fs::read(&far.file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         for s in saved {
             far.insert(s.peer, s.remote, s.note, None, None);
@@ -466,7 +487,7 @@ impl FarTerms {
                 Some((tx, rx)) => {
                     pause = RETRY_FIRST;
                     told = false;
-                    self.show(tx, rx, &mut asked, &mut size, &mut looks, blind, &tell).await
+                    self.show(peer, tx, rx, &mut asked, &mut size, &mut looks, blind, &tell).await
                 }
                 None if !wanted => match asked.recv().await {
                     Some(Ask::Attach) => End::Again,
@@ -570,6 +591,7 @@ impl FarTerms {
     #[allow(clippy::too_many_arguments)]
     async fn show(
         &self,
+        peer: EndpointId,
         mut tx: SendStream,
         mut rx: RecvStream,
         asked: &mut UnboundedReceiver<Ask>,
@@ -583,8 +605,20 @@ impl FarTerms {
         // `pty::HIGH_WATER` before the page has said that it has it.
         let (got, mut events) = mpsc::unbounded_channel::<PtyEvent>();
         // A read that is given up half-way loses its place, so it gets a task of its own.
+        let (seen, sees) = tokio::sync::watch::channel(*looks);
+        let (net, turns) = (Arc::clone(&self.net), Arc::clone(&self.pace));
         let reader = tokio::spawn(async move {
-            while let Ok(m) = wire::recv_bytes(&mut rx, wire::MAX_FRAME).await {
+            let pace = |bytes: usize| {
+                let free = *sees.borrow() || !net.is_narrow(&peer);
+                let turn = (!free).then(|| turns.turn(peer, bytes, tokio::time::Instant::now()));
+                let mut sees = sees.clone();
+                async move {
+                    let Some(turn) = turn else { return };
+                    // Somebody looks: no more waiting.
+                    let _ = tokio::time::timeout_at(turn, async { sees.wait_for(|on| *on).await.is_ok() }).await;
+                }
+            };
+            while let Ok(m) = wire::recv_paced(&mut rx, wire::MAX_FRAME, &pace).await {
                 let Some(e) = wire::unpack(m).ok().and_then(|m| to_event(&m)) else { continue };
                 if got.send(e).is_err() {
                     return;
@@ -617,6 +651,7 @@ impl FarTerms {
                         Some(Ask::Typed(at, _)) if blind.is_some_and(|b| at < b) => continue,
                         Some(Ask::Look(on)) => {
                             *looks = on;
+                            seen.send_replace(on);
                             continue;
                         }
                         Some(Ask::Send(m) | Ask::Typed(_, m)) => m,
@@ -656,6 +691,7 @@ mod tests {
     use serde_json::Value;
 
     use super::super::net::{Me, Reach, Service};
+    use super::super::slow::Slow;
     use super::super::store::{identity, Peer, Store};
     use super::*;
     use crate::machines::tests::temp_dir;
@@ -698,14 +734,19 @@ mod tests {
 
     impl Two {
         fn new() -> Two {
+            let lookup = MemoryLookup::new();
+            Two::over(Reach::Loopback(lookup.clone()), Reach::Loopback(lookup))
+        }
+
+        fn over(near: Reach, beyond: Reach) -> Two {
             let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap();
-            let (a, b, lookup) = (temp_dir("far-a"), temp_dir("far-b"), MemoryLookup::new());
-            let start = |dir: &Path, service: Arc<Runs>| {
+            let (a, b) = (temp_dir("far-a"), temp_dir("far-b"));
+            let start = |dir: &Path, reach: Reach, service: Arc<Runs>| {
                 let store = Arc::new(Store::open(dir).unwrap());
-                rt.block_on(Net::start(identity(dir).unwrap(), Reach::Loopback(lookup.clone()), Me { name: "m".into(), server: false }, store, service)).unwrap()
+                rt.block_on(Net::start(identity(dir).unwrap(), reach, Me { name: "m".into(), server: false }, store, service)).unwrap()
             };
             let runs = Arc::new(Runs::default());
-            let (here, there) = (start(&a, Arc::default()), start(&b, Arc::clone(&runs)));
+            let (here, there) = (start(&a, near, Arc::default()), start(&b, beyond, Arc::clone(&runs)));
             here.store().put(Peer { id: there.id(), name: "there".into(), server: true, controls_me: false, i_control: true }).unwrap();
             there.store().put(Peer { id: here.id(), name: "here".into(), server: false, controls_me: true, i_control: false }).unwrap();
             let file = a.join("far-terminals.json");
@@ -778,6 +819,54 @@ mod tests {
         t.far.write(&hidden, b"still there\n").unwrap();
         until(|| lock(&away).text.contains("still there"));
         t.runs.ptys.kill_all();
+    }
+
+    /// One key alone, and each of some beside five terminals that write as fast as they can.
+    fn beside_five_that_are_busy(far_old: bool, looked_at: bool) -> (u128, Vec<u128>) {
+        let (near, beyond) = Slow::two(false, far_old);
+        let t = Two::over(Reach::Slow(near), Reach::Slow(beyond));
+        let (id, page) = t.open();
+        let key = |n: usize| {
+            let since = Instant::now();
+            t.far.write(&id, format!("key {n}.\n").as_bytes()).unwrap();
+            until(|| lock(&page).text.contains(&format!("key {n}.")));
+            since.elapsed().as_millis()
+        };
+        key(0);
+        let alone = key(1);
+        let spec: PtySpec = serde_json::from_value(json!({ "machine": "peer:x", "kind": "shell", "cwd": "/", "cols": 200, "rows": 20 })).unwrap();
+        let came = Arc::new(AtomicU32::new(0));
+        let busy: Vec<String> = (0..5)
+            .map(|_| {
+                let came = Arc::clone(&came);
+                t.far.open(t.there.id(), spec.clone(), String::new(), Box::new(move |_| drop(came.fetch_add(1, Ordering::SeqCst)))).unwrap()
+            })
+            .collect();
+        for b in &busy {
+            t.far.look(b, looked_at);
+            // Hardly any smaller when packed.
+            t.far.write(b, b"exec od -An -v -tx1 /dev/urandom\r").unwrap();
+        }
+        std::thread::sleep(Duration::from_secs(4));
+        let before = came.load(Ordering::SeqCst);
+        let mut each: Vec<u128> = (2..12).map(key).collect();
+        // A piece of a busy one may be longer than ten keys take.
+        until(|| came.load(Ordering::SeqCst) > before);
+        each.extend((12..22).map(key));
+        t.runs.ptys.kill_all();
+        (alone, each)
+    }
+
+    #[test]
+    fn a_key_passes_five_busy_terminals_on_a_slow_line() {
+        use std::io::Write;
+        for far_old in [true, false] {
+            for looked_at in [true, false] {
+                let (alone, each) = beside_five_that_are_busy(far_old, looked_at);
+                let _ = writeln!(std::io::stderr(), "a key beside five busy terminals, the far side old {far_old}, they are looked at {looked_at}: {alone} ms alone, {each:?}");
+                assert!(looked_at || each.iter().all(|ms| *ms < alone + 400), "{alone} {each:?}");
+            }
+        }
     }
 
     #[test]
