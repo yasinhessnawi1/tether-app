@@ -85,7 +85,7 @@ pub enum Look {
 /// GitHub. The card of a right shows them, so that nobody thinks otherwise.
 pub const GAPS: &[(&str, &[&str])] = &[
     ("A script, a task or a program that is not known here, and whose name does not say that it pushes, puts online, sends or deletes.", &["./go.sh", "bash scripts/go.sh", "source ./go.sh", "make all", "npm test"]),
-    ("Other programs that send something or put it online, or that move or overwrite a file.", &["curl -d x https://example.com", "rsync --delete a b", "mv a /elsewhere", "echo x > a"]),
+    ("Other programs that send something or put it online, or that move or overwrite a file.", &["http POST https://example.com/x", "rsync --delete a b", "mv a /elsewhere", "echo x > a"]),
     ("A program for a cloud that only reads, and shows something secret with it.", &["aws lambda get-function-configuration --function-name x", "gcloud run services describe web"]),
     ("Functions of a database that run or write something.", &["sqlite3 a.db \"select load_extension('x')\"", "sqlite3 a.db \"select writefile('x', 'y')\"", "psql -c '\\d `x`'"]),
     ("A command that hides: put together from parts, or in an option that is seldom used.", &[
@@ -522,6 +522,51 @@ fn only_looks(t: &Tool, w: &[Word]) -> bool {
     w.first().is_some_and(|v| among(t.does, &v.text))
 }
 
+/// It takes something away in the cloud. That waits, and no mark of the person lets it go: `s3 rm`,
+/// `terminate-instances`.
+fn takes_away(w: &[Word]) -> bool {
+    const AWAY: &str = "delete del rm rb remove uninstall destroy down terminate purge wipe drop";
+    w.iter().any(|w| among(AWAY, w.text.to_lowercase().split([':', '-']).find(|p| !p.is_empty()).unwrap_or_default()) && !w.text.starts_with('-')) || w.iter().any(|w| among(AWAY, w.text.to_lowercase().rsplit(':').next().unwrap_or_default()))
+}
+
+/// A program that fetches from the web, with another method than one that only reads, with something to send, or with
+/// options that stand in a file.
+fn sends(name: &str, w: &[Word]) -> bool {
+    let reads = |m: &str| matches!(m.trim_matches(['=', ':']).to_uppercase().as_str(), "GET" | "HEAD");
+    // A long option may be cut short, as long as it is the only one that begins so.
+    let is = |o: &str, long: &[&str], least: usize| o.len() >= least && long.iter().any(|l| l.starts_with(o) || o.starts_with(l));
+    let next = |n: usize| w.get(n + 1).map_or("", |w| w.text.as_str());
+    let as_get = name == "curl" && w.iter().any(|w| matches!(w.text.as_str(), "-G" | "--get"));
+    let one = |(n, o): (usize, &Word)| {
+        let (o, value) = o.text.split_once('=').filter(|_| o.text.starts_with("--")).map_or((o.text.as_str(), None), |(o, v)| (o, Some(v)));
+        let value = value.unwrap_or_else(|| next(n));
+        match name {
+            "curl" if o.starts_with("--") => {
+                (is(o, &["--request"], 5) && o != "--request-target" && !reads(value)) || (is(o, &["--data"], 5) && !as_get) || is(o, &["--form", "--json", "--upload-file", "--config", "--quote", "--mail-from"], 5)
+            }
+            // `-sSXDELETE`: letters without a value, and the last one with what stands behind it.
+            "curl" if o.starts_with('-') => {
+                let Some((at, c)) = o.char_indices().skip(1).find(|(_, c)| "AbcCdDeEFHhKmoPQrtTuUwxXyYz".contains(*c)) else { return false };
+                let behind = &o[at + 1..];
+                match c {
+                    'X' => !reads(if behind.is_empty() { next(n) } else { behind }),
+                    'd' => !as_get,
+                    _ => matches!(c, 'F' | 'T' | 'K' | 'Q'),
+                }
+            }
+            "wget" if o.starts_with("--") => (is(o, &["--method"], 5) && !reads(value)) || is(o, &["--post-data", "--post-file", "--body-data", "--body-file", "--execute", "--config"], 5),
+            "wget" => o.starts_with("-e"),
+            _ if o.starts_with('-') => {
+                let low = o.to_lowercase();
+                let (low, value) = low.split_once(':').map_or((low.as_str(), value), |(o, v)| (o, if v.is_empty() { value } else { v }));
+                (low.starts_with("-me") && !reads(value)) || ["-cu", "-b", "-inf", "-fo"].iter().any(|b| low.starts_with(b))
+            }
+            _ => false,
+        }
+    };
+    w.iter().enumerate().any(one)
+}
+
 /// It is none of those that are read to their end here, so it may get words that nobody can read.
 fn is_plain(name: &str) -> bool {
     const OTHERS: &[&str] = &["git", "gh", "eval", "trap", "source", ".", "nohup", "builtin", "command", "exec", "env", "timeout", "gtimeout", "nice", "caffeinate", "npx", "bunx", "pnpx", "uvx", "xargs", "find", "fd", "fdfind"];
@@ -736,6 +781,9 @@ impl Line<'_> {
         if UNREAD.contains(&name) || WIPES.contains(&name) || MAILS.contains(&name) {
             return None;
         }
+        if matches!(name, "curl" | "wget" | "irm" | "iwr" | "invoke-restmethod" | "invoke-webrequest") {
+            when(!sends(name, w))?;
+        }
         if name == "source" || name == "." {
             // A file by its name is a script like any other. In PowerShell it may be any command.
             let script = |w: &Word| !w.open && !program(w).is_none_or(|n| lands(&n)) && (!self.powershell || w.text.to_lowercase().ends_with(".ps1"));
@@ -800,6 +848,7 @@ impl Line<'_> {
             if only_looks(t, w) {
                 return Some(());
             }
+            when(!takes_away(w))?;
             self.changed = before;
             return self.by_its_words(set, c);
         }
@@ -1444,11 +1493,42 @@ mod tests {
         ]);
     }
 
+    /// No mark lets these go, on whatever computer that is.
+    #[test]
+    fn what_is_taken_away_in_the_cloud_waits() {
+        all(Look::Held, &[
+            "aws s3 rm s3://live --recursive", "aws s3 rb s3://list", "aws ec2 terminate-instances --instance-ids x", "aws dynamodb delete-table --table-name x", "aws --profile dev s3 rm x", "python -m awscli s3 rm x", "python3 -u -m awscli s3 rm x", "python -W ignore -m awscli s3 rm x",
+            "gcloud run services delete web", "gcloud projects delete x --quiet", "gcloud storage rm gs://x", "az group delete show", "az group delete -n x --yes", "az webapp delete -n x", "helm uninstall web", "helm uninstall status", "helm delete web", "kubectl delete pod x", "kubectl -n web delete -f a.yml",
+            "cdk destroy --force", "sls remove", "pulumi destroy --yes", "heroku apps:destroy x", "doctl compute droplet delete 1", "terraform destroy", "glab repo delete a/b", "timeout 9 aws s3 rm x", "env A=b helm uninstall web",
+        ]);
+        // What nobody knows waits too, and only the person can place it.
+        assert!(["aws iam attach-user-policy x", "gcloud compute instances start x", "az vm start -n x", "helm install a b"].iter().all(|c| matches!(bash(c), Look::If(_))));
+    }
+
+    #[test]
+    fn what_is_sent_to_the_web_waits() {
+        all(Look::Held, &[
+            "curl -X DELETE https://example.com/x", "curl -XDELETE https://example.com/x", "curl -sSXPOST https://example.com/x", "curl -sX PUT https://example.com", "curl --request DELETE https://example.com", "curl --request=PATCH https://example.com", "curl --req POST https://example.com", "curl -X $M https://example.com",
+            "curl -d x https://example.com", "curl -sd @a https://example.com", "curl --data-binary @a https://example.com", "curl --data x https://example.com", "curl --json '{}' https://example.com", "curl -F a=@b https://example.com", "curl -T a https://example.com", "curl --upload-file a https://example.com", "curl -K a", "curl -G -X POST https://example.com", "curl -d x http://localhost:3000",
+            "wget --method=DELETE https://example.com", "wget --method DELETE https://example.com", "wget --post-data=x https://example.com", "wget --post-file a https://example.com", "wget -e a=b https://example.com", "echo https://example.com | xargs curl -X DELETE",
+        ]);
+        all(Look::Free, &[
+            "curl https://example.com", "curl -sSfL https://example.com -o a", "curl -I https://example.com", "curl -X GET https://example.com", "curl -XGET https://example.com", "curl --request HEAD https://example.com", "curl -G -d q=x https://example.com", "curl -G --data-urlencode q=x https://example.com", "curl -H 'X-Data: d' https://example.com", "curl -o data https://example.com", "curl -fsS -u a:b https://example.com", "curl -w '%{http_code}' -s https://example.com",
+            "wget https://example.com", "wget -qO- https://example.com", "wget --method=GET https://example.com",
+        ]);
+        for c in ["irm https://example.com -Method Delete", "Invoke-RestMethod -Method:Post https://example.com", "iwr https://example.com -Body x", "Invoke-WebRequest https://example.com -InFile a -Method Put"] {
+            assert_eq!(ps(c), Look::Held, "{c}");
+        }
+        for c in ["irm https://example.com", "iwr https://example.com -OutFile a", "Invoke-RestMethod https://example.com -Method Get"] {
+            assert_eq!(ps(c), Look::Free, "{c}");
+        }
+    }
+
     /// Where these go only the person can say. This is all that can go at all.
     #[test]
     fn what_puts_something_online_is_asked_about() {
         let words = |w: &str| Look::If(vec![Fact::Deploy(Deploy::Command(w.into()))]);
-        for c in ["vercel", "vercel --prod", "vercel deploy --target=preview", "npx vercel deploy", "npx vercel@latest --prod", "fly deploy", "netlify deploy", "firebase deploy", "wrangler pages deploy dist", "kubectl --context dev apply -f a.yml", "kubectl rollout restart deployment/web", "make deploy-dev", "make deploy ENV=dev", "just deploy dev", "./deploy.sh dev", "bash scripts/deploy.sh dev", "python3 scripts/deploy.py dev", "helm --kube-context dev upgrade web .", "cdk deploy", "func azure functionapp publish web-dev", "uv run deploy.py dev", "poetry run deploy", "aws s3 rm s3://live --recursive", "aws ec2 terminate-instances --instance-ids x", "pulumi up --yes --stack live", "supabase db push", "ansible-playbook -i live site.yml", "eas submit", "helm rollback web --kube-context live", "helm uninstall web", "gcloud run services update web --image x", "gcloud run services delete web", "cdk destroy --force", "sls remove", "glab mr merge 5 --yes", "npx gh-pages -d dist", "gcloud run deploy list", "az group delete show", "helm uninstall status", "aws s3 rb s3://list", "dotenv -e .env.prod -- vercel deploy --prod", "dotenv -- vercel", "doppler run -- vercel --prod", "bundle exec cap production deploy", "python -m awscli s3 rm x", "python3 -u -m awscli s3 rm x", "python -W ignore -m awscli s3 rm x", "sst dev", "aws ssm get-parameter --name x", "npx tsx scripts/deploy.ts", "deno run -A deploy.ts", "node --env-file=.env scripts/deploy.js dev", "timeout 600 make deploy-dev"] {
+        for c in ["vercel", "vercel --prod", "vercel deploy --target=preview", "npx vercel deploy", "npx vercel@latest --prod", "fly deploy", "netlify deploy", "firebase deploy", "wrangler pages deploy dist", "kubectl --context dev apply -f a.yml", "kubectl rollout restart deployment/web", "make deploy-dev", "make deploy ENV=dev", "just deploy dev", "./deploy.sh dev", "bash scripts/deploy.sh dev", "python3 scripts/deploy.py dev", "helm --kube-context dev upgrade web .", "cdk deploy", "func azure functionapp publish web-dev", "uv run deploy.py dev", "poetry run deploy", "aws s3 cp a s3://live", "aws ec2 stop-instances --instance-ids x", "pulumi up --yes --stack live", "supabase db push", "ansible-playbook -i live site.yml", "eas submit", "helm rollback web --kube-context live", "gcloud run services update web --image x", "glab mr merge 5 --yes", "npx gh-pages -d dist", "gcloud run deploy list", "dotenv -e .env.prod -- vercel deploy --prod", "dotenv -- vercel", "doppler run -- vercel --prod", "bundle exec cap production deploy", "python -m awscli s3 cp a x", "python3 -u -m awscli s3 cp a x", "python -W ignore -m awscli s3 cp a x", "sst dev", "aws ssm get-parameter --name x", "npx tsx scripts/deploy.ts", "deno run -A deploy.ts", "node --env-file=.env scripts/deploy.js dev", "timeout 600 make deploy-dev"] {
             assert_eq!(bash(c), words(c), "{c}");
         }
         assert_eq!(bash("make deploy-dev 2>&1 | tail -5"), words("make deploy-dev"));
