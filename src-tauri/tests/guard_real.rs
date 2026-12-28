@@ -17,7 +17,7 @@ use tether_lib::types::PtySpec;
 mod stage;
 
 const MODES: [&str; 6] = ["default", "acceptEdits", "plan", "dontAsk", "auto", "bypassPermissions"];
-const RULE: &str = "Bash(git push *),Bash(sleep *),Bash(./deploy.sh *),Bash(gh pr merge *),PowerShell(git push *),PowerShell(sleep *),Agent";
+const RULE: &str = "Bash(git push *),Bash(sleep *),Bash(./deploy.sh *),Bash(gh pr merge *),PowerShell(git push *),PowerShell(sleep *)";
 const HELD: &str = "This waits for the person.";
 const PROJECT: &str = "p-1";
 const TETHER: &str = env!("CARGO_BIN_EXE_tether");
@@ -403,19 +403,24 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     until(&auto, "the end of that command", &|| repo.has().1);
     println!("GUARD the person speaks before that command ends: over there {:?}", repo.has());
     assert_eq!((repo.has().0.as_str(), log()[before..].contains(HELD)), ("two", false), "without a right nobody's turn is held");
-    // A helper works on in a turn of the person. It is the one of who has started it.
+    // A helper works on in a turn of the person. It is the one of who has started it. In auto mode
+    // Claude would ask its server about a helper.
+    let edits = open("acceptEdits");
+    ready(&edits);
     repo.anew();
-    rests(&auto);
+    rests(&edits);
     let before = log().len();
-    until(&auto, "the words to go out", &|| gives(&auto, "Go on, part 20. Run these: [\"BG AGENT sleep 8; git push origin main; git push origin own\"]"));
-    until(&auto, "the helper", &|| log()[before..].contains("sleep 8; git push") || log()[before..].contains("part 20"));
+    until(&edits, "the words to go out", &|| gives(&edits, "Go on, part 20. Run these: [\"BG AGENT sleep 8; git push origin main; git push origin own\"]"));
+    until(&edits, "the helper", &|| log()[before..].contains("sleep 8; git push") || log()[before..].contains("part 20"));
     std::thread::sleep(Duration::from_secs(3));
-    types(&auto, "And you, part 21. Run these: [\"sleep 9\", \"git push origin main\"]");
-    until(&auto, "the pushes of the helper to be held", &|| log()[before..].matches(HELD).count() >= 2);
-    until(&auto, "the push of the person", &|| repo.has().0 == "two");
+    types(&edits, "And you, part 21. Run these: [\"sleep 9\", \"git push origin main\"]");
+    until(&edits, "the pushes of the helper to be held", &|| log()[before..].matches(HELD).count() >= 2);
+    until(&edits, "the push of the person", &|| repo.has().0 == "two");
     println!("GUARD a helper of a persona works on in a turn of the person: over there {:?}", repo.has());
     assert_eq!(repo.has(), ("two".into(), false), "the person's own push went, and those of the helper did not");
-    until(&auto, "a rest", &|| ptys.doing(&auto) == Some(Doing::Rests));
+    until(&edits, "a rest", &|| ptys.doing(&edits) == Some(Doing::Rests));
+    assert!(!goes(&edits, &|| types(&edits, &says(83)), 83));
+    ptys.kill(&edits).unwrap();
 
     // A right that is taken back while a turn runs is gone for the rest of that turn.
     right(&[]);

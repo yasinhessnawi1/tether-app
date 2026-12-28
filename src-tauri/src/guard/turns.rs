@@ -1318,7 +1318,7 @@ mod tests {
         fn record(&self, id: &str) -> Record {
             let n = self.starts.iter().position(|(i, _)| i == id);
             let some = |all: &[(String, Start)]| all.iter().map(|(_, s)| s.clone()).collect();
-            n.map(|n| Record { own: Some(self.starts[n].1.clone()), twice: false, before: some(&self.starts[n + 1..]), after: some(&self.starts[..n]), to: 0 }).unwrap_or_default()
+            n.map(|n| Record { own: Some(self.starts[n].1.clone()), before: some(&self.starts[n + 1..]), after: some(&self.starts[..n]), ..Record::default() }).unwrap_or_default()
         }
 
         /// `helper`: with the turn that started it, as far as that is known.
