@@ -5,7 +5,7 @@ import { h, clear, dirname } from "../dom";
 import type { Viewer, ViewerHost } from "./types";
 import { createDual } from "./dual";
 import { button, errText, refInside } from "./ui";
-import { calmStyles, doctypeOf, folderUrl, hasFrames, isHtmlDocument, isStill, linkOf, pageFolder, wantsToRun, wrapHtml } from "./pure";
+import { calmStyles, doctypeOf, fileIn, folderUrl, hasFrames, isHtmlDocument, inStyle, isStill, linkOf, onceHeard, pageFolder, roomFor, sheetWithFiles, wantsToRun, wrapHtml } from "./pure";
 import { askInFront, pageState, type PageState } from "../docs/page";
 import { projectPage, updateTask } from "../docs/pure";
 import { IS_WINDOWS } from "../platform";
@@ -71,11 +71,68 @@ function projectLine(host: ViewerHost, docs: string): { el: HTMLElement; online:
   return { el, online, look };
 }
 
+/** What is put into a still page in all, in letters. */
+const CARRY_MAX = 32 * 1024 * 1024;
+
+/**
+ * Windows: puts the pictures, styles and fonts of a still page into the page. What a new frame asks for in its
+ * first moment never reaches Tether there, and a still page has no script that could wait. Sound and film stay out.
+ */
+async function carry(root: HTMLElement, base: string, folder: string): Promise<void> {
+  const room = roomFor(CARRY_MAX);
+  const had = new Map<string, Promise<Blob | null>>();
+  const read = (url: string | null): Promise<Blob | null> => {
+    if (!url || room.left() <= 0) return Promise.resolve(null);
+    let b = had.get(url);
+    if (!b) {
+      b = fetch(url)
+        .then((r) => (r.ok && Number(r.headers.get("content-length") ?? 0) <= room.left() ? r.blob() : null))
+        .catch(() => null);
+      had.set(url, b);
+    }
+    return b;
+  };
+  const data = (from: string) => async (ref: string): Promise<string | null> => {
+    const b = await read(fileIn(folder, from, ref));
+    if (!b) return null;
+    return room.take(
+      await new Promise<string | null>((done) => {
+        const r = new FileReader();
+        r.onload = () => done(r.result as string);
+        r.onerror = () => done(null);
+        r.readAsDataURL(b);
+      }),
+    );
+  };
+  const here = data(base);
+  for (const el of root.querySelectorAll("img[src], image")) {
+    const name = ["src", "href", "xlink:href"].find((n) => el.hasAttribute(n));
+    const got = name && (await here(el.getAttribute(name)!));
+    if (!got) continue;
+    el.setAttribute(name, got);
+    // The other sizes of the same picture would be asked for instead.
+    el.removeAttribute("srcset");
+    el.closest("picture")?.querySelectorAll("source").forEach((s) => s.remove());
+  }
+  for (const el of root.querySelectorAll("style")) el.textContent = await sheetWithFiles(el.textContent ?? "", here);
+  for (const el of root.querySelectorAll('[style*="url("]')) el.setAttribute("style", await sheetWithFiles(el.getAttribute("style")!, here));
+  for (const el of root.querySelectorAll("link[href]")) {
+    const url = fileIn(folder, base, el.getAttribute("href")!);
+    const b = await read(url);
+    const css = b && room.take(inStyle(await b.text()));
+    if (!url || css === null) continue;
+    const style = document.createElement("style");
+    if (el.hasAttribute("media")) style.setAttribute("media", el.getAttribute("media")!);
+    style.textContent = await sheetWithFiles(css, data(url));
+    el.replaceWith(style);
+  }
+}
+
 /**
  * The page without its scripts, handlers, frames and jumps to other pages. The policy of the frame
  * stops them as well; this also takes away what a policy says nothing about, such as a refresh.
  */
-function still(text: string): string {
+async function still(text: string, files: ((root: HTMLElement) => Promise<void>) | null): Promise<string> {
   const root = DOMPurify.sanitize(calmStyles(text), {
     WHOLE_DOCUMENT: true,
     RETURN_DOM: true,
@@ -89,6 +146,7 @@ function still(text: string): string {
   root.querySelectorAll("link").forEach((l) => {
     if ((l.getAttribute("rel") || "").trim().toLowerCase() !== "stylesheet") l.remove();
   });
+  await files?.(root);
   if (isHtmlDocument(text)) return doctypeOf(text) + root.outerHTML;
   return (root.querySelector("head")?.innerHTML ?? "") + (root.querySelector("body")?.innerHTML ?? "");
 }
@@ -126,6 +184,7 @@ export function createHtmlViewer(host: ViewerHost): Viewer {
   /** The still page has loaded. */
   let settled = false;
   let lastOpen = 0;
+  let turns = 0;
   const onMessage = (e: MessageEvent): void => {
     if (!frame || e.source !== frame.contentWindow) return;
     if (isStillPage && isStill(e.data, key)) {
@@ -178,7 +237,9 @@ export function createHtmlViewer(host: ViewerHost): Viewer {
     ],
     async render(text, el) {
       paint(text);
+      const turn = ++turns;
       const dir = await getDir();
+      const [base, folder] = [dirUrl(dir), dirUrl(here ? root : dir)];
       const f = h("iframe", { class: "ed-frame", title: host.name });
       const mode = project ? "page" : running ? "run" : "still";
       // Never with the app's origin: with it, a page could call Tether's commands.
@@ -186,7 +247,11 @@ export function createHtmlViewer(host: ViewerHost): Viewer {
       f.setAttribute("referrerpolicy", "no-referrer");
       const mine = crypto.randomUUID();
       // of another machine only the page itself is here
-      f.srcdoc = wrapHtml(mode === "still" ? still(text) : text, host.ctx.theme(), dirUrl(dir), mine, mode, dirUrl(here ? root : dir));
+      const shown = mode === "still" ? await still(text, IS_WINDOWS && here ? (r) => carry(r, base, folder) : null) : text;
+      // Another one was asked for meanwhile, or the tab is closed.
+      if (turn !== turns) return;
+      const page = wrapHtml(shown, host.ctx.theme(), base, mine, mode, folder);
+      f.srcdoc = IS_WINDOWS && mode !== "still" ? onceHeard(page, api.fileUrl("")) : page;
       f.addEventListener("load", () => {
         // The frame went to another page after all, and that one is not still: back to this one.
         if (frame === f && isStillPage && settled) dual.rerender();
@@ -210,6 +275,7 @@ export function createHtmlViewer(host: ViewerHost): Viewer {
   dual.dispose = () => {
     window.removeEventListener("message", onMessage);
     frame = null;
+    turns++;
     disposeDual();
   };
   return dual;

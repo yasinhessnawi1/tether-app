@@ -382,6 +382,66 @@ export function folderUrl(root: string, dir: string): string {
   return root.replace(/%2F$/i, "") + dir.split("/").map(encodeURIComponent).join("/") + "/";
 }
 
+/**
+ * A page for a new frame on Windows. What such a frame asks for in its first moment never reaches Tether, so the
+ * page's pictures, styles and scripts would be missing. This one asks at `files` until something answers, whatever
+ * it says, and then writes the page in its own place: a second page in the frame would be a step to go back.
+ * The page's scripts run inside that writing. Strict mode keeps them from reaching what called them.
+ */
+export function onceHeard(page: string, files: string): string {
+  const text = (t: string): string => JSON.stringify(t).replace(/</g, "\\u003c");
+  return (
+    "<!doctype html><script>(function(p,u,n){'use strict';function w(){var t=p;p='';document.open();document.write(t);document.close()}" +
+    "(function t(){fetch(u,{mode:'no-cors'}).then(w,function(){if(++n<100)setTimeout(t,10);else w()})})()})(" +
+    text(page) + "," + text(files) + ",0)</" + "script>"
+  );
+}
+
+/** The address of a file a page names, or null when it does not lie in `folder`. `from`: what the name is written against. */
+export function fileIn(folder: string, from: string, ref: string): string | null {
+  if (!ref.trim() || /^\s*(?:#|data:|blob:)/i.test(ref)) return null;
+  try {
+    const url = new URL(ref, from);
+    url.hash = "";
+    // An encoded slash would lead out of the folder only where the file is read.
+    return url.href.startsWith(folder) && !/%2f|%5c/i.test(url.href.slice(folder.length)) ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What may still be written into a page, in letters. It counts each time a text is written, not each file: one
+ * small picture can be named a thousand times. The first that does not fit ends it.
+ */
+export function roomFor(max: number): { left(): number; take(text: string | null): string | null } {
+  let left = max;
+  return {
+    left: () => left,
+    take: (text) => {
+      if (text === null || left <= 0) return null;
+      left = text.length <= left ? left - text.length : 0;
+      return left > 0 ? text : null;
+    },
+  };
+}
+
+/** A style sheet as it can stand in a <style>: nothing in it looks like a tag. */
+export const inStyle = (css: string): string => css.replace(/<(?=[a-z/!?])/gi, "\\3c ");
+
+/** A style sheet with the files it names put into it. What `load` has not stays as it is. Fit to stand in a <style>. */
+export async function sheetWithFiles(css: string, load: (ref: string) => Promise<string | null>): Promise<string> {
+  css = inStyle(css);
+  let out = "";
+  let at = 0;
+  for (const m of css.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^"'()\s]+))\s*\)/gi)) {
+    const data = await load(m[1] ?? m[2] ?? m[3]);
+    out += css.slice(at, m.index) + (data ? 'url("' + data + '")' : m[0]);
+    at = m.index + m[0].length;
+  }
+  return out + css.slice(at);
+}
+
 function escAttr(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
