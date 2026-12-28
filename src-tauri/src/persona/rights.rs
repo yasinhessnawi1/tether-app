@@ -30,9 +30,6 @@ const OTHERS: usize = 300;
 const TREES: usize = 40;
 /// Changed when the card says something else than before of what is given, so that no older click counts for it.
 const TERMS: u32 = 1;
-/// On Windows it has not been shown yet that the guard holds with the real Claude Code.
-const SHOWN_HERE: bool = !cfg!(windows);
-const NOT_SHOWN: &str = "On Windows this cannot be given yet: nobody has shown there with the real Claude Code that a push to main is held back.";
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Place {
@@ -283,13 +280,10 @@ impl Personas {
         let known: Known = self.counts(dir, projects::FILE)?;
         let p = known.get(project).ok_or("This project is not here any more.")?;
         let folders = places(p.folders.get(HERE).map_or(&[][..], |f| f.as_slice()), &util::home());
-        let (repo, mut why_not) = match repo_of(&folders) {
+        let (repo, why_not) = match repo_of(&folders) {
             Ok(r) => (Some(r), None),
             Err(why) => (None, Some(why)),
         };
-        if !SHOWN_HERE {
-            why_not = Some(NOT_SHOWN.into());
-        }
         let right = guard.rights().into_iter().find(|r| r.project == project.to_string());
         let (through, problem) = match guard::passed(door, &project.to_string(), LAST) {
             Ok(t) => (t, None),
@@ -340,7 +334,7 @@ pub fn rights_of(guard: &Guard) -> BTreeMap<String, &'static str> {
     guard.rights().into_iter().map(|r| (r.project, if r.own.is_some() { "given" } else { "ended" })).collect()
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use std::process::Command;
 
@@ -563,8 +557,8 @@ mod tests {
         run(&s.dir.join("shop"), &["worktree", "add", "-q", "-b", "b", ".trees/near"]);
         s.folders(&["shop", "far", "gone"]);
         let card = s.card();
-        let said: Vec<_> = card.folders.iter().map(|p| (p.folder.strip_prefix(&format!("{}/", s.dir.display())).unwrap(), p.worktree, p.elsewhere)).collect();
-        assert_eq!(said, [("shop", false, false), ("far", true, true), ("shop/.trees/near", true, false)]);
+        let said: Vec<_> = card.folders.iter().map(|p| (crate::os::slashes(&p.folder).strip_prefix(&format!("{}/", crate::os::slashes(&s.dir.to_string_lossy()))).unwrap().to_string(), p.worktree, p.elsewhere)).collect();
+        assert_eq!(said, [("shop".to_string(), false, false), ("far".into(), true, true), ("shop/.trees/near".into(), true, false)]);
         s.folders(&["shop", "other"]);
         assert!(s.card().why_not.unwrap().contains("no address"));
         run(&s.dir.join("other"), &["remote", "add", "origin", "git@github.com:a/b.git"]);
