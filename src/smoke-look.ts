@@ -1981,6 +1981,55 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await click(button(text, within)!);
     };
     const talkText = () => shown(".psn-talk").map((e) => e.textContent).join(" ");
+    // Its first answer has a heading, a list, a table, code, a link and references, and none of their marks.
+    const first = () => shown(".psn-answer")[0];
+    for (const what of ["h2", "p strong", "ul > li > strong", "ul ol > li", "td strong", "td .psn-ref", "pre code .hljs-keyword", 'a[data-to="https://example.com/guide/legend"]', "p .psn-ref", "li code"]) if (!first()?.querySelector(what)) throw new Error(`the first answer has no ${what}: ` + gist(first()?.textContent ?? "nothing", 40));
+    const plain = first().cloneNode(true) as HTMLElement;
+    plain.querySelectorAll("pre").forEach((p) => p.remove());
+    if (/[*`|[\]#]/.test(plain.textContent ?? "")) throw new Error("it shows marks: " + gist(plain.textContent ?? "", 40));
+    // While one grows, what stands there stays the same: a click never meets another button.
+    const { fill } = await import("./persona/words");
+    const grows = document.createElement("div");
+    const whole = "## Beds\n\n**Two** wait [q-12ab, s-41c0]:\n\n- **North:** `beans` [s-41c0]\n- south\n\n| a | b |\n|---|---|\n| [q-12ab] | c |\n\n```ts\nlet a\n```\n";
+    const look = { at: 0, since: 0, known: { "q-12ab": { name: "Which colour?" }, "s-41c0": { name: "Name the beds" } }, where: {} };
+    const were: Element[] = [];
+    for (let n = 1; n <= whole.length + 1; n++) {
+      fill(grows, whole.slice(0, n), look, n <= whole.length);
+      const now = grows.querySelectorAll("button.psn-ref");
+      if (were.some((b, i) => now[i] !== b)) throw new Error("a button changed after " + JSON.stringify(whole.slice(0, n)));
+      were.splice(0, were.length, ...now);
+    }
+    if (were.length !== 4) throw new Error(were.length + " references in the one that grows, not 4");
+    if (env.pictures) {
+      const words = async (name: string) => (first().scrollIntoView(), picture(name));
+      await words("dark-persona-words");
+      await wants("Light");
+      await words("light-persona-words");
+      await wants("Dark");
+      await resize(SMALL);
+      await words("dark-persona-words-small");
+      await resize(LARGE);
+    }
+    // Those of before open nothing any more. In an answer of now they do, and say so to the keyboard.
+    const { places, overview } = await api.personaShow("varde");
+    const { whereOf } = await import("./persona/words");
+    const [bed, map] = overview.projects[0].sessions;
+    const doc = overview.projects[0].notes?.id;
+    if (!bed || !map || !doc) throw new Error("there is nothing to refer to: " + Object.keys(places).join(", "));
+    const last = shown(".psn-answer").pop()!;
+    const said = last.textContent ?? "";
+    fill(last, `**${bed.title}** rests [${bed.id}], and so does the next one [${map.id}]. What comes after that stands in the notes [${doc}, ${bed.id}].`, { at: 0, since: 0, known: places, where: whereOf(overview) }, false);
+    const opens = last.querySelectorAll<HTMLElement>("button.psn-ref");
+    if (opens.length !== 4 || /[[\]]/.test(last.textContent ?? "")) throw new Error(opens.length + " references that open, not 4: " + gist(last.textContent ?? ""));
+    last.scrollIntoView({ block: "center" });
+    if (env.pictures) {
+      await picture("dark-persona-refs");
+      await wants("Light");
+      await picture("light-persona-refs");
+      await wants("Dark");
+    }
+    // Its own words again.
+    fill(last, said, look, false);
     await must(() => /Noted: “Use small words\.”/.test(talkText()), () => "it does not say what it noted: " + gist(talkText()));
     await press("Undo", ".psn-turn");
     await must(() => !/Noted: “Use small words/.test(talkText()), "the note stays after Undo");
@@ -2023,14 +2072,30 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await must(() => /The next message begins a new talk/.test(known()), () => "no new talk: " + gist(known()));
     await key(KEY.escape);
     await must(() => shown(".psn-known").length === 0 && shown(".psn-project").length > 0, "Escape does not lead back to the side");
+    /** Opens a line of the side, as a click on it does. */
+    const unfold = async (part: string) => {
+      const line = shown(part)[0] as HTMLDetailsElement | undefined;
+      if (!line) throw new Error("no line " + part + ": " + gist(rootText()));
+      line.scrollIntoView({ block: "center" });
+      if (!line.open) await click(line.querySelector("summary")!);
+      await must(() => (shown(part)[0] as HTMLDetailsElement).open, part + " does not open");
+    };
     const rootText = () => shown(".psn-one").map((e) => e.textContent).join(" ");
     const inView = async (part: string, name: string) => {
       shown(part)[0].scrollIntoView({ block: "center" });
       await picture(name);
     };
+    if (env.pictures) {
+      // One project alone stands open.
+      await inView(".psn-project", "dark-persona-project");
+      await wants("Light");
+      await inView(".psn-project", "light-persona-project");
+      await wants("Dark");
+    }
     // What a keeper left for this one: seen, and one of them deleted by keyboard.
     const left = () => shown(".psn-passed").map((e) => e.textContent).join(" ");
     await must(() => /Notes from keepers/.test(left()) && /twelve beds/.test(left()) && /garden-map's keeper/.test(left()), () => "it does not show what a keeper left: " + gist(rootText()));
+    await unfold(".psn-passed");
     if (env.pictures) {
       await inView(".psn-passed", "dark-persona-passed");
       await wants("Light");
@@ -2047,6 +2112,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     // What Tether counted for itself: stopped, begun again and deleted, by keyboard.
     const counted = () => shown(".psn-counted").map((e) => e.textContent).join(" ");
     await must(() => /stood still for 15 minutes 14 times: 3 at a permission/.test(counted()) && /90% in auto mode/.test(counted()) && /pushed about 6 times/.test(counted()), () => "it does not say what was counted: " + gist(counted()));
+    await unfold(".psn-counted");
     if (env.pictures) {
       await inView(".psn-counted", "dark-persona-counted");
       await wants("Light");
@@ -2064,12 +2130,13 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await must(() => then.test(counted()), () => `${label} does nothing: ` + gist(counted()), 15000);
     };
     await count("Stop counting", /Counting is off/);
-    await count("Delete what was counted", /computerNothing\./);
+    await count("Delete what was counted", /off *Nothing\./);
     await count("Count again", /Stop counting/);
     // One for the garden: read first, then made by a click, and looked at by keyboard. Nobody wakes.
     const names = () => shown(".psn-name").map((e) => e.textContent ?? "");
     if (names().length) throw new Error("there is a keeper that nobody made: " + names().join(", "));
     await must(() => shown(".psn-keepers").length === 1, () => "it does not ask which project gets one: " + gist(rootText()));
+    await unfold(".psn-keepers");
     if (env.pictures) await inView(".psn-keepers", "dark-persona-keepers");
     await press("See who it would be", ".psn-keepers");
     await must(() => /You look after garden-map/.test(shown(".psn-birth").map((e) => e.textContent).join(" ")) && !!button("Create this keeper", ".psn-birth"), () => "it does not show who it would be: " + gist(rootText()));
@@ -2540,6 +2607,9 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await click(field());
       await hand("type /resume");
       await key(KEY.enter);
+      await must(() => shown(".tk-sheet")[0]?.getAttribute("aria-label") === "/resume is in the terminal" && document.activeElement?.textContent === "Open in the terminal", "nothing says why it stays in the terminal");
+      await picture("dark-page-stays");
+      await key(KEY.enter);
       await goesAway("a command");
       await keyboardIn(".lay-claude", "with a command");
       if (/GOT:.*\/resume/.test(claude.screenText())) throw new Error("the command was sent");
@@ -2613,17 +2683,20 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           { key: "autoUpdates", label: "Updates", kind: "boolean", value: true, locked: true },
         ],
         rules: { rules: [{ behavior: "deny", rule: "Read(./.env)", source: "projectSettings" }, { behavior: "allow", rule: "Bash(npm run draw:*)", source: "localSettings" }, { behavior: "allow", rule: "WebFetch(domain:example.test)", source: "userSettings" }], folders: [{ path: "/srv/seeds", source: "session" }] },
+        plugins: { installed: [{ id: "garden-notes@shop", version: "1.2.0", scope: "user", on: true }, { id: "rain@shop", version: "0.3.1", scope: "project", on: false }, { id: "soil@old-shop", version: "2.0.0", scope: "user", on: true, errors: ["Marketplace \"old-shop\" was not found"] }] },
+        "plugins offered": { installed: [], offered: [{ id: "bees@shop", about: "Counts the bees of a day", count: 900, source: "./bees" }, { id: "frost@shop", about: "Warns of frost", count: 40 }], markets: { shop: "github example/shop" } },
         servers: [{ name: "maps", scope: "project", state: "connected" }, { name: "weather", scope: "user", state: "needs-auth" }, { name: "soil", scope: "user", state: "failed" }, { name: "old-maps", scope: "user", state: "disabled" }],
         history: [{ text: "How many rows are in the table?", at: Date.now() - 60000, folder: env.cwd }, { text: "Print two copies\nand one for the wall", at: Date.now() - 86400000, folder: env.cwd }],
       };
       lists.usage = { ...(lists.now as object), parts: [{ name: "System prompt", tokens: 3200 }, { name: "Tools", tokens: 14100 }, { name: "Memory files", tokens: 1900 }, { name: "Messages", tokens: 42100 }], files: [{ path: env.cwd + "/CLAUDE.md", type: "Project", tokens: 1900 }], cost: { usd: 1.42 } };
       let works = false;
       let suggests: string | undefined;
+      let agents = false;
       const real = { list: api.talkList, look: api.talkLook, mode: api.talkMode };
       api.talkList = async (_, what) => lists[what] ?? [];
       api.talkLook = async (tab, had) => {
         const s = await real.look(tab, had);
-        return "facts" in s ? { ...s, facts: { ...s.facts, live: true, blocks: null, suggests, state: works ? "answers" : s.facts.state } } : s;
+        return "facts" in s ? { ...s, facts: { ...s.facts, live: true, blocks: null, suggests, agents, state: works ? "answers" : s.facts.state } } : s;
       };
       try {
         const row = () => one(".tk-row").textContent ?? "";
@@ -2686,6 +2759,54 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
         await must(() => field().value === suggests, () => "Tab took " + JSON.stringify(field().value));
         suggests = undefined;
         await wipe();
+        // A note that stands only on Claude's screen. A digit for it goes once, and only while it is the same.
+        const digits: unknown[] = [];
+        const digit = api.talkDigit;
+        const rule = "\u2500".repeat(60);
+        const screen = (note: string) => new Promise<void>((r) => claude.frontTab()!.view.term.write("\x1b[2J\x1b[H\u25CF Two beds are free.\r\n\r\n\x1b[1m" + note + "\x1b[0m\r\n1: Look   0: Dismiss\r\n\r\n" + rule + "\r\n\u276F \r\n" + rule + "\r\n  \x1b[32mbeds\x1b[0m <b>4</b> free\r\n  \u23F8 manual mode on\r\n", r));
+        const strip = () => shown(".tk-strip").map((e) => e.innerText).join(" | ");
+        try {
+          let change = false;
+          api.talkDigit = async (_, n, at) => {
+            digits.push([n, at]);
+            if (change) await screen("Another note");
+            return at === undefined ? { out: "stands", at: 7 } : { out: "sent", at: 8 };
+          };
+          await screen("A note \u00B7 The beds want water.");
+          await must(() => /The beds want water/.test(strip()) && /beds <b>4<\/b> free/.test(strip()) && !/manual mode|Two beds/.test(strip()), () => "the strip says " + strip());
+          await picture("dark-page-strip");
+          await wants("Light");
+          await picture("light-page-strip");
+          await resize(SMALL);
+          fits("the strip, small");
+          await picture("light-page-strip-small");
+          await resize(LARGE);
+          await wants("Dark");
+          // An agent beside it could ask something: only 0 stays here.
+          agents = true;
+          await must(() => shown(".tk-strip button").map((b) => b.textContent).join() === "0: Dismiss,Go to the terminal" && /1: Look goes only from the terminal/.test(strip()), () => "beside an agent: " + strip(), 8000);
+          await picture("dark-page-strip-agent");
+          await wants("Light");
+          await resize(SMALL);
+          fits("the strip beside an agent, small");
+          await picture("light-page-strip-agent-small");
+          await resize(LARGE);
+          await wants("Dark");
+          agents = false;
+          await must(() => shown(".tk-strip button").length === 2 && shown(".tk-strip button")[0].textContent === "1: Look", () => "without it: " + strip(), 8000);
+          await click(one(".tk-strip button", "1: Look"));
+          await must(() => digits.length === 2, () => "pressed was " + JSON.stringify(digits));
+          if (JSON.stringify(digits) !== "[[1,null],[1,7]]") throw new Error("pressed was " + JSON.stringify(digits));
+          change = true;
+          await must(() => !shown(".tk-strip button").some((b) => (b as HTMLButtonElement).disabled), "the choices stay shut");
+          await click(one(".tk-strip button", "0: Dismiss"));
+          await must(() => /has changed/.test(shown(".tk-note-line")[0]?.textContent ?? "") && /Another note/.test(strip()), () => "after another note: " + strip());
+          if (digits.length !== 3) throw new Error("a digit went to another note");
+          await new Promise<void>((r) => claude.frontTab()!.view.term.write("\x1b[2J\x1b[H", r));
+          await must(() => !shown(".tk-strip").length, "the strip stays");
+        } finally {
+          api.talkDigit = digit;
+        }
         const mode = () => click(one('.tk-row [data-to="mode"]'));
         await mode();
         await opens("What Claude asks for");
@@ -2705,7 +2826,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
         await click(one(".tk-sheet .tk-choice", "Auto"));
         await must(() => /in "Accept edits" now, and not/.test(sheet()?.textContent ?? "") && /Accept edits/.test(row()), () => "after another mode than the chosen one: " + sheet()?.textContent);
         await shuts();
-        const each: [string, string, string][] = [["/context", "Context and limits", "use"], ["/config", "Settings", "config"], ["/mcp", "MCP servers", "servers"], ["/permissions", "What Claude may do", "rules"], ["/memory", "Memory files", "memory"], ["/effort", "How hard it thinks", "effort"], ["/help", "Help", "help"], ["/export", "Save this conversation", "export"]];
+        const each: [string, string, string][] = [["/context", "Context and limits", "use"], ["/config", "Settings", "config"], ["/mcp", "MCP servers", "servers"], ["/plugin", "Plugins", "plugins"], ["/permissions", "What Claude may do", "rules"], ["/memory", "Memory files", "memory"], ["/skills", "Skills and commands", "skills"], ["/status", "This session", "status"], ["/color", "Colour of this session", "colour"], ["/effort", "How hard it thinks", "effort"], ["/help", "Help", "help"], ["/export", "Save this conversation", "export"]];
         for (const [line, name, file] of each) {
           await click(field());
           await hand("type " + line);
@@ -2725,6 +2846,35 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           if (file === "config" && sheet().querySelectorAll(".tk-fixed").length !== 2) throw new Error("the rights can be changed here");
           await click(one(".tk-sheet-head [aria-label=Close]"));
           await must(() => !sheet(), name + " did not close");
+        }
+        // A new plugin asks first, and once more for a command that it wants to run.
+        const asked: unknown[] = [];
+        const plugin = api.talkPlugin;
+        api.talkPlugin = async (_, c) => (asked.push(c), c.act === "install" && !c.accept ? { ok: false, says: "", asks: { command: "make-bees --into /srv/<b>bees</b>\nrm -r /srv/old", more: [["plugin", "bees@shop"]], mark: "ab" } } : { ok: true, says: "Successfully installed" });
+        try {
+          await click(field());
+          await hand("type /plugin");
+          await key(KEY.escape);
+          await key(KEY.enter);
+          await opens("Plugins");
+          await must(() => shown(".tk-sheet .tk-set").length === 3, () => "the plugins are " + sheet().textContent);
+          await click(one(".tk-sheet button", "Add a plugin"));
+          await must(() => shown(".tk-sheet .tk-set").length === 2, () => "offered is " + sheet().textContent);
+          await picture("dark-page-plugins-offered");
+          await click(one(".tk-sheet button", "Install …"));
+          await opens("Install bees?");
+          if (asked.length || document.activeElement?.textContent !== "Back") throw new Error("one press installs it");
+          await picture("dark-page-plugins-install");
+          await click(one(".tk-sheet .btn", "Install"));
+          await opens("bees runs a command");
+          if (!/<b>bees<\/b>/.test(one(".tk-sheet pre").textContent ?? "")) throw new Error("the command is not shown as it is");
+          await picture("dark-page-plugins-command");
+          await click(one(".tk-sheet button", "Run it"));
+          await must(() => /Successfully installed/.test(sheet()?.textContent ?? "") && !!shown(".tk-sheet .btn").find((b) => /Reload them now/.test(b.textContent ?? "")), () => "after it: " + sheet()?.textContent);
+          if (JSON.stringify(asked) !== JSON.stringify([{ act: "install", id: "bees@shop", scope: "user" }, { act: "install", id: "bees@shop", scope: "user", accept: { command: "make-bees --into /srv/<b>bees</b>\nrm -r /srv/old", more: [["plugin", "bees@shop"]], mark: "ab" } }])) throw new Error("asked was " + JSON.stringify(asked));
+          await click(one(".tk-sheet-head [aria-label=Close]"));
+        } finally {
+          api.talkPlugin = plugin;
         }
         // What runs beside it, at the side of a wide page and over a narrow one.
         const side = () => one(".tk-side");
@@ -2751,13 +2901,22 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           return "stopped";
         };
         const still = () => sleep(800);
+        // Whole lines, and a word on what is not there.
+        const whole = (where: string) => {
+          const foot = one(".tk-foot").getBoundingClientRect().bottom;
+          const box = one(".tk-runs");
+          const rows = shown(".tk-run");
+          if (box.scrollHeight > box.clientHeight + 1 || rows.at(-1)!.getBoundingClientRect().bottom > foot + 1) throw new Error(`${where}: the list under the box is cut, ${box.clientHeight} of ${box.scrollHeight}`);
+        };
         const both = async (file: string) => {
           fits(file);
+          if (/^(runs|work-agent)$/.test(file)) whole(file);
           await picture("dark-page-" + file);
           await wants("Light");
           await picture("light-page-" + file);
           await resize(SMALL);
           fits(file + ", small");
+          if (/^(runs|work-agent)$/.test(file)) whole(file + ", small");
           await picture("light-page-" + file + "-small");
           await resize(LARGE);
           await wants("Dark");

@@ -69,6 +69,10 @@ describe("the queue", () => {
     expect(q({ asks: [written({ at: 1 }), question("stops it", { at: 5, id: 2 })] })[0].text).toBe("stops it");
   });
 
+  it("says in Tether's own words why a tab waits, not as if its program had said it", () => {
+    expect(q({ tabs: [tab("s1", { why: "Its old Claude still runs there." })] })[0].text).toBe("Its old Claude still runs there.");
+  });
+
   it("has the room, which is no session", () => {
     expect(q({ room: true })[0]).toMatchObject({ key: ROOM, session: null, tab: null });
   });

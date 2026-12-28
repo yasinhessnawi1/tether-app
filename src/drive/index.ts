@@ -279,7 +279,7 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
         const [x, words] = [await one(text(s, "session")), plain(text(s, "text"))];
         await mayI(who, "ask", `type this into the prompt of "${x.title}", without sending it`, words);
         await quiet();
-        return (await by(who, () => ctx.handTask(x, words))) ? "It stands at the prompt, or in the clipboard when that session is busy. The person sends it." : "It could not be typed there.";
+        return (await by(who, () => ctx.handTask(x, words))) ? "It stands at the prompt. The person sends it." : "It is not at the prompt: that session could not take it now. The person was told why, and has it in the clipboard.";
       }
       case "press":
         return press(who, find(s, mine));

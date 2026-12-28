@@ -11,6 +11,8 @@ use serde::Serialize;
 
 use super::{keys, rows, State, WHOLE};
 use crate::pty::{Doing, PtyManager, Turn};
+use crate::gate::{No, Step, Way};
+use crate::standing::Beside;
 
 /// A key that comes with a paste is taken for a part of it.
 const PASTE_MS: u64 = 150;
@@ -61,6 +63,25 @@ pub enum Outcome {
     Runs,
 }
 
+/// Why nothing was pressed.
+impl From<No> for Outcome {
+    fn from(why: No) -> Outcome {
+        match why {
+            No::Ended => Outcome::Ended,
+            No::Asks => Outcome::Asks,
+            No::Works | No::Menu | No::Beside => Outcome::Works,
+            No::Rests => Outcome::Stopped,
+            No::Typed => Outcome::Typed,
+            No::NoKey => Outcome::NoKey,
+        }
+    }
+}
+
+/// The same once our words stand in the box: then only the terminal shows what became of them.
+fn stands(why: No) -> Outcome {
+    if why == No::Ended { Outcome::Ended } else { Outcome::Unproven }
+}
+
 /// Who knows what Claude does, the terminal, and the clock.
 trait World {
     /// From the terminal's word and Claude's file, read now.
@@ -71,7 +92,8 @@ trait World {
     fn touched(&mut self) -> bool;
     /// What stands in the box is ours, or the box is empty again.
     fn touch(&mut self, stands: bool);
-    fn press(&mut self, keys: &[u8]) -> bool;
+    /// Writes these bytes, if that may be at this moment: see `gate`, which is asked here and nowhere before.
+    fn press(&mut self, way: Way, step: Step, keys: &[u8]) -> Result<(), No>;
     /// This message is new in the transcript.
     fn has(&mut self, text: &str) -> bool;
     /// What stands in Claude's box, from the mod. None: it does not say.
@@ -86,8 +108,8 @@ trait World {
     fn hears(&mut self) -> bool;
     /// This command has begun, by the key of the box.
     fn ran(&mut self, line: &str) -> bool;
-    /// Something runs beside the prompt, so a question may come at any moment.
-    fn beside(&mut self) -> bool;
+    /// What runs beside the prompt, looked at now. A key that a question could take goes by nothing else.
+    fn beside(&mut self) -> Beside;
     /// Has the mod put this behind what stands in the box.
     fn add(&mut self, text: &str) -> Fill;
     /// As `submitted`, with so many pictures.
@@ -125,6 +147,14 @@ fn free(w: &mut impl World) -> Result<(), Outcome> {
     }
 }
 
+/// The first piece did not go, so nothing of ours stands there.
+fn first(w: &mut impl World, why: No) -> Outcome {
+    if why != No::Typed {
+        w.touch(false);
+    }
+    why.into()
+}
+
 fn paste(text: &str) -> Vec<u8> {
     format!("\x1b[200~{text}\x1b[201~").into_bytes()
 }
@@ -152,19 +182,19 @@ fn live(w: &mut impl World, text: &str, key: &[u8], later: bool) -> Option<Outco
         }
         Fill::Unknown => return Some(Outcome::Unproven),
     }
-    let out = go(w, key, |w| w.submitted(text));
+    let out = go(w, Way::Message, key, |w| w.submitted(text));
     Some(if works && out == Outcome::Sent { Outcome::Handed } else { out })
 }
 
 /// Our words stand in the box: one key, and the proof that they went.
-fn go<W: World>(w: &mut W, key: &[u8], mut gone: impl FnMut(&mut W) -> bool) -> Outcome {
+fn go<W: World>(w: &mut W, way: Way, key: &[u8], mut gone: impl FnMut(&mut W) -> bool) -> Outcome {
     match w.state() {
         State::Ended => return Outcome::Ended,
         State::Asks => return Outcome::Unproven,
         _ => {}
     }
-    if !w.press(key) {
-        return Outcome::Ended;
+    if let Err(why) = w.press(way, Step::Go, key) {
+        return stands(why);
     }
     for _ in 0..PROOF_MS / QUICK_MS {
         if gone(w) {
@@ -202,22 +232,22 @@ fn run(w: &mut impl World, line: &str, key: &[u8], now: bool) -> Option<Outcome>
         }
         Fill::Unknown => return Some(Outcome::Unproven),
     }
-    Some(go(w, key, |w| w.ran(line)))
+    Some(go(w, Way::Message, key, |w| w.ran(line)))
 }
 
 /// Runs a line of the shell: "!" counts only when it is typed. None: it is the person's to send.
 fn shell(w: &mut impl World, line: &str, key: &[u8]) -> Option<Outcome> {
     let line = line.trim_start_matches('!').trim();
-    if line.is_empty() || w.beside() || !w.hears() {
+    if line.is_empty() || w.beside() != Beside::Nothing || !w.hears() {
         return None;
     }
     if let Err(why) = free(w) {
         return Some(why);
     }
     w.touch(true);
-    for keys in [b"!".to_vec(), paste(line)] {
-        if !w.press(&keys) {
-            return Some(Outcome::Ended);
+    for (n, keys) in [b"!".to_vec(), paste(line)].iter().enumerate() {
+        if let Err(why) = w.press(Way::Shell, Step::Put, keys) {
+            return Some(if n == 0 { first(w, why) } else { stands(why) });
         }
         w.wait(PASTE_MS);
         match w.state() {
@@ -230,7 +260,7 @@ fn shell(w: &mut impl World, line: &str, key: &[u8]) -> Option<Outcome> {
     if !w.box_text().is_some_and(|there| same(there.trim_start_matches('!'), line)) {
         return Some(Outcome::Unproven);
     }
-    Some(go(w, key, |w| w.box_text().is_some_and(|t| t.is_empty())))
+    Some(go(w, Way::Shell, key, |w| w.box_text().is_some_and(|t| t.is_empty())))
 }
 
 /// How many pictures stand in this text, and the words beside them.
@@ -264,8 +294,9 @@ fn pictures(w: &mut impl World, files: &[String], text: &str, key: &[u8]) -> Res
     }
     w.touch(true);
     for (n, file) in files.iter().enumerate() {
-        if !w.press(&paste(file)) {
-            return Ok(Outcome::Ended);
+        if let Err(why) = w.press(Way::Message, Step::Put, &paste(file)) {
+            // Before the first one nothing stands there.
+            return Ok(if n == 0 { first(w, why) } else { stands(why) });
         }
         let mut there = String::new();
         for _ in 0..PICTURE_MS / LOOK_MS {
@@ -294,18 +325,24 @@ fn pictures(w: &mut impl World, files: &[String], text: &str, key: &[u8]) -> Res
     if !text.is_empty() && w.add(&format!(" {text}")) != Fill::Done {
         return Ok(Outcome::Unproven);
     }
-    Ok(go(w, key, |w| w.submitted_with(files.len(), text)))
+    Ok(go(w, Way::Message, key, |w| w.submitted_with(files.len(), text)))
 }
 
 const NO_MODE: &str = "Claude Code does not say which mode it is in now. Look in the terminal.";
-const NOT_NOW: &str = "Claude or one of its agents works. The mode can be changed when they have finished.";
+const NOT_NOW: &str = "Claude works. The mode can be changed when it has finished.";
+const BESIDE: &str = "Something still runs beside this session. The mode can be changed here when that has finished, or in the terminal now.";
+const NOT_SURE: &str = "Claude Code does not say whether something still runs beside this session, and the key for the mode could answer a question. Change it in the terminal.";
 
 /// Nobody could be asked anything at this moment.
 fn quiet(w: &mut impl World) -> Result<(), String> {
     match w.state() {
         State::Ended => Err("This session has ended.".into()),
         State::Asks => Err("Claude asks something. Answer it first.".into()),
-        State::Prompt | State::Failed if w.at_prompt() && !w.beside() => Ok(()),
+        State::Prompt | State::Failed if w.at_prompt() => match w.beside() {
+            Beside::Nothing => Ok(()),
+            Beside::Unknown => Err(NOT_SURE.into()),
+            _ => Err(BESIDE.into()),
+        },
         _ => Err(NOT_NOW.into()),
     }
 }
@@ -329,9 +366,7 @@ fn mode(w: &mut impl World, key: &[u8], want: &str) -> Result<String, String> {
         if is == want || quiet(w).is_err() {
             break;
         }
-        if !w.press(key) {
-            return Err("This session has ended.".into());
-        }
+        w.press(Way::Mode, Step::Go, key).map_err(|why| if why == No::Beside { NOT_SURE } else { why.words() })?;
         let was = is.clone();
         for _ in 0..MODE_MS / LOOK_MS {
             w.wait(LOOK_MS);
@@ -365,8 +400,8 @@ fn message(w: &mut impl World, text: &str, key: &[u8]) -> Outcome {
     }
     // From here on something stands there, whatever happens, until there is a proof.
     w.touch(true);
-    if !w.press(&paste(text)) {
-        return Outcome::Ended;
+    if let Err(why) = w.press(Way::Message, Step::Put, &paste(text)) {
+        return first(w, why);
     }
     w.wait(PASTE_MS);
     // It has begun to ask, or somebody opened a dialog: the terminal comes up, with the text in it.
@@ -376,8 +411,8 @@ fn message(w: &mut impl World, text: &str, key: &[u8]) -> Outcome {
         _ => return Outcome::Unproven,
     }
     // Once. A second one moves the mark of a prompt that has come up meanwhile.
-    if !w.press(key) {
-        return Outcome::Ended;
+    if let Err(why) = w.press(Way::Message, Step::Go, key) {
+        return stands(why);
     }
     for _ in 0..PROOF_MS / LOOK_MS {
         if w.has(text) {
@@ -398,16 +433,18 @@ fn hand(w: &mut impl World, text: &str) -> Outcome {
     // "!" counts only when it is typed.
     let rest = match text.strip_prefix('!') {
         Some(rest) => {
-            if !w.press(b"!") {
-                return Outcome::Ended;
+            if let Err(why) = w.press(Way::Stands, Step::Put, b"!") {
+                return first(w, why);
             }
             w.wait(PASTE_MS);
             rest.trim_start()
         }
         None => text,
     };
-    if !rest.is_empty() && !w.press(&paste(rest)) {
-        return Outcome::Ended;
+    if !rest.is_empty() {
+        if let Err(why) = w.press(Way::Stands, Step::Put, &paste(rest)) {
+            return if rest.len() == text.len() { first(w, why) } else { stands(why) };
+        }
     }
     Outcome::Stands
 }
@@ -421,8 +458,8 @@ fn stop(w: &mut impl World, key: &[u8]) -> Outcome {
         // It has just finished by itself.
         _ => return Outcome::Stopped,
     }
-    if !w.press(key) {
-        return Outcome::Ended;
+    if let Err(why) = w.press(Way::Stop, Step::Go, key) {
+        return why.into();
     }
     for _ in 0..STOP_MS / LOOK_MS {
         w.wait(LOOK_MS);
@@ -467,7 +504,51 @@ fn now(w: &mut impl World, key: &[u8]) -> Outcome {
         State::Asks => return Outcome::Asks,
         _ => return Outcome::Sent,
     }
-    if w.press(key) { Outcome::Sent } else { Outcome::Ended }
+    match w.press(Way::Now, Step::Go, key) {
+        // It has them already.
+        Ok(()) | Err(No::Rests) => Outcome::Sent,
+        Err(why) => why.into(),
+    }
+}
+
+/// So long the lines that the person saw may be ago when their digit goes.
+const FRESH_MS: u64 = 1000;
+
+/// At its prompt, and nothing runs that could ask at any moment. That is an agent or a workflow: a command or a
+/// watcher asks nothing. 0 may go beside those too: no question takes it for an answer, see trial 24.
+fn resting(w: &mut impl World, n: u8) -> Result<(), Outcome> {
+    match w.state() {
+        State::Ended => Err(Outcome::Ended),
+        State::Asks => Err(Outcome::Asks),
+        State::Prompt | State::Failed if w.at_prompt() && (n == 0 || matches!(w.beside(), Beside::Nothing | Beside::Commands)) => Ok(()),
+        _ => Err(Outcome::Works),
+    }
+}
+
+/// A choice in a note of Claude's screen. The page looks at the screen between two calls: the first, without `fresh`,
+/// only asks whether a digit could go now, and `Stands` is yes. None goes without the mod, which alone knows that
+/// the box is empty.
+fn digit(w: &mut impl World, n: u8, fresh: Option<&dyn Fn() -> bool>) -> Outcome {
+    if let Err(why) = resting(w, n) {
+        return why;
+    }
+    match w.box_text() {
+        None => return Outcome::NoKey,
+        Some(t) if !t.is_empty() => {
+            w.touch(true);
+            return Outcome::Typed;
+        }
+        _ => {}
+    }
+    let Some(fresh) = fresh else { return Outcome::Stands };
+    // The answer of the mod took a moment.
+    if let Err(why) = resting(w, n) {
+        return why;
+    }
+    if !fresh() {
+        return Outcome::Busy;
+    }
+    w.press(Way::Digit(n), Step::Go, &[b'0' + n]).map_or_else(Outcome::from, |()| Outcome::Sent)
 }
 
 /// The same words, however a terminal passed on their spaces.
@@ -486,6 +567,8 @@ struct Here<'a> {
     script: Option<(PathBuf, u64)>,
     /// The key that sends, and what the person says with it.
     says: Option<(Vec<u8>, String)>,
+    /// There is a key that sends, and no question takes it for an answer.
+    safe: bool,
 }
 
 impl Here<'_> {
@@ -518,14 +601,14 @@ impl Here<'_> {
 
 impl World for Here<'_> {
     fn state(&mut self) -> State {
-        self.ptys.look_now(self.tab, false);
+        // The page may have found the file of a session that has just begun before anybody else looked for it.
+        self.ptys.look_now(self.tab, true);
         let terminal = self.ptys.doing(self.tab);
-        let status = self.its().filter(|f| !f.damaged || terminal.is_none()).and_then(|f| f.status);
-        super::state_of(terminal, status.as_deref())
+        super::state_of(terminal, self.its().as_ref().and_then(|f| f.now(terminal)))
     }
 
     fn at_prompt(&mut self) -> bool {
-        matches!(self.ptys.doing(self.tab), Some(Doing::Rests | Doing::Failed)) || matches!(self.its().and_then(|f| f.status).as_deref(), Some("idle" | "shell"))
+        matches!(self.ptys.doing(self.tab), Some(Doing::Rests | Doing::Failed)) || matches!(self.its().as_ref().and_then(|f| f.now(None)), Some("idle" | "shell"))
     }
 
     fn touched(&mut self) -> bool {
@@ -548,11 +631,9 @@ impl World for Here<'_> {
         self.turn.touch(stands);
     }
 
-    fn press(&mut self, keys: &[u8]) -> bool {
-        match &self.says {
-            Some((key, text)) if key == keys => self.ptys.send_for_person(self.tab, text, keys).is_ok(),
-            _ => self.ptys.write(self.tab, keys).is_ok(),
-        }
+    fn press(&mut self, way: Way, step: Step, keys: &[u8]) -> Result<(), No> {
+        let words = self.says.as_ref().filter(|(key, _)| step == Step::Go && key == keys).map(|(_, words)| words.as_str());
+        self.ptys.press(self.tab, &self.turn, way, step, keys, self.safe, words)
     }
 
     fn has(&mut self, text: &str) -> bool {
@@ -593,8 +674,8 @@ impl World for Here<'_> {
         self.ptys.doors().ran(self.tab, |_, args| same(args, words))
     }
 
-    fn beside(&mut self) -> bool {
-        self.ptys.beside(self.tab) == Some(true) || self.its().and_then(|f| f.status).as_deref() == Some("shell")
+    fn beside(&mut self) -> Beside {
+        self.ptys.gate(self.tab)
     }
 
     fn add(&mut self, text: &str) -> Fill {
@@ -672,6 +753,40 @@ pub fn press(ptys: &PtyManager, tab: &str, file: PathBuf, what: Do) -> Result<Ou
     Ok(keys.send.map_or(Outcome::NoKey, |k| live(&mut w, text, &k, later).unwrap_or_else(|| message(&mut w, text, &k))))
 }
 
+#[derive(Debug, Serialize)]
+pub struct Digit {
+    pub out: Outcome,
+    /// When it was asked, for the second call. A clock of this machine that nobody else has to understand.
+    pub at: u64,
+}
+
+/// See `digit`. `at`: what the first call gave.
+pub fn press_digit(ptys: &PtyManager, tab: &str, file: PathBuf, n: u8, at: Option<u64>) -> Result<Digit, String> {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let now = || START.get_or_init(Instant::now).elapsed().as_millis() as u64;
+    if n > 9 {
+        return Err("that is no digit".into());
+    }
+    let asked = now();
+    let (mut w, its, keys) = match begin(ptys, tab, file) {
+        Ok(all) => all,
+        Err(out) => return Ok(Digit { out, at: asked }),
+    };
+    if !super::map::sends(its.version.as_deref()) {
+        return Ok(Digit { out: Outcome::Version, at: asked });
+    }
+    // There a digit can be a command of the box.
+    if keys.vim {
+        return Ok(Digit { out: Outcome::NoKey, at: asked });
+    }
+    let fresh = |at: u64| now().checked_sub(at).is_some_and(|age| age <= FRESH_MS);
+    let out = match at {
+        None => digit(&mut w, n, None),
+        Some(at) => digit(&mut w, n, Some(&|| fresh(at))),
+    };
+    Ok(Digit { out, at: now() })
+}
+
 /// The permission mode after the person has chosen `want`, which can be another one. Words: why nothing was pressed.
 pub fn set_mode(ptys: &PtyManager, tab: &str, file: PathBuf, want: &str) -> Result<String, String> {
     let (mut w, its, keys) = begin(ptys, tab, file).map_err(|why| if why == Outcome::Ended { "This session has ended." } else { NOT_NOW })?;
@@ -693,10 +808,11 @@ fn begin<'a>(ptys: &'a PtyManager, tab: &'a str, file: PathBuf) -> Result<(Here<
             Some(None) => std::thread::sleep(Duration::from_millis(LOOK_MS)),
         }
     };
-    let mut w = Here { ptys, tab, turn, file, script: None, says: None };
+    let mut w = Here { ptys, tab, turn, file, script: None, says: None, safe: false };
     let its = w.its().ok_or(Outcome::Works)?;
     let config = w.file.parent().and_then(|p| p.parent()).map(PathBuf::from).unwrap_or_default();
     let keys = keys::of(&config, std::path::Path::new(&its.cwd));
+    w.safe = keys.send.is_some() && super::map::sends(its.version.as_deref());
     w.script = super::find_transcript(&w.file, &its).and_then(|p| std::fs::metadata(&p).ok().map(|m| (p, m.len())));
     Ok((w, its, keys))
 }
@@ -704,6 +820,15 @@ fn begin<'a>(ptys: &'a PtyManager, tab: &'a str, file: PathBuf) -> Result<(Here<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Nothing, unless a test says something else.
+    struct Runs(Beside);
+
+    impl Default for Runs {
+        fn default() -> Runs {
+            Runs(Beside::Nothing)
+        }
+    }
 
     /// A session that changes at given times, and remembers what was pressed.
     #[derive(Default)]
@@ -727,7 +852,7 @@ mod tests {
         goes: Option<u64>,
         /// the mod is one from before commands
         old: bool,
-        beside: bool,
+        beside: Runs,
         /// the modes the key goes through, and which one is on
         modes: Vec<&'static str>,
         mode: usize,
@@ -757,7 +882,7 @@ mod tests {
         fn touch(&mut self, stands: bool) {
             self.touched = stands;
         }
-        fn press(&mut self, keys: &[u8]) -> bool {
+        fn press(&mut self, _: Way, _: Step, keys: &[u8]) -> Result<(), No> {
             self.pressed.push((self.now, keys.to_vec()));
             if keys == KEY && self.empties {
                 self.boxed = Some(String::new());
@@ -770,7 +895,7 @@ mod tests {
                 let picture = text.ends_with(".png") && !self.blind;
                 stands.push_str(if picture { "[Image #7]" } else { text });
             }
-            true
+            Ok(())
         }
         fn has(&mut self, _: &str) -> bool {
             self.row.is_some_and(|at| self.now >= at)
@@ -798,8 +923,8 @@ mod tests {
         fn ran(&mut self, line: &str) -> bool {
             self.submitted(line)
         }
-        fn beside(&mut self) -> bool {
-            self.beside
+        fn beside(&mut self) -> Beside {
+            self.beside.0
         }
         fn add(&mut self, text: &str) -> Fill {
             self.boxed.as_mut().unwrap().push_str(text);
@@ -845,6 +970,40 @@ mod tests {
         // Only the terminal says that it rests: not enough.
         let mut p = Play { unsure: true, ..Play::default() };
         assert_eq!((message(&mut p, "x", KEY), p.pressed.len()), (Outcome::Works, 0));
+    }
+
+    #[test]
+    fn a_digit_goes_only_where_nobody_can_ask() {
+        let yes: Option<&dyn Fn() -> bool> = Some(&|| true);
+        let rests = || Play { boxed: Some(String::new()), ..Play::default() };
+        let mut p = rests();
+        assert_eq!((digit(&mut p, 1, None), p.pressed.len()), (Outcome::Stands, 0), "it was only asked");
+        assert_eq!((digit(&mut p, 1, yes), p.pressed.clone()), (Outcome::Sent, vec![(0, b"1".to_vec())]));
+        let mut p = rests();
+        assert_eq!((digit(&mut p, 1, Some(&|| false)), p.pressed.len()), (Outcome::Busy, 0), "the lines are from too long ago");
+        for (state, want) in [(State::Asks, Outcome::Asks), (State::Answers, Outcome::Works), (State::Starting, Outcome::Works), (State::Ended, Outcome::Ended)] {
+            let mut p = Play { states: vec![(0, state)], ..rests() };
+            assert_eq!((digit(&mut p, 1, yes), p.pressed.len()), (want, 0));
+        }
+        for (mut p, want) in [
+            (Play { beside: Runs(Beside::Agents), ..rests() }, Outcome::Works),
+            (Play { beside: Runs(Beside::Unknown), ..rests() }, Outcome::Works),
+            (Play { beside: Runs(Beside::Commands), boxed: Some("half a".into()), ..rests() }, Outcome::Typed),
+            (Play { unsure: true, ..rests() }, Outcome::Works),
+            (Play { boxed: Some("half a".into()), ..rests() }, Outcome::Typed),
+            (Play { boxed: None, ..rests() }, Outcome::NoKey),
+        ] {
+            assert_eq!((digit(&mut p, 1, yes), p.pressed.len()), (want, 0));
+        }
+        // A command asks nothing, and no question takes 0. While Claude itself works not even that goes.
+        let mut p = Play { beside: Runs(Beside::Commands), ..rests() };
+        assert_eq!(digit(&mut p, 1, yes), Outcome::Sent);
+        for beside in [Beside::Agents, Beside::Unknown] {
+            let mut p = Play { beside: Runs(beside), ..rests() };
+            assert_eq!((digit(&mut p, 0, yes), p.pressed.clone()), (Outcome::Sent, vec![(0, b"0".to_vec())]));
+        }
+        let mut p = Play { states: vec![(0, State::Answers)], ..rests() };
+        assert_eq!((digit(&mut p, 0, yes), p.pressed.len()), (Outcome::Works, 0));
     }
 
     /// Whenever a question comes up, no key goes after it was seen, and none a second time.
@@ -954,8 +1113,13 @@ mod tests {
         assert_eq!(shell(&mut p, "! ls -l", KEY), Some(Outcome::Sent));
         assert_eq!(p.pressed.iter().map(|(_, k)| k.clone()).collect::<Vec<_>>(), [b"!".to_vec(), paste("ls -l"), KEY.to_vec()]);
         // with an agent beside it, or nothing behind it, it is the person's
-        let mut p = Play { beside: true, ..with_mod() };
-        assert_eq!((shell(&mut p, "!ls", KEY), p.pressed.len()), (None, 0));
+        for beside in [Beside::Commands, Beside::Agents, Beside::Unknown] {
+            let mut p = Play { beside: Runs(beside), ..with_mod() };
+            assert_eq!((shell(&mut p, "!ls", KEY), p.pressed.len()), (None, 0));
+            // Words go there all the same.
+            let mut p = Play { goes: Some(20), beside: Runs(beside), boxed: Some(String::new()), ..Play::default() };
+            assert_eq!(live(&mut p, "x", KEY, false), Some(Outcome::Sent), "{beside:?}");
+        }
         assert_eq!(shell(&mut with_mod(), "!", KEY), None);
         for at in 0..=400 {
             let mut p = Play { states: vec![(at, State::Asks)], ..with_mod() };
@@ -1009,7 +1173,9 @@ mod tests {
         let mut p = Play { modes: vec!["default"], ..with_mod() };
         assert_eq!((mode(&mut p, MODE, "plan"), steps(&p)), (Ok("default".into()), 1));
         for (mut p, want) in [
-            (Play { beside: true, ..at(0) }, "plan"),
+            (Play { beside: Runs(Beside::Commands), ..at(0) }, "plan"),
+            (Play { beside: Runs(Beside::Agents), ..at(0) }, "plan"),
+            (Play { beside: Runs(Beside::Unknown), ..at(0) }, "plan"),
             (Play { states: vec![(0, State::Answers)], ..at(0) }, "plan"),
             (Play { states: vec![(0, State::Asks)], ..at(0) }, "plan"),
             (Play { unsure: true, ..at(0) }, "plan"),

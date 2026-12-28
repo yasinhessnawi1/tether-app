@@ -1,8 +1,10 @@
 import "./persona.css";
+import "./page.css";
 import { api, type PersonaChanged, type PersonaEvent, type PersonaOne, type PersonaShown, type PersonaState } from "../api";
 import type { AppCtx } from "../ctx";
 import { clear, h } from "../dom";
 import { IS_MAC } from "../platform";
+import { textPixels } from "../look";
 import { startLogin } from "../sessions/dialogs";
 import { errText } from "../sessions/modal";
 import type { ClaudeTabs } from "../terminal/index";
@@ -11,11 +13,13 @@ import { leaving, mountBirth, type Birth } from "./birth";
 import { calmButton } from "./button";
 import { mountKnown, type Known } from "./known";
 import { mountNames } from "./names";
-import { buttonsOf, FORGOTTEN, looks, mayWake, needsTerminal, stateLine, USED_WHAT, usedLine } from "./pure";
+import { foldsOf, quiet as calmly } from "./parts";
+import { buttonsOf, FORGOTTEN, looks, mayWake, needsTerminal, shortTime, signOf, stateLine, USED_WHAT, usedLine } from "./pure";
 import { mountSetup, type Setup } from "./setup";
-import { side } from "./side";
-import { mountTalk, type Talk } from "./talk";
+import { side, type SideActs } from "./side";
+import { mountTalk, words, type Talk } from "./talk";
 import { mountScreen } from "./terminal";
+import { setSign, sign } from "../ui/icons";
 import { asNow } from "../ui/who";
 
 /** The one above all projects. */
@@ -69,19 +73,21 @@ function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, sho
   let known: Known | null = null;
   /** Who a new one would be, in the same place. */
   let birth: Birth | null = null;
-  const folded: { open: boolean | null } = { open: null };
+  const folds = foldsOf(id);
 
   const problem = h("div", { class: "psn-problem", role: "alert" });
   const changed = h("div", null);
   const content = h("div", null, h("div", { class: "psn-page psn-dim" }, "Looking at your projects."));
   const body = h("div", { class: "psn-body" }, changed, content);
+  let fromNotes: SideActs["noted"] = null;
   const main = h("div", { class: "psn-main" }, body);
   const now = h("span", { class: "psn-what", role: "status" });
   const used = h("span", { class: "psn-dim", title: USED_WHAT });
   const small = (text: string, run: () => void) => h("button", { class: "ses-btn ses-small", type: "button", onClick: run }, text);
   const retry = small("Try again", () => void act(() => api.personaAgain(id, 100, 30)));
-  const sleep = small("Let it sleep", () => void act(() => api.personaEnd(id)));
-  const terminal = small("Terminal", () => toTerminal());
+  // Only what the person has to do now has a frame.
+  const sleep = calmly(small("Let it sleep", () => void act(() => api.personaEnd(id))));
+  const terminal = small("", () => toTerminal());
   /** Accounts on which Claude asks something first. */
   const asks = h("span", { class: "psn-asks" });
   let asksAs = "";
@@ -89,9 +95,12 @@ function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, sho
   terminal.dataset.key = "part";
   terminal.title = `The real terminal it runs in (${IS_MAC ? "Cmd+E" : "Ctrl+Shift+E"})`;
   const toggle = h("input", { type: "checkbox", role: "switch" });
-  const bar = h("div", { class: "psn-bar", hidden: true }, now, used, asks, retry, sleep, terminal, h("label", { class: "psn-switch" }, toggle, "On"));
+  const mark = sign("closed");
+  const bar = h("div", { class: "psn-bar", hidden: true }, mark, now, used, asks, retry, sleep, terminal, h("label", { class: "psn-switch" }, "On", toggle));
   const screen = mountScreen(ctx, id, (e) => say(errText(e)));
-  const pane = h("div", { class: "psn-one", tabIndex: -1, hidden: true }, problem, bar, screen.el, main);
+  const pane = h("div", { class: "psn-one is-bare", tabIndex: -1, hidden: true }, problem, bar, screen.el, main);
+  // The look of a session's page comes with the words. Nothing is seen without it, or for good when it does not come.
+  void words().catch(() => {}).then(() => pane.classList.remove("is-bare"));
 
   /** Of a click, until the next one. */
   let failed = "";
@@ -145,6 +154,7 @@ function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, sho
     const text = stateLine(s, shown?.name || "It", shown?.on) + note + why;
     // It is read aloud at each change.
     if (now.textContent !== text) now.textContent = text;
+    setSign(mark, signOf(s));
     used.textContent = shown ? usedLine(shown.today, s.account) : "";
     // It answers no question while it thinks.
     const open = b.stop ? [] : s.asks;
@@ -163,7 +173,8 @@ function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, sho
     sleep.hidden = !b.sleep;
     terminal.hidden = s.tab === null;
     const word = needed ? "Go to the terminal" : "Terminal";
-    if (terminal.textContent !== word) terminal.textContent = word;
+    terminal.className = needed ? "ses-btn ses-small" : "tk-quiet";
+    if (terminal.firstChild?.textContent !== word) terminal.replaceChildren(word, " ", h("kbd", null, IS_MAC ? "⌘E" : "Ctrl+Shift+E"));
     retry.disabled = sleep.disabled = acting;
     if (!acting) toggle.checked = !!shown?.on;
     toggle.disabled = acting;
@@ -254,7 +265,7 @@ function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, sho
   add.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.isComposing && !e.repeat) addNow();
   });
-  const adding = h("div", { class: "psn-add" }, add, small("Add", addNow));
+  const adding = h("div", { class: "psn-add" }, add, calmly(small("Add", addNow)));
 
   const accept = (c: PersonaChanged, take: boolean) => void act(async () => {
       await api.personaAccept(c.file, c.sha, take);
@@ -313,6 +324,7 @@ function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, sho
       went: () => say(""),
       told: (text) => ctx.toast(text),
       changed: noted,
+      loaded: () => shown && known?.update(shown),
       anew: () => api.personaAnew(id).finally(() => void lookState()),
     });
     say("");
@@ -333,7 +345,7 @@ function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, sho
       born(id) {
         close();
         // The question is answered for now.
-        folded.open = null;
+        folds.set("keepers", undefined);
         around.go(id);
       },
       failed: (e) => say(errText(e)),
@@ -357,6 +369,12 @@ function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, sho
     if (first) {
       talk = mountTalk({ id, open: (ref) => void open(ref), wake, on: () => turn(true), changed: heard, undo: (n) => void undo(n), failed: (e) => say(errText(e)), went: () => say("") });
       main.prepend(talk.el);
+      void words().then((w) => {
+        fromNotes = w.noted;
+        body.append(w.presses(body, { open: (ref) => void open(ref), failed: (e) => say(errText(e)) }));
+        drawn = "";
+        draw();
+      }, () => {});
     }
     if (talk) {
       talk.el.hidden = !talks;
@@ -365,6 +383,7 @@ function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, sho
       if (first && document.activeElement === pane) talk.focus();
     }
     drawState();
+    main.classList.toggle("has-page", talks && !!(known || birth));
     if (!s.bounds) {
       setup = null;
       drawn = "";
@@ -418,9 +437,10 @@ function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, sho
           open: (ref) => void open(ref),
           quietStill: () => void quiet(),
           knows,
+          noted: fromNotes,
           settings: id === VARDE ? () => ((settings = true), draw()) : null,
           keeper: born,
-          folded,
+          folds,
           leave,
           list: (op, ids) => void list(op, ids.map((id) => ({ id }))),
           drop: (p) => void act(async () => {
@@ -439,13 +459,23 @@ function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, sho
             if (document.activeElement === document.body) (content.querySelector<HTMLElement>('[data-key="count"]') ?? pane).focus();
           }),
           add: adding,
+          write() {
+            folds.set("list", true);
+            drawn = "";
+            draw();
+            add.focus();
+          },
         }),
       );
       body.scrollTop = at;
       if (key) [...content.querySelectorAll<HTMLElement>("[data-key]")].find((b) => b.dataset.key === key)?.focus();
     }
     const time = content.querySelector(".psn-at");
-    if (time) time.textContent = "As of " + s.overview.at;
+    if (time instanceof HTMLElement) {
+      const at = "as of " + shortTime(s.overview.at, Date.now());
+      if (time.textContent !== at) time.textContent = at;
+      time.title = "As of " + s.overview.at;
+    }
   };
 
   const look = async (): Promise<void> => {
@@ -524,7 +554,7 @@ function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, sho
 
 /**
  * The tab of the persona: the row of names, and the page of the one in front. What stands in it comes from sessions and
- * notes, so it is only ever put in as plain text, and nothing of it leaves the pane: a toast has no word of it, and there
+ * notes, so it is put in as plain text or by words.ts, and nothing of it leaves the pane: a toast has no word of it, and there
  * is no dialog. To look at the tab, or to go from one to another, starts nobody.
  */
 export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () => void): { toggle(): void; busy(): Promise<PersonaBusy> } {
@@ -541,7 +571,9 @@ export function mountPersona(ctx: AppCtx, tabs: ClaudeTabs, showQuestions: () =>
     if (!stay) page().focus();
   });
   const root = h("div", { class: "psn-root", "data-private": "", "data-agent": "never" }, names.el);
-  new ResizeObserver(() => root.classList.toggle("psn-narrow", root.clientWidth < NARROW)).observe(root);
+  const narrow = () => root.classList.toggle("psn-narrow", root.clientWidth < (NARROW * textPixels()) / 13);
+  new ResizeObserver(narrow).observe(root);
+  ctx.on("text-size", narrow);
 
   const row = () => names.draw(everyone, who, awake);
   const page = (): Page => {

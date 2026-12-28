@@ -1,4 +1,5 @@
 import type { PersonaChanged, PersonaCounted, PersonaGoes, PersonaNote, PersonaOne, PersonaPart, PersonaPassed, PersonaSession, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn, PersonaUsed, PersonaWait } from "../api";
+import type { Sign } from "../ui/icons";
 
 /** Only what stands in the field at first; the person gives it any name. */
 export const NAME = "Varde";
@@ -152,6 +153,9 @@ export function stateLine(s: PersonaState, name: string, on = true): string {
   return words[s.state];
 }
 
+/** Beside those words. */
+export const signOf = (s: PersonaState): Sign => (needsTerminal(s.state) ? (s.state === "noTools" ? "error" : "needs") : s.state === "works" || s.state === "starts" ? "work" : s.state === "ready" ? "done" : s.waits !== null ? "limit" : s.tab === null ? "ended" : "error");
+
 /** These show the terminal by themselves: the answer is there, or the reason. */
 export const needsTerminal = (s: PersonaState["state"]): boolean => s === "slow" || s === "asks" || s === "noTools";
 
@@ -167,7 +171,7 @@ export const mayWake = (s: PersonaShown | null, state: PersonaState | null): boo
 
 /** What an empty talk says, and the line under the field. */
 export const emptyLine = (name: string, on: boolean, project?: string): string => `Nothing has been said yet. ${name} knows ${project === undefined ? "the projects you ticked" : project + " and no other project"}. ${on ? "It starts when you click into the field or write." : "It is off. Switch it on, and it starts when you write."}`;
-export const hintLine = (on: boolean): string => (on ? "Enter sends, Shift+Enter begins a new line. What you paste counts as shown, not as said." : "It is off, so nothing can be sent yet.");
+export const hintLine = (on: boolean): string => (on ? "Enter sends · Shift+Enter: new line · what you paste counts as shown, not as said" : "It is off, so nothing can be sent yet.");
 
 // ---------------------------------------------------------------- the field
 
@@ -254,6 +258,24 @@ export function timeOf(ms: number, now: number): string {
   const d = new Date(ms);
   const time = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   return dayKey(ms) === dayKey(now) ? time : `${d.getDate()} ${MONTHS[d.getMonth()].slice(0, 3)} ${time}`;
+}
+
+const CLOCK = /^[A-Z][a-z]{2} (\d{1,2}) ([A-Z][a-z]{2}) (\d{4}) (\d{2}):(\d{2})$/;
+/** A time of the overview, or null when it is no such time. */
+function clockOf(t: string): Date | null {
+  const [, day, month, year, hour, minute] = CLOCK.exec(t) ?? [];
+  const at = MONTHS.findIndex((m) => m.slice(0, 3) === month);
+  return minute && at >= 0 ? new Date(Number(year), at, Number(day), Number(hour), Number(minute)) : null;
+}
+/** As short as it can be: "18:09", "yesterday 12:01", "24 Dec 12:01". What is no such time stays as it is. */
+export function shortTime(t: string, now: number): string {
+  const then = clockOf(t);
+  if (!then) return t;
+  const is = new Date(now);
+  const time = t.slice(-5);
+  const away = (days: number) => dayKey(then.getTime()) === dayKey(new Date(is.getFullYear(), is.getMonth(), is.getDate() + days).getTime());
+  if (away(0)) return time;
+  return `${away(-1) ? "yesterday" : away(1) ? "tomorrow" : `${then.getDate()} ${MONTHS[then.getMonth()].slice(0, 3)}${then.getFullYear() === is.getFullYear() ? "" : " " + then.getFullYear()}`} ${time}`;
 }
 
 /** What has become of a message, in words; null: nothing has to be said. */
@@ -386,6 +408,28 @@ export function waitsOf(o: PersonaShown["overview"]): Waits[] {
   const all = o.projects.flatMap((p) => p.waits.map((w) => ({ ...w, project: p.name })));
   const stops = (w: Waits) => w.kind === "stopping" || w.kind === "permission";
   return [...all.filter(stops), ...all.filter((w) => !stops(w))];
+}
+
+export interface Busy extends PersonaSession { project: string }
+
+/** The sessions that do something now, or cannot go on, and those that ask while no question of theirs is known. */
+export function busyOf(o: PersonaShown["overview"]): { asks: Busy[]; now: Busy[] } {
+  const all = o.projects.flatMap((p) => p.sessions.map((s) => ({ ...s, project: p.name })));
+  const asked = new Set(o.projects.filter((p) => p.waits.filter((w) => w.kind === "stopping" || w.kind === "permission").length >= p.sessions.filter((s) => s.doing === "asks").length).map((p) => p.name));
+  const first = (s: Busy) => (s.doing === "broke off" ? 0 : s.limit_until ? 1 : 2);
+  const now = all.filter((s) => s.doing !== "asks" && (["works", "broke off", "rests, with work in the background"].includes(s.doing) || !!s.limit_until));
+  return { asks: all.filter((s) => s.doing === "asks" && !asked.has(s.project)), now: now.sort((a, b) => first(a) - first(b)) };
+}
+
+/** What a closed line says of its project. Nothing that needs the person is only inside. */
+export function projectSays(p: PersonaShown["overview"]["projects"][number], now: number): string {
+  const n = (what: PersonaSession["doing"]) => p.sessions.filter((s) => s.doing === what).length;
+  const waits = p.waits.length + (p.more_waits ?? 0);
+  const works = n("works");
+  const all = [waits && `${waits} ${waits === 1 ? "waits" : "wait"}`, p.notes?.needs_you && "its notes need you", n("asks") && !waits && `${n("asks")} asks`, n("broke off") && `${n("broke off")} broke off`, works && `${works} ${works === 1 ? "works" : "work"}`, n("rests, with work in the background") && "work in the background"].filter(Boolean);
+  if (all.length) return all.join(", ");
+  const last = [...p.sessions].sort((a, b) => (clockOf(b.last_worked)?.getTime() ?? 0) - (clockOf(a.last_worked)?.getTime() ?? 0))[0];
+  return last ? `last work ${shortTime(last.last_worked, now)}` : "no session in the last month";
 }
 
 /** The ids with this one a place further up. */

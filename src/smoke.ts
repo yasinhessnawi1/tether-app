@@ -62,7 +62,7 @@ interface TabsForSmoke {
 
 export interface SmokeHandles {
   ctx: AppCtx;
-  claude: TabsForSmoke | null;
+  claude: (TabsForSmoke & { frontTab(): { view: { term: { write(text: string, then?: () => void): void } } } | null }) | null;
   shell: TabsForSmoke | null;
   editor: { count(): number } | null;
   /** The line for messages is empty again. */

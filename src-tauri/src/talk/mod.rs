@@ -10,6 +10,7 @@ pub mod far;
 pub(crate) mod keys;
 pub mod lists;
 pub mod map;
+pub mod plugins;
 pub mod read;
 pub mod rows;
 mod seal;
@@ -17,7 +18,7 @@ pub mod send;
 pub mod work;
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -27,6 +28,7 @@ use serde_json::Value;
 use crate::machines;
 use crate::pty::{Doing, PtyManager};
 use crate::sessions::{self, RegistryEntry};
+use crate::standing::Beside;
 use read::Reader;
 use rows::Row;
 
@@ -65,6 +67,8 @@ pub struct Facts {
     pub state: State,
     /// A command or a watcher runs on beside the prompt.
     pub background: bool,
+    /// An agent or a workflow may run beside it, which can ask something at any moment.
+    pub agents: bool,
     /// What it waits for, in Claude's words.
     pub waits_for: Option<String>,
     /// A card can answer that. None: Claude does not say what it is.
@@ -168,6 +172,20 @@ pub(crate) fn file_of(text: &str) -> Option<File> {
     Some(File { session, cwd: crate::os::slashes(&s("cwd").unwrap_or_default()), status, status_at: v["statusUpdatedAt"].as_u64().unwrap_or(0), waits_for, version: s("version"), damaged: !whole })
 }
 
+impl File {
+    /// What it says of now, for who wants to press a key. A damaged one is not written any more, and opens nothing.
+    fn now(&self, terminal: Option<Doing>) -> Option<&str> {
+        let status = self.status.as_deref()?;
+        (!self.damaged || (terminal.is_none() && !matches!(status, "idle" | "shell"))).then_some(status)
+    }
+}
+
+/// The account that a terminal was started with.
+fn account(ptys: &PtyManager, tab: &str) -> Option<String> {
+    let note: Value = serde_json::from_str(&ptys.note(tab)?).ok()?;
+    note["spec"]["envConfigDir"].as_str().map(String::from)
+}
+
 /// Which of Claude's processes is the one in this terminal: one that is not started by another of them.
 fn topmost(root: u32, all: &[RegistryEntry], under: impl Fn(u32, u32) -> bool) -> Option<u32> {
     let mine: Vec<u32> = all.iter().filter(|e| e.alive && under(e.pid, root)).map(|e| e.pid).collect();
@@ -178,14 +196,67 @@ fn under(pid: u32, root: u32) -> bool {
     crate::remote::descends_from(pid, &[root].into())
 }
 
-/// Claude's own file for the process in this terminal.
-pub(crate) fn find_file(root: u32) -> Option<PathBuf> {
-    for d in crate::profiles::profile_dirs("local").unwrap_or_default() {
-        if let Some(pid) = topmost(root, &sessions::local_registry(&d.dir), under) {
-            return Some(PathBuf::from(&d.dir).join("sessions").join(format!("{pid}.json")));
-        }
+/// Claude's own file, and the process that it was found for. It speaks for no other one.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Its {
+    pub file: PathBuf,
+    pid: u32,
+    /// When that process began. The number alone is given to another one later.
+    began: Option<i64>,
+}
+
+impl Its {
+    #[cfg(test)]
+    pub fn at(file: PathBuf) -> Its {
+        Its { file, pid: std::process::id(), began: None }
     }
-    None
+
+    pub fn runs(&self) -> bool {
+        // Linux counts it from its own clock, which can be off by a second.
+        let same = self.began.zip(sessions::proc_start_secs(self.pid)).is_none_or(|(a, b)| (a - b).abs() <= 2);
+        crate::os::alive(self.pid) && same
+    }
+}
+
+/// The file of the session in this terminal now. As long as the process of `had` runs there is no other one: its file may
+/// be gone or damaged, and a Claude that it has started itself has a whole one. After its end a new one may have come.
+pub(crate) fn its_file(had: Option<Its>, root: Option<u32>) -> Option<Its> {
+    let dirs = crate::profiles::profile_dirs("local").unwrap_or_default();
+    its_file_in(had, root, &dirs.iter().map(|d| d.dir.as_str()).collect::<Vec<_>>())
+}
+
+fn its_file_in(had: Option<Its>, root: Option<u32>, dirs: &[&str]) -> Option<Its> {
+    let found = root.and_then(|r| find_file(r, dirs));
+    let other = |h: &Its| found.as_ref().is_none_or(|f| f.pid != h.pid);
+    match had {
+        Some(h) if h.runs() && other(&h) => Some(h),
+        _ => found,
+    }
+}
+
+/// In all of the folders at once: one that Claude has started may have its file in another one.
+fn find_file(root: u32, dirs: &[&str]) -> Option<Its> {
+    let mut all: Vec<(RegistryEntry, PathBuf)> = Vec::new();
+    for d in dirs {
+        let folder = Path::new(d).join("sessions");
+        let known = sessions::local_registry(d);
+        for e in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let p = e.path();
+            let pid = p.file_stem().and_then(|s| s.to_str()?.parse::<u32>().ok()).filter(|_| p.extension().is_some_and(|e| e == "json"));
+            let Some(pid) = pid.filter(|pid| !known.iter().any(|e| e.pid == *pid)) else { continue };
+            // Nobody can read it, and it counts all the same, if it is not from before this process.
+            let wrote = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|t| t.as_secs() as i64);
+            let old = wrote.zip(sessions::proc_start_secs(pid)).is_some_and(|(w, s)| w + 2 < s);
+            all.push((RegistryEntry { pid, session_id: String::new(), cwd: String::new(), bridge_session_id: None, alive: crate::os::alive(pid) && !old, updated_ms: None, whole: false }, p));
+        }
+        all.extend(known.into_iter().map(|e| {
+            let p = folder.join(format!("{}.json", e.pid));
+            (e, p)
+        }));
+    }
+    let pid = topmost(root, &all.iter().map(|(e, _)| e.clone()).collect::<Vec<_>>(), under)?;
+    let file = all.into_iter().find(|(e, _)| e.pid == pid && e.alive)?.1;
+    Some(Its { file, pid, began: sessions::proc_start_secs(pid) })
 }
 
 /// The transcript of a session: where its folder says, or wherever it is.
@@ -225,7 +296,7 @@ pub fn unfit(note: &str) -> Option<&'static str> {
 struct View {
     /// What its terminal was started with. Counts only while Claude's own file names no session.
     started: Option<String>,
-    file: Option<PathBuf>,
+    file: Option<Its>,
     session: Option<String>,
     reader: Option<Reader>,
     /// What Claude has said last, as the transcript has it. A text can come through the door after it.
@@ -269,10 +340,10 @@ impl View {
     fn look(&mut self, pid: Option<u32>, terminal: Option<Doing>) -> Seen {
         let read = |p: &PathBuf| std::fs::read_to_string(p).ok().and_then(|t| file_of(&t));
         // Claude writes it a moment after its start, and removes it at its end.
-        let mut its = self.file.as_ref().and_then(read);
-        if its.is_none() && terminal != Some(Doing::Ended) {
-            self.file = pid.and_then(find_file);
-            its = self.file.as_ref().and_then(read);
+        let mut its = self.file.as_ref().and_then(|f| read(&f.file));
+        if terminal != Some(Doing::Ended) && (its.is_none() || self.file.as_ref().is_some_and(|f| !f.runs())) {
+            self.file = its_file(self.file.take(), pid);
+            its = self.file.as_ref().and_then(|f| read(&f.file));
         }
         let mut news = read::News::default();
         let mut broken = None;
@@ -291,7 +362,7 @@ impl View {
         } else {
             // Before the first message there is none.
             let path = match self.file.as_ref().zip(its.as_ref()) {
-                Some((file, f)) => find_transcript(file, f),
+                Some((file, f)) => find_transcript(&file.file, f),
                 None => self.session.as_deref().and_then(sessions::transcript),
             };
             path.map(|path| {
@@ -321,6 +392,7 @@ impl View {
         let facts = Facts {
             state,
             background,
+            agents: false,
             card: its.waits_for.as_deref().map(map::card_for),
             waits_for: its.waits_for,
             session: self.session.clone(),
@@ -459,6 +531,7 @@ impl Views {
             }
         }
         seen.facts.background |= ptys.beside(tab) == Some(true);
+        seen.facts.agents = matches!(ptys.gate(tab), Beside::Agents | Beside::Unknown);
         if let Some(note) = note {
             let refused = ptys.refuses_mod(&note);
             seen.facts.blocks = blocks_of(seen.facts.version.as_deref(), seen.facts.live, refused, ptys.doors().since(tab), ptys.tells(tab));
@@ -509,13 +582,23 @@ impl Views {
         }
         // One that is not in front has no view now, but a message may still wait for its end.
         let known = self.get(who, tab).ok().and_then(|v| lock(&v).file.clone());
-        Ok(known.filter(|f| f.is_file()).or_else(|| ptys.pid(tab).and_then(find_file)))
+        let its = match known {
+            Some(k) if k.runs() && k.file.is_file() => Some(k),
+            k => its_file(k, ptys.pid(tab)),
+        };
+        Ok(its.map(|f| f.file))
     }
 
     /// Steps to another permission mode, for the person who has just chosen it. The one it is in then.
     pub fn mode_for(&self, ptys: &PtyManager, who: &str, tab: &str, want: &str) -> Result<String, String> {
         let file = self.its_file(ptys, who, tab)?.ok_or("Claude is still starting.")?;
         send::set_mode(ptys, tab, file, want)
+    }
+
+    /// A digit for a note that stands on Claude's screen, see `send::digit`.
+    pub fn digit_for(&self, ptys: &PtyManager, who: &str, tab: &str, n: u8, at: Option<u64>) -> Result<send::Digit, String> {
+        let file = self.its_file(ptys, who, tab)?.ok_or("Claude is still starting.")?;
+        send::press_digit(ptys, tab, file, n, at)
     }
 
     /// One of the lists for the box, see `lists`.
@@ -525,7 +608,17 @@ impl Views {
         }
         let file = self.its_file(ptys, who, tab)?.ok_or("Claude is still starting.")?;
         let its = std::fs::read_to_string(&file).ok().and_then(|t| file_of(&t)).ok_or("Claude is still starting.")?;
+        if what == "plugins" || what == "plugins offered" {
+            return plugins::list(&plugins::Here { account: account(ptys, tab), cwd: its.cwd }, what != "plugins");
+        }
         lists::list(ptys, tab, &file, &its.cwd, what)
+    }
+
+    /// Switches, updates or installs a plugin, for the person who has just pressed for that.
+    pub fn plugin_for(&self, ptys: &PtyManager, who: &str, tab: &str, change: &plugins::Change) -> Result<Value, String> {
+        let file = self.its_file(ptys, who, tab)?.ok_or("Claude is still starting.")?;
+        let its = std::fs::read_to_string(&file).ok().and_then(|t| file_of(&t)).ok_or("Claude is still starting.")?;
+        plugins::change(&plugins::Here { account: account(ptys, tab), cwd: its.cwd }, change)
     }
 
     fn work<T>(&self, ptys: &PtyManager, who: &str, tab: &str, f: impl FnOnce(work::Here, &Mutex<work::Scan>) -> Result<T, String>) -> Result<T, String> {
@@ -784,6 +877,21 @@ pub mod commands {
     }
 
     #[tauri::command]
+    pub async fn talk_plugin(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, far: Kept<'_, Arc<Far>>, tab: String, change: plugins::Change) -> Result<Value, String> {
+        let (p, v, f) = (ptys.inner().clone(), views.inner().clone(), far.inner().clone());
+        away(move || {
+            if !is_on() {
+                Err(OFF.into())
+            } else if is_far(&tab) {
+                f.slow(&p, &tab, |tab| Step::Plugin { tab, change })
+            } else {
+                v.plugin_for(&p, "", &tab, &change)
+            }
+        })
+        .await
+    }
+
+    #[tauri::command]
     pub async fn talk_mode(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, far: Kept<'_, Arc<Far>>, tab: String, mode: String) -> Result<Value, String> {
         let (p, v, f) = (ptys.inner().clone(), views.inner().clone(), far.inner().clone());
         away(move || {
@@ -793,6 +901,21 @@ pub mod commands {
                 f.more(&p, &tab, |tab| Step::Mode { tab, mode })
             } else {
                 plain(v.mode_for(&p, "", &tab, &mode))
+            }
+        })
+        .await
+    }
+
+    #[tauri::command]
+    pub async fn talk_digit(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, far: Kept<'_, Arc<Far>>, tab: String, digit: u8, at: Option<u64>) -> Result<Value, String> {
+        let (p, v, f) = (ptys.inner().clone(), views.inner().clone(), far.inner().clone());
+        away(move || {
+            if !is_on() {
+                Err(OFF.into())
+            } else if is_far(&tab) {
+                f.more(&p, &tab, |tab| Step::Digit { tab, digit, at })
+            } else {
+                plain(v.digit_for(&p, "", &tab, digit, at))
             }
         })
         .await
@@ -831,6 +954,13 @@ pub mod commands {
             }
         })
         .await
+    }
+
+    /// Lays words at the prompt of a session, also where it has no page. An error says why they are not there.
+    #[tauri::command]
+    pub async fn talk_lay(ptys: Kept<'_, PtyManager>, far: Kept<'_, Arc<Far>>, tab: String, text: String) -> Result<(), String> {
+        let (p, f) = (ptys.inner().clone(), far.inner().clone());
+        away(move || if is_far(&tab) { f.more(&p, &tab, |tab| Step::Lay { tab, text }).map(drop) } else { p.lay(&tab, &text) }).await
     }
 
     #[tauri::command]
@@ -940,6 +1070,16 @@ mod tests {
         // one brace too many, as such a file was found
         assert_eq!(file_of(&format!("{}}}", json!({ "sessionId": id, "cwd": "/w", "status": "busy" }))).unwrap().session, id);
         assert!(file_of(&json!({ "sessionId": "../../x" }).to_string()).is_none() && file_of("half {").is_none());
+        // A damaged one can close a way for keys, and opens none.
+        for status in ["idle", "shell", "busy", "waiting"] {
+            let whole = json!({ "sessionId": id, "status": status }).to_string();
+            let (whole, damaged) = (file_of(&whole).unwrap(), file_of(&format!("{whole}}}")).unwrap());
+            for terminal in [None, Some(Doing::Rests)] {
+                assert_eq!(whole.now(terminal), Some(status));
+                let closes = terminal.is_none() && !["idle", "shell"].contains(&status);
+                assert_eq!(damaged.now(terminal), closes.then_some(status), "{terminal:?} {status}");
+            }
+        }
     }
 
     #[test]
@@ -950,6 +1090,61 @@ mod tests {
         assert_eq!(topmost(1, &[e(3, true), e(2, true), e(9, true)], under), Some(2));
         assert_eq!(topmost(1, &[e(3, true), e(1, true)], under), Some(1));
         assert_eq!(topmost(1, &[e(2, false), e(9, true)], under), None);
+    }
+
+    /// With real processes: a session, one that it has started, and the next one in the same terminal.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_speaks_only_for_the_process_it_was_found_for() {
+        use std::io::BufRead;
+        let dir = std::env::temp_dir().join(format!("tether-its-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sessions")).unwrap();
+        let dirs = [dir.to_str().unwrap()];
+        let script = r#"echo $$; sh -c 'echo $$; sleep 60 & echo $!; wait'; sh -c 'echo $$; exec sleep 60'; :"#;
+        let mut child = std::process::Command::new("/bin/sh").args(["-c", script]).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut next = || lines.next().unwrap().unwrap().trim().parse::<u32>().unwrap();
+        let (root, parent, nested) = (next(), next(), next());
+        let file = |pid: u32| dir.join("sessions").join(format!("{pid}.json"));
+        let whole = |pid: u32| std::fs::write(file(pid), json!({ "pid": pid, "sessionId": "0b0f6c1e-7a52-4d0e-9a51-3f0a8f0e1c17", "cwd": "/w", "status": "idle" }).to_string()).unwrap();
+        let now = |had: Option<&Its>| its_file_in(had.cloned(), Some(root), &dirs);
+
+        // The file of the session is damaged in one way or another, and the one below it is whole.
+        whole(nested);
+        for text in ["{\"sess", "", "{}"] {
+            std::fs::write(file(parent), text).unwrap();
+            assert_eq!(now(None).map(|i| i.pid), Some(parent), "{text:?}");
+        }
+        whole(parent);
+        let its = now(None).unwrap();
+        assert_eq!((its.pid, its.runs()), (parent, true));
+        // It is gone, and the session is not.
+        std::fs::remove_file(file(parent)).unwrap();
+        assert_eq!(now(Some(&its)), Some(its.clone()), "the one below does not speak for it");
+        // The number is that of another process now: what was found for it before is void.
+        let before = Its { began: its.began.map(|t| t - 5000), ..its.clone() };
+        assert!(!before.runs());
+        whole(parent);
+        assert!(now(Some(&before)).is_some_and(|i| i.pid == parent && i.runs()));
+
+        // The session has ended, and the next one stands in the same terminal.
+        for pid in [nested, parent] {
+            // SAFETY: both are children of the program that was started above.
+            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        }
+        let new = next();
+        let end = Instant::now() + Duration::from_secs(5);
+        while its.runs() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(now(Some(&its)), None, "what is left behind is nobody's");
+        whole(new);
+        assert_eq!(now(Some(&its)).map(|i| i.pid), Some(new));
+        // SAFETY: as above.
+        unsafe { libc::kill(new as i32, libc::SIGKILL) };
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -1050,7 +1245,7 @@ mod tests {
             let line = json!({ "type": "user", "uuid": uuid, "parentUuid": null, "gitBranch": "main", "message": { "content": text } }).to_string() + "\n";
             std::fs::OpenOptions::new().create(true).append(true).open(project.join(format!("{id}.jsonl"))).unwrap().write_all(line.as_bytes()).unwrap();
         };
-        let mut v = View { file: Some(file.clone()), ..View::default() };
+        let mut v = View { file: Some(Its::at(file.clone())), ..View::default() };
         runs(a, "idle", "");
         let s = v.look(None, Some(Doing::Rests));
         assert_eq!((s.rows.len(), s.anew, s.facts.state, s.facts.newer, s.facts.broken), (0, false, State::Prompt, true, None));
@@ -1070,7 +1265,7 @@ mod tests {
         // its file ends in one brace too many: the page is that of a tab that is shown for the first time
         let whole = std::fs::read_to_string(&file).unwrap();
         std::fs::write(&file, whole.clone() + "}\n").unwrap();
-        let s = View { file: Some(file.clone()), ..View::default() }.look(None, Some(Doing::Rests));
+        let s = View { file: Some(Its::at(file.clone())), ..View::default() }.look(None, Some(Doing::Rests));
         assert_eq!((s.rows[0].text.as_str(), s.facts.session.as_deref(), s.facts.state, s.facts.guessed), ("Anew", Some(b), State::Prompt, true));
         // no file names a session: the one its terminal was started with
         let s = View { started: Some(a.into()), ..View::default() }.look(None, Some(Doing::Rests));
