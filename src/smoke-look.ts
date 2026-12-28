@@ -3923,10 +3923,15 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   await check("drafts on the page", () => paged(async (name, real) => {
     // Nothing the person wrote goes away, and nothing goes by itself.
     const page = () => shown(".tk")[0];
-    const field = () => one(".tk-write") as HTMLTextAreaElement;
+    let step = "at first";
+    const field = () => {
+      const el = shown(".tk-write")[0] as HTMLTextAreaElement | undefined;
+      if (!el) throw new Error(step + " the page has no box: " + JSON.stringify([inFront(), all(".tk-write").length, page()?.innerText.slice(-300)]));
+      return el;
+    };
     /** The page stands there a moment before its box does. */
     const holds = () => (shown(".tk-write")[0] as HTMLTextAreaElement | undefined)?.value;
-    await must(() => holds() !== undefined, () => "the page has no box: " + page()?.innerText.slice(-300), 9000);
+    await must(() => holds() !== undefined, () => String(field()), 9000);
     const tells = (line: string) => claude.sendText(line + "\r");
     const heard = () => claude.screenText().replace(/\n/g, "");
     // The draft: another tab, the list of what was said before, and Up while that is fetched.
@@ -3935,7 +3940,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await click(one(".lay-claude .term-tab:not(.term-tab-active)"));
     await must(() => !inFront().includes(name), "no other tab came to the front");
     await click(one(".lay-claude .term-tab", name));
-    await must(() => holds() === "half a line", () => "after another tab the box has " + JSON.stringify(shown(".tk-write").map((e) => (e as HTMLTextAreaElement).value)), 9000);
+    await must(() => holds() === "half a line", () => "after another tab the box has " + JSON.stringify(holds()), 9000);
+    step = "after another tab";
     let slow = 0;
     api.talkList = async (tab, what) => {
       if (!what.startsWith("history")) return real.list(tab, what);
@@ -3943,35 +3949,39 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       return [{ text: "Said long ago", at: Date.now() - 86400000, folder: env.cwd }];
     };
     field().dispatchEvent(new KeyboardEvent("keydown", { key: "r", ctrlKey: true, bubbles: true, cancelable: true }));
+    step = "with the list";
     const find = () => one(".tk-own input") as HTMLInputElement;
     await must(() => shown(".tk-own input").length > 0, "Ctrl+R opened no list");
     find().value = "long";
     find().dispatchEvent(new Event("input"));
     await must(() => shown(".tk-line-button").some((e) => /Said long ago/.test(e.textContent ?? "")), "the list does not have it");
     await click(one(".tk-line-button", "Said long ago"));
-    await must(() => holds() === "Said long ago", () => "the box has " + JSON.stringify(field().value));
+    await must(() => holds() === "Said long ago", () => "the box has " + JSON.stringify(holds()));
     await must(() => shown(".tk-chip").some((e) => /Put aside/.test(e.textContent ?? "")), "the draft went without a word");
+    step = "after the list";
     const empty = () => {
       field().value = "";
       field().dispatchEvent(new Event("input"));
     };
     empty();
     await click(one(".tk-chip button", "Bring back"));
-    await must(() => holds() === "half a line", () => "the draft came back as " + JSON.stringify(field().value));
+    await must(() => holds() === "half a line", () => "the draft came back as " + JSON.stringify(holds()));
     empty();
     slow = 1500;
+    step = "with Up";
     await click(field());
     await key(KEY.up);
     await hand("type written meanwhile");
     await sleep(2000);
-    if (field().value !== "written meanwhile") throw new Error("Up took the place of what was typed: " + JSON.stringify(field().value));
+    if (field().value !== "written meanwhile") throw new Error("Up took the place of what was typed: " + JSON.stringify(holds()));
     empty();
     slow = 0;
     await key(KEY.up);
-    await must(() => holds() === "Said long ago", () => "Up in an empty box gives " + JSON.stringify(field().value));
+    await must(() => holds() === "Said long ago", () => "Up in an empty box gives " + JSON.stringify(holds()));
     empty();
 
     // Escape closes what is open first. Only then it stops the answer, once.
+    step = "while it answers";
     let stops = 0;
     api.talkStop = async () => (stops++, "runs");
     tells("/runs busy");
@@ -3988,6 +3998,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await key(KEY.escape);
     await must(() => stops === 1, "Escape did not stop the answer");
 
+    step = "after Stop";
     // The tab is closed with a draft and a message that waits. Its session brings both back, and sends neither.
     await click(field());
     await hand("type wait for it");
@@ -4002,8 +4013,9 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await must(() => !tab(), "its tab stayed");
     await open(name);
     tells("/runs idle");
-    await must(() => holds() === "half a thought", () => "the draft did not come back: " + JSON.stringify(shown(".tk-write").map((e) => (e as HTMLTextAreaElement).value)), 9000);
+    await must(() => holds() === "half a thought", () => "the draft did not come back: " + JSON.stringify(holds()), 9000);
     await must(() => /Not sent/.test(shown(".tk-waiting-head")[0]?.textContent ?? "") && /wait for it/.test(shown(".tk-wait")[0]?.textContent ?? ""), "the message that waited did not come back");
+    step = "after the tab was closed";
     await sleep(4000);
     if (heard().includes("wait for it") || !shown(".tk-wait").length) throw new Error("it went by itself");
     await click(one(".tk-wait button", "Remove"));
