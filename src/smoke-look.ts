@@ -3361,7 +3361,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
         const many = Array.from({ length: 40 }, (_, i) => ({ path: `/garden/beds/bed ${i + 1}.txt`, how: i === 0 ? "deleted" : i === 1 ? "back" : "changed" }));
         let late = true;
         let kept = false;
-        let both = false;
+        let talkToo = false;
         let over: string[] = [];
         let again = false;
         const look = api.talkLook;
@@ -3381,7 +3381,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           if (act.do === "last") return kept ? { undo: "a".repeat(24), at: Date.now(), files: many.slice(0, 39).map((f) => f.path) } : null;
           if (act.do === "look") return { files: many, inserted: 61, deleted: 12, mark: "m1" };
           if (act.do === "undo") return { done: many.slice(0, 39), left: [], undo: null, why: null };
-          if (both && act.do === "go") {
+          if (talkToo && act.do === "go") {
             const ids = shown(".tk-col > [data-id]").map((e) => e.dataset.id!);
             over = ids.slice(ids.indexOf(act.to));
             return { done: many.slice(0, 39), left: [], undo: "b".repeat(24), why: null, talk: true };
@@ -3427,7 +3427,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           if (acts.join() !== "last,look,go m1 true,go m2 true,last,undo") throw new Error("it asked for " + acts.join());
           await shuts();
           // The talk goes back too: the old messages leave at once, and in their place stands what was done.
-          both = true;
+          talkToo = true;
           const ends = () => shown(".tk-ends")[0]?.textContent ?? "";
           await hand("type /rewind");
           await key(KEY.escape);
