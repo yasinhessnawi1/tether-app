@@ -708,6 +708,96 @@ mod tests {
         assert!(s.runs_at(&gone, "o1", "bypassPermissions", "ls"));
     }
 
+    /// Nobody has a mark of it. Claude's own record says that a persona has spoken there.
+    fn spoke_unknown(name: &str, right: bool, between: &str) -> Set {
+        let s = Set::new(name, right);
+        s.writes(&record::tests::line("p1", record::tests::given(), crate::shelf::now() - 9000, "Go on."));
+        s.writes(between);
+        s
+    }
+
+    /// No Tether is there, and its file can be read. It says nothing of this session.
+    #[test]
+    fn a_file_without_the_mark_does_not_say_that_no_persona_spoke() {
+        let s = spoke_unknown("guard-no-mark", false, "");
+        s.writes(&record::tests::line("t", record::tests::itself(), crate::shelf::now(), "<task-notification>"));
+        let gone = s.dir.join("gone");
+        std::fs::create_dir_all(&gone).unwrap();
+        std::fs::write(gone.join("guard.json"), "{}").unwrap();
+        assert!(!s.runs_at(&gone, "t", "auto", "npm publish") && !s.runs_at(&gone, "t", "bypassPermissions", "ls"));
+        // In a session of the person alone nothing is held.
+        let mine = Set::new("guard-no-mark-mine", false);
+        mine.owner("o1");
+        mine.prompt("t", "<task-notification>");
+        assert!(["o1", "t"].iter().all(|t| mine.runs_at(&gone, t, "auto", "npm publish") && mine.runs_at(&gone, t, "bypassPermissions", "ls")));
+    }
+
+    /// The same in the memory of the Tether that runs.
+    #[test]
+    fn a_memory_without_the_mark_does_not_say_that_no_persona_spoke() {
+        let s = spoke_unknown("guard-no-memory", true, "");
+        s.prompt("t", "<task-notification>");
+        assert!(!s.runs_at(&s.door, "t", "bypassPermissions", "ls"));
+    }
+
+    /// What Tether has typed for nobody lies between, and says nothing of who spoke before.
+    #[test]
+    fn a_turn_that_settles_nothing_does_not_end_the_search() {
+        let much = json!({ "type": "user", "message": { "content": "x".repeat(300 * 1024) } }).to_string() + "\n";
+        let s = spoke_unknown("guard-settles", true, &much);
+        s.guard.wrote(TAB, By::Nobody, "Your limit is over. Go on.", false);
+        s.prompt("n", "Your limit is over. Go on.");
+        s.prompt("t", "<task-notification>");
+        assert_eq!(s.asked(&s.guard, "t")["persona"], true);
+    }
+
+    /// There Tether keeps what the guard goes by.
+    #[test]
+    fn a_turn_of_a_persona_does_not_touch_the_folder_of_tether() {
+        let s = Set::new("guard-folder", false);
+        let does = |id: &str, tool: &str, input: &Value, cwd: &Path| {
+            let hook = json!({ "hook_event_name": STEP, "session_id": "s", "transcript_path": s.transcript(), "prompt_id": id, "tool_name": tool, "tool_input": input, "permission_mode": "auto", "cwd": cwd });
+            s.asks(&s.door, hook).is_none()
+        };
+        s.persona("p1");
+        let file = s.door.join("guard.json");
+        let all = [
+            ("Bash", json!({ "command": format!("echo '{{}}' > '{}'", file.display()) }), &s.at),
+            ("Bash", json!({ "command": format!("cd '{}' && python3 x.py", s.door.display()) }), &s.at),
+            ("Bash", json!({ "command": "echo x > guard.json" }), &s.door),
+            ("Write", json!({ "file_path": file, "content": "{}" }), &s.at),
+            ("Edit", json!({ "file_path": s.door.join("another.json"), "old_string": "a", "new_string": "b" }), &s.at),
+        ];
+        for (tool, input, cwd) in &all {
+            assert!(!does("p1", tool, input, cwd), "{input}");
+        }
+        assert!(does("p1", "Bash", &json!({ "command": "echo x > files.txt" }), &s.at));
+        s.owner("p2");
+        for (tool, input, cwd) in &all {
+            assert!(does("p2", tool, input, cwd), "the person may: {input}");
+        }
+    }
+
+    /// A Tether that kept no such file ran here before, and nothing was lost. From then on the file is there.
+    #[test]
+    fn the_first_start_after_an_update_is_no_loss() {
+        let s = Set::new("guard-update", false);
+        s.owner("o1");
+        s.prompt("t", "<task-notification>");
+        let dir = s.dir.join("updated");
+        let next = Guard::default();
+        next.begin(&dir);
+        assert!(dir.join("guard.json").exists(), "a file that is missing later was lost");
+        for id in ["o1", "t"] {
+            assert_ne!(s.asked(&next, id)["guarded"], true, "{id}");
+            assert!(s.runs_at(&dir, id, "auto", "npm publish"), "{id}, and Tether is closed again");
+        }
+        // Lost later, and nobody is there to say more.
+        std::fs::remove_file(dir.join("guard.json")).unwrap();
+        s.writes(&record::tests::line("u", json!({ "kind": "of-next-year" }), crate::shelf::now(), "x"));
+        assert!(!s.runs_at(&dir, "u", "auto", "npm publish"));
+    }
+
     #[test]
     fn a_turn_of_a_persona_does_not_touch_the_record_of_its_session() {
         let s = Set::new("guard-own", false);
