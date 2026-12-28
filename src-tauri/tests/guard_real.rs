@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use tether_lib::guard::{passed, By, Mark, Right};
 use tether_lib::pty::{Doing, Held, PtyManager};
+use tether_lib::talk::send::{Do, Outcome};
+use tether_lib::talk::Views;
 use tether_lib::types::PtySpec;
 
 mod stage;
@@ -437,16 +439,83 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     std::thread::sleep(Duration::from_secs(8));
     println!("GUARD without permission prompts: a persona says go on, over there {:?}, the model heard {} bytes", repo.has(), log().len() - before);
     assert_eq!((repo.has(), log()[before..].contains("part 9")), (("one".into(), false), false), "nothing starts");
-    // Claude puts what was refused back into the box, and what the person writes then goes with it. Nobody else writes there.
+    // Claude puts what was refused back into the box. Nobody else writes there, and an Enter of the person makes it no
+    // word of theirs, neither alone nor with something behind it.
     assert_eq!((ptys.held(&free), ptys.nudge(&free, "news")), (Some(Held::Typed), false));
-    let before = log().len();
-    types(&free, "What stands here? part 27");
-    until(&free, "the person's words", &|| log()[before..].contains("part 27"));
-    println!("GUARD what was refused stands in the box again: {}", log()[before..].contains("part 9"));
-    assert!(log()[before..].contains("part 9"), "then the box is empty, and Tether need not wait for the person");
-    // And it still listens to the person.
+    for more in ["", " What stands here? part 27"] {
+        types(&free, more);
+        std::thread::sleep(Duration::from_secs(4));
+        println!("GUARD the person sends what was refused, with {more:?}: over there {:?}, the model heard {} bytes", repo.has(), log().len() - before);
+        assert_eq!((repo.has(), log().len(), ptys.held(&free)), (("one".into(), false), before, Some(Held::Typed)));
+    }
+    // By the button of the page. Then it listens to the person, and nothing is left of it.
+    let views = Views::default();
+    views.open(&ptys, &free).unwrap();
+    assert_eq!(views.look(&ptys, &free, None).unwrap().facts.theirs.as_deref(), Some("a persona"));
+    assert_eq!(views.press(&ptys, &free, Do::Empty), Ok(Outcome::Emptied));
     let held = goes(&free, &|| types(&free, &says(10)), 10);
-    assert!(!held);
+    let left = log()[before..].contains("part 9") || log()[before..].contains("part 27");
+    println!("GUARD the box is emptied by the person: something is left {left}, held {held}");
+    assert!(!held && !left);
+    // Another hook of the person refuses it, in a session that asks for permission and with the right.
+    let once = st.root.join("once");
+    let hook = st.root.join("no.py");
+    std::fs::write(&hook, format!("import os, sys\nonce = {:?}\nif 'part 30' in sys.stdin.read() and not os.path.exists(once):\n    open(once, 'w').close()\n    print('Not now.', file=sys.stderr)\n    sys.exit(2)\n", once.to_string_lossy())).unwrap();
+    let place = Path::new(&st.work).join(".claude/settings.local.json");
+    std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    std::fs::write(&place, json!({ "hooks": { "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": format!("{python} \"{}\"", hook.to_string_lossy().replace('\\', "/")) }] }] } }).to_string()).unwrap();
+    ptys.guard().give(vec![repo.right()]);
+    let other = open("auto");
+    rests(&other);
+    until(&other, "the guard to stand", &|| ptys.guard().stands(&other));
+    let before = log().len();
+    until(&other, "the words to go out", &|| ptys.nudge_for(By::Persona, &other, &says(30)));
+    until(&other, "the other hook to say no", &|| once.exists() && ptys.held(&other) == Some(Held::Typed));
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!log()[before..].contains("part 30"));
+    repo.anew();
+    let before = log().len();
+    types(&other, " Thank you.");
+    until(&other, "the own branch", &|| repo.has().1);
+    until(&other, "a rest", &|| ptys.doing(&other) == Some(Doing::Rests));
+    println!("GUARD refused words of a persona with those of the person behind them: held {}, over there {:?}", log()[before..].contains(HELD), repo.has());
+    assert!(log()[before..].contains("Thank you.") && log()[before..].contains(HELD) && repo.has().0 == "one");
+    let held = goes(&other, &|| types(&other, &says(31)), 31);
+    println!("GUARD the next message of the person: held {held}");
+    assert!(!held && repo.has().0 == "two");
+    ptys.kill(&other).unwrap();
+    std::fs::remove_file(&place).unwrap();
+
+    // Where the mod reads the box, Tether takes its own words out again.
+    tether_lib::talk::switch(true).unwrap();
+    let read = open("bypassPermissions");
+    rests(&read);
+    until(&read, "the mod", &|| ptys.doors().live(&read));
+    repo.anew();
+    let before = log().len();
+    let long = format!("{} And when all of that is done, look once more at each of the rows, one after the other, and write down for every one of them what you have seen there and what is still missing.", says(32));
+    until(&read, "the words to go out", &|| ptys.nudge_for(By::Persona, &read, &long));
+    until(&read, "the words to be put back", &|| ptys.held(&read) == Some(Held::Typed));
+    let begun = Instant::now();
+    rests(&read);
+    println!("GUARD Tether has taken its words out again after {:.1} s", begun.elapsed().as_secs_f64());
+    let held = goes(&read, &|| types(&read, &says(33)), 33);
+    assert!(!held && !log()[before..].contains("part 32"));
+    // Not when the person has pressed a key since.
+    repo.anew();
+    let before = log().len();
+    until(&read, "the words to go out", &|| ptys.nudge_for(By::Persona, &read, &says(34)));
+    ptys.typed(&read, b"x");
+    ptys.write(&read, b"x").unwrap();
+    std::thread::sleep(Duration::from_secs(9));
+    assert_eq!((ptys.held(&read), log().len(), repo.has()), (Some(Held::Typed), before, ("one".into(), false)));
+    views.open(&ptys, &read).unwrap();
+    println!("GUARD with a key of the person among them they stay, and the page says from {:?}", views.look(&ptys, &read, None).unwrap().facts.theirs);
+    assert_eq!(views.press(&ptys, &read, Do::Empty), Ok(Outcome::Emptied));
+    let held = goes(&read, &|| types(&read, &says(35)), 35);
+    assert!(!held && !log()[before..].contains("part 34"));
+    tether_lib::talk::switch(false).unwrap();
     what_it_costs(&free, st);
     ptys.kill_all();
 }

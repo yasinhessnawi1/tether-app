@@ -117,6 +117,7 @@
     "allow-talk-task",
     "allow-talk-plugin",
     "allow-talk-now",
+    "allow-talk-empty",
     "allow-talk-picture",
     "allow-talk-file",
     "allow-talk-stop",

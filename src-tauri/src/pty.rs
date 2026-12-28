@@ -256,6 +256,8 @@ struct Line {
     /// When the person last pressed Enter, if nothing was typed since. ms since 1970. What stood there is
     /// gone once something of theirs has arrived after it, see `standing::arrived`.
     entered: Option<u64>,
+    /// What Tether put there last without the person, until it is known what became of it.
+    ours: Option<Ours>,
     /// The last refusal of a prompt that was seen, or when this terminal came here. ms since 1970.
     refused: u64,
     /// When it has said something of itself last. ms since 1970; 0 before.
@@ -332,17 +334,23 @@ impl Line {
     }
 
     /// A prompt was refused: its words stand in the box again (seen with the real Claude Code), whoever sent them.
-    fn is_refused(&mut self, at: u64) {
+    /// Returns those of Tether.
+    fn is_refused(&mut self, at: u64) -> Option<Ours> {
         self.refused = at;
+        let ours = self.ours.as_mut().filter(|o| o.at <= at).map(|o| {
+            o.back = Some(at);
+            o.clone()
+        });
         // Unless the person has sent what stands there since.
-        if self.entered.is_none_or(|e| e <= at) {
+        if self.entered.is_none_or(|e| e <= at || ours.as_ref().is_some_and(|o| o.at == e)) {
             (self.touched, self.sent, self.entered) = (true, false, None);
         }
+        ours
     }
 
     /// Its terminal does not tell what it does, or whether its box is empty.
     fn unclear(&self) -> bool {
-        self.ended.is_none() && (matches!(self.state, None | Some(State::Busy)) || !self.menu.shut() || (self.touched && self.entered.is_some()))
+        self.ended.is_none() && (matches!(self.state, None | Some(State::Busy)) || !self.menu.shut() || (self.touched && self.entered.is_some()) || self.ours.as_ref().is_some_and(|o| o.back.is_none()))
     }
 
     /// `beside`: also when something of it runs in the background, which ends with it.
@@ -364,6 +372,27 @@ impl Line {
         }
     }
 }
+
+/// Words at a prompt that the person did not write.
+#[derive(Clone, Debug)]
+struct Ours {
+    words: String,
+    by: By,
+    /// The persona. None: Tether itself.
+    who: Option<String>,
+    /// What the person had typed then.
+    typed: u64,
+    at: u64,
+    /// When Claude refused them and put them back into its box.
+    back: Option<u64>,
+}
+
+/// So long Claude may take to put refused words back into its box. Until then it only looks empty.
+const PUT_BACK: u64 = 1500;
+/// So long Tether tries to take its own words out again. After that the person is told.
+const TAKES: u64 = 6000;
+/// So long it is looked at what became of its words.
+const FOLLOWS: u64 = 60_000;
 
 /// One text at a time goes to a prompt: two at once would be sent as one.
 struct Saying(Arc<Mutex<Line>>);
@@ -399,6 +428,9 @@ impl Turn {
         // What the person has typed meanwhile stands there whatever became of ours.
         if stands || l.typed == self.typed {
             (l.touched, l.sent, l.entered) = (stands, false, None);
+            if !stands {
+                l.ours = None;
+            }
         }
     }
 }
@@ -2156,6 +2188,37 @@ impl PtyManager {
         }
     }
 
+    /// Takes words out of a box that Tether put there and Claude refused. Only where the mod reads the box, and only when
+    /// exactly those stand in it and the person has pressed no key since. Anything else stays for the person.
+    pub(crate) fn take_back(&self) {
+        let now = crate::shelf::now();
+        let due = |l: &Line| l.touched && !l.saying && l.ours.as_ref().is_some_and(|o| o.typed == l.typed && o.back.is_some_and(|b| now.saturating_sub(b) < TAKES));
+        let all: Vec<_> = lock(&self.inner.entries).iter().filter(|(_, e)| due(&lock(&e.line))).map(|(id, _)| id.clone()).collect();
+        for id in all.iter().filter(|id| self.inner.doors.live(id)) {
+            let Some(Some(turn)) = self.turn(id) else { continue };
+            let Some(o) = lock(&turn.line).ours.clone().filter(|o| o.typed == turn.typed) else { continue };
+            self.look_now(id, false);
+            if !self.may_clear(id) {
+                continue;
+            }
+            let said = self.inner.doors.order(id, serde_json::json!({ "do": "take", "text": o.words }), Duration::from_millis(1500));
+            if said.is_some_and(|v| v["taken"] == true) {
+                turn.touch(false);
+                self.inner.guard.emptied(id);
+            }
+        }
+    }
+
+    /// Whose words stand in the box that the person did not write. None: nobody's, or they are just being taken out.
+    pub(crate) fn theirs(&self, id: &str) -> Option<String> {
+        let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line))?;
+        let l = lock(&line);
+        let o = l.ours.as_ref().filter(|_| l.touched)?;
+        let takes = o.typed == l.typed && self.inner.doors.live(id);
+        let back = o.back.filter(|b| !takes || crate::shelf::now().saturating_sub(*b) >= TAKES)?;
+        (back > 0).then(|| o.who.clone().unwrap_or_else(|| if o.by == By::Persona { "a persona" } else { "Tether" }.into()))
+    }
+
     /// The same for somebody. A persona sets nothing going where no guard stands.
     pub fn nudge_for(&self, by: By, id: &str, words: &str) -> bool {
         if by == By::Persona && self.guard_of(id).is_err() {
@@ -2271,8 +2334,16 @@ impl PtyManager {
         if l.touched && l.menu != Menu::Open && l.typed == typed && crate::standing::arrived(l.entered, &seen.says.end) {
             (l.touched, l.sent, l.entered) = (false, false, None);
         }
-        if let Some(at) = seen.says.end.refused.filter(|at| *at > l.refused) {
-            l.is_refused(at);
+        let refused = seen.says.end.refused.filter(|at| *at > l.refused).and_then(|at| l.is_refused(at));
+        let now = crate::shelf::now();
+        // It has arrived, or something else became of it.
+        if l.ours.as_ref().is_some_and(|o| if o.back.is_some() { !l.touched && crate::standing::arrived(o.back, &seen.says.end) } else { now.saturating_sub(o.at) > FOLLOWS || (seen.says.end.refused.is_none() && crate::standing::arrived(Some(o.at), &seen.says.end)) }) {
+            l.ours = None;
+        }
+        if let Some(o) = refused.filter(|o| o.by == By::Persona) {
+            drop(l);
+            self.inner.guard.refused(id, &o.words);
+            l = lock(&line);
         }
         // Over ssh there is no file of it here, and the start has said it.
         seen.key.or_else(|| l.key.clone().filter(|_| keys))
@@ -2284,7 +2355,7 @@ impl PtyManager {
         let Some(line) = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line)) else { return false };
         let typed = {
             let l = lock(&line);
-            if !l.touched || !l.menu.shut() || !l.at_prompt() {
+            if !l.touched || !l.menu.shut() || !l.at_prompt() || crate::shelf::now().saturating_sub(l.refused) < PUT_BACK {
                 return !l.touched;
             }
             l.typed
@@ -2297,6 +2368,9 @@ impl PtyManager {
         let mut l = lock(&line);
         if empty && l.typed == typed {
             (l.touched, l.sent, l.entered) = (false, false, None);
+            if l.ours.take_if(|o| o.back.is_some()).is_some() {
+                self.inner.guard.emptied(id);
+            }
         }
         !l.touched
     }
@@ -2473,7 +2547,11 @@ impl PtyManager {
     /// Takes away what stands at its prompt. False: not now.
     pub fn clear(&self, id: &str) -> bool {
         self.look_now(id, false);
-        self.sees(id, false, true, false).is_some_and(|s| may(Way::Clear, Step::Go, &s).is_ok()) && self.write(id, b"\x15").is_ok()
+        self.may_clear(id) && self.write(id, b"\x15").is_ok()
+    }
+
+    fn may_clear(&self, id: &str) -> bool {
+        self.sees(id, false, true, false).is_some_and(|s| may(Way::Clear, Step::Go, &s).is_ok())
     }
 
     /// Presses Escape in a program that works. An error when it does not: there Escape means something else.
@@ -2515,7 +2593,9 @@ impl PtyManager {
             let mut l = lock(&line);
             // The words stand there now. With the key they are gone once it works, and not before; without it, that is
             // the person's.
-            (l.touched, l.sent, l.entered) = (true, key.is_some(), key.as_ref().map(|_| crate::shelf::now()));
+            let now = crate::shelf::now();
+            (l.touched, l.sent, l.entered) = (true, key.is_some(), key.as_ref().map(|_| now));
+            l.ours = (by != By::Owner && key.is_some()).then(|| Ours { words: words.into(), by, who: None, typed, at: now, back: None });
         }
         let Some(key) = key else { return Ok(false) };
         self.send_for(by, id, words, &key)?;
@@ -2530,11 +2610,18 @@ impl PtyManager {
         self.inner.asks.on_guard(move |tab, what| {
             let Some(inner) = terminals.upgrade() else { return serde_json::Value::Null };
             let line = tab.and_then(|t| lock(&inner.entries).get(t).map(|e| Arc::clone(&e.line)));
+            // Words of a persona may stand in the box, and only Claude's own file says so.
+            if let Some(tab) = tab.filter(|t| what["prompt"].is_string() && inner.guard.expects(t)) {
+                PtyManager { inner: Arc::clone(&inner) }.look_now(tab, false);
+            }
             let rest = line.as_ref().map(|l| lock(l).for_guard()).unwrap_or_default();
             let said = inner.guard.answer(tab, what, rest);
             // Claude's own line about it comes a moment later.
             if let Some(line) = line.filter(|_| said["block"] == true) {
-                lock(&line).is_refused(crate::shelf::now());
+                let ours = lock(&line).is_refused(crate::shelf::now());
+                if let (Some(tab), Some(o)) = (tab, ours.filter(|o| o.by == By::Persona)) {
+                    inner.guard.refused(tab, &o.words);
+                }
             }
             said
         });

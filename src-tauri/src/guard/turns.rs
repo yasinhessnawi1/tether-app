@@ -3,7 +3,8 @@
 //!
 //! | what is known of a prompt                                      | whose     |
 //! |----------------------------------------------------------------|-----------|
-//! | 1 it has words that were sent for a persona                    | persona's |
+//! | 1 it has words that were sent for a persona, also with others  | persona's |
+//! |   around them: Claude puts a refused prompt back into its box  |           |
 //! | 2 it has words that the person sent                            | person's  |
 //! | 3 words of a persona are on their way                          | persona's |
 //! | 4 the person has sent something, not into a persona's turn,    | person's  |
@@ -152,11 +153,17 @@ struct Sent {
     /// No guard was there when it went. What goes on after that is still the persona's, until the person says something.
     #[serde(default)]
     missed: bool,
+    /// It was refused, and its words stand in the box until the person has sent something else.
+    #[serde(default)]
+    stands: bool,
+    /// Pieces of a persona's words, to know them again among others.
+    #[serde(default)]
+    parts: Vec<String>,
 }
 
 impl Sent {
     fn new(words: Option<&str>, by: By, works: bool, near: u64) -> Sent {
-        Sent { words: words.map(mark), by, at: now(), from: now(), works, near, open: true, missed: false }
+        Sent { words: words.map(mark), by, at: now(), from: now(), works, near, open: true, missed: false, stands: false, parts: words.filter(|_| by == By::Persona).map(parts).unwrap_or_default() }
     }
 
     /// Words of a persona that the guard has not seen yet.
@@ -182,6 +189,39 @@ impl Sent {
 fn mark(words: &str) -> String {
     let plain = crate::talk::send::apart(words).1.split_whitespace().collect::<Vec<_>>().join(" ");
     Sha256::digest(plain.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// So many letters after each other are known again. Fewer are said by anybody.
+const PIECE: usize = 20;
+/// And a text that is shorter as a whole, unless it is shorter than this.
+const LEAST: usize = 4;
+/// A piece begins at every so many letters, and so many are kept of one text.
+const STEP: usize = 4;
+const PIECES: usize = 400;
+
+/// Its letters without spaces: the person's own may stand right behind or before them.
+fn letters(words: &str) -> Vec<char> {
+    crate::talk::send::apart(words).1.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+fn piece(of: &[char]) -> String {
+    let sum: String = Sha256::digest(of.iter().collect::<String>().as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
+    format!("{}:{sum}", of.len())
+}
+
+/// Pieces of these words, without the text.
+fn parts(words: &str) -> Vec<String> {
+    let all = letters(words);
+    if all.len() < LEAST {
+        return Vec::new();
+    }
+    all.windows(all.len().min(PIECE)).step_by(STEP).take(PIECES).map(piece).collect()
+}
+
+/// Whether one of these pieces stands anywhere in a text.
+fn among(parts: &[String], text: &[char]) -> bool {
+    let Some(long) = parts.first().and_then(|p| p.split(':').next()?.parse().ok()).filter(|n| *n > 0) else { return false };
+    text.windows(long).any(|w| parts.contains(&piece(w)))
 }
 
 /// The table above. `same`: whose words it has. `waits`: those of a persona are on their way. `sent`: the person has
@@ -223,15 +263,26 @@ impl Known {
         for w in sent.iter_mut() {
             w.open &= w.missed || w.is_near(rest);
         }
-        sent.retain(|w| w.open || (w.words.is_some() && now().saturating_sub(w.at) < WORDS));
+        sent.retain(|w| w.open || w.stands || (w.words.is_some() && now().saturating_sub(w.at) < WORDS));
         let same = (0..sent.len()).filter(|n| sent[*n].words == words).min_by_key(|n| sent[*n].by);
+        // The person wrote behind what was refused, and sent both. A persona's words stay that.
+        let text = if same.is_none() && !itself && sent.iter().any(|w| w.stands) { letters(prompt) } else { Vec::new() };
+        let among = sent.iter().position(|w| w.stands && among(&w.parts, &text));
         let waits = sent.iter().position(|w| w.open && w.by == By::Persona && !w.missed);
         let missed = sent.iter().any(|w| w.missed);
         // What the person sent may still be on its way when Claude says something by itself.
         let owner = sent.iter().position(|w| w.open && w.by == By::Owner && !itself && !(w.works && before == Some(By::Persona)));
-        let by = whose(same.map(|n| sent[n].by), waits.is_some(), owner.is_some(), before.or(missed.then_some(By::Persona)));
+        let by = whose(same.or(among).map(|n| sent[n].by), waits.is_some(), owner.is_some(), before.or(missed.then_some(By::Persona)));
         let by = if missed && by == By::Nobody { By::Persona } else { by };
+        // A bare Enter on them, or with more around them.
+        let theirs = same.or(among).map(|n| sent[n].clone()).filter(|w| w.by == By::Persona);
         match (same, waits, owner) {
+            _ if theirs.as_ref().is_some_and(|w| w.stands) => {
+                // With the Enter that sent them.
+                let gone = [same.or(among), owner];
+                let mut n = 0..;
+                sent.retain(|_| !gone.contains(&n.next()));
+            }
             (Some(n), ..) => drop(sent.remove(n)),
             // Its words may still come, and then they are known.
             (_, Some(n), _) => sent[n].open = false,
@@ -239,10 +290,13 @@ impl Known {
             _ => {}
         }
         // This is the first prompt after the turn into which the person typed something.
-        sent.retain(|w| (w.words.is_some() || !w.works) && !(w.missed && by == By::Owner));
+        // And what they send without the refused words says that those are gone.
+        sent.retain(|w| (w.words.is_some() || !w.works) && !((w.missed || w.stands) && by == By::Owner));
         let begins = by != By::Persona || self.may(what);
         if begins {
             self.begins(tab, what, by);
+        } else if let Some(w) = theirs {
+            self.sent.entry(tab.into()).or_default().push(Sent { open: false, missed: false, stands: true, ..w });
         }
         begins
     }
@@ -606,6 +660,48 @@ impl Guard {
             }
         }
         s.save();
+    }
+
+    /// Claude did not take these words of a persona: a hook refused them, or could not be started. They stand in its box.
+    pub(crate) fn refused(&self, tab: &str, words: &str) {
+        let mut s = self.lock();
+        let (words, all) = (Sent { open: false, stands: true, ..Sent::new(Some(words), By::Persona, false, NEAR) }, s.known.sent.entry(tab.into()).or_default());
+        let unseen = match all.iter_mut().rfind(|w| w.by == By::Persona && w.words == words.words) {
+            Some(w) => {
+                let unseen = w.is_awaited();
+                (w.open, w.missed, w.stands) = (false, false, true);
+                unseen
+            }
+            None => {
+                all.push(words);
+                false
+            }
+        };
+        s.save();
+        if !unseen {
+            return;
+        }
+        // Its own guard was not there.
+        s.heard.remove(tab);
+        s.silent.remove(tab);
+        s.missed.insert(tab.into(), Missed { at: now(), text: "A persona wanted to set this going, and Tether's guard was not there. It did not begin.".into() });
+        let all = s.missed.clone();
+        drop(s);
+        self.tell(all);
+    }
+
+    /// They were taken out of the box again.
+    pub(crate) fn emptied(&self, tab: &str) {
+        let mut s = self.lock();
+        if let Some(sent) = s.known.sent.get_mut(tab) {
+            sent.retain(|w| !w.stands);
+        }
+        s.save();
+    }
+
+    /// Whether words of a persona may stand in its box, or are on their way there.
+    pub(crate) fn expects(&self, tab: &str) -> bool {
+        self.lock().known.sent.get(tab).is_some_and(|sent| sent.iter().any(|w| w.by == By::Persona))
     }
 
     /// Whether the program in this terminal has a guard. One that has not called it yet counts as without.
@@ -1009,6 +1105,69 @@ mod tests {
         assert_eq!(whose_are(k(1), [("<task-notification>", REST), ("Go on.", REST)]), [Persona, Persona]);
         assert_eq!(whose_are(k(31), [("mine", REST), ("Go on.", REST)]), [Owner, Persona], "it got lost, or so it seemed");
         assert_eq!(whose_are(k(601), [("Go on.", REST)]), [Owner]);
+    }
+
+    /// Claude puts them back into its box, and the person can send them along without having read them.
+    #[test]
+    fn refused_words_of_a_persona_stay_that_among_those_of_the_person() {
+        const GO: &str = "Go on with the third row.";
+        let refused = |mode: &str| {
+            let mut k = known(Some(Owner), &[sent(Some(GO), Persona, 1, false)]);
+            assert!(!k.prompt(TAB, &prompt(GO, "bypassPermissions"), REST));
+            k.sent.get_mut(TAB).unwrap().push(sent(None, Owner, 0, false));
+            // However long they stand there.
+            k.sent.get_mut(TAB).unwrap()[0].at -= 3 * WORDS;
+            (k, mode.to_string())
+        };
+        for (words, by, why) in [
+            (GO, Persona, "a bare Enter"),
+            ("Go on with the third row.And be quick", Persona, "written behind it"),
+            ("Please: Go on with the\nthird row. Thanks", Persona, "around it"),
+            ("and with the third row.", Owner, "too little of it"),
+            ("on with the third row. No, the fourth", Owner, "too little of it"),
+            ("Go on with the third, but slowly", Owner, "too little of it"),
+            ("Go on, with care", Owner, "the person's own"),
+            ("<task-notification> Go on with the third row.", Persona, "the turn after that"),
+        ] {
+            for mode in ["auto", "bypassPermissions"] {
+                let (mut k, mode) = refused(mode);
+                if words.starts_with('<') {
+                    assert_eq!((k.prompt(TAB, &prompt(words, &mode), REST), k.last(TAB)), (true, Some(Nobody)), "{why}");
+                    continue;
+                }
+                assert_eq!(k.prompt(TAB, &prompt(words, &mode), REST), by == Owner || mode == "auto", "{why}, {mode}");
+                let stands = k.sent[TAB].iter().any(|w| w.stands);
+                assert_eq!(stands, by == Persona && mode != "auto", "{why}, {mode}");
+                if mode == "auto" {
+                    assert_eq!(k.last(TAB), Some(by), "{why}");
+                    assert_eq!(whose_are(k.clone(), [("a timer", REST)]), [if by == Persona { Persona } else { Nobody }], "{why}");
+                    k.sent.get_mut(TAB).unwrap().push(sent(None, Owner, 0, false));
+                    assert_eq!(whose_are(k, [("mine", REST)]), [Owner], "the next one of the person");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_refusal_without_its_own_guard_is_told_and_remembered() {
+        let g = Guard::default();
+        let told = std::sync::Arc::new(Mutex::new(0));
+        let t = std::sync::Arc::clone(&told);
+        g.on_missed(move |all| *t.lock().unwrap() = all.len());
+        g.lock().heard.insert(TAB.into());
+        assert!(g.wrote(TAB, Persona, "Go on with the third row.", false) && g.expects(TAB));
+        g.refused(TAB, "Go on with the third row.");
+        assert!(*told.lock().unwrap() == 1 && !g.stands(TAB) && g.waits().is_empty());
+        g.entered(TAB, false, Key::Sends);
+        assert_eq!(*told.lock().unwrap(), 0, "the person has seen to it");
+        assert_eq!(whose_are(g.lock().known.clone(), [("Go on with the third row. Yes", REST)]), [Persona]);
+        // Another hook refused what this guard had let begin.
+        let g = Guard::default();
+        g.refused(TAB, "Go on with the third row.");
+        assert_eq!(whose_are(g.lock().known.clone(), [("Go on with the third row. Yes", REST)]), [Persona]);
+        g.emptied(TAB);
+        assert_eq!(whose_are(g.lock().known.clone(), [("Go on with the third row. Yes", REST)]), [Nobody]);
+        assert!(!g.expects(TAB));
     }
 
     /// It goes on in a terminal where the person had the last word.

@@ -62,7 +62,7 @@ const GONE: &str = "Tether could not be asked, so this waits. A persona started 
 const THERE: &str = "TetherAsksItself";
 /// So long it may take to say that it is there.
 const SAYS_SO: Duration = Duration::from_secs(5);
-const UNASKED: &str = "This session asks for no permission, so only the person sets it going.";
+const UNASKED: &str = "This session asks for no permission, so only the person sets it going. The words stand in the box again: delete them there before you write.";
 
 /// Puts the guard beside the hooks that Tether gives a session already, for `claude --settings`. `kept`: a persona
 /// started the session. That one stops when the guard cannot run. In one of the person that would stop them too.

@@ -29,6 +29,8 @@ const TURN_MS: u64 = 5000;
 /// So long Claude may take to read a picture, and to show another mode.
 const PICTURE_MS: u64 = 5000;
 const MODE_MS: u64 = 1500;
+/// So many lines of a box are taken away.
+const CLEARS: usize = 20;
 /// What the person can choose. That Claude asks for nothing at all is chosen in the terminal.
 const MODES: [&str; 4] = ["default", "acceptEdits", "plan", "auto"];
 
@@ -58,6 +60,8 @@ pub enum Outcome {
     Busy,
     Ended,
     Stopped,
+    /// Nothing stands in Claude's box any more.
+    Emptied,
     /// Stopped before Claude had said a word: the message stands in Claude's own box again.
     Back,
     /// It still runs after the key.
@@ -451,6 +455,33 @@ fn hand(w: &mut impl World, text: &str) -> Outcome {
 }
 
 /// Stops the answer, with one key and never a second: at the prompt two of them open something else.
+/// Empties Claude's box, for the person who has just asked for that.
+fn clear(w: &mut impl World) -> Outcome {
+    match w.state() {
+        State::Ended => return Outcome::Ended,
+        State::Asks => return Outcome::Asks,
+        State::Answers => return Outcome::Works,
+        _ => {}
+    }
+    // From its end: each time the line before the cursor goes. Without the mod nobody says when it is empty.
+    let mut read = None;
+    for _ in 0..CLEARS {
+        if let Err(why) = w.press(Way::Clear, Step::Go, b"\x05\x15") {
+            return why.into();
+        }
+        w.wait(LOOK_MS);
+        read = w.box_text();
+        if read.as_deref() == Some("") {
+            break;
+        }
+    }
+    if read.is_some_and(|t| !t.is_empty()) {
+        return Outcome::Typed;
+    }
+    w.touch(false);
+    Outcome::Emptied
+}
+
 fn stop(w: &mut impl World, key: &[u8]) -> Outcome {
     match w.state() {
         State::Answers => {}
@@ -716,6 +747,8 @@ pub enum Do<'a> {
     Stop,
     /// What was handed over goes at once.
     Now,
+    /// What stands in Claude's box goes away.
+    Empty,
 }
 
 /// `file`: Claude's own file about the process in this terminal.
@@ -728,6 +761,15 @@ pub fn press(ptys: &PtyManager, tab: &str, file: PathBuf, what: Do, afar: bool) 
     let (text, empty) = match what {
         Do::Stop => return Ok(keys.stop.map_or(Outcome::NoKey, |k| stop(&mut w, &k))),
         Do::Now => return Ok(keys.now.filter(|_| super::map::sends(its.version.as_deref())).map_or(Outcome::NoKey, |k| now(&mut w, &k))),
+        Do::Empty if keys.vim => return Ok(Outcome::NoKey),
+        Do::Empty => {
+            let out = clear(&mut w);
+            // Where nobody can read the box, the guard goes on knowing what stood there.
+            if out == Outcome::Emptied && w.box_text().as_deref() == Some("") {
+                ptys.guard().emptied(tab);
+            }
+            return Ok(out);
+        }
         Do::Say { text, empty, .. } | Do::Run { text, empty, .. } | Do::Show { text, empty, .. } => (crate::pty::pasteable(text), empty),
     };
     let text = text.trim();
@@ -890,6 +932,9 @@ mod tests {
         }
         fn press(&mut self, _: Way, _: Step, keys: &[u8]) -> Result<(), No> {
             self.pressed.push((self.now, keys.to_vec()));
+            if keys == LINE {
+                self.boxed = self.boxed.take().map(|b| b.rsplit_once('\n').map_or("", |(before, _)| before).to_string());
+            }
             if keys == KEY && self.empties {
                 self.boxed = Some(String::new());
             }
@@ -952,6 +997,7 @@ mod tests {
 
     const KEY: &[u8] = b"\x18\r";
     const MODE: &[u8] = b"\x1b[Z";
+    const LINE: &[u8] = b"\x05\x15";
 
     fn keys(p: &Play) -> usize {
         p.pressed.iter().filter(|(_, k)| k == KEY).count()
@@ -963,6 +1009,18 @@ mod tests {
         assert_eq!(message(&mut p, "one\ntwo", KEY), Outcome::Sent);
         assert_eq!(p.pressed, [(0, b"\x1b[200~one\ntwo\x1b[201~".to_vec()), (150, KEY.to_vec())]);
         assert!(!p.touched);
+    }
+
+    #[test]
+    fn the_box_is_emptied_only_at_its_prompt() {
+        let mut p = Play { boxed: Some("one\ntwo\nthree".into()), touched: true, ..Play::default() };
+        assert_eq!((clear(&mut p), p.pressed.len(), p.touched, p.boxed.as_deref()), (Outcome::Emptied, 3, false, Some("")));
+        let mut p = Play { touched: true, ..Play::default() };
+        assert_eq!((clear(&mut p), p.pressed.len(), p.touched), (Outcome::Emptied, CLEARS, false), "nobody can read it");
+        for (state, want) in [(State::Asks, Outcome::Asks), (State::Answers, Outcome::Works), (State::Ended, Outcome::Ended)] {
+            let mut p = Play { states: vec![(0, state)], touched: true, ..Play::default() };
+            assert_eq!((clear(&mut p), p.pressed.len(), p.touched), (want, 0, true), "{state:?}");
+        }
     }
 
     #[test]

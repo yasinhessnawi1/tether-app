@@ -95,6 +95,9 @@ pub struct Facts {
     /// What Claude suggests to say next.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suggests: Option<String>,
+    /// Words of this one stand in Claude's box, and not the person's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theirs: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -409,6 +412,7 @@ impl View {
             missing: None,
             blocks: None,
             suggests: None,
+            theirs: None,
         };
         if news.anew {
             self.lately.clear();
@@ -531,6 +535,7 @@ impl Views {
             }
         }
         seen.facts.background |= ptys.beside(tab) == Some(true);
+        seen.facts.theirs = ptys.theirs(tab);
         seen.facts.agents = matches!(ptys.gate(tab), Beside::Agents | Beside::Unknown);
         if let Some(note) = note {
             let refused = ptys.refuses_mod(&note);
@@ -973,6 +978,21 @@ pub mod commands {
                 f.press(&p, &tab, |tab| Step::Stop { tab })
             } else {
                 plain(v.press(&p, &tab, send::Do::Stop))
+            }
+        })
+        .await
+    }
+
+    #[tauri::command]
+    pub async fn talk_empty(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, far: Kept<'_, Arc<Far>>, tab: String) -> Result<Value, String> {
+        let (p, v, f) = (ptys.inner().clone(), views.inner().clone(), far.inner().clone());
+        away(move || {
+            if !is_on() {
+                Err(OFF.into())
+            } else if is_far(&tab) {
+                f.press(&p, &tab, |tab| Step::Empty { tab })
+            } else {
+                plain(v.press(&p, &tab, send::Do::Empty))
             }
         })
         .await

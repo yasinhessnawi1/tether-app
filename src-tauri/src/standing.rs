@@ -362,6 +362,7 @@ pub fn watch(ptys: PtyManager) {
             ptys.look_now(&id, false);
         }
         ptys.look_for_signs();
+        ptys.take_back();
     });
 }
 

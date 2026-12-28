@@ -178,6 +178,13 @@ async function obey($, order) {
   switch (order.do) {
     case 'fill': return await $.prompt.fill({ text: order.text, mode: 'replace' })
     case 'read': return await $.prompt.read()
+    // Empties the box. With `text` only when exactly that stands there. What it holds in the end is said.
+    case 'take': {
+      const { text } = await $.prompt.read()
+      if (!text || (typeof order.text === 'string' && text !== order.text)) return { taken: false, empty: text === '' }
+      await $.prompt.fill({ text: '', mode: 'replace' })
+      return { taken: (await $.prompt.read()).text === '' }
+    }
     // Behind what stands there: a picture keeps its place.
     case 'add': return await $.prompt.fill({ text: order.text, mode: 'append' })
     case 'can': return { runs }

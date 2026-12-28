@@ -51,6 +51,8 @@ export interface Facts {
   blocks: { why: string; restart: boolean } | null;
   /** what Claude suggests to say next */
   suggests?: string;
+  /** words of this one stand in Claude's own box, and not the person's */
+  theirs?: string;
   /** the line to the paired machine that runs it is down; only this page says so */
   away?: boolean;
 }
@@ -107,7 +109,7 @@ export const liveRows = (all: readonly Live[]): Row[] => all.filter((l) => l.tex
 export const isLive = (id: string): boolean => id.startsWith(LIVE);
 
 /** What came of a message or of Stop, see `talk/send.rs`. */
-export type Outcome = "sent" | "handed" | "stands" | "asks" | "works" | "typed" | "unproven" | "nokey" | "version" | "busy" | "ended" | "stopped" | "back" | "runs" | /** the line broke: it may have arrived */ "unsure" | /** there is no line, and nothing was sent */ "line";
+export type Outcome = "sent" | "handed" | "stands" | "asks" | "works" | "typed" | "unproven" | "nokey" | "version" | "busy" | "ended" | "stopped" | "emptied" | "back" | "runs" | /** the line broke: it may have arrived */ "unsure" | /** there is no line, and nothing was sent */ "line";
 
 // ---------------------------------------------------------------- blocks
 

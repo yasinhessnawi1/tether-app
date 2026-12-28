@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // The mod itself, with a Claude Code and a Tether made up here.
 describe("the mod", () => {
   type Hook = (...a: any[]) => any;
-  const load = async (env: Record<string, string>, tether: (path: string, init: any, url: string) => any, file: object = {}, unknown: string[] = []) => {
+  const load = async (env: Record<string, string>, tether: (path: string, init: any, url: string) => any, file: object = {}, unknown: string[] = [], stands = "") => {
     vi.resetModules();
     const { register } = (await import("../../src-tauri/mod/hooks/register.js" as string)) as { register: (on: (e: string, f: Hook) => void) => void };
     const hooks = new Map<string, Hook>();
@@ -25,7 +25,7 @@ describe("the mod", () => {
       fs: { read: async () => JSON.stringify(file) },
       clock: { after: (ms: number, f: () => void) => void setTimeout(f, ms) },
       http: { fetch: async (url: string, init: any) => tether(new URL(url).pathname, init, url) },
-      prompt: { fill: async (a: unknown) => (filled.push(a), { isFilled: true }), read: async () => ({ text: "", cursor: 0 }) },
+      prompt: { fill: async (a: any) => (filled.push(a), (stands = a.text), { isFilled: true }), read: async () => ({ text: stands, cursor: 0 }) },
       command: { list: async () => Array.from({ length: 1200 }, (_, i) => ({ name: "do-" + i, description: "x".repeat(5000), source: "user" })) },
       config: { list: async () => [{ key: "verbose", label: "Verbose", kind: "boolean", value: false, provider: {}, isLocked: true }] },
       agent: { list: async () => [{ id: "a1", description: "Looks", status: "running", startTime: 7, model: "m", tokenCount: 3, taskStatus: "running", label: "Counts herons", prompt: "a secret" }] },
@@ -132,6 +132,20 @@ describe("the mod", () => {
       { what: "answer", id: 1, value: { isFilled: true } }, { what: "answer", id: 2, value: { error: "unknown order" } },
       { what: "answer", id: 3, value: { isFilled: true } }, { what: "answer", id: 4, value: { runs: true } },
     ]);
+  });
+
+  it("takes words out of the box only when exactly those stand there", async () => {
+    const orders = [{ id: 1, do: "take", text: "Go on." }, { id: 2, do: "take", text: "Go on. And" }, { id: 3, do: "take", text: "Go on. And" }, { id: 4, do: "take" }];
+    const said: any[] = [];
+    const m = await load({ TETHER_VIEW: "/t/1.sock" }, (path, init) => {
+      if (path === "/in") return said.push(...JSON.parse(init.body)), { ok: true, text: "" };
+      const o = orders.shift();
+      return o ? { ok: true, text: JSON.stringify(o) } : never();
+    }, {}, [], "Go on. And");
+    await m.run("session.start", {});
+    await vi.advanceTimersByTimeAsync(100);
+    expect(m.filled).toEqual([{ text: "", mode: "replace" }]);
+    expect(said.map((s) => s.value)).toEqual([{ taken: false, empty: false }, { taken: true }, { taken: false, empty: true }, { taken: false, empty: true }]);
   });
 
   it("gives lists to look at, cut to a size, and never has Anthropic count", async () => {
