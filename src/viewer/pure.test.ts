@@ -680,6 +680,28 @@ describe("onceHeard", () => {
     expect(asked).toEqual(Array(3).fill("no-cors http://asset.localhost/"));
     expect(wrote).toEqual(["open", PAGE, "close"]);
   });
+  it("shows the page nothing of itself", async () => {
+    const code = /<script>((?:(?!<\/).)*)<\/script>$/s.exec(onceHeard(PAGE, "http://asset.localhost/"))![1];
+    const seen: unknown[] = [];
+    // As a script of the page, which is not strict.
+    const looks = new Function("seen", "return function () { seen.push(arguments.callee.caller); }")(seen) as () => void;
+    const stacks: unknown[] = [];
+    const E = Error as unknown as { prepareStackTrace?: unknown };
+    const was = E.prepareStackTrace;
+    const write = (): void => {
+      looks();
+      E.prepareStackTrace = (_: unknown, sites: { getFunction(): unknown }[]) => sites.map((c) => c.getFunction());
+      const all = (new Error() as unknown as { stack: unknown[] }).stack;
+      E.prepareStackTrace = was;
+      stacks.push(...all.filter((f) => typeof f === "function" && String(f).includes("mode:'no-cors'")));
+    };
+    new Function("document", "fetch", "setTimeout", code)({ open: looks, write, close: looks }, () => Promise.resolve(), setTimeout);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(seen).toHaveLength(3);
+    expect(seen.filter((f) => typeof f === "function" && String(f).includes("document.write"))).toEqual([]);
+    expect(stacks).toEqual([]);
+    expect(code).toMatch(/^\(function\([a-z,]*\)\{'use strict';/);
+  });
   it("does not wait for ever", async () => {
     const { asked, wrote } = await run(() => false);
     expect(asked).toHaveLength(100);
