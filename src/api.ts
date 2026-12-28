@@ -685,6 +685,11 @@ export const api = {
   /** A digit for a note on Claude's screen. First without `at`: "stands" says that one could go now. Then with the `at` it gave,
    *  once the screen was looked at again. Only for the person who has just pressed it. */
   talkDigit: (tab: string, digit: number, at?: number) => invoke<{ out: Outcome; at: number }>("talk_digit", { tab, digit, at: at ?? null }),
+  /** Claude's own dictation. "can": whether the page can use it, "on": turns it on. "hold" lasts as long as the person
+   *  speaks; meanwhile "held", "go" (let go) "quiet" (Claude writes nothing down any more) and "unsure" (its lines never said that it does) say how it goes. */
+  talkVoice: <T = boolean>(tab: string, act: "can" | "on" | "hold" | "held" | "go" | "quiet" | "unsure") => invoke<T>("talk_voice", { tab, act }),
+  /** Tether's own, on a Mac. Its words come with the event tether://dictate. Without "held" it ends after a moment. */
+  dictate: (act: "start" | "held" | "stop" | "cancel", id: number) => invoke<void>("dictate", { act, id }),
   /** Lays words at the prompt of a session; the person sends them. Rejects with the reason, and then nothing was written. */
   talkLay: (tab: string, text: string) => invoke<void>("talk_lay", { tab, text }),
   /** Reads, stops or writes to one of what runs beside a session; the last two only for the person who has just pressed.

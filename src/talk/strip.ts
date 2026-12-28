@@ -10,6 +10,8 @@ export interface Choice { digit: number; says: string }
 export interface Strip {
   above: Line[];
   below: Line[];
+  /** All of the text below, also what `below` leaves out. */
+  foot: string;
   /** The digits that the note takes. */
   choices: Choice[];
   /** The note as it stood there, to see whether it is still the same. */
@@ -90,15 +92,17 @@ export function cut(lines: Line[]): Strip | null {
   as = as.concat(frame.map(textOf));
 
   const below: Line[] = [];
+  let foot = "";
   for (let i = to + 1; i < lines.length; i++) {
     // From here on it is the list of agents, which the page has under its own box.
     if (/^\s*[●◯○⏺]\s+main\b/.test(text[i])) break;
+    foot += text[i] + "\n";
     const l = shorter(lines[i], text[i].replace(EFFORT, "").trimEnd().length);
     const parts = textOf(l).trim().split(" · ");
     if (!textOf(l).trim() || parts.every(known)) continue;
     below.push(parts.some(known) ? [{ ...PLAIN, text: "  " + parts.filter((p) => !known(p)).join(" · ") }] : l);
   }
-  return { above, below, choices: sure ? choices : [], as: as.join("\n") };
+  return { above, below, foot, choices: sure ? choices : [], as: as.join("\n") };
 }
 
 const PLAIN: Span = { text: "", fg: "", bg: "", bold: false, dim: false, italic: false, under: false };

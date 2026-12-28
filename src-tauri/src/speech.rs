@@ -97,7 +97,7 @@ pub enum Heard {
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::{cancel, start, stop, turn, watch};
+pub use mac::{busy, cancel, start, stop, turn, watch};
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -359,6 +359,10 @@ mod mac {
     /// Which talk this is; it changes when one ends.
     pub fn turn() -> u64 {
         TALK.with_borrow(|t| t.0)
+    }
+
+    pub fn busy() -> bool {
+        TALK.with_borrow(|t| t.1.is_some())
     }
 
     /// Whether there was something to end.

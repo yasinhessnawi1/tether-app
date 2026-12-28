@@ -12,12 +12,15 @@ const of = (...parts: string[][]) => {
   return s && { above: s.above.map(textOf), below: s.below.map(textOf), digits: s.choices.map((c) => c.digit), as: s.as };
 };
 
+const foot = (...parts: string[][]) => cut(parts.flat().map(plain))?.foot;
+
 describe("Claude's lines around its prompt", () => {
   it("are what the page has nowhere else", () => {
     expect(of(SAID, NOTE, BOX, BELOW)).toEqual({ above: NOTE.slice(0, 2), below: ["  my own line"], digits: [1, 2, 0], as: NOTE.slice(0, 2).join("\n") });
     expect(of(SAID, [""], BOX, BELOW)).toMatchObject({ above: [], digits: [], below: ["  my own line"] });
   });
   it("show what nobody knows yet", () => {
+    expect(foot(SAID, BOX, ["  listening… · esc to interrupt", "  ● main", "  ◯ listening"])).toBe("  listening… · esc to interrupt\n");
     expect(of(SAID, BOX, ["  ⚠ Something new · with a dot", "  ⏸ plan mode on · of tomorrow · ↓ to…"])?.below).toEqual(["  ⚠ Something new · with a dot", "  of tomorrow"]);
     expect(of(SAID.slice(0, 3), ["", "✻ Counting… (3s)", "  ⎿  Tip: Use the tide table", ""], BOX)?.above).toEqual(["  ⎿  Tip: Use the tide table"]);
   });

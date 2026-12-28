@@ -113,6 +113,8 @@
     "allow-talk-list",
     "allow-talk-mode",
     "allow-talk-digit",
+    "allow-talk-voice",
+    "allow-dictate",
     "allow-talk-lay",
     "allow-talk-task",
     "allow-talk-plugin",

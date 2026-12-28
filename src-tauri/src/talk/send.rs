@@ -583,6 +583,88 @@ fn digit(w: &mut impl World, n: u8, fresh: Option<&dyn Fn() -> bool>) -> Outcome
     w.press(Way::Digit(n), Step::Go, &[b'0' + n]).map_or_else(Outcome::from, |()| Outcome::Sent)
 }
 
+/// A held key comes again after a moment, and then at this pace, as on a keyboard that is set to be quick. Claude Code
+/// knows by that that it is held.
+const FIRST_MS: u64 = 250;
+const AGAIN_MS: u64 = 50;
+const LONGEST_MS: u64 = 120_000;
+/// So long Claude may take to write down the last words.
+const WORDS_MS: u64 = 15_000;
+
+/// Holds the key of Claude's own dictation for as long as the person holds theirs. The gate is asked for each time that
+/// it comes, and the first no is the end. How often it came, and why it ended if that was not the person.
+fn speak(w: &mut impl World, key: &[u8], held: &dyn Fn() -> bool) -> (usize, Option<Outcome>) {
+    if let Err(why) = resting(w, 1) {
+        return (0, Some(why));
+    }
+    match w.box_text() {
+        None => return (0, Some(Outcome::NoKey)),
+        Some(t) if !t.is_empty() => {
+            w.touch(true);
+            return (0, Some(Outcome::Typed));
+        }
+        _ => {}
+    }
+    let (mut n, mut all) = (0, 0);
+    while held() && all < LONGEST_MS {
+        if n == 0 {
+            w.touch(true);
+        }
+        if let Err(why) = w.press(Way::Voice, if n == 0 { Step::Put } else { Step::Go }, key) {
+            return (n, Some(if n == 0 { first(w, why) } else { why.into() }));
+        }
+        n += 1;
+        let pause = if n == 1 { FIRST_MS } else { AGAIN_MS };
+        for _ in 0..pause / QUICK_MS {
+            if !held() {
+                break;
+            }
+            w.wait(QUICK_MS);
+        }
+        all += pause;
+    }
+    (n, None)
+}
+
+/// How far Claude is with the words, once the key is let go.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Rest {
+    Writes,
+    Quiet,
+    /// Its lines never said that it listens, so they do not say either when it is over.
+    Unsure,
+    /// Nobody is there to have them.
+    Gone,
+}
+
+/// Takes the words out of Claude's box once they no longer change. None: they stay there.
+fn words(w: &mut impl World, rest: &dyn Fn() -> Rest) -> Option<String> {
+    let (mut was, mut same) = (w.box_text()?, 0);
+    for _ in 0..WORDS_MS / PASTE_MS {
+        w.wait(PASTE_MS);
+        let is = w.box_text()?;
+        same = if is == was { same + 1 } else { 0 };
+        was = is;
+        let long = same * PASTE_MS;
+        if match rest() {
+            Rest::Gone => return None,
+            Rest::Quiet => same >= 2,
+            Rest::Unsure => long >= if was.trim().is_empty() { 3000 } else { 1200 },
+            Rest::Writes => false,
+        } {
+            break;
+        }
+    }
+    if same < 2 || rest() == Rest::Gone || matches!(w.state(), State::Asks | State::Ended) {
+        return None;
+    }
+    if !was.is_empty() && (w.fill("") != Fill::Done || !w.box_text()?.is_empty()) {
+        return None;
+    }
+    w.touch(false);
+    Some(was.trim().into())
+}
+
 /// The same words, however a terminal passed on their spaces.
 fn same(a: &str, b: &str) -> bool {
     a.split_whitespace().eq(b.split_whitespace())
@@ -836,6 +918,52 @@ pub fn press_digit(ptys: &PtyManager, tab: &str, file: PathBuf, n: u8, at: Optio
     Ok(Digit { out, at: now() })
 }
 
+/// What came of speaking.
+#[derive(Debug, Serialize)]
+pub struct Spoken {
+    /// Why it ended, if that was not the person.
+    pub why: Option<Outcome>,
+    /// None: whatever was said stands in Claude's own box.
+    pub text: Option<String>,
+    /// Claude has sent it by itself.
+    pub sent: bool,
+}
+
+pub(super) fn press_voice(ptys: &PtyManager, tab: &str, file: PathBuf, held: &super::voice::Held) -> Result<Spoken, String> {
+    let not = |why| Ok(Spoken { why: Some(why), text: Some(String::new()), sent: false });
+    let (mut w, its, keys) = match begin(ptys, tab, file) {
+        Ok(all) => all,
+        Err(why) => return not(why),
+    };
+    if !super::map::sends(its.version.as_deref()) {
+        return not(Outcome::Version);
+    }
+    // Looked at now: it can have been changed since the page asked.
+    let Some(key) = keys.talk.clone().filter(|_| super::voice::word(&keys) == "hold") else { return not(Outcome::NoKey) };
+    ptys.doors().forget_submitted(tab);
+    let (n, why) = speak(&mut w, &key, &|| held.held());
+    if n == 0 {
+        return Ok(Spoken { why, text: Some(String::new()), sent: false });
+    }
+    let text = words(&mut w, &|| held.rest());
+    let sent = text.as_deref() == Some("") && ptys.doors().submitted(tab, |_| true);
+    Ok(Spoken { why, text, sent })
+}
+
+/// Turns Claude's own dictation on, held and not tapped, for the person who has just pressed for that.
+pub(super) fn voice_on(ptys: &PtyManager, tab: &str, file: PathBuf) -> Outcome {
+    let (mut w, its, keys) = match begin(ptys, tab, file) {
+        Ok(all) => all,
+        Err(why) => return why,
+    };
+    if !super::map::sends(its.version.as_deref()) {
+        return Outcome::Version;
+    }
+    const LINE: &str = "/voice hold";
+    w.says = keys.send.clone().map(|k| (k, LINE.to_string()));
+    keys.send.and_then(|k| run(&mut w, LINE, &k, false)).unwrap_or(Outcome::NoKey)
+}
+
 /// The permission mode after the person has chosen `want`, which can be another one. Words: why nothing was pressed.
 pub fn set_mode(ptys: &PtyManager, tab: &str, file: PathBuf, want: &str) -> Result<String, String> {
     let (mut w, its, keys) = begin(ptys, tab, file, false).map_err(|why| if why == Outcome::Ended { "This session has ended." } else { NOT_NOW })?;
@@ -911,6 +1039,10 @@ mod tests {
         blind: bool,
         /// the key empties the box
         empties: bool,
+        /// what Claude writes down once the key has come so often
+        spoken: &'static str,
+        /// a menu is open from this moment on
+        menu: Option<u64>,
     }
 
     impl World for Play {
@@ -931,7 +1063,14 @@ mod tests {
         fn touch(&mut self, stands: bool) {
             self.touched = stands;
         }
-        fn press(&mut self, _: Way, _: Step, keys: &[u8]) -> Result<(), No> {
+        fn press(&mut self, way: Way, _: Step, keys: &[u8]) -> Result<(), No> {
+            if self.menu.is_some_and(|at| self.now >= at) {
+                return Err(No::Asks);
+            }
+            if way == Way::Voice {
+                let spaces = self.pressed.len() + 1;
+                self.boxed = Some(if spaces < 5 { " ".repeat(spaces) } else { self.spoken.into() });
+            }
             self.pressed.push((self.now, keys.to_vec()));
             if keys == LINE {
                 self.boxed = self.boxed.take().map(|b| b.rsplit_once('\n').map_or("", |(before, _)| before).to_string());
@@ -1272,6 +1411,74 @@ mod tests {
             assert!(out.is_err() || p.now < t, "at {t}: {out:?} at {}", p.now);
             assert!(p.pressed.iter().all(|(when, _)| *when < t), "at {t}: {:?}", p.pressed);
         }
+    }
+
+    #[test]
+    fn a_held_key_ends_with_the_person_and_before_a_dialog() {
+        let speaks = || Play { spoken: "water the beds ", ..with_mod() };
+        // Held for a second: at once, after 250 ms, and then every 50.
+        let until = |p: &mut Play, end: u64| {
+            let clock = std::rc::Rc::new(std::cell::Cell::new(0));
+            let c = clock.clone();
+            // The play's own time cannot be read from outside: each question is one look of 10 ms.
+            let out = speak(p, b" ", &move || { c.set(c.get() + 1); c.get() * QUICK_MS <= end });
+            (out, clock.get())
+        };
+        let mut p = speaks();
+        assert_eq!(until(&mut p, 1000).0.1, None);
+        let at: Vec<u64> = p.pressed.iter().map(|(t, _)| *t).collect();
+        assert_eq!((&at[..3], p.pressed.iter().all(|(_, k)| k == b" ")), (&[0, 250, 300][..], true));
+        assert!(at.len() > 8 && at.last() < Some(&1000), "{at:?}");
+        assert!(p.touched, "something stands there");
+        assert_eq!((words(&mut p, &|| Rest::Quiet).as_deref(), p.boxed.as_deref(), p.touched), (Some("water the beds"), Some(""), false));
+        // Nobody holds it any more by the time it could begin.
+        let mut p = speaks();
+        assert_eq!((speak(&mut p, b" ", &|| false), p.pressed.len(), p.touched), ((0, None), 0, false));
+        // Not for ever.
+        let mut p = speaks();
+        assert_eq!(speak(&mut p, b" ", &|| true).1, None);
+        assert!(p.now <= LONGEST_MS + FIRST_MS, "{}", p.now);
+        // A dialog comes up: not one key after it.
+        for at in (0..=1500).step_by(10) {
+            let mut p = Play { menu: Some(at), ..speaks() };
+            let (n, why) = speak(&mut p, b" ", &|| true);
+            assert_eq!((why, n, p.touched), (Some(Outcome::Asks), p.pressed.len(), n > 0));
+            assert!(p.pressed.iter().all(|(t, _)| *t < at), "at {at}: {:?}", p.pressed);
+        }
+        for (mut p, want) in [
+            (Play { states: vec![(0, State::Answers)], ..speaks() }, Outcome::Works),
+            (Play { states: vec![(0, State::Asks)], ..speaks() }, Outcome::Asks),
+            (Play { beside: Runs(Beside::Agents), ..speaks() }, Outcome::Works),
+            (Play { beside: Runs(Beside::Unknown), ..speaks() }, Outcome::Works),
+            (Play { boxed: Some("half a".into()), ..speaks() }, Outcome::Typed),
+            (Play { boxed: None, ..speaks() }, Outcome::NoKey),
+        ] {
+            assert_eq!((speak(&mut p, b" ", &|| true), p.pressed.len()), ((0, Some(want)), 0));
+        }
+    }
+
+    #[test]
+    fn words_that_nobody_can_have_stay_where_they_are() {
+        let said = || Play { touched: true, boxed: Some("water".into()), ..with_mod() };
+        for (mut p, rest) in [
+            (said(), Rest::Gone),
+            (Play { states: vec![(0, State::Asks)], ..said() }, Rest::Quiet),
+            (Play { fill: Some(Fill::Dialog), ..said() }, Rest::Quiet),
+        ] {
+            assert_eq!((words(&mut p, &|| rest), p.boxed.as_deref(), p.touched), (None, Some("water"), true));
+        }
+        // The next page must not wait for it.
+        let mut p = said();
+        words(&mut p, &|| Rest::Gone);
+        assert!(p.now <= PASTE_MS, "{}", p.now);
+        // With lines that say nothing of it, the box alone tells, and a moment more is waited. To empty it takes 20 ms.
+        let mut p = said();
+        assert_eq!((words(&mut p, &|| Rest::Unsure).as_deref(), p.now), (Some("water"), 1200 + 20));
+        let mut p = Play { boxed: Some("   ".into()), ..said() };
+        assert_eq!((words(&mut p, &|| Rest::Unsure).as_deref(), p.now, p.boxed.as_deref()), (Some(""), 3000 + 20, Some("")));
+        let mut p = said();
+        assert_eq!(words(&mut p, &|| Rest::Writes).as_deref(), Some("water"), "nobody says that it is over, but nothing changes any more");
+        assert!(p.now >= WORDS_MS);
     }
 
     #[test]

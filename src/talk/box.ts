@@ -28,6 +28,8 @@ export interface BoxHands {
   down(): boolean;
   give(what: { path: string } | { name: string; data: string }): Promise<{ path?: string; picture?: string; data?: string }>;
   pickFiles(): Promise<string[]>;
+  /** Speaking: the button, and Space held in the empty box. */
+  voice: { el: HTMLElement; byKey: boolean; speaks: boolean; press(): Promise<void>; end(): void };
 }
 
 const LATER = IS_MAC ? "⌘⏎" : "Ctrl+Shift+⏎";
@@ -82,13 +84,14 @@ export class Box {
       void this.look();
     });
     this.field.addEventListener("keydown", (e) => this.key(e));
-    this.field.addEventListener("blur", () => this.menu.shut());
+    this.field.addEventListener("keyup", (e) => e.key === " " && this.letGo());
+    this.field.addEventListener("blur", () => (this.menu.shut(), this.letGo()));
     this.field.addEventListener("click", () => void this.look());
     this.field.addEventListener("paste", (e) => this.paste(e));
     // A button that goes away with its press leaves the keyboard here.
     this.go.addEventListener("click", () => (this.focus(), this.send(false)));
     this.stopIt.addEventListener("click", () => (this.focus(), hands.stop()));
-    this.el = h("div", { class: "tk-box", "data-agent": "never" }, this.list, this.theirs, this.note, this.menu.el, h("div", { class: "tk-field-box" }, this.chips, this.field, h("div", { class: "tk-box-foot" }, this.hint, this.stopIt, this.go)), this.row);
+    this.el = h("div", { class: "tk-box", "data-agent": "never" }, this.list, this.theirs, this.note, this.menu.el, h("div", { class: "tk-field-box" }, this.chips, this.field, h("div", { class: "tk-box-foot" }, this.hint, hands.voice.el, this.stopIt, this.go)), this.row);
     queue.box = this.sets = (text) => {
       this.field.value = text;
       this.menu.shut();
@@ -103,6 +106,24 @@ export class Box {
 
   focus(): void {
     this.field.focus({ preventScroll: true });
+  }
+
+  /** Space is held there and speaks. */
+  private spaced = false;
+
+  private letGo(): void {
+    if (!this.spaced) return;
+    this.spaced = false;
+    this.hands.voice.end();
+  }
+
+  /** What the person has said, where the mark stands. Nothing that stood there goes away. */
+  spoken(text: string): void {
+    const words = seen(text);
+    if (!this.el.isConnected) return this.later((this.queue.kept.draft && !/\s$/.test(this.queue.kept.draft) ? " " : "") + words);
+    const at = this.field.selectionEnd;
+    this.field.setSelectionRange(at, at);
+    this.put((at && !/\s$/.test(this.field.value.slice(0, at)) ? " " : "") + words + (/^\S/.test(this.field.value.slice(at)) ? " " : ""));
   }
 
   /** Puts words into the box, where the mark stands. They are not sent. */
@@ -240,6 +261,18 @@ export class Box {
     const only = !e.metaKey && !e.altKey && !e.shiftKey;
     const own = (run: () => void) => (e.preventDefault(), run());
     const empty = !this.field.value;
+    if (e.key === " " && only && !e.ctrlKey) {
+      if (this.spaced) return own(() => {});
+      // The first one was typed before anybody could know that it is held.
+      if (e.repeat && this.field.value === " " && e.isTrusted && this.hands.voice.byKey) {
+        return own(() => {
+          this.field.value = "";
+          this.keep();
+          this.spaced = true;
+          void this.hands.voice.press();
+        });
+      }
+    }
     // On the page alone: Claude sees it once it is sent.
     if (empty && this.suggested && only && !e.ctrlKey && (e.key === "Tab" || e.key === "ArrowRight")) own(() => this.fill(this.suggested));
     else if (e.key === "ArrowDown" && !e.ctrlKey && only && this.pastAt < 0 && this.field.selectionStart === this.field.value.length && this.hands.down()) e.preventDefault();
