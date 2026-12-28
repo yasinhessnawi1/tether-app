@@ -2204,7 +2204,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await must(() => shown(".psn-write").length === 1, "Cmd+J does not lead to it");
     const bar = () => shown(".psn-bar").map((e) => e.textContent).join(" ") + " " + shown(".psn-problem").map((e) => e.textContent).join(" ");
     const says = (what: string, ms = 30000) => must(() => bar().includes(what), () => `it does not say "${what}" but: ` + gist(bar(), 30), ms);
-    const button = (text: string, within: string) => shown(within + " button").find((b) => b.textContent!.startsWith(text)) as HTMLButtonElement | undefined;
+    // What lies in a closed line has a place on the page too, and nobody sees it.
+    const button = (text: string, within: string) => shown(within + " button").find((b) => b.checkVisibility() && b.textContent!.startsWith(text)) as HTMLButtonElement | undefined;
     const press = async (text: string, within: string) => {
       await must(() => !!button(text, within), () => `no button "${text}"; there is ` + gist(shown(within).map((e) => e.textContent).join(" ")), 10000);
       await sleep(700);
@@ -2242,7 +2243,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await must(() => !shown(".psn-screen").length, "Cmd+E does not put the terminal away");
 
     // The answer grows. What was there stays the same, and no mark is seen on the way.
-    const answers = () => shown(".psn-answer");
+    const answers = () => all(".psn-answer");
     const ask = async (text: string) => {
       await click(one(".psn-write"));
       await hand("type " + text);
