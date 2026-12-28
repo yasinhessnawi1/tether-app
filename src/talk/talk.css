@@ -153,6 +153,7 @@ textarea.tk-beside-ask { height: auto; min-height: calc(48px * var(--text-scale,
 .tk-ends h2 { margin: 0 0 8px; font-size: calc(14px * var(--text-scale, 1)); font-weight: 600; }
 .tk-ends h3 { margin: 10px 0 4px; font-size: calc(13px * var(--text-scale, 1)); font-weight: 600; }
 .tk-ends p { margin: 0 0 8px; color: var(--fg-muted); }
+.tk-ends p.tk-faint { color: var(--fg-faint); }
 .tk-ends p:last-child { margin: 0; }
 .tk-back-last { margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
 .tk-back-files { max-height: 30vh; margin: 6px 0 10px; padding: 0; overflow-y: auto; list-style: none; }

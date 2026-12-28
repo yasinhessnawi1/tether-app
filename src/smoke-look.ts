@@ -3437,7 +3437,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           await click(shown(".tk-back .tk-line-button")[0]);
           await says(/40 files would change/);
           await click(one(".tk-sheet button", "Files and talk"));
-          await must(() => /And one for the wall[^]*Changed: 39 files[^]*The talk ends here now/.test(ends()) && !sheet(), () => "where the talk ends stands " + gist(ends()));
+          await must(() => /And one for the wall[^]*Changed: 39 files[^]*The talk ends here now[^]*stays in the session's file/.test(ends()) && !sheet(), () => "where the talk ends stands " + gist(ends()));
           await must(() => !/Done: And one for the wall/.test(page().innerText) && /Done: Print two copies/.test(page().innerText), "the old messages are still there");
           await must(() => field().value === "And one for the wall", () => "the box holds " + field().value);
           await picture("dark-page-back-ends");

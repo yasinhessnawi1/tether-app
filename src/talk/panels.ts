@@ -777,6 +777,7 @@ export class Panels {
       h("blockquote", { class: "tk-back-to" }, cut.said),
       ...(undone ? [this.p("The files are again as they were before you went back.")] : this.outcome(went.done, went.left).filter((p) => p instanceof Node) as HTMLElement[]),
       this.p("The talk ends here now, for Claude too." + (went.undo && !undone ? " Undo brings back the files, not the talk." : "")),
+      this.p("What was said after it stays in the session's file.", "tk-faint"),
       ...(went.undo && !undone ? [this.acts(this.button("Undo", () => void this.undo(went.undo!)))] : []),
     ];
   }
