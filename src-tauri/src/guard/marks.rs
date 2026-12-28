@@ -181,9 +181,10 @@ impl Spoken {
         self.given.iter().filter(|(_, g)| g.open && !g.heard).map(|(_, g)| (g.tab.as_str(), g.at))
     }
 
-    /// Whether words of a persona are on their way in this terminal, or Claude has only just taken them.
-    pub fn on_their_way(&self, tab: &str) -> bool {
-        self.given.iter().any(|(_, g)| g.tab == tab && g.open)
+    /// Whether words of a persona are on their way in this terminal, and whether Claude has written the last ones down.
+    pub fn way(&self, tab: &str) -> (bool, bool) {
+        let last = self.given.iter().filter(|(_, g)| g.tab == tab).max_by_key(|(_, g)| g.at);
+        last.map_or((false, false), |(_, g)| (g.open, g.seen))
     }
 
     /// Another session goes on where this one was, as after /clear and in a fork.

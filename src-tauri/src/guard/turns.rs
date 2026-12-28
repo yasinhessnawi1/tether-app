@@ -896,19 +896,27 @@ impl Guard {
         s.known.marks.stopped(session, s.known.seen.get(session)).map(String::from)
     }
 
-    /// Whether the newest turn there was begun by words of a persona, or has them in it.
+    /// Reads what Claude has written there, and says whether the newest turn was begun by words of a persona, or has them
+    /// in it.
     pub(crate) fn is_a_personas(&self, tab: &str) -> bool {
-        let (file, known) = {
+        let (here, known) = {
             let s = self.lock();
-            let Some(here) = s.known.here.get(tab) else { return false };
-            (here.file.clone(), s.known.seen.get(&here.session).cloned())
+            let Some(here) = s.known.here.get(tab).cloned() else { return false };
+            let known = s.known.seen.get(&here.session).cloned();
+            (here, known)
         };
-        let newest = file.and_then(|f| super::record::read_on(&f, known)).and_then(|s| s.starts.into_iter().last());
-        newest.is_some_and(|s| s.kind == Kind::Persona || s.into.is_some())
+        let Some(seen) = here.file.as_deref().and_then(|f| super::record::read_on(f, known)) else { return false };
+        let is = seen.starts.last().is_some_and(|s| s.kind == Kind::Persona || s.into.is_some());
+        let mut s = self.lock();
+        s.known.sees(tab, &here.session, &seen);
+        s.known.keeps(&here.session, Some(seen));
+        s.save();
+        is
     }
 
-    pub(crate) fn on_their_way(&self, tab: &str) -> bool {
-        self.lock().known.marks.on_their_way(tab)
+    /// Whether words of a persona are on their way there, and whether Claude has written the last ones down.
+    pub(crate) fn way(&self, tab: &str) -> (bool, bool) {
+        self.lock().known.marks.way(tab)
     }
 
     /// Nobody waits for them any more, and others can be given. The mark stays: Claude may have them all the same.
