@@ -3983,7 +3983,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     // Escape closes what is open first. Only then it stops the answer, once.
     step = "while it answers";
     let stops = 0;
-    api.talkStop = async () => (stops++, "runs");
+    api.talkStop = async () => (stops++, "stopped");
     tells("/runs busy");
     // The terminal is believed first, and after a question it has said that it rests.
     tells("/state working");
