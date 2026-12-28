@@ -192,6 +192,7 @@ fn serve() -> Result<(), String> {
         update::sweep(&exe);
     }
     say("starting");
+    crate::talk::lists::watch();
     let follows = leaving(&dir);
     crate::talk::back::watch();
     let ptys = PtyManager::default();
@@ -799,7 +800,7 @@ fn delete_files(dir: &Path, keep: &[&str]) -> Vec<String> {
             || ["online.lock", "online.txt", "online.ask", "serve.log", LOG, "autostart.txt", "new-version.txt"].contains(&n)
             || (n.starts_with("keep-") && (n.ends_with(".sock") || n.ends_with(".json") || n.ends_with(".part")))
     };
-    let mut left = Vec::new();
+    let mut left = crate::talk::lists::delete_given(dir);
     let _ = std::fs::remove_dir_all(dir.join("update"));
     // What sessions of a room asked through, the copies from before going back, what was on its way in a move, and
     // what moves kept.
@@ -976,7 +977,15 @@ mod tests {
             std::fs::create_dir_all(dir.join(d)).unwrap();
             std::fs::write(dir.join(d).join("ask.json"), "x").unwrap();
         }
+        // What was given to sessions, and beside it what somebody else has put there.
+        for f in ["pictures/0123456789abcdef01234567.png", "files/0123456789abcdef01234567/notes.txt", "files/of-the-person.txt"] {
+            std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
         assert!(delete_files(&dir, &["plain", LOG]).is_empty());
+        assert!(!dir.join("pictures").exists());
+        assert_eq!(std::fs::read_dir(dir.join("files")).unwrap().map(|f| f.unwrap().file_name()).collect::<Vec<_>>(), ["of-the-person.txt"]);
+        std::fs::remove_dir_all(dir.join("files")).unwrap();
         assert!(dir.join("plain/y/ask.json").exists() && !dir.join("moving").exists() && !dir.join("went-back").exists());
         assert!(dir.join(LOG).exists() && !dir.join("config.json").exists());
         assert!(delete_files(&dir, &[]).is_empty());
