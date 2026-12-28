@@ -651,6 +651,15 @@ fn clean(dir: &Path, copies: &Path) -> i32 {
     i32::from(fsops::delete_copies(copies).is_err() || !left.is_empty())
 }
 
+/// What the window keeps by itself, under the name of the app: drafts of open tabs, and sign-ins on
+/// web pages. It is only named, never deleted. `roots`: where a system puts such folders.
+fn of_the_window(roots: &[Option<PathBuf>]) -> Option<String> {
+    let mut there: Vec<String> =
+        roots.iter().flatten().map(|d| d.join("dev.tether.app")).filter(|d| d.is_dir()).map(|d| d.display().to_string()).collect();
+    there.dedup();
+    (!there.is_empty()).then(|| format!("What Tether's window kept stays too, also drafts and sign-ins on web pages: {}", there.join(", ")))
+}
+
 /// What has happened when an account that came in between cannot be signed out.
 const ENDED: &str = "Tether's terminals have ended, and it does not start by itself any more. Its files are still here.";
 
@@ -680,6 +689,10 @@ fn uninstall(yes: bool, keep_logins: bool) -> Result<(), String> {
         println!("Claude accounts signed in here through Tether are signed out: {added}.");
     }
     println!("Claude Code and its sessions stay.");
+    let webkit = cfg!(target_os = "macos").then(|| Path::new(&crate::util::home()).join("Library/WebKit"));
+    if let Some(says) = of_the_window(&[webkit, dirs::data_local_dir(), dirs::data_dir()]) {
+        println!("{says}");
+    }
     if !yes {
         if !std::io::stdin().is_terminal() {
             return Err("Nothing was changed. To confirm, run: tether uninstall --yes".into());
@@ -1009,6 +1022,22 @@ mod tests {
         std::fs::create_dir_all(dir.join("plain")).unwrap();
         delete_files(&dir, &["plain"]);
         assert!(!dir.exists(), "an empty one is not worth keeping");
+    }
+
+    #[test]
+    fn uninstall_names_what_the_window_kept() {
+        let dir = std::env::temp_dir().join(format!("tether-window-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Two of the places are one on some systems.
+        let roots = [None, Some(dir.clone()), Some(dir.clone())];
+        assert_eq!(of_the_window(&roots), None);
+        let own = dir.join("dev.tether.app");
+        std::fs::create_dir_all(&own).unwrap();
+        let says = of_the_window(&roots).unwrap();
+        assert_eq!(says.matches(&own.display().to_string()).count(), 1, "{says}");
+        assert!(own.is_dir());
+        assert!(include_str!("../tauri.conf.json").contains(r#""identifier": "dev.tether.app""#));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Signing out can fail, without a network for one. Then nothing may have ended, or it must be said.
