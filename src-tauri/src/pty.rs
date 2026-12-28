@@ -482,9 +482,11 @@ pub(crate) const SILENT: &str = "This session has not answered. Look whether it 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Stopped {
-    /// Nothing of a persona's ran. What was on its way does not begin.
+    /// Nothing of a persona's ran, and nothing was on its way.
+    Over,
+    /// Words were on their way, and they do not begin.
     Before,
-    /// Its turn was broken off.
+    /// Its turn was broken off, and has ended.
     Broken,
     /// Its turn could not be broken off safely. It does nothing more.
     Held,
@@ -2245,15 +2247,26 @@ impl PtyManager {
     pub fn stop_persona(&self, id: &str, why: &str) -> Result<Stopped, String> {
         // First the guard: whatever begins from here on does nothing.
         let written = self.inner.guard.stop(id, why);
-        // Claude writes down who began a turn a moment after it has begun.
-        let till = Instant::now() + Duration::from_millis(500);
+        let (begun, mut broken, mut coming) = (Instant::now(), false, false);
         let is = loop {
+            let theirs = self.inner.guard.is_a_personas(id);
+            let (open, taken) = self.inner.guard.way(id);
+            coming |= open;
             self.look_now(id, false);
-            if self.doing(id) == Some(Doing::Works) && self.inner.guard.is_a_personas(id) {
-                break if self.escape(id).is_ok() { Stopped::Broken } else { Stopped::Held };
+            let gone = begun.elapsed();
+            match self.doing(id) {
+                // One key, and then its end is waited for: at the prompt a second one means something else.
+                Some(Doing::Works) if theirs && !broken => broken = self.escape(id).is_ok(),
+                Some(Doing::Works) if theirs => {}
+                // Escape would be a No to what it asks.
+                Some(Doing::Asks) if theirs => break Stopped::Held,
+                _ if broken => break Stopped::Broken,
+                // Claude writes down who began a turn a moment after it has begun, and the screen shows it a moment later.
+                _ if (open || (coming && taken)) && gone < Duration::from_millis(500) => {}
+                _ => break if coming && !taken { Stopped::Before } else { Stopped::Over },
             }
-            if !self.inner.guard.on_their_way(id) || Instant::now() >= till {
-                break Stopped::Before;
+            if gone >= Duration::from_secs(5) {
+                break Stopped::Held;
             }
             std::thread::sleep(Duration::from_millis(50));
         };
