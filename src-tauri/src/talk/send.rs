@@ -1406,11 +1406,11 @@ mod tests {
         let mut p = said();
         words(&mut p, &|| Rest::Gone);
         assert!(p.now <= PASTE_MS, "{}", p.now);
-        // With lines that say nothing of it, the box alone tells, and a moment more is waited.
+        // With lines that say nothing of it, the box alone tells, and a moment more is waited. To empty it takes 20 ms.
         let mut p = said();
-        assert_eq!((words(&mut p, &|| Rest::Unsure).as_deref(), p.now), (Some("water"), 1200));
+        assert_eq!((words(&mut p, &|| Rest::Unsure).as_deref(), p.now), (Some("water"), 1200 + 20));
         let mut p = Play { boxed: Some("   ".into()), ..said() };
-        assert_eq!((words(&mut p, &|| Rest::Unsure).as_deref(), p.now, p.boxed.as_deref()), (Some(""), 3000, Some("")));
+        assert_eq!((words(&mut p, &|| Rest::Unsure).as_deref(), p.now, p.boxed.as_deref()), (Some(""), 3000 + 20, Some("")));
         let mut p = said();
         assert_eq!(words(&mut p, &|| Rest::Writes).as_deref(), Some("water"), "nobody says that it is over, but nothing changes any more");
         assert!(p.now >= WORDS_MS);
