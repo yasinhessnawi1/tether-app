@@ -9,7 +9,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
-use crate::{again, ask, call, carry, cli, desk, dictate, disk, drive, picture, fsops, idea, keeper, lent, link, machines, memory, moving, news, notch, over_ssh, own, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, served, sessions, settings, shelf, source, ssh_back, standing, switch, talk, telegram, update, util, written};
+use crate::{again, ask, call, carry, cli, desk, dictate, disk, drive, picture, framed, fsops, idea, keeper, lent, link, machines, memory, moving, news, notch, over_ssh, own, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, served, sessions, settings, shelf, source, ssh_back, standing, switch, talk, telegram, update, util, written};
 
 pub const MAIN_WINDOW: &str = "main";
 /// What a line of the menu does, by its id in src/commands.ts.
@@ -1083,6 +1083,9 @@ pub fn run() {
         tauri::async_runtime::spawn_blocking(move || responder.respond(serve_file(&app, ours, &request)));
     });
     let builder = if cfg!(windows) {
+        let builder = builder.register_uri_scheme_protocol("page", |ctx, request| {
+            ctx.app_handle().state::<framed::Pages>().answer(ctx.webview_label() == MAIN_WINDOW, request.uri().path())
+        });
         builder.register_asynchronous_uri_scheme_protocol("pdf", |ctx, request, responder| {
             let (app, ours) = (ctx.app_handle().clone(), ctx.webview_label() == MAIN_WINDOW);
             std::thread::spawn(move || responder.respond(pdf_answer(request.uri().path(), |p| ours && may_show(&app, p.as_ref()))));
@@ -1103,6 +1106,7 @@ pub fn run() {
         .manage(notch::Notch::default())
         .manage(std::sync::Arc::new(talk::Views::default()))
         .manage(std::sync::Arc::new(talk::far::Far::default()))
+        .manage(framed::Pages::default())
         .manage(QuitGuard::default())
         .manage(peer::commands::Pending::default())
         .manage(peer::commands::Shown::default())
@@ -1238,6 +1242,7 @@ pub fn run() {
             fsops::fs_read_text,
             fsops::fs_write_text,
             fsops::fs_local_path,
+            framed::frame_page,
             fsops::fs_stat,
             fsops::fs_download,
             pdf::export_pdf,
@@ -1502,7 +1507,7 @@ mod tests {
     fn the_page_keeps_its_frames_from_the_address_that_serves_html() {
         let page = include_str!("../../index.html");
         let policy = page.split("content=\"").find(|p| p.starts_with("frame-src ")).and_then(|p| p.split('"').next()).unwrap();
-        assert_eq!(policy, "frame-src about: asset: http://pdf.localhost");
+        assert_eq!(policy, "frame-src about: asset: http://pdf.localhost http://page.localhost");
         for host in ["asset.localhost", "tauri.localhost", "pdf.localhost"] {
             let own = cfg!(windows) && host == "tauri.localhost";
             assert_eq!(navigation_allowed(&url(&format!("http://{host}/x.pdf")), None), own, "{host}");

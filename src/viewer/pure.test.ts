@@ -27,7 +27,6 @@ import {
   mermaidFetches,
   namesOwnHost,
   networkRefs,
-  onceHeard,
   pageCsp,
   parseDelimited,
   hasFrames,
@@ -656,56 +655,6 @@ describe("markdown source helpers", () => {
     for (const attr of ["action", "formaction", "usemap"]) expect(MD_SANITIZE.FORBID_ATTR).toContain(attr);
     expect(MD_SANITIZE.SANITIZE_NAMED_PROPS).toBe(true);
     expect(ID_PREFIX).toBe("user-content-");
-  });
-});
-
-describe("onceHeard", () => {
-  const PAGE = "<!doctype html><p>\"x\" \u2028</p><script>1</script>";
-  const run = async (answers: (n: number) => boolean): Promise<{ asked: string[]; wrote: string[] }> => {
-    const html = onceHeard(PAGE, "http://asset.localhost/");
-    const code = /^<!doctype html><script>((?:(?!<\/).)*)<\/script>$/s.exec(html)![1];
-    const asked: string[] = [];
-    const wrote: string[] = [];
-    const document = { open: () => wrote.push("open"), write: (t: string) => wrote.push(t), close: () => wrote.push("close") };
-    const fetch = (u: string, o: { mode: string }): Promise<void> => {
-      asked.push(o.mode + " " + u);
-      return answers(asked.length) ? Promise.resolve() : Promise.reject(new Error("nobody"));
-    };
-    new Function("document", "fetch", "setTimeout", code)(document, fetch, (f: () => void) => queueMicrotask(f));
-    await new Promise((r) => setTimeout(r, 20));
-    return { asked, wrote };
-  };
-  it("writes the page once its first question is answered", async () => {
-    const { asked, wrote } = await run((n) => n === 3);
-    expect(asked).toEqual(Array(3).fill("no-cors http://asset.localhost/"));
-    expect(wrote).toEqual(["open", PAGE, "close"]);
-  });
-  it("shows the page nothing of itself", async () => {
-    const code = /<script>((?:(?!<\/).)*)<\/script>$/s.exec(onceHeard(PAGE, "http://asset.localhost/"))![1];
-    const seen: unknown[] = [];
-    // As a script of the page, which is not strict.
-    const looks = new Function("seen", "return function () { seen.push(arguments.callee.caller); }")(seen) as () => void;
-    const stacks: unknown[] = [];
-    const E = Error as unknown as { prepareStackTrace?: unknown };
-    const was = E.prepareStackTrace;
-    const write = (): void => {
-      looks();
-      E.prepareStackTrace = (_: unknown, sites: { getFunction(): unknown }[]) => sites.map((c) => c.getFunction());
-      const all = (new Error() as unknown as { stack: unknown[] }).stack;
-      E.prepareStackTrace = was;
-      stacks.push(...all.filter((f) => typeof f === "function" && String(f).includes("mode:'no-cors'")));
-    };
-    new Function("document", "fetch", "setTimeout", code)({ open: looks, write, close: looks }, () => Promise.resolve(), setTimeout);
-    await new Promise((r) => setTimeout(r, 20));
-    expect(seen).toHaveLength(3);
-    expect(seen.filter((f) => typeof f === "function" && String(f).includes("document.write"))).toEqual([]);
-    expect(stacks).toEqual([]);
-    expect(code).toMatch(/^\(function\([a-z,]*\)\{'use strict';/);
-  });
-  it("does not wait for ever", async () => {
-    const { asked, wrote } = await run(() => false);
-    expect(asked).toHaveLength(100);
-    expect(wrote).toEqual(["open", PAGE, "close"]);
   });
 });
 
