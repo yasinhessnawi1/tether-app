@@ -37,6 +37,8 @@ pub struct Shown {
     pub projects: Vec<Row>,
     /// Those to which the person has given a right, see `rights`.
     pub rights: BTreeMap<String, &'static str>,
+    /// What was done without the person, the newest first, see `acts`.
+    pub acts: Vec<super::acts::Shown>,
     pub overview: Value,
     pub still: Vec<Still>,
     /// What the short names stand for, those in the talk too, so that the page can open it.
@@ -226,6 +228,7 @@ impl Personas {
             name,
             everyone,
             rights: BTreeMap::new(),
+            acts: Vec::new(),
             set_up: bounds.as_ref().is_some_and(|b| b.ready().is_ok()),
             projects,
             bounds,

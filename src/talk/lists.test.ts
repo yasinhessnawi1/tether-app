@@ -119,6 +119,10 @@ it("writes the conversation as text", () => {
   expect(asText(rows)).toBe("## You\n\nHi\n\n## Claude\n\nHello\n\n- Bash: ls\n\nDone\n\n```\n/compact\n```\n\n## You\n\n(a picture)\n");
 });
 
+it("does not write down as yours what Tether put there", () => {
+  expect(asText([{ kind: "person", text: "[From Tether, not typed by the person] Ada, a program, says go on." }])).toBe("## Tether, not you\n\nAda, a program, says go on.\n");
+});
+
 it("folds only a long paste", () => {
   expect([isLong("a\n".repeat(30)), isLong("a".repeat(2001)), isLong("a\nb")]).toEqual([true, true, false]);
 });

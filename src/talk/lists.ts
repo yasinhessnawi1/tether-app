@@ -2,7 +2,7 @@
 // any program can write, so each entry is looked at, and what does not fit is left out.
 import map from "../../compat/claude-code.json";
 import { isPlain, seen, visible } from "../unseen";
-import type { Row } from "./pure";
+import { fromTether, type Row } from "./pure";
 
 export type ListName = "commands" | "config" | "now" | "usage" | "rules" | "servers" | "history" | "history all" | "work" | "plugins" | "plugins offered";
 
@@ -415,7 +415,8 @@ export function asText(rows: readonly { kind: string; text?: string; name?: stri
   const out: string[] = [];
   for (const r of rows) {
     const text = (r.text ?? "").trim();
-    if (r.kind === "person") out.push("## You\n\n" + (text || (r.pictures ? "(a picture)" : "")));
+    if (r.kind === "person" && fromTether(text) !== null) out.push("## Tether, not you\n\n" + fromTether(text));
+    else if (r.kind === "person") out.push("## You\n\n" + (text || (r.pictures ? "(a picture)" : "")));
     else if (r.kind === "claude" && text) out.push((out.at(-1)?.startsWith("## Claude") || out.at(-1)?.startsWith("- ") ? "" : "## Claude\n\n") + text);
     else if (r.kind === "tool") out.push("- " + (r.name ?? "a step") + (text ? ": " + text.split("\n")[0].slice(0, 200) : ""));
     else if ((r.kind === "command" || r.kind === "shell" || r.kind === "output") && text) out.push("```\n" + text.replace(/```/g, "'''") + "\n```");

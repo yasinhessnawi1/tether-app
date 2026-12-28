@@ -2201,6 +2201,21 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await count("Stop counting", /Counting is off/);
     await count("Delete what was counted", /off *Nothing\./);
     await count("Count again", /Stop counting/);
+    // What was done while the person was away, and how it is stopped.
+    const did = () => shown(".psn-did").map((e) => e.textContent).join(" ");
+    await must(() => /Told to go on without you/.test(did()), () => "what was done alone is not said: " + gist(rootText()));
+    await unfold(".psn-did");
+    if (!/told it to go on/.test(did()) || !/It was not told/.test(did())) throw new Error("it does not say what was done: " + gist(did()));
+    if (env.pictures) {
+      await inView(".psn-did", "dark-persona-did");
+      await wants("Light");
+      await inView(".psn-did", "light-persona-did");
+      await wants("Dark");
+    }
+    await sleep(700);
+    button("Stop", ".psn-did")!.focus();
+    await key(KEY.enter);
+    await must(() => /You stopped it/.test(did()) && !button("Stop", ".psn-did"), () => "it is not stopped: " + gist(did()), 15000);
     // What its sessions may do without the person: read, marked, given by a key, and taken back.
     const card = () => shown(".psn-rights").map((e) => e.textContent).join(" ");
     await must(() => !!button("See the card", ".psn-may"), () => "no project has a card for its right: " + gist(rootText()));
@@ -2225,6 +2240,15 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await inView(".psn-rights .psn-foot", "dark-persona-right-end");
     }
     // The button comes before all that is only good to know, and that is one line until it is opened.
+    const goesOn = () => shown('[data-key="goes"]')[0] as HTMLInputElement | undefined;
+    if (!goesOn() || goesOn()!.checked) throw new Error("going on by itself has no tick of its own, or has it from the start");
+    if (env.pictures) {
+      await inView(".psn-goes", "dark-persona-right-goes");
+      await wants("Light");
+      await inView(".psn-goes", "light-persona-right-goes");
+      await wants("Dark");
+    }
+    await click(goesOn()!);
     const lowest = choices().at(-1)!, fold = shown(".psn-gaps")[0] as HTMLDetailsElement | undefined;
     const give = button("Give this right", ".psn-rights")!;
     const after = (a: Node, b: Node) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
@@ -2256,6 +2280,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await key(KEY.enter);
     await must(() => !!button("Take it back", ".psn-rights"), () => "a key does not give it: " + gist(card()) + gist(shown(".psn-problem").map((e) => e.textContent).join(" ")), 15000);
     if (choices().filter((s) => s.value).length !== 4) throw new Error("the marks are not kept");
+    if (!goesOn()?.checked) throw new Error("the tick is not kept");
     if (env.pictures) {
       shown(".psn-body")[0].scrollTop = 0;
       await picture("dark-persona-right-given");

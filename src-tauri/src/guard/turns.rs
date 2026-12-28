@@ -124,6 +124,9 @@ pub struct Right {
     pub own: Option<String>,
     /// A persona may set sessions going that ask for no permission.
     pub unasked: bool,
+    /// A persona may tell a session here to go on while the person is away, see `persona::acts`.
+    #[serde(default)]
+    pub goes: bool,
     /// Where each branch and each deploy goes, as the person has said it. What does not stand here waits.
     pub marks: Marks,
     /// It ended because Tether started again, and this was the repository. The person has to give it anew. Until
@@ -338,7 +341,7 @@ impl Known {
 
     /// Whether a persona may set this going.
     fn may(&self, what: &Value) -> bool {
-        what["mode"].as_str().is_some_and(|m| ASKS.contains(&m)) || self.right(&At::of(what)).is_some_and(|r| r.unasked)
+        what["mode"].as_str().is_some_and(asks) || self.right(&At::of(what)).is_some_and(|r| r.unasked)
     }
 
     fn right(&self, at: &At) -> Option<&Right> {
@@ -368,6 +371,11 @@ impl Known {
             !o.turns.is_empty()
         });
     }
+}
+
+/// Whether a session in this mode asks for permission, so that somebody else may set it going.
+pub(crate) fn asks(mode: &str) -> bool {
+    ASKS.contains(&mode)
 }
 
 fn real(p: impl AsRef<Path>) -> PathBuf {
@@ -477,7 +485,7 @@ impl Guard {
         if let Some(mut known) = known {
             for r in &mut known.rights {
                 r.was = r.own.take().or(r.was.take());
-                r.unasked = false;
+                (r.unasked, r.goes) = (false, false);
             }
             (s.known, s.written) = (known, true);
             s.save();
@@ -547,6 +555,11 @@ impl Guard {
         let mut s = self.lock();
         s.known.give(rights);
         s.save()
+    }
+
+    /// Whose the last turn in this terminal was.
+    pub(crate) fn whose(&self, tab: &str) -> Option<By> {
+        self.lock().known.last(tab)
     }
 
     pub fn rights(&self) -> Vec<Right> {

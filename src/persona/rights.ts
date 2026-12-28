@@ -31,6 +31,7 @@ const KNOW = [
   "While it is given, Tether looks at every turn here that you did not begin, also those that go on by themselves.",
   "The session still keeps to its own mode. Tether only stops holding it back.",
   "A push, a merge or a deploy goes only by itself in its line and in a few plain forms. Every other one waits, and the session is told the form.",
+  "Going on by itself needs its own tick above. A session is told only when it has stood still for a quarter of an hour with open tasks on its own list, asks nothing, and its account has room. It is told again only when a file or a commit has changed since, and at most three times while you are away.",
   "It ends when Tether starts again. What you have marked is kept, and counts once you give it again.",
   "Taking it back holds from the next command on, also in a turn that runs. What runs already is not stopped.",
 ];
@@ -55,6 +56,8 @@ export function mountRights(project: { id: string; name: string }, acts: Acts): 
   /** As the person has chosen, also when it is drawn again. */
   const marks = new Map<string, RightMark>();
   let first = true;
+  /** The same for going on. */
+  let goes = false;
   /** All lines that have stood here, so that a mark never goes away with one. */
   const known = new Map<string, RightWay>();
 
@@ -106,6 +109,19 @@ export function mountRights(project: { id: string; name: string }, acts: Acts): 
     return h("div", { class: "psn-session psn-way" }, h("div", { class: "psn-what" }, h("code", null, w.key), about && h("div", { class: "psn-dim" }, about)), choice);
   };
 
+  /** A tick of its own: a right alone sets nothing going. */
+  const goOn = (c: RightCard) => {
+    const tick = h("input", { type: "checkbox", checked: goes, "data-key": "goes" });
+    tick.addEventListener("change", () => (goes = tick.checked));
+    return h(
+      "div",
+      { class: "psn-goes" },
+      h("h3", null, "Going on while you are away"),
+      h("label", { class: "psn-row" }, tick, h("span", null, `${c.goer} may tell a session here to go on when it has stopped with open tasks on its own list.`)),
+      h("p", { class: "psn-dim" }, c.goesNot ?? "You count as away after 20 minutes without a key or the mouse. The words are always the same. They say who sent them, and that they are no go-ahead for anything that waits for you. You see each one on this persona's page, with Stop."),
+    );
+  };
+
   const run = async (what: () => Promise<void>, said: string) => {
     if (working) return;
     working = true;
@@ -123,6 +139,7 @@ export function mountRights(project: { id: string; name: string }, acts: Acts): 
   };
 
   const draw = (c: RightCard) => {
+    if (first) goes = c.goes;
     if (first) for (const w of c.ways) if (w.mark) marks.set(w.key, w.mark);
     first = false;
     // What the person has chosen stays, also when it was not given yet and the card does not name it.
@@ -155,6 +172,7 @@ export function mountRights(project: { id: string; name: string }, acts: Acts): 
         return all.length || more ? [h("h5", null, title), ...all.map((w) => way(w, c)), ...there(more)] : [];
       }),
       ...(c.ways.length ? [] : [h("div", { class: "psn-dim" }, "None is found here.")]),
+      goOn(c),
       ...c.loose.map((l) => h("p", { class: "psn-warned" }, l)),
       ...(c.whyNot ? [h("p", { class: "psn-warned" }, c.whyNot)] : []),
       foot,
@@ -183,7 +201,7 @@ export function mountRights(project: { id: string; name: string }, acts: Acts): 
     counts(c);
     // Only a hand gives it. What a page does by itself is no click.
     const byHand = (what: () => void) => (e?: Event) => void (e?.isTrusted && what());
-    const give = calmButton(given ? "Give it as it stands here now" : "Give this right", byHand(() => void run(() => api.personaRightGive(project.id, c.seen, Object.fromEntries(marks)), given ? "The right is given as it stands on the card." : `Sessions of ${project.name} may now push, merge and deploy to test.`)), "give");
+    const give = calmButton(given ? "Give it as it stands here now" : "Give this right", byHand(() => void run(() => api.personaRightGive(project.id, c.seen, Object.fromEntries(marks), goes), given ? "The right is given as it stands on the card." : `Sessions of ${project.name} may now push, merge and deploy to test.`)), "give");
     const take = h("button", { class: "ses-btn ses-small", type: "button", "data-key": "take", onClick: () => void run(() => api.personaRightTake(project.id), "The right is taken back.") }, "Take it back");
     foot.replaceChildren(...there(given && take, !c.whyNot && give, !c.whyNot && count));
     main.textContent = "";

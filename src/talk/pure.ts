@@ -105,6 +105,12 @@ export const grown = (had: readonly Live[], parts: readonly Part[]): Live[] =>
 
 const LIVE = "live-";
 /** They are drawn as what they will be: Claude's words, in the order of the page. */
+/** Words that Tether put there, for itself or for a persona. They say so in front. null: the person's own. */
+export function fromTether(text: string): string | null {
+  const said = /^\[From Tether(?:, not typed by the person)?\]\s*/.exec(text);
+  return said && text.slice(said[0].length);
+}
+
 export const liveRows = (all: readonly Live[]): Row[] => all.filter((l) => l.text.trim()).map((l) => ({ id: LIVE + l.id, at: 0, kind: "claude", text: l.text }));
 export const isLive = (id: string): boolean => id.startsWith(LIVE);
 

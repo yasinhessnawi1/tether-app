@@ -3,7 +3,7 @@
 import { h, type Child } from "../dom";
 import { visible } from "../notch/pure";
 import { HERE } from "../platform";
-import { changed, givenTo, newKinds, patchOf, stepLine, summary, turnLine, went, type Block, type Row, type Step } from "./pure";
+import { changed, fromTether, givenTo, newKinds, patchOf, stepLine, summary, turnLine, went, type Block, type Row, type Step } from "./pure";
 import { goes, seen, type Goes } from "./text";
 
 export interface Hands {
@@ -121,8 +121,10 @@ export function draw(b: Block, hands: Hands): HTMLElement {
   const text = row.text ?? "";
   const block = (cls: string, ...inside: Child[]) => h("div", { class: "tk-block " + cls }, inside);
   switch (b.kind) {
-    case "said":
-      return block("tk-said", row.at > 0 && h("time", null, time(row.at)), seen(text), pictures(row), rest(row, hands));
+    case "said": {
+      const theirs = fromTether(text);
+      return block(theirs === null ? "tk-said" : "tk-said is-theirs", row.at > 0 && h("time", null, time(row.at)), theirs !== null && h("div", { class: "tk-from" }, "From Tether, not from you"), seen(theirs ?? text), pictures(row), rest(row, hands));
+    }
     case "text":
       return block("tk-text", words(text, hands), rest(row, hands), h("div", { class: "tk-under" }, button("Copy", "Copy this text", () => hands.copyWords(text))));
     case "ran":

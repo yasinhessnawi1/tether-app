@@ -31,15 +31,15 @@ const DAYS: usize = 31;
 /// Of these the page shows the sum.
 const WEEK: usize = 7;
 /// After so long a session has stopped, and not only paused between two messages.
-const STOOD: u64 = 15 * MINUTE;
+pub(super) const STOOD: u64 = 15 * MINUTE;
 /// Claude may write a line a little later than its time.
 const SETTLED: u64 = MINUTE;
 /// Without a key or the pointer for so long, in seconds, the person is away.
-const AWAY: f64 = 20.0 * 60.0;
+pub(super) const AWAY: f64 = 20.0 * 60.0;
 /// The transcripts are read at every such minute.
 const LOOK: u64 = 5;
 /// So much of the end of a transcript says how a session stopped.
-const TAIL: u64 = 1024 * 1024;
+pub(super) const TAIL: u64 = 1024 * 1024;
 /// And no more than this is read of one at a look.
 const MOST: u64 = 16 * 1024 * 1024;
 
@@ -182,7 +182,7 @@ fn end_since(file: &Path, from: u64) -> std::io::Result<Vec<u8>> {
 }
 
 /// The first line may begin in the middle, and the last one may still be written.
-fn parsed(bytes: &[u8]) -> Vec<Value> {
+pub(super) fn parsed(bytes: &[u8]) -> Vec<Value> {
     bytes.split(|b| *b == b'\n').filter_map(|l| serde_json::from_slice(l).ok()).collect()
 }
 
@@ -251,15 +251,15 @@ fn changed(file: &Path) -> u64 {
 
 /// Where the end of a transcript leaves its session.
 #[derive(Debug, Default, PartialEq)]
-struct End {
-    at: u64,
+pub(super) struct End {
+    pub(super) at: u64,
     /// Tools that were asked for and gave nothing back yet.
-    pending: Vec<String>,
+    pub(super) pending: Vec<String>,
     /// Tasks on its own list that are not done. At least so many: older ones may stand further up.
-    open: usize,
+    pub(super) open: usize,
 }
 
-fn end_of(lines: &[Value]) -> End {
+pub(super) fn end_of(lines: &[Value]) -> End {
     let mut at = 0;
     let mut pending: Vec<(&str, &str)> = Vec::new();
     // By the number of the task. A list that is written anew each time has the place as its number.

@@ -1,4 +1,4 @@
-import type { PersonaChanged, PersonaCounted, PersonaGoes, PersonaNote, PersonaOne, PersonaPart, PersonaPassed, PersonaSession, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn, PersonaUsed, PersonaWait, RightMain, RightThrough } from "../api";
+import type { PersonaAct, PersonaChanged, PersonaCounted, PersonaGoes, PersonaNote, PersonaOne, PersonaPart, PersonaPassed, PersonaSession, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn, PersonaUsed, PersonaWait, RightMain, RightThrough } from "../api";
 import type { Sign } from "../ui/icons";
 
 /** Only what stands in the field at first; the person gives it any name. */
@@ -472,6 +472,14 @@ export function notMarked(ways: { key: string; free: boolean }[], marks: Readonl
 export function throughLine(t: RightThrough, now: number): string {
   const what = { push: `Push of ${t.branch}`, pull: `Pull request from ${t.branch}`, merge: `Merge of ${t.of} into ${t.branch}`, deploy: `Deploy: ${t.of}` }[t.what] ?? t.what;
   return `${timeOf(t.at, now)}: ${what}${t.commit ? ` at ${t.commit.slice(0, 7)}` : ""}, from ${t.folder}`;
+}
+
+/** Under a session that was told to go on. */
+export function actLine(a: PersonaAct, now: number): string {
+  const open = `${a.open} ${a.open === 1 ? "task" : "tasks"} open`;
+  const is = { will: "Nobody knows whether it arrived.", told: a.works ? "It works on that now." : "It has stopped again.", not: "It was not told: something came in between.", stopped: "You stopped it. It is told nothing more until you write to it yourself." }[a.state];
+  const did = a.state === "not" || a.state === "will" ? "wanted it to go on" : "told it to go on";
+  return `${a.who} ${did}, ${timeOf(a.at, now)}, with ${open}. ${is}`;
 }
 
 /** The ticked projects and what is given to them: those with a right first. */

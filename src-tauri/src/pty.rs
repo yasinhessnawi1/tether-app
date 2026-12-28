@@ -2239,6 +2239,18 @@ impl PtyManager {
         self.put(by, id, &one_line(words), Way::Itself, before_enter) == Ok(true)
     }
 
+    /// The words of a persona with this name, which the page says when they stand in the box after all.
+    pub(crate) fn nudge_as(&self, who: &str, id: &str, words: &str) -> bool {
+        let sent = self.nudge_for(By::Persona, id, words);
+        let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line));
+        if let Some(line) = line {
+            if let Some(o) = lock(&line).ours.as_mut().filter(|o| o.by == By::Persona && o.words == one_line(words)) {
+                o.who = Some(who.into());
+            }
+        }
+        sent
+    }
+
     /// What keeps `nudge` from telling this session something.
     pub fn held(&self, id: &str) -> Option<Held> {
         let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line))?;

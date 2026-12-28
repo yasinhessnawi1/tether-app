@@ -16,6 +16,7 @@ use crate::pty::PtyManager;
 use crate::{machines, sessions, ssh, util};
 
 mod accepted;
+pub mod acts;
 pub mod answers;
 pub mod awake;
 pub mod block;

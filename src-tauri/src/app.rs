@@ -1346,6 +1346,7 @@ pub fn run() {
             persona::commands::persona_right_card,
             persona::commands::persona_right_give,
             persona::commands::persona_right_take,
+            persona::commands::persona_act_stop,
             persona::commands::persona_right_main,
             persona::commands::persona_leave,
             own::commands::own_open,

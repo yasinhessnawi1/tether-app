@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { above, blocks, changed, emptyText, found, isAtEnd, givenTo, isAway, lasted, newKinds, pageNot, patchOf, since, stamp, stateWord, stepLine, summary, turnLine, unknowns, unsure, went, type Block, type Facts, type Row } from "./pure";
+import { above, blocks, changed, emptyText, found, fromTether, isAtEnd, givenTo, isAway, lasted, newKinds, pageNot, patchOf, since, stamp, stateWord, stepLine, summary, turnLine, unknowns, unsure, went, type Block, type Facts, type Row } from "./pure";
 import { maker, wordsOf } from "./text";
 
 const row = (id: string, kind: Row["kind"], more: Partial<Row> = {}): Row => ({ id, at: 0, kind, ...more });
 const tool = (id: string, name: string, shape: string, input: Record<string, unknown> = {}): Row => row(id, "tool", { name, shape, call: "c" + id, more: input });
 const result = (id: string, of: string, more: Partial<Row> = {}): Row => row(id, "result", { call: "c" + of, ...more });
 const work = (b: Block) => b as Extract<Block, { kind: "work" }>;
+
+it("knows the words that Tether put there by their beginning", () => {
+  expect(["[From Tether, not typed by the person] Go on.", "[From Tether] The person said this.", "Go on.", "I read [From Tether] there."].map(fromTether)).toEqual(["Go on.", "The person said this.", null, null]);
+});
 
 describe("which tabs have a page", () => {
   it("every session, and the others say why not", () => {

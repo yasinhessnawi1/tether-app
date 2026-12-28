@@ -166,6 +166,7 @@ const COMMANDS: &[&str] = &[
     "persona_right_card",
     "persona_right_give",
     "persona_right_take",
+    "persona_act_stop",
     "persona_right_main",
     "persona_leave",
     "persona_uncount",
