@@ -5,7 +5,7 @@ import { h, clear, dirname } from "../dom";
 import type { Viewer, ViewerHost } from "./types";
 import { createDual } from "./dual";
 import { button, errText, refInside } from "./ui";
-import { calmStyles, doctypeOf, hasFrames, isHtmlDocument, isStill, linkOf, pageFolder, wantsToRun, wrapHtml } from "./pure";
+import { calmStyles, doctypeOf, folderUrl, hasFrames, isHtmlDocument, isStill, linkOf, pageFolder, wantsToRun, wrapHtml } from "./pure";
 import { askInFront, pageState, type PageState } from "../docs/page";
 import { projectPage, updateTask } from "../docs/pure";
 import { IS_WINDOWS } from "../platform";
@@ -16,12 +16,9 @@ const NO_FRAMES = "This page shows other pages in frames, which stay empty here.
 /** One click opens one thing. */
 const OPEN_INTERVAL_MS = 1000;
 
-/** A directory URL that relative references can resolve against (asset protocol, one segment per folder). */
 function dirUrl(localDir: string): string {
   try {
-    const root = api.fileUrl("/").replace(/%2F$/i, "/");
-    const segs = localDir.split("/").map((s) => encodeURIComponent(s));
-    return root + segs.join("/") + "/";
+    return folderUrl(api.fileUrl("/"), localDir);
   } catch {
     return "file://" + encodeURI(localDir) + "/";
   }

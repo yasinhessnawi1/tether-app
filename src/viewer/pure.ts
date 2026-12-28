@@ -377,6 +377,11 @@ export function fileUrlOf(absPath: string): string {
   return /^[A-Za-z]:\//.test(absPath) ? "file:///" + absPath.slice(0, 2) + path.slice(4) : "file://" + path;
 }
 
+/** A folder's address that relative ones can resolve against, one segment per folder. `root`: the address of "/". */
+export function folderUrl(root: string, dir: string): string {
+  return root.replace(/%2F$/i, "") + dir.split("/").map(encodeURIComponent).join("/") + "/";
+}
+
 function escAttr(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
