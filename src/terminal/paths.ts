@@ -132,7 +132,9 @@ export function resolvePath(path: string, cwd: string, home: string | null): str
   return normalizePath(base.replace(/\/+$/, "") + "/" + path);
 }
 
-export function shellEscape(p: string): string {
+/** As one word for the shell. PowerShell takes each of the curly quotes for a quote too, and doubles them all. */
+export function shellEscape(p: string, windows = false): string {
+  if (windows) return /^[\w:.\/\\][\w:.\/\\-]*$/.test(p) ? p : "'" + p.replace(/['\u2018-\u201B]/g, "$&$&") + "'";
   if (p === "") return "''";
   if (/^[\w@%+=:,.\/~-]+$/.test(p)) return p;
   return "'" + p.replace(/'/g, "'\\''") + "'";

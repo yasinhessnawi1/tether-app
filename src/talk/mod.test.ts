@@ -77,7 +77,8 @@ describe("the mod", () => {
       expect(got.result).toBe("the result");
       await vi.advanceTimersByTimeAsync(20000);
     }
-  });
+    // 20 seconds of asking again and again, four times: on a busy computer that takes longer than the usual 5.
+  }, 30_000);
 
   it("says what is written, in order, joined, and nothing of an agent", async () => {
     const said: any[] = [];

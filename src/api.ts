@@ -683,6 +683,9 @@ export const api = {
   talkBeside: (tab: string, id: string, question?: string) => invoke<unknown>("talk_beside", { tab, id, question: question ?? null }),
   /** This session's page is what the person sees: only then the form of a tool server stands on it. */
   talkForms: (tab: string, on: boolean) => invoke<void>("talk_forms", { tab, on }),
+  /** What was written in tabs that are gone, see talk/left.ts. */
+  talkLeft: () => invoke<unknown>("talk_left"),
+  talkLeave: (all: unknown[]) => invoke<void>("talk_leave", { all }),
   talkClose: (tab: string) => invoke<void>("talk_close", { tab }),
   /** Counts why the terminal came up, and the names of what is not known. Never words of a session. */
   talkCount: (why: string, unknown: string[]) => invoke<void>("talk_count", { why, unknown }),

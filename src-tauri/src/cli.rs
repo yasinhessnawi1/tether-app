@@ -651,6 +651,34 @@ fn clean(dir: &Path, copies: &Path) -> i32 {
     i32::from(fsops::delete_copies(copies).is_err() || !left.is_empty())
 }
 
+/// What the window keeps by itself, under the name of the app: drafts of open tabs, and sign-ins on
+/// web pages. It is only named, never deleted. `roots`: where a system puts such folders.
+fn of_the_window(roots: &[Option<PathBuf>]) -> Option<String> {
+    let mut there: Vec<String> =
+        roots.iter().flatten().map(|d| d.join("dev.tether.app")).filter(|d| d.is_dir()).map(|d| d.display().to_string()).collect();
+    there.dedup();
+    (!there.is_empty()).then(|| format!("What Tether's window kept stays too, also drafts and sign-ins on web pages: {}", there.join(", ")))
+}
+
+/// What has happened when an account that came in between cannot be signed out.
+const ENDED: &str = "Tether's terminals have ended, and it does not start by itself any more. Its files are still here.";
+
+/// Signs out the accounts that came in through Tether. An error leaves its notes, or it could not try again;
+/// `so_far` says what has happened to the rest.
+fn sign_out(keep_logins: bool, so_far: &str) -> Result<(), String> {
+    let failed = |e: String| format!("the accounts could not be signed out: {e}. {so_far}");
+    let added = if keep_logins { 0 } else { profiles::added_here().map_err(failed)? };
+    if added == 0 {
+        return Ok(());
+    }
+    let left = profiles::sign_out_added("local").map_err(failed)?;
+    if !left.is_empty() {
+        return Err(format!("still signed in: {}. {so_far} Try again, or leave them signed in with: tether uninstall --keep-logins", left.join(", ")));
+    }
+    println!("Claude accounts signed out: {added}.");
+    Ok(())
+}
+
 /// Everything Tether put on this machine. Claude Code, its sessions and its settings stay.
 fn uninstall(yes: bool, keep_logins: bool) -> Result<(), String> {
     let dir = config_dir();
@@ -661,6 +689,10 @@ fn uninstall(yes: bool, keep_logins: bool) -> Result<(), String> {
         println!("Claude accounts signed in here through Tether are signed out: {added}.");
     }
     println!("Claude Code and its sessions stay.");
+    let webkit = cfg!(target_os = "macos").then(|| Path::new(&crate::util::home()).join("Library/WebKit"));
+    if let Some(says) = of_the_window(&[webkit, dirs::data_local_dir(), dirs::data_dir()]) {
+        println!("{says}");
+    }
     if !yes {
         if !std::io::stdin().is_terminal() {
             return Err("Nothing was changed. To confirm, run: tether uninstall --yes".into());
@@ -680,6 +712,8 @@ fn uninstall(yes: bool, keep_logins: bool) -> Result<(), String> {
         drop(window);
         return uninstall_from_outside(&dir, keep_logins);
     }
+    // First of all: when it does not work, everything still runs.
+    sign_out(keep_logins, "Nothing was ended or deleted.")?;
     let lock = take_offline(&dir)?;
     let ptys = PtyManager::default();
     let ended = keeper::claim(&ptys);
@@ -690,17 +724,7 @@ fn uninstall(yes: bool, keep_logins: bool) -> Result<(), String> {
         println!("Ended {ended} terminals.");
     }
     // One may have gone through since.
-    let added = if keep_logins { 0 } else { profiles::added_here()? };
-    if added > 0 {
-        let left = profiles::sign_out_added("local")?;
-        if left.is_empty() {
-            println!("Claude accounts signed out: {added}.");
-        } else {
-            // Without its notes Tether could not try again.
-            drop(lock);
-            return Err(format!("still signed in: {}. Nothing was deleted. Try again, or leave them signed in with: tether uninstall --keep-logins", left.join(", ")));
-        }
-    }
+    sign_out(keep_logins, ENDED)?;
     // Something is left for the person to do.
     let mut by_hand = !peers.is_empty();
     if by_hand {
@@ -796,7 +820,7 @@ if (-not (Get-ChildItem -LiteralPath $d -Force)) {
 /// A file of ours in `keep` stays, and a folder when something is in it.
 fn delete_files(dir: &Path, keep: &[&str]) -> Vec<String> {
     let ours = |n: &str| {
-        ["config", "identity", "peers", "far-terminals", "window", "guide", "ask", "room", "rooms", "lent", "moved", "telegram", "shelf", "news", "running", "running-service", "running-ssh", "running-ssh-service", "own-settings", "settings-from-afar"].iter().any(|b| n.strip_prefix(b).is_some_and(|r| r.starts_with('.')))
+        ["config", "identity", "peers", "far-terminals", "window", "guide", "ask", "room", "rooms", "lent", "moved", "telegram", "shelf", "news", "running", "running-service", "running-ssh", "running-ssh-service", "own-settings", "settings-from-afar", "drafts"].iter().any(|b| n.strip_prefix(b).is_some_and(|r| r.starts_with('.')))
             || ["online.lock", "online.txt", "online.ask", "serve.log", LOG, "autostart.txt", "new-version.txt"].contains(&n)
             || (n.starts_with("keep-") && (n.ends_with(".sock") || n.ends_with(".json") || n.ends_with(".part")))
     };
@@ -970,7 +994,7 @@ mod tests {
     fn uninstall_deletes_only_what_tether_wrote() {
         let dir = std::env::temp_dir().join(format!("tether-uninstall-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for f in ["config.json", "identity.key", "peers.json", "peers.tmp-7", "online.lock", "keep-1.sock", "ask.json", "room.json", "rooms.json", "rooms.damaged", "lent.json", "moved.json", "telegram.json", "telegram.sent.json", "shelf.json", "shelf.damaged", "news.json", "news.lock", crate::again::WINDOW, crate::again::SERVICE, crate::ssh_back::WINDOW, crate::ssh_back::SERVICE, "running.tmp-7", "own-settings.json", "own-settings.lock", "own-settings.json.bad-7", "settings-from-afar.json", "new-version.txt", "window.lock", "uninstall.log", "notes.txt", "own-notes.json", "configs"] {
+        for f in ["config.json", "identity.key", "peers.json", "peers.tmp-7", "online.lock", "keep-1.sock", "ask.json", "room.json", "rooms.json", "rooms.damaged", "lent.json", "moved.json", "telegram.json", "telegram.sent.json", "shelf.json", "shelf.damaged", "news.json", "news.lock", crate::again::WINDOW, crate::again::SERVICE, crate::ssh_back::WINDOW, crate::ssh_back::SERVICE, "running.tmp-7", "own-settings.json", "own-settings.lock", "own-settings.json.bad-7", "settings-from-afar.json", crate::talk::left::FILE, "new-version.txt", "window.lock", "uninstall.log", "notes.txt", "own-notes.json", "configs"] {
             std::fs::write(dir.join(f), "x").unwrap();
         }
         for d in ["lent", "alone", "limits", "persona/home", "rooms", "went-back/0", "moving/x", "plain/y"] {
@@ -998,6 +1022,32 @@ mod tests {
         std::fs::create_dir_all(dir.join("plain")).unwrap();
         delete_files(&dir, &["plain"]);
         assert!(!dir.exists(), "an empty one is not worth keeping");
+    }
+
+    #[test]
+    fn uninstall_names_what_the_window_kept() {
+        let dir = std::env::temp_dir().join(format!("tether-window-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Two of the places are one on some systems.
+        let roots = [None, Some(dir.clone()), Some(dir.clone())];
+        assert_eq!(of_the_window(&roots), None);
+        let own = dir.join("dev.tether.app");
+        std::fs::create_dir_all(&own).unwrap();
+        let says = of_the_window(&roots).unwrap();
+        assert_eq!(says.matches(&own.display().to_string()).count(), 1, "{says}");
+        assert!(own.is_dir());
+        assert!(include_str!("../tauri.conf.json").contains(r#""identifier": "dev.tether.app""#));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Signing out can fail, without a network for one. Then nothing may have ended, or it must be said.
+    #[test]
+    fn uninstall_signs_out_before_anything_ends() {
+        let all = include_str!("cli.rs");
+        let from = &all[all.find("\nfn uninstall(").unwrap()..];
+        let steps = ["sign_out(keep_logins, \"Nothing was", "take_offline(&dir)?", "ptys.kill_all()", "sign_out(keep_logins, ENDED)", "delete_files("].map(|s| from.find(s).unwrap_or_else(|| panic!("no step {s}")));
+        assert!(steps.is_sorted(), "{steps:?}");
+        assert!(ENDED.contains("have ended") && ENDED.contains("still here"));
     }
 
     /// What the uninstaller of Windows does, with a terminal that still runs.

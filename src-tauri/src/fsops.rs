@@ -238,7 +238,7 @@ pub fn fs_home_impl(machine: &str) -> Result<String, String> {
 
 /// One line per entry: kind, size, then the name as the rest of the line, so a
 /// tab in a name survives. `max` entries at most; the stat flavour is chosen once.
-/// The sizes come as lines of their own (`s`), 200 at a time: a program for each
+/// The sizes and times come as lines of their own (`s`), 200 at a time: a program for each
 /// file took seconds in a large folder.
 fn remote_list_script(path: &str, max: usize) -> String {
     format!(
@@ -246,8 +246,8 @@ fn remote_list_script(path: &str, max: usize) -> String {
             "d={}; lim={}; ",
             "[ -d \"$d\" ] || {{ echo \"not a directory: $d\" >&2; exit 1; }}; ",
             "T=$(printf '\\t'); ",
-            "if stat -L -c %s / >/dev/null 2>&1; then so=-c; sf=\"s$T%s$T%n\"; ",
-            "elif stat -L -f %z / >/dev/null 2>&1; then so=-f; sf=\"s$T%z$T%N\"; else so=; fi; ",
+            "if stat -L -c %s / >/dev/null 2>&1; then so=-c; sf=\"s$T%s$T%Y$T%n\"; ",
+            "elif stat -L -f %z / >/dev/null 2>&1; then so=-f; sf=\"s$T%z$T%m$T%N\"; else so=; fi; ",
             "NL=$(printf '\\nx'); NL=${{NL%x}}; i=0; set --; ",
             "printf '@@TETHER\\n'; printf 'p\\t%s\\n' \"$d\"; ",
             "for f in \"$d\"/* \"$d\"/.[!.]* \"$d\"/..?*; do ",
@@ -285,12 +285,14 @@ fn parse_remote_list(out: &[u8], path: &str) -> Result<Vec<DirEntry>, String> {
                     dir = rest.to_string();
                 }
             }
-            // The size of a file that was named before, by its whole path.
+            // The size and the time of a file that was named before, by its whole path.
             "s" => {
                 let size = parts.next().and_then(|s| s.trim().parse::<u64>().ok());
-                let name = parts.next().and_then(|p| p.rsplit('/').next()).unwrap_or("");
+                let (time, path) = parts.next().and_then(|p| p.split_once('\t')).unwrap_or_default();
+                let name = path.rsplit('/').next().unwrap_or("");
                 if let (Some(size), Some(i)) = (size, place.get(name)) {
                     entries[*i].size = size;
+                    entries[*i].mtime = time.trim().parse::<u64>().unwrap_or(0) * 1000;
                 }
             }
             kind @ ("d" | "f") => {
@@ -1923,7 +1925,9 @@ mod tests {
         for shell in shells() {
             let t = Tmp::new("rlist");
             t.put("plain.txt", b"12345");
+            set_mtime(&t.s("plain.txt"), 1_700_000_000);
             t.put("tab\there.txt", b"123");
+            set_mtime(&t.s("tab\there.txt"), 1_600_000_000);
             t.put("new\nline.txt", b"1");
             t.put("..foo", b"12");
             t.put(".hidden", b"1");
@@ -1958,6 +1962,7 @@ mod tests {
                 "{shell}"
             );
             assert_eq!(entries[6].path, format!("{dir}/tab\there.txt"));
+            assert_eq!((entries[4].mtime, entries[6].mtime), (1_700_000_000_000, 1_600_000_000_000), "{shell}");
 
             let (_, out, _) = run(shell, &remote_list_script(&dir, 3), b"");
             assert_eq!(parse_remote_list(&out, &dir).unwrap().len(), 3, "{shell}");

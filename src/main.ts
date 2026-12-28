@@ -50,7 +50,7 @@ import { mountPersona } from "./persona/index";
 import { mountSwitch, type TalkSwitch } from "./talk/setting";
 import { mountApps } from "./apps/index";
 import type { KeptTab, Why } from "./terminal/tabs";
-import { FrontBefore, keptMeta, readNote, writeNote, type TabNote } from "./terminal/util";
+import { FrontBefore, keptMeta, readNote, strayNote, writeNote, type TabNote } from "./terminal/util";
 import { noteFrom, terminalOf } from "./devices/pure";
 import { machineName } from "./names";
 import goOn from "./go-on.txt?raw";
@@ -1051,13 +1051,8 @@ function start(): void {
     const go = as(PERSON, asNow);
     const kept = { claude: [] as KeptTab[], shell: [] as KeptTab[] };
     for (const p of await api.ptyList()) {
-      const n = readNote(p.note);
-      if (!n) {
-        // it runs and cannot be shown: say so instead of hiding it
-        void log("error", "terminal " + p.id + " runs, but its description cannot be read");
-        ctx.toast("A terminal from an earlier Tether is running and cannot be shown", "error");
-        continue;
-      }
+      const n = readNote(p.note) ?? strayNote(p.id, p.note);
+      if (!n) continue;
       // opened by another device on this machine: listed under Devices, and left on that screen
       if (!p.id.startsWith("far-") && n.spec.machine.startsWith("peer:")) continue;
       kept[n.pane].push({ id: p.id, spec: n.spec, meta: keptMeta(n) });

@@ -770,9 +770,10 @@ fn quit_without_page(app: &AppHandle, request: u64) {
             // The person stopped what ran: nothing brings it back, here or in the service.
             Some(false) => app_exit(app, 0),
             Some(true) => drop(std::thread::spawn(move || {
-                if let Err(e) = quit_and_keep(&app) {
-                    eprintln!("quit: the sessions could not be kept running: {e}");
-                }
+                util::told_if_not_kept(quit_and_keep(&app), |why| {
+                    eprintln!("quit: {why}");
+                    app.dialog().message(why).title("Tether is still open").kind(MessageDialogKind::Error).show(|_| {});
+                });
             })),
             None => {}
         }
@@ -1297,6 +1298,8 @@ pub fn run() {
             talk::commands::talk_digit,
             talk::commands::talk_voice,
             talk::commands::talk_forms,
+            talk::commands::talk_left,
+            talk::commands::talk_leave,
             talk::commands::talk_back,
             talk::commands::talk_beside,
             dictate::dictate,

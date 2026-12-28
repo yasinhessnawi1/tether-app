@@ -156,7 +156,8 @@ the terminals that Tether runs, tells the paired machines, and deletes Tether an
 A newer version installed over an older one keeps everything.
 
 Linux, and the version without a window: `tether uninstall`. It asks first, also signs out the accounts you signed in
-through Tether (`--keep-logins` leaves them), and deletes what moves replaced.
+through Tether (`--keep-logins` leaves them), and deletes what moves replaced. What Tether's window kept, such as drafts
+and sign-ins on web pages, stays: it says where.
 
 ## Build
 

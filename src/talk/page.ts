@@ -18,8 +18,9 @@ import { who } from "../ui/who";
 import { highlightCode, sanitized } from "../viewer/markdown";
 import { goesOn, type Cut } from "./back";
 import { Box, type Saying } from "./box";
-import { card } from "./cards";
-import type { Values } from "./form";
+import { card, count } from "./cards";
+import { cardIs, type Values } from "./form";
+import type { Who } from "./left";
 import { draw, words as asWords, type Hands } from "./draw";
 import { Faces } from "./face";
 import { asText, atOnce, folderOf, nowOf, ranThere, saidOf, type Now } from "./lists";
@@ -67,12 +68,17 @@ export interface Kept {
   unsure: { text: string; knew: string[] } | null;
   /** the terminal it was seen in last */
   pty: string;
-  /** what the person has put into the forms of tool servers that are open, by the number of their question */
+  /** what the person has put into the cards that are open, by the number of their question */
   forms: Map<number, Values>;
   /** questions beside the talk, with their answers */
   besides: Beside[];
   /** the person went back, and has said nothing since */
   cut: Cut | null;
+  who: Who | null;
+  /** the session that was asked for words of an earlier tab */
+  asked: string | null;
+  /** Whose page it is, once that is known. What it says is for the person: something of an earlier tab came back. */
+  is(who: Who): string;
   /** The person sees the page, or the terminal in its place. Also after they have gone to another tab. */
   paged(on: boolean): void;
 }
@@ -206,7 +212,7 @@ export class TalkPage {
       commands: () => this.box.commands,
       run: (line) => this.say({ text: line }),
       terminal: (line) => this.inTerminal(line),
-      fill: (t) => this.box.fill(t),
+      fill: (t) => this.box.pick(t),
       focus: () => this.focus(),
       work: () => this.work.show(),
       besides: kept.besides,
@@ -800,6 +806,12 @@ export class TalkPage {
     }
     this.earlier = seen.earlier;
     this.facts = seen.facts;
+    if (seen.facts.state !== "starting") {
+      // One in which nothing was said cannot be opened again: its words belong to the folder.
+      const session = !seen.facts.guessed && this.rows.some((r) => r.kind === "person" || r.kind === "claude") ? seen.facts.session : null;
+      const says = seen.facts.guessed ? "" : this.kept.is({ machine: this.tab.spec.machine, session, folder: seen.facts.cwd || this.tab.spec.cwd });
+      if (says) this.box.say(says);
+    }
     const names = unknowns(seen.rows).filter((n) => !this.told.has(n));
     if (names.length) {
       for (const n of names) this.told.add(n);
@@ -1128,10 +1140,11 @@ export class TalkPage {
       if (had) this.box.focus();
     }
     shown.forEach((a, n) => {
-      const as = JSON.stringify([a.away, a.sent, a.long, a.doubt, a.ways, n, shown.length]);
+      const as = cardIs(a);
       const had = this.drawnCards.get(a.id);
-      if (had?.as === as) return;
-      const el = card(a, { n: n + 1, all: shown.length }, {
+      // Another one that comes or goes changes its number only: the person may be writing in it.
+      if (had?.as === as) return count(had.el, n + 1, shown.length);
+      const el = card(a, {
         terminal: () => this.toTerminal(),
         failed: (e) => this.ctx.toast("The answer was not taken: " + errText(e), "error"),
         answered: () => void this.lookAsks(),
@@ -1144,6 +1157,7 @@ export class TalkPage {
       });
       // Its machine does not answer now, and an answer would be lost.
       el.inert = a.away;
+      count(el, n + 1, shown.length);
       if (had) had.el.replaceWith(el);
       else this.cards.append(el);
       this.drawnCards.set(a.id, { as, el });

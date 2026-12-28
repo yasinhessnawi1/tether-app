@@ -2,7 +2,7 @@
 // finished, Stop, and under the box how Claude works now.
 import { h } from "../dom";
 import { IS_MAC, mainKey } from "../platform";
-import { commandsOf, files, folderOf, isForeign, isLong, mention, modeName, nearest, ownWay, pick, tokens, when, wordAt, wordsOf, type Command, type Now, type Said } from "./lists";
+import { commandsOf, files, folderOf, isForeign, isLong, mayWalk, mention, modeName, nearest, ownWay, pick, tokens, when, wordAt, wordsOf, type Command, type Now, type Said } from "./lists";
 import { Menu } from "./menu";
 import type { Facts } from "./pure";
 import type { Picture, Queue } from "./queue";
@@ -128,16 +128,21 @@ export class Box {
     this.keep();
   }
 
-  /** In place of all that stands there: something the person said before, with whatever hides in it made visible. */
   get isEmpty(): boolean {
     return !this.field.value.trim();
   }
 
+  /** In place of all that stands there: something the person said before, with whatever hides in it made visible. */
   fill(text: string): void {
     this.field.value = seen(text);
     this.field.setSelectionRange(this.field.value.length, this.field.value.length);
     this.menu.shut();
     this.keep();
+  }
+
+  /** From a list. What was written is not lost by it. */
+  pick(text: string): void {
+    this.fill(this.queue.picked(seen(text)));
   }
 
   /** Escape is for the menu first. */
@@ -276,7 +281,7 @@ export class Box {
     // With a question there the keyboard walks back to its card, and no mode can be changed.
     else if (e.key === "Tab" && e.shiftKey && this.facts?.state !== "asks" && !e.ctrlKey && !e.metaKey && !e.altKey) own(() => this.hands.sheet("mode"));
     else if (e.key === "?" && empty && !e.ctrlKey && !e.metaKey) own(() => this.hands.sheet("help"));
-    else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.ctrlKey && only && (this.pastAt >= 0 || (empty && e.key === "ArrowUp"))) own(() => void this.walk(e.key === "ArrowUp" ? 1 : -1));
+    else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.ctrlKey && only && (this.pastAt >= 0 ? mayWalk(this.field.value, this.past, this.pastAt) : empty && e.key === "ArrowUp")) own(() => void this.walk(e.key === "ArrowUp" ? 1 : -1));
     // On a Mac these write letters.
     else if (!IS_MAC && e.altKey && !e.ctrlKey && !e.metaKey && ["p", "o", "t"].includes(e.key)) own(() => this.hands.sheet({ p: "model", o: "fast", t: "settings" }[e.key]!, e.key === "t" ? "thinking" : ""));
     else if (e.key === "Backspace" && empty && this.queue.pictures.length) own(() => this.drop(this.queue.pictures[this.queue.pictures.length - 1]));
@@ -292,6 +297,8 @@ export class Box {
   /** Through what was said before in this folder. It only fills the box. */
   private async walk(by: number): Promise<void> {
     if (this.pastAt < 0) this.past = await this.hands.history().catch(() => []);
+    // The list took its time, and the person may have written meanwhile, here or on a newer page.
+    if (!this.el.isConnected || !mayWalk(this.field.value, this.past, this.pastAt)) return;
     const to = this.pastAt + by;
     if (to >= this.past.length) return;
     this.fill(to < 0 ? "" : this.past[to].text);
