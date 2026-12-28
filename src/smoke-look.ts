@@ -3466,6 +3466,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     if (env.pictures) await picture("dark-empty");
   });
   await check("the notch", async () => {
+    if (!IS_MAC) throw new Skip("only a Mac has it");
     return checkNotch(async (name) => {
       if (env.pictures) await picture("notch-" + name);
     });
@@ -3474,6 +3475,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   if (env.screen)
     await check("the notch on the screen", async () => {
       // The real one: it grows when another app is in front, its buttons count, and Tether stays where it is.
+      if (!IS_MAC) throw new Skip("only a Mac has it");
       if (!env.pictures) throw new Skip("TETHER_SMOKE_PICTURES is not set");
       const app = await api.appEnv("TETHER_SMOKE_APP");
       const title = "Draw the garden map";
