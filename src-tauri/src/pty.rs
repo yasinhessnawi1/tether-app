@@ -3229,7 +3229,7 @@ mod tests {
         row(serde_json::json!({ "type": "system", "subtype": "informational", "uuid": "r", "timestamp": time(), "content": "UserPromptSubmit operation blocked by hook:\nNo." }));
         assert_eq!((mgr.held(&id), mgr.nudge(&id, "and more")), (Some(Held::Typed), false));
         let line = Arc::clone(&lock(&mgr.inner.entries)[&id].line);
-        assert_eq!((lock(&line).touched, lock(&line).entered), (true, None));
+        assert!({ let l = lock(&line); l.touched && l.entered.is_none() });
         std::thread::sleep(Duration::from_millis(5));
         mgr.typed(&id, b"\r");
         mgr.look_now(&id, false);
