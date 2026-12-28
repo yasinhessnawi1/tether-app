@@ -5,6 +5,8 @@
 // Only that app is moved, clicked and typed into, never another Tether that is open too.
 //   key <code> [command,shift,...]   type <text>   size <width> <height>   front
 //   click <x> <y> <height> [right]   a point of the page, and how high the page is
+//   down <x> <y> <height>   up <x> <y> <height>   the mouse button is held in between
+//   hold <code> <ms>   a key held for so long, which comes again and again
 // For the mark at the top of the screen, which grows while another app is in front:
 //   aside   the Finder comes to the front      still-aside   fails when Tether is in front
 //   mark    says where the mark is and how large      press-mark <x> <y>   a point of it
@@ -16,6 +18,18 @@ function click(x, y, right) {
   const send = (kind) => { $.CGEventPost(0, $.CGEventCreateMouseEvent(null, kind, $.CGPointMake(x, y), right ? 1 : 0)); delay(0.05); };
   send(5); // it moves there first
   for (const kind of right ? [3, 4] : [1, 2]) send(kind);
+}
+
+function hold(code, ms) {
+  const send = (down, again) => {
+    const e = $.CGEventCreateKeyboardEvent(null, code, down);
+    $.CGEventSetIntegerValueField(e, 8, again ? 1 : 0); // it comes by itself
+    $.CGEventPost(0, e);
+  };
+  send(true, false);
+  delay(0.3);
+  for (const end = Date.now() + ms - 300; Date.now() < end; delay(0.05)) send(true, true);
+  send(false, false);
 }
 
 function run(argv) {
@@ -42,14 +56,20 @@ function run(argv) {
   };
   for (const line of text.split("\n").filter(Boolean)) {
     const [verb, ...rest] = line.split(" ");
-    if (["key", "type", "click"].includes(verb)) inFront();
+    if (["key", "type", "click", "down", "hold"].includes(verb)) inFront();
     if (verb === "key") events.keyCode(Number(rest[0]), rest[1] ? { using: rest[1].split(",").map((k) => k + " down") } : {});
     else if (verb === "type") events.keystroke(rest.join(" "));
     else if (verb === "click") {
       const [x, y, high] = rest.map(Number);
       const m = main();
       click(m.at[0] + x, m.at[1] + m.size[1] - high + y, rest[3] === "right");
-    } else if (verb === "front") tether.frontmost = true;
+    } else if (verb === "down" || verb === "up") {
+      const [x, y, high] = rest.map(Number);
+      const m = main();
+      const at = $.CGPointMake(m.at[0] + x, m.at[1] + m.size[1] - high + y);
+      for (const kind of verb === "down" ? [5, 1] : [2]) $.CGEventPost(0, $.CGEventCreateMouseEvent(null, kind, at, 0)), delay(0.05);
+    } else if (verb === "hold") hold(Number(rest[0]), Number(rest[1]));
+    else if (verb === "front") tether.frontmost = true;
     else if (verb === "aside") {
       const gone = () => { for (let i = 0; i < 20 && tether.frontmost(); i++) delay(0.1); return !tether.frontmost(); };
       // As a person does it: a click on the desktop beside the window.

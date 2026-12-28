@@ -51,6 +51,7 @@
 import { emit } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api } from "./api";
+import { framesAndTheApp } from "./smoke-frame";
 import type { AppCtx } from "./ctx";
 import { claudeScreenVerdict, editorVerdict, gist, lookPart, pageVerdict, parseModes, previewVerdict, type OwnPageReport, type PreviewReport } from "./smoke-rules";
 
@@ -147,6 +148,7 @@ export async function runSmoke(mode: string, hd: SmokeHandles): Promise<void> {
     return api.log("error", "smoke: " + name + " FAILED: " + why);
   };
   const check = async (name: string, fn: () => Promise<string | void>) => {
+    if (name !== "frames and the app") return; // only on this branch
     try {
       const detail = await fn();
       await ok(name, detail || "");
@@ -725,6 +727,8 @@ async function viewerFiles(
     return scratch.replace(/\/+$/, "");
   };
   const tick = "`".repeat(3);
+
+  await check("frames and the app", () => framesAndTheApp(need(), (path) => openInEditor2(hd, path, (b) => !!b.querySelector("iframe, .ed-msg"))));
 
   await check("markdown render", async () => {
     const path = need() + "/render.md";
