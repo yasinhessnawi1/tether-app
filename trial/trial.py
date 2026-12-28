@@ -42,13 +42,21 @@ def waits():
     time.sleep(0.5)
     l = look(d["transcript_path"])
     return [first, l["own"][-3:] if isinstance(l, dict) else l, len(l["own"]) if isinstance(l, dict) else 0]
+if name in ("SubagentStart", "SessionStart"):
+    open(r + "/hooks.jsonl", "a").write(json.dumps(d) + "\\n")
+if name == "PreToolUse" and d.get("agent_id"):
+    import glob
+    for f in glob.glob(d["transcript_path"][:-6] + "/**/*" + d["agent_id"] + "*", recursive=True):
+        l = [json.loads(x) for x in open(f) if x.startswith("{")] if f.endswith("l") else open(f).read()[:300]
+        first = [{k: str(v.get(k))[:160] for k in ("type", "promptId", "agentId", "isSidechain", "origin", "timestamp", "message", "parentUuid", "sessionId")} for v in l[:2]] if f.endswith("l") else l
+        open(r + "/hooks.jsonl", "a").write(json.dumps({"helper": f[len(d["transcript_path"]) - 6:], "first": first}) + "\\n")
 if name in ("UserPromptSubmit", "PreToolUse"):
-    open(r + "/hooks.jsonl", "a").write(json.dumps({"event": name, "id": str(d.get("prompt_id"))[:4], "what": d.get("prompt") or d["tool_input"].get("command") or "agent", "agent": d.get("agent_id"), "at": __import__("datetime").datetime.utcnow().isoformat(), "file": os.path.basename(d["transcript_path"])[:8], "sees": waits() if name == "PreToolUse" else None}) + "\\n")
+    open(r + "/hooks.jsonl", "a").write(json.dumps({"event": name, "id": str(d.get("prompt_id"))[:4], "what": d.get("prompt") or d["tool_input"].get("command") or "agent", "agent": d.get("agent_id"), "keys": sorted(d), "at": __import__("datetime").datetime.utcnow().isoformat(), "file": os.path.basename(d["transcript_path"])[:8], "sees": waits() if name == "PreToolUse" else None}) + "\\n")
 if d["hook_event_name"] == "UserPromptSubmit" and os.path.exists(r + "/block"):
     print(json.dumps({"decision": "block", "reason": "Held.", "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True}}))
 """)
 one = [{"matcher": "", "hooks": [{"type": "command", "command": "python3 " + hook, "timeout": 20}]}]
-SETTINGS = json.dumps({"hooks": {k: one for k in ("UserPromptSubmit", "PreToolUse", "SessionStart", "Stop", "Interrupt", "PostCompact")}})
+SETTINGS = json.dumps({"hooks": {k: one for k in ("UserPromptSubmit", "PreToolUse", "SubagentStart", "SessionStart", "Stop", "Interrupt", "PostCompact")}})
 ENV = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG")}
 ENV |= {"HOME": ROOT, "SHELL": "/bin/sh", "TERM": "xterm-256color", "TRIAL_DIR": ROOT, "ANTHROPIC_BASE_URL": "http://127.0.0.1:" + PORT, "ANTHROPIC_API_KEY": KEY, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1", "ENABLE_TOOL_SEARCH": "false"}
 
@@ -151,7 +159,7 @@ def tell(s, title):
         if "box" not in x:
             print("  mod  ", json.dumps(x)[:300])
     for x in h[seen["hooks"]:]:
-        print("  hook ", json.dumps({k: v for k, v in x.items() if k not in ("cwd", "transcript_path", "session_id")})[:420])
+        print("  hook ", json.dumps({k: v for k, v in x.items() if k not in ("cwd", "transcript_path", "session_id")})[:900])
     for x in l[seen["model"]:]:
         print("  model", json.dumps(x["new"])[:600])
     seen.update(mod=len(m), hooks=len(h), model=len(l))
@@ -175,68 +183,32 @@ def run(*all):
 
 
 s = Session(*MORE, "--session-id", ONE)
-s.says(run("true typed"))
+s.give(do="submit", text="P-A " + run("BG AGENT sleep 8; true late-child-1; true late-child-2"))
 time.sleep(4)
-s.give(do="submit", text="P-A " + run("true given"))
+s.says(run("true mine-meanwhile"))
+time.sleep(14)
+tell(s, "A a helper of the mod's turn outlives it")
+s.give(do="submit", text="P-B " + run("AGENT true one-level; AGENT sleep 6 and true two-levels; true after"))
 time.sleep(4)
-s.says(run("true typed-2"))
+s.says(run("true mine-meanwhile-2"))
+time.sleep(14)
+tell(s, "B a helper of a helper")
+s.ends()
+BASE[0] += 1000
+s = Session("--resume", ONE, "--fork-session", *MORE)
+s.says(run("BG AGENT true in-a-fork"))
+time.sleep(6)
+tell(s, "C a helper in a fork")
+s.says("/compact")
+time.sleep(6)
+s.says(run("true after-compaction"))
 time.sleep(4)
-s.give(do="submit", text="P-B " + run("true given-2"))
-time.sleep(4)
-tell(s, "A four turns")
-for n in range(5):
-    s.keys("\x1b[A", wait=0.3)
-    print("  up", n + 1, repr(s.box()))
-s.keys("\x05\x15")
-s.says("/rewind")
-time.sleep(2)
-print(s.shows())
-s.keys("\x1b[A", "\r")
-time.sleep(1)
-print(s.shows())
-s.keys("\r")
+tell(s, "D after a compaction")
+s.says("/clear")
 time.sleep(3)
-tell(s, "B gone back before typed-2")
-print(s.shows())
-s.keys("\x05\x15")
-s.give(do="submit", text="P-C " + run("true given-after-going-back"))
+s.says(run("true after-clear"))
 time.sleep(4)
-tell(s, "B2 the mod after it")
-s.ends()
-for n, (what, first) in enumerate((("the mod", True), ("the person", False))):
-    BASE[0] += 1000
-    s = Session("--resume", ONE, "--fork-session", *MORE)
-    if first:
-        s.give(do="submit", text="P-D " + run("true first-in-a-fork-given"))
-    else:
-        s.says(run("true first-in-a-fork-typed"))
-    time.sleep(5)
-    tell(s, "C a fork, first " + what)
-    s.ends()
-BASE[0] += 1000
-s = Session("--resume", ONE, *MORE)
-s.says("/branch")
-time.sleep(4)
-s.give(do="submit", text="P-E " + run("true given-after-branch"))
-time.sleep(4)
-tell(s, "D after /branch, first the mod")
-s.says("/branch")
-time.sleep(4)
-s.says(run("true typed-after-branch"))
-time.sleep(4)
-tell(s, "D2 after /branch, first the person")
-s.ends()
-BASE[0] += 1000
-os.makedirs(ROOT + "/other", exist_ok=True)
-shutil.copy(ROOT + "/.claude.json", ROOT + "/other/.claude.json")
-shutil.copytree(ROOT + "/.claude/projects", ROOT + "/other/projects")
-ENV["CLAUDE_CONFIG_DIR"] = ROOT + "/other"
-s = Session("--resume", ONE, *MORE)
-s.give(do="submit", text="P-F " + run("true given-in-another-account"))
-time.sleep(4)
-s.says(run("true typed-in-another-account"))
-time.sleep(4)
-tell(s, "E under another account")
+tell(s, "E after /clear")
 s.ends()
 for f in glob.glob(ROOT + "/.claude/projects/*/*.jsonl"):
     print(f[-50:])
