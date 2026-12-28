@@ -713,7 +713,7 @@ mod tests {
         guard.give(vec![crate::guard::Right { folders: vec!["/".into()], ..Default::default() }]);
         let guarded = |id: &str| {
             guard.answer(Some(&tab), &json!({ "prompt": "again", "id": id, "cwd": "/", "mode": "auto" }), Default::default());
-            guard.answer(Some(&tab), &json!({ "id": id, "cwd": "/", "last": true }), Default::default())["guarded"] == true
+            guard.answer(Some(&tab), &json!({ "id": id, "cwd": "/", "seen": {}, "last": true }), Default::default())["guarded"] == true
         };
         t.far.write(&id, b"again\r").unwrap();
         until(|| lock(&page).text.contains("again"));
