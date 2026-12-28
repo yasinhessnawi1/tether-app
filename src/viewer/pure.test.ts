@@ -29,6 +29,7 @@ import {
   networkRefs,
   onceHeard,
   fileIn,
+  roomFor,
   sheetWithFiles,
   pageCsp,
   parseDelimited,
@@ -723,6 +724,17 @@ describe("the files a still page carries", () => {
     const css = "a{background:url(a.png)}b{background:url( 'b c.png' )}c{src:url(\"no.png\")}/*</style><script>*/";
     expect(await sheetWithFiles(css, load)).toBe("a{background:url(\"data:x;base64,5\")}b{background:url(\"data:x;base64,7\")}c{src:url(\"no.png\")}/*\\3c /style>\\3c script>*/");
     expect(await sheetWithFiles("@media (width < 9px){}", load)).toBe("@media (width < 9px){}");
+  });
+  it("have a limit that counts a picture each time it is named", async () => {
+    const picture = "data:x;base64," + "A".repeat(986); // 1000 letters
+    const room = roomFor(100_500);
+    const named = Array.from({ length: 1000 }, (_, i) => ".a" + i + "{background:url(p.png)}").join("");
+    const out = await sheetWithFiles(named, async () => room.take(picture));
+    expect(out.split(picture).length - 1).toBe(100);
+    expect(out.length).toBeLessThan(named.length + 101_000);
+    expect(out.split("url(p.png)").length - 1).toBe(900);
+    // It is over then, also for what would still fit.
+    expect([room.left(), room.take("x")]).toEqual([0, null]);
   });
 });
 

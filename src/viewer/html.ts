@@ -5,7 +5,7 @@ import { h, clear, dirname } from "../dom";
 import type { Viewer, ViewerHost } from "./types";
 import { createDual } from "./dual";
 import { button, errText, refInside } from "./ui";
-import { calmStyles, doctypeOf, fileIn, folderUrl, hasFrames, isHtmlDocument, isStill, linkOf, onceHeard, pageFolder, sheetWithFiles, wantsToRun, wrapHtml } from "./pure";
+import { calmStyles, doctypeOf, fileIn, folderUrl, hasFrames, isHtmlDocument, inStyle, isStill, linkOf, onceHeard, pageFolder, roomFor, sheetWithFiles, wantsToRun, wrapHtml } from "./pure";
 import { askInFront, pageState, type PageState } from "../docs/page";
 import { projectPage, updateTask } from "../docs/pure";
 import { IS_WINDOWS } from "../platform";
@@ -71,7 +71,7 @@ function projectLine(host: ViewerHost, docs: string): { el: HTMLElement; online:
   return { el, online, look };
 }
 
-/** What a still page may carry in all. */
+/** What is put into a still page in all, in letters. */
 const CARRY_MAX = 32 * 1024 * 1024;
 
 /**
@@ -79,15 +79,14 @@ const CARRY_MAX = 32 * 1024 * 1024;
  * first moment never reaches Tether there, and a still page has no script that could wait. Sound and film stay out.
  */
 async function carry(root: HTMLElement, base: string, folder: string): Promise<void> {
-  let room = CARRY_MAX;
+  const room = roomFor(CARRY_MAX);
   const had = new Map<string, Promise<Blob | null>>();
   const read = (url: string | null): Promise<Blob | null> => {
-    if (!url) return Promise.resolve(null);
+    if (!url || room.left() <= 0) return Promise.resolve(null);
     let b = had.get(url);
     if (!b) {
       b = fetch(url)
-        .then((r) => (r.ok && Number(r.headers.get("content-length") ?? 0) <= room ? r.blob() : null))
-        .then((x) => (x && (room -= x.size) >= 0 ? x : null))
+        .then((r) => (r.ok && Number(r.headers.get("content-length") ?? 0) <= room.left() ? r.blob() : null))
         .catch(() => null);
       had.set(url, b);
     }
@@ -96,12 +95,14 @@ async function carry(root: HTMLElement, base: string, folder: string): Promise<v
   const data = (from: string) => async (ref: string): Promise<string | null> => {
     const b = await read(fileIn(folder, from, ref));
     if (!b) return null;
-    return new Promise((done) => {
-      const r = new FileReader();
-      r.onload = () => done(r.result as string);
-      r.onerror = () => done(null);
-      r.readAsDataURL(b);
-    });
+    return room.take(
+      await new Promise<string | null>((done) => {
+        const r = new FileReader();
+        r.onload = () => done(r.result as string);
+        r.onerror = () => done(null);
+        r.readAsDataURL(b);
+      }),
+    );
   };
   const here = data(base);
   for (const el of root.querySelectorAll("img[src], image")) {
@@ -118,10 +119,11 @@ async function carry(root: HTMLElement, base: string, folder: string): Promise<v
   for (const el of root.querySelectorAll("link[href]")) {
     const url = fileIn(folder, base, el.getAttribute("href")!);
     const b = await read(url);
-    if (!url || !b) continue;
+    const css = b && room.take(inStyle(await b.text()));
+    if (!url || css === null) continue;
     const style = document.createElement("style");
     if (el.hasAttribute("media")) style.setAttribute("media", el.getAttribute("media")!);
-    style.textContent = await sheetWithFiles(await b.text(), data(url));
+    style.textContent = await sheetWithFiles(css, data(url));
     el.replaceWith(style);
   }
 }
