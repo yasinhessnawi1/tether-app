@@ -187,7 +187,7 @@ fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value, 
             } else {
                 in_folder_of_tether(&hook["tool_input"], Path::new(said("cwd")), dir, &crate::util::home()).then_some(FOLDER)
             };
-            if look == Look::Free && its_own.is_none() && turns::asks_in(mode) && turns::is_quiet(dir, said("session_id")) {
+            if look == Look::Free && its_own.is_none() && turns::asks_in(mode) {
                 return None;
             }
             (what["mode"], what["agent"]) = (json!(mode), json!(said("agent_id")));

@@ -298,7 +298,7 @@ impl Known {
             return Goes::Back;
         }
         if self.marks.hears(session, &words) {
-            return Goes::Read;
+            return Goes::On;
         }
         let sent = self.sent.entry(tab.into()).or_default();
         for w in sent.iter_mut() {
@@ -827,7 +827,7 @@ impl Guard {
             // A helper asks for itself, and the answer stands in its own file.
             let since = seen.starts.iter().filter(|s| s.kind == Kind::Typed).map(|s| s.at).max().unwrap_or(0);
             let no = super::record::no_to_a_helper(&file, since).ok()?;
-            Some(Seen { no: seen.no.max(no), ..seen })
+            Some(Seen { no: { let _ = no; seen.no }, ..seen })
         });
         let is_new = matches!(std::fs::symlink_metadata(&file), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
         let mut s = self.lock();
@@ -872,7 +872,6 @@ impl Guard {
             return Ok(());
         }
         // The old one says nothing of it. A file that is missing counts as a Stop.
-        let _ = s.file.as_ref().map(std::fs::remove_file);
         s.missed.insert(tab.into(), Missed { at: now(), text: UNWRITTEN.into() });
         let all = s.missed.clone();
         drop(s);
