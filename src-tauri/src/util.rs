@@ -425,7 +425,15 @@ mod tests {
     fn a_program_that_was_just_written_can_be_started_while_others_start() {
         let dir = temp_dir("written");
         let done = std::sync::atomic::AtomicBool::new(false);
+        struct Ends<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for Ends<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
         std::thread::scope(|s| {
+            // Also when this one panics, or the others would never end.
+            let ends = Ends(&done);
             for _ in 0..4 {
                 s.spawn(|| {
                     while !done.load(Ordering::Relaxed) {
@@ -439,7 +447,7 @@ mod tests {
                 Command::new(&program).status()
             });
             let failed = all.filter(|r| r.is_err()).count();
-            done.store(true, Ordering::Relaxed);
+            drop(ends);
             assert_eq!(failed, 0);
         });
         std::fs::remove_dir_all(&dir).unwrap();
