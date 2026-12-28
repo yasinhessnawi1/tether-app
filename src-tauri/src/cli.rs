@@ -651,6 +651,24 @@ fn clean(dir: &Path, copies: &Path) -> i32 {
     i32::from(fsops::delete_copies(copies).is_err() || !left.is_empty())
 }
 
+/// What has happened when an account that came in between cannot be signed out.
+const ENDED: &str = "Its terminals have ended, and it does not start by itself any more. Its files are still here.";
+
+/// Signs out the accounts that came in through Tether. An error leaves its notes, or it could not try again;
+/// `so_far` says what has happened to the rest.
+fn sign_out(keep_logins: bool, so_far: &str) -> Result<(), String> {
+    let added = if keep_logins { 0 } else { profiles::added_here()? };
+    if added == 0 {
+        return Ok(());
+    }
+    let left = profiles::sign_out_added("local")?;
+    if !left.is_empty() {
+        return Err(format!("still signed in: {}. {so_far} Try again, or leave them signed in with: tether uninstall --keep-logins", left.join(", ")));
+    }
+    println!("Claude accounts signed out: {added}.");
+    Ok(())
+}
+
 /// Everything Tether put on this machine. Claude Code, its sessions and its settings stay.
 fn uninstall(yes: bool, keep_logins: bool) -> Result<(), String> {
     let dir = config_dir();
@@ -680,6 +698,8 @@ fn uninstall(yes: bool, keep_logins: bool) -> Result<(), String> {
         drop(window);
         return uninstall_from_outside(&dir, keep_logins);
     }
+    // First of all: when it does not work, everything still runs.
+    sign_out(keep_logins, "Nothing was ended or deleted.")?;
     let lock = take_offline(&dir)?;
     let ptys = PtyManager::default();
     let ended = keeper::claim(&ptys);
@@ -690,17 +710,7 @@ fn uninstall(yes: bool, keep_logins: bool) -> Result<(), String> {
         println!("Ended {ended} terminals.");
     }
     // One may have gone through since.
-    let added = if keep_logins { 0 } else { profiles::added_here()? };
-    if added > 0 {
-        let left = profiles::sign_out_added("local")?;
-        if left.is_empty() {
-            println!("Claude accounts signed out: {added}.");
-        } else {
-            // Without its notes Tether could not try again.
-            drop(lock);
-            return Err(format!("still signed in: {}. Nothing was deleted. Try again, or leave them signed in with: tether uninstall --keep-logins", left.join(", ")));
-        }
-    }
+    sign_out(keep_logins, ENDED)?;
     // Something is left for the person to do.
     let mut by_hand = !peers.is_empty();
     if by_hand {
@@ -998,6 +1008,15 @@ mod tests {
         std::fs::create_dir_all(dir.join("plain")).unwrap();
         delete_files(&dir, &["plain"]);
         assert!(!dir.exists(), "an empty one is not worth keeping");
+    }
+
+    /// Signing out can fail, without a network for one. Then nothing may have ended, or it must be said.
+    #[test]
+    fn uninstall_signs_out_before_anything_ends() {
+        let all = include_str!("cli.rs");
+        let from = &all[all.find("\nfn uninstall(").unwrap()..];
+        let steps = ["sign_out(keep_logins, \"Nothing was", "take_offline(&dir)?", "ptys.kill_all()", "sign_out(keep_logins, ENDED)", "delete_files("].map(|s| from.find(s).unwrap_or_else(|| panic!("no step {s}")));
+        assert!(steps.is_sorted(), "{steps:?}");
     }
 
     /// What the uninstaller of Windows does, with a terminal that still runs.
