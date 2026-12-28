@@ -80,12 +80,12 @@ async function obey($, order) {
     case 'servers': return (await $.state.get({ plugin: 'engine', key: 'servers' })).value
     case 'tell': return await $.session.send({ to: { agentId: order.to }, text: order.text })
     case 'stop': return await $.tool.call({ tool: 'TaskStop', task_id: order.task })
-    case 'rows': return await $.session.messages(order.id ? { id: order.id } : {})
+    case 'rows': return await $.session.messages(order.session ? { id: order.session } : {})
     case 'load': {
-      const rows = await $.session.messages({ id: order.id })
+      const rows = await $.session.messages({ id: order.session })
       const all = Array.isArray(rows) ? rows : []
       const upTo = all.findIndex(r => r.role === 'user' && r.text.includes(order.before))
-      return { of: all.length, kept: upTo, came: await $.session.load({ id: order.id, messages: all.slice(0, upTo) }) }
+      return { of: all.length, kept: upTo, came: await $.session.load({ id: order.session, messages: all.slice(0, upTo) }) }
     }
     // Not waited for: other orders go on while the model thinks.
     case 'fork': {

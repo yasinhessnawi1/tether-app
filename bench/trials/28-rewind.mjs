@@ -89,6 +89,23 @@ async function second(x, args, { input, quiet = false, env = {} } = {}) {
 const look = (id, dry = true) => ({ type: "control_request", request_id: "look1", request: { subtype: "rewind_files", user_message_id: id, dry_run: dry } });
 const STREAM = ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"];
 
+const LEAN = ["--no-session-persistence"];
+
+/** Goes to a line of the menu, which stands below the talk: the last mark on the screen is its own. */
+async function take(s, what) {
+  for (let i = 0; i < 12; i++) {
+    const rows = s.screen().split("\n").map((l) => l.trim());
+    const top = rows.findLastIndex((l) => /^▔+$/.test(l));
+    const mark = rows.findLastIndex((l) => l.startsWith("❯"));
+    const want = rows.findIndex((l, n) => n > top && what.test(l));
+    if (top < 0 || mark < top || want < 0) throw new Error(`no line like ${what} in the menu\n${s.screen()}`);
+    if (want === mark) return s.press(KEYS.enter);
+    s.press(want > mark ? KEYS.down : KEYS.up);
+    await pause(150);
+  }
+  throw new Error(`could not reach ${what}\n${s.screen()}`);
+}
+
 /** Opens /rewind and takes the prompt and the line that are wanted, with a picture of each step. */
 async function menu(x, out, prompt, choice) {
   const { s, lines } = x;
@@ -97,11 +114,11 @@ async function menu(x, out, prompt, choice) {
   await s.after(key, (e) => e.what === "file" && e.status === "waiting", 8000, "the menu");
   await s.still(400, 2000);
   out["the list"] = lines();
-  await s.choose(new RegExp(prompt));
+  await take(s, new RegExp(prompt));
   await s.still(500, 3000);
   out["the choices"] = lines();
   if (!choice) return void (s.press(KEYS.esc), await pause(600), s.press(KEYS.esc), await pause(600));
-  await s.choose(choice);
+  await take(s, choice);
   await pause(2500);
   out["the screen after it"] = lines();
   out["the box"] = await x.box();
@@ -130,23 +147,30 @@ const CASES = {
   }),
   "the look": async (x) => {
     const out = {};
-    for (const p of ["three", "two", "one"]) out[p] = await second(x, STREAM, { input: look(x.uuid(p)), quiet: p !== "three" });
+    const id = x.uuid("two");
+    out.two = await second(x, [...STREAM, ...LEAN], { input: look(id) });
+    out["with nothing of the person's"] = await second(x, [...STREAM, ...LEAN, "--bare"], { input: look(id) });
+    out["and without a key"] = await second(x, [...STREAM, ...LEAN, "--bare"], { input: look(id), env: { ANTHROPIC_API_KEY: "" } });
     fs.appendFileSync(x.at("bed.txt"), "the person's own line\n");
-    out["after an own line, two"] = await second(x, STREAM, { input: look(x.uuid("two")), quiet: true });
-    out["not a prompt"] = await second(x, STREAM, { input: look("00000000-0000-4000-8000-000000000000"), quiet: true });
-    out["without the switch"] = await second(x, STREAM, { input: look(x.uuid("two")), quiet: true, env: { CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: "" } });
-    out["not kept in the list"] = await second(x, [...STREAM, "--no-session-persistence"], { input: look(x.uuid("two")), quiet: true });
+    out["after an own line"] = await second(x, [...STREAM, ...LEAN, "--bare"], { input: look(id) });
+    fs.rmSync(x.at("new.txt"));
+    out["after a file is gone"] = await second(x, [...STREAM, ...LEAN, "--bare"], { input: look(id) });
+    out["and then in earnest"] = await second(x, [...STREAM, ...LEAN, "--bare"], { input: look(id, false) });
+    out["the project then"] = x.files();
+    out["the look again"] = await second(x, [...STREAM, ...LEAN, "--bare"], { input: look(id) });
     return out;
   },
   "the menu, both": async (x) => { const out = {}; await menu(x, out, "play:two", /Restore code and conversation/); out.files = x.files(); await next(x, out); return out; },
   "the menu, the talk": async (x) => { const out = {}; await menu(x, out, "play:two", /Restore conversation/); out.files = x.files(); await next(x, out); return out; },
+  "the menu, the files": async (x) => { const out = {}; await menu(x, out, "play:two", /Restore code$/); out.files = x.files(); return out; },
+  "the menu, the talk from the first": async (x) => { const out = {}; await menu(x, out, "play:one", /Restore conversation/); return out; },
   "the menu, nothing": async (x) => { const out = {}; await menu(x, out, "play:three", null); out.files = x.files(); out.after = x.lines(12); return out; },
   "beside the screen, files then talk": async (x) => {
     const out = {};
-    out.files = await second(x, ["--rewind-files", x.uuid("two")], { quiet: true });
+    out.files = await second(x, ["--rewind-files", x.uuid("two"), ...LEAN, "--bare"]);
     out["the project now"] = x.files();
     const from = x.s.note("load");
-    out.load = await x.s.door.order("load", { id: x.s.file.sessionId, before: "play:two" });
+    out.load = await x.s.door.order("load", { session: x.s.file.sessionId, before: "play:two" });
     await pause(1500);
     out.screen = x.lines();
     out.box = await x.box();
@@ -156,7 +180,7 @@ const CASES = {
     return out;
   },
   "the talk before the first prompt": async (x) => {
-    const out = { load: await x.s.door.order("load", { id: x.s.file.sessionId, before: "play:one" }) };
+    const out = { load: await x.s.door.order("load", { session: x.s.file.sessionId, before: "play:one" }) };
     await pause(1000);
     out.screen = x.lines(14);
     return out;
@@ -164,13 +188,13 @@ const CASES = {
   "a draft in the box, and a dialog": async (x) => {
     const out = {};
     await x.s.door.order("fill", { text: "my own draft" });
-    out.load = await x.s.door.order("load", { id: x.s.file.sessionId, before: "play:three" });
+    out.load = await x.s.door.order("load", { session: x.s.file.sessionId, before: "play:three" });
     await pause(1000);
     out["the box"] = await x.box();
     await x.s.door.order("fill", { text: "/model" });
     x.s.press(KEYS.send);
     await pause(1500);
-    out["under a dialog"] = await x.s.door.order("load", { id: x.s.file.sessionId, before: "play:two" });
+    out["under a dialog"] = await x.s.door.order("load", { session: x.s.file.sessionId, before: "play:two" });
     return out;
   },
 };

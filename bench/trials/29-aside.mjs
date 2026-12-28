@@ -28,7 +28,7 @@ export async function run(t) {
   const fork = (name, prompt, more) => s.door.order("fork", { name, prompt, ...more });
   const asked = (play) => {
     const r = model.requests.filter((r) => r.name === play).at(-1);
-    return r && { main: r.main, tools: r.tools.length, model: r.model, messages: r.body.messages.map((m) => `${m.role}: ${JSON.stringify(m.content).slice(0, 900)}`), choice: r.body.tool_choice, "same system words": JSON.stringify(r.body.system) === JSON.stringify(model.requests.find((q) => q.name === "hello" && q.main)?.body.system) };
+    return r && { main: r.main, tools: r.tools.length, model: r.model, messages: r.body.messages.map((m) => `${m.role}: ${JSON.stringify(m.content).slice(-900)}`), choice: r.body.tool_choice, "same system words": JSON.stringify(r.body.system) === JSON.stringify(model.requests.find((q) => q.name === "hello" && q.main)?.body.system) };
   };
   await s.ready();
   await fork("before the first prompt", "play:aside What was it?");
@@ -81,8 +81,6 @@ export async function run(t) {
   await fork("b", "play:aside Two?");
   await fork("c", "play:fails Three?");
   out["three at once"] = { b: await forked("b"), c: await forked("c"), a: await forked("a") };
-  const cost = await s.door.order("usage").catch(String);
-  out["the cost Claude shows"] = cost?.cost ?? cost;
   await s.type("play:hello");
   await pause(3000);
   out["the talk after it"] = model.requests.filter((r) => r.main && r.name === "hello").at(-1).body.messages.map((m) => `${m.role}: ${JSON.stringify(m.content).slice(0, 90)}`);

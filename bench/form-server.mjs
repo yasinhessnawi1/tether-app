@@ -18,7 +18,7 @@ export const SCHEMA = {
   },
   required: ["bed", "plant"],
 };
-/** Everything a form may hold after the protocol, and some things it may not. */
+/** Everything a form may hold after the protocol. One with more than that is refused by Claude Code itself. */
 const ODD = {
   type: "object",
   properties: {
@@ -30,7 +30,6 @@ const ODD = {
     time: { type: "string", title: "Time", format: "date-time" },
     weight: { type: "number", title: "Weight", minimum: 0.5, maximum: 2.5 },
     code: { type: "string", title: "Code", pattern: "^[A-Z]{2}$", maxLength: 2 },
-    deep: { type: "object", title: "Deep", properties: { a: { type: "string" } } },
   },
   required: ["one", "mail"],
 };
