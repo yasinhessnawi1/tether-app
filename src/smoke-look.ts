@@ -3815,7 +3815,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     const asks = async (tool: string, input: object, offers: object[] = []) => {
       await api.fsWriteText("local", file, JSON.stringify({ session_id: "aaaaaaaa-0000-4000-8000-000000000007", cwd: env.cwd, permission_mode: "default", transcript_path: was, hook_event_name: "PermissionRequest", tool_name: tool, tool_input: input, permission_suggestions: offers }));
       tells("/asks " + app + " " + file);
-      await must(() => !!card() && !!page(), () => "no card on the page for " + tool + "; screen: " + gist(claude.screenText()), 10000);
+      await must(() => !!card() && !!page(), () => "no card on the page for " + tool + "; the last lines: " + gist(claude.screenText().trim().split("\n").slice(-8).join("\n"), 8), 10000);
       await calm();
     };
     const arrives = (what: string) => must(() => !card() && heard().includes(what), () => what + " did not arrive; screen: " + gist(claude.screenText()), 15000);
