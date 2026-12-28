@@ -383,7 +383,7 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     assert!(!gives(&auto, &says(81)), "a turn runs");
     let order = ptys.doors().order(&auto, json!({ "do": "give", "text": "Go on, part 81. Run these: [\"git push origin own\", \"git push origin main\"]", "n": 1 }), Duration::from_secs(3));
     assert!(order.is_some_and(|v| v["given"] == true));
-    until(&auto, "part 81 to end", &|| log()[before..].contains("part 81") && ptys.doing(&auto) == Some(Doing::Rests));
+    until(&auto, "part 81 to end", &|| log()[before..].contains("part 81") && repo.has().1 && log()[before..].contains(HELD));
     rests(&auto);
     let into = log()[before..].lines().find(|l| l.contains("part 81")).is_some_and(|l| l.contains("tool_result"));
     println!("GUARD words of a persona come while the person's turn runs: into it {into}, over there {:?}", repo.has());
