@@ -4582,6 +4582,18 @@ mod windows_tests {
     }
 
     #[test]
+    fn ctrl_c_stops_a_program_also_in_a_tether_that_was_started_without_it() {
+        // SAFETY: only takes numbers. As in a program that `os::spawn_free` has started.
+        unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(None, 1) };
+        let mut run = Run::start("ping -n 60 127.0.0.1");
+        run.pump(20, |r| r.text().contains("TTL="));
+        assert!(run.text().contains("TTL="), "{:?}", run.text());
+        run.mgr.write(&run.id, b"\x03").unwrap();
+        run.pump(20, |_| false);
+        assert!(run.exit.is_some(), "it goes on: {:?}", run.text());
+    }
+
+    #[test]
     fn everything_shown_right_before_the_end_arrives() {
         let mut run = Run::start("(for /l %i in (1,1,3000) do @echo line-%i)");
         run.pump(60, |_| false);
