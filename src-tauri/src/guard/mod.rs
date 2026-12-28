@@ -612,6 +612,19 @@ mod tests {
         assert!(!s.runs("runs", PUSH), "they can have come all the same");
         s.owner("mine");
         assert!(s.runs("mine", PUSH) && s.runs("runs", PUSH), "nothing of a persona came into it");
+        // The person has spoken, and has a turn that was looked at already. Then they come into that one.
+        let s = new("guard-row-4");
+        let at = s.guard.gives(TAB, "Go on.").unwrap();
+        s.guard.not_given(TAB, at, "no");
+        s.owner("mine");
+        assert!(s.runs("mine", PUSH) && s.runs("mine", PUSH));
+        std::thread::sleep(Duration::from_millis(3));
+        s.writes(&record::tests::into(record::tests::given(), crate::shelf::now(), "Go on."));
+        assert!(!s.runs("mine", PUSH), "what was known of it is old");
+        s.prompt("after", "<task-notification>");
+        assert!(!s.runs("after", PUSH), "a persona spoke last");
+        s.owner("next");
+        assert!(s.runs("next", PUSH));
         // They came into the turn that ran, also when that was the person's.
         for (n, of) in ["runs", "mine"].iter().enumerate() {
             let s = new(&format!("guard-row-3-{n}"));
