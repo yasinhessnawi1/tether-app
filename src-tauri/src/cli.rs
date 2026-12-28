@@ -652,16 +652,17 @@ fn clean(dir: &Path, copies: &Path) -> i32 {
 }
 
 /// What has happened when an account that came in between cannot be signed out.
-const ENDED: &str = "Its terminals have ended, and it does not start by itself any more. Its files are still here.";
+const ENDED: &str = "Tether's terminals have ended, and it does not start by itself any more. Its files are still here.";
 
 /// Signs out the accounts that came in through Tether. An error leaves its notes, or it could not try again;
 /// `so_far` says what has happened to the rest.
 fn sign_out(keep_logins: bool, so_far: &str) -> Result<(), String> {
-    let added = if keep_logins { 0 } else { profiles::added_here()? };
+    let failed = |e: String| format!("the accounts could not be signed out: {e}. {so_far}");
+    let added = if keep_logins { 0 } else { profiles::added_here().map_err(failed)? };
     if added == 0 {
         return Ok(());
     }
-    let left = profiles::sign_out_added("local")?;
+    let left = profiles::sign_out_added("local").map_err(failed)?;
     if !left.is_empty() {
         return Err(format!("still signed in: {}. {so_far} Try again, or leave them signed in with: tether uninstall --keep-logins", left.join(", ")));
     }
@@ -1017,6 +1018,7 @@ mod tests {
         let from = &all[all.find("\nfn uninstall(").unwrap()..];
         let steps = ["sign_out(keep_logins, \"Nothing was", "take_offline(&dir)?", "ptys.kill_all()", "sign_out(keep_logins, ENDED)", "delete_files("].map(|s| from.find(s).unwrap_or_else(|| panic!("no step {s}")));
         assert!(steps.is_sorted(), "{steps:?}");
+        assert!(ENDED.contains("have ended") && ENDED.contains("still here"));
     }
 
     /// What the uninstaller of Windows does, with a terminal that still runs.
