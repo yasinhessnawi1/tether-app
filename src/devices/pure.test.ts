@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import type { Profile } from "../api";
 import { writeNote } from "../terminal/util";
-import { checkText, codeReady, describe as list, noteFrom, osName, placeAccounts, recentFolders, terminalOf } from "./pure";
+import { agree, checkText, codeReady, describe as list, noteFrom, osName, placeAccounts, recentFolders, terminalOf } from "./pure";
 
 const note = {
   pane: "claude" as const, key: "k", title: "Fix the build",
@@ -77,4 +77,23 @@ test("each account gets a place of its own, and none that somebody else uses", (
   // Signed in there already, and a place left from last time.
   const again = placeAccounts(here, [acc("Main", ".claude", false, "A@x.test"), acc("my work", ".claude-my-work", true, null)]);
   expect(again.map((p) => [p.done, p.envConfigDir, p.add])).toEqual([[true, null, null], [false, "/h/.claude-my-work", null]]);
+});
+
+test("closing the dialog after Add is a no, and takes back what was agreed meanwhile", async () => {
+  const here = { id: "local", kind: "local", label: "Here" };
+  const pc = { id: "peer:1", kind: "peer", label: "Desk" };
+  const run = async (open: boolean, known: boolean, broken = false) => {
+    const removed: string[] = [];
+    const remove = async (id: string) => {
+      if (broken) throw new Error("no room on the disk");
+      removed.push(id);
+    };
+    const got = await agree("Desk", known, { list: async () => (known ? [here, pc] : [here]), answer: async () => [here, pc], remove, open: () => open });
+    return { got, removed };
+  };
+  expect(await run(true, false)).toEqual({ got: { all: [here, pc], added: pc }, removed: [] });
+  expect(await run(false, false)).toEqual({ got: { takenBack: true, why: "" }, removed: ["peer:1"] });
+  expect(await run(false, false, true)).toEqual({ got: { takenBack: false, why: "no room on the disk" }, removed: [] });
+  // An older pairing is not thrown away for it.
+  expect(await run(false, true)).toMatchObject({ got: { takenBack: false }, removed: [] });
 });
