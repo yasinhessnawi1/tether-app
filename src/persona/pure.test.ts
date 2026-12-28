@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import type { PersonaGoes, PersonaNote, PersonaProject, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn } from "../api";
 import { foldsOf } from "./parts";
-import { ACCOUNT_TEXTS, accountLine, askedFor, busyOf, buttonsOf, calm, changedWords, countedLines, dayKey, dayLine, doingWord, draftOf, emptyLine, folderLine, folderList, fromLine, goesLines, goneLine, hintLine, howLong, isForgotten, keyDoes, kindWord, leftOut, looks, mainLine, mayWake, missing, movedUp, nameNote, needsTerminal, noteActs, notedAt, noteLine, notMarked, ordered, partsOf, passedLine, pieces, projectSays, refName, rightsOf, setupTexts, shortTime, signedOut, sorted, stateLine, stillLine, throughLine, timeOf, tooLong, turnActs, turnLine, type Draft, unmarked, usedLine, waitsOf, withOwn } from "./pure";
+import { ACCOUNT_TEXTS, accountLine, askedFor, busyOf, buttonsOf, calm, changedWords, countedLines, dayKey, dayLine, doingWord, draftOf, emptyLine, folderLine, folderList, fromLine, goesLines, goneLine, hintLine, howLong, isForgotten, keyDoes, kindWord, leftOut, looks, mainLine, mayWake, missing, movedUp, nameNote, needsTerminal, noteActs, notedAt, noteLine, notMarked, ordered, partsOf, passedLine, pieces, projectSays, protectionPage, refName, rightsOf, setupTexts, shortTime, signedOut, sorted, stateLine, stillLine, throughLine, timeOf, tooLong, turnActs, turnLine, type Draft, unmarked, usedLine, waitsOf, withOwn } from "./pure";
 
 const HOUR = 3_600_000;
 const tick = (id: string, o: Partial<PersonaTick> = {}): PersonaTick => ({ id, name: id, folders: [{ machine: "this computer", here: true, folder: "/w/" + id }], open: false, seen: 1, sessions: 0, has_keeper: false, ...o });
@@ -386,6 +386,9 @@ describe("the keepers", () => {
     expect(mainLine({ branch: "main", is: "yes" })).toBe("GitHub protects “main”.");
     expect(mainLine({ branch: "main", is: "part" })).toContain("only in part");
     expect(mainLine({ branch: "main", is: "no" })).toContain("does not protect");
+    const at = (repo: string, is: "yes" | "part" | "no" | "unknown") => protectionPage(repo, { branch: "main", is });
+    expect([at("an-org/shop", "no"), at("an-org/shop", "part")]).toEqual(Array(2).fill("https://github.com/an-org/shop/settings/branches"));
+    expect([at("an-org/shop", "yes"), at("an-org/shop", "unknown"), at("git.example.org/an-org/shop", "no"), at("/w/far.git", "no")]).toEqual([null, null, null, null]);
     expect(mainLine({ branch: null, is: "unknown" })).toBe("Whether GitHub protects the main branch is not known.");
   });
 
@@ -397,9 +400,9 @@ describe("the keepers", () => {
 
   it("says in one line what a right let through", () => {
     const t = { at: 1, repo: "a/b", branch: "main", commit: "0123456789", folder: "/w/a", session: "s" };
-    expect(throughLine({ ...t, what: "push", of: "" })).toContain("Push of main at 0123456, from /w/a");
-    expect(throughLine({ ...t, what: "merge", of: "#7" })).toContain("Merge of #7 into main at 0123456");
-    expect(throughLine({ ...t, what: "deploy", of: "make deploy-dev", commit: "" })).toContain("Deploy: make deploy-dev, from");
+    expect(throughLine({ ...t, what: "push", of: "" }, t.at)).toContain("Push of main at 0123456, from /w/a");
+    expect(throughLine({ ...t, what: "merge", of: "#7" }, t.at)).toContain("Merge of #7 into main at 0123456");
+    expect(throughLine({ ...t, what: "deploy", of: "make deploy-dev", commit: "" }, t.at)).toContain("Deploy: make deploy-dev, from");
   });
 
   it("says beside a name who is awake and where something waits", () => {

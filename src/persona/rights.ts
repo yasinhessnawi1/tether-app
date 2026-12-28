@@ -1,8 +1,9 @@
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, type RightCard, type RightMark, type RightWay } from "../api";
 import { h } from "../dom";
 import { calmButton } from "./button";
 import { quiet } from "./parts";
-import { mainLine, notMarked, throughLine, unmarked } from "./pure";
+import { mainLine, notMarked, protectionPage, throughLine, timeOf, unmarked } from "./pure";
 
 export interface Rights {
   el: HTMLElement;
@@ -59,6 +60,7 @@ export function mountRights(project: { id: string; name: string }, acts: Acts): 
 
   const back = quiet(h("button", { type: "button", onClick: acts.close }, "Back"));
   const main = h("p", { class: "psn-dim", role: "status" });
+  const wall = h("p", { hidden: true });
   const text = h("div", null, h("p", { class: "psn-dim" }, "Looking."));
   const foot = h("div", { class: "psn-foot" });
   const count = h("span", { class: "psn-dim", role: "status" });
@@ -134,7 +136,7 @@ export function mountRights(project: { id: string; name: string }, acts: Acts): 
     const elsewhere = c.folders.filter((f) => f.worktree && f.elsewhere);
     const given = c.is === "given";
     text.replaceChildren(
-      h("div", { class: "psn-sure" }, h("div", null, h("b", { class: given ? "psn-warned" : null }, given ? "Given." : c.is === "ended" ? "Ended when Tether started again." : "Not given."), " ", given && c.since ? `Since ${new Date(c.since).toLocaleString()}.` : "Without it, a turn that a persona begins lands nothing here."), ...c.changed.map((l) => h("div", { class: "psn-warned" }, l))),
+      h("div", { class: "psn-sure" }, h("div", null, h("b", { class: given ? "psn-warned" : null }, given ? "Given." : c.is === "ended" ? "Ended when Tether started again." : "Not given."), " ", given && c.since ? `Since ${timeOf(c.since, Date.now())}.` : "Without it, a turn that a persona begins lands nothing here."), ...c.changed.map((l) => h("div", { class: "psn-warned" }, l))),
       h("h3", null, "What it means"),
       h("p", null, MAY),
       h("h3", null, "What waits for you all the same"),
@@ -142,6 +144,7 @@ export function mountRights(project: { id: string; name: string }, acts: Acts): 
       h("h3", null, "Where"),
       h("div", null, c.repo ? h("code", null, c.repo) : "No repository."),
       main,
+      wall,
       h("ul", { class: "psn-paths" }, c.folders.filter((f) => !elsewhere.includes(f)).map((f) => h("li", null, f.folder, f.worktree && h("span", { class: "psn-dim" }, " (worktree)")))),
       ...(elsewhere.length ? [h("div", null, "These worktrees lie elsewhere and belong to it:"), h("ul", { class: "psn-paths" }, elsewhere.map((f) => h("li", null, f.folder)))] : []),
       h("h3", null, "Where each of these goes"),
@@ -152,24 +155,30 @@ export function mountRights(project: { id: string; name: string }, acts: Acts): 
         return all.length || more ? [h("h5", null, title), ...all.map((w) => way(w, c)), ...there(more)] : [];
       }),
       ...(c.ways.length ? [] : [h("div", { class: "psn-dim" }, "None is found here.")]),
-      h("h3", null, "Good to know"),
-      list(KNOW),
-      h("h3", null, "What Tether does not see"),
-      h("p", { class: "psn-dim" }, "This is a net and not a wall. The wall is the protection of the main branch on GitHub."),
       ...c.loose.map((l) => h("p", { class: "psn-warned" }, l)),
-      list([...GAPS, ...c.gaps.map((g) => h("span", null, g.what, " ", h("span", { class: "psn-dim" }, "Such as "), ...g.suchAs.flatMap((s, n) => [n ? ", " : "", h("code", null, s)])))]),
+      ...(c.whyNot ? [h("p", { class: "psn-warned" }, c.whyNot)] : []),
+      foot,
+      h(
+        "details",
+        { class: "psn-gaps", open: !!text.querySelector<HTMLDetailsElement>(".psn-gaps")?.open },
+        h("summary", null, "What the guard cannot see"),
+        h("p", null, "The guard stops mistakes. It does not stop somebody who hides a command on purpose."),
+        h("p", null, "The strongest help is the protection of the main branch on GitHub."),
+        list([...GAPS, ...c.gaps.map((g) => h("span", null, g.what, " ", h("span", { class: "psn-dim" }, "Such as "), ...g.suchAs.flatMap((s, n) => [n ? ", " : "", h("code", null, s)])))]),
+        h("h5", null, "Good to know"),
+        list(KNOW),
+      ),
       h("h3", null, "What it let through"),
       ...(c.problem ? [h("div", { class: "psn-warned" }, c.problem)] : []),
       ...(c.through.odd ? [h("div", { class: "psn-warned" }, `${c.through.odd} ${c.through.odd === 1 ? "line" : "lines"} of this list cannot be read. Something else has written there.`)] : []),
       ...(c.through.last.length
         ? there(
-            h("ul", { class: "psn-lines" }, c.through.last.slice(0, 5).map((t) => h("li", null, throughLine(t)))),
-            c.through.last.length > 5 && h("details", null, h("summary", { class: "psn-dim" }, `${c.through.last.length - 5} more`), h("ul", { class: "psn-lines" }, c.through.last.slice(5).map((t) => h("li", null, throughLine(t))))),
+            h("ul", { class: "psn-lines" }, c.through.last.slice(0, 5).map((t) => h("li", null, throughLine(t, Date.now())))),
+            c.through.last.length > 5 && h("details", null, h("summary", { class: "psn-dim" }, `${c.through.last.length - 5} more`), h("ul", { class: "psn-lines" }, c.through.last.slice(5).map((t) => h("li", null, throughLine(t, Date.now()))))),
             c.through.all > c.through.last.length && h("div", { class: "psn-dim" }, `The newest ${c.through.last.length} of ${c.through.all}.`),
             h("div", { class: "psn-dim" }, "Let through, which does not say that it arrived."),
           )
         : [h("div", { class: "psn-dim" }, "Nothing yet.")]),
-      ...(c.whyNot ? [h("p", { class: "psn-warned" }, c.whyNot)] : []),
     );
     counts(c);
     // Only a hand gives it. What a page does by itself is no click.
@@ -178,14 +187,19 @@ export function mountRights(project: { id: string; name: string }, acts: Acts): 
     const take = h("button", { class: "ses-btn ses-small", type: "button", "data-key": "take", onClick: () => void run(() => api.personaRightTake(project.id), "The right is taken back.") }, "Take it back");
     foot.replaceChildren(...there(given && take, !c.whyNot && give, !c.whyNot && count));
     main.textContent = "";
+    wall.hidden = true;
     if (!c.repo) return;
+    const repo = c.repo;
     const n = looked;
     main.textContent = "Looking at GitHub.";
     void api.personaRightMain(c.repo).then((m) => {
       if (n !== looked) return;
       const moved = !!m.branch && !c.ways.some((w) => w.key === "branch " + m.branch);
       main.textContent = mainLine(m) + (moved ? ` It is the main branch there now, and this computer knows another one. Run "git remote set-head origin --auto" in the folder, and read this card once more.` : "");
-      main.classList.toggle("psn-warned", moved);
+      main.classList.toggle("psn-warned", moved || m.is === "no");
+      const page = protectionPage(repo, m);
+      if (page) wall.replaceChildren(h("button", { class: "ses-btn ses-small", type: "button", "data-key": "wall", title: page, onClick: () => void openUrl(page).catch(acts.failed) }, "Open its branch protection on GitHub"));
+      wall.hidden = !page;
     }, () => n === looked && (main.textContent = mainLine({ branch: null, is: "unknown" })));
   };
 
@@ -201,7 +215,7 @@ export function mountRights(project: { id: string; name: string }, acts: Acts): 
     }
   };
 
-  const el = h("div", { class: "psn-page psn-rights", tabIndex: -1 }, h("div", { class: "psn-head" }, h("h2", { class: "psn-at" }, `What sessions of ${project.name} may do without you`), back), text, foot);
+  const el = h("div", { class: "psn-page psn-rights", tabIndex: -1 }, h("div", { class: "psn-head" }, h("h2", { class: "psn-at" }, `What sessions of ${project.name} may do without you`), back), text);
   // Escape leads back, as on the other pages. In an open choice it closes that.
   el.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || e.isComposing) return;

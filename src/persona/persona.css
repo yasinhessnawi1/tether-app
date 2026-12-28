@@ -89,3 +89,4 @@
 .psn-way > .ses-select { flex: 0 0 calc(17 * var(--u)); }
 .psn-warned, .psn-dim > .psn-warned { color: var(--psn-warn); }
 .psn-rights summary { cursor: pointer; }
+.psn-gaps { margin-top: 14px; }

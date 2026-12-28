@@ -455,6 +455,10 @@ export function mainLine(m: RightMain): string {
   return `Whether GitHub protects ${b} is not known.`;
 }
 
+/** Where the person protects the first branch, when GitHub does not do that yet. */
+export const protectionPage = (repo: string, m: RightMain): string | null =>
+  (m.is === "no" || m.is === "part") && /^[\w.-]+\/[\w.-]+$/.test(repo) ? `https://github.com/${repo}/settings/branches` : null;
+
 /** What happens to one that has no mark. */
 export const unmarked = (w: { free: boolean }): string => (w.free ? "Not marked: goes through" : "Not marked: waits");
 
@@ -465,9 +469,9 @@ export function notMarked(ways: { key: string; free: boolean }[], marks: Readonl
 }
 
 /** One line of what a right let through. */
-export function throughLine(t: RightThrough): string {
+export function throughLine(t: RightThrough, now: number): string {
   const what = { push: `Push of ${t.branch}`, pull: `Pull request from ${t.branch}`, merge: `Merge of ${t.of} into ${t.branch}`, deploy: `Deploy: ${t.of}` }[t.what] ?? t.what;
-  return `${new Date(t.at).toLocaleString()}: ${what}${t.commit ? ` at ${t.commit.slice(0, 7)}` : ""}, from ${t.folder}`;
+  return `${timeOf(t.at, now)}: ${what}${t.commit ? ` at ${t.commit.slice(0, 7)}` : ""}, from ${t.folder}`;
 }
 
 /** The ticked projects and what is given to them: those with a right first. */

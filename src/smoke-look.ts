@@ -2214,6 +2214,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await press("See the card", ".psn-may");
     await must(() => /branch live/.test(card()) && !!button("Give this right", ".psn-rights"), () => "the card does not come: " + gist(card(), 30) + gist(shown(".psn-problem").map((e) => e.textContent).join(" ")), 15000);
     for (const what of ["Not given.", "example-org/garden-map", "branch main", "every push, by preview.yml", "names an environment", "gh workflow run print.yml --ref main", "make deploy-dev", "A session wanted this.", "5 not marked", "Merge of #12 into main", "GitHub"]) if (!card().includes(what)) throw new Error(`the card does not say ${what}: ` + gist(card(), 40));
+    const choices = () => all(".psn-way select") as HTMLSelectElement[];
     if (/every push, by test\.yml/.test(card())) throw new Error("an ordinary test has to be marked");
     if (env.pictures) {
       await picture("dark-persona-right");
@@ -2223,8 +2224,16 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await inView(".psn-way", "dark-persona-right-marks");
       await inView(".psn-rights .psn-foot", "dark-persona-right-end");
     }
+    // The button comes before all that is only good to know, and that is one line until it is opened.
+    const lowest = choices().at(-1)!, fold = shown(".psn-gaps")[0] as HTMLDetailsElement | undefined;
+    const give = button("Give this right", ".psn-rights")!;
+    const after = (a: Node, b: Node) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    if (!fold || fold.open || !after(lowest, give) || !after(give, fold)) throw new Error("the button is not right after the marks");
+    fold.open = true;
+    if (!/stops mistakes/.test(card())) throw new Error("the card does not say what the guard is not");
+    if (env.pictures) await inView(".psn-gaps", "dark-persona-right-gaps");
+    fold.open = false;
     const marked: Record<string, string> = { "way branch main": "test", "way branch live": "production", "way make deploy-dev": "test" };
-    const choices = () => all(".psn-way select") as HTMLSelectElement[];
     for (const way of choices()) {
       const to = marked[way.dataset.key ?? ""];
       if (!to) continue;
@@ -2938,11 +2947,12 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       let works = false;
       let suggests: string | undefined;
       let agents = false;
+      let theirs: string | undefined;
       const real = { list: api.talkList, look: api.talkLook, mode: api.talkMode };
       api.talkList = async (_, what) => lists[what] ?? [];
       api.talkLook = async (tab, had) => {
         const s = await real.look(tab, had);
-        return "facts" in s ? { ...s, facts: { ...s.facts, live: true, blocks: null, suggests, agents, state: works ? "answers" : s.facts.state } } : s;
+        return "facts" in s ? { ...s, facts: { ...s.facts, live: true, blocks: null, suggests, agents, theirs, state: works ? "answers" : s.facts.state } } : s;
       };
       try {
         const row = () => one(".tk-row").textContent ?? "";
@@ -3297,6 +3307,24 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
             works = false;
           }
           await must(() => !shown(".tk-next").length && /Ready/.test(one(".tk-state").textContent ?? ""), "it still waits");
+          // Words of a persona that Claude refused stand in its own box. One button takes them away.
+          const theirNote = () => shown(".tk-note-line").map((e) => e.textContent).join(" ");
+          const goEmpty = api.talkEmpty;
+          let emptied = 0;
+          api.talkEmpty = async () => (emptied++, (theirs = undefined), "emptied");
+          theirs = "Tilda";
+          try {
+            await must(() => /are from Tilda, not yours/.test(theirNote()), () => "the page does not say whose words stand there: " + theirNote(), 8000);
+            await picture("dark-page-theirs");
+            await wants("Light");
+            await picture("light-page-theirs");
+            await wants("Dark");
+            await click(one(".tk-note-line button", "Empty the box"));
+            await must(() => emptied === 1 && !/Tilda/.test(theirNote()), () => "they are still there: " + theirNote());
+          } finally {
+            theirs = undefined;
+            api.talkEmpty = goEmpty;
+          }
         } finally {
           api.talkSend = send;
           api.clipboardWrite = copy;
