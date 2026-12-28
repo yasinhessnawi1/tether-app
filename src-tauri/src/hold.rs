@@ -177,8 +177,6 @@ impl Holder {
             cmd.cwd(cwd);
         }
         let pair = native_pty_system().openpty(size).map_err(|e| format!("openpty failed: {e}"))?;
-        #[cfg(windows)]
-        crate::os::stops_on_ctrl_c();
         let mut child = pair.slave.spawn_command(cmd).map_err(|e| format!("spawn failed: {e}"))?;
         drop(pair.slave);
         let killer = child.clone_killer();
