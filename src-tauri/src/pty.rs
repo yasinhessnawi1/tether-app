@@ -2243,9 +2243,11 @@ impl PtyManager {
 
     /// The person stops what personas do there, until they write there again. Err: it holds, and could not be written down.
     pub fn stop_persona(&self, id: &str, why: &str) -> Result<Stopped, String> {
+        // Words that are turned back at once were on their way too.
+        let was = self.inner.guard.way(id).0;
         // First the guard: whatever begins from here on does nothing.
         let written = self.inner.guard.stop(id, why);
-        let (begun, mut broken, mut coming) = (Instant::now(), false, false);
+        let (begun, mut broken, mut coming) = (Instant::now(), false, was);
         let is = loop {
             let theirs = self.inner.guard.is_a_personas(id);
             let (open, taken) = self.inner.guard.way(id);
@@ -2291,6 +2293,12 @@ impl PtyManager {
     /// exactly those stand in it and the person has pressed no key since. Anything else stays for the person.
     pub(crate) fn take_back(&self) {
         let now = crate::shelf::now();
+        // Refused words of the mod never stand there, and those of the person do. Only a look into the box tells.
+        let looks = |l: &Line| l.touched && !l.saying && l.ours.is_none() && (PUT_BACK..TAKES).contains(&now.saturating_sub(l.refused));
+        let unsure: Vec<_> = lock(&self.inner.entries).iter().filter(|(_, e)| looks(&lock(&e.line))).map(|(id, _)| id.clone()).collect();
+        for id in unsure.iter().filter(|id| self.inner.doors.live(id)) {
+            self.box_is_empty(id);
+        }
         let due = |l: &Line| l.touched && !l.saying && l.ours.as_ref().is_some_and(|o| o.typed == l.typed && o.back.is_some_and(|b| (PUT_BACK..TAKES).contains(&now.saturating_sub(b))));
         let all: Vec<_> = lock(&self.inner.entries).iter().filter(|(_, e)| due(&lock(&e.line))).map(|(id, _)| id.clone()).collect();
         for id in all.iter().filter(|id| self.inner.doors.live(id)) {
