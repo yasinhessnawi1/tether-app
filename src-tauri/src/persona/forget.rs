@@ -3,7 +3,7 @@
 //! the talk, the memory, the list, the notes and what a keeper left. So nothing brings them back, whether that is another
 //! Tether that still has them, an older one, or a copy that was put back.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::ErrorKind::NotFound;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -25,6 +25,8 @@ use crate::shelf;
 pub(super) const FILE: &str = "forgotten.jsonl";
 /// Of a message in the list of the page, in characters.
 const SHORT: usize = 280;
+/// Of an answer there. It is a line that opens, so nearly all of them are whole.
+const WHOLE: usize = 8000;
 /// Another program may hold a file for a moment. So often it is tried again, and so long apart.
 const TRIES: usize = 3;
 const APART: Duration = Duration::from_millis(20);
@@ -163,6 +165,8 @@ pub struct Said {
     /// How many parts of it were pasted.
     pub pasted: usize,
     pub answer: Option<String>,
+    /// What the short names in the answer stood for, in words.
+    pub names: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -195,7 +199,7 @@ fn said(t: &Turn) -> Said {
     let of = |pasted: bool| t.parts.iter().filter(move |p| matches!(p, Part::Pasted(_)) == pasted).map(Part::text);
     let typed = of(false).collect::<Vec<_>>().join("\n");
     let text = if typed.is_empty() { of(true).collect::<Vec<_>>().join("\n") } else { typed };
-    Said { n: t.n, at: t.at, text: said::cut(&text, SHORT).0, pasted: of(true).count(), answer: t.answer.as_ref().map(|(_, a)| said::cut(a, SHORT).0) }
+    Said { n: t.n, at: t.at, text: said::cut(&text, SHORT).0, pasted: of(true).count(), answer: t.answer.as_ref().map(|(_, a)| said::cut(a, WHOLE).0), names: t.names.clone() }
 }
 
 impl Personas {

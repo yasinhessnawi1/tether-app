@@ -84,4 +84,5 @@ pub mod update;
 pub mod util;
 #[cfg(all(windows, feature = "gui"))]
 pub mod word;
+pub mod link;
 pub mod written;
