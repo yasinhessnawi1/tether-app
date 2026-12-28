@@ -83,6 +83,8 @@ pub struct Line {
     pub begins: bool,
     /// Neither the person nor Claude said it: a note of the program.
     pub beside: bool,
+    /// Claude's note that a mod took the talk back to where it hangs. Claude goes on from it, also after a restart.
+    pub back: bool,
     pub rows: Vec<Row>,
     pub says: Says,
 }
@@ -451,7 +453,8 @@ pub fn line(v: &Value, most: usize) -> Option<Line> {
         }
     }
     let parent = v["parentUuid"].as_str().map(String::from);
-    Some(Line { id, parent, begins, beside: matches!(kind, "system" | "attachment"), rows: m.rows, says })
+    let back = kind == "system" && v["subtype"] == "informational" && v["content"].as_str().is_some_and(|t| t.ends_with(": rewound the conversation"));
+    Some(Line { id, parent, begins, back, beside: matches!(kind, "system" | "attachment"), rows: m.rows, says })
 }
 
 #[cfg(test)]
