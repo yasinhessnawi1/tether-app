@@ -61,7 +61,12 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await sleep(80);
     return said.slice(2).trim();
   };
-  const key = (code: string, ...mods: string[]) => hand("key " + code + (mods.length ? " " + mods.join(",") : ""));
+  /** Written as on a Mac. Elsewhere Tether's keys have Ctrl+Shift, and those for the size of text Ctrl. */
+  const held = (code: string, mods: string[]) => {
+    if (IS_MAC || !mods.includes("command")) return mods;
+    return code === KEY.minus || code === KEY.zero ? ["control"] : ["control", "shift"];
+  };
+  const key = (code: string, ...mods: string[]) => hand("key " + code + (mods.length ? " " + held(code, mods).join(",") : ""));
   const click = async (el: HTMLElement, button = "left"): Promise<void> => {
     el.scrollIntoView({ block: "nearest", inline: "nearest" });
     await sleep(60);
