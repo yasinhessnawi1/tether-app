@@ -3424,6 +3424,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           await says(/40 files would change/);
           if (shown(".tk-back-files li").length !== 40 || !/bed 40\.txt/.test(sheet().textContent ?? "")) throw new Error("not every file is named");
           await must(() => document.activeElement?.textContent === "Cancel", () => "the keyboard is in " + named(document.activeElement));
+          const [least, room] = [one(".tk-sheet button", "Cancel").getBoundingClientRect(), one(".tk-sheet-in").getBoundingClientRect()];
+          if (least.bottom > room.bottom + 1) throw new Error("the buttons of going back are out of sight");
           await picture("dark-page-back");
           await wants("Light");
           await picture("light-page-back");
@@ -3523,6 +3525,11 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       const rowOf = (name: string) => [...card().querySelectorAll<HTMLElement>(".tk-form-row")].find((r) => r.textContent!.startsWith(name))!;
       const entry = (name: string) => rowOf(name).querySelector("input")!;
       if (entry("Rows").value || card().querySelector('[aria-pressed="true"]')) throw new Error("something was filled in by itself");
+      const near = (el: HTMLElement) => {
+        const [r, all] = [el.getBoundingClientRect(), el.closest(".tk-cards, .tk-sheet-in")!.getBoundingClientRect()];
+        return r.top >= all.top && r.bottom <= all.bottom + 1;
+      };
+      for (const b of ["Send", "Decline", "Cancel"]) if (!near(one(".tk-card .btn", b))) throw new Error(b + " of the form is out of sight");
       await picture("dark-page-form");
       await wants("Light");
       await picture("light-page-form");

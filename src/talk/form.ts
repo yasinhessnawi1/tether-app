@@ -162,10 +162,12 @@ export function drawForm(form: Form, values: Values, far: boolean, hands: FormHa
     b.addEventListener("click", () => void run().then((why) => void (wrong.textContent = why ?? "")));
     return b;
   };
+  // In sight however long the form is: a no is as near as a yes, and so is what is still missing.
+  const foot = (...all: (HTMLElement | HTMLElement[])[]) => h("div", { class: "tk-form-foot" }, wrong, h("div", { class: "tk-acts" }, all));
   const says = h("p", { class: "tk-ask tk-form-says" }, visible(form.message));
   if (form.url !== null) {
     const url = addressOf(form, far);
-    if (url === null) return [says, h("code", { class: "tk-form-url" }, visible(form.url)), h("p", null, "This address cannot be opened from here."), h("div", { class: "tk-acts" }, hands.others, hands.terminal)];
+    if (url === null) return [says, h("code", { class: "tk-form-url" }, visible(form.url)), h("p", null, "This address cannot be opened from here."), foot(hands.others, hands.terminal)];
     const go = main("Open this address", async () => {
       try {
         await hands.open(url);
@@ -174,12 +176,12 @@ export function drawForm(form: Form, values: Values, far: boolean, hands: FormHa
       }
       return hands.accept({});
     });
-    return [says, h("code", { class: "tk-form-url" }, url), h("p", null, `It opens in the browser of this computer, and ${visible(form.server)} hears that you said yes.`), wrong, h("div", { class: "tk-acts" }, go, hands.others, hands.terminal)];
+    return [says, h("code", { class: "tk-form-url" }, url), h("p", null, `It opens in the browser of this computer, and ${visible(form.server)} hears that you said yes.`), foot(go, hands.others, hands.terminal)];
   }
   const send = async () => {
     const got = contentOf(form, values);
     return "wrong" in got ? got.wrong : hands.accept(got.content);
   };
   const go = main("Send", send);
-  return [says, h("div", { class: "tk-form" }, form.fields.map((f) => row(f, values, () => go.click()))), wrong, h("div", { class: "tk-acts" }, go, hands.others, hands.terminal)];
+  return [says, h("div", { class: "tk-form" }, form.fields.map((f) => row(f, values, () => go.click()))), foot(go, hands.others, hands.terminal)];
 }
