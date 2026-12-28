@@ -525,6 +525,8 @@ export const api = {
     invoke<FileStamp>("fs_write_text", { machine, path, text, expectedMtimeMs, expectedSize }),
   /** A local file to display; remote files are downloaded into a cache first (refused above `maxBytes`). */
   fsLocalPath: (machine: MachineId, path: string, maxBytes?: number) => invoke<string>("fs_local_path", { machine, path, maxBytes }),
+  /** Windows: the text of the page at `http://page.localhost/<id>`, for a frame; null takes it away. */
+  framePage: (id: string, text: string | null) => invoke<void>("frame_page", { id, text }),
   /** Stream a remote file to `dest`, a path on this Mac. */
   fsDownload: (machine: MachineId, path: string, dest: string) => invoke<void>("fs_download", { machine, path, dest }),
   /** Rejects with "NO_BROWSER" when there is nothing to print with: no web view that can (a Mac has one) and no Chromium-family browser. */
