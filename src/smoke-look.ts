@@ -2908,7 +2908,6 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           await must(() => field().value === "Water the beds tomorrow", () => "after Space the box holds " + JSON.stringify(field().value) + ", and Tether heard " + heard.join());
           if (heard[0] !== "hold" || !heard.includes("go")) throw new Error("Space did not hold it: " + heard.join());
           // In words it is a space.
-          await key(KEY.end);
           heard.length = 0;
           await hand("hold 49 700");
           if (heard.length || !/tomorrow {2,}$/.test(field().value)) throw new Error("Space in words: " + JSON.stringify(field().value) + " " + heard.join());
