@@ -204,14 +204,34 @@ fn what_the_person_has_marked(repo: &Repo, files: &Path) {
     std::fs::remove_file(&put).unwrap();
 }
 
+/// Claude's settings with one more, until the test is over. What stood there before comes back, also when it fails.
+struct Settings(PathBuf, Option<Vec<u8>>);
+
+impl Settings {
+    fn with(file: PathBuf) -> Settings {
+        let before = std::fs::read(&file).ok();
+        let mut all: Value = before.as_ref().map_or(json!({}), |b| serde_json::from_slice(b).unwrap());
+        all["skipDangerousModePermissionPrompt"] = json!(true);
+        std::fs::write(&file, all.to_string()).unwrap();
+        Settings(file, before)
+    }
+}
+
+impl Drop for Settings {
+    fn drop(&mut self) {
+        let _ = match &self.1 {
+            Some(before) => std::fs::write(&self.0, before),
+            None => std::fs::remove_file(&self.0),
+        };
+    }
+}
+
 /// As it is in Tether: the session gets its guard from the terminal, and the terminal knows who spoke.
 fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     // Else it asks at each start whether one is sure.
     std::fs::create_dir_all(st.root.join(".claude")).unwrap();
-    // On Windows Claude goes by the home of who runs this, and what stands there already is not written over.
-    let settings = if cfg!(windows) { PathBuf::from(tether_lib::util::home()) } else { st.root.clone() }.join(".claude/settings.json");
-    assert!(!settings.exists(), "there are settings already");
-    std::fs::write(&settings, json!({ "skipDangerousModePermissionPrompt": true }).to_string()).unwrap();
+    // On Windows Claude goes by the home of who runs this.
+    let _settings = Settings::with(if cfg!(windows) { PathBuf::from(tether_lib::util::home()) } else { st.root.clone() }.join(".claude/settings.json"));
     let ptys = PtyManager::default();
     let _ends = stage::Ends(ptys.clone());
     ptys.asks().listen(files, "key-for-a-test".into()).unwrap();
@@ -422,7 +442,6 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     assert!(!held);
     what_it_costs(&free, st);
     ptys.kill_all();
-    std::fs::remove_file(&settings).unwrap();
 }
 
 /// The guard by itself, with a Tether that answers. The limit is 50 ms for a command.
