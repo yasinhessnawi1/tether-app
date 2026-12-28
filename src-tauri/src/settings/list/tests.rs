@@ -102,6 +102,13 @@ fn what_somebody_else_changed_leaves_the_person_where_they_are() {
     next.settings[0].now = Text::new("on");
     s.renew(next);
     assert!(s.now().unwrap().word.is("contrast") && &*s.now().unwrap().now == "on");
+    s.say = Text::new("Contrast is now: on.");
+    s.renew(s.all.clone());
+    assert!(!s.say.is_empty());
+    let mut other = s.all.clone();
+    other.settings[0].value = Word::new("off");
+    s.renew(other);
+    assert!(s.say.is_empty(), "it says what is not so any more");
     s.renew(Listed::default());
     assert!(s.now().is_none() && matches!(s.press(Key::Enter, 5), Do::Nothing));
     s.draw(80, 24);

@@ -101,7 +101,11 @@ impl Screen {
         next.open = self.open.filter(|n| next.now().is_some_and(|i| *n < i.to.len()));
         next.top = self.top;
         next.asks = self.asks.take();
-        next.say = std::mem::take(&mut self.say);
+        // What was said of the last change is not true any more once somebody else has changed something.
+        let values = |s: &Screen| s.all.settings.iter().map(|i| (i.word.clone(), i.value.clone())).collect::<Vec<_>>();
+        if next.asks.is_some() || values(&next) == values(self) {
+            next.say = std::mem::take(&mut self.say);
+        }
         *self = next;
     }
 
