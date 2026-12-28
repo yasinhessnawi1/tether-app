@@ -48,8 +48,9 @@ on:
         type: string
         default: ""
       winwindow:
-        description: Only the checks inside the real window on Windows - ui, look-hands, look-pictures, look-page; several with a comma
-        type: string
+        description: Only the checks inside the real window on Windows, one part or all
+        type: choice
+        options: ["", all, ui, look-hands, look-pictures, look-page]
         default: ""
       before:
         description: With window, a commit to weigh against (weight.txt)
@@ -603,7 +604,9 @@ jobs:
             ~/.cargo/registry
             src-tauri/target
           key: windows-window-${{ github.run_id }}
-      - run: ./scripts/window-smoke.ps1 src-tauri/target/debug/tether.exe src-tauri/target/debug/examples/stand_in_claude.exe window ("${{ inputs.winwindow }}" -replace ",", " ")
+      - run: ./scripts/window-smoke.ps1 src-tauri/target/debug/tether.exe src-tauri/target/debug/examples/stand_in_claude.exe window $env:RUNS
+        env:
+          RUNS: ${{ inputs.winwindow == 'all' && 'ui look-hands look-pictures look-page' || inputs.winwindow }}
         timeout-minutes: 40
       - uses: actions/upload-artifact@v5
         if: ${{ !cancelled() }}
@@ -663,9 +666,11 @@ jobs:
       - name: Inside the real window
         if: ${{ inputs.window || github.event_name == 'push' }}
         timeout-minutes: 45
+        env:
+          RUNS: ui look keep tab${{ inputs.window && ' weight' || '' }}
         run: |
           swift scripts/window-screen.swift
-          sh scripts/window-smoke.sh "$(find src-tauri/target/release/bundle -path '*/Tether.app/Contents/MacOS/tether')" window "ui look keep tab${{ inputs.window && ' weight' || '' }}"
+          sh scripts/window-smoke.sh "$(find src-tauri/target/release/bundle -path '*/Tether.app/Contents/MacOS/tether')" window "$RUNS"
       - uses: actions/upload-artifact@v5
         if: ${{ !cancelled() && (inputs.window || github.event_name == 'push') }}
         with:
@@ -727,7 +732,9 @@ jobs:
           echo "TETHER_BEFORE=$RUNNER_TEMP/bin/before" >> "$GITHUB_ENV"
       - run: swift scripts/window-screen.swift
       # Each run in it has a limit of its own, so a slow one does not take the time of the others.
-      - run: sh scripts/window-smoke.sh src-tauri/target/debug/tether window "${{ matrix.runs }}"
+      - run: sh scripts/window-smoke.sh src-tauri/target/debug/tether window "$RUNS"
+        env:
+          RUNS: ${{ matrix.runs }}
         timeout-minutes: 50
       - uses: actions/upload-artifact@v5
         if: ${{ !cancelled() }}
