@@ -215,8 +215,11 @@ mod on_windows {
                     8 | 127 => drop(line.pop()),
                     _ => {
                         line.push(b);
-                        if (32..127).contains(&b) {
-                            say(&char::from(b).to_string());
+                        // As a terminal shows what is typed: Escape is ^[.
+                        match b {
+                            0..32 => say(&format!("^{}", char::from(b + 64))),
+                            32..127 => say(&char::from(b).to_string()),
+                            _ => {}
                         }
                     }
                 }
