@@ -64,7 +64,7 @@ export class Around {
 
   /** What stands under Claude's prompt now, for whoever waits for a word there. */
   footer(): string | null {
-    return this.read()?.below.map(textOf).join("\n") ?? null;
+    return this.read()?.foot ?? null;
   }
 
   private read(): Strip | null {
