@@ -2022,12 +2022,29 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     const opens = last.querySelectorAll<HTMLElement>("button.psn-ref");
     if (opens.length !== 4 || /[[\]]/.test(last.textContent ?? "")) throw new Error(opens.length + " references that open, not 4: " + gist(last.textContent ?? ""));
     last.scrollIntoView({ block: "center" });
+    // By a real Tab: after a click nothing shows where the keyboard is, and no line stands there either.
+    const tells = () => shown(".psn-tells").map((e) => e.textContent).join(" ");
+    const stops = Array.from(document.querySelectorAll<HTMLElement>(".psn-talk :is(button, a[href], summary, input, select, textarea, [tabindex='0'])")).filter(seen);
+    const before = stops[stops.indexOf(opens[0]) - 1];
+    if (!before) throw new Error("nothing stands before the first reference");
+    before.focus({ preventScroll: true });
+    await must(() => document.activeElement === before && !tells().includes(bed.title), () => "it speaks before it is reached: " + gist(tells()));
+    await key(KEY.tab);
+    await must(() => document.activeElement === opens[0] && tells().includes(bed.title), () => "it does not say what it opens: " + gist(tells()) + "; the keyboard is on " + named(document.activeElement));
+    await key(KEY.escape);
+    await must(() => !tells() && document.activeElement === opens[0], () => "Escape leaves the line there: " + gist(tells()) + "; the keyboard is on " + named(document.activeElement));
+    await key(KEY.tab);
+    await must(() => document.activeElement === opens[1] && tells().includes(map.title), () => "the next one says " + gist(tells()) + "; the keyboard is on " + named(document.activeElement));
+    await key(KEY.tab, "shift");
+    await must(() => document.activeElement === opens[0] && tells().includes(bed.title), () => "back on the first one it says " + gist(tells()));
     if (env.pictures) {
       await picture("dark-persona-refs");
       await wants("Light");
       await picture("light-persona-refs");
       await wants("Dark");
     }
+    one(".psn-write").focus();
+    await must(() => !tells(), () => "the line stays when the keyboard has left: " + gist(tells()));
     // Its own words again.
     fill(last, said, look, false);
     await must(() => /Noted: “Use small words\.”/.test(talkText()), () => "it does not say what it noted: " + gist(talkText()));
@@ -2036,6 +2053,10 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await press("What it knows", ".psn-head");
     const known = () => shown(".psn-known").map((e) => e.textContent).join(" ");
     await must(() => /You took it back/.test(known()) && /greenhouse is 4711/.test(known()), () => "it does not show what it knows: " + gist(known()));
+    // The first answer is a line that opens, with names for the short ones and all of its words.
+    await must(() => shown(".psn-answered").length === 1, () => "no long answer that opens: " + gist(known(), 40));
+    const long = one(".psn-answered") as HTMLDetailsElement;
+    if (/[sqd]-[0-9a-f]{4}/.test(long.textContent ?? "") || !/Which colour/.test(long.querySelector("summary")!.textContent ?? "") || !long.querySelector("td strong") || !/Both wait for one answer/.test(long.textContent ?? "")) throw new Error("the long answer says " + gist(long.textContent ?? "", 40));
     if (env.pictures) {
       await picture("dark-persona-knows");
       await wants("Light");
@@ -2175,6 +2196,106 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await must(() => shown(".psn-root").length === 0, "the same key does not lead back");
     await keyboardIn(".lay-claude", "after the way back");
     return "set up, shown, one message forgotten, and left by keyboard";
+  });
+
+  await check("the one to talk to, awake", async () => {
+    // A stand-in with the hooks, the tools and the terminal of the real one.
+    await key(KEY.j, "command");
+    await must(() => shown(".psn-write").length === 1, "Cmd+J does not lead to it");
+    const bar = () => shown(".psn-bar").map((e) => e.textContent).join(" ") + " " + shown(".psn-problem").map((e) => e.textContent).join(" ");
+    const says = (what: string, ms = 30000) => must(() => bar().includes(what), () => `it does not say "${what}" but: ` + gist(bar(), 30), ms);
+    const button = (text: string, within: string) => shown(within + " button").find((b) => b.textContent!.startsWith(text)) as HTMLButtonElement | undefined;
+    const press = async (text: string, within: string) => {
+      await must(() => !!button(text, within), () => `no button "${text}"; there is ` + gist(shown(within).map((e) => e.textContent).join(" ")), 10000);
+      await sleep(700);
+      await click(button(text, within)!);
+    };
+    const three = async (name: string) => {
+      if (!env.pictures) return;
+      await picture("dark-" + name);
+      await wants("Light");
+      await picture("light-" + name);
+      await wants("Dark");
+      await resize(SMALL);
+      await picture("dark-" + name + "-small");
+      await resize(LARGE);
+    };
+    await press("Switch it on", ".psn-box");
+    await must(() => !button("Switch it on", ".psn-box"), () => "it stays off: " + gist(bar()), 10000);
+    await click(one(".psn-write"));
+    await says("Varde listens.");
+    await must(() => !!button("Let it sleep", ".psn-bar") && !!button("Terminal", ".psn-bar") && !button("Stop", ".psn-box"), () => "awake it offers " + gist(bar()));
+    await three("persona-awake");
+    // The list is one click away, and what is typed then stands in it.
+    await press("Add", ".psn-list-line");
+    await must(() => !!document.activeElement?.matches('.psn-list-line [data-key="add"]'), () => "after Add the keyboard is on " + named(document.activeElement));
+    await hand("type Print the map");
+    await key(KEY.enter);
+    await must(() => /Print the map/.test(shown(".psn-ours").map((e) => e.textContent).join(" ")), () => "it is not on the list: " + gist(shown(".psn-list-line").map((e) => e.textContent).join(" ")));
+
+    // Its real terminal, by the button and away again by the key.
+    const screen = () => shown(".psn-screen").map((e) => e.textContent).join(" ");
+    await press("Terminal", ".psn-bar");
+    await must(() => /Stand-in/.test(screen()), () => "its terminal shows " + gist(screen()), 10000);
+    if (env.pictures) await picture("dark-persona-terminal");
+    await key(KEY.e, "command");
+    await must(() => !shown(".psn-screen").length, "Cmd+E does not put the terminal away");
+
+    // The answer grows. What was there stays the same, and no mark is seen on the way.
+    const answers = () => shown(".psn-answer");
+    const ask = async (text: string) => {
+      await click(one(".psn-write"));
+      await hand("type " + text);
+      await key(KEY.enter);
+    };
+    const n = answers().length;
+    const lengths = new Set<number>();
+    const wrong: string[] = [];
+    let kept: Element | undefined;
+    const look = () => {
+      const a = answers()[n];
+      if (!a) return;
+      const text = a.textContent ?? "";
+      lengths.add(text.length);
+      const ref = a.querySelector("button.psn-ref") ?? undefined;
+      if (kept && ref !== kept) wrong.push("another button");
+      kept = ref ?? kept;
+      if (/\*\*|##|\]/.test(text)) wrong.push(gist(text));
+    };
+    const sees = new MutationObserver(look);
+    sees.observe(one(".psn-scroll"), { subtree: true, childList: true, characterData: true });
+    try {
+      await ask("Where does it stand?");
+      await must(() => !!button("Stop", ".psn-box") || lengths.size > 0, () => "it does not think: " + gist(bar()), 15000);
+      await must(() => /nobody has seen it on paper/.test(answers()[n]?.textContent ?? ""), () => "no whole answer: " + gist(answers()[n]?.textContent ?? bar()), 30000);
+      await says("Varde listens.");
+    } finally {
+      sees.disconnect();
+    }
+    if (lengths.size < 6) throw new Error("it did not grow, it had only the lengths " + [...lengths].join(", "));
+    if (wrong.length) throw new Error("while it grew: " + wrong.slice(0, 3).join(" | "));
+    const opens = answers()[n].querySelectorAll("button.psn-ref");
+    if (opens.length !== 3) throw new Error(opens.length + " references that open, not 3: " + gist(answers()[n].textContent ?? ""));
+    await three("persona-answered");
+
+    // One that is stopped in the middle.
+    await ask("Take your time");
+    await must(() => /says the session/.test(answers()[n + 1]?.textContent ?? ""), () => "the second one does not begin: " + gist(bar()), 30000);
+    await says("Varde thinks.");
+    await must(() => !!button("Stop", ".psn-box") && !button("Let it sleep", ".psn-bar"), () => "while it thinks it offers " + gist(bar()));
+    await three("persona-answers");
+    await press("Stop", ".psn-box");
+    await must(() => /You stopped it here/.test(shown(".psn-talk").map((e) => e.textContent).join(" ")) && !button("Stop", ".psn-box"), () => "Stop does nothing: " + gist(bar()), 15000);
+    await says("Varde listens.");
+    await press("Let it sleep", ".psn-bar");
+    await says("Varde is asleep.", 15000);
+    if (env.pictures) await picture("dark-persona-asleep");
+    await click(one(".psn-switch input"));
+    await says("Varde is off.");
+    await key(KEY.j, "command");
+    await must(() => shown(".psn-root").length === 0, "the same key does not lead back");
+    await keyboardIn(".lay-claude", "after it was awake");
+    return `woken, seen in its terminal, one answer in ${lengths.size} steps, one stopped, asleep and off`;
   });
 
   await check("the agents", async () => {

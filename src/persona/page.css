@@ -126,3 +126,5 @@
 .psn-bar kbd { font: inherit; font-size: calc(1.2 * var(--u)); color: var(--fg-muted); }
 /* The key stands in its title too; the row stays one row. */
 .psn-narrow .psn-bar kbd { display: none; }
+/* Its words stand under the words above it. */
+.psn-root .psn-earlier { margin-left: -0.8rem; }

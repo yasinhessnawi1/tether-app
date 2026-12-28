@@ -367,7 +367,7 @@ export interface PersonaPassed {
 }
 
 /** A message of the person, cut short. */
-export interface PersonaSaid { n: number; at: number; text: string; pasted: number; answer: string | null }
+export interface PersonaSaid { n: number; at: number; text: string; pasted: number; answer: string | null; /** what the short names in the answer stood for */ names: Record<string, string> }
 
 /** What goes when a message is forgotten, and what stays: transcripts are Claude's own files. */
 export interface PersonaGoes { notes: string[]; passed: string[]; items: string[]; closing: boolean; damaged: boolean; transcripts: string[]; in_head: boolean }

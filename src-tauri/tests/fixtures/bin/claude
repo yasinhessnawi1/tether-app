@@ -42,6 +42,9 @@ case "$1 $2" in
     ;;
 esac
 
+# A persona has a stand-in of its own, which knows its hooks and its tools.
+case " $* " in *" --system-prompt-file "*) exec "$(dirname "$0")/persona-claude" "$@" ;; esac
+
 # The terminal UI: a banner that only a started program prints, then an echo loop.
 echo "FAKE CLAUDE args=[$*]"
 prev= id=

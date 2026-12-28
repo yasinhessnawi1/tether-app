@@ -55,7 +55,7 @@ export function mountKnown(acts: KnownActs): Known {
   const find = h("input", { class: "ses-input", type: "search", "aria-label": "Find in what was said", placeholder: "Find in what was said" });
   const list = h("div", null);
   const none = h("div", { class: "psn-dim" }, "Looking.");
-  const more = h("button", { class: "tk-quiet", type: "button", hidden: true, onClick: () => void look(true) }, "Show older ones");
+  const more = h("button", { class: "tk-quiet psn-earlier", type: "button", hidden: true, onClick: () => void look(true) }, "Show older ones");
   const el = h(
     "div",
     { class: "psn-page psn-known" },
@@ -170,14 +170,15 @@ export function mountKnown(acts: KnownActs): Known {
 
   let made: Awaited<ReturnType<typeof words>> | null = null;
   let refsAs: string | null = null;
-  /** What a short name in an answer opens now. */
-  let refs: Look = { at: 0, since: 0, known: {}, where: {} };
+  /** What a short name opens now. One in an answer from before `since` opens nothing: it may be another thing today. */
+  let refs: Look = { at: 0, since: Infinity, known: {}, where: {} };
   /** A long answer is one line that opens. */
-  const answered = (text: string): HTMLElement => {
-    const plain = made ? made.aloud(text, refs) : text;
+  const answered = (text: string, s: PersonaSaid): HTMLElement => {
+    const look: Look = { ...refs, at: s.at, then: s.names };
+    const plain = made ? made.aloud(text, look) : text;
     if (!made || plain.length <= LONG) return h("div", { class: "psn-dim psn-typed" }, `${name}: ${plain}`);
     const all = h("div", { class: "tk-words" });
-    made.fill(all, text, refs, false);
+    made.fill(all, text, look, false);
     return h("details", { class: "psn-answered" }, h("summary", { class: "psn-dim" }, `${name}: ${plain.slice(0, LONG).replace(/\s+/g, " ").trim()} …`), all);
   };
 
@@ -186,7 +187,7 @@ export function mountKnown(acts: KnownActs): Known {
     return h(
       "div",
       { class: "psn-knows" },
-      h("div", { class: "psn-session" }, h("div", { class: "psn-what" }, h("div", { class: "psn-typed" }, s.text), s.answer !== null && answered(s.answer), h("div", { class: "psn-dim" }, timeOf(s.at, Date.now()) + (s.pasted ? `, ${s.pasted} ${s.pasted === 1 ? "part" : "parts"} pasted` : ""))), !goes && quiet(calmButton("Forget", () => void run(async () => {
+      h("div", { class: "psn-session" }, h("div", { class: "psn-what" }, h("div", { class: "psn-typed" }, s.text), s.answer !== null && answered(s.answer, s), h("div", { class: "psn-dim" }, timeOf(s.at, Date.now()) + (s.pasted ? `, ${s.pasted} ${s.pasted === 1 ? "part" : "parts"} pasted` : ""))), !goes && quiet(calmButton("Forget", () => void run(async () => {
             const got = await api.personaGoes(acts.id, s.n);
             ask(list, { n: s.n, goes: got });
           }), `forget ${s.n}`))),
@@ -236,7 +237,7 @@ export function mountKnown(acts: KnownActs): Known {
     el,
     update(s) {
       name = s.name || "It";
-      if (made) refs = { ...refs, known: s.places, where: made.whereOf(s.overview) };
+      if (made) refs = { ...refs, since: s.since, known: s.places, where: made.whereOf(s.overview) };
       const as = JSON.stringify(s.notes);
       const ref = made ? JSON.stringify(s.places) : null;
       if (ref !== refsAs) {
