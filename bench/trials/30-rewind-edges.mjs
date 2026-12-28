@@ -70,7 +70,7 @@ async function stage(t, { before = () => {}, plays = () => ({}), cwd }) {
   let p = null;
   const model = await t.model({ one: [{ text: "First answer." }], last: [{ text: "Last answer." }], ...plays(() => p) });
   s = await t.session(model, {
-    args: ["--add-dir", "../outside", "--permission-mode", "acceptEdits", "--allowed-tools", "Bash,Read,Edit,Write"],
+    args: ["--permission-mode", "acceptEdits", "--allowed-tools", "Bash,Read,Edit,Write"],
     before: (x) => {
       const out = path.join(x.root, "outside");
       fs.mkdirSync(out, { recursive: true });
