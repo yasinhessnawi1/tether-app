@@ -28,6 +28,8 @@ import {
   namesOwnHost,
   networkRefs,
   onceHeard,
+  fileIn,
+  sheetWithFiles,
   pageCsp,
   parseDelimited,
   hasFrames,
@@ -706,6 +708,21 @@ describe("onceHeard", () => {
     const { asked, wrote } = await run(() => false);
     expect(asked).toHaveLength(100);
     expect(wrote).toEqual(["open", PAGE, "close"]);
+  });
+});
+
+describe("the files a still page carries", () => {
+  const dir = "http://asset.localhost/D%3A/site/";
+  it("are those of its folder", () => {
+    expect(fileIn(dir, dir + "sub/", "../a b.png?v=1#x")).toBe(dir + "a%20b.png?v=1");
+    for (const no of ["../x.png", "sub/../../x.png", "..%2Fx.png", "a%5C..%5C..%5Cx", "//example.com/x", "https://example.com/x", "/C%3A/x", "data:image/png,x", "#a", " ", "http://"])
+      expect(fileIn(dir, dir, no), no).toBeNull();
+  });
+  it("are put into a style sheet, which cannot end its element", async () => {
+    const load = async (ref: string) => (ref === "no.png" ? null : "data:x;base64," + ref.length);
+    const css = "a{background:url(a.png)}b{background:url( 'b c.png' )}c{src:url(\"no.png\")}/*</style><script>*/";
+    expect(await sheetWithFiles(css, load)).toBe("a{background:url(\"data:x;base64,5\")}b{background:url(\"data:x;base64,7\")}c{src:url(\"no.png\")}/*\\3c /style>\\3c script>*/");
+    expect(await sheetWithFiles("@media (width < 9px){}", load)).toBe("@media (width < 9px){}");
   });
 });
 

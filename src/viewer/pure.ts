@@ -397,6 +397,31 @@ export function onceHeard(page: string, files: string): string {
   );
 }
 
+/** The address of a file a page names, or null when it does not lie in `folder`. `from`: what the name is written against. */
+export function fileIn(folder: string, from: string, ref: string): string | null {
+  if (!ref.trim() || /^\s*(?:#|data:|blob:)/i.test(ref)) return null;
+  try {
+    const url = new URL(ref, from);
+    url.hash = "";
+    // An encoded slash would lead out of the folder only where the file is read.
+    return url.href.startsWith(folder) && !/%2f|%5c/i.test(url.href.slice(folder.length)) ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A style sheet with the files it names put into it. What `load` has not stays as it is. Fit to stand in a <style>. */
+export async function sheetWithFiles(css: string, load: (ref: string) => Promise<string | null>): Promise<string> {
+  let out = "";
+  let at = 0;
+  for (const m of css.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^"'()\s]+))\s*\)/gi)) {
+    const data = await load(m[1] ?? m[2] ?? m[3]);
+    out += css.slice(at, m.index) + (data ? 'url("' + data + '")' : m[0]);
+    at = m.index + m[0].length;
+  }
+  return (out + css.slice(at)).replace(/<(?=[a-z/!?])/gi, "\\3c ");
+}
+
 function escAttr(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
