@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::address_lookup::N0_DNS_PKARR_RELAY_PROD;
-use iroh::endpoint::{presets, Connection, ConnectionError, QuicTransportConfig, RecvStream, SendStream, WeakConnectionHandle};
+use iroh::endpoint::{presets, ConnectOptions, Connection, ConnectionError, QuicTransportConfig, QuicTransportConfigBuilder, RecvStream, SendStream, WeakConnectionHandle};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr, Watcher};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -52,6 +52,11 @@ const SHORT: usize = 8 * 1024;
 /// Long, asked for again and again, and mostly as it was: the last answer is kept, and only its
 /// print goes over the line.
 const KEPT: [&str; 3] = ["list_sessions", "list_profiles", "bridge_map"];
+/// What is asked on the connection of the terminals. All else goes over one of its own: noq shares
+/// out what may be on its way in a connection by chance, so a long answer in the same one could
+/// hold up a key for seconds, however little that is.
+const WITH_THE_KEYS: [&str; 11] =
+    ["about", "pty_list", "pty_kill", "ask_step", "shelf_step", "news_step", "room_step", "own_step", "disk", "key", "session_end"];
 /// Instead of an answer that is exactly as the one who asks has it.
 const AS_KNOWN: &[u8] = b"=";
 /// Close code for a caller that is not, or no longer, allowed in.
@@ -85,13 +90,23 @@ pub enum Reach {
     Slow(super::slow::Slow),
 }
 
+/// Two connections to each machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Road {
+    Keys,
+    Long,
+}
+
+fn usual() -> Result<QuicTransportConfigBuilder, String> {
+    let idle = IDLE.try_into().map_err(|_| "bad idle time")?;
+    Ok(QuicTransportConfig::builder().max_idle_timeout(Some(idle)).keep_alive_interval(KEEP_ALIVE))
+}
+
 impl Reach {
     async fn bind(&self, key: SecretKey, alpns: &[&[u8]]) -> Result<Endpoint, String> {
-        let mut transport = QuicTransportConfig::builder()
-            .max_idle_timeout(Some(IDLE.try_into().map_err(|_| "bad idle time")?))
-            .keep_alive_interval(KEEP_ALIVE);
+        let mut transport = usual()?;
         if !self.old() {
-            transport = transport.receive_window(NARROW).congestion_controller_factory(Arc::new(Calm));
+            transport = transport.congestion_controller_factory(Arc::new(Calm));
         }
         let builder = match self {
             Reach::Internet => Endpoint::builder(presets::N0),
@@ -132,6 +147,20 @@ impl Reach {
             return slow.old;
         }
         false
+    }
+
+    /// How much a machine that is asked may have on its way to here. It holds an older one too,
+    /// which itself knows no limit.
+    fn options(&self, road: Road) -> Result<ConnectOptions, String> {
+        if self.old() {
+            return Ok(ConnectOptions::new());
+        }
+        let t = usual()?.congestion_controller_factory(Arc::new(Calm));
+        Ok(ConnectOptions::new().with_transport_config(match road {
+            // Each terminal for itself: a busy one leaves the others theirs.
+            Road::Keys => t.stream_receive_window(NARROW),
+            Road::Long => t.receive_window(NARROW),
+        }.build()))
     }
 
     /// None: no way has been chosen yet.
@@ -365,8 +394,8 @@ pub struct Net {
     me: Me,
     store: Arc<Store>,
     service: Arc<dyn Service>,
-    /// Connections this machine opened, one per peer.
-    out: Mutex<HashMap<EndpointId, Connection>>,
+    /// Connections this machine opened.
+    out: Mutex<HashMap<(EndpointId, Road), Connection>>,
     /// Connections peers opened, to be cut when one is removed.
     inbound: Mutex<Vec<Connection>>,
     had: Mutex<HashMap<(EndpointId, String), Had>>,
@@ -467,7 +496,6 @@ impl Net {
                 if !net.admit(&conn) {
                     return conn.close(NOT_PAIRED.into(), b"not paired");
                 }
-                tokio::spawn(net.reach.clone().fit(conn.weak_handle()));
                 while let Ok((tx, rx)) = conn.accept_bi().await {
                     tokio::spawn(Arc::clone(&net).answer(conn.remote_id(), tx, rx));
                 }
@@ -534,18 +562,22 @@ impl Net {
 
     // ------------------------------------------------------------ asking
 
-    async fn connection(&self, id: EndpointId) -> Result<Connection, String> {
-        if let Some(c) = lock(&self.out).get(&id).filter(|c| c.close_reason().is_none()) {
+    async fn connection(&self, id: EndpointId, road: Road) -> Result<Connection, String> {
+        if let Some(c) = lock(&self.out).get(&(id, road)).filter(|c| c.close_reason().is_none()) {
             return Ok(c.clone());
         }
         let name = self.store.get(&id).map(|p| p.name).unwrap_or_else(|| "The machine".into());
         let conn = within(CONNECT_WAIT, &format!("{name} {UNREACHED}. It may be off, asleep or offline."), async {
-            self.endpoint.connect(id, ALPN).await.map_err(|e| format!("{name} {UNREACHED}: {e}"))
+            let why = |e: String| format!("{name} {UNREACHED}: {e}");
+            let connecting = self.endpoint.connect_with_opts(id, ALPN, self.reach.options(road)?).await.map_err(|e| why(e.to_string()))?;
+            connecting.await.map_err(|e| why(e.to_string()))
         })
         .await?;
         // Two callers may have connected at once: the later connection is the one that stays.
-        lock(&self.out).insert(id, conn.clone());
-        tokio::spawn(self.reach.clone().fit(conn.weak_handle()));
+        lock(&self.out).insert((id, road), conn.clone());
+        if road == Road::Long && !self.reach.old() {
+            tokio::spawn(self.reach.clone().fit(conn.weak_handle()));
+        }
         Ok(conn)
     }
 
@@ -583,7 +615,9 @@ impl Net {
         if !self.store.get(&id).is_some_and(|p| p.i_control) {
             return Err(NO_CONTROL.into());
         }
-        let conn = self.connection(id).await?;
+        // One that is older than this rule asks all in one connection.
+        let road = if self.reach.old() || WITH_THE_KEYS.contains(&ask.method.as_str()) { Road::Keys } else { Road::Long };
+        let conn = self.connection(id, road).await?;
         let reply = within(wait, "The other machine did not answer in time.", async {
             let (mut tx, mut rx) = conn.open_bi().await.map_err(|e| e.to_string())?;
             wire::send(&mut tx, ask).await?;
@@ -617,7 +651,7 @@ impl Net {
         if !self.store.get(&id).is_some_and(|p| p.i_control) {
             return Err(NO_CONTROL.into());
         }
-        let conn = self.connection(id).await?;
+        let conn = self.connection(id, Road::Keys).await?;
         let params = serde_json::to_value(start).map_err(|e| e.to_string())?;
         within(wait, "The other machine did not answer in time.", async {
             let (mut tx, mut rx) = conn.open_bi().await.map_err(|e| e.to_string())?;
@@ -639,13 +673,13 @@ impl Net {
 
     /// Whether there is a connection to a machine that this one opened. It may be dead.
     pub(super) fn has_line(&self, id: &EndpointId) -> bool {
-        lock(&self.out).contains_key(id)
+        lock(&self.out).keys().any(|(to, _)| to == id)
     }
 
     /// The next request to that machine makes a new connection. What still runs over the old one
     /// is not cut off.
     pub(super) fn drop_line(&self, id: &EndpointId) {
-        lock(&self.out).remove(id);
+        lock(&self.out).retain(|(to, _), _| to != id);
     }
 
     /// As after a sleep: the connection to `id` is there, and nobody hears it. For as long as
@@ -654,19 +688,25 @@ impl Net {
     pub(super) async fn deaf_line(&self, id: EndpointId) -> (Endpoint, Connection) {
         let other = self.reach.bind(SecretKey::generate(), &[ALPN]).await.unwrap();
         let (conn, there) = tokio::join!(self.endpoint.connect(other.id(), ALPN), async { other.accept().await.unwrap().await.unwrap() });
-        lock(&self.out).insert(id, conn.unwrap());
+        lock(&self.out).insert((id, Road::Keys), conn.unwrap());
         (other, there)
+    }
+
+    /// The connection of the terminals, or the other one where only that is open.
+    fn line(&self, id: &EndpointId) -> Option<Connection> {
+        let out = lock(&self.out);
+        [Road::Keys, Road::Long].iter().find_map(|r| out.get(&(*id, *r)).cloned())
     }
 
     /// Whether the open connection to a machine is direct, or goes through a relay.
     pub fn is_direct(&self, id: &EndpointId) -> Option<bool> {
-        let conn = lock(&self.out).get(id).cloned()?;
+        let conn = self.line(id)?;
         self.reach.direct(&conn)
     }
 
     /// The host of the relay that the open connection to a machine goes through.
     pub(super) fn relay(&self, id: &EndpointId) -> Option<String> {
-        let conn = lock(&self.out).get(id).cloned()?;
+        let conn = self.line(id)?;
         let paths = conn.paths();
         let host = paths.iter().filter(|p| p.is_selected()).find_map(|p| match p.remote_addr() {
             TransportAddr::Relay(url) => url.host_str().map(String::from),
@@ -707,7 +747,7 @@ impl Net {
         for c in lock(&self.inbound).iter().filter(|c| c.remote_id() == id) {
             c.close(NOT_PAIRED.into(), b"not paired");
         }
-        if let Some(c) = lock(&self.out).remove(&id) {
+        for (_, c) in lock(&self.out).extract_if(|(to, _), _| *to == id) {
             c.close(0u32.into(), b"removed");
         }
         Ok(())
@@ -955,6 +995,7 @@ mod tests {
 
     /// One round alone, the longest one while a long answer comes, and how long that takes.
     async fn beside_a_long_answer(old: bool, far_old: bool) -> (Duration, Duration, Duration) {
+        use std::io::Write;
         const LONG: Duration = Duration::from_secs(60);
         let (here, there, line) = over_a_relay(old, far_old, Arc::new(Much)).await;
         let key = || async {
@@ -974,13 +1015,16 @@ mod tests {
         });
         // The beginning too: all of it goes on its way there.
         tokio::time::sleep(Duration::from_millis(700)).await;
-        let mut worst = Duration::ZERO;
-        for _ in 0..8 {
-            worst = worst.max(key().await);
-            tokio::time::sleep(Duration::from_millis(150)).await;
+        let mut each = Vec::new();
+        for _ in 0..12 {
+            each.push(key().await);
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
+        let worst = each.iter().copied().max().unwrap();
         let whole = long.await.unwrap();
         assert!(line.passed.load(std::sync::atomic::Ordering::SeqCst) > 400_000, "it went another way");
+        let ms: Vec<_> = each.iter().map(Duration::as_millis).collect();
+        let _ = writeln!(std::io::stderr(), "each key beside a long answer, this side old {old}, the far side old {far_old}: {ms:?}");
         (alone, worst, whole)
     }
 
