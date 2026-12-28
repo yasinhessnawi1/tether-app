@@ -463,7 +463,8 @@ impl Guard {
         let mut s = self.lock();
         s.programs.insert(tab.into(), (pid, born));
         if !s.kept.contains_key(tab) {
-            let same = |p: &&super::began::Program| p.pid == pid && (p.born == born || p.born.is_none() || born.is_none());
+            // Linux counts it from its own clock, which can be off by a second.
+            let same = |p: &&super::began::Program| p.pid == pid && p.born.zip(born).is_none_or(|(a, b)| (a - b).abs() <= 2);
             let Some(blocks) = super::began::read(&s.home()).ok().and_then(|b| b.programs.iter().find(same).map(|p| p.blocks)) else { return };
             s.kept.insert(tab.into(), blocks);
         }
@@ -808,7 +809,7 @@ mod tests {
         let me = std::process::id();
         let g = tether();
         g.starts(TAB, &g.first(&spec(&["--", "Go on."], Some(Persona))));
-        g.runs(TAB, me, Some(7));
+        g.runs(TAB, me, Some(700));
         g.starts("mine", &g.first(&spec(&[], Some(Owner))));
         g.runs("mine", 1, Some(1));
         starts(&g, TAB, "a");
@@ -819,14 +820,14 @@ mod tests {
         assert_eq!(g.kept(), ["a", "a2"]);
         // In the next Tether too, which found the terminal under another name, and then after /clear.
         let next = tether();
-        next.runs("pty-9", me, Some(7));
+        next.runs("pty-9", me, Some(701));
         next.runs("mine", 1, Some(1));
         starts(&next, "pty-9", "a3");
         starts(&next, "mine", "0e2");
         assert_eq!((next.kept(), next.loose()), (vec!["a".to_string(), "a2".into(), "a3".into()], vec![]));
         // Another program with the same number is another one.
         let other = tether();
-        other.runs("pty-9", me, Some(8));
+        other.runs("pty-9", me, Some(800));
         starts(&other, "pty-9", "0e3");
         assert_eq!(other.kept().len(), 3);
         // Whoever opens it, and also a copy of it.
@@ -838,7 +839,7 @@ mod tests {
         starts(&next, "copy", "c0");
         // With --continue it is only known once it says who it is. Then the card says what that means.
         next.starts("on", &next.first(&spec(&["--continue"], Some(Owner))));
-        next.runs("on", me, Some(9));
+        next.runs("on", me, Some(900));
         assert!(next.loose().is_empty());
         starts(&next, "on", "c0");
         assert!(next.loose()[0].starts_with("One session that a persona started goes on without the guard"), "{:?}", next.loose());
@@ -853,7 +854,7 @@ mod tests {
         starts(&next, "pty-9", "a3");
         starts(&tether(), "pty-9", "0e4");
         let after = tether();
-        after.runs("pty-1", me, Some(7));
+        after.runs("pty-1", me, Some(700));
         starts(&after, "pty-1", "a4");
         assert_eq!((after.kept(), after.loose()), (vec!["a3".to_string(), "a4".into()], vec![super::super::began::UNREAD.to_string()]));
         std::fs::remove_dir_all(d).unwrap();

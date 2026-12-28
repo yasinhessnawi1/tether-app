@@ -208,7 +208,10 @@ fn what_the_person_has_marked(repo: &Repo, files: &Path) {
 fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     // Else it asks at each start whether one is sure.
     std::fs::create_dir_all(st.root.join(".claude")).unwrap();
-    std::fs::write(st.root.join(".claude/settings.json"), json!({ "skipDangerousModePermissionPrompt": true }).to_string()).unwrap();
+    // On Windows Claude goes by the home of who runs this, and what stands there already is not written over.
+    let settings = if cfg!(windows) { PathBuf::from(tether_lib::util::home()) } else { st.root.clone() }.join(".claude/settings.json");
+    assert!(!settings.exists(), "there are settings already");
+    std::fs::write(&settings, json!({ "skipDangerousModePermissionPrompt": true }).to_string()).unwrap();
     let ptys = PtyManager::default();
     let _ends = stage::Ends(ptys.clone());
     ptys.asks().listen(files, "key-for-a-test".into()).unwrap();
@@ -419,6 +422,7 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     assert!(!held);
     what_it_costs(&free, st);
     ptys.kill_all();
+    std::fs::remove_file(&settings).unwrap();
 }
 
 /// The guard by itself, with a Tether that answers. The limit is 50 ms for a command.
