@@ -422,7 +422,7 @@ function start(): void {
       learnRemoteSoon(key, rec);
       if (activeClaudeKey === key) ctx.emit("active-session", rec.session);
     }
-    ctx.emit("sessions-changed", null);
+    ctx.emit("sessions-changed", { accounts: false, machine: rec.machine });
     if (n.restarted) return undefined;
     const title = (now && rec.session?.title) ?? n.title;
     const on = rec.machine === "local" ? "" : " on " + machineName(rec.machine);
@@ -653,7 +653,7 @@ function start(): void {
 
   /** Waits until nobody runs this session, see untilEnded. `next`: what comes then. */
   const hasEnded = (s: SessionInfo, next = "") =>
-    untilEnded(async () => runBy(await api.listSessions(s.machine), s), END_WAIT_MS, () => ctx.toast(`"${s.title}" is still ending.${next}`));
+    untilEnded(async () => runBy(await api.listSessions(s.machine), s), END_WAIT_MS, () => ctx.toast(`"${s.title}" is still ending.${next}`), s.machine === "local" ? undefined : 3000);
 
   /** Nobody could look whether it runs, and nobody else would stop a second copy: the person decides. */
   const openUnseen = (s: SessionInfo): Promise<boolean> =>
@@ -767,7 +767,7 @@ function start(): void {
     } catch (e) {
       ctx.toast("Could not end the session: " + errLine(e), "error");
     } finally {
-      ctx.emit("sessions-changed", null);
+      ctx.emit("sessions-changed", { accounts: false, machine: s.machine });
     }
     return false;
   };
@@ -869,7 +869,7 @@ function start(): void {
       );
       // Show the new session in the list once claude has registered it. Not for a login:
       // that is noticed when its tab exits; asking now would only cache 'not logged in'.
-      if (!isSubcommand(o.args)) window.setTimeout(() => ctx.emit("sessions-changed", null), 4000);
+      if (!isSubcommand(o.args)) window.setTimeout(() => ctx.emit("sessions-changed", { accounts: false, machine: o.machine }), 4000);
       return () => claudeTabs?.closeKey(key);
     },
     openFile(machine, path, opts) {
@@ -991,7 +991,7 @@ function start(): void {
         const rec = tabRecs.get(key);
         const login = !!rec?.login;
         const asks = asksAccounts({ login, closed: !claudeTabs?.has(key), code });
-        ctx.emit("sessions-changed", { accounts: login, machine: rec?.machine });
+        ctx.emit("sessions-changed", { accounts: login, machine: rec?.machine ?? "local" });
         if (asks && !login && rec) askAccountsSoon(rec.machine);
         const call = exitCalls.get(key);
         exitCalls.delete(key);

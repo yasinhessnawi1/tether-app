@@ -91,9 +91,20 @@ export function sessionsSignature(sessions: SessionInfo[]): string {
 
 const MIN = 60000;
 
-/** Wait before the next unattended scan of another machine. A paired one keeps its connection anyway, so only failures slow it down. */
+/** Wait before the next unattended scan of another machine. The whole list of a paired one may stand in the way of its terminals for many seconds, so it is asked seldom; what changes there is told by others, see farDue. */
 export function pollDelay(kind: string, failures: number): number {
-  return kind === "peer" && failures === 0 ? MIN / 4 : sshPollDelay(failures);
+  return kind === "peer" && failures === 0 ? 5 * MIN : sshPollDelay(failures);
+}
+
+/** So long after a key in a terminal of a machine its list is not asked for. */
+const TYPES_MS = 5000;
+/** Not sooner after the last one, also when something has changed there. */
+const CHANGED_MS = MIN;
+
+/** Whether the list of a paired machine is asked for now, without a wish of the person. `changed`: something happened there since; `typed`: the last key in one of its terminals. */
+export function farDue(now: number, m: { lastAt: number; nextAt: number; failures: number; changed: boolean; typed: number }): boolean {
+  if (now - m.typed < TYPES_MS) return false;
+  return now >= m.nextAt || (m.changed && m.failures === 0 && now >= m.lastAt + CHANGED_MS);
 }
 
 /** Wait before the next unattended scan of an ssh machine: 2 minutes, then 2, 4, 8 after failures in a row. */
@@ -344,12 +355,13 @@ export function accountGroups(machines: readonly { id: string; profiles: readonl
 /**
  * Looks until nobody runs it any more, for `ms` at most. A look that fails says nothing, so it is made again.
  * Null once it has ended; else who still runs it, or "unknown" when the last look failed. `slow`: it takes a while.
+ * `pause`: between two looks.
  */
-export async function untilEnded<L extends object>(look: () => Promise<L | null>, ms: number, slow: () => void): Promise<L | null | "unknown"> {
+export async function untilEnded<L extends object>(look: () => Promise<L | null>, ms: number, slow: () => void, pause = 600): Promise<L | null | "unknown"> {
   const began = Date.now();
   let told = false;
   for (;;) {
-    await new Promise((r) => setTimeout(r, 600));
+    await new Promise((r) => setTimeout(r, pause));
     const live = await look().catch(() => "unknown" as const);
     const took = Date.now() - began;
     if (!live || took >= ms) return live;

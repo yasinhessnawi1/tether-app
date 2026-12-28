@@ -500,6 +500,8 @@ export const api = {
   ptyPid: (id: string) => invoke<number | null>("pty_pid", { id }),
   /** The person looks at this terminal: it stops counting in the Dock badge. */
   ptySeen: (id: string) => invoke<void>("pty_seen", { id }),
+  /** Whether the person has this terminal before them. One on another machine that nobody looks at waits with coming back after a break. */
+  ptyLook: (id: string, on: boolean) => invoke<void>("pty_look", { id, on }),
   clipboardWrite: (text: string) => invoke<void>("clipboard_write", { text }),
   ptyResize: (id: string, cols: number, rows: number) => invoke<void>("pty_resize", { id, cols, rows }),
   ptyKill: (id: string) => invoke<void>("pty_kill", { id }),

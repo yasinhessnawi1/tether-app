@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Profile, SessionInfo } from "../api";
-import { DAY_MS, accountGroups, accountKey, accountSlug, archiveWhy, byUse, inTurn, limitNow, limitText, noteLimits, oldCombos, parseAccountLimits, untilText, parseArchiveDays, parseMarks, parseNames, cleanName, withName, resumeCommand, sessionKey, sessionsSignature, shq, splitArgs, sshPollDelay, sshPromptHint, stepTo, untilEnded, whenQuiet } from "./pure";
+import { DAY_MS, accountGroups, accountKey, accountSlug, archiveWhy, byUse, farDue, inTurn, limitNow, limitText, noteLimits, oldCombos, parseAccountLimits, untilText, parseArchiveDays, parseMarks, parseNames, pollDelay, cleanName, withName, resumeCommand, sessionKey, sessionsSignature, shq, splitArgs, sshPollDelay, sshPromptHint, stepTo, untilEnded, whenQuiet } from "./pure";
 
 describe("names the person gives", () => {
   const s = { sessionId: "a", title: "Fix the login" } as SessionInfo;
@@ -172,6 +172,23 @@ describe("sessionsSignature", () => {
   });
   it("changes with the number of sessions", () => {
     expect(sessionsSignature([base, base])).not.toBe(sessionsSignature([base]));
+  });
+});
+
+describe("farDue", () => {
+  const at = { lastAt: 0, nextAt: pollDelay("peer", 0), failures: 0, changed: false, typed: -1e9 };
+  it("asks a paired machine for its list seldom", () => {
+    expect(farDue(299_000, at)).toBe(false);
+    expect(farDue(300_000, at)).toBe(true);
+  });
+  it("asks sooner when something has changed there, and not again and again", () => {
+    expect(farDue(59_000, { ...at, changed: true })).toBe(false);
+    expect(farDue(60_000, { ...at, changed: true })).toBe(true);
+    expect(farDue(60_000, { ...at, changed: true, failures: 1, nextAt: pollDelay("peer", 1) })).toBe(false);
+  });
+  it("leaves the line to the person who types there", () => {
+    expect(farDue(300_000, { ...at, typed: 296_000 })).toBe(false);
+    expect(farDue(302_000, { ...at, typed: 296_000 })).toBe(true);
   });
 });
 
