@@ -85,9 +85,9 @@ async function stage(t, { before = () => {}, plays = () => ({}), cwd }) {
     const from = s.note("sent");
     await s.type(`play:${play}`);
     if (asks) {
-      await s.until(() => /Do you want to make this edit/.test(s.screen()), 30000, "the question before the edit");
+      await s.until(() => /Do you want to make this edit[^]*❯ 1\. Yes\s*$/m.test(s.screen()), 30000, "the question before the edit, with Yes marked");
       await s.still();
-      await s.choose(/^Yes$/);
+      s.press(KEYS.enter);
     }
     await s.after(from, (e) => e.what === "model.said" && e.play === play && e.step >= last, 30000, `the answer to ${play}`);
     await s.idle(from);
