@@ -1,6 +1,7 @@
 import { api, type RightCard, type RightMark, type RightWay } from "../api";
 import { h } from "../dom";
 import { calmButton } from "./button";
+import { quiet } from "./parts";
 import { mainLine, notMarked, throughLine, unmarked } from "./pure";
 
 export interface Rights {
@@ -56,10 +57,10 @@ export function mountRights(project: { id: string; name: string }, acts: Acts): 
   /** All lines that have stood here, so that a mark never goes away with one. */
   const known = new Map<string, RightWay>();
 
-  const back = h("button", { class: "ses-btn ses-small", type: "button", onClick: acts.close }, "Back");
+  const back = quiet(h("button", { type: "button", onClick: acts.close }, "Back"));
   const main = h("p", { class: "psn-dim", role: "status" });
   const text = h("div", null, h("p", { class: "psn-dim" }, "Looking."));
-  const foot = h("div", { class: "psn-foot" }, back);
+  const foot = h("div", { class: "psn-foot" });
   const count = h("span", { class: "psn-dim", role: "status" });
 
   const counts = (c: RightCard) => (count.textContent = notMarked(c.ways, marks));
@@ -175,7 +176,7 @@ export function mountRights(project: { id: string; name: string }, acts: Acts): 
     const byHand = (what: () => void) => (e?: Event) => void (e?.isTrusted && what());
     const give = calmButton(given ? "Give it as it stands here now" : "Give this right", byHand(() => void run(() => api.personaRightGive(project.id, c.seen, Object.fromEntries(marks)), given ? "The right is given as it stands on the card." : `Sessions of ${project.name} may now push, merge and deploy to test.`)), "give");
     const take = h("button", { class: "ses-btn ses-small", type: "button", "data-key": "take", onClick: () => void run(() => api.personaRightTake(project.id), "The right is taken back.") }, "Take it back");
-    foot.replaceChildren(...there(given && take, !c.whyNot && give, back, !c.whyNot && count));
+    foot.replaceChildren(...there(given && take, !c.whyNot && give, !c.whyNot && count));
     main.textContent = "";
     if (!c.repo) return;
     const n = looked;
@@ -191,7 +192,7 @@ export function mountRights(project: { id: string; name: string }, acts: Acts): 
   const look = async () => {
     const n = ++looked;
     // What stood here is not what would be given now.
-    foot.replaceChildren(back);
+    foot.replaceChildren();
     try {
       const c = await api.personaRightCard(project.id);
       if (n === looked) draw(c);
@@ -200,7 +201,7 @@ export function mountRights(project: { id: string; name: string }, acts: Acts): 
     }
   };
 
-  const el = h("div", { class: "psn-page psn-rights", tabIndex: -1 }, h("h2", null, `What sessions of ${project.name} may do without you`), text, foot);
+  const el = h("div", { class: "psn-page psn-rights", tabIndex: -1 }, h("div", { class: "psn-head" }, h("h2", { class: "psn-at" }, `What sessions of ${project.name} may do without you`), back), text, foot);
   // Escape leads back, as on the other pages. In an open choice it closes that.
   el.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || e.isComposing) return;

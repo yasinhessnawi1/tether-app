@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { PersonaGoes, PersonaNote, PersonaProject, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn } from "../api";
-import { ACCOUNT_TEXTS, accountLine, askedFor, buttonsOf, calm, changedWords, countedLines, dayKey, dayLine, doingWord, draftOf, emptyLine, folderLine, folderList, fromLine, goesLines, goneLine, hintLine, howLong, isForgotten, keyDoes, kindWord, leftOut, looks, mainLine, mayWake, missing, movedUp, nameNote, needsTerminal, notedAt, notMarked, noteActs, noteLine, ordered, partsOf, passedLine, pieces, refName, rightsOf, setupTexts, signedOut, sorted, stateLine, stillLine, throughLine, timeOf, tooLong, turnActs, turnLine, unmarked, usedLine, waitsOf, withOwn, type Draft } from "./pure";
+import { foldsOf } from "./parts";
+import { ACCOUNT_TEXTS, accountLine, askedFor, busyOf, buttonsOf, calm, changedWords, countedLines, dayKey, dayLine, doingWord, draftOf, emptyLine, folderLine, folderList, fromLine, goesLines, goneLine, hintLine, howLong, isForgotten, keyDoes, kindWord, leftOut, looks, mainLine, mayWake, missing, movedUp, nameNote, needsTerminal, noteActs, notedAt, noteLine, notMarked, ordered, partsOf, passedLine, pieces, projectSays, refName, rightsOf, setupTexts, shortTime, signedOut, sorted, stateLine, stillLine, throughLine, timeOf, tooLong, turnActs, turnLine, type Draft, unmarked, usedLine, waitsOf, withOwn } from "./pure";
 
 const HOUR = 3_600_000;
 const tick = (id: string, o: Partial<PersonaTick> = {}): PersonaTick => ({ id, name: id, folders: [{ machine: "this computer", here: true, folder: "/w/" + id }], open: false, seen: 1, sessions: 0, has_keeper: false, ...o });
@@ -306,8 +307,51 @@ describe("the side", () => {
     expect(waitsOf(o).map((w) => [w.id, w.project])).toEqual([["b", "Shop"], ["c", "Garden"], ["a", "Shop"]]);
   });
 
+  it("says a time as short as it can be, and leaves what is none", () => {
+    const now = new Date(2027, 0, 1, 9, 30).getTime();
+    expect(["Fri 1 Jan 2027 08:09", "Thu 31 Dec 2026 23:50", "Sat 2 Jan 2027 02:00", "Tue 5 Jan 2027 02:00", "Thu 24 Dec 2026 12:01"].map((t) => shortTime(t, now))).toEqual(["08:09", "yesterday 23:50", "tomorrow 02:00", "5 Jan 02:00", "24 Dec 2026 12:01"]);
+    expect(["", "not known", "Fri 1 Jan 2027 08:09 UTC"].map((t) => shortTime(t, now))).toEqual(["", "not known", "Fri 1 Jan 2027 08:09 UTC"]);
+  });
+
+  const session = (id: string, doing: PersonaProject["sessions"][number]["doing"], limit_until?: string) => ({ id, title: id, account: "Main", machine: "here", doing, last_worked: "Fri 1 Jan 2027 08:09", limit_until });
+  it("shows what works, first what cannot go on, and one that asks only when its question is not known", () => {
+    const wait = { id: "w", kind: "permission" as const, ask: "?", since: "" };
+    const o = { ...shown().overview, projects: [{ id: "a", name: "Shop", waits: [wait], sessions: [session("1", "works"), session("2", "asks"), session("3", "rests"), session("4", "rests", "tomorrow")] }, { id: "b", name: "Garden", waits: [], sessions: [session("5", "asks"), session("6", "broke off"), session("7", "ended")] }] };
+    const got = busyOf(o);
+    expect([got.asks, got.now].map((all) => all.map((x) => x.id))).toEqual([["5"], ["6", "4", "1"]]);
+  });
+
+  it("says in the closed line of a project what needs the person", () => {
+    const now = new Date(2027, 0, 1, 9, 30).getTime();
+    const p = (o: Partial<PersonaProject>): PersonaProject => ({ id: "a", name: "Shop", waits: [], sessions: [], ...o });
+    const wait = { id: "w", kind: "question" as const, ask: "?", since: "" };
+    const notes = { id: "d", file: "STATE.md", changed: "", older_than_the_work: false, needs_you: { from: "", at: "", text: "Look", cut: false } };
+    expect(projectSays(p({ waits: [wait], more_waits: 2, notes, sessions: [session("1", "works"), session("2", "works")] }), now)).toBe("3 wait, its notes need you, 2 work");
+    expect(projectSays(p({ sessions: [session("1", "asks"), session("2", "broke off")] }), now)).toBe("1 asks, 1 broke off");
+    expect(projectSays(p({ sessions: [{ ...session("1", "ended"), last_worked: "Thu 31 Dec 2026 23:50" }, session("2", "rests")] }), now)).toBe("last work 08:09");
+    expect(projectSays(p({}), now)).toBe("no session in the last month");
+  });
+
   it("moves an item up", () => {
     expect([movedUp(["a", "b", "c"], "c"), movedUp(["a", "b"], "a"), movedUp(["a", "b"], "x")]).toEqual([["a", "c", "b"], ["a", "b"], ["a", "b"]]);
+  });
+});
+
+describe("the lines that open", () => {
+  it("stay as the person left them, for each persona, also after a restart", () => {
+    const kept = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) });
+    const one = foldsOf("varde");
+    one.set("list", false);
+    one.set("counted", true);
+    one.set("keepers", true);
+    one.set("keepers", undefined);
+    const [again, other] = [foldsOf("varde"), foldsOf("p-1")];
+    expect(["list", "counted", "keepers", "constructor"].map((k) => again.get(k))).toEqual([false, true, undefined, undefined]);
+    expect(other.get("list")).toBeUndefined();
+    kept.set("tether.persona.lines.varde", "nothing of ours");
+    expect(foldsOf("varde").get("list")).toBeUndefined();
+    vi.unstubAllGlobals();
   });
 });
 

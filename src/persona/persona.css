@@ -6,60 +6,29 @@
 .psn-root { --psn-ok: var(--ok-text, var(--ok)); --psn-warn: var(--warn-text, var(--warn)); }
 .psn-root { position: absolute; inset: 0; display: flex; flex-direction: column; outline: none; background: var(--bg); color: var(--fg); overflow-wrap: anywhere; }
 .psn-root ::placeholder { color: var(--fg-muted); }
-.psn-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 20px; border-bottom: 1px solid var(--border); }
 .psn-bar[hidden], .psn-bar > [hidden], .psn-screen[hidden] { display: none; }
 .psn-screen { flex: 1 1 45%; min-height: 120px; padding: 6px 0 2px 10px; box-sizing: border-box; overflow: hidden; border-bottom: 1px solid var(--border); background: var(--bg); }
 .psn-screen .xterm { height: 100%; }
 .psn-screen .xterm-viewport { background-color: transparent !important; }
 .psn-one { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; outline: none; }
 .psn-one[hidden], .psn-names[hidden] { display: none; }
-.psn-names { flex: none; padding: 6px 20px 0; border-bottom: 1px solid var(--border); }
 .psn-names > .ses-select { margin-bottom: 6px; max-width: 320px; }
 .psn-tabs { display: flex; flex-wrap: wrap; gap: 0 4px; }
-.psn-name { display: flex; align-items: baseline; gap: 6px; padding: 5px 10px 6px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--fg-muted); font: inherit; cursor: pointer; }
 .psn-name:hover { background: var(--bg-hover); }
 .psn-name.is-front { border-bottom-color: var(--accent); color: var(--fg); }
-.psn-keepers { margin-top: 14px; padding: 9px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev); }
-.psn-keepers > summary { font-size: 13px; font-weight: 600; cursor: pointer; }
-.psn-keepers > details > summary { cursor: pointer; }
 .psn-lines { margin: 2px 0 10px; padding-left: 18px; list-style: disc; }
 .psn-lines > li { padding: 2px 0; }
-.psn-leave { margin-top: 18px; }
-.psn-passed > details > summary { cursor: pointer; }
-.psn-counted > div { margin-top: 5px; }
 .psn-birth .psn-add > .ses-input { flex: 1 1 auto; }
 .psn-main { flex: 1 1 auto; min-height: 0; display: flex; }
 .psn-main > [hidden] { display: none; }
-.psn-body { flex: 1 1 340px; min-width: 0; min-height: 0; overflow: auto; }
-.psn-talk { flex: 1.6 1 520px; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .psn-talk:not([hidden]) + .psn-body { border-left: 1px solid var(--border); }
-.psn-narrow .psn-main { flex-direction: column; }
-.psn-narrow .psn-talk { flex: 1 1 60%; }
-.psn-narrow .psn-talk:not([hidden]) + .psn-body { flex: 1 1 40%; border-left: none; border-top: 1px solid var(--border); }
-.psn-page { max-width: 760px; box-sizing: border-box; margin: 0 auto; padding: 18px 20px 28px; line-height: 1.45; user-select: text; -webkit-user-select: text; }
-.psn-page h2 { margin: 0; font-size: 17px; font-weight: 600; }
-.psn-page h3 { margin: 18px 0 6px; font-size: 13px; font-weight: 600; }
-.psn-page h5 { margin: 0 0 1px; font-size: 12px; font-weight: 600; color: var(--fg-muted); }
 .psn-page p { margin: 6px 0; white-space: pre-wrap; }
-.psn-dim { color: var(--fg-muted); font-size: 12px; }
 .psn-problem { flex: none; padding: 8px 20px; color: var(--danger); white-space: pre-wrap; }
 .psn-problem:empty { display: none; }
 .psn-page .psn-problem { padding: 8px 0 0; }
-.psn-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
-.psn-at { flex: 1 1 auto; }
-.psn-project { padding-bottom: 12px; border-bottom: 1px solid var(--border); }
 .psn-what { flex: 1 1 200px; min-width: 0; }
-.psn-session, .psn-wait { display: flex; align-items: flex-start; gap: 10px; padding: 5px 0; }
-.psn-wait { padding-left: 10px; border-left: 2px solid var(--warn); }
-.psn-wait.is-stopping, .psn-wait.is-permission { border-left-color: var(--danger); }
-.psn-doing { font-weight: 600; }
-.psn-doing.is-works { color: var(--psn-ok); }
-.psn-doing.is-asks { color: var(--psn-warn); }
-.psn-doing.is-broke-off { color: var(--danger); }
-.psn-notes { margin-top: 6px; }
 .psn-note { margin-bottom: 6px; }
-.psn-still { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin-top: 14px; padding: 9px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev); }
-.psn-still > .psn-session { flex: 1 1 100%; }
+.psn-page .tk-words p { margin: 0 0 6px; white-space: normal; }
 .psn-list { display: flex; flex-direction: column; max-height: 320px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); padding: 4px 8px; }
 .psn-row { display: flex; align-items: baseline; gap: 8px; min-width: 0; padding: 4px 0; }
 .psn-row > input { flex: none; margin: 0; align-self: center; }
@@ -70,42 +39,32 @@
 .psn-field > .ses-input, .psn-field > .ses-select { flex: none; }
 .psn-two { display: flex; flex-wrap: wrap; gap: 10px; }
 .psn-foot { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
-.psn-switch { display: flex; align-items: center; gap: 6px; margin-left: auto; }
-.psn-switch > input { margin: 0; }
-.psn-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 14px 20px; line-height: 1.5; user-select: text; -webkit-user-select: text; }
-.psn-scroll > * { max-width: 680px; margin-left: auto; margin-right: auto; }
-.psn-older { display: block; }
 .psn-older[hidden], .psn-none[hidden], .psn-foot > [hidden] { display: none; }
-.psn-day > summary { margin: 10px 0; color: var(--fg-muted); font-size: 12px; cursor: pointer; }
-.psn-turn { margin-bottom: 20px; }
-.psn-said { padding: 8px 12px; border-radius: var(--radius); background: var(--bg-elev); }
-.psn-turn.is-tether > .psn-said { padding: 0; background: none; }
-.psn-turn.is-unknown > .psn-said { border-left: 2px solid var(--danger); }
 .psn-moved { margin-bottom: 8px; }
-.psn-typed, .psn-answer { white-space: pre-wrap; }
-.psn-answer { margin-top: 10px; }
-.psn-time { margin-top: 2px; }
-.psn-pasted > summary { cursor: pointer; }
-.psn-root pre { max-height: 240px; margin: 4px 0; padding: 6px 8px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); font-family: var(--font-mono); font-size: 12px; white-space: pre-wrap; }
-.psn-ref { padding: 0 4px; border: 1px solid var(--edge); border-radius: 4px; background: var(--bg-input); color: var(--fg); font: inherit; font-size: 12px; cursor: pointer; }
+.psn-typed { white-space: pre-wrap; }
+/* The size of a session's page: `tk-words` in talk.css does the rest. */
+.psn-talk .psn-typed, .psn-answer { font-size: calc(15px * var(--text-scale, 1)); line-height: calc(24px * var(--text-scale, 1)); }
+.psn-answer.is-plain { white-space: pre-wrap; }
+.psn-root pre:not(.tk-code pre) { max-height: 240px; margin: 4px 0; padding: 6px 8px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); font-family: var(--font-mono); font-size: 12px; white-space: pre-wrap; }
+/* A reference is a quiet mark in the sentence: it never breaks, and what follows it stays with it. */
+.psn-ref-in { white-space: nowrap; }
+/* Two of them are not one long one. */
+.psn-ref-in.is-pair { margin-right: 4px; }
+.psn-ref { display: inline-flex; max-width: min(100%, 36ch); padding: 0 3px; border: 0; border-radius: 4px; background: var(--bg-raised); color: var(--fg); font: inherit; font-size: 0.87em; line-height: 1.45; vertical-align: baseline; cursor: pointer; }
+.psn-ref > span { min-width: 0; overflow: hidden; overflow: clip; text-overflow: ellipsis; text-decoration: underline; text-decoration-color: var(--edge); text-underline-offset: 3px; }
 .psn-ref:hover { background: var(--bg-hover); }
-.psn-ref > .psn-dim { font-size: inherit; }
-.psn-ref.is-gone { cursor: default; }
-.psn-ref.is-gone:hover { background: var(--bg-input); }
-.psn-became { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 8px; color: var(--fg-muted); font-size: 12px; }
+.psn-ref:hover > span { text-decoration-color: currentColor; }
+.psn-ref.is-gone { color: var(--fg-muted); cursor: default; }
+.psn-ref.is-gone > span { text-decoration: none; }
+/* Where a link leads, and all of a reference. It stays in sight while the words move. */
+.psn-tells { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: 4px; padding: 6px 6px 6px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-raised); box-shadow: var(--shadow); font-size: calc(12px * var(--text-scale, 1)); line-height: calc(18px * var(--text-scale, 1)); }
+.psn-tells[hidden] { display: none; }
+.psn-tells > :first-child { flex: 1; min-width: 0; max-height: 120px; overflow-y: auto; }
+.psn-tells code { font-family: var(--font-mono); }
+.psn-body > .psn-tells { margin: 0 20px; }
 .psn-aloud { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-.psn-field-all { flex: none; box-sizing: border-box; width: 100%; max-width: 720px; margin: 0 auto; padding: 8px 20px 12px; }
-.psn-field-all > .psn-foot { flex-wrap: wrap; margin-top: 8px; }
-.psn-field-all > .psn-write { display: block; width: 100%; height: auto; padding: 6px 8px; resize: none; line-height: 1.45; }
-.psn-about { flex: 0 1 200px; }
-.psn-hint { flex: 1 1 200px; }
-.psn-blocks { max-height: 240px; overflow: auto; }
-.psn-block { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 6px; padding: 6px 8px; border: 1px solid var(--border); border-left: 2px solid var(--fg-muted); border-radius: var(--radius); }
-.psn-block.is-own { border-left-color: var(--accent); }
-.psn-block pre { max-height: 90px; }
 .psn-ours { margin: 0; padding: 0; list-style: none; }
 .psn-add { display: flex; gap: 8px; margin-top: 4px; }
-.psn-still > h3 { flex: 1 1 100%; margin: 0; }
 .psn-changed { padding-bottom: 14px; border-bottom: 1px solid var(--border); }
 .psn-texts { display: flex; flex-wrap: wrap; gap: 12px; }
 .psn-text { flex: 1 1 300px; min-width: 0; }
@@ -121,10 +80,12 @@
 .psn-known .psn-add > .ses-input { flex: 1 1 auto; }
 .psn-known [hidden] { display: none; }
 .psn-rights { outline: none; }
-.psn-rights code { font-family: var(--font-mono); font-size: 12px; }
+.psn-rights code { font-family: var(--font-mono); font-size: calc(1.2 * var(--u)); }
+.psn-rights > .psn-head { flex-wrap: nowrap; align-items: flex-start; }
+.psn-rights .psn-at { margin-left: 0; }
 .psn-rights .psn-foot { flex-wrap: wrap; }
-.psn-rights h5 { margin-top: 10px; }
+.psn-rights h5 { margin-top: 1rem; }
 .psn-way { flex-wrap: wrap; align-items: center; }
-.psn-way > .ses-select { flex: 0 0 170px; }
+.psn-way > .ses-select { flex: 0 0 calc(17 * var(--u)); }
 .psn-warned, .psn-dim > .psn-warned { color: var(--psn-warn); }
-.psn-may > details > summary, .psn-rights summary { cursor: pointer; }
+.psn-rights summary { cursor: pointer; }

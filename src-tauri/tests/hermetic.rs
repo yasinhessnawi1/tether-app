@@ -1836,6 +1836,34 @@ fn remote_pty(fx: &Fx) {
     c.send("/exit\n");
     assert_eq!(c.wait_exit(10.0), Some(Some(0)), "{}", c.text());
 
+    // No file of it is here, and it has said with its start which key sends there and answers no question.
+    let idle = Path::new(&fx.rhome).join(".fake-idle");
+    write(&idle, "");
+    let keys = Path::new(&fx.rhome).join(".claude/keybindings.json");
+    let tells = |own: Option<&str>| {
+        match own {
+            Some(own) => write(&keys, own),
+            None => drop(fs::remove_file(&keys)),
+        }
+        let mut t = Term::open(&mgr, spec("devvm", "claude", &dir, None, &["--resume", RID_PLAIN])).unwrap();
+        mgr.set_note(&t.id, serde_json::json!({ "v": 1, "pane": "claude", "key": "k", "title": "App", "spec": { "machine": "devvm", "kind": "claude", "cwd": dir, "args": [] } }).to_string());
+        assert!(t.wait_for("FAKE CLAUDE ready", 15.0), "{}", t.text());
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while mgr.doing(&t.id) != Some(pty::Doing::Rests) {
+            assert!(std::time::Instant::now() < end, "{}", t.text());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let told = mgr.nudge(&t.id, "go on over there");
+        // The stand-in reads a line at a time.
+        let shown = t.wait_for("go on over there", if told { 10.0 } else { 1.0 });
+        mgr.kill(&t.id).unwrap();
+        (told, shown)
+    };
+    assert_eq!(tells(None), (true, true));
+    assert_eq!(tells(Some("{ broken")), (false, false), "without a key nothing is written");
+    fs::remove_file(&keys).unwrap();
+    fs::remove_file(&idle).unwrap();
+
     // With no account given the variable stays unset on the remote side.
     let mut d = Term::open(&mgr, spec("devvm", "claude", &dir, None, &[])).unwrap();
     assert!(d.wait_for("config=<unset>", 15.0), "{}", d.text());
@@ -1907,7 +1935,7 @@ fn far_pages(fx: &Fx, mgr: &pty::PtyManager, there: &pty::PtyManager, machine: &
             if ready(&v) {
                 return v;
             }
-            assert!(Instant::now() < end, "{what}: {}", v["facts"]);
+            assert!(Instant::now() < end, "{what}: {}, held {:?}, does {:?}, rows {:?}", v["facts"], there.held(&tab), there.doing(&tab), v["rows"].as_array().and_then(|r| r.last()));
             std::thread::sleep(Duration::from_millis(40));
         }
     };
@@ -1955,7 +1983,8 @@ fn far_pages(fx: &Fx, mgr: &pty::PtyManager, there: &pty::PtyManager, machine: &
     assert!(there.note(&tab).is_some_and(|n| n.contains("peer:")), "it is still told to be another device's");
     std::thread::sleep(Duration::from_millis(500));
     says("idle");
-    until("after the restart", &|v| v["facts"]["state"] == "prompt" && v["facts"]["session"] == id);
+    // Until Claude's own file is there it is still starting, and takes no message.
+    until("after the restart", &|v| v["facts"]["state"] == "prompt" && v["facts"]["session"] == id && v["facts"]["guessed"] == false);
 
     // Said from here while the line breaks: it arrives once, and nobody says that it did.
     let told = Arc::new(AtomicUsize::new(0));
@@ -1985,6 +2014,20 @@ fn far_pages(fx: &Fx, mgr: &pty::PtyManager, there: &pty::PtyManager, machine: &
     let before = Far::by(|_: &str, _: Step, _: Duration| Err(peer::service::OTHER_VERSION.into()));
     let why = before.more(mgr, &t.id, |tab| Step::Mode { tab, mode: "plan".into() }).unwrap_err();
     assert!(why.contains("older") && why.contains("in the terminal"), "{why}");
+    // The same for the steps that came after that. What it says to one that it does not know is seen above.
+    for step in [
+        serde_json::json!({ "do": "digit", "digit": 0, "at": null }),
+        serde_json::json!({ "do": "file", "name": "a.csv", "data": "" }),
+        serde_json::json!({ "do": "plugin", "change": { "act": "enable", "id": "gate@shed" } }),
+    ] {
+        let with = |tab: String| {
+            let mut step = step.clone();
+            step["tab"] = tab.into();
+            serde_json::from_value::<Step>(step).unwrap()
+        };
+        let why = before.more(mgr, &t.id, with).unwrap_err();
+        assert!(why.contains("older") && why.contains("in the terminal"), "{step}: {why}");
+    }
 
     // What was said there before, and a picture that lies there. Without the mod no list of Claude's and no mode.
     let past = Path::new(&fx.home).join(".claude/history.jsonl");
@@ -1995,6 +2038,12 @@ fn far_pages(fx: &Fx, mgr: &pty::PtyManager, there: &pty::PtyManager, machine: &
     fs::remove_file(past).unwrap();
     assert!(list("servers").unwrap_err().contains("live link") && list("secrets").is_err());
     assert!(far.more(mgr, &t.id, |tab| Step::Mode { tab, mode: "plan".into() }).is_err());
+    // Without the mod nobody knows whether the box is empty, so no digit goes there.
+    // 1 does not even come that far: the stand-in does not say since when it rests, so an agent may run beside it.
+    for (digit, why) in [(0, "nokey"), (1, "works")] {
+        let said = far.more(mgr, &t.id, |tab| Step::Digit { tab, digit, at: None }).unwrap();
+        assert_eq!(said["out"], why, "{digit}");
+    }
     // What runs beside it there is read from here. Nothing of it is stopped without the mod.
     let mut talk = fs::OpenOptions::new().append(true).open(&said).unwrap();
     for line in [

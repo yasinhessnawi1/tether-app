@@ -53,7 +53,7 @@ describe("the queue", () => {
 
   it("writes what Tether says itself whole and without quotes", () => {
     const said = "A persona set this going, and Tether's guard was not there. Tether has stopped it.";
-    expect(q({ tabs: [tab("s1", { msg: said, own: true, error: true, since: 5 })] })[0]).toMatchObject({ text: said, error: true, at: 5, tab: "t-s1" });
+    expect(q({ tabs: [tab("s1", { msg: said, why: said, error: true, since: 5 })] })[0]).toMatchObject({ text: said, error: true, at: 5, tab: "t-s1" });
   });
 
   it("writes what Claude's hook says as it is, with what cannot be seen made seen", () => {
@@ -72,6 +72,10 @@ describe("the queue", () => {
     expect(q({ asks: [ask({ sent: "Yes", ignored: true })] })).toHaveLength(1);
     expect(q({ asks: [question("second", { at: 9, id: 2 }), question("first", { at: 5 })] }).map((w) => w.text)).toEqual(["first"]);
     expect(q({ asks: [written({ at: 1 }), question("stops it", { at: 5, id: 2 })] })[0].text).toBe("stops it");
+  });
+
+  it("says in Tether's own words why a tab waits, not as if its program had said it", () => {
+    expect(q({ tabs: [tab("s1", { why: "Its old Claude still runs there." })] })[0].text).toBe("Its old Claude still runs there.");
   });
 
   it("has the room, which is no session", () => {

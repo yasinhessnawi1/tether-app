@@ -174,8 +174,9 @@ export interface Maker {
   text(text: string): string;
 }
 
-/** `code`: marks the words of a program, as HTML; "" when it does not know the language. */
-export function maker(code: (text: string, lang: string) => string = () => ""): Maker {
+/** `code`: marks the words of a program, as HTML; "" when it does not know the language. `more`: what else a
+ *  page reads in plain words. What it makes of them is cleaned with the rest. */
+export function maker(code: (text: string, lang: string) => string = () => "", more: (md: InstanceType<typeof MarkdownIt>) => void = () => {}): Maker {
   const md = new MarkdownIt({ html: false, linkify: true, typographer: false });
   // Which ones lead somewhere is decided above; a refused one would show its marks.
   md.validateLink = () => true;
@@ -202,6 +203,7 @@ export function maker(code: (text: string, lang: string) => string = () => ""): 
   rules.code_block = (tokens, i) => block(tokens[i].content, "");
   rules.table_open = () => '<div class="tk-table"><table>\n';
   rules.table_close = () => "</table></div>\n";
+  more(md);
   // Cleaned on the way out, and not before: Markdown turns "&#x202E;" and "%E2%80%AE" into what they mean.
   return {
     html: (text) => seen(md.render(text), (c) => esc(visible(c))),

@@ -1,9 +1,14 @@
 import { api, type PersonaGoes, type PersonaNote, type PersonaSaid, type PersonaShown } from "../api";
 import { h } from "../dom";
 import { calmButton } from "./button";
+import { quiet } from "./parts";
 import { goesLines, IN_HEAD, noteActs, noteLine, STAYS_WITH_CLAUDE, timeOf } from "./pure";
+import { words } from "./talk";
+import type { Look } from "./words";
 
 const COUNT = 30;
+/** So many characters of an answer stand open. */
+const LONG = 240;
 /** So long after the last letter it looks. */
 const TYPED_MS = 250;
 
@@ -17,6 +22,8 @@ export interface KnownActs {
   told(text: string): void;
   /** The person changed a note, or it is gone. */
   changed(notes: PersonaNote[]): void;
+  /** Answers can be shown as they are meant: `update` once more. */
+  loaded(): void;
   /** Claude's conversation ends, and the next message begins a new one. */
   anew(): Promise<unknown>;
 }
@@ -42,13 +49,13 @@ export function mountKnown(acts: KnownActs): Known {
   let looked = 0;
   let wait: number | null = null;
 
-  const back = h("button", { class: "ses-btn ses-small", type: "button", onClick: acts.close }, "Back");
+  const back = h("button", { class: "tk-quiet", type: "button", onClick: acts.close }, "Back");
   const after = h("div", { role: "status" });
   const forNotes = h("div", null);
   const find = h("input", { class: "ses-input", type: "search", "aria-label": "Find in what was said", placeholder: "Find in what was said" });
   const list = h("div", null);
   const none = h("div", { class: "psn-dim" }, "Looking.");
-  const more = h("button", { class: "ses-btn ses-small", type: "button", hidden: true, onClick: () => void look(true) }, "Show older ones");
+  const more = h("button", { class: "tk-quiet", type: "button", hidden: true, onClick: () => void look(true) }, "Show older ones");
   const el = h(
     "div",
     { class: "psn-page psn-known" },
@@ -86,7 +93,7 @@ export function mountKnown(acts: KnownActs): Known {
   };
 
   const sure = (lines: HTMLElement[], yes: () => void, no: () => void) =>
-    h("div", { class: "psn-sure", role: "group", "aria-label": "Forget it?" }, lines, h("div", { class: "psn-foot" }, calmButton("Leave it", no, "leave"), calmButton("Forget it", yes, "forget it")));
+    h("div", { class: "psn-sure", role: "group", "aria-label": "Forget it?" }, lines, h("div", { class: "psn-foot" }, quiet(calmButton("Leave it", no, "leave")), calmButton("Forget it", yes, "forget it")));
 
   const p = (text: string) => h("p", null, text);
   const paths = (all: string[]) => h("ul", { class: "psn-paths" }, all.map((f) => h("li", null, f)));
@@ -121,8 +128,8 @@ export function mountKnown(acts: KnownActs): Known {
         : h(
             "div",
             { class: "psn-acts" },
-            noteActs(n).map((a) => calmButton(a.label, () => change(n, a.does), `${a.does} ${n.id}`)),
-            calmButton("Forget", () => ask(forNotes, { note: n.id }), `forget ${n.id}`),
+            noteActs(n).map((a) => ((b) => (a.does === "back" ? quiet(b) : b))(calmButton(a.label, () => change(n, a.does), `${a.does} ${n.id}`))),
+            quiet(calmButton("Forget", () => ask(forNotes, { note: n.id }), `forget ${n.id}`)),
           ),
     );
   };
@@ -161,15 +168,28 @@ export function mountKnown(acts: KnownActs): Known {
       (goes.in_head ? anew : back).focus();
     });
 
+  let made: Awaited<ReturnType<typeof words>> | null = null;
+  let refsAs: string | null = null;
+  /** What a short name in an answer opens now. */
+  let refs: Look = { at: 0, since: 0, known: {}, where: {} };
+  /** A long answer is one line that opens. */
+  const answered = (text: string): HTMLElement => {
+    const plain = made ? made.aloud(text, refs) : text;
+    if (!made || plain.length <= LONG) return h("div", { class: "psn-dim psn-typed" }, `${name}: ${plain}`);
+    const all = h("div", { class: "tk-words" });
+    made.fill(all, text, refs, false);
+    return h("details", { class: "psn-answered" }, h("summary", { class: "psn-dim" }, `${name}: ${plain.slice(0, LONG).replace(/\s+/g, " ").trim()} …`), all);
+  };
+
   const one = (s: PersonaSaid): HTMLElement => {
     const goes = asked !== null && "n" in asked && asked.n === s.n ? asked.goes : null;
     return h(
       "div",
       { class: "psn-knows" },
-      h("div", { class: "psn-session" }, h("div", { class: "psn-what" }, h("div", { class: "psn-typed" }, s.text), s.answer !== null && h("div", { class: "psn-dim psn-typed" }, `${name}: ${s.answer}`), h("div", { class: "psn-dim" }, timeOf(s.at, Date.now()) + (s.pasted ? `, ${s.pasted} ${s.pasted === 1 ? "part" : "parts"} pasted` : ""))), !goes && calmButton("Forget", () => void run(async () => {
+      h("div", { class: "psn-session" }, h("div", { class: "psn-what" }, h("div", { class: "psn-typed" }, s.text), s.answer !== null && answered(s.answer), h("div", { class: "psn-dim" }, timeOf(s.at, Date.now()) + (s.pasted ? `, ${s.pasted} ${s.pasted === 1 ? "part" : "parts"} pasted` : ""))), !goes && quiet(calmButton("Forget", () => void run(async () => {
             const got = await api.personaGoes(acts.id, s.n);
             ask(list, { n: s.n, goes: got });
-          }), `forget ${s.n}`)),
+          }), `forget ${s.n}`))),
       goes &&
         sure(
           [...goesLines(goes, name).map(p), ...(goes.transcripts.length ? [p(STAYS_WITH_CLAUDE), paths(goes.transcripts)] : [])],
@@ -210,12 +230,19 @@ export function mountKnown(acts: KnownActs): Known {
     else acts.close();
   });
   void look(false);
+  void words().then((w) => ((made = w), acts.loaded()), () => {});
 
   return {
     el,
     update(s) {
       name = s.name || "It";
+      if (made) refs = { ...refs, known: s.places, where: made.whereOf(s.overview) };
       const as = JSON.stringify(s.notes);
+      const ref = made ? JSON.stringify(s.places) : null;
+      if (ref !== refsAs) {
+        refsAs = ref;
+        if (asked === null) drawSaid();
+      }
       if (as === notesAs) return;
       notesAs = as;
       notes = s.notes;

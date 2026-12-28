@@ -118,7 +118,28 @@ mark = lambda line: sha("window\n" + sha("window\nvarde\n" + line))[:32]
 flat = lambda v: json.dumps(v, separators=(",", ":"))
 os.makedirs(place + "/talks")
 open(place + "/key", "w").write("window")
-said = [("The beds lie north and south. What comes next?", "The legend comes next. The beds are drawn."),
+# The first answer has all that an answer can have.
+marks = """## The legend comes next
+
+The beds are drawn, and **their colours** wait for you [q-12ab]. "Name the beds" says it is done and shows no proof [s-41c0].
+
+- **Seen:** twelve beds in `beds.csv`
+- **Not seen:** a print on paper, says [d-1111]
+  1. one page for the shed
+  2. one for the phone
+
+| Bed | Plant | Rows |
+|---|---|--:|
+| North 1 | **Beans** | 4 |
+| South 2 | Kale [s-41c0] | 11 |
+
+```ts
+const beds = rows.filter((r) => r.kind === "bed");
+```
+
+How a legend is read stands in [the guide](https://example.com/guide/legend). Both wait for one answer [q-12ab, d-1111]."""
+names = {"d-1111": "docs/STATE.md in garden-map", "q-12ab": "Which colour do the beds get, now that all twelve of them are on the map?", "s-41c0": "Name the beds"}
+said = [("The beds lie north and south. What comes next?", marks),
         ("The code of the greenhouse is 4711.", "I will remember the code."),
         ("That was too long for me. Use small words.", "I will. The legend is next.")]
 lines = [{"w": "a", "t": "talk", "at": now - 1200000, "session": session, "account": account, "instructions": "x", "open": []}]
@@ -126,7 +147,7 @@ for n, (typed, answer) in enumerate(said, 1):
     at = now - 1200000 + n * 60000
     lines += [{"w": "a", "t": "turn", "n": n, "at": at, "speaker": "owner", "parts": [{"typed": typed}]},
               {"w": "a", "t": "sent", "n": n, "at": at + 1000, "session": session, "speaker": "owner"},
-              {"w": "a", "t": "answer", "n": n, "at": at + 9000, "text": answer, "end": "answered"}]
+              {"w": "a", "t": "answer", "n": n, "at": at + 9000, "text": answer, **({"names": names} if answer == marks else {}), "end": "answered"}]
 with open(place + "/talks/varde.jsonl", "w") as f:
     for line in map(flat, lines):
         f.write(line[:-1] + ',"m":"' + mark(line) + '"}\n')
@@ -271,7 +292,7 @@ for r in $runs; do
         for v in ${TETHER_BEFORE:+before} weight; do
         [ "$v" = weight ] || echo "before:"
         [ -z "${TETHER_BEFORE:-}" ] || [ "$v" = before ] || echo "now:"
-        for w in start redraw rows places paint memory load hidden lines lines-corrected correction page; do
+        for w in start redraw rows places paint memory load hidden lines lines-corrected correction page load-page; do
           sed -n "s/.*smoke: weight $w ok (\\([-0-9.]*\\) \\(.*\\))\$/\\1 \\2/p" "$out/$v"-?.log | sort -n > "$fx/w"
           echo "$w: $(sed -n 3p "$fx/w") [$(cut -d' ' -f1 "$fx/w" | tr '\n' ' ')]"
         done

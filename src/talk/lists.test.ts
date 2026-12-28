@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { asText, atOnce, changes, commandsOf, files, findSaid, gaveOf, isForeign, isLong, mention, modeName, nearest, nowOf, ownWay, pick, rulesOf, saidOf, saysOf, serversOf, settingsOf, tasksOf, tokens, useOf, wordAt } from "./lists";
+import { ranThere, asksOf, skillsOf, staysFor, asText, atOnce, changes, commandsOf, files, findSaid, gaveOf, isForeign, isLong, mention, modeName, nearest, nowOf, ownWay, findOffers, pick, pluginsOf, rulesOf, saidOf, saysOf, serversOf, settingsOf, signs, tasksOf, tokens, useOf, wordAt } from "./lists";
+import type { Row } from "./pure";
 
 const RLO = String.fromCodePoint(0x202e);
 
@@ -120,6 +121,70 @@ it("writes the conversation as text", () => {
 
 it("folds only a long paste", () => {
   expect([isLong("a\n".repeat(30)), isLong("a".repeat(2001)), isLong("a\nb")]).toEqual([true, true, false]);
+});
+
+describe("plugins", () => {
+  const { installed, offered } = pluginsOf({
+    installed: [
+      { id: "zebra@shop", version: "1.0.0", scope: "user", on: true, errors: [], notes: [] },
+      { id: "heron" + RLO + "@shop", version: "2", scope: "project", on: false, errors: ["Is\nbroken", 4] },
+      { id: "own@skills-dir", scope: "user", on: true }, { id: "sent@synced", scope: "synced", on: true, required: true },
+      { id: "here@inline", scope: "session", on: true }, { id: "all@firm", scope: "managed", on: true }, { id: 4 }, null,
+    ],
+    offered: [{ id: "a@shop", about: "Counts herons", count: 3 }, { id: "b@shop", about: "Waters", count: 90 }, {}],
+  });
+  it("shows those with a fault first, and changes only what can be changed from here", () => {
+    expect(installed.map((p) => [p.name, p.from, p.on, p.can, p.updates])).toEqual([
+      ["heron<U+202E>", "shop", false, true, true], ["all", "firm", true, false, true], ["here", "inline", true, false, false],
+      ["own", "skills-dir", true, true, false], ["sent", "synced", true, false, false], ["zebra", "shop", true, true, true],
+    ]);
+    expect(installed[0].errors).toEqual(["Is broken"]);
+    expect(pluginsOf("odd")).toEqual({ installed: [], offered: [] });
+  });
+  it("offers the ones that most people have first, and finds them by a word", () => {
+    expect(offered.map((o) => o.name)).toEqual(["b", "a"]);
+    expect(findOffers(offered, "SHOP heron").map((o) => o.id)).toEqual(["a@shop"]);
+    const [all] = pluginsOf({ offered: [{ id: "c@shop", source: "./c" }], markets: { shop: "github x/shop" } }).offered;
+    expect([all.source, all.market, offered[0].source, offered[0].market]).toEqual(["./c", "github x/shop", "", ""]);
+    expect(pluginsOf({ offered: [{ id: "c@shop", source: "./c\u{E0100}" }] }).offered[0].source).toBe("");
+    expect([ownWay("/plugin"), ownWay("/plugin list")]).toEqual(["plugins", null]);
+  });
+});
+
+describe("what the person ran in the terminal", () => {
+  it("is the name of a command of Claude Code, and nothing else", () => {
+    const rows = [{ kind: "command", name: "/model", at: 5 }, { kind: "person", text: "/resume", at: 20 }, { kind: "command", name: "/resume", text: "a word", at: 30 }] as Row[];
+    expect([ranThere(rows, 10), ranThere(rows, 0), ranThere(rows, 40)]).toEqual(["/resume", "/model", null]);
+    expect(ranThere([{ kind: "command", name: "/secret-plan", at: 5 }] as Row[], 0)).toBe("another command");
+  });
+});
+
+describe("what stays in the terminal", () => {
+  it("says why, an alias as the one it stands for", () => {
+    expect([ownWay("/login"), ownWay("/login now"), ownWay("/undo")]).toEqual(["stay", null, "stay"]);
+    expect(staysFor("/login")).toMatch(/account/);
+    expect(staysFor("/undo")).toBe(staysFor("/rewind"));
+    expect(staysFor("/tags")).toMatch(/only in its terminal/);
+  });
+  it("lists what was added", () => {
+    expect(skillsOf([{ name: "b", source: "user", description: "Two\nlines" }, { name: "a", source: "plugin" }, { name: "help", source: "builtin" }, { name: "x" + RLO, source: "user" }, {}])).toEqual([
+      { name: "/a", about: "", from: "a plugin" }, { name: "/b", about: "Two lines", from: "yours or the project's" },
+    ]);
+  });
+});
+
+describe("a command that a plugin wants to run", () => {
+  const all = { command: "make it\n\tnow", more: [["plugin", "a@b"]], mark: "ab" };
+  it("is read as it is", () => {
+    expect(asksOf(all)).toEqual(all);
+    expect(asksOf({ ...all, command: "x".repeat(4000) })?.command).toHaveLength(4000);
+    expect(signs(all.command)).toBe("make it\u23CE\n\u21E5\tnow");
+  });
+  it("gets no yes when a part of it is missing or hidden", () => {
+    for (const command of [undefined, null, 4, "", " ", "a" + RLO, "a\u{E0100}b", "a\rb"]) expect(asksOf({ ...all, command })).toBeNull();
+    for (const bad of [{ mark: "" }, { mark: 1 }, { more: undefined }, { more: [["url", "a\u200Bb"]] }, { more: [["url"]] }]) expect(asksOf({ ...all, ...bad })).toBeNull();
+    expect(asksOf(null)).toBeNull();
+  });
 });
 
 describe("what runs beside a session", () => {

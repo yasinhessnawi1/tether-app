@@ -13,9 +13,11 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
 
+use crate::gate::Paper;
 use crate::pty::{Doing, PtyManager};
 use crate::status::State;
 use crate::talk::rows::{self, Kind};
+use crate::talk::{its_file, Its};
 
 const LOOK: Duration = Duration::from_secs(1);
 /// Where to look is looked for this often only.
@@ -132,6 +134,18 @@ pub struct Stand {
     pub beside: Option<bool>,
 }
 
+/// What runs beside the prompt, for whoever wants to press a key there. "Not known" is never "nothing".
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Beside {
+    Nothing,
+    /// A command or a watcher, which asks nothing.
+    Commands,
+    /// An agent or a workflow, which can ask something at any moment.
+    Agents,
+    #[default]
+    Unknown,
+}
+
 /// The disk was full when something last happened there: nothing of that was written, so what stands in the
 /// files proves no rest. It is not known then, and a terminal that says it works is believed.
 fn blind(s: &Says) -> bool {
@@ -155,7 +169,12 @@ fn no_room(transcript: &std::path::Path) -> bool {
 pub fn stand(s: &Says, now: u64) -> Stand {
     let is = |turn, beside| Stand { turn: Some(turn), beside };
     // After a second turn the terminal says "done", though a command still runs: measured. The file knows it.
-    let command = Some(s.status.as_deref() == Some("shell"));
+    let command = match s.status.as_deref() {
+        Some("shell") => Some(true),
+        Some("idle") => Some(false),
+        // It is missing, damaged or behind, or says a word that nobody knows.
+        _ => None,
+    };
     match s.own {
         Some(State::Idle) => return is(Doing::Rests, command),
         Some(State::Failed) => return is(Doing::Failed, command),
@@ -187,6 +206,20 @@ pub fn stand(s: &Says, now: u64) -> Stand {
     }
 }
 
+/// The one word on it for all that press keys. Only Claude's own whole file can say that no agent runs: "busy" as long
+/// as one does, "shell" for commands alone, measured. And only while nothing has happened since it was written.
+pub fn beside(s: &Says, now: u64) -> Beside {
+    let word = s.own_at * u64::from(s.own == Some(State::Busy));
+    let since = [Some(word), Some(s.began), s.end.over, s.end.quiet].into_iter().flatten().max().unwrap_or(0);
+    let holds = !s.damaged && !blind(s) && s.status_at > 0 && s.status_at + SAME >= since;
+    match (stand(s, now).beside, s.status.as_deref()) {
+        (Some(false), Some("idle")) if holds => Beside::Nothing,
+        (Some(true), Some("shell")) if holds => Beside::Commands,
+        (Some(true), Some("busy")) if !s.damaged => Beside::Agents,
+        _ => Beside::Unknown,
+    }
+}
+
 /// For the list of sessions, also those outside Tether: Claude's own file says "busy" while an agent works in the
 /// background, though the session stands at its prompt. When its turn was over; None: a turn runs.
 pub fn rests_since(status_at: u64, transcript: &std::path::Path) -> Option<u64> {
@@ -204,7 +237,9 @@ pub fn rests_since(status_at: u64, transcript: &std::path::Path) -> Option<u64> 
 pub struct Place {
     /// The program it is about. Another one may take its place in the same terminal.
     pid: Option<u32>,
-    file: Option<PathBuf>,
+    file: Option<Its>,
+    /// The version of this program and where it runs, once a file has said it.
+    knows: Option<(Option<String>, String)>,
     /// The session, and its transcript.
     script: Option<(String, PathBuf)>,
     sought: Option<Instant>,
@@ -220,12 +255,15 @@ pub struct Seen {
     /// The key that sends what stands in its box, and never answers a question. None: it has none, or this
     /// Claude Code is too old for it.
     pub key: Option<Vec<u8>>,
+    pub paper: Paper,
+    /// When a turn was over last.
+    pub turned: Option<u64>,
 }
 
 impl Place {
     #[cfg(test)]
     pub fn at(pid: Option<u32>, file: PathBuf) -> Place {
-        Place { pid, file: Some(file), ..Place::default() }
+        Place { pid, file: Some(Its::at(file)), ..Place::default() }
     }
 
     fn seek(&mut self) -> bool {
@@ -241,22 +279,42 @@ impl Place {
         if self.pid != pid {
             *self = Place { pid, ..Place::default() };
         }
-        let read = |p: &PathBuf| std::fs::read_to_string(p).ok().and_then(|t| crate::talk::file_of(&t));
-        let mut its = self.file.as_ref().and_then(read);
-        if its.is_none() && self.seek() {
-            self.file = pid.and_then(crate::talk::find_file);
-            its = self.file.as_ref().and_then(read);
+        // The session has ended there, and whoever comes next is another one.
+        if self.file.as_ref().is_some_and(|f| !f.runs()) {
+            *self = Place { pid, ..Place::default() };
         }
-        let (Some(file), Some(its)) = (&self.file, its) else { return Seen::default() };
-        let file = file.clone();
-        if self.script.as_ref().is_none_or(|(id, p)| *id != its.session || !p.is_file()) {
-            if self.script.as_ref().is_some_and(|(id, _)| *id != its.session) {
-                (self.script, self.sought) = (None, None);
-            }
-            (self.read, self.end) = (None, End::default());
-            // Before the first message there is none.
-            if self.seek() {
-                self.script = crate::talk::find_transcript(&file, &its).map(|p| (its.session.clone(), p));
+        let read = |p: &Path| {
+            let text = std::fs::read_to_string(p).map_err(|_| Paper::Gone)?;
+            crate::talk::file_of(&text).ok_or(Paper::Damaged)
+        };
+        // Claude may just be writing it.
+        let twice = |p: &Path| read(p).or_else(|_| {
+            std::thread::sleep(Duration::from_millis(20));
+            read(p)
+        });
+        let mut its = self.file.as_ref().map(|f| twice(&f.file));
+        if !matches!(its, Some(Ok(_))) && (self.seek() || keys) {
+            // One that was there and is gone stays one that was there.
+            self.file = its_file(self.file.take(), pid);
+            its = self.file.as_ref().map(|f| twice(&f.file));
+        }
+        let paper = match &its {
+            None => Paper::Never,
+            Some(Err(why)) => *why,
+            Some(Ok(f)) if f.damaged => Paper::Damaged,
+            Some(Ok(_)) => Paper::Whole,
+        };
+        if let (Some(file), Some(Ok(its))) = (self.file.clone(), &its) {
+            self.knows = Some((its.version.clone(), its.cwd.clone()));
+            if self.script.as_ref().is_none_or(|(id, p)| *id != its.session || !p.is_file()) {
+                if self.script.as_ref().is_some_and(|(id, _)| *id != its.session) {
+                    (self.script, self.sought) = (None, None);
+                }
+                (self.read, self.end) = (None, End::default());
+                // Before the first message there is none.
+                if self.seek() {
+                    self.script = crate::talk::find_transcript(&file.file, its).map(|p| (its.session.clone(), p));
+                }
             }
         }
         if let Some((_, script)) = &self.script {
@@ -269,14 +327,16 @@ impl Place {
                 self.full = Some(still_full(self.full, crate::shelf::now()));
             }
         }
-        let key = || {
-            let config = file.parent()?.parent()?;
-            crate::talk::keys::of(config, std::path::Path::new(&its.cwd)).send
-        };
-        let key = if keys && crate::talk::map::sends(its.version.as_deref()) { key() } else { None };
+        // The same program has the same keys, whatever became of its file.
+        let key = self.knows.as_ref().filter(|(version, _)| keys && crate::talk::map::sends(version.as_deref())).and_then(|(_, cwd)| {
+            let config = self.file.as_ref()?.file.parent()?.parent()?;
+            crate::talk::keys::of(config, Path::new(cwd)).send
+        });
+        let turned = self.end.over.max(self.end.quiet);
+        let Some(Ok(its)) = its else { return Seen { key, paper, turned, ..Seen::default() } };
         // One that Claude does not write any more says nothing of now.
         let (status, status_at) = if its.damaged { (None, 0) } else { (its.status, its.status_at) };
-        Seen { says: Says { own: None, own_at: 0, began: 0, status, status_at, waits_for: its.waits_for, damaged: its.damaged, full: self.full, end: self.end.clone() }, key }
+        Seen { says: Says { own: None, own_at: 0, began: 0, status, status_at, waits_for: its.waits_for, damaged: its.damaged, full: self.full, end: self.end.clone() }, key, paper, turned }
     }
 }
 
@@ -412,6 +472,59 @@ mod tests {
     }
 
     #[test]
+    fn only_a_whole_and_new_file_says_what_runs_beside_it() {
+        use super::Beside::*;
+        let busy = Some(State::Busy);
+        let over = |t| End { over: Some(t), ..End::default() };
+        let is = |s: Says| super::beside(&s, T + 100);
+        let file = |own, status: &str| Says { status_at: T, ..says(own, T - 10, status, over(T - 20)) };
+        for own in [busy, Some(State::Idle), Some(State::Failed), None] {
+            assert_eq!(is(file(own, "shell")), Commands, "{own:?}");
+            // While the terminal says that it works, the file is behind.
+            assert_eq!(is(file(own, "idle")), if own == busy { Unknown } else { Nothing }, "{own:?}");
+            // The terminal rests and the file is busy: one of them is behind.
+            assert_eq!(is(Says { status_at: T - 30, ..file(own, "busy") }), if own == busy || own.is_none() { Agents } else { Unknown }, "{own:?}");
+            for status in ["", "waiting", "shells", "Shell"] {
+                assert_eq!(is(file(own, status)), Unknown, "{own:?}: {status:?}");
+            }
+            for status in ["", "idle", "shell", "busy"] {
+                assert_eq!(is(Says { damaged: true, ..file(own, status) }), Unknown, "{own:?}: damaged {status:?}");
+            }
+        }
+        // what happened after it was written
+        assert_eq!(is(Says { own_at: T + SAME + 1, ..file(busy, "shell") }), Unknown, "the terminal has said something of what runs");
+        assert_eq!(is(Says { own_at: T + 90_000, ..file(Some(State::Idle), "shell") }), Commands, "it says again that it rests");
+        for status in ["idle", "shell"] {
+            assert_eq!(is(Says { began: T + SAME + 1, ..file(Some(State::Idle), status) }), Unknown, "a turn has begun");
+            assert_eq!(is(Says { end: over(T + SAME + 1), ..file(None, status) }), Unknown, "a turn was over");
+            assert_eq!(is(Says { status_at: 0, ..file(None, status) }), Unknown, "it does not say since when");
+            assert_eq!(is(Says { full: Some((T - 10, T + 10)), ..file(None, status) }), Unknown, "the disk was full");
+        }
+    }
+
+    #[test]
+    fn a_file_that_was_there_is_told_from_one_that_never_was() {
+        let dir = std::env::temp_dir().join(format!("tether-paper-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sessions")).unwrap();
+        let file = dir.join("sessions/7.json");
+        let whole = json!({ "sessionId": "0b0f6c1e-7a52-4d0e-9a51-3f0a8f0e1c14", "cwd": "/w", "status": "idle", "version": "2.1.358" }).to_string();
+        // Nobody has found one for this program.
+        assert_eq!(Place::default().look(None, true).paper, Paper::Never);
+        let mut place = Place::at(None, file.clone());
+        for (text, paper) in [(whole.clone(), Paper::Whole), (format!("{whole}}}"), Paper::Damaged), ("{\"sess".into(), Paper::Damaged), (String::new(), Paper::Damaged), (whole.clone(), Paper::Whole)] {
+            std::fs::write(&file, &text).unwrap();
+            let seen = place.look(None, true);
+            assert_eq!((seen.paper, seen.says.status.is_some()), (paper, paper == Paper::Whole), "{text:?}");
+            assert_eq!(seen.key.as_deref(), Some(&b"\x18\r"[..]), "the program is still the same: {text:?}");
+        }
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!((place.look(None, false).paper, place.look(None, true).paper), (Paper::Gone, Paper::Gone));
+        // Another program in the same terminal begins anew.
+        assert_eq!(place.look(Some(u32::MAX - 7), false).paper, Paper::Never);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn on_a_full_disk_the_files_prove_no_rest() {
         use Doing::*;
         let busy = Some(State::Busy);
@@ -451,9 +564,11 @@ mod tests {
     fn who_rests_or_asks_says_so_itself() {
         use Doing::*;
         for (own, status, turn, beside) in [
-            (Some(State::Idle), "busy", Some(Rests), Some(false)),
+            (Some(State::Idle), "busy", Some(Rests), None),
             (Some(State::Idle), "shell", Some(Rests), Some(true)),
-            (Some(State::Failed), "busy", Some(Failed), Some(false)),
+            (Some(State::Failed), "busy", Some(Failed), None),
+            (Some(State::Idle), "", Some(Rests), None),
+            (Some(State::Idle), "idle", Some(Rests), Some(false)),
             (Some(State::Asks), "busy", Some(Asks), None),
             (Some(State::Busy), "idle", Some(Works), None),
             (Some(State::Busy), "waiting", Some(Works), None),

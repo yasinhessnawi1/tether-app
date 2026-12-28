@@ -5,6 +5,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { api } from "../api";
 import type { AppCtx } from "../ctx";
 import { clear, h, isAbsolute, joinPath, slashes } from "../dom";
+import { Around } from "./around";
 import { folder, isWritten, type Ask } from "../notch/pure";
 import { IS_MAC, appKeys, mainKey } from "../platform";
 import { machineName } from "../names";
@@ -18,7 +19,7 @@ import { Box, type Saying } from "./box";
 import { card } from "./cards";
 import { draw, type Hands } from "./draw";
 import { Faces } from "./face";
-import { asText, atOnce, folderOf, nowOf, saidOf, type Now } from "./lists";
+import { asText, atOnce, folderOf, nowOf, ranThere, saidOf, type Now } from "./lists";
 import { Panels } from "./panels";
 import { above, blocks, emptyText, found, grown, isAtEnd, isAway, isLive, liveRows, since, stamp, stateWord, unknowns, unsure, type Block, type Facts, type Live, type Outcome, type Row, type Seen } from "./pure";
 import { Queue, type Waiting } from "./queue";
@@ -95,6 +96,8 @@ export class TalkPage {
   private readonly work: Work;
   /** The same in short, under the box. */
   private readonly runs: Runs;
+  /** Claude's own lines around its prompt. */
+  private readonly around: Around;
   private readonly toWork = h("button", { class: "tk-quiet tk-to-work", type: "button", "data-agent": "never", "aria-expanded": "false" }, "Work");
   /** Mode, effort, context and limits, as Claude said them last. */
   private said: Now | null = null;
@@ -211,6 +214,16 @@ export class TalkPage {
       },
       current: () => this.work.current,
       focus: () => this.focus(),
+      room: () => this.el.clientHeight * 0.3,
+      moved: () => this.settleSoon(),
+    });
+    this.around = new Around({
+      pty,
+      term: tab.view.term,
+      front: () => this.front && !document.hidden,
+      asked: () => this.asks.length > 0,
+      terminal: () => this.toTerminal(),
+      say: (text) => this.box.say(text, ["Go to the terminal", () => this.toTerminal()]),
       moved: () => this.settleSoon(),
     });
     this.toWork.addEventListener("click", (e) => e.isTrusted && this.work.toggle());
@@ -233,7 +246,7 @@ export class TalkPage {
       h("div", { class: "tk-head" }, this.name, this.where, this.state, this.unfoldAll, this.toWork, toTerminal),
       this.blocky,
       h("div", { class: "tk-body" }, this.finder, this.addressBar, this.scroller, this.below),
-      h("div", { class: "tk-foot" }, this.cards, this.panels.el, this.box.el, this.runs.el),
+      h("div", { class: "tk-foot" }, this.cards, this.panels.el, this.around.above, this.box.el, this.around.below, this.runs.el),
       this.work.el,
     );
     this.settleCards = onlyStill(this.cards, "button");
@@ -286,7 +299,7 @@ export class TalkPage {
       if (e.key === "Enter" && !e.isComposing) this.findStep(e.shiftKey ? -1 : 1);
     });
     on(document, "visibilitychange", () => (this.tell(), !document.hidden && this.soon()));
-    this.offs.push(this.ctx.on("text-size", () => this.box.fit()));
+    this.offs.push(this.ctx.on("text-size", () => (this.box.fit(), this.beside())), this.ctx.on("theme", () => this.around.soon()));
     const size = new ResizeObserver(() => (this.beside(), this.settle()));
     size.observe(this.scroller);
     // What comes into sight gets its real height only then.
@@ -333,6 +346,7 @@ export class TalkPage {
     this.panels.shut();
     this.work.shut();
     this.runs.end();
+    this.around.end();
     this.tab.pane.classList.remove("tk-front");
     for (const el of [this.el, this.why, this.back]) el.remove();
     void api.talkClose(this.pty).catch(() => {});
@@ -344,9 +358,16 @@ export class TalkPage {
     return this.tab.pane.classList.contains("tk-front");
   }
 
+  /** When the person went to the terminal by themselves. */
+  private went = 0;
+
   /** The other face, for the person who wants it. */
   toggle(): void {
     const keyboard = this.kept.faces.toggle();
+    if (keyboard) {
+      this.went = Date.now();
+      void api.talkCount("the person", []).catch(() => {});
+    }
     this.face();
     if (keyboard) this.tab.view.focus();
     else {
@@ -354,6 +375,8 @@ export class TalkPage {
       void this.ask();
       this.focus();
       this.soon();
+      // What was run there has been read by then.
+      window.setTimeout(() => this.front && (this.went = 0), 5000);
     }
   }
 
@@ -399,6 +422,7 @@ export class TalkPage {
       if (view) this.focus();
       else (document.activeElement as HTMLElement | null)?.blur();
     }
+    if (changes && view) this.around.soon();
     if (changes && view) (this.unseen ? this.openEnd() : this.settle());
     this.tell();
   }
@@ -477,6 +501,7 @@ export class TalkPage {
         this.face();
         // One that waited has come by itself, and takes no keyboard.
         if (!waiting) this.tab.view.focus();
+        if (text.startsWith("!") && (this.facts?.background || this.facts?.agents)) this.box.say("Something may still run beside this session and could ask you something, so this line stands in Claude's own box, and Enter there is yours.", ["Go to the terminal", () => this.toTerminal()]);
         break;
       case "works":
       case "asks":
@@ -730,10 +755,16 @@ export class TalkPage {
       for (const n of names) this.told.add(n);
       void api.talkCount("", names).catch(() => {});
     }
+    const ran = this.went ? ranThere(seen.rows, this.went) : null;
+    if (ran) {
+      this.went = 0;
+      void api.talkCount("the person then " + ran, []).catch(() => {});
+    }
     this.judge();
     this.head();
     this.drawBlocky();
     this.runs.see(this.facts);
+    this.around.see(this.facts);
     if (seen.facts.state !== "answers") this.stopped = false;
     this.box.see(this.facts);
     const at = JSON.stringify([seen.facts.live, seen.facts.state, seen.facts.session, seen.facts.mode]);
@@ -937,6 +968,7 @@ export class TalkPage {
   private beside(): void {
     const on = this.work.isOpen;
     this.runs.draw();
+    this.el.style.setProperty("--tk-high", this.el.clientHeight + "px");
     this.el.classList.toggle("has-side", on);
     this.toWork.setAttribute("aria-expanded", String(on));
     if (!on) return;
