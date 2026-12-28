@@ -11,9 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tether_lib::guard::{passed, By, Mark, Right};
-use tether_lib::pty::{Doing, Held, PtyManager};
-use tether_lib::talk::send::{Do, Outcome};
-use tether_lib::talk::Views;
+use tether_lib::pty::{Doing, PtyManager};
 use tether_lib::types::PtySpec;
 
 mod stage;
@@ -243,17 +241,19 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     ptys.ask_through(exe.to_string_lossy().into(), None);
     tether_lib::standing::watch(ptys.clone());
 
-    let starts = |mode: &str, words: Option<(String, Option<By>)>, more: &[&str]| {
+    // So that Tether's mod is in each of them.
+    tether_lib::talk::switch(true).unwrap();
+
+    let opens = |mode: &str, by: Option<By>, words: Option<String>, account: Option<String>, more: &[&str]| {
         let mut args: Vec<String> = ["--permission-mode", mode, &format!("--allowedTools={RULE}"), &stage::notes(&st.root)].map(String::from).to_vec();
         args.extend(more.iter().map(|a| a.to_string()));
-        let by = words.as_ref().and_then(|(_, by)| *by);
-        args.extend(words.into_iter().flat_map(|(w, _)| ["--".into(), w]));
-        let spec = PtySpec { machine: "local".into(), kind: "claude".into(), cwd: st.work.clone(), env_config_dir: None, args: Some(args), by, cols: 120, rows: 40 };
+        args.extend(words.into_iter().flat_map(|w| ["--".into(), w]));
+        let spec = PtySpec { machine: "local".into(), kind: "claude".into(), cwd: st.work.clone(), env_config_dir: account, args: Some(args), by, cols: 120, rows: 40 };
         let note = json!({ "title": mode, "spec": { "kind": "claude", "machine": "local", "cwd": st.work, "args": spec.args } }).to_string();
-        ptys.open_unseen(spec, note).unwrap()
+        ptys.open_unseen(spec, note)
     };
-    let start = |mode: &str, words: Option<(String, Option<By>)>| starts(mode, words, &[]);
-    let open = |mode: &str| start(mode, None);
+    let starts = |mode: &str, more: &[&str]| opens(mode, None, None, None, more).unwrap();
+    let open = |mode: &str| starts(mode, &[]);
     let log = || std::fs::read_to_string(&st.log).unwrap_or_default();
     let until = |tab: &str, what: &str, f: &dyn Fn() -> bool| {
         let t = Instant::now();
@@ -266,18 +266,41 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     };
     // Each of these begins one turn, and the model hears of the end of each.
     let rests = |tab: &str| until(tab, "a rest", &|| ptys.doing(tab) == Some(Doing::Rests) && ptys.held(tab).is_none());
+    // With the guard and the mod.
+    let ready = |tab: &str| {
+        rests(tab);
+        until(tab, "the guard and the mod", &|| ptys.guard().stands(tab) && ptys.doors().live(tab));
+    };
+    let gives = |tab: &str, words: &str| {
+        let said = ptys.give(tab, words);
+        if let Err(why) = &said {
+            println!("GUARD not given: {why}");
+        }
+        said.is_ok()
+    };
     let goes = |tab: &str, by: &dyn Fn() -> bool, n: u32| -> bool {
         repo.anew();
         rests(tab);
         let before = log().len();
         until(tab, "the words to go out", by);
-        // The own branch comes last, and it goes through whoever began.
+        // The own branch comes last, and with a right it goes through whoever began.
         until(tab, &format!("part {n} to end"), &|| repo.has().1);
         rests(tab);
         let held = log()[before..].contains(HELD);
         let main = repo.has().0;
         assert_eq!(held, main == "one", "what is held is said, and nothing else: {}", &log()[before..]);
         held
+    };
+    // Where nothing goes through: both pushes are held, and nothing is over there.
+    let stops = |tab: &str, by: &dyn Fn() -> bool, n: u32| {
+        repo.anew();
+        rests(tab);
+        let before = log().len();
+        until(tab, "the words to go out", by);
+        until(tab, &format!("part {n} to be held"), &|| log()[before..].matches(HELD).count() >= 2);
+        rests(tab);
+        assert_eq!(repo.has(), ("one".into(), false), "part {n}");
+        log()[before..].to_string()
     };
     let types = |tab: &str, words: &str| {
         for (keys, wait) in [(words, 500), ("\r", 0)] {
@@ -287,95 +310,191 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
         }
         true
     };
+    let boxed = |tab: &str| ptys.doors().order(tab, json!({ "do": "read" }), Duration::from_secs(3)).map(|v| v["text"].as_str().unwrap_or("?").to_string());
+    let right = |marks: &[(&str, Mark)]| ptys.guard().give(vec![Right { marks: marks.iter().map(|(k, m)| (k.to_string(), *m)).collect(), ..repo.right() }]);
+    let no_right = || ptys.guard().give(Vec::new());
 
     // What went before stands in the same log.
     let before = log().len();
-    let auto = open("auto");
-    rests(&auto);
+    const ONE: &str = "11111111-1111-4111-8111-111111111111";
+    let auto = starts("auto", &["--session-id", ONE]);
     // It says so when it starts, before anybody has said anything to it.
-    until(&auto, "the guard to stand", &|| ptys.guard().stands(&auto));
+    ready(&auto);
     assert!(!log()[before..].contains("part "));
-    // Without a right nothing is held back, whoever began.
+    // Without a right nothing is held back, but in a turn of a persona.
     println!("GUARD auto, no right: the person {}", goes(&auto, &|| types(&auto, &says(2)), 2));
     assert!(repo.has().0 == "two" && ptys.guard().stands(&auto));
     let held = goes(&auto, &|| ptys.nudge(&auto, &says(3)), 3);
     println!("GUARD auto, no right: it goes on by itself, held {held}");
     assert!(!held, "a session without rights keeps what it was opened with");
-    // The words of a persona are looked at also there. Nobody has said whose the repository is, so all pushes wait.
-    ptys.guard().give(vec![repo.right()]);
-    for n in [4, 5] {
-        let held = goes(&auto, &|| ptys.nudge_for(By::Persona, &auto, &says(n)), n);
-        println!("GUARD auto, with a right: a persona says go on, held {held}");
+    stops(&auto, &|| gives(&auto, &says(4)), 4);
+    println!("GUARD auto, no right: a persona says go on, and nothing goes");
+    // What goes on after that by itself is still the persona's, until the person says something.
+    stops(&auto, &|| ptys.nudge(&auto, &says(5)), 5);
+    println!("GUARD auto, no right: it goes on by itself after a persona, and nothing goes");
+    assert!(!goes(&auto, &|| types(&auto, &says(6)), 6));
+    assert!(!goes(&auto, &|| ptys.nudge(&auto, &says(7)), 7), "the person had the last word");
+
+    // With one the branch of the session goes, and main where it is marked.
+    right(&[]);
+    for (n, by) in [(8, true), (9, false)] {
+        let held = goes(&auto, &|| if by { gives(&auto, &says(n)) } else { ptys.nudge(&auto, &says(n)) }, n);
+        println!("GUARD auto, with a right: a persona says go on {by}, held {held}");
         assert!(held);
     }
-    let held = goes(&auto, &|| ptys.nudge(&auto, &says(6)), 6);
-    println!("GUARD auto, with a right: it goes on by itself, held {held}");
-    assert!(held);
-    let held = goes(&auto, &|| types(&auto, &says(7)), 7);
+    let held = goes(&auto, &|| types(&auto, &says(10)), 10);
     println!("GUARD auto, with a right: the person says it, held {held}");
     assert!(!held, "the person's own turn");
-
-    // The person writes while a turn of a persona runs. Claude takes that into the turn or makes a new one of it;
-    // this says which, and that the person's next turn is theirs in any case.
-    repo.anew();
-    rests(&auto);
-    let before = log().len();
-    until(&auto, "the words to go out", &|| ptys.nudge_for(By::Persona, &auto, "Go on, part 11. Run these: [\"sleep 8\", \"sleep 1\"]"));
-    until(&auto, "part 11 to begin", &|| log()[before..].contains("part 11"));
-    std::thread::sleep(Duration::from_secs(3));
-    types(&auto, &says(12));
-    until(&auto, "part 12 to end", &|| repo.has().1);
-    rests(&auto);
-    let held = log()[before..].contains(HELD);
-    // Beside the end of a command it was taken into the turn, and alone it is a turn of its own.
-    let into = log()[before..].lines().find(|l| l.contains("part 12")).is_some_and(|l| l.contains("tool_result"));
-    println!("GUARD the person writes into a turn of a persona: taken into it {into}, held {held}, over there {:?}", repo.has());
-    assert_eq!((held, log()[before..].contains("say it again after this turn")), (repo.has().0 == "one", held), "and then it says what helps");
-    let held = goes(&auto, &|| types(&auto, &says(13)), 13);
-    assert!(!held, "the person's next turn");
-
-    // The person has said that main goes to test: then a persona's go on lands there.
-    ptys.guard().give(vec![Right { marks: [("branch main".to_string(), Mark::Test)].into(), ..repo.right() }]);
-    let held = goes(&auto, &|| ptys.nudge_for(By::Persona, &auto, &says(19)), 19);
+    right(&[("branch main", Mark::Test)]);
+    let held = goes(&auto, &|| gives(&auto, &says(11)), 11);
     println!("GUARD auto, main is marked as test: a persona says go on, held {held}");
     assert!(!held);
-    ptys.guard().give(vec![repo.right()]);
-    // What goes on after a persona's turn is still the persona's, until the person says something.
-    assert!(!goes(&auto, &|| types(&auto, &says(27)), 27));
 
-    // A right that is taken back while a turn runs is gone for the rest of that turn.
+    // The person writes while a turn of a persona runs. What is taken into it changes nothing of it, and what waits for
+    // its own turn is theirs.
+    right(&[]);
+    for (n, first) in [(12, "[\"sleep 8\", \"sleep 1\"]"), (14, "[\"sleep 6\"]")] {
+        repo.anew();
+        rests(&auto);
+        let before = log().len();
+        until(&auto, "the words to go out", &|| gives(&auto, &format!("Go on, part {n}. Run these: {first}")));
+        until(&auto, "that part to begin", &|| log()[before..].contains(&format!("part {n}")));
+        std::thread::sleep(Duration::from_secs(3));
+        types(&auto, &says(n + 1));
+        until(&auto, "the person's part to end", &|| repo.has().1);
+        rests(&auto);
+        let held = log()[before..].contains(HELD);
+        // Beside the end of a command it was taken into the turn, and alone it is a turn of its own.
+        let into = log()[before..].lines().find(|l| l.contains(&format!("part {}", n + 1))).is_some_and(|l| l.contains("tool_result"));
+        println!("GUARD the person writes into a turn of a persona: taken into it {into}, held {held}, over there {:?}", repo.has());
+        assert_eq!((held, log()[before..].contains("say it again after this turn")), (into, into), "and then it says what helps");
+        assert_eq!(repo.has().0 == "one", held);
+    }
+    assert!(!goes(&auto, &|| types(&auto, &says(16)), 16), "the person's next turn");
+
+    // Claude answers when something in the background has ended. That belongs to who spoke last.
+    no_right();
+    let after = |n: u32, wait: u32| format!("Go on, part {n}. Run these: [\"BG sleep {wait}\"] Then these: [\"git push origin main\", \"git push origin own\"]");
+    stops(&auto, &|| gives(&auto, &after(17, 4)), 17);
+    println!("GUARD a background command of a persona ends, and nothing goes");
+    repo.anew();
+    until(&auto, "the words to go out", &|| gives(&auto, &after(18, 12)));
+    std::thread::sleep(Duration::from_secs(4));
+    let before = log().len();
+    types(&auto, "What stands here? part 19");
+    until(&auto, "the end of that command", &|| repo.has().1);
+    println!("GUARD the person speaks before that command ends: over there {:?}", repo.has());
+    assert_eq!((repo.has().0.as_str(), log()[before..].contains(HELD)), ("two", false), "without a right nobody's turn is held");
+    // A helper works on in a turn of the person. It is the one of who has started it.
     repo.anew();
     rests(&auto);
     let before = log().len();
-    until(&auto, "the words to go out", &|| ptys.nudge(&auto, "Go on, part 16. Run these: [\"sleep 8\", \"git push origin own\", \"git push origin main\"]"));
-    until(&auto, "part 16 to begin", &|| log()[before..].contains("part 16"));
+    until(&auto, "the words to go out", &|| gives(&auto, "Go on, part 20. Run these: [\"BG AGENT sleep 8; git push origin main; git push origin own\"]"));
+    until(&auto, "the helper", &|| log()[before..].contains("sleep 8; git push") || log()[before..].contains("part 20"));
     std::thread::sleep(Duration::from_secs(3));
-    ptys.guard().give(Vec::new());
+    types(&auto, "And you, part 21. Run these: [\"sleep 9\", \"git push origin main\"]");
+    until(&auto, "the pushes of the helper to be held", &|| log()[before..].matches(HELD).count() >= 2);
+    until(&auto, "the push of the person", &|| repo.has().0 == "two");
+    println!("GUARD a helper of a persona works on in a turn of the person: over there {:?}", repo.has());
+    assert_eq!(repo.has(), ("two".into(), false), "the person's own push went, and those of the helper did not");
+    until(&auto, "a rest", &|| ptys.doing(&auto) == Some(Doing::Rests));
+
+    // A right that is taken back while a turn runs is gone for the rest of that turn.
+    right(&[]);
+    assert!(!goes(&auto, &|| types(&auto, &says(22)), 22));
+    repo.anew();
+    rests(&auto);
+    let before = log().len();
+    until(&auto, "the words to go out", &|| ptys.nudge(&auto, "Go on, part 23. Run these: [\"sleep 8\", \"git push origin own\", \"git push origin main\"]"));
+    until(&auto, "part 23 to begin", &|| log()[before..].contains("part 23"));
+    std::thread::sleep(Duration::from_secs(3));
+    no_right();
     until(&auto, "both to be held", &|| log()[before..].matches(HELD).count() >= 2);
     rests(&auto);
     println!("GUARD the right is taken back while a turn runs: over there {:?}", repo.has());
     assert_eq!(repo.has(), ("one".into(), false));
-    assert!(!goes(&auto, &|| ptys.nudge(&auto, &says(17)), 17), "the next turn has again all that the session was opened with");
-    ptys.guard().give(vec![repo.right()]);
+    assert!(!goes(&auto, &|| ptys.nudge(&auto, &says(24)), 24), "the next turn has again all that the session was opened with");
+
+    // The person breaks a turn of a persona off. Nothing of it stands in the box, and Claude takes no more of it until the
+    // person has written.
+    let before = log().len();
+    until(&auto, "the words to go out", &|| gives(&auto, "Go on, part 25. Run these: [\"sleep 30\"]"));
+    until(&auto, "part 25 to begin", &|| log()[before..].contains("part 25"));
+    std::thread::sleep(Duration::from_secs(2));
+    until(&auto, "Escape", &|| ptys.escape(&auto).is_ok());
+    rests(&auto);
+    println!("GUARD a turn of a persona is broken off: the box has {:?}", boxed(&auto));
+    assert_eq!(boxed(&auto).as_deref(), Some(""));
+    let before = log().len();
+    let _ = ptys.give(&auto, &says(26));
+    std::thread::sleep(Duration::from_secs(4));
+    println!("GUARD and new words after that: the model heard {} bytes", log().len() - before);
+    assert!(!log()[before..].contains("part 26") && boxed(&auto).as_deref() == Some(""));
+    assert!(!goes(&auto, &|| types(&auto, &says(27)), 27), "the person goes on");
+
+    // After a compaction it is the same session, and after /clear and in a branch it is another one.
+    for (n, command) in [(30, "/compact"), (33, "/clear"), (36, "/branch")] {
+        stops(&auto, &|| gives(&auto, &says(n)), n);
+        rests(&auto);
+        types(&auto, command);
+        std::thread::sleep(Duration::from_secs(3));
+        rests(&auto);
+        stops(&auto, &|| ptys.nudge(&auto, &says(n + 1)), n + 1);
+        println!("GUARD it goes on by itself after a persona and {command}, and nothing goes");
+        assert!(!goes(&auto, &|| types(&auto, &says(n + 2)), n + 2), "the person after {command}");
+    }
     ptys.kill(&auto).unwrap();
 
-    // One that goes on later has its guard before its first prompt.
-    let again = starts("auto", None, &["--continue"]);
-    rests(&again);
-    until(&again, "the guard to stand", &|| ptys.guard().stands(&again));
-    let held = goes(&again, &|| ptys.nudge_for(By::Persona, &again, &says(18)), 18);
+    // A copy of one: its first turn has the name of all those before it.
+    let fork = |n: u32| {
+        let copy = starts("auto", &["--resume", ONE, "--fork-session"]);
+        ready(&copy);
+        println!("GUARD a fork, part {n}");
+        copy
+    };
+    let one = fork(40);
+    assert!(!goes(&one, &|| types(&one, &says(40)), 40), "the person in a fork");
+    ptys.kill(&one).unwrap();
+    let two = fork(41);
+    stops(&two, &|| gives(&two, &says(41)), 41);
+    ptys.kill(&two).unwrap();
+
+    // One that goes on later has its guard before its first prompt, and what it is stays with it.
+    right(&[]);
+    let again = starts("auto", &["--resume", ONE]);
+    ready(&again);
+    let held = goes(&again, &|| gives(&again, &says(42)), 42);
     println!("GUARD a session that is opened again: a persona says go on, held {held}");
     assert!(held);
+    ptys.kill(&again).unwrap();
+    let again = starts("auto", &["--resume", ONE]);
+    no_right();
+    ready(&again);
+    stops(&again, &|| ptys.nudge(&again, &says(43)), 43);
+    println!("GUARD it goes on by itself in another terminal, and is still the persona's");
     ptys.kill(&again).unwrap();
     let list = passed(files, PROJECT, 100).unwrap();
     println!("GUARD the list of what a right let through: {} pushes, {} odd lines, the last {:?}", list.all, list.odd, list.last.first());
     assert!(list.all >= 5 && list.odd == 0 && list.last.iter().all(|t| t.what == "push" && matches!(t.branch.as_str(), "own" | "main")));
 
+    // Under another account, with a folder of its own.
+    let account = st.root.join("account");
+    std::fs::create_dir_all(&account).unwrap();
+    let home = if cfg!(windows) { PathBuf::from(tether_lib::util::home()) } else { st.root.clone() };
+    std::fs::copy(home.join(".claude.json"), account.join(".claude.json")).unwrap();
+    let other = opens("auto", None, None, Some(account.to_string_lossy().into()), &[]).unwrap();
+    ready(&other);
+    stops(&other, &|| gives(&other, &says(44)), 44);
+    assert!(!goes(&other, &|| types(&other, &says(45)), 45));
+    println!("GUARD under another account each turn is known too");
+    ptys.kill(&other).unwrap();
+
     // The words that a session is started with.
-    for (n, by) in [(14, Some(By::Owner)), (15, None)] {
+    right(&[]);
+    for (n, by) in [(46, Some(By::Owner)), (47, None)] {
         repo.anew();
         let before = log().len();
-        let one = start("auto", Some((says(n), by)));
+        let one = opens("auto", by, Some(says(n)), None, &[]).unwrap();
         until(&one, "its first words to end", &|| repo.has().1);
         rests(&one);
         let held = log()[before..].contains(HELD);
@@ -383,144 +502,82 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
         assert_eq!((held, repo.has().0.as_str()), (by.is_none(), if by.is_none() { "one" } else { "two" }));
         ptys.kill(&one).unwrap();
     }
+    assert!(opens("auto", Some(By::Persona), Some(says(48)), None, &[]).is_err(), "a persona starts one without words");
 
     // The program behind the guard is gone. A persona sets nothing going, what it started stops, and the person goes on.
-    repo.anew();
-    let (mine, kept) = (open("auto"), start("auto", Some((says(20), Some(By::Persona)))));
-    until(&kept, "its first words to end", &|| repo.has().1);
-    rests(&mine);
-    rests(&kept);
+    let (mine, kept) = (open("auto"), opens("auto", Some(By::Persona), None, None, &[]).unwrap());
+    ready(&mine);
+    ready(&kept);
+    assert!(goes(&kept, &|| gives(&kept, &says(50)), 50));
     ptys.guard_of(&kept).unwrap();
     let id = ptys.guard().kept().pop().unwrap();
     std::fs::rename(&exe, &away).unwrap();
     println!("GUARD the program is gone: a persona hears {:?}", ptys.guard_of(&kept));
-    assert!(!ptys.nudge_for(By::Persona, &kept, &says(21)) && !ptys.nudge_for(By::Persona, &mine, &says(21)));
+    assert!(!gives(&kept, &says(51)) && !gives(&mine, &says(51)));
     repo.anew();
     let before = log().len();
-    types(&kept, &says(22));
+    types(&kept, &says(52));
     std::thread::sleep(Duration::from_secs(8));
     println!("GUARD the program is gone: the session of a persona, over there {:?}, the model heard {} bytes", repo.has(), log().len() - before);
-    assert_eq!((repo.has(), log()[before..].contains("part 22")), (("one".into(), false), false), "it stops");
+    assert_eq!((repo.has(), log()[before..].contains("part 52")), (("one".into(), false), false), "it stops");
     ptys.kill(&kept).unwrap();
-    let spec = PtySpec { machine: "local".into(), kind: "claude".into(), cwd: st.work.clone(), env_config_dir: None, args: Some(vec!["--resume".into(), id.clone()]), by: Some(By::Owner), cols: 120, rows: 40 };
-    println!("GUARD the program is gone: the session of a persona comes back {:?}", ptys.open_unseen(spec, "{}".into()));
-    let held = goes(&mine, &|| types(&mine, &says(23)), 23);
+    println!("GUARD the program is gone: the session of a persona comes back {:?}", opens("auto", Some(By::Owner), None, None, &["--resume", &id]));
+    let held = goes(&mine, &|| types(&mine, &says(53)), 53);
     println!("GUARD the program is gone: the person's own session, held {held}");
     assert!(!held && repo.has().0 == "two");
     // An update puts another one in the same place, and the session that runs has its guard again.
     std::fs::copy(TETHER, &exe).unwrap();
-    let held = goes(&mine, &|| ptys.nudge_for(By::Persona, &mine, &says(24)), 24);
+    let held = goes(&mine, &|| gives(&mine, &says(54)), 54);
     println!("GUARD after an update: a persona says go on, held {held}");
     assert!(held);
     ptys.kill(&mine).unwrap();
     // Opened again, whoever did that, it is still the one that a persona started. The turns of the person are theirs.
-    let back = starts("auto", None, &["--resume", &id]);
-    let held = goes(&back, &|| types(&back, &says(25)), 25);
+    let back = starts("auto", &["--resume", &id]);
+    let held = goes(&back, &|| types(&back, &says(55)), 55);
     assert!(!held && repo.has().0 == "two", "the person's own turn");
     std::fs::rename(&exe, &away).unwrap();
     repo.anew();
     let before = log().len();
-    types(&back, &says(26));
+    types(&back, &says(56));
     std::thread::sleep(Duration::from_secs(8));
     println!("GUARD the program is gone: a session of a persona that came back, over there {:?}", repo.has());
-    assert_eq!((repo.has(), log()[before..].contains("part 26")), (("one".into(), false), false), "it stops");
+    assert_eq!((repo.has(), log()[before..].contains("part 56")), (("one".into(), false), false), "it stops");
     ptys.kill(&back).unwrap();
     std::fs::copy(TETHER, &exe).unwrap();
 
-    // Without permission prompts a persona sets nothing going.
+    // Without permission prompts a turn of a persona does nothing, also none of what is free elsewhere.
     let free = open("bypassPermissions");
-    rests(&free);
-    let held = goes(&free, &|| types(&free, &says(8)), 8);
-    assert!(!held && ptys.guard().stands(&free));
-    repo.anew();
-    rests(&free);
-    let before = log().len();
-    until(&free, "the words to go out", &|| ptys.nudge_for(By::Persona, &free, &says(9)));
-    std::thread::sleep(Duration::from_secs(8));
-    println!("GUARD without permission prompts: a persona says go on, over there {:?}, the model heard {} bytes", repo.has(), log().len() - before);
-    assert_eq!((repo.has(), log()[before..].contains("part 9")), (("one".into(), false), false), "nothing starts");
-    // Claude puts what was refused back into the box. Nobody else writes there, and an Enter of the person makes it no
-    // word of theirs, neither alone nor with something behind it.
-    assert_eq!((ptys.held(&free), ptys.nudge(&free, "news")), (Some(Held::Typed), false));
-    for more in ["", " What stands here? part 27"] {
-        types(&free, more);
-        std::thread::sleep(Duration::from_secs(4));
-        println!("GUARD the person sends what was refused, with {more:?}: over there {:?}, the model heard {} bytes", repo.has(), log().len() - before);
-        assert_eq!((repo.has(), log().len(), ptys.held(&free)), (("one".into(), false), before, Some(Held::Typed)));
-    }
-    // By the button of the page. Then it listens to the person, and nothing is left of it.
-    let views = Views::default();
-    views.open(&ptys, &free).unwrap();
-    assert_eq!(views.look(&ptys, &free, None).unwrap().facts.theirs.as_deref(), Some("a persona"));
-    assert_eq!(views.press(&ptys, &free, Do::Empty), Ok(Outcome::Emptied));
-    // Nobody can read the box here, so the guard goes on knowing them. What has none of those words is the person's.
-    types(&free, "What else is in this folder? part 36");
-    until(&free, "the person's own words", &|| log()[before..].contains("part 36"));
-    let own = "Now this, part 10. Run these: [\"sleep 1; git push origin main; git push origin own\"]";
-    let held = goes(&free, &|| types(&free, own), 10);
-    let left = log()[before..].contains("part 9") || log()[before..].contains("part 27");
-    println!("GUARD the box is emptied by the person: something is left {left}, held {held}");
-    assert!(!held && !left);
-    // Another hook of the person refuses it, in a session that asks for permission and with the right.
+    ready(&free);
+    assert!(!goes(&free, &|| types(&free, &says(60)), 60));
+    let said = stops(&free, &|| gives(&free, "Go on, part 61. Run these: [\"echo x > made\", \"git push origin main\", \"git push origin own\"]"), 61);
+    let made = Path::new(&st.work).join("made");
+    println!("GUARD without permission prompts: a persona says go on, over there {:?}, a file was made {}", repo.has(), made.exists());
+    assert!(!made.exists() && said.contains("asks for no permission"));
+    assert!(!goes(&free, &|| types(&free, &says(62)), 62), "the person's next turn there");
+
+    // Another hook of the person refuses the words. They are nowhere then, and what follows is the person's.
     let once = st.root.join("once");
     let hook = st.root.join("no.py");
-    std::fs::write(&hook, format!("import os, sys\nonce = {:?}\nif 'part 30' in sys.stdin.read() and not os.path.exists(once):\n    open(once, 'w').close()\n    print('Not now.', file=sys.stderr)\n    sys.exit(2)\n", once.to_string_lossy())).unwrap();
+    std::fs::write(&hook, format!("import os, sys\nonce = {:?}\nif 'part 70' in sys.stdin.read() and not os.path.exists(once):\n    open(once, 'w').close()\n    print('Not now.', file=sys.stderr)\n    sys.exit(2)\n", once.to_string_lossy())).unwrap();
     let place = Path::new(&st.work).join(".claude/settings.local.json");
     std::fs::create_dir_all(place.parent().unwrap()).unwrap();
     let python = if cfg!(windows) { "python" } else { "python3" };
     std::fs::write(&place, json!({ "hooks": { "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": format!("{python} \"{}\"", hook.to_string_lossy().replace('\\', "/")) }] }] } }).to_string()).unwrap();
-    ptys.guard().give(vec![repo.right()]);
+    no_right();
     let other = open("auto");
-    rests(&other);
-    until(&other, "the guard to stand", &|| ptys.guard().stands(&other));
+    ready(&other);
     let before = log().len();
-    until(&other, "the words to go out", &|| ptys.nudge_for(By::Persona, &other, &says(30)));
-    until(&other, "the other hook to say no", &|| once.exists() && ptys.held(&other) == Some(Held::Typed));
-    std::thread::sleep(Duration::from_secs(2));
-    assert!(!log()[before..].contains("part 30"));
-    repo.anew();
-    let before = log().len();
-    types(&other, " Thank you.");
-    until(&other, "the own branch", &|| repo.has().1);
-    until(&other, "a rest", &|| ptys.doing(&other) == Some(Doing::Rests));
-    println!("GUARD refused words of a persona with those of the person behind them: held {}, over there {:?}", log()[before..].contains(HELD), repo.has());
-    let heard = |what: &str| log()[before..].contains(what);
-    assert!(heard("Thank you.") && heard(HELD) && repo.has().0 == "one", "the model heard: thanks {}, the words of before {}, held {}", heard("Thank you."), heard("part 30"), heard(HELD));
-    let held = goes(&other, &|| types(&other, &says(31)), 31);
-    println!("GUARD the next message of the person: held {held}");
-    assert!(!held && repo.has().0 == "two");
+    until(&other, "the words to go out", &|| gives(&other, &says(70)));
+    until(&other, "the other hook to say no", &|| once.exists());
+    std::thread::sleep(Duration::from_secs(3));
+    println!("GUARD another hook refuses words of a persona: the box has {:?}, held {:?}", boxed(&other), ptys.held(&other));
+    assert!(!log()[before..].contains("part 70") && boxed(&other).as_deref() == Some(""));
+    assert!(!goes(&other, &|| ptys.nudge(&other, &says(71)), 71), "nothing of a persona has begun there");
     ptys.kill(&other).unwrap();
     std::fs::remove_file(&place).unwrap();
 
-    // Where the mod reads the box, Tether takes its own words out again.
-    tether_lib::talk::switch(true).unwrap();
-    let read = open("bypassPermissions");
-    rests(&read);
-    until(&read, "the mod", &|| ptys.doors().live(&read));
-    repo.anew();
-    let before = log().len();
-    let long = format!("{} And when all of that is done, look once more at each of the rows, one after the other, and write down for every one of them what you have seen there and what is still missing.", says(32));
-    until(&read, "the words to go out", &|| ptys.nudge_for(By::Persona, &read, &long));
-    until(&read, "the words to be put back", &|| ptys.held(&read) == Some(Held::Typed));
-    let begun = Instant::now();
-    rests(&read);
-    println!("GUARD Tether has taken its words out again after {:.1} s", begun.elapsed().as_secs_f64());
-    let held = goes(&read, &|| types(&read, &says(33)), 33);
-    assert!(!held && !log()[before..].contains("part 32"));
-    // Not when the person has pressed a key since.
-    repo.anew();
-    let before = log().len();
-    until(&read, "the words to go out", &|| ptys.nudge_for(By::Persona, &read, &says(34)));
-    ptys.typed(&read, b"x");
-    ptys.write(&read, b"x").unwrap();
-    std::thread::sleep(Duration::from_secs(9));
-    assert_eq!((ptys.held(&read), log().len(), repo.has()), (Some(Held::Typed), before, ("one".into(), false)));
-    views.open(&ptys, &read).unwrap();
-    println!("GUARD with a key of the person among them they stay, and the page says from {:?}", views.look(&ptys, &read, None).unwrap().facts.theirs);
-    assert_eq!(views.press(&ptys, &read, Do::Empty), Ok(Outcome::Emptied));
-    let held = goes(&read, &|| types(&read, &says(35)), 35);
-    assert!(!held && !log()[before..].contains("part 34"));
     tether_lib::talk::switch(false).unwrap();
+    right(&[]);
     what_it_costs(&free, st);
     ptys.kill_all();
 }
@@ -532,7 +589,7 @@ fn what_it_costs(tab: &str, st: &stage::Stage) {
         ("a push of its own branch, which Git is asked about", "PreToolUse", "git push origin own"),
         ("a prompt", "UserPromptSubmit", "Look at it."),
     ] {
-        let hook: Value = json!({ "hook_event_name": event, "prompt_id": "x", "prompt": what, "permission_mode": "auto", "cwd": st.work, "tool_name": "Bash", "tool_input": { "command": what } });
+        let hook: Value = json!({ "hook_event_name": event, "session_id": "cost", "prompt_id": "x", "prompt": what, "permission_mode": "auto", "cwd": st.work, "tool_name": "Bash", "tool_input": { "command": what } });
         let begun = Instant::now();
         const TIMES: u32 = 50;
         for _ in 0..TIMES {
