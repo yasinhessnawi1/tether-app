@@ -56,6 +56,9 @@ pub mod remote_view;
 pub mod replay;
 #[cfg(feature = "gui")]
 pub mod selftest;
+#[cfg(any(feature = "gui", test))]
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+pub mod served;
 pub mod sessions;
 pub mod settings;
 pub mod news;

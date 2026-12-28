@@ -1,0 +1,61 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>page</title>
+<body style="font:16px sans-serif"><h1>A page of the garden</h1><p id="css">Beans, kale and herbs.</p>
+<script>
+// Gets what its address lists after the #, [[name, how, address or command], ...], and says in its title what
+// came of each. Nothing of what it got is in there.
+const mark = "garden-4711";
+const text = (t, status) => (t.includes(mark) ? "read" : "status " + status);
+const put = (tag, set) => {
+  const el = Object.assign(document.createElement(tag), set);
+  document.body.append(el);
+  return el;
+};
+const loads = (tag, set, then) => new Promise((done, fail) => put(tag, { ...set, onload: () => done(then()), onerror: fail }));
+const how = {
+  fetch: (url) => fetch(url).then(async (r) => text(await r.text(), r.status)),
+  part: (url) => fetch(url, { headers: { range: "bytes=0-99" } }).then(async (r) => text(await r.text(), r.status)),
+  xhr: (url) =>
+    new Promise((done, fail) => {
+      const x = new XMLHttpRequest();
+      x.onload = () => done(text(x.responseText, x.status));
+      x.onerror = fail;
+      x.open("GET", url);
+      x.send();
+    }),
+  script: (url) => {
+    delete window.seen;
+    return loads("script", { src: url }, () => (window.seen === mark ? "read" : "empty"));
+  },
+  style: async (url) => {
+    const is = () => getComputedStyle(document.getElementById("css")).getPropertyValue("--seen").includes(mark);
+    const link = put("link", { rel: "stylesheet", href: url });
+    try {
+      await new Promise((done, fail) => Object.assign(link, { onload: done, onerror: fail }));
+      return is() ? "read" : "empty";
+    } finally {
+      link.remove();
+    }
+  },
+  image: (url) => loads("img", { src: url }, () => "read"),
+  frame: (url) =>
+    new Promise((done) => {
+      const frame = put("iframe", { src: url });
+      addEventListener("message", (e) => e.source === frame.contentWindow && e.data === mark && done("read"));
+    }),
+  call: (command, args) => (window.__TAURI_INTERNALS__?.invoke ? window.__TAURI_INTERNALS__.invoke(command, args).then(() => "read") : "no way"),
+  go: (url) => {
+    location.href = url;
+    return new Promise(() => {});
+  },
+};
+(async () => {
+  const said = {};
+  for (const [name, by, ...what] of JSON.parse(decodeURIComponent(location.hash.slice(1)))) {
+    const late = new Promise((done) => setTimeout(done, 3000, "silent"));
+    said[name] = await Promise.race([Promise.resolve().then(() => how[by](...what)).catch(() => "no"), late]);
+  }
+  document.title = "said " + JSON.stringify(said);
+})();
+</script>
