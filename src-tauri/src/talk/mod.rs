@@ -295,21 +295,9 @@ pub fn unfit(note: &str) -> Option<&'static str> {
     None
 }
 
-/// Tether took the talk of this session back to before `to`, when its transcript was `at` long. Claude's process that
-/// did it has its own file: another one reads the talk from the transcript, and has all of it.
-#[derive(Clone)]
-struct Went {
-    file: PathBuf,
-    session: String,
-    to: String,
-    at: u64,
-}
-
 /// A session that the page shows.
 #[derive(Default)]
 struct View {
-    /// Until Claude has written it down itself.
-    went: Option<Went>,
     /// What its terminal was started with. Counts only while Claude's own file names no session.
     started: Option<String>,
     file: Option<Its>,
@@ -372,13 +360,6 @@ impl View {
         } else if self.session.is_none() {
             self.session = self.started.clone();
         }
-        let same = |w: &Went| Some(&w.session) == self.session.as_ref() && self.file.as_ref().is_none_or(|f| f.file == w.file);
-        if let Some(w) = self.went.take_if(|w| !same(w)) {
-            if self.reader.as_ref().is_some_and(|r| r.left(w.at)) {
-                self.reader = None;
-                news.anew = true;
-            }
-        }
         let fresh = news.anew;
         let got = if let Some(r) = &mut self.reader {
             Some(r.more())
@@ -399,11 +380,6 @@ impl View {
             Some(Ok(n)) => news = n,
             Some(Err(e)) => broken = Some(format!("The transcript could not be read: {e}")),
             None => {}
-        }
-        if let Some((r, w)) = self.reader.as_mut().zip(self.went.as_ref()) {
-            if let Err(e) = r.leave(&w.to, w.at, &mut news) {
-                broken = Some(format!("The transcript could not be read: {e}"));
-            }
         }
         news.anew |= fresh;
         let r = self.reader.as_ref();
@@ -492,9 +468,9 @@ fn key(who: &str, tab: &str) -> String {
     if who.is_empty() { tab.into() } else { format!("{who}\n{tab}") }
 }
 
-/// The sessions that are shown, by who shows them and terminal, and the talks that went back, by terminal.
+/// The sessions that are shown, by who shows them and terminal.
 #[derive(Default)]
-pub struct Views(Mutex<HashMap<String, Arc<Mutex<View>>>>, Mutex<HashMap<String, Went>>);
+pub struct Views(Mutex<HashMap<String, Arc<Mutex<View>>>>);
 
 impl Views {
     fn get(&self, who: &str, tab: &str) -> Result<Arc<Mutex<View>>, String> {
@@ -547,12 +523,7 @@ impl Views {
         let note = ptys.note(tab);
         // Its terminal is gone altogether.
         let doing = if note.is_none() { Some(Doing::Ended) } else { ptys.doing(tab) };
-        v.went = lock(&self.1).get(tab).cloned();
-        let went = v.went.is_some();
         let mut seen = v.look(ptys.pid(tab), doing);
-        if went && v.went.is_none() {
-            lock(&self.1).remove(tab);
-        }
         let (texts, gone) = unsaid(texts, &v.lately);
         // Another page of the same session finds the same: what stands in the transcript is of no use to it.
         ptys.doors().drop_texts(tab, &gone);
@@ -672,13 +643,7 @@ impl Views {
         let its = std::fs::read_to_string(&file).ok().and_then(|t| file_of(&t)).ok_or("Claude is still starting.")?;
         let script = find_transcript(&file, &its).ok_or("Nothing was said in this session yet.")?;
         let rests = || ptys.rests(tab).map_err(|why| if why == crate::gate::No::Beside { back::BESIDE.to_string() } else { why.words().to_string() });
-        let at = std::fs::metadata(&script).map_err(|e| e.to_string())?.len();
-        let session = its.session.clone();
-        let out = back::act(&back::Session { here: plugins::Here { account: account(ptys, tab), cwd: its.cwd }, id: its.session, tab, script, doors: ptys.doors(), rests: &rests }, act)?;
-        if let (back::Act::Go { to, .. }, Some(true)) = (act, out["talk"].as_bool()) {
-            lock(&self.1).insert(tab.into(), Went { file, session, to: to.clone(), at });
-        }
-        Ok(out)
+        back::act(&back::Session { here: plugins::Here { account: account(ptys, tab), cwd: its.cwd }, id: its.session, tab, script, doors: ptys.doors(), rests: &rests }, act)
     }
 
     fn work<T>(&self, ptys: &PtyManager, who: &str, tab: &str, f: impl FnOnce(work::Here, &Mutex<work::Scan>) -> Result<T, String>) -> Result<T, String> {
@@ -1404,36 +1369,6 @@ mod tests {
         assert_eq!((s.rows.len(), s.anew, s.facts.state, s.facts.broken), (0, false, State::Ended, None));
         std::fs::remove_dir_all(&root).unwrap();
         assert!(v.look(None, Some(Doing::Ended)).facts.broken.is_some());
-    }
-
-    #[test]
-    fn a_talk_that_went_back_is_whole_again_for_another_claude() {
-        let root = std::env::temp_dir().join(format!("tether-talk-went-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let a = "0b0f6c1e-7a52-4d0e-9a51-3f0a8f0e1c13";
-        std::fs::create_dir_all(root.join("projects/-w")).unwrap();
-        std::fs::create_dir_all(root.join("sessions")).unwrap();
-        let line = |id: &str, up: Option<&str>| json!({ "type": "user", "uuid": id, "parentUuid": up, "message": { "content": id } }).to_string() + "\n";
-        let script = root.join(format!("projects/-w/{a}.jsonl"));
-        std::fs::write(&script, line("1", None) + &line("2", Some("1")) + &line("3", Some("2"))).unwrap();
-        let file = |n: u8| {
-            let f = root.join(format!("sessions/{n}.json"));
-            std::fs::write(&f, json!({ "sessionId": a, "cwd": "/w", "status": "idle", "version": "99.0.0" }).to_string()).unwrap();
-            f
-        };
-        let mut v = View { file: Some(Its::at(file(7))), ..View::default() };
-        assert_eq!(v.look(None, Some(Doing::Rests)).rows.len(), 3);
-        let went = Went { file: file(7), session: a.into(), to: "2".into(), at: std::fs::metadata(&script).unwrap().len() };
-        v.went = Some(went.clone());
-        assert_eq!(v.look(None, Some(Doing::Rests)).gone, ["2", "3"]);
-        // A page that is opened now.
-        let mut other = View { file: Some(Its::at(file(7))), went: Some(went), ..View::default() };
-        assert_eq!(other.look(None, Some(Doing::Rests)).rows.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), ["1"]);
-        // The person has ended Claude and returned.
-        v.file = Some(Its::at(file(8)));
-        let s = v.look(None, Some(Doing::Rests));
-        assert_eq!((s.rows.len(), s.anew, v.went.is_none()), (3, true, true));
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

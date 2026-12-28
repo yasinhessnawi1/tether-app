@@ -175,15 +175,17 @@ fn back_to_an_earlier_message_and_the_real_claude() {
     p.says("Once more");
     assert_eq!(p.rows.iter().filter(|r| r.kind == Kind::Person).map(|r| r.text.as_str()).collect::<Vec<_>>(), ["Hello there", "Once more"]);
 
-    // It ends before the next message, and the person returns: what Claude has then stands on the page.
+    // It ends before the next message, and the person returns: Claude goes on from the shorter talk, and the page shows that.
     let v = p.go(&p.rows.iter().find(|r| r.text == "Once more").unwrap().id.clone(), None, true);
     assert_eq!(v["talk"], json!(true));
     p.until("the shorter page again", |_, rows| !rows.iter().any(|r| r.text == "Once more"));
     p.views.restart(&p.ptys, &p.tab).unwrap();
     p.until("the mod after the return", |f, _| f.live && f.state == State::Prompt);
-    eprintln!("after the return the page has {:?}", said(&p));
+    p.look();
+    assert_eq!(said(&p), ["Hello there"]);
+    let views = Views::default();
+    assert_eq!(views.open(&p.ptys, &p.tab).unwrap().rows.iter().filter(|r| r.kind == Kind::Person).count(), 1, "a page that is opened then");
     p.says("Back again");
-    eprintln!("and after the next message {:?}", said(&p));
-    assert_eq!(said(&p).last().unwrap(), "Back again");
+    assert_eq!(said(&p), ["Hello there", "Back again"]);
     p.ptys.kill_all();
 }

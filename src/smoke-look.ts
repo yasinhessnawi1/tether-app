@@ -3454,7 +3454,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           await click(one(".tk-sheet button", "Done"));
           field().value = "";
           field().dispatchEvent(new Event("input", { bubbles: true }));
-          // Another Claude has the whole talk again.
+          // Something else is there: the card belongs to what was.
           again = true;
           await must(() => !shown(".tk-ends").length && /Done: And one for the wall/.test(page().innerText), "the whole talk did not come again");
         } finally {
