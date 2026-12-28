@@ -36,7 +36,7 @@ const must = async (what: () => boolean, why: string | (() => string), ms = 5000
 const named = (el: Element | null): string => (el ? el.tagName.toLowerCase() + (el.className ? "." + String(el.className).split(" ").join(".") : "") : "nothing");
 
 // Key codes of a Mac.
-const KEY = { tab: "48", escape: "53", enter: "36", backquote: "50", b: "11", y: "16", e: "14", l: "37", t: "17", one: "18", two: "19", nine: "25", n: "45", w: "13", j: "38", equal: "24", minus: "27", zero: "29", down: "125", up: "126", home: "115", end: "119", q: "12", f: "3", p: "35", del: "51", comma: "43", left: "123", right: "124", f10: "109" };
+const KEY = { a: "0", tab: "48", escape: "53", enter: "36", backquote: "50", b: "11", y: "16", e: "14", l: "37", t: "17", one: "18", two: "19", nine: "25", n: "45", w: "13", j: "38", equal: "24", minus: "27", zero: "29", down: "125", up: "126", home: "115", end: "119", q: "12", f: "3", p: "35", del: "51", comma: "43", left: "123", right: "124", f10: "109" };
 
 export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<void> {
   const claude = hd.claude!;
@@ -64,7 +64,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   /** Written as on a Mac. Elsewhere Tether's keys have Ctrl+Shift, and those for the size of text Ctrl. */
   const held = (code: string, mods: string[]) => {
     if (IS_MAC || !mods.includes("command")) return mods;
-    return code === KEY.minus || code === KEY.zero ? ["control"] : ["control", "shift"];
+    return code === KEY.minus || code === KEY.zero || code === KEY.a ? ["control"] : ["control", "shift"];
   };
   const key = (code: string, ...mods: string[]) => hand("key " + code + (mods.length ? " " + held(code, mods).join(",") : ""));
   const click = async (el: HTMLElement, button = "left"): Promise<void> => {
@@ -2813,7 +2813,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
         if (out || one(".tk-box").getBoundingClientRect().bottom > edge.bottom + 1) throw new Error(what + " leaves the page: " + named(out ?? one(".tk-box")));
       };
       const wipe = async () => {
-        await key("0", "command");
+        await key(KEY.a, "command");
         await key("51");
         await must(() => !field().value, "the box was not emptied");
       };
