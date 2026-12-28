@@ -3799,13 +3799,38 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     }
   });
 
-  await check("answers and drafts on the page", async () => {
-    // What the person says no, chooses or types here arrives as that, and nothing they wrote goes away.
+  /** With pages switched on, in a session that is in sight without scrolling. */
+  const paged = async (work: (name: string, real: { show: typeof api.askShow; list: typeof api.talkList; stop: typeof api.talkStop }) => Promise<string>): Promise<string> => {
     if (!env.pictures) throw new Skip("TETHER_SMOKE_PICTURES is not set");
+    const tells = (line: string) => claude.sendText(line + "\r");
+    const name = "Name the beds";
+    await wants("Sessions as pages");
+    await must(() => dialogTitle() === "Sessions as pages", "the menu did not open the setting");
+    await click(one(".ses-modal .ses-primary", "Switch on"));
+    await noDialog();
+    const real = { show: api.askShow, list: api.talkList, stop: api.talkStop };
+    try {
+      if (shown(".lay-claude .term-tab").some((e) => (e.textContent ?? "").includes(name))) await click(one(".lay-claude .term-tab", name));
+      else await open(name);
+      tells("/runs idle");
+      await must(() => shown(".tk").length > 0, "no page", 9000);
+      return await work(name, real);
+    } finally {
+      Object.assign(api, { askShow: real.show, talkList: real.list, talkStop: real.stop });
+      await emit("tether://asks");
+      tells("/runs gone");
+      await wants("Sessions as pages");
+      await must(() => dialogTitle() === "Sessions as pages", "the setting did not open again");
+      await click(one(".ses-modal .ses-primary", "Switch off"));
+      await noDialog();
+    }
+  };
+
+  const answers: Parameters<typeof paged>[0] = async (name, real) => {
+    // What the person says no, chooses or types here arrives as that, and nothing they wrote goes away.
     const app = await api.appEnv("TETHER_SMOKE_APP");
     const page = () => shown(".tk")[0];
     const card = () => shown(".tk-card")[0];
-    const field = () => one(".tk-write") as HTMLTextAreaElement;
     const tells = (line: string) => claude.sendText(line + "\r");
     const heard = () => claude.screenText().replace(/\n/g, "");
     const file = env.pictures + "/answers.json";
@@ -3821,166 +3846,161 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     const arrives = (what: string) => must(() => !card() && heard().includes(what), () => what + " did not arrive; screen: " + gist(claude.screenText()), 15000);
     const ask = (question: string, multiSelect: boolean, ...labels: string[]) => ({ question, header: "", multiSelect, options: labels.map((label) => ({ label, description: "" })) });
 
-    await wants("Sessions as pages");
-    await must(() => dialogTitle() === "Sessions as pages", "the menu did not open the setting");
-    await click(one(".ses-modal .ses-primary", "Switch on"));
-    await noDialog();
-    const real = { show: api.askShow, list: api.talkList, stop: api.talkStop };
-    const name = "Name the beds"; // in sight without scrolling
-    try {
-      await open(name);
-      tells("/runs idle");
-      await must(() => !!page(), "no page", 9000);
+    // No, with the reason. Never a yes.
+    await asks("Bash", { command: "npm run dig -- --deep", description: "Dig" });
+    await click(one(".tk-card .tk-own input"));
+    await hand("type not before spring");
+    await click(one(".tk-card .tk-own .btn", "No"));
+    await arrives('"message":"not before spring"');
+    if (!heard().includes('"behavior":"deny"') || heard().includes('"behavior":"allow"')) throw new Error("the no arrived as something else: " + gist(claude.screenText()));
 
-      // No, with the reason. Never a yes.
-      await asks("Bash", { command: "npm run dig -- --deep", description: "Dig" });
-      await click(one(".tk-card .tk-own input"));
-      await hand("type not before spring");
-      await click(one(".tk-card .tk-own .btn", "No"));
-      await arrives('"message":"not before spring"');
-      if (!heard().includes('"behavior":"deny"') || heard().includes('"behavior":"allow"')) throw new Error("the no arrived as something else: " + gist(claude.screenText()));
+    // From now on, with what that means.
+    await asks("Bash", { command: "npm run dig -- --flat", description: "Dig" }, [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "npm run dig *" }], behavior: "allow", destination: "localSettings" }]);
+    const always = one(".tk-card .tk-choice", "always allow");
+    if (!/npm run dig \*/.test(always.textContent ?? "")) throw new Error("it does not say what it allows: " + always.textContent);
+    await click(always);
+    await arrives('"addRules"');
 
-      // From now on, with what that means.
-      await asks("Bash", { command: "npm run dig -- --flat", description: "Dig" }, [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "npm run dig *" }], behavior: "allow", destination: "localSettings" }]);
-      const always = one(".tk-card .tk-choice", "always allow");
-      if (!/npm run dig \*/.test(always.textContent ?? "")) throw new Error("it does not say what it allows: " + always.textContent);
-      await click(always);
-      await arrives('"addRules"');
+    // One question: a number chooses, and own words go as they are.
+    await asks("AskUserQuestion", { questions: [ask("Where does the heap go?", false, "By the shed", "By the wall")] });
+    one(".tk-card .tk-choice").focus();
+    await hand("type 2");
+    await arrives('"By the wall"');
+    await asks("AskUserQuestion", { questions: [ask("When is it turned?", false, "In March", "In May")] });
+    await click(one(".tk-card .tk-question input"));
+    await hand("type after rain");
+    await key(KEY.enter);
+    await arrives('"after rain"');
 
-      // One question: a number chooses, and own words go as they are.
-      await asks("AskUserQuestion", { questions: [ask("Where does the heap go?", false, "By the shed", "By the wall")] });
-      one(".tk-card .tk-choice").focus();
-      await hand("type 2");
-      await arrives('"By the wall"');
-      await asks("AskUserQuestion", { questions: [ask("When is it turned?", false, "In March", "In May")] });
-      await click(one(".tk-card .tk-question input"));
-      await hand("type after rain");
-      await key(KEY.enter);
-      await arrives('"after rain"');
+    // A half-filled card, while another question comes and goes, and while another tab is in front.
+    await asks("AskUserQuestion", { questions: [ask("Which tools?", true, "Fork", "Spade", "Rake"), ask("Who helps?", false, "Nobody", "A friend")] });
+    const words = () => shown(".tk-card .tk-question input")[1] as HTMLInputElement;
+    const pressed = () => shown(".tk-card .tk-choice[aria-pressed=true]").map((e) => e.querySelector("span")!.textContent).join();
+    await click(one(".tk-card .tk-choice", "Rake"));
+    await click(one(".tk-card .tk-choice", "Fork"));
+    await click(words());
+    await hand("type the neigh");
+    const stays = (when: string) => {
+      if (words()?.value !== "the neigh" || pressed() !== "Fork,Rake") throw new Error(when + " the card has " + JSON.stringify([words()?.value, pressed()]));
+    };
+    const number = () => shown(".tk-card .tk-of")[0]?.textContent ?? "";
+    const mine = (await real.show()).find((a) => a.sent === null && a.tool === "AskUserQuestion")!;
+    api.askShow = async () => [{ ...mine, id: mine.id + 1000000, tool: "Bash", input: { command: "ls" } }, ...(await real.show())];
+    await emit("tether://asks");
+    await must(() => shown(".tk-card").length === 2 && shown(".tk-card .tk-of").length === 2, () => "the second question did not come: " + shown(".tk-card").length + " cards");
+    stays("with a second question");
+    if (document.activeElement !== words()) throw new Error("the keyboard left the field for " + named(document.activeElement));
+    api.askShow = real.show;
+    await emit("tether://asks");
+    await must(() => shown(".tk-card").length === 1 && !number(), () => "the second question stayed, or its count: " + number());
+    stays("without it again");
+    await click(one(".lay-claude .term-tab:not(.term-tab-active)"));
+    await must(() => !inFront().includes(name), "no other tab came to the front");
+    await click(one(".lay-claude .term-tab", name));
+    await must(() => !!card(), "the card did not come back", 9000);
+    stays("after another tab");
+    await calm();
+    await click(words());
+    await key(KEY.end);
+    await hand("type bour");
+    await click(one(".tk-card .tk-acts .btn-primary", "Send"));
+    await arrives('"the neighbour"');
+    if (!/"Fork, ?Rake"/.test(heard())) throw new Error("the choices did not arrive: " + gist(claude.screenText()));
 
-      // A half-filled card, while another question comes and goes, and while another tab is in front.
-      await asks("AskUserQuestion", { questions: [ask("Which tools?", true, "Fork", "Spade", "Rake"), ask("Who helps?", false, "Nobody", "A friend")] });
-      const words = () => shown(".tk-card .tk-question input")[1] as HTMLInputElement;
-      const pressed = () => shown(".tk-card .tk-choice[aria-pressed=true]").map((e) => e.querySelector("span")!.textContent).join();
-      await click(one(".tk-card .tk-choice", "Rake"));
-      await click(one(".tk-card .tk-choice", "Fork"));
-      await click(words());
-      await hand("type the neigh");
-      const stays = (when: string) => {
-        if (words()?.value !== "the neigh" || pressed() !== "Fork,Rake") throw new Error(when + " the card has " + JSON.stringify([words()?.value, pressed()]));
-      };
-      const number = () => shown(".tk-card .tk-of")[0]?.textContent ?? "";
-      const mine = (await real.show()).find((a) => a.sent === null && a.tool === "AskUserQuestion")!;
-      api.askShow = async () => [{ ...mine, id: mine.id + 1000000, tool: "Bash", input: { command: "ls" } }, ...(await real.show())];
-      await emit("tether://asks");
-      await must(() => shown(".tk-card").length === 2 && shown(".tk-card .tk-of").length === 2, () => "the second question did not come: " + shown(".tk-card").length + " cards");
-      stays("with a second question");
-      if (document.activeElement !== words()) throw new Error("the keyboard left the field for " + named(document.activeElement));
-      api.askShow = real.show;
-      await emit("tether://asks");
-      await must(() => shown(".tk-card").length === 1 && !number(), () => "the second question stayed, or its count: " + number());
-      stays("without it again");
-      await click(one(".lay-claude .term-tab:not(.term-tab-active)"));
-      await must(() => !inFront().includes(name), "no other tab came to the front");
-      await click(one(".lay-claude .term-tab", name));
-      await must(() => !!card(), "the card did not come back", 9000);
-      stays("after another tab");
-      await calm();
-      await click(words());
-      await key(KEY.end);
-      await hand("type bour");
-      await click(one(".tk-card .tk-acts .btn-primary", "Send"));
-      await arrives('"the neighbour"');
-      if (!/"Fork, ?Rake"/.test(heard())) throw new Error("the choices did not arrive: " + gist(claude.screenText()));
+    return "no, always, a number, own words and a half-filled card";
+  };
 
-      // The draft: another tab, the list of what was said before, and Up while that is fetched.
-      await click(field());
-      await hand("type half a line");
-      await click(one(".lay-claude .term-tab:not(.term-tab-active)"));
-      await must(() => !inFront().includes(name), "no other tab came to the front");
-      await click(one(".lay-claude .term-tab", name));
-      await must(() => !!page() && field().value === "half a line", () => "after another tab the box has " + JSON.stringify(shown(".tk-write").map((e) => (e as HTMLTextAreaElement).value)), 9000);
-      let slow = 0;
-      api.talkList = async (tab, what) => {
-        if (!what.startsWith("history")) return real.list(tab, what);
-        await sleep(slow);
-        return [{ text: "Said long ago", at: Date.now() - 86400000, folder: env.cwd }];
-      };
-      field().dispatchEvent(new KeyboardEvent("keydown", { key: "r", ctrlKey: true, bubbles: true, cancelable: true }));
-      const find = () => one(".tk-own input") as HTMLInputElement;
-      await must(() => shown(".tk-own input").length > 0, "Ctrl+R opened no list");
-      find().value = "long";
-      find().dispatchEvent(new Event("input"));
-      await must(() => shown(".tk-line-button").some((e) => /Said long ago/.test(e.textContent ?? "")), "the list does not have it");
-      await click(one(".tk-line-button", "Said long ago"));
-      await must(() => field().value === "Said long ago", () => "the box has " + JSON.stringify(field().value));
-      await must(() => shown(".tk-chip").some((e) => /Put aside/.test(e.textContent ?? "")), "the draft went without a word");
-      const empty = () => {
-        field().value = "";
-        field().dispatchEvent(new Event("input"));
-      };
-      empty();
-      await click(one(".tk-chip button", "Bring back"));
-      await must(() => field().value === "half a line", () => "the draft came back as " + JSON.stringify(field().value));
-      empty();
-      slow = 1500;
-      await click(field());
-      await key(KEY.up);
-      await hand("type written meanwhile");
-      await sleep(2000);
-      if (field().value !== "written meanwhile") throw new Error("Up took the place of what was typed: " + JSON.stringify(field().value));
-      empty();
-      slow = 0;
-      await key(KEY.up);
-      await must(() => field().value === "Said long ago", () => "Up in an empty box gives " + JSON.stringify(field().value));
-      empty();
-
-      // Escape closes what is open first. Only then it stops the answer, once.
-      let stops = 0;
-      api.talkStop = async () => (stops++, "runs");
-      tells("/runs busy");
-      await must(() => shown(".tk-box .btn").some((e) => e.textContent === "Stop"), "there is no Stop while it answers", 9000);
-      await click(field());
-      field().dispatchEvent(new KeyboardEvent("keydown", { key: "r", ctrlKey: true, bubbles: true, cancelable: true }));
-      await must(() => shown(".tk-own input").length > 0, "Ctrl+R opened no list");
-      await key(KEY.escape);
-      await must(() => !shown(".tk-own input").length, "Escape did not close the list");
-      if (stops) throw new Error("the Escape that closed the list stopped the answer too");
-      await click(field());
-      await key(KEY.escape);
-      await must(() => stops === 1, "Escape did not stop the answer");
-
-      // The tab is closed with a draft and a message that waits. Its session brings both back, and sends neither.
-      await click(field());
-      await hand("type wait for it");
-      await key(KEY.enter, "command");
-      await must(() => shown(".tk-wait").some((e) => /wait for it/.test(e.textContent ?? "")), "the message does not wait");
-      await hand("type half a thought");
-      tells("/runs gone");
-      tells("/exit");
-      const tab = () => shown(".lay-claude .term-tab").find((e) => (e.textContent ?? "").includes(name));
-      await must(() => !!tab()?.classList.contains("term-tab-exited"), "it did not end");
-      await click(tab()!.querySelector<HTMLElement>(".term-tab-close")!);
-      await must(() => !tab(), "its tab stayed");
-      await open(name);
-      tells("/runs idle");
-      await must(() => !!page() && field().value === "half a thought", () => "the draft did not come back: " + JSON.stringify(shown(".tk-write").map((e) => (e as HTMLTextAreaElement).value)), 9000);
-      await must(() => /Not sent/.test(shown(".tk-waiting-head")[0]?.textContent ?? "") && /wait for it/.test(shown(".tk-wait")[0]?.textContent ?? ""), "the message that waited did not come back");
-      await sleep(4000);
-      if (heard().includes("wait for it") || !shown(".tk-wait").length) throw new Error("it went by itself");
-      await click(one(".tk-wait button", "Remove"));
-      empty();
-      return "no, always, a number, own words and a half-filled card; the draft stayed, also through a closed tab; Escape stops last";
-    } finally {
-      Object.assign(api, { askShow: real.show, talkList: real.list, talkStop: real.stop });
-      await emit("tether://asks");
-      tells("/runs gone");
-      await wants("Sessions as pages");
-      await must(() => dialogTitle() === "Sessions as pages", "the setting did not open again");
-      await click(one(".ses-modal .ses-primary", "Switch off"));
-      await noDialog();
-    }
+  await check("answers on the page", async () => {
+    // Elsewhere the window has no way in for the questions of its own sessions, see `show_questions`.
+    if (!IS_MAC) throw new Skip("only a Mac shows the questions of its own sessions");
+    return paged(answers);
   });
+
+  await check("drafts on the page", () => paged(async (name, real) => {
+    // Nothing the person wrote goes away, and nothing goes by itself.
+    const page = () => shown(".tk")[0];
+    const field = () => one(".tk-write") as HTMLTextAreaElement;
+    const tells = (line: string) => claude.sendText(line + "\r");
+    const heard = () => claude.screenText().replace(/\n/g, "");
+    // The draft: another tab, the list of what was said before, and Up while that is fetched.
+    await click(field());
+    await hand("type half a line");
+    await click(one(".lay-claude .term-tab:not(.term-tab-active)"));
+    await must(() => !inFront().includes(name), "no other tab came to the front");
+    await click(one(".lay-claude .term-tab", name));
+    await must(() => !!page() && field().value === "half a line", () => "after another tab the box has " + JSON.stringify(shown(".tk-write").map((e) => (e as HTMLTextAreaElement).value)), 9000);
+    let slow = 0;
+    api.talkList = async (tab, what) => {
+      if (!what.startsWith("history")) return real.list(tab, what);
+      await sleep(slow);
+      return [{ text: "Said long ago", at: Date.now() - 86400000, folder: env.cwd }];
+    };
+    field().dispatchEvent(new KeyboardEvent("keydown", { key: "r", ctrlKey: true, bubbles: true, cancelable: true }));
+    const find = () => one(".tk-own input") as HTMLInputElement;
+    await must(() => shown(".tk-own input").length > 0, "Ctrl+R opened no list");
+    find().value = "long";
+    find().dispatchEvent(new Event("input"));
+    await must(() => shown(".tk-line-button").some((e) => /Said long ago/.test(e.textContent ?? "")), "the list does not have it");
+    await click(one(".tk-line-button", "Said long ago"));
+    await must(() => field().value === "Said long ago", () => "the box has " + JSON.stringify(field().value));
+    await must(() => shown(".tk-chip").some((e) => /Put aside/.test(e.textContent ?? "")), "the draft went without a word");
+    const empty = () => {
+      field().value = "";
+      field().dispatchEvent(new Event("input"));
+    };
+    empty();
+    await click(one(".tk-chip button", "Bring back"));
+    await must(() => field().value === "half a line", () => "the draft came back as " + JSON.stringify(field().value));
+    empty();
+    slow = 1500;
+    await click(field());
+    await key(KEY.up);
+    await hand("type written meanwhile");
+    await sleep(2000);
+    if (field().value !== "written meanwhile") throw new Error("Up took the place of what was typed: " + JSON.stringify(field().value));
+    empty();
+    slow = 0;
+    await key(KEY.up);
+    await must(() => field().value === "Said long ago", () => "Up in an empty box gives " + JSON.stringify(field().value));
+    empty();
+
+    // Escape closes what is open first. Only then it stops the answer, once.
+    let stops = 0;
+    api.talkStop = async () => (stops++, "runs");
+    tells("/runs busy");
+    await must(() => shown(".tk-box .btn").some((e) => e.textContent === "Stop"), "there is no Stop while it answers", 9000);
+    await click(field());
+    field().dispatchEvent(new KeyboardEvent("keydown", { key: "r", ctrlKey: true, bubbles: true, cancelable: true }));
+    await must(() => shown(".tk-own input").length > 0, "Ctrl+R opened no list");
+    await key(KEY.escape);
+    await must(() => !shown(".tk-own input").length, "Escape did not close the list");
+    if (stops) throw new Error("the Escape that closed the list stopped the answer too");
+    await click(field());
+    await key(KEY.escape);
+    await must(() => stops === 1, "Escape did not stop the answer");
+
+    // The tab is closed with a draft and a message that waits. Its session brings both back, and sends neither.
+    await click(field());
+    await hand("type wait for it");
+    await key(KEY.enter, "command");
+    await must(() => shown(".tk-wait").some((e) => /wait for it/.test(e.textContent ?? "")), "the message does not wait");
+    await hand("type half a thought");
+    tells("/runs gone");
+    tells("/exit");
+    const tab = () => shown(".lay-claude .term-tab").find((e) => (e.textContent ?? "").includes(name));
+    await must(() => !!tab()?.classList.contains("term-tab-exited"), "it did not end");
+    await click(tab()!.querySelector<HTMLElement>(".term-tab-close")!);
+    await must(() => !tab(), "its tab stayed");
+    await open(name);
+    tells("/runs idle");
+    await must(() => !!page() && field().value === "half a thought", () => "the draft did not come back: " + JSON.stringify(shown(".tk-write").map((e) => (e as HTMLTextAreaElement).value)), 9000);
+    await must(() => /Not sent/.test(shown(".tk-waiting-head")[0]?.textContent ?? "") && /wait for it/.test(shown(".tk-wait")[0]?.textContent ?? ""), "the message that waited did not come back");
+    await sleep(4000);
+    if (heard().includes("wait for it") || !shown(".tk-wait").length) throw new Error("it went by itself");
+    await click(one(".tk-wait button", "Remove"));
+    empty();
+    return "through another tab, the list, Up and a closed tab; what waited came back and did not go; Escape stops last";
+  }));
 
   await check("many tabs", async () => {
     // More than fit: the one in front is always in sight.
