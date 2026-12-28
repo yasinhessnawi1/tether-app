@@ -55,7 +55,8 @@ fn a_session_with_open_tasks_goes_on_once() {
     ptys.ask_through(TETHER.into(), None);
     tether_lib::standing::watch(ptys.clone());
     tether_lib::talk::switch(true).unwrap();
-    let args: Vec<String> = ["--permission-mode", "auto", "--allowedTools=Bash,PowerShell,Agent,Task,TaskCreate,TaskUpdate,ToolSearch", &stage::notes(&st.root)].map(String::from).to_vec();
+    // In auto mode a rule for helpers does not count, and Claude would ask.
+    let args: Vec<String> = ["--permission-mode", "acceptEdits", "--allowedTools=Bash,PowerShell,Agent,Task,TaskCreate,TaskUpdate,ToolSearch", &stage::notes(&st.root)].map(String::from).to_vec();
     let spec = PtySpec { machine: "local".into(), kind: "claude".into(), cwd: st.work.clone(), env_config_dir: None, args: Some(args), by: None, cols: 120, rows: 40 };
     let note = json!({ "title": "Garden", "spec": { "kind": "claude", "machine": "local", "cwd": st.work, "args": spec.args } }).to_string();
     let tab = ptys.open_unseen(spec, note).unwrap();
