@@ -10,6 +10,7 @@ import {
   detectEol,
   extOf,
   fileUrlOf,
+  fillFrame,
   folderUrl,
   fitScale,
   frontMatterToFence,
@@ -655,6 +656,38 @@ describe("markdown source helpers", () => {
     for (const attr of ["action", "formaction", "usemap"]) expect(MD_SANITIZE.FORBID_ATTR).toContain(attr);
     expect(MD_SANITIZE.SANITIZE_NAMED_PROPS).toBe(true);
     expect(ID_PREFIX).toBe("user-content-");
+  });
+});
+
+describe("fillFrame", () => {
+  const frame = (): { srcdoc: string; addEventListener: HTMLIFrameElement["addEventListener"]; loads(): void } => {
+    let heard: (() => void)[] = [];
+    return {
+      srcdoc: "",
+      addEventListener: (_: string, f: unknown, o?: unknown) => {
+        expect(o).toEqual({ once: true });
+        heard.push(f as () => void);
+      },
+      loads: () => {
+        const now = heard;
+        heard = [];
+        now.forEach((f) => f());
+      },
+    };
+  };
+  it("shows the page at once, and on Windows after an empty one", () => {
+    const mac = frame();
+    fillFrame(mac, "<p>x</p>", false);
+    expect(mac.srcdoc).toBe("<p>x</p>");
+    const win = frame();
+    fillFrame(win, "<p>x</p>", true);
+    expect(win.srcdoc).toBe("<!doctype html>");
+    win.loads();
+    expect(win.srcdoc).toBe("<p>x</p>");
+    // Wherever the page goes then, it is not put there again.
+    win.srcdoc = "elsewhere";
+    win.loads();
+    expect(win.srcdoc).toBe("elsewhere");
   });
 });
 

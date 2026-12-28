@@ -382,6 +382,15 @@ export function folderUrl(root: string, dir: string): string {
   return root.replace(/%2F$/i, "") + dir.split("/").map(encodeURIComponent).join("/") + "/";
 }
 
+/**
+ * Puts a page into a new frame. On Windows (`late`) what a new frame asks for in its first moment never reaches
+ * Tether, so its pictures, styles and scripts would be missing: there it gets an empty page first.
+ */
+export function fillFrame(frame: Pick<HTMLIFrameElement, "srcdoc" | "addEventListener">, page: string, late: boolean): void {
+  if (late) frame.addEventListener("load", () => (frame.srcdoc = page), { once: true });
+  frame.srcdoc = late ? "<!doctype html>" : page;
+}
+
 function escAttr(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
