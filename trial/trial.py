@@ -182,34 +182,43 @@ def run(*all):
     return "Run these: " + json.dumps(list(all))
 
 
-s = Session(*MORE, "--session-id", ONE)
-s.give(do="submit", text="P-A " + run("BG AGENT sleep 8; true late-child-1; true late-child-2"))
-time.sleep(4)
-s.says(run("true mine-meanwhile"))
-time.sleep(14)
-tell(s, "A a helper of the mod's turn outlives it")
-s.give(do="submit", text="P-B " + run("AGENT true one-level; AGENT sleep 6 and true two-levels; true after"))
-time.sleep(4)
-s.says(run("true mine-meanwhile-2"))
-time.sleep(14)
-tell(s, "B a helper of a helper")
+ASK = ROOT + "/ask.py"
+open(ASK, "w").write("""import json, os, sys
+sys.stdin.read()
+f = os.environ["TRIAL_DIR"] + "/no"
+if os.path.exists(f):
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": json.load(open(f))}}))
+""")
+a = json.loads(SETTINGS)
+a["hooks"]["PermissionRequest"] = [{"matcher": "", "hooks": [{"type": "command", "command": "python3 " + ASK, "timeout": 20}]}]
+SETTINGS = json.dumps(a)
+def no(title, decision, keys=()):
+    if decision:
+        json.dump(decision, open(ROOT + "/no", "w"))
+    elif os.path.exists(ROOT + "/no"):
+        os.remove(ROOT + "/no")
+    print("=== " + title)
+    s.says(title + " " + run("mkdir " + title))
+    time.sleep(4)
+    if not decision:
+        print(s.shows()[-900:])
+    s.keys(*keys)
+    time.sleep(3)
+s = Session("--permission-mode", "default", "--session-id", ONE)
+no("N1-card-no", {"behavior": "deny", "message": "The user said no."})
+no("N2-card-words", {"behavior": "deny", "message": "Not like this, use a branch"})
+no("N3-card-stop", {"behavior": "deny", "message": "The user said no, and wants you to stop.", "interrupt": True})
+no("N4-key-escape", None, ["\x1b"])
+no("N5-key-digit", None, ["3"])
+no("N6-key-digit-words", None, ["\x1b[B", "\x1b[B", "\t", "use a branch", "\r"])
+no("N7-allowed", {"behavior": "allow"})
 s.ends()
-BASE[0] += 1000
-s = Session("--resume", ONE, "--fork-session", *MORE)
-s.says(run("BG AGENT true in-a-fork"))
-time.sleep(6)
-tell(s, "C a helper in a fork")
-s.says("/compact")
-time.sleep(6)
-s.says(run("true after-compaction"))
-time.sleep(4)
-tell(s, "D after a compaction")
-s.says("/clear")
-time.sleep(3)
-s.says(run("true after-clear"))
-time.sleep(4)
-tell(s, "E after /clear")
-s.ends()
+for f in glob.glob(ROOT + "/.claude/projects/*/*.jsonl"):
+    for l in open(f):
+        v = json.loads(l)
+        if v.get("type") == "user":
+            print("  ", json.dumps({k: v.get(k) for k in v if k not in ("parentUuid", "cwd", "gitBranch", "version", "sessionId", "uuid", "userType", "entrypoint", "slug")})[:900])
+sys.exit()
 for f in glob.glob(ROOT + "/.claude/projects/*/*.jsonl"):
     print(f[-50:])
     for l in open(f):
