@@ -39,7 +39,8 @@ export interface ClaudeTarget {
 }
 
 const DIM_NAMES = new Set(["node_modules", "target", ".git", "dist"]);
-const INDENT = 12;
+/** In rem, for each folder on the way. */
+const INDENT = 1.2;
 /** A window that gets focus again refreshes the tree, but not more often than this. */
 const FOCUS_REFRESH_GAP_MS = 3000;
 const TREE_PATH_TYPE = "application/x-tether-path";
@@ -123,7 +124,7 @@ export function mountFileTree(
   const note = (depth: number, text: string, isError: boolean) =>
     h(
       "div",
-      { class: "ft-note" + (isError ? " ft-error" : ""), style: { paddingLeft: 8 + depth * INDENT + 16 + "px" } },
+      { class: "ft-note" + (isError ? " ft-error" : ""), style: { paddingLeft: 2.4 + depth * INDENT + "rem" } },
       text,
     );
 
@@ -160,7 +161,7 @@ export function mountFileTree(
         id: "ft-" + ++rowId,
         role: "treeitem",
         "aria-level": String(n.depth + 1),
-        style: { paddingLeft: 8 + n.depth * INDENT + "px" },
+        style: { paddingLeft: 0.8 + n.depth * INDENT + "rem" },
         title: displayName(e.path),
         "data-agent": "free",
       },

@@ -157,6 +157,17 @@ pub fn has_claude() -> bool {
     Path::new(&claude_bin()).is_file()
 }
 
+/// Writes a program for a test. A process that another test starts at that moment would hold the file open for
+/// writing, and until it runs nobody can start the program ("Text file busy"). So another process writes it.
+#[cfg(all(test, unix))]
+pub fn write_program(path: &Path, text: &str) {
+    let draft = path.with_extension("draft");
+    std::fs::write(&draft, text).unwrap();
+    std::fs::set_permissions(&draft, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    assert!(Command::new("/bin/cp").arg("-p").arg(&draft).arg(path).status().unwrap().success());
+    std::fs::remove_file(&draft).unwrap();
+}
+
 const ENV_MARKER: &str = "\n@@TETHER_ENV\n";
 
 /// Reads `env -0` output that follows the marker. Start-up files may print
@@ -407,6 +418,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_was_just_written_can_be_started_while_others_start() {
+        let dir = temp_dir("written");
+        let done = std::sync::atomic::AtomicBool::new(false);
+        struct Ends<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for Ends<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        std::thread::scope(|s| {
+            // Also when this one panics, or the others would never end.
+            let ends = Ends(&done);
+            for _ in 0..4 {
+                s.spawn(|| {
+                    while !done.load(Ordering::Relaxed) {
+                        let _ = Command::new("/usr/bin/true").status();
+                    }
+                });
+            }
+            let all = (0..60).map(|n| {
+                let program = dir.join(n.to_string());
+                write_program(&program, "#!/bin/sh\n");
+                Command::new(&program).status()
+            });
+            let failed = all.filter(|r| r.is_err()).count();
+            drop(ends);
+            assert_eq!(failed, 0);
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn make_exe(path: &Path) {
