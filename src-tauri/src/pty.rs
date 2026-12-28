@@ -1996,7 +1996,7 @@ impl PtyManager {
     }
 
     /// Whether the person looks at this terminal now. Only one on another machine wants to know.
-    pub fn look(&self, id: &str, on: bool) {
+    pub fn looked_at(&self, id: &str, on: bool) {
         if let (true, Ok(far)) = (is_far(id), self.far()) {
             far.look(id, on);
         }
@@ -2758,7 +2758,7 @@ mod commands {
 
     #[tauri::command]
     pub async fn pty_look(state: tauri::State<'_, PtyManager>, id: String, on: bool) -> Result<(), String> {
-        state.look(&id, on);
+        state.looked_at(&id, on);
         Ok(())
     }
 
