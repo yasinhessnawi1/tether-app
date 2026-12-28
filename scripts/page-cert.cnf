@@ -1,0 +1,12 @@
+# The certificate of the made-up page, for a computer that is thrown away afterwards.
+[req]
+distinguished_name = name
+x509_extensions = page
+prompt = no
+[name]
+CN = localhost
+[page]
+subjectAltName = DNS:localhost
+basicConstraints = critical, CA:TRUE
+keyUsage = critical, digitalSignature, keyCertSign
+extendedKeyUsage = serverAuth

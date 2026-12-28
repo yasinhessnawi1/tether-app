@@ -19,6 +19,8 @@
 //   TETHER_SMOKE=keep         alone: opens a shell and a claude tab, then quits and keeps them running
 //   TETHER_SMOKE=kept         alone, after `keep`: finds both again as they were, and stops them.
 //                             Both need a stand-in claude and a fixture home.
+//   TETHER_SMOKE=tab          alone: a web page in a tab, and what of this computer it gets (smoke-tab.ts).
+//                             For scripts/window-smoke.sh and scripts/windows-tab-smoke.ps1.
 //
 // Optional:
 //   TETHER_SMOKE_CWD            folder to open (default: the home folder)
@@ -33,6 +35,7 @@
 //   TETHER_SMOKE_HAND           folder in which `look` asks for keys and clicks, and `weight` for memory and load
 //   TETHER_SMOKE_APP            the program itself, for `tether app` in a terminal
 //   TETHER_SMOKE_PAGE           a web page on this computer whose title is "inside <its width>"
+//   TETHER_SMOKE_PAGE_TLS       the page of `tab` by https; TETHER_SMOKE_OWN the folder of Tether's own files
 //   TETHER_SMOKE_PART           one part of `look` alone: hands, pictures or page
 //   TETHER_SMOKE_SCREEN         1: `look` may bring another app to the front, change light and dark of the
 //                             system and take a picture of the screen (GitHub only)
@@ -170,6 +173,14 @@ export async function runSmoke(mode: string, hd: SmokeHandles): Promise<void> {
     // The way a person does it: the red button, and "Keep running" as the answer.
     hd.ctx.scriptDialogs({ choose: () => "keep" });
     await getCurrentWindow().close();
+    return;
+  }
+
+  if (mode === "tab") {
+    const { smokeTab } = await import("./smoke-tab");
+    await smokeTab(check);
+    await api.log("info", "smoke: done, " + failed + " failed");
+    await api.appExit(failed ? 1 : 0);
     return;
   }
 

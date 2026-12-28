@@ -6,7 +6,8 @@
 #
 # Runs, all by default: `ui` the panels and the viewer, `look` real keys and clicks and the
 # pictures, in three parts that also go alone, each with a time of its own and a home as new:
-# `look-hands`, `look-pictures`, `look-page`; `keep` a quit that leaves terminals running, and the next start that finds them, `weight`
+# `look-hands`, `look-pictures`, `look-page`; `keep` a quit that leaves terminals running, and the next start that finds them,
+# `tab` a web page in a tab and what of this computer it gets, `weight`
 # five starts with 400 sessions, and what they cost in memory, load and time. With another tether in
 # TETHER_BEFORE each start has one of that by its side: two Macs of GitHub are not equally fast.
 #
@@ -15,7 +16,7 @@
 # the whole screen, every ten seconds.
 set -eu
 app=$1 out=$2
-runs=$(for r in ${3:-ui look keep weight}; do [ "$r" = look ] && echo look-hands look-pictures look-page || echo "$r"; done)
+runs=$(for r in ${3:-ui look keep tab weight}; do [ "$r" = look ] && echo look-hands look-pictures look-page || echo "$r"; done)
 case "$app" in /*) ;; *) app=$PWD/$app ;; esac
 here=$(cd "$(dirname "$0")" && pwd -P)
 bins=$(cd "$here/../src-tauri/tests/fixtures/bin" && pwd -P)
@@ -252,6 +253,21 @@ for r in $runs; do
       done
       grep -q "smoke: every picture ok ($made)" "$out/$r.log" || { echo "$r: $made pictures are here, the page made another number"; bad=1; } ;;
     keep) run keep keep "smoke: something to keep ok"; run kept kept "$passed" ;;
+    tab)
+      own="$home/Library/Application Support/tether"
+      mkdir -p "$fx/tab" "$own"
+      cp "$here"/page/* "$fx/tab/"
+      cp "$here"/page/seen.* "$garden/"
+      cp "$here"/page/seen.* "$own/"
+      openssl req -x509 -newkey rsa:2048 -nodes -days 30 -keyout "$fx/key.pem" -out "$fx/cert.pem" -config "$here/page-cert.cnf" 2> /dev/null
+      at=$((40000 + $$ % 10000)) tls=
+      # Only on a Mac that is thrown away afterwards. Where it may not be trusted, https is left out, and the check says so.
+      if [ -n "${GITHUB_ACTIONS:-}" ] && perl -e 'alarm 20; exec @ARGV' sudo -n security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$fx/cert.pem"; then
+        tls=https://localhost:$((at + 1))/
+      fi
+      python3 "$here/page-server.py" "$fx/tab" $at $((at + 1)) "$fx/cert.pem" "$fx/key.pem" > "$out/tab-web.log" 2>&1 & alive="$alive $!"
+      run tab tab "$passed" TETHER_SMOKE_PAGE="http://localhost:$at/" TETHER_SMOKE_PAGE_TLS="$tls" TETHER_SMOKE_OWN="$own" TETHER_SMOKE_TIMEOUT_MS=330000
+      rm -f "$garden"/seen.* "$own"/seen.* ;;
     weight)
       for i in $(seq 385); do session "$main" "$garden" $((i + 100)) "Weigh the harvest of row $i"; done
       watcher & alive="$alive $!"
