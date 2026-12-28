@@ -172,6 +172,7 @@
     "allow-own-share",
     "allow-own-about",
     "allow-settings-changes",
+    "allow-settings-of",
     "allow-settings-set",
     "allow-update-state",
     "allow-update-check",

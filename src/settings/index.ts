@@ -13,10 +13,9 @@ import type { DialogData } from "../sessions/dialogs";
 import { errText, isModalOpen, openModal } from "../sessions/modal";
 import { ARCHIVE_DAYS, archiveDaysText, parseArchiveDays } from "../sessions/pure";
 import type { Entry } from "../ui/fit";
-import { stepIn } from "../ui/menu-pure";
 import { openMenu, type MenuLine } from "../ui/menu";
-import { who } from "../ui/who";
 import { manage } from "./manage";
+import { partsNav } from "./parts";
 import { ENTRIES, PARTS, PART_IDS, entries, type EntryId, type SettingsPart } from "./pure";
 
 /** Tabs that can put the most used first by themselves. */
@@ -241,33 +240,16 @@ export function openSettings(ctx: AppCtx, host: SettingsHost, at?: SettingsPart 
     apps: appsPart,
     about: aboutPart,
   };
-  const names = PART_IDS.map((id) => {
-    const b = h("button", { type: "button", "data-agent": "free" }, PARTS[id]);
-    b.addEventListener("click", () => {
-      // A click alone gives no button the keyboard on a Mac.
-      if (who().person) b.focus();
-      go(id);
-    });
-    return b;
-  });
-  const nav = h("nav", { "aria-label": "Parts of the settings" }, names);
-  nav.addEventListener("keydown", (e) => {
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
-    const to = stepIn(names.length, names.indexOf(document.activeElement as HTMLButtonElement), e.key);
-    if (to === null) return;
-    e.preventDefault();
-    names[to].focus();
-    go(PART_IDS[to]);
-  });
+  const nav = partsNav(PART_IDS.map((id) => [id, PARTS[id]] as const), (id) => go(id as SettingsPart));
   // What has no level of its own is the person's alone.
   const pane = h("section", { "data-agent": "never" });
-  m.body.append(nav, pane);
+  m.body.append(nav.el, pane);
 
   function go(to: SettingsPart, entry?: EntryId | null): void {
     part = last = to;
     puts = [];
     own.show(null, pane);
-    names.forEach((b, i) => (PART_IDS[i] === part ? b.setAttribute("aria-current", "true") : b.removeAttribute("aria-current")));
+    nav.mark(part);
     pane.setAttribute("aria-label", PARTS[part]);
     pane.replaceChildren(...draws[part]().filter((x) => x !== null));
     refresh();
@@ -277,7 +259,7 @@ export function openSettings(ctx: AppCtx, host: SettingsHost, at?: SettingsPart 
     el?.scrollIntoView({ block: "nearest" });
     el?.querySelector<HTMLElement>("button:not(:disabled), input:not(:disabled), select")?.focus();
   }
-  names[PART_IDS.indexOf(part)].focus();
+  nav.focus(part);
   go(part, entry);
 }
 

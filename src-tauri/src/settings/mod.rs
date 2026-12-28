@@ -745,17 +745,38 @@ fn choose(i: &Item, typed: &str) -> Result<Word, String> {
 
 #[cfg(feature = "gui")]
 pub mod commands {
-    /// One that needs more than to be written down.
+    use super::*;
+
+    /// Of a paired device: what it says itself, now.
     #[tauri::command]
-    pub async fn settings_set(word: super::Word, to: super::Word) -> Result<super::Done, String> {
-        let it = move || super::Whose { on: None, mend: false }.set(&word, &to, true);
-        tauri::async_runtime::spawn_blocking(it).await.map_err(|e| e.to_string())?
+    pub async fn settings_of(machine: String) -> Result<Listed, String> {
+        blocking(move || of(&machine, &Step::List)).await
+    }
+
+    /// `sure`: the person has said yes to what was asked. Without a machine it is this one.
+    #[tauri::command]
+    pub async fn settings_set(machine: Option<String>, word: Word, to: Word, sure: bool) -> Result<Done, String> {
+        blocking(move || match machine {
+            Some(machine) => of(&machine, &Step::Set { word, to, sure }),
+            None => Whose { on: None, mend: false }.set(&word, &to, sure),
+        })
+        .await
+    }
+
+    async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+        tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
+    }
+
+    fn of<T: DeserializeOwned>(machine: &str, step: &Step) -> Result<T, String> {
+        let known = Store::open(&machines::config_dir())?.all().into_iter().find(|p| peer::machine_id(&p.id) == machine);
+        let name = Text::new(&known.ok_or("This device is not paired any more.")?.name);
+        arrived(&name, peer::ask_within(machine, METHOD, json!(step), ANSWER).unwrap_or_else(|| Err("not a paired machine".into())))
     }
 
     /// What other computers changed here, for the last messages of the window.
     #[tauri::command]
-    pub async fn settings_changes() -> Vec<super::Note> {
-        super::notes(&crate::machines::config_dir())
+    pub async fn settings_changes() -> Vec<Note> {
+        notes(&machines::config_dir())
     }
 }
 

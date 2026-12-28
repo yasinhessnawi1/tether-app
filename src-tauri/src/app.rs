@@ -1331,6 +1331,7 @@ pub fn run() {
             own::commands::own_share,
             own::commands::own_about,
             settings::commands::settings_changes,
+            settings::commands::settings_of,
             settings::commands::settings_set,
             update_state,
             update_check,

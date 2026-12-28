@@ -1730,6 +1730,10 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await view("Devices");
     const left = shown(".dev-add button").map((b) => b.textContent);
     if (String(left) !== "Add a machine…") throw new Error("below the devices: " + left);
+    await click(one('.dev-card[data-machine="local"] .dev-set'));
+    await must(() => dialogTitle() === "Settings", () => "the button of this device opened " + dialogTitle());
+    await key(KEY.escape);
+    await noDialog();
     await view("Accounts");
     const stands = async (words: string, can: boolean, when: string) => {
       if ((await inMenuBar(words)).can !== can) throw new Error(words + (can ? " is grey " : " is not grey ") + when);

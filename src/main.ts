@@ -1504,6 +1504,7 @@ function start(): void {
   const openGoHere = () => {
     const [on, off] = [ticks(), cannot()];
     openGo(ctx, {
+      machines: () => sessions?.data.machines() ?? [],
       needs: () => sessions?.needs() ?? [],
       news: () => [...(claudeTabs?.news() ?? []), ...(shellTabs?.news() ?? [])],
       tabs() {

@@ -15,6 +15,7 @@ const text = new Map(files.map((f) => [f, readFileSync("src/" + f, "utf8")]));
  */
 const DIALOGS: Record<string, [count: number, where: string]> = {
   "settings/index.ts": [1, "the settings"],
+  "settings/of.ts": [1, "- those of another device, from its card and from Go to anything"],
   "devices/check.ts": [1, "connections"],
   "devices/pair.ts": [1, "machine-add"],
   "devices/accounts.ts": [1, "machines"],
@@ -128,6 +129,7 @@ describe("the entries", () => {
     expect(ENTRY_IDS.filter((id) => (ENTRIES[id].level as string) === "ask")).toEqual([]);
     // Without a level a control would have that of the dialog.
     expect(text.get("settings/index.ts")).toContain('h("section", { "data-agent": "never" })');
+    expect(text.get("settings/of.ts")).toContain('h("section", { "data-agent": "never"');
   });
 
   it("what only the person could press in the menu bar is still the person's", () => {
