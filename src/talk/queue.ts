@@ -65,10 +65,22 @@ export class Queue {
     return this.folds(draft).reduce((t, f) => t.replace(f.mark, () => f.text), draft);
   }
 
+  /** What the box holds when something is picked for it. Words of the person that would go are put aside, or stay
+   *  above it when something is put aside already. Those it was looked for with are in it. */
+  picked(text: string): string {
+    const { draft, aside } = this.kept;
+    if (!draft.trim() || text.includes(draft.trim())) return text;
+    if (aside) return draft.trimEnd() + "\n" + text;
+    this.kept.aside = draft;
+    return text;
+  }
+
   /** What was sent goes from the box, and not what the person has written meanwhile. */
   sent(text: string): void {
     if (this.kept.draft !== text && this.unfold(this.kept.draft) !== text) return;
-    if (this.kept.pasted) this.kept.pasted = {};
+    // One that was put aside still has its long texts.
+    const { aside } = this.kept;
+    if (this.kept.pasted) this.kept.pasted = aside ? Object.fromEntries(this.folds(aside).map((f) => [f.mark, f.text])) : {};
     this.write("");
     this.box?.("");
   }

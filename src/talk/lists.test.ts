@@ -1,5 +1,6 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { ranThere, asksOf, skillsOf, staysFor, asText, atOnce, changes, commandsOf, files, findSaid, gaveOf, isForeign, isLong, mention, modeName, nearest, nowOf, ownWay, findOffers, pick, pluginsOf, rulesOf, saidOf, saysOf, serversOf, settingsOf, signs, tasksOf, tokens, useOf, wordAt, wordsOf } from "./lists";
+import { ranThere, asksOf, skillsOf, staysFor, asText, atOnce, changes, commandsOf, files, findSaid, gaveOf, isForeign, isLong, mayWalk, mention, modeName, nearest, nowOf, ownWay, findOffers, pick, pluginsOf, rulesOf, saidOf, saysOf, serversOf, settingsOf, signs, tasksOf, tokens, useOf, wordAt, wordsOf } from "./lists";
 import type { Row } from "./pure";
 
 const RLO = String.fromCodePoint(0x202e);
@@ -216,4 +217,12 @@ describe("what runs beside a session", () => {
   it("has a panel for /tasks and /bashes", () => {
     expect([ownWay("/tasks"), ownWay("/bashes")]).toEqual(["work", "work"]);
   });
+});
+
+it("going through what was said before never takes the place of what was written", () => {
+  const past = [{ text: "newest", at: 2, folder: "/w" }, { text: "hid\u202Eden", at: 1, folder: "/w" }];
+  expect([mayWalk("", past, -1), mayWalk("newest", past, 0), mayWalk("hid<U+202E>den", past, 1)]).toEqual([true, true, true]);
+  // Written while the list was fetched, and added to one that was shown.
+  expect([mayWalk("ne", past, -1), mayWalk("newest and more", past, 0), mayWalk("newest", past, 1)]).toEqual([false, false, false]);
+  expect(readFileSync("src/talk/box.ts", "utf8")).toMatch(/await this\.hands\.history\(\)[^\n]*\n[^\n]*\n\s*if \(!this\.el\.isConnected \|\| !mayWalk\(/);
 });

@@ -1,7 +1,7 @@
 // The form of a tool server on the page of its session. Tether itself has worked out the fields (`form.rs`), and checks
 // the values once more before they go. Nothing is filled in by itself: what the server suggests is only shown.
 import { h } from "../dom";
-import { visible, type Ask } from "../notch/pure";
+import { visible, type Ask, type Question } from "../notch/pure";
 
 export type Kind = "text" | "number" | "whole" | "yesNo" | "one" | "some";
 export interface Choice { value: string; label: string }
@@ -9,6 +9,21 @@ export interface Field { key: string; title: string; about: string; kind: Kind; 
 export interface Form { server: string; message: string; fields: Field[]; url: string | null }
 /** What the person has put in so far, by field: words as they were typed. */
 export type Values = Map<string, string | boolean | string[]>;
+
+/** What a card is drawn from. Its number is not in it: what is written in a card stays when another one comes or goes. */
+export const cardIs = (a: Ask): string => JSON.stringify([a.away, a.sent, a.long, a.doubt, a.ways]);
+
+/** What was put into a card with questions before it was drawn anew. */
+export function givenIn(values: Values, qs: readonly Question[]): { chosen: Map<string, string[]>; own: Map<string, string> } {
+  const chosen = new Map<string, string[]>();
+  const own = new Map<string, string>();
+  for (const { question: q } of qs) {
+    const [c, o] = [values.get("chosen " + q), values.get("own " + q)];
+    if (Array.isArray(c)) chosen.set(q, [...c]);
+    if (typeof o === "string") own.set(q, o);
+  }
+  return { chosen, own };
+}
 
 const KINDS: readonly string[] = ["text", "number", "whole", "yesNo", "one", "some"];
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" ? (v as Record<string, unknown>) : {});

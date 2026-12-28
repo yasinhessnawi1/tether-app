@@ -1,7 +1,8 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { details, isForm, waysOf, wants, yesOrNo, type Ask } from "../notch/pure";
 import { askText } from "../waits/pure";
-import { addressOf, contentOf, formOf, hint, suggested, type Field, type Form, type Values } from "./form";
+import { addressOf, cardIs, contentOf, formOf, givenIn, hint, suggested, type Field, type Form, type Values } from "./form";
 
 const field = (f: Partial<Field>): Field => ({ key: "a", title: "A", about: "", kind: "text", required: false, min: null, max: null, format: null, choices: [], suggests: null, ...f });
 const form = (...fields: Field[]): Form => ({ server: "garden", message: "Which bed?", fields, url: null });
@@ -64,5 +65,20 @@ describe("the form of a tool server", () => {
     expect(details(a)).toBe("Which bed?\n• Bed\n• A (if you like)".replace("• A", "• Rows") + "\n\nAnswer it on the page of the session.");
     expect(askText(a)).toBe("garden asks you: Which bed?");
     expect(wants(ask(null, { long: true }))).toBe("A tool server asks you");
+  });
+});
+
+describe("what the person has put into a card", () => {
+  it("stays when another question comes or goes, and when the card is drawn anew", () => {
+    const a = ask({});
+    expect(cardIs(a)).toBe(cardIs({ ...a }));
+    for (const more of [{ sent: "Yes" }, { away: true }, { doubt: true }, { ways: [] }]) expect(cardIs({ ...a, ...more })).not.toBe(cardIs(a));
+    // The number of a card is written into the card that is there.
+    const page = readFileSync("src/talk/page.ts", "utf8");
+    expect(page).toContain("if (had?.as === as) return count(had.el, n + 1, shown.length);");
+    expect(page).toContain("const as = cardIs(a);");
+    const qs = ["Which bed?", "Which tool?", "When?"].map((question) => ({ question, header: "", multi: true, options: [] }));
+    const got = givenIn(values({ "chosen Which bed?": ["north", "south"], "own Which tool?": "a rake" }), qs);
+    expect([[...got.chosen], [...got.own]]).toEqual([[["Which bed?", ["north", "south"]]], [["Which tool?", "a rake"]]]);
   });
 });

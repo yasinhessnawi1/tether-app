@@ -333,6 +333,9 @@ export function rulesOf(raw: unknown): Rules {
 const SOURCES: Record<string, string> = { userSettings: "your settings", projectSettings: "the project", localSettings: "this folder, only for you", policySettings: "your organisation", flagSettings: "how it was started", cliArg: "how it was started", session: "this session", command: "a command" };
 const sourceName = (s: string): string => SOURCES[s] ?? s;
 
+/** Going through what was said takes the place of what is in the box only when that is empty, or the one shown last. */
+export const mayWalk = (box: string, past: readonly Said[], at: number): boolean => !box || (at >= 0 && box === seen(past[at]?.text ?? ""));
+
 export interface Said { text: string; at: number; folder: string }
 export const saidOf = (raw: unknown): Said[] => list(raw).flatMap((s) => (typeof s.text === "string" && s.text.trim() ? [{ text: s.text, at: num(s.at) ?? 0, folder: typeof s.folder === "string" ? s.folder : "" }] : []));
 export const findSaid = (all: readonly Said[], words: string): Said[] => {
