@@ -764,7 +764,7 @@ mod tests {
         s.writes(&record::tests::line("t", record::tests::itself(), crate::shelf::now(), "<task-notification>"));
         let gone = s.dir.join("gone");
         std::fs::create_dir_all(&gone).unwrap();
-        std::fs::write(gone.join("guard.json"), "{}").unwrap();
+        std::fs::write(gone.join("guard.json"), r#"{ "marks": {} }"#).unwrap();
         assert!(!s.runs_at(&gone, "t", "auto", "npm publish") && !s.runs_at(&gone, "t", "bypassPermissions", "ls"));
         // In a session of the person alone nothing is held.
         let mine = Set::new("guard-no-mark-mine", false);
@@ -806,16 +806,81 @@ mod tests {
             ("Bash", json!({ "command": format!("echo '{{}}' > '{}'", file.display()) }), &s.at),
             ("Bash", json!({ "command": format!("cd '{}' && python3 x.py", s.door.display()) }), &s.at),
             ("Bash", json!({ "command": "echo x > guard.json" }), &s.door),
+            ("Bash", json!({ "command": "cd .. && echo x > files/another.json" }), &s.at),
+            ("Bash", json!({ "command": "cat \"$X/guard.json\"" }), &s.at),
+            ("Bash", json!({ "command": "echo x > ../b/ask.json" }), &s.at),
             ("Write", json!({ "file_path": file, "content": "{}" }), &s.at),
             ("Edit", json!({ "file_path": s.door.join("another.json"), "old_string": "a", "new_string": "b" }), &s.at),
         ];
         for (tool, input, cwd) in &all {
             assert!(!does("p1", tool, input, cwd), "{input}");
         }
-        assert!(does("p1", "Bash", &json!({ "command": "echo x > files.txt" }), &s.at));
+        for free in ["echo x > files.txt", "echo x > my-files/a", "git add files", "echo x > my-guard.json"] {
+            assert!(does("p1", "Bash", &json!({ "command": free }), &s.at), "{free}");
+        }
+        // The project itself lies in a folder with that name.
+        let named = s.dir.join("w/files/x");
+        std::fs::create_dir_all(&named).unwrap();
+        assert!(does("p1", "Bash", &json!({ "command": "cat ../../w/files/x/a.txt" }), &named));
         s.owner("p2");
         for (tool, input, cwd) in &all {
             assert!(does("p2", tool, input, cwd), "the person may: {input}");
+        }
+    }
+
+    /// One of an older Tether, that knew no marks.
+    #[test]
+    fn a_file_that_does_not_speak_of_marks_says_nothing_of_them() {
+        let s = Set::new("guard-older", false);
+        s.writes(&record::tests::line("t", record::tests::itself(), crate::shelf::now() - 9, "<task-notification>"));
+        let old = json!({ "rights": [], "turns": {}, "sent": {}, "sessions": [] }).to_string();
+        for text in [old, "{}".into()] {
+            let dir = s.dir.join("older");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("guard.json"), text).unwrap();
+            assert!(!s.runs_at(&dir, "t", "auto", "npm publish"));
+            let next = Guard::default();
+            next.begin(&dir);
+            assert_eq!(s.asked(&next, "t")["persona"], true);
+            assert!(!s.runs_at(&dir, "t", "auto", "npm publish"), "it stays so in the new file");
+        }
+    }
+
+    /// Something has thrown it away or written over it while Tether runs. The next hook of any session brings it back.
+    #[test]
+    fn a_file_that_is_gone_or_another_one_is_written_again() {
+        let s = Set::new("guard-again-there", true);
+        let file = s.door.join("guard.json");
+        for n in 0..3 {
+            s.owner(&format!("o{n}"));
+            let text = std::fs::read(&file).unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+            match n {
+                0 => std::fs::remove_file(&file).unwrap(),
+                1 => std::fs::write(&file, "x").unwrap(),
+                _ => std::fs::write(&file, vec![b' '; text.len()]).unwrap(),
+            }
+            s.guard.answer(Some("pty-2"), &json!({ "id": "x", "session": "another", "cwd": "/elsewhere" }), Rest::default());
+            let is = |b: &[u8]| serde_json::from_slice::<Value>(b).ok();
+            assert_eq!(is(&std::fs::read(&file).unwrap()), is(&text), "{n}");
+        }
+    }
+
+    /// What Tether keeps beside it says that a guard has run here.
+    #[test]
+    fn a_file_that_is_missing_beside_the_others_was_lost() {
+        let s = Set::new("guard-beside", false);
+        s.writes(&record::tests::line("t", record::tests::itself(), crate::shelf::now() - 9, "<task-notification>"));
+        for (name, lost) in [("nothing", false), (through::FILE, true), (began::FILE, true)] {
+            let dir = s.dir.join(format!("beside {name}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            if lost {
+                std::fs::write(dir.join(name), "").unwrap();
+            }
+            let next = Guard::default();
+            next.at_home_in(&dir);
+            next.begin(&dir);
+            assert_eq!(s.asked(&next, "t")["persona"] == true, lost, "{name}");
         }
     }
 

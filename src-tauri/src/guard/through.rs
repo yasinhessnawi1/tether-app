@@ -9,7 +9,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-const FILE: &str = "let-through.jsonl";
+pub(super) const FILE: &str = "let-through.jsonl";
 pub(super) const UNMARKED: &str = "unmarked";
 const MOST_UNMARKED: usize = 50;
 
