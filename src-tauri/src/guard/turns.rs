@@ -3,7 +3,7 @@
 //!
 //! | what Claude has written of the turn                              | whose     |
 //! |------------------------------------------------------------------|-----------|
-//! | 1 Tether's own mod gave the words                                | persona's |
+//! | 1 Tether's own mod gave the words, or put them into it           | persona's |
 //! | 2 they were typed, and Tether did not type them for nobody       | person's  |
 //! | 3 it began by itself, or Tether typed for nobody: the turns      | persona's |
 //! |   before it are looked at, and the first with a person or a      | or        |
@@ -15,6 +15,10 @@
 //!
 //! The mark is written down for a session before a persona gives words there, and the first turn after that which is the
 //! person's ends it. So neither a file that is missing nor a newer Claude Code frees anything, and nor does the time.
+//! What Claude says of words that it did not take ends no mark either: they can have come. A turn that is older than the
+//! words can still get them, so it counts as a persona's while they are on their way. If Claude has not written them down
+//! and the person has not spoken since, that stays so for one that nobody began.
+//!
 //! What the person writes into a turn of a persona changes nothing of that turn. If it waits for its end, it is theirs.
 //!
 //! A helper belongs to the turn that started it, however long it works. If nobody can say which that was, it is a
@@ -171,12 +175,13 @@ struct Came {
     at: u64,
 }
 
-/// What was found out about a turn or a helper. That does not change any more.
+/// What was found out about a turn or a helper. Only that it is a persona's never changes. Anything else counts while the
+/// session has no mark.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Turn {
     id: String,
-    /// None: Claude's record did not come in time. It is looked for again, without a wait.
+    /// None: Claude's record is looked for again, without a wait.
     by: Option<By>,
     /// So that something else with the same name is known.
     words: String,
@@ -187,18 +192,25 @@ struct Turn {
 #[serde(default)]
 struct Given {
     at: u64,
-    /// The first of all that were given since the person's last turn. What began before that is not a persona's.
+    /// The first of all that were given since the person's last turn.
     since: u64,
     tab: String,
     words: String,
-    /// They have not come yet: Claude has written nothing of them.
+    /// They are on their way.
     open: bool,
+    /// Claude has written them down.
+    seen: bool,
     /// The hook of their prompt was there.
     heard: bool,
     /// When the person's own turn began that ended it. A session that had the mark is remembered.
     ended: Option<u64>,
-    /// What stood here before, should Claude not take these words.
-    before: Option<Box<Given>>,
+}
+
+impl Given {
+    /// Whether the words may be in a turn that began at `at`, before them, and of which Claude's record says `by`.
+    fn may_be_in(&self, at: u64, by: By) -> bool {
+        self.ended.is_none() && at <= self.at && (self.open || (by == By::Nobody && !self.seen))
+    }
 }
 
 /// The session in a terminal.
@@ -299,8 +311,8 @@ impl Known {
         let (id, session, agent) = (text("id"), text("session"), text("agent"));
         let name = if agent.is_empty() { &id } else { &agent };
         let before = self.known.get(tab).and_then(|all| all.iter().rev().find(|t| t.id == *name && !name.is_empty())).cloned();
-        let seen = match before {
-            Some(Turn { by: Some(by), words, .. }) => Some((by, words)),
+        let seen = match &before {
+            Some(Turn { by: Some(by), words, .. }) if *by == By::Persona || !self.has_mark(&session, false) => Some((*by, words.clone(), u64::MAX)),
             _ => {
                 let record: Option<Record> = serde_json::from_value(what["record"].clone()).ok();
                 let said = record.as_ref().and_then(|r| self.recorded(tab, &session, r));
@@ -310,60 +322,71 @@ impl Known {
                 if !name.is_empty() && (said.is_some() || before.is_none()) {
                     let all = self.known.entry(tab.into()).or_default();
                     all.retain(|t| t.id != *name);
-                    push(all, Turn { id: name.clone(), by: said.as_ref().map(|s| s.0), words: said.as_ref().map(|s| s.1.clone()).unwrap_or_default() });
+                    let stays = |by: &By| *by == By::Persona || !self.given.iter().any(|(s, g)| *s == session && g.ended.is_none());
+                    push(all, Turn { id: name.clone(), by: said.as_ref().map(|s| s.0).filter(stays), words: said.as_ref().map(|s| s.1.clone()).unwrap_or_default() });
                 }
                 said
             }
         };
         let came = |f: &dyn Fn(&Came) -> bool| self.came.get(tab).and_then(|all| all.iter().rev().find(|c| c.id == id && f(c))).map(|c| c.by);
         Ok(match seen {
+            Some((by, _, at)) if self.given.iter().any(|(s, g)| *s == session && g.may_be_in(at, by)) => By::Persona,
             // The person has written into a turn that began by itself.
-            Some((By::Nobody, words)) if agent.is_empty() && came(&|c| c.by == By::Owner && c.words != words).is_some() => By::Owner,
-            Some((by, _)) => by,
+            Some((By::Nobody, words, _)) if agent.is_empty() && came(&|c| c.by == By::Owner && c.words != words).is_some() => By::Owner,
+            Some((by, ..)) => by,
             None if self.has_mark(&session, !agent.is_empty()) => By::Persona,
             None => came(&|_| true).unwrap_or_default(),
         })
     }
 
-    /// Rows 1 to 3, with the words that began it. None: it says nothing.
-    fn recorded(&mut self, tab: &str, session: &str, record: &Record) -> Option<(By, String)> {
-        for (n, start) in record.before.iter().enumerate().rev() {
-            self.sees(tab, session, start, record.before.get(n + 1));
+    /// Rows 1 to 3, with the words that began it and when. None: it says nothing.
+    fn recorded(&mut self, tab: &str, session: &str, record: &Record) -> Option<(By, String, u64)> {
+        let all: Vec<&Start> = record.after.iter().chain(&record.own).chain(&record.before).collect();
+        for (n, start) in all.iter().enumerate().rev() {
+            self.sees(tab, session, start, all.get(n + 1).copied());
         }
         let since = self.here.get(tab).filter(|h| h.session == session).and_then(|h| h.since);
         let own = record.own.as_ref().filter(|own| match since {
             Some(since) => own.at + START >= since,
             None => !record.twice,
         })?;
-        let by = match self.sees(tab, session, own, record.before.first()) {
+        let by = match self.began(tab, own, record.before.first()) {
+            _ if own.into.is_some() => By::Persona,
             Some(by @ (By::Persona | By::Owner)) => by,
             _ if own.kind == Kind::Odd => return None,
             _ => self.went_before(tab, session, own.at, &record.before),
         };
-        Some((by, own.words.clone()))
+        Some((by, own.words.clone(), own.at))
     }
 
-    /// Who began this one, by itself, and what that says about the mark. None: nobody did, or nobody can say.
-    fn sees(&mut self, tab: &str, session: &str, start: &Start, before: Option<&Start>) -> Option<By> {
-        let by = match start.kind {
-            Kind::Persona => By::Persona,
-            Kind::Typed => self.typed(tab, start, before),
-            Kind::Itself | Kind::Odd => return None,
-        };
-        let given = self.given_mut(session);
-        match (by, given) {
-            (By::Persona, Some(g)) => {
-                g.open &= start.at < g.at;
-                if g.ended.is_some_and(|e| start.at > e) {
-                    (g.at, g.since, g.ended) = (start.at, start.at, None);
-                }
-            }
-            // Nobody knows of it, as when the file was lost.
-            (By::Persona, None) if !session.is_empty() => self.marks(session, Given { at: start.at, since: start.at, tab: tab.into(), heard: true, ..Given::default() }),
-            (By::Owner, Some(g)) if !g.open && start.at > g.at && g.ended.is_none() => g.ended = Some(start.at),
-            _ => {}
+    /// Who began this one, by itself. None: nobody did, or nobody can say.
+    fn began(&self, tab: &str, start: &Start, before: Option<&Start>) -> Option<By> {
+        match start.kind {
+            Kind::Persona => Some(By::Persona),
+            Kind::Typed => Some(self.typed(tab, start, before)),
+            Kind::Itself | Kind::Odd => None,
         }
-        Some(by)
+    }
+
+    /// What this turn says about the mark.
+    fn sees(&mut self, tab: &str, session: &str, start: &Start, before: Option<&Start>) {
+        let began = self.began(tab, start, before).map(|by| (by, start.at));
+        for (by, at) in began.into_iter().chain(start.into.map(|at| (By::Persona, at))) {
+            match (by, self.given_mut(session)) {
+                (By::Persona, Some(g)) => {
+                    if at >= g.at {
+                        (g.open, g.seen) = (false, true);
+                    }
+                    if g.ended.is_some_and(|e| at > e) {
+                        (g.at, g.since, g.ended) = (at, at, None);
+                    }
+                }
+                // Nobody knows of it, as when the file was lost.
+                (By::Persona, None) if !session.is_empty() => self.marks(session, Given { at, since: at, tab: tab.into(), heard: true, seen: true, ..Given::default() }),
+                (By::Owner, Some(g)) if !g.open && at > g.at && g.ended.is_none() => g.ended = Some(at),
+                _ => {}
+            }
+        }
     }
 
     /// Whether the person has typed this, or Tether for nobody.
@@ -387,17 +410,17 @@ impl Known {
 
     /// Row 3, for one that began at `at`. `before` has the newest first.
     fn went_before(&self, tab: &str, session: &str, at: u64, before: &[Start]) -> By {
-        let ended = self.given.iter().find(|(s, _)| s == session).and_then(|(_, g)| g.ended).unwrap_or(0);
+        let ended = self.given.iter().find(|(s, _)| s == session).and_then(|(_, g)| g.ended).filter(|e| *e <= at).unwrap_or(0);
         for (n, start) in before.iter().enumerate() {
             match start.kind {
                 _ if start.at <= ended => return By::Nobody,
-                Kind::Persona => return By::Persona,
+                _ if start.kind == Kind::Persona || start.into.is_some() => return By::Persona,
                 Kind::Typed if self.typed(tab, start, before.get(n + 1)) == By::Owner => return By::Nobody,
                 Kind::Odd => break,
-                Kind::Typed | Kind::Itself => {}
+                Kind::Persona | Kind::Typed | Kind::Itself => {}
             }
         }
-        let marked = self.given.iter().any(|(s, g)| s == session && g.ended.is_none() && at >= g.since);
+        let marked = self.given.iter().any(|(s, g)| s == session && g.ended.is_none_or(|e| at < e) && at >= g.since);
         if marked { By::Persona } else { By::Nobody }
     }
 
@@ -468,7 +491,7 @@ impl Known {
         let rights = rights.into_iter().map(|r| Right { folders: r.folders.iter().map(real).collect(), ..r }).collect();
         let before = std::mem::replace(&mut self.rights, rights);
         let came = self.came.iter().flat_map(|(tab, all)| all.iter().filter(|c| c.by == By::Nobody).map(move |c| (tab.clone(), c.id.clone())));
-        let known = self.known.iter().flat_map(|(tab, all)| all.iter().filter(|t| t.by == Some(By::Nobody)).map(move |t| (tab.clone(), t.id.clone())));
+        let known = self.known.iter().flat_map(|(tab, all)| all.iter().filter(|t| t.by.is_none_or(|by| by == By::Nobody)).map(move |t| (tab.clone(), t.id.clone())));
         let run: Vec<(String, String)> = came.chain(known).collect();
         let gone = before.into_iter().filter(|b| !run.is_empty() && !self.rights.iter().any(|r| b.folders.iter().all(|f| r.folders.contains(f))));
         self.over.extend(gone.map(|b| Over { folders: b.folders, turns: run.clone() }));
@@ -557,6 +580,8 @@ struct State {
     silent: HashMap<String, u64>,
     /// Turns of a persona that went on without the guard, by terminal.
     missed: HashMap<String, Missed>,
+    /// Why words of a persona were not taken, by terminal.
+    refused: HashMap<String, String>,
     /// The terminals whose session a persona started, and whether it stops when the guard cannot run. Then where that
     /// is written down, see `began`.
     kept: HashMap<String, bool>,
@@ -768,37 +793,33 @@ impl Guard {
         let session = s.known.here.get(tab).map(|h| h.session.clone()).filter(|n| !n.is_empty()).ok_or("Tether does not know yet which session this is.")?;
         let before = s.known.given.clone();
         let old = s.known.given_mut(&session).cloned();
-        let old = old.map(|g| Box::new(Given { before: None, ..g }));
         if old.as_ref().is_some_and(|g| g.open) {
             return Err("Other words of a persona are on their way there.".into());
         }
         // Never the same as that of the one before.
         let at = now().max(old.as_ref().map_or(0, |g| g.at + 1));
         let since = old.as_ref().filter(|g| g.ended.is_none()).map_or(at, |g| g.since);
-        s.known.marks(&session, Given { at, since, tab: tab.into(), words: mark(words), open: true, heard: false, ended: None, before: old });
+        s.known.marks(&session, Given { at, since, tab: tab.into(), words: mark(words), open: true, heard: false, seen: false, ended: None });
         if s.save() {
+            s.refused.remove(tab);
             return Ok(at);
         }
         s.known.given = before;
         Err("The guard could not write that down, so nothing was given.".into())
     }
 
-    /// Claude did not take them. What a persona gave there before still counts.
-    pub(crate) fn not_given(&self, tab: &str, at: u64) {
+    /// Nobody waits for them any more, and others can be given. The mark stays: Claude may have them all the same.
+    pub(crate) fn not_given(&self, tab: &str, at: u64, why: &str) {
         let mut s = self.lock();
-        let Some(n) = s.known.given.iter().position(|(_, g)| g.tab == tab && g.open && g.at == at) else { return };
-        match s.known.given[n].1.before.take() {
-            Some(before) => s.known.given[n].1 = *before,
-            None => drop(s.known.given.remove(n)),
-        }
+        let Some((_, g)) = s.known.given.iter_mut().find(|(_, g)| g.tab == tab && g.open && g.at == at) else { return };
+        g.open = false;
+        s.refused.insert(tab.into(), why.into());
         s.save();
     }
 
-    /// Nobody knows whether Claude has them. The mark stays, and others can be given.
-    pub(crate) fn may_be_given(&self, tab: &str, at: u64) {
-        let mut s = self.lock();
-        s.known.given.iter_mut().filter(|(_, g)| g.tab == tab && g.at == at).for_each(|(_, g)| g.open = false);
-        s.save();
+    /// Why the last words of a persona were not taken in this terminal, as far as anybody has said it.
+    pub fn refused(&self, tab: &str) -> Option<String> {
+        self.lock().refused.get(tab).cloned()
     }
 
     /// Whether the program in this terminal has a guard. One that has not called it yet counts as without.
@@ -936,6 +957,7 @@ impl State {
     fn forget(&mut self, tab: &str) {
         self.heard.remove(tab);
         self.silent.remove(tab);
+        self.refused.remove(tab);
         self.kept.remove(tab);
         self.programs.remove(tab);
         self.known.came.remove(tab);
@@ -1101,7 +1123,7 @@ mod tests {
         assert!(g.waits().is_empty());
         g.no_sign(TAB, Some(true), 90_000, never);
         assert!(told.lock().unwrap().is_empty() && g.stands(TAB));
-        g.not_given(TAB, at);
+        g.not_given(TAB, at, "");
         // It was not, three ways.
         for (works, stops, says) in [(true, true, "has stopped it"), (true, false, "could not stop it"), (false, true, "is over")] {
             hears(json!({ "starts": true, "session": "s" }));
@@ -1216,8 +1238,8 @@ mod tests {
                         }
                         let before_it: Vec<Start> = before.map(|b| start(b, T)).into_iter().collect();
                         let record = match has {
-                            Has::It => Record { own: Some(start(who, T + 60_000)), twice: false, before: before_it },
-                            Has::Odd => Record { own: Some(Start { kind: Kind::Odd, ..start(who, T + 60_000) }), twice: false, before: before_it },
+                            Has::It => Record { own: Some(start(who, T + 60_000)), before: before_it, ..Record::default() },
+                            Has::Odd => Record { own: Some(Start { kind: Kind::Odd, ..start(who, T + 60_000) }), before: before_it, ..Record::default() },
                             Has::Nothing => Record::default(),
                         };
                         let what = |last: bool| json!({ "id": "two", "session": "s", "record": record, "last": last, "cwd": PATH });
@@ -1280,7 +1302,8 @@ mod tests {
 
         fn record(&self, id: &str) -> Record {
             let n = self.starts.iter().position(|(i, _)| i == id);
-            n.map(|n| Record { own: Some(self.starts[n].1.clone()), twice: false, before: self.starts[n + 1..].iter().map(|(_, s)| s.clone()).collect() }).unwrap_or_default()
+            let some = |all: &[(String, Start)]| all.iter().map(|(_, s)| s.clone()).collect();
+            n.map(|n| Record { own: Some(self.starts[n].1.clone()), twice: false, before: some(&self.starts[n + 1..]), after: some(&self.starts[..n]) }).unwrap_or_default()
         }
 
         /// `helper`: with the turn that started it, as far as that is known.
@@ -1381,11 +1404,11 @@ mod tests {
             let mut k = s.known.clone();
             k.is_here(TAB, "fork", heard);
             assert!(k.has_mark("fork", false));
-            let record = Record { own: Some(old[0].clone()), twice: true, before: old[1..].to_vec() };
+            let record = Record { own: Some(old[0].clone()), twice: true, before: old[1..].to_vec(), ..Record::default() };
             assert_eq!(k.clone().whose(TAB, &json!({ "id": "f", "session": "fork", "record": record })), by, "that is an old one");
             // Its own has come.
             let own = Start { kind: Kind::Itself, at: now() + 10, words: mark("x"), ..Start::default() };
-            let record = Record { own: Some(own), twice: true, before: old.clone() };
+            let record = Record { own: Some(own), twice: true, before: old.clone(), ..Record::default() };
             let is = k.whose(TAB, &json!({ "id": "f", "session": "fork", "record": record, "last": true }));
             assert_eq!(is, Ok(Nobody), "the person was the last one there");
         }
@@ -1405,28 +1428,27 @@ mod tests {
         assert!(g.lock().known.here[TAB].since > Some(5));
     }
 
-    /// What Claude did not take leaves all as it was.
     #[test]
-    fn words_that_were_not_taken_leave_no_mark() {
+    fn words_that_were_not_taken_leave_the_mark_and_say_why() {
         let g = Guard::default();
         g.answer(Some(TAB), &json!({ "starts": true, "session": "s" }), REST);
         let marks = || { let s = g.lock(); (s.known.has_mark("s", false), s.known.has_mark("s", true)) };
         let one = g.gives(TAB, "Go on.").unwrap();
         assert_eq!(marks(), (true, true));
-        g.not_given(TAB, one);
-        assert_eq!(marks(), (false, false));
-        g.lock().known.marks("s", Given { at: 1, ended: Some(2), ..Given::default() });
+        assert!(g.gives(TAB, "And this.").is_err() && g.refused(TAB).is_none());
+        g.not_given(TAB, one, "a hook said no");
+        assert_eq!((marks(), g.refused(TAB).as_deref()), ((true, true), Some("a hook said no")));
         let two = g.gives(TAB, "Go on.").unwrap();
-        g.not_given(TAB, one);
-        assert_eq!(marks(), (true, true), "that was another one");
-        g.not_given(TAB, two);
+        assert!(two > one && g.refused(TAB).is_none());
+        g.not_given(TAB, one, "late");
+        assert!(g.refused(TAB).is_none() && g.gives(TAB, "And this.").is_err(), "that was another one");
+        g.not_given(TAB, two, "");
+        // Also one that had ended before.
+        g.lock().known.marks("s", Given { at: 1, ended: Some(2), ..Given::default() });
         assert_eq!(marks(), (false, true));
-        // Nobody knows, or they have come: then they cannot be taken back.
         let three = g.gives(TAB, "Go on.").unwrap();
-        g.may_be_given(TAB, three);
-        g.not_given(TAB, three);
+        g.not_given(TAB, three, "");
         assert_eq!(marks(), (true, true));
-        assert!(g.gives(TAB, "And this.").unwrap() > three);
         // The session goes on in another terminal, and a persona gave it words here.
         g.ends(TAB);
         g.starts("pty-2", &First { session: Some("s".into()), ..First::default() });
@@ -1442,12 +1464,14 @@ mod tests {
         s.turn("a", Kind::Itself, Nobody, "x");
         s.gives();
         s.turn("b", Kind::Itself, Nobody, "y");
-        assert_eq!((s.is("a", None), s.is("b", None)), (Nobody, Persona));
+        assert_eq!((s.is("a", None), s.is("b", None)), (Persona, Persona), "they are on their way");
+        s.turn("c", Kind::Persona, Persona, "Go on.");
+        assert_eq!((s.is("a", None), s.is("b", None), s.is("c", None)), (Nobody, Persona, Persona));
         // The marks of several come from the first of them.
         let g = Guard::default();
         g.answer(Some(TAB), &json!({ "starts": true, "session": "s" }), REST);
         let at = g.gives(TAB, "One.").unwrap();
-        g.may_be_given(TAB, at);
+        g.not_given(TAB, at, "");
         g.gives(TAB, "Two.").unwrap();
         assert_eq!(g.lock().known.given_mut("s").unwrap().since, at);
     }
@@ -1525,7 +1549,7 @@ mod tests {
         let at = g.gives(TAB, "Go on.").unwrap();
         g.wrote(TAB, Owner, "More of mine", false);
         g.wrote(TAB, Nobody, "News", false);
-        let start = |kind, words: &str| Start { kind, at: now(), words: mark(words), ..Start::default() };
+        let start = |kind, words: &str| Start { kind, at: at + 1, words: mark(words), ..Start::default() };
         let record = Record { own: Some(start(Kind::Typed, "My own words")), ..Record::default() };
         assert_eq!(g.answer(Some(TAB), &json!({ "id": "a", "session": "s", "record": record, "cwd": PATH }), REST)["guarded"], false);
         let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
@@ -1533,7 +1557,7 @@ mod tests {
         assert!(text.contains(&mark("News")) && has_mark(&dir, "s") && !has_mark(&dir, "x"));
         // A command of the same turn, and one of a turn that nobody has heard of.
         let asked = |id: &str, record: &Record| alone(&dir, Some(TAB), &json!({ "id": id, "session": "s", "record": record, "last": true, "cwd": PATH })).unwrap();
-        assert_eq!(asked("a", &Record::default())["guarded"], false);
+        assert_eq!(asked("a", &record)["guarded"], false);
         assert_eq!(asked("b", &Record::default())["persona"], true);
         // The next Tether knows the mark.
         let next = Guard::default();
@@ -1547,7 +1571,7 @@ mod tests {
         // What cannot be written down is not given.
         std::fs::remove_file(dir.join(FILE)).unwrap();
         std::fs::create_dir_all(dir.join(FILE).join("x")).unwrap();
-        g.not_given(TAB, at);
+        g.not_given(TAB, at, "");
         let before = g.lock().known.given.clone();
         assert!(g.gives(TAB, "Go on.").is_err());
         assert_eq!(g.lock().known.given, before);

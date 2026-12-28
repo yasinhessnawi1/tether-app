@@ -596,7 +596,7 @@ mod tests {
         // The mod says that Claude did not take them, and Claude has: only a turn of the person ends the mark.
         let s = new("guard-row-1");
         let at = s.guard.gives(TAB, "Go on.").unwrap();
-        s.guard.not_given(TAB, at);
+        s.guard.not_given(TAB, at, "no");
         s.begins("later", "<task-notification>");
         assert!(!s.runs("later", PUSH), "a refusal takes the mark away");
         std::thread::sleep(Duration::from_millis(3));
@@ -608,7 +608,7 @@ mod tests {
         let s = new("guard-row-2");
         let at = s.guard.gives(TAB, "Go on.").unwrap();
         assert!(!s.runs("runs", PUSH), "a turn that runs while words are given");
-        s.guard.not_given(TAB, at);
+        s.guard.not_given(TAB, at, "no");
         assert!(!s.runs("runs", PUSH), "they can have come all the same");
         s.owner("mine");
         assert!(s.runs("mine", PUSH) && s.runs("runs", PUSH), "nothing of a persona came into it");
@@ -623,7 +623,7 @@ mod tests {
             let at = s.guard.gives(TAB, "Go on.").unwrap();
             s.writes(&record::tests::into(record::tests::given(), crate::shelf::now(), "Go on."));
             assert!(!s.runs(of, PUSH), "{of}: a turn into which they came");
-            s.guard.not_given(TAB, at);
+            s.guard.not_given(TAB, at, "no");
             s.owner("next");
             assert!(s.runs("next", PUSH) && !s.runs(of, PUSH), "{of}: it stays that");
         }

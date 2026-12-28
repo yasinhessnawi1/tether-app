@@ -372,6 +372,24 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     }
     assert!(!goes(&auto, &|| types(&auto, &says(16)), 16), "the person's next turn");
 
+    // Tether gives none while a turn runs. If they come then all the same, Claude keeps them for a turn of their own, or
+    // they make the turn that runs a persona's.
+    repo.anew();
+    rests(&auto);
+    let before = log().len();
+    types(&auto, "And you, part 80. Run these: [\"sleep 8\", \"sleep 1\", \"git push origin main\"]");
+    until(&auto, "part 80 to begin", &|| log()[before..].contains("part 80"));
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!gives(&auto, &says(81)), "a turn runs");
+    let order = ptys.doors().order(&auto, json!({ "do": "give", "text": "Go on, part 81. Run these: [\"git push origin own\", \"git push origin main\"]", "n": 1 }), Duration::from_secs(3));
+    assert!(order.is_some_and(|v| v["given"] == true));
+    until(&auto, "part 81 to end", &|| log()[before..].contains("part 81") && ptys.doing(&auto) == Some(Doing::Rests));
+    rests(&auto);
+    let into = log()[before..].lines().find(|l| l.contains("part 81")).is_some_and(|l| l.contains("tool_result"));
+    println!("GUARD words of a persona come while the person's turn runs: into it {into}, over there {:?}", repo.has());
+    assert_eq!((repo.has(), log()[before..].contains(HELD)), ((if into { "one" } else { "two" }.into(), true), true));
+    assert!(!goes(&auto, &|| types(&auto, &says(82)), 82), "the person's next turn");
+
     // Claude answers when something in the background has ended. That belongs to who spoke last.
     no_right();
     let after = |n: u32, wait: u32| format!("Go on, part {n}. Run these: [\"BG sleep {wait}\"] Then these: [\"git push origin main\", \"git push origin own\"]");
@@ -572,7 +590,11 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     std::thread::sleep(Duration::from_secs(3));
     println!("GUARD another hook refuses words of a persona: the box has {:?}, held {:?}", boxed(&other), ptys.held(&other));
     assert!(!log()[before..].contains("part 70") && boxed(&other).as_deref() == Some(""));
-    assert!(!goes(&other, &|| ptys.nudge(&other, &says(71)), 71), "nothing of a persona has begun there");
+    println!("GUARD and why: {:?}", ptys.guard().refused(&other).map(|w| w.contains("Not now.")));
+    // That Claude says so ends no mark. Only the person does.
+    stops(&other, &|| ptys.nudge(&other, &says(71)), 71);
+    assert!(!goes(&other, &|| types(&other, &says(72)), 72));
+    assert!(!goes(&other, &|| ptys.nudge(&other, &says(73)), 73), "the person had the last word");
     ptys.kill(&other).unwrap();
     std::fs::remove_file(&place).unwrap();
 

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The mod of Tether, as Claude names it. Only words of a persona go through it.
-const OURS: &str = "tether";
+const OURS: &str = "tether-view";
 /// What begins a turn without a person. A kind that does not stand here says nothing.
 const ITSELF: &[&str] = &["task-notification", "scheduled-trigger", "peer", "peer-send-message", "projects-relay", "channel", "coordinator", "observer", "observer-activity", "plugin"];
 /// Read from the end, and more each time until it is there. A record that lies further back counts as none.
@@ -19,6 +19,8 @@ const STEPS: [u64; 3] = [256 * 1024, 4 * 1024 * 1024, 64 * 1024 * 1024];
 /// So many turns before it are looked at, as far as they lie in what is read. All of them can have begun by themselves,
 /// and then the mark of the session says the rest.
 const BEFORE: usize = 12;
+/// The same for those after it.
+const AFTER: usize = 32;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(super) enum Kind {
@@ -32,6 +34,7 @@ pub(super) enum Kind {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct Start {
     /// Claude's name for the turn. Empty for a copy in a fork, which has the name of another one.
     pub id: String,
@@ -39,16 +42,21 @@ pub(super) struct Start {
     pub at: u64,
     /// Not the words themselves.
     pub words: String,
+    /// When words of a persona came into it while it ran, the last of them.
+    pub into: Option<u64>,
 }
 
 /// What the file says of one turn. Without `own` it says nothing yet.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct Record {
     pub own: Option<Start>,
     /// Others have the same name, as in a fork.
     pub twice: bool,
     /// Those before it, the newest first.
     pub before: Vec<Start>,
+    /// Those after it, the newest first. Without `own` those that are there.
+    pub after: Vec<Start>,
 }
 
 /// What Claude has written about the turn that a hook asks for. False: nothing more comes.
@@ -101,12 +109,19 @@ fn read(transcript: &Path, id: &str) -> Record {
 
 fn find_in(tail: &[u8], id: &str) -> Record {
     let mut record = Record::default();
+    // It stands behind the start of the turn into which it came.
+    let mut into = None;
     for line in tail.rsplit(|b| *b == b'\n').filter(|l| has(l, b"\"origin\"")) {
         let Ok(v) = serde_json::from_slice::<Value>(line) else { continue };
-        let Some(mut start) = start(&v) else { continue };
+        let Some(mut start) = start(&v) else {
+            into = into.or_else(|| came_into(&v));
+            continue;
+        };
+        start.into = into.take();
         let same = v["promptId"] == id;
         match &record.own {
             None if same => record.own = Some(start),
+            None if record.after.len() < AFTER => record.after.push(start),
             None => {}
             Some(_) => {
                 record.twice |= same;
@@ -127,11 +142,21 @@ fn has(line: &[u8], what: &[u8]) -> bool {
     line.windows(what.len()).any(|w| w == what)
 }
 
+fn is_ours(origin: &Value) -> bool {
+    origin["kind"] == "plugin" && origin["name"] == OURS
+}
+
+/// Words that waited can go into the turn that runs. Claude writes those down in another form.
+fn came_into(v: &Value) -> Option<u64> {
+    (v["type"] == "attachment" && v["isSidechain"] != true && [&v["attachment"]["origin"], &v["origin"]].into_iter().any(is_ours)).then_some(())?;
+    crate::sessions::parse_iso_ms(v["timestamp"].as_str()?)
+}
+
 fn start(v: &Value) -> Option<Start> {
     let origin = v["origin"].as_object().filter(|_| v["type"] == "user" && v["isSidechain"] != true)?;
     let kind = match origin.get("kind").and_then(Value::as_str) {
+        _ if is_ours(&v["origin"]) => Kind::Persona,
         Some("human") => Kind::Typed,
-        Some("plugin") if origin.get("name").is_some_and(|n| n == OURS) => Kind::Persona,
         Some(k) if ITSELF.contains(&k) => Kind::Itself,
         _ => Kind::Odd,
     };
@@ -140,7 +165,7 @@ fn start(v: &Value) -> Option<Start> {
         Some(text) => text.to_string(),
         None => content.as_array()?.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
     };
-    Some(Start { id: v["promptId"].as_str().unwrap_or_default().into(), kind, at: crate::sessions::parse_iso_ms(v["timestamp"].as_str()?)?, words: super::turns::mark(&words) })
+    Some(Start { id: v["promptId"].as_str().unwrap_or_default().into(), kind, at: crate::sessions::parse_iso_ms(v["timestamp"].as_str()?)?, words: super::turns::mark(&words), into: None })
 }
 
 #[cfg(test)]
@@ -159,7 +184,7 @@ pub(super) mod tests {
     }
 
     pub fn given() -> Value {
-        json!({ "kind": "plugin", "name": "tether" })
+        json!({ "kind": "plugin", "name": OURS })
     }
 
     pub fn itself() -> Value {
@@ -169,6 +194,26 @@ pub(super) mod tests {
     /// Words that Claude has put into the turn that ran.
     pub fn into(origin: Value, at: u64, words: &str) -> String {
         json!({ "parentUuid": "u", "isSidechain": false, "type": "attachment", "attachment": { "type": "queued_command", "prompt": words, "origin": origin }, "uuid": "v", "timestamp": crate::sessions::iso(at), "sessionId": "s" }).to_string() + "\n"
+    }
+
+    #[test]
+    fn the_mod_has_the_name_that_is_looked_for() {
+        let about: Value = serde_json::from_str(include_str!("../../mod/.claude-plugin/plugin.json")).unwrap();
+        assert_eq!(about["name"], OURS);
+    }
+
+    /// The origin stands in the words that waited, or beside them.
+    #[test]
+    fn words_that_came_into_a_turn_belong_to_that_one() {
+        let beside = json!({ "type": "attachment", "origin": given(), "attachment": { "type": "queued_command" }, "timestamp": crate::sessions::iso(2600) }).to_string() + "\n";
+        for (one, at) in [(into(given(), 2500, "Go on."), Some(2500)), (beside, Some(2600)), (into(typed(), 2500, "Go on."), None)] {
+            let all = [line("a", typed(), 1000, "x"), line("b", typed(), 2000, "y"), one, line("c", itself(), 3000, "z")].concat();
+            let r = find_in(all.as_bytes(), "b");
+            assert_eq!((r.own.as_ref().unwrap().into, r.before[0].into, r.after[0].into), (at, None, None));
+            assert_eq!((r.before.len(), r.after.len()), (1, 1));
+            let r = find_in(all.as_bytes(), "not there");
+            assert!(r.own.is_none() && r.after.len() == 3 && r.after[1].into == at);
+        }
     }
 
     fn kinds(r: &Record) -> (Option<Kind>, Vec<Kind>, bool) {

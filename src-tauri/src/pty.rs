@@ -2181,6 +2181,8 @@ impl PtyManager {
     /// for the person's. Nothing goes through the box, and where the mod is not there nothing goes at all. Err: why not.
     pub fn give(&self, id: &str, words: &str) -> Result<(), String> {
         const NOT_TAKEN: &str = "This session did not take the words.";
+        const SILENT: &str = "This session has not answered. Look whether it goes on.";
+        const NO_REST: &str = "This session is not at rest, or something of the person stands at its prompt.";
         let words = one_line(words);
         let words = words.trim();
         if words.is_empty() || words.starts_with('/') {
@@ -2193,22 +2195,29 @@ impl PtyManager {
         self.look_now(id, false);
         self.box_is_empty(id);
         if self.held(id).is_some() {
-            return Err("This session is not at rest, or something of the person stands at its prompt.".into());
+            return Err(NO_REST.into());
         }
         // Nobody else says something there meanwhile.
-        let Some(Some(_turn)) = self.turn(id) else { return Err("This session is being told something else.".into()) };
+        let Some(Some(turn)) = self.turn(id) else { return Err("This session is being told something else.".into()) };
         let at = self.inner.guard.gives(id, words)?;
+        // The last look comes after the mark, so no turn can begin before the one and be missed by the other.
+        let safe = self.look_now(id, true).is_some();
+        let theirs = { let l = lock(&turn.line); l.touched || l.typed != turn.typed };
+        if !self.sees(id, safe, theirs, false).is_some_and(|s| may(Way::Itself, Step::Put, &s).is_ok()) {
+            self.inner.guard.not_given(id, at, NO_REST);
+            return Err(NO_REST.into());
+        }
         let said = self.inner.doors.order(id, serde_json::json!({ "do": "give", "text": words, "n": at }), Duration::from_secs(3));
         match said {
             Some(v) if v["given"] == true => Ok(()),
             // An older mod, which knows no such order.
             Some(_) => {
-                self.inner.guard.not_given(id, at);
+                self.inner.guard.not_given(id, at, NOT_TAKEN);
                 Err(NOT_TAKEN.into())
             }
             None => {
-                self.inner.guard.may_be_given(id, at);
-                Err("This session has not answered. Look whether it goes on.".into())
+                self.inner.guard.not_given(id, at, SILENT);
+                Err(SILENT.into())
             }
         }
     }
@@ -2669,8 +2678,8 @@ impl PtyManager {
         let terminals = Arc::downgrade(&self.inner);
         let guard = Arc::downgrade(&self.inner);
         self.inner.doors.on_given(move |tab, given| {
-            if let Some(inner) = guard.upgrade().filter(|_| given.why.is_some()) {
-                inner.guard.not_given(tab, given.n);
+            if let (Some(inner), Some(why)) = (guard.upgrade(), &given.why) {
+                inner.guard.not_given(tab, given.n, why);
             }
         });
         self.inner.asks.on_guard(move |tab, what| {
