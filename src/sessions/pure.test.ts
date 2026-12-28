@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Profile, SessionInfo } from "../api";
-import { DAY_MS, accountGroups, accountKey, accountSlug, archiveWhy, byUse, inTurn, limitNow, limitText, noteLimits, oldCombos, parseAccountLimits, untilText, parseArchiveDays, parseMarks, parseNames, cleanName, withName, resumeCommand, sessionKey, sessionsSignature, shq, splitArgs, sshPollDelay, sshPromptHint, stepTo, untilEnded, whenQuiet } from "./pure";
+import { DAY_MS, accountGroups, accountKey, accountSlug, archiveWhy, byUse, inTurn, limitNow, limitText, noteLimits, oldCombos, parseAccountLimits, untilText, parseArchiveDays, parseMarks, parseNames, cleanName, handOver, withName, resumeCommand, sessionKey, sessionsSignature, shq, splitArgs, sshPollDelay, sshPromptHint, stepTo, untilEnded, whenQuiet } from "./pure";
 
 describe("names the person gives", () => {
   const s = { sessionId: "a", title: "Fix the login" } as SessionInfo;
@@ -408,5 +408,26 @@ describe("waiting", () => {
     ask("vm");
     vi.advanceTimersByTime(1000);
     expect(did).toHaveLength(3);
+  });
+});
+
+describe("a session that goes on under another account", () => {
+  const run = async (links: (string | Error)[], ends: boolean | null) => {
+    const did: string[] = [];
+    const link = async () => {
+      did.push("link");
+      const r = links.shift()!;
+      if (r instanceof Error) throw r;
+      return r;
+    };
+    const end = async () => (did.push("end"), ends!);
+    return [await handOver(link, ends === null ? null : end).catch((e: Error) => e.message), did.join(" ")];
+  };
+  it("is ended only once it can go on there", async () => {
+    expect(await run([new Error("a different file")], true)).toEqual(["a different file", "link"]);
+    expect(await run(["/b/s", "/b/s"], true)).toEqual(["/b/s", "link end link"]);
+    expect(await run(["/b/s", new Error("gone")], true)).toEqual(["/b/s", "link end link"]);
+    expect(await run(["/b/s"], false)).toEqual([null, "link end"]);
+    expect(await run(["/b/s"], null)).toEqual(["/b/s", "link"]);
   });
 });
