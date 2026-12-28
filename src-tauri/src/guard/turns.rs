@@ -893,8 +893,17 @@ impl Guard {
 
     /// Why no persona writes in this session now.
     pub(crate) fn stopped_in(&self, session: &str) -> Option<String> {
-        let s = self.lock();
-        s.known.marks.stopped(session, s.known.seen.get(session)).map(String::from)
+        let why = |s: &State| s.known.marks.stopped(session, s.known.seen.get(session)).map(String::from);
+        let tab = {
+            let s = self.lock();
+            why(&s)?;
+            s.known.here.iter().find(|(_, h)| h.session == session).map(|(tab, _)| tab.clone())
+        };
+        // The person may have written since then without a command that asked the guard.
+        if let Some(tab) = tab {
+            self.is_a_personas(&tab);
+        }
+        why(&self.lock())
     }
 
     /// The person said No to a permission in this terminal. Where no persona ever was, Claude's record says it to the

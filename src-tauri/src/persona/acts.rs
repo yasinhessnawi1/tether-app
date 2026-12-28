@@ -655,7 +655,8 @@ mod tests {
         let line = serde_json::json!({ "type": "user", "promptId": "b", "origin": { "kind": "human" }, "timestamp": sessions::iso(shelf::now()), "message": { "content": "Mine." } });
         let had = std::fs::read_to_string(set.dir.join("one.jsonl")).unwrap();
         std::fs::write(set.dir.join("one.jsonl"), format!("{had}{line}\n")).unwrap();
-        assert!(next.guard().gives("t1", "Go on.").is_ok() && next.guard().stopped_in("one").is_none());
+        // Nothing asked the guard in that turn.
+        assert!(next.guard().stopped_in("one").is_none() && next.guard().gives("t1", "Go on.").is_ok());
         std::fs::remove_dir_all(&set.dir).unwrap();
     }
 
