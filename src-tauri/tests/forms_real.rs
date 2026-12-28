@@ -89,16 +89,15 @@ fn a_form_on_the_page_and_the_real_claude() {
     let files = st.root.join("files");
     let log = st.root.join("server.jsonl");
     let server = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bin/form-server");
-    let state = PathBuf::from(tether_lib::util::home()).join(".claude.json");
-    let mut its: Value = serde_json::from_str(&std::fs::read_to_string(&state).unwrap()).unwrap();
-    its["mcpServers"] = json!({ "garden": { "command": if cfg!(windows) { "python" } else { "python3" }, "args": [server, log] } });
-    std::fs::write(&state, its.to_string()).unwrap();
+    // For this session alone: on Windows all of these tests share one home.
+    let servers = files.join("servers.json");
+    std::fs::write(&servers, json!({ "mcpServers": { "garden": { "command": if cfg!(windows) { "python" } else { "python3" }, "args": [server, log] } } }).to_string()).unwrap();
 
     let ptys = PtyManager::default();
     ptys.asks().listen(&files, "key-for-a-test".into()).unwrap();
     ptys.ask_through(env!("CARGO_BIN_EXE_tether").into(), None);
     tether_lib::standing::watch(ptys.clone());
-    let args: Vec<String> = ["--permission-mode", "default", "--allowedTools=mcp__garden"].map(String::from).to_vec();
+    let args: Vec<String> = ["--permission-mode", "default", "--allowedTools=mcp__garden", &format!("--mcp-config={}", servers.display())].map(String::from).to_vec();
     let spec = PtySpec { machine: "local".into(), kind: "claude".into(), cwd: st.work.clone(), env_config_dir: None, args: Some(args), by: None, cols: 120, rows: 40 };
     let note = json!({ "title": "Garden", "spec": { "kind": "claude", "machine": "local", "cwd": st.work, "args": spec.args } }).to_string();
     let tab = ptys.open_unseen(spec, note).unwrap();
