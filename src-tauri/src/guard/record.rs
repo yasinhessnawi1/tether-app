@@ -58,9 +58,9 @@ pub(super) struct Seen {
     /// When a persona spoke last.
     pub persona: Option<u64>,
     /// The file was read up to here.
-    to: u64,
+    pub to: u64,
     /// What stands before that place.
-    same: String,
+    pub same: String,
 }
 
 /// None: nobody can read it, or it is not there.
