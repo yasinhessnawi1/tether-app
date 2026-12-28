@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { expect, it } from "vitest";
 
 /** One rem is 10 px at the usual size (base.css), and grows with the text. These are still in px: who changes one takes it off the list. */
-const LATER = ["agents", "devices", "docs", "drive", "files", "idea", "mind", "own", "persona", "prs", "setting", "shelf", "talk", "terminal", "viewer"];
+const LATER = ["agents", "devices", "docs", "drive", "files", "idea", "mind", "own", "persona", "prs", "setting", "shelf", "talk", "viewer"];
 
 /** Lines, rings and corners are as thin on large text. */
 const LINES = /^(?:border(?:-(?:top|right|bottom|left|radius|width|image|(?:top|bottom)-(?:left|right)-radius))*|outline(?:-offset|-width)?|box-shadow|text-(?:decoration(?:-thickness)?|underline-offset)|stroke-width|column-rule)$/;
@@ -15,6 +15,7 @@ const KEPT = [
   "base.css --text: 13px", // look/index.ts sets it
   "base.css width: 10px", // the scrollbars
   "base.css height: 10px",
+  "terminal.css padding: 6px 0 2px 10px", // room.ts counts the columns beside it
   "notch.css font-size: 10px",
   "notch.css width: 10px", // the scrollbar
 ];
