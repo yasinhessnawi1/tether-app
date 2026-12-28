@@ -3684,6 +3684,11 @@ mod tests {
         assert_eq!(r.mgr.say(&r.id, "x"), Ok(false));
         assert!(!r.is_the_persons("h"), "no Enter yet");
         r.mgr.typed(&r.id, b"\r");
+        // Until it works, nothing is laid behind an Enter of the person: `in_no_order_do_words_of_a_persona_count_as_the_persons`
+        // counts on it.
+        for by in [By::Persona, By::Nobody] {
+            assert_eq!((r.mgr.put(by, &r.id, "Go on.", Way::Itself, || panic!("nothing goes in")), r.mgr.held(&r.id)), (Err(No::Typed.words().into()), Some(Held::Typed)));
+        }
         assert!(r.is_the_persons("h") && !r.is_the_persons("h"));
         // Nobody here can say who sits at a paired machine.
         r.mgr.typed_afar(&r.id, b"\r");
