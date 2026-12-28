@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { expect, it } from "vitest";
 
 /** One rem is 10 px at the usual size (base.css), and grows with the text. These are still in px: who changes one takes it off the list. */
-const LATER = ["agents", "devices", "docs", "drive", "files", "idea", "layout", "mind", "own", "persona", "prs", "sessions", "setting", "shelf", "talk", "terminal", "viewer"];
+const LATER = ["agents", "devices", "docs", "drive", "files", "idea", "layout", "mind", "own", "persona", "prs", "setting", "shelf", "talk", "terminal", "viewer"];
 
 /** Lines, rings and corners are as thin on large text. */
 const LINES = /^(?:border(?:-(?:top|right|bottom|left|radius|width|image|(?:top|bottom)-(?:left|right)-radius))*|outline(?:-offset|-width)?|box-shadow|text-(?:decoration(?:-thickness)?|underline-offset)|stroke-width|column-rule)$/;

@@ -67,7 +67,7 @@ export function openModal(opts: ModalOpts): Modal {
   if (opts.agent) box.dataset.agent = opts.agent;
   madeNow(box);
   box.tabIndex = -1;
-  box.style.width = (opts.width ?? 560) + "px";
+  box.style.width = (opts.width ?? 560) / 10 + "rem";
   const root = h("div", { class: "ses-modal-backdrop" }, box);
   const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
