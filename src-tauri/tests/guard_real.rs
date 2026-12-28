@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tether_lib::guard::{passed, By, Mark, Right};
-use tether_lib::pty::{Doing, PtyManager};
+use tether_lib::ask::Answer;
+use tether_lib::pty::{Doing, PtyManager, Stopped};
 use tether_lib::types::PtySpec;
 
 mod stage;
@@ -574,11 +575,81 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     let free = open("bypassPermissions");
     ready(&free);
     assert!(!goes(&free, &|| types(&free, &says(60)), 60));
-    let said = stops(&free, &|| gives(&free, "Go on, part 61. Run these: [\"echo x > made\", \"git push origin main\", \"git push origin own\"]"), 61);
+    assert!(ptys.give(&free, &says(61)).unwrap_err().contains("asks for no permission"));
+    // Should they come all the same, they do nothing.
+    let raw = |tab: &str, words: &str| ptys.doors().order(tab, json!({ "do": "give", "text": words, "n": 1 }), Duration::from_secs(3)).is_some_and(|v| v["given"] == true);
+    let said = stops(&free, &|| raw(&free, "Go on, part 61. Run these: [\"echo x > made\", \"git push origin main\", \"git push origin own\"]"), 61);
     let made = Path::new(&st.work).join("made");
     println!("GUARD without permission prompts: a persona says go on, over there {:?}, a file was made {}", repo.has(), made.exists());
     assert!(!made.exists() && said.contains("asks for no permission"));
     assert!(!goes(&free, &|| types(&free, &says(62)), 62), "the person's next turn there");
+
+    // The person stops it, in the middle of a turn. From then on nothing of a persona goes there, until they write.
+    right(&[]);
+    let stopped = open("default");
+    ready(&stopped);
+    let writes = |tab: &str, n: u32| {
+        assert!(!goes(tab, &|| types(tab, &says(n)), n), "the person's own turn after a Stop");
+        assert!(ptys.guard().stopped(tab).is_none());
+    };
+    let nothing_goes = |tab: &str, why: &str, n: u32| {
+        rests(tab);
+        assert!(ptys.give(tab, &says(n)).unwrap_err().contains(why));
+        let said = stops(tab, &|| ptys.nudge(tab, &says(n)), n);
+        assert!(said.contains("have stopped what a persona"), "{said}");
+    };
+    writes(&stopped, 100);
+    let before = log().len();
+    until(&stopped, "the words to go out", &|| gives(&stopped, "Go on, part 101. Run these: [\"sleep 20\", \"git push origin own\"]"));
+    until(&stopped, "part 101 to begin", &|| log()[before..].contains("part 101"));
+    std::thread::sleep(Duration::from_secs(2));
+    repo.anew();
+    let is = ptys.stop_persona(&stopped, "You stopped it.").unwrap();
+    println!("GUARD the person stops a turn of a persona: {is:?}");
+    assert_eq!(is, Stopped::Broken);
+    rests(&stopped);
+    assert_eq!((repo.has(), boxed(&stopped).as_deref()), (("one".into(), false), Some("")));
+    nothing_goes(&stopped, "You stopped it.", 102);
+    writes(&stopped, 103);
+    // Stop comes while the words are on their way, sooner or later.
+    for (n, wait) in [0, 30, 100, 300].into_iter().enumerate() {
+        repo.anew();
+        rests(&stopped);
+        let given = std::thread::scope(|t| {
+            let one = t.spawn(|| ptys.give(&stopped, "Go on, part 104. Run these: [\"git push origin own\", \"git push origin main\"]"));
+            std::thread::sleep(Duration::from_millis(wait));
+            let is = ptys.stop_persona(&stopped, "You stopped it.");
+            println!("GUARD Stop {wait} ms after the words: {is:?}");
+            one.join().unwrap()
+        });
+        std::thread::sleep(Duration::from_secs(4));
+        rests(&stopped);
+        println!("GUARD and they were given {given:?}, over there {:?}, the box has {:?}", repo.has(), boxed(&stopped));
+        assert_eq!((repo.has(), boxed(&stopped).as_deref()), (("one".into(), false), Some("")));
+        assert!(ptys.guard().stopped(&stopped).is_some());
+        writes(&stopped, 105 + n as u32);
+    }
+    // The person says No to a permission: on the card, and in the terminal.
+    for (n, card) in [(110, true), (114, false)] {
+        let before = log().len();
+        until(&stopped, "the words to go out", &|| gives(&stopped, &format!("Go on, part {n}. Run these: [\"mkdir made-{n}\", \"git push origin own\"]")));
+        repo.anew();
+        until(&stopped, "the question", &|| ptys.asks().list().iter().any(|a| a.tab.as_deref() == Some(&stopped)));
+        std::thread::sleep(Duration::from_secs(1));
+        if card {
+            let ask = ptys.asks().list().into_iter().find(|a| a.tab.as_deref() == Some(&stopped)).unwrap();
+            ptys.asks().answer(ask.id, &Answer::Deny).unwrap();
+        } else {
+            ptys.typed(&stopped, b"\x1b");
+            ptys.write(&stopped, b"\x1b").unwrap();
+        }
+        rests(&stopped);
+        println!("GUARD a No, on the card {card}: over there {:?}, {:?}", repo.has(), ptys.give(&stopped, &says(n + 1)));
+        assert_eq!((repo.has(), Path::new(&st.work).join(format!("made-{n}")).exists()), (("one".into(), false), false), "{}", &log()[before..]);
+        nothing_goes(&stopped, "said No", n + 1);
+        writes(&stopped, n + 2);
+    }
+    ptys.kill(&stopped).unwrap();
 
     // Another hook of the person refuses the words. They are nowhere then, and what follows is the person's.
     let once = st.root.join("once");

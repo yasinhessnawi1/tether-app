@@ -2250,7 +2250,7 @@ impl PtyManager {
             if self.doing(id) == Some(Doing::Works) && self.inner.guard.is_a_personas(id) {
                 break if self.escape(id).is_ok() { Stopped::Broken } else { Stopped::Held };
             }
-            if !self.inner.guard.waits().iter().any(|t| t == id) || Instant::now() >= till {
+            if !self.inner.guard.on_their_way(id) || Instant::now() >= till {
                 break Stopped::Before;
             }
             std::thread::sleep(Duration::from_millis(50));

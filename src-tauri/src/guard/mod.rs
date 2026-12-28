@@ -1206,7 +1206,7 @@ mod tests {
         let runs = |id: &str, c: &str| s.runs_at(&gone, id, "auto", c);
         assert!(!runs("p1", "git push origin main") && runs("p2", "git push origin main") && runs("p3", "git push origin main"));
         std::fs::write(gone.join("guard.json"), "half").unwrap();
-        assert!(!runs("p2", "git push origin main") && runs("p2", "git status"), "nobody knows what it said, and so not who typed");
+        assert!(!runs("p2", "git push origin main") && !runs("p2", "git status"), "nobody knows who typed, nor whether the person has stopped it");
         std::fs::remove_file(gone.join("guard.json")).unwrap();
         assert!(!runs("p1", "git push origin main"), "a persona has spoken there, and nobody knows whose turn it is");
         // A Tether that starts again knows whose the turns were, and the right it has not.

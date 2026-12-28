@@ -907,6 +907,10 @@ impl Guard {
         newest.is_some_and(|s| s.kind == Kind::Persona || s.into.is_some())
     }
 
+    pub(crate) fn on_their_way(&self, tab: &str) -> bool {
+        self.lock().known.marks.on_their_way(tab)
+    }
+
     /// Nobody waits for them any more, and others can be given. The mark stays: Claude may have them all the same.
     pub(crate) fn not_given(&self, tab: &str, at: u64, why: &str) {
         let mut s = self.lock();
@@ -1369,9 +1373,9 @@ mod tests {
                         }
                         assert_eq!(k.clone().who_began(TAB, &json!({ "id": "two", "session": "s" })), Err(Unread { once: false }), "it is read first: {name}");
                         assert_eq!(k.who_began(TAB, &what(true)), Ok((is, why)), "{name}");
-                        // Asked again it is the same, and waited for no second time. Only that it is a persona's is kept.
-                        let again = k.who_began(TAB, &json!({ "id": "two", "session": "s" }));
-                        assert_eq!(again, if has == Has::It && is == Persona { Ok((is, None)) } else { Err(Unread { once: true }) }, "{name}");
+                        // Asked again it is the same, and waited for no second time. The person can
+                        // have said No since, so it is read each time.
+                        assert_eq!(k.who_began(TAB, &json!({ "id": "two", "session": "s" })), Err(Unread { once: true }), "{name}");
                         assert_eq!(k.step(TAB, &what(true)).unwrap(), (is != Owner).then(|| Holds { persona: is == Persona, right: Some(right()), why }), "{name}");
                         // Nobody can read it, or the file that says it was lost.
                         for lost in [false, true] {
@@ -1687,7 +1691,7 @@ mod tests {
         let g = Guard::default();
         g.begin(&dir);
         g.entered(TAB, false, Key::Sends);
-        g.answer(Some(TAB), &json!({ "prompt": "My own words", "id": "a", "session": "s" }), REST);
+        g.answer(Some(TAB), &json!({ "prompt": "My own words", "id": "a", "session": "s", "file": file() }), REST);
         assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(dir.join(FILE)).unwrap()).unwrap(), json!(Known::default()), "nothing is in force");
         let at = g.gives(TAB, "Go on.").unwrap();
         g.wrote(TAB, Owner, "More of mine", false);
@@ -1716,6 +1720,7 @@ mod tests {
         // What cannot be written down is not given.
         std::fs::remove_file(dir.join(FILE)).unwrap();
         std::fs::create_dir_all(dir.join(FILE).join("x")).unwrap();
+        g.lock().known.seen.clear();
         g.not_given(TAB, at, "");
         let before = g.lock().known.marks.clone();
         assert!(g.gives(TAB, "Go on.").is_err());

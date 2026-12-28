@@ -181,6 +181,11 @@ impl Spoken {
         self.given.iter().filter(|(_, g)| g.open && !g.heard).map(|(_, g)| (g.tab.as_str(), g.at))
     }
 
+    /// Whether words of a persona are on their way in this terminal, or Claude has only just taken them.
+    pub fn on_their_way(&self, tab: &str) -> bool {
+        self.given.iter().any(|(_, g)| g.tab == tab && g.open)
+    }
+
     /// Another session goes on where this one was, as after /clear and in a fork.
     pub fn goes_along(&mut self, from: &str, to: &str) {
         let has = self.of(from).filter(|g| g.ended.is_none()).map(|g| Given { open: false, ..g.clone() });
