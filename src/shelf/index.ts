@@ -194,12 +194,10 @@ export function mountShelf(el: HTMLElement, ctx: AppCtx, onCount: (n: number) =>
         const b = h("button", { class: "shf-choice", type: "button" }, h("span", { class: "shf-label" }, visible(o.label)), o.description && h("span", { class: "shf-what" }, visible(o.description)));
         if (!direct) b.setAttribute("aria-pressed", "false");
         b.addEventListener("click", () => {
+          // This one alone is the answer. When it does not arrive, Send still means the words that stand there.
+          if (direct) return void answerAsk(a, { kind: "choose", answers: { [q.question]: o.label } });
           const now = chosen.get(q.question) ?? [];
           chosen.set(q.question, !q.multi ? [o.label] : now.includes(o.label) ? now.filter((l) => l !== o.label) : [...now, o.label]);
-          if (direct) {
-            own.clear();
-            return send();
-          }
           buttons.forEach((x, i) => x.setAttribute("aria-pressed", String(!!chosen.get(q.question)?.includes(q.options[i].label))));
           fit();
         });
