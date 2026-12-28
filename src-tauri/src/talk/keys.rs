@@ -25,6 +25,43 @@ pub struct Keys {
     pub now: Option<Vec<u8>>,
     /// Letters are commands there, until the person writes.
     pub vim: bool,
+    /// Claude's own dictation, held or tapped.
+    pub talk: Option<Vec<u8>>,
+    pub voice: Voice,
+}
+
+/// Claude's own dictation, as the settings have it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Voice {
+    pub on: bool,
+    /// A second tap sends what was said.
+    pub tap: bool,
+    /// It is sent when the key is let go.
+    pub sends: bool,
+}
+
+const TALK: &str = "voice:pushToTalk";
+
+/// Another key takes the place of Space, and is pressed as one: held, not after another.
+fn talk_of(all: &[(String, Option<String>)]) -> Option<Vec<u8>> {
+    match all.iter().rfind(|(_, a)| a.as_deref() == Some(TALK)) {
+        Some((k, _)) if k == "space" => Some(b" ".to_vec()),
+        Some((k, _)) if k.contains(' ') => None,
+        Some((k, _)) => chord(k).filter(|b| b != b"\r" && b != b"\x1b"),
+        None => all.iter().all(|(k, _)| k != "space").then(|| b" ".to_vec()),
+    }
+}
+
+/// `settings`: the later ones win, each word by itself.
+fn voice_of(settings: &[String]) -> Voice {
+    let all: Vec<Value> = settings.iter().rev().filter_map(|s| serde_json::from_str(s).ok()).collect();
+    let is = |name: &str| all.iter().find_map(|v| v["voice"][name].as_bool());
+    let old = || all.iter().find_map(|v| v["voiceEnabled"].as_bool());
+    Voice {
+        on: is("enabled").or_else(old).unwrap_or(false),
+        tap: all.iter().find_map(|v| v["voice"]["mode"].as_str()) == Some("tap"),
+        sends: is("autoSubmit").unwrap_or(false),
+    }
 }
 
 /// One key as a terminal sends it.
@@ -118,7 +155,7 @@ fn keys_of(bindings: Option<&str>, settings: &[String]) -> Keys {
     let stop = if vim { Some(b"\x03".to_vec()) } else { find(STOP, |b| b != b"\r" && b != b"\n") };
     let mode = find(MODE, |b| b != b"\r" && b != b"\n" && b != b"\x1b");
     let now = find(NOW, |b| b != b"\r" && b != b"\n" && b != b"\x1b");
-    Keys { send, stop, mode, now, vim }
+    Keys { send, stop, mode, now, vim, talk: talk_of(&all), voice: voice_of(settings) }
 }
 
 /// The keys of a session. `config`: its config folder, `cwd`: where it runs.
@@ -213,9 +250,23 @@ mod tests {
 
     #[test]
     fn claudes_own_keys() {
-        assert_eq!(keys_of(None, &[]), Keys { send: Some(b"\x18\r".to_vec()), stop: Some(b"\x1b".to_vec()), mode: Some(b"\x1b[Z".to_vec()), now: Some(b"\x18\x13".to_vec()), vim: false });
+        assert_eq!(keys_of(None, &[]), Keys { send: Some(b"\x18\r".to_vec()), stop: Some(b"\x1b".to_vec()), mode: Some(b"\x1b[Z".to_vec()), now: Some(b"\x18\x13".to_vec()), vim: false, talk: Some(b" ".to_vec()), voice: Voice::default() });
         assert_eq!(keys_of(None, &[r#"{"editorMode":"vim"}"#.into()]).stop, Some(b"\x03".to_vec()));
         assert_eq!(keys_of(None, &[r#"{"editorMode":"vim"}"#.into(), r#"{"editorMode":"normal"}"#.into()]).stop, Some(b"\x1b".to_vec()));
+    }
+
+    #[test]
+    fn the_key_and_the_settings_of_the_dictation() {
+        assert_eq!(with(serde_json::json!({ "meta+k": "voice:pushToTalk", "space": null })).talk, Some(b"\x1bk".to_vec()));
+        assert_eq!(with(serde_json::json!({ "meta+k": "voice:pushToTalk" })).talk, Some(b"\x1bk".to_vec()), "in the place of Space");
+        for other in [serde_json::json!({ "space": null }), serde_json::json!({ "v": "voice:pushToTalk" }), serde_json::json!({ "ctrl+x v": "voice:pushToTalk" }), serde_json::json!({ "escape": "voice:pushToTalk" })] {
+            assert_eq!(with(other.clone()).talk, None, "{other}");
+        }
+        let of = |all: &[&str]| voice_of(&all.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(of(&["{}", "broken"]), Voice::default());
+        assert_eq!(of(&[r#"{"voiceEnabled":true}"#]), Voice { on: true, tap: false, sends: false });
+        assert_eq!(of(&[r#"{"voice":{"enabled":true,"mode":"tap"}}"#, r#"{"voice":{"mode":"hold","autoSubmit":true}}"#]), Voice { on: true, tap: false, sends: true });
+        assert_eq!(of(&[r#"{"voice":{"enabled":false},"voiceEnabled":true}"#]).on, false);
     }
 
     #[test]

@@ -9,7 +9,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
-use crate::{again, ask, call, carry, cli, desk, disk, drive, picture, fsops, idea, keeper, lent, link, machines, memory, moving, news, notch, over_ssh, own, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, sessions, settings, shelf, source, ssh_back, standing, switch, talk, telegram, update, util, written};
+use crate::{again, ask, call, carry, cli, desk, dictate, disk, drive, picture, fsops, idea, keeper, lent, link, machines, memory, moving, news, notch, over_ssh, own, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, sessions, settings, shelf, source, ssh_back, standing, switch, talk, telegram, update, util, written};
 
 pub const MAIN_WINDOW: &str = "main";
 /// What a line of the menu does, by its id in src/commands.ts.
@@ -1126,6 +1126,9 @@ pub fn run() {
             if webview.label() == MAIN_WINDOW && payload.event() == PageLoadEvent::Started {
                 webview.state::<pty::PtyManager>().detach_all();
                 webview.state::<persona::Personas>().detach_all();
+                // Whoever held a button there holds it no more.
+                dictate::page_gone(webview.app_handle());
+                talk::page_gone();
             }
         })
         .setup(|app| {
@@ -1279,6 +1282,8 @@ pub fn run() {
             talk::commands::talk_list,
             talk::commands::talk_mode,
             talk::commands::talk_digit,
+            talk::commands::talk_voice,
+            dictate::dictate,
             talk::commands::talk_lay,
             talk::commands::talk_task,
             talk::commands::talk_plugin,

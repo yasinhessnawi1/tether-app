@@ -16,11 +16,16 @@ export interface AroundHands {
   front(): boolean;
   /** A card of this session is open. */
   asked(): boolean;
+  /** The person speaks, and a button says how that goes. */
+  speaks(): boolean;
   terminal(): void;
   /** Says it at the box, with a way to the terminal. */
   say(text: string): void;
   moved(): void;
 }
+
+/** What the button says too. A line that comes would move it away from under the finger. */
+const SPEAKS = /^\W*(listening|transcribing|processing|keep holding)\W*$/i;
 
 const WHY: Partial<Record<Outcome, string>> = {
   works: "Claude or one of its agents works and could ask you something at any moment, so that digit goes only from the terminal.",
@@ -62,6 +67,11 @@ export class Around {
     this.timer = -1;
   }
 
+  /** What stands under Claude's prompt now, for whoever waits for a word there. */
+  footer(): string | null {
+    return this.read()?.foot ?? null;
+  }
+
   private read(): Strip | null {
     const { term } = this.hands;
     const f = this.facts;
@@ -73,11 +83,12 @@ export class Around {
   private draw(): void {
     if (!this.hands.front()) return;
     const s = this.read();
+    const below = (s?.below ?? []).filter((l) => !this.hands.speaks() || !SPEAKS.test(textOf(l)));
     const free = !this.going && !this.hands.asked();
     const f = this.facts;
     // As `send::resting` has it, which decides.
     const shut = (n: number) => f?.state === "answers" || (!!f?.agents && n !== 0);
-    const as = JSON.stringify([s, free, s?.choices.map((c) => shut(c.digit))]);
+    const as = JSON.stringify([s, below.length, free, s?.choices.map((c) => shut(c.digit))]);
     if (as === this.drawn) return;
     this.drawn = as;
     const had = this.above.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.digit : undefined;
@@ -96,7 +107,7 @@ export class Around {
         return b;
       }), ...(away.length ? [go] : []))] : []),
     );
-    this.below.replaceChildren(...(s?.below ?? []).map(drawLine));
+    this.below.replaceChildren(...below.map(drawLine));
     const was = [this.above.hidden, this.below.hidden, this.above.childElementCount, this.below.childElementCount].join();
     this.above.hidden = !this.above.childElementCount;
     this.below.hidden = !this.below.childElementCount;
