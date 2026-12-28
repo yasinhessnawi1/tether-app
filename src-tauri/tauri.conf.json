@@ -37,7 +37,11 @@
             "**/.bash_history",
             "**/.env*",
             "**/Library/Keychains/**",
-            "**/Library/Cookies/**"
+            "**/Library/Cookies/**",
+            "**/Library/Application Support/tether/*",
+            "**/Library/Application Support/tether/persona/**",
+            "**/AppData/Roaming/tether/*",
+            "**/AppData/Roaming/tether/persona/**"
           ],
           "requireLiteralLeadingDot": false
         }
